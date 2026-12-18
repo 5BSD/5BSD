@@ -40,9 +40,12 @@
 #include <sys/types.h>
 #include <sys/ioccom.h>
 
-#ifndef IFNAMSIZ
-#define	IFNAMSIZ	16
-#endif
+/*
+ * The size of ifni_name: IFNAMSIZ of <net/if.h>, which this header does
+ * not include, so it can come before or after it (the kernel asserts that
+ * the two agree).
+ */
+#define	IFNET_NAMESIZE	16
 
 /*
  * Rights.  Each needs, at mint, the privileges its requests need on the
@@ -75,7 +78,7 @@
 
 /* IFNIOC_INFO. */
 struct ifnet_info {
-	char		ifni_name[IFNAMSIZ];	/* current name */
+	char		ifni_name[IFNET_NAMESIZE]; /* current name */
 	uint32_t	ifni_index;		/* index */
 	uint32_t	ifni_gen;		/* index generation (a hint) */
 	uint64_t	ifni_rights;		/* the descriptor's IFNR_* */

@@ -116,10 +116,16 @@ the IPv6 reads
 .Dv SIOCGIFINFO_IN6 ,
 .Dv SIOCGNBRINFO_IN6 ,
 .Dv SIOCGSCOPE6 ,
-.Dv SIOCGSCOPE6DEF ,
+.Dv SIOCGSCOPE6DEF
+(which reads the stack's default zones, not the interface's),
 and
 .Dv IFNIOC_INFO .
 No privilege.
+Like every request, the reads run with the minter's credential: a label
+.Pq Dv SIOCGIFMAC
+or a tunnel endpoint
+.Pq Dv SIOCGIFPSRCADDR , Dv SIOCGIFPSRCADDR_IN6
+is shown as the minter may see it, whatever jail the holder is in.
 .It Dv IFNR_FLAGS
 .Dv SIOCSIFFLAGS ;
 .Dv PRIV_NET_SETIFFLAGS .
@@ -276,8 +282,14 @@ The stack: the interface must be in the minter's network stack and not
 being destroyed, or the request is
 .Er ENXIO ,
 as a request by name from that stack would be.
+(It would be
+.Er EBUSY
+if that stack were shutting down, which cannot happen: the descriptor's
+credential keeps the minter's jail, and so its stack.)
 .It
-The request itself, with the errors it has when issued by name.
+The request itself, with the errors it has when issued by name, under
+the minter's credential on every route (the drivers the address
+requests reach included).
 .El
 .Pp
 Two requests act on the descriptor:
@@ -289,13 +301,18 @@ descriptor's rights, and
 when the interface was moved into the minter's stack from its home stack.
 Needs
 .Dv IFNR_INFO
-and takes steps 1-4.
+and takes steps 1, 2 and 4 (it has no name field).
 .It Dv IFNIOC_LIMIT Pq Vt uint64_t
 Narrows the rights of the open descriptor (every descriptor number
 sharing it) to the given set, which must be a subset of the current
 rights, or the request is
 .Er ENOTCAPABLE .
-Needs no right and works whatever stack the interface is in.
+Needs no right and takes steps 1 and 2 only, so it works whatever stack
+the interface is in, and after it is destroyed.
+Because the rights belong to the open descriptor, a process that
+receives it can narrow the sender's own: pass a descriptor made by
+.Fn ifnet_derive
+when the sender keeps using its own.
 .El
 .Ss Stack
 A descriptor operates only in the network stack its minter was in: while
@@ -380,6 +397,17 @@ both are hints, since an index and generation can be reused.
 shows the descriptor as type
 .Ql I
 with the interface's current name.
+Nothing on a descriptor blocks:
+.Dv O_NONBLOCK
+.Pq Xr fcntl 2 , Dv FIONBIO
+is accepted and changes nothing, and
+.Dv O_ASYNC
+.Pq Dv FIOASYNC
+is
+.Er ENOTTY ,
+since no
+.Dv SIGIO
+is ever sent.
 .Sh RETURN VALUES
 .Fn ifnet_open
 and

@@ -66,6 +66,7 @@
 #include <sys/fcntl.h>
 #include <sys/file.h>
 #include <sys/filedesc.h>
+#include <sys/filio.h>
 #include <sys/jail.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
@@ -107,6 +108,9 @@ struct ifnetdesc {
 };
 
 static MALLOC_DEFINE(M_IFNETDESC, "ifnetdesc", "network interface descriptors");
+
+CTASSERT(IFNET_NAMESIZE == IFNAMSIZ);
+CTASSERT(sizeof(((struct ifnet_info *)0)->ifni_name) == IFNAMSIZ);
 
 static struct mtx ifdesc_mtx;
 MTX_SYSINIT(ifdesc_mtx, &ifdesc_mtx, "ifdesc", MTX_DEF);
@@ -646,6 +650,14 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
 	uint64_t need, rights;
 	int error, oif_flags;
 
+	/*
+	 * fcntl(F_SETFL) and FIONBIO toggle O_NONBLOCK: nothing on a
+	 * descriptor blocks, so the flag is only recorded (as eventfd).
+	 * FIOASYNC stays ENOTTY: no SIGIO is ever sent.
+	 */
+	if (cmd == FIONBIO)
+		return (0);
+
 	/* Step 2. */
 	rights = atomic_load_acq_64(&ifd->ifd_rights);
 	need = 0;
@@ -697,14 +709,19 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
 		return (ENXIO);
 	}
 
-	/* Step 5. */
+	/*
+	 * Step 5, under the minter's credential on every route: the
+	 * address handlers also take it explicitly, and everything they
+	 * pass on (in6_control_ioctl's driver default, the drivers'
+	 * SIOCSIFADDR) and every driver reads curthread's, so one rule
+	 * holds whatever the route (invariant 3).
+	 */
 	oif_flags = ifp->if_flags;
+	oldcred = td->td_ucred;
+	td->td_ucred = fp->f_cred;
 	switch (route) {
 	case IFDR_HW:
-		oldcred = td->td_ucred;
-		td->td_ucred = fp->f_cred;
 		error = ifhwioctl(cmd, ifp, data, td);
-		td->td_ucred = oldcred;
 		/* A table row ifhwioctl lacks (options MAC absent). */
 		if (error == ENOIOCTL)
 			error = ENOTTY;
@@ -724,10 +741,7 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
 			error = EOPNOTSUPP;
 			break;
 		}
-		oldcred = td->td_ucred;
-		td->td_ucred = fp->f_cred;
 		error = (*ifp->if_ioctl)(ifp, cmd, data);
-		td->td_ucred = oldcred;
 		break;
 	default:
 		MPASS(cmd == IFNIOC_INFO);
@@ -743,6 +757,7 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
 	if (route != IFDR_HW && !(oif_flags & IFF_UP) &&
 	    (ifp->if_flags & IFF_UP))
 		if_up(ifp);
+	td->td_ucred = oldcred;
 	if_rele(ifp);
 	CURVNET_RESTORE();
 	return (error);
@@ -897,6 +912,8 @@ sys_ifnet_derive(struct thread *td, struct ifnet_derive_args *uap)
 	    &needed, &prop, &caps, &xcaps, &fdflags);
 	if (error != 0)
 		goto out;
+	/* The entry flags carry no lookup constraint for an interface. */
+	(void)fdflags;
 	ifp = src->ifd_ifp;
 	if_ref(ifp);
 	error = ifdesc_install(td, ifp, uap->rights, srcfp->f_cred,

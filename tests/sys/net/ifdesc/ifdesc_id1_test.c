@@ -15,6 +15,9 @@
  *   ID-9    errno order
  *   ID-12   a jail-minted descriptor: ENXIO while away, works when back
  *   ID-16   stack-wide requests ENOTTY; addresses for a non-root holder
+ *   ID-14b  a jail-minted descriptor keeps its removed jail and loaned
+ *           interface until its last close
+ *   M1      the minter's credential on every route (gif IPv4 and IPv6 reads)
  *   ID-11 (WITNESS clean) is the guest run's verdict.
  *
  * As in the ID0 pins (ifdesc_test.h), every case makes its own vnet jail O
@@ -36,8 +39,10 @@
 #include <sys/stat.h>
 #include <sys/user.h>
 
-#include <net/if.h>
+/* ifnet.2 order: <net/if_desc.h> needs nothing from <net/if.h> (M4). */
 #include <net/if_desc.h>
+
+#include <net/if.h>
 #include <net/if_dl.h>
 #include <net/if_media.h>
 #include <net/route.h>
@@ -316,6 +321,27 @@ id1_setup(struct id1_arg *a, bool child)
 	a->jjid = child ? ifd_jail(o, "j", 0, j, sizeof(j)) : 0;
 }
 
+/*
+ * Whether a forked child still has descriptor fd: 1 yes, 0 no (EBADF),
+ * -1 the probe failed.
+ */
+static int
+fork_sees(int fd)
+{
+	int status;
+	pid_t pid;
+
+	pid = fork();
+	if (pid == -1)
+		return (-1);
+	if (pid == 0)
+		_exit(fcntl(fd, F_GETFD) != -1 ? 1 : errno == EBADF ? 0 : 2);
+	if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status) ||
+	    WEXITSTATUS(status) > 1)
+		return (-1);
+	return (WEXITSTATUS(status));
+}
+
 /* ------------------------------------------------------------- ID-1 --- */
 
 static const struct row {
@@ -486,6 +512,36 @@ c1_body(void *arg __unused)
 		T(i < (int)(ifgr.ifgr_len / sizeof(groups[0])),
 		    "group not on the interface");
 	}
+
+	/* IFNET_F_CLOEXEC and IFNET_F_CLOFORK, on both calls (L2). */
+	{
+		int d, fl;
+
+		d = ifnet_open(a, 0, IFNR_INFO | IFNR_DERIVE, IFNET_F_CLOEXEC);
+		fl = fcntl(d, F_GETFD);
+		T(fl == FD_CLOEXEC, "ifnet_open CLOEXEC: F_GETFD %#x", fl);
+		close(d);
+		d = ifnet_open(a, 0, IFNR_INFO | IFNR_DERIVE, IFNET_F_CLOFORK);
+		fl = fcntl(d, F_GETFD);
+		T(fl == FD_CLOFORK, "ifnet_open CLOFORK: F_GETFD %#x", fl);
+		T(fork_sees(d) == 0, "a CLOFORK descriptor survived fork");
+		close(d);
+		d = ifnet_derive(fd, IFNR_INFO, IFNET_F_CLOEXEC);
+		fl = fcntl(d, F_GETFD);
+		T(fl == FD_CLOEXEC, "ifnet_derive CLOEXEC: F_GETFD %#x", fl);
+		close(d);
+		d = ifnet_derive(fd, IFNR_INFO, IFNET_F_CLOFORK);
+		fl = fcntl(d, F_GETFD);
+		T(fl == FD_CLOFORK, "ifnet_derive CLOFORK: F_GETFD %#x", fl);
+		T(fork_sees(d) == 0, "a derived CLOFORK descriptor survived "
+		    "fork");
+		close(d);
+		d = ifnet_derive(fd, IFNR_INFO, 0);
+		T(fcntl(d, F_GETFD) == 0 && fork_sees(d) == 1,
+		    "a plain derived descriptor: F_GETFD %#x",
+		    fcntl(d, F_GETFD));
+		close(d);
+	}
 	close(fd);
 	return (0);
 }
@@ -514,13 +570,13 @@ c2_body(void *arg)
 	struct pollfd pfd[2];
 	struct timespec zero = { 0, 0 };
 	char ea[IFNAMSIZ], eb[IFNAMSIZ], nn[IFNAMSIZ];
-	int cnt, fa, fb, i, kq, mtu, s, eof;
+	int cnt, dd, fa, fb, i, kq, mtu, s;
 
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s == -1 || ifd_epair_create(s, ea, sizeof(ea)) != 0)
 		return (100);
 	ifd_peer_name(ea, eb, sizeof(eb));
-	fa = ifnet_open(ea, 0, IFNR_INFO | IFNR_MTU, 0);
+	fa = ifnet_open(ea, 0, IFNR_INFO | IFNR_MTU | IFNR_DERIVE, 0);
 	fb = ifnet_open(eb, 0, IFNR_INFO, 0);
 	if (fa < 0 || fb < 0)
 		return (101);
@@ -546,7 +602,8 @@ c2_body(void *arg)
 	    strcmp(kf->kf_path, nn) == 0 &&
 	    kf->kf_un.kf_ifnet.kf_ifnet_index == ii.ifni_index &&
 	    kf->kf_un.kf_ifnet.kf_ifnet_jid == a->ojid &&
-	    kf->kf_un.kf_ifnet.kf_ifnet_rights == (IFNR_INFO | IFNR_MTU) &&
+	    kf->kf_un.kf_ifnet.kf_ifnet_rights ==
+	    (IFNR_INFO | IFNR_MTU | IFNR_DERIVE) &&
 	    kf->kf_un.kf_ifnet.kf_ifnet_flags == 0,
 	    "kinfo of the descriptor: %s", kf == NULL ? "missing" : kf->kf_path);
 	free(kif);
@@ -562,24 +619,59 @@ c2_body(void *arg)
 	T(kevent(kq, NULL, 0, out, 2, &zero) == 0, "kevent after a move");
 	T_RET(ENXIO, d_getmtu(fb, &mtu));
 
-	/* Destroy (both halves, b in J): hang-up on both, ENXIO for good. */
+	/*
+	 * Destroy (both halves, b in J): hang-up on both, ENXIO for good.
+	 * The departure handlers run before SIOCIFDESTROY returns, so the
+	 * hang-up is already there: zero timeouts are exact (L3).
+	 */
 	T_RET(0, ifd_destroy(s, nn));
-	T(poll(pfd, 2, INFTIM) == 2 && (pfd[0].revents & POLLHUP) != 0 &&
+	T(poll(pfd, 2, 0) == 2 && (pfd[0].revents & POLLHUP) != 0 &&
 	    (pfd[1].revents & POLLHUP) != 0, "poll after destroy: %#x %#x",
 	    pfd[0].revents, pfd[1].revents);
-	for (eof = 0; eof < 2;) {
-		cnt = kevent(kq, NULL, 0, out, 2, NULL);
-		T(cnt > 0, "kevent: %s", strerror(errno));
-		if (cnt <= 0)
-			break;
-		for (i = 0; i < cnt; i++) {
-			T((out[i].flags & EV_EOF) != 0, "kevent flags %#x",
-			    out[i].flags);
-			eof++;
-		}
-	}
+	cnt = kevent(kq, NULL, 0, out, 2, &zero);
+	T(cnt == 2, "kevent after destroy: %d", cnt);
+	for (i = 0; i < cnt; i++)
+		T((out[i].flags & EV_EOF) != 0, "kevent flags %#x",
+		    out[i].flags);
 	T_RET(ENXIO, d_getmtu(fa, &mtu));
 	T_RET(ENXIO, d_info(fa, &ii));
+
+	/*
+	 * A descriptor linked after the destroy (derived from fa, which
+	 * still holds the interface) is hung up at once: the link side of
+	 * the hang-up (M2).
+	 */
+	dd = ifnet_derive(fa, IFNR_INFO, 0);
+	T(dd >= 0, "derive after destroy: %s", strerror(errno));
+	if (dd >= 0) {
+		pfd[0].fd = dd;
+		pfd[0].revents = 0;
+		T(poll(pfd, 1, 0) == 1 && (pfd[0].revents & POLLHUP) != 0,
+		    "poll of the derived descriptor: %#x", pfd[0].revents);
+		EV_SET(&kev[0], dd, EVFILT_READ, EV_ADD, 0, 0, NULL);
+		cnt = kevent(kq, kev, 1, out, 1, &zero);
+		T(cnt == 1 && out[0].ident == (uintptr_t)dd &&
+		    (out[0].flags & EV_EOF) != 0,
+		    "knote on the derived descriptor: %d %#x", cnt,
+		    cnt == 1 ? out[0].flags : 0);
+		kif = kinfo_getfile(getpid(), &cnt);
+		for (i = 0, kf = NULL; kif != NULL && i < cnt; i++)
+			if (kif[i].kf_fd == dd)
+				kf = &kif[i];
+		T(kf != NULL &&
+		    kf->kf_un.kf_ifnet.kf_ifnet_flags == KF_IFNET_HUP,
+		    "kinfo of the derived descriptor: no hang-up flag");
+		free(kif);
+		close(dd);
+	}
+	/* Only EVFILT_READ is a descriptor filter. */
+	EV_SET(&kev[0], fa, EVFILT_WRITE, EV_ADD, 0, 0, NULL);
+	T(kevent(kq, kev, 1, NULL, 0, NULL) == -1 && errno == EINVAL,
+	    "EVFILT_WRITE: %s", strerror(errno));
+	/* O_NONBLOCK is accepted (FIONBIO), O_ASYNC is not (L5). */
+	T_ERR(0, fcntl(fa, F_SETFL, O_NONBLOCK));
+	T_ERR(0, fcntl(fa, F_SETFL, 0));
+	T_ERR(ENOTTY, fcntl(fa, F_SETFL, O_ASYNC));
 	T_RET(0, d_limit(fa, IFNR_INFO));
 	kif = kinfo_getfile(getpid(), &cnt);
 	for (i = 0, kf = NULL; kif != NULL && i < cnt; i++)
@@ -1170,6 +1262,14 @@ c12_body(void *arg)
 	/* Held in O, minted in J: it works in J's stack. */
 	T_RET(0, d_getmtu(fd, &mtu));
 	T_RET(ENXIO, ifd_getmtu(s, c.name, &mtu));
+	/* The half is in J on loan from O: IFNI_F_LOANED (L2). */
+	{
+		struct ifnet_info ii;
+
+		T_RET(0, d_info(fd, &ii));
+		T(ii.ifni_flags == IFNI_F_LOANED, "loaned half: flags %#x",
+		    ii.ifni_flags);
+	}
 
 	/* O reclaims the half: ENXIO for every right. */
 	T_RET(0, ifd_vmove(s, SIOCSIFRVNET, c.name, a->jjid, NULL, 0));
@@ -1273,14 +1373,37 @@ c16_user(void *arg)
 static int
 c16_jail(void *arg __unused)
 {
+	union {
+		struct rt_msghdr	rtm;
+		struct if_msghdr	ifm;
+		char			buf[2048];
+	} m;
+	struct in_addr marker;
 	struct c16_arg c;
 	char a[IFNAMSIZ], got[64];
-	int fd, flags, s;
+	ssize_t n;
+	int fd, flags, idx, rs, s, up_seen;
 
+	/*
+	 * A route socket opened before the epair, read up to the epair's
+	 * own link-up announcement (queued at creation), so the only later
+	 * RTM_IFINFO for it carrying IFF_UP can be the descriptor's if_up.
+	 */
+	rs = socket(PF_ROUTE, SOCK_RAW, 0);
 	s = socket(AF_INET, SOCK_DGRAM, 0);
-	if (s == -1 || ifd_epair_create(s, a, sizeof(a)) != 0)
+	if (rs == -1 || s == -1 || ifd_epair_create(s, a, sizeof(a)) != 0)
 		return (100);
 	strlcpy(L->name[0], a, IFNAMSIZ);
+	if (ifd_getindex(s, a, &idx) != 0)
+		return (103);
+	for (;;) {
+		n = recv(rs, &m, sizeof(m), 0);
+		if (n <= 0)
+			return (104);
+		if (m.rtm.rtm_type == RTM_IFINFO && m.ifm.ifm_index == idx &&
+		    m.ifm.ifm_data.ifi_link_state == LINK_STATE_UP)
+			break;
+	}
 	fd = ifnet_open(a, 0, IFNR_ALL, 0);
 	if (fd < 0)
 		return (101);
@@ -1300,7 +1423,29 @@ c16_jail(void *arg __unused)
 	/* The address brought the interface up, as by name. */
 	T_RET(0, ifd_getflags(s, a, &flags));
 	T((flags & IFF_UP) != 0, "flags after the address %#x", flags);
+
+	/*
+	 * ...and completed if_up, as ifioctl does: RTM_IFINFO with IFF_UP
+	 * before the marker address added by name afterwards (L1).
+	 */
+	T_RET(0, inet_add(s, a, "203.0.113.9"));
+	inet_pton(AF_INET, "203.0.113.9", &marker);
+	for (up_seen = 0;;) {
+		n = recv(rs, &m, sizeof(m), 0);
+		if (n <= 0) {
+			t_fail(__LINE__, "route socket: %s", strerror(errno));
+			break;
+		}
+		if (m.rtm.rtm_type == RTM_IFINFO && m.ifm.ifm_index == idx &&
+		    (m.ifm.ifm_flags & IFF_UP) != 0)
+			up_seen = 1;
+		if (m.rtm.rtm_type == RTM_NEWADDR &&
+		    memmem(m.buf, (size_t)n, &marker, sizeof(marker)) != NULL)
+			break;
+	}
+	T(up_seen, "no RTM_IFINFO with IFF_UP after the descriptor address");
 	close(c.fd);
+	close(rs);
 	return (0);
 }
 
@@ -1317,6 +1462,273 @@ ATF_TC_BODY(id1_global_and_addr, tc)
 	log_report();
 }
 
+/* ------------------------------------------------------- M1 (2.4 step 5) --- */
+
+/*
+ * A jail sharing O's network stack (no vnet), with its own ip4.addr and
+ * ip6.addr, under O.  The full name is returned in full.
+ */
+static int
+m1_shared_jail(const char *parent, char *full, size_t fulllen)
+{
+	struct iovec iov[16];
+	struct in_addr a4;
+	struct in6_addr a6;
+	char errmsg[256];
+	int jid, n;
+
+	ATF_REQUIRE((size_t)snprintf(full, fulllen, "%s.k", parent) < fulllen);
+	inet_pton(AF_INET, "192.0.2.99", &a4);
+	inet_pton(AF_INET6, "2001:db8::99", &a6);
+	n = 0;
+#define	JIOV(s, l) do {							\
+	iov[n].iov_base = __DECONST(char *, (s));			\
+	iov[n++].iov_len = (l);						\
+} while (0)
+	JIOV("path", sizeof("path"));
+	JIOV("/", sizeof("/"));
+	JIOV("name", sizeof("name"));
+	JIOV(full, strlen(full) + 1);
+	JIOV("persist", sizeof("persist"));
+	JIOV(NULL, 0);
+	JIOV("ip4.addr", sizeof("ip4.addr"));
+	JIOV(&a4, sizeof(a4));
+	JIOV("ip6.addr", sizeof("ip6.addr"));
+	JIOV(&a6, sizeof(a6));
+	errmsg[0] = '\0';
+	JIOV("errmsg", sizeof("errmsg"));
+	JIOV(errmsg, sizeof(errmsg));
+#undef JIOV
+	ifd_made(full);
+	jid = jail_set(iov, n, JAIL_CREATE);
+	ATF_REQUIRE_MSG(jid > 0, "jail_set %s: %s (%s)", full,
+	    strerror(errno), errmsg);
+	return (jid);
+}
+
+struct m1_arg {
+	int	kjid;		/* K: shares O's stack, other addresses */
+	int	fd4, fd6;	/* O-minted IFNR_INFO descriptors */
+	char	g4[IFNAMSIZ], g6[IFNAMSIZ];
+};
+
+/* Tunnel endpoint reads: by descriptor, then by name with K's own socket. */
+static int
+m1_read(int s, int fd, const char *name, u_long cmd, char *out, size_t len)
+{
+	struct in6_ifreq ifr6;
+
+	memset(&ifr6, 0, sizeof(ifr6));
+	if (fd == -1)
+		strlcpy(ifr6.ifr_name, name, sizeof(ifr6.ifr_name));
+	if (ioctl(fd != -1 ? fd : s, cmd, &ifr6) == -1)
+		return (errno);
+	if (ifr6.ifr_addr.sin6_family == AF_INET6)
+		inet_ntop(AF_INET6, &ifr6.ifr_addr.sin6_addr, out, len);
+	else
+		inet_ntop(AF_INET, &((struct sockaddr_in *)
+		    &ifr6.ifr_addr)->sin_addr, out, len);
+	return (0);
+}
+
+static int
+m1_holder(void *arg)
+{
+	struct m1_arg *c = arg;
+	char got[INET6_ADDRSTRLEN];
+	int s;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	/* K's own credential: neither endpoint is one of K's addresses. */
+	T_RET(EADDRNOTAVAIL, m1_read(s, -1, c->g4, SIOCGIFPSRCADDR, got,
+	    sizeof(got)));
+	T_RET(EADDRNOTAVAIL, m1_read(s, -1, c->g6, SIOCGIFPSRCADDR_IN6, got,
+	    sizeof(got)));
+	/* The minter's credential, in both families. */
+	got[0] = '\0';
+	T_RET(0, m1_read(s, c->fd4, NULL, SIOCGIFPSRCADDR, got, sizeof(got)));
+	T(strcmp(got, "192.0.2.10") == 0, "IPv4 source by descriptor %s",
+	    got);
+	got[0] = '\0';
+	T_RET(0, m1_read(s, c->fd6, NULL, SIOCGIFPSRCADDR_IN6, got,
+	    sizeof(got)));
+	T(strcmp(got, "2001:db8::10") == 0, "IPv6 source by descriptor %s",
+	    got);
+	got[0] = '\0';
+	T_RET(0, m1_read(s, c->fd6, NULL, SIOCGIFPDSTADDR_IN6, got,
+	    sizeof(got)));
+	T(strcmp(got, "2001:db8::20") == 0, "IPv6 destination by "
+	    "descriptor %s", got);
+	return (0);
+}
+
+static int
+m1_body(void *arg)
+{
+	struct m1_arg *c = arg;
+	struct in_aliasreq ifra;
+	struct in6_aliasreq ifra6;
+	struct ifreq ifr;
+	int s;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	ifd_ifreq(&ifr, "gif");
+	if (s == -1 || ioctl(s, SIOCIFCREATE2, &ifr) == -1)
+		return (100);
+	strlcpy(c->g4, ifr.ifr_name, sizeof(c->g4));
+	ifd_ifreq(&ifr, "gif");
+	if (ioctl(s, SIOCIFCREATE2, &ifr) == -1)
+		return (101);
+	strlcpy(c->g6, ifr.ifr_name, sizeof(c->g6));
+
+	memset(&ifra, 0, sizeof(ifra));
+	strlcpy(ifra.ifra_name, c->g4, sizeof(ifra.ifra_name));
+	ifra.ifra_addr.sin_len = ifra.ifra_dstaddr.sin_len =
+	    sizeof(struct sockaddr_in);
+	ifra.ifra_addr.sin_family = ifra.ifra_dstaddr.sin_family = AF_INET;
+	inet_pton(AF_INET, "192.0.2.10", &ifra.ifra_addr.sin_addr);
+	inet_pton(AF_INET, "192.0.2.20", &ifra.ifra_dstaddr.sin_addr);
+	if (ioctl(s, SIOCSIFPHYADDR, &ifra) == -1)
+		return (102);
+	memset(&ifra6, 0, sizeof(ifra6));
+	strlcpy(ifra6.ifra_name, c->g6, sizeof(ifra6.ifra_name));
+	ifra6.ifra_addr.sin6_len = ifra6.ifra_dstaddr.sin6_len =
+	    sizeof(struct sockaddr_in6);
+	ifra6.ifra_addr.sin6_family = ifra6.ifra_dstaddr.sin6_family =
+	    AF_INET6;
+	inet_pton(AF_INET6, "2001:db8::10", &ifra6.ifra_addr.sin6_addr);
+	inet_pton(AF_INET6, "2001:db8::20", &ifra6.ifra_dstaddr.sin6_addr);
+	if (ioctl(s, SIOCSIFPHYADDR_IN6, &ifra6) == -1)
+		return (103);
+
+	c->fd4 = ifnet_open(c->g4, 0, IFNR_INFO, 0);
+	c->fd6 = ifnet_open(c->g6, 0, IFNR_INFO, 0);
+	T(c->fd4 >= 0 && c->fd6 >= 0, "mint in O: %s", strerror(errno));
+	if (c->fd4 >= 0 && c->fd6 >= 0)
+		t_sub(c->kjid, m1_holder, c);
+	return (0);
+}
+
+ID1_TC(id1_minter_cred_every_route,
+    "M1: requests answer with the minter's credential whatever their "
+    "route; a gif's IPv4 and IPv6 tunnel reads from a jail without those "
+    "addresses answer alike");
+ATF_TC_BODY(id1_minter_cred_every_route, tc)
+{
+	struct m1_arg c;
+	char o[MAXHOSTNAMELEN], k[MAXHOSTNAMELEN];
+	int ojid;
+
+	log_init();
+	ojid = ifd_jail(NULL, "o", 4, o, sizeof(o));
+	memset(&c, 0, sizeof(c));
+	c.kjid = m1_shared_jail(o, k, sizeof(k));
+	ifd_run(ojid, m1_body, &c);
+	log_report();
+}
+
+/* ------------------------------------------------------------ ID-14b --- */
+
+/* jail_get of jid with flags: 0 found, else the errno. */
+static int
+jail_lookup(int jid, int flags)
+{
+	struct iovec iov[2];
+
+	iov[0].iov_base = __DECONST(char *, "jid");
+	iov[0].iov_len = sizeof("jid");
+	iov[1].iov_base = &jid;
+	iov[1].iov_len = sizeof(jid);
+	return (jail_get(iov, 2, flags) == -1 ? errno : 0);
+}
+
+struct c14_arg {
+	int	us;
+	char	name[IFNAMSIZ];
+};
+
+static int
+c14_mint(void *arg)
+{
+	struct c14_arg *c = arg;
+	int fd;
+
+	fd = ifnet_open(c->name, 0, IFNR_INFO, 0);
+	T(fd >= 0, "mint in J: %s", strerror(errno));
+	if (fd < 0)
+		return (0);
+	T_ERR(0, ifd_send_fd(c->us, fd));
+	return (0);
+}
+
+/*
+ * ID-14b: a descriptor minted in vnet jail J and held in O keeps J's
+ * prison, and so its stack and the interface loaned into it, after J is
+ * removed; its last close lets J go and the interface come home.
+ * The prison leaves the jail list before its vnet is destroyed
+ * (prison_deref), so once the arrival is seen J is already gone.
+ */
+static int
+c14_body(void *arg)
+{
+	struct id1_arg *a = arg;
+	struct c14_arg c;
+	char ea[IFNAMSIZ];
+	int fd, idx, idx2, mtu, rs, s, sp[2];
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s == -1 || ifd_epair_create(s, ea, sizeof(ea)) != 0)
+		return (100);
+	ifd_peer_name(ea, c.name, sizeof(c.name));
+	if (ifd_getindex(s, c.name, &idx) != 0 ||
+	    ifd_vmove(s, SIOCSIFVNET, c.name, a->jjid, NULL, 0) != 0 ||
+	    socketpair(AF_UNIX, SOCK_STREAM, 0, sp) != 0)
+		return (101);
+	c.us = sp[0];
+	t_sub(a->jjid, c14_mint, &c);
+	fd = ifd_recv_fd(sp[1]);
+	T(fd >= 0, "no descriptor from J");
+	if (fd < 0)
+		return (0);
+	close(sp[0]);
+	close(sp[1]);
+
+	/* J removed: dying, its stack alive with the loaned half in it. */
+	T_ERR(0, jail_remove(a->jjid));
+	T_RET(ENOENT, jail_lookup(a->jjid, 0));
+	T_RET(0, jail_lookup(a->jjid, JAIL_DYING));
+	T_RET(0, d_getmtu(fd, &mtu));
+	T_RET(ENXIO, ifd_getflags(s, c.name, NULL));
+
+	/*
+	 * The last close: the half comes home.  The route socket is opened
+	 * after its last loan (6.3); the state checks are the required part.
+	 */
+	rs = socket(PF_ROUTE, SOCK_RAW, 0);
+	if (rs == -1)
+		return (102);
+	close(fd);
+	ifd_rts_announce(rs, c.name, IFAN_ARRIVAL, &idx2);
+	T(idx2 == idx, "arrival index %d, was %d", idx2, idx);
+	T_RET(0, ifd_getindex(s, c.name, &idx2));
+	T(idx2 == idx, "index by name %d, was %d", idx2, idx);
+	T_RET(ENOENT, jail_lookup(a->jjid, JAIL_DYING));
+	close(rs);
+	return (0);
+}
+
+ID1_TC(id1_lifetime,
+    "ID-14b: a jail-minted descriptor keeps its removed jail dying with "
+    "the loaned interface; its last close brings the interface home");
+ATF_TC_BODY(id1_lifetime, tc)
+{
+	struct id1_arg a;
+
+	id1_setup(&a, true);
+	ifd_run(a.ojid, c14_body, &a);
+	log_report();
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -1329,5 +1741,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, id1_errno_order);
 	ATF_TP_ADD_TC(tp, id1_stack_rule);
 	ATF_TP_ADD_TC(tp, id1_global_and_addr);
+	ATF_TP_ADD_TC(tp, id1_minter_cred_every_route);
+	ATF_TP_ADD_TC(tp, id1_lifetime);
 	return (atf_no_error());
 }
