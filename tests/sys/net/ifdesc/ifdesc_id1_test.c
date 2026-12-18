@@ -177,18 +177,6 @@ d_setmtu(int fd, int mtu)
 }
 
 static int
-d_getflags(int fd, int *flagsp)
-{
-	struct ifreq ifr;
-
-	memset(&ifr, 0, sizeof(ifr));
-	if (ioctl(fd, SIOCGIFFLAGS, &ifr) == -1)
-		return (errno);
-	*flagsp = (ifr.ifr_flags & 0xffff) | (ifr.ifr_flagshigh << 16);
-	return (0);
-}
-
-static int
 d_setflags(int fd, int flags)
 {
 	struct ifreq ifr;
