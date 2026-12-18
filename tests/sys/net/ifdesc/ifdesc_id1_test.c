@@ -98,12 +98,24 @@ t_fail(int line, const char *fmt, ...)
 		t_fail(__LINE__, __VA_ARGS__);				\
 } while (0)
 
-/* call returns -1/errno on failure; expect an errno (0: success). */
-#define	T_ERR(expect, call) do {					\
-	int _e = IFD_ERR(call);						\
-	T(_e == (expect), "%s: %d (%s), expected %d (%s)", #call,	\
-	    _e, strerror(_e), (expect), strerror(expect));		\
+/* Check an errno (0: success) against the expected one. */
+#define	T_CHECK_ERRNO(got, expect, call) do {				\
+	int _g = (got), _x = (expect);					\
+	char _gs[64], _xs[64];						\
+									\
+	if (_g != _x) {							\
+		strerror_r(_g, _gs, sizeof(_gs));			\
+		strerror_r(_x, _xs, sizeof(_xs));			\
+		t_fail(__LINE__, "%s: %d (%s), expected %d (%s)",	\
+		    call, _g, _gs, _x, _xs);				\
+	}								\
 } while (0)
+
+/* A system call: -1 and errno on failure.  expect: an errno, 0 success. */
+#define	T_ERR(expect, call)	T_CHECK_ERRNO(IFD_ERR(call), expect, #call)
+
+/* A helper that returns the errno itself (0: success). */
+#define	T_RET(expect, call)	T_CHECK_ERRNO((call), expect, #call)
 
 /* Parent: report the children's failures. */
 static void
@@ -384,7 +396,7 @@ c1_body(void *arg __unused)
 		return (0);
 	fd2 = ifnet_open(NULL, idx, IFNR_INFO, 0);
 	T(fd2 >= 0, "ifnet_open(index %d): %s", idx, strerror(errno));
-	T_ERR(0, d_info(fd2, &ii));
+	T_RET(0, d_info(fd2, &ii));
 	T(strcmp(ii.ifni_name, a) == 0 && (int)ii.ifni_index == idx &&
 	    ii.ifni_rights == IFNR_INFO && ii.ifni_flags == 0,
 	    "IFNIOC_INFO: %s %u %#jx %#x", ii.ifni_name, ii.ifni_index,
@@ -434,16 +446,16 @@ c1_body(void *arg __unused)
 			close(fdx[k]);
 
 	/* The present rights act on the interface (read back by name). */
-	T_ERR(0, d_setmtu(fd, IFD_MTU));
-	T_ERR(0, ifd_getmtu(s, a, &mtu));
+	T_RET(0, d_setmtu(fd, IFD_MTU));
+	T_RET(0, ifd_getmtu(s, a, &mtu));
 	T(mtu == IFD_MTU, "MTU by name %d", mtu);
-	T_ERR(0, d_setflags(fd, IFF_UP));
-	T_ERR(0, ifd_getflags(s, a, &flags));
+	T_RET(0, d_setflags(fd, IFF_UP));
+	T_RET(0, ifd_getflags(s, a, &flags));
 	T((flags & IFF_UP) != 0, "flags by name %#x", flags);
-	T_ERR(0, inet_add(fd, NULL, "192.0.2.1"));
-	T_ERR(0, inet_get(s, a, got, sizeof(got)));
+	T_RET(0, inet_add(fd, NULL, "192.0.2.1"));
+	T_RET(0, inet_get(s, a, got, sizeof(got)));
 	T(strcmp(got, "192.0.2.1") == 0, "address by name %s", got);
-	T_ERR(0, inet_get(fd, NULL, got, sizeof(got)));
+	T_RET(0, inet_get(fd, NULL, got, sizeof(got)));
 	T(strcmp(got, "192.0.2.1") == 0, "address by descriptor %s", got);
 	memset(&ifr, 0, sizeof(ifr));
 	ifr.ifr_buffer.buffer = __DECONST(char *, "ifd-id1");
@@ -519,10 +531,10 @@ c2_body(void *arg)
 
 	/* A rename: the descriptor follows. */
 	snprintf(nn, sizeof(nn), "ifd1r%d", (int)getpid() % 100000);
-	T_ERR(0, ifd_rename(s, ea, nn));
-	T_ERR(0, d_info(fa, &ii));
+	T_RET(0, ifd_rename(s, ea, nn));
+	T_RET(0, d_info(fa, &ii));
 	T(strcmp(ii.ifni_name, nn) == 0, "renamed: info name %s", ii.ifni_name);
-	T_ERR(0, d_getmtu(fa, &mtu));
+	T_RET(0, d_getmtu(fa, &mtu));
 
 	/* kinfo: type, current name, index, the minter's jail. */
 	kif = kinfo_getfile(getpid(), &cnt);
@@ -540,7 +552,7 @@ c2_body(void *arg)
 	free(kif);
 
 	/* A move is not a hang-up; the moved half is ENXIO here. */
-	T_ERR(0, ifd_vmove(s, SIOCSIFVNET, eb, a->jjid, NULL, 0));
+	T_RET(0, ifd_vmove(s, SIOCSIFVNET, eb, a->jjid, NULL, 0));
 	pfd[0].fd = fa;
 	pfd[0].events = POLLIN;
 	pfd[1].fd = fb;
@@ -548,10 +560,10 @@ c2_body(void *arg)
 	T(poll(pfd, 2, 0) == 0, "poll after a move: %#x %#x", pfd[0].revents,
 	    pfd[1].revents);
 	T(kevent(kq, NULL, 0, out, 2, &zero) == 0, "kevent after a move");
-	T_ERR(ENXIO, d_getmtu(fb, &mtu));
+	T_RET(ENXIO, d_getmtu(fb, &mtu));
 
 	/* Destroy (both halves, b in J): hang-up on both, ENXIO for good. */
-	T_ERR(0, ifd_destroy(s, nn));
+	T_RET(0, ifd_destroy(s, nn));
 	T(poll(pfd, 2, INFTIM) == 2 && (pfd[0].revents & POLLHUP) != 0 &&
 	    (pfd[1].revents & POLLHUP) != 0, "poll after destroy: %#x %#x",
 	    pfd[0].revents, pfd[1].revents);
@@ -566,9 +578,9 @@ c2_body(void *arg)
 			eof++;
 		}
 	}
-	T_ERR(ENXIO, d_getmtu(fa, &mtu));
-	T_ERR(ENXIO, d_info(fa, &ii));
-	T_ERR(0, d_limit(fa, IFNR_INFO));
+	T_RET(ENXIO, d_getmtu(fa, &mtu));
+	T_RET(ENXIO, d_info(fa, &ii));
+	T_RET(0, d_limit(fa, IFNR_INFO));
 	kif = kinfo_getfile(getpid(), &cnt);
 	for (i = 0, kf = NULL; kif != NULL && i < cnt; i++)
 		if (kif[i].kf_fd == fa)
@@ -614,22 +626,22 @@ c3_user(void *arg)
 	if ((error = ifd_drop_root()) != 0)
 		return (101);
 	/* Held, not minted: the minter's privilege acts. */
-	T_ERR(0, d_setmtu(c->fd, IFD_MTU));
-	T_ERR(EPERM, ifd_setmtu(s, c->name, 1300));
+	T_RET(0, d_setmtu(c->fd, IFD_MTU));
+	T_RET(EPERM, ifd_setmtu(s, c->name, 1300));
 	/* A non-root mint: only the rights that need no privilege. */
 	T_ERR(EPERM, ifnet_open(c->name, 0, IFNR_INFO | IFNR_FLAGS, 0));
 	T_ERR(EPERM, ifnet_open(c->name, 0, IFNR_DERIVE | IFNR_MTU, 0));
 	fd = ifnet_open(c->name, 0, IFNR_INFO | IFNR_DERIVE, 0);
 	T(fd >= 0, "non-root IFNR_INFO mint: %s", strerror(errno));
 	if (fd >= 0) {
-		T_ERR(ENOTCAPABLE, d_setmtu(fd, 1300));
+		T_RET(ENOTCAPABLE, d_setmtu(fd, 1300));
 		close(fd);
 	}
 	/* Capability mode: the held rights still work; minting does not. */
 	if (cap_enter() != 0)
 		return (102);
-	T_ERR(0, d_setflags(c->fd, IFF_UP));
-	T_ERR(0, d_setmtu(c->fd, 1300));
+	T_RET(0, d_setflags(c->fd, IFF_UP));
+	T_RET(0, d_setmtu(c->fd, 1300));
 	T_ERR(ECAPMODE, ifnet_open(c->name, 0, IFNR_INFO, 0));
 	return (0);
 }
@@ -649,9 +661,9 @@ c3_body(void *arg __unused)
 	if (c.fd < 0)
 		return (0);
 	t_sub(0, c3_user, &c);
-	T_ERR(0, ifd_getmtu(s, c.name, &mtu));
+	T_RET(0, ifd_getmtu(s, c.name, &mtu));
 	T(mtu == 1300, "MTU by name %d", mtu);
-	T_ERR(0, ifd_getflags(s, c.name, &flags));
+	T_RET(0, ifd_getflags(s, c.name, &flags));
 	T((flags & IFF_UP) != 0, "flags by name %#x", flags);
 	return (0);
 }
@@ -733,10 +745,10 @@ c4_capmode(void *arg)
 
 	if (cap_enter() != 0)
 		return (100);
-	T_ERR(ECAPMODE, d_raw(c->fd, SIOCGIFGENERIC));
-	T_ERR(ECAPMODE, d_raw(c->fd, SIOCSIFGENERIC));
-	T_ERR(ECAPMODE, d_raw(c->fd, SIOC_UNKNOWN));
-	T_ERR(0, d_getmtu(c->fd, &mtu));
+	T_RET(ECAPMODE, d_raw(c->fd, SIOCGIFGENERIC));
+	T_RET(ECAPMODE, d_raw(c->fd, SIOCSIFGENERIC));
+	T_RET(ECAPMODE, d_raw(c->fd, SIOC_UNKNOWN));
+	T_RET(0, d_getmtu(c->fd, &mtu));
 	return (0);
 }
 
@@ -764,7 +776,7 @@ c4_host(void *arg __unused)
 		t_sub(0, c4_capmode, &c);
 		close(c.fd);
 	}
-	T_ERR(0, ifd_destroy(s, a));
+	T_RET(0, ifd_destroy(s, a));
 	return (0);
 }
 
@@ -793,7 +805,7 @@ c8_capmode(void *arg)
 	d = ifnet_derive(*fdp, IFNR_INFO, 0);
 	T(d >= 0, "derive in capability mode: %s", strerror(errno));
 	if (d >= 0)
-		T_ERR(0, d_getmtu(d, &mtu));
+		T_RET(0, d_getmtu(d, &mtu));
 	return (0);
 }
 
@@ -816,11 +828,11 @@ c8_body(void *arg __unused)
 	T(d1 >= 0, "derive: %s", strerror(errno));
 	if (d1 < 0)
 		return (0);
-	T_ERR(0, d_info(d1, &ii));
+	T_RET(0, d_info(d1, &ii));
 	T(ii.ifni_rights == (IFNR_INFO | IFNR_MTU), "derived rights %#jx",
 	    (uintmax_t)ii.ifni_rights);
-	T_ERR(0, d_setmtu(d1, IFD_MTU));
-	T_ERR(ENOTCAPABLE, d_setflags(d1, IFF_UP));
+	T_RET(0, d_setmtu(d1, IFD_MTU));
+	T_RET(ENOTCAPABLE, d_setflags(d1, IFF_UP));
 
 	/* Only narrower; IFNR_DERIVE needed; flags; type. */
 	T_ERR(ENOTCAPABLE, ifnet_derive(fd, IFNR_ADDR, 0));
@@ -835,16 +847,16 @@ c8_body(void *arg __unused)
 
 	/* IFNIOC_LIMIT narrows the open file, not a derived one. */
 	dup1 = dup(fd);
-	T_ERR(0, d_limit(fd, IFNR_INFO | IFNR_DERIVE));
-	T_ERR(ENOTCAPABLE, d_setmtu(dup1, 1300));
-	T_ERR(0, d_setmtu(d1, 1300));
-	T_ERR(ENOTCAPABLE, d_limit(fd, IFNR_INFO | IFNR_MTU));
+	T_RET(0, d_limit(fd, IFNR_INFO | IFNR_DERIVE));
+	T_RET(ENOTCAPABLE, d_setmtu(dup1, 1300));
+	T_RET(0, d_setmtu(d1, 1300));
+	T_RET(ENOTCAPABLE, d_limit(fd, IFNR_INFO | IFNR_MTU));
 	T_ERR(ENOTCAPABLE, ifnet_derive(fd, IFNR_MTU, 0));
-	T_ERR(0, d_limit(fd, 0));
-	T_ERR(ENOTCAPABLE, d_getmtu(fd, &mtu));
-	T_ERR(ENOTCAPABLE, d_info(fd, &ii));
+	T_RET(0, d_limit(fd, 0));
+	T_RET(ENOTCAPABLE, d_getmtu(fd, &mtu));
+	T_RET(ENOTCAPABLE, d_info(fd, &ii));
 	T_ERR(ENOTCAPABLE, ifnet_derive(fd, 0, 0));
-	T_ERR(0, ifd_getmtu(s, a, &mtu));
+	T_RET(0, ifd_getmtu(s, a, &mtu));
 	T(mtu == 1300, "MTU by name %d", mtu);
 	return (0);
 }
@@ -890,15 +902,15 @@ c8b_other(void *arg)
 	if (ifd_drop_root() != 0)
 		return (100);
 	s = socket(AF_INET, SOCK_DGRAM, 0);
-	T_ERR(ENXIO, ifd_getmtu(s, c->name, &mtu));
+	T_RET(ENXIO, ifd_getmtu(s, c->name, &mtu));
 	d = ifnet_derive(c->fd, IFNR_INFO | IFNR_MTU, 0);
 	T(d >= 0, "derive in J as nobody: %s", strerror(errno));
 	if (d < 0)
 		return (0);
-	T_ERR(0, d_info(d, &ii));
+	T_RET(0, d_info(d, &ii));
 	T(strcmp(ii.ifni_name, c->name) == 0, "derived names %s",
 	    ii.ifni_name);
-	T_ERR(0, d_setmtu(d, 1280));
+	T_RET(0, d_setmtu(d, 1280));
 	return (0);
 }
 
@@ -961,8 +973,8 @@ c8b_body(void *arg)
 	    cap_rights_contains(&got, &r), "derived Capsicum rights differ");
 	n = cap_ioctls_get(d, ioc, nitems(ioc));
 	T(n == 2, "derived ioctl limit: %zd", n);
-	T_ERR(ENOTCAPABLE, d_setmtu(d, 1300));
-	T_ERR(0, d_getmtu(d, &mtu));
+	T_RET(ENOTCAPABLE, d_setmtu(d, 1300));
+	T_RET(0, d_getmtu(d, &mtu));
 	close(d);
 	close(src);
 
@@ -1000,7 +1012,7 @@ c8b_body(void *arg)
 	c.fd = ifnet_open(c.name, 0, B_RIGHTS, 0);
 	c.jjid = ia->jjid;
 	t_sub(ia->jjid, c8b_other, &c);
-	T_ERR(0, ifd_getmtu(s, c.name, &mtu));
+	T_RET(0, ifd_getmtu(s, c.name, &mtu));
 	T(mtu == 1280, "MTU by name in O %d", mtu);
 	close(c.fd);
 	return (0);
@@ -1052,22 +1064,22 @@ c9_body(void *arg)
 	/* 1 before 2: a request outside cap_ioctls_limit is ENOTCAPABLE. */
 	ioc[0] = SIOCGIFMTU;
 	T_ERR(0, cap_ioctls_limit(fl, ioc, 1));
-	T_ERR(ENOTCAPABLE, d_raw(fl, SIOC_UNKNOWN));
-	T_ERR(ENOTTY, d_raw(fd, SIOC_UNKNOWN));
+	T_RET(ENOTCAPABLE, d_raw(fl, SIOC_UNKNOWN));
+	T_RET(ENOTTY, d_raw(fd, SIOC_UNKNOWN));
 	/* 2 before 3: a stack-wide request naming an interface: ENOTTY. */
 	ifd_ifreq(&ifr, eb);
 	T_ERR(ENOTTY, ioctl(fd, SIOCIFDESTROY, &ifr));
 	/* 2 before 3: a missing right with a name: ENOTCAPABLE. */
-	T_ERR(ENOTCAPABLE, named_setmtu(fi, eb, IFD_MTU));
+	T_RET(ENOTCAPABLE, named_setmtu(fi, eb, IFD_MTU));
 	/* 3 before 4: away, with a name: EINVAL. */
-	T_ERR(0, ifd_vmove(s, SIOCSIFVNET, eb, a->jjid, NULL, 0));
-	T_ERR(EINVAL, named_setmtu(fd, eb, IFD_MTU));
+	T_RET(0, ifd_vmove(s, SIOCSIFVNET, eb, a->jjid, NULL, 0));
+	T_RET(EINVAL, named_setmtu(fd, eb, IFD_MTU));
 	/* 4 before 5: away, a request the handler refuses: ENXIO. */
-	T_ERR(ENXIO, named_setmtu(fd, "", 0));
+	T_RET(ENXIO, named_setmtu(fd, "", 0));
 	/* Back: the handler's own errno. */
-	T_ERR(0, ifd_vmove(s, SIOCSIFRVNET, eb, a->jjid, NULL, 0));
-	T_ERR(EINVAL, named_setmtu(fd, "", 0));
-	T_ERR(0, named_setmtu(fd, "", IFD_MTU));
+	T_RET(0, ifd_vmove(s, SIOCSIFRVNET, eb, a->jjid, NULL, 0));
+	T_RET(EINVAL, named_setmtu(fd, "", 0));
+	T_RET(0, named_setmtu(fd, "", IFD_MTU));
 	return (0);
 }
 
@@ -1114,7 +1126,7 @@ c12_read(void *arg)
 	int s;
 
 	s = socket(AF_INET, SOCK_DGRAM, 0);
-	T_ERR(0, ifd_getmtu(s, c->name, &L->val));
+	T_RET(0, ifd_getmtu(s, c->name, &L->val));
 	return (0);
 }
 
@@ -1156,23 +1168,23 @@ c12_body(void *arg)
 	if (fd < 0)
 		return (0);
 	/* Held in O, minted in J: it works in J's stack. */
-	T_ERR(0, d_getmtu(fd, &mtu));
-	T_ERR(ENXIO, ifd_getmtu(s, c.name, &mtu));
+	T_RET(0, d_getmtu(fd, &mtu));
+	T_RET(ENXIO, ifd_getmtu(s, c.name, &mtu));
 
 	/* O reclaims the half: ENXIO for every right. */
-	T_ERR(0, ifd_vmove(s, SIOCSIFRVNET, c.name, a->jjid, NULL, 0));
+	T_RET(0, ifd_vmove(s, SIOCSIFRVNET, c.name, a->jjid, NULL, 0));
 	for (n = 0; n < nitems(away); n++) {
 		err = d_raw(fd, away[n].cmd);
 		T(err == ENXIO, "%s while away: %d (%s)", away[n].name, err,
 		    strerror(err));
 	}
-	T_ERR(0, ifd_setmtu(s, c.name, 1300));
+	T_RET(0, ifd_setmtu(s, c.name, 1300));
 
 	/* Loaned back: it works again. */
-	T_ERR(0, ifd_vmove(s, SIOCSIFVNET, c.name, a->jjid, NULL, 0));
-	T_ERR(0, d_getmtu(fd, &mtu));
+	T_RET(0, ifd_vmove(s, SIOCSIFVNET, c.name, a->jjid, NULL, 0));
+	T_RET(0, d_getmtu(fd, &mtu));
 	T(mtu == 1300, "MTU through the descriptor %d", mtu);
-	T_ERR(0, d_setmtu(fd, 1280));
+	T_RET(0, d_setmtu(fd, 1280));
 	L->val = 0;
 	t_sub(a->jjid, c12_read, &c);
 	T(L->val == 1280, "MTU by name in J %d", L->val);
@@ -1225,7 +1237,7 @@ c16_host(void *arg __unused)
 	if (fd >= 0)
 		close(fd);
 	T(if_nametoindex(a) != 0, "the stack-wide requests touched %s", a);
-	T_ERR(0, ifd_destroy(s, a));
+	T_RET(0, ifd_destroy(s, a));
 	return (0);
 }
 
@@ -1243,8 +1255,8 @@ c16_user(void *arg)
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (ifd_drop_root() != 0)
 		return (100);
-	T_ERR(EPERM, inet_add(s, L->name[0], "198.51.100.2"));
-	T_ERR(0, inet_add(c->fd, NULL, "198.51.100.1"));
+	T_RET(EPERM, inet_add(s, L->name[0], "198.51.100.2"));
+	T_RET(0, inet_add(c->fd, NULL, "198.51.100.1"));
 	memset(&ifra6, 0, sizeof(ifra6));
 	ifra6.ifra_addr.sin6_len = sizeof(ifra6.ifra_addr);
 	ifra6.ifra_addr.sin6_family = AF_INET6;
@@ -1273,20 +1285,20 @@ c16_jail(void *arg __unused)
 	if (fd < 0)
 		return (101);
 	/* An unknown request without IFNR_DRIVER does not exist. */
-	T_ERR(ENOTTY, d_raw(fd, SIOC_UNKNOWN));
+	T_RET(ENOTTY, d_raw(fd, SIOC_UNKNOWN));
 	close(fd);
 
 	/* Addresses for a non-root holder, through the minter's credential. */
-	T_ERR(0, ifd_getflags(s, a, &flags));
+	T_RET(0, ifd_getflags(s, a, &flags));
 	T((flags & IFF_UP) == 0, "epair up before the address: %#x", flags);
 	c.fd = ifnet_open(a, 0, IFNR_INFO | IFNR_ADDR, 0);
 	if (c.fd < 0)
 		return (102);
 	t_sub(0, c16_user, &c);
-	T_ERR(0, inet_get(s, a, got, sizeof(got)));
+	T_RET(0, inet_get(s, a, got, sizeof(got)));
 	T(strcmp(got, "198.51.100.1") == 0, "address by name %s", got);
 	/* The address brought the interface up, as by name. */
-	T_ERR(0, ifd_getflags(s, a, &flags));
+	T_RET(0, ifd_getflags(s, a, &flags));
 	T((flags & IFF_UP) != 0, "flags after the address %#x", flags);
 	close(c.fd);
 	return (0);
