@@ -28,6 +28,15 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
 20261217:
+	Network interface descriptors (ifnet(2)): new system calls
+	ifnet_open(2) (1036) and ifnet_derive(2) (1039), descriptor type
+	DTYPE_IFNET (139), KF_TYPE_IFNET (135) with a kf_ifnet member of
+	struct kinfo_file, and the header <net/if_desc.h>.  struct ifnet
+	gains if_descs: rebuild network drivers and other modules that use
+	its layout with the kernel, and world for procstat(1), fstat(1) and
+	libprocstat.
+
+20261217:
 	jail_socket(2) adds CAP_JAIL_SOCKET at the former CAP_UNUSED1_46
 	and widens CAP_ALL1.  Rebuild world with the kernel; programs that
 	statically link the old Capsicum rights implementation must also be

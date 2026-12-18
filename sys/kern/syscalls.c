@@ -1041,9 +1041,9 @@ const char *syscallnames[] = {
 	"cap_cloexec_get",			/* 1033 = cap_cloexec_get */
 	"cap_clofork_get",			/* 1034 = cap_clofork_get */
 	"mount_anon",			/* 1035 = mount_anon */
-	"#1036",			/* 1036 = reserved for local use */
+	"ifnet_open",			/* 1036 = ifnet_open */
 	"#1037",			/* 1037 = reserved for local use */
 	"jail_socket",			/* 1038 = jail_socket */
-	"#1039",			/* 1039 = reserved for local use */
+	"ifnet_derive",			/* 1039 = ifnet_derive */
 	"rdom_join",			/* 1040 = rdom_join */
 };

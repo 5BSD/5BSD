@@ -1084,9 +1084,9 @@ struct sysent sysent[] = {
 	{ .sy_narg = AS(cap_cloexec_get_args), .sy_call = (sy_call_t *)sys_cap_cloexec_get, .sy_auevent = AUE_CAP_CLOEXEC_GET, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1033 = cap_cloexec_get */
 	{ .sy_narg = AS(cap_clofork_get_args), .sy_call = (sy_call_t *)sys_cap_clofork_get, .sy_auevent = AUE_CAP_CLOFORK_GET, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1034 = cap_clofork_get */
 	{ .sy_narg = AS(mount_anon_args), .sy_call = (sy_call_t *)sys_mount_anon, .sy_auevent = AUE_MOUNT_ANON, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1035 = mount_anon */
-	{ .sy_narg = 0, .sy_call = (sy_call_t *)nosys, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_ABSENT },	/* 1036 = reserved for local use */
+	{ .sy_narg = AS(ifnet_open_args), .sy_call = (sy_call_t *)sys_ifnet_open, .sy_auevent = AUE_IFNET_OPEN, .sy_flags = 0, .sy_thrcnt = SY_THR_STATIC },	/* 1036 = ifnet_open */
 	{ .sy_narg = 0, .sy_call = (sy_call_t *)nosys, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_ABSENT },	/* 1037 = reserved for local use */
 	{ .sy_narg = AS(jail_socket_args), .sy_call = (sy_call_t *)sys_jail_socket, .sy_auevent = AUE_JAIL_SOCKET, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1038 = jail_socket */
-	{ .sy_narg = 0, .sy_call = (sy_call_t *)nosys, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_ABSENT },	/* 1039 = reserved for local use */
+	{ .sy_narg = AS(ifnet_derive_args), .sy_call = (sy_call_t *)sys_ifnet_derive, .sy_auevent = AUE_IFNET_DERIVE, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1039 = ifnet_derive */
 	{ .sy_narg = AS(rdom_join_args), .sy_call = (sy_call_t *)sys_rdom_join, .sy_auevent = AUE_RDOM_JOIN, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1040 = rdom_join */
 };

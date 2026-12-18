@@ -288,6 +288,7 @@ struct user {
 #define	KF_TYPE_LAUNCHGRANT	132
 #define	KF_TYPE_CHANNEL		133
 #define	KF_TYPE_RDOM		134
+#define	KF_TYPE_IFNET		135
 #define	KF_TYPE_UNKNOWN	255
 
 #define	KF_VTYPE_VNON	0
@@ -339,6 +340,9 @@ struct user {
 #define	KF_FLAG_CLOFORK_LOCKED	0x00800000
 /* An anonymous mount's anchor (mount_anon(2)): its close unmounts. */
 #define	KF_FLAG_ANON_ANCHOR	0x01000000
+
+/* kf_ifnet_flags: the interface was destroyed (ifnet(2)). */
+#define	KF_IFNET_HUP		0x00000001
 
 /*
  * Old format.  Has variable hidden padding due to alignment.
@@ -540,6 +544,14 @@ struct kinfo_file {
 				uint32_t	kf_chan_pending;
 				uint32_t	kf_chan_pad;
 			} kf_channel;
+			struct {
+				/* 5BSD: name in kf_path (ifnet(2)). */
+				uint64_t	kf_ifnet_rights;
+				uint32_t	kf_ifnet_index;
+				uint32_t	kf_ifnet_gen;
+				int32_t		kf_ifnet_jid;	/* minter's */
+				uint32_t	kf_ifnet_flags;	/* KF_IFNET_* */
+			} kf_ifnet;
 			struct {
 				uint32_t	kf_ntsync_type;
 				uint64_t	kf_ntsync_dev;

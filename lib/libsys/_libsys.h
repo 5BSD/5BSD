@@ -519,7 +519,9 @@ typedef int (__sys_cap_xfer_get_t)(int, int *);
 typedef int (__sys_cap_cloexec_get_t)(int, int *);
 typedef int (__sys_cap_clofork_get_t)(int, int *);
 typedef int (__sys_mount_anon_t)(const char *, struct iovec *, u_int, int, int);
+typedef int (__sys_ifnet_open_t)(const char *, u_int, uint64_t, int);
 typedef int (__sys_jail_socket_t)(int, int, int, int);
+typedef int (__sys_ifnet_derive_t)(int, uint64_t, int);
 typedef int (__sys_rdom_join_t)(int);
 
 _Noreturn void __sys__exit(int rval);
@@ -970,7 +972,9 @@ int __sys_cap_xfer_get(int fd, int * statep);
 int __sys_cap_cloexec_get(int fd, int * statep);
 int __sys_cap_clofork_get(int fd, int * statep);
 int __sys_mount_anon(const char * fstype, struct iovec * iovp, u_int iovcnt, int lowerfd, int flags);
+int __sys_ifnet_open(const char * name, u_int index, uint64_t rights, int flags);
 int __sys_jail_socket(int jfd, int domain, int type, int protocol);
+int __sys_ifnet_derive(int fd, uint64_t rights, int flags);
 int __sys_rdom_join(int fd);
 __END_DECLS
 

@@ -3883,6 +3883,16 @@ systrace_args(int sysnum, void *params, uint64_t *uarg, int *n_args)
 		*n_args = 5;
 		break;
 	}
+	/* ifnet_open */
+	case 1036: {
+		struct ifnet_open_args *p = params;
+		uarg[a++] = (intptr_t)p->name; /* const char * */
+		uarg[a++] = p->index; /* u_int */
+		uarg[a++] = p->rights; /* uint64_t */
+		iarg[a++] = p->flags; /* int */
+		*n_args = 4;
+		break;
+	}
 	/* jail_socket */
 	case 1038: {
 		struct jail_socket_args *p = params;
@@ -3891,6 +3901,15 @@ systrace_args(int sysnum, void *params, uint64_t *uarg, int *n_args)
 		iarg[a++] = p->type; /* int */
 		iarg[a++] = p->protocol; /* int */
 		*n_args = 4;
+		break;
+	}
+	/* ifnet_derive */
+	case 1039: {
+		struct ifnet_derive_args *p = params;
+		iarg[a++] = p->fd; /* int */
+		uarg[a++] = p->rights; /* uint64_t */
+		iarg[a++] = p->flags; /* int */
+		*n_args = 3;
 		break;
 	}
 	/* rdom_join */
@@ -10420,6 +10439,25 @@ systrace_entry_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 			break;
 		};
 		break;
+	/* ifnet_open */
+	case 1036:
+		switch (ndx) {
+		case 0:
+			p = "userland const char *";
+			break;
+		case 1:
+			p = "u_int";
+			break;
+		case 2:
+			p = "uint64_t";
+			break;
+		case 3:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
 	/* jail_socket */
 	case 1038:
 		switch (ndx) {
@@ -10433,6 +10471,22 @@ systrace_entry_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 			p = "int";
 			break;
 		case 3:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* ifnet_derive */
+	case 1039:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "uint64_t";
+			break;
+		case 2:
 			p = "int";
 			break;
 		default:
@@ -12669,8 +12723,18 @@ systrace_return_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 		if (ndx == 0 || ndx == 1)
 			p = "int";
 		break;
+	/* ifnet_open */
+	case 1036:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
 	/* jail_socket */
 	case 1038:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* ifnet_derive */
+	case 1039:
 		if (ndx == 0 || ndx == 1)
 			p = "int";
 		break;
