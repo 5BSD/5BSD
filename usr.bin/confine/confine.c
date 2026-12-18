@@ -394,6 +394,7 @@ cf_master_put(const char *buf, size_t len, bool intr)
 	 */
 	if (intr && tcgetattr(rl.master, &t) == 0 &&
 	    (t.c_lflag & ISIG) != 0 && (t.c_lflag & NOFLSH) == 0 &&
+	    (cc_t)buf[len - 1] != _POSIX_VDISABLE &&	/* review 4, L7 */
 	    ((cc_t)buf[len - 1] == t.c_cc[VINTR] ||
 	    (cc_t)buf[len - 1] == t.c_cc[VQUIT])) {
 		/*
@@ -628,8 +629,10 @@ cf_relay(int master, const char *sid)
 			}
 			/* Up to and including the next interrupt key. */
 			for (j = i; j < n; j++)
-				if (rl.raw && (buf[j] == rl.saved.c_cc[VINTR] ||
-				    buf[j] == rl.saved.c_cc[VQUIT]))
+				if (rl.raw &&
+				    (cc_t)buf[j] != _POSIX_VDISABLE &&
+				    ((cc_t)buf[j] == rl.saved.c_cc[VINTR] ||
+				    (cc_t)buf[j] == rl.saved.c_cc[VQUIT]))
 					break;
 			intr = j < n;
 			if (intr)
