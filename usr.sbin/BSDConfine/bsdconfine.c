@@ -1005,11 +1005,17 @@ cf_reject(void *ctx, struct fidl_bsd_connection *conn __unused,
 		cf_reply_reject(&w, error);
 		return;
 	}
-	s->s_rejpd = pd;
-	s->s_reject = w;
 	EV_SET(&kev, pd, EVFILT_PROCDESC, EV_ADD, NOTE_EXIT, 0,
 	    (void *)(uintptr_t)CF_EV_REJECT);
-	(void)kevent(cf_kq, &kev, 1, NULL, 0, NULL);
+	if (kevent(cf_kq, &kev, 1, NULL, 0, NULL) != 0) {
+		/* Its exit could not be watched: not started (review 2, L6). */
+		error = errno;
+		(void)close(pd);
+		cf_reply_reject(&w, error);
+		return;
+	}
+	s->s_rejpd = pd;
+	s->s_reject = w;
 }
 
 /* A reject's child ended: its exit status is the errno. */
