@@ -173,7 +173,9 @@ ValidateDescriptor(int fd, uint32_t type, uint32_t rights)
 				return EFTYPE;
 			break;
 		}
-		if (errno != EINVAL)
+		// Not a channel(4) descriptor, or one without CAP_FSTAT,
+		// which cannot say: a mac_capability instance answers GETINFO.
+		if (errno != EINVAL && errno != ENOTCAPABLE)
 			return errno;
 		mac_capability_info_args info {};
 		if (ioctl(fd, MAC_CAPABILITY_GETINFO, &info) != 0)
