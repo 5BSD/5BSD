@@ -208,8 +208,9 @@ and
 show
 .Ql \&.
 where the host shows the device or source;
-of host mounts stacked at one name only the topmost is mirrored, as only
-it is visible on the host.
+of host mounts stacked at one name, the one visible when the session first
+reaches the name is mirrored, and a mount the host stacks there later is
+not: lookups into it fail and the session keeps showing the mount below.
 .Sh SEE ALSO
 .Xr confine 1 ,
 .Xr jail 2 ,

@@ -71,8 +71,12 @@ static const char *const cf_mirror_opts[] = { "ro", "nounixbypass",
 /*
  * A lazy mirror never covers a mount root (review 3, H1): not R's own root,
  * which a name resolving to "/" in the mounter's chroot would reach, nor
- * another mirror's.  Of host mounts stacked at one name only the topmost
- * is mirrored (cf_mirror_ensure), so nothing legitimate is refused.
+ * another mirror's.  Of host mounts stacked at one name, the one a walk
+ * meets when the session first reaches the name is mirrored
+ * (cf_mirror_ensure).  One case is refused (review 4, L1): a mount the host
+ * stacks later over a mount this session has already mirrored gets EBUSY,
+ * lookups into it fail and the session keeps showing the lower one; that
+ * fails closed (an error, never another file system's content).
  */
 static const char *const cf_lazy_opts[] = { "ro", "nounixbypass",
     "privlocks", "nocover", NULL };
@@ -742,13 +746,42 @@ cf_mirrored(struct cf_mirrors *ms, const fsid_t *fsid)
  * unmirrored mount on the way to it, shortest name first.  ENOENT for a
  * mount the session may not see.
  */
+/*
+ * The mount whose root a no-link walk of the first len bytes of name
+ * reaches, by fsid among those recorded at that name; -1 for none (the
+ * name is stale for all of them, or a link is on the way).
+ */
+static int
+cf_mount_at(struct cf_mirrors *ms, const struct statfs *mnts, int n,
+    const char *name, size_t len)
+{
+	char path[MNAMELEN];
+	struct statfs sf;
+	int fd, j, at;
+
+	if (len >= sizeof(path))
+		return (-1);
+	memcpy(path, name, len);
+	path[len] = '\0';
+	if ((fd = cf_walk_nofollow(ms->ms_rootfd, path + 1)) < 0)
+		return (-1);
+	at = -1;
+	if (fstatfs(fd, &sf) == 0)
+		for (j = 0; j < n; j++)
+			if (strcmp(mnts[j].f_mntonname, path) == 0 &&
+			    cf_fsid_eq(&mnts[j].f_fsid, &sf.f_fsid))
+				at = j;
+	(void)close(fd);
+	return (at);
+}
+
 int
 cf_mirror_ensure(void *arg, dev_t dev)
 {
 	struct cf_mirrors *ms = arg;
 	struct statfs *mnts, *m;
 	size_t len, tl;
-	int i, j, n, error, target, top;
+	int i, n, error, target, top;
 
 	pthread_mutex_lock(&ms->ms_mtx);
 	error = ENOENT;
@@ -771,6 +804,7 @@ cf_mirror_ensure(void *arg, dev_t dev)
 	target = -1;
 	for (i = 0; i < n; i++) {
 		struct stat st;
+		struct statfs tsf;
 		int fd;
 
 		if (strcmp(mnts[i].f_mntonname, "/") == 0)
@@ -778,8 +812,11 @@ cf_mirror_ensure(void *arg, dev_t dev)
 		fd = cf_walk_nofollow(ms->ms_rootfd, mnts[i].f_mntonname + 1);
 		if (fd < 0)
 			continue;
-		if (fstat(fd, &st) == 0 && st.st_dev == dev)
-			target = i;	/* the topmost of that device */
+		/* That device's mount, and the entry the walk reached (L2). */
+		if (fstat(fd, &st) == 0 && st.st_dev == dev &&
+		    fstatfs(fd, &tsf) == 0 &&
+		    cf_fsid_eq(&tsf.f_fsid, &mnts[i].f_fsid))
+			target = i;
 		(void)close(fd);
 	}
 	if (target < 0)
@@ -788,21 +825,20 @@ cf_mirror_ensure(void *arg, dev_t dev)
 		goto out;
 	tl = strlen(mnts[target].f_mntonname);
 	/*
-	 * Parents first: for each name that is a prefix of the target's,
-	 * the topmost mount at that name (the last in the mount list), which
-	 * is what a walk of that name meets; mounts it covers are never
-	 * mirrored (nocover would refuse them, and they are not visible).
+	 * Parents first: for each name that is a prefix of the target's, the
+	 * mount a walk of that name meets now, without a link (review 4, L2:
+	 * mount-list order is mount order, not visibility, and a renamed
+	 * directory can leave a later mount with a stale name): the target
+	 * itself at its own length, which its walk verified; for a parent,
+	 * the mount whose fsid the walk of the parent's name reaches.  Mounts
+	 * that one covers, and stale names, are never mirrored.
 	 */
 	for (len = 2; len <= tl; len++) {
 		if (mnts[target].f_mntonname[len] != '\0' &&
 		    mnts[target].f_mntonname[len] != '/')
 			continue;
-		top = -1;
-		for (j = 0; j < n; j++)
-			if (strlen(mnts[j].f_mntonname) == len &&
-			    strncmp(mnts[j].f_mntonname,
-			    mnts[target].f_mntonname, len) == 0)
-				top = j;
+		top = len == tl ? target : cf_mount_at(ms, mnts, n,
+		    mnts[target].f_mntonname, len);
 		if (top < 0 || cf_mirrored(ms, &mnts[top].f_fsid))
 			continue;
 		if (cf_excluded(ms, &mnts[top]))
