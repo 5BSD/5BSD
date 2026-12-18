@@ -272,6 +272,20 @@ cf_sess_abort(struct cf_sess *s, const char *why)
 		    O_NOFOLLOW | O_CLOEXEC);
 
 		if (fd >= 0) {
+			/*
+			 * The controller recorded the session dataset; the
+			 * daemon's record of a live session has none, and
+			 * writing that would lose it, so reject could not
+			 * destroy it (review 4, L6).
+			 */
+			if (s->s_dataset[0] == '\0') {
+				uid_t u;
+				char st[64], cmd[1024];
+
+				(void)cf_header_read(fd, &u, st, sizeof(st),
+				    cmd, sizeof(cmd), s->s_dataset,
+				    sizeof(s->s_dataset));
+			}
 			(void)cf_header_write(fd, s->s_sid, s->s_uid,
 			    "aborted", s->s_command, s->s_dataset);
 			(void)close(fd);
