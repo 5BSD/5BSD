@@ -277,7 +277,7 @@ notsender(void)
  * global sequence, new at every fork and exec, so a probe's tells the
  * next ones.
  */
-static struct call race[64];
+static struct call race[65];
 
 static int
 suidrace(const char *exe, int n)
@@ -286,8 +286,8 @@ suidrace(const char *exe, int n)
 	uint64_t g;
 	int origin, pd, hold, i;
 
-	if (n < 1 || n > (int)nitems(race))
-		errx(1, "1 to %d", (int)nitems(race));
+	if (n < 1 || n > (int)nitems(race) - 1)
+		errx(1, "1 to %d", (int)nitems(race) - 1);
 	origin = cap_process(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0, NULL);
 	if (origin < 0)
 		err(1, "ORIGIN_EXPORT");
@@ -298,6 +298,13 @@ suidrace(const char *exe, int n)
 	g = audit_token_to_execgen(probe);
 	close(hold);
 	close(pd);
+	/*
+	 * First an Open the daemon reads its configuration for while the
+	 * test holds that read (a FIFO, which libucl cannot parse: this one
+	 * is refused); the others are read after it, past the exec.
+	 */
+	if (ask_tok2(origin, &self, &race[n], false) != 0)
+		err(1, "Open");
 	for (i = 1; i <= n; i++) {
 		t = self;
 		t.__at_w[1] = g + (uint64_t)i;	/* the exec generation word */

@@ -749,8 +749,10 @@ sender_binding_body()
 	    $HELPER notsender
 	# H1: a non-root caller sends Opens whose tokens name its own next
 	# exec, of a set-user-ID root copy of the helper.  The daemon is held
-	# in its per-request read of confine.ucl (a FIFO for the first Open)
-	# until that exec has happened, so every Open is read after it.
+	# in its per-request read of confine.ucl (a FIFO) by a first Open
+	# until that exec has happened, so every racing Open is read after
+	# it; that first one is refused (libucl cannot parse a FIFO) and
+	# logs no verdict.
 	cp $HELPER /var/tmp/cf2a_suid
 	chown root:wheel /var/tmp/cf2a_suid
 	chmod 4755 /var/tmp/cf2a_suid
