@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 2, 2026
+.Dd December 18, 2026
 .Dt CHAN_SEND 2
 .Os
 .Sh NAME
@@ -113,6 +113,19 @@ before anything is sent, as
 .Xr chan_call 2
 does.
 The token is stored even if the reply has already come.
+Until its reply is received or the request is cancelled, its record takes
+its size of the bound of
+.Fa fd ;
+a request that finds no room there fails with
+.Er EAGAIN
+and sends nothing, with
+.Dv CHAN_WAIT
+too, as
+.Xr chan_call 2
+does: only receives on
+.Fa fd ,
+and cancels, make that room.
+A wait is for room in the peer's queue only.
 .El
 .Pp
 The

@@ -2918,9 +2918,12 @@ chan_send_commit(struct thread *td, struct chan_end *ce,
 	nfds = km->km_nfds;
 	/*
 	 * Every record reserves its size in our own bound from the commit
-	 * (rule 8, N5).  A chan_call(2) that finds our bound full fails at
-	 * once with EAGAIN and sends nothing: only its own end's receives,
-	 * replies and cancels make that room, so it never waits for it.
+	 * (rule 8, N5).  A send that finds our bound full fails at once with
+	 * EAGAIN and sends nothing, a chan_call(2) or a CHAN_ASYNC_CALL
+	 * request alike, CHAN_WAIT or not: only its own end's receives,
+	 * replies and cancels make that room, and the sender may be the only
+	 * thread that receives, so it never waits for it.  A wait is for the
+	 * peer's room only, as on a pipe.
 	 */
 	reserve = cc != NULL ? sizeof(*cc) : 0;
 	discard = NULL;
@@ -2954,7 +2957,7 @@ chan_send_commit(struct thread *td, struct chan_end *ce,
 			FILEDESC_XUNLOCK(fdp);
 		if (gclock)
 			sx_sunlock(&chan_gc_lock);
-		if (!wait || (blocked == ce && cc->cc_td != NULL)) {
+		if (!wait || blocked == ce) {
 			mtx_unlock(&cp->cp_mtx);
 			return (EAGAIN);
 		}

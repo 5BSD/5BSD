@@ -1434,6 +1434,52 @@ ATF_TC_BODY(async_calls_reserve, tc)
 }
 
 /*
+ * Rule 8 / N5 (S3 review 1 M1): a CHAN_ASYNC_CALL request that finds the
+ * caller end's own bound full fails at once with EAGAIN and sends nothing,
+ * with CHAN_WAIT too, as chan_call(2) does: only that end's receives,
+ * replies and cancels make the room, and the sender may be its only
+ * receiver.  CHAN_WAIT waits for the peer's room only.  A past deadline
+ * tells the two apart: a send that would wait fails with ETIMEDOUT.
+ */
+ATF_TC_WITHOUT_HEAD(async_call_never_waits_for_own_bound);
+ATF_TC_BODY(async_call_never_waits_for_own_bound, tc)
+{
+	const struct timespec past = { 0, 0 };
+	struct chan_msg m;
+	char buf[64];
+	uint64_t token;
+	u_int n;
+	int P[2];
+
+	pair(P);
+	set_nonblock(P[0]);
+	/* Fill the reservations; the peer takes each request at once. */
+	token = 0;
+	for (n = 0;; n++) {
+		ATF_REQUIRE(n < recvspace());
+		msg_init(&m, __DECONST(char *, "f"), 1, NULL, 0);
+		if (chan_send(P[0], &m, CHAN_ASYNC_CALL, NULL) != 0)
+			break;
+		token = take_request(P[1], buf, sizeof(buf), NULL);
+	}
+	ATF_REQUIRE_EQ(EAGAIN, errno);
+	ATF_REQUIRE(n > 0);
+	msg_init(&m, __DECONST(char *, "w"), 1, NULL, 0);
+	ATF_CHECK_EQ_MSG(EAGAIN, fails(chan_send(P[0], &m,
+	    CHAN_ASYNC_CALL | CHAN_WAIT, &past)),
+	    "an async request waited for room in its own bound");
+	ATF_CHECK_EQ(0u, queued(P[1]));
+	/* Cancelling one record makes the room; the request goes. */
+	ATF_REQUIRE(chan_ctl(P[0], CHAN_CTL_CANCEL, &token) == 0);
+	msg_init(&m, __DECONST(char *, "w"), 1, NULL, 0);
+	ATF_CHECK_EQ(0, fails(chan_send(P[0], &m,
+	    CHAN_ASYNC_CALL | CHAN_WAIT, &past)));
+	ATF_CHECK_EQ(1u, queued(P[1]));
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
  * 5.3 (N9): only an end accepted as a bootstrap connection may name the
  * credential a pair is charged to (CHAN_IF_BOOTSTRAP; such ends come with
  * the routes of slice S4a, whose channel_inject_test pins the charge
@@ -3432,6 +3478,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, call_timeout_late_reply_discarded);
 	ATF_TP_ADD_TC(tp, call_oversized_reply_resume);
 	ATF_TP_ADD_TC(tp, async_calls_reserve);
+	ATF_TP_ADD_TC(tp, async_call_never_waits_for_own_bound);
 	ATF_TP_ADD_TC(tp, charge_fd_needs_bootstrap);
 	ATF_TP_ADD_TC(tp, bound_reserved_enobufs);
 	ATF_TP_ADD_TC(tp, bound_and_empty_queue);
