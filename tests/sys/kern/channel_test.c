@@ -2091,6 +2091,58 @@ ATF_TC_BODY(no_wakeup_without_sleeper, tc)
 }
 
 /*
+ * P0.5 with a deadline already past (S3 review 2 L1): such a CHAN_WAIT
+ * send to a full peer, or receive on an empty queue, fails with ETIMEDOUT
+ * without sleeping, and leaves no one marked asleep, so the receive or send
+ * that follows makes no wakeup() call.  libchannel sends every request it
+ * may not wait for this way.
+ */
+ATF_TC_WITHOUT_HEAD(no_wakeup_after_past_deadline);
+ATF_TC_BODY(no_wakeup_after_past_deadline, tc)
+{
+	const struct timespec past = { 0, 0 };
+	struct chan_watch cnt;
+	struct chan_msg m;
+	char buf[16];
+	int P[2];
+
+	pair(P);
+	set_nonblock(P[0]);
+	/* Fill the receiving end's queue. */
+	while (send_str(P[0], "f") == 0)
+		;
+	ATF_REQUIRE_EQ(EAGAIN, errno);
+	chan_watch_dtrace(&cnt,
+	    "BEGIN { printf(\"READY\\n\"); }\n"
+	    "syscall::chan_recv:entry, syscall::chan_send:entry\n"
+	    "    /pid == $1/ { self->c = 1; }\n"
+	    "syscall::chan_recv:return, syscall::chan_send:return\n"
+	    "    /pid == $1/ { self->c = 0; }\n"
+	    "fbt:kernel:wakeup:entry /self->c/ { n++; }\n"
+	    "syscall::getpgid:entry /pid == $1 && arg0 == 0x7ffffff0/ {\n"
+	    "	printf(\"COUNT %d\\n\", n); exit(0); }\n");
+	/* A send to the full peer, then a receive that makes room. */
+	msg_init(&m, __DECONST(char *, "p"), 1, NULL, 0);
+	ATF_CHECK_EQ(ETIMEDOUT, fails(chan_send(P[0], &m, CHAN_WAIT, &past)));
+	recv_str(P[1], buf, sizeof(buf));
+	/* Empty the queue; a receive on it, then a send that fills it. */
+	set_nonblock(P[1]);
+	for (;;) {
+		msg_init(&m, buf, sizeof(buf), NULL, 0);
+		if (chan_recv(P[1], &m, 0, NULL) != 0)
+			break;
+	}
+	ATF_REQUIRE_EQ(EAGAIN, errno);
+	msg_init(&m, buf, sizeof(buf), NULL, 0);
+	ATF_CHECK_EQ(ETIMEDOUT, fails(chan_recv(P[1], &m, CHAN_WAIT, &past)));
+	ATF_REQUIRE(send_str(P[0], "w") == 0);
+	ATF_CHECK_EQ_MSG(0, chan_watch_count(&cnt),
+	    "a call that never slept left a wakeup() for its peer");
+	close(P[0]);
+	close(P[1]);
+}
+
+/*
  * 5.5: procstat -f shows a channel end with the "c" type letter and
  * fstat(1) as [channel].
  */
@@ -3493,6 +3545,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, readiness);
 	ATF_TP_ADD_TC(tp, deadline_rules);
 	ATF_TP_ADD_TC(tp, no_wakeup_without_sleeper);
+	ATF_TP_ADD_TC(tp, no_wakeup_after_past_deadline);
 	ATF_TP_ADD_TC(tp, procstat_files);
 	ATF_TP_ADD_TC(tp, call_parked_bounded_by_end);
 	ATF_TP_ADD_TC(tp, call_own_bound_full_eagain);

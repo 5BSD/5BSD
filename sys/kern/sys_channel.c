@@ -286,6 +286,19 @@ chan_deadline(const struct timespec *uts, int flags, struct file *fp,
 }
 
 /*
+ * Whether a wait bounded by sbt would end at once: then the caller fails
+ * with ETIMEDOUT without marking anyone asleep (CE_SNDWAIT, CE_RCVWAIT),
+ * so the end that later makes room or queues a message calls no wakeup()
+ * for a sleeper that never was (P0.5).
+ */
+static bool
+chan_deadline_passed(sbintime_t sbt)
+{
+
+	return (sbt != 0 && sbt <= sbinuptime());
+}
+
+/*
  * One sleep under cp_mtx (or cl_mtx) for a change on chan, bounded by the
  * absolute deadline sbt (0: none).  Signals interrupt it: ERESTART for an
  * SA_RESTART handler, which re-runs the call with the same arguments and
@@ -297,7 +310,7 @@ chan_sleep(void *chan, struct mtx *mtx, const char *wmesg, sbintime_t sbt,
 {
 	int error;
 
-	if (sbt != 0 && sbt <= sbinuptime())
+	if (chan_deadline_passed(sbt))
 		return (ETIMEDOUT);
 	SDT_PROBE2(chan, , , wait__start, id, kind);
 	error = msleep_sbt(chan, mtx, PSOCK | PCATCH, wmesg, sbt, 0,
@@ -2961,6 +2974,10 @@ chan_send_commit(struct thread *td, struct chan_end *ce,
 			mtx_unlock(&cp->cp_mtx);
 			return (EAGAIN);
 		}
+		if (chan_deadline_passed(sbt)) {
+			mtx_unlock(&cp->cp_mtx);
+			return (ETIMEDOUT);
+		}
 		blocked->ce_flags |= CE_SNDWAIT;
 		error = chan_sleep(&blocked->ce_rcv_hiwat, &cp->cp_mtx,
 		    sc->sc_compat ? "mcapsnd" : "chansnd", sbt, ce->ce_id, 's');
@@ -3488,6 +3505,11 @@ chan_recv_common(struct thread *td, struct chan_end *ce, struct chan_msg *m,
 		if (!wait) {
 			km = NULL;
 			error = EAGAIN;
+			break;
+		}
+		if (chan_deadline_passed(sbt)) {
+			km = NULL;
+			error = ETIMEDOUT;
 			break;
 		}
 		if (km == NULL) {
