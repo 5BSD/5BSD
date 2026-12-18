@@ -33,7 +33,17 @@ met 1 && fail 'a live issuer clean'
 tier 'stack-tier=yes' 'STACK_TIER: test issuers created=3 live=0 state=test' \
     'STACK_TIER: test issuers created=3 live=2 state=test'
 met 1 && fail 'a later live count ignored'
+# A run whose suites need no issuer (required=no) is clean with none created,
+# not with one left alive; required=yes, or no field, needs one created.
+tier 'stack-tier=yes' 'STACK_TIER: test issuers created=0 live=0 state=test required=no'
+met 1 || fail 'a run that needs no issuer, with none, not clean'
+tier 'stack-tier=yes' 'STACK_TIER: test issuers created=0 live=1 state=test required=no'
+met 1 && fail 'a live issuer clean when none were required'
+tier 'stack-tier=yes' 'STACK_TIER: test issuers created=0 live=0 state=test required=yes'
+met 1 && fail 'no issuer created clean when required'
+tier 'stack-tier=yes' 'STACK_TIER: test issuers created=2 live=0 state=test required=yes'
+met 1 || fail 'a met stack tier with required=yes not clean'
 rm -f "$t"
 met 1 && fail 'a missing tier.txt clean'
 met 0 || fail 'STACK_TIER=0 needs tier.txt'
-echo 'PASS STACK_TIER=1 needs stack-tier=yes and issuers created and freed in tier.txt'
+echo 'PASS STACK_TIER=1 needs stack-tier=yes and, in tier.txt, issuers freed, and created unless its suites need none'

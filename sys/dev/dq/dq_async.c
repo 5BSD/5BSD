@@ -1565,7 +1565,7 @@ dq_object_close_deferred(struct dq_object *o, struct thread *td,
 		 */
 		relev = dq_event_alloc_flags(o, DQ_OP_RELEASE, NULL, 0, td,
 		    true, M_WAITOK);
-		dq_caller_set_ids(&relev->ev_hdr.de_caller, fcred);
+		dq_event_set_caller_ids(relev, fcred);
 	}
 	obj = o->o_object;
 	VM_OBJECT_WLOCK(obj);

@@ -1254,22 +1254,49 @@ coalition_count(void)
 	return (v);
 }
 
-/* Wait up to ~5s for a child to be reaped; returns true if it exited. */
-static bool
-wait_exit_bounded(pid_t pid, int *wstatus)
+/*
+ * Reap a child.  The wait blocks: a child that never exits ends the case at
+ * its ATF timeout, the only bound that does not guess at the guest's load.
+ */
+static void
+wait_exit(pid_t pid, int *wstatus)
 {
-	int i;
+	pid_t r;
 
-	for (i = 0; i < 100; i++) {
-		pid_t r = waitpid(pid, wstatus, WNOHANG);
+	while ((r = waitpid(pid, wstatus, 0)) == -1 && errno == EINTR)
+		;
+	ATF_REQUIRE_MSG(r == pid, "waitpid(%d): %s", (int)pid,
+	    r == -1 ? strerror(errno) : "unexpected pid");
+}
 
-		if (r == pid)
-			return (true);
-		if (r == -1 && errno != EINTR)
-			return (false);
-		usleep(50000);
+/*
+ * pdfork(2) a child that closes its copies of fds[0..nfds-1] and then
+ * pauses until it is killed.  Returns in the parent only once the child has
+ * closed them, so that the parent's own close of one of those files is its
+ * last close (the close that revokes a coalition instance).
+ */
+static pid_t
+pdfork_dropping(int *pd, const int *fds, int nfds)
+{
+	int sync[2];
+	pid_t pid;
+	char byte;
+
+	ATF_REQUIRE_EQ(0, pipe(sync));
+	pid = pdfork(pd, 0);
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(sync[0]);
+		for (int i = 0; i < nfds; i++)
+			close(fds[i]);
+		(void)write(sync[1], "x", 1);
+		for (;;)
+			pause();
 	}
-	return (false);
+	close(sync[1]);
+	ATF_REQUIRE_EQ(1, read(sync[0], &byte, 1));
+	close(sync[0]);
+	return (pid);
 }
 
 static int
@@ -1616,14 +1643,7 @@ ATF_TC_BODY(responsible_survives_parent_close, tc)
 	cfd = mac_capability_connect("coalition");
 	ATF_REQUIRE(pfd >= 0 && cfd >= 0);
 
-	pid = pdfork(&pd, 0);
-	ATF_REQUIRE(pid >= 0);
-	if (pid == 0) {
-		close(pfd);
-		close(cfd);
-		pause();
-		_exit(0);
-	}
+	pid = pdfork_dropping(&pd, (int[]){ pfd, cfd }, 2);
 	ATF_REQUIRE(coalition_enlist(pfd, pd, &status) == 0);
 	ATF_CHECK_EQ(status, 0);
 	{
@@ -1644,17 +1664,15 @@ ATF_TC_BODY(responsible_survives_parent_close, tc)
 	ATF_CHECK_EQ(child.responsible_id, parent.id);
 	ATF_CHECK_EQ(child.responsible_leader_pid, pid);
 
-	/* Close the parent: its members are terminated, the edge remains. */
-	fprintf(stderr, "count before close(parent)=%u\n", coalition_count());
+	/*
+	 * Close the parent: this is the last close of its instance (the child
+	 * dropped its copies), so its members are terminated and the edge
+	 * remains.  The member only pauses: nothing but that termination
+	 * ends it.
+	 */
 	close(pfd);
-	fprintf(stderr, "count after close(parent)=%u alive=%d\n",
-	    coalition_count(), kill(pid, 0) == 0);
-	if (!wait_exit_bounded(pid, &wstatus)) {
-		atf_tc_fail_nonfatal("member not terminated by closing the "
-		    "parent coalition (count=%u)", coalition_count());
-		pdkill(pd, SIGKILL);
-		(void)wait_exit_bounded(pid, &wstatus);
-	}
+	wait_exit(pid, &wstatus);
+	ATF_CHECK(WIFSIGNALED(wstatus));
 	close(pd);
 	/* The leader was reaped: its process_exit handler ran before. */
 	ATF_REQUIRE(coalition_stat(cfd, &child) == 0);
@@ -1907,11 +1925,7 @@ ATF_TC_BODY(closed_coalition_rejects_fork, tc)
 	ATF_REQUIRE_EQ(0, close(cfd));
 	ATF_REQUIRE_EQ(1, write(gate[1], "g", 1));
 	close(gate[1]);
-	if (!wait_exit_bounded(child, &wstatus)) {
-		(void)pdkill(pd, SIGKILL);
-		(void)waitpid(child, &wstatus, 0);
-		atf_tc_fail("closed-coalition fork did not finish");
-	}
+	wait_exit(child, &wstatus);
 	ATF_CHECK(WIFEXITED(wstatus));
 	if (WIFEXITED(wstatus))
 		ATF_CHECK_EQ(0, WEXITSTATUS(wstatus));
@@ -2597,12 +2611,9 @@ ATF_TC_BODY(close_terminates_live_member, tc)
 	ATF_REQUIRE(coalition_enlist(cfd, pd, &status) == 0);
 	ATF_CHECK_EQ(status, 0);
 	close(cfd);
-	if (!wait_exit_bounded(pid, &wstatus)) {
-		atf_tc_fail_nonfatal("live member survived close (count=%u)",
-		    coalition_count());
-		pdkill(pd, SIGKILL);
-		(void)wait_exit_bounded(pid, &wstatus);
-	}
+	/* The member only pauses: nothing but the close's termination ends it. */
+	wait_exit(pid, &wstatus);
+	ATF_CHECK(WIFSIGNALED(wstatus));
 	close(pd);
 	/* The last reference may be dropped by a task: poll for the free. */
 	WAIT_UNTIL(coalition_count() == before);
@@ -2652,7 +2663,7 @@ check_orphan_close(bool shield)
 			if (write(report[1], &descendant, sizeof(descendant)) !=
 			    sizeof(descendant))
 				_exit(5);
-			/* Test-owned recovery if coalition close fails to kill. */
+			/* If the close fails to kill: EOF once the test ends. */
 			(void)read(report[1], &byte, 1);
 			_exit(0);
 		}
@@ -2668,7 +2679,7 @@ check_orphan_close(bool shield)
 	close(gate[1]);
 	ATF_REQUIRE_EQ(sizeof(descendant),
 	    read(report[0], &descendant, sizeof(descendant)));
-	ATF_REQUIRE(wait_exit_bounded(leader, &wstatus));
+	wait_exit(leader, &wstatus);
 	ATF_REQUIRE(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
 	close(pd);
 	ATF_REQUIRE_EQ(0, waitpid(descendant, &wstatus, WNOHANG));
@@ -2677,14 +2688,14 @@ check_orphan_close(bool shield)
 	if (shield)
 		ATF_CHECK_ERRNO(EACCES, kill(descendant, SIGKILL) == -1);
 	close(cfd);
-	if (!wait_exit_bounded(descendant, &wstatus)) {
-		atf_tc_fail_nonfatal("orphan descendant survived coalition close");
-		(void)write(report[0], "x", 1);
-		(void)wait_exit_bounded(descendant, &wstatus);
-	} else {
-		ATF_CHECK(WIFSIGNALED(wstatus));
+	/*
+	 * A descendant the close failed to kill ends the case at its timeout;
+	 * it then exits itself when the test's end of report closes.
+	 */
+	wait_exit(descendant, &wstatus);
+	ATF_CHECK(WIFSIGNALED(wstatus));
+	if (WIFSIGNALED(wstatus))
 		ATF_CHECK_EQ(SIGKILL, WTERMSIG(wstatus));
-	}
 	close(report[0]);
 	ATF_REQUIRE_EQ(0, procctl(P_PID, getpid(), PROC_REAP_RELEASE, NULL));
 }
@@ -2750,7 +2761,7 @@ ATF_TC_BODY(terminated_coalition_cannot_fork_escape, tc)
 	ATF_REQUIRE(child >= 0);
 	if (child == 0)
 		_exit(42); /* Reaching user code would escape the frozen coalition. */
-	ATF_REQUIRE(wait_exit_bounded(child, &wstatus));
+	wait_exit(child, &wstatus);
 	ATF_CHECK_MSG(WIFSIGNALED(wstatus), "child reached user code: status %d",
 	    wstatus);
 	if (WIFSIGNALED(wstatus))
@@ -2801,7 +2812,7 @@ ATF_TC_BODY(member_limit_cannot_fork_escape, tc)
 	restored = sysctlbyname(limit, NULL, NULL, &original, sizeof(original));
 	ATF_REQUIRE_EQ(0, restored);
 	ATF_REQUIRE(child >= 0);
-	ATF_REQUIRE(wait_exit_bounded(child, &wstatus));
+	wait_exit(child, &wstatus);
 	ATF_CHECK_MSG(WIFSIGNALED(wstatus), "child escaped member limit: %d",
 	    wstatus);
 	if (WIFSIGNALED(wstatus))
@@ -2871,7 +2882,7 @@ ATF_TC_BODY(grace_fork_containment_and_cancel, tc)
 				_exit(kinfo_of(getpid(), &kp) == 0 &&
 				    kp.ki_coalition == st.id ? 0 : 43);
 			}
-			ATF_REQUIRE(wait_exit_bounded(child, &wstatus));
+			wait_exit(child, &wstatus);
 			if (cancelled)
 				ATF_CHECK(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
 			else
@@ -3003,7 +3014,7 @@ check_exit_membership_socket_close(bool jailed)
 	if (jailed)
 		ATF_REQUIRE_EQ(0, jail_remove(jid));
 	close(server); /* Release linger, even when the assertion above fails. */
-	ATF_REQUIRE(wait_exit_bounded(child, &wstatus));
+	wait_exit(child, &wstatus);
 	ATF_CHECK(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
 	ATF_REQUIRE_EQ(0, coalition_stat(cfd, &st));
 	ATF_CHECK_EQ(0, st.process_count);
@@ -3100,7 +3111,7 @@ ATF_TC_BODY(failed_procdesc_rehome_preserves_membership, tc)
 			ATF_CHECK_EQ(destination.id, kp.ki_coalition);
 		}
 		ATF_REQUIRE_EQ(0, pdkill(pd, SIGKILL));
-		ATF_REQUIRE(wait_exit_bounded(child, &wstatus));
+		wait_exit(child, &wstatus);
 		close(pd); close(c); close(b); close(a);
 	}
 }
@@ -4645,14 +4656,8 @@ ATF_TC_BODY(nested_process_termination_with_open_handles, tc)
 		ATF_REQUIRE(parent >= 0 && nested >= 0);
 		ATF_REQUIRE_EQ(0, coalition_enlist(parent, nested, &status));
 		ATF_REQUIRE_EQ(0, status);
-		child = pdfork(&pd, 0);
-		ATF_REQUIRE(child >= 0);
-		if (child == 0) {
-			close(parent);
-			close(nested);
-			for (;;)
-				pause();
-		}
+		/* The close below must be the last close of parent. */
+		child = pdfork_dropping(&pd, (int[]){ parent, nested }, 2);
 		ATF_REQUIRE_EQ(0, coalition_enlist(nested, pd, &status));
 		ATF_REQUIRE_EQ(0, status);
 		if (closing) {
@@ -4662,12 +4667,8 @@ ATF_TC_BODY(nested_process_termination_with_open_handles, tc)
 			ATF_REQUIRE_EQ(0, coalition_op(parent, COALITION_OP_TERMINATE, &status));
 			ATF_CHECK_EQ(0, status);
 		}
-		if (!wait_exit_bounded(child, &wstatus)) {
-			atf_tc_fail_nonfatal("nested process survived parent termination");
-			(void)pdkill(pd, SIGKILL);
-			ATF_REQUIRE(wait_exit_bounded(child, &wstatus));
-		} else
-			ATF_CHECK(WIFSIGNALED(wstatus) && WTERMSIG(wstatus) == SIGKILL);
+		wait_exit(child, &wstatus);
+		ATF_CHECK(WIFSIGNALED(wstatus) && WTERMSIG(wstatus) == SIGKILL);
 		close(pd);
 		close(nested);
 		if (parent >= 0)

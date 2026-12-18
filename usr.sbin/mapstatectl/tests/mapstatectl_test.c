@@ -871,11 +871,15 @@ ATF_TC_BODY(load_crash_points, tc)
  * one before it.  GENERIC-TEST.
  *   - ZFS root, g_vcache write-back, a cut that lets a seeded subset of
  *     the unflushed sectors land (the seed is the crash point).  ZFS
- *     keeps namespace operations in order whatever is synced, so this
- *     pins the order of the two renames, not the fsync between them.
+ *     keeps namespace operations in order whatever is synced.
  *   - UFS (soft updates), g_vcache write-through, so that what load made
- *     durable is on the disk and nothing else: what the parent's fsync
- *     between the renames wrote is all the copy can hold.
+ *     durable is on the disk and nothing else.
+ * Both are end to end: never an epoch file alone, on ZFS or UFS.  Neither
+ * pins the fsync between the renames: both renames are in one directory,
+ * so on UFS one directory block carries both entries and load's final
+ * fsync of the parent writes them together, and no fsync policy can leave
+ * an epoch file alone on this layout.  The call order, that fsync
+ * included, is load_order's trace (vcache-t0 review 2 L-1).
  */
 static void
 load_power_loss(bool zfs)

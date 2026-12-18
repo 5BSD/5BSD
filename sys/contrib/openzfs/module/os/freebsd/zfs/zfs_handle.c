@@ -2853,9 +2853,9 @@ zfshandle_anon_adopt(zfshandle_t *zh, uint64_t fsid_guid, boolean_t rdonly,
 	return (0);
 }
 
-/* Detach the handle from its anonymous mount, if any, and drop its anchor. */
-static void
-zfshandle_anon_unmount(zfshandle_t *zh, struct thread *td)
+/* Detach the handle from its anonymous mount: its anchor, or NULL. */
+static struct mount_anchor *
+zfshandle_anon_detach(zfshandle_t *zh)
 {
 	struct mount_anchor *ma;
 
@@ -2863,9 +2863,7 @@ zfshandle_anon_unmount(zfshandle_t *zh, struct thread *td)
 	ma = zh->zh_anon_ma;
 	zh->zh_anon_ma = NULL;
 	mutex_exit(&zh->zh_lock);
-	if (ma == NULL)
-		return;
-	vfs_anon_drop(ma, td);
+	return (ma);
 }
 
 /*
@@ -2911,9 +2909,16 @@ out:
 	return (error);
 }
 
+/*
+ * ZFD_MOUNT, under the exclusive namespace lock.  An anchor this call must
+ * drop is returned in *dropp for zfshandle_ioctl() to drop once that lock
+ * is released: the drop can be the last anchor's, whose release may wait
+ * for a competing unmount to end (vfs_anon_release()), and every
+ * TrustedZFS verb would wait with it.
+ */
 static int
 zfshandle_op_mount(zfshandle_t *zh, struct zfd_mount_args *args,
-    struct thread *td)
+    struct thread *td, struct mount_anchor **dropp)
 {
 	char name[ZFS_MAX_DATASET_NAME_LEN];
 	struct zfshandle_anon *za, *fresh, *stale;
@@ -2959,10 +2964,11 @@ zfshandle_op_mount(zfshandle_t *zh, struct zfd_mount_args *args,
 	 * mounts it.  Every ZFD_MOUNT runs under the exclusive namespace lock,
 	 * so no joiner can observe the mounting window here; the busy mark
 	 * matters for the TEARDOWN window, where the last anchor's release
-	 * runs from close(2) without that lock.  A joiner takes an anchor on
-	 * the record exactly as the mounter holds one.  A read-only join of a
-	 * read-write mount (or the reverse) is refused: the mount's
-	 * writability is shared state, not this handle's to change.  An entry
+	 * runs without that lock (a close(2), or the drop a verb defers past
+	 * it).  A joiner takes an anchor on the record exactly as the mounter
+	 * holds one.  A read-only join of a read-write mount (or the reverse)
+	 * is refused: the mount's writability is shared state, not this
+	 * handle's to change.  An entry
 	 * whose mount another route has unmounted (an unmount by fsid, a
 	 * forced recursive one) is stale: its remaining anchors only answer as
 	 * after a forced unmount, and the dataset is mounted afresh.
@@ -3023,10 +3029,10 @@ zfshandle_op_mount(zfshandle_t *zh, struct zfd_mount_args *args,
 	/*
 	 * The entry's other anchors kept the mount at the join, but they may
 	 * have closed since: then this drop is the last and runs the record's
-	 * release, as any last anchor's does.
+	 * release, as any last anchor's does (after the namespace lock).
 	 */
 	if (mismatch != NULL)
-		vfs_anon_drop(mismatch, td);
+		*dropp = mismatch;
 	if (error != 0)
 		goto failed;
 
@@ -3100,8 +3106,12 @@ zfshandle_op_mount(zfshandle_t *zh, struct zfd_mount_args *args,
 	return (0);
 
 release:
-	/* Drop this handle's anchor: unmounts only if it was the last one. */
-	vfs_anon_drop(ma, td);
+	/*
+	 * Drop this handle's anchor (after the namespace lock): unmounts only
+	 * if it was the last one.  No mismatch reaches here.
+	 */
+	KASSERT(*dropp == NULL, ("zfshandle: two anchors to drop"));
+	*dropp = ma;
 failed:
 	mutex_enter(&zh->zh_lock);
 	zh->zh_anon_mounting = B_FALSE;
@@ -3209,6 +3219,7 @@ zfshandle_ioctl(struct file *fp, u_long cmd, void *data,
     struct ucred *active_cred, struct thread *td)
 {
 	zfshandle_t *zh = fp->f_data;
+	struct mount_anchor *drop = NULL;
 	zfd_opset_t op;
 	uint64_t right;
 	boolean_t shared;
@@ -3430,7 +3441,7 @@ zfshandle_ioctl(struct file *fp, u_long cmd, void *data,
 	case ZFD_MOUNT:
 		error = zfshandle_require(zh, cmd, ZH_MOUNT);
 		if (error == 0)
-			error = zfshandle_op_mount(zh, data, td);
+			error = zfshandle_op_mount(zh, data, td, &drop);
 		break;
 	case ZFD_UNMOUNT:
 		error = zfshandle_require(zh, cmd, ZH_MOUNT);
@@ -3440,7 +3451,7 @@ zfshandle_ioctl(struct file *fp, u_long cmd, void *data,
 			    (zh->zh_anon_ma == NULL ? SET_ERROR(ENOENT) : 0);
 			mutex_exit(&zh->zh_lock);
 			if (error == 0)
-				zfshandle_anon_unmount(zh, td);
+				drop = zfshandle_anon_detach(zh);
 		}
 		break;
 	default:
@@ -3455,6 +3466,15 @@ out:
 		sx_sunlock(&zfshandle_namespace_sx);
 	else
 		sx_xunlock(&zfshandle_namespace_sx);
+	/*
+	 * An anchor dropped by ZFD_MOUNT or ZFD_UNMOUNT goes after the lock:
+	 * the last anchor's release may wait for a competing unmount by FSID
+	 * or at shutdown, which takes no TrustedZFS lock, and no other verb
+	 * waits for it.  A handle's close and a root descriptor's close drop
+	 * theirs without the lock too.
+	 */
+	if (drop != NULL)
+		vfs_anon_drop(drop, td);
 	return (error);
 }
 
@@ -3524,11 +3544,14 @@ static int
 zfshandle_close(struct file *fp, struct thread *td)
 {
 	zfshandle_t *zh = fp->f_data;
+	struct mount_anchor *ma;
 
 	fp->f_ops = &badfileops;
 	fp->f_data = NULL;
 	/* The handle anchors any anonymous mount: last close unmounts. */
-	zfshandle_anon_unmount(zh, td != NULL ? td : curthread);
+	ma = zfshandle_anon_detach(zh);
+	if (ma != NULL)
+		vfs_anon_drop(ma, td != NULL ? td : curthread);
 	zfshandle_free(zh);
 	return (0);
 }

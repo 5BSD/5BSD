@@ -23,7 +23,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 15, 2026
+.Dd December 17, 2026
 .Dt MAC_CAPABILITY 4
 .Os
 .Sh NAME
@@ -988,14 +988,14 @@ capfd = conn.fd;
 close(devfd);
 
 memset(&call, 0, sizeof(call));
-call.tx_data = req;
-call.tx_len = sizeof(req);
-call.rx_data = reply;
-call.rx_len = sizeof(reply);
+call.req = req;
+call.req_len = sizeof(req);
+call.reply = reply;
+call.reply_len = sizeof(reply);
 if (ioctl(capfd, MAC_CAPABILITY_CALL, &call) == -1)
 	err(1, "call");
 
-/* call.rx_len now contains the actual reply size */
+/* call.reply_len now holds the reply's size */
 .Ed
 .Pp
 Narrow a capability for delegation to an untrusted child:
@@ -1017,8 +1017,8 @@ kevent(kq, &ev, 1, NULL, 0, NULL);
 if (kevent(kq, NULL, 0, &ev, 1, NULL) > 0) {
 	struct mac_capability_recvmsg_args rmsg;
 	memset(&rmsg, 0, sizeof(rmsg));
-	rmsg.rx_data = buf;
-	rmsg.rx_len = sizeof(buf);
+	rmsg.payload = buf;
+	rmsg.payload_len = sizeof(buf);
 	ioctl(capfd, MAC_CAPABILITY_RECVMSG, &rmsg);
 }
 .Ed

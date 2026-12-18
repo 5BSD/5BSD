@@ -88,14 +88,16 @@ c1_root(void *arg)
 
 /*
  * In O: an epair U made as root, then, as nobody, the same four name
- * operations outside capability mode (create, MTU) and in it (all four).
+ * operations outside capability mode (create, MTU) and in it (all four),
+ * on a socket nobody made: the refusals are the caller's privilege alone,
+ * not a socket creator's (unlike a netlink socket's, ID0-6).
  */
 static int
 c1_user(void *arg)
 {
 	struct c1_arg *a = arg;
 	struct ifd_res *r = a->r;
-	int error, s;
+	int error, s, u;
 
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s == -1)
@@ -104,18 +106,22 @@ c1_user(void *arg)
 	if (r->err[9] != 0)
 		return (0);
 	ifd_peer_name(r->name[5], r->name[6], IFNAMSIZ);
+	(void)close(s);
 	if ((error = ifd_drop_root()) != 0)
 		return (error);
-	r->err[0] = ifd_epair_create(s, r->name[0], IFNAMSIZ);
-	r->err[6] = ifd_setmtu(s, r->name[5], IFD_MTU);
+	u = socket(AF_INET, SOCK_DGRAM, 0);
+	if (u == -1)
+		return (errno);
+	r->err[0] = ifd_epair_create(u, r->name[0], IFNAMSIZ);
+	r->err[6] = ifd_setmtu(u, r->name[5], IFD_MTU);
 	if (cap_enter() != 0)
 		return (errno);
 	r->err[1] = IFD_ERR(open("/", O_RDONLY));
-	r->err[2] = ifd_epair_create(s, r->name[1], IFNAMSIZ);
-	r->err[3] = ifd_setmtu(s, r->name[5], IFD_MTU);
-	r->err[4] = ifd_vmove(s, SIOCSIFVNET, r->name[6], a->jid, NULL, 0);
-	r->err[5] = ifd_destroy(s, r->name[5]);
-	r->err[7] = ifd_getflags(s, r->name[5], NULL);
+	r->err[2] = ifd_epair_create(u, r->name[1], IFNAMSIZ);
+	r->err[3] = ifd_setmtu(u, r->name[5], IFD_MTU);
+	r->err[4] = ifd_vmove(u, SIOCSIFVNET, r->name[6], a->jid, NULL, 0);
+	r->err[5] = ifd_destroy(u, r->name[5]);
+	r->err[7] = ifd_getflags(u, r->name[5], NULL);
 	return (0);
 }
 
