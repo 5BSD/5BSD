@@ -874,7 +874,7 @@ ownership_body()
 	staging_up
 	set_conf "max_sessions_uid = 1;"
 	held_session 1 sh -c 'read x; exit 0'
-	atf_check -o inline:"wait errno=2\n" su -m $TUSER -c "$HELPER wait $SID"
+	# Signal first: it answers at once either way (review 2, L8).
 	atf_check -o inline:"signal errno=2\n" \
 	    su -m $TUSER -c "$HELPER signal $SID 15"
 	atf_check -s exit:1 -e match:"stop $SID: No such file or directory" \
@@ -882,6 +882,7 @@ ownership_body()
 	atf_check -s exit:1 -e match:"reject $SID: No such file or directory" \
 	    su -m $TUSER -c "confine reject $SID"
 	atf_check -o not-match:"$SID" su -m $TUSER -c "confine list"
+	atf_check -o inline:"wait errno=2\n" su -m $TUSER -c "$HELPER wait $SID"
 	atf_check -o match:"^$SID 0 running" confine list
 	exec 7>&-
 	wait $CPID || atf_fail "session: $(cat err.1)"
@@ -1065,6 +1066,106 @@ mirror_stale_name_cleanup()
 	common_cleanup
 }
 
+atf_test_case unmount_decoy cleanup
+unmount_decoy_head()
+{
+	atf_set "descr" "A mirror's unmount never follows a host user's link to another host mount (review 2, H1)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+unmount_decoy_body()
+{
+	local md
+	need_plane
+	staging_up
+	# The decoy: a host mount a user must not be able to have unmounted.
+	mkdir -p /var/tmp/cf2a_victim /mnt/cf2a_u/d/cf2a_victim
+	mount -t tmpfs tmpfs /var/tmp/cf2a_victim || atf_fail "decoy mount"
+	echo decoy > decoy.mounted
+	md=$(mdconfig -a -t swap -s 16m) || atf_fail "mdconfig"
+	echo $md > m.md
+	newfs /dev/$md > /dev/null
+	mount /dev/$md /mnt/cf2a_u/d/cf2a_victim || atf_fail "mount"
+	echo hello > /mnt/cf2a_u/d/cf2a_victim/f
+	held_session 1 sh -c 'cat /mnt/cf2a_u/d/cf2a_victim/f; echo checked; read x; exit 0'
+	expect_line 5 "^hello$"
+	expect_line 5 "^checked$"
+	# The user renames the directory above their mount and links its old
+	# name to /var/tmp: the mirror's recorded name now leads, through
+	# the link, to the decoy.
+	mv /mnt/cf2a_u/d /mnt/cf2a_u/d2
+	ln -s /var/tmp /mnt/cf2a_u/d
+	exec 7>&-
+	wait $CPID || atf_fail "session: $(cat err.1)"
+	mount -p | awk '$2 == "/var/tmp/cf2a_victim"' | grep -q . ||
+	    atf_fail "the session's end unmounted the host's /var/tmp/cf2a_victim"
+	mount -p | awk -v s=$STAGING '$2 ~ "^" s "/[0-9a-f]+/root/"' > left
+	[ -s left ] && atf_fail "mounts left under R: $(cat left)"
+	return 0
+}
+unmount_decoy_cleanup()
+{
+	[ -e decoy.mounted ] && umount -f /var/tmp/cf2a_victim
+	[ -e m.md ] && { umount -f /dev/$(cat m.md); mdconfig -d -u $(cat m.md); }
+	rm -rf /mnt/cf2a_u
+	rmdir /var/tmp/cf2a_victim 2>/dev/null
+	common_cleanup
+}
+
+atf_test_case mirror_two_sessions cleanup
+mirror_two_sessions_head()
+{
+	atf_set "descr" "Two sessions that mirror one host mount at once each keep their own mirror (review 2, M2)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+mirror_two_sessions_body()
+{
+	local md n sid1 sid2 r
+	need_plane
+	staging_up
+	mkdir -p /mnt/cf2a_t
+	for n in 1 2; do
+		mkfifo in.$n errf.$n
+		confine -- sh -c 'read a; cat /mnt/cf2a_t/f; echo done; read b' \
+		    < in.$n > o.$n 2> errf.$n 7>&- 8>&- &
+		eval "exec $((6 + n))> in.$n"
+		exec 3< errf.$n
+		expect_line 3 "^confine: session [0-9a-f]{32}$"
+		eval "sid$n=\${LINE#confine: session }"
+		cat <&3 > e.$n &
+		exec 3<&-
+	done
+	md=$(mdconfig -a -t swap -s 16m) || atf_fail "mdconfig"
+	echo $md > m.md
+	newfs /dev/$md > /dev/null
+	mount /dev/$md /mnt/cf2a_t || atf_fail "mount"
+	echo hello > /mnt/cf2a_t/f
+	# Both first lookups at once.
+	echo go >&7
+	echo go >&8
+	for n in 1 2; do
+		$HELPER waitlog o.$n 0 1 done > /dev/null
+		grep -qx hello o.$n ||
+		    atf_fail "session $n did not read the file: $(cat o.$n e.$n)"
+	done
+	for sid in $sid1 $sid2; do
+		r=$STAGING/$sid/root/mnt/cf2a_t
+		c=$(mount -p | awk -v r=$r '$2 == r' | wc -l | tr -d ' ')
+		[ "$c" = 1 ] || atf_fail "session $sid has $c mirrors of /mnt/cf2a_t: $(mount -p | grep cf2a_t)"
+	done
+	exec 7>&- 8>&-
+	wait
+	umount /mnt/cf2a_t
+	return 0
+}
+mirror_two_sessions_cleanup()
+{
+	[ -e m.md ] && { umount -f /dev/$(cat m.md); mdconfig -d -u $(cat m.md); }
+	rmdir /mnt/cf2a_t 2>/dev/null
+	common_cleanup
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case root_session
@@ -1076,6 +1177,8 @@ atf_init_test_cases()
 	atf_add_test_case staging_suid_refused
 	atf_add_test_case reject_deep
 	atf_add_test_case mirror_stale_name
+	atf_add_test_case unmount_decoy
+	atf_add_test_case mirror_two_sessions
 	atf_add_test_case stdio_bytes
 	atf_add_test_case staging_refused
 	atf_add_test_case refused_callers
