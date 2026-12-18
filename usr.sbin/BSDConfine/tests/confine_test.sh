@@ -785,8 +785,15 @@ sender_binding_body()
 }
 sender_binding_cleanup()
 {
-	rm -f $CONF.fifo
+	# The file back first, then a daemon still waiting in its read of
+	# the FIFO gets one too.
 	[ -e $CONF.real ] && mv $CONF.real $CONF
+	if [ -p $CONF.fifo ]; then
+		exec 9<> $CONF.fifo
+		echo "max_sessions_uid = 9;" >&9
+		exec 9>&-
+	fi
+	rm -f $CONF.fifo
 	rm -f /var/tmp/cf2a_suid
 	common_cleanup
 }
@@ -840,7 +847,7 @@ ownership_body()
 	need_plane
 	staging_up
 	set_conf "max_sessions_uid = 1;"
-	held_session 1 sh -c 'read x'
+	held_session 1 sh -c 'read x; exit 0'
 	atf_check -o inline:"wait errno=2\n" su -m $TUSER -c "$HELPER wait $SID"
 	atf_check -o inline:"signal errno=2\n" \
 	    su -m $TUSER -c "$HELPER signal $SID 15"
@@ -945,8 +952,10 @@ reject_deep_body()
 	confine -- true 2> err.out || atf_fail "session: $(cat err.out)"
 	sid=$(sid_of err.out)
 	[ -n "$sid" ] || atf_fail "no session id: $(cat err.out)"
-	# What a session can write, made directly: deeper than nofile.
-	$HELPER deeptree $STAGING/$sid/upper 5000
+	# What a session's index can hold, made directly on the staging
+	# file system (upper is the session dataset on ZFS): deeper than the
+	# daemon's nofile.
+	$HELPER deeptree $STAGING/$sid/meta 5000
 	atf_check confine reject $sid
 	[ -e $STAGING/$sid ] && atf_fail "$STAGING/$sid is left"
 	atf_check -o not-match:"$sid" confine list

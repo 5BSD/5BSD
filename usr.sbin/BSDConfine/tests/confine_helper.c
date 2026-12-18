@@ -76,7 +76,6 @@
 #include "confine_proto.h"
 
 static struct fidl_bsd_connection *conn;
-static int connfd = -1;
 
 struct call {
 	bool		done;
@@ -142,7 +141,6 @@ connect_daemon(void)
 
 	if (service_open(CONFINE_SERVICE, &fd) != 0)
 		err(1, "service_open");
-	connfd = fd;
 	if ((error = fidl_bsd_connection_create(fd, FIDL_BSD_CLIENT,
 	    &conn)) != 0)
 		errc(1, error, "connection");
@@ -308,7 +306,7 @@ suidrace(const char *exe, int n)
 	}
 	printf("sent %d\n", n);
 	/* The connection stays open across the exec: the replies wait. */
-	if (fcntl(connfd, F_SETFD, 0) != 0)
+	if (fcntl(fidl_bsd_connection_fd(conn), F_SETFD, 0) != 0)
 		err(1, "F_SETFD");
 	execl(exe, exe, "suidwait", (char *)NULL);
 	err(127, "%s", exe);
