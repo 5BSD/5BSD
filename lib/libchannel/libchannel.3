@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd December 17, 2026
+.Dd December 18, 2026
 .Dt LIBCHANNEL 3
 .Os
 .Sh NAME
@@ -317,7 +317,63 @@ and one absolute deadline;
 a peer that is gone is
 .Er ECONNRESET
 for sends, receives and calls alike.
-Both kinds of descriptor give the same results to the calls of this library.
+The two kinds of descriptor give the same results to the calls of this
+library, except:
+.Bl -bullet
+.It
+Each request sent on a
+.Xr channel 4
+end holds a call record in the kernel, which takes its size of the end's own
+receive bound until the reply is received or the request is cancelled
+.Pq Xr chan_send 2 , Dv CHAN_ASYNC_CALL .
+.Fn channel_request_cancel ,
+a timed-out
+.Fn channel_call ,
+.Fn channel_destroy
+and
+.Fn channel_abandon
+end the record, so the kernel discards a late reply.
+A request the end's own bound has no room for waits in the outgoing queue
+until this end receives, since only its receives and cancels make that room:
+.Fn channel_wants_write
+returns zero meanwhile, and the
+.Fn channel_dispatch
+or
+.Fn channel_request_cancel
+that makes the room sends it.
+An instance has no such reservation.
+.It
+A send to a peer that is gone fails with
+.Er ECONNRESET
+on a
+.Xr channel 4
+end and with the device's
+.Er EPIPE
+on an instance.
+.It
+A revoked
+.Xr channel 4
+end refuses with
+.Er EPERM ,
+which ends the channel; an
+.Er EPERM
+refusal of one message by a policy, on an end that is not revoked, does
+not.
+.It
+A synchronous call on a
+.Xr channel 4
+end interrupted by a signal is resumed until its reply or its deadline
+.Pq Sx SYNCHRONOUS CALLS ;
+on an instance it returns at once and the request completes from
+.Fn channel_dispatch .
+.It
+.Fn channel_create
+on a descriptor that is neither fails with
+.Er EINVAL ,
+.Xr chan_ctl 2 Ns 's answer, where it failed with the device's
+.Er ENOTTY
+before channel S3.
+.El
 .Pp
 On a
 .Xr channel 4
@@ -328,7 +384,9 @@ end the library needs
 and, for
 .Fn channel_create ,
 .Dv CAP_FSTAT
-.Pq Xr chan_ctl 2 ;
+.Pq Xr chan_ctl 2 ,
+and, to end the record of a request it gives up on,
+.Dv CAP_SHUTDOWN ;
 on an instance, the ioctl commands it issues.
 .Sh DESCRIPTOR ATTACHMENTS
 Every send hands the message and all of its descriptors to the kernel in one
@@ -412,6 +470,12 @@ After a send operation, call
 enable
 .Dv EVFILT_WRITE
 only while it returns one.
+It returns zero while a request waits for room in the channel's own
+receive bound
+.Pq Sx BACKENDS :
+the next
+.Fn channel_dispatch
+sends it.
 .Fn channel_dispatch
 processes at most 64 messages per call so one busy channel cannot monopolize
 an event loop.
@@ -453,7 +517,9 @@ It must eventually free the request even if no response is sent.
 .Fn channel_request_cancel
 removes an unsent queued request when possible and completes its callback with
 .Er ECANCELED .
-Cancellation does not send a remote message.
+Cancellation does not send a remote message; on a
+.Xr channel 4
+end it ends the request's call record in the kernel.
 A response already in flight is later recognized as stale.
 .Fn channel_request_status
 returns

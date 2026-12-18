@@ -188,7 +188,10 @@ int	channel_request_start(struct channel *, const struct channel_outgoing *,
 int	channel_request_send_wait(struct channel *, uint64_t * /*token*/,
 	    const struct channel_outgoing *, const struct timespec *);
 void	channel_request_sent(struct channel_request *, uint64_t /*token*/);
+void	channel_request_sent_forget(struct channel *, uint64_t /*token*/);
 void	channel_request_unsend(struct channel_request *, int);
+struct mac_capability_info_args;
+int	channel_fd_native(int, struct mac_capability_info_args *);
 
 int	channel_send_request(struct channel *, const struct channel_outgoing *,
 	    channel_reply_handler, void *, struct channel_request **);

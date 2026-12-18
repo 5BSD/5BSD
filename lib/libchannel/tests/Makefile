@@ -15,6 +15,15 @@ CFLAGS.channel_test+=	-I${SRCTOP}/sys
 # failures into libchannel itself.
 LDFLAGS.channel_test+=	-Wl,--wrap=malloc,--wrap=calloc
 
+# The client end's receive bound (S3 review 1 H1, L2): libchannel's public
+# calls only, and linked dynamically, so the program also runs against a
+# libchannel without the native backend (a stage of dev).
+ATF_TESTS_C+=	channel_bound_test
+NO_SHARED.channel_bound_test=	no
+LIBADD.channel_bound_test+=	channel
+CFLAGS.channel_bound_test+=	-I${SRCTOP}/lib/libchannel
+CFLAGS.channel_bound_test+=	-I${SRCTOP}/sys
+
 # System calls per synchronous call, for ktrace(1): call_bench split|call N
 PROGS+=		call_bench
 BINDIR_call_bench=	${TESTSDIR}

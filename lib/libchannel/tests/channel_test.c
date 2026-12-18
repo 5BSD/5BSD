@@ -3758,22 +3758,43 @@ ATF_TC_BODY(native_split_send_reply_before_token, tc)
 	channel_destroy(provider);
 }
 
+/* The peer answers the request it receives on `second` with a pipe's write end. */
+static void
+native_reply_with_pipe(int second, int pipefd[2])
+{
+	struct chan_msg m;
+	char buf[16];
+
+	memset(&m, 0, sizeof(m));
+	m.cm_data = buf;
+	m.cm_len = sizeof(buf);
+	ATF_REQUIRE(chan_recv(second, &m, CHAN_WAIT, NULL) == 0);
+	ATF_REQUIRE((m.cm_flags & CHAN_RF_REQUEST) != 0);
+	ATF_REQUIRE(pipe(pipefd) == 0);
+	ATF_REQUIRE(fcntl(pipefd[0], F_SETFL, O_NONBLOCK) == 0);
+	m.cm_data = __DECONST(void *, "late");
+	m.cm_len = 4;
+	m.cm_fds = &pipefd[1];
+	m.cm_nfds = 1;
+	/* The reply to a cancelled record is discarded, with success. */
+	ATF_REQUIRE(chan_send(second, &m, CHAN_REPLY | CHAN_MOVE, NULL) == 0);
+}
+
 /*
- * A reply that answers no request still pending (its request was
- * cancelled) is held while a split send is outstanding, then discarded
- * with its descriptors once none is left.
+ * A cancelled request ends its kernel record (S3 review 1 H1): nothing of
+ * the client end's bound stays reserved, and the kernel discards the late
+ * reply with its descriptors.
  */
-ATF_TC_WITHOUT_HEAD(native_split_send_held_reply_discarded);
-ATF_TC_BODY(native_split_send_held_reply_discarded, tc)
+ATF_TC_WITHOUT_HEAD(native_cancel_ends_kernel_record);
+ATF_TC_BODY(native_cancel_ends_kernel_record, tc)
 {
 	struct channel_options options =
 	    CHANNEL_OPTIONS_INITIALIZER(CHANNEL_ROLE_CLIENT);
 	struct exchange_state state;
-	struct channel_request *cancelled, *split;
+	struct channel_request *request;
 	struct channel *client;
-	struct chan_msg m;
-	char buf[16], c;
-	uint64_t token;
+	struct chan_info ci;
+	char c;
 	int first, second, pipefd[2];
 
 	(void)tc;
@@ -3781,29 +3802,100 @@ ATF_TC_BODY(native_split_send_held_reply_discarded, tc)
 	native_pair(&first, &second);
 	ATF_REQUIRE(channel_create(first, &options, &client) == 0);
 	ATF_REQUIRE(channel_send_request(client, OUT("request", 7),
-	    reply_handler, &state, &cancelled) == 0);
-	ATF_REQUIRE(channel_request_cancel(cancelled) == 0);
+	    reply_handler, &state, &request) == 0);
+	ATF_REQUIRE(chan_ctl(channel_fd(client), CHAN_CTL_INFO, &ci) == 0);
+	ATF_CHECK(ci.ci_rcv_bytes > 0);
+	ATF_REQUIRE(channel_request_cancel(request) == 0);
+	ATF_CHECK_EQ(1, state.canceled);
+	ATF_REQUIRE(chan_ctl(channel_fd(client), CHAN_CTL_INFO, &ci) == 0);
+	ATF_CHECK_EQ_MSG(0u, ci.ci_rcv_bytes,
+	    "the cancelled request's record is still reserved");
+	native_reply_with_pipe(second, pipefd);
+	ATF_CHECK_EQ(0, read(pipefd[0], &c, 1));
+	ATF_CHECK_EQ(0, channel_dispatch(client));
+	ATF_CHECK_EQ(0, state.replies);
+	close(pipefd[0]);
+	close(second);
+	channel_destroy(client);
+}
+
+/*
+ * A request cancelled after its reply came (queued, not yet received) has
+ * no record left to cancel: the reply is discarded, with its descriptors,
+ * when it is received, even while a split send would hold an unknown one.
+ */
+ATF_TC_WITHOUT_HEAD(native_cancel_after_reply_discards_it);
+ATF_TC_BODY(native_cancel_after_reply_discards_it, tc)
+{
+	struct channel_options options =
+	    CHANNEL_OPTIONS_INITIALIZER(CHANNEL_ROLE_CLIENT);
+	struct exchange_state state;
+	struct channel_request *request, *split;
+	struct channel *client;
+	uint64_t token;
+	char c;
+	int first, second, pipefd[2];
+
+	(void)tc;
+	memset(&state, 0, sizeof(state));
+	native_pair(&first, &second);
+	ATF_REQUIRE(channel_create(first, &options, &client) == 0);
+	ATF_REQUIRE(channel_send_request(client, OUT("request", 7),
+	    reply_handler, &state, &request) == 0);
+	native_reply_with_pipe(second, pipefd);
+	ATF_REQUIRE(channel_request_cancel(request) == 0);
 	ATF_CHECK_EQ(1, state.canceled);
 	ATF_REQUIRE(channel_request_start(client, OUT("request", 7),
 	    reply_handler, &state, &split, &token) == 0);
+	ATF_REQUIRE(dispatch_wait(client) == 1);
+	ATF_CHECK_EQ(0, state.replies);
+	/* Discarded, not held: the write end is closed. */
+	ATF_CHECK_EQ(0, read(pipefd[0], &c, 1));
+	channel_request_unsend(split, EINTR);
+	close(pipefd[0]);
+	close(second);
+	channel_destroy(client);
+}
 
-	/* The peer answers the cancelled request, with a pipe's write end. */
+/*
+ * A reply to a token this channel never knew (another holder of the end
+ * sent the request) is held while a split send is outstanding, since it
+ * may be that send's, then discarded with its descriptors once none is
+ * left.
+ */
+ATF_TC_WITHOUT_HEAD(native_split_send_held_reply_discarded);
+ATF_TC_BODY(native_split_send_held_reply_discarded, tc)
+{
+	struct channel_options options =
+	    CHANNEL_OPTIONS_INITIALIZER(CHANNEL_ROLE_CLIENT);
+	struct exchange_state state;
+	struct channel_request *split;
+	struct channel *client;
+	struct chan_msg m;
+	uint64_t token;
+	char c;
+	int first, second, pipefd[2];
+
+	(void)tc;
+	memset(&state, 0, sizeof(state));
+	native_pair(&first, &second);
+	ATF_REQUIRE(channel_create(first, &options, &client) == 0);
+	ATF_REQUIRE(channel_request_start(client, OUT("request", 7),
+	    reply_handler, &state, &split, &token) == 0);
+	/*
+	 * A request sent past the library on the end the channel drives
+	 * (channel_create() owns the descriptor it was given).
+	 */
 	memset(&m, 0, sizeof(m));
-	m.cm_data = buf;
-	m.cm_len = sizeof(buf);
-	ATF_REQUIRE(chan_recv(second, &m, CHAN_WAIT, NULL) == 0);
-	ATF_REQUIRE((m.cm_flags & CHAN_RF_REQUEST) != 0);
-	ATF_REQUIRE(pipe(pipefd) == 0);
-	m.cm_data = __DECONST(void *, "late");
-	m.cm_len = 4;
-	m.cm_fds = &pipefd[1];
-	m.cm_nfds = 1;
-	ATF_REQUIRE(chan_send(second, &m, CHAN_REPLY | CHAN_MOVE, NULL) == 0);
+	m.cm_data = __DECONST(void *, "other");
+	m.cm_len = 5;
+	ATF_REQUIRE(chan_send(channel_fd(client), &m, CHAN_ASYNC_CALL, NULL) ==
+	    0);
+	native_reply_with_pipe(second, pipefd);
 
 	ATF_REQUIRE(dispatch_wait(client) == 1);
 	ATF_CHECK_EQ(0, state.replies);
 	/* Held: the write end is still open. */
-	ATF_REQUIRE(fcntl(pipefd[0], F_SETFL, O_NONBLOCK) == 0);
 	ATF_CHECK_ERRNO(EAGAIN, read(pipefd[0], &c, 1) == -1);
 	/* The split send ends unsent: the held reply goes, and its pipe end. */
 	channel_request_unsend(split, EINTR);
@@ -3947,16 +4039,49 @@ ATF_TC_BODY(native_peer_death, tc)
 	channel_destroy(client);
 }
 
+/*
+ * A revoked channel(4) end refuses with EPERM, which also refuses a single
+ * message for a policy: libchannel ends the channel on EPERM only when the
+ * end is revoked (S3 review 1 L8).  A test kernel revokes it as a policy
+ * would (debug.chan.test_revoke).
+ */
+ATF_TC_WITHOUT_HEAD(native_revoked_end_is_dead);
+ATF_TC_BODY(native_revoked_end_is_dead, tc)
+{
+	struct channel *client, *provider;
+	int fd;
+
+	(void)tc;
+	if (sysctlbyname("debug.chan.test_revoke", NULL, NULL, NULL, 0) != 0)
+		atf_tc_skip("DEFERRED_TEST_KERNEL_TIER: needs the channel(4) "
+		    "test hooks of a test kernel (GENERIC-TEST, options "
+		    "CHAN_TEST_HOOKS)");
+	native_channels(&client, &provider);
+	fd = channel_fd(client);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE_MSG(sysctlbyname("debug.chan.test_revoke", NULL, NULL, &fd,
+	    sizeof(fd)) == 0, "debug.chan.test_revoke: %s", strerror(errno));
+	ATF_CHECK_ERRNO(EPERM, channel_send_event(client, OUT("late", 4)) ==
+	    -1);
+	ATF_CHECK_EQ(-1, channel_error(client));
+	ATF_CHECK_EQ(EPERM, errno);
+	channel_destroy(client);
+	channel_destroy(provider);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, channel_wait_interrupted_deadline);
 	ATF_TP_ADD_TC(tp, native_request_reply_event);
 	ATF_TP_ADD_TC(tp, native_sender_from_audit_token);
 	ATF_TP_ADD_TC(tp, native_split_send_reply_before_token);
+	ATF_TP_ADD_TC(tp, native_cancel_ends_kernel_record);
+	ATF_TP_ADD_TC(tp, native_cancel_after_reply_discards_it);
 	ATF_TP_ADD_TC(tp, native_split_send_held_reply_discarded);
 	ATF_TP_ADD_TC(tp, native_call_large_reply_resumed);
 	ATF_TP_ADD_TC(tp, native_call_timeout);
 	ATF_TP_ADD_TC(tp, native_peer_death);
+	ATF_TP_ADD_TC(tp, native_revoked_end_is_dead);
 	ATF_TP_ADD_TC(tp, invalid_arguments);
 	ATF_TP_ADD_TC(tp, sender_identity_stamp);
 	ATF_TP_ADD_TC(tp, message_null_accessors);
