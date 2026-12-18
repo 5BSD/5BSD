@@ -110,8 +110,10 @@ channel_call_probe(struct channel *channel, int fd, bool native)
  * (EFAULT, EMFILE, a receive policy) is cancelled and completes with that
  * error.  ECANCELED (the record was abandoned: its end closed) completes it
  * as abandoned.  Returns 0 once the request completed (its handler ran),
- * 1 when nothing was sent because the peer has no room (the ordinary path
- * queues it), or -1 with errno when it was refused before it was sent.
+ * 1 when nothing was sent for want of room (the peer's, or this end's own
+ * for the call's record: the ordinary path queues it and holds it for that
+ * room, `own_full`), or -1 with errno when it was refused before it was
+ * sent.
  */
 static int
 channel_call_native(struct channel *channel, struct channel_request *request,

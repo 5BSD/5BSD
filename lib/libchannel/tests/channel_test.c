@@ -4069,6 +4069,41 @@ ATF_TC_BODY(native_revoked_end_is_dead, tc)
 	channel_destroy(provider);
 }
 
+/*
+ * channel_create() refuses a channel(4) end limited without CAP_SHUTDOWN
+ * (S3 review 2 L2): the library could not end the kernel record of a
+ * request it gives up on, and the end's bound would fill with them.  The
+ * refused end has every right but CAP_SHUTDOWN, the accepted one every
+ * right, so CAP_SHUTDOWN alone decides (channel_create() also needs
+ * CAP_FSTAT and CAP_FCNTL, among others).
+ */
+ATF_TC_WITHOUT_HEAD(native_create_needs_cap_shutdown);
+ATF_TC_BODY(native_create_needs_cap_shutdown, tc)
+{
+	struct channel_options options =
+	    CHANNEL_OPTIONS_INITIALIZER(CHANNEL_ROLE_CLIENT);
+	struct channel *client;
+	cap_rights_t rights;
+	int first, second;
+
+	(void)tc;
+	native_pair(&first, &second);
+	CAP_ALL(&rights);
+	cap_rights_clear(&rights, CAP_SHUTDOWN);
+	ATF_REQUIRE(cap_rights_limit(first, &rights) == 0);
+	ATF_CHECK_ERRNO(ENOTCAPABLE, channel_create(first, &options,
+	    &client) == -1);
+	close(first);
+	close(second);
+	native_pair(&first, &second);
+	CAP_ALL(&rights);
+	ATF_REQUIRE(cap_rights_limit(first, &rights) == 0);
+	ATF_REQUIRE_MSG(channel_create(first, &options, &client) == 0,
+	    "channel_create: %s", strerror(errno));
+	channel_destroy(client);
+	close(second);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, channel_wait_interrupted_deadline);
@@ -4082,6 +4117,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, native_call_timeout);
 	ATF_TP_ADD_TC(tp, native_peer_death);
 	ATF_TP_ADD_TC(tp, native_revoked_end_is_dead);
+	ATF_TP_ADD_TC(tp, native_create_needs_cap_shutdown);
 	ATF_TP_ADD_TC(tp, invalid_arguments);
 	ATF_TP_ADD_TC(tp, sender_identity_stamp);
 	ATF_TP_ADD_TC(tp, message_null_accessors);

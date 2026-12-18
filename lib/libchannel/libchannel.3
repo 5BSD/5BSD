@@ -341,6 +341,12 @@ returns zero meanwhile, and the
 or
 .Fn channel_request_cancel
 that makes the room sends it.
+Messages sent after such a request wait behind it, in order, though they
+need no room of this end's own; with the default bound and pending-request
+limit the requests alone cannot fill the bound, but a protocol whose peer
+waits for one of those messages before it answers can wait for ever with a
+smaller
+.Va kern.ipc.chan.recvspace .
 An instance has no such reservation.
 .It
 A send to a peer that is gone fails with
@@ -384,9 +390,14 @@ end the library needs
 and, for
 .Fn channel_create ,
 .Dv CAP_FSTAT
-.Pq Xr chan_ctl 2 ,
-and, to end the record of a request it gives up on,
-.Dv CAP_SHUTDOWN ;
+.Pq Xr chan_ctl 2 ;
+.Fn channel_create
+refuses an end without
+.Dv CAP_SHUTDOWN
+with
+.Er ENOTCAPABLE ,
+since without it the library could not end the record of a request it
+gives up on, and the end's bound would fill with them;
 on an instance, the ioctl commands it issues.
 .Sh DESCRIPTOR ATTACHMENTS
 Every send hands the message and all of its descriptors to the kernel in one

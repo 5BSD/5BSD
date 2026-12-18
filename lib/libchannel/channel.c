@@ -634,6 +634,11 @@ channel_fail_requests(struct channel *channel, int error)
 		request->next = NULL;
 		channel->npending--;
 		channel_request_sending_done(channel, request);
+		/*
+		 * Also when the channel is destroyed and its descriptor is
+		 * about to close: the records belong to the end, which another
+		 * descriptor (a dup, one passed on) may keep open.
+		 */
 		(void)channel_record_cancel(channel, request->token, false);
 		channel_request_complete(request, NULL, error);
 	}
@@ -1204,6 +1209,7 @@ channel_create(int fd, const struct channel_options *options,
     struct channel **channelp)
 {
 	struct mac_capability_info_args info;
+	cap_rights_t rights;
 	struct channel *channel;
 	int flags, owned;
 	int backend;
@@ -1225,6 +1231,17 @@ channel_create(int fd, const struct channel_options *options,
 	if (backend == -1)
 		return (-1);
 	native = backend == 1;
+	/*
+	 * A channel(4) end must let this library end the kernel record of a
+	 * request it gives up on (CHAN_CTL_CANCEL needs CAP_SHUTDOWN); without
+	 * it every cancelled request would keep its reservation in the end's
+	 * bound until the bound refused every request (libchannel.3 BACKENDS).
+	 */
+	if (native && cap_rights_get(fd, &rights) == 0 &&
+	    !cap_rights_is_set(&rights, CAP_SHUTDOWN)) {
+		errno = ENOTCAPABLE;
+		return (-1);
+	}
 	if (!native && (info.features & (MAC_CAPABILITY_INFO_F_SENDMSG |
 	    MAC_CAPABILITY_INFO_F_RECVMSG | MAC_CAPABILITY_INFO_F_KQUEUE)) !=
 	    (MAC_CAPABILITY_INFO_F_SENDMSG | MAC_CAPABILITY_INFO_F_RECVMSG |

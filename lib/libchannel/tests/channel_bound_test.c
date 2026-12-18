@@ -107,14 +107,19 @@ records_to_fill(void)
 	return (recvspace / ci.ci_rcv_bytes + 1);
 }
 
+/*
+ * Every message the cases expect is already queued when they dispatch (the
+ * sends are this process's own), so readiness is asserted, not waited for:
+ * no bound on a wait decides how a broken library fails.
+ */
 static int
-dispatch_wait(struct channel *channel)
+dispatch_queued(struct channel *channel)
 {
 	int ready;
 
-	ready = channel_wait(channel, 0, 5000);
+	ready = channel_wait(channel, 0, 0);
 	ATF_REQUIRE_MSG(ready > 0, "channel readiness: %s",
-	    ready == 0 ? "timed out" : strerror(errno));
+	    ready == 0 ? "no message is queued" : strerror(errno));
 	return (channel_dispatch(channel));
 }
 
@@ -195,7 +200,7 @@ cancel_unanswered(struct bound_state *state, struct channel *client,
 		    strerror(errno));
 		ATF_REQUIRE_MSG(channel_wants_write(client) == 0,
 		    "request %u of %u held: the client's bound is full", i, n);
-		ATF_REQUIRE_EQ(1, dispatch_wait(provider));
+		ATF_REQUIRE_EQ(1, dispatch_queued(provider));
 		ATF_REQUIRE_EQ(0, channel_request_cancel(request));
 	}
 	ATF_CHECK_EQ(n, state->requests);
@@ -218,8 +223,8 @@ ATF_TC_BODY(cancelled_requests_release_bound, tc)
 	    &state, &request) == 0);
 	ATF_CHECK_EQ_MSG(0, channel_wants_write(client),
 	    "the request after the cancelled ones is held");
-	ATF_REQUIRE_EQ(1, dispatch_wait(provider));
-	ATF_REQUIRE_EQ(1, dispatch_wait(client));
+	ATF_REQUIRE_EQ(1, dispatch_queued(provider));
+	ATF_REQUIRE_EQ(1, dispatch_queued(client));
 	ATF_CHECK_EQ(1, state.replies);
 	ATF_CHECK_EQ(0, state.reply_error);
 	channel_destroy(client);
@@ -239,7 +244,7 @@ ATF_TC_BODY(cancelled_requests_then_event, tc)
 	ATF_REQUIRE(channel_send_event(provider, OUT("event", 5)) == 0);
 	ATF_CHECK_EQ_MSG(0, channel_wants_write(provider),
 	    "the event is held: the client's bound is full");
-	ATF_REQUIRE_EQ(1, dispatch_wait(client));
+	ATF_REQUIRE_EQ(1, dispatch_queued(client));
 	ATF_CHECK_EQ(1, state.events);
 	channel_destroy(client);
 	channel_destroy(provider);
@@ -274,16 +279,16 @@ ATF_TC_BODY(own_bound_full_request_waits_for_receive, tc)
 	    "writability");
 	/* The client receives the events; that sends its request. */
 	while (state.events < sent - 1) {
-		n = dispatch_wait(client);
+		n = dispatch_queued(client);
 		ATF_REQUIRE_MSG(n > 0, "client dispatch: %s", strerror(errno));
 		if (channel_wants_write(provider) == 1)
 			ATF_REQUIRE_EQ(0, channel_flush(provider));
 	}
 	ATF_CHECK_EQ(0, channel_wants_write(client));
-	ATF_REQUIRE_EQ(1, dispatch_wait(provider));
+	ATF_REQUIRE_EQ(1, dispatch_queued(provider));
 	ATF_CHECK_EQ(1, state.requests);
 	while (state.replies == 0)
-		ATF_REQUIRE(dispatch_wait(client) > 0);
+		ATF_REQUIRE(dispatch_queued(client) > 0);
 	ATF_CHECK_EQ(sent, state.events);
 	channel_destroy(client);
 	channel_destroy(provider);
