@@ -23,10 +23,12 @@
  *  waitgone PATH   return once nothing is mounted at PATH (EVFILT_FS)
  *  notsender       ask for a session with a live child's audit token: the
  *                  errno and the reason (review 1, H1)
- *  suidrace EXE N  as a non-root user: send N Opens whose tokens name this
- *                  process's next exec (the exec generations after a
+ *  suidrace EXE    as a non-root user: send an Open whose token names this
+ *                  process's next exec (the exec generation after a
  *                  probe's), then exec EXE (a set-user-ID copy of this
  *                  helper) as "suidwait" (review 1, H1)
+ *  hold            send an Open the daemon is held on (its configuration
+ *                  is a FIFO); print "held", then its answer
  *  suidwait        print "execd pid=P euid=U", wait for stdin's end
  *  waitlog FILE OFF N S...
  *                  return once FILE has, past byte OFF, N lines each
@@ -271,23 +273,22 @@ notsender(void)
 }
 
 /*
- * H1's attack: the tokens name this process's next exec, a set-user-ID
- * image, which the daemon reads after the exec (the test holds the daemon
- * in its configuration read until "execd").  The exec generation is one
- * global sequence, new at every fork and exec, so a probe's tells the
- * next ones.
+ * H1's attack: an Open whose token names this process's next exec, a
+ * set-user-ID image, read by the daemon after that exec.  The exec
+ * generation is one global sequence, new at every fork and exec, so a
+ * probe's tells the next one when nothing else forks or execs between.
+ * The connection is close-on-exec and close-on-fork, locked (libservice),
+ * so the daemon meets its end at its first reply after the exec: only the
+ * first Open read after the exec is decided, which is why there is one.
+ * The test holds the daemon (hold) until "execd".
  */
-static struct call race[65];
-
 static int
-suidrace(const char *exe, int n)
+suidrace(const char *exe)
 {
 	audit_token_t self, probe, t;
-	uint64_t g;
-	int origin, pd, hold, i, sent;
+	struct call c;
+	int origin, pd, hold;
 
-	if (n < 1 || n > (int)nitems(race) - 1)
-		errx(1, "1 to %d", (int)nitems(race) - 1);
 	origin = cap_process(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0, NULL);
 	if (origin < 0)
 		err(1, "ORIGIN_EXPORT");
@@ -295,48 +296,50 @@ suidrace(const char *exe, int n)
 	if (audit_token_get(-1, 0, 0, &self) != 0)
 		err(1, "audit_token_get");
 	(void)live_child(&pd, &hold, &probe, "/bin/cat");
-	g = audit_token_to_execgen(probe);
 	close(hold);
 	close(pd);
-	/*
-	 * First an Open the daemon reads its configuration for while the
-	 * test holds that read (a FIFO, which libucl cannot parse: this one
-	 * is refused); the others are read after it, past the exec.
-	 */
-	if (ask_tok2(origin, &self, &race[n], false) != 0)
+	t = self;
+	/* The exec generation word: the next exec's. */
+	t.__at_w[1] = audit_token_to_execgen(probe) + 1;
+	if (ask_tok2(origin, &t, &c, false) != 0)
 		err(1, "Open");
-	/*
-	 * Only what the channel took is stamped and survives the exec: the
-	 * bindings keep what does not fit (the daemon is not reading) in
-	 * this process.  Stop at the first Open the channel did not take.
-	 */
-	sent = 0;
-	for (i = 1; i <= n && !fidl_bsd_connection_wants_write(conn); i++) {
-		t = self;
-		t.__at_w[1] = g + (uint64_t)i;	/* the exec generation word */
-		if (ask_tok2(origin, &t, &race[i - 1], false) != 0)
-			err(1, "Open");
-		if (!fidl_bsd_connection_wants_write(conn))
-			sent = i;
-	}
-	printf("sent %d\n", sent);
-	/*
-	 * A child holds the connection (and the replies) until stdin ends:
-	 * the exec below does not decide when the daemon sees it close.
-	 */
-	if (fcntl(fidl_bsd_connection_fd(conn), F_SETFD, 0) != 0)
-		err(1, "F_SETFD");	/* no close-on-fork, no close-on-exec */
+	if (fidl_bsd_connection_wants_write(conn))
+		errx(1, "the channel did not take the Open");
+	printf("sent\n");
 	fflush(stdout);
-	switch (fork()) {
-	case -1:
-		err(1, "fork");
-	case 0:
-		while (read(STDIN_FILENO, &t, 1) > 0)
-			continue;
-		_exit(0);
-	}
 	execl(exe, exe, "suidwait", (char *)NULL);
 	err(127, "%s", exe);
+}
+
+/*
+ * Hold the daemon: an Open of a session running /usr/bin/true, which the
+ * daemon reads its configuration for (a FIFO the test opens for writing
+ * when it lets go); print "held" once sent and the answer when it comes.
+ */
+static int
+holdopen(void)
+{
+	struct call c;
+	int origin, v;
+
+	origin = cap_process(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0, NULL);
+	if (origin < 0)
+		err(1, "ORIGIN_EXPORT");
+	connect_daemon();
+	{
+		audit_token_t tok;
+
+		if (audit_token_get(-1, 0, 0, &tok) != 0)
+			err(1, "audit_token_get");
+		if (ask_tok2(origin, &tok, &c, false) != 0)
+			err(1, "Open");
+	}
+	printf("held\n");
+	fflush(stdout);
+	wait_done(&c);
+	v = c.error != 0 ? c.error : (int)c.status;
+	printf("answer errno=%d reason=%s\n", v, c.reason);
+	return (0);
 }
 
 static int
@@ -794,8 +797,10 @@ main(int argc, char **argv)
 		return (deeptree(argv[2], atoi(argv[3])));
 	if (argc == 2 && strcmp(argv[1], "notsender") == 0)
 		return (notsender());
-	if (argc == 4 && strcmp(argv[1], "suidrace") == 0)
-		return (suidrace(argv[2], atoi(argv[3])));
+	if (argc == 3 && strcmp(argv[1], "suidrace") == 0)
+		return (suidrace(argv[2]));
+	if (argc == 2 && strcmp(argv[1], "hold") == 0)
+		return (holdopen());
 	if (argc == 2 && strcmp(argv[1], "suidwait") == 0)
 		return (suidwait());
 	if (argc >= 6 && strcmp(argv[1], "waitlog") == 0)

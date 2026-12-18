@@ -741,56 +741,69 @@ sender_binding_head()
 }
 sender_binding_body()
 {
-	local p off k
+	local p off n hpid
 	need_plane
 	staging_up
 	set_conf "max_sessions_uid = 9;"
 	atf_check -o match:"open errno=1 reason=the request's audit token is not its sender's" \
 	    $HELPER notsender
-	# H1: a non-root caller sends Opens whose tokens name its own next
-	# exec, of a set-user-ID root copy of the helper.  The daemon is held
-	# in its per-request read of confine.ucl (a FIFO) by a first Open
-	# until that exec has happened, so every racing Open is read after
-	# it; that first one is refused (libucl cannot parse a FIFO) and
-	# logs no verdict.
+	# H1: a non-root caller sends an Open whose token names its own next
+	# exec, of a set-user-ID root copy of the helper, and execs it.  The
+	# daemon is held, by another Open, in its per-request read of
+	# confine.ucl (a FIFO: libucl refuses it once let go) until that exec
+	# has happened, so the racing Open is read after it.  The next exec
+	# generation is predicted from a probe's; a fork or exec elsewhere in
+	# between makes the token name no process, and the attempt is made
+	# again.
 	cp $HELPER /var/tmp/cf2a_suid
 	chown root:wheel /var/tmp/cf2a_suid
 	chmod 4755 /var/tmp/cf2a_suid
 	mount -p | awk -v m="$(df /var/tmp | awk 'NR == 2 { print $6 }')" \
 	    '$2 == m' | grep -q nosuid &&
 	    atf_skip "/var/tmp is on a nosuid file system in this guest"
-	cp -p $CONF $CONF.real
-	mkfifo $CONF.fifo
-	ln -f $CONF.fifo $CONF
-	off=$(stat -f %z /var/log/capability.log)
-	mkfifo race.in race.out
-	su -m $TUSER -c "exec $HELPER suidrace /var/tmp/cf2a_suid 32" \
-	    < race.in > race.out 2>&1 &
-	exec 4> race.in
-	exec 3< race.out
-	expect_line 3 "^sent [0-9]+$"
-	k=${LINE#sent }
-	[ "$k" -gt 0 ] || atf_fail "the channel took none of the racing Opens"
-	expect_line 3 "^execd pid=[0-9]+ euid=0$"
-	p=${LINE#execd pid=}; p=${p% euid=0}
-	# The later Opens read the file; the first, waiting on the FIFO,
-	# gets it now (opened read-write, so this never blocks).
-	mv $CONF.real $CONF
-	exec 9<> $CONF.fifo
-	cat $CONF >&9
-	exec 9>&-
-	rm -f $CONF.fifo
-	# Every Open's verdict: a refusal naming the pid, or a root session.
-	$HELPER waitlog /var/log/capability.log $off $k "refused pid $p:" \
-	    " for uid 0: /usr/bin/true" > verdict
-	grep -q " for uid 0: /usr/bin/true" verdict &&
-	    atf_fail "admitted as root: $(grep ' for uid 0' verdict)"
-	# The exec generation was predicted: one token named the exec and
-	# reached the sender check.
-	grep -q "refused pid $p: the request's audit token is not its sender's" verdict ||
-	    atf_fail "no token named the exec (another fork or exec came between): $(sort verdict | uniq -c)"
-	exec 4>&- 3<&-
-	wait
+	n=0
+	while :; do
+		n=$((n + 1))
+		cp -p $CONF $CONF.real
+		mkfifo $CONF.fifo
+		ln -f $CONF.fifo $CONF
+		off=$(stat -f %z /var/log/capability.log)
+		mkfifo hold.$n race.in.$n race.out.$n
+		$HELPER hold > hold.$n 2>&1 &
+		hpid=$!
+		exec 5< hold.$n
+		expect_line 5 "^held$"
+		su -m $TUSER -c "exec $HELPER suidrace /var/tmp/cf2a_suid" \
+		    < race.in.$n > race.out.$n 2>&1 &
+		exec 4> race.in.$n
+		exec 3< race.out.$n
+		expect_line 3 "^sent$"
+		expect_line 3 "^execd pid=[0-9]+ euid=0$"
+		p=${LINE#execd pid=}; p=${p% euid=0}
+		# Still held: the holding Open has no answer yet.
+		ps -p $hpid > /dev/null || atf_fail "the daemon was not held"
+		# Later requests read the file; the held one gets the FIFO's
+		# end (opened read-write, so this never blocks).
+		mv $CONF.real $CONF
+		exec 9<> $CONF.fifo
+		cat $CONF >&9
+		exec 9>&-
+		rm -f $CONF.fifo
+		expect_line 5 "^answer "
+		# The racing Open's verdict: a refusal naming the pid, or a
+		# root session.
+		$HELPER waitlog /var/log/capability.log $off 1 \
+		    "refused pid $p:" " for uid 0: /usr/bin/true" > verdict
+		exec 3<&- 4>&- 5<&-
+		wait
+		grep -q " for uid 0: /usr/bin/true" verdict &&
+		    atf_fail "admitted as root: $(cat verdict)"
+		grep -q "refused pid $p: the request's audit token is not its sender's" verdict &&
+		    break
+		grep -q "refused pid $p: the request's audit token names no live process" verdict ||
+		    atf_fail "unexpected verdict: $(cat verdict)"
+		echo "attempt $n: another fork or exec came between" >&2
+	done
 	confine list > list.out
 	awk '$2 == 0' list.out | grep -q . &&
 	    atf_fail "a root session: $(cat list.out)"
@@ -1014,12 +1027,15 @@ mirror_stale_name_body()
 	mount /dev/$md /mnt/cf2a_m/a/mp || atf_fail "mount"
 	echo hello > /mnt/cf2a_m/a/mp/file
 	# A user who owns the parent renames it and puts a link in its
-	# place: the mount's recorded name now leads through the link, here
-	# back to the mount, so a walk of the stale name that follows links
-	# finds the device and places the mirror at the link's target, a
-	# host path (the mount point itself).
+	# place: the mount's recorded name now leads through the link (here
+	# relative, back to the renamed directory), so a walk of the stale
+	# name that follows links finds the device, and a mount point walked
+	# the same way is wherever the link says.  (An absolute link makes
+	# the source and the mount point the same vnode, which nullfs refuses
+	# with EDEADLK.)  A mirror is placed only where the recorded name
+	# leads without a link: here, nowhere.
 	mv /mnt/cf2a_m/a /mnt/cf2a_m/b
-	ln -s /mnt/cf2a_m/b /mnt/cf2a_m/a
+	ln -s b /mnt/cf2a_m/a
 	mount -p | awk -v s=$STAGING '$3 == "nullfs" && index($2, s "/") != 1' |
 	    sort > nullfs.before
 	mount -p | awk '$2 == "/mnt/cf2a_m/a/mp"' | grep -q . ||
@@ -1031,6 +1047,8 @@ mirror_stale_name_body()
 	    sort > nullfs.during
 	comm -13 nullfs.before nullfs.during > landed
 	[ -s landed ] && atf_fail "a mirror landed on the host: $(cat landed)"
+	mount -p | awk -v r=$STAGING/$SID/root '$3 == "nullfs" && index($2, r "/mnt/cf2a_m/") == 1' > linked
+	[ -s linked ] && atf_fail "a mirror placed through a link: $(cat linked)"
 	exec 7>&-
 	wait $CPID
 	return 0
