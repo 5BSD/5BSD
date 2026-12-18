@@ -49,11 +49,17 @@ staging_up()
 }
 
 # Restart the daemon (its unit protects it from signals): SwitchBoard
-# stops it, which ends its controllers, and starts it again.
+# stops it, which ends its controllers, and once the unit's cleanup is
+# done (SwitchBoard logs "service L: stopped" then) starts it again.
+# switchboardctl restart refuses the start while the cleanup is pending.
 kill_daemon()
 {
-	switchboardctl restart org.5bsd.confine/bsdconfine > /dev/null ||
-	    atf_fail "switchboardctl restart org.5bsd.confine/bsdconfine"
+	local u=org.5bsd.confine/bsdconfine off
+	off=$(stat -f %z /var/log/daemon.log)
+	switchboardctl stop $u > /dev/null || atf_fail "switchboardctl stop $u"
+	$HELPER waitlog /var/log/daemon.log $off 1 "service $u: stopped" \
+	    > /dev/null
+	switchboardctl start $u > /dev/null || atf_fail "switchboardctl start $u"
 }
 
 set_conf()
@@ -477,7 +483,7 @@ lazy_mirror_body()
 	$HELPER waitgone $r/mnt/cf2a_x
 	# The controller's EVFILT_FS event drops the mirror and has the
 	# overlay ask for that device again (review 1, M3).
-	$HELPER waitlog /var/log/capability.log $off \
+	$HELPER waitlog /var/log/capability.log $off 1 \
 	    "host mount /mnt/cf2a_x or its mirror is gone" > /dev/null
 	# A new host mount there is mirrored afresh on first use.
 	mount /dev/$md /mnt/cf2a_x
@@ -756,11 +762,11 @@ sender_binding_body()
 	ln -f $CONF.fifo $CONF
 	off=$(stat -f %z /var/log/capability.log)
 	mkfifo race.in race.out
-	su -m $TUSER -c "exec $HELPER suidrace /var/tmp/cf2a_suid 8" \
+	su -m $TUSER -c "exec $HELPER suidrace /var/tmp/cf2a_suid 64" \
 	    < race.in > race.out 2>&1 &
 	exec 4> race.in
 	exec 3< race.out
-	expect_line 3 "^sent 8$"
+	expect_line 3 "^sent 64$"
 	expect_line 3 "^execd pid=[0-9]+ euid=0$"
 	p=${LINE#execd pid=}; p=${p% euid=0}
 	# The later Opens read the file; the first, waiting on the FIFO,
@@ -770,12 +776,15 @@ sender_binding_body()
 	cat $CONF >&9
 	exec 9>&-
 	rm -f $CONF.fifo
-	# The token that names the exec reaches the sender check.
-	$HELPER waitlog /var/log/capability.log $off \
-	    "refused pid $p: the request's audit token is not its sender's" \
+	# Every Open's verdict: a refusal naming the pid, or a root session.
+	$HELPER waitlog /var/log/capability.log $off 64 "refused pid $p:" \
 	    " for uid 0: /usr/bin/true" > verdict
-	grep -q "is not its sender's" verdict ||
-	    atf_fail "admitted as root: $(cat verdict)"
+	grep -q " for uid 0: /usr/bin/true" verdict &&
+	    atf_fail "admitted as root: $(grep ' for uid 0' verdict)"
+	# The exec generation was predicted: one token named the exec and
+	# reached the sender check.
+	grep -q "refused pid $p: the request's audit token is not its sender's" verdict ||
+	    atf_fail "no token named the exec (another fork or exec came between): $(sort verdict | uniq -c)"
 	exec 4>&- 3<&-
 	wait
 	confine list > list.out
@@ -872,7 +881,7 @@ ownership_cleanup()
 atf_test_case session_bounds cleanup
 session_bounds_head()
 {
-	atf_set "descr" "max_sessions_uid and max_sessions count running sessions; allow_users and allow_groups admit only those named (5.2.1)"
+	atf_set "descr" "max_sessions_uid and max_sessions count running sessions (5.2.1)"
 	atf_set "require.user" "root"
 	atf_set "is.exclusive" "true"
 }
@@ -897,6 +906,23 @@ session_bounds_body()
 	# The bounds count running sessions only.
 	atf_check -o inline:"$(id -u $TUSER)\n" \
 	    su -m $TUSER -c "confine -q -- id -u"
+}
+session_bounds_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case allow_lists cleanup
+allow_lists_head()
+{
+	atf_set "descr" "allow_users and allow_groups admit only the users and groups they name (5.2.1)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+allow_lists_body()
+{
+	need_plane
+	staging_up
 	set_conf "max_sessions_uid = 1;" "allow_users = [\"nobody\"];"
 	atf_check -s exit:125 -e match:"is not in allow_users or allow_groups" \
 	    su -m $TUSER -c "confine -q -- true"
@@ -913,7 +939,7 @@ session_bounds_body()
 	atf_check -o inline:"$(id -u $TUSER)\n" \
 	    su -m $TUSER -c "confine -q -- id -u"
 }
-session_bounds_cleanup()
+allow_lists_cleanup()
 {
 	common_cleanup
 }
@@ -1014,6 +1040,7 @@ atf_init_test_cases()
 	atf_add_test_case cli_hangup
 	atf_add_test_case ownership
 	atf_add_test_case session_bounds
+	atf_add_test_case allow_lists
 	atf_add_test_case staging_suid_refused
 	atf_add_test_case reject_deep
 	atf_add_test_case mirror_stale_name

@@ -28,9 +28,9 @@
  *                  probe's), then exec EXE (a set-user-ID copy of this
  *                  helper) as "suidwait" (review 1, H1)
  *  suidwait        print "execd pid=P euid=U", wait for stdin's end
- *  waitlog FILE OFF S...
- *                  return once FILE has, past byte OFF, a line containing
- *                  one of the S; print it (EVFILT_VNODE)
+ *  waitlog FILE OFF N S...
+ *                  return once FILE has, past byte OFF, N lines each
+ *                  containing one of the S; print them (EVFILT_VNODE)
  *  wait SID        Wait: the errno, or how, status and reason
  *  signal SID SIG  Signal: the errno
  *  deeptree DIR N  make a chain of N directories under DIR, by descriptor
@@ -323,15 +323,15 @@ suidwait(void)
 	return (0);
 }
 
-/* Return once file has, past off, a line containing one of the s. */
+/* Return once file has, past off, n lines containing one of the s. */
 static int
-waitlog(const char *file, off_t off, char **s)
+waitlog(const char *file, off_t off, int n, char **s)
 {
 	struct kevent kev;
 	char *buf;
 	size_t len;
 	FILE *f;
-	int kq, fd, i;
+	int kq, fd, i, hits;
 
 	fd = open(file, O_RDONLY | O_CLOEXEC);
 	kq = kqueue();
@@ -346,12 +346,26 @@ waitlog(const char *file, off_t off, char **s)
 			err(1, "%s", file);
 		buf = NULL;
 		len = 0;
+		hits = 0;
 		while (getline(&buf, &len, f) > 0)
 			for (i = 0; s[i] != NULL; i++)
 				if (strstr(buf, s[i]) != NULL) {
-					printf("%s", buf);
-					return (0);
+					hits++;
+					break;
 				}
+		if (hits >= n) {
+			/* Print them: read again to the same point. */
+			rewind(f);
+			(void)fseeko(f, off, SEEK_SET);
+			while (hits > 0 && getline(&buf, &len, f) > 0)
+				for (i = 0; s[i] != NULL; i++)
+					if (strstr(buf, s[i]) != NULL) {
+						printf("%s", buf);
+						hits--;
+						break;
+					}
+			return (0);
+		}
 		free(buf);
 		fclose(f);
 		(void)kevent(kq, NULL, 0, &kev, 1, NULL);
@@ -757,9 +771,9 @@ main(int argc, char **argv)
 		return (suidrace(argv[2], atoi(argv[3])));
 	if (argc == 2 && strcmp(argv[1], "suidwait") == 0)
 		return (suidwait());
-	if (argc >= 5 && strcmp(argv[1], "waitlog") == 0)
+	if (argc >= 6 && strcmp(argv[1], "waitlog") == 0)
 		return (waitlog(argv[2], (off_t)strtoll(argv[3], NULL, 10),
-		    argv + 4));
+		    atoi(argv[4]), argv + 5));
 	if (argc == 3 && strcmp(argv[1], "wait") == 0)
 		return (rpc("wait", argv[2], NULL));
 	if (argc == 4 && strcmp(argv[1], "signal") == 0)
