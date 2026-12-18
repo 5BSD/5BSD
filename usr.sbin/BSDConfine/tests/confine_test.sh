@@ -777,7 +777,6 @@ sender_binding_body()
 		    < race.in.$n > race.out.$n 2>&1 &
 		exec 4> race.in.$n
 		exec 3< race.out.$n
-		expect_line 3 "^sent$"
 		expect_line 3 "^execd pid=[0-9]+ euid=0$"
 		p=${LINE#execd pid=}; p=${p% euid=0}
 		# Still held: the holding Open has no answer yet.

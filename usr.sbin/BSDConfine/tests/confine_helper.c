@@ -305,8 +305,7 @@ suidrace(const char *exe)
 		err(1, "Open");
 	if (fidl_bsd_connection_wants_write(conn))
 		errx(1, "the channel did not take the Open");
-	printf("sent\n");
-	fflush(stdout);
+	/* Nothing printed here: the reader would fork before the exec. */
 	execl(exe, exe, "suidwait", (char *)NULL);
 	err(127, "%s", exe);
 }
