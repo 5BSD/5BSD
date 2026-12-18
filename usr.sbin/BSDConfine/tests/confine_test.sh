@@ -140,6 +140,33 @@ held_session()
 	exec 6<&-
 }
 
+# The controller's mirror pause point (BSDConfine, test kernels only:
+# options DQ_TEST_OPEN, debug.dq.unverified_open): with the FIFOs
+# $PAUSE/<sid>.at and .go made, the session's controller stops between
+# its walk of a host mount's root and its mount, writes the mount's name
+# to .at, and goes on at a byte on .go.
+PAUSE=/var/run/confine-test
+need_test_kernel()
+{
+	sysctl -n debug.dq.unverified_open > /dev/null 2>&1 ||
+	    atf_skip "DEFERRED_TEST_KERNEL_TIER: the mirror pause point needs a test kernel"
+}
+pause_arm()	# sid
+{
+	mkdir -p $PAUSE
+	mkfifo $PAUSE/$1.at $PAUSE/$1.go
+}
+pause_wait()	# sid: until that session's controller stops; disarms
+{
+	read PAUSED < $PAUSE/$1.at
+	rm -f $PAUSE/$1.at
+}
+pause_go()	# sid
+{
+	echo go > $PAUSE/$1.go
+	rm -f $PAUSE/$1.go
+}
+
 # --- cases -----------------------------------------------------------------
 
 atf_test_case root_session cleanup
@@ -1115,14 +1142,15 @@ unmount_decoy_cleanup()
 atf_test_case mirror_two_sessions cleanup
 mirror_two_sessions_head()
 {
-	atf_set "descr" "Two sessions that mirror one host mount at once each keep their own mirror (review 2, M2)"
+	atf_set "descr" "A session paused between its mount table snapshots takes its own new mirror, not another session's (review 2, M2)"
 	atf_set "require.user" "root"
 	atf_set "is.exclusive" "true"
 }
 mirror_two_sessions_body()
 {
-	local md n sid1 sid2 r
+	local md n sid1 sid2 r c
 	need_plane
+	need_test_kernel
 	staging_up
 	mkdir -p /mnt/cf2a_t
 	for n in 1 2; do
@@ -1141,11 +1169,17 @@ mirror_two_sessions_body()
 	newfs /dev/$md > /dev/null
 	mount /dev/$md /mnt/cf2a_t || atf_fail "mount"
 	echo hello > /mnt/cf2a_t/f
-	# Both first lookups at once.
+	# Session 1 stops after reading the mount table, before its mount;
+	# session 2 mounts its own mirror meanwhile; then session 1 goes on
+	# and must take its own new mirror, not session 2's.
+	pause_arm $sid1
 	echo go >&7
+	pause_wait $sid1
 	echo go >&8
+	$HELPER waitlog o.2 0 1 done > /dev/null
+	pause_go $sid1
+	$HELPER waitlog o.1 0 1 done > /dev/null
 	for n in 1 2; do
-		$HELPER waitlog o.$n 0 1 done > /dev/null
 		grep -qx hello o.$n ||
 		    atf_fail "session $n did not read the file: $(cat o.$n e.$n)"
 	done
@@ -1161,8 +1195,103 @@ mirror_two_sessions_body()
 }
 mirror_two_sessions_cleanup()
 {
+	rm -rf $PAUSE
 	[ -e m.md ] && { umount -f /dev/$(cat m.md); mdconfig -d -u $(cat m.md); }
 	rmdir /mnt/cf2a_t 2>/dev/null
+	common_cleanup
+}
+
+atf_test_case mirror_root_landing cleanup
+mirror_root_landing_head()
+{
+	atf_set "descr" "A mirror whose name resolves to R's root is refused and the session's root stays R (review 3, H1)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+mirror_root_landing_body()
+{
+	local md st
+	need_plane
+	need_test_kernel
+	staging_up
+	mkdir -p /mnt/cf2a_h/d/x /mnt/cf2a_h/t
+	md=$(mdconfig -a -t swap -s 16m) || atf_fail "mdconfig"
+	echo $md > m.md
+	newfs /dev/$md > /dev/null
+	mount /dev/$md /mnt/cf2a_h/d/x || atf_fail "mount"
+	echo hello > /mnt/cf2a_h/d/x/f
+	held_session 1 sh -c 'read a; cat /mnt/cf2a_h/d/x/f; echo after;
+	    if test -x /bin/sh; then echo rootok; else echo rootgone; fi'
+	pause_arm $SID
+	echo go >&7
+	pause_wait $SID
+	[ "$PAUSED" = /mnt/cf2a_h/d/x ] || atf_fail "paused at $PAUSED"
+	# Between the walk and the mount, the name is made to resolve, in
+	# the mounter's chroot, to "/": R's own root.
+	mv /mnt/cf2a_h/d /mnt/cf2a_h/d.x
+	ln -s / /mnt/cf2a_h/t/x
+	ln -s /mnt/cf2a_h/t /mnt/cf2a_h/d
+	pause_go $SID
+	expect_line 5 "^after$"
+	expect_line 5 "^root"
+	[ "$LINE" = rootok ] || atf_fail "the session's root moved: $LINE"
+	exec 7>&-
+	wait $CPID; st=$?
+	[ $st -eq 0 ] || atf_fail "session exited $st: $(cat err.1)"
+	mount -p | awk -v r=$STAGING/$SID/root '$2 == r' > atR
+	[ "$(wc -l < atR | tr -d ' ')" -le 1 ] ||
+	    atf_fail "a second mount at R: $(cat atR)"
+	return 0
+}
+mirror_root_landing_cleanup()
+{
+	rm -rf $PAUSE
+	[ -e m.md ] && { umount -f /dev/$(cat m.md); mdconfig -d -u $(cat m.md); }
+	rm -rf /mnt/cf2a_h
+	common_cleanup
+}
+
+atf_test_case mirror_misplaced_ends cleanup
+mirror_misplaced_ends_head()
+{
+	atf_set "descr" "A mirror that lands elsewhere in R, through a link swapped in after the walk, is undone and ends the session (review 2, M1; review 3, H1)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+mirror_misplaced_ends_body()
+{
+	local md st
+	need_plane
+	need_test_kernel
+	staging_up
+	mkdir -p /mnt/cf2a_l/d/x /mnt/cf2a_l/e/x
+	md=$(mdconfig -a -t swap -s 16m) || atf_fail "mdconfig"
+	echo $md > m.md
+	newfs /dev/$md > /dev/null
+	mount /dev/$md /mnt/cf2a_l/d/x || atf_fail "mount"
+	echo hello > /mnt/cf2a_l/d/x/f
+	held_session 1 sh -c 'read a; cat /mnt/cf2a_l/d/x/f; echo after'
+	pause_arm $SID
+	echo go >&7
+	pause_wait $SID
+	# A relative link: in the mounter's chroot the name now leads to
+	# another directory inside R.
+	mv /mnt/cf2a_l/d /mnt/cf2a_l/d.x
+	ln -s e /mnt/cf2a_l/d
+	pause_go $SID
+	exec 7>&-
+	wait $CPID; st=$?
+	[ $st -eq 125 ] ||
+	    atf_fail "the session went on after a misplaced mirror (exit $st): $(cat err.1)"
+	mount -p | awk -v s=$STAGING '$2 ~ "^" s "/[0-9a-f]+/root"' > left
+	[ -s left ] && atf_fail "mounts left under R: $(cat left)"
+	return 0
+}
+mirror_misplaced_ends_cleanup()
+{
+	rm -rf $PAUSE
+	[ -e m.md ] && { umount -f /dev/$(cat m.md); mdconfig -d -u $(cat m.md); }
+	rm -rf /mnt/cf2a_l
 	common_cleanup
 }
 
@@ -1179,6 +1308,8 @@ atf_init_test_cases()
 	atf_add_test_case mirror_stale_name
 	atf_add_test_case unmount_decoy
 	atf_add_test_case mirror_two_sessions
+	atf_add_test_case mirror_root_landing
+	atf_add_test_case mirror_misplaced_ends
 	atf_add_test_case stdio_bytes
 	atf_add_test_case staging_refused
 	atf_add_test_case refused_callers
