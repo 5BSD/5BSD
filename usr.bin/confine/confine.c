@@ -392,9 +392,19 @@ cf_master_put(const char *buf, size_t len, bool intr)
 	 * the input before it, as a tty does (unless NOFLSH): what waits for
 	 * room is dropped and the key goes now (review 2, L5).
 	 */
-	if (intr && rl.npend > 0 && tcgetattr(rl.master, &t) == 0 &&
-	    (t.c_lflag & ISIG) != 0 && (t.c_lflag & NOFLSH) == 0) {
+	if (intr && tcgetattr(rl.master, &t) == 0 &&
+	    (t.c_lflag & ISIG) != 0 && (t.c_lflag & NOFLSH) == 0 &&
+	    ((cc_t)buf[len - 1] == t.c_cc[VINTR] ||
+	    (cc_t)buf[len - 1] == t.c_cc[VQUIT])) {
+		/*
+		 * The session's own interrupt or quit key (review 3, L6):
+		 * what waits is dropped, the bytes before the key go as far
+		 * as the pty takes them, and the key is never behind them.
+		 */
 		rl.npend = 0;
+		if (len > 1 && write(rl.master, buf, len - 1) < 0 &&
+		    errno != EAGAIN && errno != EINTR)
+			return;
 		buf += len - 1;
 		len = 1;
 	}

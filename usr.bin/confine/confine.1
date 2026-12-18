@@ -144,6 +144,14 @@ and
 are dropped;
 .Pa /proc
 is empty, as on the host.
+Inside a session,
+.Xr mount 8
+and
+.Xr df 1
+show
+.Ql \&.
+as the source of every host mount other than
+.Pa / .
 .Sh EXIT STATUS
 The exit status of the session's first process, or 128 plus the signal
 number when a signal ended it; 125 when
