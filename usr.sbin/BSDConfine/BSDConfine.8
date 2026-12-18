@@ -194,7 +194,22 @@ of a session device is
 a relative lookup checks search permission on every ancestor of its start,
 and a
 .Ql ..
-step is read lexically.
+step is read lexically;
+a host mount other than
+.Pa /
+reports its source
+.Pq Va f_mntfromname
+as
+.Ql \&.
+(it is mirrored from a descriptor of its root), so
+.Xr mount 8
+and
+.Xr df 1
+show
+.Ql \&.
+where the host shows the device or source;
+of host mounts stacked at one name only the topmost is mirrored, as only
+it is visible on the host.
 .Sh SEE ALSO
 .Xr confine 1 ,
 .Xr jail 2 ,

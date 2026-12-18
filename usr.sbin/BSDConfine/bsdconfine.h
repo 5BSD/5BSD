@@ -201,6 +201,9 @@ void	cf_mirrors_set_forget(struct cf_mirrors *m, void (*fn)(void *, dev_t),
 void	cf_mirrors_set_mounter(struct cf_mirrors *m, int sock,
 	    void (*fatal)(void *), void *arg);
 void	cf_mounter_main(void) __dead2;
+/* A test kernel's mirror pause point (mirror.c, cf_mirrors_set_pause). */
+#define	CF_TEST_PAUSE_DIR	"/var/run/confine-test"
+void	cf_mirrors_set_pause(struct cf_mirrors *m, const char *sid);
 int	cf_mirrors_jails_refresh(struct cf_mirrors *m);
 int	cf_mirrors_hidden(struct cf_mirrors *m, const char *path);
 int	cf_nmount(const char *fstype, const char *from, const char *on,

@@ -748,6 +748,24 @@ cf_teardown(void)
 		(void)close(cf.c_actorpd);
 	}
 	cf.c_actorpd = -1;
+	/*
+	 * The mounter ends when its socket closes, before R it is chrooted to
+	 * is unmounted (review 3, L8).
+	 */
+	if (cf.c_mntsock >= 0)
+		(void)close(cf.c_mntsock);
+	cf.c_mntsock = -1;
+	if (cf.c_mntpd >= 0) {
+		kq = kqueue();
+		EV_SET(&kev, cf.c_mntpd, EVFILT_PROCDESC, EV_ADD, NOTE_EXIT,
+		    0, NULL);
+		if (kq >= 0 && kevent(kq, &kev, 1, &kev, 1, NULL) < 0)
+			(void)pdkill(cf.c_mntpd, SIGKILL);
+		if (kq >= 0)
+			(void)close(kq);
+		(void)close(cf.c_mntpd);
+	}
+	cf.c_mntpd = -1;
 	/* Step 4. */
 	if (cf.c_ajd >= 0)
 		(void)close(cf.c_ajd);
@@ -1020,8 +1038,9 @@ cf_reaped(void)
 	    rs.rs_descendants == 0)
 		return (true);
 	pi = calloc(rs.rs_descendants, sizeof(*pi));
-	if (pi == NULL)
-		return (false);	/* asked again at the next exit */
+	if (pi == NULL)	/* by count: the helpers whose descriptors are open */
+		return (rs.rs_descendants <= (cf.c_actorpd >= 0 ? 1u : 0u) +
+		    (cf.c_sigpd >= 0 ? 1u : 0u) + (cf.c_mntpd >= 0 ? 1u : 0u));
 	memset(&rp, 0, sizeof(rp));
 	rp.rp_count = rs.rs_descendants;
 	rp.rp_pids = pi;
@@ -1144,7 +1163,13 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 	if ((error = cf_mounter_start()) != 0)
 		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
 		    "the mounter: %s", strerror(error));
+	/* The end pipe first: a mirror failure may come as soon as the
+	   overlay exists (review 3, L7). */
+	if (pipe2(cf_endpipe, O_CLOEXEC | O_NONBLOCK) != 0)
+		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
+		    "pipe: %s", strerror(errno));
 	cf_mirrors_set_mounter(cf.c_ms, cf.c_mntsock, cf_fatal, NULL);
+	cf_mirrors_set_pause(cf.c_ms, cf.c_sid);
 	if (socketpair(PF_LOCAL, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, go) != 0)
 		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
 		    "socketpair: %s", strerror(errno));
@@ -1189,8 +1214,7 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
 		    "attach: %s", strerror(errno));
 	/* The workers, after the attach. */
-	if (pipe2(cf_endpipe, O_CLOEXEC | O_NONBLOCK) != 0 ||
-	    (error = cf_workers_start()) != 0)
+	if ((error = cf_workers_start()) != 0)
 		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
 		    "workers: %s", strerror(error != 0 ? error : errno));
 	if (cf_ctl_send(cf.c_ctl, CF_CTL_STARTED, NULL, 0,
