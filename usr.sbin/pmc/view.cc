@@ -303,6 +303,10 @@ pmcview::process(struct pmclog_ev &p)
 		/* This viewer does not support file-offset mappings. */
 		errx(EX_DATAERR, "extended mapping records are not supported by this viewer");
 		return;
+	case PMCLOG_TYPE_MAP_PROTECT:
+		/* Nor protection changes (as libpmcstat's resolver). */
+		errx(EX_DATAERR, "protection change records are not supported by this viewer");
+		return;
 	case PMCLOG_TYPE_THR_CREATE:
 		process(p.pl_u.pl_tc);
 		return;
