@@ -570,7 +570,7 @@ c2_body(void *arg)
 	struct pollfd pfd[2];
 	struct timespec zero = { 0, 0 };
 	char ea[IFNAMSIZ], eb[IFNAMSIZ], nn[IFNAMSIZ];
-	int cnt, dd, fa, fb, i, kq, mtu, s;
+	int cnt, dd, fa, fb, i, kq, kq2, mtu, s;
 
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s == -1 || ifd_epair_create(s, ea, sizeof(ea)) != 0)
@@ -648,12 +648,20 @@ c2_body(void *arg)
 		pfd[0].revents = 0;
 		T(poll(pfd, 1, 0) == 1 && (pfd[0].revents & POLLHUP) != 0,
 		    "poll of the derived descriptor: %#x", pfd[0].revents);
+		/*
+		 * A kqueue of its own: kq still holds fa's and fb's knotes,
+		 * which, like a pipe's at EOF, stay active (no EV_CLEAR) and
+		 * would come first.
+		 */
+		kq2 = kqueue();
 		EV_SET(&kev[0], dd, EVFILT_READ, EV_ADD, 0, 0, NULL);
-		cnt = kevent(kq, kev, 1, out, 1, &zero);
+		cnt = kevent(kq2, kev, 1, out, 1, &zero);
 		T(cnt == 1 && out[0].ident == (uintptr_t)dd &&
 		    (out[0].flags & EV_EOF) != 0,
-		    "knote on the derived descriptor: %d %#x", cnt,
+		    "knote on the derived descriptor: %d ident %ju flags %#x",
+		    cnt, cnt == 1 ? (uintmax_t)out[0].ident : 0,
 		    cnt == 1 ? out[0].flags : 0);
+		close(kq2);
 		kif = kinfo_getfile(getpid(), &cnt);
 		for (i = 0, kf = NULL; kif != NULL && i < cnt; i++)
 			if (kif[i].kf_fd == dd)
