@@ -320,9 +320,19 @@ suidrace(const char *exe, int n)
 			sent = i;
 	}
 	printf("sent %d\n", sent);
-	/* The connection stays open across the exec: the replies wait. */
-	if (fcntl(fidl_bsd_connection_fd(conn), F_SETFD, 0) != 0)
-		err(1, "F_SETFD");
+	/*
+	 * A child holds the connection (and the replies) until stdin ends:
+	 * the exec below does not decide when the daemon sees it close.
+	 */
+	fflush(stdout);
+	switch (fork()) {
+	case -1:
+		err(1, "fork");
+	case 0:
+		while (read(STDIN_FILENO, &t, 1) > 0)
+			continue;
+		_exit(0);
+	}
 	execl(exe, exe, "suidwait", (char *)NULL);
 	err(127, "%s", exe);
 }

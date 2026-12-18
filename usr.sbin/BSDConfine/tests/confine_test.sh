@@ -764,7 +764,7 @@ sender_binding_body()
 	ln -f $CONF.fifo $CONF
 	off=$(stat -f %z /var/log/capability.log)
 	mkfifo race.in race.out
-	su -m $TUSER -c "exec $HELPER suidrace /var/tmp/cf2a_suid 64" \
+	su -m $TUSER -c "exec $HELPER suidrace /var/tmp/cf2a_suid 32" \
 	    < race.in > race.out 2>&1 &
 	exec 4> race.in
 	exec 3< race.out
