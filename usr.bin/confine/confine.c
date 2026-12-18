@@ -272,6 +272,9 @@ cf_simple(const char *verb, const char *sid)
 /*
  * The relay (run with a pty).
  */
+/* The relay's read size; also what it keeps for a pty that takes no more. */
+#define	CF_RELAY_BUF	8192
+
 struct relay {
 	const char	*sid;
 	int		 kq;
@@ -289,8 +292,8 @@ struct relay {
 	struct call	 sig;
 	struct call	 stop;		/* the prompt's Stop */
 	/* Typed bytes the session pty has no room for yet (review 1, L4). */
-	char		*pend;
-	size_t		 npend, cappend;
+	char		 pend[CF_RELAY_BUF];
+	size_t		 npend;
 };
 
 static struct relay rl;
@@ -377,13 +380,24 @@ static void	cf_watch(int fd, short filter, u_short flags);
  * relay never blocks and the stop prompt can always come (R6-1).
  */
 static void
-cf_master_put(const char *buf, size_t len)
+cf_master_put(const char *buf, size_t len, bool intr)
 {
+	struct termios t;
 	ssize_t n;
-	char *grown;
 
 	if (rl.master < 0 || len == 0)
 		return;
+	/*
+	 * An interrupt key the session's terminal turns into a signal flushes
+	 * the input before it, as a tty does (unless NOFLSH): what waits for
+	 * room is dropped and the key goes now (review 2, L5).
+	 */
+	if (intr && rl.npend > 0 && tcgetattr(rl.master, &t) == 0 &&
+	    (t.c_lflag & ISIG) != 0 && (t.c_lflag & NOFLSH) == 0) {
+		rl.npend = 0;
+		buf += len - 1;
+		len = 1;
+	}
 	if (rl.npend == 0) {
 		n = write(rl.master, buf, len);
 		if (n < 0 && errno != EAGAIN && errno != EINTR)
@@ -395,13 +409,12 @@ cf_master_put(const char *buf, size_t len)
 		if (len == 0)
 			return;
 	}
-	if (rl.npend + len > rl.cappend) {
-		grown = realloc(rl.pend, rl.npend + len);
-		if (grown == NULL)
-			return;	/* dropped, as a full tty drops input */
-		rl.pend = grown;
-		rl.cappend = rl.npend + len;
-	}
+	/*
+	 * Kept for when the pty has room, up to one read's worth; beyond
+	 * that the input is dropped, as a full tty input queue drops it.
+	 */
+	if (len > CF_RELAY_BUF - rl.npend)
+		len = CF_RELAY_BUF - rl.npend;
 	memcpy(rl.pend + rl.npend, buf, len);
 	rl.npend += len;
 	cf_watch(rl.master, EVFILT_WRITE, EV_ADD | EV_ENABLE);
@@ -463,7 +476,7 @@ cf_relay(int master, const char *sid)
 	struct kevent kev;
 	struct winsize ws;
 	struct termios raw;
-	char buf[8192];
+	char buf[CF_RELAY_BUF];
 	uint32_t txid;
 	ssize_t n, i, j;
 	int cfd, error;
@@ -477,6 +490,17 @@ cf_relay(int master, const char *sid)
 	rl.in = rl.out = rl.tty = -1;
 	if ((rl.kq = kqueue()) < 0)
 		err(CONFINE_EXIT_FAILURE, "kqueue");
+	/*
+	 * A hangup or a termination of confine (its terminal gone, a
+	 * logout): the terminal's modes are restored and confine exits, which
+	 * closes its connection; the daemon then hangs the session up
+	 * (review 1, M1).
+	 */
+	(void)signal(SIGHUP, SIG_IGN);
+	(void)signal(SIGTERM, SIG_IGN);
+	cf_watch(SIGHUP, EVFILT_SIGNAL, EV_ADD);
+	cf_watch(SIGTERM, EVFILT_SIGNAL, EV_ADD);
+	/* (Before the terminal goes raw: review 2, L5.) */
 	if (master >= 0 && isatty(STDIN_FILENO)) {
 		rl.in = rl.tty = STDIN_FILENO;
 		if (tcgetattr(STDIN_FILENO, &rl.saved) == 0) {
@@ -501,16 +525,6 @@ cf_relay(int master, const char *sid)
 		cf_watch(SIGINT, EVFILT_SIGNAL, EV_ADD);
 		cf_watch(SIGQUIT, EVFILT_SIGNAL, EV_ADD);
 	}
-	/*
-	 * A hangup or a termination of confine (its terminal gone, a
-	 * logout): the terminal's modes are restored and confine exits, which
-	 * closes its connection; the daemon then hangs the session up
-	 * (review 1, M1).
-	 */
-	(void)signal(SIGHUP, SIG_IGN);
-	(void)signal(SIGTERM, SIG_IGN);
-	cf_watch(SIGHUP, EVFILT_SIGNAL, EV_ADD);
-	cf_watch(SIGTERM, EVFILT_SIGNAL, EV_ADD);
 	(void)signal(SIGWINCH, SIG_IGN);
 	cf_watch(SIGWINCH, EVFILT_SIGNAL, EV_ADD);
 	if (rl.master >= 0)
@@ -611,7 +625,7 @@ cf_relay(int master, const char *sid)
 			if (intr)
 				j++;
 			if (rl.master >= 0)
-				cf_master_put(buf + i, (size_t)(j - i));
+				cf_master_put(buf + i, (size_t)(j - i), intr);
 			if (intr)
 				cf_interrupt();
 		}

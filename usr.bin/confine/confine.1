@@ -151,6 +151,20 @@ number when a signal ended it; 125 when
 or the session failed before the command was run, or the session was
 aborted; 126 when the command could not be executed; 127 when it was not
 found.
+When
+.Nm
+itself receives
+.Dv SIGHUP
+or
+.Dv SIGTERM
+(its terminal closed, a logout), it restores the terminal's modes and exits
+128 plus that signal's number; the session is then hung up: its
+foreground process group and its session leader's group get
+.Dv SIGHUP
+and its terminal is closed, as when a terminal goes away.
+The same happens to a session whose
+.Nm
+dies some other way.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 $ fetch -o - https://example.org/install.sh | confine -- sh
