@@ -1133,7 +1133,7 @@ mirror_two_sessions_body()
 		exec 3< errf.$n
 		expect_line 3 "^confine: session [0-9a-f]{32}$"
 		eval "sid$n=\${LINE#confine: session }"
-		cat <&3 > e.$n &
+		cat <&3 > e.$n 7>&- 8>&- &
 		exec 3<&-
 	done
 	md=$(mdconfig -a -t swap -s 16m) || atf_fail "mdconfig"
