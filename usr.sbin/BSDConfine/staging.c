@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <syslog.h>
 #include <ucl.h>
 #include <unistd.h>
 
@@ -332,9 +333,19 @@ cf_reject_main(const struct cf_spawn_req *req)
 	}
 	snprintf(R, sizeof(R), "%s/%s/" CF_S_ROOT, req->sr_cfg.cw_staging_root,
 	    sid);
-	(void)cf_unmount_under(R);
-	if (ds[0] != '\0' && (error = cf_zfs_destroy(ds)) != 0)
+	if ((error = cf_unmount_under(R)) != 0) {
+		syslog(LOG_ERR, "reject %s: unmount under R: %s", sid,
+		    strerror(error));
 		_exit(error);
+	}
+	if (ds[0] != '\0' && (error = cf_zfs_destroy(ds)) != 0) {
+		syslog(LOG_ERR, "reject %s: dataset %s: %s", sid, ds,
+		    strerror(error));
+		_exit(error);
+	}
 	error = cf_tree_remove(root, sid);
+	if (error != 0)
+		syslog(LOG_ERR, "reject %s: staging tree: %s", sid,
+		    strerror(error));
 	_exit(error);
 }

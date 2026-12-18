@@ -595,6 +595,9 @@ killed_controller_body()
 	atf_check -o match:"$SID 0 aborted" confine list
 	jls name | grep -q "^confine_$SID" && atf_fail "a jail is left"
 	mount -p | grep -q "$STAGING/$SID/root" && atf_fail "a mount is left"
+	# Reject right after the abort (review 4, L6).
+	atf_check confine reject $SID
+	[ -e $STAGING/$SID ] && atf_fail "$STAGING/$SID is left"
 	return 0
 }
 killed_controller_cleanup()
@@ -626,6 +629,8 @@ stop_hung_body()
 	atf_check -o match:"$SID 0 aborted" confine list
 	jls name | grep -q "^confine_$SID" && atf_fail "a jail is left"
 	mount -p | grep -q "$STAGING/$SID/root" && atf_fail "a mount is left"
+	atf_check confine reject $SID
+	[ -e $STAGING/$SID ] && atf_fail "$STAGING/$SID is left"
 	return 0
 }
 stop_hung_cleanup()
@@ -1295,6 +1300,51 @@ mirror_misplaced_ends_cleanup()
 	common_cleanup
 }
 
+atf_test_case mirror_stale_later_mount cleanup
+mirror_stale_later_mount_head()
+{
+	atf_set "descr" "The mount a walk of a name meets is mirrored, not a later mount whose recorded name went stale (review 4, L2)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+mirror_stale_later_mount_body()
+{
+	local v s
+	need_plane
+	staging_up
+	mkdir -p /mnt/cf2a_s/a/b
+	v=$(mdconfig -a -t swap -s 16m) || atf_fail "mdconfig"
+	s=$(mdconfig -a -t swap -s 16m) || atf_fail "mdconfig"
+	echo "$v $s" > m.mds
+	newfs /dev/$v > /dev/null
+	newfs /dev/$s > /dev/null
+	# V at /mnt/cf2a_s/a/b; S mounted later at a new /mnt/cf2a_s/a/b;
+	# then the directories are swapped back: V is visible at the name,
+	# and S, mounted after it, has the same recorded name, now stale.
+	mount /dev/$v /mnt/cf2a_s/a/b || atf_fail "mount V"
+	echo visible > /mnt/cf2a_s/a/b/f
+	mv /mnt/cf2a_s/a /mnt/cf2a_s/a2
+	mkdir -p /mnt/cf2a_s/a/b
+	mount /dev/$s /mnt/cf2a_s/a/b || atf_fail "mount S"
+	echo stale > /mnt/cf2a_s/a/b/f
+	mv /mnt/cf2a_s/a /mnt/cf2a_s/a3
+	mv /mnt/cf2a_s/a2 /mnt/cf2a_s/a
+	[ "$(cat /mnt/cf2a_s/a/b/f)" = visible ] || atf_fail "the premise"
+	atf_check -o inline:"visible\n" confine -q -- cat /mnt/cf2a_s/a/b/f
+}
+mirror_stale_later_mount_cleanup()
+{
+	local m
+	if [ -e m.mds ]; then
+		for m in $(cat m.mds); do
+			umount -f /dev/$m 2>/dev/null
+			mdconfig -d -u $m
+		done
+	fi
+	rm -rf /mnt/cf2a_s
+	common_cleanup
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case root_session
@@ -1310,6 +1360,7 @@ atf_init_test_cases()
 	atf_add_test_case mirror_two_sessions
 	atf_add_test_case mirror_root_landing
 	atf_add_test_case mirror_misplaced_ends
+	atf_add_test_case mirror_stale_later_mount
 	atf_add_test_case stdio_bytes
 	atf_add_test_case staging_refused
 	atf_add_test_case refused_callers
