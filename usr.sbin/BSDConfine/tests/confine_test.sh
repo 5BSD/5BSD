@@ -741,7 +741,7 @@ sender_binding_head()
 }
 sender_binding_body()
 {
-	local p off
+	local p off k
 	need_plane
 	staging_up
 	set_conf "max_sessions_uid = 9;"
@@ -768,7 +768,9 @@ sender_binding_body()
 	    < race.in > race.out 2>&1 &
 	exec 4> race.in
 	exec 3< race.out
-	expect_line 3 "^sent 64$"
+	expect_line 3 "^sent [0-9]+$"
+	k=${LINE#sent }
+	[ "$k" -gt 0 ] || atf_fail "the channel took none of the racing Opens"
 	expect_line 3 "^execd pid=[0-9]+ euid=0$"
 	p=${LINE#execd pid=}; p=${p% euid=0}
 	# The later Opens read the file; the first, waiting on the FIFO,
@@ -779,7 +781,7 @@ sender_binding_body()
 	exec 9>&-
 	rm -f $CONF.fifo
 	# Every Open's verdict: a refusal naming the pid, or a root session.
-	$HELPER waitlog /var/log/capability.log $off 64 "refused pid $p:" \
+	$HELPER waitlog /var/log/capability.log $off $k "refused pid $p:" \
 	    " for uid 0: /usr/bin/true" > verdict
 	grep -q " for uid 0: /usr/bin/true" verdict &&
 	    atf_fail "admitted as root: $(grep ' for uid 0' verdict)"
@@ -1005,21 +1007,29 @@ mirror_stale_name_body()
 	local md
 	need_plane
 	staging_up
-	mkdir -p /mnt/cf2a_m/a/mp /tmp/cf2a_target/mp
+	mkdir -p /mnt/cf2a_m/a/mp
 	md=$(mdconfig -a -t swap -s 16m) || atf_fail "mdconfig"
 	echo $md > m2.md
 	newfs /dev/$md > /dev/null
 	mount /dev/$md /mnt/cf2a_m/a/mp || atf_fail "mount"
 	echo hello > /mnt/cf2a_m/a/mp/file
 	# A user who owns the parent renames it and puts a link in its
-	# place: the mount's recorded name now leads through the link.
+	# place: the mount's recorded name now leads through the link, here
+	# back to the mount, so a walk of the stale name that follows links
+	# finds the device and places the mirror at the link's target, a
+	# host path (the mount point itself).
 	mv /mnt/cf2a_m/a /mnt/cf2a_m/b
-	ln -s /tmp/cf2a_target /mnt/cf2a_m/a
+	ln -s /mnt/cf2a_m/b /mnt/cf2a_m/a
+	mount -p | awk -v s=$STAGING '$3 == "nullfs" && index($2, s "/") != 1' |
+	    sort > nullfs.before
 	mount -p | awk '$2 == "/mnt/cf2a_m/a/mp"' | grep -q . ||
 	    atf_fail "the premise: the mount's name is not stale"
 	held_session 1 sh -c 'cat /mnt/cf2a_m/b/mp/file; echo checked; read x'
 	expect_line 5 "^checked$"
-	mount -p | awk '$2 ~ "^/tmp/cf2a_target"' > landed
+	# No nullfs appeared outside the staging root.
+	mount -p | awk -v s=$STAGING '$3 == "nullfs" && index($2, s "/") != 1' |
+	    sort > nullfs.during
+	comm -13 nullfs.before nullfs.during > landed
 	[ -s landed ] && atf_fail "a mirror landed on the host: $(cat landed)"
 	exec 7>&-
 	wait $CPID
@@ -1027,11 +1037,13 @@ mirror_stale_name_body()
 }
 mirror_stale_name_cleanup()
 {
-	mount -p | awk '$2 ~ "^/tmp/cf2a_target"' | while read _ m _; do
+	[ -e nullfs.before ] && mount -p |
+	    awk -v s=$STAGING '$3 == "nullfs" && index($2, s "/") != 1' |
+	    sort | comm -13 nullfs.before - | while read _ m _; do
 		umount -f $m
 	done
 	[ -e m2.md ] && { umount -f /dev/$(cat m2.md); mdconfig -d -u $(cat m2.md); }
-	rm -rf /mnt/cf2a_m /tmp/cf2a_target
+	rm -rf /mnt/cf2a_m
 	common_cleanup
 }
 

@@ -284,7 +284,7 @@ suidrace(const char *exe, int n)
 {
 	audit_token_t self, probe, t;
 	uint64_t g;
-	int origin, pd, hold, i;
+	int origin, pd, hold, i, sent;
 
 	if (n < 1 || n > (int)nitems(race) - 1)
 		errx(1, "1 to %d", (int)nitems(race) - 1);
@@ -305,13 +305,21 @@ suidrace(const char *exe, int n)
 	 */
 	if (ask_tok2(origin, &self, &race[n], false) != 0)
 		err(1, "Open");
-	for (i = 1; i <= n; i++) {
+	/*
+	 * Only what the channel took is stamped and survives the exec: the
+	 * bindings keep what does not fit (the daemon is not reading) in
+	 * this process.  Stop at the first Open the channel did not take.
+	 */
+	sent = 0;
+	for (i = 1; i <= n && !fidl_bsd_connection_wants_write(conn); i++) {
 		t = self;
 		t.__at_w[1] = g + (uint64_t)i;	/* the exec generation word */
 		if (ask_tok2(origin, &t, &race[i - 1], false) != 0)
 			err(1, "Open");
+		if (!fidl_bsd_connection_wants_write(conn))
+			sent = i;
 	}
-	printf("sent %d\n", n);
+	printf("sent %d\n", sent);
 	/* The connection stays open across the exec: the replies wait. */
 	if (fcntl(fidl_bsd_connection_fd(conn), F_SETFD, 0) != 0)
 		err(1, "F_SETFD");
