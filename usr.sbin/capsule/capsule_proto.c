@@ -96,8 +96,16 @@ proto_channel_fatal(const char *why, int error)
 }
 
 /*
- * The reply to the request reply_token (chan_send(2) CHAN_REPLY).  A reply
- * goes to SwitchBoard's call record and never waits for room.
+ * The reply to the request reply_token (chan_send(2) CHAN_REPLY); the end
+ * is non-blocking, so it never waits.  A reply to a chan_call(2) goes to
+ * SwitchBoard's parked call record.  A reply to a CHAN_ASYNC_CALL request
+ * (the batched release) is queued at SwitchBoard and needs room in its
+ * bound beyond the record's reservation: without it the send fails with
+ * EAGAIN, the status-only retry fails the same way, and proto_reply() ends
+ * the channel (SwitchBoard is lost: a reboot after READY).  That cannot
+ * happen while SwitchBoard has one release in flight (its
+ * CAPSULE_RELEASE_KINDS) and Capsule sends it nothing unasked; batching
+ * more would make this a boot failure path, to be designed first.
  */
 static int
 proto_send_reply(uint64_t reply_token, struct capsule_reply *rpl, int *fds,
