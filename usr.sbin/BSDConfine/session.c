@@ -130,6 +130,10 @@ struct cf_ctl {
 	 */
 	int		 c_sigsock, c_sigpd;
 
+	/* The mounter (review 2, M1), and the helpers' pids (L2). */
+	int		 c_mntsock, c_mntpd;
+	pid_t		 c_actorpid, c_sigpid, c_mntpid;
+
 	struct cf_pty	 c_pty;
 	int		 c_instpd;
 	pid_t		 c_instpid;
@@ -511,6 +515,7 @@ cf_actor_start(void)
 		return (errno);
 	cf_assert_single_threaded(getpid());
 	pid = pdfork(&cf.c_actorpd, PD_CLOEXEC);
+	cf.c_actorpid = pid;
 	if (pid < 0) {
 		(void)close(sv[0]);
 		(void)close(sv[1]);
@@ -557,6 +562,7 @@ cf_signaller_start(void)
 		return (errno);
 	cf_assert_single_threaded(getpid());
 	pid = pdfork(&cf.c_sigpd, PD_CLOEXEC);
+	cf.c_sigpid = pid;
 	if (pid < 0) {
 		(void)close(sv[0]);
 		(void)close(sv[1]);
@@ -569,6 +575,53 @@ cf_signaller_start(void)
 	(void)close(sv[1]);
 	cf.c_sigsock = sv[0];
 	return (0);
+}
+
+/*
+ * The mounter (review 2, M1): mirrors are mounted by a child chrooted to
+ * R (mirror.c, cf_mounter_main).  Descriptors: 3 its socket, 4 R.
+ */
+static int
+cf_mounter_start(void)
+{
+	int sv[2], fds[2], rfd;
+	pid_t pid;
+
+	rfd = open(cf.c_R, O_SEARCH | O_DIRECTORY | O_CLOEXEC);
+	if (rfd < 0)
+		return (errno);
+	if (socketpair(PF_LOCAL, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
+		(void)close(rfd);
+		return (errno);
+	}
+	cf_assert_single_threaded(getpid());
+	pid = pdfork(&cf.c_mntpd, PD_CLOEXEC);
+	if (pid < 0) {
+		(void)close(sv[0]);
+		(void)close(sv[1]);
+		(void)close(rfd);
+		return (errno);
+	}
+	if (pid == 0) {
+		fds[0] = sv[1];
+		fds[1] = rfd;
+		if (cf_child_fds(fds, 2) != 0)
+			_exit(CONFINE_EXIT_FAILURE);
+		cf_mounter_main();
+	}
+	cf.c_mntpid = pid;
+	(void)close(sv[1]);
+	(void)close(rfd);
+	cf.c_mntsock = sv[0];
+	return (0);
+}
+
+/* A mirror failure the session cannot go on with: end it (fail closed). */
+static void
+cf_fatal(void *arg __unused)
+{
+
+	(void)write(cf_endpipe[1], "m", 1);
 }
 
 /* Signal a process group of the session, through the signaller. */
@@ -947,20 +1000,41 @@ cf_hangup(void)
 	cf.c_pty.cp_master = -1;
 }
 
-/* Every descendant but the actor gone (PROC_REAP_STATUS)? */
+/*
+ * Every descendant but the controller's own helpers (actor, signaller,
+ * mounter) gone?  Counted by pid (PROC_REAP_GETPIDS), so a helper that
+ * died unnoticed is never taken for a session process (review 2, L2).
+ */
 static bool
 cf_reaped(void)
 {
 	struct procctl_reaper_status rs;
+	struct procctl_reaper_pids rp;
+	struct procctl_reaper_pidinfo *pi;
+	u_int i, n;
 	int st;
 
 	while (waitpid(-1, &st, WNOHANG) > 0)
 		continue;
-	if (procctl(P_PID, getpid(), PROC_REAP_STATUS, &rs) != 0)
+	if (procctl(P_PID, getpid(), PROC_REAP_STATUS, &rs) != 0 ||
+	    rs.rs_descendants == 0)
 		return (true);
-	/* The actor and the signaller, while they live, are descendants. */
-	return (rs.rs_descendants <= (cf.c_actorpd >= 0 ? 1u : 0u) +
-	    (cf.c_sigpd >= 0 ? 1u : 0u));
+	pi = calloc(rs.rs_descendants, sizeof(*pi));
+	if (pi == NULL)
+		return (false);	/* asked again at the next exit */
+	memset(&rp, 0, sizeof(rp));
+	rp.rp_count = rs.rs_descendants;
+	rp.rp_pids = pi;
+	n = 0;
+	if (procctl(P_PID, getpid(), PROC_REAP_GETPIDS, &rp) == 0)
+		for (i = 0; i < rs.rs_descendants; i++)
+			if ((pi[i].pi_flags & REAPER_PIDINFO_VALID) != 0 &&
+			    pi[i].pi_pid != cf.c_actorpid &&
+			    pi[i].pi_pid != cf.c_sigpid &&
+			    pi[i].pi_pid != cf.c_mntpid)
+				n++;
+	free(pi);
+	return (n == 0);
 }
 
 void
@@ -990,6 +1064,8 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 	cf.c_lowerfd = cf.c_upperfd = cf.c_metafd = cf.c_devfd = -1;
 	cf.c_rootfd = cf.c_cwdfd = cf.c_actorsock = cf.c_actorpd = -1;
 	cf.c_instpd = cf.c_sigsock = cf.c_sigpd = -1;
+	cf.c_mntsock = cf.c_mntpd = -1;
+	cf.c_actorpid = cf.c_sigpid = cf.c_mntpid = -1;
 	cf.c_pty.cp_master = cf.c_pty.cp_slave = -1;
 	pthread_mutex_init(&cf.c_actmtx, NULL);
 	(void)cf_sid_text(req->sr_sid, cf.c_sid, sizeof(cf.c_sid));
@@ -1065,6 +1141,10 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 	if ((error = cf_signaller_start()) != 0)
 		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
 		    "the signaller: %s", strerror(error));
+	if ((error = cf_mounter_start()) != 0)
+		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
+		    "the mounter: %s", strerror(error));
+	cf_mirrors_set_mounter(cf.c_ms, cf.c_mntsock, cf_fatal, NULL);
 	if (socketpair(PF_LOCAL, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, go) != 0)
 		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
 		    "socketpair: %s", strerror(errno));
@@ -1204,6 +1284,16 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 	 */
 	(void)close(cf.c_jd);
 	cf.c_jd = -1;
+	/*
+	 * Only exits wake the reap below: the control socket and the end pipe
+	 * are level-triggered and read no more (review 2, L3).
+	 */
+	EV_SET(&ev[0], cf.c_ctl, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+	EV_SET(&ev[1], cf_endpipe[0], EVFILT_READ, EV_DELETE, 0, 0, NULL);
+	EV_SET(&ev[2], 0, EVFILT_FS, EV_DELETE, 0, 0, NULL);
+	EV_SET(&ev[3], 0, EVFILT_JAIL, EV_DELETE, 0, 0, NULL);
+	for (i = 0; i < 4; i++)	/* one by one: an error stops a list */
+		(void)kevent(kq, &ev[i], 1, NULL, 0, NULL);
 	while (!cf_reaped())
 		(void)kevent(kq, NULL, 0, &got, 1, NULL);
 	(void)close(kq);

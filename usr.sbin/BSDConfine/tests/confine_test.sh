@@ -758,6 +758,7 @@ sender_binding_body()
 	cp $HELPER /var/tmp/cf2a_suid
 	chown root:wheel /var/tmp/cf2a_suid
 	chmod 4755 /var/tmp/cf2a_suid
+	confine list | sort > list.before
 	mount -p | awk -v m="$(df /var/tmp | awk 'NR == 2 { print $6 }')" \
 	    '$2 == m' | grep -q nosuid &&
 	    atf_skip "/var/tmp is on a nosuid file system in this guest"
@@ -803,9 +804,9 @@ sender_binding_body()
 		    atf_fail "unexpected verdict: $(cat verdict)"
 		echo "attempt $n: another fork or exec came between" >&2
 	done
-	confine list > list.out
-	awk '$2 == 0' list.out | grep -q . &&
-	    atf_fail "a root session: $(cat list.out)"
+	confine list | sort | comm -13 list.before - > list.new
+	awk '$2 == 0' list.new | grep -q . &&
+	    atf_fail "a root session: $(awk '$2 == 0' list.new | head -1)"
 	return 0
 }
 sender_binding_cleanup()

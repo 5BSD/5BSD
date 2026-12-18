@@ -198,11 +198,16 @@ int	cf_mirrors_vq_unmount(struct cf_mirrors *m);
 void	cf_mirrors_teardown(struct cf_mirrors *m);
 void	cf_mirrors_set_forget(struct cf_mirrors *m, void (*fn)(void *, dev_t),
 	    void *arg);
+void	cf_mirrors_set_mounter(struct cf_mirrors *m, int sock,
+	    void (*fatal)(void *), void *arg);
+void	cf_mounter_main(void) __dead2;
 int	cf_mirrors_jails_refresh(struct cf_mirrors *m);
 int	cf_mirrors_hidden(struct cf_mirrors *m, const char *path);
 int	cf_nmount(const char *fstype, const char *from, const char *on,
 	    const char *const *flags);
 int	cf_unmount_under(const char *dir);
+struct fsid;
+int	cf_unmount_fsid(const struct fsid *fsid);
 
 /* devfs (mirror.c) */
 int	cf_devfs_ruleset_resolve(const char *name);

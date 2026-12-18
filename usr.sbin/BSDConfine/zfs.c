@@ -110,7 +110,7 @@ cf_zfs_destroy(const char *ds)
 	for (i = 0; i < n; i++)
 		if (strcmp(m[i].f_fstypename, "zfs") == 0 &&
 		    strcmp(m[i].f_mntfromname, ds) == 0 &&
-		    unmount(m[i].f_mntonname, MNT_FORCE) != 0)
+		    cf_unmount_fsid(&m[i].f_fsid) != 0)
 			return (errno);
 	if (cf_zfs_run(exists, ds, true) != 0)
 		return (0);	/* already gone */

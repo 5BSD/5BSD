@@ -99,6 +99,11 @@ struct cf_mirrors {
 	int		 ms_ngone, ms_capgone;
 	bool		 ms_gone_lost;
 
+	/* The mounter's socket, and how a failure ends the session. */
+	int		 ms_msock;
+	void		(*ms_fatal)(void *);
+	void		*ms_fatal_arg;
+
 	/* The other jails' paths (other_jails). */
 	pthread_rwlock_t ms_jlock;
 	char		**ms_jails;
@@ -153,14 +158,33 @@ cf_under(const char *path, const char *dir)
  * name, so children go before their parents).  Forced: what is left of a
  * session belongs to no one.  Returns the first error, after trying all.
  */
+/*
+ * A forced unmount by fsid: unmount(2) with MNT_BYFSID takes the fsid as
+ * the text "FSID:val0:val1", as umount(8) writes it.
+ */
+int
+cf_unmount_fsid(const fsid_t *fsid)
+{
+	char buf[64];
+
+	snprintf(buf, sizeof(buf), "FSID:%d:%d", fsid->val[0], fsid->val[1]);
+	return (unmount(buf, MNT_FORCE | MNT_BYFSID));
+}
+
 int
 cf_unmount_under(const char *dir)
 {
 	struct statfs *m;
-	int i, n, best, error, first;
+	fsid_t fsid;
+	char name[MNAMELEN];
+	int i, n, best;
 	size_t bl;
 
-	first = 0;
+	/*
+	 * Deepest first, each by its fsid (review 2, H1): a mount's name is
+	 * only matched as a string, never looked up, so a link a host user
+	 * put on the way cannot turn it into another mount.
+	 */
 	for (;;) {
 		n = getmntinfo(&m, MNT_NOWAIT);
 		if (n <= 0)
@@ -174,16 +198,15 @@ cf_unmount_under(const char *dir)
 				best = i;
 			}
 		if (best < 0)
-			return (first);
-		if (unmount(m[best].f_mntonname, MNT_FORCE) != 0) {
-			error = errno;
-			syslog(LOG_ERR, "unmount %s: %m", m[best].f_mntonname);
-			if (first == 0)
-				first = error;
-			/* By fsid, once: a covered name cannot be named. */
-			if (unmount((char *)&m[best].f_fsid,
-			    MNT_FORCE | MNT_BYFSID) != 0)
-				return (first);
+			return (0);
+		fsid = m[best].f_fsid;
+		strlcpy(name, m[best].f_mntonname, sizeof(name));
+		if (cf_unmount_fsid(&fsid) != 0) {
+			int error = errno;
+
+			syslog(LOG_ERR, "unmount %s (by fsid): %s", name,
+			    strerror(error));
+			return (error);
 		}
 	}
 }
@@ -204,6 +227,7 @@ cf_mirrors_create(const char *R, const char *staging, char *const *exclude,
 	ms->ms_nexclude = nexclude;
 	ms->ms_include = include;
 	ms->ms_ninclude = ninclude;
+	ms->ms_msock = -1;
 	ms->ms_Rfd = ms->ms_rootfd = -1;
 	ms->ms_jails_unknown = true;	/* until the first refresh */
 	return (ms);
@@ -375,6 +399,134 @@ cf_fsid_eq(const fsid_t *a, const fsid_t *b)
  * Mirror the host mount sf at its own path in R (M2's rules, above).
  * Called with ms_mtx held.
  */
+/*
+ * The session cannot go on safely: tell the controller (it ends the
+ * session, as an unknown jail list does).
+ */
+static void
+cf_mirrors_fail(struct cf_mirrors *ms, const char *why)
+{
+
+	syslog(LOG_CRIT, "%s: the session ends", why);
+	if (ms->ms_fatal != NULL)
+		ms->ms_fatal(ms->ms_fatal_arg);
+}
+
+/* Unmount one of this session's mirrors by fsid; failing that, end. */
+static int
+cf_mirror_undo(struct cf_mirrors *ms, const fsid_t *fsid, const char *name)
+{
+	fsid_t f;
+	char n[MNAMELEN];
+	int error;
+
+	f = *fsid;
+	strlcpy(n, name, sizeof(n));
+	if (cf_unmount_fsid(&f) == 0)
+		return (0);
+	error = errno;
+	syslog(LOG_CRIT, "unmount %s (by fsid): %s", n, strerror(error));
+	cf_mirrors_fail(ms, "a mirror could not be undone");
+	return (error);
+}
+
+/*
+ * The mounter (review 2, M1), a child of the controller forked before
+ * the overlay's threads: chrooted to R, it serves one request at a time,
+ * {the host mount's name, its root's descriptor}, with a read-only nullfs
+ * of that descriptor (its working directory, from ".") at the name inside
+ * R.  The answer is the errno.  Descriptors: 3 its socket, 4 R.
+ */
+void
+cf_mounter_main(void)
+{
+	struct msghdr msg;
+	struct cmsghdr *cm;
+	struct iovec iov;
+	char name[MNAMELEN], cbuf[CMSG_SPACE(sizeof(int))];
+	ssize_t n;
+	int fd, error;
+
+	if (fchroot(4) != 0 || chdir("/") != 0)
+		_exit(1);
+	(void)close(4);
+	for (;;) {
+		memset(&msg, 0, sizeof(msg));
+		iov.iov_base = name;
+		iov.iov_len = sizeof(name) - 1;
+		msg.msg_iov = &iov;
+		msg.msg_iovlen = 1;
+		msg.msg_control = cbuf;
+		msg.msg_controllen = sizeof(cbuf);
+		n = recvmsg(3, &msg, MSG_CMSG_CLOEXEC);
+		if (n <= 0)
+			_exit(0);
+		name[n] = '\0';
+		fd = -1;
+		cm = CMSG_FIRSTHDR(&msg);
+		if (cm != NULL && cm->cmsg_level == SOL_SOCKET &&
+		    cm->cmsg_type == SCM_RIGHTS &&
+		    cm->cmsg_len == CMSG_LEN(sizeof(int)))
+			memcpy(&fd, CMSG_DATA(cm), sizeof(int));
+		if (fd < 0 || name[0] != '/')
+			error = EINVAL;
+		else if (fchdir(fd) != 0)
+			error = errno;
+		else
+			error = cf_nmount("nullfs", ".", name, cf_mirror_opts);
+		if (fd >= 0)
+			(void)close(fd);
+		(void)chdir("/");
+		if (send(3, &error, sizeof(error), 0) != sizeof(error))
+			_exit(0);
+	}
+}
+
+void
+cf_mirrors_set_mounter(struct cf_mirrors *ms, int sock,
+    void (*fatal)(void *), void *arg)
+{
+
+	pthread_mutex_lock(&ms->ms_mtx);
+	ms->ms_msock = sock;
+	ms->ms_fatal = fatal;
+	ms->ms_fatal_arg = arg;
+	pthread_mutex_unlock(&ms->ms_mtx);
+}
+
+/* Ask the mounter (under ms_mtx: one request at a time). */
+static int
+cf_mounter_call(struct cf_mirrors *ms, int srcfd, const char *name)
+{
+	struct msghdr msg;
+	struct cmsghdr *cm;
+	struct iovec iov;
+	char cbuf[CMSG_SPACE(sizeof(int))];
+	int error;
+
+	if (ms->ms_msock < 0)
+		return (ENXIO);
+	memset(&msg, 0, sizeof(msg));
+	memset(cbuf, 0, sizeof(cbuf));
+	iov.iov_base = __DECONST(char *, name);
+	iov.iov_len = strlen(name);
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = cbuf;
+	msg.msg_controllen = sizeof(cbuf);
+	cm = CMSG_FIRSTHDR(&msg);
+	cm->cmsg_level = SOL_SOCKET;
+	cm->cmsg_type = SCM_RIGHTS;
+	cm->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(cm), &srcfd, sizeof(int));
+	if (sendmsg(ms->ms_msock, &msg, MSG_NOSIGNAL) < 0 ||
+	    recv(ms->ms_msock, &error, sizeof(error), 0) != sizeof(error)) {
+		cf_mirrors_fail(ms, "the mounter is gone");
+		return (EIO);
+	}
+	return (error);
+}
+
 static int
 cf_mirror_add(struct cf_mirrors *ms, const struct statfs *sf)
 {
@@ -383,9 +535,8 @@ cf_mirror_add(struct cf_mirrors *ms, const struct statfs *sf)
 	struct stat sst, mst;
 	char on[PATH_MAX];
 	const char *rel;
-	int srcfd, onfd, upfd, nb, na, i, j, error;
-	fsid_t mfsid;
-	bool found;
+	int srcfd, onfd, upfd, nb, na, i, j, error, nnew, at;
+	fsid_t mfsid, *bf;
 
 	if (ms->ms_n == ms->ms_cap) {
 		grown = reallocarray(ms->ms_m, (size_t)ms->ms_cap + 16,
@@ -412,50 +563,81 @@ cf_mirror_add(struct cf_mirrors *ms, const struct statfs *sf)
 		error = EACCES;		/* not that mount's root */
 	if (upfd >= 0)
 		(void)close(upfd);
-	(void)close(srcfd);
-	if (error != 0)
+	if (error != 0) {
+		(void)close(srcfd);
 		return (error);
-	/* Its mount point in R, reached without a link. */
-	if ((onfd = cf_walk_nofollow(ms->ms_Rfd, rel)) < 0)
-		return (errno == ELOOP || errno == ENOTDIR ? EACCES : errno);
-	(void)close(onfd);
+	}
+	/*
+	 * The mount, by the mounter (review 2, M1): chrooted to R, it mounts
+	 * a nullfs of the verified source descriptor (from ".", its working
+	 * directory) on the name inside R, so neither name can leave R
+	 * whatever links a host user puts on the way.  The mounts under R
+	 * are this controller's alone (one at a time, under ms_mtx): the new
+	 * one is the nullfs under R that was not there before (review 2,
+	 * M2: never another session's, whose names are under its own R).
+	 */
 	nb = getmntinfo(&before, MNT_NOWAIT);
-	if (nb <= 0)
-		return (EIO);
-	{
-		/* getmntinfo's buffer is reused: keep the fsids. */
-		fsid_t *bf = calloc((size_t)nb, sizeof(*bf));
-
-		if (bf == NULL)
-			return (ENOMEM);
-		for (i = 0; i < nb; i++)
-			bf[i] = before[i].f_fsid;
-		error = cf_nmount("nullfs", sf->f_mntonname, on,
-		    cf_mirror_opts);
-		if (error != 0) {
-			free(bf);
-			return (error);
-		}
-		/* The mount made: a nullfs of this source not there before. */
-		na = getmntinfo(&after, MNT_NOWAIT);
-		found = false;
-		for (i = 0; i < na && !found; i++) {
+	if (nb <= 0 || (bf = calloc((size_t)nb, sizeof(*bf))) == NULL) {
+		(void)close(srcfd);
+		return (nb <= 0 ? EIO : ENOMEM);
+	}
+	for (i = 0; i < nb; i++)
+		bf[i] = before[i].f_fsid;
+	error = cf_mounter_call(ms, srcfd, sf->f_mntonname);
+	(void)close(srcfd);
+	/* The new nullfs mounts under R: exactly one, at on, or none kept. */
+	na = getmntinfo(&after, MNT_NOWAIT);
+	nnew = 0;
+	at = -1;
+	for (i = 0; i < na; i++) {
+		if (strcmp(after[i].f_fstypename, "nullfs") != 0 ||
+		    !cf_under(after[i].f_mntonname, ms->ms_R) ||
+		    strcmp(after[i].f_mntonname, ms->ms_R) == 0)
+			continue;
+		for (j = 0; j < nb; j++)
+			if (cf_fsid_eq(&bf[j], &after[i].f_fsid))
+				break;
+		if (j < nb)
+			continue;
+		nnew++;
+		if (strcmp(after[i].f_mntonname, on) == 0)
+			at = i;
+	}
+	if (nnew > 1 || (nnew == 1 && at < 0)) {
+		/* Not (only) where it was asked for: all undone. */
+		for (i = 0; i < na; i++) {
 			if (strcmp(after[i].f_fstypename, "nullfs") != 0 ||
-			    strcmp(after[i].f_mntfromname,
-			    sf->f_mntonname) != 0)
+			    !cf_under(after[i].f_mntonname, ms->ms_R) ||
+			    strcmp(after[i].f_mntonname, ms->ms_R) == 0)
 				continue;
 			for (j = 0; j < nb; j++)
 				if (cf_fsid_eq(&bf[j], &after[i].f_fsid))
 					break;
-			if (j == nb) {
-				mfsid = after[i].f_fsid;
-				found = true;
+			if (j < nb)
+				continue;
+			syslog(LOG_ERR, "mirror of %s landed at %s: unmounted",
+			    sf->f_mntonname, after[i].f_mntonname);
+			if (cf_mirror_undo(ms, &after[i].f_fsid,
+			    after[i].f_mntonname) != 0) {
+				free(bf);
+				return (EIO);
 			}
 		}
 		free(bf);
+		return (EACCES);
 	}
-	if (!found)
+	free(bf);
+	if (error != 0 && nnew == 1) {
+		/* A mount the mounter did not answer for is not kept. */
+		mfsid = after[at].f_fsid;
+		if (cf_mirror_undo(ms, &mfsid, on) != 0)
+			return (EIO);
+	}
+	if (error != 0)
+		return (error);
+	if (nnew == 0)
 		return (EIO);
+	mfsid = after[at].f_fsid;
 	/* Walk the mount point again: it must be the new mirror of the root. */
 	error = 0;
 	if ((onfd = cf_walk_nofollow(ms->ms_Rfd, rel)) < 0)
@@ -464,15 +646,15 @@ cf_mirror_add(struct cf_mirrors *ms, const struct statfs *sf)
 		if (fstatfs(onfd, &msf) != 0 || fstat(onfd, &mst) != 0)
 			error = errno;
 		else if (!cf_fsid_eq(&msf.f_fsid, &mfsid) ||
-		    strcmp(msf.f_mntonname, on) != 0 ||
 		    mst.st_ino != sst.st_ino)
 			error = EACCES;
 		(void)close(onfd);
 	}
 	if (error != 0) {
-		syslog(LOG_ERR, "mirror of %s did not land at %s: unmounted",
-		    sf->f_mntonname, on);
-		(void)unmount((char *)&mfsid, MNT_FORCE | MNT_BYFSID);
+		syslog(LOG_ERR, "mirror of %s at %s is not reached without "
+		    "a link: unmounted", sf->f_mntonname, on);
+		if (cf_mirror_undo(ms, &mfsid, on) != 0)
+			return (EIO);
 		return (error);
 	}
 	strlcpy(ms->ms_m[ms->ms_n].m_host, sf->f_mntonname,
@@ -597,7 +779,8 @@ cf_mirror_drop(struct cf_mirrors *ms, int i)
 
 	strlcpy(host, ms->ms_m[i].m_host, sizeof(host));
 	(void)snprintf(on, sizeof(on), "%s%s", ms->ms_R, host);
-	(void)cf_unmount_under(on);
+	if (cf_unmount_under(on) != 0)
+		cf_mirrors_fail(ms, "a mirror could not be unmounted");
 	for (j = k = 0; j < ms->ms_n; j++) {
 		if (!cf_under(ms->ms_m[j].m_host, host)) {
 			ms->ms_m[k++] = ms->ms_m[j];
@@ -653,9 +836,9 @@ cf_mirrors_vq_unmount(struct cf_mirrors *ms)
 	for (i = 0; fn != NULL && i < ngone; i++)
 		fn(arg, gone[i]);
 	free(gone);
-	if (lost)
-		syslog(LOG_ERR, "a dropped mirror could not be recorded: "
-		    "the overlay keeps answering into its bare mount point");
+	if (lost)	/* review 2, L7: fail closed */
+		cf_mirrors_fail(ms, "a dropped mirror could not be "
+		    "recorded for the overlay");
 	return (0);
 }
 
