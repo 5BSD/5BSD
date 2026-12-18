@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd December 17, 2026
+.Dd December 18, 2026
 .Dt SERVICE_RUNTIME 3
 .Os
 .Sh NAME
@@ -210,14 +210,22 @@ received and acted on the request.
 A signal does not interrupt the other waiting threads, which wait as
 .Xr pthread_cond_wait 3
 does.
-A wait for room in the session's full channel queue is the kernel's
+A wait for room in the provider's full channel queue is the kernel's
 .Dv CHAN_WAIT
 sleep and behaves the same way; a request that could not be sent fails with
 .Er EINTR
 and was not sent.
-A caller sleeping for room to send does not receive meanwhile: if no other
-thread is waiting on the session, the messages the provider sends in that
-time stay in the session's queue until the send ends.
+On a
+.Xr channel 4
+end a request also takes room in the session's own receive bound until its
+reply comes
+.Pq Xr chan_send 2 , Dv CHAN_ASYNC_CALL ,
+which only the session's own receives make: a call never sleeps for it, but
+receives, as the session's receiving thread or by waiting for the thread
+that is, and sends again, within its one deadline.
+A caller sleeping for room in the provider's queue does not receive
+meanwhile: if no other thread is waiting on the session, the messages the
+provider sends in that time stay in the session's queue until the send ends.
 A provider therefore must not sleep for room in a client's queue, or the two
 could wait for each other; the providers in base do not: they hold what a
 full client queue refuses in a bounded queue of their own

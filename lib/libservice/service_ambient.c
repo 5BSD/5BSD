@@ -208,17 +208,14 @@ close_owned_fd(void *arg)
 /*
  * Whether fd is a channel(4) end of its own, driven by the native calls,
  * rather than a mac_capability(4) instance or an end of a transition pair
- * (which answer the device's commands).
+ * (which answer the device's commands): libchannel's own rule, so both
+ * libraries drive a descriptor the same way.
  */
 __hidden bool
 service_fd_native(int fd)
 {
-	struct mac_capability_info_args info;
 
-	memset(&info, 0, sizeof(info));
-	if (ioctl(fd, MAC_CAPABILITY_GETINFO, &info) == 0)
-		return (false);
-	return (errno == ENOTTY || errno == ENOTCAPABLE);
+	return (channel_fd_native(fd, NULL) == 1);
 }
 
 /*
@@ -414,7 +411,15 @@ service_ambient_lookup_channel(void)
 	owned.shared = process_lookup_fd();
 	if (owned.shared == -1)
 		return (-1);
-	if (chan_pair(owned.pair, 0, -1) == -1) {
+	/*
+	 * Only the queued registration may hold the other end once it is
+	 * sent: no child forked, and no image executed, by another thread may
+	 * keep it open, or a refusal or a switchboard exit would never close
+	 * the peer.  Both ends are made close-on-exec and close-on-fork in the
+	 * call itself; this end, returned to the caller, is inherited by a
+	 * fork as before.
+	 */
+	if (chan_pair(owned.pair, CHAN_CLOEXEC | CHAN_CLOFORK, -1) == -1) {
 		error = errno;
 		(void)close(owned.shared);
 		errno = error;
@@ -422,13 +427,7 @@ service_ambient_lookup_channel(void)
 	}
 	/* The waits below are cancellation points. */
 	pthread_cleanup_push(ambient_reg_cleanup, &owned);
-	/*
-	 * Only the queued registration may hold the other end once it is
-	 * sent: a child forked meanwhile must not keep it open, or a refusal
-	 * or a switchboard exit would never close the peer.
-	 */
-	if (fcntl(owned.pair[0], F_SETFD, FD_CLOEXEC) == -1 ||
-	    fcntl(owned.pair[1], F_SETFD, FD_CLOEXEC | FD_CLOFORK) == -1)
+	if (fcntl(owned.pair[0], F_SETFD, FD_CLOEXEC) == -1)
 		sent = false;
 	else
 		sent = ambient_reg_send(owned.shared, owned.pair[1]);

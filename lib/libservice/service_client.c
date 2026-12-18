@@ -479,6 +479,56 @@ receive_once(struct service_client *client, const struct timespec *deadline,
 	return (error == EINTR ? EINTR : 0);
 }
 
+/*
+ * Send a call's request, waiting only for room in the peer's queue, as
+ * before channel S3.  On a channel(4) end the request's kernel record also
+ * takes room in this end's own bound, which only this end's receives make;
+ * the kernel never waits for it and refuses the send with EAGAIN.  The
+ * caller then receives, as the session's receiver or by waiting for the
+ * thread that is, and sends again, within the call's one deadline.  0 or
+ * an errno; nothing was sent unless 0.
+ */
+static int
+call_send(struct service_client *client, uint64_t *tokenp,
+    const struct channel_outgoing *outgoing, const struct timespec *deadline,
+    uint32_t timeout_ms) __no_lock_analysis
+{
+	bool attempted;
+	int error;
+
+	attempted = false;
+	for (;;) {
+		if (channel_request_send_wait(client->channel, tokenp,
+		    outgoing, kernel_deadline(deadline, timeout_ms)) == 0)
+			return (0);
+		error = errno;
+		if (error != EAGAIN)
+			return (error);
+		if (lock_mutex(&client->lock) == -1)
+			return (errno);
+		if (client->closing || client->terminal_error != 0) {
+			error = client->terminal_error != 0 ?
+			    client->terminal_error : ECANCELED;
+			(void)pthread_mutex_unlock(&client->lock);
+			return (error);
+		}
+		if (deadline_expired(deadline, timeout_ms) &&
+		    (timeout_ms != 0 || attempted)) {
+			(void)pthread_mutex_unlock(&client->lock);
+			return (ETIMEDOUT);
+		}
+		attempted = true;
+		error = 0;
+		if (!client->receiving)
+			error = receive_once(client, deadline, timeout_ms);
+		else if (timeout_ms != 0)
+			wait_wake(client, deadline, timeout_ms);
+		(void)pthread_mutex_unlock(&client->lock);
+		if (error != 0)
+			return (error);
+	}
+}
+
 static int
 service_client_create_internal(int fd, struct service_client **clientp)
     __no_lock_analysis
@@ -663,9 +713,8 @@ service_client_call_internal(struct service_client *client,
 	 * the kernel; it is recorded below, under channel_lock.
 	 */
 	assigned = token == 0;
-	sent = channel_request_send_wait(client->channel, &token, &outgoing,
-	    kernel_deadline(&deadline, timeout_ms));
-	error = sent == -1 ? errno : 0;
+	error = call_send(client, &token, &outgoing, &deadline, timeout_ms);
+	sent = error == 0 ? 0 : -1;
 	if (sent == 0 && assigned &&
 	    lock_mutex(&client->channel_lock) == 0) {
 		/*
@@ -678,6 +727,10 @@ service_client_call_internal(struct service_client *client,
 			(void)pthread_mutex_unlock(&client->lock);
 			if (!done)
 				channel_request_sent(request, token);
+			else
+				/* No reply is awaited: end its record. */
+				channel_request_sent_forget(client->channel,
+				    token);
 		}
 		(void)pthread_mutex_unlock(&client->channel_lock);
 	}
