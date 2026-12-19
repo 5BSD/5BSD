@@ -49,6 +49,7 @@
 #include <sys/jail.h>
 #include <sys/kernel.h>
 #include <sys/libkern.h>
+#include <sys/lock.h>
 #include <sys/malloc.h>
 #include <sys/mbuf.h>
 #include <sys/module.h>
@@ -59,6 +60,7 @@
 #include <sys/smp.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
+#include <sys/sx.h>
 #include <sys/sysctl.h>
 #include <sys/taskqueue.h>
 
@@ -920,6 +922,25 @@ epair_clone_destroy(struct if_clone *ifc, struct ifnet *ifp, uint32_t flags)
 	return (0);
 }
 
+/*
+ * 5BSD: the other half of ifp's pair, referenced (ifc_peer_f, ifnet(2)).
+ * Called with ifnet_detach_sxlock held exclusive and ifp not dying, so the
+ * pair is whole: its destroy runs under the same lock.
+ */
+static int
+epair_clone_peer(struct if_clone *ifc __unused, struct ifnet *ifp,
+    struct ifnet **peerp)
+{
+	struct epair_softc *sc;
+
+	sx_assert(&ifnet_detach_sxlock, SA_XLOCKED);
+	sc = ifp->if_softc;
+	KASSERT(sc != NULL, ("%s: %s has no softc", __func__, ifp->if_xname));
+	if_ref(sc->oifp);
+	*peerp = sc->oifp;
+	return (0);
+}
+
 static void
 vnet_epair_init(const void *unused __unused)
 {
@@ -929,6 +950,8 @@ vnet_epair_init(const void *unused __unused)
 		.destroy_f = epair_clone_destroy,
 	};
 	V_epair_cloner = ifc_attach_cloner(epairname, &req);
+	if (V_epair_cloner != NULL)
+		ifc_set_peer(V_epair_cloner, epair_clone_peer);
 }
 VNET_SYSINIT(vnet_epair_init, SI_SUB_PSEUDO, SI_ORDER_ANY,
     vnet_epair_init, NULL);

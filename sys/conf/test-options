@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause
+IFDESC_TEST_HOOKS|live|GENERIC-TEST|ifdesc_test_|@(#)5BSD IFDESC_TEST_HOOKS test kernel: not for publication|debug.ifdesc.test_park_create,debug.ifdesc.test_park_peer,debug.ifdesc.test_park_wait,debug.ifdesc.test_park_release
 #
 # Copyright (c) 2026 Kory Heard
 #

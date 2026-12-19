@@ -47,13 +47,22 @@
  * in_control_ioctl and in6_control_ioctl; anything not in the table is
  * ENOTTY unless IFNR_DRIVER is held.
  *
+ * ifnet_create(2) mints a descriptor for an interface it clones; with
+ * IFNET_F_OWNING the file's last close destroys the interface wherever it
+ * is.  IFNIOC_VMOVE, IFNIOC_VRECLAIM and IFNIOC_DESTROY move and destroy
+ * the interface by descriptor.
+ *
  * Locking: ifdesc_mtx protects every if_descs list and each descriptor's
- * hang-up state and knote list; it is held across no call that sleeps.
- * The departure handler, which runs under ifnet_detach_sxlock when an
- * interface is destroyed, marks the hang-up.  Ordinary requests hold
- * ifnet_detach_sxlock in no mode.
+ * hang-up state and knote list; it is a leaf, held across no call that
+ * sleeps.  The departure handler, which runs under ifnet_detach_sxlock
+ * when an interface is destroyed, marks the hang-up.  Ordinary requests
+ * hold ifnet_detach_sxlock in no mode (SIOCSIFRDOMAIN takes it inside
+ * ifhwioctl); the owning release, IFNIOC_DESTROY, the moves and the peer
+ * lookup take it exclusive with no other lock held, outside the network
+ * epoch, and never together with allprison_lock.
  */
 
+#include "opt_ifdesc.h"
 #include "opt_inet.h"
 #include "opt_inet6.h"
 #include "opt_mac.h"
@@ -68,6 +77,7 @@
 #include <sys/filedesc.h>
 #include <sys/filio.h>
 #include <sys/jail.h>
+#include <sys/jaildesc.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
@@ -78,12 +88,16 @@
 #include <sys/selinfo.h>
 #include <sys/sockio.h>
 #include <sys/stat.h>
+#include <sys/sx.h>
+#include <sys/sysctl.h>
+#include <sys/syslog.h>
 #include <sys/sysproto.h>
 #include <sys/ucred.h>
 #include <sys/user.h>
 
 #include <net/if.h>
 #include <net/if_var.h>
+#include <net/if_clone.h>
 #include <net/if_private.h>
 #include <net/if_desc.h>
 #include <net/vnet.h>
@@ -102,6 +116,7 @@
 struct ifnetdesc {
 	struct ifnet	*ifd_ifp;	/* if_ref held */
 	uint64_t	ifd_rights;	/* IFNR_*; only shrinks (atomic) */
+	bool		ifd_owning;	/* last close destroys (const) */
 	bool		ifd_hup;	/* destroyed (ifdesc_mtx) */
 	LIST_ENTRY(ifnetdesc) ifd_link;	/* on ifp->if_descs (ifdesc_mtx) */
 	struct selinfo	ifd_sel;	/* hang-up; knotes under ifdesc_mtx */
@@ -203,6 +218,10 @@ enum ifdesc_route {
 	IFDR_INET,		/* in_control_ioctl with fp->f_cred */
 	IFDR_INET6,		/* in6_control_ioctl with fp->f_cred */
 	IFDR_DRIVER,		/* the driver's if_ioctl (IFNR_DRIVER only) */
+	IFDR_INFO,		/* IFNIOC_INFO */
+	IFDR_VMOVE,		/* IFNIOC_VMOVE */
+	IFDR_VRECLAIM,		/* IFNIOC_VRECLAIM */
+	IFDR_DESTROY,		/* IFNIOC_DESTROY */
 	IFDR_UNKNOWN,		/* not in the table */
 };
 
@@ -449,23 +468,38 @@ ifdesc_link(struct ifnetdesc *ifd)
  * linked on ifp's list.
  */
 static struct ifnetdesc *
-ifdesc_alloc(struct ifnet *ifp, uint64_t rights)
+ifdesc_alloc(struct ifnet *ifp, uint64_t rights, bool owning)
 {
 	struct ifnetdesc *ifd;
 
 	ifd = malloc(sizeof(*ifd), M_IFNETDESC, M_WAITOK | M_ZERO);
 	ifd->ifd_ifp = ifp;
 	ifd->ifd_rights = rights;
+	ifd->ifd_owning = owning;
 	knlist_init_mtx(&ifd->ifd_sel.si_note, &ifdesc_mtx);
 	ifdesc_link(ifd);
 	return (ifd);
 }
 
+/*
+ * The file's last close.  An owning descriptor's destroys its interface
+ * wherever it is now (2.3), as the kernel: the closer's privilege does not
+ * matter.  The descriptor is unlinked first, so the destroy's departure
+ * handler does not mark the one being closed.  ENXIO from the destroy
+ * means the interface was already dying (destroyed through IFNIOC_DESTROY
+ * or by name, or its stack or driver is going): nothing is left to do.
+ * Any other error is the cloner's refusal, returned to close(2); the
+ * interface then stays.
+ */
 static int
 ifdesc_close(struct file *fp, struct thread *td __unused)
 {
 	struct ifnetdesc *ifd = fp->f_data;
+	int error;
 
+	if (ifd->ifd_owning)
+		WITNESS_WARN(WARN_SLEEPOK | WARN_GIANTOK, NULL,
+		    "ifnet owning release");
 	fp->f_ops = &badfileops;
 	fp->f_data = NULL;
 	mtx_lock(&ifdesc_mtx);
@@ -474,9 +508,15 @@ ifdesc_close(struct file *fp, struct thread *td __unused)
 	mtx_unlock(&ifdesc_mtx);
 	seldrain(&ifd->ifd_sel);
 	knlist_destroy(&ifd->ifd_sel.si_note);
+	error = 0;
+	if (ifd->ifd_owning) {
+		error = if_clone_destroy_ifp(ifd->ifd_ifp, NULL);
+		if (error == ENXIO)
+			error = 0;
+	}
 	if_rele(ifd->ifd_ifp);
 	free(ifd, M_IFNETDESC);
-	return (0);
+	return (error);
 }
 
 static int
@@ -620,11 +660,113 @@ ifdesc_info(struct ifnetdesc *ifd, struct ifnet *ifp, struct ifnet_info *ii)
 	ii->ifni_index = ifp->if_index;
 	ii->ifni_gen = ifp->if_idxgen;
 	ii->ifni_rights = atomic_load_acq_64(&ifd->ifd_rights);
+	if (ifd->ifd_owning)
+		ii->ifni_flags |= IFNI_F_OWNING;
 #ifdef VIMAGE
 	if (ifp->if_home_vnet != ifp->if_vnet)
 		ii->ifni_flags |= IFNI_F_LOANED;
 #endif
 }
+
+#ifdef VIMAGE
+/*
+ * The jail of IFNIOC_VMOVE and IFNIOC_VRECLAIM (2.5): jfd is a jail
+ * descriptor with CAP_JAIL_IFMOVE whose minter holds PRIV_NET_SETIFVNET
+ * (as jail_attach_jd(2) checks its minter); the jail must be a strict
+ * descendant of this descriptor's minter's jail (EPERM), have its own
+ * network stack (EINVAL) and be alive (ENOENT).  Returned held.
+ */
+static int
+ifdesc_vjail(struct thread *td, struct file *fp, int jfd, struct prison **prp)
+{
+	struct prison *pr;
+	struct ucred *jdcred;
+	int error;
+
+	error = jaildesc_find(td, jfd, &cap_jail_ifmove_rights, &pr, &jdcred);
+	if (error != 0)
+		return (error);
+	error = priv_check_cred(jdcred, PRIV_NET_SETIFVNET);
+	crfree(jdcred);
+	if (error == 0) {
+		sx_slock(&allprison_lock);
+		if (!prison_ischild(fp->f_cred->cr_prison, pr))
+			error = EPERM;
+		else if ((pr->pr_flags & PR_VNET) == 0)
+			error = EINVAL;
+		else if (!prison_isalive(pr))
+			error = ENOENT;
+		sx_sunlock(&allprison_lock);
+	}
+	if (error != 0) {
+		prison_free(pr);
+		return (error);
+	}
+	*prp = pr;
+	return (0);
+}
+
+/*
+ * IFNIOC_VMOVE: into jfd's jail, from the minter's stack (curvnet, set by
+ * step 4).  As if_vmove_loan(): EEXIST for the same stack or a name taken
+ * in the target; the move itself re-checks, under ifnet_detach_sxlock,
+ * that the interface is still here and not dying (ENXIO).
+ */
+static int
+ifdesc_vmove(struct thread *td, struct file *fp, struct ifnet *ifp, int jfd)
+{
+	char name[IFNAMSIZ];
+	struct prison *pr;
+	struct ifnet *difp;
+	int error;
+
+	error = ifdesc_vjail(td, fp, jfd, &pr);
+	if (error != 0)
+		return (error);
+	if (pr->pr_vnet == curvnet) {
+		error = EEXIST;
+		goto out;
+	}
+	IF_ADDR_WLOCK(ifp);
+	strlcpy(name, ifp->if_xname, sizeof(name));
+	IF_ADDR_WUNLOCK(ifp);
+	CURVNET_SET_QUIET(pr->pr_vnet);
+	difp = ifunit(name);
+	CURVNET_RESTORE();
+	if (difp != NULL) {
+		error = EEXIST;
+		goto out;
+	}
+	error = if_vmove_ifp(ifp, pr->pr_vnet);
+out:
+	prison_free(pr);
+	return (error);
+}
+
+/*
+ * IFNIOC_VRECLAIM: from jfd's jail back into the minter's stack, the rule
+ * of SIOCSIFRVNET.  It acts on an interface that is not in the minter's
+ * stack, so it takes no step 4: the move checks, under
+ * ifnet_detach_sxlock and in the jail's stack, that the interface is in
+ * that stack and not dying (ENXIO).
+ */
+static int
+ifdesc_vreclaim(struct thread *td, struct file *fp, struct ifnet *ifp,
+    int jfd)
+{
+	struct prison *pr;
+	int error;
+
+	error = ifdesc_vjail(td, fp, jfd, &pr);
+	if (error != 0)
+		return (error);
+	CURVNET_SET(pr->pr_vnet);
+	error = if_vmove_ifp(ifp, CRED_TO_VNET(fp->f_cred));
+	CURVNET_RESTORE();
+	prison_free(pr);
+	return (error);
+}
+#endif /* VIMAGE */
 
 /*
  * ioctl(2) on an interface descriptor, in this order (2.4):
@@ -632,11 +774,13 @@ ifdesc_info(struct ifnetdesc *ifd, struct ifnet *ifp, struct ifnet_info *ii)
  * 2. Table and right: global or unknown commands ENOTTY, a missing right
  *    ENOTCAPABLE, IFNR_DRIVER requests ECAPMODE in capability mode.
  * 3. Name field: the first IFNAMSIZ bytes must be zero (EINVAL); a request
- *    can never name another interface.
+ *    can never name another interface.  The 'O' requests have none.
  * 4. Stack: in the minter's vnet, the index must still give this
  *    interface (ENXIO); EBUSY if that vnet is shutting down.
  * 5. Handler, under the minter's credential.
- * IFNIOC_LIMIT changes only the descriptor and takes neither 3 nor 4.
+ * IFNIOC_LIMIT changes only the descriptor and takes neither 3 nor 4;
+ * IFNIOC_VRECLAIM acts on an interface outside the minter's stack and takes
+ * its own check instead of 4.
  */
 static int
 ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
@@ -667,7 +811,21 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
 			return (ifdesc_limit(ifd, *(uint64_t *)data));
 		case IFNIOC_INFO:
 			need = IFNR_INFO;
-			route = IFDR_UNKNOWN;
+			route = IFDR_INFO;
+			break;
+#ifdef VIMAGE
+		case IFNIOC_VMOVE:
+			need = IFNR_VMOVE;
+			route = IFDR_VMOVE;
+			break;
+		case IFNIOC_VRECLAIM:
+			need = IFNR_VMOVE;
+			route = IFDR_VRECLAIM;
+			break;
+#endif
+		case IFNIOC_DESTROY:
+			need = IFNR_DESTROY;
+			route = IFDR_DESTROY;
 			break;
 		default:
 			return (ENOTTY);
@@ -688,8 +846,18 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
 		return (ECAPMODE);
 
 	/* Step 3. */
-	if (cmd != IFNIOC_INFO && !ifdesc_name_empty(data))
+	if (IOCGROUP(cmd) != IFNIOC_GROUP && !ifdesc_name_empty(data))
 		return (EINVAL);
+
+#ifdef VIMAGE
+	if (route == IFDR_VRECLAIM) {
+		oldcred = td->td_ucred;
+		td->td_ucred = fp->f_cred;
+		error = ifdesc_vreclaim(td, fp, ifd->ifd_ifp, *(int *)data);
+		td->td_ucred = oldcred;
+		return (error);
+	}
+#endif
 
 	/* Step 4. */
 	CURVNET_SET(CRED_TO_VNET(fp->f_cred));
@@ -743,8 +911,17 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
 		}
 		error = (*ifp->if_ioctl)(ifp, cmd, data);
 		break;
+#ifdef VIMAGE
+	case IFDR_VMOVE:
+		error = ifdesc_vmove(td, fp, ifp, *(int *)data);
+		break;
+#endif
+	case IFDR_DESTROY:
+		/* Re-checked under ifnet_detach_sxlock: still here (2.5). */
+		error = if_clone_destroy_ifp(ifp, curvnet);
+		break;
 	default:
-		MPASS(cmd == IFNIOC_INFO);
+		MPASS(route == IFDR_INFO);
 		ifdesc_info(ifd, ifp, data);
 		error = 0;
 		break;
@@ -754,7 +931,8 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
 	 * brought the interface up completes if_up (SIOCSIFFLAGS does its
 	 * own in ifhwioctl).
 	 */
-	if (route != IFDR_HW && !(oif_flags & IFF_UP) &&
+	if ((route == IFDR_INET || route == IFDR_INET6 ||
+	    route == IFDR_DRIVER) && !(oif_flags & IFF_UP) &&
 	    (ifp->if_flags & IFF_UP))
 		if_up(ifp);
 	td->td_ucred = oldcred;
@@ -769,7 +947,7 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
  */
 static int
 ifdesc_install(struct thread *td, struct ifnet *ifp, uint64_t rights,
-    struct ucred *cred, int oflags, struct filecaps *caps,
+    bool owning, struct ucred *cred, int oflags, struct filecaps *caps,
     const struct fdinstall_prop *prop, struct filecaps *xcaps, int *fdp)
 {
 	struct ifnetdesc *ifd;
@@ -785,7 +963,7 @@ ifdesc_install(struct thread *td, struct ifnet *ifp, uint64_t rights,
 		crfree(fp->f_cred);
 		fp->f_cred = crhold(cred);
 	}
-	ifd = ifdesc_alloc(ifp, rights);
+	ifd = ifdesc_alloc(ifp, rights, owning);
 	finit(fp, FREAD | FWRITE, DTYPE_IFNET, ifd, &ifdesc_ops);
 	error = finstall_refed_gate_xcaps(td, fp, fdp, oflags, caps, prop,
 	    xcaps, NULL);
@@ -852,7 +1030,7 @@ sys_ifnet_open(struct thread *td, struct ifnet_open_args *uap)
 		if_rele(ifp);
 		return (error);
 	}
-	error = ifdesc_install(td, ifp, uap->rights, td->td_ucred,
+	error = ifdesc_install(td, ifp, uap->rights, false, td->td_ucred,
 	    ifdesc_oflags(uap->flags), NULL, NULL, NULL, &fd);
 	if (error == 0)
 		td->td_retval[0] = fd;
@@ -860,14 +1038,92 @@ sys_ifnet_open(struct thread *td, struct ifnet_open_args *uap)
 }
 
 /*
+ * ifnet_create(2): clone a new interface in the caller's stack, as
+ * SIOCIFCREATE2 would, and mint a descriptor for it.  cloner is a cloner's
+ * name (the unit is the cloner's choice) and params its SIOCIFCREATE2
+ * parameters in the caller's memory, read by the cloner.  Not in
+ * capability mode (not CAPENABLED): cloner parameters may name other
+ * interfaces.  Order: arguments (EINVAL), the name's copyin,
+ * PRIV_NET_IFCREATE as SIOCIFCREATE2, PRIV_NET_IFDESTROY for an owning
+ * descriptor, each right's privileges (EPERM), then the cloner (EINVAL
+ * for none of that name) and its own errors.  The interface is returned
+ * referenced before the cloner links it (IFC_F_RETREF), so nothing can
+ * destroy it under the install; if the install fails it is destroyed.
+ */
+int
+sys_ifnet_create(struct thread *td, struct ifnet_create_args *uap)
+{
+	char cloner[IFNAMSIZ];
+	struct ifc_data ifcd;
+	struct ifnet *ifp;
+	bool owning;
+	int error, fd;
+
+	AUDIT_ARG_VALUE((long)uap->rights);
+	AUDIT_ARG_FFLAGS(uap->flags);
+	if ((uap->flags & ~(IFNET_F_CLOEXEC | IFNET_F_CLOFORK |
+	    IFNET_F_OWNING)) != 0 ||
+	    (uap->rights & ~IFNR_KNOWN) != 0 ||
+	    (uap->params == NULL) != (uap->len == 0))
+		return (EINVAL);
+	owning = (uap->flags & IFNET_F_OWNING) != 0;
+	error = copyinstr(uap->cloner, cloner, sizeof(cloner), NULL);
+	if (error != 0)
+		return (error);
+	AUDIT_ARG_TEXT(cloner);
+	error = priv_check(td, PRIV_NET_IFCREATE);
+	if (error == 0 && owning)
+		error = priv_check(td, PRIV_NET_IFDESTROY);
+	if (error == 0)
+		error = ifdesc_mint_check(td->td_ucred, uap->rights);
+	if (error != 0)
+		return (error);
+
+	memset(&ifcd, 0, sizeof(ifcd));
+	ifcd.flags = IFC_F_RETREF;
+	ifcd.params = __DECONST(void *, uap->params);
+	CURVNET_SET(TD_TO_VNET(td));
+	error = ifc_create_ifp_cloner(cloner, &ifcd, &ifp);
+	CURVNET_RESTORE();
+	if (error != 0)
+		return (error);
+
+	/*
+	 * A second reference outlives a failed install, to undo the create.
+	 * ENXIO from the undo means the interface is already dying (an
+	 * owning file's close destroyed it, or a destroy by name won).  A
+	 * cloner refusing to destroy a clone it has just made is not
+	 * expected; if one does, the interface stays and is reported.
+	 */
+	if_ref(ifp);
+	error = ifdesc_install(td, ifp, uap->rights, owning, td->td_ucred,
+	    ifdesc_oflags(uap->flags), NULL, NULL, NULL, &fd);
+	if (error == 0)
+		td->td_retval[0] = fd;
+	else {
+		int undo;
+
+		undo = if_clone_destroy_ifp(ifp, NULL);
+		if (undo != 0 && undo != ENXIO)
+			log(LOG_WARNING, "ifnet_create: %s stays after a failed "
+			    "install: destroy error %d\n", ifp->if_xname, undo);
+	}
+	if_rele(ifp);
+	return (error);
+}
+
+/*
  * ifnet_derive(2): a new, never owning descriptor for the same interface
- * (or, with IFNET_DERIVE_PEER, its peer: EOPNOTSUPP until a cloner
- * provides one) with a subset of the source's rights.  The derived-
- * descriptor rule: the new entry is no looser than the source entry fd
- * names (its Capsicum rights and limits, Boundary states and transfer
- * ceiling, read together from that entry), and the new file keeps the
- * source file's credential, so the minter, its stack and its mint-time
- * privilege carry over whoever derives.
+ * (or, with IFNET_DERIVE_PEER, the other interface of its pair, from the
+ * cloner's peer method: EOPNOTSUPP for a cloner without one) with a subset
+ * of the source's rights.  The derived-descriptor rule: the new entry is
+ * no looser than the source entry fd names (its Capsicum rights and
+ * limits, Boundary states and transfer ceiling, read together from that
+ * entry), and the new file keeps the source file's credential, so the
+ * minter, its stack and its mint-time privilege carry over whoever
+ * derives.  A peer is referenced under ifnet_detach_sxlock, so it cannot
+ * be destroyed between the lookup and the install; it may be in another
+ * stack, where the new descriptor answers ENXIO until it is back.
  */
 int
 sys_ifnet_derive(struct thread *td, struct ifnet_derive_args *uap)
@@ -904,10 +1160,6 @@ sys_ifnet_derive(struct thread *td, struct ifnet_derive_args *uap)
 		error = EINVAL;
 		goto out;
 	}
-	if ((uap->flags & IFNET_DERIVE_PEER) != 0) {
-		error = EOPNOTSUPP;
-		goto out;
-	}
 	error = fdprop_reopen_snapshot(td->td_proc->p_fd, uap->fd, srcfp,
 	    &needed, &prop, &caps, &xcaps, &fdflags);
 	if (error != 0)
@@ -915,8 +1167,16 @@ sys_ifnet_derive(struct thread *td, struct ifnet_derive_args *uap)
 	/* The entry flags carry no lookup constraint for an interface. */
 	(void)fdflags;
 	ifp = src->ifd_ifp;
-	if_ref(ifp);
-	error = ifdesc_install(td, ifp, uap->rights, srcfp->f_cred,
+	if ((uap->flags & IFNET_DERIVE_PEER) != 0) {
+		error = if_clone_peer_ifp(ifp, &ifp);
+		if (error != 0)
+			goto out;
+#ifdef IFDESC_TEST_HOOKS
+		ifdesc_test_park(IFDESC_TEST_PARK_PEER);
+#endif
+	} else
+		if_ref(ifp);
+	error = ifdesc_install(td, ifp, uap->rights, false, srcfp->f_cred,
 	    ifdesc_oflags(uap->flags), &caps, &prop, &xcaps, &fd);
 	if (error == 0)
 		td->td_retval[0] = fd;
@@ -926,3 +1186,191 @@ out:
 	fdrop(srcfp, td);
 	return (error);
 }
+
+#ifdef IFDESC_TEST_HOOKS
+/*
+ * Park points (options IFDESC_TEST_HOOKS, a test kernel only: a row of the
+ * test-kernel option ledger, sys/conf/test-options, which names this
+ * marker and the ifdesc_test_ symbol prefix).
+ *
+ * Writing a pid to debug.ifdesc.test_park_create (or test_park_peer) arms
+ * that point for that process, one point at a time (EBUSY while one is
+ * armed or parked; ESRCH for no such process).  The next thread of the
+ * process to reach the point parks there, holding no lock, until
+ * debug.ifdesc.test_park_release is written or a signal reaches it; the
+ * point is then disarmed.  The points: IFDESC_TEST_PARK_CREATE in
+ * if_clone_createif_nl(), after the driver created the interface and before
+ * the cloner links it (an epair's b half is linked, its a half not);
+ * IFDESC_TEST_PARK_PEER in ifnet_derive(2), after the peer is referenced
+ * and before the descriptor is installed.  A write of
+ * debug.ifdesc.test_park_wait sleeps until a thread is parked; it fails
+ * with ESRCH if nothing is armed or the armed process exits first (the
+ * process_exit handler ends the wait).  Writing test_park_release with
+ * nothing parked disarms.  An unarmed point reads one word.
+ */
+static const char ifdesc_test_marker[] __used =
+    "@(#)5BSD IFDESC_TEST_HOOKS test kernel: not for publication";
+
+enum ifdesc_test_state {
+	IFDESC_TEST_IDLE,
+	IFDESC_TEST_ARMED,
+	IFDESC_TEST_PARKED,
+	IFDESC_TEST_RELEASED,
+};
+
+static struct mtx ifdesc_test_mtx;
+MTX_SYSINIT(ifdesc_test, &ifdesc_test_mtx, "ifdesc test park", MTX_DEF);
+static int ifdesc_test_point;			/* (atomic, mtx) armed point */
+static pid_t ifdesc_test_pid;			/* (mtx) armed process */
+static enum ifdesc_test_state ifdesc_test_state; /* (mtx) */
+
+void
+ifdesc_test_park(int point)
+{
+
+	if (atomic_load_int(&ifdesc_test_point) != point)
+		return;
+	mtx_lock(&ifdesc_test_mtx);
+	if (ifdesc_test_point != point ||
+	    ifdesc_test_state != IFDESC_TEST_ARMED ||
+	    ifdesc_test_pid != curproc->p_pid) {
+		mtx_unlock(&ifdesc_test_mtx);
+		return;
+	}
+	atomic_store_int(&ifdesc_test_point, 0);
+	ifdesc_test_state = IFDESC_TEST_PARKED;
+	wakeup(&ifdesc_test_state);
+	while (ifdesc_test_state == IFDESC_TEST_PARKED &&
+	    mtx_sleep(&ifdesc_test_state, &ifdesc_test_mtx, PCATCH,
+	    "ifdpark", 0) == 0)
+		;
+	ifdesc_test_state = IFDESC_TEST_IDLE;
+	ifdesc_test_pid = 0;
+	wakeup(&ifdesc_test_state);
+	mtx_unlock(&ifdesc_test_mtx);
+}
+
+static void
+ifdesc_test_exit(void *arg __unused, struct proc *p)
+{
+
+	if (atomic_load_int(&ifdesc_test_point) == 0)
+		return;
+	mtx_lock(&ifdesc_test_mtx);
+	if (ifdesc_test_state == IFDESC_TEST_ARMED &&
+	    ifdesc_test_pid == p->p_pid) {
+		atomic_store_int(&ifdesc_test_point, 0);
+		ifdesc_test_state = IFDESC_TEST_IDLE;
+		ifdesc_test_pid = 0;
+		wakeup(&ifdesc_test_state);
+	}
+	mtx_unlock(&ifdesc_test_mtx);
+}
+
+static void
+ifdesc_test_init(void *arg __unused)
+{
+
+	EVENTHANDLER_REGISTER(process_exit, ifdesc_test_exit, NULL,
+	    EVENTHANDLER_PRI_ANY);
+}
+SYSINIT(ifdesc_test, SI_SUB_INIT_IF, SI_ORDER_ANY, ifdesc_test_init, NULL);
+
+static SYSCTL_NODE(_debug, OID_AUTO, ifdesc, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+    "Interface descriptor test hooks (IFDESC_TEST_HOOKS)");
+
+/* Arm point arg2 for the process whose pid is written. */
+static int
+ifdesc_test_arm_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct proc *p;
+	int error, pid;
+
+	pid = 0;
+	error = sysctl_handle_int(oidp, &pid, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (pid <= 0)
+		return (EINVAL);
+	p = pfind(pid);
+	if (p == NULL)
+		return (ESRCH);
+	/*
+	 * Under the process lock: an exit that has not set P_WEXIT yet runs
+	 * the process_exit handler after this, which then sees the arming.
+	 */
+	mtx_lock(&ifdesc_test_mtx);
+	if ((p->p_flag & P_WEXIT) != 0)
+		error = ESRCH;
+	else if (ifdesc_test_state != IFDESC_TEST_IDLE)
+		error = EBUSY;
+	else {
+		ifdesc_test_pid = pid;
+		ifdesc_test_state = IFDESC_TEST_ARMED;
+		atomic_store_int(&ifdesc_test_point, (int)arg2);
+	}
+	mtx_unlock(&ifdesc_test_mtx);
+	PROC_UNLOCK(p);
+	return (error);
+}
+SYSCTL_PROC(_debug_ifdesc, OID_AUTO, test_park_create,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
+    IFDESC_TEST_PARK_CREATE, ifdesc_test_arm_sysctl, "I",
+    "Park the given process's next clone create before the cloner links it");
+SYSCTL_PROC(_debug_ifdesc, OID_AUTO, test_park_peer,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
+    IFDESC_TEST_PARK_PEER, ifdesc_test_arm_sysctl, "I",
+    "Park the given process's next peer derive before the install");
+
+static int
+ifdesc_test_wait_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, v;
+
+	v = 0;
+	error = sysctl_handle_int(oidp, &v, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&ifdesc_test_mtx);
+	while (ifdesc_test_state == IFDESC_TEST_ARMED) {
+		error = mtx_sleep(&ifdesc_test_state, &ifdesc_test_mtx,
+		    PCATCH, "ifdpwait", 0);
+		if (error != 0)
+			break;
+	}
+	if (error == 0 && ifdesc_test_state != IFDESC_TEST_PARKED)
+		error = ESRCH;
+	mtx_unlock(&ifdesc_test_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_ifdesc, OID_AUTO, test_park_wait,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    ifdesc_test_wait_sysctl, "I",
+    "Sleep until a thread is parked (ESRCH: nothing armed, or it exited)");
+
+static int
+ifdesc_test_release_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, v;
+
+	v = 0;
+	error = sysctl_handle_int(oidp, &v, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&ifdesc_test_mtx);
+	if (ifdesc_test_state == IFDESC_TEST_PARKED)
+		ifdesc_test_state = IFDESC_TEST_RELEASED;
+	else if (ifdesc_test_state == IFDESC_TEST_ARMED) {
+		atomic_store_int(&ifdesc_test_point, 0);
+		ifdesc_test_state = IFDESC_TEST_IDLE;
+		ifdesc_test_pid = 0;
+	}
+	wakeup(&ifdesc_test_state);
+	mtx_unlock(&ifdesc_test_mtx);
+	return (0);
+}
+SYSCTL_PROC(_debug_ifdesc, OID_AUTO, test_park_release,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    ifdesc_test_release_sysctl, "I",
+    "Release the parked thread, or disarm");
+#endif /* IFDESC_TEST_HOOKS */

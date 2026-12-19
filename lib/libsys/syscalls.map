@@ -905,6 +905,8 @@ FBSDprivate_1.0 {
 	__sys_mount_anon;
 	_ifnet_open;
 	__sys_ifnet_open;
+	_ifnet_create;
+	__sys_ifnet_create;
 	_jail_socket;
 	__sys_jail_socket;
 	_ifnet_derive;

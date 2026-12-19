@@ -117,7 +117,8 @@ goes in its own file in `sys/netpfil/openbsd-pf` (`pf_dummynet.c`,
 
 | Feature | Where | Notes |
 |---|---|---|
-| Network interface descriptors, `ifnet_open(2)`, `ifnet_derive(2)` (`ifnet.2`) | `sys/net/if_desc.c`, `sys/net/if_desc.h`; `if_descs` in `struct ifnet` | slice ID1 of the interface-descriptor design: an interface named by reference, `IFNR_*` rights checked against the minter's privilege at mint, the existing `SIOC*` requests with an empty name routed by a literal table into `ifhwioctl`, `in_control_ioctl` and `in6_control_ioctl` (stack-wide requests, `SIOCSIFFIB` and `SIOCSIFRDOMAIN` are never served; driver-private requests only with the opt-in `IFNR_DRIVER`); a descriptor works only while its interface is in its minter's VNET; derived descriptors follow the derived-descriptor rule (`fdprop_reopen_snapshot()`); hang-up on destroy from the `ifnet_departure_event` handler. Creating, owning, moving and destroying through a descriptor (ID2) and the capability-mode refusal of name requests (ID3) are not implemented yet |
+| Network interface descriptors, `ifnet_open(2)`, `ifnet_create(2)`, `ifnet_derive(2)` (`ifnet.2`) | `sys/net/if_desc.c`, `sys/net/if_desc.h`; `if_descs` in `struct ifnet`; `IFC_F_RETREF`, `ifc_set_peer()`, `if_clone_destroy_ifp()` and `if_clone_peer_ifp()` in `sys/net/if_clone.c`; `if_vmove_ifp()` in `sys/net/if.c`; the epair peer method | slice ID1 of the interface-descriptor design: an interface named by reference, `IFNR_*` rights checked against the minter's privilege at mint, the existing `SIOC*` requests with an empty name routed by a literal table into `ifhwioctl`, `in_control_ioctl` and `in6_control_ioctl` (stack-wide requests, `SIOCSIFFIB` and `SIOCSIFRDOMAIN` are never served; driver-private requests only with the opt-in `IFNR_DRIVER`); a descriptor works only while its interface is in its minter's VNET; derived descriptors follow the derived-descriptor rule (`fdprop_reopen_snapshot()`); hang-up on destroy from the `ifnet_departure_event` handler. Slice ID2: `ifnet_create(2)` clones by cloner name and holds the new interface by reference from before the cloner links it (`IFC_F_RETREF`); an owning descriptor's last close destroys the interface wherever it is; `IFNIOC_DESTROY`, and `IFNIOC_VMOVE`/`IFNIOC_VRECLAIM` into and out of a descendant vnet jail named by a jail descriptor with `CAP_JAIL_IFMOVE` whose minter holds `PRIV_NET_SETIFVNET`; `IFNET_DERIVE_PEER` through the cloner's peer method (epair). The capability-mode refusal of name requests (ID3) is not implemented yet |
+| epair(4) refuses (`EBUSY`) to destroy a b half whose pair is still being created: the b half is on the cloner's list, the a half not yet. FreeBSD tears the pair down and then panics when the a half cannot be unlinked (`if_clone_destroyif() for our 2nd iface failed`) | `sys/net/if_epair.c` (`epair_clone_destroy()` unlinks the peer first, as the cloner did the half being destroyed) | found for slice ID2, which creates pairs by descriptor |
 
 ## Deliberate differences from OpenBSD
 
@@ -166,13 +167,16 @@ cannot collide:
 - pf ioctls: `DIOCADDETHRULE` through `DIOCGETETHRULESET` are `'D'` 230–234;
   `DIOCBINDJAIL` is `'D'` 235.
 - pfsync: `SIOCSETPFSYNC6`/`SIOCGETPFSYNC6` are `'i'` 242/243.
-- Interface descriptors: system calls `ifnet_open` 1036 and `ifnet_derive`
-  1039 (1037 stays reserved for `ifnet_create`), audit events
-  `AUE_IFNET_OPEN` 43988 and `AUE_IFNET_DERIVE` 43991 (43989 is kept for
-  `AUE_IFNET_CREATE`), `DTYPE_IFNET` 139, `KF_TYPE_IFNET` 135 (the design's
-  134 went to `KF_TYPE_RDOM`), procstat type `I`, descriptor requests in
-  the `'O'` ioctl group (`IFNIOC_INFO` 1, `IFNIOC_LIMIT` 2; any other `'O'`
-  request on a descriptor is `ENOTTY`).
+- Interface descriptors: system calls `ifnet_open` 1036, `ifnet_create`
+  1037 and `ifnet_derive` 1039, audit events `AUE_IFNET_OPEN` 43988,
+  `AUE_IFNET_CREATE` 43989 and `AUE_IFNET_DERIVE` 43991, `DTYPE_IFNET` 139,
+  `KF_TYPE_IFNET` 135 (the design's 134 went to `KF_TYPE_RDOM`), procstat
+  type `I`, descriptor requests in the `'O'` ioctl group (`IFNIOC_INFO` 1,
+  `IFNIOC_LIMIT` 2, `IFNIOC_VMOVE` 3, `IFNIOC_VRECLAIM` 4, `IFNIOC_DESTROY`
+  5; any other `'O'` request on a descriptor is `ENOTTY`), the Capsicum
+  right `CAP_JAIL_IFMOVE` (`CAPRIGHT(1, 0x0000100000000000)`, the former
+  `CAP_UNUSED1_45`) and the kernel-only `ifc_data` creation flag
+  `IFC_F_RETREF` 0x40000000.
 - Address family 44 (formerly AF_DIVERT, now removed) is reserved and not reused.
 - Address families from 64, `NET_RT_TABLE` 1024, and the other ranges
   recorded in the FreeBSD sync notes.

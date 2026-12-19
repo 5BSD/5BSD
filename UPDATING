@@ -27,6 +27,19 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	world, or to merely disable the most expensive debugging functionality
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
+20261219:
+	Network interface descriptors, slice ID2 (ifnet(2)): ifnet_create(2)
+	(1037) creates an interface by cloner and returns a descriptor, owning
+	with IFNET_F_OWNING; IFNIOC_VMOVE, IFNIOC_VRECLAIM and IFNIOC_DESTROY
+	move and destroy by descriptor; ifnet_derive(2) with IFNET_DERIVE_PEER
+	gives an epair(4) half's peer.  CAP_JAIL_IFMOVE takes the former
+	CAP_UNUSED1_45 and widens CAP_ALL1: rebuild world with the kernel;
+	programs that statically link the old Capsicum rights implementation
+	must also be rebuilt because it rejects the new right.  Interface
+	cloners are unchanged (a pair's peer method is set with ifc_set_peer()
+	after ifc_attach_cloner()).  Destroying an epair(4) b half while its
+	pair is still being created now fails with EBUSY instead of panicking.
+
 20261217:
 	Network interface descriptors (ifnet(2)): new system calls
 	ifnet_open(2) (1036) and ifnet_derive(2) (1039), descriptor type

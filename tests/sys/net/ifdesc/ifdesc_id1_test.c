@@ -914,7 +914,7 @@ c8_body(void *arg __unused)
 {
 	struct ifnet_info ii;
 	char a[IFNAMSIZ];
-	int d1, dup1, fd, mtu, s;
+	int d1, d2, dup1, fd, mtu, s;
 
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s == -1 || ifd_epair_create(s, a, sizeof(a)) != 0)
@@ -939,7 +939,11 @@ c8_body(void *arg __unused)
 	T_ERR(ENOTCAPABLE, ifnet_derive(fd, IFNR_INFO | IFNR_ADDR, 0));
 	T_ERR(ENOTCAPABLE, ifnet_derive(d1, IFNR_INFO, 0));
 	T_ERR(EINVAL, ifnet_derive(fd, IFNR_INFO, 0x4000));
-	T_ERR(EOPNOTSUPP, ifnet_derive(fd, IFNR_INFO, IFNET_DERIVE_PEER));
+	/* ID2 gave epair a peer (EOPNOTSUPP before; ifdesc_id2_test). */
+	d2 = ifnet_derive(fd, IFNR_INFO, IFNET_DERIVE_PEER);
+	T(d2 >= 0, "peer of an epair half: %s", strerror(errno));
+	if (d2 >= 0)
+		close(d2);
 	T_ERR(EINVAL, ifnet_derive(s, IFNR_INFO, 0));
 	T_ERR(EBADF, ifnet_derive(-1, IFNR_INFO, 0));
 

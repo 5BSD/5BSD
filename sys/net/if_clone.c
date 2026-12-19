@@ -30,6 +30,8 @@
  * SUCH DAMAGE.
  */
 
+#include "opt_ifdesc.h"
+
 #include <sys/param.h>
 #include <sys/queue.h>
 #include <sys/sdt.h>
@@ -72,6 +74,7 @@ SDT_PROBE_DEFINE2(ifclone, , , create__done, "void *", "int");
  * (d)		driver specific data, may need external protection.
  * (e)		locked by if_cloners_mtx
  * (i)		locked by ifc_mtx mtx
+ * (a)		set once after attach (atomic store), read with atomic loads
  */
 struct if_clone {
 	char ifc_name[IFCLOSIZ];	/* (c) Name of device, e.g. `gif' */
@@ -89,6 +92,7 @@ struct if_clone {
 	ifc_create_nl_f	*create_nl;	/* (c) Netlink creation handler */
 	ifc_modify_nl_f	*modify_nl;	/* (c) Netlink modification handler */
 	ifc_dump_nl_f	*dump_nl;	/* (c) Netlink dump handler */
+	ifc_peer_f	*ifc_peer;	/* (a) 5BSD: pair peer, ifnet(2) */
 
 #ifdef CLONE_COMPAT_13
 	/* (c) Driver specific cloning functions.  Called with no locks held. */
@@ -190,17 +194,10 @@ VNET_DEFINE(LIST_HEAD(, if_clone), if_cloners) = LIST_HEAD_INITIALIZER();
 
 static MALLOC_DEFINE(M_CLONE, "clone", "interface cloning framework");
 
-/*
- * Lookup and create a clone network interface.
- */
-int
-ifc_create_ifp(const char *name, struct ifc_data *ifd, struct ifnet **ifpp)
+static int
+ifc_create_ifp_with(struct if_clone *ifc, const char *name,
+    struct ifc_data *ifd, struct ifnet **ifpp)
 {
-	struct if_clone *ifc = ifc_find_cloner_match(name);
-
-	if (ifc == NULL)
-		return (EINVAL);
-
 	struct ifc_data_nl ifd_new = {
 		.flags = ifd->flags,
 		.unit = ifd->unit,
@@ -217,6 +214,34 @@ ifc_create_ifp(const char *name, struct ifc_data *ifd, struct ifnet **ifpp)
 		*ifpp = ifd_new.ifp;
 
 	return (error);
+}
+
+/*
+ * Lookup and create a clone network interface.
+ */
+int
+ifc_create_ifp(const char *name, struct ifc_data *ifd, struct ifnet **ifpp)
+{
+	struct if_clone *ifc = ifc_find_cloner_match(name);
+
+	if (ifc == NULL)
+		return (EINVAL);
+	return (ifc_create_ifp_with(ifc, name, ifd, ifpp));
+}
+
+/*
+ * 5BSD: create an interface of the cloner whose name is exactly cloner,
+ * the unit chosen by the cloner (ifnet_create(2)).
+ */
+int
+ifc_create_ifp_cloner(const char *cloner, struct ifc_data *ifd,
+    struct ifnet **ifpp)
+{
+	struct if_clone *ifc = ifc_find_cloner(cloner);
+
+	if (ifc == NULL)
+		return (EINVAL);
+	return (ifc_create_ifp_with(ifc, cloner, ifd, ifpp));
 }
 
 bool
@@ -413,10 +438,24 @@ if_clone_createif_nl(struct if_clone *ifc, const char *ifname, struct ifc_data_n
 	}
 
 	MPASS(ifd->ifp != NULL);
+	/*
+	 * 5BSD: until it is on the cloner's list no destroy can reach the new
+	 * interface (ifc_unlink_ifp() fails for it, and a pair's driver
+	 * refuses to destroy the linked peer of an unlinked interface,
+	 * epair_clone_destroy()), so a reference taken here holds it for the
+	 * caller from creation on.
+	 */
+	if ((ifd->flags & IFC_F_RETREF) != 0)
+		if_ref(ifd->ifp);
+#ifdef IFDESC_TEST_HOOKS
+	ifdesc_test_park(IFDESC_TEST_PARK_CREATE);
+#endif
 	if_clone_addif(ifc, ifd->ifp);
 
 	if (ifd->lattrs != NULL)
 		error = (*ifc->modify_nl)(ifd->ifp, ifd);
+	if (error != 0 && (ifd->flags & IFC_F_RETREF) != 0)
+		if_rele(ifd->ifp);
 
 	return (error);
 }
@@ -494,6 +533,71 @@ if_clone_destroyif(struct if_clone *ifc, struct ifnet *ifp)
 	err = if_clone_destroyif_flags(ifc, ifp, 0);
 	sx_xunlock(&ifnet_detach_sxlock);
 	return (err);
+}
+
+/*
+ * 5BSD: destroy the cloned interface ifp, which the caller holds by
+ * reference, as a destroy by name would (ifnet(2)).  With vnet NULL it is
+ * destroyed in whatever vnet it is in now (an owning interface
+ * descriptor's last close); otherwise only while it is in vnet
+ * (IFNIOC_DESTROY).  ENXIO if it is dying (destroyed already, or its vnet
+ * or driver is going) or not in vnet; EINVAL if no cloner made it.
+ *
+ * Under ifnet_detach_sxlock and not dying, if_dname is valid (unloading a
+ * driver destroys its clones first) and so are the interface's current and
+ * home vnets (a vnet's teardown, which holds the lock, destroys or returns
+ * every interface in it, and a home vnet outlives its descendants).
+ */
+int
+if_clone_destroy_ifp(struct ifnet *ifp, struct vnet *vnet)
+{
+	struct if_clone *ifc;
+	int error;
+
+	sx_xlock(&ifnet_detach_sxlock);
+	if ((ifp->if_flags & IFF_DYING) != 0 ||
+	    (vnet != NULL && ifp->if_vnet != vnet))
+		error = ENXIO;
+	else if ((ifc = ifc_find_cloner_in_vnet(ifp->if_dname,
+	    ifp->if_home_vnet)) == NULL)
+		error = EINVAL;
+	else
+		error = if_clone_destroyif_flags(ifc, ifp, 0);
+	sx_xunlock(&ifnet_detach_sxlock);
+	return (error);
+}
+
+/*
+ * 5BSD: the other interface of ifp's pair, referenced (ifnet_derive(2) with
+ * IFNET_DERIVE_PEER).  Under ifnet_detach_sxlock neither can be destroyed
+ * between the lookup and the reference.  ENXIO if ifp is dying, EOPNOTSUPP
+ * if its cloner has no peer method (or no cloner made it).
+ */
+int
+if_clone_peer_ifp(struct ifnet *ifp, struct ifnet **peerp)
+{
+	struct if_clone *ifc;
+	ifc_peer_f *peer_f;
+	int error;
+
+	sx_xlock(&ifnet_detach_sxlock);
+	if ((ifp->if_flags & IFF_DYING) != 0)
+		error = ENXIO;
+	else if ((ifc = ifc_find_cloner_in_vnet(ifp->if_dname,
+	    ifp->if_home_vnet)) == NULL ||
+	    (peer_f = atomic_load_ptr(&ifc->ifc_peer)) == NULL)
+		error = EOPNOTSUPP;
+	else
+		error = (*peer_f)(ifc, ifp, peerp);
+	sx_xunlock(&ifnet_detach_sxlock);
+	return (error);
+}
+
+void
+ifc_set_peer(struct if_clone *ifc, ifc_peer_f *peer_f)
+{
+
+	atomic_store_ptr(&ifc->ifc_peer, peer_f);
 }
 
 static struct if_clone *

@@ -482,6 +482,7 @@ SYSCALL_SYMBOLS = [
     "cap_clofork_get",
     "mount_anon",
     "ifnet_open",
+    "ifnet_create",
     "jail_socket",
     "ifnet_derive",
     "rdom_join",
