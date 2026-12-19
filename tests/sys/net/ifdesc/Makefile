@@ -17,6 +17,10 @@ ATF_TESTS_C+=	vnet_lifetime_test
 ATF_TESTS_C+=	jail_socket_test
 # ID1 (section 6.2): interface descriptors, ifnet_open(2) and ifnet_derive(2).
 ATF_TESTS_C+=	ifdesc_id1_test
+# ID2 (section 6.2): ifnet_create(2), owning descriptors, the pair peer,
+# moves and destroys by descriptor.  The park cases need the test kernel
+# (GENERIC-TEST, options IFDESC_TEST_HOOKS) and skip elsewhere.
+ATF_TESTS_C+=	ifdesc_id2_test
 
 LIBADD+=	jail util
 
