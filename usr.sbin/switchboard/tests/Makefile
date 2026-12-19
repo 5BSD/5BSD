@@ -50,6 +50,7 @@ ATF_TESTS_SH+=	switchboard_integration_test
 ATF_TESTS_SH+=	switchboard_dynamic_claims_test
 ATF_TESTS_SH+=	bundle_integration_test
 ATF_TESTS_SH+=	helper_integration_test
+ATF_TESTS_SH+=	responsibility_launch_test
 ATF_TESTS_SH+=	service_reachability_test
 ATF_TESTS_SH+=	shipped_manifest_policy_test
 
@@ -65,6 +66,7 @@ TEST_METADATA.switchboard_integration_test+=	is_exclusive="true"
 TEST_METADATA.switchboard_dynamic_claims_test+=	is_exclusive="true"
 TEST_METADATA.bundle_integration_test+=	is_exclusive="true"
 TEST_METADATA.helper_integration_test+=	is_exclusive="true"
+TEST_METADATA.responsibility_launch_test+=	is_exclusive="true"
 TEST_METADATA.on_demand_test+=	is_exclusive="true"
 # SwitchBoard init pins (switchboard-init-rescope.md, slice SR0), run
 # against the system SwitchBoard of a plane-on guest after a full boot:
@@ -386,8 +388,12 @@ CFLAGS.manifest_compare_test+=	-I${SRCTOP}/sys
 # .PATH above; referencing it by basename keeps its object in the objdir.
 SRCS.management_enforce_test=	management_enforce_test.c management.c
 # responsibility_test: the responsible-parent decision, with the kernel
-# coalition calls and the session accessors stubbed in the test.
+# coalition calls and the session accessors stubbed in the test, and the
+# responsible process (responsibility_set(2) and the request's stamp
+# stubbed; the token reads are real).
 SRCS.responsibility_test=	responsibility_test.c responsibility.c
+CFLAGS.responsibility_test+=	-I${SRCTOP}/lib/libchannel
+LIBADD.responsibility_test+=	bsm
 CFLAGS.management_enforce_test+=	-I${SRCTOP}/usr.sbin/switchboard
 CFLAGS.management_enforce_test+=	-I${SRCTOP}/lib/libcapbundle
 CFLAGS.management_enforce_test+=	-I${SRCTOP}/lib/libcapsulert

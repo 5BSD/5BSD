@@ -198,8 +198,6 @@ main(int argc, char **argv)
 	p = fork();
 	CHECK(p >= 0);
 	if (!p) {
-		int token = op(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0, NULL);
-		CHECK(token >= 0);
 		char jailpath[] = "/", jailname[] = "context-jail";
 		struct jail j = { .version = JAIL_API_VERSION,
 			.path = jailpath,
@@ -208,12 +206,10 @@ main(int argc, char **argv)
 		CHECK(jail(&j) >= 0);
 		CHECK(
 		    op(MAC_CAP_PROCESS_GET, -1, 0, NULL) < 0 && errno == EPERM);
-		CHECK(op(MAC_CAP_PROCESS_ORIGIN_SET, token, 0, NULL) < 0 &&
-		    errno == EPERM);
 		_exit(0);
 	}
 	waitok(p);
-	puts("PASS jail-context-and-origin-isolation");
+	puts("PASS jail-context-isolation");
 	pthread_t threads[8];
 	int channels[2] = { a[1], b[1] };
 	for (int i = 0; i < 8; i++)

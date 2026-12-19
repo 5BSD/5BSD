@@ -12,6 +12,7 @@
 #include <sys/socket.h>
 #include <sys/cap_process.h>
 #include <sys/sysctl.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 #include <sys/time.h>
 
@@ -3715,9 +3716,22 @@ ATF_TC_BODY(native_sender_from_audit_token, tc)
 	ATF_CHECK(state.sender.badge != 0);
 	ATF_CHECK_EQ(audit_token_to_uniqueid(own), state.process.uniqueid);
 	ATF_CHECK_EQ(getpid(), state.process.pid);
-	/* No cap_process(2) origin on the native stamp (until R2). */
-	ATF_CHECK_EQ(0, state.process.responsible_uniqueid);
-	ATF_CHECK_EQ(0, state.process.responsible_pid);
+	/*
+	 * The responsible process is the stamp's (responsibility_set(2)), as
+	 * kinfo_proc reports it for this process; never 0 (kernel identity
+	 * R2).
+	 */
+	{
+		struct kinfo_proc kp;
+		size_t len = sizeof(kp);
+		int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid() };
+
+		ATF_REQUIRE_EQ(0, sysctl(mib, 4, &kp, &len, NULL, 0));
+		ATF_CHECK(kp.ki_r_uniqueid != 0);
+		ATF_CHECK_EQ(kp.ki_r_uniqueid,
+		    state.process.responsible_uniqueid);
+		ATF_CHECK_EQ(kp.ki_rpid, state.process.responsible_pid);
+	}
 	channel_destroy(client);
 	channel_destroy(provider);
 }

@@ -13,7 +13,10 @@
 #include <sys/capsicum.h>
 #include <sys/channel.h>
 #include <sys/ioctl.h>
+#include <sys/procdesc.h>
 #include <sys/wait.h>
+
+#include <bsm/audit.h>
 
 #include <dev/mac_capability/mac_capability_ioctl.h>
 
@@ -86,8 +89,29 @@ int
 main(int argc, char **argv)
 {
 	struct mac_cap_process_info a, b, c;
-	int f[2], g[2], fd, token;
+	audit_token_t tok;
+	int f[2], g[2], fd, gate[2], pd, r6, e5, e6;
 	pid_t pid;
+	char go;
+	/*
+	 * origin_calls_einval (kernel identity R2): operations 5 and 6, the
+	 * retired ORIGIN_EXPORT and ORIGIN_SET, are EINVAL.  Where they still
+	 * exist, 5 returns a token and 6 accepts it.
+	 */
+	if (argc == 2 && strcmp(argv[1], "origin-einval") == 0) {
+		fd = call(5, -1, 0, NULL);
+		e5 = errno;
+		r6 = call(6, fd, 0, NULL);
+		e6 = errno;
+		if (fd >= 0)
+			close(fd);
+		if (fd != -1 || e5 != EINVAL || r6 != -1 || e6 != EINVAL)
+			errx(1, "operation 5 returned %d (errno %d), operation "
+			    "6 returned %d (errno %d); want -1 EINVAL for both",
+			    fd, e5, r6, e6);
+		puts("PROCESS_CONTEXT_ORIGIN_EINVAL_PASS");
+		return 0;
+	}
 	if (argc == 2 && strcmp(argv[1], "exec") == 0) {
 		fd = get();
 		CHECK(fd >= 0);
@@ -253,13 +277,20 @@ main(int argc, char **argv)
 	}
 	waitok(pid);
 	pass("capability-mode-discovery");
-	token = call(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0, NULL);
-	CHECK(token >= 0);
+	/*
+	 * INFO reports the responsible process of responsibility_set(2): a
+	 * child this process attributes to itself before the child runs on
+	 * (it waits at the gate) reports this process, and a fork of that
+	 * child inherits it.
+	 */
 	info(&a);
-	pid = fork();
+	CHECK(audit_token_get(-1, 0, 0, &tok) == 0);
+	CHECK(pipe(gate) == 0);
+	pid = pdfork(&pd, 0);
 	CHECK(pid >= 0);
 	if (pid == 0) {
-		CHECK(call(MAC_CAP_PROCESS_ORIGIN_SET, token, 0, NULL) == 0);
+		close(gate[1]);
+		CHECK(read(gate[0], &go, 1) == 1);
 		info(&b);
 		CHECK(b.uniqueid != a.uniqueid &&
 		    b.responsible_uniqueid == a.uniqueid &&
@@ -275,14 +306,17 @@ main(int argc, char **argv)
 		waitok(child);
 		_exit(0);
 	}
+	close(gate[0]);
+	CHECK(responsibility_set(pd, &tok, 0) == 0);
+	CHECK(write(gate[1], "g", 1) == 1);
+	close(gate[1]);
 	waitok(pid);
-	close(token);
+	close(pd);
 	pass("separate-responsible-process-and-inheritance");
-	CHECK(call(MAC_CAP_PROCESS_ORIGIN_SET, g[0], 0, NULL) < 0 &&
-	    errno == EINVAL);
-	pass("forged-origin-rejected");
-	info(&a);
-	CHECK(a.responsible_uniqueid == 0);
+	info(&b);
+	CHECK(b.responsible_uniqueid == a.responsible_uniqueid &&
+	    b.responsible_pid == a.responsible_pid &&
+	    b.responsible_uniqueid != 0);
 	pass("child-attribution-does-not-change-parent");
 	for (int i = 0; i < 128; i++) {
 		pid = fork();
