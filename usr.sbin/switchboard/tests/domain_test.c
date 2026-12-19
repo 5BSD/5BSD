@@ -655,6 +655,16 @@ domain_pump_until_own(int kq, struct kevent *own)
 }
 
 static void
+own_unwatch(int kq, int fd, short filter)
+{
+	struct kevent change;
+
+	EV_SET(&change, fd, filter, EV_DELETE, 0, 0, NULL);
+	ATF_REQUIRE_MSG(kevent(kq, &change, 1, NULL, 0, NULL) == 0,
+	    "kevent delete %d: %s", fd, strerror(errno));
+}
+
+static void
 own_watch(int kq, int fd, short filter, u_int fflags)
 {
 	struct kevent change;
@@ -1536,8 +1546,18 @@ ATF_TC_BODY(budget_backoff, tc)
 				break;
 			if (domain_channel_owns_event(&ev))
 				domain_handle(&ev, kq);
-			else
+			else if (ev.data > 0)
 				read_answered(out[0], rep, &got);
+			else {
+				/*
+				 * The report pipe at end of file with nothing
+				 * left (every client has exited and every
+				 * report was read): stop watching it, or it
+				 * would fire again at once.
+				 */
+				ATF_REQUIRE((ev.flags & EV_EOF) != 0);
+				own_unwatch(kq, out[0], EVFILT_READ);
+			}
 		}
 		domain_get_stats(&st);
 		ATF_REQUIRE_MSG(before == BACKOFF_CLIENTS ||
