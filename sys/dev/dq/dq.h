@@ -1728,7 +1728,7 @@ struct dq_exec_event {
 	char		dxe_login[40];
 	int32_t		dxe_pid, dxe_ppid, dxe_oppid;
 	int32_t		dxe_pgid, dxe_sid, dxe_jid;
-	int32_t		dxe_responsible_pid;
+	int32_t		dxe_responsible_pid;	/* responsibility_set(2) */
 	uint32_t	dxe_pad1;
 	uint64_t	dxe_tty;		/* NODEV if none */
 	uint64_t	dxe_coalition;		/* 0: none known */

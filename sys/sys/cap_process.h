@@ -7,12 +7,15 @@
 #define MAC_CAP_PROCESS_GET	      2
 #define MAC_CAP_PROCESS_CLEAR	      3
 #define MAC_CAP_PROCESS_INFO	      4
-#define MAC_CAP_PROCESS_ORIGIN_EXPORT 5
-#define MAC_CAP_PROCESS_ORIGIN_SET    6
+/*
+ * 5 and 6 were MAC_CAP_PROCESS_ORIGIN_EXPORT and _ORIGIN_SET, retired by
+ * responsibility_set(2); they are EINVAL and are not reused.
+ */
 #define MAC_CAP_PROCESS_SET_NONE      7	/* explicit, inherited "no route" */
 struct mac_cap_process_info {
 	uint64_t uniqueid;		/* p_uniqueid (audit_token(3)) */
-	uint64_t responsible_uniqueid;	/* the origin's, or 0 */
+	/* The responsible process (responsibility_set(2)); never 0. */
+	uint64_t responsible_uniqueid;
 	uint64_t generation;
 	int32_t pid;
 	int32_t responsible_pid;

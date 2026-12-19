@@ -158,7 +158,7 @@ struct mac_capability_recvmsg_args {
 /* Versioned receive metadata; the original receive/trailer ABI is unchanged. */
 struct mac_capability_process_stamp {
 	uint64_t uniqueid;		/* the sender's p_uniqueid */
-	uint64_t responsible_uniqueid;	/* its origin's (cap_process(2)) */
+	uint64_t responsible_uniqueid;	/* its responsible process's */
 	int32_t pid;
 	int32_t responsible_pid;
 };

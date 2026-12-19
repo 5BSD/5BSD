@@ -119,6 +119,8 @@
 #include <sys/cap_authority.h>
 #include <sys/dqres.h>
 
+#include <bsm/audit_token.h>
+
 #include <dev/mac_capability/mac_capability_label.h>
 #include <dev/dq/dq.h>
 #include <dev/dq/dq_var.h>
@@ -1302,6 +1304,7 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
     char **bodyp, size_t *lenp, struct prison **oprp)
 {
 	struct mac_capability_proc_coalition co;
+	audit_token_t rtok;
 	struct dq_exec_strs st;
 	struct dq_exec_event *de;
 	struct image_args *args;
@@ -1490,7 +1493,9 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 	de->dxe_pid = p->p_pid;
 	de->dxe_ppid = p->p_pptr != NULL ? p->p_pptr->p_pid : 0;
 	de->dxe_oppid = p->p_oppid;
-	de->dxe_responsible_pid = p->p_cap_responsible_pid;
+	/* responsibility_set(2): the process's own pid when it is its own. */
+	audit_token_responsible(p, &rtok);
+	de->dxe_responsible_pid = audit_token_to_pid(&rtok);
 	if (p->p_pgrp != NULL) {
 		de->dxe_pgid = p->p_pgrp->pg_id;
 		sess = p->p_pgrp->pg_session;

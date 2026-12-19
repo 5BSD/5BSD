@@ -848,9 +848,7 @@ struct proc {
 	bool p_cap_authsetid;		/* (c) */
 	bool p_cap_grantcore;		/* (c) */
 	struct mac_cap_process_context *p_cap_context; /* (c) Held discovery. */
-	uint64_t	p_cap_responsible; /* (c) Origin process's p_uniqueid. */
 	uint64_t	p_cap_generation; /* (c) Discovery replacement generation. */
-	pid_t		p_cap_responsible_pid; /* (c) Diagnostic only. */
 
 	u_int		p_asig;		/* (c) ASYNCEXIT pending signal. */
 	u_int		p_tree_refcnt;	/* (e) proctree refcount */
