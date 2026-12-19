@@ -154,16 +154,20 @@ service_clear_ambient_lookup(void)
 /*
  * Install a channel(4) connector as the route (cap_process(2) SET; any other
  * descriptor is EINVAL).  The kernel slot, not this descriptor, is inherited
- * on exec, so the descriptor is made close-on-exec.
+ * on exec, so the descriptor is made close-on-exec; its other flags
+ * (FD_CLOFORK) are kept.
  */
 int
 service_install_ambient_lookup(int fd)
 {
+	int flags;
+
 	if (fd < 0) {
 		errno = EBADF;
 		return (-1);
 	}
-	if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0)
+	if ((flags = fcntl(fd, F_GETFD)) < 0 ||
+	    fcntl(fd, F_SETFD, flags | FD_CLOEXEC) < 0)
 		return (-1);
 	/* Discovery is a route; the separate authority context identifies software. */
 	return (process_context(MAC_CAP_PROCESS_SET, fd, 0, NULL));

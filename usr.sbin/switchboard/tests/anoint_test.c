@@ -111,6 +111,15 @@ switchboard_fd_budget_check(size_t count, const char *what)
 	return (0);
 }
 
+int
+switchboard_fd_budget_available(size_t count, const char *what)
+{
+
+	(void)count;
+	(void)what;
+	return (0);
+}
+
 /* What the control plane was granted on the last adopt (see the stub below). */
 static unsigned adopt_count;
 static uint64_t last_adopt_rights;

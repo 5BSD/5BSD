@@ -141,8 +141,10 @@ switchboard_dispatch_event(struct kevent *kev)
 {
 
 	switchboard_dispatch_one(kev);
-	/* Lookup channels whose answer could not be sent (domain.c). */
+	/* Lines whose answer could not be sent (domain.c). */
 	domain_reap_failed();
+	/* Accepting paused at the budget resumes once there is room. */
+	domain_accept_retry(switchboard_kq);
 }
 
 static void

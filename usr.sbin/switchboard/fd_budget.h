@@ -38,6 +38,7 @@ bool	switchboard_fd_budget_note_lines(rlim_t);
 int	switchboard_fd_budget_init(void);
 void	switchboard_fd_budget_fini(void);
 int	switchboard_fd_budget_check(size_t, const char *);
+int	switchboard_fd_budget_available(size_t, const char *);
 void	switchboard_fd_budget_shed_control(int);
 void	switchboard_fd_budget_get_stats(struct switchboard_fd_budget_stats *);
 

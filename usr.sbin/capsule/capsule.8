@@ -574,8 +574,11 @@ Daemon personality only: as PID 1,
 .Nm
 opens no control socket, and the operation would be refused with
 .Er EPERM .
-The channel is attached to the reply header as
-.Dv SCM_RIGHTS .
+The connector is attached to the reply header as
+.Dv SCM_RIGHTS ,
+limited to that one transfer
+.Pq Dv CAP_XFER_ONCE :
+the client may install it as its route but cannot pass it on.
 The route grants no authority;
 .Xr switchboard 8
 admits each request by the sender's software authority.

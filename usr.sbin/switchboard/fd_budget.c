@@ -190,8 +190,8 @@ switchboard_fd_budget_fini(void)
  * duplicates and releasing them immediately is an admission barrier for the
  * allocation sequence that follows.
  */
-int
-switchboard_fd_budget_check(size_t required, const char *purpose)
+static int
+budget_probe(size_t required, const char *purpose, bool quiet)
 {
 	int *probe_fds;
 	int error;
@@ -201,7 +201,8 @@ switchboard_fd_budget_check(size_t required, const char *purpose)
 		errno = EINVAL;
 		return (-1);
 	}
-	budget_stats.last_required = required;
+	if (!quiet)
+		budget_stats.last_required = required;
 	if (required == 0)
 		return (0);
 	if (required > SIZE_MAX / sizeof(*probe_fds)) {
@@ -221,6 +222,8 @@ switchboard_fd_budget_check(size_t required, const char *purpose)
 	}
 	if (opened == required)
 		error = 0;
+	else if (quiet)
+		error = errno;
 	else {
 		error = errno;
 		budget_stats.admission_denied++;
@@ -238,6 +241,26 @@ switchboard_fd_budget_check(size_t required, const char *purpose)
 		return (-1);
 	}
 	return (0);
+}
+
+int
+switchboard_fd_budget_check(size_t required, const char *purpose)
+{
+
+	return (budget_probe(required, purpose, false));
+}
+
+/*
+ * The same proof as switchboard_fd_budget_check(), without its log line and
+ * statistics: for a caller that asks again after each event whether room
+ * has come back (domain.c, while accepting is paused), where a refusal is
+ * the expected answer.
+ */
+int
+switchboard_fd_budget_available(size_t required, const char *purpose)
+{
+
+	return (budget_probe(required, purpose, true));
 }
 
 /*

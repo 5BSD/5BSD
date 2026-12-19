@@ -534,6 +534,10 @@ that cannot bind refuses the boot: it exits before it reports
 convergence, and
 .Xr capsule 8
 enters single-user.
+Should accepting on the system listener later fail for a reason no close
+can mend, it exits likewise, logging at
+.Dv LOG_CRIT :
+every lookup in the host would otherwise wait on it.
 A
 .Nm
 that is not the boot's cannot bind, since only an issuer PID 1 created
@@ -585,8 +589,17 @@ once, when that is below
 .Va kern.maxproc
 plus its own need (its emergency reserve and five descriptors for each
 unit it can run).
-At its descriptor budget it stops accepting lines until one closes; the
-waiting lines stay on their listeners.
+At its descriptor budget, or when the system's file table is full, it stops
+accepting lines, and the waiting lines stay on their listeners.
+After every event it handles (a line's close, a unit's exit, a session's
+close, its one-second authority timer) it resumes accepting once there is
+room for a line again; a full system file table on a
+.Nm
+that handles no event is therefore noticed at the latest at its next
+timer.
+A connection on a route connector that is not a route line
+.Pq a plain Xr chan_connect 2
+is refused.
 .Ss Runtime directory lifecycle
 The service manager cleans leftover runtime containers immediately before its
 first native service launch. During normal boot, rc must first make runtime

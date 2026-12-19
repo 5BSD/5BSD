@@ -199,9 +199,12 @@ svc_domain_permits_scoped(const struct svc_domain *chan,
  * (svc_authority_resolve()), never from the line.
  *
  * Descriptor budget: at the budget (switchboard_fd_budget_check(), which
- * keeps the emergency reserve) SwitchBoard stops accepting (EV_DISABLE on
- * every listener) and starts again at the next line's close; the waiting
- * lines stay on their listeners, one per process at most (5.6.1).
+ * keeps the emergency reserve, counting every descriptor SwitchBoard holds)
+ * or at EMFILE/ENFILE, SwitchBoard stops accepting (EV_DISABLE on every
+ * listener) and starts again after the first event that finds room
+ * (domain_accept_retry()); the waiting lines stay on their listeners, one
+ * per process at most (5.6.1).  Only route lines are served: an end
+ * without CHAN_IF_BOOTSTRAP is refused.
  *
  * kevent udata carries a tag bit (as sctl.c does) so that the event loop
  * routes a line's or a listener's event without a search.
@@ -847,7 +850,29 @@ lookup_channel_close(struct svc_lookup_channel *lc)
 	domain_stats.lines--;
 	SWITCHBOARD_PROBE_LINE_CLOSE(domain_stats.lines);
 	/* A descriptor is free again. */
-	domain_accept_resume(switchboard_kq);
+	domain_accept_retry(switchboard_kq);
+}
+
+/*
+ * While accepting is paused: resume it once the budget has room for an
+ * accept again.  Called after every event SwitchBoard handles
+ * (switchboard_dispatch_event()) and at every line close, so the event
+ * that freed a descriptor (a line's close, a unit's exit, a session's
+ * close, a timer) is what re-arms accepting; nothing polls.  The room is
+ * proved quietly (switchboard_fd_budget_available()): a refusal is the
+ * expected answer while the budget stays full.  The residual: a pause for
+ * ENFILE (the system's file table, which another process may fill) on a
+ * SwitchBoard that then handles no event at all lasts until its next
+ * event, at the latest its one-second authority timer.
+ */
+void
+domain_accept_retry(int kq)
+{
+
+	if (!domain_accept_paused ||
+	    switchboard_fd_budget_available(DOMAIN_ACCEPT_FDS, "line") == -1)
+		return;
+	domain_accept_resume(kq);
 }
 
 /*
@@ -883,13 +908,35 @@ domain_listener_event(struct domain_listener *dl, int kq)
 			 * fire again at once, so stop listening on it.  Its
 			 * waiting lines stay until the listener is closed.
 			 */
+			if (dl->system) {
+				/*
+				 * Every program's lookup would wait on it for
+				 * good: as for a failed bind, this
+				 * SwitchBoard cannot serve the system, and
+				 * says so by exiting (capsule(8) then reboots
+				 * or enters single-user).
+				 */
+				syslog(LOG_CRIT, "domain: accept a line on the "
+				    "system listener: %m; exiting");
+				exit(1);
+			}
 			syslog(LOG_ERR, "domain: accept a line: %m; no longer "
-			    "accepting on this %s listener",
-			    dl->system ? "system" : "unit route");
+			    "accepting on this unit route listener");
 			dl->broken = true;
 			domain_listener_arm(dl, false, kq);
 			return;
 		}
+	}
+	if ((ci.ci_flags & CHAN_IF_BOOTSTRAP) == 0) {
+		/*
+		 * A plain chan_connect(2) by a holder of the connector, not a
+		 * route line (5.6.1): it would be served outside the bound of
+		 * one line per process, so it is refused.
+		 */
+		syslog(LOG_NOTICE, "domain: refused a connection that is not a "
+		    "route line");
+		(void)close(end);
+		return;
 	}
 	if (domain_line_adopt(end, &dl->domain, kq) == NULL) {
 		/* The program sees its line end (ECONNRESET until it execs). */

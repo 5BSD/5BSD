@@ -23,8 +23,9 @@
  *	where the requester is a unit holding software authority, whose end
  *	is also bound to that authority, is subset_stack_test.
  *   NR9 route_grants_nothing  a parent with no software authority cannot
- *	hand its child the line it got from GET as a route (SET: EINVAL since
- *	channel S4b: only a connector routes); the child on the system route
+ *	hand its child the line it got from GET as a route (since channel
+ *	S4b the line is close-on-fork, locked: in the child the descriptor
+ *	is gone, SET is EBADF); the child on the system route
  *	(CLEAR) reaches the public names, and an endpoint with `requires`
  *	(and SwitchBoard's own control name) answers ENOENT, while approved
  *	software using the same route reaches its gated endpoint.
@@ -686,8 +687,10 @@ ATF_TC_BODY(relay_as_self_zero_hops, tc)
 /*
  * NR9.  The parent clears whatever software authority it inherited and
  * shows it holds none, and takes its line (GET).  Its child offers that
- * descriptor as its route (SET: EINVAL, a line is no route), then takes the
- * default, the system route (CLEAR), and looks names up through it.
+ * descriptor number as its route: the line is close-on-fork, locked
+ * (cap_process(2) OWN LINES), so the child does not have it and SET is
+ * EBADF.  The child then takes the default, the system route (CLEAR), and
+ * looks names up through it.
  */
 #define	NR9_NAMES	4
 static const char *const nr9_names[NR9_NAMES] = {
@@ -780,8 +783,8 @@ ATF_TC_HEAD(route_grants_nothing, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "NR9: a parent that holds no "
 	    "software authority (auth_self(2): no valid grant) cannot install "
-	    "the line it got from GET as its child's route (EINVAL since "
-	    "channel S4b); the child on the system route (CLEAR), an "
+	    "the line it got from GET as its child's route (since channel S4b "
+	    "the line does not survive fork: EBADF); the child on the system route (CLEAR), an "
 	    "anonymous caller (authority.c svc_authority_resolve), reaches "
 	    "the public system.Notify and system.Sysctl, and gets ENOENT "
 	    "for system.Network.Admin, whose endpoint requires "
@@ -808,8 +811,8 @@ ATF_TC_BODY(route_grants_nothing, tc)
 	ROW("parent auth_clear", r.parent_clear, 0);
 	ROW("parent holds no software authority", r.parent_valid, 0);
 	ROW("parent GET of its line to SwitchBoard", r.parent_get, 0);
-	ROW("child SET of the parent's line (not a route)", r.child_set,
-	    EINVAL);
+	ROW("child SET of the parent's line (gone: close-on-fork)",
+	    r.child_set, EBADF);
 	ROW("child CLEAR (the system route)", r.child_clear, 0);
 	ROW("child route installed (none: the system route)",
 	    r.child_present, 0);

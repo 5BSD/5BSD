@@ -51,7 +51,10 @@ instance included, is
 The label does not authenticate a user or grant authority.
 The caller retains ownership of the descriptor.
 Descriptors whose fork or exec propagation has been locked or restricted to
-one use are rejected.
+one use are rejected with
+.Er ENOTCAPABLE ,
+before the kind of descriptor is looked at; so is a process's own line,
+which GET installs with both locked.
 Installing a reference does not grant new authority.
 .It Dv MAC_CAP_PROCESS_GET
 Return an owned descriptor for the process's own line through its route

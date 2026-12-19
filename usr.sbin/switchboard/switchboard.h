@@ -629,6 +629,7 @@ int	domain_system_connector(void);
 int	domain_child_route(int connector);
 int	domain_unit_route(struct svc_runtime *, uid_t, int *, int);
 void	domain_unit_route_close(struct svc_runtime *);
+void	domain_accept_retry(int kq);
 bool	lookup_channel_is_live(const struct svc_lookup_channel *lc);
 void	lookup_channel_sync_events(struct svc_lookup_channel *lc, int kq);
 void	lookup_channel_answer(struct svc_lookup_channel *lc,

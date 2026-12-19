@@ -146,11 +146,16 @@ main(int argc, char **argv)
 	CHECK(fd >= 0);
 	close(fd);
 	pass("child-clear-isolated");
-	/* The own line is not a route (channel S4b): EINVAL. */
+	/*
+	 * The own line is not a route (channel S4b).  GET installs it
+	 * close-on-exec and close-on-fork, both locked, and SET refuses a
+	 * locked descriptor before it looks at what it is (no laundering of
+	 * enforced attenuation, as before S4b): ENOTCAPABLE.
+	 */
 	fd = get();
 	CHECK(fd >= 0);
 	CHECK(call(MAC_CAP_PROCESS_SET, fd, getuid(), NULL) < 0 &&
-	    errno == EINVAL);
+	    errno == ENOTCAPABLE);
 	close(fd);
 	pass("own-line-is-not-a-route");
 	pair(g);
@@ -167,8 +172,8 @@ main(int argc, char **argv)
 	close(fd);
 	/*
 	 * Since channel S4b only a connector routes: a mac_capability
-	 * "channel" instance, a channel(4) end, a listener and the own line
-	 * GET returns are all EINVAL.
+	 * "channel" instance, a channel(4) end and a listener are all
+	 * EINVAL (the own line is ENOTCAPABLE, above).
 	 */
 	CHECK(mac_capability_channel_create(g) == 0);
 	CHECK(call(MAC_CAP_PROCESS_SET, g[0], getuid(), NULL) < 0 &&

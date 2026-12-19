@@ -1360,6 +1360,20 @@ free_slots_below(int limit)
 	return (n);
 }
 
+/* One report; an answered one is stored at rep[*gotp]. */
+static void
+read_answered(int out, struct client_report *rep, int *gotp)
+{
+	struct client_report r;
+
+	read_report(out, &r);
+	if (r.kind != REP_CONNECTED) {
+		ATF_REQUIRE_MSG(*gotp < BACKOFF_CLIENTS, "more answers than "
+		    "clients");
+		rep[(*gotp)++] = r;
+	}
+}
+
 ATF_TC(budget_backoff);
 ATF_TC_HEAD(budget_backoff, tc)
 {
@@ -1376,6 +1390,8 @@ ATF_TC_BODY(budget_backoff, tc)
 	const struct timespec now = { 0, 0 };
 	struct kevent ev;
 	int connector, kq, out[2], release[2], status, i, connected, limit, n;
+	int got, reaped;
+	uint64_t before;
 	pid_t pid[BACKOFF_CLIENTS];
 
 	require_process_context();
@@ -1450,11 +1466,45 @@ ATF_TC_BODY(budget_backoff, tc)
 	    st.lines);
 	ATF_CHECK_MSG(st.pauses >= 1, "accepting never stopped at the budget");
 
-	/* The answered clients let go; each close lets the next line in. */
+	/*
+	 * The answered clients let go.  Each one, once answered, exits;
+	 * its exit closes its line before it is reported, so after waitpid
+	 * its end of file is pending, and handling what is pending (no more:
+	 * a zero timeout) closes the line, resumes accepting, accepts a
+	 * waiting line and answers the lookup already queued on it, all
+	 * synchronously.  A lost resume therefore fails here at once
+	 * instead of leaving the case asleep.  A client reports its answer
+	 * before it exits, so the next pid to wait for is known by then
+	 * (read_report() fails at end of file if every client is gone).
+	 */
 	(void)close(release[1]);
 	memcpy(rep, answered, sizeof(answered));
-	pump_reports(kq, out[0], rep + BACKOFF_FIT,
-	    BACKOFF_CLIENTS - BACKOFF_FIT, NULL);
+	got = BACKOFF_FIT;
+	for (reaped = 0; reaped < BACKOFF_CLIENTS; reaped++) {
+		while (reaped >= got)
+			read_answered(out[0], rep, &got);
+		ATF_REQUIRE(waitpid(rep[reaped].pid, &status, 0) ==
+		    rep[reaped].pid);
+		ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "client %d: status %#x", (int)rep[reaped].pid, status);
+		domain_get_stats(&st);
+		before = st.accepted;
+		for (;;) {
+			n = kevent(kq, NULL, 0, &ev, 1, &now);
+			ATF_REQUIRE(n >= 0);
+			if (n == 0)
+				break;
+			if (domain_channel_owns_event(&ev))
+				domain_handle(&ev, kq);
+			else
+				read_answered(out[0], rep, &got);
+		}
+		domain_get_stats(&st);
+		ATF_REQUIRE_MSG(before == BACKOFF_CLIENTS ||
+		    st.accepted > before, "accepting did not resume when a "
+		    "line closed (%ju accepted, %u lines)",
+		    (uintmax_t)st.accepted, st.lines);
+	}
 	for (i = 0; i < BACKOFF_CLIENTS; i++)
 		check_answered(&rep[i]);
 	domain_get_stats(&st);
@@ -1462,11 +1512,128 @@ ATF_TC_BODY(budget_backoff, tc)
 	    "accepted", (uintmax_t)st.accepted);
 
 	ATF_REQUIRE(setrlimit(RLIMIT_NOFILE, &saved) == 0);
-	for (i = 0; i < BACKOFF_CLIENTS; i++) {
-		ATF_REQUIRE(waitpid(pid[i], &status, 0) == pid[i]);
-		ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-		    "client %d: status %#x", i, status);
+	domain_channel_teardown();
+	close(kq);
+}
+
+/*
+ * Review 1 M2: the budget counts every descriptor SwitchBoard holds, not
+ * only lines, so it can be reached with no line at all; then no line close
+ * will ever come to resume accepting.  SwitchBoard asks after every event
+ * it handles whether room is back (switchboard_dispatch_event() calls
+ * domain_accept_retry()); the case plays that loop.  A descriptor that is
+ * not a line ("hog") fills the budget, one client's line waits, accepting
+ * stops with zero lines; then the hog is closed and an event of the test's
+ * own is handled, followed by the retry, and handling what is pending (a
+ * zero timeout) accepts the line and answers its lookup at once.  Without
+ * the retry nothing is accepted and the case fails, it does not wait.
+ */
+ATF_TC(budget_resume_without_lines);
+ATF_TC_HEAD(budget_resume_without_lines, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "accepting stopped at the budget with "
+	    "no line resumes after the next event once a descriptor is "
+	    "free");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(budget_resume_without_lines, tc)
+{
+	struct client_report r;
+	struct domain_stats st;
+	struct rlimit saved, low;
+	const struct timespec now = { 0, 0 };
+	struct kevent ev;
+	int connector, kq, out[2], release[2], kick[2], hog, status, limit, n;
+	char byte;
+	pid_t pid;
+
+	require_process_context();
+	kq = domain_kq();
+	domain_budget_init();
+	ATF_REQUIRE_MSG(domain_system_listen(-1, false, kq) == 0,
+	    "domain_system_listen: %s", strerror(errno));
+	connector = domain_system_connector();
+	ATF_REQUIRE(connector >= 0);
+	ATF_REQUIRE(pipe2(out, O_CLOEXEC) == 0);
+	ATF_REQUIRE(pipe2(release, O_CLOEXEC) == 0);
+	ATF_REQUIRE(pipe2(kick, O_CLOEXEC) == 0);
+	own_watch(kq, out[0], EVFILT_READ, 0);
+	own_watch(kq, kick[0], EVFILT_READ, 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		(void)close(out[0]);
+		(void)close(release[1]);
+		client_main(connector, out[1], release[0], true);
 	}
+	(void)close(out[1]);
+	(void)close(release[0]);
+	(void)close(connector);
+
+	/* Exactly an accept's room, then the hog takes one slot of it. */
+	ATF_REQUIRE(getrlimit(RLIMIT_NOFILE, &saved) == 0);
+	limit = 0;
+	for (n = 0; n < (int)saved.rlim_cur && limit == 0; n++)
+		if (free_slots_below(n) == DOMAIN_ACCEPT_FDS)
+			limit = n;
+	ATF_REQUIRE_MSG(limit > 0, "no descriptor limit leaves %d free slots",
+	    DOMAIN_ACCEPT_FDS);
+	low = saved;
+	low.rlim_cur = (rlim_t)limit;
+	ATF_REQUIRE(setrlimit(RLIMIT_NOFILE, &low) == 0);
+	hog = open("/dev/null", O_RDONLY | O_CLOEXEC);
+	ATF_REQUIRE(hog >= 0);
+
+	/* The client's line waits; accepting stops with no line. */
+	domain_pump_until_own(kq, &ev);
+	ATF_REQUIRE_MSG((int)ev.ident == out[0], "unexpected event ident %ju",
+	    (uintmax_t)ev.ident);
+	read_report(out[0], &r);
+	ATF_REQUIRE_MSG(r.kind == REP_CONNECTED, "the client was answered "
+	    "beyond the budget");
+	for (;;) {
+		n = kevent(kq, NULL, 0, &ev, 1, &now);
+		ATF_REQUIRE(n >= 0);
+		if (n == 0)
+			break;
+		ATF_REQUIRE_MSG(domain_channel_owns_event(&ev), "a report "
+		    "arrived while the line waits");
+		domain_handle(&ev, kq);
+	}
+	domain_get_stats(&st);
+	ATF_REQUIRE_EQ_MSG(0u, st.lines, "%u lines at the budget", st.lines);
+	ATF_REQUIRE_MSG(st.pauses >= 1, "accepting never stopped");
+
+	/* A descriptor is freed; the next event, then the retry. */
+	(void)close(hog);
+	ATF_REQUIRE(write(kick[1], "k", 1) == 1);
+	domain_pump_until_own(kq, &ev);
+	ATF_REQUIRE_MSG((int)ev.ident == kick[0], "unexpected event ident "
+	    "%ju", (uintmax_t)ev.ident);
+	ATF_REQUIRE(read(kick[0], &byte, 1) == 1);
+	domain_accept_retry(kq);
+	for (;;) {
+		n = kevent(kq, NULL, 0, &ev, 1, &now);
+		ATF_REQUIRE(n >= 0);
+		if (n == 0)
+			break;
+		if (domain_channel_owns_event(&ev))
+			domain_handle(&ev, kq);
+		else
+			break;	/* the client's answer report: read below */
+	}
+	domain_get_stats(&st);
+	ATF_REQUIRE_EQ_MSG(1u, (unsigned)st.accepted, "accepting did not "
+	    "resume after a descriptor was freed (%ju accepted)",
+	    (uintmax_t)st.accepted);
+	read_report(out[0], &r);
+	check_answered(&r);
+
+	ATF_REQUIRE(setrlimit(RLIMIT_NOFILE, &saved) == 0);
+	(void)close(release[1]);
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "client: status %#x", status);
 	domain_channel_teardown();
 	close(kq);
 }
@@ -1648,6 +1815,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, mint_on_line_retired);
 	ATF_TP_ADD_TC(tp, line_scope);
 	ATF_TP_ADD_TC(tp, budget_backoff);
+	ATF_TP_ADD_TC(tp, budget_resume_without_lines);
 	ATF_TP_ADD_TC(tp, unit_route_kept_across_launches);
 	ATF_TP_ADD_TC(tp, answer_falls_back_to_status);
 	ATF_TP_ADD_TC(tp, answer_unsendable_closes_line);
