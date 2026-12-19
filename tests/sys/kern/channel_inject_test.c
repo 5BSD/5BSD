@@ -1137,8 +1137,10 @@ ATF_TC_BODY(backlog_exempts_line, tc)
 ATF_TC_WITHOUT_HEAD(bind_refusals);
 ATF_TC_BODY(bind_refusals, tc)
 {
-	int L[2], P[2], p[2], bad = -1;
+	int L[2], P[2], p[2], bad = -1, bound;
 
+	/* The boot's SwitchBoard may hold it (plane on, channel S4b). */
+	bound = sysroute_bound();
 	server(L);
 	ATF_REQUIRE(chan_pair(P, 0, -1) == 0);
 	ATF_REQUIRE(pipe(p) == 0);
@@ -1152,7 +1154,8 @@ ATF_TC_BODY(bind_refusals, tc)
 	    &p[0])));
 	ATF_CHECK_EQ(EINVAL, ERRNO_OF(chan_ctl(P[0], CHAN_CTL_BIND_SYSTEM,
 	    &p[0])));
-	ATF_CHECK_EQ(0, sysroute_bound());
+	/* No refused bind changed who holds the route. */
+	ATF_CHECK_EQ(bound, sysroute_bound());
 }
 
 /*

@@ -67,10 +67,7 @@ provider switchboard {
 	/* Gated match succeeded (naming.c): endpoint, requester, names required */
 	probe anoint__allow(const char *name, const char *requester,
 	    unsigned int nrequires);
-	/*
-	 * A holder's set was initialized: a unit at exec (execute.c) or an
-	 * internal discovery route (domain.c, label org.5bsd.user-session).
-	 */
+	/* A unit's set was initialized at exec (execute.c). */
 	probe anoint__set(const char *label, unsigned int count, int all,
 	    int admin_rights);
 	/* Retired SVC_OP_MINT_DOMAIN set detail; compatibility only, never fired */

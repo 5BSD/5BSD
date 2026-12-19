@@ -186,7 +186,7 @@ switchboard_has_no_route_body()
 	[ -n "$sb" ] || atf_fail "no switchboard child of PID 1"
 	out=$(dtrace -q -c "$bin system.Notify" -n '
 	    fbt:kernel:sys_chan_accept:entry /pid == $1/ {
-		this->c = curproc->p_cap_context;
+		this->c = curthread->td_proc->p_cap_context;
 		printf("context=%d route=%d\n", this->c != NULL,
 		    this->c != NULL ? this->c->fp != NULL : -1);
 		exit(0);

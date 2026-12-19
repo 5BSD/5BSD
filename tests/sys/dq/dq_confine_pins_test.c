@@ -1581,23 +1581,25 @@ ATF_TC_BODY(cf0_12_origin_clear_no_route, tc)
 	ATF_REQUIRE_MSG(cap_process(MAC_CAP_PROCESS_INFO, -1, 0, &self) == 0,
 	    "INFO: %s", strerror(errno));
 	/*
-	 * The pin means something only where the test has a discovery
-	 * context to lose: the plane-on tier (Capsule as PID 1 gives every
-	 * process one).  Elsewhere ENOENT would hold whatever CLEAR did.
+	 * The pin means something only where the test has a route to lose:
+	 * the plane-on tier, where every process in the host reaches
+	 * SwitchBoard (since channel S4b through the kernel's system route,
+	 * with nothing installed: present=0, GET connects its line).
+	 * Elsewhere ENOENT would hold whatever CLEAR did.
 	 */
-	if (self.present != 1)
+	e = cap_process(MAC_CAP_PROCESS_GET, -1, 0, NULL);
+	if (e < 0)
 		atf_tc_skip("DEFERRED_PLANEON_TIER: the test process has no "
-		    "discovery context (present=%u); the pin needs the plane",
-		    self.present);
+		    "route (GET: %s); the pin needs the plane",
+		    strerror(errno));
+	close(e);
 	/*
 	 * Positive control: the same helper, unattached, with the test's
-	 * context, no CLEAR and no jail, reaches the route: whatever
+	 * route, no CLEAR and no jail, reaches SwitchBoard: whatever
 	 * service_open answers (a provider may refuse root), it is not the
-	 * missing context's ENOENT.
+	 * missing route's ENOENT.
 	 */
 	control_origin(a.helper, out, sizeof(out));
-	ATF_REQUIRE_MSG(strstr(out, "present=1\n") != NULL, "control: no "
-	    "context:\n%s", out);
 	snprintf(want, sizeof(want), "errno=%d\n", ENOENT);
 	ATF_REQUIRE_MSG(strstr(out, "service_open=") != NULL &&
 	    strstr(out, want) == NULL, "control: service_open has no "

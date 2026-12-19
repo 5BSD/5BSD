@@ -7,9 +7,9 @@
  * switchboard-anoint -- trace software attribute admission decisions live.
  *
  * Shows every gated-endpoint match switchboard makes (ALLOW / DENY with the
- * missing names), every attribute set it initializes (a unit's at exec, an
- * internal discovery route's when it is created), and every gated name a
- * USER-kind route was allowed to see through the visibility rule.  A DENY
+ * missing names), every attribute set it initializes (a unit's at exec),
+ * and every gated name a USER-kind line was allowed to see through the
+ * visibility rule.  A DENY
  * here has a matching AUE_SWITCHBOARD_ANOINT audit record.  The retired
  * SVC_OP_MINT_DOMAIN operation no longer fires mint-anoint, so it is not
  * traced.  See docs/book/src/plane/attributes.md and switchboard(8).

@@ -140,10 +140,8 @@
 #define	SWITCHBOARD_PROBE_ANOINT_ALLOW(name, requester, nrequires)	\
 	DTRACE_PROBE3(switchboard, anoint__allow, name, requester, nrequires)
 /*
- * A holder's set was initialized: a unit's from its policy file at every exec
- * (execute.c, label = unit label, never all/admin) or an internal discovery
- * route's when created (domain.c, label = org.5bsd.user-session; it carries
- * no user authority).
+ * A unit's set was initialized from its policy file at every exec
+ * (execute.c, label = unit label, never all/admin).
  */
 #define	SWITCHBOARD_PROBE_ANOINT_SET(label, count, all, admin_rights)	\
 	DTRACE_PROBE4(switchboard, anoint__set, label, count, all, admin_rights)
