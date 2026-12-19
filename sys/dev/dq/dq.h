@@ -286,7 +286,8 @@ struct dq_caller {
 	uint32_t	dc_euid;
 	uint32_t	dc_gid;
 	uint32_t	dc_egid;
-	uint32_t	dc_jid;
+	uint32_t	dc_jid;			/* as the queue owner's jail sees it:
+						   0 for a jail it cannot see */
 	uint64_t	dc_imageid;		/* image id (audit_token(3)), 0 for a
 						   kernel credential */
 	uint32_t	dc_flags;		/* DQ_CALLER_F_* */

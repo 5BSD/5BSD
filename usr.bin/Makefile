@@ -24,6 +24,7 @@ SUBDIR=	apply \
 	comm \
 	command \
 	compress \
+	confine \
 	cpio \
 	csplit \
 	ctlstat \

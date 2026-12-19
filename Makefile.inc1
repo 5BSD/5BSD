@@ -3555,7 +3555,7 @@ _prebuild_libs=	${_kerberos5_lib_libasn1} \
 		${_kerberos5_lib_libwind} \
 		${_krb5_util_et} \
 		${_krb5_util_profile} \
-		lib/libbz2 ${_libcom_err} lib/libcapability lib/libchannel \
+		lib/libbsm lib/libbz2 ${_libcom_err} lib/libcapability lib/libchannel \
 		lib/libcrypt \
 		lib/libc++ \
 		lib/libelf lib/libexpat \
@@ -3605,6 +3605,8 @@ _prebuild_libs=	${_kerberos5_lib_libasn1} \
 		${_lib_libldns} ${_secure_lib_libssh} \
 		${_lib_libcbor}
 
+# libchannel reads the audit token of a channel(4) stamp with libbsm.
+lib/libchannel__L: lib/libbsm__L
 lib/libservice__L: lib/libcapability__L lib/libchannel__L lib/libthr__L \
 	lib/libtrustedzfs__L lib/libcapsulert__L
 lib/libfilesystemcmp__L: lib/libservice__L lib/libtrustedzfs__L lib/libfidl__L

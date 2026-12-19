@@ -31,13 +31,14 @@
  * NR2's lookup half, NR7 and NR9 need SwitchBoard's system route (Capsule
  * as PID 1) and skip elsewhere with DEFERRED_PLANEON_TIER; NR2's library
  * half and NR5 run on every tier.  Every wait is on an event: a child's exit, a pipe's end of
- * file, or a message on a channel (MAC_CAPABILITY_RECV_F_WAIT).
+ * file, or a message on a channel (chan_recv(2) with CHAN_WAIT).
  */
 
 #include <sys/param.h>
 #include <sys/cap_authority.h>
 #include <sys/cap_process.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/envfd.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -156,66 +157,77 @@ require_plane(void)
 	    "without SwitchBoard's route although the plane is on");
 }
 
+/* What a receive reports besides the payload. */
+struct recv_out {
+	uint64_t	token;		/* a request's (CHAN_RF_REQUEST), else 0 */
+	size_t		len;
+	uint32_t	nfds;
+};
+
 /* Receive one message on `fd`, waiting for it with no limit. */
 static int
 recv_wait(int fd, void *buf, size_t len, int *fds, uint32_t nfds,
-    struct mac_capability_recvmsg_args *out)
+    struct recv_out *out)
 {
-	struct mac_capability_recvmsg_args ra;
+	struct chan_msg m;
 
-	memset(&ra, 0, sizeof(ra));
-	ra.payload = buf;
-	ra.payload_len = len;
-	ra.fds = fds;
-	ra.nfds = nfds;
-	ra.flags = MAC_CAPABILITY_RECV_F_WAIT;
-	ra._reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
-	if (ioctl(fd, MAC_CAPABILITY_RECVMSG, &ra) == -1)
+	memset(&m, 0, sizeof(m));
+	m.cm_data = buf;
+	m.cm_len = len;
+	m.cm_fds = fds;
+	m.cm_nfds = nfds;
+	if (chan_recv(fd, &m, CHAN_WAIT, NULL) == -1)
 		return (errno);
-	/* A peer that closed is reported as an empty message. */
-	if (ra.payload_len == 0 && ra.nfds == 0)
-		return (ECONNRESET);
-	if (out != NULL)
-		*out = ra;
+	if (out != NULL) {
+		out->token = (m.cm_flags & CHAN_RF_REQUEST) != 0 ?
+		    m.cm_token : 0;
+		out->len = m.cm_len;
+		out->nfds = m.cm_nfds;
+	}
 	return (0);
 }
 
+/* The reply to the request `token`, or an event (token 0). */
 static int
 send_msg(int fd, const void *buf, size_t len, const int *fds, uint32_t nfds,
     uint64_t token)
 {
-	struct mac_capability_sendmsg_args sa;
+	struct chan_msg m;
 
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = buf;
-	sa.payload_len = len;
-	sa.fds = fds;
-	sa.nfds = nfds;
-	sa.reply_token = token;
-	return (ERRNO_OF(ioctl(fd, MAC_CAPABILITY_SENDMSG, &sa)));
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(void *, buf);
+	m.cm_len = len;
+	m.cm_fds = __DECONST(int *, fds);
+	m.cm_nfds = nfds;
+	m.cm_token = token;
+	return (ERRNO_OF(chan_send(fd, &m, token != 0 ? CHAN_REPLY : 0,
+	    NULL)));
 }
 
 /* One request on a private lookup channel and the status it answers. */
-#define	NR2_TOKEN	0x4e5232u
-
 static int
 lookup_channel_call(int chan, const void *req, size_t len, int *status)
 {
-	struct mac_capability_recvmsg_args ra;
 	struct svc_reply reply;
+	struct chan_msg rq, rp;
 	int error, fd;
 
-	error = send_msg(chan, req, len, NULL, 0, NR2_TOKEN);
-	if (error != 0)
-		return (error);
+	memset(&rq, 0, sizeof(rq));
+	rq.cm_data = __DECONST(void *, req);
+	rq.cm_len = len;
 	fd = -1;
 	memset(&reply, 0, sizeof(reply));
-	error = recv_wait(chan, &reply, sizeof(reply), &fd, 1, &ra);
+	memset(&rp, 0, sizeof(rp));
+	rp.cm_data = &reply;
+	rp.cm_len = sizeof(reply);
+	rp.cm_fds = &fd;
+	rp.cm_nfds = 1;
+	error = ERRNO_OF(chan_call(chan, &rq, &rp, 0, NULL));
 	if (fd >= 0)
 		(void)close(fd);
 	if (error != 0)
 		return (error);
-	if (ra.reply_token != NR2_TOKEN || ra.payload_len != sizeof(reply))
+	if (rp.cm_len != sizeof(reply))
 		return (EBADMSG);
 	*status = reply.status;
 	return (0);
@@ -435,7 +447,7 @@ ATF_TC_HEAD(provider_drops_flagged_new_client, tc)
 }
 ATF_TC_BODY(provider_drops_flagged_new_client, tc)
 {
-	struct mac_capability_recvmsg_args ra;
+	struct recv_out ra;
 	struct svc_name_claim_req claim;
 	struct svc_name_result_req result;
 	struct svc_activate_name_msg activate;
@@ -447,8 +459,8 @@ ATF_TC_BODY(provider_drops_flagged_new_client, tc)
 	pid_t pid;
 	int ctl[2], report[2], done[2], flagged[2], valid[2], status;
 
-	ATF_REQUIRE_MSG(mac_capability_channel_create(ctl) == 0,
-	    "mac_capability_channel_create: %s", strerror(errno));
+	ATF_REQUIRE_MSG(chan_pair(ctl, 0, -1) == 0, "chan_pair: %s",
+	    strerror(errno));
 	ATF_REQUIRE(pipe2(report, O_CLOEXEC) == 0);
 	ATF_REQUIRE(pipe2(done, O_CLOEXEC) == 0);
 	pid = fork();
@@ -471,7 +483,7 @@ ATF_TC_BODY(provider_drops_flagged_new_client, tc)
 	ATF_CHECK_STREQ(NR5_NAME, claim.name);
 	memset(&ok, 0, sizeof(ok));
 	ATF_REQUIRE_EQ(0, send_msg(ctl[1], &ok, sizeof(ok), NULL, 0,
-	    ra.reply_token));
+	    ra.token));
 
 	/* Activate it; the provider reports the name's result. */
 	memset(&activate, 0, sizeof(activate));
@@ -485,11 +497,11 @@ ATF_TC_BODY(provider_drops_flagged_new_client, tc)
 	ROW("second request is NAME_RESULT", result.op, SVC_OP_NAME_RESULT);
 	ROW("activation result", result.status, 0);
 	ATF_REQUIRE_EQ(0, send_msg(ctl[1], &ok, sizeof(ok), NULL, 0,
-	    ra.reply_token));
+	    ra.token));
 
 	/* Two notices, the flagged one first. */
-	ATF_REQUIRE(mac_capability_channel_create(flagged) == 0);
-	ATF_REQUIRE(mac_capability_channel_create(valid) == 0);
+	ATF_REQUIRE(chan_pair(flagged, 0, -1) == 0);
+	ATF_REQUIRE(chan_pair(valid, 0, -1) == 0);
 	new_client_msg(&notice, 1, NR5_FLAGGED);
 	ROW("send the flagged NEW_CLIENT", send_msg(ctl[1], &notice,
 	    sizeof(notice), &flagged[0], 1, 0), 0);
@@ -572,11 +584,21 @@ scm_send(int fd)
 	return (error);
 }
 
+/*
+ * Use of fd without a message: chan_ctl(2) CHAN_CTL_INFO on a channel(4)
+ * end (checked against a binding as every call is), the device's GETINFO
+ * on a mac_capability(4) instance.
+ */
 static int
 getinfo(int fd)
 {
 	struct mac_capability_info_args info;
+	struct chan_info ci;
 
+	if (chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0)
+		return (0);
+	if (errno != EINVAL)
+		return (errno);
 	memset(&info, 0, sizeof(info));
 	return (ERRNO_OF(ioctl(fd, MAC_CAPABILITY_GETINFO, &info)));
 }
@@ -599,7 +621,7 @@ nr7_rows(const void *arg __unused, void *resp)
 		return;
 	/* Passing it on first: the limits below would tighten it. */
 	r->scm_send = scm_send(fd);
-	if (mac_capability_channel_create(pair) == 0) {
+	if (chan_pair(pair, 0, -1) == 0) {
 		r->chan_send = send_msg(pair[0], "x", 1, &fd, 1, 0);
 		(void)close(pair[0]);
 		(void)close(pair[1]);

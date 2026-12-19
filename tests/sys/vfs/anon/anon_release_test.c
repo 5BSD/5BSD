@@ -180,13 +180,13 @@ closer(int anchor, int *gop)
 
 /*
  * The observer: a guest dtrace(1) whose clauses match only the watched pid,
- * passed as the macro argument $1 so dtrace never grabs it.  "anonrel" when
- * it sleeps in the release's wait, "exited" when it exits.
+ * passed as the macro argument $1 so dtrace never grabs it.  "slept" when
+ * it sleeps with the wait message wmesg, "exited" when it exits.
  */
 static FILE *
-observer(pid_t watched, pid_t *dtracep)
+observer(pid_t watched, const char *wmesg, pid_t *dtracep)
 {
-	char pidarg[32], line[128];
+	char pidarg[32], script[512], line[128];
 	FILE *out;
 	pid_t pid;
 	int pout[2];
@@ -194,6 +194,13 @@ observer(pid_t watched, pid_t *dtracep)
 
 	ATF_REQUIRE(pipe(pout) == 0);
 	snprintf(pidarg, sizeof(pidarg), "%d", (int)watched);
+	ATF_REQUIRE((size_t)snprintf(script, sizeof(script),
+	    "BEGIN { printf(\"armed\\n\"); } "
+	    "sched:::sleep /pid == $1 && "
+	    "stringof(curthread->td_wmesg) == \"%s\"/ "
+	    "{ printf(\"slept\\n\"); exit(0); } "
+	    "proc:::exit /pid == $1/ "
+	    "{ printf(\"exited\\n\"); exit(0); }", wmesg) < sizeof(script));
 	(void)fflush(NULL);
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
@@ -201,13 +208,7 @@ observer(pid_t watched, pid_t *dtracep)
 		if (dup2(pout[1], STDOUT_FILENO) != STDOUT_FILENO)
 			_exit(126);
 		closefrom(3);
-		execl("/usr/sbin/dtrace", "dtrace", "-q", "-n",
-		    "BEGIN { printf(\"armed\\n\"); } "
-		    "sched:::sleep /pid == $1 && "
-		    "stringof(curthread->td_wmesg) == \"" RELEASE_WMESG "\"/ "
-		    "{ printf(\"" RELEASE_WMESG "\\n\"); exit(0); } "
-		    "proc:::exit /pid == $1/ "
-		    "{ printf(\"exited\\n\"); exit(0); }",
+		execl("/usr/sbin/dtrace", "dtrace", "-q", "-n", script,
 		    pidarg, (char *)NULL);
 		_exit(127);
 	}
@@ -222,7 +223,7 @@ observer(pid_t watched, pid_t *dtracep)
 	return (out);
 }
 
-/* The observer's first event: true for the release's wait. */
+/* The observer's first event: true for the sleep it watches for. */
 static bool
 observed_wait(FILE *out, pid_t dtrace)
 {
@@ -232,7 +233,7 @@ observed_wait(FILE *out, pid_t dtrace)
 
 	ATF_REQUIRE_MSG(fgets(line, sizeof(line), out) != NULL,
 	    "dtrace exited with no event");
-	waited = strcmp(line, RELEASE_WMESG "\n") == 0;
+	waited = strcmp(line, "slept\n") == 0;
 	ATF_REQUIRE_MSG(waited || strcmp(line, "exited\n") == 0,
 	    "unexpected observer line \"%.*s\"", (int)strcspn(line, "\n"),
 	    line);
@@ -368,7 +369,7 @@ release_race(bool forced)
 	ATF_REQUIRE(write(umgo, "g", 1) == 1);
 	hold_write(HOLD_WAIT);
 
-	out = observer(cl, &dtrace);
+	out = observer(cl, RELEASE_WMESG, &dtrace);
 	ATF_REQUIRE(write(clgo, "g", 1) == 1);
 	waited = observed_wait(out, dtrace);
 	hold_write(HOLD_RELEASE);
@@ -521,6 +522,125 @@ ATF_TC_BODY(r1_zfs_orphan_adopted, tc)
 	ATF_CHECK_EQ(orphans, ANON_ORPHANS());
 }
 
+
+/*
+ * A child that runs one TrustedZFS verb on zfd once told to: ZFD_UNMOUNT
+ * (unmount true) or ZFD_INFO, a read verb.  Exits 0, or with the errno.
+ */
+static pid_t
+verb_child(int zfd, bool unmount, int *gop)
+{
+	struct zfd_info_args info;
+	pid_t pid;
+	int go[2];
+	char c;
+
+	ATF_REQUIRE(pipe(go) == 0);
+	(void)fflush(NULL);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(go[1]);
+		if (read(go[0], &c, 1) != 1)
+			_exit(125);
+		if (unmount)
+			_exit(tzfs_unmount(zfd) == 0 ? 0 : errno);
+		memset(&info, 0, sizeof(info));
+		_exit(tzfs_info(zfd, &info) == 0 ? 0 : errno);
+	}
+	close(go[0]);
+	*gop = go[1];
+	return (pid);
+}
+
+/*
+ * R1-5 (anon-mounts-r1 review 1 L1).  ZFD_UNMOUNT drops a handle's anchor;
+ * when it is the last and an unmount by FSID is in progress, the release
+ * waits for that unmount (R1-1).  The wait must not hold the TrustedZFS
+ * namespace lock, which every verb takes: a read verb on the dataset runs
+ * to its end meanwhile instead of sleeping on the lock.  Before the fix the
+ * drop ran under the lock held exclusive.
+ */
+ATF_TC_WITH_CLEANUP(r1_zfs_release_wait_outside_namespace_lock);
+ATF_TC_HEAD(r1_zfs_release_wait_outside_namespace_lock, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "R1-5: a ZFD_UNMOUNT whose last-anchor release waits for a held "
+	    "FSID unmount does not hold the TrustedZFS namespace lock");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.progs", "dtrace zpool zfs");
+	atf_tc_set_md_var(tc, "require.kmods", "dtraceall");
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+	atf_tc_set_md_var(tc, "timeout", "300");
+}
+ATF_TC_CLEANUP(r1_zfs_release_wait_outside_namespace_lock, tc)
+{
+
+	release_cleanup();
+	zht_pool_cleanup(tc);
+}
+ATF_TC_BODY(r1_zfs_release_wait_outside_namespace_lock, tc)
+{
+	char ds[256], fsidname[64];
+	fsid_t fsid;
+	FILE *out;
+	pid_t dtrace, rd, um, un;
+	u_int mounts, orphans;
+	int dirfd, f, rdgo, umgo, ungo, zfd;
+	bool unmount_waited, verb_waited;
+
+	require_hooks();
+	zht_require(tc);
+	zht_pool_create(tc);
+	snprintf(ds, sizeof(ds), "%s/data", zht_pool);
+	ATF_REQUIRE_EQ(0, zht_systemf("zfs create -o mountpoint=none %s", ds));
+	mounts = ANON_MOUNTS();
+	orphans = ANON_ORPHANS();
+
+	zfd = tzfs_open(ds, ZH_MOUNT, 0);
+	ATF_REQUIRE_MSG(zfd >= 0, "tzfs_open %s: %s", ds, strerror(errno));
+	dirfd = tzfs_mount(zfd, false);
+	ATF_REQUIRE_MSG(dirfd >= 0, "tzfs_mount: %s", strerror(errno));
+	anon_fsid_of(dirfd, &fsid);
+	save_fsid(&fsid);
+	anon_fsid_name(&fsid, fsidname, sizeof(fsidname));
+	/* A file open inside: the held non-forced unmount then fails. */
+	f = openat(dirfd, "busy", O_CREAT | O_RDWR, 0600);
+	ATF_REQUIRE(f >= 0);
+	ATF_REQUIRE(close(dirfd) == 0);	/* the handle's anchor is the last */
+	un = verb_child(zfd, true, &ungo);
+	rd = verb_child(zfd, false, &rdgo);
+
+	set_fsid(HOLD_FSID, &fsid);
+	um = unmounter(fsidname, 0, &umgo);
+	ATF_REQUIRE(write(umgo, "g", 1) == 1);
+	hold_write(HOLD_WAIT);
+
+	out = observer(un, RELEASE_WMESG, &dtrace);
+	ATF_REQUIRE(write(ungo, "g", 1) == 1);
+	unmount_waited = observed_wait(out, dtrace);
+	/* ZFD_UNMOUNT now waits for the held unmount, wherever it waits. */
+	out = observer(rd, "TrustedZFS namespace", &dtrace);
+	ATF_REQUIRE(write(rdgo, "g", 1) == 1);
+	verb_waited = observed_wait(out, dtrace);
+	hold_write(HOLD_RELEASE);
+	ATF_CHECK_EQ_MSG(EBUSY, exit_code(um), "the held unmount");
+	ATF_CHECK_EQ_MSG(0, exit_code(un), "ZFD_UNMOUNT");
+	ATF_CHECK_EQ_MSG(0, exit_code(rd), "ZFD_INFO");
+	close(umgo);
+	close(ungo);
+	close(rdgo);
+	ATF_REQUIRE_MSG(unmount_waited, "the last anchor's release returned "
+	    "beside the unmount in progress instead of waiting for it");
+	ATF_CHECK_MSG(!verb_waited, "ZFD_INFO slept on the TrustedZFS "
+	    "namespace lock while ZFD_UNMOUNT's release waited");
+	ATF_CHECK(!anon_listed(&fsid, NULL));
+	ATF_CHECK_EQ(mounts, ANON_MOUNTS());
+	ATF_CHECK_EQ(orphans, ANON_ORPHANS());
+	close(f);
+	ATF_REQUIRE(close(zfd) == 0);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -529,5 +649,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, r1_release_waits_succeeded_unmount);
 	ATF_TP_ADD_TC(tp, r1_orphan_counted_and_forced_off);
 	ATF_TP_ADD_TC(tp, r1_zfs_orphan_adopted);
+	ATF_TP_ADD_TC(tp, r1_zfs_release_wait_outside_namespace_lock);
 	return (atf_no_error());
 }

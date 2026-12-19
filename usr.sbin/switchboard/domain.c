@@ -14,6 +14,7 @@
 #include <sys/types.h>
 #include <sys/param.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/event.h>
 #include <sys/ioctl.h>
 
@@ -415,23 +416,63 @@ lookup_channel_reply(struct svc_lookup_channel *lc,
 }
 
 /*
- * Whether a descriptor is an open mac_capability channel.  A cheap GETINFO gate
- * used before adopting a client-supplied endpoint as a private lookup channel:
- * a non-channel fd (a pipe, a socket, a regular file) fails GETINFO and is
- * rejected.  It does not — and need not — prove the fd is one end of a pair the
- * caller made: adoption grants no authority beyond the arriving channel's own
- * domain, so a self-connected or unrelated channel would only ever serve the
- * caller its own scope.
+ * Whether a descriptor is an open channel end: a channel(4) end (chan_ctl(2)
+ * CHAN_CTL_INFO says CHAN_END), or a mac_capability instance (GETINFO).  A
+ * cheap gate used before adopting a client-supplied endpoint as a private
+ * lookup channel: a non-channel fd (a pipe, a socket, a regular file, a
+ * channel listener or connector) fails both and is rejected.  It does not —
+ * and need not — prove the fd is one end of a pair the caller made: adoption
+ * grants no authority beyond the arriving channel's own domain, so a
+ * self-connected or unrelated channel would only ever serve the caller its
+ * own scope.
  */
 static bool
-fd_is_mac_capability_channel(int fd)
+fd_is_channel_end(int fd)
 {
 	struct mac_capability_info_args info;
+	struct chan_info ci;
 
 	if (fd < 0)
 		return (false);
+	if (chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0)
+		return (ci.ci_kind == CHAN_END);
 	memset(&info, 0, sizeof(info));
 	return (ioctl(fd, MAC_CAPABILITY_GETINFO, &info) == 0);
+}
+
+/*
+ * Answer a refused registration on the client's endpoint, which it reads:
+ * an event, never waiting (a full queue is EAGAIN and the answer is
+ * dropped; closing the endpoint still ends the client's wait).
+ */
+static void
+lookup_channel_register_refuse(int fd, int error)
+{
+	struct svc_register_lookup_ack ack;
+	struct mac_capability_sendmsg_args send;
+	struct chan_info ci;
+	struct chan_msg m;
+	int flags;
+
+	ack.op = SVC_OP_REGISTER_LOOKUP;
+	ack.status = error;
+	ack.magic = 0;
+	if (chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0) {
+		/* The endpoint is the client's to discard: never sleep on it. */
+		flags = fcntl(fd, F_GETFL);
+		if (flags == -1 || ((flags & O_NONBLOCK) == 0 &&
+		    fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1))
+			return;
+		memset(&m, 0, sizeof(m));
+		m.cm_data = &ack;
+		m.cm_len = sizeof(ack);
+		(void)chan_send(fd, &m, 0, NULL);
+		return;
+	}
+	memset(&send, 0, sizeof(send));
+	send.payload = &ack;
+	send.payload_len = sizeof(ack);
+	(void)ioctl(fd, MAC_CAPABILITY_SENDMSG, &send);
 }
 
 /*
@@ -485,7 +526,7 @@ lookup_channel_register(struct svc_lookup_channel *lc,
 	}
 
 	error = svc_register_lookup_check(channel_message_length(request), nfds,
-	    fd_is_mac_capability_channel(fd), flags, lc->domain.kind,
+	    fd_is_channel_end(fd), flags, lc->domain.kind,
 	    &adopt_kind);
 	if (error != 0)
 		goto reject;
@@ -539,17 +580,8 @@ reject:
 	 * channel it can read.  The send never blocks (a full queue is EAGAIN);
 	 * if it fails, closing the endpoint still ends the wait (ECONNRESET).
 	 */
-	if (fd >= 0 && fd_is_mac_capability_channel(fd)) {
-		struct mac_capability_sendmsg_args send;
-
-		ack.op = SVC_OP_REGISTER_LOOKUP;
-		ack.status = error;
-		ack.magic = 0;
-		memset(&send, 0, sizeof(send));
-		send.payload = &ack;
-		send.payload_len = sizeof(ack);
-		(void)ioctl(fd, MAC_CAPABILITY_SENDMSG, &send);
-	}
+	if (fd >= 0 && fd_is_channel_end(fd))
+		lookup_channel_register_refuse(fd, error);
 	if (fd >= 0)
 		(void)close(fd);
 	syslog(LOG_NOTICE, "domain: reject register-lookup: %s",
@@ -729,6 +761,31 @@ out:
  * Returns 0 on success, -1 with errno set on failure.
  */
 /*
+ * Event handler of a lookup channel.  On a channel(4) route a client sends
+ * SVC_OP_REGISTER_LOOKUP as an event: as a request it would leave the
+ * kernel a call record on the shared end that nothing ever answers (the
+ * ACK goes to the adopted channel).  Every other event is discarded with
+ * its descriptors.
+ */
+static void
+lookup_channel_event(struct channel *channel, struct channel_message *event,
+    void *context)
+{
+	struct svc_lookup_channel *lc;
+	uint32_t op;
+
+	(void)channel;
+	lc = context;
+	if (lookup_channel_is_live(lc) &&
+	    channel_message_length(event) >= sizeof(op)) {
+		memcpy(&op, channel_message_data(event), sizeof(op));
+		if (op == SVC_OP_REGISTER_LOOKUP)
+			lookup_channel_register(lc, event);
+	}
+	channel_message_free(event);
+}
+
+/*
  * Adopt a switchboard-held channel endpoint as a lookup channel scoped to
  * (kind, uid): wrap it, dispatch its requests through lookup_channel_request(),
  * register it for read readiness on the event loop, and link it into the
@@ -784,7 +841,9 @@ lookup_channel_adopt(int switchboard_end, enum svc_domain_kind kind, uid_t uid,
 	/* channel_create() consumed switchboard_end (owns its own duplicate). */
 	lc->fd = channel_fd(lc->channel);
 	if (channel_set_request_handler(lc->channel, lookup_channel_request,
-	    lc) == -1) {
+	    lc) == -1 ||
+	    channel_set_event_handler(lc->channel, lookup_channel_event, lc) ==
+	    -1) {
 		error = errno;
 		channel_destroy(lc->channel);
 		free(lc);

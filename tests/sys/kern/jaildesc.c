@@ -727,9 +727,16 @@ ATF_TC_HEAD(jail_meta_maxbufsize_sysctl, tc)
 ATF_TC_BODY(jail_meta_maxbufsize_sysctl, tc)
 {
 	struct passwd *pw;
-	uint32_t *cowp;
+	uint32_t *cowp, cur;
 	size_t len;
 
+	/* The sentinel must not be a value the sysctl holds. */
+	len = sizeof(cur);
+	ATF_REQUIRE_MSG(sysctlbyname("security.jail.meta_maxbufsize", &cur,
+	    &len, NULL, 0) == 0, "sysctl: %s", strerror(errno));
+	if (cur == UINT32_MAX)
+		atf_tc_skip("security.jail.meta_maxbufsize is UINT32_MAX, the "
+		    "case's sentinel");
 	cowp = (uint32_t *)(void *)cow_desc_word();
 	ATF_REQUIRE_MSG(cowp != NULL, "cow_desc_word: %s", strerror(errno));
 	ATF_REQUIRE_EQ(*cowp, UINT32_MAX);
@@ -743,6 +750,43 @@ ATF_TC_BODY(jail_meta_maxbufsize_sysctl, tc)
 	    &len, NULL, 0) == 0, "sysctl: %s", strerror(errno));
 	ATF_REQUIRE_EQ(len, sizeof(*cowp));
 	ATF_REQUIRE_MSG(*cowp != UINT32_MAX, "the value was not copied out");
+}
+
+/*
+ * Functional coverage, not a pin, for the same reason: a write of
+ * security.jail.meta_maxbufsize (root) now wires the old buffer and copies
+ * the new value in before taking allprison_lock exclusive.  Write the
+ * current value back with the old value read into a copy-on-write page
+ * that holds UINT32_MAX: the old value comes out and nothing changes.
+ * jailmeta:maxbufsize may move the value concurrently, never to
+ * UINT32_MAX.
+ */
+ATF_TC(jail_meta_maxbufsize_sysctl_write);
+ATF_TC_HEAD(jail_meta_maxbufsize_sysctl_write, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(jail_meta_maxbufsize_sysctl_write, tc)
+{
+	uint32_t *cowp, cur;
+	size_t len;
+
+	len = sizeof(cur);
+	ATF_REQUIRE_MSG(sysctlbyname("security.jail.meta_maxbufsize", &cur,
+	    &len, NULL, 0) == 0, "sysctl: %s", strerror(errno));
+	if (cur == UINT32_MAX)
+		atf_tc_skip("security.jail.meta_maxbufsize is UINT32_MAX, the "
+		    "case's sentinel");
+	cowp = (uint32_t *)(void *)cow_desc_word();
+	ATF_REQUIRE_MSG(cowp != NULL, "cow_desc_word: %s", strerror(errno));
+	ATF_REQUIRE_EQ(*cowp, UINT32_MAX);
+
+	len = sizeof(*cowp);
+	ATF_REQUIRE_MSG(sysctlbyname("security.jail.meta_maxbufsize", cowp,
+	    &len, &cur, sizeof(cur)) == 0, "sysctl: %s", strerror(errno));
+	ATF_REQUIRE_EQ(len, sizeof(*cowp));
+	ATF_REQUIRE_MSG(*cowp != UINT32_MAX, "the old value was not copied "
+	    "out");
 }
 
 ATF_TP_ADD_TCS(tp)
@@ -760,6 +804,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, set_desc_word_unwritable);
 	ATF_TP_ADD_TC(tp, jail_list_sysctl);
 	ATF_TP_ADD_TC(tp, jail_meta_maxbufsize_sysctl);
+	ATF_TP_ADD_TC(tp, jail_meta_maxbufsize_sysctl_write);
 
 	return (atf_no_error());
 }

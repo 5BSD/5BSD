@@ -10,6 +10,7 @@
 
 #include <sys/types.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <sys/thr.h>
@@ -42,17 +43,17 @@
 #include "sleep_watch.h"
 
 /*
- * Create a connected mac_capability channel pair via the channel device, or -1
- * with errno == ENODEV when the device is unavailable so a gated case can skip.
- * *client_end is the endpoint an inheritor probes; *switchboard_end is the end the
- * test's responder drives.  Both are returned as bare descriptors.
+ * Create a connected channel(4) pair, as Capsule makes a discovery route
+ * (chan_pair(2)).  *client_end is the endpoint an inheritor probes;
+ * *switchboard_end is the end the test's responder drives.  Both are
+ * returned as bare descriptors.
  */
 static int
 create_channel_pair(int *client_end, int *switchboard_end)
 {
 	int pair[2];
 
-	if (mac_capability_channel_create(pair) == -1)
+	if (chan_pair(pair, 0, -1) == -1)
 		return (-1);
 	*client_end = pair[0];
 	*switchboard_end = pair[1];
@@ -181,7 +182,7 @@ ATF_TC_BODY(descriptor_cannot_grant_discovery, tc)
 
 	(void)tc;
 	isolate_ambient_lookup();
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(pair));
+	ATF_REQUIRE_EQ(0, chan_pair(pair, 0, -1));
 	/*
 	 * Recreate the retired route exactly: a live channel at descriptor 3 and
 	 * the variable that named it.  Neither half may grant discovery.
@@ -225,7 +226,7 @@ ATF_TC_BODY(context_holds_reference, tc)
 
 	(void)tc;
 	isolate_ambient_lookup();
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(pair));
+	ATF_REQUIRE_EQ(0, chan_pair(pair, 0, -1));
 	ATF_REQUIRE_EQ(0, service_install_ambient_lookup(pair[0]));
 	ATF_CHECK(fcntl(pair[0], F_GETFD) & FD_CLOEXEC);
 	close(pair[0]);
@@ -259,11 +260,13 @@ ATF_TC_BODY(wrong_protocol_fails_closed, tc)
 }
 
 /*
- * A switchboard that dies between the ACK and the lookup's send makes the
- * send fail; the kernel says EPIPE, and the lookup reports ECONNRESET, as
- * its receive does for the same event (service_runtime(3)).  The send
- * helper is called directly: a mock cannot order its close against the
- * client's send.
+ * A switchboard that dies before a registration's send on a mac_capability
+ * route makes the send fail; the device says EPIPE, and the lookup reports
+ * ECONNRESET, as its receive does for the same event (service_runtime(3)).
+ * The send helper is called directly: a mock cannot order its close
+ * against the client's send.  A transition pair stands in for such a route
+ * (its ends answer the device's commands); on a channel(4) route the send
+ * says ECONNRESET itself (lookup_reset_when_switchboard_exits).
  */
 ATF_TC_WITHOUT_HEAD(send_to_gone_peer_econnreset);
 ATF_TC_BODY(send_to_gone_peer_econnreset, tc)
@@ -273,7 +276,7 @@ ATF_TC_BODY(send_to_gone_peer_econnreset, tc)
 	char byte = 0;
 
 	(void)tc;
-	ATF_REQUIRE_EQ(0, create_channel_pair(&pair[0], &pair[1]));
+	ATF_REQUIRE_EQ(0, mac_capability_channel_create(pair));
 	ATF_REQUIRE_EQ(0, close(pair[1]));
 	memset(&send, 0, sizeof(send));
 	send.payload = &byte;
@@ -327,40 +330,40 @@ struct mock_switchboard {
 	pthread_t	thread;
 };
 
+/* One message, waiting for it; a request's token in *tokenp (else 0). */
 static int
 mock_recv(int fd, void *payload, uint32_t len, int *fdp, uint64_t *tokenp)
 {
-	struct mac_capability_recvmsg_args recv;
+	struct chan_msg m;
 
-	memset(&recv, 0, sizeof(recv));
-	recv.payload = payload;
-	recv.payload_len = len;
-	recv.fds = fdp;
-	recv.nfds = fdp != NULL ? 1 : 0;
-	recv.flags = MAC_CAPABILITY_RECV_F_WAIT;
-	recv._reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
-	if (ioctl(fd, MAC_CAPABILITY_RECVMSG, &recv) == -1)
+	memset(&m, 0, sizeof(m));
+	m.cm_data = payload;
+	m.cm_len = len;
+	m.cm_fds = fdp;
+	m.cm_nfds = fdp != NULL ? 1 : 0;
+	if (chan_recv(fd, &m, CHAN_WAIT, NULL) == -1)
 		return (-1);
-	if (fdp != NULL && recv.nfds == 0)
+	if (fdp != NULL && m.cm_nfds == 0)
 		*fdp = -1;
 	if (tokenp != NULL)
-		*tokenp = recv.reply_token;
-	return ((int)recv.payload_len);
+		*tokenp = (m.cm_flags & CHAN_RF_REQUEST) != 0 ? m.cm_token : 0;
+	return ((int)m.cm_len);
 }
 
+/* The reply to the request `token`, or an event (token 0). */
 static int
 mock_send(int fd, const void *payload, uint32_t len, int *fdp,
     uint64_t token)
 {
-	struct mac_capability_sendmsg_args send;
+	struct chan_msg m;
 
-	memset(&send, 0, sizeof(send));
-	send.payload = __DECONST(void *, payload);
-	send.payload_len = len;
-	send.fds = fdp;
-	send.nfds = fdp != NULL ? 1 : 0;
-	send.reply_token = token;
-	return (ioctl(fd, MAC_CAPABILITY_SENDMSG, &send));
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(void *, payload);
+	m.cm_len = len;
+	m.cm_fds = fdp;
+	m.cm_nfds = fdp != NULL ? 1 : 0;
+	m.cm_token = token;
+	return (chan_send(fd, &m, token != 0 ? CHAN_REPLY : 0, NULL));
 }
 
 static void
@@ -404,8 +407,8 @@ catch_sigusr1(int flags)
 
 /*
  * Signal the client once it sleeps in a wait of `kind` (sleep_watch.h:
- * 'S' room in a full queue, 'R' the lookup's answer); with `restarts`, wait
- * until its handler ran and the call slept again.
+ * 'S' room in a full queue, 'C' the lookup's answer, a call); with
+ * `restarts`, wait until its handler ran and the call slept again.
  */
 static void
 signal_sleeping_client(struct mock_switchboard *m, char kind, bool restarts)
@@ -471,10 +474,24 @@ mock_switchboard_thread(void *arg)
 	}
 	if (identity >= 0)
 		(void)close(identity);
-	if (m->mode == MOCK_SIGNAL_THEN_ANSWER)
-		signal_sleeping_client(m, 'R', m->restarts);
+	if (m->mode == MOCK_SIGNAL_THEN_ANSWER) {
+		signal_sleeping_client(m, 'C', m->restarts);
+		if (!m->restarts) {
+			/*
+			 * No answer: the interrupted call ends with EINTR,
+			 * and the client closes its private channel.  An
+			 * answer that reached the call before the woken
+			 * thread ran would be delivered instead (the kernel
+			 * never drops a reply that came).
+			 */
+			(void)mock_recv(private_fd, &reply, sizeof(reply),
+			    NULL, NULL);
+			(void)close(private_fd);
+			return (NULL);
+		}
+	}
 	if (m->mode == MOCK_CANCEL) {
-		sleep_watch_wait(&m->watch, 'R', m->client_tid);
+		sleep_watch_wait(&m->watch, 'C', m->client_tid);
 		(void)pthread_cancel(m->client);
 		/*
 		 * The cancelled lookup closes its private channel; closing an
@@ -495,7 +512,7 @@ mock_switchboard_thread(void *arg)
 		(void)mock_send(private_fd, &reply, sizeof(reply), NULL, token);
 		break;
 	default:
-		if (mac_capability_channel_create(session) == -1)
+		if (chan_pair(session, 0, -1) == -1)
 			break;
 		(void)mock_send(private_fd, &reply, sizeof(reply), &session[0],
 		    token);
@@ -776,18 +793,23 @@ ATF_TC_BODY(lookup_cancellation_closes_channel, tc)
 	ATF_CHECK_MSG(m.closed_seen, "the private channel stayed open");
 }
 
-/* Fill switchboard's side of the route until the kernel says EAGAIN. */
+/*
+ * Fill switchboard's side of the route until the kernel says EAGAIN: sends
+ * that never wait (O_NONBLOCK on the client's end; the registration's
+ * CHAN_WAIT send waits all the same).
+ */
 static void
 fill_route(struct mock_switchboard *m, int client)
 {
-	struct mac_capability_sendmsg_args send;
+	struct chan_msg msg;
 	char byte = 0;
 
+	ATF_REQUIRE(fcntl(client, F_SETFL, O_NONBLOCK) == 0);
 	for (;;) {
-		memset(&send, 0, sizeof(send));
-		send.payload = &byte;
-		send.payload_len = sizeof(byte);
-		if (ioctl(client, MAC_CAPABILITY_SENDMSG, &send) == -1)
+		memset(&msg, 0, sizeof(msg));
+		msg.cm_data = &byte;
+		msg.cm_len = sizeof(byte);
+		if (chan_send(client, &msg, 0, NULL) == -1)
 			break;
 		m->queued++;
 	}

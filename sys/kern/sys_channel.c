@@ -300,6 +300,19 @@ chan_deadline(const struct timespec *uts, int flags, struct file *fp,
 }
 
 /*
+ * Whether a wait bounded by sbt would end at once: then the caller fails
+ * with ETIMEDOUT without marking anyone asleep (CE_SNDWAIT, CE_RCVWAIT),
+ * so the end that later makes room or queues a message calls no wakeup()
+ * for a sleeper that never was (P0.5).
+ */
+static bool
+chan_deadline_passed(sbintime_t sbt)
+{
+
+	return (sbt != 0 && sbt <= sbinuptime());
+}
+
+/*
  * One sleep under cp_mtx (or cl_mtx) for a change on chan, bounded by the
  * absolute deadline sbt (0: none).  Signals interrupt it: ERESTART for an
  * SA_RESTART handler, which re-runs the call with the same arguments and
@@ -311,7 +324,7 @@ chan_sleep(void *chan, struct mtx *mtx, const char *wmesg, sbintime_t sbt,
 {
 	int error;
 
-	if (sbt != 0 && sbt <= sbinuptime())
+	if (chan_deadline_passed(sbt))
 		return (ETIMEDOUT);
 	SDT_PROBE2(chan, , , wait__start, id, kind);
 	error = msleep_sbt(chan, mtx, PSOCK | PCATCH, wmesg, sbt, 0,
@@ -3466,9 +3479,12 @@ chan_send_commit(struct thread *td, struct chan_end *ce,
 	nfds = km->km_nfds;
 	/*
 	 * Every record reserves its size in our own bound from the commit
-	 * (rule 8, N5).  A chan_call(2) that finds our bound full fails at
-	 * once with EAGAIN and sends nothing: only its own end's receives,
-	 * replies and cancels make that room, so it never waits for it.
+	 * (rule 8, N5).  A send that finds our bound full fails at once with
+	 * EAGAIN and sends nothing, a chan_call(2) or a CHAN_ASYNC_CALL
+	 * request alike, CHAN_WAIT or not: only its own end's receives,
+	 * replies and cancels make that room, and the sender may be the only
+	 * thread that receives, so it never waits for it.  A wait is for the
+	 * peer's room only, as on a pipe.
 	 */
 	reserve = cc != NULL ? sizeof(*cc) : 0;
 	discard = NULL;
@@ -3502,9 +3518,13 @@ chan_send_commit(struct thread *td, struct chan_end *ce,
 			FILEDESC_XUNLOCK(fdp);
 		if (gclock)
 			sx_sunlock(&chan_gc_lock);
-		if (!wait || (blocked == ce && cc->cc_td != NULL)) {
+		if (!wait || blocked == ce) {
 			mtx_unlock(&cp->cp_mtx);
 			return (EAGAIN);
+		}
+		if (chan_deadline_passed(sbt)) {
+			mtx_unlock(&cp->cp_mtx);
+			return (ETIMEDOUT);
 		}
 		blocked->ce_flags |= CE_SNDWAIT;
 		error = chan_sleep(&blocked->ce_rcv_hiwat, &cp->cp_mtx,
@@ -4033,6 +4053,11 @@ chan_recv_common(struct thread *td, struct chan_end *ce, struct chan_msg *m,
 		if (!wait) {
 			km = NULL;
 			error = EAGAIN;
+			break;
+		}
+		if (chan_deadline_passed(sbt)) {
+			km = NULL;
+			error = ETIMEDOUT;
 			break;
 		}
 		if (km == NULL) {

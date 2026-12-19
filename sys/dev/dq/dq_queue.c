@@ -1309,6 +1309,8 @@ dq_event_rele(struct dq_event_k *ev)
 	}
 	cv_destroy(&ev->ev_cv);
 	dq_data_rele(ev->ev_reply);
+	if (ev->ev_caller_pr != NULL)
+		prison_free(ev->ev_caller_pr);
 	if (ev->ev_object != NULL)
 		dq_object_rele(ev->ev_object);
 	/* The held exec of an EXEC_DECIDE (its process and vnodes). */
@@ -1368,10 +1370,12 @@ dq_reply_free(struct dq_data *reply)
  * DQ_CALLER_F_KERNEL with pid 0.  Never the file's credential, which in
  * stage 1a is the controller's, with one exception: RELEASE (C9) carries
  * the kernel caller with the file's credential ids (f_cred, set by
- * dq_caller_set_ids at the close), as deferred I/O on behalf of a file
- * does; for a descriptor the controller minted those are its own.
+ * dq_event_set_caller_ids at the close), as deferred I/O on behalf of a
+ * file does; for a descriptor the controller minted those are its own.
+ * dc_jid is the raw jail id here; the enqueue names it relative to the
+ * queue owner's jail (dq_event_caller_jail).  Returns the credential.
  */
-static void
+static struct ucred *
 dq_caller_fill(struct dq_caller *dc, struct thread *td, bool kcaller)
 {
 	struct ucred *cred;
@@ -1396,7 +1400,7 @@ dq_caller_fill(struct dq_caller *dc, struct thread *td, bool kcaller)
 		dc->dc_gid = cred->cr_rgid;
 		dc->dc_egid = cred->cr_gid;
 		dc->dc_jid = cred->cr_prison->pr_id;
-		return;
+		return (cred);
 	}
 	if (nothread || p == NULL || (p->p_flag & P_KPROC) != 0) {
 		dc->dc_flags |= DQ_CALLER_F_KERNEL;
@@ -1413,18 +1417,39 @@ dq_caller_fill(struct dq_caller *dc, struct thread *td, bool kcaller)
 	dc->dc_egid = cred->cr_gid;
 	dc->dc_jid = cred->cr_prison->pr_id;
 	dc->dc_imageid = cred->cr_imageid;
+	return (cred);
 }
 
-/* A caller's credential ids from cred (a file's f_cred). */
-void
-dq_caller_set_ids(struct dq_caller *dc, struct ucred *cred)
+/*
+ * The caller's jail, held while the event lives (none for the host, which
+ * is never freed and whose id 0 every jail sees as it is).
+ */
+static void
+dq_event_caller_jail(struct dq_event_k *ev, struct prison *pr)
 {
 
+	if (ev->ev_caller_pr != NULL)
+		prison_free(ev->ev_caller_pr);
+	ev->ev_caller_pr = NULL;
+	if (pr != &prison0) {
+		prison_hold(pr);
+		ev->ev_caller_pr = pr;
+	}
+}
+
+/* An event's caller credential ids from cred (a file's f_cred). */
+void
+dq_event_set_caller_ids(struct dq_event_k *ev, struct ucred *cred)
+{
+	struct dq_caller *dc;
+
+	dc = &ev->ev_hdr.de_caller;
 	dc->dc_uid = cred->cr_ruid;
 	dc->dc_euid = cred->cr_uid;
 	dc->dc_gid = cred->cr_rgid;
 	dc->dc_egid = cred->cr_gid;
 	dc->dc_jid = cred->cr_prison->pr_id;
+	dq_event_caller_jail(ev, cred->cr_prison);
 }
 
 /*
@@ -1455,7 +1480,8 @@ dq_event_alloc_flags(struct dq_object *o, uint32_t op, const void *body,
 		ev->ev_object = o;
 		ev->ev_hdr.de_object = o->o_id;
 	}
-	dq_caller_fill(&ev->ev_hdr.de_caller, td, kcaller);
+	dq_event_caller_jail(ev,
+	    dq_caller_fill(&ev->ev_hdr.de_caller, td, kcaller)->cr_prison);
 	ev->ev_requester = ev->ev_hdr.de_caller.dc_imageid != 0 ?
 	    ev->ev_hdr.de_caller.dc_imageid :
 	    ((uint64_t)1 << 63) | (uint64_t)ev->ev_hdr.de_caller.dc_pid;
@@ -1501,6 +1527,16 @@ dq_event_enqueue_locked(struct dq_queue *q, struct dq_event_k *ev)
 	uint32_t op;
 
 	DQ_LOCK_ASSERT(q);
+	/*
+	 * The caller's jail as the owner's jail sees it, as ps(1) shows it
+	 * there (FreeBSD's convention, and dxe_jid's): its own id for the
+	 * owner's jail or one beneath it, 0 for any other.  q_owner_pr follows
+	 * the owner's jail_attach (dq_resolve.c).
+	 */
+	if (ev->ev_caller_pr != NULL)
+		ev->ev_hdr.de_caller.dc_jid = ev->ev_caller_pr == q->q_owner_pr ||
+		    prison_ischild(q->q_owner_pr, ev->ev_caller_pr) ?
+		    (uint32_t)ev->ev_caller_pr->pr_id : 0;
 	ev->ev_hdr.de_seq = ++q->q_seq;
 	if (q->q_count >= q->q_depth) {
 		op = ev->ev_hdr.de_op;

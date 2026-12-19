@@ -429,7 +429,6 @@ const char *svc_boot_id(char *buf, size_t len);
 /* Session attribution is owned by issued authority, not discovery routes. */
 
 /* capsule_client.c — channel protocol client to capsule */
-int	mac_cap_recv_wait(int fd, struct mac_capability_recvmsg_args *ra);
 int	capsule_drop_unexpected(int channel_fd);
 int	capsule_mint_system(int channel_fd, uint32_t gates);
 int	capsule_mint_system_scoped(int channel_fd, uint32_t gates,

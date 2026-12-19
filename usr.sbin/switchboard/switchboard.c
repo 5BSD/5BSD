@@ -490,8 +490,8 @@ main(int argc, char *argv[])
 
 	/*
 	 * Non-blocking so that a send to a full Capsule queue fails instead of
-	 * blocking the event loop.  Replies are waited for on the channel
-	 * (mac_cap_recv_wait()), which does not depend on the descriptor mode.
+	 * blocking the event loop.  Replies are waited for in chan_call(2) or
+	 * with CHAN_WAIT, neither of which depends on the descriptor mode.
 	 */
 	(void)fcntl(sd.capsule_channel_fd, F_SETFL, O_NONBLOCK);
 

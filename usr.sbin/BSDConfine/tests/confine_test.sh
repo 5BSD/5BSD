@@ -1,0 +1,1382 @@
+#
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+#
+# confine(1) and BSDConfine(8), slice CF2a (confine-and-learning-mode.md
+# rev 3.3, section 10 "CF2a").  Every case needs the plane on: confine
+# reaches BSDConfine through SwitchBoard, which starts it on demand.  Each
+# case makes the staging root /var/db/confine a file system of its own
+# (a ZFS dataset on a ZFS root, an md(4) UFS otherwise) and removes it,
+# with every session, in its cleanup.
+#
+
+HELPER=$(atf_get_srcdir)/confine_helper
+STAGING=/var/db/confine
+CONF=/etc/confine.ucl
+TUSER=tests
+
+# --- setup -----------------------------------------------------------------
+
+need_plane()
+{
+	local out
+
+	# The plane is on when this process has a discovery context.
+	$HELPER origin | grep -q '^present=1$' ||
+	    atf_skip "DEFERRED_PLANEON_TIER: no discovery context: confine reaches BSDConfine through SwitchBoard"
+	out=$(confine list 2>&1) ||
+	    atf_fail "confine list: $out; BSDConfine: $(grep BSDConfine /var/log/capability.log 2>/dev/null | tail -3 | tr '\n' ' ')"
+}
+
+# "staging_up suid" leaves it set-user-ID capable (a refusal case).
+staging_up()
+{
+	local root pool md setuid=off opt=nosuid
+	[ "$1" = suid ] && { setuid=on; opt=rw; }
+	root=$(df -T / | awk 'NR == 2 { print $2 }')
+	if [ "$root" = zfs ]; then
+		pool=$(df / | awk 'NR == 2 { print $1 }' | cut -d/ -f1)
+		zfs create -o mountpoint=$STAGING -o setuid=$setuid $pool/cf2a_staging ||
+		    atf_fail "zfs create"
+		echo "zfs $pool/cf2a_staging" > staging.kind
+	else
+		md=$(mdconfig -a -t swap -s 2g) || atf_fail "mdconfig"
+		newfs -U /dev/$md > /dev/null || atf_fail "newfs"
+		mount -o $opt /dev/$md $STAGING || atf_fail "mount staging"
+		echo "md $md" > staging.kind
+	fi
+	chmod 700 $STAGING
+}
+
+# Restart the daemon (its unit protects it from signals): SwitchBoard
+# stops it, which ends its controllers, and once the unit's cleanup is
+# done (SwitchBoard logs "service L: stopped" then) starts it again.
+# switchboardctl restart refuses the start while the cleanup is pending.
+kill_daemon()
+{
+	local u=org.5bsd.confine/bsdconfine off
+	off=$(stat -f %z /var/log/daemon.log)
+	switchboardctl stop $u > /dev/null || atf_fail "switchboardctl stop $u"
+	$HELPER waitlog /var/log/daemon.log $off 1 "service $u: stopped" \
+	    > /dev/null
+	switchboardctl start $u > /dev/null || atf_fail "switchboardctl start $u"
+}
+
+set_conf()
+{
+	[ -e $CONF.cf2a-saved ] || { [ -e $CONF ] && cp -p $CONF $CONF.cf2a-saved || : > $CONF.cf2a-none; }
+	# BSDConfine reads it for every request.
+	printf '%s\n' "$@" > $CONF
+}
+
+common_cleanup()
+{
+	local s kind arg
+	for s in $(confine list 2>/dev/null | awk '$3 == "running" { print $1 }'); do
+		confine stop $s 2>/dev/null
+	done
+	for s in $(confine list 2>/dev/null | awk '{ print $1 }'); do
+		confine reject $s 2>/dev/null
+	done
+	if [ -e $CONF.cf2a-saved ]; then
+		mv $CONF.cf2a-saved $CONF
+	elif [ -e $CONF.cf2a-none ]; then
+		rm -f $CONF $CONF.cf2a-none
+	fi
+	# Whatever a failed case left under the staging root.
+	mount -p | awk -v s=$STAGING '$2 ~ "^" s "/" { print length($2), $2 }' |
+	    sort -rn | while read _ m; do umount -f $m; done
+	if [ -e staging.kind ]; then
+		read kind arg < staging.kind
+		case $kind in
+		zfs)	zfs destroy -r -f $arg ;;
+		md)	umount -f $STAGING; mdconfig -d -u $arg ;;
+		esac
+	fi
+	return 0
+}
+
+# Mounts under the staging root (each session's R, its dataset).
+staging_mounts()
+{
+	mount -p | awk -v s=$STAGING '$2 ~ "^" s "/"' | wc -l | tr -d ' '
+}
+
+sid_of()	# the session id confine printed on $1 (its stderr)
+{
+	sed -n 's/^confine: session \([0-9a-f]\{32\}\)$/\1/p' "$1" | head -1
+}
+
+# Read lines from descriptor $1 until one matches $2 (grep -E); fail at
+# EOF.  The line is left in LINE.
+expect_line()
+{
+	while read -r LINE <&$1; do
+		LINE=$(printf "%s" "$LINE" | tr -d '\r')
+		# Every line read shows in the case's stderr (a timeout's too).
+		printf "read: %s\n" "$LINE" >&2
+		printf "%s\n" "$LINE" | grep -Eq "$2" && return 0
+	done
+	atf_fail "end of output before \"$2\""
+}
+
+# Start a held session: its stdin is the FIFO in.$1, held open by fd 6+$1
+# (7 for the first session, 8 for the second);
+# its stdout the FIFO out.$1, read on fd 5; its stderr a FIFO whose first
+# line is the session id, the rest copied to err.$1.  Sets SID and CPID.
+held_session()
+{
+	local n=$1; shift
+	mkfifo in.$n out.$n errf.$n
+	# The FIFOs other sessions hold stay out of this one.
+	confine -- "$@" < in.$n > out.$n 2> errf.$n 5<&- 6<&- 7>&- 8>&- &
+	CPID=$!
+	eval "exec $((6 + n))> in.$n"
+	exec 5< out.$n
+	exec 6< errf.$n
+	expect_line 6 "^confine: session [0-9a-f]{32}$"
+	SID=${LINE#confine: session }
+	cat <&6 > err.$n 5<&- 7>&- 8>&- &
+	exec 6<&-
+}
+
+# The controller's mirror pause point (BSDConfine, test kernels only:
+# options DQ_TEST_OPEN, debug.dq.unverified_open): with the FIFOs
+# $PAUSE/<sid>.at and .go made, the session's controller stops between
+# its walk of a host mount's root and its mount, writes the mount's name
+# to .at, and goes on at a byte on .go.
+PAUSE=/var/run/confine-test
+need_test_kernel()
+{
+	sysctl -n debug.dq.unverified_open > /dev/null 2>&1 ||
+	    atf_skip "DEFERRED_TEST_KERNEL_TIER: the mirror pause point needs a test kernel"
+}
+pause_arm()	# sid
+{
+	mkdir -p $PAUSE
+	mkfifo $PAUSE/$1.at $PAUSE/$1.go
+}
+pause_wait()	# sid: until that session's controller stops; disarms
+{
+	read PAUSED < $PAUSE/$1.at
+	rm -f $PAUSE/$1.at
+}
+pause_go()	# sid
+{
+	echo go > $PAUSE/$1.go
+	rm -f $PAUSE/$1.go
+}
+
+# --- cases -----------------------------------------------------------------
+
+atf_test_case root_session cleanup
+root_session_head()
+{
+	atf_set "descr" "A root session runs the command and returns its status"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+root_session_body()
+{
+	need_plane
+	staging_up
+	atf_check -o inline:"0\n" confine -q -- id -u
+	atf_check -s exit:7 confine -q -- sh -c 'exit 7'
+	atf_check -s exit:137 confine -q -- sh -c 'kill -9 $$'
+	atf_check -s exit:127 -e match:"No such file" confine -q -- /nonexistent/cmd
+	atf_check -o inline:"$(hostname)\n" confine -q -- hostname
+	atf_check -s exit:125 -e match:"directory" confine -q -- true < /
+	# The session's processes are gone with it; only datasets remain.
+	atf_check -o inline:"0\n" -x "jls name | grep -c '^confine_' || true"
+}
+root_session_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case stdio_bytes cleanup
+stdio_bytes_head()
+{
+	atf_set "descr" "Passed descriptors are used as they are (H7)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+stdio_bytes_body()
+{
+	need_plane
+	staging_up
+	dd if=/dev/random of=in bs=1m count=1 status=none
+	cat in | confine -q -- cat > out.pipe || atf_fail "piped stdin"
+	atf_check cmp in out.pipe
+	confine -q -- cat < in > out.file || atf_fail "file stdin"
+	atf_check cmp in out.file
+}
+stdio_bytes_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case staging_refused cleanup
+staging_refused_head()
+{
+	atf_set "descr" "A staging root that is not its own file system is refused (Q12)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+staging_refused_body()
+{
+	need_plane
+	mount -p | awk -v s=$STAGING '$2 == s' | grep -q . &&
+	    atf_skip "the guest mounts $STAGING already"
+	atf_check -s exit:125 -e match:"not a file system of its own" \
+	    confine -q -- true
+}
+staging_refused_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case refused_callers cleanup
+refused_callers_head()
+{
+	atf_set "descr" "Jailed, no-new-privs and capability-mode callers are refused (5.2.1, CF0-20)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+refused_callers_body()
+{
+	need_plane
+	staging_up
+	atf_check -s exit:125 -e match:"no-new-privs" \
+	    $HELPER nnp confine -q -- true
+	atf_check -o match:"open errno=1 reason=a jailed caller is refused" \
+	    $HELPER jailed
+	atf_check -o match:"open errno=1 reason=a caller in capability mode is refused" \
+	    $HELPER capmode
+}
+refused_callers_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case forged_origin cleanup
+forged_origin_head()
+{
+	atf_set "descr" "An origin token another process exported ends the session, exit 125 (R2-L5)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+forged_origin_body()
+{
+	need_plane
+	staging_up
+	atf_check -o match:"open errno=0" \
+	    -o match:"how=1 reason=origin token does not belong to the caller" \
+	    $HELPER forged
+}
+forged_origin_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case nonroot_admission cleanup
+nonroot_admission_head()
+{
+	atf_set "descr" "Non-root sessions wait for max_sessions_uid (R2-M4)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+nonroot_admission_body()
+{
+	need_plane
+	staging_up
+	set_conf ""
+	atf_check -s exit:125 \
+	    -e match:"non-root sessions are not enabled; set max_sessions_uid in /etc/confine.ucl" \
+	    su -m $TUSER -c "confine -q -- true"
+	set_conf "max_sessions_uid = 1;"
+	atf_check -o inline:"$(id -u $TUSER)\n" \
+	    su -m $TUSER -c "confine -q -- id -u"
+}
+nonroot_admission_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case credential_order cleanup
+credential_order_head()
+{
+	atf_set "descr" "A non-root session has the caller's ids, groups, class, login, limits and label (R2-M1, TA2)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+credential_order_body()
+{
+	local probe
+	need_plane
+	staging_up
+	set_conf "max_sessions_uid = 1;"
+	cat > /tmp/cf2a_probe.sh <<'EOF'
+id -u; id -G; id -p | grep -E "^(uid|groups|class)"; logname
+getpmac 2>/dev/null || true
+echo --limits--
+limits | sed 1d
+EOF
+	chmod 755 /tmp/cf2a_probe.sh
+	# The ids, login and label as the caller has them (su -m keeps the
+	# caller's limits, not the class's); the limits the login class sets
+	# over them (limits -C), what a session applies (step 7).
+	su -m $TUSER -c "sh /tmp/cf2a_probe.sh" | sed '/^--limits--$/q' > host.out 2>&1
+	limits -C "$(pw usershow $TUSER | cut -d: -f5 | sed 's/^$/default/')" \
+	    sh -c "limits | sed 1d" >> host.out
+	su -m $TUSER -c "confine -q -- sh /tmp/cf2a_probe.sh" > session.out 2>&1 ||
+	    atf_fail "session: $(cat session.out | tr "\n" " ")"
+	atf_check -o file:host.out cat session.out
+}
+credential_order_cleanup()
+{
+	rm -f /tmp/cf2a_probe.sh
+	common_cleanup
+}
+
+atf_test_case class_priority cleanup
+class_priority_head()
+{
+	atf_set "descr" "A login class with priority=-5 gives the session nice -5 (U4, CF0-28)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+class_priority_body()
+{
+	need_plane
+	staging_up
+	set_conf "max_sessions_uid = 1;"
+	cp -p /etc/login.conf login.conf.saved
+	pw usershow $TUSER | cut -d: -f5 > class.saved
+	printf 'cf2aprio:\\\n\t:priority=-5:\\\n\t:tc=default:\n' >> /etc/login.conf
+	cap_mkdb /etc/login.conf
+	pw usermod $TUSER -L cf2aprio
+	printf 'ps -o nice= -p $$ | tr -d " "\n' > /tmp/cf2a_nice.sh
+	chmod 755 /tmp/cf2a_nice.sh
+	atf_check -o inline:"-5\n" su -m $TUSER -c "confine -q -- sh /tmp/cf2a_nice.sh"
+}
+class_priority_cleanup()
+{
+	[ -e class.saved ] && pw usermod $TUSER -L "$(cat class.saved)"
+	rm -f /tmp/cf2a_nice.sh
+	if [ -e login.conf.saved ]; then
+		cp -p login.conf.saved /etc/login.conf
+		cap_mkdb /etc/login.conf
+	fi
+	common_cleanup
+}
+
+atf_test_case discovery_cleared cleanup
+discovery_cleared_head()
+{
+	atf_set "descr" "Gate CF0-12: the session has no discovery route; its origin is the caller"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+discovery_cleared_body()
+{
+	local pid
+	need_plane
+	staging_up
+	$HELPER origin > control.out
+	grep -q '^present=1$' control.out ||
+	    atf_skip "DEFERRED_PLANEON_TIER: no discovery context: $(cat control.out)"
+	if grep -q 'errno=2$' control.out; then
+		atf_fail "control: service_open has no route with the context: $(cat control.out | tr "\n" " ")"
+	fi
+	sh -c 'echo $$ > caller.pid; exec confine -q -- '"$HELPER"' origin' \
+	    > session.out || atf_fail "session: $(cat session.out | tr "\n" " ")"
+	pid=$(cat caller.pid)
+	atf_check -o match:"^present=0$" -o match:"^service_open=-1 errno=2$" \
+	    -o match:"^responsible_pid=$pid$" cat session.out
+}
+discovery_cleared_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case session_shm cleanup
+session_shm_head()
+{
+	atf_set "descr" "CF0-13 path=R: the session cannot open a host POSIX shm object"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+session_shm_body()
+{
+	need_plane
+	staging_up
+	posixshmcontrol create -m 600 /cf2a_shm || atf_fail "host shm"
+	atf_check -o match:"^shm_open errno=0$" $HELPER shm /cf2a_shm
+	atf_check -o match:"^shm_open errno=2$" -o match:"^mq_open errno=2$" \
+	    confine -q -- $HELPER shm /cf2a_shm
+}
+session_shm_cleanup()
+{
+	posixshmcontrol rm /cf2a_shm 2>/dev/null
+	common_cleanup
+}
+
+atf_test_case session_dev cleanup
+session_dev_head()
+{
+	atf_set "descr" "The session devfs shows devfsrules_confine's nodes only, also those made later (R2-L7, R3-M2, TA8, R5-M5)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+session_dev_body()
+{
+	local md
+	need_plane
+	staging_up
+	# The host makes a device while the session runs (TA8: a node made
+	# after the session's devfs is mounted is hidden too).
+	held_session 1 sh -c 'echo started; read md; ls /dev; echo ---;
+	    ls -A /proc; echo ---; test -e /proc/1 && echo proc1;
+	    test -e /dev/fd/5 && echo fd5; cat /dev/$md 2>&1; echo end'
+	expect_line 5 "^started$"
+	md=$(mdconfig -a -t swap -s 1m) || atf_fail "mdconfig"
+	echo $md >&7
+	exec 7>&-
+	cat <&5 > dev.out
+	exec 5<&-
+	wait $CPID || atf_fail "session: $(cat err.1 | tr "\n" " ")"
+	mdconfig -d -u $md
+	sed -n '1,/^---$/p' dev.out | grep -v '^---$' | sort > names
+	for n in $(cat names); do
+		case $n in
+		null|zero|random|urandom|crypto|fd|stdin|stdout|stderr|ptmx|pts) ;;
+		*) atf_fail "/dev in the session lists $n" ;;
+		esac
+	done
+	grep -qx null names || atf_fail "no /dev/null in the session"
+	grep -qx "$md" names && atf_fail "the host's new $md is listed"
+	grep -q "/dev/$md: No such file or directory" dev.out ||
+	    atf_fail "open(/dev/$md) is not ENOENT: $(cat dev.out | tr "\n" " ")"
+	# /proc: the host's empty directory, nothing beneath (rev 3.3).
+	atf_check -o inline:"" -x "sed -n '/^---\$/,/^---\$/p' dev.out | grep -v '^---\$' || true"
+	atf_check -s exit:1 grep -qx proc1 dev.out
+	if [ "$(df -T /dev/fd | awk 'NR == 2 { print $2 }')" = fdescfs ]; then
+		atf_check -o inline:"$(head -1 /etc/motd)\n" \
+		    confine -q -- sh -c 'exec 5< /etc/motd; head -1 /dev/fd/5'
+	else
+		atf_check -s exit:1 grep -qx fd5 dev.out
+		atf_check -o inline:"0 1 2\n" -x \
+		    "confine -q -- ls /dev/fd | tr '\n' ' ' | sed 's/ \$//'; echo"
+	fi
+}
+session_dev_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case lazy_mirror cleanup
+lazy_mirror_head()
+{
+	atf_set "descr" "A host mount made after the session started is mirrored on first use and its mirror goes at its unmount (D18, 5.3.1)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+lazy_mirror_body()
+{
+	local md r off
+	need_plane
+	staging_up
+	mkdir -p /mnt/cf2a_x /mnt/cf2a_untouched
+	held_session 1 sh -c 'read a; cat /mnt/cf2a_x/hello; read b; cat /mnt/cf2a_x/hello; echo done'
+	r=$STAGING/$SID/root
+	md=$(mdconfig -a -t swap -s 16m)
+	newfs /dev/$md > /dev/null
+	mount /dev/$md /mnt/cf2a_x
+	echo hello > /mnt/cf2a_x/hello
+	echo a >&7
+	expect_line 5 "^hello$"
+	mount -p | awk -v m=$r/mnt/cf2a_x '$2 == m' | grep -q . ||
+	    atf_fail "no mirror of /mnt/cf2a_x at $r/mnt/cf2a_x"
+	# R10: while the session holds its mirror, a host forced unmount is
+	# EBUSY by default; with vfs.recursive_forced_unmount the kernel
+	# unmounts the mirror too, and the controller's EVFILT_FS event drops
+	# its record of it.
+	atf_check -s not-exit:0 -e match:"busy" umount -f /mnt/cf2a_x
+	sysctl -n vfs.recursive_forced_unmount > rfu.saved
+	sysctl vfs.recursive_forced_unmount=1 > /dev/null
+	off=$(stat -f %z /var/log/capability.log)
+	umount -f /mnt/cf2a_x || atf_fail "recursive forced unmount"
+	$HELPER waitgone $r/mnt/cf2a_x
+	# The controller's EVFILT_FS event drops the mirror and has the
+	# overlay ask for that device again (review 1, M3).
+	$HELPER waitlog /var/log/capability.log $off 1 \
+	    "host mount /mnt/cf2a_x or its mirror is gone" > /dev/null
+	# A new host mount there is mirrored afresh on first use.
+	mount /dev/$md /mnt/cf2a_x
+	echo b >&7
+	expect_line 5 "^hello$"
+	expect_line 5 "^done$"
+	umount /mnt/cf2a_x
+	exec 7>&-
+	wait $CPID || atf_fail "session: $(cat err.1 | tr "\n" " ")"
+	mdconfig -d -u $md
+}
+lazy_mirror_cleanup()
+{
+	[ -e rfu.saved ] && sysctl vfs.recursive_forced_unmount=$(cat rfu.saved) > /dev/null
+	umount -f /mnt/cf2a_x 2>/dev/null
+	rmdir /mnt/cf2a_x /mnt/cf2a_untouched 2>/dev/null
+	common_cleanup
+}
+
+atf_test_case mount_count cleanup
+mount_count_head()
+{
+	atf_set "descr" "CF0-25: each running session holds at most M' + H + P + 3 (+1 on ZFS) mounts; none after it ends but its dataset"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+mount_count_body()
+{
+	local m0 m1 m2 p z bound sid1 sid2
+	need_plane
+	staging_up
+	m0=$(staging_mounts)
+	p=0
+	[ "$(df -T /dev/fd | awk 'NR == 2 { print $2 }')" = fdescfs ] && p=1
+	z=0
+	grep -q '^zfs' staging.kind && z=1
+	# A session that touched nothing: M' = 1 (R), H = 0.
+	bound=$((1 + 0 + p + 3 + z))
+	held_session 1 sh -c 'read x'
+	sid1=$SID
+	m1=$(staging_mounts)
+	[ $((m1 - m0)) -le $bound ] ||
+	    atf_fail "one session holds $((m1 - m0)) mounts, bound $bound"
+	held_session 2 sh -c 'read x'
+	sid2=$SID
+	m2=$(staging_mounts)
+	[ $((m2 - m1)) -le $bound ] ||
+	    atf_fail "the second session holds $((m2 - m1)) mounts, bound $bound"
+	# Neither session's mounts lie under the other's R.
+	mount -p | awk -v r=$STAGING/$sid1/root '$2 ~ "^" r' | grep $sid2 &&
+	    atf_fail "a mount of $sid2 under $sid1's R"
+	# A host mount neither session touched has no mirror.
+	mount -p | grep -q "/root/mnt/cf2a_untouched" && atf_fail "untouched mount mirrored"
+	exec 7>&- 8>&-
+	wait
+	[ $(staging_mounts) -le $((m0 + 2 * z)) ] ||
+	    atf_fail "ended sessions left $(( $(staging_mounts) - m0 )) mounts"
+}
+mount_count_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case killed_controller cleanup
+killed_controller_head()
+{
+	atf_set "descr" "A killed controller takes its jails and mounts with it; the session is aborted (5.12)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+killed_controller_body()
+{
+	local cpid st
+	need_plane
+	staging_up
+	held_session 1 sh -c 'read x'
+	cpid=$($HELPER ctlpid $SID) || atf_fail "no controller for $SID"
+	jls name | grep -q "^confine_$SID\$" || atf_fail "no session jail"
+	kill -9 $cpid
+	wait $CPID; st=$?
+	[ $st -eq 125 ] || atf_fail "confine exited $st"
+	atf_check -o match:"$SID 0 aborted" confine list
+	jls name | grep -q "^confine_$SID" && atf_fail "a jail is left"
+	mount -p | grep -q "$STAGING/$SID/root" && atf_fail "a mount is left"
+	# Reject right after the abort (review 4, L6).
+	atf_check confine reject $SID
+	[ -e $STAGING/$SID ] && atf_fail "$STAGING/$SID is left"
+	return 0
+}
+killed_controller_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case stop_hung cleanup
+stop_hung_head()
+{
+	atf_set "descr" "confine stop ends a session whose controller is stopped (R5-M6)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+stop_hung_body()
+{
+	local cpid st
+	need_plane
+	staging_up
+	held_session 1 sh -c 'read x; cat /etc/motd'
+	cpid=$($HELPER ctlpid $SID) || atf_fail "no controller for $SID"
+	# A hang, by a test hook: the controller answers nothing more.
+	kill -STOP $cpid
+	echo x >&7
+	atf_check confine stop $SID
+	wait $CPID; st=$?
+	[ $st -eq 125 ] || atf_fail "confine exited $st"
+	grep -q "aborted" err.1 || atf_fail "not reported aborted: $(cat err.1 | tr "\n" " ")"
+	atf_check -o match:"$SID 0 aborted" confine list
+	jls name | grep -q "^confine_$SID" && atf_fail "a jail is left"
+	mount -p | grep -q "$STAGING/$SID/root" && atf_fail "a mount is left"
+	atf_check confine reject $SID
+	[ -e $STAGING/$SID ] && atf_fail "$STAGING/$SID is left"
+	return 0
+}
+stop_hung_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case daemon_restart cleanup
+daemon_restart_head()
+{
+	atf_set "descr" "A daemon exit aborts its sessions; the next daemon leaves no mount (5.12)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+daemon_restart_body()
+{
+	local st
+	need_plane
+	staging_up
+	held_session 1 sh -c 'read x'
+	kill_daemon
+	wait $CPID; st=$?
+	[ $st -eq 125 ] || atf_fail "confine exited $st"
+	# The next request starts a new daemon, which marks it aborted.
+	atf_check -o match:"$SID 0 aborted" confine list
+	jls name | grep -q "^confine_$SID" && atf_fail "a jail is left"
+	mount -p | grep -q "$STAGING/$SID/root" && atf_fail "a mount is left"
+	return 0
+}
+daemon_restart_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case terminal cleanup
+terminal_head()
+{
+	atf_set "descr" "With a terminal the session has a pty with the caller's size (D20, U5)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+terminal_body()
+{
+	need_plane
+	staging_up
+	$HELPER pty confine -q -- sh -c 'tty; stty size; test -c /dev/tty && echo ttyok' \
+	    < /dev/null > pty.out
+	atf_check -o match:"^/dev/pts/[0-9]+" -o match:"^33 101" \
+	    -o match:"^ttyok" -o match:"^EXIT 0$" tr -d '\r' < pty.out
+}
+terminal_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case stop_prompt cleanup
+stop_prompt_head()
+{
+	atf_set "descr" "With ECHOCTL on, the second ^C asks to stop a hung session; N then two more ask again; y stops it (R6-1)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+stop_prompt_body()
+{
+	local sid cpid
+	need_plane
+	staging_up
+	mkfifo kin kout
+	$HELPER pty confine -- sh -c 'stty echoctl; echo ready; read x; cat /etc/motd' \
+	    < kin > kout &
+	exec 8> kin
+	exec 9< kout
+	# The id, then the session's "ready".
+	expect_line 9 "^confine: session "
+	sid=${LINE#confine: session }
+	expect_line 9 "^ready"
+	cpid=$($HELPER ctlpid $sid) || atf_fail "no controller"
+	kill -STOP $cpid
+	echo go >&8
+	printf '^C\n^C\n' >&8
+	expect_line 9 "stop the session"
+	printf 'N\n^C\n^C\n' >&8
+	expect_line 9 "stop the session"
+	printf 'y\n' >&8
+	exec 8>&-
+	expect_line 9 "^EXIT"
+	[ "$LINE" = "EXIT 125" ] || atf_fail "$LINE"
+	wait
+	atf_check -o match:"$sid 0 aborted" confine list
+}
+stop_prompt_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case stop_prompt_piped cleanup
+stop_prompt_piped_head()
+{
+	atf_set "descr" "With stdin a pipe, two ^C at the user's terminal (SIGINT to confine) ask to stop (R6-1)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+stop_prompt_piped_body()
+{
+	local sid cpid
+	need_plane
+	staging_up
+	mkfifo kin kout
+	# stdin a character device that is not a terminal: confine execs in
+	# place of the shell, so ^C at the terminal signals confine alone.
+	$HELPER pty sh -c 'exec confine -- sh -c "echo ready; cat /dev/tty" < /dev/zero' \
+	    < kin > kout &
+	exec 8> kin
+	exec 9< kout
+	expect_line 9 "^confine: session "
+	sid=${LINE#confine: session }
+	expect_line 9 "^ready"
+	cpid=$($HELPER ctlpid $sid) || atf_fail "no controller"
+	kill -STOP $cpid
+	printf '^C\n' >&8
+	printf '^C\n' >&8
+	expect_line 9 "stop the session"
+	printf 'y\n' >&8
+	exec 8>&-
+	expect_line 9 "^EXIT"
+	wait
+	atf_check -o match:"$sid 0 aborted" confine list
+}
+stop_prompt_piped_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case sender_binding cleanup
+sender_binding_head()
+{
+	atf_set "descr" "The request's token must be its sender as the kernel stamped it: another process's token, and a token naming the sender's own next (set-user-ID) exec, are refused (review 1, H1)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+sender_binding_body()
+{
+	local p off n hpid
+	need_plane
+	staging_up
+	set_conf "max_sessions_uid = 9;"
+	atf_check -o match:"open errno=1 reason=the request's audit token is not its sender's" \
+	    $HELPER notsender
+	# H1: a non-root caller sends an Open whose token names its own next
+	# exec, of a set-user-ID root copy of the helper, and execs it.  The
+	# daemon is held, by another Open, in its per-request read of
+	# confine.ucl (a FIFO: libucl refuses it once let go) until that exec
+	# has happened, so the racing Open is read after it.  The next exec
+	# generation is predicted from a probe's; a fork or exec elsewhere in
+	# between makes the token name no process, and the attempt is made
+	# again.
+	cp $HELPER /var/tmp/cf2a_suid
+	chown root:wheel /var/tmp/cf2a_suid
+	chmod 4755 /var/tmp/cf2a_suid
+	confine list | sort > list.before
+	mount -p | awk -v m="$(df /var/tmp | awk 'NR == 2 { print $6 }')" \
+	    '$2 == m' | grep -q nosuid &&
+	    atf_skip "/var/tmp is on a nosuid file system in this guest"
+	n=0
+	while :; do
+		n=$((n + 1))
+		cp -p $CONF $CONF.real
+		mkfifo $CONF.fifo
+		ln -f $CONF.fifo $CONF
+		off=$(stat -f %z /var/log/capability.log)
+		mkfifo hold.$n race.in.$n race.out.$n
+		$HELPER hold > hold.$n 2>&1 &
+		hpid=$!
+		exec 5< hold.$n
+		expect_line 5 "^held$"
+		su -m $TUSER -c "exec $HELPER suidrace /var/tmp/cf2a_suid" \
+		    < race.in.$n > race.out.$n 2>&1 &
+		exec 4> race.in.$n
+		exec 3< race.out.$n
+		expect_line 3 "^execd pid=[0-9]+ euid=0$"
+		p=${LINE#execd pid=}; p=${p% euid=0}
+		# Still held: the holding Open has no answer yet.
+		ps -p $hpid > /dev/null || atf_fail "the daemon was not held"
+		# Later requests read the file; the held one gets the FIFO's
+		# end (opened read-write, so this never blocks).
+		mv $CONF.real $CONF
+		exec 9<> $CONF.fifo
+		cat $CONF >&9
+		exec 9>&-
+		rm -f $CONF.fifo
+		expect_line 5 "^answer "
+		# The racing Open's verdict: a refusal naming the pid, or a
+		# root session.
+		$HELPER waitlog /var/log/capability.log $off 1 \
+		    "refused pid $p:" " for uid 0: /usr/bin/true" > verdict
+		exec 3<&- 4>&- 5<&-
+		wait
+		grep -q " for uid 0: /usr/bin/true" verdict &&
+		    atf_fail "admitted as root: $(cat verdict | tr "\n" " ")"
+		grep -q "refused pid $p: the request's audit token is not its sender's" verdict &&
+		    break
+		grep -q "refused pid $p: the request's audit token names no live process" verdict ||
+		    atf_fail "unexpected verdict: $(cat verdict | tr "\n" " ")"
+		echo "attempt $n: another fork or exec came between" >&2
+	done
+	confine list | sort | comm -13 list.before - > list.new
+	awk '$2 == 0' list.new | grep -q . &&
+	    atf_fail "a root session: $(awk '$2 == 0' list.new | head -1)"
+	return 0
+}
+sender_binding_cleanup()
+{
+	# The file back first, then a daemon still waiting in its read of
+	# the FIFO gets one too.
+	[ -e $CONF.real ] && mv $CONF.real $CONF
+	if [ -p $CONF.fifo ]; then
+		exec 9<> $CONF.fifo
+		echo "max_sessions_uid = 9;" >&9
+		exec 9>&-
+	fi
+	rm -f $CONF.fifo
+	rm -f /var/tmp/cf2a_suid
+	common_cleanup
+}
+
+atf_test_case cli_hangup cleanup
+cli_hangup_head()
+{
+	atf_set "descr" "A terminated confine restores its terminal and its session is hung up (5.12, review 1, M1)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+cli_hangup_body()
+{
+	local sid cli
+	need_plane
+	staging_up
+	mkfifo kin kout
+	$HELPER pty confine -- sh -c 'echo ready; read x' < kin > kout &
+	exec 8> kin
+	exec 9< kout
+	expect_line 9 "^CHILD [0-9]+$"
+	cli=${LINE#CHILD }
+	expect_line 9 "^confine: session "
+	sid=${LINE#confine: session }
+	expect_line 9 "^ready"
+	[ "$(ps -o comm= -p $cli)" = confine ] || atf_fail "$cli is not confine"
+	kill -TERM $cli
+	expect_line 9 "^EXIT"
+	[ "$LINE" = "EXIT 143" ] || atf_fail "$LINE"
+	expect_line 9 "^ICANON"
+	[ "$LINE" = "ICANON 1" ] || atf_fail "the terminal stays raw: $LINE"
+	exec 8>&- 9<&-
+	wait
+	# The session's shell got SIGHUP: wait(2) status 1.
+	atf_check -o match:"^how=0 status=1 reason=" $HELPER wait $sid
+}
+cli_hangup_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case ownership cleanup
+ownership_head()
+{
+	atf_set "descr" "Another uid gets ENOENT from Wait, Signal, Stop and Reject on a session it does not own, and list hides it (5.2.1)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+ownership_body()
+{
+	need_plane
+	staging_up
+	set_conf "max_sessions_uid = 1;"
+	held_session 1 sh -c 'read x; exit 0'
+	# Signal first: it answers at once either way (review 2, L8).
+	atf_check -o inline:"signal errno=2\n" \
+	    su -m $TUSER -c "$HELPER signal $SID 15"
+	atf_check -s exit:1 -e match:"stop $SID: No such file or directory" \
+	    su -m $TUSER -c "confine stop $SID"
+	atf_check -s exit:1 -e match:"reject $SID: No such file or directory" \
+	    su -m $TUSER -c "confine reject $SID"
+	atf_check -o not-match:"$SID" su -m $TUSER -c "confine list"
+	atf_check -o inline:"wait errno=2\n" su -m $TUSER -c "$HELPER wait $SID"
+	atf_check -o match:"^$SID 0 running" confine list
+	exec 7>&-
+	wait $CPID || atf_fail "session: $(cat err.1 | tr "\n" " ")"
+	# Ended: still not the other uid's.
+	atf_check -s exit:1 -e match:"reject $SID: No such file or directory" \
+	    su -m $TUSER -c "confine reject $SID"
+	atf_check -o match:"^$SID 0 ended" confine list
+}
+ownership_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case session_bounds cleanup
+session_bounds_head()
+{
+	atf_set "descr" "max_sessions_uid and max_sessions count running sessions (5.2.1)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+session_bounds_body()
+{
+	need_plane
+	staging_up
+	set_conf "max_sessions_uid = 1;" "max_sessions = 2;"
+	mkfifo u.in u.out
+	su -m $TUSER -c "exec confine -q -- sh -c 'echo up; read x'" \
+	    < u.in > u.out 2>&1 &
+	exec 4> u.in
+	exec 3< u.out
+	expect_line 3 "^up$"
+	atf_check -s exit:125 -e match:"max_sessions_uid sessions running" \
+	    su -m $TUSER -c "confine -q -- true"
+	held_session 1 sh -c 'read x'
+	atf_check -s exit:125 -e match:"max_sessions sessions are" \
+	    confine -q -- true
+	exec 4>&- 3<&- 7>&-
+	wait
+	# The bounds count running sessions only.
+	atf_check -o inline:"$(id -u $TUSER)\n" \
+	    su -m $TUSER -c "confine -q -- id -u"
+}
+session_bounds_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case allow_lists cleanup
+allow_lists_head()
+{
+	atf_set "descr" "allow_users and allow_groups admit only the users and groups they name (5.2.1)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+allow_lists_body()
+{
+	need_plane
+	staging_up
+	set_conf "max_sessions_uid = 1;" "allow_users = [\"nobody\"];"
+	atf_check -s exit:125 -e match:"is not in allow_users or allow_groups" \
+	    su -m $TUSER -c "confine -q -- true"
+	set_conf "max_sessions_uid = 1;" "allow_groups = [\"wheel\"];"
+	id -Gn $TUSER | tr ' ' '\n' | grep -qx wheel &&
+	    atf_fail "$TUSER is in wheel"
+	atf_check -s exit:125 -e match:"is not in allow_users or allow_groups" \
+	    su -m $TUSER -c "confine -q -- true"
+	set_conf "max_sessions_uid = 1;" "allow_users = [\"$TUSER\"];"
+	atf_check -o inline:"$(id -u $TUSER)\n" \
+	    su -m $TUSER -c "confine -q -- id -u"
+	set_conf "max_sessions_uid = 1;" \
+	    "allow_groups = [\"$(id -gn $TUSER)\"];"
+	atf_check -o inline:"$(id -u $TUSER)\n" \
+	    su -m $TUSER -c "confine -q -- id -u"
+}
+allow_lists_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case staging_suid_refused cleanup
+staging_suid_refused_head()
+{
+	atf_set "descr" "A staging root of its own that is not mounted nosuid is refused (Q12)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+staging_suid_refused_body()
+{
+	need_plane
+	staging_up suid
+	atf_check -s exit:125 -e match:"is not mounted nosuid" \
+	    confine -q -- true
+}
+staging_suid_refused_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case reject_deep cleanup
+reject_deep_head()
+{
+	atf_set "descr" "confine reject removes a staging tree deeper than the daemon's descriptor limit (review 1, M6)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+reject_deep_body()
+{
+	local sid
+	need_plane
+	staging_up
+	confine -- true 2> err.out || atf_fail "session: $(cat err.out | tr "\n" " ")"
+	sid=$(sid_of err.out)
+	[ -n "$sid" ] || atf_fail "no session id: $(cat err.out | tr "\n" " ")"
+	# What a session's index can hold, made directly on the staging
+	# file system (upper is the session dataset on ZFS): deeper than the
+	# daemon's nofile.
+	$HELPER deeptree $STAGING/$sid/meta 5000
+	atf_check confine reject $sid
+	[ -e $STAGING/$sid ] && atf_fail "$STAGING/$sid is left"
+	atf_check -o not-match:"$sid" confine list
+}
+reject_deep_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case mirror_stale_name cleanup
+mirror_stale_name_head()
+{
+	atf_set "descr" "A host mount whose recorded name went stale (a renamed parent, a symlink in its place) is never mirrored through that name (review 1, M2)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+mirror_stale_name_body()
+{
+	local md
+	need_plane
+	staging_up
+	mkdir -p /mnt/cf2a_m/a/mp
+	md=$(mdconfig -a -t swap -s 16m) || atf_fail "mdconfig"
+	echo $md > m2.md
+	newfs /dev/$md > /dev/null
+	mount /dev/$md /mnt/cf2a_m/a/mp || atf_fail "mount"
+	echo hello > /mnt/cf2a_m/a/mp/file
+	# A user who owns the parent renames it and puts a link in its
+	# place: the mount's recorded name now leads through the link (here
+	# relative, back to the renamed directory), so a walk of the stale
+	# name that follows links finds the device, and a mount point walked
+	# the same way is wherever the link says.  (An absolute link makes
+	# the source and the mount point the same vnode, which nullfs refuses
+	# with EDEADLK.)  A mirror is placed only where the recorded name
+	# leads without a link: here, nowhere.
+	mv /mnt/cf2a_m/a /mnt/cf2a_m/b
+	ln -s b /mnt/cf2a_m/a
+	mount -p | awk -v s=$STAGING '$3 == "nullfs" && index($2, s "/") != 1' |
+	    sort > nullfs.before
+	mount -p | awk '$2 == "/mnt/cf2a_m/a/mp"' | grep -q . ||
+	    atf_fail "the premise: the mount's name is not stale"
+	held_session 1 sh -c 'cat /mnt/cf2a_m/b/mp/file; echo checked; read x'
+	expect_line 5 "^checked$"
+	# No nullfs appeared outside the staging root.
+	mount -p | awk -v s=$STAGING '$3 == "nullfs" && index($2, s "/") != 1' |
+	    sort > nullfs.during
+	comm -13 nullfs.before nullfs.during > landed
+	[ -s landed ] && atf_fail "a mirror landed on the host: $(cat landed | tr "\n" " ")"
+	mount -p | awk -v r=$STAGING/$SID/root '$3 == "nullfs" && index($2, r "/mnt/cf2a_m/") == 1' > linked
+	[ -s linked ] && atf_fail "a mirror placed through a link: $(cat linked | tr "\n" " ")"
+	exec 7>&-
+	wait $CPID
+	return 0
+}
+mirror_stale_name_cleanup()
+{
+	[ -e nullfs.before ] && mount -p |
+	    awk -v s=$STAGING '$3 == "nullfs" && index($2, s "/") != 1' |
+	    sort | comm -13 nullfs.before - | while read _ m _; do
+		umount -f $m
+	done
+	[ -e m2.md ] && { umount -f /dev/$(cat m2.md); mdconfig -d -u $(cat m2.md); }
+	rm -rf /mnt/cf2a_m
+	common_cleanup
+}
+
+atf_test_case unmount_decoy cleanup
+unmount_decoy_head()
+{
+	atf_set "descr" "A mirror's unmount never follows a host user's link to another host mount (review 2, H1)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+unmount_decoy_body()
+{
+	local md
+	need_plane
+	staging_up
+	# The decoy: a host mount a user must not be able to have unmounted.
+	mkdir -p /var/tmp/cf2a_victim /mnt/cf2a_u/d/cf2a_victim
+	mount -t tmpfs tmpfs /var/tmp/cf2a_victim || atf_fail "decoy mount"
+	echo decoy > decoy.mounted
+	md=$(mdconfig -a -t swap -s 16m) || atf_fail "mdconfig"
+	echo $md > m.md
+	newfs /dev/$md > /dev/null
+	mount /dev/$md /mnt/cf2a_u/d/cf2a_victim || atf_fail "mount"
+	echo hello > /mnt/cf2a_u/d/cf2a_victim/f
+	held_session 1 sh -c 'cat /mnt/cf2a_u/d/cf2a_victim/f; echo checked; read x; exit 0'
+	expect_line 5 "^hello$"
+	expect_line 5 "^checked$"
+	# The user renames the directory above their mount and links its old
+	# name to /var/tmp: the mirror's recorded name now leads, through
+	# the link, to the decoy.
+	mv /mnt/cf2a_u/d /mnt/cf2a_u/d2
+	ln -s /var/tmp /mnt/cf2a_u/d
+	exec 7>&-
+	wait $CPID || atf_fail "session: $(cat err.1 | tr "\n" " ")"
+	mount -p | awk '$2 == "/var/tmp/cf2a_victim"' | grep -q . ||
+	    atf_fail "the session's end unmounted the host's /var/tmp/cf2a_victim"
+	mount -p | awk -v s=$STAGING '$2 ~ "^" s "/[0-9a-f]+/root/"' > left
+	[ -s left ] && atf_fail "mounts left under R: $(cat left | tr "\n" " ")"
+	return 0
+}
+unmount_decoy_cleanup()
+{
+	[ -e decoy.mounted ] && umount -f /var/tmp/cf2a_victim
+	[ -e m.md ] && { umount -f /dev/$(cat m.md); mdconfig -d -u $(cat m.md); }
+	rm -rf /mnt/cf2a_u
+	rmdir /var/tmp/cf2a_victim 2>/dev/null
+	common_cleanup
+}
+
+atf_test_case mirror_two_sessions cleanup
+mirror_two_sessions_head()
+{
+	atf_set "descr" "A session paused between its mount table snapshots takes its own new mirror, not another session's (review 2, M2)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+mirror_two_sessions_body()
+{
+	local md n sid1 sid2 r c
+	need_plane
+	need_test_kernel
+	staging_up
+	mkdir -p /mnt/cf2a_t
+	for n in 1 2; do
+		mkfifo in.$n errf.$n
+		confine -- sh -c 'read a; cat /mnt/cf2a_t/f; echo done; read b' \
+		    < in.$n > o.$n 2> errf.$n 7>&- 8>&- &
+		eval "exec $((6 + n))> in.$n"
+		exec 3< errf.$n
+		expect_line 3 "^confine: session [0-9a-f]{32}$"
+		eval "sid$n=\${LINE#confine: session }"
+		cat <&3 > e.$n 7>&- 8>&- &
+		exec 3<&-
+	done
+	md=$(mdconfig -a -t swap -s 16m) || atf_fail "mdconfig"
+	echo $md > m.md
+	newfs /dev/$md > /dev/null
+	mount /dev/$md /mnt/cf2a_t || atf_fail "mount"
+	echo hello > /mnt/cf2a_t/f
+	# Session 1 stops after reading the mount table, before its mount;
+	# session 2 mounts its own mirror meanwhile; then session 1 goes on
+	# and must take its own new mirror, not session 2's.
+	pause_arm $sid1
+	echo go >&7
+	pause_wait $sid1
+	echo go >&8
+	$HELPER waitlog o.2 0 1 done > /dev/null
+	pause_go $sid1
+	$HELPER waitlog o.1 0 1 done > /dev/null
+	for n in 1 2; do
+		grep -qx hello o.$n ||
+		    atf_fail "session $n did not read the file: $(cat o.$n e.$n | tr "\n" " ")"
+	done
+	for sid in $sid1 $sid2; do
+		r=$STAGING/$sid/root/mnt/cf2a_t
+		c=$(mount -p | awk -v r=$r '$2 == r' | wc -l | tr -d ' ')
+		[ "$c" = 1 ] || atf_fail "session $sid has $c mirrors of /mnt/cf2a_t: $(mount -p | grep cf2a_t)"
+	done
+	exec 7>&- 8>&-
+	wait
+	umount /mnt/cf2a_t
+	return 0
+}
+mirror_two_sessions_cleanup()
+{
+	rm -rf $PAUSE
+	[ -e m.md ] && { umount -f /dev/$(cat m.md); mdconfig -d -u $(cat m.md); }
+	rmdir /mnt/cf2a_t 2>/dev/null
+	common_cleanup
+}
+
+atf_test_case mirror_root_landing cleanup
+mirror_root_landing_head()
+{
+	atf_set "descr" "A mirror whose name resolves to R's root is refused and the session's root stays R (review 3, H1)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+mirror_root_landing_body()
+{
+	local md st
+	need_plane
+	need_test_kernel
+	staging_up
+	mkdir -p /mnt/cf2a_h/d/x /mnt/cf2a_h/t
+	md=$(mdconfig -a -t swap -s 16m) || atf_fail "mdconfig"
+	echo $md > m.md
+	newfs /dev/$md > /dev/null
+	mount /dev/$md /mnt/cf2a_h/d/x || atf_fail "mount"
+	echo hello > /mnt/cf2a_h/d/x/f
+	held_session 1 sh -c 'read a; cat /mnt/cf2a_h/d/x/f; echo after;
+	    if test -x /bin/sh; then echo rootok; else echo rootgone; fi'
+	pause_arm $SID
+	echo go >&7
+	pause_wait $SID
+	[ "$PAUSED" = /mnt/cf2a_h/d/x ] || atf_fail "paused at $PAUSED"
+	# Between the walk and the mount, the name is made to resolve, in
+	# the mounter's chroot, to "/": R's own root.
+	mv /mnt/cf2a_h/d /mnt/cf2a_h/d.x
+	ln -s / /mnt/cf2a_h/t/x
+	ln -s /mnt/cf2a_h/t /mnt/cf2a_h/d
+	pause_go $SID
+	expect_line 5 "^after$"
+	expect_line 5 "^root"
+	[ "$LINE" = rootok ] || atf_fail "the session's root moved: $LINE"
+	exec 7>&-
+	wait $CPID; st=$?
+	[ $st -eq 0 ] || atf_fail "session exited $st: $(cat err.1 | tr "\n" " ")"
+	mount -p | awk -v r=$STAGING/$SID/root '$2 == r' > atR
+	[ "$(wc -l < atR | tr -d ' ')" -le 1 ] ||
+	    atf_fail "a second mount at R: $(cat atR | tr "\n" " ")"
+	return 0
+}
+mirror_root_landing_cleanup()
+{
+	rm -rf $PAUSE
+	[ -e m.md ] && { umount -f /dev/$(cat m.md); mdconfig -d -u $(cat m.md); }
+	rm -rf /mnt/cf2a_h
+	common_cleanup
+}
+
+atf_test_case mirror_misplaced_ends cleanup
+mirror_misplaced_ends_head()
+{
+	atf_set "descr" "A mirror that lands elsewhere in R, through a link swapped in after the walk, is undone and ends the session (review 2, M1; review 3, H1)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+mirror_misplaced_ends_body()
+{
+	local md st
+	need_plane
+	need_test_kernel
+	staging_up
+	mkdir -p /mnt/cf2a_l/d/x /mnt/cf2a_l/e/x
+	md=$(mdconfig -a -t swap -s 16m) || atf_fail "mdconfig"
+	echo $md > m.md
+	newfs /dev/$md > /dev/null
+	mount /dev/$md /mnt/cf2a_l/d/x || atf_fail "mount"
+	echo hello > /mnt/cf2a_l/d/x/f
+	held_session 1 sh -c 'read a; cat /mnt/cf2a_l/d/x/f; echo after'
+	pause_arm $SID
+	echo go >&7
+	pause_wait $SID
+	# A relative link: in the mounter's chroot the name now leads to
+	# another directory inside R.
+	mv /mnt/cf2a_l/d /mnt/cf2a_l/d.x
+	ln -s e /mnt/cf2a_l/d
+	pause_go $SID
+	exec 7>&-
+	wait $CPID; st=$?
+	[ $st -eq 125 ] ||
+	    atf_fail "the session went on after a misplaced mirror (exit $st): $(cat err.1 | tr "\n" " ")"
+	mount -p | awk -v s=$STAGING '$2 ~ "^" s "/[0-9a-f]+/root"' > left
+	[ -s left ] && atf_fail "mounts left under R: $(cat left | tr "\n" " ")"
+	return 0
+}
+mirror_misplaced_ends_cleanup()
+{
+	rm -rf $PAUSE
+	[ -e m.md ] && { umount -f /dev/$(cat m.md); mdconfig -d -u $(cat m.md); }
+	rm -rf /mnt/cf2a_l
+	common_cleanup
+}
+
+atf_test_case mirror_stale_later_mount cleanup
+mirror_stale_later_mount_head()
+{
+	atf_set "descr" "The mount a walk of a name meets is mirrored, not a later mount whose recorded name went stale (review 4, L2)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+mirror_stale_later_mount_body()
+{
+	local v s
+	need_plane
+	staging_up
+	mkdir -p /mnt/cf2a_s/a/b
+	v=$(mdconfig -a -t swap -s 16m) || atf_fail "mdconfig"
+	s=$(mdconfig -a -t swap -s 16m) || atf_fail "mdconfig"
+	echo "$v $s" > m.mds
+	newfs /dev/$v > /dev/null
+	newfs /dev/$s > /dev/null
+	# V at /mnt/cf2a_s/a/b; S mounted later at a new /mnt/cf2a_s/a/b;
+	# then the directories are swapped back: V is visible at the name,
+	# and S, mounted after it, has the same recorded name, now stale.
+	mount /dev/$v /mnt/cf2a_s/a/b || atf_fail "mount V"
+	echo visible > /mnt/cf2a_s/a/b/f
+	mv /mnt/cf2a_s/a /mnt/cf2a_s/a2
+	mkdir -p /mnt/cf2a_s/a/b
+	mount /dev/$s /mnt/cf2a_s/a/b || atf_fail "mount S"
+	echo stale > /mnt/cf2a_s/a/b/f
+	mv /mnt/cf2a_s/a /mnt/cf2a_s/a3
+	mv /mnt/cf2a_s/a2 /mnt/cf2a_s/a
+	[ "$(cat /mnt/cf2a_s/a/b/f)" = visible ] || atf_fail "the premise"
+	atf_check -o inline:"visible\n" confine -q -- cat /mnt/cf2a_s/a/b/f
+}
+mirror_stale_later_mount_cleanup()
+{
+	local m
+	if [ -e m.mds ]; then
+		for m in $(cat m.mds); do
+			umount -f /dev/$m 2>/dev/null
+			mdconfig -d -u $m
+		done
+	fi
+	rm -rf /mnt/cf2a_s
+	common_cleanup
+}
+
+atf_init_test_cases()
+{
+	atf_add_test_case root_session
+	atf_add_test_case sender_binding
+	atf_add_test_case cli_hangup
+	atf_add_test_case ownership
+	atf_add_test_case session_bounds
+	atf_add_test_case allow_lists
+	atf_add_test_case staging_suid_refused
+	atf_add_test_case reject_deep
+	atf_add_test_case mirror_stale_name
+	atf_add_test_case unmount_decoy
+	atf_add_test_case mirror_two_sessions
+	atf_add_test_case mirror_root_landing
+	atf_add_test_case mirror_misplaced_ends
+	atf_add_test_case mirror_stale_later_mount
+	atf_add_test_case stdio_bytes
+	atf_add_test_case staging_refused
+	atf_add_test_case refused_callers
+	atf_add_test_case forged_origin
+	atf_add_test_case nonroot_admission
+	atf_add_test_case credential_order
+	atf_add_test_case class_priority
+	atf_add_test_case discovery_cleared
+	atf_add_test_case session_shm
+	atf_add_test_case session_dev
+	atf_add_test_case lazy_mirror
+	atf_add_test_case mount_count
+	atf_add_test_case killed_controller
+	atf_add_test_case stop_hung
+	atf_add_test_case daemon_restart
+	atf_add_test_case terminal
+	atf_add_test_case stop_prompt
+	atf_add_test_case stop_prompt_piped
+}

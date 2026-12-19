@@ -10,6 +10,7 @@
 
 #include <sys/types.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/envfd.h>
 #include <sys/cryptodesc.h>
 #include <sys/param.h>
@@ -259,6 +260,24 @@ service_socket_name_valid(const char *name)
 }
 
 /*
+ * A channel end: a channel(4) end (chan_ctl(2) CHAN_CTL_INFO says
+ * CHAN_END), or a mac_capability "channel" instance (GETINFO names the
+ * service).
+ */
+static bool
+service_channel_descriptor_valid(int fd)
+{
+	struct capability_info info;
+	struct chan_info ci;
+
+	if (chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0)
+		return (ci.ci_kind == CHAN_END);
+	memset(&info, 0, sizeof(info));
+	return (capability_get_info(fd, &info) == 0 &&
+	    strcmp(info.name, "channel") == 0);
+}
+
+/*
  * Validate a delivered socket-activation descriptor.  Unlike a capability
  * descriptor it carries no capability_info, so it is checked structurally: it
  * must be a socket whose type is SOCK_STREAM (and then listening, per
@@ -466,10 +485,8 @@ parse_service_bootstrap(void)
 	    !cap_rights_contains(&expected_rights, &actual_rights))
 		goto invalid_descriptor;
 
-	memset(&info, 0, sizeof(info));
 	if (fcntl(bootstrap->channel_fd, F_GETFD) == -1 ||
-	    capability_get_info(bootstrap->channel_fd, &info) == -1 ||
-	    strcmp(info.name, "channel") != 0)
+	    !service_channel_descriptor_valid(bootstrap->channel_fd))
 		goto invalid_descriptor;
 	if ((bootstrap->flags & SERVICE_BOOTSTRAP_F_CAPPROTECT) != 0) {
 		memset(&info, 0, sizeof(info));

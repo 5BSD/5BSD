@@ -21,14 +21,19 @@ struct service_context;
 int	service_private_control_fd(struct service_context *);
 
 /*
- * Channel waits shared by the ambient registration and the ambient lookup
+ * Channel helpers shared by the ambient registration and the ambient lookup
  * (service_ambient.c).  No time limit: see service_runtime(3) on EINTR.
+ * service_fd_native(): a channel(4) end of its own (the native calls), not
+ * a mac_capability(4) instance or transition end.  service_channel_send_wait():
+ * a send on a mac_capability(4) channel.  service_wait_call(): chan_call(2)
+ * as a cancellation point.
  */
 struct mac_capability_sendmsg_args;
-struct mac_capability_recvmsg_args;
+struct chan_msg;
+__hidden bool	service_fd_native(int fd);
 __hidden int	service_channel_send_wait(int fd,
 		    struct mac_capability_sendmsg_args *send);
-__hidden int	service_channel_recv_wait(int fd,
-		    struct mac_capability_recvmsg_args *recv);
+__hidden int	service_wait_call(int fd, struct chan_msg *request,
+		    struct chan_msg *reply);
 
 #endif

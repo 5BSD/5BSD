@@ -185,6 +185,9 @@ struct ifnet {
 	struct debugnet_methods *if_debugnet_methods;
 	struct epoch_context	if_epoch_ctx;
 
+	/* 5BSD: interface descriptors (if_desc.c), under ifdesc_mtx. */
+	LIST_HEAD(, ifnetdesc) if_descs;
+
 	/*
 	 * Spare fields to be added before branching a stable branch, so
 	 * that structure can be enhanced without changing the kernel

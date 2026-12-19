@@ -304,7 +304,9 @@ labels such a run `stack-tier=yes`; `STACK_TIER=1` requires it, so a run that
 asks for the stack tier and misses a condition fails (`STACK_TIER_FAIL`)
 instead of counting every stack case as deferred.  It passes `stack_tier=1` to the suites so a
 missing issuer fails instead of skipping, and fails the run when stack
-suites ran and no test issuer was created.  The harness checks the kernel's
+suites (switchboard, capsule, libservice) ran and no test issuer was
+created; a stack-tier run of other suites alone (`sys/dq`) creates none
+and can still be clean (`required=no` on its `STACK_TIER:` line).  The harness checks the kernel's
 TEST MODE line for each stack it starts, prints the issuer's identity, and
 fails a case whose stack leaves a test issuer alive.
 `sys/mac_capability/authority_test_issuer_anchor_test` anchors the boot, so

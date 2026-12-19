@@ -15,7 +15,9 @@ ATF_TESTS_C+=	ifdesc_dtrace_test
 # A held socket keeps its removed VNET and loaned interface alive.
 ATF_TESTS_C+=	vnet_lifetime_test
 ATF_TESTS_C+=	jail_socket_test
+# ID1 (section 6.2): interface descriptors, ifnet_open(2) and ifnet_derive(2).
+ATF_TESTS_C+=	ifdesc_id1_test
 
-LIBADD+=	jail
+LIBADD+=	jail util
 
 .include <bsd.test.mk>

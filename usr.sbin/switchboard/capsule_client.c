@@ -5,12 +5,14 @@
  *
  * Capsule channel protocol client.
  *
- * Sends requests to capsule over the inherited mac_capability channel
- * and receives replies with attached file descriptors.  Each request
- * uses a unique reply_token for correlation.
+ * Sends requests to capsule over the inherited channel(4) end and receives
+ * replies with attached file descriptors: chan_call(2) for an RPC, whose
+ * reply the kernel matches to it, and CHAN_ASYNC_CALL requests whose
+ * replies are queued for the batched release.
  */
 
 #include <sys/param.h>
+#include <sys/channel.h>
 
 #include <dev/mac_capability/mac_capability_ioctl.h>
 #include <dev/mac_capability/mac_capability_isolation_proto.h>
@@ -25,68 +27,52 @@
 #include "switchboard.h"
 #include "trace_pressure.h"
 
-static volatile uint64_t next_reply_token = 1;
 
 
 /*
  * Receive buffers for one Capsule-channel message.  SwitchBoard's event loop
  * is the only caller, so one set suffices.  A message is always received
- * whole, whatever its shape: the kernel refuses a message that does not fit
- * the caller's buffers with EMSGSIZE and leaves it at the head of the queue,
- * so receiving into the expected reply shape would wedge the channel on the
- * first stale or malformed reply.
+ * whole, whatever its shape, so that a malformed one is consumed rather
+ * than left at the head of the queue (chan_recv(2) keeps a message that
+ * does not fit, EMSGSIZE).
  */
-static char capsule_rx_payload[MAC_CAPABILITY_MAX_MSG];
-static int capsule_rx_fds[MAC_CAPABILITY_MAX_FDS];
+static char capsule_rx_payload[CHAN_MAX_MSG];
+static int capsule_rx_fds[CHAN_MAX_FDS];
 
 static void
-capsule_rx_init(struct mac_capability_recvmsg_args *ra)
+capsule_rx_init(struct chan_msg *m)
 {
 
-	memset(ra, 0, sizeof(*ra));
-	ra->payload = capsule_rx_payload;
-	ra->payload_len = sizeof(capsule_rx_payload);
-	ra->fds = capsule_rx_fds;
-	ra->nfds = nitems(capsule_rx_fds);
+	memset(m, 0, sizeof(*m));
+	m->cm_data = capsule_rx_payload;
+	m->cm_len = sizeof(capsule_rx_payload);
+	m->cm_fds = capsule_rx_fds;
+	m->cm_nfds = nitems(capsule_rx_fds);
 }
 
 static void
-capsule_rx_close_fds(const struct mac_capability_recvmsg_args *ra)
+capsule_rx_close_fds(const struct chan_msg *m)
 {
 	uint32_t i;
 
-	for (i = 0; i < ra->nfds; i++)
+	for (i = 0; i < m->cm_nfds; i++)
 		if (capsule_rx_fds[i] >= 0)
 			close(capsule_rx_fds[i]);
 }
 
 /*
- * Receive the next message on a capability channel, sleeping until one is
- * queued.  Channels are kqueue-only: poll(2) answers POLLNVAL (b08ea010c98),
- * so a poll(2) readiness wait never sleeps.  The wait is the receive itself:
- * MAC_CAPABILITY_RECV_F_WAIT sleeps on the channel until a message is queued
- * or the channel is revoked, on a blocking or a non-blocking descriptor
- * alike.  There is no deadline: the peer's death revokes the channel and
- * fails the receive with ECONNRESET.  A closed channel answers an empty
- * message, reported as ECONNRESET too.  A signal whose handler does not
- * restart system calls interrupts the wait (EINTR); it is resumed.
+ * Receive the next message on the Capsule channel, sleeping until one is
+ * queued (CHAN_WAIT, on the non-blocking descriptor), with no deadline:
+ * Capsule's death ends the wait with ECONNRESET.  A signal whose handler
+ * does not restart system calls interrupts the wait (EINTR); it is resumed.
  */
-int
-mac_cap_recv_wait(int fd, struct mac_capability_recvmsg_args *ra)
+static int
+capsule_recv_wait(int fd, struct chan_msg *m)
 {
 
-	for (;;) {
-		ra->flags = MAC_CAPABILITY_RECV_F_WAIT;
-		ra->_reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
-		if (ioctl(fd, MAC_CAPABILITY_RECVMSG, ra) == 0)
-			break;
+	while (chan_recv(fd, m, CHAN_WAIT, NULL) == -1)
 		if (errno != EINTR)
 			return (-1);
-	}
-	if (ra->payload_len == 0 && ra->nfds == 0 && ra->reply_token == 0) {
-		errno = ECONNRESET;
-		return (-1);
-	}
 	return (0);
 }
 
@@ -95,6 +81,17 @@ mac_cap_recv_wait(int fd, struct mac_capability_recvmsg_args *ra)
  * On success, fills reply_fds[0..max_reply_fds-1] with received fds and returns
  * the status from capsule (0 = success, errno on failure).  Returns -1 on
  * communication error (sets errno).
+ *
+ * One chan_call(2) sends the request and sleeps for its reply, with no
+ * deadline: Capsule's death ends the call with ECONNRESET.  The descriptor is
+ * non-blocking, so a full Capsule queue fails the send with EAGAIN (nothing
+ * sent) instead of blocking the event loop; the wait for the reply is a
+ * sleep whatever the descriptor mode.  The kernel hands the reply
+ * matching the request to this call, never to the queue, and discards any
+ * other reply (closing its descriptors), so a stale or doubled reply can
+ * neither wedge the channel nor answer the wrong request.  A call
+ * interrupted by a signal is resumed with the same request: it is not sent
+ * again.
  */
 #ifndef WITH_DTRACE
 #define capsule_rpc_fds_impl capsule_rpc_fds
@@ -104,58 +101,37 @@ capsule_rpc_fds_impl(int channel_fd, const void *req, uint32_t reqlen,
     const int *send_fds, uint32_t send_nfds,
     int *reply_fds, int max_reply_fds, int *nfds_out)
 {
-	struct mac_capability_sendmsg_args sa;
-	struct mac_capability_recvmsg_args ra;
 	struct capsule_reply rpl;
-	uint64_t token;
-	unsigned stale;
+	struct chan_msg rq, rp;
 	int i, saved;
 
-	token = __atomic_fetch_add(&next_reply_token, 1,
-	    __ATOMIC_RELAXED);
-
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = req;
-	sa.payload_len = reqlen;
-	sa.fds = send_fds;
-	sa.nfds = send_nfds;
-	sa.reply_token = token;
-
-	if (ioctl(channel_fd, MAC_CAPABILITY_SENDMSG, &sa) == -1) {
-		syslog(LOG_WARNING, "capsule_rpc: sendmsg: %m");
-		return (-1);
-	}
+	memset(&rq, 0, sizeof(rq));
+	rq.cm_data = __DECONST(void *, req);
+	rq.cm_len = reqlen;
+	rq.cm_fds = __DECONST(int *, send_fds);
+	rq.cm_nfds = send_nfds;
 
 	/* Initialize to -1 so caller can detect unfilled slots. */
 	for (i = 0; i < max_reply_fds; i++)
 		reply_fds[i] = -1;
 
-	/*
-	 * Wait for the reply on the channel itself; Capsule's death ends the
-	 * wait (ECONNRESET).  A reply with another token is stale: it is
-	 * dropped, its descriptors closed, and the wait goes on: each one
-	 * costs one blocking receive, and giving up early would drop the real
-	 * reply when it comes (leaking whatever Capsule granted with it).
-	 */
-	for (stale = 1;; stale++) {
-		capsule_rx_init(&ra);
-		if (mac_cap_recv_wait(channel_fd, &ra) == -1) {
-			saved = errno;
-			if (saved == ECONNRESET)
-				syslog(LOG_ERR, "capsule_rpc: channel closed");
-			else
-				syslog(LOG_WARNING, "capsule_rpc: recvmsg: %m");
-			errno = saved;
-			return (-1);
+	capsule_rx_init(&rp);
+	while (chan_call(channel_fd, &rq, &rp, 0, NULL) == -1) {
+		saved = errno;
+		if (saved == EINTR && (rq.cm_flags & CHAN_RF_REQUEST) != 0) {
+			capsule_rx_init(&rp);
+			continue;
 		}
-		if (ra.reply_token == token)
-			break;
-		SWITCHBOARD_TRACE_CAPSULE_STALE_REPLY(stale);
-		syslog(LOG_WARNING, "capsule_rpc: dropping stale reply "
-		    "(got %ju, expected %ju, %u fds)",
-		    (uintmax_t)ra.reply_token, (uintmax_t)token,
-		    (unsigned)ra.nfds);
-		capsule_rx_close_fds(&ra);
+		if (saved == ECONNRESET)
+			syslog(LOG_ERR, "capsule_rpc: channel closed");
+		else
+			syslog(LOG_WARNING, "capsule_rpc: chan_call: %m");
+		/* A reply that could not be delivered is not left parked. */
+		if ((rq.cm_flags & CHAN_RF_REQUEST) != 0)
+			(void)chan_ctl(channel_fd, CHAN_CTL_CANCEL,
+			    &rq.cm_token);
+		errno = saved;
+		return (-1);
 	}
 
 	/*
@@ -163,22 +139,23 @@ capsule_rpc_fds_impl(int channel_fd, const void *req, uint32_t reqlen,
 	 * operations must return the requested number of fds; errors and
 	 * status-only operations must return none.
 	 */
-	if (ra.payload_len == sizeof(rpl))
+	if (rp.cm_len == sizeof(rpl))
 		memcpy(&rpl, capsule_rx_payload, sizeof(rpl));
-	if (ra.payload_len != sizeof(rpl) ||
-	    ra.nfds != (uint32_t)(rpl.status == 0 ? max_reply_fds : 0)) {
-		SWITCHBOARD_TRACE_CAPSULE_MALFORMED_REPLY(ra.payload_len, ra.nfds);
-		syslog(LOG_ERR, "capsule_rpc: malformed reply (%u bytes, %u fds)",
-		    (unsigned)ra.payload_len, (unsigned)ra.nfds);
-		capsule_rx_close_fds(&ra);
+	if (rp.cm_len != sizeof(rpl) ||
+	    rp.cm_nfds != (uint32_t)(rpl.status == 0 ? max_reply_fds : 0)) {
+		SWITCHBOARD_TRACE_CAPSULE_MALFORMED_REPLY(rp.cm_len,
+		    rp.cm_nfds);
+		syslog(LOG_ERR, "capsule_rpc: malformed reply (%zu bytes, %u fds)",
+		    rp.cm_len, (unsigned)rp.cm_nfds);
+		capsule_rx_close_fds(&rp);
 		errno = EPROTO;
 		return (-1);
 	}
-	for (i = 0; i < (int)ra.nfds; i++)
+	for (i = 0; i < (int)rp.cm_nfds; i++)
 		reply_fds[i] = capsule_rx_fds[i];
 
 	if (nfds_out != NULL)
-		*nfds_out = (int)ra.nfds;
+		*nfds_out = (int)rp.cm_nfds;
 
 	return (rpl.status);
 }
@@ -448,97 +425,89 @@ capsule_set_ambient_lookup(int channel_fd, int lookup_fd)
 #define	CAPSULE_RELEASE_KINDS	1
 
 /*
- * Send a release message without waiting for the reply.
- * Returns a token that can be drained later, or 0 on send failure.
+ * Send a release message without waiting for the reply (CHAN_ASYNC_CALL: the
+ * reply is queued with the token the kernel assigned).  A full Capsule
+ * queue is EAGAIN, as for any send on the non-blocking descriptor.  Returns
+ * the token, for capsule_release_drain(), or 0 on send failure.
  */
 static uint64_t
 capsule_release_send(int channel_fd, const void *req, uint32_t reqlen)
 {
-	struct mac_capability_sendmsg_args sa;
-	uint64_t token;
+	struct chan_msg m;
 
-	token = __atomic_fetch_add(&next_reply_token, 1,
-	    __ATOMIC_RELAXED);
-
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = req;
-	sa.payload_len = reqlen;
-	sa.reply_token = token;
-
-	if (ioctl(channel_fd, MAC_CAPABILITY_SENDMSG, &sa) == -1) {
-		syslog(LOG_WARNING, "capsule_release_send: sendmsg: %m");
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(void *, req);
+	m.cm_len = reqlen;
+	if (chan_send(channel_fd, &m, CHAN_ASYNC_CALL, NULL) == -1) {
+		syslog(LOG_WARNING, "capsule_release_send: chan_send: %m");
 		return (0);
 	}
-	return (token);
+	return (m.cm_token);
 }
 
 /*
  * Wait for the replies to the release requests sent with tokens[0..n-1].
- * A reply whose token is not one of them is stale and dropped.  Returns the
- * number of replies received.
+ * The kernel queues only replies to this end's requests; a message that is
+ * not one of them is dropped.  Returns the number of replies received.
  */
 static int
 capsule_release_drain(int channel_fd, uint64_t *tokens, unsigned n)
 {
-	struct mac_capability_recvmsg_args ra;
+	struct chan_msg m;
 	unsigned drained, i;
 
 	for (drained = 0; drained < n;) {
-		capsule_rx_init(&ra);
-		if (mac_cap_recv_wait(channel_fd, &ra) == -1) {
+		capsule_rx_init(&m);
+		if (capsule_recv_wait(channel_fd, &m) == -1) {
 			syslog(LOG_WARNING,
-			    "capsule_release_drain: recvmsg: %m");
+			    "capsule_release_drain: chan_recv: %m");
 			break;
 		}
-		capsule_rx_close_fds(&ra);
-		for (i = 0; i < n; i++) {
-			if (tokens[i] != 0 && tokens[i] == ra.reply_token) {
+		capsule_rx_close_fds(&m);
+		for (i = 0; i < n && (m.cm_flags & CHAN_RF_REPLY) != 0; i++) {
+			if (tokens[i] != 0 && tokens[i] == m.cm_token) {
 				tokens[i] = 0;
 				drained++;
 				break;
 			}
 		}
-		if (i == n)
+		if (i == n || (m.cm_flags & CHAN_RF_REPLY) == 0)
 			syslog(LOG_WARNING, "capsule_release_drain: dropping "
-			    "stale reply (token %ju)",
-			    (uintmax_t)ra.reply_token);
+			    "unexpected message (token %ju)",
+			    (uintmax_t)m.cm_token);
 	}
 	return ((int)drained);
 }
 
 /*
  * Receive and drop every message already queued on the Capsule channel,
- * closing the descriptors any of them carries.  Each reply is consumed by
- * the request that sent it, so the event loop finds a queued message only if
- * Capsule answered a request twice or sent one unasked.  The event loop calls
- * this on EVFILT_READ: the filter is level-triggered, and a message left
- * queued would fire it again at once.  Returns the number of messages dropped.
+ * closing the descriptors any of them carries.  Each RPC's reply goes to its
+ * call and each release's is consumed by the release, so the event loop
+ * finds a queued message only if Capsule sent one unasked.  The event loop
+ * calls this on EVFILT_READ: the filter is level-triggered, and a message
+ * left queued would fire it again at once.  Returns the number of messages
+ * dropped.
  */
 int
 capsule_drop_unexpected(int channel_fd)
 {
-	struct mac_capability_recvmsg_args ra;
+	struct chan_msg m;
 	int n;
 
 	for (n = 0;; n++) {
-		capsule_rx_init(&ra);
-		/* A zero wait never sleeps, even on a blocking descriptor. */
-		ra.flags = MAC_CAPABILITY_RECV_F_WAIT;
-		ra._reserved[0] = 0;
-		if (ioctl(channel_fd, MAC_CAPABILITY_RECVMSG, &ra) == -1) {
+		capsule_rx_init(&m);
+		/* The descriptor is non-blocking: never sleeps. */
+		if (chan_recv(channel_fd, &m, 0, NULL) == -1) {
 			if (errno != EAGAIN && errno != EINTR &&
 			    errno != ECONNRESET)
 				syslog(LOG_WARNING,
-				    "capsule_drop_unexpected: recvmsg: %m");
+				    "capsule_drop_unexpected: chan_recv: %m");
 			break;
 		}
-		/* A closed channel answers an empty message; EV_EOF follows. */
-		if (ra.payload_len == 0 && ra.nfds == 0 && ra.reply_token == 0)
-			break;
-		capsule_rx_close_fds(&ra);
+		capsule_rx_close_fds(&m);
 		syslog(LOG_WARNING, "capsule channel: dropped unexpected "
-		    "message (token %ju, %u fds)", (uintmax_t)ra.reply_token,
-		    (unsigned)ra.nfds);
+		    "message (token %ju, %u fds)", (uintmax_t)m.cm_token,
+		    (unsigned)m.cm_nfds);
 	}
 	return (n);
 }

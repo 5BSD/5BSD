@@ -45,6 +45,8 @@
         ..
         blued           mode=0700 tags=package=bluetooth
         ..
+        confine         mode=0700 tags=package=confine
+        ..
         entropy         uname=operator gname=operator mode=0700
         ..
         freebsd-update  mode=0700

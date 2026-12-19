@@ -113,6 +113,12 @@ goes in its own file in `sys/netpfil/openbsd-pf` (`pf_dummynet.c`,
 | A packet reused as a reply drops pf's state key, as OpenBSD's `m_resethdr()` does: ICMP reflection and TCP resets (`tcp_respond()`) | `sys/netinet/ip_icmp.c`, `sys/netinet6/icmp6.c`, `sys/netinet/tcp_subr.c` (`M_PF_UNLINK`) |
 | tcpdump is OpenBSD's (OpenBSD pflog output) | `contrib/openbsd-pf/usr.sbin/tcpdump` |
 
+## 5BSD extensions to the FreeBSD stack
+
+| Feature | Where | Notes |
+|---|---|---|
+| Network interface descriptors, `ifnet_open(2)`, `ifnet_derive(2)` (`ifnet.2`) | `sys/net/if_desc.c`, `sys/net/if_desc.h`; `if_descs` in `struct ifnet` | slice ID1 of the interface-descriptor design: an interface named by reference, `IFNR_*` rights checked against the minter's privilege at mint, the existing `SIOC*` requests with an empty name routed by a literal table into `ifhwioctl`, `in_control_ioctl` and `in6_control_ioctl` (stack-wide requests, `SIOCSIFFIB` and `SIOCSIFRDOMAIN` are never served; driver-private requests only with the opt-in `IFNR_DRIVER`); a descriptor works only while its interface is in its minter's VNET; derived descriptors follow the derived-descriptor rule (`fdprop_reopen_snapshot()`); hang-up on destroy from the `ifnet_departure_event` handler. Creating, owning, moving and destroying through a descriptor (ID2) and the capability-mode refusal of name requests (ID3) are not implemented yet |
+
 ## Deliberate differences from OpenBSD
 
 These are recorded decisions; do not "fix" them to pass a test without a
@@ -160,6 +166,13 @@ cannot collide:
 - pf ioctls: `DIOCADDETHRULE` through `DIOCGETETHRULESET` are `'D'` 230–234;
   `DIOCBINDJAIL` is `'D'` 235.
 - pfsync: `SIOCSETPFSYNC6`/`SIOCGETPFSYNC6` are `'i'` 242/243.
+- Interface descriptors: system calls `ifnet_open` 1036 and `ifnet_derive`
+  1039 (1037 stays reserved for `ifnet_create`), audit events
+  `AUE_IFNET_OPEN` 43988 and `AUE_IFNET_DERIVE` 43991 (43989 is kept for
+  `AUE_IFNET_CREATE`), `DTYPE_IFNET` 139, `KF_TYPE_IFNET` 135 (the design's
+  134 went to `KF_TYPE_RDOM`), procstat type `I`, descriptor requests in
+  the `'O'` ioctl group (`IFNIOC_INFO` 1, `IFNIOC_LIMIT` 2; any other `'O'`
+  request on a descriptor is `ENOTTY`).
 - Address family 44 (formerly AF_DIVERT, now removed) is reserved and not reused.
 - Address families from 64, `NET_RT_TABLE` 1024, and the other ranges
   recorded in the FreeBSD sync notes.

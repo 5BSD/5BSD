@@ -328,6 +328,10 @@ struct dq_event_k {
 	uint64_t		 ev_requester;	/* per-requester quota key */
 	struct dq_exec_hold	*ev_xhold;	/* EXEC_DECIDE (dq_exec.c): the
 						   held exec, a reference */
+	struct prison		*ev_caller_pr;	/* held: the caller's jail, which
+						   names dc_jid relative to the
+						   queue owner's at the enqueue;
+						   NULL for the host (id 0) */
 	size_t			 ev_size;
 	struct dq_event		 ev_hdr;	/* body follows */
 };
@@ -1081,7 +1085,7 @@ void	dq_object_sync_vmsize(struct dq_object *o);
 void	dq_object_close_begin(struct dq_object *o);
 void	dq_object_close_deferred(struct dq_object *o, struct thread *td,
 	    struct ucred *fcred);
-void	dq_caller_set_ids(struct dq_caller *dc, struct ucred *cred);
+void	dq_event_set_caller_ids(struct dq_event_k *ev, struct ucred *cred);
 void	dq_object_flush_request_locked(struct dq_object *o);
 void	dq_object_destroy_init(struct dq_object *o);
 void	dq_async_cut_locked(struct dq_queue *q, struct dq_object *o,

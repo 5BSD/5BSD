@@ -1302,6 +1302,7 @@ struct ow_seen {
 	uint32_t	cflags;
 	int		fd_error;	/* 0: EXEC_FD gave a readable image */
 	int		jid;		/* dxe_jid */
+	int		cjid;		/* the header's dc_jid */
 	char		image[SV_STR];
 	char		root[SV_STR];
 	char		jail[SV_STR];
@@ -1401,6 +1402,7 @@ ow_serve(struct ow_arg *a, int q, int kpd, struct ow_rep *r)
 			(void)strlcpy(r->seen[r->n].root, rec.root_g, SV_STR);
 			(void)strlcpy(r->seen[r->n].jail, rec.jail, SV_STR);
 			r->seen[r->n].jid = rec.jid;
+			r->seen[r->n].cjid = (int)e->de_caller.dc_jid;
 			if (r->n == a->rename_at) {
 				if (write(a->note, "h", 1) != 1 ||
 				    read(a->ack, &c, 1) != 1)
@@ -1631,6 +1633,8 @@ ATF_TC_BODY(x5b_jailed_owner_reach, tc)
 	/* L6: the id goes with the name, P's own id as ps(1) shows it. */
 	ATF_CHECK_EQ_MSG(r.ojid, r.seen[1].jid, "(b) dxe_jid %d, P is %d",
 	    r.seen[1].jid, r.ojid);
+	ATF_CHECK_EQ_MSG(r.ojid, r.seen[1].cjid, "(b) dc_jid %d, P is %d",
+	    r.seen[1].cjid, r.ojid);
 	/* (c) */
 	ATF_CHECK_STREQ("/c_image", r.seen[2].image);
 	ATF_CHECK_EQ_MSG(EPERM, r.seen[2].fd_error, "(c) EXEC_FD after the "
@@ -1648,14 +1652,16 @@ ATF_TC_BODY(x5b_jailed_owner_reach, tc)
  * attaches K on the host while K is in a jail A of its own (at "/"), then
  * enters a jail P beside A.  K's exec is posted with no jail name, as P
  * cannot see A, and dxe_jid 0, not A's id: the id goes with the name.
- * Before the fix dxe_jid was A's id.
+ * Before the fix dxe_jid was A's id.  The event header's dc_jid is 0 too
+ * (owner decision 2026-12-17); before that change it was A's raw id.
  */
 ATF_TC(x5c_jailed_owner_outside_jid);
 ATF_TC_HEAD(x5c_jailed_owner_outside_jid, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "X-5c (L6): an owner that attached a "
 	    "process in jail A, then entered jail P beside it, gets the "
-	    "process's exec with an empty jail name and dxe_jid 0");
+	    "process's exec with an empty jail name, dxe_jid 0 and a header "
+	    "dc_jid 0");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(x5c_jailed_owner_outside_jid, tc)
@@ -1684,6 +1690,8 @@ ATF_TC_BODY(x5c_jailed_owner_outside_jid, tc)
 	    r.seen[0].jail);
 	ATF_CHECK_EQ_MSG(0, r.seen[0].jid, "dxe_jid %d (A is %d) for a jail "
 	    "P cannot see", r.seen[0].jid, r.kjid);
+	ATF_CHECK_EQ_MSG(0, r.seen[0].cjid, "dc_jid %d (A is %d) for a jail "
+	    "P cannot see", r.seen[0].cjid, r.kjid);
 	/* Outside O's root too: no name, no descriptor. */
 	ATF_CHECK_MSG((r.seen[0].xflags & DQ_EXEC_F_NAME_UNKNOWN) != 0,
 	    "flags %#x", r.seen[0].xflags);

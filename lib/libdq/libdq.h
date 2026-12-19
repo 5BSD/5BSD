@@ -967,6 +967,7 @@ int	dq_overlay_set_actor(struct dq_overlay *o,
 	    int (*act)(void *, const struct dq_overlay_mut *), void *arg);
 int	dq_overlay_set_mirror(struct dq_overlay *o,
 	    int (*ensure)(void *, dev_t), void *arg);
+int	dq_overlay_mirror_forget(struct dq_overlay *o, dev_t dev);
 int	dq_overlay_set_interpreters(struct dq_overlay *o,
 	    const char *const *paths);
 int	dq_overlay_set_crashhook(struct dq_overlay *o,

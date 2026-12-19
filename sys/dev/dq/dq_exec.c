@@ -1350,10 +1350,8 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 	 * can see keeps its id, as ps(1) shows it there (ki_jid); one it
 	 * cannot see (a process attached on the host, outside the jail the
 	 * owner entered afterwards) has no name and id 0, so the id and the
-	 * name always agree.  That does not confine the record: the event
-	 * header's dc_jid (dq_queue.c) stays the caller's raw jail id, so the
-	 * owner still sees the outside jail's id there (a recorded residual;
-	 * dq.4, design section 13).
+	 * name always agree.  The event header's dc_jid follows the same rule
+	 * (dq_event_enqueue_locked).
 	 */
 	opr = NULL;
 	if (ordir != NULL) {

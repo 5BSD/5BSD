@@ -554,6 +554,8 @@ g_vcache_access(struct g_provider *pp, int dr, int dw, int de)
  * loop), so the g_event thread runs one at a time, and stop waits for the
  * worker to exit before it returns.  Holding the topology lock is not what
  * orders them: g_access() below may drop it in g_topology_sleep().
+ * g_is_geom_thread() also accepts g_up and g_down, but neither takes the
+ * topology lock, so the two assertions below together pin the event thread.
  * sc_stop is written with the topology lock and sc_mtx held.
  */
 static int
@@ -565,7 +567,7 @@ g_vcache_cmd(struct g_geom *gp, enum g_vcache_cmd cmd, uint64_t seed)
 
 	g_topology_assert();
 	KASSERT(g_is_geom_thread(curthread),
-	    ("g_vcache: verb %d off the GEOM event thread", cmd));
+	    ("g_vcache: verb %d off a GEOM thread", cmd));
 	if (sc->sc_stop)
 		return (ENXIO);
 	if ((error = g_access(cp, 0, 1, 0)) != 0)
@@ -596,7 +598,7 @@ g_vcache_stop(struct g_vcache_softc *sc)
 
 	g_topology_assert();
 	KASSERT(g_is_geom_thread(curthread),
-	    ("g_vcache: stop off the GEOM event thread"));
+	    ("g_vcache: stop off a GEOM thread"));
 	mtx_lock(&sc->sc_mtx);
 	KASSERT(sc->sc_cmd == G_VCACHE_CMD_NONE,
 	    ("g_vcache: stop with verb %d pending", sc->sc_cmd));

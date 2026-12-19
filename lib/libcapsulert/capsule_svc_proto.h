@@ -6,8 +6,9 @@
  * capsule service manager channel protocol.
  *
  * Shared between capsule(8) and switchboard(8).  Messages are exchanged
- * over a restricted mac_capability channel using MAC_CAPABILITY_SENDMSG/MAC_CAPABILITY_RECVMSG
- * with reply_token correlation.
+ * over a channel(4) pair: switchboard's requests are chan_call(2) calls,
+ * or CHAN_ASYNC_CALL requests for the batched release; capsule answers each
+ * with CHAN_REPLY, the kernel matching reply to request by token.
  *
  * switchboard inherits one end of the channel as fd 3 (CAPSULE_CHANNEL_FD).
  * capsule holds the other end and dispatches requests from its event

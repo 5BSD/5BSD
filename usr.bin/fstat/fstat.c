@@ -347,6 +347,10 @@ print_file_info(struct procstat *procstat, struct filestat *fst,
 	case PS_FST_TYPE_RDOM:
 		printf(" [rdom]");
 		break;
+	case PS_FST_TYPE_IFNET:
+		printf(" [ifnet] %s",
+		    fst->fs_path != NULL ? fst->fs_path : "-");
+		break;
 	default:
 		if (vflg)
 			fprintf(stderr,

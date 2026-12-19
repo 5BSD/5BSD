@@ -400,7 +400,16 @@ value.
 The first terminal error wins, concurrent waiters are awakened, and every
 later call returns that error without sending another message.
 It also ends the session's channel
-.Pq Dv MAC_CAPABILITY_TERMINATE ,
+.Po
+.Dv CHAN_CTL_SHUTDOWN
+on a
+.Xr channel 4
+end,
+.Dv MAC_CAPABILITY_TERMINATE
+on a
+.Xr mac_capability 4
+instance
+.Pc ,
 which wakes a thread asleep in the kernel on it; the provider sees the
 session close.
 This lets typed protocol code fail closed without racing session destruction;
@@ -421,7 +430,11 @@ does, to wake a thread asleep in the kernel on it.
 .Fn service_session_create
 refuses
 .Pq Er ENOTCAPABLE
-a descriptor whose ioctl rights exclude
+a descriptor that could not end it: a
+.Xr channel 4
+end without
+.Dv CAP_SHUTDOWN ,
+or an instance whose ioctl rights exclude
 .Dv MAC_CAPABILITY_TERMINATE .
 .Sh PROCESS CONTEXT AND ATTRIBUTION
 UNIX login providers establish UNIX credentials without issuing software

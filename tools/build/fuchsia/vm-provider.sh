@@ -1315,12 +1315,14 @@ echo "KYUA_TEST_STATUS=$(cat "$R/kyua-test.status")"
 # A ZFS pool a test left suspended (the g_vcache cases leave one when it
 # cannot resume after a cut) stays for the cases after it, which share the
 # kernel: it is listed, and the run is not clean.
+# --- suspended pools, guest (tests/vm-provider-suspended-pools.sh runs this block)
 if command -v zpool > /dev/null 2>&1; then
 	zpool list -H -o name,health 2> /dev/null |
 	    awk '$2 == "SUSPENDED" { print $1 }' > "$R/suspended-pools"
 	[ ! -s "$R/suspended-pools" ] ||
 	    echo "SUSPENDED_POOLS: $(tr '\n' ' ' < "$R/suspended-pools")"
 fi
+# --- end of the suspended pools, guest
 # After an expiry only the reserve is left, and it was spent on the expiry
 # export: the reports (over a results.db kyua did not finish) are skipped,
 # and so is the export below, so that it cannot be cut short over the
@@ -1364,13 +1366,17 @@ if [ "$stack_tier" = yes ]; then
 	    echo "NOTE: debug.mac_capability.test_issuers_settle is absent or did not finish; the live count is read without the barrier"
 	after=$(sysctl -n kern.mac_capability.test_issuers)
 	live=$(sysctl -n kern.mac_capability.test_issuers_live)
-	echo "STACK_TIER: test issuers created=$((after - stack_issuers_before)) live=$live state=$(sysctl -n kern.mac_capability.test_issuer_state)" |
-	    tee -a "$R/tier.txt"
+	# Only the Capsule stack suites must create issuers; a run of other
+	# suites on the tier (sys/dq alone) creates none and can still be clean.
 	case " $(cat /root/kyua-planeon.suites) " in
 	*" usr.sbin/switchboard"*|*" usr.sbin/capsule"*|*" lib/libservice"*)
-		[ "$after" -gt "$stack_issuers_before" ] ||
-		    echo "STACK_TIER_FAIL: stack suites ran and no test issuer was created" ;;
+		required=yes ;;
+	*)	required=no ;;
 	esac
+	echo "STACK_TIER: test issuers created=$((after - stack_issuers_before)) live=$live state=$(sysctl -n kern.mac_capability.test_issuer_state) required=$required" |
+	    tee -a "$R/tier.txt"
+	[ $required = no ] || [ "$after" -gt "$stack_issuers_before" ] ||
+	    echo "STACK_TIER_FAIL: stack suites ran and no test issuer was created"
 	[ "$live" -eq 0 ] || echo "NOTE: $live test issuers still alive after the suites"
 fi
 if phase_expired; then
@@ -1658,15 +1664,17 @@ ev=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 sys.exit(0 if any(e.get("event")=="SHUTDOWN" and e.get("data",{}).get("guest") is True and e["data"].get("reason")=="guest-shutdown" for e in ev) else 1)' "$work/qmp-events.jsonl" 2>/dev/null && guest_off=1
 # --- stack-tier verdict (tests/vm-provider-stack-tier-verdict.sh runs this block)
 # STACK_TIER=1 also needs the results disk's tier.txt, which tar writes whole,
-# to show the tier met and its test issuers created and all freed: a kernel
-# message landing mid-line on the console can hide a STACK_TIER_FAIL line.
+# to show the tier met and its test issuers created (when its suites need
+# them: required=no says they do not; a line without the field needs them)
+# and all freed: a kernel message landing mid-line on the console can hide a
+# STACK_TIER_FAIL line.
 stack_tier_met() {
 	[ "$stack_tier_request" = 1 ] || return 0
 	t=$work/results/kyua-results/tier.txt
 	[ -f "$t" ] && grep -qx 'stack-tier=yes' "$t" &&
 	    awk '$1 == "STACK_TIER:" && $4 ~ /^created=[0-9]+$/ && $5 ~ /^live=[0-9]+$/ {
 		split($4, c, "="); split($5, l, "=")
-		ok = (c[2] + 0 > 0 && l[2] + 0 == 0)
+		ok = (($7 == "required=no" || c[2] + 0 > 0) && l[2] + 0 == 0)
 	    } END { exit !ok }' "$t"
 }
 # --- end of the stack-tier verdict
@@ -1721,10 +1729,12 @@ if LC_ALL=C tr -d '\r' < "$log" | grep -aqE '(PHASE_STEP_EXPIRED step=|^PHASE_DE
 	verdict=VM_NOT_CLEAN
 fi
 # --- end of the phase verdict
+# --- suspended pools, host (tests/vm-provider-suspended-pools.sh runs this block)
 if [ -s "$work/results/kyua-results/suspended-pools" ]; then
 	echo "SUSPENDED_POOLS: $(tr '\n' ' ' < "$work/results/kyua-results/suspended-pools")"
 	verdict=VM_NOT_CLEAN
 fi
+# --- end of the suspended pools, host
 echo "qemu_exit=$rc forced=$forced guest_poweroff=$guest_off"
 LC_ALL=C tr -d '\r' < "$log" | grep -aE '^(TIER_INFO: (KERNEL_TIER|TEST_KERNEL|stack-tier)=|STACK_TIER|REROOT_|TEST_KERNEL_PROOF|PLANEON_GATE|PLANEOFF|KYUA_SUMMARY|PLANEON_PID1|PLANEON_ISOLATION|BSDTIME|PHASE_RESERVE|PHASE_STEP_EXPIRED|PHASE_DEPENDENCY_STOPPED|PHASE_DEPENDENCY_UNKNOWN|PHASE_EXPIRY|PHASE_STEP_LEFTOVER|KYUA_REPORTS_SKIPPED|KYUA_RESULTS_DISK)' || true
 # Host load over the run and the guest's last progress line (vm-monitor).

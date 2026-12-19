@@ -766,10 +766,13 @@ ATF_TC_BODY(id0_10_departure_shutdown, tc)
 	ATF_REQUIRE_EQ(0, a.r->err[3]);
 	/*
 	 * O's route socket is opened after the loan: the rename's
-	 * IFAN_ARRIVAL and the move's IFAN_DEPARTURE are behind it, and
-	 * nothing in O announces the loaned name again until the shutdown
-	 * attaches it in O (if_vmove -> if_attach_internal ->
-	 * ifnet_attached_event -> IFAN_ARRIVAL).
+	 * IFAN_ARRIVAL and the move's IFAN_DEPARTURE are behind it once
+	 * the route netisr has drained them (rt_dispatch() queues, and
+	 * delivery matches the sockets open then), and nothing in O
+	 * announces the loaned name again until the shutdown attaches it in
+	 * O (if_vmove -> if_attach_internal -> ifnet_attached_event ->
+	 * IFAN_ARRIVAL).  A stale arrival would carry the same index; the
+	 * check by name in O (c10_home) does not depend on the drain.
 	 */
 	rs = ifd_jail_socket(ojid, PF_ROUTE, SOCK_RAW, AF_UNSPEC);
 

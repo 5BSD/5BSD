@@ -5,7 +5,7 @@
  *
  * T0a pins (kernel-identity-and-coalitions.md, section 2.4): what the
  * capability plane's identities mean, asserted only through what a program
- * can observe, so the same cases pass on dev (the capability credential
+ * can observe, so the same cases pass before T1 (the capability credential
  * nonce, p_cap_identity, p_cap_execution) and after T1 (cr_imageid,
  * p_uniqueid):
  *
@@ -1166,7 +1166,7 @@ install_after_fork_holder(int token, struct debug_report *r, int go __unused)
  * auth_install(2) and auth_clear(2) replace the credential but not the
  * image: the image id (kinfo_proc ki_imageid) stays, and so do the
  * process's isolation claims (design 4.1; review 1 M3).  A regression pin:
- * the same on dev, where the claims follow the credential nonce, which
+ * the same before T1, where the claims follow the credential nonce, which
  * install copies.
  */
 static uint64_t

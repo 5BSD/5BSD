@@ -96,3 +96,24 @@ add path pf unhide
 # (BIOCSETIF looks the name up in the jail's VNET), so this exposes no
 # host or other-jail traffic.
 add path 'bpf*' unhide
+
+# The session devfs of confine(1) (BSDConfine(8),
+# confine-and-learning-mode.md 5.2.2, 5.5.1): the basic devices, the
+# descriptor nodes, and the pty nodes as devfsrules_unhide_login gives
+# every jail; devfs_prison_check still hides every pty of another prison.
+#
+[devfsrules_confine=6]
+add include $devfsrules_hide_all
+add path null unhide
+add path zero unhide
+add path random unhide
+add path urandom unhide
+add path crypto unhide
+add path fd unhide
+add path 'fd/*' unhide
+add path stdin unhide
+add path stdout unhide
+add path stderr unhide
+add path ptmx unhide
+add path pts unhide
+add path 'pts/*' unhide
