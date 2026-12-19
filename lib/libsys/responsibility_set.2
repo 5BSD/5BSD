@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 8, 2026
+.Dd December 19, 2026
 .Dt RESPONSIBILITY_SET 2
 .Os
 .Sh NAME
@@ -101,6 +101,12 @@ names, which is accepted when it is the caller (any execution of it), or,
 when the caller's valid launch grant carries
 .Dv CAP_AUTH_ROLE_RESPONSIBILITY
 .Pq see Xr auth_grant 2 ,
+or the caller's image was executed with a grant that carried it (a right
+the process keeps when it drops the grant with
+.Xr auth_clear 2 ,
+loses when it is attached to a
+.Xr dq 4
+queue or changes prison, and does not pass on at fork),
 any process that exists or has exited and not yet been reaped
 and that the caller may see: one
 .Xr audit_token_check 2
@@ -204,8 +210,8 @@ right.
 points outside the process's address space.
 .It Bq Er EPERM
 .Fa resp
-names a process other than the caller and the caller's valid launch grant
-does not carry
+names a process other than the caller, and neither the caller's valid
+launch grant nor the grant its image was executed with carries
 .Dv CAP_AUTH_ROLE_RESPONSIBILITY .
 .It Bq Er EPERM
 The caller names itself, is attached to a

@@ -667,6 +667,7 @@ do_fork(struct thread *td, struct fork_req *fr, struct proc *p2, struct thread *
 	p2->p_dqbroker_token = (p1->p_flag2 & P2_DQOWNER) != 0 ?
 	    p1->p_dqowner_token : 0;
 	p2->p_execguard = false;
+	p2->p_respset = false;
 	p2->p_dqqueues = 0;
 	/* A child's line is its own, made on its first use (channel(4)). */
 	p2->p_chanend = NULL;

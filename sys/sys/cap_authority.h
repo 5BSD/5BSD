@@ -186,7 +186,9 @@ struct cap_authority_stamp {
 /*
  * CAP_AUTH_ROLE_RESPONSIBILITY: the process may attribute a process it
  * launches (before that process executes) to any process an audit token
- * names, not only to itself (responsibility_set(2)).  Grants nothing else.
+ * names, not only to itself (responsibility_set(2)).  An exec that selects
+ * a grant with the role also gives the image that right (p_respset), which
+ * auth_clear(2) does not take away.  Grants nothing else.
  */
 #define CAP_AUTH_ROLE_RESPONSIBILITY	0x00000400
 
