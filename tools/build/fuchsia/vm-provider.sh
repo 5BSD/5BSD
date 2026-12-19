@@ -1721,6 +1721,37 @@ if [ $forced = 0 ] && [ $lor_unknown = 0 ] && [ $rc = 0 ] && [ $guest_off = 1 ] 
     grep -aq 'Powering system off' "$log" && ! grep -aqE "$fatal" "$log"; then
 	verdict=VM_CLEAN
 fi
+# The conditions above, read again one by one when the run is not clean, so
+# that it always says why (VM_NOT_CLEAN_REASON; the conjunction stays the
+# verdict).
+if [ "$verdict" = VM_NOT_CLEAN ]; then
+	ncr() { echo "VM_NOT_CLEAN_REASON: $*"; }
+	logq() { LC_ALL=C tr -d '\r' < "$log" | grep -aq "$@"; }
+	[ $forced = 0 ] || ncr "forced: the guest was stopped, it did not power off by itself"
+	[ $lor_unknown = 0 ] || ncr "an unknown lock order reversal"
+	[ $rc = 0 ] || ncr "qemu_exit=$rc"
+	[ $guest_off = 1 ] || ncr "the guest did not power off"
+	stack_tier_met || ncr "the stack tier was asked for and not met"
+	[ "$(cat "$work/results/kyua-results/kyua-test.status" 2>/dev/null)" = 0 ] ||
+	    ncr "kyua test status $(cat "$work/results/kyua-results/kyua-test.status" 2>/dev/null || echo missing)"
+	logq -x 'KYUA_VM_DONE' || ncr "no KYUA_VM_DONE"
+	! logq '^STACK_TIER_FAIL' || ncr "STACK_TIER_FAIL"
+	[ "$(LC_ALL=C tr -d '\r' < "$log" | grep -ac -x 'TEST_KERNEL_PROOF_PASS')" = 1 ] ||
+	    ncr "TEST_KERNEL_PROOF_PASS not seen exactly once"
+	! logq '^TEST_KERNEL_PROOF_FAIL' || ncr "TEST_KERNEL_PROOF_FAIL"
+	{ [ "$plane_off" = 1 ] && logq -x 'PLANEOFF_READY' ||
+	  { logq -x 'PLANEON_GATE_PASS' && logq -x 'BSDTIME_LIFECYCLE_PASS'; }; } ||
+	    ncr "the tier gate did not pass (PLANEOFF_READY, or PLANEON_GATE_PASS and BSDTIME_LIFECYCLE_PASS)"
+	[ -z "$extra_script" ] ||
+	    [ "$(cat "$work/results/kyua-results/extra.exit" 2>/dev/null)" = 0 ] ||
+	    ncr "EXTRA_SCRIPT exit $(cat "$work/results/kyua-results/extra.exit" 2>/dev/null || echo missing)"
+	[ -z "$shutdown_script" ] || shutdown_script_passed || ncr "SHUTDOWN_SCRIPT did not pass"
+	[ "$reroot" = 0 ] || { logq '^REROOT_AFTER: pid1=capsule ' && ! logq '^REROOT_FAIL'; } ||
+	    ncr "the reroot into Capsule did not complete"
+	[ -z "${SINGLE_USER_SHELL:-}" ] || single_user_passed || ncr "the single-user shell did not pass"
+	grep -aq 'Powering system off' "$log" || ncr "no 'Powering system off' on the console"
+	! grep -aqE "$fatal" "$log" || ncr "a fatal console pattern matched"
+fi
 # --- phase verdict (tests/vm-provider-phase-bounds.sh runs this block)
 # A step that ran out the run deadline, or a lifecycle dependency that was
 # stopped or could not be read, is never clean, whatever else passed.  The
