@@ -487,9 +487,10 @@ ifdesc_alloc(struct ifnet *ifp, uint64_t rights, bool owning)
  * matter.  The descriptor is unlinked first, so the destroy's departure
  * handler does not mark the one being closed.  ENXIO from the destroy
  * means the interface was already dying (destroyed through IFNIOC_DESTROY
- * or by name, or its stack or driver is going): nothing is left to do.
- * Any other error is the cloner's refusal, returned to close(2); the
- * interface then stays.
+ * or by name, or its stack or driver is going, if_clone_destroy_ifp()):
+ * nothing is left to do.  Any other error is the cloner's refusal: it is
+ * returned to close(2) and logged, since the last close may be an exit or
+ * the descriptor collector with nobody to see it, and the interface stays.
  */
 static int
 ifdesc_close(struct file *fp, struct thread *td __unused)
@@ -513,6 +514,10 @@ ifdesc_close(struct file *fp, struct thread *td __unused)
 		error = if_clone_destroy_ifp(ifd->ifd_ifp, NULL);
 		if (error == ENXIO)
 			error = 0;
+		else if (error != 0)
+			log(LOG_WARNING, "ifnet: %s stays after its owning "
+			    "descriptor's close: destroy error %d\n",
+			    ifd->ifd_ifp->if_xname, error);
 	}
 	if_rele(ifd->ifd_ifp);
 	free(ifd, M_IFNETDESC);
@@ -723,6 +728,11 @@ ifdesc_vmove(struct thread *td, struct file *fp, struct ifnet *ifp, int jfd)
 	error = ifdesc_vjail(td, fp, jfd, &pr);
 	if (error != 0)
 		return (error);
+	/*
+	 * Not reachable while ifdesc_vjail() admits only a strict descendant
+	 * with a stack of its own; kept as if_vmove_loan()'s check, so a move
+	 * can never be from a stack into itself.
+	 */
 	if (pr->pr_vnet == curvnet) {
 		error = EEXIST;
 		goto out;
@@ -760,6 +770,9 @@ ifdesc_vreclaim(struct thread *td, struct file *fp, struct ifnet *ifp,
 	error = ifdesc_vjail(td, fp, jfd, &pr);
 	if (error != 0)
 		return (error);
+#ifdef IFDESC_TEST_HOOKS
+	ifdesc_test_park(IFDESC_TEST_PARK_VRECLAIM);
+#endif
 	CURVNET_SET(pr->pr_vnet);
 	error = if_vmove_ifp(ifp, CRED_TO_VNET(fp->f_cred));
 	CURVNET_RESTORE();
@@ -1193,7 +1206,8 @@ out:
  * test-kernel option ledger, sys/conf/test-options, which names this
  * marker and the ifdesc_test_ symbol prefix).
  *
- * Writing a pid to debug.ifdesc.test_park_create (or test_park_peer) arms
+ * Writing a pid to debug.ifdesc.test_park_create (test_park_peer,
+ * test_park_vreclaim) arms
  * that point for that process, one point at a time (EBUSY while one is
  * armed or parked; ESRCH for no such process).  The next thread of the
  * process to reach the point parks there, holding no lock, until
@@ -1202,7 +1216,9 @@ out:
  * if_clone_createif_nl(), after the driver created the interface and before
  * the cloner links it (an epair's b half is linked, its a half not);
  * IFDESC_TEST_PARK_PEER in ifnet_derive(2), after the peer is referenced
- * and before the descriptor is installed.  A write of
+ * and before the descriptor is installed; IFDESC_TEST_PARK_VRECLAIM in
+ * IFNIOC_VRECLAIM, after its jail is checked and held and before the move.
+ * A write of
  * debug.ifdesc.test_park_wait sleeps until a thread is parked; it fails
  * with ESRCH if nothing is armed or the armed process exits first (the
  * process_exit handler ends the wait).  Writing test_park_release with
@@ -1321,6 +1337,10 @@ SYSCTL_PROC(_debug_ifdesc, OID_AUTO, test_park_peer,
     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
     IFDESC_TEST_PARK_PEER, ifdesc_test_arm_sysctl, "I",
     "Park the given process's next peer derive before the install");
+SYSCTL_PROC(_debug_ifdesc, OID_AUTO, test_park_vreclaim,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
+    IFDESC_TEST_PARK_VRECLAIM, ifdesc_test_arm_sysctl, "I",
+    "Park the given process's next IFNIOC_VRECLAIM with its jail held");
 
 static int
 ifdesc_test_wait_sysctl(SYSCTL_HANDLER_ARGS)

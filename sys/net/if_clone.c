@@ -545,8 +545,15 @@ if_clone_destroyif(struct if_clone *ifc, struct ifnet *ifp)
  *
  * Under ifnet_detach_sxlock and not dying, if_dname is valid (unloading a
  * driver destroys its clones first) and so are the interface's current and
- * home vnets (a vnet's teardown, which holds the lock, destroys or returns
- * every interface in it, and a home vnet outlives its descendants).
+ * home vnets: a vnet's teardown, which holds the lock, destroys or returns
+ * every interface in it, and the home vnet's teardown detaches its
+ * cloners, whose detach destroys every clone of that vnet wherever it is
+ * now (also one reclaimed into an ancestor's stack).
+ *
+ * A detaching cloner leaves the cloner list before it takes the lock, so
+ * in that window the lookup finds no cloner for an interface the detach is
+ * about to destroy.  An owning close (vnet NULL) only ever holds a clone,
+ * so for it no cloner means exactly that: ENXIO, as if already dying.
  */
 int
 if_clone_destroy_ifp(struct ifnet *ifp, struct vnet *vnet)
@@ -560,7 +567,7 @@ if_clone_destroy_ifp(struct ifnet *ifp, struct vnet *vnet)
 		error = ENXIO;
 	else if ((ifc = ifc_find_cloner_in_vnet(ifp->if_dname,
 	    ifp->if_home_vnet)) == NULL)
-		error = EINVAL;
+		error = vnet == NULL ? ENXIO : EINVAL;
 	else
 		error = if_clone_destroyif_flags(ifc, ifp, 0);
 	sx_xunlock(&ifnet_detach_sxlock);

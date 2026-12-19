@@ -22,6 +22,6 @@ ATF_TESTS_C+=	ifdesc_id1_test
 # (GENERIC-TEST, options IFDESC_TEST_HOOKS) and skip elsewhere.
 ATF_TESTS_C+=	ifdesc_id2_test
 
-LIBADD+=	jail util
+LIBADD+=	jail pthread util
 
 .include <bsd.test.mk>

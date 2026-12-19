@@ -49,6 +49,7 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 
 #include "ifdesc_test.h"
@@ -1194,27 +1195,203 @@ ATF_TC_BODY(id2_move_authority, tc)
 
 /* ------------------------------------------------------------ ID-14 --- */
 
+#define	PARK_VRECLAIM	"debug.ifdesc.test_park_vreclaim"
+
+/* jail_get of jid with flags: 0 found, else the errno. */
+static int
+jail_lookup(int jid, int flags)
+{
+	struct iovec iov[2];
+
+	iov[0].iov_base = __DECONST(char *, "jid");
+	iov[0].iov_len = sizeof("jid");
+	iov[1].iov_base = &jid;
+	iov[1].iov_len = sizeof(jid);
+	return (jail_get(iov, 2, flags) == -1 ? errno : 0);
+}
+
 struct c14_arg {
+	int	jjid;		/* J */
 	int	owner;		/* J's owning jail descriptor */
 	int	obs;		/* J's descriptor watched for NOTE_JAIL_REMOVE */
 	int	worker;		/* J's descriptor the reclaim names */
+	int	go[2];		/* host -> reclaiming thread */
+	int	cl[2];		/* host -> child: close the worker */
+	int	rep[2];		/* child -> host */
+	int	fd;		/* the interface descriptor (child) */
+	int	closed;		/* the child closed the worker (atomic) */
 };
 
+/* The reclaiming thread: parks in IFNIOC_VRECLAIM holding J. */
+static void *
+c14a_reclaim(void *arg)
+{
+	struct c14_arg *c = arg;
+	char g;
+
+	if (read(c->go[0], &g, 1) != 1) {
+		t_fail(__LINE__, "no go for the reclaim");
+		return (NULL);
+	}
+	L->val = d_vmove(c->fd, IFNIOC_VRECLAIM, c->worker);
+	/*
+	 * Parked, the reclaim returns only after the host's release, which
+	 * comes after the worker's close.  Back before it, it never parked:
+	 * exit, so the host's park wait ends (ESRCH) instead of hanging.
+	 */
+	if (!__atomic_load_n(&c->closed, __ATOMIC_SEQ_CST))
+		_exit(104);
+	return (NULL);
+}
+
+/*
+ * In O: an interface moved into J; one thread reclaims it (parked by the
+ * host with J held), the main thread closes the last J descriptor of the
+ * process when the host asks, so the parked reclaim's reference is J's
+ * only one while J is removed.
+ */
 static int
-c14_body(void *arg)
+c14a_child(void *arg)
+{
+	struct c14_arg *c = arg;
+	pthread_t t;
+	char a[IFNAMSIZ], b[IFNAMSIZ], ch;
+	int err, rs, s;
+
+	close(c->owner);
+	close(c->obs);
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s == -1)
+		return (100);
+	c->fd = create_epair(IFNR_ALL, 0, a, b);
+	strlcpy(L->name[0], a, IFNAMSIZ);
+	T_RET(0, d_vmove(c->fd, IFNIOC_VMOVE, c->worker));
+	/* Opened after the move: the next arrival of a is the reclaim's. */
+	rs = socket(PF_ROUTE, SOCK_RAW, AF_UNSPEC);
+	if (rs == -1 || pthread_create(&t, NULL, c14a_reclaim, c) != 0)
+		return (101);
+	ch = 'm';
+	if (write(c->rep[1], &ch, 1) != 1 || read(c->cl[0], &ch, 1) != 1)
+		return (102);
+	T_ERR(0, close(c->worker));
+	__atomic_store_n(&c->closed, 1, __ATOMIC_SEQ_CST);
+	ch = 'w';
+	if (write(c->rep[1], &ch, 1) != 1)
+		return (103);
+	(void)pthread_join(t, NULL);
+	/* J was removed while the reclaim held it: the reclaim still won. */
+	T(L->val == 0, "reclaim parked across J's removal: %d", L->val);
+	err = ifd_getflags(s, a, NULL);
+	T(err == 0, "a by name in O after the reclaim: %d", err);
+	if (L->val == 0 && err == 0)
+		ifd_rts_announce(rs, a, IFAN_ARRIVAL, NULL);
+	T_RET(0, d_destroy(c->fd));
+	close(rs);
+	close(s);
+	return (0);
+}
+
+/* In O, while the reclaim is parked: a is still in J, not in O. */
+static int
+c14a_in_j(void *arg __unused)
+{
+	int s;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s == -1)
+		return (100);
+	T_RET(ENXIO, ifd_getflags(s, L->name[0], NULL));
+	close(s);
+	return (0);
+}
+
+ID2_TC(id2_reclaim_holds_removed_jail,
+    "ID-14 (a): an IFNIOC_VRECLAIM parked with its jail held across the "
+    "jail's removal completes, and the interface comes home");
+ATF_TC_BODY(id2_reclaim_holds_removed_jail, tc)
+{
+	struct id2_arg a;
+	struct c14_arg c;
+	struct kevent ev;
+	char ch;
+	int kq, status;
+	pid_t pid;
+
+	require_hooks();
+	id2_setup(&a, false);
+	c.jjid = owned_jail(a.o, "j", &c.owner);
+	c.obs = jdesc_get(c.jjid);
+	c.worker = jdesc_get(c.jjid);
+	c.closed = 0;
+	ATF_REQUIRE(c.obs >= 0 && c.worker >= 0);
+	ATF_REQUIRE(pipe(c.go) == 0 && pipe(c.cl) == 0 && pipe(c.rep) == 0);
+	kq = kqueue();
+	ATF_REQUIRE(kq >= 0);
+	EV_SET(&ev, c.obs, EVFILT_JAILDESC, EV_ADD | EV_CLEAR,
+	    NOTE_JAIL_REMOVE, 0, NULL);
+	ATF_REQUIRE_EQ(0, kevent(kq, &ev, 1, NULL, 0, NULL));
+	pid = ifd_spawn(a.ojid, c14a_child, &c);
+	/* The child holds the worker; the host keeps the owner and obs. */
+	close(c.worker);
+	close(c.go[0]);
+	close(c.cl[0]);
+	close(c.rep[1]);
+	ATF_REQUIRE_MSG(read(c.rep[0], &ch, 1) == 1, "the child did not move "
+	    "the interface");
+	ATF_REQUIRE_EQ(0, knob_write(PARK_VRECLAIM, pid));
+	ch = 'g';
+	ATF_REQUIRE(write(c.go[1], &ch, 1) == 1);
+	ATF_REQUIRE_EQ_MSG(0, knob_write(PARK_WAIT, 1), "park wait: %s",
+	    strerror(errno));
+	/* The parked reclaim becomes the last holder of J. */
+	ch = 'c';
+	ATF_REQUIRE(write(c.cl[1], &ch, 1) == 1);
+	ATF_REQUIRE_MSG(read(c.rep[0], &ch, 1) == 1, "the child did not close "
+	    "its J descriptor");
+	ATF_REQUIRE_EQ(0, close(c.owner));
+	ATF_REQUIRE_EQ(1, kevent(kq, NULL, 0, &ev, 1, NULL));
+	ATF_REQUIRE((ev.fflags & NOTE_JAIL_REMOVE) != 0);
+	close(c.obs);
+	close(kq);
+	/* While parked: J is removed but held (dying), a still in it. */
+	ATF_CHECK_EQ_MSG(ENOENT, jail_lookup(c.jjid, 0), "J still alive");
+	ATF_CHECK_EQ_MSG(0, jail_lookup(c.jjid, JAIL_DYING),
+	    "J not held by the parked reclaim");
+	ifd_run(a.ojid, c14a_in_j, NULL);
+	ATF_REQUIRE_EQ(0, knob_write(PARK_RELEASE, 1));
+	status = ifd_wait(pid);
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+	close(c.go[1]);
+	close(c.cl[1]);
+	close(c.rep[0]);
+	log_report();
+}
+
+/*
+ * In O: J removed first (NOTE_JAIL_REMOVE), then the reclaim: ENOENT.  The
+ * removal detaches J's jail descriptors (jaildesc_prison_cleanup), so
+ * nothing holds J then: J goes and its stack returns the interface
+ * asynchronously, after or before the reclaim.  The one ordered check is
+ * the arrival, on a route socket opened before the removal; then the
+ * descriptor works and J is gone.  Residual: on a kernel that leaked J's
+ * prison no event ends that wait (a stack's destruction announces nothing
+ * else), so such a regression fails at the ATF timeout, not with a
+ * message.
+ */
+static int
+c14b_body(void *arg)
 {
 	struct c14_arg *c = arg;
 	struct kevent ev;
-	char a[IFNAMSIZ], b[IFNAMSIZ], g;
-	int fd, go[2], kq, mtu, rs, s, status;
-	pid_t pid;
+	char a[IFNAMSIZ], b[IFNAMSIZ];
+	int fd, kq, mtu, rs, s;
 
 	s = socket(AF_INET, SOCK_DGRAM, 0);
-	if (s == -1 || pipe(go) != 0)
+	if (s == -1)
 		return (100);
 	fd = create_epair(IFNR_ALL, 0, a, b);
 	T_RET(0, d_vmove(fd, IFNIOC_VMOVE, c->worker));
-	/* Opened after the move: the one arrival of the a half is its return. */
 	rs = socket(PF_ROUTE, SOCK_RAW, AF_UNSPEC);
 	kq = kqueue();
 	if (rs == -1 || kq == -1)
@@ -1222,66 +1399,40 @@ c14_body(void *arg)
 	EV_SET(&ev, c->obs, EVFILT_JAILDESC, EV_ADD | EV_CLEAR,
 	    NOTE_JAIL_REMOVE, 0, NULL);
 	T_ERR(0, kevent(kq, &ev, 1, NULL, 0, NULL));
-
-	/* The reclaim races the removal of J, which the owner's close does. */
-	(void)fflush(NULL);
-	pid = fork();
-	if (pid == -1)
-		return (102);
-	if (pid == 0) {
-		close(c->owner);
-		close(c->obs);
-		close(go[1]);
-		if (read(go[0], &g, 1) != 1)
-			_exit(103);
-		L->val = d_vmove(fd, IFNIOC_VRECLAIM, c->worker);
-		_exit(0);
-	}
-	close(go[0]);
-	g = 'g';
-	T(write(go[1], &g, 1) == 1, "go: %s", strerror(errno));
 	T_ERR(0, close(c->owner));
 	T(kevent(kq, NULL, 0, &ev, 1, NULL) == 1 &&
 	    (ev.fflags & NOTE_JAIL_REMOVE) != 0, "no NOTE_JAIL_REMOVE");
-	T(waitpid(pid, &status, 0) == pid && WIFEXITED(status) &&
-	    WEXITSTATUS(status) == 0, "reclaimer status %#x", status);
-	/* It won (0) or found J removed (ENOENT); nothing else. */
-	T(L->val == 0 || L->val == ENOENT, "reclaim racing removal: %d",
-	    L->val);
-
-	/*
-	 * Either way the a half arrives in O exactly once: by the reclaim,
-	 * or by J's stack returning it when J's last reference goes.
-	 */
+	T_RET(ENOENT, d_vmove(fd, IFNIOC_VRECLAIM, c->worker));
+	close(kq);
 	close(c->obs);
 	close(c->worker);
 	ifd_rts_announce(rs, a, IFAN_ARRIVAL, NULL);
 	T_RET(0, d_getmtu(fd, &mtu));
 	T_RET(0, ifd_getflags(s, a, NULL));
+	T_RET(ENOENT, jail_lookup(c->jjid, JAIL_DYING));
 	T_RET(0, d_destroy(fd));
 	close(fd);
-	close(kq);
 	close(rs);
 	close(s);
 	return (0);
 }
 
-ID2_TC(id2_reclaim_races_removal,
-    "ID-14: IFNIOC_VRECLAIM racing the removal of the interface's jail "
-    "either reclaims or finds the jail gone; the interface comes home");
-ATF_TC_BODY(id2_reclaim_races_removal, tc)
+ID2_TC(id2_reclaim_after_removal,
+    "ID-14 (b): IFNIOC_VRECLAIM from a removed jail is ENOENT; the "
+    "removed jail's stack returns the interface");
+ATF_TC_BODY(id2_reclaim_after_removal, tc)
 {
 	struct id2_arg a;
 	struct c14_arg c;
 	pid_t pid;
-	int jid, status;
+	int status;
 
 	id2_setup(&a, false);
-	jid = owned_jail(a.o, "j", &c.owner);
-	c.obs = jdesc_get(jid);
-	c.worker = jdesc_get(jid);
+	c.jjid = owned_jail(a.o, "j", &c.owner);
+	c.obs = jdesc_get(c.jjid);
+	c.worker = jdesc_get(c.jjid);
 	ATF_REQUIRE(c.obs >= 0 && c.worker >= 0);
-	pid = ifd_spawn(a.ojid, c14_body, &c);
+	pid = ifd_spawn(a.ojid, c14b_body, &c);
 	/* Only the child in O may hold J's descriptors now. */
 	close(c.owner);
 	close(c.obs);
@@ -1302,6 +1453,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, id2_move_and_destroy);
 	ATF_TP_ADD_TC(tp, id2_owning_destroyed_first);
 	ATF_TP_ADD_TC(tp, id2_move_authority);
-	ATF_TP_ADD_TC(tp, id2_reclaim_races_removal);
+	ATF_TP_ADD_TC(tp, id2_reclaim_holds_removed_jail);
+	ATF_TP_ADD_TC(tp, id2_reclaim_after_removal);
 	return (atf_no_error());
 }

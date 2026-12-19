@@ -741,3 +741,9 @@ by name or index, with its creator's privilege.
 It is the creator's stack-wide authority, delegated as an object; a
 sandbox that should change one interface is given an interface
 descriptor instead.
+.Sh BUGS
+While an interface cloner is being detached (its driver unloading), an
+.Dv IFNET_DERIVE_PEER
+request on one of its interfaces may fail with
+.Er EOPNOTSUPP
+just before the detach destroys the pair.
