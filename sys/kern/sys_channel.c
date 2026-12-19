@@ -2431,15 +2431,22 @@ chan_pending_drop(struct thread *td, struct chanpair *cp)
 		mtx_unlock(&cl->cl_mtx);
 	} else {
 		/*
-		 * A system-route line (5.6.3) waits on the rendezvous or on
-		 * the bound listener; it moves from one to the other only
-		 * under chan_sysroute_mtx, and either stays allocated while
-		 * that is held (the bound one is referenced until the next
-		 * bind).  Only an accept, its listener's close or the
-		 * collector clears the pointer, under the listener's lock.
+		 * A system-route line (5.6.3) waits only on the rendezvous or
+		 * on the bound listener: it moves from one to the other, and
+		 * a bind that replaces the bound listener drops the lines
+		 * still pending on it, only under chan_sysroute_mtx.  So
+		 * either stays allocated while that is held (the bound one is
+		 * referenced until the next bind).  Otherwise only an accept,
+		 * its listener's close or the collector clears the pointer,
+		 * under the listener's lock.
 		 */
 		mtx_lock(&chan_sysroute_mtx);
 		cl = atomic_load_ptr(&server->ce_listener);
+		KASSERT(cl == NULL || cl == &chan_sysroute_cl ||
+		    cl == chan_sysroute_bound,
+		    ("chan_pending_drop: system-route line %ju on listener %p, "
+		    "neither the rendezvous nor the bound one",
+		    (uintmax_t)server->ce_id, cl));
 		if (cl != NULL) {
 			mtx_lock(&cl->cl_mtx);
 			if (server->ce_listener == cl) {
@@ -2823,7 +2830,7 @@ chan_sysroute_bind(struct thread *td, struct file *lfp, int issuer_fd)
 {
 	TAILQ_HEAD(, chan_end) moved;
 	struct chanlistener *cl, *old;
-	struct chan_end *ce;
+	struct chan_end *ce, *tce;
 	struct file *ifp;
 	u_int n, nboot;
 	int error;
@@ -2882,8 +2889,31 @@ chan_sysroute_bind(struct thread *td, struct file *lfp, int issuer_fd)
 	refcount_acquire(&cl->cl_refs);
 	chan_sysroute_bound = cl;
 	mtx_unlock(&cl->cl_mtx);
+	/*
+	 * The listener replaced was closed (its pending list is empty) or
+	 * shut down, which keeps pending connections for its holder to
+	 * accept.  Its system-route lines are dropped, not moved: a line
+	 * belongs to the service manager it reached, there is no hand-over
+	 * (5.6.3), and their clients get ECONNRESET.  This keeps the
+	 * invariant chan_pending_drop() relies on: a system-route line is
+	 * pending only on the rendezvous or on chan_sysroute_bound.
+	 */
+	if (old != NULL) {
+		mtx_lock(&old->cl_mtx);
+		TAILQ_FOREACH_SAFE(ce, &old->cl_pending, ce_plink, tce)
+			if (ce->ce_pair->cp_sysroute) {
+				chan_pending_remove_locked(old, ce);
+				TAILQ_INSERT_TAIL(&moved, ce, ce_plink);
+			}
+		old->cl_flags &= ~CL_SYSROUTE;
+		mtx_unlock(&old->cl_mtx);
+	}
 	mtx_unlock(&chan_sysroute_mtx);
 	SDT_PROBE2(chan, , , bind, cl->cl_id, n);
+	while ((ce = TAILQ_FIRST(&moved)) != NULL) {
+		TAILQ_REMOVE(&moved, ce, ce_plink);
+		chan_end_release(td, ce);
+	}
 	if (old != NULL)
 		chan_listener_rele(old);
 	return (0);
