@@ -1263,7 +1263,13 @@ c12_body(void *arg)
 		return (101);
 	c.us = sp[0];
 	t_sub(a->jjid, c12_mint, &c);
+	/*
+	 * The sub-child has exited; with this end closed the receive sees
+	 * EOF at once if J sent nothing, instead of blocking.
+	 */
+	close(sp[0]);
 	fd = ifd_recv_fd(sp[1]);
+	close(sp[1]);
 	T(fd >= 0, "no descriptor from J");
 	if (fd < 0)
 		return (0);
@@ -1694,12 +1700,23 @@ c14_body(void *arg)
 		return (101);
 	c.us = sp[0];
 	t_sub(a->jjid, c14_mint, &c);
+	/* As in c12_body: EOF at once if J sent nothing. */
+	close(sp[0]);
 	fd = ifd_recv_fd(sp[1]);
+	close(sp[1]);
 	T(fd >= 0, "no descriptor from J");
 	if (fd < 0)
 		return (0);
-	close(sp[0]);
-	close(sp[1]);
+
+	/*
+	 * The route socket is opened after the last loan (6.3) and before
+	 * jail_remove: on a kernel where the descriptor does not keep J's
+	 * prison the half comes home at jail_remove, and the arrival wait
+	 * below then finds that announcement instead of blocking.
+	 */
+	rs = socket(PF_ROUTE, SOCK_RAW, 0);
+	if (rs == -1)
+		return (102);
 
 	/* J removed: dying, its stack alive with the loaned half in it. */
 	T_ERR(0, jail_remove(a->jjid));
@@ -1708,13 +1725,7 @@ c14_body(void *arg)
 	T_RET(0, d_getmtu(fd, &mtu));
 	T_RET(ENXIO, ifd_getflags(s, c.name, NULL));
 
-	/*
-	 * The last close: the half comes home.  The route socket is opened
-	 * after its last loan (6.3); the state checks are the required part.
-	 */
-	rs = socket(PF_ROUTE, SOCK_RAW, 0);
-	if (rs == -1)
-		return (102);
+	/* The last close: the half comes home. */
 	close(fd);
 	ifd_rts_announce(rs, c.name, IFAN_ARRIVAL, &idx2);
 	T(idx2 == idx, "arrival index %d, was %d", idx2, idx);
