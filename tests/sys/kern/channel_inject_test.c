@@ -911,6 +911,55 @@ ATF_TC_BODY(two_threads_one_connection, tc)
 	ATF_CHECK_EQ(1, pending(M[0]));
 }
 
+/*
+ * A GET that found its line and races another thread's route change (the
+ * change ends the line, chan_line_close()) is made again on the new route,
+ * as a route change during a connect is (S4b evidence; fix 2fefdb0581d):
+ * before the fix it answered ECONNRESET, the error of a line its server
+ * ended, which lasts until exec.  The test kernel's live line hold stops
+ * the GET between finding the line and checking it, so the route change
+ * lands in that window every time.
+ */
+ATF_TC(get_racing_route_change);
+ATF_TC_HEAD(get_racing_route_change, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(get_racing_route_change, tc)
+{
+	struct getter a = { .tag = 'a' };
+	int L[2], M[2], fd;
+	char got;
+
+	if (sysctlbyname("debug.chan.test_hold_live", NULL, NULL, NULL,
+	    0) == -1 && errno == ENOENT)
+		atf_tc_skip("DEFERRED_TEST_KERNEL_TIER: the live line hold is "
+		    "a test-kernel hook (options CHAN_TEST_HOOKS)");
+	ATF_REQUIRE(pipe(done_pipe) == 0);
+	server(L);
+	server(M);
+	ATF_REQUIRE_EQ(0, ERRNO_OF(route(MAC_CAP_PROCESS_SET, L[1])));
+	ATF_REQUIRE((fd = get_line()) >= 0);
+	close(fd);
+	ATF_REQUIRE_EQ(1, pending(L[0]));
+
+	/* The next GET finds that line and is held before its check. */
+	sysctl_write("debug.chan.test_hold_live", 1);
+	ATF_REQUIRE(pthread_create(&a.thr, NULL, getter_run, &a) == 0);
+	expect_wait("debug.chan.test_hold_live_wait", 1, 'h');
+	/* Another thread's route change ends it meanwhile. */
+	ATF_REQUIRE_EQ(0, ERRNO_OF(route(MAC_CAP_PROCESS_SET, M[1])));
+	ATF_CHECK_EQ(0, pending(L[0]));
+	sysctl_write("debug.chan.test_hold_live_release", 1);
+	ATF_REQUIRE(read(done_pipe[0], &got, 1) == 1 && got == 'a');
+	ATF_REQUIRE(pthread_join(a.thr, NULL) == 0);
+	ATF_REQUIRE_EQ_MSG(0, a.err, "the racing GET failed: %s (want a line "
+	    "on the new route)", strerror(a.err));
+	ATF_CHECK_EQ_MSG(1, pending(M[0]), "the racing GET's line is not on "
+	    "the new route");
+	close(a.fd);
+}
+
 static void
 jail_in(void)
 {
@@ -1137,7 +1186,8 @@ ATF_TC_BODY(backlog_exempts_line, tc)
 ATF_TC_WITHOUT_HEAD(bind_refusals);
 ATF_TC_BODY(bind_refusals, tc)
 {
-	int L[2], P[2], p[2], bad = -1, bound;
+	int L[2], P[2], p[2], bad = -1;
+	uint64_t bound;
 
 	/* The boot's SwitchBoard may hold it (plane on, channel S4b). */
 	bound = sysroute_bound();
@@ -1242,6 +1292,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, exit_gives_eof);
 	ATF_TP_ADD_TC(tp, first_connect_enobufs);
 	ATF_TP_ADD_TC(tp, two_threads_one_connection);
+	ATF_TP_ADD_TC(tp, get_racing_route_change);
 	ATF_TP_ADD_TC(tp, jail_routes);
 	ATF_TP_ADD_TC(tp, set_none);
 	ATF_TP_ADD_TC(tp, default_route);

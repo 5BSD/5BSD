@@ -2707,6 +2707,25 @@ SYSCTL_PROC(_debug_chan, OID_AUTO, test_line_waiters,
     "until N have");
 
 static struct chan_test_hold chan_test_line_hold = { .th_wmesg = "chanlhld" };
+/*
+ * The live line hold (debug.chan.test_hold_live*): stops a GET that found
+ * the process's line, after it dropped the process lock and before it
+ * checks the line for death, so that a route change by another thread
+ * lands in that window.
+ */
+static struct chan_test_hold chan_test_live_hold = { .th_wmesg = "chanlive" };
+SYSCTL_PROC(_debug_chan, OID_AUTO, test_hold_live,
+    CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_MPSAFE, &chan_test_live_hold, 0,
+    chan_test_hold_sysctl, "I",
+    "Arm the hold of the next GET that finds its line, before its check");
+SYSCTL_PROC(_debug_chan, OID_AUTO, test_hold_live_wait,
+    CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_MPSAFE, &chan_test_live_hold, 1,
+    chan_test_hold_sysctl, "I",
+    "Wait until a GET is held after finding its line");
+SYSCTL_PROC(_debug_chan, OID_AUTO, test_hold_live_release,
+    CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_MPSAFE, &chan_test_live_hold, 2,
+    chan_test_hold_sysctl, "I",
+    "Release the held GET");
 SYSCTL_PROC(_debug_chan, OID_AUTO, test_hold_line,
     CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_MPSAFE, &chan_test_line_hold, 0,
     chan_test_hold_sysctl, "I",
@@ -2746,6 +2765,9 @@ chan_line_get(struct thread *td, struct file *cfp, uint64_t gen,
 				return (EBADF);
 			}
 			PROC_UNLOCK(p);
+#ifdef CHAN_TEST_HOOKS
+			chan_test_hold(&chan_test_live_hold);
+#endif
 			error = chan_line_dead(fp);
 			if (error != 0) {
 				fdrop(fp, td);
