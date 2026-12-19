@@ -114,18 +114,6 @@ service_process_info(struct mac_cap_process_info *info)
 	return (process_context(MAC_CAP_PROCESS_INFO, -1, 0, info));
 }
 
-int
-service_origin_export(void)
-{
-	return (process_context(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0, NULL));
-}
-
-int
-service_origin_set(int token_fd)
-{
-	return (process_context(MAC_CAP_PROCESS_ORIGIN_SET, token_fd, 0, NULL));
-}
-
 /* An OWNED close-on-exec descriptor; caller must close it. */
 static int
 process_lookup_fd(void)

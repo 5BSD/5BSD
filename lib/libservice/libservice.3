@@ -502,14 +502,12 @@ Enforced descriptor fork/exec restrictions cannot be bypassed by installation.
 Returned lines cannot be transferred.
 .Pp
 .Fn service_process_info
-reports the process's uniqueid and the uniqueid of the process it names as
-its origin.
-.Fn service_origin_export
-returns an owned attribution token for the caller;
-.Fn service_origin_set
-associates the caller with the token's origin within the same prison.
-Attribution is not authorization, and token possession does not grant service,
-process-management, signal, or tracing rights.
+reports the process's uniqueid and that of its responsible process,
+which its launcher sets with
+.Xr responsibility_set 2
+before the process executes.
+Attribution is not authorization: it grants no service, process-management,
+signal, or tracing rights.
 .Sh DESCRIPTOR OWNERSHIP
 .Bl -bullet
 .It
@@ -577,6 +575,7 @@ See
 for status and adaptation requirements.
 .Sh SEE ALSO
 .Xr kqueue 2 ,
+.Xr responsibility_set 2 ,
 .Xr audit_token 3 ,
 .Xr libchannel 3 ,
 .Xr libextensioncmp 3 ,

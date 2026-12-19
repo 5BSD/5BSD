@@ -19,8 +19,9 @@ struct channel_message;
 
 /*
  * Kernel-stamped process attribution, independent of authorization: the
- * sender's uniqueid (audit_token(3)) and the uniqueid of the process it
- * names as its origin (cap_process(2)), with their pids.
+ * sender's uniqueid (audit_token(3)) and that of its responsible process
+ * (responsibility_set(2); the sender itself when it is its own), with their
+ * pids.
  */
 struct channel_process_identity {
 	uint64_t uniqueid;

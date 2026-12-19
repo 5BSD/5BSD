@@ -1915,10 +1915,9 @@ channel_message_receive_wait(struct channel *channel, int wait_ms)
  * The sender of a message received on a channel(4) end, from the kernel's
  * stamp (kernel-identity-and-coalitions.md 4.3): the image id and the
  * credential from the sender's audit token, its pid and uniqueid as the
- * process.  The responsible process of struct channel_process_identity is
- * the cap_process(2) origin, which the stamp does not carry: it reads 0
- * (none) until identity R2 replaces the origin by the token's responsible
- * process.
+ * process, and its responsible process (responsibility_set(2)) from the
+ * stamp's responsible token: the sender itself when it is responsible for
+ * itself, so never 0.
  */
 static void
 channel_message_stamped(struct channel_message *message,
@@ -1935,6 +1934,10 @@ channel_message_stamped(struct channel_message *message,
 	memset(&message->process, 0, sizeof(message->process));
 	message->process.uniqueid = audit_token_to_uniqueid(stamp->cs_token);
 	message->process.pid = audit_token_to_pid(stamp->cs_token);
+	message->process.responsible_uniqueid =
+	    audit_token_to_uniqueid(stamp->cs_responsible);
+	message->process.responsible_pid =
+	    audit_token_to_pid(stamp->cs_responsible);
 	message->authority = stamp->cs_authority;
 	message->has_fd_info = true;
 }
