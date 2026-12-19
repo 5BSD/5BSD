@@ -144,7 +144,7 @@ held_session()
 # options DQ_TEST_OPEN, debug.dq.unverified_open): with the FIFOs
 # $PAUSE/<sid>.at and .go made, the session's controller stops between
 # its walk of a host mount's root and its mount, writes the mount's name
-# to .at, and goes on at a byte on .go.
+# and its pid to .at, and goes on at a byte on .go.
 PAUSE=/var/run/confine-test
 need_test_kernel()
 {
@@ -158,13 +158,60 @@ pause_arm()	# sid
 }
 pause_wait()	# sid: until that session's controller stops; disarms
 {
-	read PAUSED < $PAUSE/$1.at
+	read PAUSED PAUSED_PID < $PAUSE/$1.at
 	rm -f $PAUSE/$1.at
 }
 pause_go()	# sid
 {
 	echo go > $PAUSE/$1.go
 	rm -f $PAUSE/$1.go
+}
+
+# The staging pause point (test kernels, as above): with the FIFOs
+# $PAUSE/staging.at and .go made, the next session's controller stops after
+# making its ZFS session dataset and before its first header write, writes
+# its session id and pid to .at, and goes on at a byte on .go.
+need_zfs_staging()
+{
+	[ "$(df -T / | awk 'NR == 2 { print $2 }')" = zfs ] ||
+	    atf_skip "DEFERRED_ZFS_ROOT_TIER: a session dataset needs ZFS staging"
+}
+# Start "confine -q -- true" (CPID, its status in st.1 when it ends) and
+# wait until its controller stops at the staging pause point: SID and
+# STAGED_PID.  A confine that ends first writes "exit <status>" to .at, so
+# the read ends either way.
+staging_paused_session()
+{
+	mkdir -p $PAUSE
+	mkfifo $PAUSE/staging.at $PAUSE/staging.go
+	( confine -q -- true > /dev/null 2> err.1; s=$?; echo $s > st.1
+	  echo "exit $s" > $PAUSE/staging.at ) &
+	CPID=$!
+	read SID STAGED_PID < $PAUSE/staging.at
+	rm -f $PAUSE/staging.at
+	[ "$SID" != exit ] ||
+	    atf_fail "confine ended ($STAGED_PID) before the staging pause point: $(cat err.1 | tr '\n' ' ')"
+	read _ STAGEDS < staging.kind
+	zfs list -H -o name $STAGEDS/$SID > /dev/null ||
+	    atf_fail "no session dataset $STAGEDS/$SID at the pause"
+	[ -e $STAGING/$SID/session.ucl ] &&
+	    atf_fail "a header before the staging pause point"
+	return 0
+}
+# Reject the aborted session SID: its dataset and staging tree go.
+reject_staged()
+{
+	atf_check -o match:"$SID 0 aborted" confine list
+	atf_check confine reject $SID
+	zfs list -H -o name $STAGEDS/$SID > /dev/null 2>&1 &&
+	    atf_fail "the session dataset $STAGEDS/$SID is left"
+	[ -e $STAGING/$SID ] && atf_fail "$STAGING/$SID is left"
+	return 0
+}
+staging_cleanup()
+{
+	rm -f $PAUSE/staging.at $PAUSE/staging.go
+	common_cleanup
 }
 
 # --- cases -----------------------------------------------------------------
@@ -663,6 +710,62 @@ daemon_restart_body()
 daemon_restart_cleanup()
 {
 	common_cleanup
+}
+
+atf_test_case dataset_before_header_abort cleanup
+dataset_before_header_abort_head()
+{
+	atf_set "descr" "A controller killed between making the session dataset and its first header write: the session is aborted and reject destroys the dataset (CF2a r4 review 1, L1)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+dataset_before_header_abort_body()
+{
+	need_plane
+	need_test_kernel
+	need_zfs_staging
+	staging_up
+	staging_paused_session
+	kill -9 $STAGED_PID
+	wait $CPID
+	[ "$(cat st.1)" = 125 ] || atf_fail "confine exited $(cat st.1)"
+	reject_staged
+}
+dataset_before_header_abort_cleanup()
+{
+	staging_cleanup
+}
+
+atf_test_case dataset_before_header_recover cleanup
+dataset_before_header_recover_head()
+{
+	atf_set "descr" "A daemon restarted after a controller left a session dataset and no readable header: recovery aborts the session and reject destroys the dataset (CF2a r4 review 1, L1)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+dataset_before_header_recover_body()
+{
+	local u=org.5bsd.confine/bsdconfine off
+	need_plane
+	need_test_kernel
+	need_zfs_staging
+	staging_up
+	staging_paused_session
+	# kill_daemon, with the header made unreadable while no daemon runs
+	# (the stopping daemon may have written one, aborting the session).
+	off=$(stat -f %z /var/log/daemon.log)
+	switchboardctl stop $u > /dev/null || atf_fail "switchboardctl stop $u"
+	$HELPER waitlog /var/log/daemon.log $off 1 "service $u: stopped" \
+	    > /dev/null
+	echo '{' > $STAGING/$SID/session.ucl
+	switchboardctl start $u > /dev/null || atf_fail "switchboardctl start $u"
+	wait $CPID
+	[ "$(cat st.1)" = 125 ] || atf_fail "confine exited $(cat st.1)"
+	reject_staged
+}
+dataset_before_header_recover_cleanup()
+{
+	staging_cleanup
 }
 
 atf_test_case terminal cleanup
@@ -1376,6 +1479,8 @@ atf_init_test_cases()
 	atf_add_test_case killed_controller
 	atf_add_test_case stop_hung
 	atf_add_test_case daemon_restart
+	atf_add_test_case dataset_before_header_abort
+	atf_add_test_case dataset_before_header_recover
 	atf_add_test_case terminal
 	atf_add_test_case stop_prompt
 	atf_add_test_case stop_prompt_piped

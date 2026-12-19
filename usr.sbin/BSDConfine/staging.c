@@ -303,8 +303,8 @@ cf_tree_remove(int parentfd, const char *name)
 
 /*
  * confine reject, in a child of the spawner (review 1, M6): what is still
- * mounted under the session's R, its ZFS dataset (the session's header
- * names it; the daemon's record has it only after a restart), then its
+ * mounted under the session's R, its ZFS dataset (the request's, the header's,
+ * or derived from the staging root and the sid), then its
  * staging tree.  The exit status is 0 or the errno, which the daemon
  * answers with.
  */
@@ -330,6 +330,17 @@ cf_reject_main(const struct cf_spawn_req *req)
 			(void)cf_header_read(sdir, &uid, state, sizeof(state),
 			    command, sizeof(command), ds, sizeof(ds));
 		(void)close(sdir);
+	}
+	/*
+	 * A controller killed between the dataset's create and the first
+	 * header write left the name nowhere: it is the staging dataset's
+	 * child named by the sid (core-a-r5), "" on UFS staging.
+	 */
+	if (ds[0] == '\0' && (error = cf_zfs_session_dataset(
+	    req->sr_cfg.cw_staging_root, sid, ds, sizeof(ds))) != 0) {
+		syslog(LOG_ERR, "reject %s: session dataset: %s", sid,
+		    strerror(error));
+		_exit(error);
 	}
 	snprintf(R, sizeof(R), "%s/%s/" CF_S_ROOT, req->sr_cfg.cw_staging_root,
 	    sid);

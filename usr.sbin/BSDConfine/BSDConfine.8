@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
-.Dd December 17, 2026
+.Dd December 19, 2026
 .Dt BSDCONFINE 8
 .Os
 .Sh NAME
@@ -82,6 +82,10 @@ On ZFS staging its
 directory is a dataset of its own
 .Pq Cm setuid Ns = Ns Cm off , mountpoint Ns = Ns Cm legacy ,
 kept until the session is rejected.
+Its name is the staging root's dataset, a slash and
+.Ar sid ,
+so reject destroys it even when the session ended before its header named
+it.
 The controller mounts the session's root
 .Pa root/ :
 .Bl -tag -width ".confine/upper"

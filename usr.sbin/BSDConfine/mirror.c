@@ -505,20 +505,52 @@ cf_mirrors_set_mounter(struct cf_mirrors *ms, int sock,
 }
 
 /*
- * A test kernel's pause point (review 3, L2), between the source walk and
- * the mount: when the test made the FIFO <ms_pause>.at, the controller
- * writes the host mount's name to it (the open waits for the test to
- * read) and then waits for a byte on <ms_pause>.go.  Blocking opens and
- * reads only: no polling.  Only on a kernel built with options
- * DQ_TEST_OPEN (debug.dq.unverified_open exists), which is never
- * published (sys/conf/test-options).
+ * A test kernel's pause points (review 3, L2; core-a-r5): when the test
+ * made the FIFO <base>.at, the controller writes what (and its pid) to it
+ * (the open waits for the test to read) and then waits for a byte on
+ * <base>.go.  Blocking opens and reads only: no polling.  Only on a kernel
+ * built with options DQ_TEST_OPEN (debug.dq.unverified_open exists), which
+ * is never published (sys/conf/test-options).
+ */
+bool
+cf_test_kernel(void)
+{
+	size_t len;
+
+	return (sysctlbyname("debug.dq.unverified_open", NULL, &len, NULL,
+	    0) == 0);
+}
+
+void
+cf_test_pause_at(const char *base, const char *what)
+{
+	char at[PATH_MAX], go[PATH_MAX], b;
+	struct stat st;
+	int fd;
+
+	snprintf(at, sizeof(at), "%s.at", base);
+	snprintf(go, sizeof(go), "%s.go", base);
+	if (lstat(at, &st) != 0 || !S_ISFIFO(st.st_mode))
+		return;
+	if ((fd = open(at, O_WRONLY | O_CLOEXEC)) >= 0) {
+		(void)dprintf(fd, "%s %d\n", what, (int)getpid());
+		(void)close(fd);
+	}
+	if ((fd = open(go, O_RDONLY | O_CLOEXEC)) >= 0) {
+		(void)read(fd, &b, 1);
+		(void)close(fd);
+	}
+}
+
+/*
+ * The mirror pause point, between the source walk and the mount: base
+ * <CF_TEST_PAUSE_DIR>/<sid>, what the host mount's name.
  */
 void
 cf_mirrors_set_pause(struct cf_mirrors *ms, const char *sid)
 {
-	size_t len;
 
-	if (sysctlbyname("debug.dq.unverified_open", NULL, &len, NULL, 0) != 0)
+	if (!cf_test_kernel())
 		return;
 	snprintf(ms->ms_pause, sizeof(ms->ms_pause), "%s/%s",
 	    CF_TEST_PAUSE_DIR, sid);
@@ -527,24 +559,9 @@ cf_mirrors_set_pause(struct cf_mirrors *ms, const char *sid)
 static void
 cf_test_pause(struct cf_mirrors *ms, const char *host)
 {
-	char at[PATH_MAX], go[PATH_MAX], b;
-	struct stat st;
-	int fd;
 
-	if (ms->ms_pause[0] == '\0')
-		return;
-	snprintf(at, sizeof(at), "%s.at", ms->ms_pause);
-	snprintf(go, sizeof(go), "%s.go", ms->ms_pause);
-	if (lstat(at, &st) != 0 || !S_ISFIFO(st.st_mode))
-		return;
-	if ((fd = open(at, O_WRONLY | O_CLOEXEC)) >= 0) {
-		(void)dprintf(fd, "%s\n", host);
-		(void)close(fd);
-	}
-	if ((fd = open(go, O_RDONLY | O_CLOEXEC)) >= 0) {
-		(void)read(fd, &b, 1);
-		(void)close(fd);
-	}
+	if (ms->ms_pause[0] != '\0')
+		cf_test_pause_at(ms->ms_pause, host);
 }
 
 /* Ask the mounter (under ms_mtx: one request at a time). */

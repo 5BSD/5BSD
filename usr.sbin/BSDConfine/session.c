@@ -832,7 +832,7 @@ cf_staging_make(void)
 	static const char *const sub[] = { CF_S_META, CF_S_JOURNAL,
 	    CF_S_UPPER, CF_S_SKEL, CF_S_ROOT };
 	static const mode_t mode[] = { 0700, 0700, 0755, 0755, 0755 };
-	char p[PATH_MAX], stageds[MAXPATHLEN];
+	char p[PATH_MAX];
 	size_t i;
 	int skel, error;
 
@@ -867,14 +867,15 @@ cf_staging_make(void)
 	snprintf(cf.c_sdir, sizeof(cf.c_sdir), "%s/%s",
 	    cf.c_req->sr_cfg.cw_staging_root, cf.c_sid);
 	snprintf(cf.c_R, sizeof(cf.c_R), "%s/" CF_S_ROOT, cf.c_sdir);
-	/* On ZFS staging, upper is the session's own dataset (R4-1). */
-	if ((error = cf_zfs_dataset_of(cf.c_req->sr_cfg.cw_staging_root,
-	    stageds, sizeof(stageds))) != 0)
+	/*
+	 * On ZFS staging, upper is the session's own dataset (R4-1), named
+	 * as reject, abort and recovery derive it when the header below was
+	 * never written (cf_zfs_session_dataset).
+	 */
+	if ((error = cf_zfs_session_dataset(cf.c_req->sr_cfg.cw_staging_root,
+	    cf.c_sid, cf.c_ds, sizeof(cf.c_ds))) != 0)
 		return (error);
-	if (stageds[0] != '\0') {
-		if (snprintf(cf.c_ds, sizeof(cf.c_ds), "%s/%s", stageds,
-		    cf.c_sid) >= (int)sizeof(cf.c_ds))
-			return (ENAMETOOLONG);
+	if (cf.c_ds[0] != '\0') {
 		snprintf(p, sizeof(p), "%s/" CF_S_UPPER, cf.c_sdir);
 		if ((error = cf_zfs_create(cf.c_ds, p)) != 0) {
 			cf.c_ds[0] = '\0';
@@ -884,6 +885,9 @@ cf_staging_make(void)
 		if (chmod(p, 0755) != 0)
 			return (errno);
 	}
+	/* A test may kill the controller here (core-a-r5). */
+	if (cf_test_kernel())
+		cf_test_pause_at(CF_TEST_PAUSE_STAGING, cf.c_sid);
 	return (cf_header_write(cf.c_sdirfd, cf.c_sid, cf.c_cred->cc_uid,
 	    "running", cf.c_command, cf.c_ds));
 }
