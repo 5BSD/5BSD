@@ -201,7 +201,8 @@ to a re-import.
                  kif taken off pfi_ifs is freed after the net epoch,
                  NET_EPOCH_CALL, its epoch context after struct pfi_kif in
                  the allocation; pf_state_insert() (pf.c) refuses such a
-                 kif)
+                 kif; a stale packet kif may have a NULL pfik_ifp, which
+                 pf_routable_ifp() allows)
   pf_ioctl.c     p_pid; pfioctl_rw is sleepable; overload table PR_NOWAIT
                  under PF_LOCK; DTrace probe hooks; DIOCADDSTATE rejects
                  (EINVAL) the states pfsync input rejects: timeout, peer

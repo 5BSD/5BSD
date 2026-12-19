@@ -7735,8 +7735,14 @@ pf_routable_ifp(struct pf_addr *addr, sa_family_t af, struct pfi_kif *kif,
 #endif /* INET6 */
 	}
 
-	/* Skip checks for ipsec interfaces */
-	if (kif != NULL && kif->pfik_ifp->if_type == IFT_ENC)
+	/*
+	 * Skip checks for ipsec interfaces.  5BSD: kif epoch.  kif may be
+	 * the packet's own kif (urpf-failed), read by pf_test() without
+	 * PF_LOCK: if its interface left or was renamed since, pfik_ifp is
+	 * NULL (the check below then fails the packet).
+	 */
+	if (kif != NULL && kif->pfik_ifp != NULL &&
+	    kif->pfik_ifp->if_type == IFT_ENC)
 		goto out;
 
 	rt = rtalloc(sstosa(&ss), 0, rtableid);
