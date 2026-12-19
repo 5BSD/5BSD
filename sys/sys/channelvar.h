@@ -324,12 +324,20 @@ bool	chan_file_is_connector(struct file *fp);
  * ECONNRESET (EPERM when revoked) until the image execs or exits.  gen is
  * the p_cap_generation the caller read its route at: a route change while
  * connecting gives ERESTART (the call is made again on the new route).
- * chan_line_close(): close p's line (exec, exit, a route change).
+ * chan_line_close(): end p's line for every holder (exec, exit, a route
+ * change): its users get ECONNRESET, its server sees EOF, an unaccepted
+ * server end is dropped.
  */
 #define	CHAN_LINE_CONNECTING	((struct file *)(uintptr_t)1)
 int	chan_line_get(struct thread *td, struct file *connector, uint64_t gen,
 	    struct file **fpp);
 void	chan_line_close(struct thread *td, struct proc *p);
+/*
+ * The system route becomes the default route of the boot (once, at PID 1's
+ * first non-test issuer), and whether it has.
+ */
+void	chan_sysroute_arm(void);
+bool	chan_sysroute_is_armed(void);
 
 /*
  * The transition shim (S2-S5).  mac_capability(4) registers what only it

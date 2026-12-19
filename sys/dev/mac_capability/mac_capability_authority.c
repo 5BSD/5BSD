@@ -1775,6 +1775,12 @@ sys_auth_issuer(struct thread *td, struct auth_issuer_args *uap)
 		goto refused;
 	}
 	td->td_retval[0] = fd;
+	/*
+	 * PID 1 has an issuer for the service manager it starts: the
+	 * system route becomes the default route of this boot (channel(4)).
+	 */
+	if (!test)
+		chan_sysroute_arm();
 	SDT_PROBE5(mac_capability, , , issuer__decision, identity,
 	    CAP_AUTH_ISSUER_O_ALLOW, reason, 0, 0);
 	if (test)

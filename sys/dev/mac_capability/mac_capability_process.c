@@ -263,10 +263,14 @@ context_get(struct thread *td)
 	if (c != NULL)
 		refcount_acquire(&c->refs);
 	gen = p->p_cap_generation;
-	sysroute = c == NULL && p != initproc;
+	/* Only on a boot whose PID 1 created an issuer (design 15). */
+	sysroute = c == NULL && p != initproc && chan_sysroute_is_armed();
 	PROC_UNLOCK(p);
 	if (c == NULL) {
-		/* The default: the system route, in prison0 only. */
+		/*
+		 * The default: the system route, in prison0 only, once PID 1
+		 * created an issuer; else no route, as for PID 1.
+		 */
 		if (!sysroute || td->td_ucred->cr_prison != &prison0)
 			return (ENOENT);
 		error = chan_line_get(td, NULL, gen, &fp);
