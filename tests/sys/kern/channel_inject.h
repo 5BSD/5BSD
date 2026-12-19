@@ -26,7 +26,9 @@
 #define	CI_STEPS(X)							\
 	X(pid1_get,		ENOENT)	/* PID 1 never has a default route */ \
 	X(unarmed_get,		ENOENT)	/* no default before PID 1's issuer */ \
+	X(armed_test_issuer,	0)	/* a test issuer does not arm it */ \
 	X(issuer1,		0)	/* PID 1 creates two issuers */	\
+	X(armed_issuer1,	1)	/* PID 1's first issuer arms it */ \
 	X(issuer2,		0)					\
 	X(early_get,		0)	/* a line before any bind ... */ \
 	X(early_request,	0)	/* ... and a request on it */	\
@@ -50,6 +52,10 @@
 	X(rebind_get,		0)	/* a new program's line ... */	\
 	X(rebind_call,		0)	/* ... is answered by it */	\
 	X(old_line_get,		ECONNRESET) /* the old line stays dead */ \
+	X(shut_line_get,	0)	/* a line pending on the bound ... */ \
+	X(shut_rebind,		0)	/* ... listener, shut down: a rebind */ \
+	X(shut_old_pending,	0)	/* drops it from the old one (0: yes) */ \
+	X(shut_line_call,	ECONNRESET) /* and its client sees the end */ \
 	X(rebinder_exit,	0)
 
 #endif /* !_CHANNEL_INJECT_H_ */

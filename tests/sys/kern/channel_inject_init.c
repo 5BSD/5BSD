@@ -97,6 +97,19 @@ get(int fd)
 	return (v);
 }
 
+/* kern.ipc.chan.sysroute_armed, or -1. */
+static int
+armed(void)
+{
+	int v;
+	size_t len = sizeof(v);
+
+	if (sysctlbyname("kern.ipc.chan.sysroute_armed", &v, &len, NULL,
+	    0) == -1)
+		return (-1);
+	return (v);
+}
+
 static int
 line(void)
 {
@@ -253,7 +266,22 @@ binder(int issuer, int res, int cmd, bool first, pid_t early)
 		if (fd == -1 || answer(fd) != 0)
 			_exit(1);
 	}
-	(void)get(cmd);			/* stop */
+	/*
+	 * 2: with a line pending on it, shut the bound listener down and
+	 * bind a new one with the same issuer; the rebind must drop the
+	 * line from the old listener.  1: stop.
+	 */
+	if (get(cmd) == 2) {
+		if (chan_ctl(L[0], CHAN_CTL_SHUTDOWN, NULL) == -1 ||
+		    chan_listen(M, CHAN_CLOEXEC | CHAN_NONBLOCK, 10, 4) == -1)
+			_exit(1);
+		put(res, ERRNO_OF(chan_ctl(M[0], CHAN_CTL_BIND_SYSTEM,
+		    &issuer)));
+		if (chan_ctl(L[0], CHAN_CTL_INFO, &ci) == -1)
+			_exit(1);
+		put(res, ci.ci_pending == 0 ? 0 : 1000 + (int)ci.ci_pending);
+		(void)get(cmd);		/* stop */
+	}
 	_exit(0);
 }
 
@@ -340,9 +368,11 @@ run(void)
 		_exit(0);
 	}
 	v = get(tres);
+	record(S_armed_test_issuer, armed());
 
 	i1 = auth_issuer(0);
 	record(S_issuer1, ERRNO_OF(i1));
+	record(S_armed_issuer1, armed());
 	i2 = auth_issuer(0);
 	record(S_issuer2, ERRNO_OF(i2));
 	put(tcmd, 1);
@@ -449,6 +479,19 @@ run(void)
 	put(acmd, 1);
 	record(S_old_line_get, get(ares));
 	(void)reap(pa);
+	close(cres);
+	close(ccmd);
+
+	/* A line pending on the bound listener when it is shut down. */
+	pc = spawn(&cres, &ccmd);
+	if (pc == 0)
+		client(cres, "shut", true);
+	record(S_shut_line_get, get(cres));
+	put(bcmd, 2);
+	record(S_shut_rebind, get(bres));
+	record(S_shut_old_pending, get(bres));
+	record(S_shut_line_call, get(cres));
+	(void)reap(pc);
 	put(bcmd, 1);
 	record(S_rebinder_exit, reap(pb));
 }

@@ -33,6 +33,7 @@
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 #include <sys/uio.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <bsm/libbsm.h>
@@ -78,6 +79,18 @@ sysroute_armed(void)
 	ATF_REQUIRE(sysctlbyname("kern.ipc.chan.sysroute_armed", &v, &len,
 	    NULL, 0) == 0);
 	return (v != 0);
+}
+
+/* PID 1 is Capsule (the capability plane is on). */
+static bool
+pid1_is_capsule(void)
+{
+	struct kinfo_proc kp;
+	size_t len = sizeof(kp);
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, 1 };
+
+	ATF_REQUIRE(sysctl(mib, nitems(mib), &kp, &len, NULL, 0) == 0);
+	return (strcmp(kp.ki_comm, "capsule") == 0);
 }
 
 /*
@@ -1032,6 +1045,14 @@ ATF_TC_BODY(default_route, tc)
 	int a;
 
 	not_fixture_boot();
+	/*
+	 * Only PID 1 arms the route, and of the PID 1 programs only Capsule
+	 * (here) creates an issuer: under any other PID 1 (stock init on the
+	 * plane-off and stack tiers) it must be unarmed.
+	 */
+	if (!pid1_is_capsule())
+		ATF_CHECK_MSG(!sysroute_armed(), "the system route is armed "
+		    "though PID 1 is not Capsule");
 	ATF_REQUIRE_EQ(0, ERRNO_OF(route(MAC_CAP_PROCESS_CLEAR, -1)));
 	if (!sysroute_armed()) {
 		printf("no issuer of PID 1's in this boot: no default route\n");
