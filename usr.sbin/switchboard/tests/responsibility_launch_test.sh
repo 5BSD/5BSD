@@ -69,6 +69,50 @@ r2_wait_log()
 	    r2_fail "the log never said: $1"
 }
 
+# Follow the stack log from its start and print the first of: "refused"
+# (R2 refused the launch for requester <ppid>), "fallback" (R2 launched it
+# as switchboard's), "started <pid>" (a launch of org.test.r2gone/probe
+# other than <hpid>).  Event-driven (tail -F); the ATF timeout bounds it.
+r2_first_after_kill()
+{
+	local ppid="$1" hpid="$2" tp
+
+	rm -f r2.fifo
+	mkfifo r2.fifo || r2_fail "mkfifo"
+	tail -n +1 -F "$logfile" > r2.fifo 2>/dev/null &
+	tp=$!
+	awk -v p="$ppid" -v h="$hpid" '
+	index($0, "requester pid " p " uniqueid") &&
+	    index($0, "is gone; not launched on its behalf") {
+		print "refused"; exit
+	}
+	index($0, "requester pid " p " uniqueid") &&
+	    index($0, "is gone; the launch is switchboard'"'"'s") {
+		print "fallback"; exit
+	}
+	match($0, /service org\.test\.r2gone\/probe: started pid [0-9]+ /) {
+		n = split(substr($0, RSTART, RLENGTH), f, " ")
+		if (f[n] != h) { print "started " f[n]; exit }
+	}' < r2.fifo
+	kill "$tp" 2>/dev/null
+	wait "$tp" 2>/dev/null
+	rm -f r2.fifo
+}
+
+# Wait for the parent's helper_open outcome (ok, or failed: a launch the
+# attribution refused fails the open; connected: no reply) and fail unless
+# it is ok, so a regression fails here instead of running out the timeout.
+r2_helper_opened()
+{
+	local what
+
+	what=$("$(atf_get_srcdir)/capd_wait_file" "${WORK}/helper-parent.out" \
+	    "helper_open=ok" "helper_open=failed" "helper_open=connected") ||
+	    r2_fail "waiting for the parent's helper_open failed"
+	[ "$what" = "helper_open=ok" ] ||
+	    r2_fail "the parent's helper_open: ${what}: $(tr '\n' ' ' < "${WORK}/helper-parent.out")"
+}
+
 # A bundle <bid> with a boot parent that opens its private helper "probe"
 # and reports to helper-parent.out, and the helper, which serves one client
 # and holds.  <helper_extra> goes into the helper's Unit.ucl.
@@ -114,13 +158,23 @@ switchboard_boot_unit_responsible_is_switchboard_head()
 }
 switchboard_boot_unit_responsible_is_switchboard_body()
 {
-	local upid sbpid rpid
+	local upid sbpid rpid what
 
 	require_mac_capability
 	capd_require_unit_issuer
 	make_fixture_svc system org.test.r2boot 'restart = "never";' \
 	    lifecycle-hold "${WORK}/r2boot.pid" - x >/dev/null
 	start_stack
+	# Its launch is attributed before "started pid" is logged; a refused
+	# attribution is logged instead.
+	what=$("$(atf_get_srcdir)/capd_wait_file" "$logfile" \
+	    "service org.test.r2boot/r2boot: started pid" \
+	    "responsibility: org.test.r2boot/r2boot: responsibility_set") ||
+	    r2_fail "waiting for the boot unit's launch failed"
+	case $what in
+	*"started pid") ;;
+	*) r2_fail "the boot unit's attribution was refused" ;;
+	esac
 	"$(atf_get_srcdir)/capd_wait_file" "${WORK}/r2boot.pid" ||
 	    r2_fail "the boot unit did not start"
 	upid=$(cat "${WORK}/r2boot.pid")
@@ -154,8 +208,7 @@ switchboard_unit_responsible_is_requester_body()
 	start_stack
 	r2_helper_bundle org.test.r2req 'restart = "never";'
 	reload_stack
-	"$(atf_get_srcdir)/capd_wait_file" "${WORK}/helper-parent.out" \
-	    "helper_open=ok" || r2_fail "the parent did not open its helper"
+	r2_helper_opened
 	ppid=$(r2_started_pid org.test.r2req/parent)
 	hpid=$(r2_started_pid org.test.r2req/probe)
 	[ -n "$ppid" ] && [ -n "$hpid" ] ||
@@ -187,7 +240,7 @@ requester_gone_restart_fails_head()
 }
 requester_gone_restart_fails_body()
 {
-	local ppid hpid h2
+	local ppid hpid h2 what
 
 	require_mac_capability
 	capd_require_unit_issuer
@@ -195,8 +248,7 @@ requester_gone_restart_fails_body()
 	# The helper is launched again after it fails.
 	r2_helper_bundle org.test.r2gone 'restart = "on-failure";'
 	reload_stack
-	"$(atf_get_srcdir)/capd_wait_file" "${WORK}/helper-parent.out" \
-	    "helper_open=ok" || r2_fail "the parent did not open its helper"
+	r2_helper_opened
 	ppid=$(r2_started_pid org.test.r2gone/parent)
 	hpid=$(r2_started_pid org.test.r2gone/probe)
 	[ -n "$ppid" ] && [ -n "$hpid" ] ||
@@ -208,13 +260,18 @@ requester_gone_restart_fails_body()
 	kill -TERM "$ppid" || r2_fail "cannot signal the requester $ppid"
 	pwait "$ppid"
 	r2_wait_log "service org.test.r2gone/parent: stopped"
-	# The helper fails; its restart finds the requester gone.
+	# The helper fails; its restart finds the requester gone.  Wait for
+	# what comes first: R2's answer for the requester (refused, or the
+	# fallback to switchboard) or a new launch of the helper, which a
+	# switchboard without R2 makes (review 2 R2-L1).
 	kill -KILL "$hpid" || r2_fail "cannot signal the helper $hpid"
-	r2_wait_log "requester pid ${ppid} uniqueid"
-	grep -q "requester pid ${ppid} uniqueid [0-9]* is gone; not launched on its behalf (a restart)" \
-	    "$logfile" || r2_fail "the restart was not refused"
-	! grep -q "requester pid ${ppid} uniqueid [0-9]* is gone; the launch is switchboard's" \
-	    "$logfile" || r2_fail "the restart fell back to switchboard"
+	what=$(r2_first_after_kill "$ppid" "$hpid")
+	case $what in
+	refused) ;;
+	fallback) r2_fail "the restart fell back to switchboard" ;;
+	started*) r2_fail "the helper started again as ${what#started }" ;;
+	*) r2_fail "the log ended without an answer ($what)" ;;
+	esac
 	h2=$(r2_started_pid org.test.r2gone/probe)
 	[ "$h2" = "$hpid" ] || r2_fail "the helper started again as $h2"
 }

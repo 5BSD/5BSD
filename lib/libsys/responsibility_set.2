@@ -106,7 +106,8 @@ the process keeps when it drops the grant with
 .Xr auth_clear 2 ,
 loses when it is attached to a
 .Xr dq 4
-queue or changes prison, and does not pass on at fork),
+queue or changes prison, and does not pass on at fork; revoking the grant
+or its issuer afterwards does not remove it),
 any process that exists or has exited and not yet been reaped
 and that the caller may see: one
 .Xr audit_token_check 2

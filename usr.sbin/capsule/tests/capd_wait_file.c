@@ -3,9 +3,11 @@
  *
  * Copyright (c) 2026 Kory Heard
  *
- * capd_wait_file [-e] [-p pid] PATH [TEXT]: wait, without a deadline and
- * without polling, until PATH exists and is not empty, or (with TEXT) until
- * PATH contains TEXT, or (with -e) until PATH exists, whatever its type and
+ * capd_wait_file [-e] [-p pid] PATH [TEXT ...]: wait, without a deadline
+ * and without polling, until PATH exists and is not empty, or (with TEXT)
+ * until PATH contains one of the TEXTs (the first found, in argument order,
+ * is printed when there is more than one), or (with -e) until PATH exists,
+ * whatever its type and
  * size (a socket, for example).  The wait is a kqueue on the file's
  * directory (a new entry) and then on the file (writes and growth); when the
  * watched file is removed or renamed away, the wait goes back to the
@@ -33,13 +35,19 @@ static void
 usage(void)
 {
 
-	fprintf(stderr, "usage: capd_wait_file [-e] [-p pid] path [text]\n");
+	fprintf(stderr,
+	    "usage: capd_wait_file [-e] [-p pid] path [text ...]\n");
 	exit(1);
 }
 
+/* The TEXT arguments, and the one found. */
+static const char *const *texts;
+static int ntexts;
+static const char *matched;
+
 /* Whether the file now satisfies the wait; a missing file does not. */
 static bool
-satisfied(const char *path, const char *text, bool exists)
+satisfied_text(const char *path, const char *text, bool exists)
 {
 	struct stat sb;
 	char *buf;
@@ -73,10 +81,26 @@ satisfied(const char *path, const char *text, bool exists)
 	if (n == -1)
 		err(1, "%s", path);
 	buf[n] = '\0';
-	found = strstr(buf, text) != NULL;
+	found = false;
+	for (int i = 0; i < ntexts && !found; i++)
+		if (strstr(buf, texts[i]) != NULL) {
+			matched = texts[i];
+			found = true;
+		}
 	free(buf);
 	close(fd);
 	return (found);
+}
+
+static bool
+satisfied(const char *path, const char *text, bool exists)
+{
+
+	if (!satisfied_text(path, text, exists))
+		return (false);
+	if (matched != NULL && ntexts > 1)
+		printf("%s\n", matched);
+	return (true);
 }
 
 int
@@ -110,10 +134,12 @@ main(int argc, char **argv)
 	}
 	argc -= optind;
 	argv += optind;
-	if (argc != 1 && argc != 2)
+	if (argc < 1)
 		usage();
 	path = argv[0];
-	text = argc == 2 ? argv[1] : NULL;
+	text = argc >= 2 ? argv[1] : NULL;
+	texts = (const char *const *)&argv[1];
+	ntexts = argc - 1;
 	if (exists && text != NULL)
 		usage();
 	if (strlcpy(dirbuf, path, sizeof(dirbuf)) >= sizeof(dirbuf))
