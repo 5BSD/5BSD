@@ -5,7 +5,7 @@
  *
  * Direct mac_capability operations for switchboard.
  *
- * Channels are made with mac_capability_channel_create(2) (S2).  Uses
+ * Channels are made with chan_pair(2) (channel-ipc-promotion.md S3).  Uses
  * delegated service instance fds (inherited from capsule) to
  * create coalitions via MAC_CAPABILITY_MINT_INSTANCE — no /dev/mac_capability
  * access needed.  capsule hands switchboard one instance of each
@@ -16,6 +16,7 @@
  */
 
 #include <sys/types.h>
+#include <sys/channel.h>
 #include <sys/ioctl.h>
 
 #include <dev/mac_capability/mac_capability_coalition_proto.h>
@@ -69,23 +70,22 @@ mint_instance(int svc_fd)
 }
 
 /*
- * Create a connected channel pair: two channel(4) ends answering the
- * mac_capability(4) channel ioctls through the kernel's transition shim
- * (channel-ipc-promotion.md 13, S2).  The delegated channel factory
- * (SWITCHBOARD_CHANNEL_SVC_FD, fd 4) is no longer used; it stays delegated
- * until S7 deletes it.  S3 mints with chan_pair(2) and the client's charge.
+ * Create a connected channel pair: two channel(4) ends (chan_pair(2)),
+ * close-on-exec, driven by the native calls (channel-ipc-promotion.md S3).
+ * Each end's bound is charged to switchboard's credential: charging the
+ * client (charge_fd) needs the bootstrap connection S4a brings.  The
+ * delegated channel factory (SWITCHBOARD_CHANNEL_SVC_FD, fd 4) is not used;
+ * it stays delegated until S7 deletes it.
  */
 int
 mac_cap_create_channel(int *our_end, int *child_end)
 {
 	int fds[2];
 
-	if (mac_capability_channel_create(fds) == -1) {
+	if (chan_pair(fds, CHAN_CLOEXEC, -1) == -1) {
 		syslog(LOG_WARNING, "mac_cap_direct: channel create: %m");
 		return (-1);
 	}
-	(void)fcntl(fds[0], F_SETFD, FD_CLOEXEC);
-	(void)fcntl(fds[1], F_SETFD, FD_CLOEXEC);
 	*our_end = fds[0];
 	*child_end = fds[1];
 	return (0);

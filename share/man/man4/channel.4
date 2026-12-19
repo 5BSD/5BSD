@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 14, 2026
+.Dd December 17, 2026
 .Dt CHANNEL 4
 .Os
 .Sh NAME
@@ -341,7 +341,7 @@ Nothing is woken when a grant is revoked: the next call is refused.
 .Ss Transition from mac_capability channels
 The ends that
 .Fn mac_capability_channel_create
-makes, and through it Capsule and SwitchBoard, are
+makes are
 .Nm
 ends that also answer the
 .Xr mac_capability 4
@@ -404,8 +404,12 @@ or
 .Xr chan_accept 2 ,
 answers these commands with
 .Er ENOTTY .
-The transition ends when the libraries use the calls above; the commands
-are then removed from
+Base no longer makes such pairs: Capsule, SwitchBoard and the libraries
+make their channels with
+.Xr chan_pair 2
+and use the calls above.
+The transition pairs remain for programs that still use the device's
+commands, until the commands are removed from
 .Nm
 ends.
 .Sh SYSCTL VARIABLES

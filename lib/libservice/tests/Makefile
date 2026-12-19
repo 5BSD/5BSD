@@ -27,6 +27,10 @@ CFLAGS.libservice_api_test+= -I${SRCTOP}/usr.sbin/switchboard
 ATF_TESTS_C+=	libservice_api_test
 ATF_TESTS_C+=	service_ambient_test
 ATF_TESTS_C+=	session_wait_test
+# The session end's own bound (S3 review 1 M1, L2): public calls only,
+# linked dynamically, so it also runs against a libservice without the
+# native backend (a stage of dev).
+ATF_TESTS_C+=	session_bound_test
 .PATH: ${SRCTOP}/lib/libservice
 ATF_TESTS_C+=	software_identity_test
 
@@ -68,6 +72,13 @@ CFLAGS.session_wait_test+=	-I${SRCTOP}/lib/libservice
 CFLAGS.session_wait_test+=	-I${SRCTOP}/lib/libchannel
 CFLAGS.session_wait_test+=	-I${SRCTOP}/sys
 CFLAGS.session_wait_test+=	-I${SRCTOP}/tests/sys/mac_capability
+LIBADD.session_bound_test+=	service
+LIBADD.session_bound_test+=	channel
+LIBADD.session_bound_test+=	pthread
+CFLAGS.session_bound_test+=	-I${SRCTOP}/lib/libservice
+CFLAGS.session_bound_test+=	-I${SRCTOP}/lib/libchannel
+CFLAGS.session_bound_test+=	-I${SRCTOP}/sys
+CFLAGS.session_bound_test+=	-I${SRCTOP}/tests/sys/mac_capability
 CFLAGS.capd_service_fixture+=	-I${SRCTOP}/lib/libservice
 CFLAGS.capd_service_fixture+=	-I${SRCTOP}/lib/libchannel
 CFLAGS.capd_service_fixture+=	-I${SRCTOP}/lib/libcapability

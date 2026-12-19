@@ -6,12 +6,14 @@
 
 #include <sys/types.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/event.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 
+#include <bsm/libbsm.h>
 #include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <errno.h>
@@ -39,6 +41,24 @@ _Static_assert(sizeof(struct channel_fd_spec) ==
 _Static_assert(sizeof(struct channel_fd_info) ==
     sizeof(struct mac_capability_fd_info),
     "descriptor info is received from the kernel unchanged");
+/* The same for channel(4) ends (the native calls). */
+_Static_assert(sizeof(struct channel_fd_spec) == sizeof(struct chan_fdspec) &&
+    CHANNEL_FD_LOCK_INHERIT == CHAN_FD_LOCK_INHERIT &&
+    CHANNEL_FD_TYPE_ANY == CHAN_FD_TYPE_ANY &&
+    CHANNEL_FD_TYPE_SOCKET == CHAN_FD_TYPE_SOCKET &&
+    CHANNEL_FD_TYPE_CHANNEL == CHAN_FD_TYPE_CHANNEL &&
+    CHANNEL_FD_TYPE_OTHER == CHAN_FD_TYPE_OTHER &&
+    CHANNEL_FD_RIGHT_READ == CHAN_FD_RIGHT_READ &&
+    CHANNEL_FD_RIGHT_WRITE == CHAN_FD_RIGHT_WRITE &&
+    CHANNEL_FD_RIGHT_FSTAT == CHAN_FD_RIGHT_FSTAT &&
+    CHANNEL_FD_RIGHTS_ALL == CHAN_FD_RIGHTS_ALL &&
+    CHANNEL_FD_RIGHTS_EXACT == CHAN_FD_RIGHTS_EXACT,
+    "descriptor specs are passed to chan_send(2) unchanged");
+_Static_assert(sizeof(struct channel_fd_info) == sizeof(struct chan_fdinfo),
+    "descriptor info is received from chan_recv(2) unchanged");
+_Static_assert(MAC_CAPABILITY_MAX_MSG == CHAN_MAX_MSG &&
+    MAC_CAPABILITY_MAX_FDS == CHAN_MAX_FDS,
+    "both backends carry the same message sizes");
 
 #define	CHANNEL_DISPATCH_BATCH	64
 
@@ -47,11 +67,12 @@ struct channel_request {
 	struct channel		*channel;
 	channel_reply_handler	 handler;
 	void			*context;
-	uint64_t		 token;
+	uint64_t		 token;		/* channel(4): 0 until sent */
 	int			 status;
 	bool			 pending;
 	bool			 callback_active;
 	bool			 free_pending;
+	bool			 sending;	/* channel(4): in a split send */
 };
 
 /*
@@ -127,9 +148,40 @@ struct channel {
 	bool			 rx_prefetched_unref; /* holds no channel reference */
 	size_t			 rx_hint;	/* last received payload length */
 	int			 call_version;	/* CHANNEL_CALL_* (channel_call.c) */
+	/*
+	 * A channel(4) end (chan_send(2) and the other native calls) rather
+	 * than a mac_capability(4) instance (its ioctls).  On a native end the
+	 * kernel sets each message's kind and assigns a request's token when
+	 * it is sent.  In a split send (channel_request_start()) the token
+	 * reaches the sender after the request is queued at the peer, so the
+	 * reply can be received first: until every split send has recorded
+	 * its token (channel_request_sent()) a reply to an unknown token waits
+	 * in `orphans`, at most one per such send (`norphans` <= `nsending`).
+	 *
+	 * Every native request sent holds a kernel call record, which takes
+	 * its size of this end's own bound until its reply is received or it
+	 * is cancelled (CHAN_CTL_CANCEL), so a request this channel gives up
+	 * on is cancelled in the kernel too.  A cancel that comes after the
+	 * reply was queued here leaves the reply to come: its token waits in
+	 * `dropped` and the reply is discarded when it is received.
+	 *
+	 * A request the kernel refuses for this end's own bound (`own_full`)
+	 * waits in the queue without asking for writability, which reports
+	 * the peer's room only: what makes the room is this end's receives
+	 * and cancels, and those send the queue again.
+	 */
+	bool			 native;
+	bool			 own_full;	/* queued head waits for own room */
+	size_t			 nsending;	/* requests in a split send */
+	struct channel_message	*orphans;
+	size_t			 norphans;
+	uint64_t		*dropped;	/* cancelled, reply queued here */
+	size_t			 ndropped;
+	size_t			 dropped_cap;
 };
 
 struct channel_message {
+	struct channel_message	*orphan_next;	/* channel->orphans */
 	struct channel_process_identity process;
 	struct cap_authority_stamp authority;
 	struct channel		*channel;
@@ -243,6 +295,7 @@ channel_release(struct channel *channel)
 
 	if (--channel->references == 0) {
 		channel_free_spares(channel);
+		free(channel->dropped);
 		free(channel);
 	}
 }
@@ -299,12 +352,22 @@ channel_owned(const struct channel *channel)
 	return (true);
 }
 
+/*
+ * An error after which the channel carries nothing more.  On a channel(4)
+ * end EPERM is also a refusal of one message (a policy's), so it ends the
+ * channel only when the end itself is revoked (chan_ctl(2) says so).
+ */
 static bool
-channel_terminal_error(int error)
+channel_terminal_error(const struct channel *channel, int error)
 {
+	struct chan_info ci;
 
-	return (error == EBADF || error == ECONNRESET || error == ENOTCONN ||
-	    error == ENXIO || error == EPIPE);
+	if (error == EBADF || error == ECONNRESET || error == ENOTCONN ||
+	    error == ENXIO || error == EPIPE)
+		return (true);
+	return (error == EPERM && channel->native && channel->fd >= 0 &&
+	    chan_ctl(channel->fd, CHAN_CTL_INFO, &ci) == 0 &&
+	    ci.ci_state == CHAN_S_REVOKED);
 }
 
 static void
@@ -470,6 +533,97 @@ channel_request_complete(struct channel_request *request,
 		channel_request_free(request);
 }
 
+/*
+ * No split send is waiting for its token any more: a reply still held for
+ * one answers a request this channel has forgotten (cancelled, or never
+ * sent), so it is discarded with its descriptors, as channel_dispatch()
+ * discards any reply it cannot match.
+ */
+static void
+channel_orphans_drop(struct channel *channel)
+{
+	struct channel_message *message;
+
+	while ((message = channel->orphans) != NULL) {
+		channel->orphans = message->orphan_next;
+		LIBCHANNEL_PROBE_DISCARD(message->token, message->nfds, 3);
+		channel_message_free(message);
+	}
+	channel->norphans = 0;
+}
+
+/* The reply to `token`, cancelled after it was queued here, has come. */
+static bool
+channel_dropped_take(struct channel *channel, uint64_t token)
+{
+	size_t i;
+
+	for (i = 0; i < channel->ndropped; i++) {
+		if (channel->dropped[i] != token)
+			continue;
+		channel->dropped[i] = channel->dropped[--channel->ndropped];
+		return (true);
+	}
+	return (false);
+}
+
+static void
+channel_dropped_add(struct channel *channel, uint64_t token)
+{
+	uint64_t *grown;
+	size_t cap;
+
+	if (channel->ndropped == channel->dropped_cap) {
+		cap = channel->dropped_cap != 0 ? channel->dropped_cap * 2 :
+		    channel->max_pending_requests;
+		grown = reallocarray(channel->dropped, cap, sizeof(*grown));
+		/*
+		 * Without memory the reply is discarded as any reply to an
+		 * unknown token is, or held as an orphan within that bound.
+		 */
+		if (grown == NULL)
+			return;
+		channel->dropped = grown;
+		channel->dropped_cap = cap;
+	}
+	channel->dropped[channel->ndropped++] = token;
+}
+
+/*
+ * A request this channel gives up on (cancelled, or failed with the
+ * channel) ends its kernel record, so the record's reservation in this
+ * end's own bound goes with it and the kernel discards its late reply.  A
+ * request still queued here, or in a split send that has not recorded its
+ * token, has no record yet (token 0).  ENOENT: the reply is already queued
+ * at this end; with `keep` its token waits in `dropped` for it.  True if a
+ * reservation was given back.
+ */
+static bool
+channel_record_cancel(struct channel *channel, uint64_t token, bool keep)
+{
+
+	if (!channel->native || channel->fd < 0 || token == 0)
+		return (false);
+	if (chan_ctl(channel->fd, CHAN_CTL_CANCEL, &token) == 0)
+		return (true);
+	if (errno == ENOENT && keep)
+		channel_dropped_add(channel, token);
+	return (false);
+}
+
+/* A split send's request leaves that state (sent, unsent or completed). */
+static void
+channel_request_sending_done(struct channel *channel,
+    struct channel_request *request)
+{
+
+	if (!request->sending)
+		return;
+	request->sending = false;
+	if (--channel->nsending == 0)
+		channel_orphans_drop(channel);
+}
+
 static void
 channel_fail_requests(struct channel *channel, int error)
 {
@@ -479,6 +633,13 @@ channel_fail_requests(struct channel *channel, int error)
 		channel->requests = request->next;
 		request->next = NULL;
 		channel->npending--;
+		channel_request_sending_done(channel, request);
+		/*
+		 * Also when the channel is destroyed and its descriptor is
+		 * about to close: the records belong to the end, which another
+		 * descriptor (a dup, one passed on) may keep open.
+		 */
+		(void)channel_record_cancel(channel, request->token, false);
 		channel_request_complete(request, NULL, error);
 	}
 }
@@ -498,6 +659,7 @@ channel_mark_dead(struct channel *channel, int error)
 	}
 	channel->out_tail = NULL;
 	channel->nqueued = channel->queued_bytes = channel->queued_fds = 0;
+	channel->own_full = false;
 	/*
 	 * Completion callbacks may request channel destruction.  Keep the
 	 * object alive until the public operation which detected death unwinds.
@@ -505,6 +667,43 @@ channel_mark_dead(struct channel *channel, int error)
 	channel->dispatch_depth++;
 	channel_fail_requests(channel, channel->error);
 	channel->dispatch_depth--;
+}
+
+static int channel_flush_queue(struct channel *);
+
+/*
+ * Room was made in this end's own bound (a receive, a cancel): a request
+ * queued for want of it is sent now.  A failure is the channel's, and its
+ * next operation reports it.
+ */
+static void
+channel_own_room(struct channel *channel)
+{
+	int error;
+
+	if (!channel->own_full || channel->error != 0)
+		return;
+	channel->own_full = false;
+	if (channel_flush_queue(channel) == -1) {
+		error = errno;
+		if (channel_terminal_error(channel, error))
+			channel_mark_dead(channel, error);
+	}
+}
+
+/*
+ * Whether fd is a channel(4) end.  A descriptor without CAP_FSTAT cannot
+ * say: it is not refused here, and the kernel's own check at the send
+ * decides.
+ */
+static bool
+channel_fd_is_end(int fd)
+{
+	struct chan_info ci;
+
+	if (chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0)
+		return (ci.ci_kind == CHAN_END);
+	return (errno == ENOTCAPABLE);
 }
 
 /*
@@ -536,9 +735,12 @@ channel_compat_prepare(int fd, const struct channel_fd_spec *spec, bool lock,
 			return (EFTYPE);
 	} else if (spec->type == CHANNEL_FD_TYPE_CHANNEL) {
 		memset(&info, 0, sizeof(info));
-		if (ioctl(fd, MAC_CAPABILITY_GETINFO, &info) != 0)
-			return (errno == ENOTTY ? EFTYPE : errno);
-		if (strncmp(info.name, "channel", sizeof(info.name)) != 0)
+		if (ioctl(fd, MAC_CAPABILITY_GETINFO, &info) == 0) {
+			if (strncmp(info.name, "channel", sizeof(info.name)) != 0)
+				return (EFTYPE);
+		} else if (errno != ENOTTY)
+			return (errno);
+		else if (!channel_fd_is_end(fd))
 			return (EFTYPE);
 	}
 	type = spec->type;
@@ -641,19 +843,98 @@ channel_send_compat(struct channel *channel, const void *data, size_t length,
 }
 
 /*
+ * chan_send(2) of one message on a channel(4) end: an event, a request
+ * (CHAN_ASYNC_CALL: the kernel assigns its token, stored in *tokenp, and
+ * queues the reply for channel_dispatch()) or the reply to `token`.  It
+ * waits for room only with `wait`, until `deadline` (absolute
+ * CLOCK_MONOTONIC, NULL for none); the end is non-blocking otherwise.
+ */
+static int
+channel_send_native(struct channel *channel, const void *data, size_t length,
+    const int *fds, size_t nfds, uint64_t token, bool request,
+    const struct channel_fd_spec *specs, uint32_t flags, bool wait,
+    const struct timespec *deadline, uint64_t *tokenp)
+{
+	struct chan_msg m;
+	static const struct timespec past;
+	const struct timespec *dl;
+	int cflags;
+
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(void *, data);
+	m.cm_len = length;
+	m.cm_fds = __DECONST(int *, fds);
+	m.cm_nfds = (uint32_t)nfds;
+	m.cm_fdspec = nfds != 0 ? (const struct chan_fdspec *)specs : NULL;
+	cflags = 0;
+	if ((flags & CHANNEL_SEND_MOVE) != 0)
+		cflags |= CHAN_MOVE;
+	if ((flags & CHANNEL_SEND_LOCK_INHERIT) != 0)
+		cflags |= CHAN_LOCK_INHERIT;
+	if (request)
+		cflags |= CHAN_ASYNC_CALL;
+	else if (token != 0) {
+		cflags |= CHAN_REPLY;
+		m.cm_token = token;
+	}
+	dl = wait ? deadline : NULL;
+	if (request && !wait) {
+		/*
+		 * Not a split send: never wait.  A past deadline tells why a
+		 * request cannot go: ETIMEDOUT, the peer's queue is full (as
+		 * EAGAIN for any send); EAGAIN, this end's own bound has no
+		 * room for its record, which only this end's receives and
+		 * cancels make (`own_full`).
+		 */
+		wait = true;
+		dl = &past;
+	}
+	if (wait)
+		cflags |= CHAN_WAIT;
+	if (chan_send(channel->fd, &m, cflags, dl) == -1) {
+		if (request && dl == &past) {
+			if (errno == EAGAIN)
+				channel->own_full = true;
+			else if (errno == ETIMEDOUT)
+				errno = EAGAIN;
+		}
+		return (-1);
+	}
+	if (tokenp != NULL)
+		*tokenp = m.cm_token;
+	return (0);
+}
+
+/*
  * One system call for the message and all of its descriptors.  With
  * CHANNEL_SEND_MOVE the descriptors are closed once the kernel accepts the
- * message; on failure they are untouched.
+ * message; on failure they are untouched.  A request is the message of
+ * `request`: on a channel(4) end its token is the kernel's, recorded here.
  */
 static int
 channel_send_now(struct channel *channel, const void *data, size_t length,
     const int *fds, size_t nfds, uint64_t token,
-    const struct channel_fd_spec *specs, uint32_t flags)
+    struct channel_request *request, const struct channel_fd_spec *specs,
+    uint32_t flags)
 {
 	struct mac_capability_sendmsg_v2_args send2;
 	struct mac_capability_sendmsg_args send;
+	uint64_t assigned;
 	int error;
 
+	if (channel->native) {
+		error = channel_send_native(channel, data, length, fds, nfds,
+		    token, request != NULL, specs, flags, false, NULL,
+		    &assigned) == 0 ? 0 : errno;
+		if (error == 0 && request != NULL)
+			token = request->token = assigned;
+		LIBCHANNEL_PROBE_SEND(token, length, nfds, error);
+		if (error != 0) {
+			errno = error;
+			return (-1);
+		}
+		return (0);
+	}
 	memset(&send, 0, sizeof(send));
 	send.payload = data;
 	send.payload_len = (uint32_t)length;
@@ -677,7 +958,7 @@ channel_send_now(struct channel *channel, const void *data, size_t length,
 		if (error == ENOTTY && channel->send_version == 0) {
 			channel->send_version = 1;
 			return (channel_send_now(channel, data, length, fds,
-			    nfds, token, specs, flags));
+			    nfds, token, request, specs, flags));
 		}
 		if (error != ENOTTY)
 			channel->send_version = 2;
@@ -812,7 +1093,8 @@ channel_queue(struct channel *channel, const void *data, size_t length,
 static int
 channel_send_direct(struct channel *channel, const void *data, size_t length,
     const int *fds, size_t nfds, uint64_t token,
-    const struct channel_fd_spec *specs, uint32_t flags)
+    struct channel_request *request, const struct channel_fd_spec *specs,
+    uint32_t flags)
 {
 
 	if (channel->error != 0) {
@@ -820,13 +1102,14 @@ channel_send_direct(struct channel *channel, const void *data, size_t length,
 		return (-1);
 	}
 	if (channel->out_head == NULL) {
+		channel->own_full = false;
 		/*
 		 * Nothing queued ahead: send from the caller's memory.  A
 		 * message is only ever queued once the kernel has refused
 		 * one, so ordering with the queue is preserved.
 		 */
 		if (channel_send_now(channel, data, length, fds, nfds, token,
-		    specs, flags) == 0) {
+		    request, specs, flags) == 0) {
 			channel->sent_direct++;
 			return (1);
 		}
@@ -852,7 +1135,7 @@ channel_send_or_queue(struct channel *channel, const void *data,
 	int sent;
 
 	sent = channel_send_direct(channel, data, length, fds, nfds, token,
-	    specs, flags);
+	    request, specs, flags);
 	if (sent != 0)
 		return (sent == 1 ? 0 : -1);
 	return (channel_queue(channel, data, length, fds, nfds, token,
@@ -890,13 +1173,47 @@ channel_ioctl_allowlist(int fd, struct channel *channel)
 		channel->receive_version = 3;
 }
 
+/*
+ * The backend a descriptor gets (channel_create()): 0 for a
+ * mac_capability(4) instance or an end of a transition pair (channel(4)
+ * S2-S5), which answer GETINFO and are driven by the device's ioctls, its
+ * answer in *info if not NULL; 1 for any other channel(4) end, which
+ * answers ENOTTY (ENOTCAPABLE without CAP_IOCTL) and is driven by the
+ * native calls; -1 otherwise, with errno (EPROTONOSUPPORT for another
+ * channel(4) descriptor).  Private to base: libservice classifies with it.
+ */
+int
+channel_fd_native(int fd, struct mac_capability_info_args *info)
+{
+	struct mac_capability_info_args scratch;
+	struct chan_info ci;
+
+	if (info == NULL)
+		info = &scratch;
+	memset(info, 0, sizeof(*info));
+	if (ioctl(fd, MAC_CAPABILITY_GETINFO, info) == 0)
+		return (0);
+	if (errno != ENOTTY && errno != ENOTCAPABLE)
+		return (-1);
+	if (chan_ctl(fd, CHAN_CTL_INFO, &ci) == -1)
+		return (-1);
+	if (ci.ci_kind != CHAN_END) {
+		errno = EPROTONOSUPPORT;
+		return (-1);
+	}
+	return (1);
+}
+
 int
 channel_create(int fd, const struct channel_options *options,
     struct channel **channelp)
 {
 	struct mac_capability_info_args info;
+	cap_rights_t rights;
 	struct channel *channel;
 	int flags, owned;
+	int backend;
+	bool native;
 
 	if (fd < 0 || options == NULL || channelp == NULL ||
 	    options->size < sizeof(*options) ||
@@ -909,10 +1226,23 @@ channel_create(int fd, const struct channel_options *options,
 		return (-1);
 	}
 	*channelp = NULL;
-	memset(&info, 0, sizeof(info));
-	if (ioctl(fd, MAC_CAPABILITY_GETINFO, &info) == -1)
+	/* The backend follows the descriptor. */
+	backend = channel_fd_native(fd, &info);
+	if (backend == -1)
 		return (-1);
-	if ((info.features & (MAC_CAPABILITY_INFO_F_SENDMSG |
+	native = backend == 1;
+	/*
+	 * A channel(4) end must let this library end the kernel record of a
+	 * request it gives up on (CHAN_CTL_CANCEL needs CAP_SHUTDOWN); without
+	 * it every cancelled request would keep its reservation in the end's
+	 * bound until the bound refused every request (libchannel.3 BACKENDS).
+	 */
+	if (native && cap_rights_get(fd, &rights) == 0 &&
+	    !cap_rights_is_set(&rights, CAP_SHUTDOWN)) {
+		errno = ENOTCAPABLE;
+		return (-1);
+	}
+	if (!native && (info.features & (MAC_CAPABILITY_INFO_F_SENDMSG |
 	    MAC_CAPABILITY_INFO_F_RECVMSG | MAC_CAPABILITY_INFO_F_KQUEUE)) !=
 	    (MAC_CAPABILITY_INFO_F_SENDMSG | MAC_CAPABILITY_INFO_F_RECVMSG |
 	    MAC_CAPABILITY_INFO_F_KQUEUE)) {
@@ -922,7 +1252,9 @@ channel_create(int fd, const struct channel_options *options,
 	channel = calloc(1, sizeof(*channel));
 	if (channel == NULL)
 		return (-1);
-	channel_ioctl_allowlist(fd, channel);
+	channel->native = native;
+	if (!native)
+		channel_ioctl_allowlist(fd, channel);
 	/*
 	 * Configure a private duplicate so any failure leaves the caller's
 	 * descriptor untouched, as required by the ownership contract.
@@ -1035,11 +1367,17 @@ channel_abandon(struct channel *channel)
 	}
 	channel->out_tail = NULL;
 	while ((request = channel->requests) != NULL) {
+		/* Not this process's records to end in a fork child. */
+		if (!inherited)
+			(void)channel_record_cancel(channel, request->token,
+			    false);
 		channel->requests = request->next;
 		LIBCHANNEL_PROBE_REQUEST_DONE((uintptr_t)channel, request->token,
 		    ECANCELED);
 		free(request);
 	}
+	channel->nsending = 0;
+	channel_orphans_drop(channel);
 	channel->npending = channel->nqueued = 0;
 	channel->queued_bytes = channel->queued_fds = 0;
 	channel->error = ECANCELED;
@@ -1241,7 +1579,12 @@ channel_wants_write(const struct channel *channel)
 		errno = EINVAL;
 		return (-1);
 	}
-	return (channel->out_head != NULL);
+	/*
+	 * A request held for this end's own room waits for this end's
+	 * receives, not for the peer's: asking for writability then would
+	 * wake at once and send nothing.
+	 */
+	return (channel->out_head != NULL && !channel->own_full);
 }
 
 /*
@@ -1292,7 +1635,8 @@ channel_request_begin(struct channel *channel, channel_reply_handler handler,
 	request->channel = channel;
 	request->handler = handler;
 	request->context = context;
-	request->token = channel_new_token(channel);
+	/* On a channel(4) end the kernel assigns it when the request is sent. */
+	request->token = channel->native ? 0 : channel_new_token(channel);
 	request->status = EINPROGRESS;
 	request->pending = true;
 	request->next = channel->requests;
@@ -1322,10 +1666,11 @@ channel_request_abort(struct channel *channel, struct channel_request *request,
 	if (!found)
 		return;
 	channel->npending--;
+	channel_request_sending_done(channel, request);
 	LIBCHANNEL_PROBE_REQUEST_DONE((uintptr_t)channel, request->token,
 	    error);
 	channel_request_free(request);
-	if (channel_terminal_error(error))
+	if (channel_terminal_error(channel, error))
 		channel_mark_dead(channel, error);
 	if (channel->destroy_pending && channel->dispatch_depth == 0)
 		channel_destroy_now(channel);
@@ -1405,7 +1750,7 @@ channel_send_event(struct channel *channel,
 		int error;
 
 		error = errno;
-		if (channel_terminal_error(error))
+		if (channel_terminal_error(channel, error))
 			channel_mark_dead(channel, error);
 		if (channel->destroy_pending && channel->dispatch_depth == 0)
 			channel_destroy_now(channel);
@@ -1450,7 +1795,6 @@ channel_set_event_handler(struct channel *channel,
 int
 channel_flush(struct channel *channel)
 {
-	struct channel_queue_entry *out;
 	int error;
 
 	if (!channel_owned(channel))
@@ -1459,20 +1803,35 @@ channel_flush(struct channel *channel)
 		errno = EINVAL;
 		return (-1);
 	}
+	if (channel_flush_queue(channel) == 0)
+		return (0);
+	error = errno;
+	if (channel_terminal_error(channel, error))
+		channel_mark_dead(channel, error);
+	if (channel->destroy_pending && channel->dispatch_depth == 0)
+		channel_destroy_now(channel);
+	errno = error;
+	return (-1);
+}
+
+/*
+ * Send the queue in order until the kernel refuses one (0: it waits for
+ * room, the peer's or, for a request, this end's own, `own_full`) or a
+ * send fails (-1, errno).
+ */
+static int
+channel_flush_queue(struct channel *channel)
+{
+	struct channel_queue_entry *out;
+
 	while ((out = channel->out_head) != NULL) {
+		channel->own_full = false;
 		/* The queue owns its descriptors: the kernel closes them. */
 		if (channel_send_now(channel, out->data, out->length, out->fds,
-		    out->nfds, out->token, out->specs,
+		    out->nfds, out->token, out->request, out->specs,
 		    out->flags | CHANNEL_SEND_MOVE) == -1) {
-			error = errno;
-			if (error == EAGAIN || error == EWOULDBLOCK)
+			if (errno == EAGAIN || errno == EWOULDBLOCK)
 				return (0);
-			if (channel_terminal_error(error))
-				channel_mark_dead(channel, error);
-			if (channel->destroy_pending &&
-			    channel->dispatch_depth == 0)
-				channel_destroy_now(channel);
-			errno = error;
 			return (-1);
 		}
 		channel->out_head = out->next;
@@ -1553,6 +1912,121 @@ channel_message_receive_wait(struct channel *channel, int wait_ms)
 }
 
 /*
+ * The sender of a message received on a channel(4) end, from the kernel's
+ * stamp (kernel-identity-and-coalitions.md 4.3): the image id and the
+ * credential from the sender's audit token, its pid and uniqueid as the
+ * process.  The responsible process of struct channel_process_identity is
+ * the cap_process(2) origin, which the stamp does not carry: it reads 0
+ * (none) until identity R2 replaces the origin by the token's responsible
+ * process.
+ */
+static void
+channel_message_stamped(struct channel_message *message,
+    const struct chan_stamp *stamp)
+{
+
+	memset(&message->sender, 0, sizeof(message->sender));
+	message->sender.badge = stamp->cs_end;
+	message->sender.uid = audit_token_to_euid(stamp->cs_token);
+	message->sender.gid = audit_token_to_egid(stamp->cs_token);
+	message->sender.prison_id = audit_token_to_jid(stamp->cs_token);
+	message->sender.imageid = audit_token_to_imageid(stamp->cs_token);
+	message->sender.abi = stamp->cs_abi;
+	memset(&message->process, 0, sizeof(message->process));
+	message->process.uniqueid = audit_token_to_uniqueid(stamp->cs_token);
+	message->process.pid = audit_token_to_pid(stamp->cs_token);
+	message->authority = stamp->cs_authority;
+	message->has_fd_info = true;
+}
+
+/* The kind the kernel recorded at the send (chan_recv(2) cm_flags). */
+static enum channel_message_kind
+channel_native_kind(uint32_t flags)
+{
+
+	if ((flags & CHAN_RF_REQUEST) != 0)
+		return (CHANNEL_MESSAGE_REQUEST);
+	if ((flags & CHAN_RF_REPLY) != 0)
+		return (CHANNEL_MESSAGE_REPLY);
+	return (CHANNEL_MESSAGE_EVENT);
+}
+
+/*
+ * chan_recv(2) into the receive block: one message, its descriptors (with
+ * their type and rights) and its stamp.  wait_ms < -1 never waits (the end
+ * is non-blocking); otherwise the call waits until `deadline`, or wait_ms
+ * milliseconds from now (-1: forever).  A message larger than the block
+ * stays queued with its size reported (EMSGSIZE): the block grows to it.
+ */
+static struct channel_message *
+channel_message_receive_native(struct channel *channel, int wait_ms,
+    const struct timespec *deadline, bool retain)
+{
+	struct channel_message *message;
+	struct chan_stamp stamp;
+	struct timespec until, now;
+	struct chan_msg m;
+	void *data;
+	size_t i;
+	int flags;
+
+	flags = 0;
+	if (deadline != NULL)
+		flags = CHAN_WAIT;
+	else if (wait_ms >= 0) {
+		if (clock_gettime(CLOCK_MONOTONIC, &now) == -1)
+			return (NULL);
+		until.tv_sec = wait_ms / 1000;
+		until.tv_nsec = (long)(wait_ms % 1000) * 1000000L;
+		timespecadd(&now, &until, &until);
+		deadline = &until;
+		flags = CHAN_WAIT;
+	} else if (wait_ms == -1)
+		flags = CHAN_WAIT;
+	if (channel_rx_reserve(channel, channel_rx_capacity(channel->rx_hint))
+	    == -1)
+		return (NULL);
+	for (;;) {
+		message = channel->rx_spare;
+		data = (char *)message + CHANNEL_RX_HEADER;
+		/* The kernel installs descriptors only into slots it reports. */
+		for (i = 0; i < CHAN_MAX_FDS; i++)
+			message->inline_fds[i] = -1;
+		memset(&m, 0, sizeof(m));
+		m.cm_data = data;
+		m.cm_len = message->capacity;
+		m.cm_fds = message->inline_fds;
+		m.cm_nfds = CHAN_MAX_FDS;
+		m.cm_fdinfo = (struct chan_fdinfo *)message->fd_info;
+		m.cm_stamp = &stamp;
+		if (chan_recv(channel->fd, &m, flags, deadline) == 0)
+			break;
+		if (errno != EMSGSIZE || m.cm_len <= message->capacity ||
+		    m.cm_len > CHAN_MAX_MSG)
+			return (NULL);
+		if (channel_rx_reserve(channel, m.cm_len) == -1)
+			return (NULL);
+	}
+	channel->rx_spare = NULL;
+	channel->rx_hint = m.cm_len;
+	channel->rx_drained = (m.cm_flags & CHAN_RF_EMPTY) != 0;
+	channel_message_stamped(message, &stamp);
+	message->channel = channel;
+	message->owner = channel_self_pid();
+	message->kind = channel_native_kind(m.cm_flags);
+	message->responded = false;
+	if (retain)
+		channel_retain(channel);
+	message->data = data;
+	message->length = m.cm_len;
+	message->fds = message->inline_fds;
+	message->nfds = m.cm_nfds;
+	message->token = message->kind == CHANNEL_MESSAGE_EVENT ? 0 :
+	    m.cm_token;
+	return (message);
+}
+
+/*
  * As above; with `deadline` (absolute, CLOCK_MONOTONIC) instead of wait_ms
  * the kernel keeps that one deadline across a restart after a signal
  * (MAC_CAPABILITY_RECV_F_DEADLINE).  Without `retain` the message takes no
@@ -1574,6 +2048,9 @@ channel_message_receive_wait_ref(struct channel *channel, int wait_ms,
 	int error;
 	size_t i;
 
+	if (channel->native)
+		return (channel_message_receive_native(channel, wait_ms, deadline,
+		    retain));
 	if (channel_rx_reserve(channel, channel_rx_capacity(channel->rx_hint))
 	    == -1)
 		return (NULL);
@@ -1744,16 +2221,19 @@ channel_receive_wait(struct channel *channel, const struct timespec *deadline)
 /*
  * Private to base (libservice): the send of channel_send_request() in two
  * steps, so the caller can sleep for queue room without its lock.
- * channel_request_start() (under the caller's lock) registers the request
- * and its token; channel_request_send_wait() (no lock; senders serialised
- * by the caller) sends it with the token start returned, sleeping in the
- * kernel for room (MAC_CAPABILITY_SEND_F_WAIT: SA_RESTART restarts, otherwise
+ * channel_request_start() (under the caller's lock) registers the request;
+ * channel_request_send_wait() (no lock; senders serialised by the caller)
+ * sends it, sleeping in the kernel for room (SA_RESTART restarts, otherwise
  * EINTR) until `deadline` (absolute CLOCK_MONOTONIC, NULL for none:
  * ETIMEDOUT).  It never touches the request: once started, the request can
  * be completed and freed by another thread (a reply, or the channel failing)
- * before the send returns.  If the send fails and the request is still
- * pending, channel_request_unsend() (under the caller's lock) forgets it
- * without calling its handler.
+ * before the send returns.  *tokenp carries the request's token: on a
+ * mac_capability(4) instance start chooses it and the send carries it; on a
+ * channel(4) end the kernel assigns it at the send, which stores it in
+ * *tokenp, and the caller records it with channel_request_sent() (under its
+ * lock) if the request is still pending.  If the send fails and the
+ * request is still pending, channel_request_unsend() (under the caller's
+ * lock) forgets it without calling its handler.
  */
 int
 channel_request_start(struct channel *channel,
@@ -1773,7 +2253,7 @@ channel_request_start(struct channel *channel,
 	    outgoing->nfds > MAC_CAPABILITY_MAX_FDS ||
 	    (outgoing->nfds != 0 && outgoing->fds == NULL) ||
 	    specs != NULL || flags != 0 || handler == NULL ||
-	    requestp == NULL || channel->destroy_pending ||
+	    requestp == NULL || tokenp == NULL || channel->destroy_pending ||
 	    channel->role != CHANNEL_ROLE_CLIENT) {
 		errno = EINVAL;
 		return (-1);
@@ -1782,28 +2262,45 @@ channel_request_start(struct channel *channel,
 	    outgoing->length, outgoing->nfds);
 	if (request == NULL)
 		return (-1);
+	if (channel->native) {
+		request->sending = true;
+		channel->nsending++;
+	}
 	*requestp = request;
 	*tokenp = request->token;
 	return (0);
 }
 
 int
-channel_request_send_wait(struct channel *channel, uint64_t token,
+channel_request_send_wait(struct channel *channel, uint64_t *tokenp,
     const struct channel_outgoing *outgoing, const struct timespec *deadline)
 {
 	struct mac_capability_sendmsg_args send;
 	int error;
 
-	if (!channel_owned(channel) || token == 0) {
+	if (!channel_owned(channel) || tokenp == NULL ||
+	    (!channel->native && *tokenp == 0)) {
 		errno = EINVAL;
 		return (-1);
+	}
+	if (channel->native) {
+		error = channel_send_native(channel, outgoing->data,
+		    outgoing->length, outgoing->fds, outgoing->nfds, 0, true,
+		    NULL, 0, true, deadline, tokenp) == 0 ? 0 : errno;
+		LIBCHANNEL_PROBE_SEND(error == 0 ? *tokenp : 0,
+		    outgoing->length, outgoing->nfds, error);
+		if (error != 0) {
+			errno = error;
+			return (-1);
+		}
+		return (0);
 	}
 	memset(&send, 0, sizeof(send));
 	send.payload = outgoing->data;
 	send.payload_len = (uint32_t)outgoing->length;
 	send.fds = outgoing->fds;
 	send.nfds = (uint32_t)outgoing->nfds;
-	send.reply_token = token;
+	send.reply_token = *tokenp;
 	send.flags = MAC_CAPABILITY_SEND_F_WAIT;
 	if (deadline != NULL) {
 		uint64_t ns;
@@ -1816,12 +2313,74 @@ channel_request_send_wait(struct channel *channel, uint64_t token,
 	}
 	error = ioctl(channel->fd, MAC_CAPABILITY_SENDMSG, &send) == 0 ? 0 :
 	    errno;
-	LIBCHANNEL_PROBE_SEND(token, outgoing->length, outgoing->nfds, error);
+	LIBCHANNEL_PROBE_SEND(*tokenp, outgoing->length, outgoing->nfds,
+	    error);
 	if (error != 0) {
 		errno = error;
 		return (-1);
 	}
 	return (0);
+}
+
+/*
+ * Private to base (libservice): record the token a split send's kernel
+ * assigned (channel(4) ends; nothing to do on a mac_capability(4)
+ * instance), under the caller's lock, while the request is pending.  A
+ * reply that came first completes the request now, its handler running
+ * here.
+ */
+void
+channel_request_sent(struct channel_request *request, uint64_t token)
+{
+	struct channel_message *message, **mlink;
+	struct channel_request **link;
+	struct channel *channel;
+
+	if (request == NULL || (channel = request->channel) == NULL ||
+	    !channel_owned(channel) || !request->sending)
+		return;
+	request->token = token;
+	for (mlink = &channel->orphans; (message = *mlink) != NULL;
+	    mlink = &message->orphan_next)
+		if (message->token == token)
+			break;
+	if (message != NULL) {
+		*mlink = message->orphan_next;
+		channel->norphans--;
+	}
+	channel_request_sending_done(channel, request);
+	if (message == NULL)
+		return;
+	for (link = &channel->requests; *link != NULL; link = &(*link)->next)
+		if (*link == request) {
+			*link = request->next;
+			request->next = NULL;
+			channel->npending--;
+			break;
+		}
+	LIBCHANNEL_PROBE_RECEIVE(message->kind, message->token,
+	    message->length, message->nfds);
+	/* As channel_dispatch(): the handler may ask for destruction. */
+	channel->dispatch_depth++;
+	channel_request_complete(request, message, 0);
+	channel->dispatch_depth--;
+	if (channel->destroy_pending && channel->dispatch_depth == 0)
+		channel_destroy_now(channel);
+}
+
+/*
+ * Private to base (libservice): a split send sent its request, but the
+ * request completed meanwhile (the channel failed), so no reply is awaited:
+ * end the kernel record its token names (channel(4) ends; nothing on a
+ * mac_capability(4) instance), under the caller's lock.
+ */
+void
+channel_request_sent_forget(struct channel *channel, uint64_t token)
+{
+
+	if (channel == NULL || !channel_owned(channel))
+		return;
+	(void)channel_record_cancel(channel, token, false);
 }
 
 void
@@ -1877,14 +2436,30 @@ channel_dispatch(struct channel *channel)
 				error = 0;
 				break;
 			}
-			if (channel_terminal_error(error))
+			if (channel_terminal_error(channel, error))
 				channel_mark_dead(channel, error);
 			break;
 		}
 		dispatched++;
 		trace_token = message->token;
-		if (message->token == 0) {
+		/*
+		 * A channel(4) end's kernel recorded each message's kind; a
+		 * mac_capability(4) instance's is told by the token and this
+		 * side's role.
+		 */
+		request = NULL;
+		if (channel->native) {
+			if (message->kind == CHANNEL_MESSAGE_REPLY)
+				request = channel_request_find(channel,
+				    message->token, &link);
+		} else if (message->token == 0)
 			message->kind = CHANNEL_MESSAGE_EVENT;
+		else if ((request = channel_request_find(channel,
+		    message->token, &link)) != NULL)
+			message->kind = CHANNEL_MESSAGE_REPLY;
+		else if (channel->role == CHANNEL_ROLE_PROVIDER)
+			message->kind = CHANNEL_MESSAGE_REQUEST;
+		if (message->kind == CHANNEL_MESSAGE_EVENT) {
 			LIBCHANNEL_PROBE_RECEIVE(message->kind, message->token,
 			    message->length, message->nfds);
 			if (channel->event_handler != NULL) {
@@ -1898,9 +2473,7 @@ channel_dispatch(struct channel *channel)
 			} else
 				LIBCHANNEL_PROBE_DISCARD(message->token,
 				    message->nfds, 1);
-		} else if ((request = channel_request_find(channel,
-		    message->token, &link)) != NULL) {
-			message->kind = CHANNEL_MESSAGE_REPLY;
+		} else if (request != NULL) {
 			LIBCHANNEL_PROBE_RECEIVE(message->kind, message->token,
 			    message->length, message->nfds);
 			*link = request->next;
@@ -1908,8 +2481,25 @@ channel_dispatch(struct channel *channel)
 			channel->npending--;
 			channel_request_complete(request, message, 0);
 			message = NULL;
-		} else if (channel->role == CHANNEL_ROLE_PROVIDER) {
-			message->kind = CHANNEL_MESSAGE_REQUEST;
+		} else if (message->kind == CHANNEL_MESSAGE_REPLY &&
+		    channel_dropped_take(channel, message->token)) {
+			/* Its request was cancelled after it came. */
+			LIBCHANNEL_PROBE_DISCARD(message->token, message->nfds,
+			    3);
+		} else if (message->kind == CHANNEL_MESSAGE_REPLY &&
+		    channel->norphans < channel->nsending) {
+			/*
+			 * Perhaps the reply to a split send whose token has
+			 * not been recorded yet: channel_request_sent() takes
+			 * it, or it is discarded once no split send is left.
+			 * Each split send has one reply, so no more are held.
+			 */
+			message->orphan_next = channel->orphans;
+			channel->orphans = message;
+			channel->norphans++;
+			message = NULL;
+		} else if (message->kind == CHANNEL_MESSAGE_REQUEST &&
+		    channel->role == CHANNEL_ROLE_PROVIDER) {
 			LIBCHANNEL_PROBE_RECEIVE(message->kind, message->token,
 			    message->length, message->nfds);
 			if (channel->request_handler != NULL) {
@@ -1931,6 +2521,9 @@ channel_dispatch(struct channel *channel)
 		if (channel->destroy_pending || channel->rx_drained)
 			break;
 	}
+	/* Each message received made room in this end's own bound. */
+	if (dispatched != 0)
+		channel_own_room(channel);
 	LIBCHANNEL_PROBE_DISPATCH_DONE(trace_channel, dispatched, error);
 	channel->dispatch_depth--;
 	if (channel->destroy_pending && channel->dispatch_depth == 0) {
@@ -1982,7 +2575,7 @@ channel_send_reply(struct channel_message *request,
 		int error;
 
 		error = errno;
-		if (channel_terminal_error(error))
+		if (channel_terminal_error(channel, error))
 			channel_mark_dead(channel, error);
 		if (channel->destroy_pending && channel->dispatch_depth == 0)
 			channel_destroy_now(channel);
@@ -2141,6 +2734,8 @@ channel_request_cancel(struct channel_request *request)
 	struct channel *channel;
 	struct channel_queue_entry **out_link, *out, *out_previous;
 	struct channel_request **link;
+	uint64_t token;
+	bool queued, room;
 
 	if (request == NULL) {
 		errno = EINVAL;
@@ -2153,6 +2748,7 @@ channel_request_cancel(struct channel_request *request)
 		return (-1);
 	}
 	channel = request->channel;
+	queued = false;
 	out_previous = NULL;
 	for (out_link = &channel->out_head; (out = *out_link) != NULL;
 	    out_previous = out, out_link = &out->next) {
@@ -2165,6 +2761,7 @@ channel_request_cancel(struct channel_request *request)
 		channel->queued_bytes -= out->length;
 		channel->queued_fds -= out->nfds;
 		channel_outgoing_free(out);
+		queued = true;
 		break;
 	}
 	for (link = &channel->requests; *link != NULL;
@@ -2175,7 +2772,18 @@ channel_request_cancel(struct channel_request *request)
 			channel->npending--;
 			break;
 		}
+	channel_request_sending_done(channel, request);
+	/* Sent: end its kernel record too (a request still queued has none). */
+	token = request->token;
+	room = !queued && channel_record_cancel(channel, token, true);
+	channel->dispatch_depth++;
 	channel_request_complete(request, NULL, ECANCELED);
+	/* A request held for own room, or the head of the queue, can go. */
+	if (room || queued)
+		channel_own_room(channel);
+	channel->dispatch_depth--;
+	if (channel->destroy_pending && channel->dispatch_depth == 0)
+		channel_destroy_now(channel);
 	return (0);
 }
 
@@ -2314,7 +2922,7 @@ channel_commit_block(struct channel *channel, struct channel_queue_entry *out,
 	int error, sent;
 
 	sent = channel_send_direct(channel, out->data, length, fds, nfds,
-	    token, specs, flags);
+	    token, request, specs, flags);
 	if (sent == -1)
 		return (-1);
 	reserved = out->length;
@@ -2343,7 +2951,7 @@ static void
 channel_commit_failed(struct channel *channel, int error)
 {
 
-	if (channel_terminal_error(error))
+	if (channel_terminal_error(channel, error))
 		channel_mark_dead(channel, error);
 	if (channel->destroy_pending && channel->dispatch_depth == 0)
 		channel_destroy_now(channel);
@@ -2497,6 +3105,7 @@ channel_call_prepare(struct channel *channel,
 	fast->fd = channel->fd;
 	fast->token = request->token;
 	fast->specs = specs;
+	fast->native = channel->native;
 	fast->flags = flags;
 	/* Queued output must go first; the kernel path cannot order behind it. */
 	if (channel->call_version == CHANNEL_CALL_ABSENT ||
@@ -2579,58 +3188,20 @@ channel_call_abort(struct channel *channel, struct channel_request *request,
 	channel_request_abort(channel, request, error);
 }
 
-void
-channel_call_complete(struct channel *channel, struct channel_request *request,
-    struct channel_message *block,
-    const struct mac_capability_recvmsg_v4_args *args, int error)
+/*
+ * Complete the request with its reply (message, described) or with error
+ * and no reply; a terminal error ends the channel and with it every pending
+ * request.  As channel_dispatch(), the handler may ask for destruction.
+ */
+static void
+channel_call_finish(struct channel *channel, struct channel_request *request,
+    struct channel_message *message, struct channel_message *block, int error)
 {
-	struct channel_message *message;
 	struct channel_request **link;
-	const struct mac_capability_recvmsg_args *receive;
 
-	message = NULL;
-	if (error == 0) {
-		/*
-		 * The reply arrived in the detached block; describe it as
-		 * channel_message_receive_wait() describes a RECVMSG_V4
-		 * result, with the kernel's descriptor report present.
-		 */
-		receive = &args->v3.message;
-		message = block;
-		channel->rx_hint = receive->payload_len;
-		channel->rx_drained =
-		    (receive->flags & MAC_CAPABILITY_RECV_F_STATUS) &&
-		    (receive->flags & MAC_CAPABILITY_RECV_F_EMPTY);
-		message->process.uniqueid = args->v3.process.uniqueid;
-		message->process.responsible_uniqueid =
-		    args->v3.process.responsible_uniqueid;
-		message->process.pid = args->v3.process.pid;
-		message->process.responsible_pid =
-		    args->v3.process.responsible_pid;
-		message->authority = args->v3.authority;
-		message->channel = channel;
-		message->owner = channel_self_pid();
-		message->kind = CHANNEL_MESSAGE_REPLY;
-		message->responded = false;
-		message->has_fd_info = true;
-		channel_retain(channel);
-		message->data = (char *)block + CHANNEL_RX_HEADER;
-		message->length = receive->payload_len;
-		message->fds = message->inline_fds;
-		message->nfds = receive->nfds;
-		message->token = receive->reply_token;
-		memset(&message->sender, 0, sizeof(message->sender));
-		message->sender.badge = receive->badge;
-		message->sender.uid = receive->trailer.uid;
-		message->sender.gid = receive->trailer.gid;
-		message->sender.prison_id = receive->trailer.prison_id;
-		message->sender.imageid = receive->trailer.imageid;
-		message->sender.abi = receive->trailer.abi;
-		LIBCHANNEL_PROBE_RECEIVE(message->kind, message->token,
-		    message->length, message->nfds);
-	} else {
+	if (error != 0) {
 		channel_call_block_return(channel, block);
-		if (channel_terminal_error(error)) {
+		if (channel_terminal_error(channel, error)) {
 			/* Completes this and every other pending request. */
 			channel_mark_dead(channel, error);
 			if (channel->destroy_pending &&
@@ -2638,8 +3209,9 @@ channel_call_complete(struct channel *channel, struct channel_request *request,
 				channel_destroy_now(channel);
 			return;
 		}
-	}
-	/* As channel_dispatch(): the handler may ask for destruction. */
+	} else
+		LIBCHANNEL_PROBE_RECEIVE(message->kind, message->token,
+		    message->length, message->nfds);
 	channel->dispatch_depth++;
 	for (link = &channel->requests; *link != NULL; link = &(*link)->next)
 		if (*link == request) {
@@ -2652,4 +3224,117 @@ channel_call_complete(struct channel *channel, struct channel_request *request,
 	channel->dispatch_depth--;
 	if (channel->destroy_pending && channel->dispatch_depth == 0)
 		channel_destroy_now(channel);
+}
+
+/* The reply's common fields, in the detached block. */
+static struct channel_message *
+channel_call_reply(struct channel *channel, struct channel_message *block,
+    size_t length, size_t nfds, uint64_t token)
+{
+	struct channel_message *message;
+
+	message = block;
+	channel->rx_hint = length;
+	message->channel = channel;
+	message->owner = channel_self_pid();
+	message->kind = CHANNEL_MESSAGE_REPLY;
+	message->responded = false;
+	message->has_fd_info = true;
+	channel_retain(channel);
+	message->data = (char *)block + CHANNEL_RX_HEADER;
+	message->length = length;
+	message->fds = message->inline_fds;
+	message->nfds = nfds;
+	message->token = token;
+	return (message);
+}
+
+void
+channel_call_complete(struct channel *channel, struct channel_request *request,
+    struct channel_message *block,
+    const struct mac_capability_recvmsg_v4_args *args, int error)
+{
+	struct channel_message *message;
+	const struct mac_capability_recvmsg_args *receive;
+
+	message = NULL;
+	if (error == 0) {
+		/*
+		 * The reply arrived in the detached block; describe it as
+		 * channel_message_receive_wait() describes a RECVMSG_V4
+		 * result, with the kernel's descriptor report present.
+		 */
+		receive = &args->v3.message;
+		message = channel_call_reply(channel, block,
+		    receive->payload_len, receive->nfds, receive->reply_token);
+		channel->rx_drained =
+		    (receive->flags & MAC_CAPABILITY_RECV_F_STATUS) &&
+		    (receive->flags & MAC_CAPABILITY_RECV_F_EMPTY);
+		message->process.uniqueid = args->v3.process.uniqueid;
+		message->process.responsible_uniqueid =
+		    args->v3.process.responsible_uniqueid;
+		message->process.pid = args->v3.process.pid;
+		message->process.responsible_pid =
+		    args->v3.process.responsible_pid;
+		message->authority = args->v3.authority;
+		memset(&message->sender, 0, sizeof(message->sender));
+		message->sender.badge = receive->badge;
+		message->sender.uid = receive->trailer.uid;
+		message->sender.gid = receive->trailer.gid;
+		message->sender.prison_id = receive->trailer.prison_id;
+		message->sender.imageid = receive->trailer.imageid;
+		message->sender.abi = receive->trailer.abi;
+	}
+	channel_call_finish(channel, request, message, block, error);
+}
+
+/*
+ * As channel_call_complete(), for chan_call(2) on a channel(4) end: the reply
+ * (error 0) as the call returned it, with its stamp; token is the one the
+ * kernel assigned the request (0 if it was not sent).  The kernel matched it
+ * to the request's record, never through the receive queue, so the queue's
+ * state is not known from it.
+ */
+void
+channel_call_complete_native(struct channel *channel,
+    struct channel_request *request, struct channel_message *block,
+    const struct chan_msg *reply, const struct chan_stamp *stamp,
+    uint64_t token, int error)
+{
+	struct channel_message *message;
+
+	request->token = token;
+	message = NULL;
+	if (error == 0) {
+		message = channel_call_reply(channel, block, reply->cm_len,
+		    reply->cm_nfds, request->token);
+		channel_message_stamped(message, stamp);
+	}
+	channel_call_finish(channel, request, message, block, error);
+}
+
+/*
+ * Replace the call's reply block by one with room for `length` payload
+ * bytes (a reply that did not fit stays in the kernel's record).  On
+ * failure the old block is kept.
+ */
+int
+channel_call_block_grow(struct channel_call_fast *fast, size_t length)
+{
+	struct channel_message *block;
+	size_t i;
+
+	block = malloc(CHANNEL_RX_HEADER + length);
+	if (block == NULL)
+		return (-1);
+	free(fast->block);
+	block->capacity = length;
+	for (i = 0; i < CHAN_MAX_FDS; i++)
+		block->inline_fds[i] = -1;
+	fast->block = block;
+	fast->data = (char *)block + CHANNEL_RX_HEADER;
+	fast->capacity = length;
+	fast->fds = block->inline_fds;
+	fast->fd_info = block->fd_info;
+	return (0);
 }

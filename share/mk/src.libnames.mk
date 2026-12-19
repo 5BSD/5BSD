@@ -363,6 +363,7 @@ _DP_fidl_bsd=	channel pthread cplusplus
 _DP_confine=	fidl_bsd cplusplus
 _DP_cplusplus=	cxxrt m pthread
 _DP_bsdfilesystem=	trustedzfs service channel filesystemcmp fidl_bsd
+_DP_channel=	bsm
 _DP_service=	capability channel pthread trustedzfs capsulert
 _DP_shmring=
 _DP_networkcmp=	pthread service fidl_bsd cplusplus

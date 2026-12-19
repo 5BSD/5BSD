@@ -11,6 +11,7 @@
  */
 
 #include <sys/types.h>
+#include <sys/channel.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <lookup_identity.h>
@@ -89,9 +90,8 @@ capability_channel_pair(int *first, int *second)
 {
 	int pair[2], error;
 
-	error = mac_capability_channel_create(pair);
-	if (error == -1 && errno == ENOSYS)
-		atf_tc_skip("kernel channel creation syscall unavailable");
+	/* A session channel as switchboard mints one (chan_pair(2)). */
+	error = chan_pair(pair, 0, -1);
 	ATF_REQUIRE_MSG(error == 0, "channel pair: %s", strerror(errno));
 	*first = pair[0];
 	*second = pair[1];

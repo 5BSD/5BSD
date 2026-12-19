@@ -37,6 +37,7 @@
 #include <sys/param.h>
 #include <sys/capsicum.h>
 #include <sys/cap_process.h>
+#include <sys/channel.h>
 #include <sys/event.h>
 #include <sys/ioctl.h>
 #include <sys/jail.h>
@@ -1424,29 +1425,26 @@ ATF_TC_BODY(p0_1_poll_reports_queued_message, tc)
 	close(P[1]);
 }
 
-/* P0.2 (marker removed in S3): a send after the peer closed. */
-ATF_TC(p0_2_send_after_peer_close_econnreset);
-ATF_TC_HEAD(p0_2_send_after_peer_close_econnreset, tc)
-{
-	atf_tc_set_md_var(tc, "descr", "P0.2: a send after the peer closed "
-	    "fails with ECONNRESET");
-	atf_tc_set_md_var(tc, "require.kmods", CHANNEL_KMODS);
-}
+/*
+ * P0.2 (marker removed in S3): a send after the peer closed fails with
+ * ECONNRESET.  The libraries send with chan_send(2) since S3, on the
+ * chan_pair(2) ends switchboard and Capsule mint; a transition pair's
+ * SENDMSG keeps the device's EPIPE until S5 removes it.
+ */
+ATF_TC_WITHOUT_HEAD(p0_2_send_after_peer_close_econnreset);
 ATF_TC_BODY(p0_2_send_after_peer_close_econnreset, tc)
 {
-	int P[2], r;
+	struct chan_msg m;
+	int P[2];
 
-	pair(P);
+	ATF_REQUIRE(chan_pair(P, 0, -1) == 0);
 	ATF_REQUIRE(close(P[0]) == 0);
-	r = send_msg(P[1], "x", 1);
-	ATF_REQUIRE_EQ(-1, r);
-	atf_tc_expect_fail("dev: a send after the peer closed fails with "
-	    "EPIPE (mac_capability_dev.c:568-572)");
-	ATF_CHECK_EQ_MSG(ECONNRESET, errno, "errno %d (%s)", errno,
-	    strerror(errno));
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(void *, "x");
+	m.cm_len = 1;
+	ATF_CHECK_ERRNO(ECONNRESET, chan_send(P[1], &m, 0, NULL) == -1);
 	close(P[1]);
 }
-
 /*
  * P0.4 (marker removed in S2).  The last close of an end whose queue
  * carries the last reference to a pipe's write end frees it before

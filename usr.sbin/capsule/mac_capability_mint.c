@@ -6,6 +6,7 @@
  * MAC_CAPABILITY token minting and channel/coalition creation for capsule.
  */
 
+#include <sys/channel.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -136,12 +137,10 @@ mac_capability_mint_system_token(uint32_t gates)
 }
 
 /*
- * Create a channel: two connected channel(4) ends from
- * mac_capability_channel_create(2), answering the mac_capability(4)
- * channel ioctls through the kernel's transition shim (S2,
- * channel-ipc-promotion.md 13; S3 moves to chan_pair(2)).
- * Sets *capsule_end and *child_end, both close-on-exec.
- * Returns 0 on success, -1 on failure.
+ * Create a channel: two connected channel(4) ends (chan_pair(2)), driven by
+ * the native calls (channel-ipc-promotion.md S3), each end's bound charged
+ * to Capsule's credential.  Sets *capsule_end and *child_end, both
+ * close-on-exec.  Returns 0 on success, -1 on failure.
  */
 int
 mac_capability_create_channel(int *capsule_end, int *child_end)
@@ -151,15 +150,8 @@ mac_capability_create_channel(int *capsule_end, int *child_end)
 	/* As before: no channel while Capsule holds no device claim. */
 	if (mac_capability_fd == -1)
 		return (-1);
-	if (mac_capability_channel_create(fds) == -1) {
+	if (chan_pair(fds, CHAN_CLOEXEC, -1) == -1) {
 		syslog(LOG_WARNING, "create_channel: %m");
-		return (-1);
-	}
-	if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) == -1 ||
-	    fcntl(fds[1], F_SETFD, FD_CLOEXEC) == -1) {
-		syslog(LOG_WARNING, "create_channel: fcntl CLOEXEC: %m");
-		close(fds[0]);
-		close(fds[1]);
 		return (-1);
 	}
 	*capsule_end = fds[0];
