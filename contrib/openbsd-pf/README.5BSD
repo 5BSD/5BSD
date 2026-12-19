@@ -195,7 +195,13 @@ to a re-import.
                  pfi_kif_match_ifp() and pf_pdesc.ifp match groups and
                  flags on the packet's own interface; pf_routable_ifp()
                  and PF_MISMATCHAW_IFP() (pf.c, pfvar.h) judge urpf-failed
-                 by it too)
+                 by it too); "5BSD: kif epoch" (pf_test() reads the
+                 packet's kif without PF_LOCK, in the net epoch, where
+                 OpenBSD holds the net lock its interface detach takes: a
+                 kif taken off pfi_ifs is freed after the net epoch,
+                 NET_EPOCH_CALL, its epoch context after struct pfi_kif in
+                 the allocation; pf_state_insert() (pf.c) refuses such a
+                 kif)
   pf_ioctl.c     p_pid; pfioctl_rw is sleepable; overload table PR_NOWAIT
                  under PF_LOCK; DTrace probe hooks; DIOCADDSTATE rejects
                  (EINVAL) the states pfsync input rejects: timeout, peer

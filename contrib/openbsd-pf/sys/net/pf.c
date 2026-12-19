@@ -1337,6 +1337,19 @@ pf_state_insert(struct pfi_kif *kif, struct pf_state_key **skwp,
 
 	PF_ASSERT_LOCKED();
 
+	/*
+	 * 5BSD: kif epoch.  pf_test() reads the packet's kif without
+	 * PF_LOCK.  If its interface left (or was renamed) since, the kif
+	 * is off pfi_ifs and freed after this packet's net epoch: no state
+	 * may refer to it.  Each key pointer holds its own reference (one
+	 * key given twice holds two).
+	 */
+	if (pfi_kif_unlinked(kif)) {
+		pf_state_key_unref(skw);
+		pf_state_key_unref(sks);
+		return (-1);
+	}
+
 	st->kif = kif;
 	PF_STATE_ENTER_WRITE();
 
@@ -8907,6 +8920,9 @@ pf_test(sa_family_t af, int fwdir, struct ifnet *ifp, struct mbuf **m0)
 	u_int32_t		 qid, pqid = 0;
 	int			 have_pf_lock = 0;
 	struct mbuf		*ttlm = NULL;	/* 5BSD: see below */
+
+	/* 5BSD: kif epoch.  The kif read below is valid for the epoch. */
+	NET_EPOCH_ASSERT();
 
 	if (!pf_status.running)
 		return (PF_PASS);
