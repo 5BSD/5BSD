@@ -628,7 +628,7 @@ static struct dq_faultinj_hold dq_faultinj_holds[DQ_FI_NHOLDS] = {
 	[DQ_FI_EXECDECIDE_SET] =	{ .fh_wmesg = "dqfies" },
 	[DQ_FI_OWNER_PWD] =		{ .fh_wmesg = "dqfiop" },
 	[DQ_FI_EXEC_HOLD] =		{ .fh_wmesg = "dqfieh",
-					  .fh_maxpoint = 4 },
+					  .fh_maxpoint = 5 },
 	[DQ_FI_FOLLOW] =		{ .fh_wmesg = "dqfifo",
 					  .fh_maxpoint = 3 },
 	[DQ_FI_DEST] =			{ .fh_wmesg = "dqfidst",
@@ -796,11 +796,11 @@ DQ_FAULTINJ_HOLD_SYSCTLS(execdecide_set_pause, DQ_FI_EXECDECIDE_SET,
 DQ_FAULTINJ_HOLD_SYSCTLS(owner_pwd_pause, DQ_FI_OWNER_PWD,
     "read of a queue owner's root before PWDDESC_XLOCK");
 DQ_FAULTINJ_HOLD_SYSCTLS_N(exec_hold_pause, DQ_FI_EXEC_HOLD,
-    "exec in its hold or its guard decision", "1 to 4");
+    "exec in its hold or its guard decision", "1 to 5");
 
 /*
  * Points 1 and 2: kern_execpolicy.c's exec_hold(), for an attached exec
- * only.  Points 3 and 4 are DQ_FI_PAUSE calls in dq_exec.c.
+ * only.  Points 3 to 5 are DQ_FI_PAUSE calls in dq_exec.c.
  */
 void
 dq_faultinj_exec_hold_pause(u_int point)

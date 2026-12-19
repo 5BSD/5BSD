@@ -1292,13 +1292,14 @@ dq_exec_strings(char *out, const char *from, const char *to, size_t cap,
  * the event goes to.  ordir is NULL for the guard (global names); for a
  * supervised event it is the queue owner's root: the names are relative
  * to it, the files found under it are recorded in xh_reach, and the jail
- * is named as the owner's jail sees it.
+ * is named as the owner's jail sees it: *oprp is that jail, held (the
+ * caller passes it to the post and frees it), NULL for the guard.
  */
 static void
 dq_exec_body(struct thread *td, struct image_params *imgp,
     struct sysentvec *sv, const struct exec_elf_facts *ex,
     struct dq_queue *gq, struct vnode *ordir, struct dq_exec_hold *xh,
-    char **bodyp, size_t *lenp)
+    char **bodyp, size_t *lenp, struct prison **oprp)
 {
 	struct mac_capability_proc_coalition co;
 	struct dq_exec_strs st;
@@ -1351,7 +1352,9 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 	 * cannot see (a process attached on the host, outside the jail the
 	 * owner entered afterwards) has no name and id 0, so the id and the
 	 * name always agree.  The event header's dc_jid follows the same rule
-	 * (dq_event_enqueue_locked).
+	 * (dq_event_enqueue_locked) against the same jail: the hold goes back
+	 * in *oprp and rides on the posted event (ev_owner_pr), so an owner's
+	 * jail_attach after this point cannot make the two disagree.
 	 */
 	opr = NULL;
 	if (ordir != NULL) {
@@ -1371,8 +1374,6 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 	else
 		jid = 0;
 	mtx_unlock(&cred->cr_prison->pr_mtx);
-	if (opr != NULL)
-		prison_free(opr);
 	st.s[DQ_EXEC_S_JAIL] = st.jail;
 	st.s[DQ_EXEC_S_INTERP] = __DECONST(char *,
 	    ex->interp != NULL ? ex->interp : "");
@@ -1509,6 +1510,7 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 	xh->xh_flags = flags;
 	*bodyp = body;
 	*lenp = roundup2(off, 8);
+	*oprp = opr;
 }
 
 /*
@@ -1575,6 +1577,7 @@ dq_exec_decide(struct thread *td, struct image_params *imgp,
 	struct dq_exec_ans *xa;
 	struct dq_queue *gq;
 	struct dq_data *reply;
+	struct prison *opr;
 	struct proc *p;
 	uint64_t event, owner;
 	sbintime_t deadline;
@@ -1661,11 +1664,12 @@ dq_exec_decide(struct thread *td, struct image_params *imgp,
 		vref(imgp->broker_named_vp);
 		xh->xh_named = imgp->broker_named_vp;
 	}
-	dq_exec_body(td, imgp, sv, ex, gq, NULL, xh, &body, &len);
+	dq_exec_body(td, imgp, sv, ex, gq, NULL, xh, &body, &len, &opr);
+	MPASS(opr == NULL);
 	deadline = exec_hold_deadline(imgp);
 	dq_exec_count(DQX_POSTED);
-	error = dq_event_post_wait_exec(gq, body, len, td, deadline, xh, 0,
-	    &reply, &event, &missed);
+	error = dq_event_post_wait_exec(gq, body, len, td, deadline, xh, NULL,
+	    0, &reply, &event, &missed);
 	free(body, M_DQ);
 	dq_reply_free(reply);
 	xa = NULL;
@@ -1994,6 +1998,7 @@ dq_xd_decide(struct thread *td, struct image_params *imgp,
 	struct dqres_binding *b;
 	struct dq_queue *q;
 	struct dq_data *reply;
+	struct prison *opr;
 	struct proc *p;
 	struct pwd *opwd;
 	uint64_t event;
@@ -2045,14 +2050,23 @@ dq_xd_decide(struct thread *td, struct image_params *imgp,
 		vref(imgp->broker_named_vp);
 		xh->xh_named = imgp->broker_named_vp;
 	}
-	dq_exec_body(td, imgp, sv, ex, q, opwd->pwd_rdir, xh, &body, &len);
+	dq_exec_body(td, imgp, sv, ex, q, opwd->pwd_rdir, xh, &body, &len,
+	    &opr);
 	pwd_drop(opwd);
+	/*
+	 * The jail is named; an owner's jail_attach here moves q_owner_pr
+	 * before the post (debug.dq.exec_hold_pause point 5): the post names
+	 * dc_jid against opr, the jail the body used.
+	 */
+	DQ_FI_PAUSE(DQ_FI_EXEC_HOLD, 5);
 	deadline = exec_hold_deadline(imgp);
 	dq_xd_decision(p->p_pid, 0, DQXD_POSTED, 0);
-	error = dq_event_post_wait_exec(q, body, len, td, deadline, xh,
+	error = dq_event_post_wait_exec(q, body, len, td, deadline, xh, opr,
 	    follow ? DQ_CALLER_F_FOLLOW : DQ_CALLER_F_ATTACHED, &reply,
 	    &event, &missed);
 	free(body, M_DQ);
+	if (opr != NULL)
+		prison_free(opr);
 	dq_reply_free(reply);
 	xa = NULL;
 	if (error == 0) {
