@@ -31,10 +31,9 @@ type OpenRequest = resource struct {
     net uint32;
     // A profile path or name (CF5); empty for none.
     profile string:4095;
-    // The caller's audit token (audit_token_get(2)), as eight words.
+    // The caller's audit token (audit_token_get(2)), as eight words.  The
+    // session's processes are attributed to it (responsibility_set(2)).
     token array<uint64, 8>;
-    // The caller's discovery origin (cap_process(2) ORIGIN_EXPORT).
-    origin zx.Handle;
     // The caller's descriptors 0, 1 and 2 (not named stdin, stdout and
     // stderr: <stdio.h> defines those names as macros).
     fd0 zx.Handle;

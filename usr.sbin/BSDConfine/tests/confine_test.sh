@@ -306,26 +306,6 @@ refused_callers_cleanup()
 	common_cleanup
 }
 
-atf_test_case forged_origin cleanup
-forged_origin_head()
-{
-	atf_set "descr" "An origin token another process exported ends the session, exit 125 (R2-L5)"
-	atf_set "require.user" "root"
-	atf_set "is.exclusive" "true"
-}
-forged_origin_body()
-{
-	need_plane
-	staging_up
-	atf_check -o match:"open errno=0" \
-	    -o match:"how=1 reason=origin token does not belong to the caller" \
-	    $HELPER forged
-}
-forged_origin_cleanup()
-{
-	common_cleanup
-}
-
 atf_test_case nonroot_admission cleanup
 nonroot_admission_head()
 {
@@ -421,7 +401,7 @@ class_priority_cleanup()
 atf_test_case discovery_cleared cleanup
 discovery_cleared_head()
 {
-	atf_set "descr" "Gate CF0-12: the session has no discovery route; its origin is the caller"
+	atf_set "descr" "Gate CF0-12: the session has no discovery route; its responsible process is the caller (responsibility_set(2))"
 	atf_set "require.user" "root"
 	atf_set "is.exclusive" "true"
 }
@@ -445,6 +425,53 @@ discovery_cleared_body()
 discovery_cleared_cleanup()
 {
 	common_cleanup
+}
+
+atf_test_case supervised_caller cleanup
+supervised_caller_head()
+{
+	atf_set "descr" "A caller attached to a dq(4) queue (dqpass) runs a" \
+	    "session; its first process answers to the caller (kernel" \
+	    "identity R2 review 1 M2: attributed after the session's attach," \
+	    "not EBUSY at it)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+supervised_caller_body()
+{
+	local dqpass v pid rc
+
+	need_plane
+	dqpass="$(atf_get_srcdir)/../../sys/dq/dqpass"
+	[ -x "$dqpass" ] || atf_fail "dqpass is not installed: $dqpass"
+	[ -c /dev/dq ] || atf_fail "/dev/dq is missing"
+	# Only a test kernel has the knob, and there it must be on.
+	if v=$(sysctl -n debug.dq.unverified_open 2>/dev/null) &&
+	    [ "$v" != 1 ]; then
+		atf_fail "test kernel without test access to dq(4): set" \
+		    "debug.dq.unverified_open=\"1\" in LOADER_EXTRA (it reads $v)"
+	fi
+	staging_up
+	# dqpass attaches its child (the caller) to its queue before the
+	# child executes, and answers every consultation PASS.
+	rc=0
+	"$dqpass" -v -o dqpass.report sh -c \
+	    'echo $$ > caller.pid; exec confine -q -- '"$HELPER"' origin' \
+	    > session.out 2> dqpass.events || rc=$?
+	if [ "$rc" -ne 0 ]; then
+		cat session.out dqpass.events >&2
+		atf_fail "the supervised caller's session failed: exit $rc, $(tr '\n' ' ' < session.out)"
+	fi
+	pid=$(cat caller.pid)
+	# The caller ran attached: its exec of confine was posted.
+	grep -Eq "^dqpass: pid $pid exec .*confine" dqpass.events ||
+	    atf_fail "the caller $pid was not attached"
+	atf_check -o match:"^responsible_pid=$pid$" cat session.out
+}
+supervised_caller_cleanup()
+{
+	common_cleanup
+	rm -f dqpass.report dqpass.events
 }
 
 atf_test_case session_shm cleanup
@@ -1467,11 +1494,11 @@ atf_init_test_cases()
 	atf_add_test_case stdio_bytes
 	atf_add_test_case staging_refused
 	atf_add_test_case refused_callers
-	atf_add_test_case forged_origin
 	atf_add_test_case nonroot_admission
 	atf_add_test_case credential_order
 	atf_add_test_case class_priority
 	atf_add_test_case discovery_cleared
+	atf_add_test_case supervised_caller
 	atf_add_test_case session_shm
 	atf_add_test_case session_dev
 	atf_add_test_case lazy_mirror

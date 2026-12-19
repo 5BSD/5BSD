@@ -9,10 +9,8 @@
  *                  "/", then ask for a session; print the errno (CF0-20)
  *  capmode         open a connection to BSDConfine, enter capability mode,
  *                  then ask for a session through it; print the errno
- *  forged          ask for a session with an origin token another process
- *                  exported; print how the session ended and why
  *  origin          in a session: the discovery state, service_open
- *                  (system.Log) and the origin's process ID (CF0-12)
+ *                  (system.Log) and the responsible process's ID (CF0-12)
  *  shm NAME        shm_open(NAME, O_RDWR) and mq_open(NAME): the errnos
  *                  (CF0-13)
  *  pty CMD...      run CMD on a new pty whose master this helper drives:
@@ -154,7 +152,7 @@ connect_daemon(void)
  * wait, wait for its answer (the Open's errno, or 0).
  */
 static int
-ask_tok2(int origin, const audit_token_t *tok, struct call *c, bool wait)
+ask_tok2(const audit_token_t *tok, struct call *c, bool wait)
 {
 	struct bsd_confine_v1_OpenRequest o;
 	uint32_t txid;
@@ -174,7 +172,6 @@ ask_tok2(int origin, const audit_token_t *tok, struct call *c, bool wait)
 	o.cwd_size = 1;
 	o.profile = "";
 	memcpy(o.token, tok, sizeof(o.token));
-	o.origin = origin;
 	o.fd0 = 0;
 	o.fd1 = 1;
 	o.fd2 = 2;
@@ -188,21 +185,21 @@ ask_tok2(int origin, const audit_token_t *tok, struct call *c, bool wait)
 }
 
 static int
-ask_tok(int origin, const audit_token_t *tok, struct call *c)
+ask_tok(const audit_token_t *tok, struct call *c)
 {
 
-	return (ask_tok2(origin, tok, c, true));
+	return (ask_tok2(tok, c, true));
 }
 
 /* Open a session running /usr/bin/true; the Open's errno, or 0. */
 static int
-ask(int origin, struct call *c)
+ask(struct call *c)
 {
 	audit_token_t tok;
 
 	if (audit_token_get(-1, 0, 0, &tok) != 0)
 		return (errno);
-	return (ask_tok(origin, &tok, c));
+	return (ask_tok(&tok, c));
 }
 
 /*
@@ -259,14 +256,11 @@ notsender(void)
 {
 	audit_token_t tok;
 	struct call c;
-	int origin, pd, hold, v;
+	int pd, hold, v;
 
-	origin = cap_process(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0, NULL);
-	if (origin < 0)
-		err(1, "ORIGIN_EXPORT");
 	connect_daemon();
 	(void)live_child(&pd, &hold, &tok, NULL);
-	v = ask_tok(origin, &tok, &c);
+	v = ask_tok(&tok, &c);
 	printf("open errno=%d reason=%s\n", v, c.reason);
 	close(hold);
 	return (0);
@@ -287,11 +281,8 @@ suidrace(const char *exe)
 {
 	audit_token_t self, probe, t;
 	struct call c;
-	int origin, pd, hold;
+	int pd, hold;
 
-	origin = cap_process(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0, NULL);
-	if (origin < 0)
-		err(1, "ORIGIN_EXPORT");
 	connect_daemon();
 	if (audit_token_get(-1, 0, 0, &self) != 0)
 		err(1, "audit_token_get");
@@ -301,7 +292,7 @@ suidrace(const char *exe)
 	t = self;
 	/* The exec generation word: the next exec's. */
 	t.__at_w[1] = audit_token_to_execgen(probe) + 1;
-	if (ask_tok2(origin, &t, &c, false) != 0)
+	if (ask_tok2(&t, &c, false) != 0)
 		err(1, "Open");
 	if (fidl_bsd_connection_wants_write(conn))
 		errx(1, "the channel did not take the Open");
@@ -319,18 +310,15 @@ static int
 holdopen(void)
 {
 	struct call c;
-	int origin, v;
+	int v;
 
-	origin = cap_process(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0, NULL);
-	if (origin < 0)
-		err(1, "ORIGIN_EXPORT");
 	connect_daemon();
 	{
 		audit_token_t tok;
 
 		if (audit_token_get(-1, 0, 0, &tok) != 0)
 			err(1, "audit_token_get");
-		if (ask_tok2(origin, &tok, &c, false) != 0)
+		if (ask_tok2(&tok, &c, false) != 0)
 			err(1, "Open");
 	}
 	printf("held\n");
@@ -454,88 +442,13 @@ static int
 capmode(void)
 {
 	struct call c;
-	int origin;
 	int v;
 
-	origin = cap_process(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0, NULL);
-	if (origin < 0)
-		err(1, "ORIGIN_EXPORT");
 	connect_daemon();
 	if (cap_enter() != 0)
 		err(1, "cap_enter");
-	v = ask(origin, &c);
+	v = ask(&c);
 	printf("open errno=%d reason=%s\n", v, c.reason);
-	return (0);
-}
-
-static int
-forged(void)
-{
-	struct bsd_confine_v1_ConfineWaitRequest w;
-	char cbuf[CMSG_SPACE(sizeof(int))], b;
-	struct cmsghdr *cm;
-	struct msghdr msg;
-	struct iovec iov;
-	struct call c;
-	uint32_t txid;
-	int sv[2], origin, st, error;
-	pid_t pid;
-
-	/* Another process the caller holds exports its origin. */
-	if (socketpair(PF_LOCAL, SOCK_STREAM, 0, sv) != 0)
-		err(1, "socketpair");
-	if ((pid = fork()) == 0) {
-		close(sv[0]);
-		origin = cap_process(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0,
-		    NULL);
-		if (origin < 0)
-			_exit(1);
-		memset(&msg, 0, sizeof(msg));
-		b = 'o';
-		iov.iov_base = &b;
-		iov.iov_len = 1;
-		msg.msg_iov = &iov;
-		msg.msg_iovlen = 1;
-		msg.msg_control = cbuf;
-		msg.msg_controllen = sizeof(cbuf);
-		cm = CMSG_FIRSTHDR(&msg);
-		cm->cmsg_level = SOL_SOCKET;
-		cm->cmsg_type = SCM_RIGHTS;
-		cm->cmsg_len = CMSG_LEN(sizeof(int));
-		memcpy(CMSG_DATA(cm), &origin, sizeof(int));
-		if (sendmsg(sv[1], &msg, 0) != 1)
-			_exit(1);
-		/* Stay until the parent is done: its pid is not reused. */
-		(void)read(sv[1], &b, 1);
-		_exit(0);
-	}
-	memset(&msg, 0, sizeof(msg));
-	iov.iov_base = &b;
-	iov.iov_len = 1;
-	msg.msg_iov = &iov;
-	msg.msg_iovlen = 1;
-	msg.msg_control = cbuf;
-	msg.msg_controllen = sizeof(cbuf);
-	if (recvmsg(sv[0], &msg, 0) != 1 || (cm = CMSG_FIRSTHDR(&msg)) ==
-	    NULL)
-		errx(1, "no origin from the child");
-	memcpy(&origin, CMSG_DATA(cm), sizeof(int));
-	connect_daemon();
-	error = ask(origin, &c);
-	printf("open errno=%d\n", error);
-	if (error == 0) {
-		struct call wc;
-
-		memset(&wc, 0, sizeof(wc));
-		w.sid = c.sid;
-		w.sid_size = strlen(c.sid);
-		if (bsd_confine_v1_Confine_Wait(conn, &w, wait_cb, &wc,
-		    &txid) == 0)
-			wait_done(&wc);
-		printf("how=%u reason=%s\n", wc.how, wc.reason);
-	}
-	close(sv[0]);
-	(void)waitpid(pid, &st, 0);
 	return (0);
 }
 
@@ -578,13 +491,10 @@ jailed(void)
 	struct iovec iov[4];
 	struct call c;
 	char name[64];
-	int origin, v;
+	int v;
 
-	/* The connection and the origin first: discovery from a jail is
-	   not what this case is about. */
-	origin = cap_process(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0, NULL);
-	if (origin < 0)
-		err(1, "ORIGIN_EXPORT");
+	/* The connection first: discovery from a jail is not what this case
+	   is about. */
 	connect_daemon();
 	snprintf(name, sizeof(name), "cftest_%d", (int)getpid());
 	iov[0].iov_base = __DECONST(char *, "path");
@@ -597,7 +507,7 @@ jailed(void)
 	iov[3].iov_len = strlen(name) + 1;
 	if (jail_set(iov, 4, JAIL_CREATE | JAIL_ATTACH) < 0)
 		err(1, "jail_set");
-	v = ask(origin, &c);
+	v = ask(&c);
 	printf("open errno=%d reason=%s\n", v, c.reason);
 	return (0);
 }
@@ -782,8 +692,6 @@ main(int argc, char **argv)
 		return (jailed());
 	if (argc == 2 && strcmp(argv[1], "capmode") == 0)
 		return (capmode());
-	if (argc == 2 && strcmp(argv[1], "forged") == 0)
-		return (forged());
 	if (argc == 2 && strcmp(argv[1], "origin") == 0)
 		return (origin());
 	if (argc == 3 && strcmp(argv[1], "shm") == 0)
