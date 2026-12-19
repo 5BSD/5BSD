@@ -1040,6 +1040,83 @@ ATF_TC_BODY(id2_move_and_destroy, tc)
 	log_report();
 }
 
+/*
+ * ID-13, the sx-held re-check (test kernel): an IFNIOC_DESTROY parked past
+ * its step 4, the interface moved into J by name meanwhile.  Released, the
+ * destroy re-checks the stack under ifnet_detach_sxlock: ENXIO, and the
+ * interface lives on in J.  (Without the park, step 4 alone answers ENXIO
+ * for an interface already in J, so only this order shows the re-check.)
+ */
+#define	PARK_DESTROY	"debug.ifdesc.test_park_destroy"
+
+static int
+c13r_child(void *arg)
+{
+	struct id2_arg *a = arg;
+	char ch, b[IFNAMSIZ];
+	int fd;
+
+	fd = create_epair(IFNR_ALL, 0, L->name[3], b);
+	ch = 'r';
+	if (fd < 0 || write(a->us, &ch, 1) != 1 || read(a->us, &ch, 1) != 1)
+		return (101);
+	L->val = d_destroy(fd);
+	close(fd);
+	return (0);
+}
+
+/* In O, while the destroy is parked: move the a half into J by name. */
+static int
+c13r_move(void *arg)
+{
+	struct id2_arg *a = arg;
+	int s;
+
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	if (s == -1)
+		return (100);
+	T_RET(0, ifd_vmove(s, SIOCSIFVNET, L->name[3], a->jjid, NULL, 0));
+	close(s);
+	return (0);
+}
+
+ID2_TC(id2_destroy_rechecks_stack,
+    "ID-13: an IFNIOC_DESTROY parked past its stack check, the interface "
+    "moved into a jail meanwhile, answers ENXIO and the interface stays");
+ATF_TC_BODY(id2_destroy_rechecks_stack, tc)
+{
+	struct id2_arg a;
+	char c;
+	int sp[2], status;
+	pid_t pid;
+
+	require_hooks();
+	id2_setup(&a, true);
+	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sp) == 0);
+	a.us = sp[1];
+	pid = ifd_spawn(a.ojid, c13r_child, &a);
+	close(sp[1]);
+	ATF_REQUIRE_MSG(read(sp[0], &c, 1) == 1, "no epair from the child");
+	ATF_REQUIRE_EQ(0, knob_write(PARK_DESTROY, pid));
+	c = 'g';
+	ATF_REQUIRE(write(sp[0], &c, 1) == 1);
+	ATF_REQUIRE_EQ_MSG(0, knob_write(PARK_WAIT, 1), "park wait: %s",
+	    strerror(errno));
+	ifd_run(a.ojid, c13r_move, &a);
+	ATF_REQUIRE_EQ(0, knob_write(PARK_RELEASE, 1));
+	status = ifd_wait(pid);
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+	ATF_CHECK_EQ_MSG(ENXIO, L->val, "destroy of an interface moved away "
+	    "while parked: %d", L->val);
+	L->val = -1;
+	ifd_run(a.jjid, c13_j_flags, NULL);
+	ATF_CHECK_EQ_MSG(0, L->val, "the moved interface in J by name: %d",
+	    L->val);
+	close(sp[0]);
+	log_report();
+}
+
 /* ------------------------------------------------------------- ID-7 --- */
 
 static int
@@ -1483,6 +1560,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, id2_peer_parked);
 	ATF_TP_ADD_TC(tp, id2_pair_published);
 	ATF_TP_ADD_TC(tp, id2_move_and_destroy);
+	ATF_TP_ADD_TC(tp, id2_destroy_rechecks_stack);
 	ATF_TP_ADD_TC(tp, id2_owning_destroyed_first);
 	ATF_TP_ADD_TC(tp, id2_move_authority);
 	ATF_TP_ADD_TC(tp, id2_reclaim_holds_removed_jail);

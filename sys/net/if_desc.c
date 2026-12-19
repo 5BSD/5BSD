@@ -930,6 +930,9 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
 		break;
 #endif
 	case IFDR_DESTROY:
+#ifdef IFDESC_TEST_HOOKS
+		ifdesc_test_park(IFDESC_TEST_PARK_DESTROY);
+#endif
 		/* Re-checked under ifnet_detach_sxlock: still here (2.5). */
 		error = if_clone_destroy_ifp(ifp, curvnet);
 		break;
@@ -1207,7 +1210,7 @@ out:
  * marker and the ifdesc_test_ symbol prefix).
  *
  * Writing a pid to debug.ifdesc.test_park_create (test_park_peer,
- * test_park_vreclaim) arms
+ * test_park_vreclaim, test_park_destroy) arms
  * that point for that process, one point at a time (EBUSY while one is
  * armed or parked; ESRCH for no such process).  The next thread of the
  * process to reach the point parks there, holding no lock, until
@@ -1217,7 +1220,9 @@ out:
  * the cloner links it (an epair's b half is linked, its a half not);
  * IFDESC_TEST_PARK_PEER in ifnet_derive(2), after the peer is referenced
  * and before the descriptor is installed; IFDESC_TEST_PARK_VRECLAIM in
- * IFNIOC_VRECLAIM, after its jail is checked and held and before the move.
+ * IFNIOC_VRECLAIM, after its jail is checked and held and before the move;
+ * IFDESC_TEST_PARK_DESTROY in IFNIOC_DESTROY, after step 4 and before the
+ * destroy re-checks the stack under ifnet_detach_sxlock.
  * A write of
  * debug.ifdesc.test_park_wait sleeps until a thread is parked; it fails
  * with ESRCH if nothing is armed or the armed process exits first (the
@@ -1341,6 +1346,10 @@ SYSCTL_PROC(_debug_ifdesc, OID_AUTO, test_park_vreclaim,
     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
     IFDESC_TEST_PARK_VRECLAIM, ifdesc_test_arm_sysctl, "I",
     "Park the given process's next IFNIOC_VRECLAIM with its jail held");
+SYSCTL_PROC(_debug_ifdesc, OID_AUTO, test_park_destroy,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
+    IFDESC_TEST_PARK_DESTROY, ifdesc_test_arm_sysctl, "I",
+    "Park the given process's next IFNIOC_DESTROY after its stack check");
 
 static int
 ifdesc_test_wait_sysctl(SYSCTL_HANDLER_ARGS)
