@@ -357,10 +357,14 @@ with an issuer PID 1 created, binds a listener and moves them to it.
 While it is bound, another bind fails with
 .Er EBUSY ;
 a bound listener that is shut down no longer counts.
-Once its file is closed or it is shut down, the route's lines and new
-connections fail with
+Once its file is closed, the route's lines and new connections fail with
 .Er ECONNRESET
 until another bind; lines to the old listener stay dead.
+Once it is shut down, new connections fail with
+.Er ECONNRESET ;
+lines already pending on it can still be accepted by its holder until
+another listener is bound, which drops them (their clients see
+.Er ECONNRESET ) .
 .Ss Bindings
 Until channel bindings become channel properties,
 .Xr cap_process 2

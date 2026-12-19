@@ -176,7 +176,9 @@ listener the service manager binds with
 later lines go to that listener directly.
 Once its file is closed, lines to it and new connections fail with
 .Er ECONNRESET
-until another listener is bound.
+until another listener is bound; a listener that is shut down takes no
+new line, and a bind replacing it drops the lines still pending on it
+.Pq Xr chan_ctl 2 .
 .Sh CHANNEL BINDINGS
 Two operations declared in
 .In sys/cap_authority.h

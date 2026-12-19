@@ -118,10 +118,16 @@ prison; a test issuer never qualifies.
 Lines connected before the first bind move to the listener; later lines
 come to it directly, as pending connections outside its backlog, flagged
 .Dv CHAN_IF_BOOTSTRAP .
-Once the listener's file is closed, or it is shut down, the route has no
-listener: its lines and new connections fail with
+Once the listener's file is closed, the route has no listener: its lines
+and new connections fail with
 .Er ECONNRESET
 until another bind.
+Once it is shut down, new connections fail with
+.Er ECONNRESET
+and another listener may be bound; lines already pending on the old one
+can be accepted from it until then, and that bind drops them (their
+clients see
+.Er ECONNRESET ) .
 The issuer descriptor is recorded in the audit record.
 Needs
 .Dv CAP_LISTEN .
