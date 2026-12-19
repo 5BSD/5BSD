@@ -430,10 +430,10 @@ discovery_cleared_cleanup()
 atf_test_case supervised_caller cleanup
 supervised_caller_head()
 {
-	atf_set "descr" "A caller attached to a dq(4) queue (dqpass) runs a" \
-	    "session; its first process answers to the caller (kernel" \
-	    "identity R2 review 1 M2: attributed after the session's attach," \
-	    "not EBUSY at it)"
+	atf_set "descr" "A caller attached to a dq(4) queue (dqpass) is refused" \
+	    "at admission, as a no-new-privs caller (exit 125, the reason" \
+	    "named), never later at the session's attach (kernel identity R2" \
+	    "review 1 M2)"
 	atf_set "require.user" "root"
 	atf_set "is.exclusive" "true"
 }
@@ -453,20 +453,22 @@ supervised_caller_body()
 	fi
 	staging_up
 	# dqpass attaches its child (the caller) to its queue before the
-	# child executes, and answers every consultation PASS.
+	# child executes, and answers every consultation PASS; its exit
+	# status is the caller's.
 	rc=0
 	"$dqpass" -v -o dqpass.report sh -c \
-	    'echo $$ > caller.pid; exec confine -q -- '"$HELPER"' origin' \
+	    'echo $$ > caller.pid; exec confine -q -- /usr/bin/true' \
 	    > session.out 2> dqpass.events || rc=$?
-	if [ "$rc" -ne 0 ]; then
-		cat session.out dqpass.events >&2
-		atf_fail "the supervised caller's session failed: exit $rc, $(tr '\n' ' ' < session.out)"
-	fi
 	pid=$(cat caller.pid)
-	# The caller ran attached: its exec of confine was posted.
 	grep -Eq "^dqpass: pid $pid exec .*confine" dqpass.events ||
 	    atf_fail "the caller $pid was not attached"
-	atf_check -o match:"^responsible_pid=$pid$" cat session.out
+	[ "$rc" -eq 125 ] ||
+	    atf_fail "the attached caller exited $rc, want 125 (refused)"
+	grep -q "a caller with no-new-privs (or attached to a supervisor) is refused" \
+	    dqpass.events ||
+	    atf_fail "the refusal is not admission's: $(grep -v '^dqpass:' dqpass.events | tr '\n' ' ')"
+	! grep -q "attach: " dqpass.events ||
+	    atf_fail "the session reached its attach"
 }
 supervised_caller_cleanup()
 {
