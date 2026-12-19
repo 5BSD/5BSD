@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd August 21, 2026
+.Dd December 19, 2026
 .Dt TRUSTEDZFS 3
 .Os
 .Sh NAME
@@ -442,6 +442,16 @@ and the time spent inside the operation separately.
 Some operations release and reacquire the lock internally, so the second
 interval is not a continuous lock-hold measurement and the first interval
 does not cover later acquisitions.
+.Li op-return
+also precedes the drop of a mount anchor that
+.Dv ZFD_MOUNT
+or
+.Dv ZFD_UNMOUNT
+gives up, which runs after the unlock: when it is the mount's last anchor
+and another unmount of the mount is in progress, the ioctl waits for that
+unmount after
+.Li op-return
+and the wait is in neither interval.
 These measurements include the overhead of enabled tracing.
 .Sh SEE ALSO
 .Xr cap_ioctls_limit 2 ,

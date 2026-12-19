@@ -2963,10 +2963,14 @@ zfshandle_op_mount(zfshandle_t *zh, struct zfd_mount_args *args,
 	 * Join the dataset's existing anonymous mount, or become the one that
 	 * mounts it.  Every ZFD_MOUNT runs under the exclusive namespace lock,
 	 * so no joiner can observe the mounting window here; the busy mark
-	 * matters for the TEARDOWN window, where the last anchor's release
-	 * runs without that lock (a close(2), or the drop a verb defers past
-	 * it).  A joiner takes an anchor on the record exactly as the mounter
-	 * holds one.  A read-only join of a read-write mount (or the reverse)
+	 * matters for the teardown, once the last anchor's release has begun
+	 * (zfshandle_anon_release() sets it); that release runs without the
+	 * lock (a close(2), or the drop a verb defers past it).  Between a
+	 * verb's unlock and its deferred drop the mount is still anchored and
+	 * not busy: a ZFD_MOUNT there joins it, or is refused for its mode
+	 * and may then drop the last anchor itself, as zfshandle.h's anchor
+	 * contract allows.  A joiner takes an anchor on the record exactly as
+	 * the mounter holds one.  A read-only join of a read-write mount (or the reverse)
 	 * is refused: the mount's writability is shared state, not this
 	 * handle's to change.  An entry
 	 * whose mount another route has unmounted (an unmount by fsid, a
@@ -3460,6 +3464,13 @@ zfshandle_ioctl(struct file *fp, u_long cmd, void *data,
 	}
 
 out:
+	/*
+	 * op-return fires before the unlock, so op-entry to op-return is the
+	 * time under the namespace lock.  It also precedes the deferred anchor
+	 * drop below: a ZFD_MOUNT or ZFD_UNMOUNT whose drop is the last
+	 * anchor's may still wait there for a competing unmount, outside every
+	 * trustedzfs probe interval (vfs:anon::release fires at that drop).
+	 */
 	SDT_PROBE3(trustedzfs, , , op__return, zh->zh_ds_guid, (int)cmd,
 	    error);
 	if (shared)

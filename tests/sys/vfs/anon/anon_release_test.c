@@ -11,7 +11,9 @@
  * (options VFS_TEST_HOOKS, GENERIC-TEST): a non-forced or forced unmount by
  * FSID is held after it has set MNTK_UNMOUNT, the last anchor is closed in
  * a child, and a guest dtrace(1) reports whether that close sleeps in the
- * release's wait ("anonrel") or returns.  Without the hold the cases skip
+ * release's wait ("anonrel") or returns.  R1-6 and R1-7 hold a TrustedZFS
+ * verb's deferred anchor drop instead (the anchor drop hold of the same
+ * option).  Without the holds the cases skip
  * with DEFERRED_TEST_KERNEL_TIER.  Every wait is on an event: the hold's
  * own wait sysctl, a pipe, a child's exit, or the observer's output.
  */
@@ -20,6 +22,9 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/wait.h>
+
+#include <signal.h>
 
 #include <trustedzfs.h>
 
@@ -32,6 +37,9 @@
 #define	HOLD_WAIT	"debug.vfs.test_unmount_hold_wait"
 #define	HOLD_RELEASE	"debug.vfs.test_unmount_hold_release"
 #define	FAIL_FSID	"debug.vfs.test_unmount_fail_fsid"
+#define	DROP_FSID	"debug.vfs.test_unmount_drop_hold_fsid"
+#define	DROP_WAIT	"debug.vfs.test_unmount_drop_hold_wait"
+#define	DROP_RELEASE	"debug.vfs.test_unmount_drop_hold_release"
 /* The wait message of the release's wait (vfs_anon_release()). */
 #define	RELEASE_WMESG	"anonrel"
 /* The work-directory file naming the case's mount for its cleanup. */
@@ -78,7 +86,7 @@ save_fsid(const fsid_t *fsid)
 }
 
 /*
- * Cleanup: let any held unmount go, disarm both points, and force the
+ * Cleanup: let any held unmount or drop go, disarm every point, and force the
  * case's mount off the list if it is still there.
  */
 static void
@@ -93,6 +101,8 @@ release_cleanup(void)
 	(void)sysctlbyname(HOLD_RELEASE, NULL, NULL, &one, sizeof(one));
 	(void)sysctlbyname(HOLD_FSID, NULL, NULL, &zero, sizeof(zero));
 	(void)sysctlbyname(FAIL_FSID, NULL, NULL, &zero, sizeof(zero));
+	(void)sysctlbyname(DROP_RELEASE, NULL, NULL, &one, sizeof(one));
+	(void)sysctlbyname(DROP_FSID, NULL, NULL, &zero, sizeof(zero));
 	f = fopen(FSID_FILE, "r");
 	if (f == NULL)
 		return;
@@ -641,6 +651,265 @@ ATF_TC_BODY(r1_zfs_release_wait_outside_namespace_lock, tc)
 	ATF_REQUIRE(close(zfd) == 0);
 }
 
+
+/* The report of mount_child(): ZFD_MOUNT's errno and the root's fsid. */
+struct mount_rep {
+	int	error;
+	fsid_t	fsid;
+};
+
+/*
+ * A child that runs ZFD_MOUNT (read-only when rdonly) on zfd once told to,
+ * writes a struct mount_rep to *repp's pipe and exits 0; the root
+ * descriptor it got closes at its exit, the handle's own anchor stays
+ * (the handle is the case's file).
+ */
+static pid_t
+mount_child(int zfd, bool rdonly, int *gop, int *repp)
+{
+	struct mount_rep rep;
+	struct statfs sf;
+	pid_t pid;
+	int go[2], out[2], fd;
+	char c;
+
+	ATF_REQUIRE(pipe(go) == 0);
+	ATF_REQUIRE(pipe(out) == 0);
+	(void)fflush(NULL);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(go[1]);
+		close(out[0]);
+		if (read(go[0], &c, 1) != 1)
+			_exit(125);
+		memset(&rep, 0, sizeof(rep));
+		fd = tzfs_mount(zfd, rdonly);
+		if (fd < 0)
+			rep.error = errno;
+		else if (fstatfs(fd, &sf) != 0)
+			_exit(124);
+		else
+			rep.fsid = sf.f_fsid;
+		_exit(write(out[1], &rep, sizeof(rep)) == sizeof(rep) ? 0 :
+		    123);
+	}
+	close(go[0]);
+	close(out[1]);
+	*gop = go[1];
+	*repp = out[0];
+	return (pid);
+}
+
+/*
+ * Wait until the anchor drop hold holds a drop (its wait sysctl, written
+ * in a child), or until pid exits first, which then never dropped an
+ * anchor of the armed mount: false, with pid's status in *statusp.
+ */
+static bool
+drop_held_or_exit(pid_t pid, int *statusp)
+{
+	pid_t got, w;
+	int one, status;
+
+	(void)fflush(NULL);
+	w = fork();
+	ATF_REQUIRE(w >= 0);
+	if (w == 0) {
+		one = 1;
+		_exit(sysctlbyname(DROP_WAIT, NULL, NULL, &one,
+		    sizeof(one)) == 0 ? 0 : 1);
+	}
+	while ((got = waitpid(-1, &status, 0)) == -1)
+		ATF_REQUIRE_MSG(errno == EINTR, "waitpid: %s", strerror(errno));
+	ATF_REQUIRE_MSG(got == w || got == pid, "child %d exited", (int)got);
+	if (got == w) {
+		ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "%s: status %#x", DROP_WAIT, status);
+		return (true);
+	}
+	*statusp = status;
+	(void)kill(w, SIGKILL);
+	(void)anon_wait_exit(w);
+	return (false);
+}
+
+static void
+mount_report(int rep, struct mount_rep *r)
+{
+
+	ATF_REQUIRE_EQ_MSG((ssize_t)sizeof(*r), read(rep, r, sizeof(*r)),
+	    "no report from the ZFD_MOUNT child");
+	close(rep);
+}
+
+/*
+ * R1-6 (followups review 1 L4).  A ZFD_MOUNT refused for its mode (a
+ * read-only claim of a read-write mount: EEXIST) gives back the anchor its
+ * join took after the namespace lock, as ZFD_UNMOUNT does (R1-5): while
+ * that drop is held (debug.vfs.test_unmount_drop_hold_fsid), a read verb
+ * on the dataset runs to its end instead of sleeping on the lock.
+ */
+ATF_TC_WITH_CLEANUP(r1_zfs_mismatch_drop_outside_namespace_lock);
+ATF_TC_HEAD(r1_zfs_mismatch_drop_outside_namespace_lock, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "R1-6: a ZFD_MOUNT refused for its mode drops its joined anchor "
+	    "without the TrustedZFS namespace lock");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.progs", "dtrace zpool zfs");
+	atf_tc_set_md_var(tc, "require.kmods", "dtraceall");
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+	atf_tc_set_md_var(tc, "timeout", "300");
+}
+ATF_TC_CLEANUP(r1_zfs_mismatch_drop_outside_namespace_lock, tc)
+{
+
+	release_cleanup();
+	zht_pool_cleanup(tc);
+}
+ATF_TC_BODY(r1_zfs_mismatch_drop_outside_namespace_lock, tc)
+{
+	struct mount_rep rep;
+	char ds[256];
+	fsid_t fsid;
+	FILE *out;
+	pid_t dtrace, mc, rd;
+	u_int mounts;
+	int dirfd, mcgo, mcrep, rdgo, status, zfd, zfd2;
+	bool verb_waited;
+
+	require_hooks();
+	zht_require(tc);
+	zht_pool_create(tc);
+	snprintf(ds, sizeof(ds), "%s/data", zht_pool);
+	ATF_REQUIRE_EQ(0, zht_systemf("zfs create -o mountpoint=none %s", ds));
+
+	zfd = tzfs_open(ds, ZH_MOUNT, 0);
+	ATF_REQUIRE_MSG(zfd >= 0, "tzfs_open %s: %s", ds, strerror(errno));
+	dirfd = tzfs_mount(zfd, false);
+	ATF_REQUIRE_MSG(dirfd >= 0, "tzfs_mount: %s", strerror(errno));
+	anon_fsid_of(dirfd, &fsid);
+	save_fsid(&fsid);
+	mounts = ANON_MOUNTS();
+	zfd2 = tzfs_open(ds, ZH_MOUNT, 0);
+	ATF_REQUIRE_MSG(zfd2 >= 0, "tzfs_open %s: %s", ds, strerror(errno));
+
+	set_fsid(DROP_FSID, &fsid);
+	mc = mount_child(zfd2, true, &mcgo, &mcrep);
+	ATF_REQUIRE(write(mcgo, "g", 1) == 1);
+	status = 0;
+	ATF_REQUIRE_MSG(drop_held_or_exit(mc, &status), "the refused "
+	    "ZFD_MOUNT ended (status %#x) without dropping an anchor", status);
+	/* The mismatch drop is held, wherever it is. */
+	rd = verb_child(zfd, false, &rdgo);
+	out = observer(rd, "TrustedZFS namespace", &dtrace);
+	ATF_REQUIRE(write(rdgo, "g", 1) == 1);
+	verb_waited = observed_wait(out, dtrace);
+	hold_write(DROP_RELEASE);
+	ATF_CHECK_EQ_MSG(0, exit_code(mc), "the ZFD_MOUNT child");
+	mount_report(mcrep, &rep);
+	ATF_CHECK_EQ_MSG(EEXIST, rep.error, "read-only claim of a read-write "
+	    "mount: %s", strerror(rep.error));
+	ATF_CHECK_EQ_MSG(0, exit_code(rd), "ZFD_INFO");
+	close(mcgo);
+	close(rdgo);
+	ATF_CHECK_MSG(!verb_waited, "ZFD_INFO slept on the TrustedZFS "
+	    "namespace lock while the refused ZFD_MOUNT's drop was held");
+	/* Not the last anchor: the mount stays for zfd's. */
+	ATF_CHECK(anon_listed(&fsid, NULL));
+	ATF_CHECK_EQ(mounts, ANON_MOUNTS());
+	ATF_REQUIRE(close(zfd2) == 0);
+	ATF_REQUIRE(close(dirfd) == 0);
+	ATF_REQUIRE(close(zfd) == 0);
+	ATF_CHECK(!anon_listed(&fsid, NULL));
+	ATF_CHECK_EQ(mounts - 1, ANON_MOUNTS());
+}
+
+/*
+ * R1-7 (followups review 1 L4).  Between ZFD_UNMOUNT's unlock and its
+ * deferred drop (held here) the mount is still anchored and not busy: a
+ * ZFD_MOUNT of the same mode on another handle joins it (same fsid, no new
+ * mount) without waiting on the namespace lock, as zfshandle.h's anchor
+ * contract allows.  The unmount's drop is then not the last, and the
+ * mount stays for the joiner's handle.
+ */
+ATF_TC_WITH_CLEANUP(r1_zfs_join_before_deferred_drop);
+ATF_TC_HEAD(r1_zfs_join_before_deferred_drop, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "R1-7: a ZFD_MOUNT between ZFD_UNMOUNT's unlock and its deferred "
+	    "drop joins the still-anchored mount");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.progs", "dtrace zpool zfs");
+	atf_tc_set_md_var(tc, "require.kmods", "dtraceall");
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+	atf_tc_set_md_var(tc, "timeout", "300");
+}
+ATF_TC_CLEANUP(r1_zfs_join_before_deferred_drop, tc)
+{
+
+	release_cleanup();
+	zht_pool_cleanup(tc);
+}
+ATF_TC_BODY(r1_zfs_join_before_deferred_drop, tc)
+{
+	struct mount_rep rep;
+	char ds[256];
+	fsid_t fsid;
+	FILE *out;
+	pid_t dtrace, mc, un;
+	u_int mounts;
+	int dirfd, mcgo, mcrep, status, ungo, zfd, zfd2;
+	bool mount_waited;
+
+	require_hooks();
+	zht_require(tc);
+	zht_pool_create(tc);
+	snprintf(ds, sizeof(ds), "%s/data", zht_pool);
+	ATF_REQUIRE_EQ(0, zht_systemf("zfs create -o mountpoint=none %s", ds));
+
+	zfd = tzfs_open(ds, ZH_MOUNT, 0);
+	ATF_REQUIRE_MSG(zfd >= 0, "tzfs_open %s: %s", ds, strerror(errno));
+	dirfd = tzfs_mount(zfd, false);
+	ATF_REQUIRE_MSG(dirfd >= 0, "tzfs_mount: %s", strerror(errno));
+	anon_fsid_of(dirfd, &fsid);
+	save_fsid(&fsid);
+	mounts = ANON_MOUNTS();
+	ATF_REQUIRE(close(dirfd) == 0);	/* the handle's anchor is the last */
+	zfd2 = tzfs_open(ds, ZH_MOUNT, 0);
+	ATF_REQUIRE_MSG(zfd2 >= 0, "tzfs_open %s: %s", ds, strerror(errno));
+
+	set_fsid(DROP_FSID, &fsid);
+	un = verb_child(zfd, true, &ungo);
+	ATF_REQUIRE(write(ungo, "g", 1) == 1);
+	status = 0;
+	ATF_REQUIRE_MSG(drop_held_or_exit(un, &status), "ZFD_UNMOUNT ended "
+	    "(status %#x) without dropping its anchor", status);
+	mc = mount_child(zfd2, false, &mcgo, &mcrep);
+	out = observer(mc, "TrustedZFS namespace", &dtrace);
+	ATF_REQUIRE(write(mcgo, "g", 1) == 1);
+	mount_waited = observed_wait(out, dtrace);
+	hold_write(DROP_RELEASE);
+	ATF_CHECK_EQ_MSG(0, exit_code(un), "ZFD_UNMOUNT");
+	ATF_CHECK_EQ_MSG(0, exit_code(mc), "the ZFD_MOUNT child");
+	mount_report(mcrep, &rep);
+	close(ungo);
+	close(mcgo);
+	ATF_CHECK_MSG(!mount_waited, "ZFD_MOUNT slept on the TrustedZFS "
+	    "namespace lock while ZFD_UNMOUNT's drop was held");
+	ATF_REQUIRE_EQ_MSG(0, rep.error, "ZFD_MOUNT in the window: %s",
+	    strerror(rep.error));
+	ATF_CHECK_MSG(memcmp(&fsid, &rep.fsid, sizeof(fsid)) == 0,
+	    "ZFD_MOUNT in the window mounted afresh instead of joining");
+	ATF_CHECK(anon_listed(&fsid, NULL));
+	ATF_CHECK_EQ(mounts, ANON_MOUNTS());
+	ATF_REQUIRE(close(zfd2) == 0);
+	ATF_CHECK(!anon_listed(&fsid, NULL));
+	ATF_CHECK_EQ(mounts - 1, ANON_MOUNTS());
+	ATF_REQUIRE(close(zfd) == 0);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -650,5 +919,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, r1_orphan_counted_and_forced_off);
 	ATF_TP_ADD_TC(tp, r1_zfs_orphan_adopted);
 	ATF_TP_ADD_TC(tp, r1_zfs_release_wait_outside_namespace_lock);
+	ATF_TP_ADD_TC(tp, r1_zfs_mismatch_drop_outside_namespace_lock);
+	ATF_TP_ADD_TC(tp, r1_zfs_join_before_deferred_drop);
 	return (atf_no_error());
 }
