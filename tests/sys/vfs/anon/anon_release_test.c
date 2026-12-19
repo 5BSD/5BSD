@@ -294,7 +294,8 @@ observer(pid_t watched, const char *wmesg, pid_t *dtracep)
  * Everything the observer printed until its exit: true for the sleep it
  * watches for.  With joinedp, "anon-mount N" lines (observer_x's extra
  * clause; DTrace does not order lines from different CPUs) leave the last
- * N there, -1 when none came.
+ * N there, -1 when none came.  dtrace(1) ends its output with an empty
+ * line after exit(), which carries nothing.
  */
 static bool
 observed_wait_x(FILE *out, pid_t dtrace, int *joinedp)
@@ -307,6 +308,8 @@ observed_wait_x(FILE *out, pid_t dtrace, int *joinedp)
 	if (joinedp != NULL)
 		*joinedp = -1;
 	while (fgets(line, sizeof(line), out) != NULL) {
+		if (strcmp(line, "\n") == 0)
+			continue;
 		if (strcmp(line, "slept\n") == 0)
 			ended = waited = true;
 		else if (strcmp(line, "exited\n") == 0)
