@@ -113,6 +113,7 @@ Absent keys take the default shown; `capbundle_parse_unit_ucl()` fills the
 | `directories` | array | none | at most 8 absolute paths without `/../`, each under `PATH_MAX` | opened read-only pre-capmode and delivered as `CAPABILITY_DIR_FDS` |
 | `attributes` | string or array | none | at most 32 unique dotted names; `*` refused | software attributes used for endpoint admission; `holds` is a legacy alias, and declaring both is rejected |
 | `launch` | object | none | `{ responsible = [...] }`, see below | who may cause this unit to exist |
+| `roles` | string or array | none | unique names from `responsibility`; honoured only for a unit of a root-owned System bundle, any other unit fails to launch; a private helper (`activation.helper`) cannot declare it | kernel roles switchboard puts into the unit's launch grant: `responsibility` is `CAP_AUTH_ROLE_RESPONSIBILITY` (`responsibility_set(2)` to a third process) |
 
 ### launch
 

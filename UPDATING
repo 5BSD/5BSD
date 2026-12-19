@@ -27,6 +27,35 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	world, or to merely disable the most expensive debugging functionality
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
+20261220:
+	Kernel identity slice R2: launchers set the responsible process with
+	responsibility_set(2), and the cap_process(2) origin calls are gone.
+	- cap_process(2) operations 5 and 6 (MAC_CAP_PROCESS_ORIGIN_EXPORT,
+	  MAC_CAP_PROCESS_ORIGIN_SET) answer EINVAL and their names are
+	  removed; libservice's service_origin_export() and
+	  service_origin_set() are removed.
+	- The responsible_uniqueid and responsible_pid of struct
+	  mac_cap_process_info, of the mac_capability(4) process stamp and of
+	  libchannel's struct channel_process_identity, and dq(4)'s
+	  dxe_responsible_pid, report the responsible process of
+	  responsibility_set(2): the process itself when it is its own, so
+	  never 0 where they used to read 0 for "no origin".
+	- struct proc lost p_cap_responsible and p_cap_responsible_pid (a KBI
+	  change: rebuild out-of-tree kernel modules).
+	- An exec that selects a launch grant carrying
+	  CAP_AUTH_ROLE_RESPONSIBILITY gives the image that right
+	  (p_respset), kept across auth_clear(2), lost at a dq(4) attach or a
+	  prison change, not inherited.  Capsule puts the role into
+	  switchboard's grant, which switchboard still drops at start-up.
+	  Each unit's responsible process is set before it executes; Capsule
+	  disclaims each getty.  A unit manifest may ask for the role with
+	  roles = ["responsibility"] (root-owned System bundles only, not a
+	  private helper).
+	- confine(1)'s Open request no longer carries an origin descriptor
+	  (bsd.confine.v1 OpenRequest): rebuild confine(1) and BSDConfine(8)
+	  together.
+	Rebuild world with the kernel.
+
 20261219:
 	Network interface descriptors, slice ID2 (ifnet(2)): ifnet_create(2)
 	(1037) creates an interface by cloner and returns a descriptor, owning
