@@ -48,7 +48,47 @@
 #include "service_bootstrap.h"
 
 #include "../anoint.c"
+/*
+ * Stand-ins for a full system file table (review 2 R2-M1): while
+ * test_enfile is set, domain.c's chan_accept(2) and kqueue(2) fail with
+ * ENFILE, as both would with kern.maxfiles reached; its accepts are
+ * counted, and a second accept while the table is still "full" is the spin
+ * the pin catches (test_spun).  Only domain.c's calls are redirected.
+ */
+static bool test_enfile, test_spun;
+static unsigned test_accepts;
+static int test_chan_accept(int, int, struct chan_info *);
+static int test_kqueue(void);
+#define	chan_accept	test_chan_accept
+#define	kqueue		test_kqueue
 #include "../domain.c"
+#undef	kqueue
+#undef	chan_accept
+
+static int
+test_chan_accept(int listener, int flags, struct chan_info *ci)
+{
+
+	test_accepts++;
+	if (test_enfile) {
+		if (test_accepts > 1)
+			test_spun = true;
+		errno = ENFILE;
+		return (-1);
+	}
+	return (chan_accept(listener, flags, ci));
+}
+
+static int
+test_kqueue(void)
+{
+
+	if (test_enfile) {
+		errno = ENFILE;
+		return (-1);
+	}
+	return (kqueue());
+}
 /* The real descriptor budget: the back-off case runs into it. */
 #include "../fd_budget.c"
 /* Real registry: an unknown stamped identity must fail closed. */
@@ -1639,6 +1679,123 @@ ATF_TC_BODY(budget_resume_without_lines, tc)
 }
 
 /*
+ * Review 2 R2-M1: an accept that fails with ENFILE pauses accepting, and the
+ * retry after each event (switchboard_dispatch_event() -> domain_accept_retry(),
+ * played here) must not resume it while the system's file table stays full:
+ * the descriptor budget's proof cannot see that table (a duplicate takes a
+ * slot, not a file), so a resume would make the level-triggered listener
+ * fail again at once, for ever.  The stand-ins above make chan_accept(2) and
+ * kqueue(2) answer ENFILE; a second accept while they do is the spin, and
+ * fails the case at that accept instead of looping.  Once the table has
+ * room, the next event's retry resumes and the waiting line is answered.
+ */
+static void
+enfile_drain(int kq)
+{
+	const struct timespec now = { 0, 0 };
+	struct kevent ev;
+	int n;
+
+	for (;;) {
+		n = kevent(kq, NULL, 0, &ev, 1, &now);
+		ATF_REQUIRE(n >= 0);
+		if (n == 0 || !domain_channel_owns_event(&ev))
+			return;
+		domain_handle(&ev, kq);
+		domain_accept_retry(kq);
+		ATF_REQUIRE_MSG(!test_spun, "accepted again while the system's "
+		    "file table is full: the ENFILE pause resumed");
+	}
+}
+
+ATF_TC(enfile_pause_no_spin);
+ATF_TC_HEAD(enfile_pause_no_spin, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "an accept that fails ENFILE pauses "
+	    "accepting until a later event finds a file can be made; no "
+	    "re-accept in between");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(enfile_pause_no_spin, tc)
+{
+	struct client_report r;
+	struct domain_stats st;
+	struct kevent ev;
+	int connector, kq, out[2], release[2], kick[2], status;
+	char byte;
+	pid_t pid;
+
+	require_process_context();
+	kq = domain_kq();
+	domain_budget_init();
+	ATF_REQUIRE_MSG(domain_system_listen(-1, false, kq) == 0,
+	    "domain_system_listen: %s", strerror(errno));
+	connector = domain_system_connector();
+	ATF_REQUIRE(connector >= 0);
+	ATF_REQUIRE(pipe2(out, O_CLOEXEC) == 0);
+	ATF_REQUIRE(pipe2(release, O_CLOEXEC) == 0);
+	ATF_REQUIRE(pipe2(kick, O_CLOEXEC) == 0);
+	own_watch(kq, out[0], EVFILT_READ, 0);
+	own_watch(kq, kick[0], EVFILT_READ, 0);
+	test_enfile = true;
+	test_spun = false;
+	test_accepts = 0;
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		(void)close(out[0]);
+		(void)close(release[1]);
+		client_main(connector, out[1], release[0], true);
+	}
+	(void)close(out[1]);
+	(void)close(release[0]);
+	(void)close(connector);
+
+	/* The client's line waits: one accept, ENFILE, paused. */
+	read_report(out[0], &r);
+	ATF_REQUIRE_MSG(r.kind == REP_CONNECTED, "the client was answered "
+	    "while accepting failed");
+	enfile_drain(kq);
+	domain_get_stats(&st);
+	ATF_REQUIRE_EQ_MSG(1u, test_accepts, "%u accepts with the file "
+	    "table full", test_accepts);
+	ATF_REQUIRE_MSG(st.pauses >= 1, "accepting never stopped");
+	ATF_REQUIRE_EQ(0u, st.lines);
+
+	/* An event of the test's own: still full, still paused. */
+	ATF_REQUIRE(write(kick[1], "k", 1) == 1);
+	domain_pump_until_own(kq, &ev);
+	ATF_REQUIRE((int)ev.ident == kick[0]);
+	ATF_REQUIRE(read(kick[0], &byte, 1) == 1);
+	domain_accept_retry(kq);
+	enfile_drain(kq);
+	ATF_REQUIRE_EQ_MSG(1u, test_accepts, "re-accepted after an event "
+	    "while the file table is full");
+
+	/* Room again: the next event's retry resumes; the line is served. */
+	test_enfile = false;
+	ATF_REQUIRE(write(kick[1], "k", 1) == 1);
+	domain_pump_until_own(kq, &ev);
+	ATF_REQUIRE((int)ev.ident == kick[0]);
+	ATF_REQUIRE(read(kick[0], &byte, 1) == 1);
+	domain_accept_retry(kq);
+	enfile_drain(kq);
+	domain_get_stats(&st);
+	ATF_REQUIRE_EQ_MSG(1u, (unsigned)st.accepted, "the waiting line was "
+	    "not accepted once the file table had room (%ju accepted)",
+	    (uintmax_t)st.accepted);
+	read_report(out[0], &r);
+	check_answered(&r);
+
+	(void)close(release[1]);
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "client: status %#x", status);
+	domain_channel_teardown();
+	close(kq);
+}
+
+/*
  * A unit's route is made at its first launch and kept across launches (one
  * listener, svc->route, whose scope each launch refreshes); removing the
  * unit closes it, and so does the teardown, which clears svc->route.
@@ -1816,6 +1973,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, line_scope);
 	ATF_TP_ADD_TC(tp, budget_backoff);
 	ATF_TP_ADD_TC(tp, budget_resume_without_lines);
+	ATF_TP_ADD_TC(tp, enfile_pause_no_spin);
 	ATF_TP_ADD_TC(tp, unit_route_kept_across_launches);
 	ATF_TP_ADD_TC(tp, answer_falls_back_to_status);
 	ATF_TP_ADD_TC(tp, answer_unsendable_closes_line);

@@ -258,8 +258,12 @@ static struct domain_listener *domain_system;
 static bool domain_system_bound;
 /* Some line is marked failed: domain_reap_failed() closes it. */
 static bool lookup_channels_failed;
-/* At the descriptor budget: every listener is disabled until a line closes. */
+/*
+ * Accepting is paused (every listener disabled), and why: the process's own
+ * descriptors (the budget, EMFILE), or the system's file table (ENFILE).
+ */
 static bool domain_accept_paused;
+static bool domain_pause_systemwide;
 static struct domain_stats domain_stats;
 
 static void lookup_channel_close(struct svc_lookup_channel *lc);
@@ -286,13 +290,14 @@ domain_listener_arm(struct domain_listener *dl, bool enable, int kq)
 
 /* At the budget: stop accepting on every listener until a line closes. */
 static void
-domain_accept_pause(int kq)
+domain_accept_pause(bool systemwide, int kq)
 {
 	struct domain_listener *dl;
 
 	if (domain_accept_paused)
 		return;
 	domain_accept_paused = true;
+	domain_pause_systemwide = systemwide;
 	domain_stats.pauses++;
 	LIST_FOREACH(dl, &domain_listeners, link)
 		domain_listener_arm(dl, false, kq);
@@ -302,9 +307,10 @@ domain_accept_pause(int kq)
 	 * (domain_stats, the accept-pause probe).
 	 */
 	if (domain_stats.pauses == 1)
-		syslog(LOG_WARNING, "domain: descriptor budget reached with %u "
-		    "lines; new lines wait on their listeners until one "
-		    "closes", domain_stats.lines);
+		syslog(LOG_WARNING, "domain: %s with %u lines; new lines wait "
+		    "on their listeners until there is room",
+		    systemwide ? "the system's file table is full" :
+		    "descriptor budget reached", domain_stats.lines);
 	SWITCHBOARD_PROBE_ACCEPT_PAUSE(domain_stats.lines);
 }
 
@@ -860,18 +866,28 @@ lookup_channel_close(struct svc_lookup_channel *lc)
  * that freed a descriptor (a line's close, a unit's exit, a session's
  * close, a timer) is what re-arms accepting; nothing polls.  The room is
  * proved quietly (switchboard_fd_budget_available()): a refusal is the
- * expected answer while the budget stays full.  The residual: a pause for
- * ENFILE (the system's file table, which another process may fill) on a
- * SwitchBoard that then handles no event at all lasts until its next
+ * expected answer while the budget stays full.  That proof duplicates
+ * descriptors, which takes slots but allocates no file, so it cannot see a
+ * full system file table: after an ENFILE pause the retry also allocates
+ * one real file (a kqueue(2), closed at once), or the level-triggered
+ * listener would fail with ENFILE again at once and spin.  The residual: a
+ * pause for ENFILE (the system's file table, which another process may
+ * fill) on a SwitchBoard that then handles no event lasts until its next
  * event, at the latest its one-second authority timer.
  */
 void
 domain_accept_retry(int kq)
 {
+	int probe;
 
 	if (!domain_accept_paused ||
 	    switchboard_fd_budget_available(DOMAIN_ACCEPT_FDS, "line") == -1)
 		return;
+	if (domain_pause_systemwide) {
+		if ((probe = kqueue()) == -1)
+			return;
+		(void)close(probe);
+	}
 	domain_accept_resume(kq);
 }
 
@@ -886,7 +902,7 @@ domain_listener_event(struct domain_listener *dl, int kq)
 	int end;
 
 	if (switchboard_fd_budget_check(DOMAIN_ACCEPT_FDS, "line") == -1) {
-		domain_accept_pause(kq);
+		domain_accept_pause(false, kq);
 		return;
 	}
 	end = chan_accept(dl->fd, CHAN_CLOEXEC | CHAN_CLOFORK | CHAN_NONBLOCK,
@@ -899,7 +915,7 @@ domain_listener_event(struct domain_listener *dl, int kq)
 			return;
 		case EMFILE:
 		case ENFILE:
-			domain_accept_pause(kq);
+			domain_accept_pause(errno == ENFILE, kq);
 			return;
 		default:
 			/*
