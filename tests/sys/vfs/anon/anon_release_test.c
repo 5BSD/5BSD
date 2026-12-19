@@ -13,7 +13,8 @@
  * a child, and a guest dtrace(1) reports whether that close sleeps in the
  * release's wait ("anonrel") or returns.  R1-6 and R1-7 hold a TrustedZFS
  * verb's deferred anchor drop instead (the anchor drop hold of the same
- * option).  Without the holds the cases skip
+ * option, keyed to the pid of the child expected to drop, so the case's own
+ * exit can never park on it).  Without the holds the cases skip
  * with DEFERRED_TEST_KERNEL_TIER.  Every wait is on an event: the hold's
  * own wait sysctl, a pipe, a child's exit, or the observer's output.
  */
@@ -40,6 +41,7 @@
 #define	DROP_FSID	"debug.vfs.test_unmount_drop_hold_fsid"
 #define	DROP_WAIT	"debug.vfs.test_unmount_drop_hold_wait"
 #define	DROP_RELEASE	"debug.vfs.test_unmount_drop_hold_release"
+#define	DROP_PID	"debug.vfs.test_unmount_drop_hold_pid"
 /* The wait message of the release's wait (vfs_anon_release()). */
 #define	RELEASE_WMESG	"anonrel"
 /* The work-directory file naming the case's mount for its cleanup. */
@@ -73,6 +75,50 @@ hold_write(const char *knob)
 	    sizeof(one)) == 0, "%s: %s", knob, strerror(errno));
 }
 
+/*
+ * R1-6 and R1-7 need the anchor drop hold too.  A test kernel that has the
+ * unmount hold but not the drop hold predates it: a failure, not a tier
+ * skip (a stale GENERIC-TEST must not pass silently).
+ */
+static void
+require_drop_hold(void)
+{
+	size_t len;
+
+	require_hooks();
+	len = 0;
+	if (sysctlbyname(DROP_PID, NULL, &len, NULL, 0) != 0)
+		atf_tc_fail("the test kernel predates %s (rebuild GENERIC-TEST)",
+		    DROP_PID);
+}
+
+/*
+ * Arm the drop hold for one anchor drop of fsid by pid only (a child that
+ * waits for its go), so no other drop, the case's own exit included, can
+ * park.
+ */
+static void
+arm_drop(pid_t pid, const fsid_t *fsid)
+{
+	int p;
+
+	p = (int)pid;
+	ATF_REQUIRE_MSG(sysctlbyname(DROP_PID, NULL, NULL, &p,
+	    sizeof(p)) == 0, "%s: %s", DROP_PID, strerror(errno));
+	set_fsid(DROP_FSID, fsid);
+}
+
+/* Disarm the drop hold (the dropper it named is gone). */
+static void
+disarm_drop(void)
+{
+	static const fsid_t zero;
+	int p = 0;
+
+	(void)sysctlbyname(DROP_PID, NULL, NULL, &p, sizeof(p));
+	(void)sysctlbyname(DROP_FSID, NULL, NULL, &zero, sizeof(zero));
+}
+
 /* Remember the mount for the cleanup, which runs in another process. */
 static void
 save_fsid(const fsid_t *fsid)
@@ -96,13 +142,14 @@ release_cleanup(void)
 	char name[64];
 	fsid_t fsid;
 	FILE *f;
-	int one = 1;
+	int one = 1, zpid = 0;
 
 	(void)sysctlbyname(HOLD_RELEASE, NULL, NULL, &one, sizeof(one));
 	(void)sysctlbyname(HOLD_FSID, NULL, NULL, &zero, sizeof(zero));
 	(void)sysctlbyname(FAIL_FSID, NULL, NULL, &zero, sizeof(zero));
-	(void)sysctlbyname(DROP_RELEASE, NULL, NULL, &one, sizeof(one));
 	(void)sysctlbyname(DROP_FSID, NULL, NULL, &zero, sizeof(zero));
+	(void)sysctlbyname(DROP_PID, NULL, NULL, &zpid, sizeof(zpid));
+	(void)sysctlbyname(DROP_RELEASE, NULL, NULL, &one, sizeof(one));
 	f = fopen(FSID_FILE, "r");
 	if (f == NULL)
 		return;
@@ -191,12 +238,14 @@ closer(int anchor, int *gop)
 /*
  * The observer: a guest dtrace(1) whose clauses match only the watched pid,
  * passed as the macro argument $1 so dtrace never grabs it.  "slept" when
- * it sleeps with the wait message wmesg, "exited" when it exits.
+ * it sleeps with the wait message wmesg, "exited" when it exits; extra:
+ * more clauses (D program text, $1 the watched pid).
  */
 static FILE *
-observer(pid_t watched, const char *wmesg, pid_t *dtracep)
+observer_x(pid_t watched, const char *wmesg, const char *extra,
+    pid_t *dtracep)
 {
-	char pidarg[32], script[512], line[128];
+	char pidarg[32], script[1024], line[128];
 	FILE *out;
 	pid_t pid;
 	int pout[2];
@@ -205,12 +254,13 @@ observer(pid_t watched, const char *wmesg, pid_t *dtracep)
 	ATF_REQUIRE(pipe(pout) == 0);
 	snprintf(pidarg, sizeof(pidarg), "%d", (int)watched);
 	ATF_REQUIRE((size_t)snprintf(script, sizeof(script),
-	    "BEGIN { printf(\"armed\\n\"); } "
+	    "BEGIN { printf(\"armed\\n\"); } %s "
 	    "sched:::sleep /pid == $1 && "
 	    "stringof(curthread->td_wmesg) == \"%s\"/ "
 	    "{ printf(\"slept\\n\"); exit(0); } "
 	    "proc:::exit /pid == $1/ "
-	    "{ printf(\"exited\\n\"); exit(0); }", wmesg) < sizeof(script));
+	    "{ printf(\"exited\\n\"); exit(0); }", extra, wmesg) <
+	    sizeof(script));
 	(void)fflush(NULL);
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
@@ -233,27 +283,54 @@ observer(pid_t watched, const char *wmesg, pid_t *dtracep)
 	return (out);
 }
 
-/* The observer's first event: true for the sleep it watches for. */
+static FILE *
+observer(pid_t watched, const char *wmesg, pid_t *dtracep)
+{
+
+	return (observer_x(watched, wmesg, "", dtracep));
+}
+
+/*
+ * Everything the observer printed until its exit: true for the sleep it
+ * watches for.  With joinedp, "anon-mount N" lines (observer_x's extra
+ * clause; DTrace does not order lines from different CPUs) leave the last
+ * N there, -1 when none came.
+ */
 static bool
-observed_wait(FILE *out, pid_t dtrace)
+observed_wait_x(FILE *out, pid_t dtrace, int *joinedp)
 {
 	char line[128];
-	int status;
-	bool waited;
+	int n, status;
+	bool ended, waited;
 
-	ATF_REQUIRE_MSG(fgets(line, sizeof(line), out) != NULL,
-	    "dtrace exited with no event");
-	waited = strcmp(line, "slept\n") == 0;
-	ATF_REQUIRE_MSG(waited || strcmp(line, "exited\n") == 0,
-	    "unexpected observer line \"%.*s\"", (int)strcspn(line, "\n"),
-	    line);
-	while (fgets(line, sizeof(line), out) != NULL)
-		;
+	ended = waited = false;
+	if (joinedp != NULL)
+		*joinedp = -1;
+	while (fgets(line, sizeof(line), out) != NULL) {
+		if (strcmp(line, "slept\n") == 0)
+			ended = waited = true;
+		else if (strcmp(line, "exited\n") == 0)
+			ended = true;
+		else if (joinedp != NULL &&
+		    sscanf(line, "anon-mount %d", &n) == 1)
+			*joinedp = n;
+		else
+			ATF_REQUIRE_MSG(false, "unexpected observer line "
+			    "\"%.*s\"", (int)strcspn(line, "\n"), line);
+	}
 	fclose(out);
 	status = anon_wait_exit(dtrace);
 	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
 	    "dtrace: status %#x", status);
+	ATF_REQUIRE_MSG(ended, "dtrace exited with no event");
 	return (waited);
+}
+
+static bool
+observed_wait(FILE *out, pid_t dtrace)
+{
+
+	return (observed_wait_x(out, dtrace, NULL));
 }
 
 static int
@@ -652,10 +729,9 @@ ATF_TC_BODY(r1_zfs_release_wait_outside_namespace_lock, tc)
 }
 
 
-/* The report of mount_child(): ZFD_MOUNT's errno and the root's fsid. */
+/* The report of mount_child(): ZFD_MOUNT's errno. */
 struct mount_rep {
 	int	error;
-	fsid_t	fsid;
 };
 
 /*
@@ -668,9 +744,8 @@ static pid_t
 mount_child(int zfd, bool rdonly, int *gop, int *repp)
 {
 	struct mount_rep rep;
-	struct statfs sf;
 	pid_t pid;
-	int go[2], out[2], fd;
+	int go[2], out[2];
 	char c;
 
 	ATF_REQUIRE(pipe(go) == 0);
@@ -684,13 +759,8 @@ mount_child(int zfd, bool rdonly, int *gop, int *repp)
 		if (read(go[0], &c, 1) != 1)
 			_exit(125);
 		memset(&rep, 0, sizeof(rep));
-		fd = tzfs_mount(zfd, rdonly);
-		if (fd < 0)
+		if (tzfs_mount(zfd, rdonly) < 0)
 			rep.error = errno;
-		else if (fstatfs(fd, &sf) != 0)
-			_exit(124);
-		else
-			rep.fsid = sf.f_fsid;
 		_exit(write(out[1], &rep, sizeof(rep)) == sizeof(rep) ? 0 :
 		    123);
 	}
@@ -704,7 +774,8 @@ mount_child(int zfd, bool rdonly, int *gop, int *repp)
 /*
  * Wait until the anchor drop hold holds a drop (its wait sysctl, written
  * in a child), or until pid exits first, which then never dropped an
- * anchor of the armed mount: false, with pid's status in *statusp.
+ * anchor of the armed mount: false, with pid's status in *statusp and
+ * the hold disarmed.
  */
 static bool
 drop_held_or_exit(pid_t pid, int *statusp)
@@ -729,6 +800,7 @@ drop_held_or_exit(pid_t pid, int *statusp)
 		return (true);
 	}
 	*statusp = status;
+	disarm_drop();
 	(void)kill(w, SIGKILL);
 	(void)anon_wait_exit(w);
 	return (false);
@@ -779,7 +851,7 @@ ATF_TC_BODY(r1_zfs_mismatch_drop_outside_namespace_lock, tc)
 	int dirfd, mcgo, mcrep, rdgo, status, zfd, zfd2;
 	bool verb_waited;
 
-	require_hooks();
+	require_drop_hold();
 	zht_require(tc);
 	zht_pool_create(tc);
 	snprintf(ds, sizeof(ds), "%s/data", zht_pool);
@@ -795,8 +867,8 @@ ATF_TC_BODY(r1_zfs_mismatch_drop_outside_namespace_lock, tc)
 	zfd2 = tzfs_open(ds, ZH_MOUNT, 0);
 	ATF_REQUIRE_MSG(zfd2 >= 0, "tzfs_open %s: %s", ds, strerror(errno));
 
-	set_fsid(DROP_FSID, &fsid);
 	mc = mount_child(zfd2, true, &mcgo, &mcrep);
+	arm_drop(mc, &fsid);
 	ATF_REQUIRE(write(mcgo, "g", 1) == 1);
 	status = 0;
 	ATF_REQUIRE_MSG(drop_held_or_exit(mc, &status), "the refused "
@@ -829,10 +901,11 @@ ATF_TC_BODY(r1_zfs_mismatch_drop_outside_namespace_lock, tc)
 /*
  * R1-7 (followups review 1 L4).  Between ZFD_UNMOUNT's unlock and its
  * deferred drop (held here) the mount is still anchored and not busy: a
- * ZFD_MOUNT of the same mode on another handle joins it (same fsid, no new
- * mount) without waiting on the namespace lock, as zfshandle.h's anchor
- * contract allows.  The unmount's drop is then not the last, and the
- * mount stays for the joiner's handle.
+ * ZFD_MOUNT of the same mode on another handle joins it (trustedzfs:::
+ * anon-mount reports a join; a ZFS fsid would not tell a fresh mount of
+ * the same dataset apart) without waiting on the namespace lock, as
+ * zfshandle.h's anchor contract allows.  The unmount's drop is then not
+ * the last, and the mount stays for the joiner's handle.
  */
 ATF_TC_WITH_CLEANUP(r1_zfs_join_before_deferred_drop);
 ATF_TC_HEAD(r1_zfs_join_before_deferred_drop, tc)
@@ -860,10 +933,10 @@ ATF_TC_BODY(r1_zfs_join_before_deferred_drop, tc)
 	FILE *out;
 	pid_t dtrace, mc, un;
 	u_int mounts;
-	int dirfd, mcgo, mcrep, status, ungo, zfd, zfd2;
+	int dirfd, joined, mcgo, mcrep, status, ungo, zfd, zfd2;
 	bool mount_waited;
 
-	require_hooks();
+	require_drop_hold();
 	zht_require(tc);
 	zht_pool_create(tc);
 	snprintf(ds, sizeof(ds), "%s/data", zht_pool);
@@ -880,16 +953,19 @@ ATF_TC_BODY(r1_zfs_join_before_deferred_drop, tc)
 	zfd2 = tzfs_open(ds, ZH_MOUNT, 0);
 	ATF_REQUIRE_MSG(zfd2 >= 0, "tzfs_open %s: %s", ds, strerror(errno));
 
-	set_fsid(DROP_FSID, &fsid);
 	un = verb_child(zfd, true, &ungo);
+	arm_drop(un, &fsid);
 	ATF_REQUIRE(write(ungo, "g", 1) == 1);
 	status = 0;
 	ATF_REQUIRE_MSG(drop_held_or_exit(un, &status), "ZFD_UNMOUNT ended "
 	    "(status %#x) without dropping its anchor", status);
 	mc = mount_child(zfd2, false, &mcgo, &mcrep);
-	out = observer(mc, "TrustedZFS namespace", &dtrace);
+	/* arg2 of anon-mount: 1 for a join, 0 for a mount made afresh. */
+	out = observer_x(mc, "TrustedZFS namespace",
+	    "trustedzfs:::anon-mount /pid == $1/ "
+	    "{ printf(\"anon-mount %d\\n\", (int)arg2); }", &dtrace);
 	ATF_REQUIRE(write(mcgo, "g", 1) == 1);
-	mount_waited = observed_wait(out, dtrace);
+	mount_waited = observed_wait_x(out, dtrace, &joined);
 	hold_write(DROP_RELEASE);
 	ATF_CHECK_EQ_MSG(0, exit_code(un), "ZFD_UNMOUNT");
 	ATF_CHECK_EQ_MSG(0, exit_code(mc), "the ZFD_MOUNT child");
@@ -900,8 +976,8 @@ ATF_TC_BODY(r1_zfs_join_before_deferred_drop, tc)
 	    "namespace lock while ZFD_UNMOUNT's drop was held");
 	ATF_REQUIRE_EQ_MSG(0, rep.error, "ZFD_MOUNT in the window: %s",
 	    strerror(rep.error));
-	ATF_CHECK_MSG(memcmp(&fsid, &rep.fsid, sizeof(fsid)) == 0,
-	    "ZFD_MOUNT in the window mounted afresh instead of joining");
+	ATF_CHECK_EQ_MSG(1, joined, "ZFD_MOUNT in the window: anon-mount "
+	    "joined %d (1: joined, 0: mounted afresh, -1: no probe)", joined);
 	ATF_CHECK(anon_listed(&fsid, NULL));
 	ATF_CHECK_EQ(mounts, ANON_MOUNTS());
 	ATF_REQUIRE(close(zfd2) == 0);

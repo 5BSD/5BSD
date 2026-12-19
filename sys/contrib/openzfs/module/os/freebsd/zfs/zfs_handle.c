@@ -2970,12 +2970,12 @@ zfshandle_op_mount(zfshandle_t *zh, struct zfd_mount_args *args,
 	 * not busy: a ZFD_MOUNT there joins it, or is refused for its mode
 	 * and may then drop the last anchor itself, as zfshandle.h's anchor
 	 * contract allows.  A joiner takes an anchor on the record exactly as
-	 * the mounter holds one.  A read-only join of a read-write mount (or the reverse)
-	 * is refused: the mount's writability is shared state, not this
-	 * handle's to change.  An entry
-	 * whose mount another route has unmounted (an unmount by fsid, a
-	 * forced recursive one) is stale: its remaining anchors only answer as
-	 * after a forced unmount, and the dataset is mounted afresh.
+	 * the mounter holds one.  A read-only join of a read-write mount (or
+	 * the reverse) is refused: the mount's writability is shared state,
+	 * not this handle's to change.  An entry whose mount another route has
+	 * unmounted (an unmount by fsid, a forced recursive one) is stale: its
+	 * remaining anchors only answer as after a forced unmount, and the
+	 * dataset is mounted afresh.
 	 */
 	fresh = kmem_zalloc(sizeof (*fresh), KM_SLEEP);
 	stale = NULL;

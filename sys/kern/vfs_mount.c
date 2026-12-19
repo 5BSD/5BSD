@@ -3424,13 +3424,18 @@ vfs_deferred_unmount(void *argi __unused, int pending __unused)
  *
  * Writing an ID to debug.vfs.test_unmount_drop_hold_fsid arms the anchor
  * drop hold: the next vfs_anon_drop() of an anchor of that anonymous mount
- * stops at its entry, before the anchor count moves and holding no lock
- * (the anchor and its record reference are still the dropper's), until
+ * made by the process debug.vfs.test_unmount_drop_hold_pid names (0, the
+ * default, names none) stops at its entry, before the anchor count moves
+ * and holding no lock (the anchor and its record reference are still the
+ * dropper's), until
  * debug.vfs.test_unmount_drop_hold_release is written;
  * debug.vfs.test_unmount_drop_hold_wait sleeps until a drop is held.  A
  * test uses it to hold a TrustedZFS verb's deferred drop between the verb's
- * namespace unlock and the drop (zfs_handle.c).  An unarmed drop reads one
- * word.
+ * namespace unlock and the drop (zfs_handle.c).  The pid keeps every other
+ * dropper out, the test's own exit included: a drop the test armed for and
+ * that never came cannot park the test process, whose exit would then never
+ * finish (the park is uninterruptible, as a last close is).  An unarmed
+ * drop reads one word.
  */
 static const char vfs_test_unmount_marker[] __used =
     "@(#)5BSD VFS_TEST_HOOKS test kernel: not for publication";
@@ -3448,6 +3453,7 @@ static fsid_t vfs_test_unmount_fail_id;		/* (mtx) */
 static fsid_t vfs_test_unmount_drop_id;		/* (mtx) */
 static bool vfs_test_unmount_held;		/* (mtx) */
 static bool vfs_test_unmount_drop_held;		/* (mtx) */
+static int vfs_test_unmount_drop_pid;		/* (atomic) the dropper; 0: none */
 
 /* Take the armed point if its ID is fsid; returns with the mutex held. */
 static bool
@@ -3514,7 +3520,8 @@ vfs_test_unmount_drop_hold(struct mount_anchor *ma)
 	bool have;
 
 	if ((atomic_load_int(&vfs_test_unmount_armed) &
-	    VFS_TEST_UNMOUNT_DROP) == 0)
+	    VFS_TEST_UNMOUNT_DROP) == 0 ||
+	    atomic_load_int(&vfs_test_unmount_drop_pid) != curproc->p_pid)
 		return;
 	mtx_lock(&ma->ma_mtx);
 	have = ma->ma_mp != NULL;
@@ -3579,7 +3586,12 @@ SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_drop_hold_fsid,
     CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
     VFS_TEST_UNMOUNT_DROP, vfs_test_unmount_fsid_sysctl, "S,fsid",
     "Test kernel only: hold the next anchor drop of this anonymous mount's "
-    "file system ID at its entry (all zero: off)");
+    "file system ID by the process debug.vfs.test_unmount_drop_hold_pid "
+    "names, at its entry (all zero: off)");
+SYSCTL_INT(_debug_vfs, OID_AUTO, test_unmount_drop_hold_pid,
+    CTLFLAG_RW | CTLFLAG_MPSAFE, &vfs_test_unmount_drop_pid, 0,
+    "Test kernel only: the one process whose anchor drop the drop hold "
+    "takes (0: none)");
 
 /* arg1: the held flag (vfs_test_unmount_held or _drop_held). */
 static int
@@ -3598,6 +3610,7 @@ vfs_test_unmount_hold_wait_sysctl(SYSCTL_HANDLER_ARGS)
 	mtx_lock(&vfs_test_unmount_mtx);
 	while (!*heldp && error == 0)
 		error = mtx_sleep(heldp, &vfs_test_unmount_mtx, PCATCH,
+		    heldp == &vfs_test_unmount_drop_held ? "vfsdropw" :
 		    "vfsholdw", 0);
 	mtx_unlock(&vfs_test_unmount_mtx);
 	return (error);

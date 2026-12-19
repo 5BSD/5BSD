@@ -1770,8 +1770,17 @@ ATF_TC_BODY(x5d_owner_attach_between_build_and_post, tc)
 	char root[PATH_MAX], img[PATH_MAX];
 	struct ow_arg a;
 	struct ow_rep r;
+	u_int point;
 
 	dqt_require_fault_knob(K_EXEC_HOLD);
+	/* A test kernel whose knob takes points 1-4 only predates point 5. */
+	point = 5;
+	if (sysctlbyname(K_EXEC_HOLD, NULL, NULL, &point, sizeof(point)) != 0)
+		atf_tc_fail("the test kernel predates %s point 5 (rebuild "
+		    "GENERIC-TEST): %s", K_EXEC_HOLD, strerror(errno));
+	point = 0;
+	ATF_REQUIRE(sysctlbyname(K_EXEC_HOLD, NULL, NULL, &point,
+	    sizeof(point)) == 0);
 	image(tc, "image");
 	ATF_REQUIRE_EQ(0, mkdir("p_root", 0755));
 	wd_path("p_root", root, sizeof(root));
