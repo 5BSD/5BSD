@@ -387,7 +387,10 @@ main(int argc, char *argv[])
 	 * carry no authority until they install their unit's: a Capability
 	 * Broker attaching a parked launch child is refused by the authority
 	 * debug check while the child holds ours.  rtld has already taken its
-	 * library directories as descriptors.
+	 * library directories as descriptors.  The responsibility right the
+	 * grant's CAP_AUTH_ROLE_RESPONSIBILITY gave this image at exec stays
+	 * (responsibility_set(2); responsibility.c attributes helpers with
+	 * it).
 	 */
 	if (auth_clear() == -1)
 		err(1, "drop launch authority");
@@ -408,6 +411,25 @@ main(int argc, char *argv[])
 	 */
 	openlog("switchboard", LOG_PID | LOG_NDELAY | LOG_PERROR | LOG_CONS,
 	    LOG_DAEMON);
+	/*
+	 * What the kernel says we hold after the drop above: no grant
+	 * (auth_self(2) ENOENT), so no child can be parked with ours
+	 * (oes-core-exemption.md 1.12).  The responsibility right is not a
+	 * grant and stays (kernel-identity-and-coalitions.md 3.5 D1).
+	 */
+	{
+		struct launch_grant_info gi;
+		int held;
+
+		memset(&gi, 0, sizeof(gi));
+		held = auth_self(&gi) == 0 ? 0 : errno;
+		if (held == 0 && gi.mode != 0)
+			syslog(LOG_ERR, "launch grant still held after "
+			    "auth_clear (mode %u)", gi.mode);
+		else
+			syslog(LOG_INFO, "launch grant dropped (auth_self: "
+			    "%s)", held != 0 ? strerror(held) : "no grant");
+	}
 	/*
 	 * EPERM is the expected answer when we are not set-id at all (no
 	 * grant: daemon-runtime, a test run off PID 1); it means something only

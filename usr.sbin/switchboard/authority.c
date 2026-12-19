@@ -197,8 +197,8 @@ svc_authority_core_image(const struct svc_runtime *svc, int image)
 
 /*
  * Mint svc's unit grant into *out, recorded for domain (issue_record()):
- * pinned to its program, with the Core and System roles its bundle earns
- * and its library directories.  Image policy names executable objects; no
+ * pinned to its program, with the Core and System roles its bundle earns,
+ * the launch roles its manifest asks for, and its library directories.  Image policy names executable objects; no
  * authentication program is special.
  */
 int
@@ -238,6 +238,22 @@ svc_authority_issue_application(struct svc_domain *domain,
 	if (svc->owner_uid == (uid_t)-1 &&
 	    bundle_registry_is_system(svc->bundle_idx))
 		spec.role |= CAP_AUTH_ROLE_SYSTEM;
+	/*
+	 * Launch roles the manifest asks for (`roles`), for a unit of a
+	 * root-owned System bundle only: anyone else's request refuses the
+	 * launch rather than run the unit without what it declared.
+	 */
+	if (m->roles != 0) {
+		if (svc->owner_uid != (uid_t)-1 ||
+		    !bundle_registry_is_system(svc->bundle_idx)) {
+			syslog(LOG_ERR, "unit %s: launch roles 0x%x need a "
+			    "root-owned System bundle", m->label, m->roles);
+			errno = EPERM;
+			goto out;
+		}
+		if ((m->roles & SVC_ROLE_RESPONSIBILITY) != 0)
+			spec.role |= CAP_AUTH_ROLE_RESPONSIBILITY;
+	}
 	spec.image_fds[0] = open(m->program,
 	    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_VERIFY);
 	if (spec.image_fds[0] < 0)

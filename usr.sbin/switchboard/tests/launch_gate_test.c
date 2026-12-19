@@ -154,6 +154,18 @@ service_install_ambient_lookup(int fd __unused)
 {
 	return (0);
 }
+/*
+ * responsibility.c is not linked: the attribution the command child waits
+ * for at its launch gate (kernel identity R2) is counted and succeeds.
+ */
+static int attribute_calls;
+int
+svc_responsibility_attribute(struct svc_runtime *svc __unused,
+    int pd_fd __unused)
+{
+	attribute_calls++;
+	return (0);
+}
 
 /*
  * An RC or oneshot command starts as init(8) starts /etc/rc: none of
@@ -235,7 +247,9 @@ ATF_TC_BODY(command_environment_and_class, tc)
 	    sizeof(svc.manifest.label));
 	kq = kqueue();
 	ATF_REQUIRE(kq >= 0);
+	attribute_calls = 0;
 	ATF_REQUIRE_EQ(0, svc_exec_command(&svc, kq, argv, false));
+	ATF_CHECK_EQ(1, attribute_calls);
 	ATF_REQUIRE_EQ(1, kevent(kq, NULL, 0, &event, 1, NULL));
 	ATF_REQUIRE_EQ(EVFILT_PROCDESC, event.filter);
 	ATF_REQUIRE((event.fflags & NOTE_EXIT) != 0);
@@ -313,7 +327,9 @@ ATF_TC_BODY(command_start_directory, tc)
 	strlcpy(svc.manifest.label, "org.test.cwd", sizeof(svc.manifest.label));
 	kq = kqueue();
 	ATF_REQUIRE(kq >= 0);
+	attribute_calls = 0;
 	ATF_REQUIRE_EQ(0, svc_exec_command(&svc, kq, argv, false));
+	ATF_CHECK_EQ(1, attribute_calls);
 	ATF_REQUIRE_EQ(1, kevent(kq, NULL, 0, &event, 1, NULL));
 	ATF_REQUIRE_EQ(EVFILT_PROCDESC, event.filter);
 	ATF_REQUIRE((event.fflags & NOTE_EXIT) != 0);

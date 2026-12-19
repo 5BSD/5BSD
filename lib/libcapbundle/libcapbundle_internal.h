@@ -146,6 +146,7 @@ struct capbundle_service {
 	bool	ambient;
 	bool		oom_protect;	/* trusted system launch: exclude from OOM */
 	bool unix_protocol; /* Ordinary foreground process; readiness is exec. */
+	uint32_t	roles;		/* SVC_ROLE_*, see svc_manifest.roles */
 
 	/* Pre-exec process policy (setrlimit / scheduling band / umask). */
 	struct svc_limits limits;

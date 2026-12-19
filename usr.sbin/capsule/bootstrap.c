@@ -133,9 +133,10 @@ struct bootstrap_delegate_fds {
 	bool	rc_fastboot;	/* /etc/rc without autoboot (after single-user) */
 	int	issuer_next_error;	/* the next start's issuer failed, or 0 */
 	/*
-	 * The managed authority, constrained to service_manager with
-	 * CAP_AUTH_ROLE_CORE, that carries base exclusion across switchboard's
-	 * exec (cap_process(2) BASE EXCLUSION).  -1 when none was made.
+	 * The launch grant, constrained to service_manager, that carries
+	 * CAP_AUTH_ROLE_RESPONSIBILITY and, from PID 1, CAP_AUTH_ROLE_CORE
+	 * (base exclusion; cap_process(2) BASE EXCLUSION) across
+	 * switchboard's exec.  -1 when none was made.
 	 */
 	int	core_token;
 	/*
@@ -184,11 +185,11 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 	unsigned envc, i, nfds;
 
 	/*
-	 * First: install the Core authority while its descriptor is still
-	 * here (the remapping below closes everything outside the reserved
-	 * slots).  It stays pending until the execve() at the end, and
-	 * nothing in between installs another.  This child of PID 1 is
-	 * excluded, so switchboard's exec of the pinned image keeps it.
+	 * First: install switchboard's launch grant while its descriptor is
+	 * still here (the remapping below closes everything outside the
+	 * reserved slots).  It stays pending until the exec at the end, and
+	 * nothing in between installs another.  A child of PID 1 is excluded,
+	 * so switchboard's exec of the pinned image keeps the Core role.
 	 */
 	if (d->core_token >= 0) {
 		if (auth_install(d->core_token) == -1)
@@ -467,20 +468,21 @@ bootstrap_core_verified_warning(const char *image_path)
 }
 
 /*
- * Mint the launch grant that carries the Core role into switchboard's exec
- * (cap_process(2) BASE EXCLUSION; auth_grant(2)).  The image is opened
+ * Mint the launch grant that carries role into switchboard's exec
+ * (auth_grant(2)): the Core role (cap_process(2) BASE EXCLUSION) and
+ * CAP_AUTH_ROLE_RESPONSIBILITY (responsibility_set(2)).  The image is opened
  * O_VERIFY; library directories are the system ones, checked as switchboard
  * checks its units' (authority.c grant_library_directories()).  The kernel
  * creates the descriptor untransferable and close-on-exec, and lets it
  * cross one fork: the pdfork() of switchboard, whose child installs it.
  */
 static int
-bootstrap_core_authority(int issuer, const char *image_path, int *tokenp,
-    int *imagep)
+bootstrap_core_authority(int issuer, const char *image_path, uint32_t role,
+    int *tokenp, int *imagep)
 {
 	static const char *const libdirs[] = { "/lib", "/usr/lib" };
 	struct launch_grant_spec spec = { .version = LAUNCH_GRANT_VERSION,
-	    .mode = LG_SINGLE_USE, .role = CAP_AUTH_ROLE_CORE, .nimages = 1 };
+	    .mode = LG_SINGLE_USE, .role = role, .nimages = 1 };
 	struct stat st;
 	int image = -1, token = -1, saved, result = -1;
 	unsigned i;
@@ -506,7 +508,8 @@ bootstrap_core_authority(int issuer, const char *image_path, int *tokenp,
 	token = auth_grant(issuer, &spec);
 	if (token == -1)
 		goto out;
-	bootstrap_core_verified_warning(image_path);
+	if ((role & CAP_AUTH_ROLE_CORE) != 0)
+		bootstrap_core_verified_warning(image_path);
 	*tokenp = token;
 	token = -1;
 	*imagep = image;
@@ -884,16 +887,25 @@ bootstrap_start(int kq)
 	dfds.issuer_next_error = bs.issuer_next_error;
 
 	/*
-	 * PID 1's start carries base exclusion across switchboard's exec: a
-	 * Core authority from the issuer just taken, pinning the image opened
-	 * now (each start opens it again).  Without it the start is refused,
-	 * as for a missing issuer; switchboard never runs unexcluded under
-	 * PID 1.  Only PID 1's fork chain can be excluded, so a test-local
-	 * Capsule makes no Core authority.
+	 * Every start carries switchboard's launch grant across its exec,
+	 * from the issuer just taken, pinning the image opened now (each start
+	 * opens it again): CAP_AUTH_ROLE_RESPONSIBILITY, whose right the exec
+	 * gives switchboard's image and which outlives the grant switchboard
+	 * drops at start-up, to attribute the helpers it launches to their
+	 * requesters (responsibility_set(2); kernel-identity-and-
+	 * coalitions.md 3.4, 3.5 D1), and,
+	 * from PID 1, the Core role (base exclusion).  Without it the start is
+	 * refused, as for a missing issuer; switchboard never runs unexcluded
+	 * under PID 1.  Only PID 1's fork chain can be excluded, so a
+	 * test-local Capsule asks for no Core role, and it executes the
+	 * service manager by its path (the grant pins the vnode, whichever way
+	 * it is executed), as before.
 	 */
-	if (getpid() == 1 && bootstrap_core_authority(dfds.authority_fd,
-	    od.cfg.service_manager, &dfds.core_token, &dfds.core_image) == -1) {
-		syslog(LOG_ERR, "bootstrap: core authority for switchboard: %m");
+	if (bootstrap_core_authority(dfds.authority_fd, od.cfg.service_manager,
+	    CAP_AUTH_ROLE_RESPONSIBILITY |
+	    (getpid() == 1 ? CAP_AUTH_ROLE_CORE : 0), &dfds.core_token,
+	    &dfds.core_image) == -1) {
+		syslog(LOG_ERR, "bootstrap: launch grant for switchboard: %m");
 		close(capsule_end);
 		close(child_end);
 		close(dfds.channel_svc_fd);
@@ -901,6 +913,10 @@ bootstrap_start(int kq)
 		close(dfds.capprotect_fd);
 		close(dfds.authority_fd);
 		return (-1);
+	}
+	if (getpid() != 1) {
+		close(dfds.core_image);
+		dfds.core_image = -1;
 	}
 
 	/* The boot-long discovery route (see bs.discovery_fd). */

@@ -154,6 +154,11 @@ gives the child a launch grant
 .Pq Xr auth_grant 2
 pinning the service manager's image
 with
+.Dv CAP_AUTH_ROLE_RESPONSIBILITY ,
+whose right to attribute the processes it launches
+.Pq Xr responsibility_set 2
+the service manager keeps after it drops the grant at start-up,
+and, as PID 1,
 .Dv CAP_AUTH_ROLE_CORE ,
 so the service manager runs excluded from
 .Xr oes 4

@@ -5,11 +5,18 @@
  *
  * responsibility_test — the responsible-parent decision (responsibility.c)
  * against the management model, plus the apply path's degradation, with the
- * kernel coalition calls stubbed.
+ * kernel coalition calls stubbed; and the responsible-process decision and
+ * its attribution (kernel identity R2), with responsibility_set(2) and the
+ * request's stamp stubbed and the token reads real (this test process).
  */
 
 #include <sys/types.h>
 #include <sys/stat.h>
+
+#include <bsm/audit.h>
+#include <bsm/audit_token_internal.h>
+#include <bsm/libbsm.h>
+#include <channel.h>
 
 #include <atf-c.h>
 #include <errno.h>
@@ -78,6 +85,64 @@ mac_cap_create_coalition(void)
 
 	errno = ENODEV;
 	return (-1);
+}
+
+/*
+ * responsibility_set(2): the calls switchboard made (target, whether resp
+ * was NULL, and its uniqueid) and, per call, the errno to answer (0 for
+ * success).
+ */
+#define	RS_MAX	4
+static int rs_calls;
+static int rs_pd[RS_MAX];
+static bool rs_null[RS_MAX];
+static uint64_t rs_uniqueid[RS_MAX];
+static int rs_errno[RS_MAX];
+
+int
+responsibility_set(int pd, const audit_token_t *resp, int flags)
+{
+	int i = rs_calls++;
+
+	ATF_REQUIRE(i < RS_MAX);
+	ATF_REQUIRE_EQ(flags, 0);
+	rs_pd[i] = pd;
+	rs_null[i] = resp == NULL;
+	rs_uniqueid[i] = resp != NULL ?
+	    resp->__at_w[AUDIT_TOKEN_W_UNIQUEID] : 0;
+	if (rs_errno[i] != 0) {
+		errno = rs_errno[i];
+		return (-1);
+	}
+	return (0);
+}
+
+static void
+rs_reset(void)
+{
+
+	rs_calls = 0;
+	memset(rs_errno, 0, sizeof(rs_errno));
+}
+
+/* The request's stamp, as libchannel reports it. */
+static struct channel_process_identity stamp_process;
+
+const struct channel_process_identity *
+channel_message_process(const struct channel_message *m)
+{
+
+	return (m != NULL ? &stamp_process : NULL);
+}
+
+/* This process's uniqueid, from its own token. */
+static uint64_t
+own_uniqueid(void)
+{
+	audit_token_t tok;
+
+	ATF_REQUIRE_EQ(0, audit_token_get(-1, 0, 0, &tok));
+	return (audit_token_to_uniqueid(tok));
 }
 
 /* --- helpers --- */
@@ -350,6 +415,8 @@ ATF_TC_BODY(apply_dead_parent_degrades_to_self, tc)
 	ATF_CHECK_EQ(unit.responsible.kind, SVC_RESP_SELF);
 	ATF_CHECK_EQ(unit.responsible.parent_fd, -1);
 	ATF_CHECK_EQ(unit.coalition_id, 700);
+	/* The responsible process decided with the edge stays (R2). */
+	ATF_CHECK_EQ(unit.responsible.proc, SVC_PRESP_REQUESTER);
 	set_resp_status = 0;
 }
 
@@ -525,6 +592,266 @@ ATF_TC_BODY(constraint_any_entry_suffices, tc)
 	ATF_CHECK(!svc_responsible_allowed_scoped(&u.manifest, u.owner_uid, &u.responsible));
 }
 
+
+/* --- the responsible process (kernel identity R2, R-D11) --- */
+
+ATF_TC_WITHOUT_HEAD(process_decision_follows_the_launch);
+ATF_TC_BODY(process_decision_follows_the_launch, tc)
+{
+	struct svc_domain session = { .kind = SVC_DOMAIN_USER, .uid = 1001 };
+	struct svc_runtime req, unit;
+
+	unit_init(&req, "app/main", SVC_MGMT_SYSTEM, (uid_t)-1);
+	req.coalition_fd = some_fd();
+	/* A private helper answers to its requester. */
+	unit_init(&unit, "app/helper", SVC_MGMT_SYSTEM, (uid_t)-1);
+	unit.manifest.is_helper = true;
+	svc_responsibility_decide(&unit, &req, NULL);
+	ATF_CHECK_EQ(unit.responsible.proc, SVC_PRESP_REQUESTER);
+	svc_responsibility_clear(&unit);
+	/* Even when its requester has no coalition to hold. */
+	req.coalition_fd = -1;
+	svc_responsibility_decide(&unit, &req, NULL);
+	ATF_CHECK_EQ(unit.responsible.kind, SVC_RESP_SELF);
+	ATF_CHECK_EQ(unit.responsible.proc, SVC_PRESP_REQUESTER);
+	svc_responsibility_clear(&unit);
+	/* A per-user agent of the requester's owner answers for itself (Q6). */
+	unit_init(&req, "user/agent", SVC_MGMT_USER, 1001);
+	req.coalition_fd = some_fd();
+	unit_init(&unit, "user/worker", SVC_MGMT_USER, 1001);
+	svc_responsibility_decide(&unit, &req, NULL);
+	ATF_CHECK_EQ(unit.responsible.kind, SVC_RESP_UNIT);
+	ATF_CHECK_EQ(unit.responsible.proc, SVC_PRESP_SELF);
+	svc_responsibility_clear(&unit);
+	/* A shared provider answers for itself. */
+	unit_init(&unit, "system.Crypto", SVC_MGMT_SYSTEM, (uid_t)-1);
+	svc_responsibility_decide(&unit, &req, NULL);
+	ATF_CHECK_EQ(unit.responsible.proc, SVC_PRESP_SELF);
+	/* So does a launch from a login session. */
+	svc_responsibility_decide(&unit, NULL, &session);
+	ATF_CHECK_EQ(unit.responsible.proc, SVC_PRESP_SELF);
+	/* Boot and operator starts answer to switchboard. */
+	svc_responsibility_decide(&unit, NULL, NULL);
+	ATF_CHECK_EQ(unit.responsible.proc, SVC_PRESP_SWITCHBOARD);
+	svc_responsibility_clear(&unit);
+	/* So does a unit no decision ever reached (an rc unit). */
+	ATF_CHECK_EQ(unit.responsible.proc, SVC_PRESP_SWITCHBOARD);
+}
+
+/* A helper's requester is named by the stamp's pid and uniqueid. */
+ATF_TC_WITHOUT_HEAD(requester_named_from_the_stamp);
+ATF_TC_BODY(requester_named_from_the_stamp, tc)
+{
+	struct svc_runtime req, unit;
+	struct channel_message *m = (struct channel_message *)&stamp_process;
+
+	unit_init(&req, "app/main", SVC_MGMT_SYSTEM, (uid_t)-1);
+	unit_init(&unit, "app/helper", SVC_MGMT_SYSTEM, (uid_t)-1);
+	unit.manifest.is_helper = true;
+	svc_responsibility_decide(&unit, &req, NULL);
+	stamp_process.pid = getpid();
+	stamp_process.uniqueid = own_uniqueid();
+	svc_responsibility_requester(&unit, m);
+	ATF_CHECK_EQ(unit.responsible.proc, SVC_PRESP_REQUESTER);
+	ATF_CHECK(unit.responsible.have_requester_token);
+	ATF_CHECK_EQ(audit_token_to_uniqueid(unit.responsible.requester_token),
+	    own_uniqueid());
+	/* This test is not attached to a dq(4) queue. */
+	ATF_CHECK(!unit.responsible.requester_supervised);
+
+	/* A pid that names another process now: no token, not known. */
+	svc_responsibility_decide(&unit, &req, NULL);
+	stamp_process.uniqueid = own_uniqueid() + 1;
+	svc_responsibility_requester(&unit, m);
+	ATF_CHECK_EQ(unit.responsible.proc, SVC_PRESP_REQUESTER);
+	ATF_CHECK(!unit.responsible.have_requester_token);
+	ATF_CHECK(unit.responsible.requester_supervised);
+
+	/* A request with no stamp names nobody: switchboard's launch. */
+	svc_responsibility_decide(&unit, &req, NULL);
+	svc_responsibility_requester(&unit, NULL);
+	ATF_CHECK_EQ(unit.responsible.proc, SVC_PRESP_SWITCHBOARD);
+
+	/* Only a helper records a requester. */
+	unit.manifest.is_helper = false;
+	svc_responsibility_decide(&unit, &req, NULL);
+	stamp_process.uniqueid = own_uniqueid();
+	svc_responsibility_requester(&unit, m);
+	ATF_CHECK_EQ(unit.responsible.proc, SVC_PRESP_SELF);
+	ATF_CHECK(!unit.responsible.have_requester_token);
+}
+
+/* Each decision becomes one responsibility_set(2) on the child. */
+ATF_TC_WITHOUT_HEAD(attribute_sets_the_decision);
+ATF_TC_BODY(attribute_sets_the_decision, tc)
+{
+	struct svc_runtime unit;
+	char buf[96];
+
+	unit_init(&unit, "app/helper", SVC_MGMT_SYSTEM, (uid_t)-1);
+	rs_reset();
+	unit.responsible.proc = SVC_PRESP_SELF;
+	ATF_CHECK_EQ(0, svc_responsibility_attribute(&unit, 7));
+	ATF_CHECK_EQ(1, rs_calls);
+	ATF_CHECK_EQ(7, rs_pd[0]);
+	ATF_CHECK(rs_null[0]);
+	ATF_CHECK_STREQ("self", svc_responsibility_process_name(
+	    &unit.responsible, buf, sizeof(buf)));
+
+	rs_reset();
+	unit.responsible.proc = SVC_PRESP_SWITCHBOARD;
+	ATF_CHECK_EQ(0, svc_responsibility_attribute(&unit, 7));
+	ATF_CHECK_EQ(1, rs_calls);
+	ATF_CHECK(!rs_null[0]);
+	ATF_CHECK_EQ(own_uniqueid(), rs_uniqueid[0]);
+	ATF_CHECK_STREQ("switchboard", svc_responsibility_process_name(
+	    &unit.responsible, buf, sizeof(buf)));
+
+	rs_reset();
+	unit.responsible.proc = SVC_PRESP_REQUESTER;
+	unit.responsible.requester_pid = 99;
+	unit.responsible.requester_uniqueid = 4242;
+	memset(&unit.responsible.requester_token, 0,
+	    sizeof(unit.responsible.requester_token));
+	unit.responsible.requester_token.__at_w[AUDIT_TOKEN_W_UNIQUEID] = 4242;
+	unit.responsible.have_requester_token = true;
+	ATF_CHECK_EQ(0, svc_responsibility_attribute(&unit, 7));
+	ATF_CHECK_EQ(1, rs_calls);
+	ATF_CHECK_EQ(4242, rs_uniqueid[0]);
+	ATF_CHECK(!unit.responsible.requester_gone);
+	ATF_CHECK_STREQ("requester:99:4242", svc_responsibility_process_name(
+	    &unit.responsible, buf, sizeof(buf)));
+}
+
+/* F9: a gone requester that was not supervised: switchboard, recorded. */
+ATF_TC_WITHOUT_HEAD(attribute_gone_requester_is_switchboard);
+ATF_TC_BODY(attribute_gone_requester_is_switchboard, tc)
+{
+	struct svc_runtime unit;
+	char buf[96];
+
+	unit_init(&unit, "app/helper", SVC_MGMT_SYSTEM, (uid_t)-1);
+	unit.responsible.proc = SVC_PRESP_REQUESTER;
+	unit.responsible.requester_pid = 99;
+	unit.responsible.requester_uniqueid = 4242;
+	unit.responsible.requester_token.__at_w[AUDIT_TOKEN_W_UNIQUEID] = 4242;
+	unit.responsible.have_requester_token = true;
+	unit.responsible.requester_supervised = false;
+	rs_reset();
+	rs_errno[0] = ESRCH;
+	ATF_CHECK_EQ(0, svc_responsibility_attribute(&unit, 7));
+	ATF_CHECK_EQ(2, rs_calls);
+	ATF_CHECK_EQ(4242, rs_uniqueid[0]);
+	ATF_CHECK_EQ(own_uniqueid(), rs_uniqueid[1]);
+	ATF_CHECK(unit.responsible.requester_gone);
+	ATF_CHECK_STREQ("switchboard requester_gone=99:4242",
+	    svc_responsibility_process_name(&unit.responsible, buf,
+	    sizeof(buf)));
+
+	/* A requester gone before its token was read: the same. */
+	unit.responsible.have_requester_token = false;
+	unit.responsible.requester_launches = 0;
+	rs_reset();
+	ATF_CHECK_EQ(0, svc_responsibility_attribute(&unit, 7));
+	ATF_CHECK_EQ(1, rs_calls);
+	ATF_CHECK_EQ(own_uniqueid(), rs_uniqueid[0]);
+	ATF_CHECK(unit.responsible.requester_gone);
+}
+
+/* M3: a later launch for the same request (a restart) never falls back. */
+ATF_TC_WITHOUT_HEAD(attribute_gone_requester_restart_fails);
+ATF_TC_BODY(attribute_gone_requester_restart_fails, tc)
+{
+	struct svc_runtime unit;
+
+	unit_init(&unit, "app/helper", SVC_MGMT_SYSTEM, (uid_t)-1);
+	unit.responsible.proc = SVC_PRESP_REQUESTER;
+	unit.responsible.requester_pid = 99;
+	unit.responsible.requester_uniqueid = 4242;
+	unit.responsible.requester_token.__at_w[AUDIT_TOKEN_W_UNIQUEID] = 4242;
+	unit.responsible.have_requester_token = true;
+	unit.responsible.requester_supervised = false;
+	/* The first launch named the requester. */
+	rs_reset();
+	ATF_CHECK_EQ(0, svc_responsibility_attribute(&unit, 7));
+	ATF_CHECK_EQ(1, rs_calls);
+	/* The restart finds it gone. */
+	rs_reset();
+	rs_errno[0] = ESRCH;
+	errno = 0;
+	ATF_CHECK_EQ(-1, svc_responsibility_attribute(&unit, 7));
+	ATF_CHECK_EQ(ESRCH, errno);
+	ATF_CHECK_EQ(1, rs_calls);
+	ATF_CHECK(!unit.responsible.requester_gone);
+}
+
+/*
+ * M3: the requester's supervision is read again at the launch while it
+ * lives (this test process: not supervised), replacing an older answer.
+ */
+ATF_TC_WITHOUT_HEAD(attribute_rereads_supervision);
+ATF_TC_BODY(attribute_rereads_supervision, tc)
+{
+	struct svc_runtime unit;
+
+	unit_init(&unit, "app/helper", SVC_MGMT_SYSTEM, (uid_t)-1);
+	unit.responsible.proc = SVC_PRESP_REQUESTER;
+	unit.responsible.requester_pid = getpid();
+	unit.responsible.requester_uniqueid = own_uniqueid();
+	ATF_REQUIRE_EQ(0, audit_token_get(-1, 0, 0,
+	    &unit.responsible.requester_token));
+	unit.responsible.have_requester_token = true;
+	unit.responsible.requester_supervised = true;
+	rs_reset();
+	rs_errno[0] = ESRCH;
+	ATF_CHECK_EQ(0, svc_responsibility_attribute(&unit, 7));
+	ATF_CHECK(!unit.responsible.requester_supervised);
+	ATF_CHECK(unit.responsible.requester_gone);
+	ATF_CHECK_EQ(2, rs_calls);
+}
+
+/*
+ * R-D10/Q5: a supervised requester's helper is never switchboard's, and
+ * any other refusal fails the launch rather than leave the child
+ * attributed to switchboard's launcher.
+ */
+ATF_TC_WITHOUT_HEAD(attribute_fails_closed);
+ATF_TC_BODY(attribute_fails_closed, tc)
+{
+	struct svc_runtime unit;
+
+	unit_init(&unit, "app/helper", SVC_MGMT_SYSTEM, (uid_t)-1);
+	unit.responsible.proc = SVC_PRESP_REQUESTER;
+	unit.responsible.requester_pid = 99;
+	unit.responsible.requester_uniqueid = 4242;
+	unit.responsible.requester_token.__at_w[AUDIT_TOKEN_W_UNIQUEID] = 4242;
+	unit.responsible.have_requester_token = true;
+	unit.responsible.requester_supervised = true;
+	rs_reset();
+	rs_errno[0] = ESRCH;
+	errno = 0;
+	ATF_CHECK_EQ(-1, svc_responsibility_attribute(&unit, 7));
+	ATF_CHECK_EQ(ESRCH, errno);
+	ATF_CHECK_EQ(1, rs_calls);
+	ATF_CHECK(!unit.responsible.requester_gone);
+
+	unit.responsible.requester_supervised = false;
+	unit.responsible.requester_launches = 0;
+	rs_reset();
+	rs_errno[0] = EPERM;
+	errno = 0;
+	ATF_CHECK_EQ(-1, svc_responsibility_attribute(&unit, 7));
+	ATF_CHECK_EQ(EPERM, errno);
+	ATF_CHECK_EQ(1, rs_calls);
+
+	unit.responsible.proc = SVC_PRESP_SELF;
+	rs_reset();
+	rs_errno[0] = EBUSY;
+	errno = 0;
+	ATF_CHECK_EQ(-1, svc_responsibility_attribute(&unit, 7));
+	ATF_CHECK_EQ(EBUSY, errno);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -545,5 +872,12 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, constraint_session_any_and_by_uid);
 	ATF_TP_ADD_TC(tp, constraint_unit_label_and_bundle);
 	ATF_TP_ADD_TC(tp, constraint_any_entry_suffices);
+	ATF_TP_ADD_TC(tp, process_decision_follows_the_launch);
+	ATF_TP_ADD_TC(tp, requester_named_from_the_stamp);
+	ATF_TP_ADD_TC(tp, attribute_sets_the_decision);
+	ATF_TP_ADD_TC(tp, attribute_gone_requester_is_switchboard);
+	ATF_TP_ADD_TC(tp, attribute_fails_closed);
+	ATF_TP_ADD_TC(tp, attribute_gone_requester_restart_fails);
+	ATF_TP_ADD_TC(tp, attribute_rereads_supervision);
 	return (atf_no_error());
 }

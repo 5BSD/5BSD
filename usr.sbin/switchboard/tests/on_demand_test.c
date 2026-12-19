@@ -277,6 +277,13 @@ svc_responsibility_decide(struct svc_runtime *unit,
 	    sizeof(unit->responsible.label));
 }
 
+/* The responsible process (kernel identity R2): not under test here. */
+void
+svc_responsibility_requester(struct svc_runtime *unit __unused,
+    const struct channel_message *request __unused)
+{
+}
+
 void
 svc_responsibility_clear(struct svc_runtime *svc)
 {

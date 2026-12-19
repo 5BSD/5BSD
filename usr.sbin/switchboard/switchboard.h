@@ -14,6 +14,8 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 
+#include <bsm/audit.h>
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -152,6 +154,20 @@ enum svc_responsible_kind {
 	SVC_RESP_UNIT,		/* the unit that requested it (helper, owner) */
 	SVC_RESP_SESSION,	/* a login session (per-user unit) */
 };
+/*
+ * The responsible PROCESS (responsibility_set(2); kernel-identity-and-
+ * coalitions.md 3.4, dq-supervision-follows-responsibility.md R-D11),
+ * decided with the coalition edge and set on every launch of the unit
+ * after pdfork(2), before the child executes (svc_responsibility_attribute):
+ * switchboard itself, nobody (the child is responsible for itself), or the
+ * process that requested a private helper, named by the audit token of the
+ * request's sender.
+ */
+enum svc_proc_responsible {
+	SVC_PRESP_SWITCHBOARD = 0,	/* boot, operator, rc, adoption */
+	SVC_PRESP_SELF,			/* shared providers, per-user agents */
+	SVC_PRESP_REQUESTER,		/* a private helper: its requester */
+};
 struct svc_responsible {
 	enum svc_responsible_kind kind;
 	char		label[SWITCHBOARD_LABEL_MAX];	/* UNIT: parent label */
@@ -159,6 +175,25 @@ struct svc_responsible {
 	uid_t owner_uid; /* UNIT: installation namespace. */
 	uint64_t	parent_id;			/* parent coalition id */
 	int		parent_fd;			/* owned dup, or -1 */
+	enum svc_proc_responsible proc;
+	/*
+	 * REQUESTER: the request's sender as stamped (pid, uniqueid), its
+	 * audit token when switchboard could read it while the sender still
+	 * held that pid, and whether it was last seen attached to or
+	 * following a dq(4) queue (read at the request and again at every
+	 * launch while it lives; a state never read counts as supervised): a
+	 * supervised requester is never replaced by switchboard (R-D10, Q5).
+	 * requester_launches: launches attributed for this request; only the
+	 * first may fall back to switchboard (a restart may not).
+	 */
+	pid_t		requester_pid;
+	uint64_t	requester_uniqueid;
+	audit_token_t	requester_token;
+	bool		have_requester_token;
+	bool		requester_supervised;
+	unsigned	requester_launches;
+	/* The last launch's requester was gone: attributed to switchboard. */
+	bool		requester_gone;
 };
 
 struct svc_runtime {
@@ -410,6 +445,12 @@ void	svc_responsibility_decide(struct svc_runtime *unit,
 	    const struct svc_domain *session);
 void	svc_responsibility_clear(struct svc_runtime *svc);
 void	svc_responsibility_apply(struct svc_runtime *svc, int coalition_fd);
+struct channel_message;
+void	svc_responsibility_requester(struct svc_runtime *unit,
+	    const struct channel_message *request);
+int	svc_responsibility_attribute(struct svc_runtime *svc, int pd_fd);
+const char *svc_responsibility_process_name(const struct svc_responsible *r,
+	    char *buf, size_t len);
 int	svc_responsibility_root_init(void);
 const char *svc_responsibility_name(const struct svc_responsible *r,
 	    char *buf, size_t len);

@@ -744,6 +744,7 @@ od_launch(const char *name, struct svc_runtime *requester,
 				}
 				svc_responsibility_decide(target, requester,
 				    ambient_domain);
+				svc_responsibility_requester(target, request);
 				if (!od_launch_constraint_ok(target, name)) {
 					error = EACCES;
 					goto fail_timer;
@@ -807,6 +808,7 @@ od_launch(const char *name, struct svc_runtime *requester,
 			    sizeof(target->launched_by));
 		clock_gettime(CLOCK_MONOTONIC, &target->launch_time);
 		svc_responsibility_decide(target, requester, ambient_domain);
+		svc_responsibility_requester(target, request);
 		if (!od_launch_constraint_ok(target, name)) {
 			/*
 			 * Drop the unpublished unit.  The constraint check
