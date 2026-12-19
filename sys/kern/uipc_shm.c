@@ -1390,10 +1390,11 @@ kern_shm_open2(struct thread *td, const char *userpath, int flags, mode_t mode,
 	 * shm_open(2) created shm should always have O_CLOEXEC set, as mandated
 	 * by POSIX.  We allow it to be unset here so that an in-kernel
 	 * interface may be written as a thin layer around shm, optionally not
-	 * setting CLOEXEC.  For shm_open(2), O_CLOEXEC is set unconditionally
-	 * in sys_shm_open() to keep this implementation compliant.
+	 * setting CLOEXEC.  The libc shm_open(2) wrapper sets O_CLOEXEC
+	 * unconditionally to keep this implementation compliant.
 	 */
-	error = falloc_caps(td, &fp, &fd, flags & O_CLOEXEC, fcaps);
+	error = falloc_caps(td, &fp, &fd, flags & (O_CLOEXEC | O_CLOFORK),
+	    fcaps);
 	if (error != 0)
 		goto outnofp;
 
