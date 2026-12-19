@@ -1356,11 +1356,31 @@ if [ "$stack_tier" = yes ]; then
 	live=$(sysctl -n kern.mac_capability.test_issuers_live)
 	# Only the Capsule stack suites must create issuers; a run of other
 	# suites on the tier (sys/dq alone) creates none and can still be clean.
-	case " $(cat /root/kyua-planeon.suites) " in
-	*" usr.sbin/switchboard"*|*" usr.sbin/capsule"*|*" lib/libservice"*)
-		required=yes ;;
-	*)	required=no ;;
-	esac
+	# A suite needs them when it is a stack suite, a program or case under
+	# one, or a directory above one (usr.sbin, lib, ".": kyua runs the stack
+	# suites beneath it).
+# --- stack suites (tests/vm-provider-stack-tier-verdict.sh runs this block)
+	stack_suites_required() {
+		for _s in $1; do
+			_s=${_s%%:*}
+			_s=${_s%/}
+			for _p in usr.sbin/switchboard usr.sbin/capsule lib/libservice; do
+				case $_s in
+				.|"$_p"|"$_p"/*) return 0 ;;
+				esac
+				case $_p in
+				"$_s"/*) return 0 ;;
+				esac
+			done
+		done
+		return 1
+	}
+# --- end of the stack suites
+	if stack_suites_required "$(cat /root/kyua-planeon.suites)"; then
+		required=yes
+	else
+		required=no
+	fi
 	echo "STACK_TIER: test issuers created=$((after - stack_issuers_before)) live=$live state=$(sysctl -n kern.mac_capability.test_issuer_state) required=$required" |
 	    tee -a "$R/tier.txt"
 	[ $required = no ] || [ "$after" -gt "$stack_issuers_before" ] ||
