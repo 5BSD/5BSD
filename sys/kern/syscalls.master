@@ -3558,7 +3558,15 @@
 		    int flags
 		);
 	}
-1037	AUE_NULL	RESERVED
+1037	AUE_IFNET_CREATE	STD {
+		int ifnet_create(
+		    _In_z_ const char *cloner,
+		    _In_reads_bytes_opt_(len) const void *params,
+		    size_t len,
+		    uint64_t rights,
+		    int flags
+		);
+	}
 1038	AUE_JAIL_SOCKET	STD|CAPENABLED {
 		int jail_socket(
 		    int jfd,

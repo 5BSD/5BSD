@@ -60,8 +60,8 @@
 #define	IFNR_HW		0x0000000000000040ULL	/* media, tunnel, lladdr */
 #define	IFNR_NAME	0x0000000000000080ULL	/* SIOCSIFNAME */
 #define	IFNR_LABEL	0x0000000000000100ULL	/* SIOCSIFMAC */
-#define	IFNR_VMOVE	0x0000000000000200ULL	/* vnet moves (reserved) */
-#define	IFNR_DESTROY	0x0000000000000400ULL	/* destroy (reserved) */
+#define	IFNR_VMOVE	0x0000000000000200ULL	/* IFNIOC_VMOVE, IFNIOC_VRECLAIM */
+#define	IFNR_DESTROY	0x0000000000000400ULL	/* IFNIOC_DESTROY */
 #define	IFNR_DERIVE	0x0000000000000800ULL	/* ifnet_derive(2) */
 #define	IFNR_GROUP	0x0000000000001000ULL	/* SIOC[AD]IFGROUP */
 #define	IFNR_DRIVER	0x8000000000000000ULL	/* driver requests, opt-in */
@@ -71,9 +71,10 @@
 			 IFNR_LABEL | IFNR_VMOVE | IFNR_DESTROY |		\
 			 IFNR_DERIVE | IFNR_GROUP)
 
-/* ifnet_open(2) and ifnet_derive(2) flags. */
+/* ifnet_open(2), ifnet_create(2) and ifnet_derive(2) flags. */
 #define	IFNET_F_CLOEXEC		0x00000001	/* close-on-exec */
 #define	IFNET_F_CLOFORK		0x00000002	/* close-on-fork */
+#define	IFNET_F_OWNING		0x00000004	/* ifnet_create: last close destroys */
 #define	IFNET_DERIVE_PEER	0x00000100	/* ifnet_derive: the peer */
 
 /* IFNIOC_INFO. */
@@ -87,15 +88,20 @@ struct ifnet_info {
 };
 
 #define	IFNI_F_LOANED	0x00000001	/* moved here from its home stack */
+#define	IFNI_F_OWNING	0x00000002	/* its last close destroys the interface */
 
 /* Descriptor requests; any other 'O' request is ENOTTY. */
 #define	IFNIOC_GROUP	'O'
 #define	IFNIOC_INFO	_IOR('O', 1, struct ifnet_info)
 #define	IFNIOC_LIMIT	_IOW('O', 2, uint64_t)
+#define	IFNIOC_VMOVE	_IOW('O', 3, int)	/* into a jail descriptor's jail */
+#define	IFNIOC_VRECLAIM	_IOW('O', 4, int)	/* back from a jail descriptor's jail */
+#define	IFNIOC_DESTROY	_IO('O', 5)
 
 #ifndef _KERNEL
 __BEGIN_DECLS
 int	ifnet_open(const char *, u_int, uint64_t, int);
+int	ifnet_create(const char *, const void *, size_t, uint64_t, int);
 int	ifnet_derive(int, uint64_t, int);
 __END_DECLS
 #endif

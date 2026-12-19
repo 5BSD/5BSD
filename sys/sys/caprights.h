@@ -83,6 +83,7 @@ extern const cap_rights_t cap_inotify_add_rights;
 extern const cap_rights_t cap_inotify_rm_rights;
 extern const cap_rights_t cap_ioctl_rights;
 extern const cap_rights_t cap_jail_attach_rights;
+extern const cap_rights_t cap_jail_ifmove_rights;
 extern const cap_rights_t cap_jail_remove_rights;
 extern const cap_rights_t cap_jail_set_rights;
 extern const cap_rights_t cap_timerfd_gettime_rights;

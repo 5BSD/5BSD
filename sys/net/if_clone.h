@@ -102,6 +102,12 @@ struct if_clone_addreq_v2 {
 #define	IFC_F_FORCE	0x08	/* Deletion flag: force interface deletion */
 #define	IFC_F_CREATE	0x10	/* Creation flag: indicate creation request */
 #define	IFC_F_LIMITUNIT	0x20	/* Creation flag: the unit number is limited */
+/*
+ * 5BSD creation flag, kernel only (struct ifc_data is built in the kernel):
+ * the created interface is returned with if_ref() taken before the cloner
+ * links it, so the caller's use of it cannot outlive it.
+ */
+#define	IFC_F_RETREF	0x40000000
 
 _Static_assert(offsetof(struct if_clone_addreq, destroy_f) ==
     offsetof(struct if_clone_addreq_v2, destroy_f),
@@ -110,6 +116,22 @@ _Static_assert(offsetof(struct if_clone_addreq, destroy_f) ==
 struct if_clone	*ifc_attach_cloner(const char *name, struct if_clone_addreq *req);
 void ifc_detach_cloner(struct if_clone *ifc);
 int ifc_create_ifp(const char *name, struct ifc_data *ifd, struct ifnet **ifpp);
+
+/*
+ * 5BSD, for interface descriptors (ifnet(2)).  A cloner whose interfaces
+ * come in pairs sets a peer method with ifc_set_peer() after
+ * ifc_attach_cloner(); the if_clone_addreq structures are unchanged.  The
+ * method is called with ifnet_detach_sxlock held exclusive and ifp not
+ * dying, and returns the other interface of ifp's pair with if_ref()
+ * taken, or an errno.
+ */
+typedef int ifc_peer_f(struct if_clone *ifc, struct ifnet *ifp,
+    struct ifnet **peerp);
+void	ifc_set_peer(struct if_clone *ifc, ifc_peer_f *peer_f);
+int	ifc_create_ifp_cloner(const char *cloner, struct ifc_data *ifd,
+	    struct ifnet **ifpp);
+int	if_clone_destroy_ifp(struct ifnet *ifp, struct vnet *vnet);
+int	if_clone_peer_ifp(struct ifnet *ifp, struct ifnet **peerp);
 
 bool ifc_create_ifp_nl(const char *name, struct ifc_data_nl *ifd);
 bool ifc_modify_ifp_nl(struct ifnet *ifp, struct ifc_data_nl *ifd);

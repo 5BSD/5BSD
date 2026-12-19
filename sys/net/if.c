@@ -1276,6 +1276,29 @@ if_vmove_reclaim(struct thread *td, char *ifname, int jid)
 	prison_free(pr);
 	return (0);
 }
+
+/*
+ * 5BSD: move ifp, which the caller holds by reference, from curvnet to dst
+ * for an interface descriptor (ifnet(2): IFNIOC_VMOVE and IFNIOC_VRECLAIM,
+ * which have checked the jail).  ENXIO unless ifp is still on curvnet's
+ * list and not dying; then if_vmove_loan()'s checks.
+ */
+int
+if_vmove_ifp(struct ifnet *ifp, struct vnet *dst)
+{
+	int error;
+
+	sx_xlock(&ifnet_detach_sxlock);
+	if ((ifp->if_flags & IFF_DYING) != 0 || ifp->if_vnet != curvnet)
+		error = ENXIO;
+	else if ((error = if_vmove_check(ifp)) == 0 &&
+	    !if_unlink_ifnet(ifp, true))
+		error = ENXIO;
+	if (error == 0)
+		if_vmove(ifp, dst);
+	sx_xunlock(&ifnet_detach_sxlock);
+	return (error);
+}
 #endif /* VIMAGE */
 
 /*
