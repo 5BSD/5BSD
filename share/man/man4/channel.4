@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 17, 2026
+.Dd December 19, 2026
 .Dt CHANNEL 4
 .Os
 .Sh NAME
@@ -323,7 +323,9 @@ A process's route to its service manager
 is a connector it installed, the explicit
 .Dq no route ,
 or, with nothing installed, the default: the system route for a process
-in the host other than PID 1, none otherwise.
+in the host other than PID 1, once PID 1 has created an issuer
+.Pq Xr auth_issuer 2 ,
+none otherwise.
 The first
 .Dv MAC_CAP_PROCESS_GET
 connects the process's own line through its route; the server end waits
@@ -338,8 +340,13 @@ end as
 .Xr chan_pair 2 Ns 's
 .Fa charge_fd
 is charged to the process too.
-A line belongs to one program image: a forked child connects its own,
-exec closes it at its point of no return and exit closes it.
+A line belongs to one program image and one route: a forked child
+connects its own, and exec (at its point of no return), exit and a route
+change end it.
+An ended line is shut down for every holder, as by
+.Dv CHAN_CTL_SHUTDOWN ,
+and a server end not yet accepted is dropped, so at most one line per
+process waits outside a backlog.
 .Pp
 The system route is a kernel object with no descriptor.
 Until a listener is bound to it, lines wait on it
@@ -348,8 +355,10 @@ Until a listener is bound to it, lines wait on it
 .Dv CHAN_CTL_BIND_SYSTEM ,
 with an issuer PID 1 created, binds a listener and moves them to it.
 While it is bound, another bind fails with
-.Er EBUSY .
-Once its file is closed, the route's lines and new connections fail with
+.Er EBUSY ;
+a bound listener that is shut down no longer counts.
+Once its file is closed or it is shut down, the route's lines and new
+connections fail with
 .Er ECONNRESET
 until another bind; lines to the old listener stay dead.
 .Ss Bindings
@@ -463,8 +472,11 @@ The number of ends and listeners carried in queued messages (read only).
 The number of lines connected through the system route that wait for its
 first bind (read only).
 .It Va kern.ipc.chan.sysroute_bound
-The id of the listener bound as the system route, 0 when none is (read
-only).
+The id of the listener bound as the system route, 0 when none is or it is
+shut down (read only).
+.It Va kern.ipc.chan.sysroute_armed
+1 once PID 1 has created an issuer and the system route is the default
+route of the boot, 0 before (read only).
 .El
 .Sh DTRACE PROBES
 The
@@ -491,10 +503,14 @@ provider has the probes
 .Nm gc-pass ,
 .Nm gc-free ,
 .Nm gc-done ,
+.Nm arm ,
 .Nm bind ,
 .Nm unbind
 and
 .Nm line-connect .
+.Nm arm
+fires once, when PID 1's first issuer makes the system route the default
+route;
 .Nm bind
 fires when a listener is bound as the system route, with its id and the
 number of lines it took over;

@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 17, 2026
+.Dd December 19, 2026
 .Dt CHAN_CTL 2
 .Os
 .Sh NAME
@@ -118,10 +118,11 @@ prison; a test issuer never qualifies.
 Lines connected before the first bind move to the listener; later lines
 come to it directly, as pending connections outside its backlog, flagged
 .Dv CHAN_IF_BOOTSTRAP .
-Once the listener's file is closed the route has no listener: its lines
-and new connections fail with
+Once the listener's file is closed, or it is shut down, the route has no
+listener: its lines and new connections fail with
 .Er ECONNRESET
 until another bind.
+The issuer descriptor is recorded in the audit record.
 Needs
 .Dv CAP_LISTEN .
 .El
@@ -135,15 +136,20 @@ is unknown,
 .Fa fd
 is not a channel descriptor, the operation is for ends and
 .Fa fd
-is a listener or a connector, or
+is a listener or a connector,
+.Dv CHAN_CTL_BIND_SYSTEM
+is asked of an end or a connector, or
 .Dv CHAN_CTL_SHUTDOWN
 is asked of a connector.
 .It Bq Er EBADF
-.Fa fd
+.Fa fd ,
+or the issuer descriptor of
+.Dv CHAN_CTL_BIND_SYSTEM ,
 is not open.
 .It Bq Er ENOTCAPABLE
 .Fa fd
-lacks the right the operation needs.
+lacks the right the operation needs, or the issuer descriptor lacks
+.Dv CAP_WRITE .
 .It Bq Er ENOENT
 No call record has the token.
 .It Bq Er EPERM
@@ -157,7 +163,9 @@ A listener is bound as the system route.
 .Dv CHAN_CTL_BIND_SYSTEM
 was asked of a listener that is shut down.
 .It Bq Er EFAULT
-.Fa arg
+.Fa arg ,
+or the issuer descriptor's address for
+.Dv CHAN_CTL_BIND_SYSTEM ,
 points outside the process's address space.
 .El
 .Sh SEE ALSO

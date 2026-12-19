@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd December 17, 2026
+.Dd December 19, 2026
 .Dt CAP_PROCESS 2
 .Os
 .Sh NAME
@@ -23,8 +23,11 @@ children.
 With no route installed, a process in the host
 .Pq not jailed ,
 other than PID 1, uses the kernel's system route
-.Pq Sx SYSTEM ROUTE ;
-a jailed process and PID 1 have no route.
+.Pq Sx SYSTEM ROUTE
+once PID 1 has created an issuer
+.Pq Xr auth_issuer 2 ;
+before that, and always for a jailed process and for PID 1, it has no
+route.
 Replacing or clearing it affects only the calling process and future
 children, not its parent, siblings, or existing children.
 .Pp
@@ -143,16 +146,29 @@ Two threads' first GETs make one connection.
 A fork, vfork or rfork child has no line until its own first GET; a child
 sharing its parent's descriptor table can send on the parent's line, and
 each message's stamp names the sender.
-exec closes the line at its point of no return, so the new program makes
-its own; exit closes it, and the server sees the end of the line.
-A credential change keeps it.
+exec ends the line at its point of no return, so the new program makes
+its own; exit ends it, and so does every change of the route (SET, CLEAR,
+SET_NONE).
+An ended line is shut down for every holder of its descriptors: their
+sends, receives and calls fail with
+.Er ECONNRESET ,
+the server sees the end of the line, and a server end not yet accepted is
+dropped from its listener.
+A credential change keeps the line.
 Once the server has closed it, GET fails with
 .Er ECONNRESET
-until the program execs or exits.
+until the program execs or exits, or its route changes.
 A failed connect is returned by GET and a later GET tries again.
 .Sh SYSTEM ROUTE
-The system route is a kernel object, the default of every process in the
-host other than PID 1.
+The system route is a kernel object, the default route of every process
+in the host other than PID 1 once PID 1 has created an issuer, which the
+service manager's start needs; a boot whose PID 1 never creates one
+(stock
+.Xr init 8 )
+has no default route, and GET answers
+.Er ENOENT
+as for any process with no route
+.Pq Va kern.ipc.chan.sysroute_armed .
 Before a listener is bound to it, lines wait on it, and move to the
 listener the service manager binds with
 .Xr chan_ctl 2
