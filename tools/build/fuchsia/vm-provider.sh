@@ -65,13 +65,15 @@
 #   them), built from /usr/obj/5BSD-ports.  They are part of the guest test
 #   stage only, never of base or a base package set; a run without every
 #   pinned package refuses to start (TEST_PACKAGES_MISSING).
-#   INIT_PATH (a guest path; PLANE_OFF=1 only): the program the kernel starts
-#   as PID 1 (loader init_path) in place of stock init.  It must exec
-#   /sbin/init with its arguments once done, so the boot goes on as usual:
-#   a PID 1 fixture, such as channel_inject_test's channel_inject_init,
-#   whose case pid1_system_route skips with DEFERRED_CHAN_PID1_BOOT in any
-#   other boot; run that case alone in the fixture's boot (the program's
-#   other cases skip there).
+#   INIT_PATH (a guest path): the program the kernel starts as PID 1 (loader
+#   init_path) in place of stock init (PLANE_OFF=1) or Capsule (plane on).
+#   It must exec that program (/sbin/init or /sbin/capsule) with its
+#   arguments once done, so the boot goes on as usual: a PID 1 fixture,
+#   such as channel_inject_test's channel_inject_init (PLANE_OFF=1), whose
+#   case pid1_system_route skips with DEFERRED_CHAN_PID1_BOOT in any other
+#   boot, or service_reachability_test's prebind_init (plane on), whose case
+#   prebind_lookup_answered skips with DEFERRED_SB_PREBIND_BOOT; run that
+#   case alone in the fixture's boot (the program's other cases skip there).
 #   ISOLATION_ENFORCE=1 retains production device isolation for deployment
 #   checks; the default 0 permits raw-device provider test fixtures.
 #   With PLANE_OFF=1 the default is 1 (the enforced tier, below), and the
@@ -103,6 +105,9 @@
 #   main is GENERIC, or any kernel without a test-kernel option; test is
 #   GENERIC-TEST, and must be asked for: a stage whose kernel carries a
 #   test-kernel option is refused unless KERNEL_TIER=test.
+#   STAGE_SRC (default: this runner's tree): the source tree the stage was
+#   built from; its sys/conf/test-options is the knob ledger the test-kernel
+#   proof checks, so a dev control run by a branch's runner reads its own.
 #
 # Mandatory options.  Before any tier, release/scripts/check-mandatory-kernel.sh
 # reads every kernel under the stage's boot directory and the run is refused
@@ -464,9 +469,13 @@ case $stack_tier_request in 0|1) ;; *) die "STACK_TIER must be 0 or 1";; esac
 case $kernel_tier in main|test) ;; *) die "KERNEL_TIER must be main or test";; esac
 src_root=$(cd "$(dirname "$0")/../../.." && pwd)
 tk_check=$src_root/release/scripts/check-test-kernel.sh
-tk_ledger=$src_root/sys/conf/test-options
+# STAGE_SRC: the source tree the stage was built from, when it is not this
+# runner's (a dev control run by a branch's runner): its ledger names the
+# knobs that stage's test kernel has, so a branch's new knobs do not make a
+# control's test-kernel proof inconsistent.
+tk_ledger=${STAGE_SRC:-$src_root}/sys/conf/test-options
 [ -f "$tk_check" ] && [ -f "$tk_ledger" ] ||
-    die "no release/scripts/check-test-kernel.sh or sys/conf/test-options in $src_root"
+    die "no release/scripts/check-test-kernel.sh in $src_root or sys/conf/test-options in ${STAGE_SRC:-$src_root}"
 # tk_run mode path name: sets tk_found (yes or no) and tk_option.
 tk_run() {
 	tk_status=0
@@ -554,7 +563,7 @@ EOF
 # loader.conf.local is read after loader.conf.d/capsule.conf: no init
 # fallback, so a Capsule that cannot start fails the run instead of silently
 # booting stock init (plane off) and turning every provider test into a skip.
-printf 'init_path="/sbin/capsule"\n' > "$x/loader.conf.local"
+printf 'init_path="%s"\n' "${INIT_PATH:-/sbin/capsule}" > "$x/loader.conf.local"
 if [ "$plane_off" = 1 ]; then
 	# No Capsule claims the device with the plane off; the isolation
 	# setting chosen above (enforcing by default) is written as is.
@@ -567,8 +576,6 @@ if [ "$plane_off" = 1 ]; then
 	# Read last, after loader.conf.d/capsule.conf's init_path.
 	[ -z "${INIT_PATH:-}" ] ||
 	    printf 'init_path="%s"\n' "$INIT_PATH" > "$x/loader.conf.local"
-elif [ -n "${INIT_PATH:-}" ]; then
-	die "INIT_PATH needs PLANE_OFF=1: with the plane on, PID 1 is Capsule"
 fi
 # LOADER_EXTRA: more loader.conf lines, e.g. if_vxlan_load="YES".
 if [ "$root_fs" = zfs ]; then
@@ -1759,6 +1766,7 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
     DEFERRED_RACCT_ZERO_TIER DEFERRED_QUOTA_KERNEL_TIER \
     DEFERRED_DEBUG_KERNEL_TIER DEFERRED_ZFS_ROOT_TIER DEFERRED_SOAK_TIER \
     DEFERRED_PRODUCTION_KERNEL_TIER DEFERRED_PANIC_RUN DEFERRED_CHAN_PID1_BOOT \
+    DEFERRED_SB_PREBIND_BOOT \
     "configuration property 'authority_anchor'" \
     "configuration property 'rdom_scremote_hang'"; do
 	case $token in DEFERRED_*) deferred_known="$deferred_known $token";; esac
@@ -1794,6 +1802,8 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
 		echo "DEFERRED_TO_PRODUCTION_KERNEL_TIER=$ndefer (they check a kernel without a test option: run with a stage whose kernel is GENERIC or GENERIC-NODEBUG; not a pass)";;
 	DEFERRED_CHAN_PID1_BOOT)
 		echo "DEFERRED_TO_CHAN_PID1_BOOT=$ndefer (they read what the PID 1 fixture recorded at boot: run sys/kern/channel_inject_test:pid1_system_route alone with PLANE_OFF=1 INIT_PATH=/usr/tests/sys/kern/channel_inject_init; not a pass)";;
+	DEFERRED_SB_PREBIND_BOOT)
+		echo "DEFERRED_TO_SB_PREBIND_BOOT=$ndefer (they read what the PID 1 fixture recorded at boot: run usr.sbin/switchboard/service_reachability_test:prebind_lookup_answered alone, plane on, with INIT_PATH=/usr/tests/usr.sbin/switchboard/prebind_init; not a pass)";;
 	DEFERRED_PANIC_RUN)
 		echo "DEFERRED_TO_PANIC_RUN=$ndefer (a case that ends the guest by design: run alone with its KYUA_VARS opt-in; the verdict is the panic text in the serial log; not a pass)";;
 	DEFERRED_SOAK_TIER)
