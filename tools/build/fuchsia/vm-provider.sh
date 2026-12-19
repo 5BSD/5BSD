@@ -69,7 +69,9 @@
 #   as PID 1 (loader init_path) in place of stock init.  It must exec
 #   /sbin/init with its arguments once done, so the boot goes on as usual:
 #   a PID 1 fixture, such as channel_inject_test's channel_inject_init,
-#   whose cases skip with DEFERRED_CHAN_PID1_BOOT in any other boot.
+#   whose case pid1_system_route skips with DEFERRED_CHAN_PID1_BOOT in any
+#   other boot; run that case alone in the fixture's boot (the program's
+#   other cases skip there).
 #   ISOLATION_ENFORCE=1 retains production device isolation for deployment
 #   checks; the default 0 permits raw-device provider test fixtures.
 #   With PLANE_OFF=1 the default is 1 (the enforced tier, below), and the
@@ -1781,7 +1783,7 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
 	DEFERRED_PRODUCTION_KERNEL_TIER)
 		echo "DEFERRED_TO_PRODUCTION_KERNEL_TIER=$ndefer (they check a kernel without a test option: run with a stage whose kernel is GENERIC or GENERIC-NODEBUG; not a pass)";;
 	DEFERRED_CHAN_PID1_BOOT)
-		echo "DEFERRED_TO_CHAN_PID1_BOOT=$ndefer (they read what the PID 1 fixture recorded at boot: run sys/kern/channel_inject_test alone with PLANE_OFF=1 INIT_PATH=/usr/tests/sys/kern/channel_inject_init; not a pass)";;
+		echo "DEFERRED_TO_CHAN_PID1_BOOT=$ndefer (they read what the PID 1 fixture recorded at boot: run sys/kern/channel_inject_test:pid1_system_route alone with PLANE_OFF=1 INIT_PATH=/usr/tests/sys/kern/channel_inject_init; not a pass)";;
 	DEFERRED_PANIC_RUN)
 		echo "DEFERRED_TO_PANIC_RUN=$ndefer (a case that ends the guest by design: run alone with its KYUA_VARS opt-in; the verdict is the panic text in the serial log; not a pass)";;
 	DEFERRED_SOAK_TIER)

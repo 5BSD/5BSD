@@ -11,6 +11,7 @@
  * its own (vm-provider.sh PLANE_OFF=1 INIT_PATH=<this program>), before
  * anything else runs, it plays the boot of the design with stand-ins:
  *
+ *   - before PID 1 creates an issuer, no default route (ENOENT);
  *   - a line made before any bind, with a request queued on it;
  *   - a first binder (a live PID 1 issuer) that is answered by that line,
  *     refused EBUSY for a second bind and EPERM for a non-issuer, and a
@@ -26,8 +27,11 @@
  * only store that needs no writable file system this early) under
  * chan_inject.<step>; channel_inject_test:pid1_system_route compares
  * them.  Then it execs /sbin/init with its own arguments, and the boot
- * goes on as usual.  Every wait is a blocking read, accept, receive or
- * waitpid: nothing polls or times out.
+ * goes on as usual.  The stand-ins accept only lines they know are
+ * pending (no accept waits), and a stand-in that fails exits, which ends
+ * every wait on it: a regression fails its steps and the boot goes on.
+ * The other waits are pipe reads, receives and waitpid on processes that
+ * end; nothing polls or times out.
  */
 
 #include <sys/param.h>
@@ -185,10 +189,30 @@ early_client(int res, int cmd)
 }
 
 /*
- * A binder: bind a listener with issuer, answer every line it accepts
- * until told to stop (count lines), then close everything and exit.
- * The first binder also tries a non-issuer and a second listener, and
- * checks the early line.
+ * Accept the line the caller knows is pending, without waiting: a line
+ * that is not there is a failure, reported by the binder's exit (which
+ * closes its listener and so ends every line still pending on it).
+ */
+static int
+take_pending(int lfd, struct chan_info *ci)
+{
+	struct chan_info li;
+
+	if (chan_ctl(lfd, CHAN_CTL_INFO, &li) == -1)
+		return (-1);
+	if (li.ci_pending == 0) {
+		errno = ENOENT;
+		return (-1);
+	}
+	return (chan_accept(lfd, 0, ci));
+}
+
+/*
+ * A binder: bind a listener with issuer, answer each line it is told is
+ * pending (a count on cmd), then, told to stop, close everything and
+ * exit.  The first binder also tries a non-issuer and a second listener,
+ * and checks the early line.  Any failure exits at once: its listener's
+ * and lines' closes end every wait on them.
  */
 static void
 binder(int issuer, int res, int cmd, bool first, pid_t early)
@@ -196,7 +220,7 @@ binder(int issuer, int res, int cmd, bool first, pid_t early)
 	struct chan_info ci;
 	int L[2], M[2], p[2], fd, n, i;
 
-	if (chan_listen(L, CHAN_CLOEXEC, 7, 4) == -1)
+	if (chan_listen(L, CHAN_CLOEXEC | CHAN_NONBLOCK, 7, 4) == -1)
 		_exit(1);
 	if (first) {
 		(void)pipe(p);
@@ -211,21 +235,23 @@ binder(int issuer, int res, int cmd, bool first, pid_t early)
 		(void)chan_listen(M, CHAN_CLOEXEC, 8, 4);
 		put(res, ERRNO_OF(chan_ctl(M[0], CHAN_CTL_BIND_SYSTEM,
 		    &issuer)));
-		fd = chan_accept(L[0], 0, &ci);
+		/* The bind moved the early line: pending now. */
+		fd = take_pending(L[0], &ci);
 		put(res, ERRNO_OF(fd));
-		put(res, fd >= 0 && (ci.ci_flags & CHAN_IF_BOOTSTRAP) != 0 ?
-		    0 : EINVAL);
-		put(res, fd >= 0 && audit_token_to_pid(ci.ci_peer.cs_token) ==
-		    early ? 0 : ESRCH);
-		if (fd >= 0)
-			(void)answer(fd);
+		if (fd == -1)
+			_exit(1);
+		put(res, (ci.ci_flags & CHAN_IF_BOOTSTRAP) != 0 ? 0 : EINVAL);
+		put(res, audit_token_to_pid(ci.ci_peer.cs_token) == early ?
+		    0 : ESRCH);
+		if (answer(fd) != 0)
+			_exit(1);
 	}
-	/* Lines to answer: the count comes on cmd, then each one. */
+	/* Lines to answer: each is pending when its count comes. */
 	n = get(cmd);
 	for (i = 0; i < n; i++) {
-		fd = chan_accept(L[0], 0, &ci);
-		if (fd >= 0)
-			(void)answer(fd);
+		fd = take_pending(L[0], &ci);
+		if (fd == -1 || answer(fd) != 0)
+			_exit(1);
 	}
 	(void)get(cmd);			/* stop */
 	_exit(0);
@@ -290,6 +316,16 @@ run(void)
 		result[v] = -1;
 	record(S_pid1_get, ERRNO_OF(line()));
 
+	/* No issuer of PID 1's yet: a process with nothing installed has
+	   no default route. */
+	pc = spawn(&cres, &ccmd);
+	if (pc == 0)
+		client(cres, "unarmed", false);
+	record(S_unarmed_get, get(cres));
+	(void)reap(pc);
+	close(cres);
+	close(ccmd);
+
 	/* A test issuer, before PID 1's own anchors the boot. */
 	pt = spawn(&tres, &tcmd);
 	if (pt == 0) {
@@ -352,16 +388,24 @@ run(void)
 	record(S_early_accepted, get(bres));
 	record(S_early_bootstrap, get(bres));
 	record(S_early_peer, get(bres));
+	if (result[S_early_accepted] != 0) {
+		/* The early line is not on the binder's listener. */
+		(void)kill(pa, SIGKILL);
+		(void)reap(pa);
+		(void)reap(pb);
+		close(i2);
+		return;
+	}
 	record(S_early_reply, get(ares));
 
-	/* A line made after the bind. */
-	put(bcmd, 1);
+	/* A line made after the bind: pending once its GET returned. */
 	pc = spawn(&cres, &ccmd);
 	if (pc == 0) {
 		close(i2);
 		client(cres, "late", true);
 	}
 	record(S_late_get, get(cres));
+	put(bcmd, 1);
 	record(S_late_call, get(cres));
 	(void)reap(pc);
 	close(cres);
@@ -395,11 +439,11 @@ run(void)
 		(void)reap(pb);
 		return;
 	}
-	put(bcmd, 1);
 	pc = spawn(&cres, &ccmd);
 	if (pc == 0)
 		client(cres, "rebind", true);
 	record(S_rebind_get, get(cres));
+	put(bcmd, 1);
 	record(S_rebind_call, get(cres));
 	(void)reap(pc);
 	put(acmd, 1);

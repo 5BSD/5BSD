@@ -69,15 +69,29 @@ recvspace(void)
 	return (v);
 }
 
-static u_int
-sysroute_queued(void)
+static bool
+sysroute_armed(void)
 {
-	u_int v;
+	int v;
 	size_t len = sizeof(v);
 
-	ATF_REQUIRE(sysctlbyname("kern.ipc.chan.sysroute_queued", &v, &len,
+	ATF_REQUIRE(sysctlbyname("kern.ipc.chan.sysroute_armed", &v, &len,
 	    NULL, 0) == 0);
-	return (v);
+	return (v != 0);
+}
+
+/*
+ * The PID 1 fixture's boot leaves the system route bound to a listener
+ * that exited: its default-route cases do not describe this boot.
+ */
+static void
+not_fixture_boot(void)
+{
+	char val[8];
+
+	if (kenv(KENV_GET, CI_KENV_STARTED, val, sizeof(val)) != -1)
+		atf_tc_skip("the PID 1 fixture's boot: run "
+		    "channel_inject_test:pid1_system_route alone there");
 }
 
 static uint64_t
@@ -155,19 +169,27 @@ peer_pid(const struct chan_info *ci)
 	return (audit_token_to_pid(ci->ci_peer.cs_token));
 }
 
-/* Block until fd's peer is gone (EV_EOF). */
+/*
+ * fd's peer is gone now: the closes these cases check are synchronous, so
+ * nothing is waited for.  CHAN_CTL_INFO says so, and a kevent that does
+ * not wait reports EV_EOF.
+ */
 static void
-wait_eof(int fd)
+check_peer_gone(int fd)
 {
+	struct timespec zero = { 0, 0 };
+	struct chan_info ci;
 	struct kevent ev;
-	int kq;
+	int kq, n;
 
+	info(fd, &ci);
+	ATF_CHECK_EQ_MSG(CHAN_S_PEER_CLOSED, ci.ci_state, "state %u",
+	    ci.ci_state);
 	ATF_REQUIRE((kq = kqueue()) >= 0);
 	EV_SET(&ev, fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
 	ATF_REQUIRE(kevent(kq, &ev, 1, NULL, 0, NULL) == 0);
-	/* Nothing is sent on these lines: the only event is their end. */
-	ATF_REQUIRE(kevent(kq, NULL, 0, &ev, 1, NULL) == 1);
-	ATF_CHECK((ev.flags & EV_EOF) != 0);
+	n = kevent(kq, NULL, 0, &ev, 1, &zero);
+	ATF_CHECK_MSG(n == 1 && (ev.flags & EV_EOF) != 0, "no EV_EOF");
 	close(kq);
 }
 
@@ -595,8 +617,8 @@ ATF_TC_BODY(exec_closes_line, tc)
 	put(cmd[1], 1);
 	/* "up": the new image runs and holds its standard input open. */
 	ATF_REQUIRE(read(out[0], up, 3) == 3);
-	wait_eof(s);
 	ATF_CHECK_EQ(0, waitpid(pid, NULL, WNOHANG));
+	check_peer_gone(s);
 	close(in[1]);
 	reap(pid);
 	close(s);
@@ -673,8 +695,9 @@ ATF_TC_BODY(exit_gives_eof, tc)
 	s = take(L[0], &ci);
 	ATF_CHECK_EQ(pid, peer_pid(&ci));
 	put(cmd[1], 1);
-	wait_eof(s);
 	reap(pid);
+	/* The exit closed the line before the process became a zombie. */
+	check_peer_gone(s);
 	close(s);
 }
 
@@ -730,9 +753,19 @@ line_waiters(void)
 	return (v);
 }
 
+/*
+ * The case's threads each report on one pipe when they are done: a GET
+ * returning, or a test-kernel wait (the hold, the waiter count) ending.
+ * The main thread reads the first report, so a regression that ends a
+ * GET early (instead of holding or waiting) fails the case at once
+ * rather than leaving the main thread asleep in a sysctl.
+ */
+static int done_pipe[2];
+
 struct getter {
 	pthread_t	thr;
 	int		fd, err;
+	char		tag;
 };
 
 static void *
@@ -742,7 +775,53 @@ getter_run(void *arg)
 
 	g->fd = get_line();
 	g->err = g->fd >= 0 ? 0 : errno;
+	(void)write(done_pipe[1], &g->tag, 1);
 	return (NULL);
+}
+
+struct waiter {
+	pthread_t	thr;
+	const char	*name;
+	u_int		value;
+	int		err;
+	char		tag;
+};
+
+static void *
+waiter_run(void *arg)
+{
+	struct waiter *w = arg;
+
+	w->err = sysctlbyname(w->name, NULL, NULL, &w->value,
+	    sizeof(w->value)) == 0 ? 0 : errno;
+	(void)write(done_pipe[1], &w->tag, 1);
+	return (NULL);
+}
+
+/* Start a wait of name for value; the next report must be its end. */
+static void
+expect_wait(const char *name, u_int value, char tag)
+{
+	struct waiter w = { .name = name, .value = value, .tag = tag };
+	char got;
+
+	ATF_REQUIRE(pthread_create(&w.thr, NULL, waiter_run, &w) == 0);
+	ATF_REQUIRE(read(done_pipe[0], &got, 1) == 1);
+	ATF_REQUIRE_MSG(got == tag, "'%c' ended before %s did", got, name);
+	ATF_REQUIRE(pthread_join(w.thr, NULL) == 0);
+	ATF_REQUIRE_EQ_MSG(0, w.err, "%s: %s", name, strerror(w.err));
+}
+
+/* Collect the two getters' reports. */
+static void
+join_getters(struct getter *a, struct getter *b)
+{
+	char got;
+
+	ATF_REQUIRE(read(done_pipe[0], &got, 1) == 1);
+	ATF_REQUIRE(read(done_pipe[0], &got, 1) == 1);
+	ATF_REQUIRE(pthread_join(a->thr, NULL) == 0);
+	ATF_REQUIRE(pthread_join(b->thr, NULL) == 0);
 }
 
 /*
@@ -757,26 +836,26 @@ ATF_TC_HEAD(two_threads_one_connection, tc)
 }
 ATF_TC_BODY(two_threads_one_connection, tc)
 {
-	struct getter a, b;
+	struct getter a = { .tag = 'a' }, b = { .tag = 'b' };
 	u_int base;
 	int L[2], M[2], s;
 
 	if (!line_hold_available())
 		atf_tc_skip("DEFERRED_TEST_KERNEL_TIER: the line connect hold "
 		    "is a test-kernel hook (options CHAN_TEST_HOOKS)");
+	ATF_REQUIRE(pipe(done_pipe) == 0);
 	server(L);
 	ATF_REQUIRE_EQ(0, ERRNO_OF(route(MAC_CAP_PROCESS_SET, L[1])));
 
 	/* Success: one connection, both threads get its end. */
 	sysctl_write("debug.chan.test_hold_line", 1);
 	ATF_REQUIRE(pthread_create(&a.thr, NULL, getter_run, &a) == 0);
-	sysctl_write("debug.chan.test_hold_line_wait", 1);
+	expect_wait("debug.chan.test_hold_line_wait", 1, 'h');
 	base = line_waiters();
 	ATF_REQUIRE(pthread_create(&b.thr, NULL, getter_run, &b) == 0);
-	sysctl_write("debug.chan.test_line_waiters", base + 1);
+	expect_wait("debug.chan.test_line_waiters", base + 1, 'w');
 	sysctl_write("debug.chan.test_hold_line_release", 1);
-	ATF_REQUIRE(pthread_join(a.thr, NULL) == 0);
-	ATF_REQUIRE(pthread_join(b.thr, NULL) == 0);
+	join_getters(&a, &b);
 	ATF_REQUIRE_EQ(0, a.err);
 	ATF_REQUIRE_EQ(0, b.err);
 	ATF_CHECK_EQ(end_id(a.fd), end_id(b.fd));
@@ -792,19 +871,18 @@ ATF_TC_BODY(two_threads_one_connection, tc)
 	 * A failed connect: the held connect finds its listener shut down
 	 * (ECONNRESET), and the waiter, woken to an empty slot, makes its
 	 * own attempt, which fails the same way.  A route change first
-	 * closes the line made above.
+	 * ends the line made above.
 	 */
 	ATF_REQUIRE_EQ(0, ERRNO_OF(route(MAC_CAP_PROCESS_SET, L[1])));
 	sysctl_write("debug.chan.test_hold_line", 1);
 	ATF_REQUIRE(pthread_create(&a.thr, NULL, getter_run, &a) == 0);
-	sysctl_write("debug.chan.test_hold_line_wait", 1);
+	expect_wait("debug.chan.test_hold_line_wait", 1, 'h');
 	base = line_waiters();
 	ATF_REQUIRE(pthread_create(&b.thr, NULL, getter_run, &b) == 0);
-	sysctl_write("debug.chan.test_line_waiters", base + 1);
+	expect_wait("debug.chan.test_line_waiters", base + 1, 'w');
 	ATF_REQUIRE(chan_ctl(L[0], CHAN_CTL_SHUTDOWN, NULL) == 0);
 	sysctl_write("debug.chan.test_hold_line_release", 1);
-	ATF_REQUIRE(pthread_join(a.thr, NULL) == 0);
-	ATF_REQUIRE(pthread_join(b.thr, NULL) == 0);
+	join_getters(&a, &b);
 	ATF_CHECK_EQ(ECONNRESET, a.err);
 	ATF_CHECK_EQ(ECONNRESET, b.err);
 	ATF_CHECK_EQ(0, pending(L[0]));
@@ -887,6 +965,7 @@ ATF_TC_BODY(set_none, tc)
 	pid_t pid;
 	FILE *f;
 
+	not_fixture_boot();
 	helper_path(tc, helper, sizeof(helper));
 	server(L);
 	ATF_REQUIRE_EQ(0, ERRNO_OF(route(MAC_CAP_PROCESS_SET, L[1])));
@@ -895,12 +974,10 @@ ATF_TC_BODY(set_none, tc)
 	ATF_CHECK_EQ(1, pending(L[0]));
 	ATF_REQUIRE_EQ(0, ERRNO_OF(route(MAC_CAP_PROCESS_SET_NONE, -1)));
 	ATF_CHECK_EQ(ENOENT, ERRNO_OF(get_line()));
-	/*
-	 * The process no longer holds the line; its last descriptor's close
-	 * takes the unaccepted connection off the listener.
-	 */
-	close(a);
+	/* The route change ended the line: dropped, and dead for its holders. */
 	ATF_CHECK_EQ(0, pending(L[0]));
+	ATF_CHECK_EQ(ECONNRESET, ERRNO_OF(send_text(a, "x")));
+	close(a);
 	ATF_REQUIRE(cap_process(MAC_CAP_PROCESS_INFO, -1, 0, &pi) == 0);
 	ATF_CHECK_EQ(0, pi.present);
 
@@ -922,51 +999,104 @@ ATF_TC_BODY(set_none, tc)
 	reap(pid);
 	ATF_CHECK_EQ(0, pending(L[0]));
 
-	/* CLEAR: the system route (unbound here: the line waits on it). */
+	/*
+	 * CLEAR: the default route again.  On a boot whose PID 1 created an
+	 * issuer it is the system route (unbound here: the line waits on
+	 * it); otherwise there is none (default_route).
+	 */
 	ATF_REQUIRE_EQ(0, ERRNO_OF(route(MAC_CAP_PROCESS_CLEAR, -1)));
-	if (sysroute_bound() != 0)
-		atf_tc_fail("the system route is bound in this boot: run "
-		    "this program in a boot without the PID 1 fixture");
+	if (!sysroute_armed()) {
+		ATF_CHECK_EQ(ENOENT, ERRNO_OF(get_line()));
+		return;
+	}
 	ATF_REQUIRE_MSG((a = get_line()) >= 0, "GET after CLEAR: %s",
 	    strerror(errno));
 	info(a, &ci);
 	ATF_CHECK_EQ(CHAN_S_CONNECTED, ci.ci_state);
-	ATF_CHECK_EQ(0, ci.ci_cookie);
 	ATF_CHECK(ci.ci_end != first);
 }
 
 /*
- * The system route before any bind: a prison0 process with nothing
- * installed gets a line that waits on the rendezvous, counted by
- * kern.ipc.chan.sysroute_queued; its client's exit removes it (5.6.3).
+ * The default route of a prison0 process with nothing installed (design
+ * 15): none until PID 1 creates an issuer (stock init, a test-local
+ * SwitchBoard: GET is ENOENT, as on dev), the system route once it has
+ * (Capsule's boots, the PID 1 fixture's).  Before a bind, a line on it
+ * waits on the rendezvous: connected, with no listener's cookie, and
+ * taken off by its client's exit (the fixture checks the queue itself).
+ * Each tier shows one of the two; the fixture shows the change.
  */
-ATF_TC_WITHOUT_HEAD(system_route_queues_before_bind);
-ATF_TC_BODY(system_route_queues_before_bind, tc)
+ATF_TC_WITHOUT_HEAD(default_route);
+ATF_TC_BODY(default_route, tc)
 {
-	int res[2], cmd[2];
-	u_int before;
-	pid_t pid;
+	struct chan_info ci;
+	int a;
 
-	if (sysroute_bound() != 0)
-		atf_tc_fail("the system route is bound in this boot: run "
-		    "this program in a boot without the PID 1 fixture");
-	ATF_REQUIRE(pipe(res) == 0 && pipe(cmd) == 0);
-	before = sysroute_queued();
-	pid = cfork(res, cmd);
-	if (pid == 0) {
-		if (route(MAC_CAP_PROCESS_CLEAR, -1) == -1)
-			_exit(2);
-		cput(res[1], ERRNO_OF(get_line()));
-		cput(res[1], ERRNO_OF(get_line()));
-		(void)cget(cmd[0]);
-		_exit(0);
+	not_fixture_boot();
+	ATF_REQUIRE_EQ(0, ERRNO_OF(route(MAC_CAP_PROCESS_CLEAR, -1)));
+	if (!sysroute_armed()) {
+		printf("no issuer of PID 1's in this boot: no default route\n");
+		ATF_CHECK_EQ(ENOENT, ERRNO_OF(get_line()));
+		return;
 	}
-	ATF_REQUIRE_EQ(0, get(res[0]));
-	ATF_REQUIRE_EQ(0, get(res[0]));
-	ATF_CHECK_EQ(before + 1, sysroute_queued());
-	put(cmd[1], 1);
-	reap(pid);
-	ATF_CHECK_EQ(before, sysroute_queued());
+	printf("PID 1 created an issuer: the system route is the default\n");
+	ATF_REQUIRE_MSG((a = get_line()) >= 0, "GET: %s", strerror(errno));
+	info(a, &ci);
+	ATF_CHECK_EQ(CHAN_S_CONNECTED, ci.ci_state);
+	if (sysroute_bound() == 0)
+		ATF_CHECK_EQ(0, ci.ci_cookie);
+}
+
+/*
+ * A route change ends the line (5.6.1): the server sees it closed, a
+ * pending server end is dropped, old descriptors give ECONNRESET.  So a
+ * CLEAR/GET or SET/GET loop leaves at most one line outside the backlog.
+ */
+ATF_TC_WITHOUT_HEAD(route_change_ends_line);
+ATF_TC_BODY(route_change_ends_line, tc)
+{
+	struct chan_info ci;
+	int L[2], fd[4], s, i;
+
+	server(L);
+	ATF_REQUIRE_EQ(0, ERRNO_OF(route(MAC_CAP_PROCESS_SET, L[1])));
+	ATF_REQUIRE((fd[0] = get_line()) >= 0);
+	s = take(L[0], &ci);
+	/* An accepted line: its server sees the end at once. */
+	ATF_REQUIRE_EQ(0, ERRNO_OF(route(MAC_CAP_PROCESS_SET, L[1])));
+	check_peer_gone(s);
+	ATF_CHECK_EQ(ECONNRESET, ERRNO_OF(send_text(fd[0], "x")));
+	close(s);
+	/* Unaccepted lines: each change drops the previous one. */
+	for (i = 1; i < 4; i++) {
+		ATF_REQUIRE((fd[i] = get_line()) >= 0);
+		ATF_CHECK_EQ(1, pending(L[0]));
+		ATF_REQUIRE_EQ(0, ERRNO_OF(route(MAC_CAP_PROCESS_SET, L[1])));
+		ATF_CHECK_EQ(0, pending(L[0]));
+		ATF_CHECK_EQ(ECONNRESET, ERRNO_OF(send_text(fd[i], "x")));
+	}
+	for (i = 0; i < 4; i++)
+		close(fd[i]);
+}
+
+/*
+ * A line waits outside its listener's backlog (5.3): with a backlog of
+ * one, a pending line and one connection fit, a second connection is
+ * EAGAIN.
+ */
+ATF_TC_WITHOUT_HEAD(backlog_exempts_line);
+ATF_TC_BODY(backlog_exempts_line, tc)
+{
+	int L[2], c;
+
+	ATF_REQUIRE(chan_listen(L, CHAN_NONBLOCK, 0x5b, 1) == 0);
+	ATF_REQUIRE_EQ(0, ERRNO_OF(route(MAC_CAP_PROCESS_SET, L[1])));
+	ATF_REQUIRE(get_line() >= 0);
+	ATF_CHECK_EQ(1, pending(L[0]));
+	c = chan_connect(L[1], 0);
+	ATF_CHECK_MSG(c >= 0, "the first connection: %s", strerror(errno));
+	ATF_CHECK_EQ(2, pending(L[0]));
+	ATF_CHECK_EQ(EAGAIN, ERRNO_OF(chan_connect(L[1], 0)));
+	ATF_CHECK_EQ(2, pending(L[0]));
 }
 
 /*
@@ -1081,7 +1211,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, two_threads_one_connection);
 	ATF_TP_ADD_TC(tp, jail_routes);
 	ATF_TP_ADD_TC(tp, set_none);
-	ATF_TP_ADD_TC(tp, system_route_queues_before_bind);
+	ATF_TP_ADD_TC(tp, default_route);
+	ATF_TP_ADD_TC(tp, route_change_ends_line);
+	ATF_TP_ADD_TC(tp, backlog_exempts_line);
 	ATF_TP_ADD_TC(tp, bind_refusals);
 	ATF_TP_ADD_TC(tp, bind_refuses_test_issuer);
 	ATF_TP_ADD_TC(tp, pid1_system_route);

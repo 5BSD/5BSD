@@ -21,8 +21,9 @@
  *	is refused too while Capsule's claim is enforced, and a held device
  *	descriptor mints a coalition whatever the caller's credentials.
  *   NR6 clear_default_set_none_no_route  since channel S4a,
- *	MAC_CAP_PROCESS_CLEAR resets the route to the default (the system
- *	route in prison0: GET gives a line), and MAC_CAP_PROCESS_SET_NONE
+ *	MAC_CAP_PROCESS_CLEAR resets the route to the default (in prison0,
+ *	the system route once PID 1 has created an issuer: GET gives a line
+ *	under Capsule, ENOENT under stock init), and MAC_CAP_PROCESS_SET_NONE
  *	leaves no route at all, even under the plane (on dev before S4a,
  *	CLEAR did that: channel-ipc-promotion.md 5.6.1, G2).
  *   NR8 route_survives_setid_exec  a route a parent installed survives a
@@ -153,6 +154,19 @@ plane_is_on(void)
 	ATF_REQUIRE_MSG(sysctl(mib, nitems(mib), &kp, &len, NULL, 0) == 0,
 	    "kern.proc.pid.1: %s", strerror(errno));
 	return (strcmp(kp.ki_comm, "capsule") == 0);
+}
+
+/* PID 1 created an issuer: the system route is the default (channel(4)). */
+static bool
+sysroute_armed(void)
+{
+	int v;
+	size_t len = sizeof(v);
+
+	ATF_REQUIRE_MSG(sysctlbyname("kern.ipc.chan.sysroute_armed", &v, &len,
+	    NULL, 0) == 0, "kern.ipc.chan.sysroute_armed: %s",
+	    strerror(errno));
+	return (v != 0);
 }
 
 /* Receive one message on `fd`, waiting for it with no limit. */
@@ -609,7 +623,8 @@ ATF_TC_HEAD(clear_default_set_none_no_route, tc)
 	atf_tc_set_md_var(tc, "descr", "NR6: MAC_CAP_PROCESS_CLEAR resets "
 	    "the route to the default: INFO reports none installed "
 	    "(generation advanced) and GET gives a line through the system "
-	    "route.  MAC_CAP_PROCESS_SET_NONE means \"no route\": GET is "
+	    "route once PID 1 has created an issuer, ENOENT before.  "
+	    "MAC_CAP_PROCESS_SET_NONE means \"no route\": GET is "
 	    "ENOENT and service_open ENOENT, for the process, its fork child "
 	    "and a program it execs; under the plane the route it inherited "
 	    "is not put back (channel S4a)");
@@ -646,7 +661,12 @@ ATF_TC_BODY(clear_default_set_none_no_route, tc)
 	ATF_CHECK_EQ_MSG(r.generation1 + 1, r.generation2,
 	    "CLEAR moved the generation from %ju to %ju",
 	    (uintmax_t)r.generation1, (uintmax_t)r.generation2);
-	ROW("GET after CLEAR (the system route)", r.get_default, 0);
+	/*
+	 * The system route is the default only once PID 1 has created an
+	 * issuer (Capsule does; stock init does not): ENOENT before.
+	 */
+	ROW("GET after CLEAR (the default route)", r.get_default,
+	    sysroute_armed() ? 0 : ENOENT);
 	ROW("SET_NONE", r.none, 0);
 	ROW("GET after SET_NONE", r.get, ENOENT);
 	ROW("service_open(system.Notify) after SET_NONE", r.open_notify,

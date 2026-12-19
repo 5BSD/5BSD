@@ -25,6 +25,7 @@
  */
 #define	CI_STEPS(X)							\
 	X(pid1_get,		ENOENT)	/* PID 1 never has a default route */ \
+	X(unarmed_get,		ENOENT)	/* no default before PID 1's issuer */ \
 	X(issuer1,		0)	/* PID 1 creates two issuers */	\
 	X(issuer2,		0)					\
 	X(early_get,		0)	/* a line before any bind ... */ \
