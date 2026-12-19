@@ -148,7 +148,13 @@ and
 .Fn service_connect_ambient
 from a process that switchboard did not launch
 .Pc
-waits for switchboard's answer with no time limit of its own.
+is one
+.Xr chan_call 2
+on the process's own line to switchboard, which the kernel connects through
+the process's route at its first
+.Xr cap_process 2
+.Dv MAC_CAP_PROCESS_GET ,
+and waits for switchboard's answer with no time limit of its own.
 Switchboard bounds an on-demand activation by
 .Dv SERVICE_ACTIVATION_TIMEOUT_MS
 and then answers
@@ -161,11 +167,15 @@ it then receives
 The lookup fails with
 .Er ECONNRESET
 if the switchboard serving it exits before answering, if switchboard cannot
-deliver its answer, or if the unit the lookup was resolved to exits while
-the activation is pending.
-A registration switchboard refuses fails with the errno switchboard reports.
-While no switchboard runs (a restart), the registration of the lookup waits
-in the boot discovery channel for the next one.
+deliver its answer (it then closes the line, and later lookups fail the
+same way until the program executes a new image), or if the unit the lookup
+was resolved to exits while the activation is pending.
+A lookup made before switchboard has bound the system route waits on that
+route and is answered once it is bound.
+With no route
+.Pq a jailed process, PID 1, or Dv MAC_CAP_PROCESS_SET_NONE
+it fails with
+.Er ENOENT .
 A signal behaves as it does for a slow system call such as
 .Xr read 2
 on a pipe: if its handler was installed with
@@ -173,11 +183,8 @@ on a pipe: if its handler was installed with
 the wait restarts, otherwise the lookup fails with
 .Er EINTR .
 This holds for every wait of the lookup: for the answer, and for room in a
-full channel queue (while switchboard is restarting or under a burst of
-registrations:
-.Xr chan_send 2
-with
-.Dv CHAN_WAIT ) .
+full line
+.Pq Xr chan_call 2 .
 The wait is a cancellation point, as
 .Xr read 2
 is, and a cancelled lookup closes the descriptors it created.

@@ -1129,7 +1129,9 @@ ATF_TC_BODY(r11_create_in_capability_mode, tc)
  * R12.  The process slot hands its channel only to a process of the
  * prison it was installed from: GET in a jailed descendant is EPERM, while
  * the unjailed process that installed it gets a descriptor.  The slot is
- * installed in a child, so the case's own slot is untouched.
+ * installed in a child, so the case's own slot is untouched.  Since
+ * channel S4b the route is a chan_listen(2) connector (SET takes nothing
+ * else) and GET connects the process's own line through it.
  */
 ATF_TC(r12_get_in_other_prison_eperm);
 ATF_TC_HEAD(r12_get_in_other_prison_eperm, tc)
@@ -1144,14 +1146,15 @@ ATF_TC_BODY(r12_get_in_other_prison_eperm, tc)
 	int P[2];
 	pid_t child;
 
-	pair(P);
+	ATF_REQUIRE_MSG(chan_listen(P, 0, 0, -1) == 0, "chan_listen: %s",
+	    strerror(errno));
 	child = fork();
 	ATF_REQUIRE(child >= 0);
 	if (child == 0) {
 		int fd, status;
 		pid_t jailed;
 
-		if (cap_process(MAC_CAP_PROCESS_SET, P[0], 0, NULL) != 0)
+		if (cap_process(MAC_CAP_PROCESS_SET, P[1], 0, NULL) != 0)
 			_exit(1);
 		fd = cap_process(MAC_CAP_PROCESS_GET, -1, 0, NULL);
 		if (fd < 0)

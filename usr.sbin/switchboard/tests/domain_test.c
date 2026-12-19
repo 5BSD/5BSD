@@ -3,24 +3,29 @@
  *
  * Copyright (c) 2026 Kory Heard
  *
- * Lookup-domain scoping (§22) and minted user-domain channel (§21) tests.
+ * Lookup-domain scoping (§22), and programs' lines and the route listeners
+ * that make them (channel-ipc-promotion.md 5.6.2, S4b).
  *
- * The pure-logic cases (allow-list scoping, the ambient
- * descriptor marking, and the ENOENT indistinguishability that hides an
- * out-of-scope name) run anywhere.  The end-to-end case that mints a real
- * user-domain channel and performs a USER-scoped lookup over it needs the
- * mac_capability channel device and is gated on root; it skips cleanly when the
- * device is unavailable.
+ * The pure-logic cases (allow-list scoping and the ENOENT
+ * indistinguishability that hides an out-of-scope name) run anywhere.  The
+ * line cases serve channel(4) ends with domain.c as SwitchBoard does, the
+ * test playing its event loop; the route cases need cap_process(2) and run as
+ * root in a guest (the stack tier).
  *
  * The implementation is included directly so the domain scope decision and the
- * private lookup-channel registry can be driven without a live switchboard.
+ * line registry can be driven without a live switchboard.
  * Function/data sections let the linker discard the unrelated broker paths.
  */
 
 #include <sys/types.h>
+#include <sys/channel.h>
 #include <sys/event.h>
+#include <sys/procdesc.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+
+#include <bsm/libbsm.h>
 
 #include <dev/mac_capability/mac_capability_channel_proto.h>
 #include <dev/mac_capability/mac_capability_ioctl.h>
@@ -44,6 +49,8 @@
 
 #include "../anoint.c"
 #include "../domain.c"
+/* The real descriptor budget: the back-off case runs into it. */
+#include "../fd_budget.c"
 /* Real registry: an unknown stamped identity must fail closed. */
 #include "../authority.c"
 #include "../naming.c"
@@ -104,15 +111,6 @@ svc_by_label(const char *label)
  * unit environment (an out-of-scope or unregistered lookup returns before the
  * broker touches them), but the references must resolve at link time.
  */
-int
-switchboard_fd_budget_check(size_t count, const char *what)
-{
-
-	(void)count;
-	(void)what;
-	return (0);
-}
-
 /*
  * The capability control adoption (sctl.c) is not linked into this unit; the
  * SWITCHBOARD_CONTROL_NAME self-serve path is exercised by the VM integration test,
@@ -266,17 +264,9 @@ capbundle_svc_requires(const struct capbundle_service *s,
 }
 
 /*
- * mac_cap_create_channel is stubbed to produce a genuine mac_capability channel
- * pair via the channel device, so domain_mint_user_channel builds a real
- * switchboard-side channel.  Without the device (non-root or no kernel support) it
- * fails with ENODEV and the gated test skips.  The pure-logic tests never call
- * it.
- */
-/*
- * Coalition identity helpers used by domain.c's session coalition: the
- * pure-logic tests never mint a session, and the device-gated mint case
- * treats a missing coalition as "unattributed session" (best-effort), so
- * these report ENODEV.
+ * mac_cap_create_channel (below) is stubbed to make a genuine channel pair,
+ * so naming.c can hand a public name's session over a line (line_scope).
+ * Coalition helpers report ENODEV: no case attributes a session.
  */
 int
 mac_cap_create_coalition(void)
@@ -462,33 +452,6 @@ ATF_TC_BODY(control_ondemand_gating, tc)
 	ATF_CHECK_EQ(EACCES, error);
 }
 
-ATF_TC_WITHOUT_HEAD(ambient_descriptor_marking);
-ATF_TC_BODY(ambient_descriptor_marking, tc)
-{
-	int sv[2], flags;
-
-	/*
-	 * The ambient marking (§21.1) survives every fork and survives exec.
-	 * cap_clofork_limit / fcntl work on any descriptor, so this needs no
-	 * capability device. It still requires a kernel matching the syscall
-	 * ABI of the test and its libraries.
-	 */
-	ATF_REQUIRE_EQ(0, socketpair(AF_UNIX, SOCK_STREAM, 0, sv));
-	ATF_REQUIRE_EQ(0, fcntl(sv[0], F_SETFD, FD_CLOEXEC));
-
-	ATF_REQUIRE_EQ(0, svc_fd_make_ambient(sv[0]));
-
-	/* Not close-on-exec: survives exec. */
-	flags = fcntl(sv[0], F_GETFD);
-	ATF_REQUIRE(flags != -1);
-	ATF_CHECK_EQ(0, flags & FD_CLOEXEC);
-	/* CAP_CLOFORK_UNLOCKED accepted (idempotent): survives fork. */
-	ATF_CHECK_EQ(0, cap_clofork_limit(sv[0], CAP_CLOFORK_UNLOCKED));
-
-	close(sv[0]);
-	close(sv[1]);
-}
-
 ATF_TC_WITHOUT_HEAD(default_requester_is_system);
 ATF_TC_BODY(default_requester_is_system, tc)
 {
@@ -541,622 +504,6 @@ ATF_TC_BODY(user_scope_hides_registered_name, tc)
 	naming_remove_owner(&provider);
 }
 
-/* ------------------------------------------------------------------ */
-/* End-to-end minted-channel case (root + channel device; else skip).  */
-/* ------------------------------------------------------------------ */
-
-struct pump_ctx {
-	int		kq;
-	volatile int	stop;
-};
-
-static void *
-domain_pump_thread(void *argument)
-{
-	struct pump_ctx *ctx = argument;
-	struct kevent ev;
-	struct timespec ts = { .tv_sec = 0, .tv_nsec = 20 * 1000 * 1000 };
-
-	while (!ctx->stop) {
-		int n = kevent(ctx->kq, NULL, 0, &ev, 1, &ts);
-
-		if (n == 1)
-			domain_channel_event(&ev, ctx->kq);
-	}
-	return (NULL);
-}
-
-ATF_TC(minted_channel_user_scoped);
-ATF_TC_HEAD(minted_channel_user_scoped, tc)
-{
-
-	atf_tc_set_md_var(tc, "descr",
-	    "a minted channel is tagged {USER,uid}, is ambient, and scopes "
-	    "lookups to the user domain");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(minted_channel_user_scoped, tc)
-{
-	struct svc_runtime provider;
-	struct svc_lookup_req req;
-	struct svc_reply reply_data;
-	struct service_message message = {
-		.size = sizeof(message),
-		.data = &req,
-		.length = sizeof(req),
-	};
-	int reply_fd = -1;
-	struct service_reply reply = {
-		.size = sizeof(reply),
-		.data = &reply_data,
-		.capacity = sizeof(reply_data),
-		.fds = &reply_fd,
-		.fd_capacity = 1,
-	};
-	struct service_call_options options = SERVICE_CALL_OPTIONS_INITIALIZER;
-	struct service_session *session;
-	struct pump_ctx ctx;
-	pthread_t pump;
-	int minted_fd, flags, kq, dupfd;
-
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	switchboard_kq = kq;
-
-	minted_fd = -1;
-	if (domain_mint_user_channel(4321, &minted_fd, kq) == -1) {
-		if (errno == ENODEV)
-			atf_tc_skip("mac_capability channel device unavailable");
-		atf_tc_fail("domain_mint_user_channel: %s", strerror(errno));
-	}
-
-	/* The switchboard-side registry entry is tagged {USER, uid}. */
-	ATF_REQUIRE(lookup_channels != NULL);
-	ATF_CHECK_EQ(SVC_DOMAIN_USER, lookup_channels->domain.kind);
-	ATF_CHECK_EQ(4321, lookup_channels->domain.uid);
-
-	/* The returned descriptor is ambient: not close-on-exec, unlocked. */
-	flags = fcntl(minted_fd, F_GETFD);
-	ATF_REQUIRE(flags != -1);
-	ATF_CHECK_EQ(0, flags & FD_CLOEXEC);
-	ATF_CHECK_EQ(0, cap_clofork_limit(minted_fd, CAP_CLOFORK_UNLOCKED));
-
-	/* Register a system-only provider that a USER domain must not see. */
-	provider_register(&provider, SYSTEM_ONLY_NAME);
-
-	/* Pump the switchboard side of the minted channel from a helper thread. */
-	ctx.kq = kq;
-	ctx.stop = 0;
-	ATF_REQUIRE_EQ(0, pthread_create(&pump, NULL, domain_pump_thread, &ctx));
-
-	/* Client side: a USER-scoped lookup of the system-only name is ENOENT. */
-	dupfd = fcntl(minted_fd, F_DUPFD_CLOEXEC, 0);
-	ATF_REQUIRE(dupfd >= 0);
-	ATF_REQUIRE_EQ(0, service_session_create(dupfd, &session));
-
-	memset(&req, 0, sizeof(req));
-	req.op = SVC_OP_LOOKUP;
-	strlcpy(req.name, SYSTEM_ONLY_NAME, sizeof(req.name));
-	options.timeout_ms = 2000;
-
-	ATF_CHECK_EQ(0, service_session_call(session, &message, &reply,
-	    &options));
-	ATF_CHECK_EQ(sizeof(reply_data), reply.length);
-	ATF_CHECK_EQ(ENOENT, reply_data.status);
-	ATF_CHECK_EQ(0, reply.nfds);
-
-	ctx.stop = 1;
-	(void)pthread_join(pump, NULL);
-	service_session_close(session);
-	naming_remove_owner(&provider);
-	domain_channel_teardown();
-	close(minted_fd);
-	close(kq);
-}
-
-ATF_TC(minted_system_channel_scoped);
-ATF_TC_HEAD(minted_system_channel_scoped, tc)
-{
-
-	atf_tc_set_md_var(tc, "descr",
-	    "the SYSTEM ambient channel switchboard installs before /etc/rc is "
-	    "tagged {SYSTEM}, is ambient, and resolves system-only names that a "
-	    "user domain would hide");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(minted_system_channel_scoped, tc)
-{
-	struct svc_runtime provider;
-	struct svc_lookup_req req;
-	struct svc_reply reply_data;
-	struct service_message message = {
-		.size = sizeof(message),
-		.data = &req,
-		.length = sizeof(req),
-	};
-	int reply_fd = -1;
-	struct service_reply reply = {
-		.size = sizeof(reply),
-		.data = &reply_data,
-		.capacity = sizeof(reply_data),
-		.fds = &reply_fd,
-		.fd_capacity = 1,
-	};
-	struct service_call_options options = SERVICE_CALL_OPTIONS_INITIALIZER;
-	struct service_session *session;
-	struct pump_ctx ctx;
-	pthread_t pump;
-	int minted_fd, flags, kq, dupfd;
-
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	switchboard_kq = kq;
-
-	minted_fd = -1;
-	if (domain_mint_system_channel(&minted_fd, kq) == -1) {
-		if (errno == ENODEV)
-			atf_tc_skip("mac_capability channel device unavailable");
-		atf_tc_fail("domain_mint_system_channel: %s", strerror(errno));
-	}
-
-	/* The switchboard-side registry entry is tagged {SYSTEM}: it resolves all. */
-	ATF_REQUIRE(lookup_channels != NULL);
-	ATF_CHECK_EQ(SVC_DOMAIN_SYSTEM, lookup_channels->domain.kind);
-
-	/* The returned descriptor is ambient: not close-on-exec, unlocked. */
-	flags = fcntl(minted_fd, F_GETFD);
-	ATF_REQUIRE(flags != -1);
-	ATF_CHECK_EQ(0, flags & FD_CLOEXEC);
-	ATF_CHECK_EQ(0, cap_clofork_limit(minted_fd, CAP_CLOFORK_UNLOCKED));
-
-	/* Register a system-only provider a USER domain would never see. */
-	provider_register(&provider, SYSTEM_ONLY_NAME);
-
-	ctx.kq = kq;
-	ctx.stop = 0;
-	ATF_REQUIRE_EQ(0, pthread_create(&pump, NULL, domain_pump_thread, &ctx));
-
-	/*
-	 * Client side: a SYSTEM-scoped lookup of the system-only name RESOLVES
-	 * (status 0, one attached channel), the exact opposite of the USER-domain
-	 * channel that hides it (minted_channel_user_scoped).  This is the channel
-	 * a login mint narrows FROM.
-	 */
-	dupfd = fcntl(minted_fd, F_DUPFD_CLOEXEC, 0);
-	ATF_REQUIRE(dupfd >= 0);
-	ATF_REQUIRE_EQ(0, service_session_create(dupfd, &session));
-
-	memset(&req, 0, sizeof(req));
-	req.op = SVC_OP_LOOKUP;
-	strlcpy(req.name, SYSTEM_ONLY_NAME, sizeof(req.name));
-	options.timeout_ms = 2000;
-
-	ATF_CHECK_EQ(0, service_session_call(session, &message, &reply,
-	    &options));
-	ATF_CHECK_EQ(sizeof(reply_data), reply.length);
-	ATF_CHECK_EQ(ENOENT, reply_data.status);
-	ATF_CHECK_EQ(0, reply.nfds);
-	if (reply_fd >= 0)
-		close(reply_fd);
-
-	ctx.stop = 1;
-	(void)pthread_join(pump, NULL);
-	service_session_close(session);
-	naming_remove_owner(&provider);
-	domain_channel_teardown();
-	close(minted_fd);
-	close(kq);
-}
-
-/*
- * Drive the SVC_OP_AMBIENT_HELLO handshake against a minted lookup channel of
- * the given kind and assert the magic ack.  This is the switchboard side of the
- * D1 behavioral probe: a lookup channel answers HELLO with status 0 and
- * SVC_AMBIENT_HELLO_MAGIC.  Gated on the channel device.
- */
-static void
-hello_ack_over_minted_channel(const atf_tc_t *tc, enum svc_domain_kind kind)
-{
-	struct svc_ambient_hello_req req;
-	struct svc_ambient_hello_reply reply_data;
-	struct service_message message = {
-		.size = sizeof(message),
-		.data = &req,
-		.length = sizeof(req),
-	};
-	struct service_reply reply = {
-		.size = sizeof(reply),
-		.data = &reply_data,
-		.capacity = sizeof(reply_data),
-	};
-	struct service_call_options options = SERVICE_CALL_OPTIONS_INITIALIZER;
-	struct service_session *session;
-	struct pump_ctx ctx;
-	pthread_t pump;
-	int minted_fd, kq, dupfd, rv;
-
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	switchboard_kq = kq;
-
-	minted_fd = -1;
-	if (kind == SVC_DOMAIN_USER)
-		rv = domain_mint_user_channel(4321, &minted_fd, kq);
-	else
-		rv = domain_mint_system_channel(&minted_fd, kq);
-	if (rv == -1) {
-		if (errno == ENODEV)
-			atf_tc_skip("mac_capability channel device unavailable");
-		atf_tc_fail("domain_mint_*_channel: %s", strerror(errno));
-	}
-
-	ctx.kq = kq;
-	ctx.stop = 0;
-	ATF_REQUIRE_EQ(0, pthread_create(&pump, NULL, domain_pump_thread, &ctx));
-
-	dupfd = fcntl(minted_fd, F_DUPFD_CLOEXEC, 0);
-	ATF_REQUIRE(dupfd >= 0);
-	ATF_REQUIRE_EQ(0, service_session_create(dupfd, &session));
-
-	memset(&req, 0, sizeof(req));
-	req.op = SVC_OP_AMBIENT_HELLO;
-	memset(&reply_data, 0, sizeof(reply_data));
-	options.timeout_ms = 2000;
-
-	ATF_CHECK_EQ(0, service_session_call(session, &message, &reply,
-	    &options));
-	ATF_CHECK_EQ(sizeof(reply_data), reply.length);
-	ATF_CHECK_EQ(0, reply_data.status);
-	ATF_CHECK_EQ(SVC_AMBIENT_HELLO_MAGIC, reply_data.magic);
-	ATF_CHECK_EQ(0, reply.nfds);
-
-	ctx.stop = 1;
-	(void)pthread_join(pump, NULL);
-	service_session_close(session);
-	domain_channel_teardown();
-	close(minted_fd);
-	close(kq);
-	(void)tc;
-}
-
-ATF_TC(hello_ack_over_user_channel);
-ATF_TC_HEAD(hello_ack_over_user_channel, tc)
-{
-
-	atf_tc_set_md_var(tc, "descr",
-	    "a USER lookup channel answers SVC_OP_AMBIENT_HELLO with the magic");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(hello_ack_over_user_channel, tc)
-{
-
-	hello_ack_over_minted_channel(tc, SVC_DOMAIN_USER);
-}
-
-ATF_TC(hello_ack_over_system_channel);
-ATF_TC_HEAD(hello_ack_over_system_channel, tc)
-{
-
-	atf_tc_set_md_var(tc, "descr",
-	    "a SYSTEM lookup channel answers SVC_OP_AMBIENT_HELLO with the magic");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(hello_ack_over_system_channel, tc)
-{
-
-	hello_ack_over_minted_channel(tc, SVC_DOMAIN_SYSTEM);
-}
-
-ATF_TC(unknown_op_over_lookup_channel_enotsup);
-ATF_TC_HEAD(unknown_op_over_lookup_channel_enotsup, tc)
-{
-
-	atf_tc_set_md_var(tc, "descr",
-	    "an unrecognized op on a lookup channel returns ENOTSUP — the same "
-	    "default a unit control channel gives SVC_OP_AMBIENT_HELLO, which is "
-	    "the discriminator the ambient probe relies on");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(unknown_op_over_lookup_channel_enotsup, tc)
-{
-	uint32_t op;
-	struct svc_reply reply_data;
-	struct service_message message = {
-		.size = sizeof(message),
-		.data = &op,
-		.length = sizeof(op),
-	};
-	struct service_reply reply = {
-		.size = sizeof(reply),
-		.data = &reply_data,
-		.capacity = sizeof(reply_data),
-	};
-	struct service_call_options options = SERVICE_CALL_OPTIONS_INITIALIZER;
-	struct service_session *session;
-	struct pump_ctx ctx;
-	pthread_t pump;
-	int minted_fd, kq, dupfd;
-
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	switchboard_kq = kq;
-
-	minted_fd = -1;
-	if (domain_mint_user_channel(4321, &minted_fd, kq) == -1) {
-		if (errno == ENODEV)
-			atf_tc_skip("mac_capability channel device unavailable");
-		atf_tc_fail("domain_mint_user_channel: %s", strerror(errno));
-	}
-
-	ctx.kq = kq;
-	ctx.stop = 0;
-	ATF_REQUIRE_EQ(0, pthread_create(&pump, NULL, domain_pump_thread, &ctx));
-
-	dupfd = fcntl(minted_fd, F_DUPFD_CLOEXEC, 0);
-	ATF_REQUIRE(dupfd >= 0);
-	ATF_REQUIRE_EQ(0, service_session_create(dupfd, &session));
-
-	op = 0xdeadbeefU;		/* not READY/LOOKUP/MINT/HELLO */
-	memset(&reply_data, 0, sizeof(reply_data));
-	options.timeout_ms = 2000;
-
-	ATF_CHECK_EQ(0, service_session_call(session, &message, &reply,
-	    &options));
-	ATF_CHECK_EQ(sizeof(reply_data), reply.length);
-	ATF_CHECK_EQ(ENOTSUP, reply_data.status);
-
-	ctx.stop = 1;
-	(void)pthread_join(pump, NULL);
-	service_session_close(session);
-	domain_channel_teardown();
-	close(minted_fd);
-	close(kq);
-}
-
-/*
- * Count registered switchboard-side lookup channels matching a domain kind (and,
- * when match_uid is set, uid).  Used after the pump thread is joined so the
- * list read has a happens-before against the mint that mutated it.
- */
-static int
-count_domain_entries(enum svc_domain_kind kind, uid_t uid, bool match_uid)
-{
-	struct svc_lookup_channel *lc;
-	int n = 0;
-
-	for (lc = lookup_channels; lc != NULL; lc = lc->next) {
-		if (lc->domain.kind == kind &&
-		    (!match_uid || lc->domain.uid == uid))
-			n++;
-	}
-	return (n);
-}
-
-/* Exercise a retired wire request without keeping a public minting API. */
-static int
-retired_mint_request(int route, uint32_t domain, uid_t uid, int *out)
-{
-	struct svc_mint_domain_req request = {
-	    .op = SVC_OP_MINT_DOMAIN, .domain = domain, .uid = uid };
-	struct svc_reply response;
-	struct service_session *session;
-	struct service_message message = {
-	    .size = sizeof(message), .data = &request, .length = sizeof(request) };
-	struct service_reply reply = { .size = sizeof(reply), .data = &response,
-	    .capacity = sizeof(response), .fds = out, .nfds = 1 };
-	struct service_call_options options = SERVICE_CALL_OPTIONS_INITIALIZER;
-	int fd, result, saved;
-
-	*out = -1;
-	fd = fcntl(route, F_DUPFD_CLOEXEC, 0);
-	if (fd == -1)
-		return (-1);
-	if (service_session_create(fd, &session) == -1) {
-		saved = errno;
-		close(fd);
-		errno = saved;
-		return (-1);
-	}
-	options.timeout_ms = 2000;
-	result = service_session_call(session, &message, &reply, &options);
-	saved = errno;
-	service_session_close(session);
-	if (result == -1)
-		return (errno = saved, -1);
-	if (reply.length != sizeof(response))
-		return (errno = EBADMSG, -1);
-	return (response.status == 0 ? 0 : (errno = response.status, -1));
-}
-
-ATF_TC(direct_mint_over_ambient_retired);
-ATF_TC_HEAD(direct_mint_over_ambient_retired, tc)
-{
-
-	atf_tc_set_md_var(tc, "descr",
-	    "direct SVC_OP_MINT_DOMAIN over the ambient lookup channel is RETIRED "
-	    "software attributes replace login grants; "
-	    "so switchboard refuses the direct mint with EPERM");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(direct_mint_over_ambient_retired, tc)
-{
-	struct pump_ctx ctx;
-	pthread_t pump;
-	int minted_fd, sysfd, userfd, kq;
-
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	switchboard_kq = kq;
-
-	/* The ambient SYSTEM channel a login/su holds (the getty carry). */
-	minted_fd = -1;
-	if (domain_mint_system_channel(&minted_fd, kq) == -1) {
-		if (errno == ENODEV)
-			atf_tc_skip("mac_capability channel device unavailable");
-		atf_tc_fail("domain_mint_system_channel: %s", strerror(errno));
-	}
-
-	ctx.kq = kq;
-	ctx.stop = 0;
-	ATF_REQUIRE_EQ(0, pthread_create(&pump, NULL, domain_pump_thread, &ctx));
-
-	/* No discovery route can mint user authority, regardless of its scope. */
-
-	sysfd = -1;
-	ATF_CHECK(retired_mint_request(minted_fd, SVC_MINT_DOMAIN_SYSTEM, 0,
-	    &sysfd) != 0);
-	ATF_CHECK(sysfd < 0);
-
-	userfd = -1;
-	ATF_CHECK(retired_mint_request(minted_fd, SVC_MINT_DOMAIN_USER, 7777,
-	    &userfd) != 0);
-	ATF_CHECK(userfd < 0);
-
-	ctx.stop = 1;
-	(void)pthread_join(pump, NULL);
-
-	/* Nothing was minted: no USER {7777} channel, and no second SYSTEM one. */
-	ATF_CHECK(count_domain_entries(SVC_DOMAIN_USER, 7777, true) == 0);
-
-	if (sysfd >= 0)
-		close(sysfd);
-	if (userfd >= 0)
-		close(userfd);
-	domain_channel_teardown();
-	close(minted_fd);
-	close(kq);
-}
-
-ATF_TC(user_channel_mints_neither);
-ATF_TC_HEAD(user_channel_mints_neither, tc)
-{
-
-	atf_tc_set_md_var(tc, "descr",
-	    "the adversarial escalation guard: a USER lookup channel may mint "
-	    "NEITHER a SYSTEM nor a USER channel — both are refused with EPERM");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(user_channel_mints_neither, tc)
-{
-	struct pump_ctx ctx;
-	pthread_t pump;
-	int minted_fd, out, kq;
-
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	switchboard_kq = kq;
-
-	/* An already-narrowed USER session channel. */
-	minted_fd = -1;
-	if (domain_mint_user_channel(1001, &minted_fd, kq) == -1) {
-		if (errno == ENODEV)
-			atf_tc_skip("mac_capability channel device unavailable");
-		atf_tc_fail("domain_mint_user_channel: %s", strerror(errno));
-	}
-
-	ctx.kq = kq;
-	ctx.stop = 0;
-	ATF_REQUIRE_EQ(0, pthread_create(&pump, NULL, domain_pump_thread, &ctx));
-
-	/*
-	 * Domains only ever narrow: a USER channel cannot mint at all.  A request
-	 * for a USER channel is refused, and — the privilege
-	 * boundary — a request for a SYSTEM channel is refused too (a user session
-	 * can never widen its scope).  Both return EPERM.
-	 */
-	out = -1;
-	ATF_CHECK_EQ(-1, retired_mint_request(minted_fd,
-	    SVC_MINT_DOMAIN_USER, 1001, &out));
-	ATF_CHECK_EQ(EPERM, errno);
-	ATF_CHECK_EQ(-1, out);
-
-	out = -1;
-	ATF_CHECK_EQ(-1, retired_mint_request(minted_fd,
-	    SVC_MINT_DOMAIN_SYSTEM, 0, &out));
-	ATF_CHECK_EQ(EPERM, errno);
-	ATF_CHECK_EQ(-1, out);
-
-	/* No channel escaped: only the original USER channel is registered. */
-	ctx.stop = 1;
-	(void)pthread_join(pump, NULL);
-	ATF_CHECK_EQ(0, count_domain_entries(SVC_DOMAIN_SYSTEM, 0, false));
-	ATF_CHECK_EQ(1, count_domain_entries(SVC_DOMAIN_USER, 1001, true));
-
-	domain_channel_teardown();
-	close(minted_fd);
-	close(kq);
-}
-
-/* ------------------------------------------------------------------ */
-/* P2: private per-process lookup channel (SVC_OP_REGISTER_LOOKUP).    */
-/* ------------------------------------------------------------------ */
-
-/*
- * Reply handler for the test's one-way registration sends.  The test never
- * dispatches the shared channel's inbound side, so it exists only to satisfy
- * channel_send_request()'s non-NULL contract.
- */
-static void
-reg_reply_ignore(struct channel_request *request,
-    struct channel_message *message, int error, void *context)
-{
-
-	(void)error;
-	(void)context;
-	if (message != NULL)
-		channel_message_free(message);
-	channel_request_release(request);
-}
-
-/*
- * Raw one-way SVC_OP_REGISTER_LOOKUP send over a shared lookup channel, so a
- * test can drive the switchboard-side adopt handler directly with an arbitrary
- * (including malformed) descriptor set and assert whether it adopts.  Returns 0
- * once the message is flushed.
- */
-static int
-register_send_raw(int shared_fd, int *fds, size_t nfds)
-{
-	struct svc_register_lookup_req reqmsg;
-	struct channel_options options =
-	    CHANNEL_OPTIONS_INITIALIZER(CHANNEL_ROLE_CLIENT);
-	struct channel_outgoing out;
-	struct channel *channel;
-	struct channel_request *request;
-	int dupfd, tries;
-
-	dupfd = fcntl(shared_fd, F_DUPFD_CLOEXEC, 0);
-	if (dupfd == -1)
-		return (-1);
-	if (channel_create(dupfd, &options, &channel) == -1) {
-		(void)close(dupfd);
-		return (-1);
-	}
-	memset(&reqmsg, 0, sizeof(reqmsg));
-	reqmsg.op = SVC_OP_REGISTER_LOOKUP;
-	memset(&out, 0, sizeof(out));
-	out.size = sizeof(out);
-	out.data = &reqmsg;
-	out.length = sizeof(reqmsg);
-	out.fds = fds;
-	out.nfds = nfds;
-	request = NULL;
-	if (channel_send_request(channel, &out, reg_reply_ignore, NULL,
-	    &request) == -1) {
-		channel_destroy(channel);
-		return (-1);
-	}
-	for (tries = 0; channel_wants_write(channel) == 1 && tries < 50;
-	    tries++) {
-		if (channel_wait(channel, 1, 100) < 0)
-			break;
-		if (channel_flush(channel) == -1)
-			break;
-	}
-	channel_destroy(channel);
-	return (0);
-}
-
 /* Skip cleanly if the ungated channel-create syscall (P1) is not loaded. */
 static void
 require_channel_create_syscall(const atf_tc_t *tc)
@@ -1174,414 +521,1028 @@ require_channel_create_syscall(const atf_tc_t *tc)
 	(void)close(probe[1]);
 }
 
-/*
- * The end-to-end positive path: a process registers its OWN private lookup
- * channel over the inherited SYSTEM channel, gets a DISTINCT fd back, and its
- * lookups resolve on that private channel with the same SYSTEM scope.  Drives
- * the real client (service_ambient_lookup_channel / service_connect_ambient)
- * against the real switchboard adopt handler.
- */
-ATF_TC(register_private_route_no_authority);
-ATF_TC_HEAD(register_private_route_no_authority, tc)
-{
-
-	atf_tc_set_md_var(tc, "descr",
-	    "a process registers a private SYSTEM lookup channel, receives a "
-	    "DISTINCT endpoint; public lookups work without granting system authority");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(register_private_route_no_authority, tc)
-{
-	struct svc_runtime provider, public_provider;
-	struct pump_ctx ctx;
-	pthread_t pump;
-	int minted_fd, kq, before, priv, sfd;
-
-	require_channel_create_syscall(tc);
-
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	switchboard_kq = kq;
-
-	minted_fd = -1;
-	if (domain_mint_system_channel(&minted_fd, kq) == -1) {
-		if (errno == ENODEV)
-			atf_tc_skip("mac_capability channel device unavailable");
-		atf_tc_fail("domain_mint_system_channel: %s", strerror(errno));
-	}
-	provider_register(&provider, SYSTEM_ONLY_NAME);
-	provider_register(&public_provider, ALLOW_LOG_NAME);
-	before = count_domain_entries(SVC_DOMAIN_SYSTEM, 0, false);
-
-	ctx.kq = kq;
-	ctx.stop = 0;
-	ATF_REQUIRE_EQ(0, pthread_create(&pump, NULL, domain_pump_thread, &ctx));
-
-	/* Install the inherited channel in the kernel process context. */
-	require_process_context();
-	ATF_REQUIRE_EQ(0, service_install_ambient_lookup(minted_fd));
-
-	/* Each owned lookup handle registers a private reply channel. */
-	priv = service_ambient_lookup_channel();
-	ATF_REQUIRE_MSG(priv >= 0, "expected an ambient channel");
-	ATF_CHECK_MSG(priv != minted_fd,
-	    "the effective lookup fd must be the DISTINCT private endpoint, "
-	    "not the inherited shared fd");
-
-	/* A private route cannot turn anonymous UID 0 into system authority. */
-	sfd = -1;
-	ATF_CHECK_EQ(-1, service_connect_ambient(SYSTEM_ONLY_NAME, &sfd));
-	ATF_CHECK_EQ(ENOENT, errno);
-	ATF_CHECK_EQ(-1, sfd);
-	/* Public endpoints still work through the same inherited route. */
-	ATF_CHECK_EQ(0, service_connect_ambient(ALLOW_LOG_NAME, &sfd));
-	ATF_CHECK(sfd >= 0);
-	if (sfd >= 0)
-		(void)close(sfd);
-
-	ctx.stop = 1;
-	(void)pthread_join(pump, NULL);
-
-	/* Exactly one private SYSTEM channel was adopted (in addition to the
-	 * shared one). */
-	/* The RPC's separate temporary endpoint may still await EOF dispatch. */
-	ATF_CHECK(count_domain_entries(SVC_DOMAIN_SYSTEM, 0, false) >= before + 1);
-	ATF_CHECK(count_domain_entries(SVC_DOMAIN_SYSTEM, 0, false) <= before + 2);
-	(void)close(priv);
-	ATF_REQUIRE_EQ(0, service_clear_ambient_lookup());
-
-	naming_remove_owner(&provider);
-	naming_remove_owner(&public_provider);
-	domain_channel_teardown();
-	(void)close(minted_fd);
-	(void)close(kq);
-}
+/* ------------------------------------------------------------------ */
+/* Lines and route listeners (channel-ipc-promotion.md 5.6.2, S4b).    */
+/* ------------------------------------------------------------------ */
 
 /*
- * Adoption never widens scope: registering over a USER channel yields a private
- * USER channel that STILL hides a system-only name (ENOENT), the exact opposite
- * of the SYSTEM case above.  This is the security invariant end-to-end.
+ * The test plays SwitchBoard's event loop on its own kqueue: every line and
+ * listener domain.c registers carries its udata tag, and the test's own
+ * events (a client end, a pipe from a child) carry none.
+ *
+ * In-process cases (the client is a chan_pair(2) peer in this process) need
+ * no wait at all: everything that can happen is triggered by this thread,
+ * so domain_pump_idle() handles events until none is pending and the case
+ * then checks the client end with non-blocking calls.
+ *
+ * Cases with client processes wait on events only: a child's report on a
+ * pipe, end of file on that pipe, or a child's exit (procdesc).  A child
+ * blocked in chan_call(2) waits for the answer the test's loop sends; were a
+ * regression to drop that answer without closing the line, nothing could
+ * end the wait and ATF's timeout is the backstop (no finite event exists).
  */
-ATF_TC(register_private_user_channel_hides);
-ATF_TC_HEAD(register_private_user_channel_hides, tc)
+#define	UNREGISTERED_NAME	"org.5bsd.test.Unregistered"
+
+static void
+domain_budget_init(void)
 {
 
-	atf_tc_set_md_var(tc, "descr",
-	    "a private channel registered over a USER channel keeps USER scope: "
-	    "a system-only name stays hidden (ENOENT), never widened to SYSTEM");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(register_private_user_channel_hides, tc)
-{
-	struct svc_runtime provider;
-	struct pump_ctx ctx;
-	pthread_t pump;
-	int minted_fd, kq, before, priv, sfd;
-
-	require_channel_create_syscall(tc);
-
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	switchboard_kq = kq;
-
-	minted_fd = -1;
-	if (domain_mint_user_channel(4321, &minted_fd, kq) == -1) {
-		if (errno == ENODEV)
-			atf_tc_skip("mac_capability channel device unavailable");
-		atf_tc_fail("domain_mint_user_channel: %s", strerror(errno));
-	}
-	provider_register(&provider, SYSTEM_ONLY_NAME);
-	before = count_domain_entries(SVC_DOMAIN_USER, 4321, true);
-
-	ctx.kq = kq;
-	ctx.stop = 0;
-	ATF_REQUIRE_EQ(0, pthread_create(&pump, NULL, domain_pump_thread, &ctx));
-
-	require_process_context();
-	ATF_REQUIRE_EQ(0, service_install_ambient_lookup(minted_fd));
-
-	priv = service_ambient_lookup_channel();
-	ATF_REQUIRE_MSG(priv >= 0, "expected an ambient channel");
-	ATF_CHECK_MSG(priv != minted_fd,
-	    "the effective lookup fd must be the DISTINCT private endpoint");
-
-	/* The system-only name is invisible to the USER-scoped private channel. */
-	sfd = -1;
-	ATF_CHECK_EQ(-1, service_connect_ambient(SYSTEM_ONLY_NAME, &sfd));
-	ATF_CHECK_EQ(ENOENT, errno);
-	ATF_CHECK_EQ(-1, sfd);
-
-	ctx.stop = 1;
-	(void)pthread_join(pump, NULL);
-
-	/* The adopted private channel is tagged {USER, 4321}, not widened. */
-	/* The RPC's separate temporary endpoint may still await EOF dispatch. */
-	ATF_CHECK(count_domain_entries(SVC_DOMAIN_USER, 4321, true) >= before + 1);
-	ATF_CHECK(count_domain_entries(SVC_DOMAIN_USER, 4321, true) <= before + 2);
-	(void)close(priv);
-	ATF_REQUIRE_EQ(0, service_clear_ambient_lookup());
-	ATF_CHECK_EQ(0, count_domain_entries(SVC_DOMAIN_SYSTEM, 0, false));
-
-	naming_remove_owner(&provider);
-	domain_channel_teardown();
-	(void)close(minted_fd);
-	(void)close(kq);
+	ATF_REQUIRE_MSG(switchboard_fd_budget_init() == 0,
+	    "switchboard_fd_budget_init: %s", strerror(errno));
 }
 
-/*
- * The adopt handler rejects a non-channel descriptor: a REGISTER_LOOKUP whose
- * attached fd is a pipe (GETINFO fails) adopts NOTHING.  Drives the real
- * handler over a raw send.
- */
-ATF_TC(register_non_channel_fd_rejected);
-ATF_TC_HEAD(register_non_channel_fd_rejected, tc)
-{
-
-	atf_tc_set_md_var(tc, "descr",
-	    "a REGISTER_LOOKUP carrying a non-channel fd (a pipe) is rejected: "
-	    "no private channel is adopted");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(register_non_channel_fd_rejected, tc)
-{
-	struct pump_ctx ctx;
-	pthread_t pump;
-	int minted_fd, kq, before, p[2];
-
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	switchboard_kq = kq;
-
-	minted_fd = -1;
-	if (domain_mint_system_channel(&minted_fd, kq) == -1) {
-		if (errno == ENODEV)
-			atf_tc_skip("mac_capability channel device unavailable");
-		atf_tc_fail("domain_mint_system_channel: %s", strerror(errno));
-	}
-	before = count_domain_entries(SVC_DOMAIN_SYSTEM, 0, false);
-
-	ctx.kq = kq;
-	ctx.stop = 0;
-	ATF_REQUIRE_EQ(0, pthread_create(&pump, NULL, domain_pump_thread, &ctx));
-
-	ATF_REQUIRE_EQ(0, pipe(p));
-	ATF_REQUIRE_EQ(0, register_send_raw(minted_fd, &p[0], 1));
-	usleep(400000);			/* let the handler dispatch + reject */
-
-	ctx.stop = 1;
-	(void)pthread_join(pump, NULL);
-	ATF_CHECK_EQ_MSG(before,
-	    count_domain_entries(SVC_DOMAIN_SYSTEM, 0, false),
-	    "a non-channel fd must not be adopted as a lookup channel");
-
-	(void)close(p[0]);
-	(void)close(p[1]);
-	domain_channel_teardown();
-	(void)close(minted_fd);
-	(void)close(kq);
-}
-
-/*
- * The adopt handler rejects a REGISTER_LOOKUP that over-attaches descriptors:
- * even when both are genuine channels, an nfds != 1 request adopts NOTHING (the
- * count is the discriminator, so a client cannot smuggle extra endpoints).
- */
-ATF_TC(register_multi_fd_rejected);
-ATF_TC_HEAD(register_multi_fd_rejected, tc)
-{
-
-	atf_tc_set_md_var(tc, "descr",
-	    "a REGISTER_LOOKUP carrying more than one descriptor is rejected: "
-	    "no private channel is adopted");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(register_multi_fd_rejected, tc)
-{
-	struct pump_ctx ctx;
-	pthread_t pump;
-	int minted_fd, kq, before, two[2];
-
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	switchboard_kq = kq;
-
-	minted_fd = -1;
-	if (domain_mint_system_channel(&minted_fd, kq) == -1) {
-		if (errno == ENODEV)
-			atf_tc_skip("mac_capability channel device unavailable");
-		atf_tc_fail("domain_mint_system_channel: %s", strerror(errno));
-	}
-	before = count_domain_entries(SVC_DOMAIN_SYSTEM, 0, false);
-
-	ctx.kq = kq;
-	ctx.stop = 0;
-	ATF_REQUIRE_EQ(0, pthread_create(&pump, NULL, domain_pump_thread, &ctx));
-
-	/* Two genuine channels (dups of the shared endpoint): rejected on count. */
-	two[0] = fcntl(minted_fd, F_DUPFD_CLOEXEC, 0);
-	two[1] = fcntl(minted_fd, F_DUPFD_CLOEXEC, 0);
-	ATF_REQUIRE(two[0] >= 0 && two[1] >= 0);
-	ATF_REQUIRE_EQ(0, register_send_raw(minted_fd, two, 2));
-	usleep(400000);
-
-	ctx.stop = 1;
-	(void)pthread_join(pump, NULL);
-	ATF_CHECK_EQ_MSG(before,
-	    count_domain_entries(SVC_DOMAIN_SYSTEM, 0, false),
-	    "a multi-fd register request must not be adopted");
-
-	(void)close(two[0]);
-	(void)close(two[1]);
-	domain_channel_teardown();
-	(void)close(minted_fd);
-	(void)close(kq);
-}
-
-ATF_TC(unit_context_generation);
-ATF_TC_HEAD(unit_context_generation, tc)
-{
-	atf_tc_set_md_var(tc, "descr",
-	    "Unit discovery clones retain manifest scope and exact launch identity across runtime movement");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(unit_context_generation, tc)
-{
-	struct svc_runtime original, moved;
-	struct svc_lookup_channel *lc;
-	struct svc_runtime *unit;
-	struct pump_ctx ctx;
-	pthread_t pump;
-	int unit_fd, other_fd, private_fd, kq, count, error;
-
-	require_channel_create_syscall(tc);
-	memset(&original, 0, sizeof(original));
-	strlcpy(original.manifest.label, "test.Context/worker",
-	    sizeof(original.manifest.label));
-	original.launch_id = 42;
-	original.domain.kind = SVC_DOMAIN_SYSTEM;
-	original.domain.anoint.n = 1;
-	strlcpy(original.domain.anoint.names[0], "test.grant",
-	    sizeof(original.domain.anoint.names[0]));
-	unit = &original;
-	sd.services = &unit;
-	sd.nservices = 1;
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	switchboard_kq = kq;
-	ATF_REQUIRE_EQ(0, domain_mint_unit_channel(&original, 976, &unit_fd, kq));
-	ATF_REQUIRE_EQ(0, domain_mint_user_channel(1002, &other_fd, kq));
-	require_process_context();
-	ATF_REQUIRE_EQ(0, service_install_ambient_lookup(unit_fd));
-	ctx.kq = kq;
-	ctx.stop = 0;
-	ATF_REQUIRE_EQ(0, pthread_create(&pump, NULL, domain_pump_thread, &ctx));
-	private_fd = service_ambient_lookup_fd();
-	ATF_REQUIRE(private_fd >= 0);
-	ctx.stop = 1;
-	(void)pthread_join(pump, NULL);
-
-	moved = original;
-	unit = &moved;
-	moved.domain.anoint.all = true;
-	count = 0;
-	for (lc = lookup_channels; lc != NULL; lc = lc->next) {
-		count++;
-		ATF_CHECK(lookup_channel_is_live(lc));
-		ATF_CHECK_EQ(-1, naming_lookup_self_control(SWITCHBOARD_CONTROL_NAME,
-		    &moved, &lc->domain, NULL, false, &error));
-		ATF_CHECK_EQ(EACCES, error);
-		moved.launch_id++;
-		ATF_CHECK(lookup_channel_is_live(lc));
-		moved.launch_id--;
-	}
-	ATF_CHECK_EQ(3, count);
-	/* Stopping/replacing a unit revokes authority, not inherited routes. */
-	domain_unit_channels_close(&moved);
-	count = 0;
-	for (lc = lookup_channels; lc != NULL; lc = lc->next) {
-		ATF_CHECK(lookup_channel_is_live(lc));
-		count++;
-	}
-	ATF_CHECK_EQ(3, count);
-	close(private_fd);
-	close(unit_fd);
-	close(other_fd);
-	ATF_REQUIRE_EQ(0, service_clear_ambient_lookup());
-	domain_channel_teardown();
-	close(kq);
-	sd.services = NULL;
-	sd.nservices = 0;
-}
-
-/* Registered (private) lookup channels switchboard still holds. */
 static int
-count_registered_channels(void)
+domain_kq(void)
 {
-	struct svc_lookup_channel *lc;
+	int kq;
+
+	kq = kqueue();
+	ATF_REQUIRE(kq >= 0);
+	switchboard_kq = kq;
+	return (kq);
+}
+
+/* Hand one event to domain.c as switchboard_dispatch_event() does. */
+static void
+domain_handle(struct kevent *ev, int kq)
+{
+
+	ATF_REQUIRE_MSG(domain_channel_owns_event(ev),
+	    "an untagged event (ident %ju filter %d) reached domain.c",
+	    (uintmax_t)ev->ident, ev->filter);
+	domain_channel_event(ev, kq);
+	domain_reap_failed();
+}
+
+/* In-process: handle every pending event until none is left. */
+static void
+domain_pump_idle(int kq)
+{
+	const struct timespec now = { 0, 0 };
+	struct kevent ev;
 	int n;
 
-	n = 0;
-	for (lc = lookup_channels; lc != NULL; lc = lc->next)
-		if (lc->registered)
-			n++;
-	return (n);
+	for (;;) {
+		n = kevent(kq, NULL, 0, &ev, 1, &now);
+		if (n == -1 && errno == EINTR)
+			continue;
+		ATF_REQUIRE_MSG(n >= 0, "kevent: %s", strerror(errno));
+		if (n == 0)
+			return;
+		domain_handle(&ev, kq);
+	}
 }
 
 /*
- * A client waits for its lookup's answer with no timeout, so switchboard must
- * never lose one (lookup_channel_answer()).  These cases drive a registered
- * (private) lookup channel by hand: the client end sends a raw SVC_OP_LOOKUP,
- * the test dispatches switchboard's end once, then runs domain_reap_failed()
- * as the event loop does, and the client waits for what comes back.
+ * With client processes: handle domain.c's events until an event of the
+ * test's own arrives, and return it.
  */
-static struct svc_lookup_channel *
-answer_case_adopt(int kq, int *clientp)
+static void
+domain_pump_until_own(int kq, struct kevent *own)
+{
+	int n;
+
+	for (;;) {
+		n = kevent(kq, NULL, 0, own, 1, NULL);
+		if (n == -1 && errno == EINTR)
+			continue;
+		ATF_REQUIRE_MSG(n == 1, "kevent: %s", strerror(errno));
+		if (!domain_channel_owns_event(own))
+			return;
+		domain_channel_event(own, kq);
+		domain_reap_failed();
+	}
+}
+
+static void
+own_watch(int kq, int fd, short filter, u_int fflags)
+{
+	struct kevent change;
+
+	EV_SET(&change, fd, filter, EV_ADD, fflags, 0, NULL);
+	ATF_REQUIRE_MSG(kevent(kq, &change, 1, NULL, 0, NULL) == 0,
+	    "kevent add %d: %s", fd, strerror(errno));
+}
+
+static unsigned
+domain_lines(void)
+{
+	struct domain_stats st;
+
+	domain_get_stats(&st);
+	return (st.lines);
+}
+
+static bool
+line_listed(const struct svc_lookup_channel *want)
 {
 	struct svc_lookup_channel *lc;
+
+	LIST_FOREACH(lc, &lookup_channels, link)
+		if (lc == want)
+			return (true);
+	return (false);
+}
+
+/* A line of scope (kind, uid) on a chan_pair(2) end; *clientp the peer. */
+static struct svc_lookup_channel *
+line_pair(int kq, enum svc_domain_kind kind, uid_t uid, int *clientp)
+{
+	struct svc_lookup_channel *lc;
+	struct svc_domain domain;
 	int pair[2];
 
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(pair));
-	lc = lookup_channel_adopt(pair[1], SVC_DOMAIN_SYSTEM, 0, NULL, kq);
-	ATF_REQUIRE(lc != NULL);
-	lc->registered = true;
+	ATF_REQUIRE_MSG(chan_pair(pair, CHAN_CLOEXEC | CHAN_CLOFORK, -1) == 0,
+	    "chan_pair: %s", strerror(errno));
+	/* The client end: non-blocking, so a missing answer is EAGAIN. */
+	ATF_REQUIRE(fcntl(pair[0], F_SETFL, O_NONBLOCK) == 0);
+	memset(&domain, 0, sizeof(domain));
+	domain.kind = kind;
+	domain.uid = uid;
+	lc = domain_line_adopt(pair[1], &domain, kq);
+	ATF_REQUIRE_MSG(lc != NULL, "domain_line_adopt: %s", strerror(errno));
 	*clientp = pair[0];
 	return (lc);
 }
 
-static void
-answer_case_lookup(int client, const char *name)
+/* Send a request on an in-process client end (an asynchronous call). */
+static uint64_t
+client_request(int client, const void *data, size_t len)
 {
-	struct mac_capability_sendmsg_args send;
+	struct chan_msg m;
+
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(void *, data);
+	m.cm_len = len;
+	ATF_REQUIRE_MSG(chan_send(client, &m, CHAN_ASYNC_CALL, NULL) == 0,
+	    "request send: %s", strerror(errno));
+	return (m.cm_token);
+}
+
+/*
+ * The reply to `token` on an in-process client end, after the test's loop
+ * went idle: 0 and *status, or the receive's errno (EAGAIN: no answer).
+ */
+static int
+client_reply(int client, uint64_t token, int32_t *status, int *fdp)
+{
+	struct svc_reply reply;
+	struct chan_msg m;
+	int fd;
+
+	fd = -1;
+	memset(&m, 0, sizeof(m));
+	memset(&reply, 0, sizeof(reply));
+	m.cm_data = &reply;
+	m.cm_len = sizeof(reply);
+	m.cm_fds = &fd;
+	m.cm_nfds = 1;
+	if (chan_recv(client, &m, 0, NULL) == -1)
+		return (errno);
+	ATF_REQUIRE_MSG((m.cm_flags & CHAN_RF_REPLY) != 0 &&
+	    m.cm_token == token, "not the reply: flags %#x token %ju",
+	    m.cm_flags, (uintmax_t)m.cm_token);
+	ATF_REQUIRE_EQ_MSG(sizeof(reply), m.cm_len, "reply of %zu bytes",
+	    m.cm_len);
+	*status = reply.status;
+	if (fdp != NULL)
+		*fdp = m.cm_nfds == 1 ? fd : -1;
+	else if (m.cm_nfds == 1)
+		(void)close(fd);
+	return (0);
+}
+
+/* One in-process exchange: send, run the loop to idle, read the answer. */
+static int
+client_call(int kq, int client, const void *data, size_t len,
+    int32_t *status)
+{
+	uint64_t token;
+
+	token = client_request(client, data, len);
+	domain_pump_idle(kq);
+	return (client_reply(client, token, status, NULL));
+}
+
+static int
+client_lookup(int kq, int client, const char *name, int32_t *status)
+{
 	struct svc_lookup_req req;
 
 	memset(&req, 0, sizeof(req));
 	req.op = SVC_OP_LOOKUP;
 	strlcpy(req.name, name, sizeof(req.name));
-	memset(&send, 0, sizeof(send));
-	send.payload = &req;
-	send.payload_len = sizeof(req);
-	send.reply_token = 1;
-	ATF_REQUIRE_EQ(0, ioctl(client, MAC_CAPABILITY_SENDMSG, &send));
+	return (client_call(kq, client, &req, sizeof(req), status));
 }
 
-/* The client's wait: one reply, or -1 with errno. */
+/*
+ * A lookup on a line descriptor from a client process (blocking
+ * chan_call(2)): 0 and *status, or the call's errno.
+ */
 static int
-answer_case_wait(int client, struct svc_reply *reply, int *fdp)
+line_lookup(int fd, const char *name, int32_t *status)
 {
-	struct mac_capability_recvmsg_args recv;
+	struct svc_lookup_req req;
+	struct svc_reply reply;
+	struct chan_msg rq, rp;
+	int rfd;
 
-	memset(&recv, 0, sizeof(recv));
-	recv.payload = reply;
-	recv.payload_len = sizeof(*reply);
-	recv.fds = fdp;
-	recv.nfds = 1;
-	recv.flags = MAC_CAPABILITY_RECV_F_WAIT;
-	recv._reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
-	if (ioctl(client, MAC_CAPABILITY_RECVMSG, &recv) == -1)
-		return (-1);
-	return ((int)recv.nfds);
+	memset(&req, 0, sizeof(req));
+	req.op = SVC_OP_LOOKUP;
+	strlcpy(req.name, name, sizeof(req.name));
+	memset(&rq, 0, sizeof(rq));
+	rq.cm_data = &req;
+	rq.cm_len = sizeof(req);
+	memset(&rp, 0, sizeof(rp));
+	memset(&reply, 0, sizeof(reply));
+	rfd = -1;
+	rp.cm_data = &reply;
+	rp.cm_len = sizeof(reply);
+	rp.cm_fds = &rfd;
+	rp.cm_nfds = 1;
+	if (chan_call(fd, &rq, &rp, 0, NULL) == -1)
+		return (errno);
+	if (rp.cm_nfds == 1 && rfd >= 0)
+		(void)close(rfd);
+	if (rp.cm_len != sizeof(reply))
+		return (EBADMSG);
+	*status = reply.status;
+	return (0);
 }
 
+/* A test unit whose route domain_unit_route() makes. */
+static void
+test_unit(struct svc_runtime *svc, const char *label, enum svc_domain_kind kind)
+{
+
+	memset(svc, 0, sizeof(*svc));
+	strlcpy(svc->manifest.label, label, sizeof(svc->manifest.label));
+	svc->owner_uid = (uid_t)-1;
+	svc->domain.kind = kind;
+}
+
+/*
+ * What a client process reports on the test's pipe: one record (smaller
+ * than PIPE_BUF, so writes by several children never interleave).
+ */
+#define	REP_CONNECTED	'C'	/* GET returned its line */
+#define	REP_ANSWERED	'A'	/* the lookup was answered */
+struct client_report {
+	pid_t		pid;
+	int		kind;
+	int		get_error;	/* GET: 0 or errno */
+	int		call_error;	/* chan_call: 0 or errno */
+	int32_t		status;		/* the answer's status */
+	uint64_t	end;		/* the client end's id (CHAN_CTL_INFO) */
+};
+
+static void
+report(int fd, const struct client_report *r)
+{
+
+	if (write(fd, r, sizeof(*r)) != (ssize_t)sizeof(*r))
+		_exit(70);
+}
+
+/*
+ * A client process's work: install `connector` as its route (unless -1:
+ * keep the inherited one), take its line, report it, look up
+ * UNREGISTERED_NAME and report the answer.  With wait_release it then reads
+ * `release`: each byte asks for one more lookup on the same line, reported
+ * the same way, and end of file (the test closed it, or exited) ends it.
+ */
+static void
+client_work(int connector, int out, int release, bool wait_release)
+{
+	struct client_report r;
+	struct chan_info ci;
+	ssize_t n;
+	char byte;
+	int fd;
+
+	memset(&r, 0, sizeof(r));
+	r.pid = getpid();
+	if (connector >= 0 && service_install_ambient_lookup(connector) == -1)
+		_exit(71);
+	fd = service_ambient_lookup_fd();
+	r.get_error = fd == -1 ? errno : 0;
+	if (fd >= 0 && chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0)
+		r.end = ci.ci_end;
+	r.kind = REP_CONNECTED;
+	report(out, &r);
+	for (;;) {
+		r.call_error = fd >= 0 ?
+		    line_lookup(fd, UNREGISTERED_NAME, &r.status) : EBADF;
+		r.kind = REP_ANSWERED;
+		report(out, &r);
+		if (!wait_release)
+			return;
+		while ((n = read(release, &byte, 1)) == -1 && errno == EINTR)
+			;
+		if (n != 1)
+			return;
+	}
+}
+
+static void __dead2
+client_main(int connector, int out, int release, bool wait_release)
+{
+
+	client_work(connector, out, release, wait_release);
+	_exit(0);
+}
+
+/* Read one report from the test's pipe; fails at end of file. */
+static void
+read_report(int fd, struct client_report *r)
+{
+	ssize_t n;
+
+	n = read(fd, r, sizeof(*r));
+	ATF_REQUIRE_MSG(n == (ssize_t)sizeof(*r), "a client exited without "
+	    "its report (read %zd: %s)", n, n == -1 ? strerror(errno) : "eof");
+}
+
+/*
+ * Run the loop until `want` answered reports have arrived; connected
+ * reports are counted in *connectedp when not NULL.  Answered reports are
+ * stored in order.
+ */
+static void
+pump_reports(int kq, int out, struct client_report *answered, int want,
+    int *connectedp)
+{
+	struct client_report r;
+	struct kevent own;
+	int got;
+
+	got = 0;
+	while (got < want) {
+		domain_pump_until_own(kq, &own);
+		ATF_REQUIRE_MSG((int)own.ident == out && own.filter ==
+		    EVFILT_READ, "unexpected event ident %ju filter %d",
+		    (uintmax_t)own.ident, own.filter);
+		read_report(out, &r);
+		if (r.kind == REP_CONNECTED) {
+			if (connectedp != NULL)
+				(*connectedp)++;
+			continue;
+		}
+		answered[got++] = r;
+	}
+}
+
+static void
+check_answered(const struct client_report *r)
+{
+
+	ATF_CHECK_EQ_MSG(0, r->get_error, "pid %d: GET: %s", (int)r->pid,
+	    strerror(r->get_error));
+	ATF_CHECK_EQ_MSG(0, r->call_error, "pid %d: lookup call: %s",
+	    (int)r->pid, strerror(r->call_error));
+	ATF_CHECK_EQ_MSG(ENOENT, r->status, "pid %d: answer status %d",
+	    (int)r->pid, (int)r->status);
+}
+
+/* The line whose peer is the client end `end`, or NULL. */
+static struct svc_lookup_channel *
+line_of_client(uint64_t end, struct chan_info *cip)
+{
+	struct svc_lookup_channel *lc;
+
+	LIST_FOREACH(lc, &lookup_channels, link) {
+		if (chan_ctl(lc->fd, CHAN_CTL_INFO, cip) == 0 &&
+		    cip->ci_peer_end == end)
+			return (lc);
+	}
+	return (NULL);
+}
+
+/*
+ * P0.6 of the channel promotion (channel-ipc-promotion.md S0; marker removed
+ * in S4b): a parent and the child it forks each get their own line to
+ * SwitchBoard.  The route is a unit route SwitchBoard's own code makes
+ * (domain_unit_route()); a client process installs its connector (SET),
+ * forks, and both take their line (GET) and look a name up.  Both are
+ * answered, the two lines are different SwitchBoard-side lines, and each
+ * line's peer is the process that connected it (ci_peer).  On dev the slot
+ * held one shared route, so both lookups arrived on one descriptor.
+ */
+ATF_TC(lookup_lines_per_process);
+ATF_TC_HEAD(lookup_lines_per_process, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "P0.6: a parent's and its forked "
+	    "child's lookups arrive on different SwitchBoard-side lines");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(lookup_lines_per_process, tc)
+{
+	struct client_report rep[2];
+	struct svc_lookup_channel *lc[2];
+	struct svc_runtime unit;
+	struct chan_info ci;
+	int connector, kq, out[2], release[2], status, i;
+	pid_t parent, child;
+
+	require_process_context();
+	kq = domain_kq();
+	domain_budget_init();
+	test_unit(&unit, "test.Lines/unit", SVC_DOMAIN_SYSTEM);
+	ATF_REQUIRE_MSG(domain_unit_route(&unit, 0, &connector, kq) == 0,
+	    "domain_unit_route: %s", strerror(errno));
+	ATF_REQUIRE(pipe2(out, O_CLOEXEC) == 0);
+	ATF_REQUIRE(pipe2(release, O_CLOEXEC) == 0);
+	own_watch(kq, out[0], EVFILT_READ, 0);
+
+	parent = fork();
+	ATF_REQUIRE(parent >= 0);
+	if (parent == 0) {
+		(void)close(out[0]);
+		(void)close(release[1]);
+		if (service_install_ambient_lookup(connector) == -1)
+			_exit(71);
+		child = fork();
+		if (child == -1)
+			_exit(72);
+		if (child == 0)
+			client_main(-1, out[1], release[0], true);
+		client_work(-1, out[1], release[0], true);
+		_exit(waitpid(child, &status, 0) == child &&
+		    WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : 74);
+	}
+	(void)close(out[1]);
+	(void)close(release[0]);
+	(void)close(connector);
+
+	pump_reports(kq, out[0], rep, 2, NULL);
+	for (i = 0; i < 2; i++) {
+		check_answered(&rep[i]);
+		lc[i] = line_of_client(rep[i].end, &ci);
+		ATF_REQUIRE_MSG(lc[i] != NULL, "no line serves pid %d's end %ju",
+		    (int)rep[i].pid, (uintmax_t)rep[i].end);
+		ATF_CHECK_EQ_MSG(rep[i].pid, audit_token_to_pid(
+		    ci.ci_peer.cs_token), "pid %d's line names pid %d",
+		    (int)rep[i].pid, (int)audit_token_to_pid(
+		    ci.ci_peer.cs_token));
+		ATF_CHECK_MSG((ci.ci_flags & CHAN_IF_BOOTSTRAP) != 0,
+		    "pid %d's line is not a route line", (int)rep[i].pid);
+	}
+	ATF_CHECK_MSG(rep[0].pid != rep[1].pid, "one process reported twice");
+	ATF_CHECK_MSG(lc[0] != lc[1], "both lookups arrived on SwitchBoard-side "
+	    "line fd %d", lc[0]->fd);
+	ATF_CHECK_EQ(2, domain_lines());
+
+	(void)close(release[1]);
+	ATF_REQUIRE(waitpid(parent, &status, 0) == parent);
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "client processes: status %#x", status);
+	domain_channel_teardown();
+	ATF_CHECK(unit.route == NULL);
+	close(kq);
+}
+
+/*
+ * A program's exit ends exactly its own line: of two client processes, the
+ * one that exits has its line freed when the end of file is handled, and
+ * the other's line is still listed and still answers a lookup.
+ */
+ATF_TC(line_eof_frees_one);
+ATF_TC_HEAD(line_eof_frees_one, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a client's exit frees exactly its "
+	    "line; the other client's line keeps answering");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(line_eof_frees_one, tc)
+{
+	struct client_report rep[2], again;
+	struct svc_lookup_channel *lc[2];
+	struct svc_runtime unit;
+	struct chan_info ci;
+	struct kevent own;
+	const struct timespec now = { 0, 0 };
+	int connector, kq, out[2], rel[2][2], pd[2], status, i, j, n;
+	pid_t pid[2];
+
+	require_process_context();
+	kq = domain_kq();
+	domain_budget_init();
+	test_unit(&unit, "test.Lines/eof", SVC_DOMAIN_SYSTEM);
+	ATF_REQUIRE(domain_unit_route(&unit, 0, &connector, kq) == 0);
+	ATF_REQUIRE(pipe2(out, O_CLOEXEC) == 0);
+	own_watch(kq, out[0], EVFILT_READ, 0);
+	for (i = 0; i < 2; i++) {
+		ATF_REQUIRE(pipe2(rel[i], O_CLOEXEC) == 0);
+		pid[i] = pdfork(&pd[i], PD_CLOEXEC);
+		ATF_REQUIRE(pid[i] >= 0);
+		if (pid[i] == 0) {
+			(void)close(out[0]);
+			(void)close(rel[i][1]);
+			/*
+			 * An earlier child's release end too: held here, it
+			 * would keep that child from seeing end of file.
+			 */
+			for (j = 0; j < i; j++)
+				(void)close(rel[j][1]);
+			client_main(connector, out[1], rel[i][0], true);
+		}
+		(void)close(rel[i][0]);
+	}
+	(void)close(out[1]);
+	(void)close(connector);
+
+	/* lc[i] is child i's line. */
+	pump_reports(kq, out[0], rep, 2, NULL);
+	for (i = 0; i < 2; i++) {
+		j = rep[0].pid == pid[i] ? 0 : 1;
+		ATF_REQUIRE_EQ_MSG(pid[i], rep[j].pid, "child %d sent no answer "
+		    "report", i);
+		check_answered(&rep[j]);
+		lc[i] = line_of_client(rep[j].end, &ci);
+		ATF_REQUIRE_MSG(lc[i] != NULL, "no line serves child %d", i);
+	}
+	ATF_REQUIRE_EQ(2, domain_lines());
+
+	/*
+	 * End child 0.  Its descriptors are closed before its exit is
+	 * reported, so once the procdesc reports it, the end of file of its
+	 * line is pending on the kqueue: handle what is pending, no more.
+	 */
+	own_watch(kq, pd[0], EVFILT_PROCDESC, NOTE_EXIT);
+	(void)close(rel[0][1]);
+	domain_pump_until_own(kq, &own);
+	ATF_REQUIRE_MSG(own.filter == EVFILT_PROCDESC && (int)own.ident ==
+	    pd[0], "unexpected event ident %ju filter %d",
+	    (uintmax_t)own.ident, own.filter);
+	for (;;) {
+		n = kevent(kq, NULL, 0, &own, 1, &now);
+		ATF_REQUIRE(n >= 0);
+		if (n == 0)
+			break;
+		if (domain_channel_owns_event(&own))
+			domain_handle(&own, kq);
+	}
+	ATF_CHECK_EQ_MSG(1, domain_lines(), "%u lines after one client's "
+	    "exit", domain_lines());
+	ATF_CHECK_MSG(!line_listed(lc[0]), "the exited client's line is "
+	    "still listed");
+	ATF_REQUIRE_MSG(line_listed(lc[1]), "the other client's line was "
+	    "freed too");
+
+	/* Child 1 looks up again on its line, and is answered. */
+	ATF_REQUIRE(write(rel[1][1], "g", 1) == 1);
+	pump_reports(kq, out[0], &again, 1, NULL);
+	ATF_CHECK_EQ(pid[1], again.pid);
+	check_answered(&again);
+	ATF_CHECK(line_listed(lc[1]));
+
+	(void)close(rel[1][1]);
+	for (i = 0; i < 2; i++) {
+		ATF_REQUIRE(waitpid(pid[i], &status, 0) == pid[i]);
+		ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "client %d: status %#x", i, status);
+	}
+	domain_channel_teardown();
+	close(kq);
+}
+
+/*
+ * A line is closed only for its own fault, and only it: a protocol
+ * violation (an event: programs only call) closes that line at once, and a
+ * line whose SwitchBoard-side end can no longer be read (shut down, as a
+ * failing dispatch leaves it) is closed when its event is handled; a third
+ * line keeps answering throughout.
+ */
+ATF_TC(dispatch_error_isolated);
+ATF_TC_HEAD(dispatch_error_isolated, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a protocol violation or a failing "
+	    "dispatch on one line closes that line only; the others are "
+	    "served");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(dispatch_error_isolated, tc)
+{
+	struct svc_lookup_channel *bad, *dead, *good;
+	struct svc_lookup_req req;
+	struct chan_msg m;
+	int32_t status;
+	int cbad, cdead, cgood, kq, error;
+
+	kq = domain_kq();
+	domain_budget_init();
+	bad = line_pair(kq, SVC_DOMAIN_SYSTEM, 0, &cbad);
+	dead = line_pair(kq, SVC_DOMAIN_SYSTEM, 0, &cdead);
+	good = line_pair(kq, SVC_DOMAIN_SYSTEM, 0, &cgood);
+	ATF_REQUIRE_EQ(3, domain_lines());
+
+	/* An event, not a request, on `bad`. */
+	memset(&req, 0, sizeof(req));
+	req.op = SVC_OP_LOOKUP;
+	strlcpy(req.name, UNREGISTERED_NAME, sizeof(req.name));
+	memset(&m, 0, sizeof(m));
+	m.cm_data = &req;
+	m.cm_len = sizeof(req);
+	ATF_REQUIRE_MSG(chan_send(cbad, &m, 0, NULL) == 0, "event send: %s",
+	    strerror(errno));
+	/* `dead`'s own end fails: its next dispatch cannot read it. */
+	(void)client_request(cdead, &req, sizeof(req));
+	ATF_REQUIRE_MSG(chan_ctl(dead->fd, CHAN_CTL_SHUTDOWN, NULL) == 0,
+	    "shut down the line's end: %s", strerror(errno));
+	domain_pump_idle(kq);
+
+	ATF_CHECK_MSG(!line_listed(bad), "the line that sent an event is "
+	    "still served");
+	ATF_CHECK_MSG(!line_listed(dead), "the line whose end failed is "
+	    "still served");
+	ATF_REQUIRE_MSG(line_listed(good), "the innocent line was closed");
+	ATF_CHECK_EQ(1, domain_lines());
+	/* The violator's program sees its line end. */
+	memset(&m, 0, sizeof(m));
+	m.cm_data = &req;
+	m.cm_len = sizeof(req);
+	ATF_CHECK_EQ_MSG(-1, chan_recv(cbad, &m, 0, NULL), "a message came "
+	    "back on the closed line");
+	ATF_CHECK_EQ_MSG(ECONNRESET, errno, "receive on the closed line: %s",
+	    strerror(errno));
+
+	error = client_lookup(kq, cgood, UNREGISTERED_NAME, &status);
+	ATF_CHECK_EQ_MSG(0, error, "lookup on the innocent line: %s",
+	    strerror(error));
+	ATF_CHECK_EQ(ENOENT, status);
+
+	close(cbad);
+	close(cdead);
+	close(cgood);
+	domain_channel_teardown();
+	close(kq);
+}
+
+/*
+ * The operations of the shared routes are retired in place: on a line,
+ * SVC_OP_REGISTER_LOOKUP and SVC_OP_AMBIENT_HELLO are answered ENOTSUP, an
+ * unknown operation ENOTSUP, and the line goes on answering lookups.
+ */
+ATF_TC(retired_ops_enotsup);
+ATF_TC_HEAD(retired_ops_enotsup, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "REGISTER_LOOKUP, AMBIENT_HELLO and an "
+	    "unknown operation on a line answer ENOTSUP; the line keeps "
+	    "serving lookups");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(retired_ops_enotsup, tc)
+{
+	static const uint32_t ops[] = {
+		SVC_OP_REGISTER_LOOKUP, SVC_OP_AMBIENT_HELLO, 0xdeadbeefU
+	};
+	uint32_t msg[2];
+	int32_t status;
+	int client, kq, error;
+	unsigned i;
+
+	kq = domain_kq();
+	domain_budget_init();
+	(void)line_pair(kq, SVC_DOMAIN_SYSTEM, 0, &client);
+	for (i = 0; i < nitems(ops); i++) {
+		msg[0] = ops[i];
+		msg[1] = 0;
+		status = -1;
+		error = client_call(kq, client, msg, sizeof(msg), &status);
+		ATF_CHECK_EQ_MSG(0, error, "op %u: no answer: %s", ops[i],
+		    strerror(error));
+		ATF_CHECK_EQ_MSG(ENOTSUP, status, "op %u answered %d", ops[i],
+		    (int)status);
+	}
+	ATF_CHECK_EQ(1, domain_lines());
+	error = client_lookup(kq, client, UNREGISTERED_NAME, &status);
+	ATF_CHECK_EQ_MSG(0, error, "lookup after the refusals: %s",
+	    strerror(error));
+	ATF_CHECK_EQ(ENOENT, status);
+	close(client);
+	domain_channel_teardown();
+	close(kq);
+}
+
+/*
+ * The retired login mint (SVC_OP_MINT_DOMAIN) is refused EPERM on a line of
+ * any scope, whatever domain it asks for, and nothing is minted.
+ */
+ATF_TC(mint_on_line_retired);
+ATF_TC_HEAD(mint_on_line_retired, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "SVC_OP_MINT_DOMAIN on a SYSTEM or "
+	    "USER line is refused with EPERM and mints nothing");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(mint_on_line_retired, tc)
+{
+	struct svc_mint_domain_req req;
+	int32_t status;
+	int client[2], kq, error, i;
+	uint64_t token;
+	int fd;
+
+	kq = domain_kq();
+	domain_budget_init();
+	(void)line_pair(kq, SVC_DOMAIN_SYSTEM, 0, &client[0]);
+	(void)line_pair(kq, SVC_DOMAIN_USER, 1001, &client[1]);
+	for (i = 0; i < 2; i++) {
+		memset(&req, 0, sizeof(req));
+		req.op = SVC_OP_MINT_DOMAIN;
+		req.domain = i == 0 ? SVC_MINT_DOMAIN_SYSTEM :
+		    SVC_MINT_DOMAIN_USER;
+		req.uid = 7777;
+		token = client_request(client[i], &req, sizeof(req));
+		domain_pump_idle(kq);
+		fd = -1;
+		error = client_reply(client[i], token, &status, &fd);
+		ATF_CHECK_EQ_MSG(0, error, "line %d: no answer: %s", i,
+		    strerror(error));
+		ATF_CHECK_EQ_MSG(EPERM, status, "line %d answered %d", i,
+		    (int)status);
+		ATF_CHECK_EQ_MSG(-1, fd, "line %d: the refusal carried a "
+		    "descriptor", i);
+		if (fd >= 0)
+			close(fd);
+	}
+	ATF_CHECK_EQ(2, domain_lines());
+	close(client[0]);
+	close(client[1]);
+	domain_channel_teardown();
+	close(kq);
+}
+
+/*
+ * A line keeps the scope of the listener that accepted it: a USER line hides
+ * a registered system-only name (ENOENT, exactly as an unregistered one),
+ * and a SYSTEM line gives the anonymous test process no system authority
+ * either (ENOENT) while a user-visible name resolves through it.
+ */
+ATF_TC(line_scope);
+ATF_TC_HEAD(line_scope, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a USER line hides a system-only name "
+	    "(ENOENT); a SYSTEM line resolves a public name and grants an "
+	    "anonymous caller no system-only name");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(line_scope, tc)
+{
+	struct svc_runtime provider, public_provider;
+	int32_t status;
+	int user, sys, kq, error, fd;
+	uint64_t token;
+
+	require_channel_create_syscall(tc);
+	kq = domain_kq();
+	domain_budget_init();
+	provider_register(&provider, SYSTEM_ONLY_NAME);
+	provider_register(&public_provider, ALLOW_LOG_NAME);
+	(void)line_pair(kq, SVC_DOMAIN_USER, 4321, &user);
+	(void)line_pair(kq, SVC_DOMAIN_SYSTEM, 0, &sys);
+
+	error = client_lookup(kq, user, SYSTEM_ONLY_NAME, &status);
+	ATF_CHECK_EQ_MSG(0, error, "USER line: %s", strerror(error));
+	ATF_CHECK_EQ_MSG(ENOENT, status, "USER line answered %d for a "
+	    "system-only name", (int)status);
+	error = client_lookup(kq, sys, SYSTEM_ONLY_NAME, &status);
+	ATF_CHECK_EQ_MSG(0, error, "SYSTEM line: %s", strerror(error));
+	ATF_CHECK_EQ_MSG(ENOENT, status, "SYSTEM line answered %d for a "
+	    "system-only name to an anonymous caller", (int)status);
+
+	{
+		struct svc_lookup_req req;
+
+		memset(&req, 0, sizeof(req));
+		req.op = SVC_OP_LOOKUP;
+		strlcpy(req.name, ALLOW_LOG_NAME, sizeof(req.name));
+		token = client_request(sys, &req, sizeof(req));
+		domain_pump_idle(kq);
+		fd = -1;
+		error = client_reply(sys, token, &status, &fd);
+		ATF_CHECK_EQ_MSG(0, error, "public lookup: %s", strerror(error));
+		ATF_CHECK_EQ_MSG(0, status, "public lookup answered %d",
+		    (int)status);
+		ATF_CHECK_MSG(fd >= 0, "public lookup carried no session");
+		if (fd >= 0)
+			close(fd);
+	}
+
+	naming_remove_owner(&provider);
+	naming_remove_owner(&public_provider);
+	close(user);
+	close(sys);
+	domain_channel_teardown();
+	close(kq);
+}
+
+/*
+ * The descriptor budget (5.6.2): with room for only a few lines, the lines
+ * of further clients wait on the listener, accepting stops (EV_DISABLE),
+ * and each line's close lets the next one in; every lookup is answered.
+ * The unbound system listener's connector is the route (a SwitchBoard that
+ * is not the boot's).
+ */
+#define	BACKOFF_FIT	2	/* lines that fit beyond the reserve */
+#define	BACKOFF_CLIENTS	5
+
+/* Free descriptor slots below `limit`. */
+static int
+free_slots_below(int limit)
+{
+	int fd, n;
+
+	n = 0;
+	for (fd = 0; fd < limit; fd++)
+		if (fcntl(fd, F_GETFD) == -1 && errno == EBADF)
+			n++;
+	return (n);
+}
+
+ATF_TC(budget_backoff);
+ATF_TC_HEAD(budget_backoff, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "at the descriptor budget accepting "
+	    "stops and resumes as lines close; every client's lookup is "
+	    "answered");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(budget_backoff, tc)
+{
+	struct client_report rep[BACKOFF_CLIENTS], answered[BACKOFF_FIT];
+	struct domain_stats st;
+	struct rlimit saved, low;
+	const struct timespec now = { 0, 0 };
+	struct kevent ev;
+	int connector, kq, out[2], release[2], status, i, connected, limit, n;
+	pid_t pid[BACKOFF_CLIENTS];
+
+	require_process_context();
+	kq = domain_kq();
+	domain_budget_init();
+	ATF_REQUIRE_MSG(domain_system_listen(-1, false, kq) == 0,
+	    "domain_system_listen: %s", strerror(errno));
+	ATF_CHECK(!domain_system_is_bound());
+	connector = domain_system_connector();
+	ATF_REQUIRE_MSG(connector >= 0, "domain_system_connector: %s",
+	    strerror(errno));
+	ATF_REQUIRE(pipe2(out, O_CLOEXEC) == 0);
+	ATF_REQUIRE(pipe2(release, O_CLOEXEC) == 0);
+	own_watch(kq, out[0], EVFILT_READ, 0);
+
+	ATF_REQUIRE(getrlimit(RLIMIT_NOFILE, &saved) == 0);
+	for (i = 0; i < BACKOFF_CLIENTS; i++) {
+		pid[i] = fork();
+		ATF_REQUIRE(pid[i] >= 0);
+		if (pid[i] == 0) {
+			(void)close(out[0]);
+			(void)close(release[1]);
+			client_main(connector, out[1], release[0], true);
+		}
+	}
+	(void)close(out[1]);
+	(void)close(release[0]);
+	(void)close(connector);
+
+	/*
+	 * Room for BACKOFF_FIT lines: an accept needs DOMAIN_ACCEPT_FDS free
+	 * slots beyond the reserve and keeps one, so the limit leaves
+	 * BACKOFF_FIT + DOMAIN_ACCEPT_FDS - 1 free slots.
+	 */
+	limit = 0;
+	for (n = 0; n < (int)saved.rlim_cur && limit == 0; n++)
+		if (free_slots_below(n) == BACKOFF_FIT + DOMAIN_ACCEPT_FDS - 1)
+			limit = n;
+	ATF_REQUIRE_MSG(limit > 0, "no descriptor limit leaves %d free slots",
+	    BACKOFF_FIT + DOMAIN_ACCEPT_FDS - 1);
+	low = saved;
+	low.rlim_cur = (rlim_t)limit;
+	ATF_REQUIRE(setrlimit(RLIMIT_NOFILE, &low) == 0);
+
+	/*
+	 * Every client connects; BACKOFF_FIT lines are accepted and answered,
+	 * and the clients hold them.  Then everything pending is handled: the
+	 * listener has lines waiting and no room, so accepting stops.
+	 */
+	connected = 0;
+	pump_reports(kq, out[0], answered, BACKOFF_FIT, &connected);
+	while (connected < BACKOFF_CLIENTS) {
+		struct client_report r;
+
+		domain_pump_until_own(kq, &ev);
+		read_report(out[0], &r);
+		ATF_REQUIRE_MSG(r.kind == REP_CONNECTED, "pid %d was answered "
+		    "beyond the budget", (int)r.pid);
+		connected++;
+	}
+	for (;;) {
+		n = kevent(kq, NULL, 0, &ev, 1, &now);
+		ATF_REQUIRE(n >= 0);
+		if (n == 0)
+			break;
+		ATF_REQUIRE_MSG(domain_channel_owns_event(&ev), "a report "
+		    "arrived while every line beyond the budget waits");
+		domain_handle(&ev, kq);
+	}
+	domain_get_stats(&st);
+	ATF_CHECK_EQ_MSG(BACKOFF_FIT, st.lines, "%u lines at the budget",
+	    st.lines);
+	ATF_CHECK_MSG(st.pauses >= 1, "accepting never stopped at the budget");
+
+	/* The answered clients let go; each close lets the next line in. */
+	(void)close(release[1]);
+	memcpy(rep, answered, sizeof(answered));
+	pump_reports(kq, out[0], rep + BACKOFF_FIT,
+	    BACKOFF_CLIENTS - BACKOFF_FIT, NULL);
+	for (i = 0; i < BACKOFF_CLIENTS; i++)
+		check_answered(&rep[i]);
+	domain_get_stats(&st);
+	ATF_CHECK_EQ_MSG(BACKOFF_CLIENTS, (int)st.accepted, "%ju lines "
+	    "accepted", (uintmax_t)st.accepted);
+
+	ATF_REQUIRE(setrlimit(RLIMIT_NOFILE, &saved) == 0);
+	for (i = 0; i < BACKOFF_CLIENTS; i++) {
+		ATF_REQUIRE(waitpid(pid[i], &status, 0) == pid[i]);
+		ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+		    "client %d: status %#x", i, status);
+	}
+	domain_channel_teardown();
+	close(kq);
+}
+
+/*
+ * A unit's route is made at its first launch and kept across launches (one
+ * listener, svc->route, whose scope each launch refreshes); removing the
+ * unit closes it, and so does the teardown, which clears svc->route.
+ */
+ATF_TC(unit_route_kept_across_launches);
+ATF_TC_HEAD(unit_route_kept_across_launches, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "domain_unit_route reuses one listener "
+	    "per unit and refreshes its scope; closing or the teardown "
+	    "clears svc->route");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(unit_route_kept_across_launches, tc)
+{
+	struct svc_runtime unit;
+	struct domain_listener *dl;
+	struct chan_info ci;
+	int c1, c2, kq;
+
+	kq = domain_kq();
+	domain_budget_init();
+	test_unit(&unit, "test.Route/unit", SVC_DOMAIN_SYSTEM);
+	ATF_REQUIRE(domain_unit_route(&unit, 976, &c1, kq) == 0);
+	dl = unit.route;
+	ATF_REQUIRE_MSG(dl != NULL, "no route listener after a launch");
+	ATF_CHECK(dl->owner == &unit);
+	ATF_CHECK_EQ(SVC_DOMAIN_SYSTEM, dl->domain.kind);
+	ATF_CHECK_EQ(976, dl->domain.uid);
+	ATF_REQUIRE(chan_ctl(c1, CHAN_CTL_INFO, &ci) == 0);
+	ATF_CHECK_EQ_MSG(CHAN_CONNECTOR, ci.ci_kind, "the launch got kind %u",
+	    ci.ci_kind);
+
+	/* A second launch, the manifest reloaded meanwhile. */
+	unit.domain.kind = SVC_DOMAIN_USER;
+	unit.domain.anoint.n = 1;
+	strlcpy(unit.domain.anoint.names[0], "test.grant",
+	    sizeof(unit.domain.anoint.names[0]));
+	ATF_REQUIRE(domain_unit_route(&unit, 1002, &c2, kq) == 0);
+	ATF_CHECK_MSG(unit.route == dl, "a second launch made another "
+	    "listener");
+	ATF_CHECK_EQ(SVC_DOMAIN_USER, dl->domain.kind);
+	ATF_CHECK_EQ(1002, dl->domain.uid);
+	ATF_CHECK_EQ(1, dl->domain.anoint.n);
+	ATF_CHECK(c1 != c2);
+
+	/* Removal closes it: its connectors reach no one. */
+	domain_unit_route_close(&unit);
+	ATF_CHECK(unit.route == NULL);
+	ATF_CHECK_EQ_MSG(-1, chan_connect(c1, 0), "a closed route still "
+	    "connects");
+	ATF_CHECK_EQ_MSG(ECONNRESET, errno, "connect on a closed route: %s",
+	    strerror(errno));
+	close(c1);
+	close(c2);
+
+	/* The teardown clears the pointer through the listener's owner. */
+	ATF_REQUIRE(domain_unit_route(&unit, 976, &c1, kq) == 0);
+	ATF_REQUIRE(unit.route != NULL);
+	domain_channel_teardown();
+	ATF_CHECK(unit.route == NULL);
+	close(c1);
+	close(kq);
+}
+
+/*
+ * A client waits for its lookup's answer with no timeout, so domain.c must
+ * never lose one (lookup_channel_answer()): an answer whose descriptor
+ * cannot be sent falls back to a status-only reply with the send's errno,
+ * and a line on which no reply can be sent is closed, so its program sees
+ * ECONNRESET.
+ */
 static int answer_case_bad_fd = -1;
 
 /* Answer with an endpoint the kernel will not transfer. */
@@ -1595,6 +1556,18 @@ answer_with_untransferable(struct channel *channel,
 	channel_message_free(request);
 }
 
+/* Shut SwitchBoard's end down first: no reply can be sent. */
+static void
+answer_after_shutdown(struct channel *channel,
+    struct channel_message *request, void *context)
+{
+
+	ATF_REQUIRE(chan_ctl(channel_fd(channel), CHAN_CTL_SHUTDOWN, NULL) ==
+	    0);
+	lookup_channel_answer(context, request, 0, NULL, 0);
+	channel_message_free(request);
+}
+
 ATF_TC(answer_falls_back_to_status);
 ATF_TC_HEAD(answer_falls_back_to_status, tc)
 {
@@ -1605,14 +1578,12 @@ ATF_TC_HEAD(answer_falls_back_to_status, tc)
 ATF_TC_BODY(answer_falls_back_to_status, tc)
 {
 	struct svc_lookup_channel *lc;
-	struct svc_reply reply;
-	int client, fd, kq, nfds, pipefd[2];
+	int32_t status;
+	int client, kq, error, pipefd[2];
 
-	require_channel_create_syscall(tc);
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	switchboard_kq = kq;
-	lc = answer_case_adopt(kq, &client);
+	kq = domain_kq();
+	domain_budget_init();
+	lc = line_pair(kq, SVC_DOMAIN_SYSTEM, 0, &client);
 	ATF_REQUIRE_EQ(0, channel_set_request_handler(lc->channel,
 	    answer_with_untransferable, lc));
 	/* A descriptor that may not be transferred: the send fails. */
@@ -1620,17 +1591,11 @@ ATF_TC_BODY(answer_falls_back_to_status, tc)
 	ATF_REQUIRE_EQ(0, cap_xfer_limit(pipefd[0], CAP_XFER_NONE));
 	answer_case_bad_fd = pipefd[0];
 
-	answer_case_lookup(client, ALLOW_LOG_NAME);
-	ATF_REQUIRE(channel_dispatch(lc->channel) != -1);
-	domain_reap_failed();
-
-	fd = -1;
-	nfds = answer_case_wait(client, &reply, &fd);
-	ATF_REQUIRE_MSG(nfds == 0, "reply: %d (%s)", nfds, strerror(errno));
-	ATF_CHECK_EQ_MSG(ENOTCAPABLE, reply.status, "status %d",
-	    (int)reply.status);
-	/* The channel stays: only an unsendable status closes it. */
-	ATF_CHECK(lookup_channel_find(lc->fd) == lc);
+	error = client_lookup(kq, client, ALLOW_LOG_NAME, &status);
+	ATF_REQUIRE_EQ_MSG(0, error, "no answer: %s", strerror(error));
+	ATF_CHECK_EQ_MSG(ENOTCAPABLE, status, "status %d", (int)status);
+	/* The line stays: only an unsendable status closes it. */
+	ATF_CHECK(line_listed(lc));
 
 	close(pipefd[0]);
 	close(pipefd[1]);
@@ -1639,188 +1604,53 @@ ATF_TC_BODY(answer_falls_back_to_status, tc)
 	close(kq);
 }
 
-ATF_TC(answer_unsendable_closes_private_channel);
-ATF_TC_HEAD(answer_unsendable_closes_private_channel, tc)
+ATF_TC(answer_unsendable_closes_line);
+ATF_TC_HEAD(answer_unsendable_closes_line, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "when no reply can be sent on a "
-	    "client's private lookup channel, switchboard closes it and the "
-	    "waiting client gets ECONNRESET");
+	atf_tc_set_md_var(tc, "descr", "when no reply can be sent on a line, "
+	    "domain.c closes it and the waiting client gets ECONNRESET");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(answer_unsendable_closes_private_channel, tc)
+ATF_TC_BODY(answer_unsendable_closes_line, tc)
 {
-	struct svc_runtime provider;
 	struct svc_lookup_channel *lc;
-	struct svc_reply reply;
-	int client, fd, kq;
+	int32_t status;
+	int client, kq, error;
 
-	require_channel_create_syscall(tc);
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	switchboard_kq = kq;
-	provider_register(&provider, ALLOW_LOG_NAME);
-	lc = answer_case_adopt(kq, &client);
-	/* Switchboard's end can no longer send anything: every reply fails. */
-	ATF_REQUIRE_EQ(0, ioctl(lc->fd, MAC_CAPABILITY_REVOKE_SEND));
-
-	answer_case_lookup(client, ALLOW_LOG_NAME);
-	ATF_REQUIRE(channel_dispatch(lc->channel) != -1);
-	ATF_CHECK(lc->failed);
-	domain_reap_failed();
-	ATF_CHECK_EQ(0, count_registered_channels());
-
-	fd = -1;
-	ATF_CHECK_EQ(-1, answer_case_wait(client, &reply, &fd));
-	ATF_CHECK_EQ_MSG(ECONNRESET, errno, "errno %d (%s)", errno,
-	    strerror(errno));
-
+	kq = domain_kq();
+	domain_budget_init();
+	lc = line_pair(kq, SVC_DOMAIN_SYSTEM, 0, &client);
+	ATF_REQUIRE_EQ(0, channel_set_request_handler(lc->channel,
+	    answer_after_shutdown, lc));
+	error = client_lookup(kq, client, ALLOW_LOG_NAME, &status);
+	ATF_CHECK_EQ_MSG(0, domain_lines(), "the line is still served after "
+	    "its answer failed");
+	ATF_CHECK_EQ_MSG(ECONNRESET, error, "client receive: %s",
+	    strerror(error));
 	close(client);
-	naming_remove_owner(&provider);
 	domain_channel_teardown();
 	close(kq);
-}
-
-/*
- * P0.6 of the channel promotion (channel-ipc-promotion.md S0; marker
- * removed in S4b): a parent and the child it forks each get their own line
- * to SwitchBoard, so their lookups arrive on different SwitchBoard-side
- * descriptors.  The route is a unit route SwitchBoard's own code mints
- * (domain_mint_unit_channel()) and the case installs in its process slot;
- * both processes send a lookup on the descriptor the slot gives them, and
- * the case plays SwitchBoard's event loop: it waits on SwitchBoard's kqueue,
- * where every SwitchBoard-side lookup descriptor is registered, and reads
- * each sender's pid from the kernel stamp.  On dev the slot is shared
- * across fork, so both lookups arrive on the one route.
- */
-static int
-p06_send_lookup(void)
-{
-	struct mac_capability_sendmsg_args send;
-	struct svc_lookup_req req;
-	int fd, error;
-
-	fd = service_get_ambient_lookup();
-	if (fd < 0)
-		return (-1);
-	memset(&req, 0, sizeof(req));
-	req.op = SVC_OP_LOOKUP;
-	strlcpy(req.name, ALLOW_LOG_NAME, sizeof(req.name));
-	memset(&send, 0, sizeof(send));
-	send.payload = &req;
-	send.payload_len = sizeof(req);
-	send.reply_token = 1;
-	error = ioctl(fd, MAC_CAPABILITY_SENDMSG, &send);
-	(void)close(fd);
-	return (error);
-}
-
-ATF_TC(lookup_lines_per_process);
-ATF_TC_HEAD(lookup_lines_per_process, tc)
-{
-	atf_tc_set_md_var(tc, "descr", "P0.6: a parent's and its forked "
-	    "child's lookups arrive on different SwitchBoard-side descriptors");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(lookup_lines_per_process, tc)
-{
-	struct mac_capability_recvmsg_v2_args recv;
-	struct svc_runtime unit;
-	struct svc_lookup_req req;
-	struct kevent ev;
-	uintptr_t parent_fd, child_fd;
-	int unit_fd, kq, fl, status;
-	pid_t child;
-
-	require_channel_create_syscall(tc);
-	require_process_context();
-	memset(&unit, 0, sizeof(unit));
-	strlcpy(unit.manifest.label, "test.Lines/unit",
-	    sizeof(unit.manifest.label));
-	unit.domain.kind = SVC_DOMAIN_SYSTEM;
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	switchboard_kq = kq;
-	ATF_REQUIRE_EQ(0, domain_mint_unit_channel(&unit, 0, &unit_fd, kq));
-	ATF_REQUIRE_EQ(0, service_install_ambient_lookup(unit_fd));
-	close(unit_fd);
-
-	child = fork();
-	ATF_REQUIRE(child >= 0);
-	if (child == 0)
-		_exit(p06_send_lookup() == 0 ? 0 : 1);
-	ATF_REQUIRE_MSG(p06_send_lookup() == 0, "parent lookup: %s",
-	    strerror(errno));
-	ATF_REQUIRE(waitpid(child, &status, 0) == child);
-	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-	    "child lookup failed: status %#x", status);
-
-	/* SwitchBoard's side: where did each process's lookup arrive? */
-	parent_fd = child_fd = (uintptr_t)-1;
-	while (parent_fd == (uintptr_t)-1 || child_fd == (uintptr_t)-1) {
-		ATF_REQUIRE(kevent(kq, NULL, 0, &ev, 1, NULL) == 1);
-		ATF_REQUIRE(ev.filter == EVFILT_READ);
-		ATF_REQUIRE(lookup_channel_find(ev.ident) != NULL);
-		fl = fcntl((int)ev.ident, F_GETFL);
-		ATF_REQUIRE(fl >= 0);
-		ATF_REQUIRE(fcntl((int)ev.ident, F_SETFL, fl | O_NONBLOCK) == 0);
-		for (;;) {
-			memset(&recv, 0, sizeof(recv));
-			recv.message.payload = &req;
-			recv.message.payload_len = sizeof(req);
-			if (ioctl((int)ev.ident, MAC_CAPABILITY_RECVMSG_V2,
-			    &recv) == -1) {
-				ATF_REQUIRE_EQ_MSG(EAGAIN, errno, "receive: %s",
-				    strerror(errno));
-				break;
-			}
-			ATF_REQUIRE_EQ(sizeof(req), recv.message.payload_len);
-			ATF_REQUIRE_EQ(SVC_OP_LOOKUP, req.op);
-			if (recv.process.pid == getpid())
-				parent_fd = ev.ident;
-			else if (recv.process.pid == child)
-				child_fd = ev.ident;
-			else
-				atf_tc_fail("lookup from pid %d",
-				    (int)recv.process.pid);
-		}
-		(void)fcntl((int)ev.ident, F_SETFL, fl);
-	}
-	ATF_REQUIRE_EQ(0, service_clear_ambient_lookup());
-	domain_channel_teardown();
-	close(kq);
-
-	atf_tc_expect_fail("dev: the process slot is shared across fork, so "
-	    "parent and child send on one route and SwitchBoard receives both "
-	    "on one descriptor");
-	ATF_CHECK_MSG(parent_fd != child_fd, "both lookups arrived on "
-	    "SwitchBoard-side descriptor %ju", (uintmax_t)parent_fd);
 }
 
 ATF_TP_ADD_TCS(tp)
 {
-	ATF_TP_ADD_TC(tp, unit_context_generation);
-	ATF_TP_ADD_TC(tp, lookup_lines_per_process);
-
 	ATF_TP_ADD_TC(tp, scope_system_resolves_all);
 	ATF_TP_ADD_TC(tp, scope_user_allow_list);
 	ATF_TP_ADD_TC(tp, control_domain_separation);
 	ATF_TP_ADD_TC(tp, control_ondemand_gating);
-	ATF_TP_ADD_TC(tp, ambient_descriptor_marking);
 	ATF_TP_ADD_TC(tp, default_requester_is_system);
 	ATF_TP_ADD_TC(tp, user_scope_hides_registered_name);
-	ATF_TP_ADD_TC(tp, minted_channel_user_scoped);
-	ATF_TP_ADD_TC(tp, minted_system_channel_scoped);
-	ATF_TP_ADD_TC(tp, direct_mint_over_ambient_retired);
-	ATF_TP_ADD_TC(tp, user_channel_mints_neither);
-	ATF_TP_ADD_TC(tp, hello_ack_over_user_channel);
-	ATF_TP_ADD_TC(tp, hello_ack_over_system_channel);
-	ATF_TP_ADD_TC(tp, unknown_op_over_lookup_channel_enotsup);
-	ATF_TP_ADD_TC(tp, register_private_route_no_authority);
+
+	ATF_TP_ADD_TC(tp, lookup_lines_per_process);
+	ATF_TP_ADD_TC(tp, line_eof_frees_one);
+	ATF_TP_ADD_TC(tp, dispatch_error_isolated);
+	ATF_TP_ADD_TC(tp, retired_ops_enotsup);
+	ATF_TP_ADD_TC(tp, mint_on_line_retired);
+	ATF_TP_ADD_TC(tp, line_scope);
+	ATF_TP_ADD_TC(tp, budget_backoff);
+	ATF_TP_ADD_TC(tp, unit_route_kept_across_launches);
 	ATF_TP_ADD_TC(tp, answer_falls_back_to_status);
-	ATF_TP_ADD_TC(tp, answer_unsendable_closes_private_channel);
-	ATF_TP_ADD_TC(tp, register_private_user_channel_hides);
-	ATF_TP_ADD_TC(tp, register_non_channel_fd_rejected);
-	ATF_TP_ADD_TC(tp, register_multi_fd_rejected);
+	ATF_TP_ADD_TC(tp, answer_unsendable_closes_line);
 	return (atf_no_error());
 }
 

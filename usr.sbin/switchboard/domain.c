@@ -3,22 +3,23 @@
  *
  * Copyright (c) 2026 Kory Heard
  *
- * Discovery routes and naming policy.
+ * Discovery: programs' lines, the listeners that make them, and naming
+ * scope (channel-ipc-promotion.md 5.6).
  *
  * Requests are authorized using the kernel-stamped sender's issued authority.
- * Route possession and legacy route metadata confer no user or administrative
+ * A line's scope and legacy route metadata confer no user or administrative
  * grants. Session coalitions belong to issued authority records; routes do not
  * own session lifetime. The old channel-minting wire operation is denied.
  */
 
 #include <sys/types.h>
 #include <sys/param.h>
+#include <sys/cap_process.h>
 #include <sys/capsicum.h>
 #include <sys/channel.h>
 #include <sys/event.h>
-#include <sys/ioctl.h>
-
-#include <dev/mac_capability/mac_capability_ioctl.h>
+#include <sys/queue.h>
+#include <sys/syscall.h>
 
 #include <channel.h>
 #include <errno.h>
@@ -31,14 +32,13 @@
 #include <unistd.h>
 
 #include <libcapbundle.h>
+#include <libservice_session.h>
 
 #include "switchboard.h"
 #include "authority.h"
 #include "fd_budget.h"
 #include "switchboard_probes.h"
 #include "switchboard_svc_proto.h"
-#include <dev/mac_capability/mac_capability_coalition_proto.h>
-#include "register_lookup_gate.h"
 
 /*
  * Whether a name's provider opts into USER-domain visibility.
@@ -71,37 +71,6 @@ svc_name_user_resolvable(const char *name)
 	s = capbundle_service(b, si);
 	return (capbundle_svc_user_resolvable(s));
 }
-
-/* SwitchBoard-held discovery endpoints, including private registered routes. */
-struct svc_lookup_channel {
-	struct svc_lookup_channel	*next;
-	/* A launch identity, never a pointer into the reloadable runtime array. */
-	char owner_label[SWITCHBOARD_LABEL_MAX];
-	uint64_t owner_launch_id;
-	uid_t owner_uid;
-	struct channel			*channel;
-	int				 fd;	/* channel_fd(), registered on kq */
-	struct svc_domain		 domain; /* Legacy metadata, not sender authority. */
-	/*
-	 * A client's private channel (SVC_OP_REGISTER_LOOKUP), as opposed to a
-	 * shared route (Capsule's boot channel, a minted session channel).
-	 * Clients wait on it for the answer with no timeout, so a reply that
-	 * cannot be delivered closes it (`failed`): the client then sees the
-	 * peer close (ECONNRESET) instead of waiting forever.
-	 */
-	bool				 registered;
-	bool				 failed;
-};
-
-static struct svc_lookup_channel *lookup_channels;
-/* Some registered channel is marked failed: domain_reap_failed() closes it. */
-static bool lookup_channels_failed;
-
-static void lookup_channel_request(struct channel *channel,
-    struct channel_message *request, void *context);
-static struct svc_lookup_channel *lookup_channel_adopt(int switchboard_end,
-    enum svc_domain_kind kind, uid_t uid, const struct svc_anoint_set *set,
-    int kq);
 
 /*
  * Decide whether a domain may resolve a name.  Checked before the registry is
@@ -213,100 +182,344 @@ svc_domain_permits_scoped(const struct svc_domain *chan,
 }
 
 /*
- * Mark a descriptor ambient (§21.1): it survives every fork
- * (CAP_CLOFORK_UNLOCKED), survives exec (close-on-exec cleared), and — being a
- * mac_capability channel endpoint — remains usable in capability mode.  A
- * session leader can then inherit it exactly the way it inherits standard I/O.
- * Returns 0 on success, -1 with errno set on failure.
+ * Lines and the listeners that make them (channel-ipc-promotion.md 5.6.2).
+ *
+ * A program's lookups reach SwitchBoard on the program's own line, which the
+ * kernel connects through the program's route at its first cap_process(2) GET
+ * (5.6.1): through the system route to the system listener, which the boot's
+ * SwitchBoard binds (CHAN_CTL_BIND_SYSTEM) before it starts any unit, or
+ * through a unit route, the connector of a listener SwitchBoard keeps for
+ * that unit.  SwitchBoard accepts each line (chan_accept(2)) and serves it
+ * on its own: kevent udata points at the line, end of file frees that line
+ * alone, a dispatch error closes that line alone, and a line is closed for a
+ * protocol violation by the program (an event: programs only call) or when a
+ * reply cannot be delivered.  Requests are answered with CHAN_REPLY; nothing
+ * unsolicited is sent on a line.  A line's scope is the listener's domain
+ * when it was accepted; each request is authorised from its kernel stamp
+ * (svc_authority_resolve()), never from the line.
+ *
+ * Descriptor budget: at the budget (switchboard_fd_budget_check(), which
+ * keeps the emergency reserve) SwitchBoard stops accepting (EV_DISABLE on
+ * every listener) and starts again at the next line's close; the waiting
+ * lines stay on their listeners, one per process at most (5.6.1).
+ *
+ * kevent udata carries a tag bit (as sctl.c does) so that the event loop
+ * routes a line's or a listener's event without a search.
  */
-int
-svc_fd_make_ambient(int fd)
+#define	DOMAIN_LINE_TAG		((uintptr_t)1 << 62)
+#define	DOMAIN_LISTENER_TAG	((uintptr_t)1 << 61)
+#define	DOMAIN_UNTAG(u)		((uintptr_t)(u) & \
+				    ~(DOMAIN_LINE_TAG | DOMAIN_LISTENER_TAG))
+
+/*
+ * Descriptors one accept needs beyond the emergency reserve: the accepted
+ * end, and the duplicate channel_create() makes before it closes the end.
+ */
+#define	DOMAIN_ACCEPT_FDS	2
+/* A new listener: its two descriptors and one duplicate of the connector. */
+#define	DOMAIN_LISTEN_FDS	3
+
+/* A program's line, served on its own. */
+struct svc_lookup_channel {
+	LIST_ENTRY(svc_lookup_channel) link;
+	struct channel			*channel;
+	int				 fd;	/* channel_fd(), on the kqueue */
+	/* The listener's scope when this line was accepted. */
+	struct svc_domain		 domain;
+	/* A reply could not be sent, or a protocol violation: close it. */
+	bool				 failed;
+};
+
+/* The system listener, or a unit route's. */
+struct domain_listener {
+	LIST_ENTRY(domain_listener)	 link;
+	int				 fd;
+	/*
+	 * A unit route's connector, or an unbound system listener's, kept to
+	 * hand out; -1 for the bound system listener (the kernel's route).
+	 */
+	int				 connector;
+	struct svc_domain		 domain;
+	/* The unit whose route this is (svc->route), or NULL. */
+	struct svc_runtime		*owner;
+	bool				 system;
+	/* Accepting failed for a reason no close mends: left disabled. */
+	bool				 broken;
+};
+
+static LIST_HEAD(, svc_lookup_channel) lookup_channels =
+    LIST_HEAD_INITIALIZER(lookup_channels);
+static LIST_HEAD(, domain_listener) domain_listeners =
+    LIST_HEAD_INITIALIZER(domain_listeners);
+static struct domain_listener *domain_system;
+static bool domain_system_bound;
+/* Some line is marked failed: domain_reap_failed() closes it. */
+static bool lookup_channels_failed;
+/* At the descriptor budget: every listener is disabled until a line closes. */
+static bool domain_accept_paused;
+static struct domain_stats domain_stats;
+
+static void lookup_channel_close(struct svc_lookup_channel *lc);
+
+void
+domain_get_stats(struct domain_stats *stats)
 {
 
-	if (cap_clofork_limit(fd, CAP_CLOFORK_UNLOCKED) == -1)
-		return (-1);
-	if (fcntl(fd, F_SETFD, 0) == -1)
-		return (-1);
-	return (0);
-}
-
-static struct svc_lookup_channel *
-lookup_channel_find(uintptr_t ident)
-{
-	struct svc_lookup_channel *lc;
-
-	for (lc = lookup_channels; lc != NULL; lc = lc->next) {
-		if ((uintptr_t)lc->fd == ident)
-			return (lc);
-	}
-	return (NULL);
+	*stats = domain_stats;
 }
 
 static void
-lookup_channel_close(struct svc_lookup_channel *lc)
+domain_listener_arm(struct domain_listener *dl, bool enable, int kq)
 {
-	struct svc_lookup_channel **pp;
+	struct kevent change;
 
+	EV_SET(&change, dl->fd, EVFILT_READ,
+	    EV_ADD | (enable ? EV_ENABLE : EV_DISABLE), 0, 0,
+	    (void *)((uintptr_t)dl | DOMAIN_LISTENER_TAG));
+	if (kevent(kq, &change, 1, NULL, 0, NULL) == -1)
+		syslog(LOG_ERR, "domain: %s the route listener: %m",
+		    enable ? "enable" : "disable");
+}
+
+/* At the budget: stop accepting on every listener until a line closes. */
+static void
+domain_accept_pause(int kq)
+{
+	struct domain_listener *dl;
+
+	if (domain_accept_paused)
+		return;
+	domain_accept_paused = true;
+	domain_stats.pauses++;
+	LIST_FOREACH(dl, &domain_listeners, link)
+		domain_listener_arm(dl, false, kq);
 	/*
-	 * Drop any on-demand lookups still parked on this channel before the
-	 * channel (and the retained request tokens that reference it) go away,
-	 * or the deferred reply would touch freed channel state.
+	 * Each close re-enables accepting, so a saturated budget pauses
+	 * again at the next waiting line: say it once, count the rest
+	 * (domain_stats, the accept-pause probe).
 	 */
-	on_demand_lookup_channel_gone(lc, switchboard_kq);
-	for (pp = &lookup_channels; *pp != NULL; pp = &(*pp)->next) {
-		if (*pp == lc) {
-			*pp = lc->next;
-			break;
-		}
-	}
-	if (lc->channel != NULL)
-		channel_destroy(lc->channel);
-	else if (lc->fd >= 0)
-		close(lc->fd);
-	free(lc);
+	if (domain_stats.pauses == 1)
+		syslog(LOG_WARNING, "domain: descriptor budget reached with %u "
+		    "lines; new lines wait on their listeners until one "
+		    "closes", domain_stats.lines);
+	SWITCHBOARD_PROBE_ACCEPT_PAUSE(domain_stats.lines);
 }
 
-/* Resolve the exact service generation; stopped/replaced units never rebind. */
-struct svc_runtime *
-lookup_channel_requester(const struct svc_lookup_channel *lc)
+static void
+domain_accept_resume(int kq)
 {
-	unsigned i;
+	struct domain_listener *dl;
 
-	if (lc == NULL || lc->owner_label[0] == '\0')
-		return (NULL);
-	for (i = 0; i < sd.nservices; i++) {
-		struct svc_runtime *svc = sd.services[i];
-		if (svc->owner_uid == lc->owner_uid &&
-		    svc->launch_id == lc->owner_launch_id &&
-		    strcmp(svc->manifest.label, lc->owner_label) == 0)
-			return (svc);
-	}
-	return (NULL);
-}
-
-void
-domain_unit_channels_close(const struct svc_runtime *svc __unused)
-{
-	/* Discovery is inherited independently of the launching unit's lifetime.
-	 * Revocation removes its managed authority, not descendants' routes. */
+	if (!domain_accept_paused)
+		return;
+	domain_accept_paused = false;
+	LIST_FOREACH(dl, &domain_listeners, link)
+		if (!dl->broken)
+			domain_listener_arm(dl, true, kq);
 }
 
 /*
- * Whether `lc` is still a live, registered lookup channel.  on_demand uses this
- * to confirm an ambient requester survived the async activation gap before
- * replying over its channel.
+ * Make a listener of scope `domain`, on the kqueue.  With keep_connector
+ * its connector is kept, close-on-fork and close-on-exec, for
+ * domain_*_connector() to duplicate; otherwise it is closed.
  */
+static struct domain_listener *
+domain_listener_new(const struct svc_domain *domain, bool keep_connector,
+    int kq)
+{
+	struct domain_listener *dl;
+	int error, fds[2];
+
+	if (switchboard_fd_budget_check(DOMAIN_LISTEN_FDS,
+	    "route listener") == -1)
+		return (NULL);
+	dl = calloc(1, sizeof(*dl));
+	if (dl == NULL)
+		return (NULL);
+	/*
+	 * A backlog of 0: route lines are exempt from it (5.6.1), and only
+	 * they are expected; a chan_connect(2) on a leaked connector gets one
+	 * waiting connection, as listen(2) with 0.
+	 */
+	if (chan_listen(fds, CHAN_CLOEXEC | CHAN_CLOFORK | CHAN_NONBLOCK, 0,
+	    0) == -1) {
+		error = errno;
+		free(dl);
+		return (errno = error, NULL);
+	}
+	/* The listener never leaves this process. */
+	if (cap_xfer_limit(fds[0], CAP_XFER_NONE) == -1 ||
+	    cap_clofork_limit(fds[0], CAP_CLOFORK_LOCKED) == -1 ||
+	    cap_cloexec_limit(fds[0], CAP_CLOEXEC_LOCKED) == -1) {
+		error = errno;
+		(void)close(fds[0]);
+		(void)close(fds[1]);
+		free(dl);
+		return (errno = error, NULL);
+	}
+	dl->fd = fds[0];
+	if (keep_connector)
+		dl->connector = fds[1];
+	else {
+		(void)close(fds[1]);
+		dl->connector = -1;
+	}
+	dl->domain = *domain;
+	LIST_INSERT_HEAD(&domain_listeners, dl, link);
+	domain_listener_arm(dl, !domain_accept_paused, kq);
+	return (dl);
+}
+
+static void
+domain_listener_close(struct domain_listener *dl)
+{
+
+	LIST_REMOVE(dl, link);
+	if (dl->owner != NULL)
+		dl->owner->route = NULL;
+	if (dl == domain_system) {
+		domain_system = NULL;
+		domain_system_bound = false;
+	}
+	/* Its waiting lines end with it; their programs see ECONNRESET. */
+	(void)close(dl->fd);
+	if (dl->connector >= 0)
+		(void)close(dl->connector);
+	free(dl);
+}
+
+/*
+ * A duplicate of a kept connector for a child to install (cap_process(2)
+ * SET): close-on-exec, inherited by a fork.  -1 with ENOENT when there is
+ * none.
+ */
+static int
+domain_connector_dup(const struct domain_listener *dl)
+{
+
+	if (dl == NULL || dl->connector < 0)
+		return (errno = ENOENT, -1);
+	return (fcntl(dl->connector, F_DUPFD_CLOEXEC, 0));
+}
+
+/*
+ * The system listener.  The boot's SwitchBoard (bind) binds it to the
+ * kernel's system route with the issuer PID 1 handed it, before it starts
+ * any unit: from then on every process in the host with nothing installed
+ * reaches it, the lines made before the bind included (5.6.3).  Any other
+ * SwitchBoard cannot bind (only an issuer PID 1 created can), so it keeps
+ * the connector, which domain_system_connector() hands out: its Capsule
+ * passes it to a root control client (CTL_OP_LOOKUP), and the commands it
+ * runs install it.  Scope: SYSTEM, with no user and no attributes (the
+ * route grants no authority, including to UID zero).
+ */
+int
+domain_system_listen(int issuer_fd, bool bind, int kq)
+{
+	struct svc_domain domain;
+	struct domain_listener *dl;
+	int error;
+
+	if (domain_system != NULL)
+		return (errno = EEXIST, -1);
+	memset(&domain, 0, sizeof(domain));
+	domain.kind = SVC_DOMAIN_SYSTEM;
+	dl = domain_listener_new(&domain, !bind, kq);
+	if (dl == NULL)
+		return (-1);
+	dl->system = true;
+	if (bind && chan_ctl(dl->fd, CHAN_CTL_BIND_SYSTEM, &issuer_fd) == -1) {
+		error = errno;
+		SWITCHBOARD_PROBE_SYSTEM_BIND(error);
+		domain_listener_close(dl);
+		return (errno = error, -1);
+	}
+	domain_system = dl;
+	domain_system_bound = bind;
+	if (bind) {
+		SWITCHBOARD_PROBE_SYSTEM_BIND(0);
+		syslog(LOG_INFO, "domain: system route bound");
+	} else
+		syslog(LOG_INFO, "domain: system listener (not the boot's "
+		    "service manager: no system route)");
+	return (0);
+}
+
+bool
+domain_system_is_bound(void)
+{
+
+	return (domain_system_bound);
+}
+
+int
+domain_system_connector(void)
+{
+
+	return (domain_connector_dup(domain_system));
+}
+
+/*
+ * In a child, before exec: the route of a command SwitchBoard runs.  Bound:
+ * the default, which is the system route (CLEAR).  Not bound: the system
+ * listener's connector, `connector` from domain_system_connector() in the
+ * parent.  None: no route (SET_NONE).  A system call or two only, so safe
+ * after fork.
+ */
+int
+domain_child_route(int connector)
+{
+
+	if (domain_system_bound)
+		return (syscall(SYS_cap_process, MAC_CAP_PROCESS_CLEAR, -1, 0,
+		    NULL));
+	if (connector >= 0)
+		return (service_install_ambient_lookup(connector));
+	return (service_clear_ambient_lookup());
+}
+
+/*
+ * The route of a unit: a listener of the unit's scope, made at its first
+ * launch and kept until the unit is removed (domain_unit_route_close()), so
+ * that its descendants keep their route across its restarts, as before.
+ * Each launch refreshes the scope (the manifest may have been reloaded) and
+ * gets a duplicate of the connector in *connectorp for the child to install.
+ */
+int
+domain_unit_route(struct svc_runtime *svc, uid_t uid, int *connectorp, int kq)
+{
+	struct svc_domain domain;
+
+	*connectorp = -1;
+	memset(&domain, 0, sizeof(domain));
+	domain.kind = svc->domain.kind;
+	domain.uid = uid;
+	domain.anoint = svc->domain.anoint;
+	if (svc->route == NULL) {
+		svc->route = domain_listener_new(&domain, true, kq);
+		if (svc->route == NULL)
+			return (-1);
+		svc->route->owner = svc;
+	} else
+		svc->route->domain = domain;
+	*connectorp = domain_connector_dup(svc->route);
+	return (*connectorp >= 0 ? 0 : -1);
+}
+
+void
+domain_unit_route_close(struct svc_runtime *svc)
+{
+
+	if (svc->route != NULL)
+		domain_listener_close(svc->route);
+}
+
+/* Whether `lc` is a line still served.  on_demand.c asks before it answers. */
 bool
 lookup_channel_is_live(const struct svc_lookup_channel *lc)
 {
-	const struct svc_lookup_channel *p;
 
-	for (p = lookup_channels; p != NULL; p = p->next) {
-		if (p == lc)
-			return ((p->owner_label[0] == '\0' ||
-			    lookup_channel_requester(p) != NULL));
-	}
-	return (false);
+	return (lc != NULL && !lc->failed);
 }
 
 void
@@ -321,19 +534,28 @@ lookup_channel_sync_events(struct svc_lookup_channel *lc, int kq)
 	if (wants == -1)
 		return;
 	EV_SET(&change, lc->fd, EVFILT_WRITE,
-	    EV_ADD | (wants ? EV_ENABLE : EV_DISABLE), 0, 0, lc);
+	    EV_ADD | (wants ? EV_ENABLE : EV_DISABLE), 0, 0,
+	    (void *)((uintptr_t)lc | DOMAIN_LINE_TAG));
 	if (kevent(kq, &change, 1, NULL, 0, NULL) == -1)
-		syslog(LOG_WARNING, "domain: update channel write event: %m");
+		syslog(LOG_WARNING, "domain: update line write event: %m");
+}
+
+/* Mark a line to be closed once the event being handled is done. */
+static void
+lookup_channel_fail(struct svc_lookup_channel *lc)
+{
+
+	lc->failed = true;
+	lookup_channels_failed = true;
 }
 
 /*
- * Answer a lookup on lookup channel `lc`.  The client waits for this answer
- * with no timeout, so it must not be lost: a reply carrying a descriptor that
- * cannot be sent is replaced by a status-only reply with the send's errno, and
- * a status reply that cannot be sent marks a client's private channel failed,
+ * Answer a lookup on line `lc`.  The program waits for this answer with no
+ * timeout (chan_call(2)), so it must not be lost: a reply carrying a
+ * descriptor that cannot be sent is replaced by a status-only reply with the
+ * send's errno, and a status reply that cannot be sent marks the line failed,
  * to be closed by domain_reap_failed() once the current event is handled (it
- * may be dispatching on that very channel), so the client sees ECONNRESET.  A
- * shared route is never closed for one lost answer; that is logged at LOG_ERR.
+ * may be dispatching on that very line), so the program sees ECONNRESET.
  */
 void
 lookup_channel_answer(struct svc_lookup_channel *lc,
@@ -363,17 +585,13 @@ lookup_channel_answer(struct svc_lookup_channel *lc,
 			return;
 		error = errno;
 	}
-	if (lc != NULL && lc->registered) {
-		syslog(LOG_WARNING, "domain: lookup reply: %s; closing the "
-		    "client's lookup channel", strerror(error));
-		lc->failed = true;
-		lookup_channels_failed = true;
-	} else
-		syslog(LOG_ERR, "domain: lookup reply on a shared lookup "
-		    "channel: %s", strerror(error));
+	syslog(LOG_WARNING, "domain: lookup reply: %s; closing the line",
+	    strerror(error));
+	if (lc != NULL)
+		lookup_channel_fail(lc);
 }
 
-/* Close the private lookup channels whose answer could not be sent. */
+/* Close the lines marked failed. */
 void
 domain_reap_failed(void)
 {
@@ -382,11 +600,9 @@ domain_reap_failed(void)
 	if (!lookup_channels_failed)
 		return;
 	lookup_channels_failed = false;
-	for (lc = lookup_channels; lc != NULL; lc = next) {
-		next = lc->next;
+	LIST_FOREACH_SAFE(lc, &lookup_channels, link, next)
 		if (lc->failed)
 			lookup_channel_close(lc);
-	}
 }
 
 static void
@@ -416,182 +632,11 @@ lookup_channel_reply(struct svc_lookup_channel *lc,
 }
 
 /*
- * Whether a descriptor is an open channel end: a channel(4) end (chan_ctl(2)
- * CHAN_CTL_INFO says CHAN_END), or a mac_capability instance (GETINFO).  A
- * cheap gate used before adopting a client-supplied endpoint as a private
- * lookup channel: a non-channel fd (a pipe, a socket, a regular file, a
- * channel listener or connector) fails both and is rejected.  It does not —
- * and need not — prove the fd is one end of a pair the caller made: adoption
- * grants no authority beyond the arriving channel's own domain, so a
- * self-connected or unrelated channel would only ever serve the caller its
- * own scope.
- */
-static bool
-fd_is_channel_end(int fd)
-{
-	struct mac_capability_info_args info;
-	struct chan_info ci;
-
-	if (fd < 0)
-		return (false);
-	if (chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0)
-		return (ci.ci_kind == CHAN_END);
-	memset(&info, 0, sizeof(info));
-	return (ioctl(fd, MAC_CAPABILITY_GETINFO, &info) == 0);
-}
-
-/*
- * Answer a refused registration on the client's endpoint, which it reads:
- * an event, never waiting (a full queue is EAGAIN and the answer is
- * dropped; closing the endpoint still ends the client's wait).
- */
-static void
-lookup_channel_register_refuse(int fd, int error)
-{
-	struct svc_register_lookup_ack ack;
-	struct mac_capability_sendmsg_args send;
-	struct chan_info ci;
-	struct chan_msg m;
-	int flags;
-
-	ack.op = SVC_OP_REGISTER_LOOKUP;
-	ack.status = error;
-	ack.magic = 0;
-	if (chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0) {
-		/* The endpoint is the client's to discard: never sleep on it. */
-		flags = fcntl(fd, F_GETFL);
-		if (flags == -1 || ((flags & O_NONBLOCK) == 0 &&
-		    fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1))
-			return;
-		memset(&m, 0, sizeof(m));
-		m.cm_data = &ack;
-		m.cm_len = sizeof(ack);
-		(void)chan_send(fd, &m, 0, NULL);
-		return;
-	}
-	memset(&send, 0, sizeof(send));
-	send.payload = &ack;
-	send.payload_len = sizeof(ack);
-	(void)ioctl(fd, MAC_CAPABILITY_SENDMSG, &send);
-}
-
-/*
- * Handle SVC_OP_REGISTER_LOOKUP arriving on the lookup channel `lc`
- * (docs/book/src/plane/discovery-and-lookup.md, P2).  The request carries
- * exactly one descriptor: an endpoint of a channel pair the client created for
- * itself.  switchboard adopts it as a private per-client lookup channel scoped to
- * `lc`'s domain — the domain of the channel the request ARRIVED on, never a
- * wire value — so the client gets its current discovery scope privately, never
- * a wider one.  On success switchboard pushes an ACK on the ADOPTED (private)
- * channel; nothing is ever replied on the arriving shared channel, so the
- * client never receives on the shared queue and cannot hit the reply-discard
- * race.  A rejected request (malformed, over the descriptor budget) gets an
- * ACK carrying the errno when its descriptor is a channel, and the fd is
- * closed without adoption: the client, which closed its own copy once the
- * request was sent, sees that errno, or its private channel's peer close
- * (ECONNRESET).
- *
- * Does NOT free `request` (the caller's out: path does) but consumes every
- * attached descriptor.
- */
-static void
-lookup_channel_register(struct svc_lookup_channel *lc,
-    struct channel_message *request)
-{
-	const struct svc_register_lookup_req *req;
-	struct svc_lookup_channel *adopted;
-	struct svc_register_lookup_ack ack;
-	enum svc_domain_kind adopt_kind;
-	size_t nfds, i;
-	uint32_t flags;
-	int fd, extra, error;
-
-	nfds = channel_message_fd_count(request);
-	flags = 0;
-	if (channel_message_length(request) == sizeof(*req)) {
-		req = channel_message_data(request);
-		flags = req->flags;
-	}
-
-	/*
-	 * Take the (expected single) descriptor first so every rejection path
-	 * closes it, and drain any extras a malformed request over-attached so
-	 * none leak.  The shape check below rejects any count other than one.
-	 */
-	fd = nfds >= 1 ? channel_message_take_fd(request, 0) : -1;
-	for (i = 1; i < nfds; i++) {
-		extra = channel_message_take_fd(request, i);
-		if (extra >= 0)
-			(void)close(extra);
-	}
-
-	error = svc_register_lookup_check(channel_message_length(request), nfds,
-	    fd_is_channel_end(fd), flags, lc->domain.kind,
-	    &adopt_kind);
-	if (error != 0)
-		goto reject;
-
-	/* Two endpoints of accounting: the adopted fd and the channel's dup. */
-	if (switchboard_fd_budget_check(2, "registered lookup channel") == -1) {
-		error = errno != 0 ? errno : ENFILE;
-		goto reject;
-	}
-
-	adopted = lookup_channel_adopt(fd, adopt_kind, lc->domain.uid,
-	    &lc->domain.anoint, switchboard_kq);
-	if (adopted == NULL) {
-		/* adopt closed/owns fd on both success and failure. */
-		syslog(LOG_WARNING,
-		    "domain: adopt registered lookup channel: %m");
-		return;
-	}
-
-	strlcpy(adopted->owner_label, lc->owner_label,
-	    sizeof(adopted->owner_label));
-	adopted->owner_launch_id = lc->owner_launch_id;
-	adopted->owner_uid = lc->owner_uid;
-	adopted->registered = true;
-	ack.op = SVC_OP_REGISTER_LOOKUP;
-	ack.status = 0;
-	ack.magic = SVC_REGISTER_LOOKUP_MAGIC;
-	if (channel_send_event(adopted->channel,
-	    &(struct channel_outgoing){
-		.size = sizeof(struct channel_outgoing),
-		.data = &ack,
-		.length = sizeof(ack),
-		.fds = NULL,
-		.nfds = 0
-	    }) == -1) {
-		/* The client waits for the ack: close, so it sees ECONNRESET. */
-		syslog(LOG_WARNING, "domain: register-lookup ack: %m; closing "
-		    "the client's lookup channel");
-		lookup_channel_close(adopted);
-		return;
-	}
-	lookup_channel_sync_events(adopted, switchboard_kq);
-	syslog(LOG_INFO, "domain: adopted private %s lookup channel",
-	    adopt_kind == SVC_DOMAIN_SYSTEM ? "system" :
-	    adopt_kind == SVC_DOMAIN_CONTROL ? "control" : "user");
-	return;
-
-reject:
-	/*
-	 * The client waits for the ACK: tell it why, when the descriptor is a
-	 * channel it can read.  The send never blocks (a full queue is EAGAIN);
-	 * if it fails, closing the endpoint still ends the wait (ECONNRESET).
-	 */
-	if (fd >= 0 && fd_is_channel_end(fd))
-		lookup_channel_register_refuse(fd, error);
-	if (fd >= 0)
-		(void)close(fd);
-	syslog(LOG_NOTICE, "domain: reject register-lookup: %s",
-	    strerror(error));
-}
-
-/*
- * Request handler for a minted user-domain channel.  It serves only
- * SVC_OP_LOOKUP, scoped to the channel's domain; every other operation is
- * refused.  There is no backing unit, so the lookup carries a NULL requester.
+ * A request on a line.  It serves SVC_OP_LOOKUP, scoped to the line's
+ * domain and authorised from the request's kernel stamp; the retired
+ * operations (SVC_OP_MINT_DOMAIN: EPERM; SVC_OP_AMBIENT_HELLO and
+ * SVC_OP_REGISTER_LOOKUP, which the shared routes needed: ENOTSUP) and
+ * every other operation are refused with a reply.
  */
 static void
 lookup_channel_request(struct channel *channel,
@@ -601,7 +646,6 @@ lookup_channel_request(struct channel *channel,
 	struct svc_runtime *sender;
 	struct svc_domain authority;
 	const struct svc_lookup_req *req;
-	const uint32_t *opp;
 	const char *kindstr;
 	uint32_t op;
 	bool sendable;
@@ -619,18 +663,10 @@ lookup_channel_request(struct channel *channel,
 		lookup_channel_reply(lc, request, EINVAL, NULL, 0);
 		goto out;
 	}
-	opp = channel_message_data(request);
-	memcpy(&op, opp, sizeof(op));
-	if (op == SVC_OP_REGISTER_LOOKUP) {
-		/*
-		 * The only op that carries a descriptor.  It adopts that
-		 * descriptor as a private per-client lookup channel and ACKs on
-		 * the ADOPTED channel — never here on the arriving (shared)
-		 * channel, which is exactly what keeps the client off the shared
-		 * receive queue (the reply-discard race).  Consumes the attached
-		 * fd; out: frees the request message.
-		 */
-		lookup_channel_register(lc, request);
+	memcpy(&op, channel_message_data(request), sizeof(op));
+	if (op == SVC_OP_REGISTER_LOOKUP || op == SVC_OP_AMBIENT_HELLO) {
+		/* Retired with the shared routes (channel S4b). */
+		lookup_channel_reply(lc, request, ENOTSUP, NULL, 0);
 		goto out;
 	}
 	/* Lookup may attach one restricted self process descriptor. */
@@ -648,38 +684,8 @@ lookup_channel_request(struct channel *channel,
 		lookup_channel_reply(lc, request, EACCES, NULL, 0);
 		goto out;
 	}
-	if (op == SVC_OP_AMBIENT_HELLO) {
-		/*
-		 * Behavioral handshake (§11a D1): confirm to a probing inheritor
-		 * that this really is a switchboard ambient LOOKUP channel.  Only a
-		 * lookup channel answers with the magic ack; a unit control
-		 * channel's dispatcher (svc_proto.c) has no case for this op and
-		 * returns ENOTSUP from its default, which is exactly how the
-		 * probe tells the two fd-3 channels apart.  Served on BOTH SYSTEM
-		 * and USER lookup channels — either is a valid ambient carrier.
-		 */
-		struct svc_ambient_hello_reply hello;
-
-		if (channel_message_length(request) !=
-		    sizeof(struct svc_ambient_hello_req)) {
-			lookup_channel_reply(lc, request, EINVAL, NULL, 0);
-			goto out;
-		}
-		hello.status = 0;
-		hello.magic = SVC_AMBIENT_HELLO_MAGIC;
-		if (channel_send_reply(request,
-		    &(struct channel_outgoing){
-			.size = sizeof(struct channel_outgoing),
-			.data = &hello,
-			.length = sizeof(hello),
-			.fds = NULL,
-			.nfds = 0
-		    }) == -1)
-			lookup_channel_answer(lc, request, errno, NULL, 0);
-		goto out;
-	}
 	if (op != SVC_OP_LOOKUP) {
-		/* Any other op on a lookup channel is unsupported. */
+		/* Any other op on a line is unsupported. */
 		lookup_channel_reply(lc, request, ENOTSUP, NULL, 0);
 		goto out;
 	}
@@ -699,9 +705,9 @@ lookup_channel_request(struct channel *channel,
 	/*
 	 * The reserved "helper." namespace is private to a bundle and reachable
 	 * only through SVC_OP_HELPER_OPEN, never global lookup.  handle_lookup()
-	 * enforces this on the per-provider channel; the ambient lookup channel
-	 * (which resolves everything on a SYSTEM domain) must enforce it too, or
-	 * a SYSTEM-domain holder could reach another bundle's private helper.
+	 * enforces this on the per-provider channel; a line (which resolves
+	 * everything on a SYSTEM domain) must enforce it too, or a SYSTEM-domain
+	 * holder could reach another bundle's private helper.
 	 */
 	if (strncmp(req->name, "helper.", 7) == 0) {
 		lookup_channel_reply(lc, request, EACCES, NULL, 0);
@@ -714,10 +720,10 @@ lookup_channel_request(struct channel *channel,
 		 * A miss on an on-demand name activates its provider, exactly as
 		 * a service-to-service lookup does (svc_proto.c handle_lookup).
 		 * on_demand_launch_ambient() takes ownership of `request` and
-		 * replies over this lookup channel once the provider checks in;
-		 * return without freeing so the reply token survives.  Domain
-		 * scope is carried by value so activation stays scoped to this
-		 * channel's authority.
+		 * replies over this line once the provider checks in; return
+		 * without freeing so the reply token survives.  Domain scope is
+		 * carried by value so activation stays scoped to this line's
+		 * authority.
 		 */
 		if (error == ENOENT) {
 			error = on_demand_launch_ambient(req->name, lc,
@@ -726,7 +732,7 @@ lookup_channel_request(struct channel *channel,
 				return;
 		}
 		/*
-		 * EACCES means out-of-scope for this channel's domain: fail fast
+		 * EACCES means out-of-scope for this line's domain: fail fast
 		 * (no on-demand) and report ENOENT so the client cannot tell an
 		 * out-of-scope name from an unregistered one.  The probe records
 		 * the TRUE error (EACCES) the wire masks, so tracing can see the
@@ -746,62 +752,36 @@ out:
 }
 
 /*
- * Mint a fresh lookup channel bound to (kind, uid).  switchboard keeps one end
- * (dispatched here, scoped to the channel's domain) and returns the other in
- * *out_fd as an ambient descriptor:
- *
- *   - CAP_CLOFORK_UNLOCKED: survives every fork;
- *   - FD_CLOEXEC cleared: survives exec;
- *   - usable in capability mode (it is a mac_capability channel endpoint).
- *
- * These properties let the boot/login path install it as a session leader's
- * inherited lookup channel so every descendant shares the same domain.  A
- * SYSTEM channel resolves every registered name (the channel switchboard installs
- * before running /etc/rc); a USER channel resolves only user-visible names.
- * Returns 0 on success, -1 with errno set on failure.
- */
-/*
- * Event handler of a lookup channel.  On a channel(4) route a client sends
- * SVC_OP_REGISTER_LOOKUP as an event: as a request it would leave the
- * kernel a call record on the shared end that nothing ever answers (the
- * ACK goes to the adopted channel).  Every other event is discarded with
- * its descriptors.
+ * An event on a line.  A program only calls SwitchBoard, so an event (a
+ * message that wants no reply) is a protocol violation: the line is closed,
+ * and the program's later lookups fail with ECONNRESET until it execs.
  */
 static void
 lookup_channel_event(struct channel *channel, struct channel_message *event,
     void *context)
 {
 	struct svc_lookup_channel *lc;
-	uint32_t op;
 
 	(void)channel;
 	lc = context;
-	if (lookup_channel_is_live(lc) &&
-	    channel_message_length(event) >= sizeof(op)) {
-		memcpy(&op, channel_message_data(event), sizeof(op));
-		if (op == SVC_OP_REGISTER_LOOKUP)
-			lookup_channel_register(lc, event);
-	}
 	channel_message_free(event);
+	if (lc->failed)
+		return;
+	syslog(LOG_NOTICE, "domain: closing a line: its program sent an "
+	    "event, not a request");
+	lookup_channel_fail(lc);
 }
 
 /*
- * Adopt a switchboard-held channel endpoint as a lookup channel scoped to
- * (kind, uid): wrap it, dispatch its requests through lookup_channel_request(),
- * register it for read readiness on the event loop, and link it into the
- * lookup_channels list.  This is the shared core of BOTH the mint path
- * (domain_mint_channel(), which creates the pair itself) and the
- * adopt-received-fd path (lookup_channel_register(), which is handed a
- * client-made endpoint over SVC_OP_REGISTER_LOOKUP).
- *
- * Takes ownership of switchboard_end: on success it is owned by the returned lc
- * (channel_create() holds its own duplicate); on failure it is closed and NULL
- * is returned with errno set.  The caller owns fd-budget accounting and (mint
- * path) the peer endpoint.
+ * Serve an accepted end as a line of scope `domain`: wrap it, dispatch its
+ * requests through lookup_channel_request(), register it for read readiness
+ * on the event loop and list it.  Takes ownership of `end`: on success it is
+ * owned by the returned line (channel_create() keeps its own duplicate); on
+ * failure it is closed and NULL is returned with errno set.  The channel
+ * library's default bounds apply.
  */
 static struct svc_lookup_channel *
-lookup_channel_adopt(int switchboard_end, enum svc_domain_kind kind, uid_t uid,
-    const struct svc_anoint_set *set, int kq)
+domain_line_adopt(int end, const struct svc_domain *domain, int kq)
 {
 	struct channel_options options =
 	    CHANNEL_OPTIONS_INITIALIZER(CHANNEL_ROLE_PROVIDER);
@@ -812,207 +792,120 @@ lookup_channel_adopt(int switchboard_end, enum svc_domain_kind kind, uid_t uid,
 	lc = calloc(1, sizeof(*lc));
 	if (lc == NULL) {
 		error = errno;
-		(void)close(switchboard_end);
-		errno = error;
-		return (NULL);
+		(void)close(end);
+		return (errno = error, NULL);
 	}
 	lc->fd = -1;
-	lc->domain.kind = kind;
-	lc->domain.uid = uid;
-	/*
-	 * Retain legacy route metadata for structural compatibility. Request
-	 * authority is resolved independently from kernel-stamped sender state;
-	 * this stored set is not evidence of the caller's software attributes.
-	 */
-	if (set != NULL)
-		lc->domain.anoint = *set;
-
-	options.max_pending_requests = 64;
-	options.max_queued_messages = 256;
-	options.max_queued_bytes = 1024 * 1024;
-	options.max_queued_fds = 256;
-	if (channel_create(switchboard_end, &options, &lc->channel) == -1) {
+	lc->domain = *domain;
+	if (channel_create(end, &options, &lc->channel) == -1) {
 		error = errno;
-		(void)close(switchboard_end);
+		(void)close(end);
 		free(lc);
-		errno = error;
-		return (NULL);
+		return (errno = error, NULL);
 	}
-	/* channel_create() consumed switchboard_end (owns its own duplicate). */
 	lc->fd = channel_fd(lc->channel);
+	/*
+	 * channel_create()'s duplicate is only close-on-exec: no child
+	 * SwitchBoard forks may hold a program's line, even until its exec.
+	 */
+	if (fcntl(lc->fd, F_SETFD, FD_CLOEXEC | FD_CLOFORK) == -1) {
+		error = errno;
+		channel_destroy(lc->channel);
+		free(lc);
+		return (errno = error, NULL);
+	}
+	EV_SET(&change, lc->fd, EVFILT_READ, EV_ADD, 0, 0,
+	    (void *)((uintptr_t)lc | DOMAIN_LINE_TAG));
 	if (channel_set_request_handler(lc->channel, lookup_channel_request,
 	    lc) == -1 ||
 	    channel_set_event_handler(lc->channel, lookup_channel_event, lc) ==
-	    -1) {
+	    -1 ||
+	    kevent(kq, &change, 1, NULL, 0, NULL) == -1) {
 		error = errno;
 		channel_destroy(lc->channel);
 		free(lc);
-		errno = error;
-		return (NULL);
+		return (errno = error, NULL);
 	}
-
-	EV_SET(&change, lc->fd, EVFILT_READ, EV_ADD, 0, 0, lc);
-	if (kevent(kq, &change, 1, NULL, 0, NULL) == -1) {
-		error = errno;
-		channel_destroy(lc->channel);
-		free(lc);
-		errno = error;
-		return (NULL);
-	}
-
-	lc->next = lookup_channels;
-	lookup_channels = lc;
+	LIST_INSERT_HEAD(&lookup_channels, lc, link);
+	domain_stats.lines++;
 	return (lc);
 }
 
-/* Lookup-only discovery for a unit and its ordinary fork/exec descendants. */
-int
-domain_mint_unit_channel(struct svc_runtime *svc, uid_t uid, int *out_fd,
-    int kq)
+static void
+lookup_channel_close(struct svc_lookup_channel *lc)
 {
-	struct svc_lookup_channel *lc;
-	int provider, client, error;
-
-	*out_fd = -1;
-	if (switchboard_fd_budget_check(4, "unit discovery channel") == -1)
-		return (-1);
-	if (mac_cap_create_channel(&provider, &client) != 0)
-		return (-1);
-	lc = lookup_channel_adopt(provider, svc->domain.kind, uid,
-	    &svc->domain.anoint, kq);
-	if (lc == NULL) {
-		error = errno;
-		close(client);
-		return (errno = error, -1);
-	}
-	/* Routing has no unit identity; each sender is resolved independently. */
-	if (svc_fd_make_ambient(client) == -1) {
-		error = errno;
-		lookup_channel_close(lc);
-		close(client);
-		return (errno = error, -1);
-	}
-	*out_fd = client;
-	return (0);
-}
-
-static int
-domain_mint_channel(enum svc_domain_kind kind, uid_t uid,
-    const struct svc_anoint_set *set, int *out_fd, int kq)
-{
-	struct svc_lookup_channel *lc;
-	int switchboard_end, client_end, error;
-
-	*out_fd = -1;
-	/* Two endpoints plus one queued attachment on each. */
-	if (switchboard_fd_budget_check(4, "user-domain lookup channel") == -1)
-		return (-1);
-
-	if (mac_cap_create_channel(&switchboard_end, &client_end) != 0) {
-		error = errno != 0 ? errno : EIO;
-		errno = error;
-		return (-1);
-	}
-
-	lc = lookup_channel_adopt(switchboard_end, kind, uid, set, kq);
-	if (lc == NULL) {
-		error = errno;
-		/* adopt consumed/closed switchboard_end; close the peer. */
-		(void)close(client_end);
-		errno = error;
-		return (-1);
-	}
-	/* The set this session channel will carry, as decided by the minter. */
-	SWITCHBOARD_PROBE_ANOINT_SET(SVC_SESSION_LABEL,
-	    (set != NULL ? set->n : 0U), (int)(set != NULL && set->all),
-	    (int)(set != NULL && set->admin_rights));
 
 	/*
-	 * Make the caller's endpoint ambient: survive every fork, survive exec,
-	 * remain usable in capability mode.  mac_cap_create_channel returns both
-	 * ends close-on-exec; relax the caller's end while keeping switchboard's own
-	 * end confined.
+	 * Drop any on-demand lookups still parked on this line before the
+	 * line (and the retained request tokens that reference it) go away,
+	 * or the deferred reply would touch freed state.
 	 */
-	if (svc_fd_make_ambient(client_end) == -1) {
-		error = errno;
-		lookup_channel_close(lc);
-		(void)close(client_end);
-		errno = error;
-		return (-1);
+	on_demand_lookup_channel_gone(lc, switchboard_kq);
+	LIST_REMOVE(lc, link);
+	channel_destroy(lc->channel);
+	free(lc);
+	domain_stats.lines--;
+	SWITCHBOARD_PROBE_LINE_CLOSE(domain_stats.lines);
+	/* A descriptor is free again. */
+	domain_accept_resume(switchboard_kq);
+}
+
+/*
+ * A listener has a line waiting.  Accept one per event: the event stays
+ * pending (level-triggered) while more wait, so other events interleave.
+ */
+static void
+domain_listener_event(struct domain_listener *dl, int kq)
+{
+	struct chan_info ci;
+	int end;
+
+	if (switchboard_fd_budget_check(DOMAIN_ACCEPT_FDS, "line") == -1) {
+		domain_accept_pause(kq);
+		return;
 	}
-
-	if (kind == SVC_DOMAIN_USER)
-		syslog(LOG_INFO,
-		    "domain: minted user-domain lookup channel for uid %u",
-		    (unsigned)uid);
-	else
-		syslog(LOG_INFO, "domain: minted system-domain lookup channel");
-	*out_fd = client_end;
-	return (0);
+	end = chan_accept(dl->fd, CHAN_CLOEXEC | CHAN_CLOFORK | CHAN_NONBLOCK,
+	    &ci);
+	if (end == -1) {
+		switch (errno) {
+		case EAGAIN:
+		case EINTR:
+			/* Gone before the accept (the program closed it). */
+			return;
+		case EMFILE:
+		case ENFILE:
+			domain_accept_pause(kq);
+			return;
+		default:
+			/*
+			 * Not a passing condition (the listener shut down,
+			 * ECONNABORTED, or lost its rights): the event would
+			 * fire again at once, so stop listening on it.  Its
+			 * waiting lines stay until the listener is closed.
+			 */
+			syslog(LOG_ERR, "domain: accept a line: %m; no longer "
+			    "accepting on this %s listener",
+			    dl->system ? "system" : "unit route");
+			dl->broken = true;
+			domain_listener_arm(dl, false, kq);
+			return;
+		}
+	}
+	if (domain_line_adopt(end, &dl->domain, kq) == NULL) {
+		/* The program sees its line end (ECONNRESET until it execs). */
+		syslog(LOG_WARNING, "domain: serve a line: %m");
+		return;
+	}
+	domain_stats.accepted++;
+	SWITCHBOARD_PROBE_LINE_ACCEPT(ci.ci_end, (int)dl->system);
 }
-
-/*
- * Create a USER-domain route for an owner. The UID is routing metadata and
- * does not authenticate a user or confer software authority.
- */
-int
-domain_mint_user_channel(uid_t uid, int *out_fd, int kq)
-{
-	struct svc_anoint_set none;
-
-	/* A plain user mint holds no attributes and carries no admin rights. */
-	memset(&none, 0, sizeof(none));
-	return (domain_mint_channel(SVC_DOMAIN_USER, uid, &none, out_fd,
-	    kq));
-}
-
-/* Create the inherited boot discovery route, without user authority. */
-int
-domain_mint_system_channel(int *out_fd, int kq)
-{
-	struct svc_anoint_set all;
-
-	memset(&all, 0, sizeof(all));
-	/* The boot route grants no authority, including to UID zero. */
-	return (domain_mint_channel(SVC_DOMAIN_SYSTEM, 0, &all, out_fd,
-	    kq));
-}
-
-/*
- * The SYSTEM route Capsule keeps for the whole boot: its server end outlives
- * any one SwitchBoard, so every process slot naming it reaches whichever
- * instance runs.  Takes ownership of server_fd.
- */
-int
-domain_adopt_system_channel(int server_fd, int kq)
-{
-	struct svc_anoint_set all;
-
-	memset(&all, 0, sizeof(all));
-	/* The boot route grants no authority, including to UID zero. */
-	if (lookup_channel_adopt(server_fd, SVC_DOMAIN_SYSTEM, 0, &all,
-	    kq) == NULL)
-		return (-1);
-	syslog(LOG_INFO, "domain: serving Capsule's system-domain lookup channel");
-	return (0);
-}
-
-/* Internal scoped route constructor; service requests cannot mint sessions. */
-int
-domain_mint_session_channel(enum svc_domain_kind kind, uid_t uid,
-    const struct svc_anoint_set *set, int *out_fd, int kq)
-{
-
-	return (domain_mint_channel(kind,
-	    uid, set, out_fd, kq));
-}
-
 
 bool
-domain_channel_owns_event(uintptr_t ident)
+domain_channel_owns_event(const struct kevent *kev)
 {
 
-	return (lookup_channel_find(ident) != NULL);
+	return (((uintptr_t)kev->udata &
+	    (DOMAIN_LINE_TAG | DOMAIN_LISTENER_TAG)) != 0);
 }
 
 void
@@ -1020,10 +913,19 @@ domain_channel_event(struct kevent *kev, int kq)
 {
 	struct svc_lookup_channel *lc;
 
-	lc = lookup_channel_find(kev->ident);
-	if (lc == NULL)
+	if (((uintptr_t)kev->udata & DOMAIN_LISTENER_TAG) != 0) {
+		domain_listener_event(
+		    (struct domain_listener *)DOMAIN_UNTAG(kev->udata), kq);
 		return;
-	if (kev->flags & EV_EOF) {
+	}
+	lc = (struct svc_lookup_channel *)DOMAIN_UNTAG(kev->udata);
+	if (lc->failed)
+		return;		/* domain_reap_failed() closes it next */
+	if ((kev->flags & EV_EOF) != 0) {
+		/*
+		 * The line ended: the program closed it (exec, exit, a route
+		 * change).  What it left queued has nobody to answer.
+		 */
 		errno = ECONNRESET;
 		goto dead;
 	}
@@ -1037,15 +939,20 @@ domain_channel_event(struct kevent *kev, int kq)
 	lookup_channel_sync_events(lc, kq);
 	return;
 dead:
-	syslog(LOG_INFO, "domain: user-domain channel (uid %u) closed: %s",
-	    (unsigned)lc->domain.uid, strerror(errno != 0 ? errno : ECONNRESET));
+	if (errno != ECONNRESET)
+		syslog(LOG_NOTICE, "domain: line closed: %m");
 	lookup_channel_close(lc);
 }
 
 void
 domain_channel_teardown(void)
 {
+	struct domain_listener *dl;
 
-	while (lookup_channels != NULL)
-		lookup_channel_close(lookup_channels);
+	while (!LIST_EMPTY(&lookup_channels))
+		lookup_channel_close(LIST_FIRST(&lookup_channels));
+	/* A unit's route pointer is cleared with its listener. */
+	while ((dl = LIST_FIRST(&domain_listeners)) != NULL)
+		domain_listener_close(dl);
+	domain_accept_paused = false;
 }

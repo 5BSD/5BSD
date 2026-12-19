@@ -135,6 +135,7 @@ struct svc_domain {
  * kqueue with 'this' as udata for event dispatch.
  */
 struct svc_launch;	/* opaque async-launch context, defined in execute.c */
+struct domain_listener;	/* a route's listener, defined in domain.c */
 
 /*
  * Responsible parent — the coalition on whose behalf a unit exists
@@ -173,6 +174,12 @@ struct svc_runtime {
 	 * system units resolve every registered name, exactly as before.
 	 */
 	struct svc_domain	domain;
+	/*
+	 * The unit's route: the listener whose connector its processes have
+	 * installed (domain.c), made at its first launch, closed when the unit
+	 * is removed.  NULL until then.
+	 */
+	struct domain_listener	*route;
 
 	/*
 	 * Owning principal for a USER-class (per-user agent) unit: the uid whose
@@ -329,12 +336,6 @@ struct switchboard_state {
 	int		coalition_svc_fd;	/* coalition service instance (fd 5) */
 	int		capprotect_fd;		/* capprotect service instance (fd 6) */
 	int		authority_issuer_fd; /* Kernel issuer; never delegated to units. */
-	/*
-	 * Server end of the system discovery channel Capsule keeps for the
-	 * whole boot (fd 9, SWITCHBOARD_DISCOVERY_FD), or -1: then SwitchBoard
-	 * mints its own route.  Consumed by startup_ambient_lookup().
-	 */
-	int		discovery_fd;
 	/* Capsule says this boot already converged: do not replay /etc/rc. */
 	bool		boot_complete;
 	/* Capsule says /etc/rc runs without autoboot (after single-user). */
@@ -373,15 +374,6 @@ bool	switchboard_is_boot_manager(void);
 
 /* switchboard.c — dispatch one ready switchboard_kq event (main loop + rc bootstrap). */
 void	switchboard_dispatch_event(struct kevent *kev);
-
-/*
- * switchboard's retained client end of the SYSTEM ambient lookup channel (§21),
- * or -1 if none was installed.  Held open for the life of the daemon so every
- * process switchboard forks for the rc world (and everything rc launches)
- * inherits it; svc_exec_command spares it from the child's closefrom(2).
- * Installed once in startup.c before /etc/rc runs.
- */
-extern int switchboard_ambient_lookup_fd;
 
 /* sctl.c — capability control plane (system.switchboard / system.lifecycle) */
 void	sctl_teardown(void);
@@ -547,6 +539,7 @@ void	bundle_registry_teardown(void);
 
 /* startup.c — tier-based parallel service launch */
 int	startup_launch_system(int kq);
+int	startup_system_route(int kq);
 
 /* activation.c — timer and path activation sources (Phase 5) */
 int	activation_register_all(int kq);
@@ -620,10 +613,22 @@ void	svc_anoint_deny(const char *name, const char *label, uid_t uid,
 int	od_anoint_precheck(const char *name, const struct svc_anoint_set *set,
 	    const char *label, uid_t uid);
 
-/* domain.c — lookup-domain scoping and minted user-domain channels (§21/§22) */
-int domain_mint_unit_channel(struct svc_runtime *, uid_t, int *, int);
-void domain_unit_channels_close(const struct svc_runtime *);
-struct svc_runtime *lookup_channel_requester(const struct svc_lookup_channel *);
+/*
+ * domain.c — programs' lines, the system and unit route listeners, and
+ * lookup-domain scoping (channel-ipc-promotion.md 5.6).
+ */
+struct domain_stats {
+	unsigned	lines;		/* lines served now */
+	uint64_t	accepted;	/* lines accepted */
+	uint64_t	pauses;		/* times accepting stopped at the budget */
+};
+void	domain_get_stats(struct domain_stats *);
+int	domain_system_listen(int issuer_fd, bool bind, int kq);
+bool	domain_system_is_bound(void);
+int	domain_system_connector(void);
+int	domain_child_route(int connector);
+int	domain_unit_route(struct svc_runtime *, uid_t, int *, int);
+void	domain_unit_route_close(struct svc_runtime *);
 bool	lookup_channel_is_live(const struct svc_lookup_channel *lc);
 void	lookup_channel_sync_events(struct svc_lookup_channel *lc, int kq);
 void	lookup_channel_answer(struct svc_lookup_channel *lc,
@@ -639,16 +644,7 @@ bool	svc_domain_resolves(const struct svc_domain *domain, const char *name);
 bool	name_is_control(const char *name);
 bool	svc_domain_permits(const struct svc_domain *chan,
 	    enum svc_domain_kind name_domain, const char *name);
-int	svc_fd_make_ambient(int fd);
-int	domain_mint_user_channel(uid_t uid, int *out_fd, int kq);
-int	domain_mint_system_channel(int *out_fd, int kq);
-/* startup.c: serve Capsule's boot-long discovery channel, if handed over. */
-int	startup_adopt_discovery(void);
-/* Serve the SYSTEM route on a server end Capsule holds; consumes server_fd. */
-int	domain_adopt_system_channel(int server_fd, int kq);
-int	domain_mint_session_channel(enum svc_domain_kind kind, uid_t uid,
-	    const struct svc_anoint_set *set, int *out_fd, int kq);
-bool	domain_channel_owns_event(uintptr_t ident);
+bool	domain_channel_owns_event(const struct kevent *kev);
 void	domain_channel_event(struct kevent *kev, int kq);
 void	domain_channel_teardown(void);
 

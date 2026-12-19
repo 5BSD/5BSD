@@ -50,10 +50,16 @@ provider switchboard {
 	    int result);
 	probe mint__deny(const char *label, uint32_t domain, int error);
 
-	/* Minted ambient/domain lookup channel (domain.c) */
+	/* A lookup on a line (domain.c) */
 	probe domain__lookup(const char *name, const char *kind, uid_t uid);
 	probe domain__lookup__deny(const char *name, const char *kind,
 	    int error);
+
+	/* Lines and route listeners (domain.c) */
+	probe system__bind(int error);
+	probe line__accept(uint64_t end, int system);
+	probe line__close(unsigned int lines);
+	probe accept__pause(unsigned int lines);
 
 	/* IPC anointment refusal (anoint.c): endpoint, requester, missing names */
 	probe anoint__deny(const char *name, const char *requester,

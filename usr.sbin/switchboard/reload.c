@@ -82,6 +82,8 @@ svc_remove(struct svc_runtime *svc)
 	supervisor_disarm_timers(svc, switchboard_kq);
 	naming_remove_owner(svc);
 	svc_channel_close(svc);
+	/* The route goes with the unit; a holder left gets ECONNRESET. */
+	domain_unit_route_close(svc);
 	/* A stopped unit holds no process; close what a caller left behind. */
 	if (svc->pd_fd >= 0)
 		(void)close(svc->pd_fd);

@@ -457,13 +457,23 @@ Closing descriptors or clearing the environment does not remove it.
 A child may replace its own reference without changing its parent or siblings.
 .Pp
 .Fn service_ambient_lookup_fd
-returns an owned, close-on-exec private lookup endpoint.
+returns an owned descriptor for the process's own line to switchboard
+.Pq Xr cap_process 2 Dv MAC_CAP_PROCESS_GET :
+close-on-exec and close-on-fork, both locked, and not transferable, so a
+child or a new image connects its own.
 The caller must close it.
-Separate handles have separate reply queues so concurrent sessions cannot
-consume one another's replies.
+Replies are matched to their calls by the kernel
+.Pq Xr chan_call 2 ,
+so concurrent lookups cannot consume one another's replies.
 .Fn service_install_ambient_lookup
-retains a reference to an existing channel and leaves ownership of the
-supplied descriptor with the caller.
+installs a
+.Xr channel 4
+connector as the route
+.Pq Dv MAC_CAP_PROCESS_SET ;
+any other descriptor is
+.Er EINVAL .
+The kernel retains a reference and ownership of the supplied descriptor
+stays with the caller.
 Discovery installation does not mint authority. An authenticator-issued route
 retains its separately bounded session rights; ordinary routes carry none.
 SwitchBoard resolves the actual sender's software authority from kernel-stamped
@@ -485,11 +495,11 @@ which its children inherit; it does not restore the default route.
 It does not revoke previously issued descriptors or authority.
 Stale environment variables cannot restore a cleared reference.
 .Pp
-An application may fork, install a channel it possesses in the child,
+An application may fork, install a connector it possesses in the child,
 and exec the child program.
 The child's descendants inherit that selection.
 Enforced descriptor fork/exec restrictions cannot be bypassed by installation.
-Returned context handles retain Capsicum rights and cannot be transferred.
+Returned lines cannot be transferred.
 .Pp
 .Fn service_process_info
 reports the process's uniqueid and the uniqueid of the process it names as

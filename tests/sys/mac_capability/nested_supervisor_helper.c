@@ -5,9 +5,10 @@
  *
  * The child program of nested_supervisor_test.
  *
- *   lookup NAME TAG  (NR1) send TAG on the MAC_CAP_PROCESS_GET descriptor,
- *		then service_open(NAME) the way a base program looks a name up,
- *		and send NSH_NR1_SESSION on the session it gets.
+ *   lookup NAME TAG  (NR1) send TAG on the MAC_CAP_PROCESS_GET descriptor
+ *		(the process's own line, channel(4)), then service_open(NAME)
+ *		the way a base program looks a name up, and send
+ *		NSH_NR1_SESSION on the session it gets.
  *   noroute	(NR6) the route is set to none (SET_NONE) before this exec:
  *		INFO reports none, GET and service_open answer ENOENT.
  *
@@ -17,9 +18,7 @@
 
 #include <sys/types.h>
 #include <sys/cap_process.h>
-#include <sys/ioctl.h>
-
-#include <dev/mac_capability/mac_capability_ioctl.h>
+#include <sys/channel.h>
 
 #include <err.h>
 #include <errno.h>
@@ -34,12 +33,12 @@
 static int
 send_on(int fd, const char *text)
 {
-	struct mac_capability_sendmsg_args sa;
+	struct chan_msg m;
 
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = text;
-	sa.payload_len = strlen(text);
-	return (ioctl(fd, MAC_CAPABILITY_SENDMSG, &sa));
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(char *, text);
+	m.cm_len = strlen(text);
+	return (chan_send(fd, &m, CHAN_WAIT, NULL));
 }
 
 static int

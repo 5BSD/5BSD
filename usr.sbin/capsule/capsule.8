@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 15, 2026
+.Dd December 19, 2026
 .Dt CAPSULE 8
 .Os
 .Sh NAME
@@ -558,9 +558,11 @@ to
 .Xr switchboard 8 .
 Root only.
 .It Dv CTL_OP_LOOKUP (15)
-Return the discovery route this daemon holds: the lookup channel its own
-.Xr switchboard 8
-minted.
+Return the discovery route this daemon holds: the connector of its own
+.Xr switchboard 8 Ns 's
+system listener, which that
+.Xr switchboard 8 ,
+not being the boot's, hands over at start.
 Answered only when
 .Va lookup_route_export
 is set in
@@ -942,16 +944,28 @@ does not fail them; if a reserve cannot be taken back it logs that at
 .Dv LOG_CRIT .
 .Pp
 .Nm
-creates the system discovery channel once and keeps it for its lifetime.
-Its client end is the route installed in every getty and in each
+installs no discovery route: getty, login sessions and the scripts it runs
+use the kernel's system route, which the boot's
 .Xr switchboard 8
-process; its server end is passed to each
+binds before it starts any unit
+.Po
+.Xr cap_process 2 ,
 .Xr switchboard 8
-as
-.Ev SWITCHBOARD_DISCOVERY_FD .
-Shells and daemons started under one
+.Sx Lines and Routes
+.Pc .
+The issuer
+.Nm
+creates for
 .Xr switchboard 8
-therefore reach the next one after a restart.
+arms that route for the whole boot, so while no
+.Xr switchboard 8
+serves it a lookup on it would wait: the single-user shell, whatever
+brought single-user, and the scripts
+.Nm
+runs after a failed boot run with no route
+.Pq Dv MAC_CAP_PROCESS_SET_NONE ,
+and their lookups fail with
+.Er ENOENT .
 Once a
 .Xr switchboard 8
 has reported that the boot converged, every later start in the same boot

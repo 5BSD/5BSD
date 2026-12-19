@@ -4,19 +4,17 @@
  * Copyright (c) 2026 Kory Heard
  *
  * Self-owned process discovery and independent responsible-process identity.
- * A held channel survives descriptor cleanup and exec. Installing it never
- * creates authority: the caller must already hold the channel. Working fds
- * preserve its rights and cannot be transferred. No PID-based or root bypass.
+ * A held route survives descriptor cleanup and exec. Installing it never
+ * creates authority: the caller must already hold the connector. Lines
+ * cannot be transferred. No PID-based or root bypass.
  *
  * Routes (channel-ipc-promotion.md 5.6.1).  p_cap_context, shared across
- * fork and kept across exec, holds the route: a connector (SET), the
- * explicit "no route" (SET_NONE: a context with no file), or, for the
- * transition (S2, removed in S4b), a channel end or a mac_capability
- * "channel" instance shared by every process given it.  With nothing
+ * fork and kept across exec, holds the route: a connector (SET) or the
+ * explicit "no route" (SET_NONE: a context with no file).  With nothing
  * installed, a process in prison0 other than PID 1 uses the system route
- * (channel(4)); any other has none.  GET on a connector or the system
- * route returns the process's own line (p_chanend, channel(4)), connected
- * on first use; every route change closes it.
+ * (channel(4)) once PID 1 has created an issuer; any other has none.  GET
+ * returns the process's own line (p_chanend, channel(4)), connected on
+ * first use; every route change closes it.
  */
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -53,7 +51,6 @@ MALLOC_DEFINE(M_CAP_PROCESS, "cap_process", "capability process context");
 struct mac_cap_process_context {
 	u_int refs;
 	struct file *fp; /* NULL: the explicit "no route" (SET_NONE). */
-	struct filecaps caps;
 	struct ucred *cred; /* Pins the originating prison. */
 	uid_t uid; /* Legacy route-installation metadata, never an authority. */
 };
@@ -70,7 +67,6 @@ context_drop(struct mac_cap_process_context *c)
 	 */
 	if (c->fp != NULL)
 		fdrop(c->fp, curthread);
-	filecaps_free(&c->caps);
 	crfree(c->cred);
 	free(c, M_CAP_PROCESS);
 }
@@ -167,7 +163,6 @@ static int
 context_set(struct thread *td, int fd, uid_t uid)
 {
 	struct mac_cap_process_context *c;
-	struct mac_capability_instance *ci;
 	struct filedescent *fde;
 	struct filedesc *fdp = td->td_proc->p_fd;
 	int error;
@@ -181,31 +176,18 @@ context_set(struct thread *td, int fd, uid_t uid)
 		if (fde->fde_clofork_state != CAP_CLOFORK_UNLOCKED ||
 		    fde->fde_cloexec_state != CAP_CLOEXEC_UNLOCKED)
 			error = ENOTCAPABLE;
-		/* A connector routes only with the right to connect (5.6.1). */
-		else if (chan_file_is_connector(c->fp))
+		/*
+		 * Only a connector routes, with the right to connect (5.6.1).
+		 * Since channel S4b neither a channel end nor a mac_capability
+		 * instance does: a shared route is gone.
+		 */
+		else if (!chan_file_is_connector(c->fp))
+			error = EINVAL;
+		else
 			error = cap_check(&fde->fde_caps.fc_rights,
 			    &cap_connect_rights);
-		/*
-		 * A channel(4) end, with today's shared-route semantics,
-		 * for the transition (S2, removed in S4b); or a
-		 * mac_capability "channel" instance.
-		 */
-		else if (chan_file_end(c->fp) != NULL)
-			error = 0;
-		else if (c->fp->f_ops != &mac_capability_instance_ops)
-			error = EINVAL;
-		else {
-			ci = c->fp->f_data;
-			if (strcmp(ci->ci_service->csvc_name, "channel") != 0)
-				error = EINVAL;
-		}
-		if (error == 0) {
-			if (!fhold(c->fp))
-				error = EBADF;
-			else
-				(void)filecaps_copy(&fde->fde_caps, &c->caps,
-				    true);
-		}
+		if (error == 0 && !fhold(c->fp))
+			error = EBADF;
 	}
 	FILEDESC_SUNLOCK(fdp);
 	if (error != 0) {
@@ -233,23 +215,16 @@ context_set_none(struct thread *td, uid_t uid)
 /*
  * GET.  The route is read first: none (SET_NONE; nothing installed in a
  * jail or for PID 1) is ENOENT, one installed in another prison EPERM.
- * A transition route (a shared end or instance) gives another descriptor
- * for it, as dev did.  A connector or the system route gives the
- * process's own line, connected on first use: the descriptor can be
- * neither transferred nor kept across fork or exec (5.6.1).
+ * A connector or the system route gives the process's own line,
+ * connected on first use: the descriptor can be neither transferred nor
+ * kept across fork or exec (5.6.1).
  */
 static int
 context_get(struct thread *td)
 {
 	struct mac_cap_process_context *c;
-	struct filecaps caps;
 	struct proc *p = td->td_proc;
 	struct file *fp;
-	const struct fdinstall_prop shared = {
-		.fip_xfer_state = CAP_XFER_NONE,
-		.fip_cloexec_state = CAP_CLOEXEC_UNLOCKED,
-		.fip_clofork_state = CAP_CLOFORK_UNLOCKED,
-	};
 	const struct fdinstall_prop own = {
 		.fip_xfer_state = CAP_XFER_NONE,
 		.fip_cloexec_state = CAP_CLOEXEC_LOCKED,
@@ -281,16 +256,6 @@ context_get(struct thread *td)
 	} else if (c->cred->cr_prison != td->td_ucred->cr_prison) {
 		context_drop(c);
 		return (EPERM);
-	} else if (!chan_file_is_connector(c->fp)) {
-		(void)filecaps_copy(&c->caps, &caps, true);
-		error = finstall_prop(td, c->fp, &fd, O_CLOEXEC, &caps,
-		    &shared);
-		if (error != 0)
-			filecaps_free(&caps);
-		context_drop(c);
-		if (error == 0)
-			td->td_retval[0] = fd;
-		return (error);
 	} else {
 		/* The context's reference keeps the connector. */
 		error = chan_line_get(td, c->fp, gen, &fp);

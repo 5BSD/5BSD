@@ -44,20 +44,12 @@ The descriptor is a
 .Xr channel 4
 connector, which needs
 .Dv CAP_CONNECT ;
-for the transition to
-.Xr channel 4 ,
-a channel end or a
+anything else, a channel end or a
 .Xr mac_capability 4
-.Dq channel
-instance; anything else is
+instance included, is
 .Er EINVAL .
-A channel end is accepted with the shared-route semantics of a
-.Dq channel
-instance while the libraries move to
-.Xr channel 4 .
 The label does not authenticate a user or grant authority.
 The caller retains ownership of the descriptor.
-Its Capsicum rights are copied.
 Descriptors whose fork or exec propagation has been locked or restricted to
 one use are rejected.
 Installing a reference does not grant new authority.
@@ -67,10 +59,6 @@ Return an owned descriptor for the process's own line through its route
 close-on-exec and close-on-fork, both locked, and not transferable.
 The calling process's prison must match the installed context.
 A UNIX UID change does not replace or invalidate the route or the line.
-For a transition route
-.Pq a channel end or instance ,
-return a close-on-exec descriptor for it, with its rights, that cannot be
-transferred.
 .It Dv MAC_CAP_PROCESS_CLEAR
 Remove the installed route, so that the default applies again: the system
 route in the host, none for PID 1 or in a jail; and close the process's

@@ -1,3 +1,7 @@
+# 20261219: channel S4b.  Every process has its own line to SwitchBoard, so
+# SVC_OP_REGISTER_LOOKUP is retired and its admission gate goes with it.
+OLD_FILES+= usr/tests/usr.sbin/switchboard/register_lookup_gate_test
+
 # 20261215: kernel identity T1.  The capability nonce and its identity
 # service are retired: the audit token (audit_token(3)) identifies a process
 # and its image.  The identity test cases leave with the service; its

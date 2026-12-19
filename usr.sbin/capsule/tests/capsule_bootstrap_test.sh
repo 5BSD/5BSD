@@ -202,14 +202,16 @@ bootstrap_starts_switchboard_cleanup()
 	cleanup_common
 }
 
-# R17 of the channel promotion (channel-ipc-promotion.md S0): on dev Capsule
-# holds the system route's server end and hands it to every SwitchBoard start
-# as fd 9, named by SWITCHBOARD_DISCOVERY_FD.  S7 takes Capsule out of the
-# discovery path and inverts this case.
+# R17 of the channel promotion (channel-ipc-promotion.md S0), inverted in
+# S4b: until S4b Capsule held the system route's server end and handed it to
+# every SwitchBoard start as fd 9, named by SWITCHBOARD_DISCOVERY_FD.  Since
+# S4b the kernel's system route replaces that channel and Capsule creates
+# none, so the start receives neither (S7 removes the plumbing and the
+# channel-factory descriptor).
 atf_test_case bootstrap_hands_discovery_fd cleanup
 bootstrap_hands_discovery_fd_head()
 {
-	atf_set "descr" "SwitchBoard's start receives Capsule's discovery route as fd 9 (SWITCHBOARD_DISCOVERY_FD), a channel end"
+	atf_set "descr" "SwitchBoard's start receives no discovery route: no fd 9 and no SWITCHBOARD_DISCOVERY_FD"
 	atf_set "require.user" "root"
 	require_capsule_stack_kmods
 }
@@ -222,11 +224,11 @@ bootstrap_hands_discovery_fd_body()
 		cat "$logfile" 2>/dev/null
 		atf_fail "bootstrap fixture did not start"
 	fi
-	atf_check -s exit:0 -o ignore grep -x "discovery_env=9" \
+	atf_check -s exit:0 -o ignore grep -x "discovery_env=none" \
 	    switchboard-started.out
-	atf_check -s exit:0 -o ignore grep -x "discovery_fd9=channel" \
+	atf_check -s exit:0 -o ignore grep -x "discovery_fd9=none" \
 	    switchboard-started.out
-	atf_check -s exit:0 -o ignore \
+	atf_check -s exit:1 \
 	    grep "bootstrap: boot discovery channel created" "$logfile"
 }
 bootstrap_hands_discovery_fd_cleanup()
@@ -246,8 +248,8 @@ lookup_without_route_body()
 	capd_find_lookup_exec
 	prepare_paths
 	mkdir -p "$(pwd)/switchboard.d"
-	# No service manager: no SwitchBoard start, so Capsule creates no boot
-	# discovery channel, and no SwitchBoard hands one over.
+	# No service manager: no SwitchBoard start, so no SwitchBoard hands a
+	# route over (Capsule creates none of its own since channel S4b).
 	cat > "$conffile" <<EOF
 pidfile = "$pidfile";
 control_socket = "$sockpath";
@@ -269,26 +271,29 @@ lookup_without_route_cleanup()
 	cleanup_common
 }
 
+# Since channel S4b Capsule holds only the route its SwitchBoard hands over:
+# the connector of that SwitchBoard's system listener (a SwitchBoard that is
+# not the boot's cannot bind the system route).  capd_lookup_exec installs
+# it (cap_process(2) SET accepts a connector only).
 atf_test_case lookup_capsule_route cleanup
 lookup_capsule_route_head()
 {
-	atf_set "descr" "CTL_OP_LOOKUP hands out Capsule's own boot route although SwitchBoard never sent one"
+	atf_set "descr" "CTL_OP_LOOKUP hands out the connector SwitchBoard sent, which installs as a route"
 	atf_set "require.user" "root"
 	require_capsule_stack_kmods
 }
 lookup_capsule_route_body()
 {
+	echo "route-then-sleep" > mock-mode
 	build_mock_switchboard
 	capd_find_lookup_exec
 	start_capsule
-	# This service-manager double never sends CAPSULE_OP_SET_AMBIENT_LOOKUP.
-	# Capsule creates the boot discovery channel itself before it starts
-	# SwitchBoard, so a route is held anyway.
-	if ! wait_for_file switchboard-started.out; then
+	if ! wait_for_file switchboard-route.out; then
 		cat "$logfile" 2>/dev/null
-		atf_fail "bootstrap fixture did not start"
+		atf_fail "bootstrap fixture did not hand its route over"
 	fi
-	atf_check -s exit:0 -o ignore grep "bootstrap: boot discovery channel created" "$logfile"
+	atf_check -s exit:0 -o ignore grep -x handed switchboard-route.out
+	atf_check -s exit:1 grep "bootstrap: boot discovery channel created" "$logfile"
 	atf_check -s exit:0 -o empty -e empty \
 	    "$capd_lookup_exec_bin" -s "$sockpath" /usr/bin/true
 	atf_check -s exit:1 grep "control: lookup: no route held" "$logfile"
@@ -565,7 +570,7 @@ wait_file_follows_replaced_file_body()
 atf_test_case channel_end_resets_held_lookup cleanup
 channel_end_resets_held_lookup_head()
 {
-	atf_set "descr" "a lookup registration SwitchBoard received but never answered ends with ECONNRESET when Capsule ends the channel and kills SwitchBoard"
+	atf_set "descr" "a lookup SwitchBoard received but never answered ends with ECONNRESET when Capsule ends the channel and kills SwitchBoard"
 	atf_set "require.user" "root"
 	require_capsule_stack_kmods
 	atf_set "timeout" "180"
@@ -582,15 +587,15 @@ channel_end_resets_held_lookup_body()
 	start_capsule
 	wait_for_file switchboard-started.out ||
 	    atf_fail "bootstrap fixture did not start"
-	# The probe registers on Capsule's boot route; the SwitchBoard double
-	# receives the registration (holding the probe's private endpoint)
-	# and never answers it, then fills its Capsule channel until Capsule
-	# cannot reply and kills it.
+	# The probe looks up on the route the SwitchBoard double handed Capsule
+	# (its own line, connected through that connector); the double accepts
+	# the line, receives the lookup and never answers it, then fills its
+	# Capsule channel until Capsule cannot reply and kills it.
 	"$capd_lookup_exec_bin" -s "$sockpath" "$probe" org.test.held \
 	    > probe.out 2>&1 &
 	probe_pid=$!
 	wait_for_file switchboard-lookup-held.out ||
-	    atf_fail "the double did not receive the lookup registration"
+	    atf_fail "the double did not receive the lookup"
 	wait_for_log "switchboard killed by signal" ||
 	    atf_fail "waiting for the end of the channel failed"
 	grep -q "status-only reply failed.*ending the SwitchBoard channel" \

@@ -14,7 +14,7 @@
 #include <unistd.h>
 #include <atf-c.h>
 
-static int fault, registrations, releases, revoked, channels_closed, cleanup;
+static int fault, registrations, releases, revoked, cleanup;
 static int
 fault_kevent(int kq, const struct kevent *changes, int nc,
     struct kevent *events, int ne, const struct timespec *timeout)
@@ -50,10 +50,33 @@ svc_authority_revoke_unit(const struct svc_runtime *svc __unused)
 {
 	revoked++;
 }
-void
-domain_unit_channels_close(const struct svc_runtime *svc __unused)
+/*
+ * Routes (domain.c): a command's route is the system route, which this
+ * fixture has not bound; a unit's route is not made here.  Since channel
+ * S4b a failed launch leaves the unit's route alone (it goes with the
+ * unit, domain_unit_route_close()), so nothing here counts its closing.
+ */
+bool
+domain_system_is_bound(void)
 {
-	channels_closed++;
+	return (false);
+}
+int
+domain_system_connector(void)
+{
+	return (errno = ENOENT, -1);
+}
+int
+domain_child_route(int connector __unused)
+{
+	return (0);
+}
+int
+domain_unit_route(struct svc_runtime *svc __unused, uid_t uid __unused,
+    int *connectorp, int kq __unused)
+{
+	*connectorp = -1;
+	return (errno = ENOSYS, -1);
 }
 int
 capsule_release_manifest(int fd __unused, const struct svc_manifest *m __unused)
@@ -326,7 +349,7 @@ ATF_TC_BODY(launch_gate_failures, tc)
 
 	for (fault = 0; fault <= 3; fault++) {
 		memset(&svc, 0, sizeof(svc));
-		registrations = releases = revoked = channels_closed = cleanup = 0;
+		registrations = releases = revoked = cleanup = 0;
 		svc.manifest.unix_protocol = true;
 		strlcpy(svc.manifest.label, "org.test.launch", sizeof(svc.manifest.label));
 		ATF_REQUIRE_EQ(0, pipe(gate));
@@ -365,7 +388,6 @@ ATF_TC_BODY(launch_gate_failures, tc)
 			ATF_REQUIRE_EQ(-1, result);
 			ATF_CHECK_EQ(0, read(proof[0], &byte, 1));
 			ATF_CHECK_EQ(1, revoked);
-			ATF_CHECK_EQ(1, channels_closed);
 			ATF_CHECK_EQ(1, cleanup);
 			ATF_CHECK_ERRNO(EBADF, fcntl(lease, F_GETFD) == -1);
 		}

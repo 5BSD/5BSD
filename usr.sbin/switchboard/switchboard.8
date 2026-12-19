@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 15, 2026
+.Dd December 19, 2026
 .Dt SWITCHBOARD 8
 .Os
 .Sh NAME
@@ -81,6 +81,16 @@ binds no control socket.
 .Nm
 executes the following phases during startup:
 .Bl -enum
+.It
+Install the explicit
+.Dq no route
+.Pq Xr cap_process 2 Dv MAC_CAP_PROCESS_SET_NONE
+on itself:
+.Nm
+serves the routes, and a lookup of its own would wait on itself.
+Every process it starts installs its own route before it executes its
+program
+.Pq Sx Lines and Routes .
 .It
 Inherit the channel fd from the
 .Ev CAPSULE_CHANNEL_FD
@@ -259,20 +269,10 @@ exits, logging
 .Dq no authority issuer ,
 when its application catalogue has entries to register; with an empty
 catalogue it runs, and every grant it would issue fails.
-.It discovery (fd 9)
-The server end of the system discovery channel, named by
-.Ev SWITCHBOARD_DISCOVERY_FD .
-.Xr capsule 8
-keeps the channel for the whole boot and installs its client end in this
-process's kernel discovery slot.
-.Nm
-serves it and passes the route to
-.Pa /etc/rc
-and the rc.d services it starts.
-Without it
-.Nm
-creates its own route and hands the client end to
-.Xr capsule 8 .
+.It fd 9
+Unused; it held the server end of a system discovery channel, which the
+kernel's system route replaces
+.Pq Sx Lines and Routes .
 .El
 .Pp
 .Ev SWITCHBOARD_BOOT_COMPLETE=1
@@ -495,6 +495,98 @@ Test only, and honoured only on a test kernel: leave
 out of the process shield so a test can kill
 .Nm .
 .El
+.Ss Lines and Routes
+Every process reaches
+.Nm
+on its own
+.Em line ,
+a
+.Xr channel 4
+pair the kernel connects through the process's route at its first
+.Xr cap_process 2
+.Dv MAC_CAP_PROCESS_GET ;
+a lookup is one
+.Xr chan_call 2
+on it.
+Before it starts any unit, the boot's
+.Nm
+(started by
+.Xr capsule 8
+as PID 1) makes its system listener and binds it to the kernel's system
+route with the issuer PID 1 handed it
+.Pq Xr chan_ctl 2 Dv CHAN_CTL_BIND_SYSTEM .
+The system route is the default route of every process in the host:
+.Pa /etc/rc ,
+the commands and rc.d services
+.Nm
+runs, which install the default
+.Pq Dv MAC_CAP_PROCESS_CLEAR
+before they execute,
+.Xr getty 8 ,
+login sessions and everything they start reach
+.Nm
+without anyone installing a route.
+Lines made before the bind wait on the route and are served once it is
+bound.
+A boot
+.Nm
+that cannot bind refuses the boot: it exits before it reports
+convergence, and
+.Xr capsule 8
+enters single-user.
+A
+.Nm
+that is not the boot's cannot bind, since only an issuer PID 1 created
+can; it hands its system listener's connector to its
+.Xr capsule 8
+.Pq Dv CAPSULE_OP_SET_AMBIENT_LOOKUP ,
+which gives it to a root control client
+.Pq Dv CTL_OP_LOOKUP ,
+and the commands it runs install that connector as their route.
+.Pp
+A native unit's route is the connector of a listener
+.Nm
+keeps for that unit, of the unit's discovery scope: the unit installs it
+.Pq Dv MAC_CAP_PROCESS_SET
+before it executes its program, its descendants inherit it, and it stays
+until the unit is removed.
+The private name-service child installs
+.Dq no route .
+.Pp
+.Nm
+accepts each line and serves it on its own.
+A program's exit or exec ends its line, and only that line is freed.
+A dispatch error on one line closes that line alone.
+.Nm
+closes a line only when its program breaks the protocol (it sends a
+message that is not a request; logged at
+.Dv LOG_NOTICE )
+or when an answer cannot be delivered; the program's later lookups then
+fail with
+.Er ECONNRESET
+until it executes a new image.
+Requests are answered with replies
+.Pq Dv CHAN_REPLY ;
+nothing unsolicited is sent on a line.
+The retired operations
+.Dv SVC_OP_AMBIENT_HELLO
+and
+.Dv SVC_OP_REGISTER_LOOKUP
+are answered with
+.Er ENOTSUP .
+.Pp
+Each line takes one descriptor, and there is at most one per process.
+.Nm
+keeps the descriptor limit it raised at start (the kernel's
+.Va kern.maxfilesperproc ) ,
+and logs at
+.Dv LOG_CRIT ,
+once, when that is below
+.Va kern.maxproc
+plus its own need (its emergency reserve and five descriptors for each
+unit it can run).
+At its descriptor budget it stops accepting lines until one closes; the
+waiting lines stay on their listeners.
 .Ss Runtime directory lifecycle
 The service manager cleans leftover runtime containers immediately before its
 first native service launch. During normal boot, rc must first make runtime
@@ -1197,9 +1289,9 @@ Name operation denied.
 Total registered name count changed.
 .El
 .Ss Discovery and Software Attributes
-Discovery channels are routes.
-The kernel supplies the actual sender identity; the channel's legacy domain
-metadata is not an authenticated login principal or a grant of authority.
+Lines carry the discovery scope of the listener that accepted them.
+The kernel supplies the actual sender identity; a line's domain metadata is
+not an authenticated login principal or a grant of authority.
 The probe names below retain their historical spelling for tracing
 compatibility.
 .Bl -tag -width "domain-lookup-deny(name, kind, errno)" -compact
@@ -1213,6 +1305,21 @@ A discovery request was refused;
 records the internal error, while unavailable names may be reported to the
 client as
 .Er ENOENT .
+.It Li system-bind(errno)
+The boot's system listener was bound to the system route (0) or the bind
+failed.
+.It Li line-accept(end, system)
+A line was accepted;
+.Ar system
+is 1 when it came through the system route.
+.It Li line-close(lines)
+A line was closed;
+.Ar lines
+are left.
+.It Li accept-pause(lines)
+Accepting stopped at the descriptor budget with
+.Ar lines
+served.
 .It Li anoint-allow(name, requester, nrequires)
 Software attribute admission succeeded for the endpoint.
 .Ar nrequires

@@ -241,7 +241,7 @@ for name in activation_test domain_test on_demand_test fd_budget_test \
     launch_limits_test manifest_compare_test management_enforce_test \
     bundle_selection_test label_lifecycle_test rc_ingest_test rc_adopt_test \
     activation_calendar_test ambient_hygiene_test sctl_gate_test \
-    reclaim_gate_test register_lookup_gate_test reclaim_bridge_test \
+    reclaim_gate_test reclaim_bridge_test \
     switchboard_naming_test switchboard_svc_test switchboard_integration_test \
     switchboard_dynamic_claims_test bundle_integration_test helper_integration_test \
     service_reachability_test; do

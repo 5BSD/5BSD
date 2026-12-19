@@ -626,6 +626,26 @@ boot_failed(const char *message, ...)
 }
 
 /*
+ * In a child of PID 1 that no SwitchBoard serves: the explicit "no route"
+ * (cap_process(2) SET_NONE), so its lookups answer ENOENT.  PID 1 created
+ * an issuer before it started SwitchBoard, which arms the system route for
+ * the whole boot; a SwitchBoard that failed before it bound it leaves that
+ * route armed and unbound, and a lookup on it would wait for an answer that
+ * never comes (channel-ipc-promotion.md S4b, R2-L2).  Called for the
+ * single-user shell, whatever brought single-user (no SwitchBoard runs
+ * then), and for the scripts PID 1 runs after a failed boot.  A failure is
+ * reported and the child goes on: a shell whose lookups may wait is better
+ * than none.
+ */
+static void
+child_no_route(void)
+{
+
+	if (service_clear_ambient_lookup() == -1)
+		emergency("cannot clear the service route: %m");
+}
+
+/*
  * Catch a fatal synchronous signal.  Stock init sleeps and exits
  * (kernel panic); reboot deliberately instead.  reboot(2) and sync(2)
  * are async-signal-safe.
@@ -893,6 +913,7 @@ single_user(void)
 		 * Start the single user session.
 		 */
 		open_console();
+		child_no_route();
 
 		pp = getpwnam("root");
 		/*
@@ -1752,6 +1773,10 @@ execute_script(char *argv[])
 	char* sh_argv[3 + SCRIPT_ARGV_SIZE];
 	const char *shell, *script;
 	int error, sh_argv_len, i;
+
+	/* After a failed boot no SwitchBoard serves the scripts. */
+	if (boot_failure[0] != '\0')
+		child_no_route();
 
 	bzero(&sa, sizeof(sa));
 	sigemptyset(&sa.sa_mask);
@@ -2910,6 +2935,8 @@ runfinal(void)
 		close(2);
 		open_console();
 		dup2(1, 2);
+		if (boot_failure[0] != '\0')
+			child_no_route();
 		sigemptyset(&mask);
 		sigprocmask(SIG_SETMASK, &mask, NULL);
 		signal(SIGCHLD, SIG_DFL);

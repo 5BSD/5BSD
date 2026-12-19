@@ -104,11 +104,26 @@
 #define	SWITCHBOARD_PROBE_MINT_DENY(label, domain, error)	\
 	DTRACE_PROBE3(switchboard, mint__deny, label, domain, error)
 
-/* Minted ambient/domain lookup channel (domain.c) */
+/* A lookup on a line (domain.c) */
 #define	SWITCHBOARD_PROBE_DOMAIN_LOOKUP(name, kind, uid)	\
 	DTRACE_PROBE3(switchboard, domain__lookup, name, kind, uid)
 #define	SWITCHBOARD_PROBE_DOMAIN_LOOKUP_DENY(name, kind, error)	\
 	DTRACE_PROBE3(switchboard, domain__lookup__deny, name, kind, error)
+
+/*
+ * Lines and route listeners (domain.c, channel-ipc-promotion.md 5.6.2): the
+ * system route's bind (0, or its errno); a line accepted (its end id, and
+ * whether it came through the system route); a line closed (lines left);
+ * accepting stopped at the descriptor budget (lines served).
+ */
+#define	SWITCHBOARD_PROBE_SYSTEM_BIND(error)	\
+	DTRACE_PROBE1(switchboard, system__bind, error)
+#define	SWITCHBOARD_PROBE_LINE_ACCEPT(end, system)	\
+	DTRACE_PROBE2(switchboard, line__accept, end, system)
+#define	SWITCHBOARD_PROBE_LINE_CLOSE(lines)	\
+	DTRACE_PROBE1(switchboard, line__close, lines)
+#define	SWITCHBOARD_PROBE_ACCEPT_PAUSE(lines)	\
+	DTRACE_PROBE1(switchboard, accept__pause, lines)
 
 /*
  * IPC attribute refusal (anoint.c): the endpoint `name` requires names the

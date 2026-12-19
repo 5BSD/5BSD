@@ -157,19 +157,14 @@ svc_exec_rc_grant_start(struct svc_runtime *svc, int kq)
 }
 
 /*
- * Ambient lookup channels live in domain.c (not linked here).  The tests use
+ * Lines live in domain.c (not linked here).  The tests use
  * service-to-service requesters (ambient_lc == NULL), except the
  * requester-exit case, which only needs the answer recorded (below).
  */
+/* reload.c's svc_remove() closes a unit's route; no unit here has one. */
 void
-domain_unit_channels_close(const struct svc_runtime *svc __unused)
+domain_unit_route_close(struct svc_runtime *svc __unused)
 {
-}
-
-struct svc_runtime *
-lookup_channel_requester(const struct svc_lookup_channel *lc __unused)
-{
-	return (NULL);
 }
 
 bool
@@ -188,7 +183,7 @@ lookup_channel_sync_events(struct svc_lookup_channel *lc, int kq)
 	(void)kq;
 }
 
-/* Answers sent on ambient lookup channels, for the requester-exit case. */
+/* Answers sent on lines, for the requester-exit case. */
 static struct svc_lookup_channel *answered_lc;
 static int32_t answered_status;
 static int answered_count;

@@ -78,6 +78,40 @@ switchboard_fd_budget_raise_limit(void)
 	return (0);
 }
 
+/*
+ * Programs' lines need one descriptor each, at most one per process
+ * (channel-ipc-promotion.md 5.6.2), so the line budget is kern.maxproc plus
+ * what SwitchBoard needs for itself (`fixed_need`).  The limit raised above,
+ * the kernel's per-process ceiling, is at least that whenever the ceiling
+ * allows it.  When it does not, say so once at LOG_CRIT and run on: at the
+ * budget SwitchBoard stops accepting lines (domain.c) and the waiting ones
+ * are accepted as others close.  Returns whether the budget was capped.
+ */
+bool
+switchboard_fd_budget_note_lines(rlim_t fixed_need)
+{
+	int maxproc;
+	size_t length;
+	rlim_t need;
+
+	maxproc = 0;
+	length = sizeof(maxproc);
+	if (sysctlbyname("kern.maxproc", &maxproc, &length, NULL, 0) == -1 ||
+	    length != sizeof(maxproc) || maxproc <= 0) {
+		syslog(LOG_WARNING, "descriptor budget: kern.maxproc: %m");
+		return (false);
+	}
+	need = (rlim_t)maxproc + fixed_need;
+	budget_stats.line_need = need;
+	if (budget_stats.soft_limit >= need)
+		return (false);
+	syslog(LOG_CRIT, "descriptor budget capped at %ju, below kern.maxproc "
+	    "(%d) plus %ju of SwitchBoard's own: lines beyond it wait until "
+	    "others close", (uintmax_t)budget_stats.soft_limit, maxproc,
+	    (uintmax_t)fixed_need);
+	return (true);
+}
+
 static int
 reserve_open(void)
 {

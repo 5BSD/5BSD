@@ -392,14 +392,15 @@ capsule_reload(int channel_fd)
 }
 
 /*
- * Forward the ambient lookup channel client end to capsule (§21) so it can
- * carry the channel into interactive logins spawned from /etc/ttys.  lookup_fd
- * is duped across as an attached descriptor; the caller retains its own copy.
+ * Hand capsule a route to this SwitchBoard: the connector of its system
+ * listener, when it is not the boot's and so cannot bind the system route
+ * (startup_system_route()).  Capsule gives it to a root control client
+ * (CTL_OP_LOOKUP).  lookup_fd is duped across as an attached descriptor; the
+ * caller retains its own copy.
  *
- * Best-effort discovery plumbing, never authority: the rc path already carries
- * the channel by environment inheritance, so the caller treats any failure as
- * "no interactive carry" and continues.  Returns 0 on success, -1 (errno set)
- * on any communication or install failure.
+ * Best-effort discovery plumbing, never authority: the caller treats any
+ * failure as "no route for capsule's clients" and continues.  Returns 0 on
+ * success, -1 (errno set) on any communication or install failure.
  */
 int
 capsule_set_ambient_lookup(int channel_fd, int lookup_fd)
