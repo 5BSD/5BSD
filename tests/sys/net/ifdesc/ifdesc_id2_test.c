@@ -1107,6 +1107,20 @@ c15_nobody_jd(void *arg)
 	return (ifd_send_fd(q[0], jd) == 0 ? 0 : 102);
 }
 
+/* In A: an epair and an A-minted descriptor for it, sent on *arg. */
+static int
+c15_mint_send(void *arg)
+{
+	char a[IFNAMSIZ], b[IFNAMSIZ];
+	int fd;
+
+	fd = create_epair(IFNR_ALL, 0, a, b);
+	if (fd < 0)
+		return (100);
+	strlcpy(L->name[0], a, IFNAMSIZ);
+	return (ifd_send_fd(*(int *)arg, fd) == 0 ? 0 : 101);
+}
+
 static int
 c15_body(void *arg)
 {
@@ -1190,6 +1204,24 @@ ATF_TC_BODY(id2_move_authority, tc)
 	close(sp[0]);
 	close(sp[1]);
 	ifd_run(ajid, c15_body, &c);
+
+	/*
+	 * The descendant rule is the minter's, not the holder's: the host
+	 * holds an A-minted descriptor, and B, a descendant of the host but
+	 * not of A, is EPERM; A's own child AA is not.
+	 */
+	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sp) == 0);
+	ifd_run(ajid, c15_mint_send, &sp[1]);
+	q[0] = ifd_recv_fd(sp[0]);
+	ATF_REQUIRE_MSG(q[0] >= 0, "no descriptor from A");
+	ATF_CHECK_EQ_MSG(EPERM, d_vmove(q[0], IFNIOC_VMOVE, c.b),
+	    "a host holder moved an A-minted interface into A's sibling");
+	ATF_CHECK_EQ(0, d_vmove(q[0], IFNIOC_VMOVE, c.aa));
+	ATF_CHECK_EQ(0, d_vmove(q[0], IFNIOC_VRECLAIM, c.aa));
+	ATF_CHECK_EQ(0, d_destroy(q[0]));
+	close(q[0]);
+	close(sp[0]);
+	close(sp[1]);
 	log_report();
 }
 
