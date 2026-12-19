@@ -452,7 +452,7 @@ ATF_TC_BODY(dead_line_until_exec, tc)
 {
 	struct chan_info ci;
 	char helper[PATH_MAX];
-	int L[2], res[2], cmd[2], out[2], s, t, u, err;
+	int L[2], res[2], cmd[2], out[2], in[2], s, t, u, err;
 	uintmax_t helper_end;
 	uint64_t first;
 	pid_t pid, child;
@@ -460,7 +460,8 @@ ATF_TC_BODY(dead_line_until_exec, tc)
 
 	helper_path(tc, helper, sizeof(helper));
 	server(L);
-	ATF_REQUIRE(pipe(res) == 0 && pipe(cmd) == 0 && pipe(out) == 0);
+	ATF_REQUIRE(pipe(res) == 0 && pipe(cmd) == 0 && pipe(out) == 0 &&
+	    pipe(in) == 0);
 	pid = cfork(res, NULL);
 	if (pid == 0) {
 		int fd2, cres[2], ccmd[2];
@@ -486,9 +487,11 @@ ATF_TC_BODY(dead_line_until_exec, tc)
 		(void)cget(cmd[0]);	/* the child's line was accepted */
 		cput(ccmd[1], 0);
 		(void)waitpid(child, NULL, 0);
-		if (dup2(out[1], STDOUT_FILENO) == -1)
+		if (dup2(out[1], STDOUT_FILENO) == -1 ||
+		    dup2(in[0], STDIN_FILENO) == -1)
 			_exit(2);
-		execl(helper, "channel_inject_helper", "get", (char *)NULL);
+		close(in[1]);
+		execl(helper, "channel_inject_helper", "getwait", (char *)NULL);
 		_exit(127);
 	}
 	ATF_REQUIRE_EQ(0, get(res[0]));
@@ -505,11 +508,13 @@ ATF_TC_BODY(dead_line_until_exec, tc)
 	ATF_CHECK(ci.ci_peer_end != first);
 	put(cmd[1], 1);
 	close(out[1]);
+	close(in[0]);
 	f = fdopen(out[0], "r");
 	ATF_REQUIRE(f != NULL);
 	ATF_REQUIRE_EQ(2, fscanf(f, "%d %ju", &err, &helper_end));
 	ATF_CHECK_EQ_MSG(0, err, "the exec'd image's GET: %s", strerror(err));
 	u = take(L[0], &ci);
+	close(in[1]);		/* the helper may exit now */
 	ATF_CHECK_EQ(pid, peer_pid(&ci));
 	ATF_CHECK_EQ(helper_end, ci.ci_peer_end);
 	ATF_CHECK(ci.ci_peer_end != first);
