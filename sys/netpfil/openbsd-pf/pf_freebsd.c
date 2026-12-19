@@ -17,6 +17,7 @@
  */
 
 #include "openbsd_compat.h"
+#include "opt_pf.h"	/* PF_TEST_HOOKS */
 
 #include <sys/module.h>
 #include <sys/bitstring.h>
@@ -414,6 +415,223 @@ SYSCTL_DECL(_net_pf);
 SYSCTL_BOOL(_net_pf, OID_AUTO, filter_local, CTLFLAG_VNET | CTLFLAG_RW,
     &VNET_NAME(pf_filter_local), false,
     "Enable PF output filtering before delivery to the local IP stack");
+
+#ifdef PF_TEST_HOOKS
+/* ------------------------------------------------------------------ */
+/* packet pause (test kernels)                                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Packet pause (options PF_TEST_HOOKS, a test kernel only: a row of the
+ * test-kernel option ledger, sys/conf/test-options, which names this
+ * marker and the pf_testhook_ symbol prefix).
+ *
+ * pf_test() has two points (pfvar_priv.h), chosen by
+ * debug.pf.test_pause_point: PF_TESTHOOK_COUNT (0), after filtering and
+ * PF_UNLOCK(), just before pf_counters_inc() writes the packet's kif; and
+ * PF_TESTHOOK_LOCK (1), once the kif is read and before any PF_LOCK, so
+ * that the rules and state creation run after whatever the test does
+ * while the packet is stopped.  Writing an interface name to
+ * debug.pf.test_pause_ifname arms the chosen point: the next packet on
+ * that interface to reach it stops there, inside the net epoch of the
+ * packet path, until debug.pf.test_pause_release is written.  With
+ * debug.pf.test_pause_pid not 0, only a packet sent by that process's
+ * thread stops (a packet sent by a kernel thread, such as neighbor
+ * discovery or MLD, does not take the point).  Set the point and the pid
+ * before the name.
+ *
+ * The stopped thread does not sleep: the net epoch forbids it
+ * (epoch_enter_preempt() sets THREAD_NO_SLEEPING), and holding a packet
+ * inside the epoch is what the point is for.  It yields its CPU
+ * (kern_yield(), a voluntary switch, legal in the preemptible epoch) in a
+ * loop that ends when the release generation moves, an event, not a
+ * time.  This is the one loop of this kind, the implementer checklist's
+ * accepted exception to its no-polling rule (review 1 of
+ * fix/pf-kif-epoch-free); only the stopped thread runs it.
+ *
+ * A write of debug.pf.test_pause_wait sleeps (interruptibly) until a
+ * packet is stopped; a write of debug.pf.test_pause_release returns once
+ * it has left the point.  The packet the point stops consumes the name;
+ * an empty name disarms.  An unarmed packet reads one word at each point.
+ * pf_testhook_mtx is a leaf lock (sleep and wakeup interlock).  The stopped
+ * thread holds none of pf's locks, but its caller's own locks stay held:
+ * an outbound packet may hold its socket's inpcb lock (a raw socket's, for
+ * ping), an inbound one from epair's task none.  What a test does while a
+ * packet is stopped must not need such a lock.
+ */
+static const char pf_testhook_marker[] __used =
+    "@(#)5BSD PF_TEST_HOOKS test kernel: not for publication";
+
+static struct mtx pf_testhook_mtx;
+MTX_SYSINIT(pf_testhook, &pf_testhook_mtx, "pf test pause", MTX_DEF);
+static u_int pf_testhook_armed;			/* (atomic) */
+static char pf_testhook_ifname[IFNAMSIZ];	/* (mtx) */
+static int pf_testhook_point;			/* (mtx) PF_TESTHOOK_* */
+static pid_t pf_testhook_pid;			/* (mtx) 0: any thread */
+static bool pf_testhook_parked;			/* (mtx) a packet is stopped */
+static u_int pf_testhook_go;			/* (atomic) release generation */
+
+void
+pf_testhook_pause(struct ifnet *ifp, int point)
+{
+	u_int go;
+
+	if (atomic_load_int(&pf_testhook_armed) == 0)
+		return;
+	mtx_lock(&pf_testhook_mtx);
+	if (atomic_load_int(&pf_testhook_armed) == 0 ||
+	    point != pf_testhook_point ||
+	    (pf_testhook_pid != 0 && curproc->p_pid != pf_testhook_pid) ||
+	    strcmp(ifp->if_xname, pf_testhook_ifname) != 0) {
+		mtx_unlock(&pf_testhook_mtx);
+		return;
+	}
+	atomic_store_int(&pf_testhook_armed, 0);
+	pf_testhook_ifname[0] = '\0';
+	go = atomic_load_int(&pf_testhook_go);
+	pf_testhook_parked = true;
+	wakeup(&pf_testhook_parked);
+	mtx_unlock(&pf_testhook_mtx);
+	while (atomic_load_acq_int(&pf_testhook_go) == go)
+		kern_yield(PRI_UNCHANGED);
+	mtx_lock(&pf_testhook_mtx);
+	pf_testhook_parked = false;
+	wakeup(&pf_testhook_parked);
+	mtx_unlock(&pf_testhook_mtx);
+}
+
+static SYSCTL_NODE(_debug, OID_AUTO, pf, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+    "Test kernel only: pf test controls");
+
+static int
+pf_testhook_ifname_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	char name[IFNAMSIZ];
+	int error;
+
+	mtx_lock(&pf_testhook_mtx);
+	strlcpy(name, pf_testhook_ifname, sizeof(name));
+	mtx_unlock(&pf_testhook_mtx);
+	error = sysctl_handle_string(oidp, name, sizeof(name), req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&pf_testhook_mtx);
+	if (pf_testhook_parked)
+		error = EBUSY;
+	else {
+		strlcpy(pf_testhook_ifname, name, sizeof(pf_testhook_ifname));
+		atomic_store_int(&pf_testhook_armed, name[0] != '\0');
+	}
+	mtx_unlock(&pf_testhook_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_pf, OID_AUTO, test_pause_ifname,
+    CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    pf_testhook_ifname_sysctl, "A",
+    "Test kernel only: stop the next packet on this interface at the "
+    "point debug.pf.test_pause_point (empty: off)");
+
+static int
+pf_testhook_point_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	mtx_lock(&pf_testhook_mtx);
+	value = pf_testhook_point;
+	mtx_unlock(&pf_testhook_mtx);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (value != PF_TESTHOOK_COUNT && value != PF_TESTHOOK_LOCK)
+		return (EINVAL);
+	mtx_lock(&pf_testhook_mtx);
+	pf_testhook_point = value;
+	mtx_unlock(&pf_testhook_mtx);
+	return (0);
+}
+SYSCTL_PROC(_debug_pf, OID_AUTO, test_pause_point,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    pf_testhook_point_sysctl, "I",
+    "Test kernel only: where pf_test() stops the packet: 0 before it "
+    "counts on its kif, 1 after reading the kif, before PF_LOCK");
+
+static int
+pf_testhook_pid_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	mtx_lock(&pf_testhook_mtx);
+	value = pf_testhook_pid;
+	mtx_unlock(&pf_testhook_mtx);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (value < 0)
+		return (EINVAL);
+	mtx_lock(&pf_testhook_mtx);
+	pf_testhook_pid = value;
+	mtx_unlock(&pf_testhook_mtx);
+	return (0);
+}
+SYSCTL_PROC(_debug_pf, OID_AUTO, test_pause_pid,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    pf_testhook_pid_sysctl, "I",
+    "Test kernel only: stop only a packet sent by this process (0: any)");
+
+static int
+pf_testhook_wait_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	mtx_lock(&pf_testhook_mtx);
+	value = pf_testhook_parked;
+	mtx_unlock(&pf_testhook_mtx);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&pf_testhook_mtx);
+	while (!pf_testhook_parked && error == 0)
+		error = mtx_sleep(&pf_testhook_parked, &pf_testhook_mtx,
+		    PCATCH, "pfpausew", 0);
+	mtx_unlock(&pf_testhook_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_pf, OID_AUTO, test_pause_wait,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    pf_testhook_wait_sysctl, "I",
+    "Test kernel only: reads 1 while a packet is stopped; a write sleeps "
+    "until one is");
+
+static int
+pf_testhook_release_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	value = 0;
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (value != 1)
+		return (EINVAL);
+	mtx_lock(&pf_testhook_mtx);
+	if (!pf_testhook_parked) {
+		mtx_unlock(&pf_testhook_mtx);
+		return (ENOENT);
+	}
+	/* The stopped thread leaves at once: it runs, it does not sleep. */
+	atomic_add_rel_int(&pf_testhook_go, 1);
+	while (pf_testhook_parked)
+		mtx_sleep(&pf_testhook_parked, &pf_testhook_mtx, 0,
+		    "pfpauser", 0);
+	mtx_unlock(&pf_testhook_mtx);
+	return (0);
+}
+SYSCTL_PROC(_debug_pf, OID_AUTO, test_pause_release,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    pf_testhook_release_sysctl, "I",
+    "Test kernel only: write 1 to let the stopped packet go on; returns "
+    "once it has left the point");
+#endif /* PF_TEST_HOOKS */
 
 /* ------------------------------------------------------------------ */
 /* pfil hooks                                                          */

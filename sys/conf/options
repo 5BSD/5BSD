@@ -700,6 +700,11 @@ CAPPROTECT_TEST_ALLOW_TRACED	opt_capprotect.h
 DEV_NETMAP		opt_global.h
 DEV_PCI			opt_pci.h
 DEV_PF			opt_pf.h
+# PF_TEST_HOOKS makes a test kernel that is never published (pf(4): stop a
+# packet in pf_test() before it counts on its kif; a row of the test-kernel
+# option ledger, sys/conf/test-options).  It is deliberately not in NOTES:
+# LINT must not build it.
+PF_TEST_HOOKS		opt_pf.h
 DEV_SPLASH		opt_splash.h
 DEV_VLAN		opt_vlan.h
 

@@ -39,6 +39,7 @@
 #include "pflog.h"
 #include "pfsync.h"
 #include "pflow.h"
+#include "opt_pf.h"	/* 5BSD: PF_TEST_HOOKS */
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -8936,6 +8937,10 @@ pf_test(sa_family_t af, int fwdir, struct ifnet *ifp, struct mbuf **m0)
 	}
 	if (kif->pfik_flags & PFI_IFLAG_SKIP)
 		return (PF_PASS);
+#ifdef PF_TEST_HOOKS
+	/* 5BSD: test kernels; the kif is read, no PF_LOCK taken yet. */
+	pf_testhook_pause(ifp, PF_TESTHOOK_LOCK);
+#endif
 
 #ifdef DIAGNOSTIC
 	if (((*m0)->m_flags & M_PKTHDR) == 0)
@@ -9389,6 +9394,9 @@ log_packet:
 	}
 #endif	/* NPFLOG > 0 */
 
+#ifdef PF_TEST_HOOKS
+	pf_testhook_pause(ifp, PF_TESTHOOK_COUNT);	/* 5BSD: test kernels */
+#endif
 	pf_counters_inc(action, &pd, st, r, a);
 
 	switch (action) {
