@@ -1047,12 +1047,16 @@ ATF_TC_BODY(default_route, tc)
 	not_fixture_boot();
 	/*
 	 * Only PID 1 arms the route, and of the PID 1 programs only Capsule
-	 * (here) creates an issuer: under any other PID 1 (stock init on the
-	 * plane-off and stack tiers) it must be unarmed.
+	 * (here) creates an issuer, before it starts SwitchBoard: under
+	 * Capsule it must be armed, under any other PID 1 (stock init on the
+	 * plane-off and stack tiers) unarmed.
 	 */
 	if (!pid1_is_capsule())
 		ATF_CHECK_MSG(!sysroute_armed(), "the system route is armed "
 		    "though PID 1 is not Capsule");
+	else
+		ATF_CHECK_MSG(sysroute_armed(), "the system route is not armed "
+		    "though PID 1 is Capsule");
 	ATF_REQUIRE_EQ(0, ERRNO_OF(route(MAC_CAP_PROCESS_CLEAR, -1)));
 	if (!sysroute_armed()) {
 		printf("no issuer of PID 1's in this boot: no default route\n");

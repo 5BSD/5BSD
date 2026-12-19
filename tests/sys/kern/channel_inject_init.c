@@ -490,10 +490,16 @@ run(void)
 	put(bcmd, 2);
 	record(S_shut_rebind, get(bres));
 	record(S_shut_old_pending, get(bres));
-	record(S_shut_line_call, get(cres));
-	(void)reap(pc);
+	/*
+	 * Stop the binder before the client's answer: its exit closes both
+	 * listeners, which ends the client's call even if the rebind did not
+	 * drop the line (shut_old_pending, recorded already, shows that), so
+	 * no regression can hold the boot here.
+	 */
 	put(bcmd, 1);
 	record(S_rebinder_exit, reap(pb));
+	record(S_shut_line_call, get(cres));
+	(void)reap(pc);
 }
 
 int
