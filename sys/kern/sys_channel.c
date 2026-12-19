@@ -2749,6 +2749,18 @@ chan_line_get(struct thread *td, struct file *cfp, uint64_t gen,
 			error = chan_line_dead(fp);
 			if (error != 0) {
 				fdrop(fp, td);
+				/*
+				 * A route change by another thread since the
+				 * read above ended this line (chan_line_close()):
+				 * the call is made again on the new route, as
+				 * for a route change during a connect.  Only a
+				 * line its server ended on this route stays
+				 * ECONNRESET until exec.
+				 */
+				PROC_LOCK(p);
+				if (p->p_cap_generation != gen)
+					error = ERESTART;
+				PROC_UNLOCK(p);
 				return (error);
 			}
 			*fpp = fp;
