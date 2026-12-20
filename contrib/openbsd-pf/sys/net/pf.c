@@ -9278,6 +9278,9 @@ pf_test(sa_family_t af, int fwdir, struct ifnet *ifp, struct mbuf **m0)
 	 * we've collected above ('r', 'anchor' and 'ruleset').  They'll have
 	 * to be refcounted when NET_LOCK() is gone.
 	 */
+#ifdef PF_TEST_HOOKS
+	pf_testhook_pause(ifp, PF_TESTHOOK_UNLOCKED);	/* 5BSD: test kernels */
+#endif
 
 done:
 	if (action == PF_DROP)
