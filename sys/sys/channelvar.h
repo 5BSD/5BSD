@@ -37,6 +37,7 @@ struct chanlistener;
 struct chanpair;
 struct file;
 struct label;
+struct proc;
 struct sigio;
 struct thread;
 struct ucred;
@@ -226,6 +227,14 @@ struct chanpair {
 	struct chanlistener *cp_listener; /* (c) referenced; NULL for a pair */
 	bool		cp_compat;	/* (c) kern_chan_pair_compat(): the shim
 					   answers on its ends (S2-S5) */
+	bool		cp_bootstrap;	/* (c) a process's own line (5.6.1):
+					   its server end is CE_BOOTSTRAP and
+					   not counted in a backlog */
+	bool		cp_sysroute;	/* (c) a line through the system route
+					   (5.6.3): cp_listener is NULL, its
+					   pending server end's listener is
+					   the rendezvous or the bound one
+					   (chan_sysroute_mtx) */
 };
 
 /* cl_flags */
@@ -233,6 +242,7 @@ struct chanpair {
 #define	CL_ACCWAIT	0x0002	/* an accept sleeps */
 #define	CL_CONWAIT	0x0004	/* a connect sleeps for room */
 #define	CL_SHUTDOWN	0x0008	/* CHAN_CTL_SHUTDOWN: no new connections */
+#define	CL_SYSROUTE	0x0010	/* bound as the system route (5.6.3) */
 
 struct chanlistener {
 	struct mtx	cl_mtx;
@@ -240,6 +250,8 @@ struct chanlistener {
 	u_int		cl_flags;	/* (l) */
 	TAILQ_HEAD(, chan_end) cl_pending; /* (l) unaccepted server ends */
 	u_int		cl_npending;	/* (l) */
+	u_int		cl_nboot;	/* (l) of them, route connections:
+					   outside the backlog (5.3) */
 	u_int		cl_backlog;	/* (c) */
 	uint64_t	cl_id;		/* (c) */
 	uint64_t	cl_cookie;	/* (c) */
@@ -300,6 +312,32 @@ bool	chan_gc_due(void);
 
 /* Whether a DTYPE_CHANNEL file is a connector (chan_listen(2)). */
 bool	chan_file_is_connector(struct file *fp);
+
+/*
+ * A process's own line (channel-ipc-promotion.md 5.6.1): p_chanend holds
+ * the client end's file (one reference), CHAN_LINE_CONNECTING while one of
+ * its threads connects it, or NULL.  Under the process lock.
+ *
+ * chan_line_get(): the line of td's process, made on first use through the
+ * connector (a route installed with cap_process(2) SET) or, connector
+ * NULL, through the system route; returned referenced.  A dead line gives
+ * ECONNRESET (EPERM when revoked) until the image execs or exits.  gen is
+ * the p_cap_generation the caller read its route at: a route change while
+ * connecting gives ERESTART (the call is made again on the new route).
+ * chan_line_close(): end p's line for every holder (exec, exit, a route
+ * change): its users get ECONNRESET, its server sees EOF, an unaccepted
+ * server end is dropped.
+ */
+#define	CHAN_LINE_CONNECTING	((struct file *)(uintptr_t)1)
+int	chan_line_get(struct thread *td, struct file *connector, uint64_t gen,
+	    struct file **fpp);
+void	chan_line_close(struct thread *td, struct proc *p);
+/*
+ * The system route becomes the default route of the boot (once, at PID 1's
+ * first non-test issuer), and whether it has.
+ */
+void	chan_sysroute_arm(void);
+bool	chan_sysroute_is_armed(void);
 
 /*
  * The transition shim (S2-S5).  mac_capability(4) registers what only it

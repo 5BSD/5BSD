@@ -89,15 +89,6 @@
 static uint64_t svc_launch_sequence;
 
 /*
- * switchboard's retained client end of the SYSTEM ambient lookup channel (§21).
- * -1 until startup.c installs it before running /etc/rc.  Every rc/oneshot
- * child inherits it across pdfork (it is CAP_CLOFORK_UNLOCKED) and svc_exec_command
- * spares it from the child's closefrom(2), so rc and everything it launches —
- * getty, login, su — carries system service discovery.
- */
-int switchboard_ambient_lookup_fd = -1;
-
-/*
  * RC and oneshot commands (svc_exec_command) start from an empty environment
  * and take the login class init(8) gives /etc/rc (RESOURCE_RC in init.c).
  */
@@ -395,7 +386,7 @@ manifest_has_env(const struct svc_manifest *m, const char *name)
  */
 static void __dead2
 child_exec(struct svc_manifest *m, int child_channel_fd,
-    int capprotect_fd, int bootstrap_fd, int discovery_fd, int authority_fd,
+    int capprotect_fd, int bootstrap_fd, int route_fd, int authority_fd,
     int *token_fds, unsigned ntokens,
     int *service_fds, unsigned nservices, unsigned container_index,
     uid_t uid, gid_t gid, bool have_creds, const char *homedir,
@@ -421,11 +412,14 @@ child_exec(struct svc_manifest *m, int child_channel_fd,
 		_exit(126);
 	close(authority_fd);
 
-	/* Descendants inherit this route independently of manifest authority. */
-	if (service_clear_ambient_lookup() == -1 ||
-	    service_install_ambient_lookup(discovery_fd) == -1)
+	/*
+	 * The unit's route, its listener's connector (domain_unit_route()):
+	 * its processes connect their own lines through it, and descendants
+	 * inherit it independently of manifest authority.
+	 */
+	if (service_install_ambient_lookup(route_fd) == -1)
 		_exit(126);
-	close(discovery_fd);
+	close(route_fd);
 	tgtfd = -1;
 
 	/*
@@ -1019,7 +1013,7 @@ svc_exec_command(struct svc_runtime *svc, int kq, char *argv[], bool for_stop)
 	int ngroups = 0;
 	bool have_creds = false;
 	pid_t pid;
-	int pd_fd, authority_fd = -1;
+	int pd_fd, authority_fd = -1, connector = -1;
 
 	/*
 	 * A start launch requires the unit be stopped/done.  A stop launch
@@ -1070,17 +1064,24 @@ svc_exec_command(struct svc_runtime *svc, int kq, char *argv[], bool for_stop)
 		syslog(LOG_WARNING, "unit %s: starting without its service "
 		    "authority: %m", m->label);
 	}
+	/*
+	 * The command's route (domain_child_route()): the system route where
+	 * this SwitchBoard bound it, else its system listener's connector,
+	 * duplicated here for the child to install.
+	 */
+	connector = domain_system_is_bound() ? -1 : domain_system_connector();
 	pid = pdfork(&pd_fd, PD_CLOEXEC | PD_NOWAITPID);
 	if (pid == -1) {
 		syslog(LOG_ERR, "unit %s: pdfork: %m", m->label);
 		SWITCHBOARD_PROBE_SVC_EXEC_FAIL(m->label, errno);
+		if (connector >= 0) close(connector);
 		if (authority_fd >= 0) close(authority_fd);
 		svc_authority_revoke_unit(svc);
 		return (-1);
 	}
 	if (pid == 0) {
 		sigset_t mask;
-		int nullfd, lookup_fd;
+		int nullfd;
 
 		if (service_authority_clear() == -1)
 			_exit(126);
@@ -1128,10 +1129,7 @@ svc_exec_command(struct svc_runtime *svc, int kq, char *argv[], bool for_stop)
 		 * The route grants no authority: admission uses the kernel-stamped
 		 * context installed above (or anonymous admission when absent).
 		 */
-		lookup_fd = switchboard_ambient_lookup_fd;
-		if (service_clear_ambient_lookup() == -1 && errno != ENOSYS)
-			_exit(126);
-		if (lookup_fd >= 0 && service_install_ambient_lookup(lookup_fd) == -1)
+		if (domain_child_route(connector) == -1)
 			_exit(126);
 		closefrom(STDERR_FILENO + 1);
 
@@ -1188,6 +1186,7 @@ svc_exec_command(struct svc_runtime *svc, int kq, char *argv[], bool for_stop)
 	}
 
 	if (authority_fd >= 0) close(authority_fd);
+	if (connector >= 0) close(connector);
 	svc->pid = pid;
 	svc->pd_fd = pd_fd;
 	/*
@@ -1895,7 +1894,6 @@ svc_launch_abort(struct svc_runtime *svc, int error, int kq __unused)
 	struct svc_launch *L = svc->launch;
 	unsigned i;
 
-	domain_unit_channels_close(svc);
 	if (L == NULL)
 		return;
 	syslog(LOG_ERR, "svc_exec %s: launch aborted: %s",
@@ -1945,7 +1943,6 @@ svc_launch_release(struct svc_runtime *svc, int kq, int gate_fd)
 		syslog(LOG_ERR, "svc_exec %s: launch gate or event registration: %m", m->label);
 		close(gate_fd);
 		svc_authority_revoke_unit(svc);
-		domain_unit_channels_close(svc);
 		pdkill(svc->pd_fd, SIGKILL);
 		capsule_release_manifest(sd.capsule_channel_fd, &L->minted);
 		if (L->capprotect_fd >= 0)
@@ -1973,7 +1970,7 @@ svc_launch_finish(struct svc_runtime *svc, int kq)
 	struct svc_manifest *m = &svc->manifest;
 	struct kevent kev[3];
 	int bootstrap_fd = -1;
-	int discovery_fd = -1;
+	int route_fd = -1;
 	int authority_fd = -1;
 	int launch_gate[2] = { -1, -1 };
 	int pd_fd = -1;
@@ -2025,8 +2022,8 @@ svc_launch_finish(struct svc_runtime *svc, int kq)
 	svc->launch_id = ++svc_launch_sequence;
 	if (svc->launch_id == 0)
 		svc->launch_id = ++svc_launch_sequence;
-	if (domain_mint_unit_channel(svc, L->have_creds ? L->uid : getuid(),
-	    &discovery_fd, kq) == -1)
+	if (domain_unit_route(svc, L->have_creds ? L->uid : getuid(),
+	    &route_fd, kq) == -1)
 		goto fail_prefork;
 	if (svc_authority_issue_application(&svc->domain, svc,
 	    &authority_fd) == -1) {
@@ -2071,7 +2068,7 @@ svc_launch_finish(struct svc_runtime *svc, int kq)
 			    m->label);
 			_exit(126);
 		}
-		child_exec(m, L->child_end, L->capprotect_fd, bootstrap_fd, discovery_fd, authority_fd,
+		child_exec(m, L->child_end, L->capprotect_fd, bootstrap_fd, route_fd, authority_fd,
 		    L->token_fds, L->ntokens, L->service_fds, L->nservices,
 		    L->container_index,
 		    L->uid, L->gid, L->have_creds,
@@ -2086,8 +2083,8 @@ svc_launch_finish(struct svc_runtime *svc, int kq)
 	/* Parent: the child owns its copies now. */
 	close(authority_fd);
 	authority_fd = -1;
-	close(discovery_fd);
-	discovery_fd = -1;
+	close(route_fd);
+	route_fd = -1;
 	close(L->child_end);
 	L->child_end = -1;
 	close(bootstrap_fd);
@@ -2293,8 +2290,8 @@ fail_prefork:
 	if (authority_fd >= 0)
 		close(authority_fd);
 	svc_authority_revoke_unit(svc);
-	if (discovery_fd >= 0)
-		close(discovery_fd);
+	if (route_fd >= 0)
+		close(route_fd);
 	syslog(LOG_ERR, "svc_exec %s: launch setup: %s",
 	    m->label, strerror(saved_errno));
 	if (bootstrap_fd >= 0)

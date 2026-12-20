@@ -124,7 +124,12 @@ int main(int argc, char **argv) {
  if (argc==2 && strcmp(argv[1],"route-generation")==0) {
   struct mac_cap_process_info process;
   if (service_process_info(&process)==-1) err(1,"process info");
-  if (!process.present) errx(1,"missing discovery route");
+  /* The default system route is installed nowhere (present 0): GET shows it. */
+  if (!process.present) {
+   route=service_ambient_lookup_fd();
+   if (route<0) err(1,"missing discovery route");
+   close(route);
+  }
   printf("%ju\n",(uintmax_t)process.generation);
   return 0;
  }

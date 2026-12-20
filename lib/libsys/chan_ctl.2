@@ -3,12 +3,12 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 2, 2026
+.Dd December 19, 2026
 .Dt CHAN_CTL 2
 .Os
 .Sh NAME
 .Nm chan_ctl
-.Nd describe, shut down and cancel on channel descriptors
+.Nd describe, shut down, cancel and bind the system route on channel descriptors
 .Sh LIBRARY
 .Lb libc
 .Sh SYNOPSIS
@@ -23,7 +23,7 @@ system call applies
 to the channel descriptor
 .Fa fd
 .Pq Xr channel 4 :
-.Bl -tag -width CHAN_CTL_SHUTDOWN
+.Bl -tag -width CHAN_CTL_BIND_SYSTEM
 .It Dv CHAN_CTL_INFO
 Store the description of
 .Fa fd
@@ -100,6 +100,37 @@ or else the end's asynchronous request, whose reservation is released.
 A reply that comes later is discarded.
 Needs
 .Dv CAP_SHUTDOWN .
+.It Dv CHAN_CTL_BIND_SYSTEM
+Bind the listener
+.Fa fd
+as the system route
+.Pq Xr cap_process 2 ,
+the default route of every process in the host other than PID 1.
+.Fa arg
+points to an
+.Vt int ,
+the descriptor of an issuer
+.Pq Xr auth_issuer 2 ,
+with
+.Dv CAP_WRITE ,
+that PID 1 created, that is not revoked and that is in the caller's
+prison; a test issuer never qualifies.
+Lines connected before the first bind move to the listener; later lines
+come to it directly, as pending connections outside its backlog, flagged
+.Dv CHAN_IF_BOOTSTRAP .
+Once the listener's file is closed, the route has no listener: its lines
+and new connections fail with
+.Er ECONNRESET
+until another bind.
+Once it is shut down, new connections fail with
+.Er ECONNRESET
+and another listener may be bound; lines already pending on the old one
+can be accepted from it until then, and that bind drops them (their
+clients see
+.Er ECONNRESET ) .
+The issuer descriptor is recorded in the audit record.
+Needs
+.Dv CAP_LISTEN .
 .El
 .Sh RETURN VALUES
 .Rv -std chan_ctl
@@ -111,22 +142,41 @@ is unknown,
 .Fa fd
 is not a channel descriptor, the operation is for ends and
 .Fa fd
-is a listener or a connector, or
+is a listener or a connector,
+.Dv CHAN_CTL_BIND_SYSTEM
+is asked of an end or a connector, or
 .Dv CHAN_CTL_SHUTDOWN
 is asked of a connector.
 .It Bq Er EBADF
-.Fa fd
+.Fa fd ,
+or the issuer descriptor of
+.Dv CHAN_CTL_BIND_SYSTEM ,
 is not open.
 .It Bq Er ENOTCAPABLE
 .Fa fd
-lacks the right the operation needs.
+lacks the right the operation needs, or the issuer descriptor lacks
+.Dv CAP_WRITE .
 .It Bq Er ENOENT
 No call record has the token.
+.It Bq Er EPERM
+The issuer of
+.Dv CHAN_CTL_BIND_SYSTEM
+is not one PID 1 created, is revoked, or belongs to another prison, or the
+descriptor is not an issuer.
+.It Bq Er EBUSY
+A listener is bound as the system route.
+.It Bq Er EINVAL
+.Dv CHAN_CTL_BIND_SYSTEM
+was asked of a listener that is shut down.
 .It Bq Er EFAULT
-.Fa arg
+.Fa arg ,
+or the issuer descriptor's address for
+.Dv CHAN_CTL_BIND_SYSTEM ,
 points outside the process's address space.
 .El
 .Sh SEE ALSO
+.Xr auth_issuer 2 ,
+.Xr cap_process 2 ,
 .Xr chan_call 2 ,
 .Xr chan_listen 2 ,
 .Xr chan_pair 2 ,

@@ -129,6 +129,19 @@ SDT_PROBE_DEFINE2(chan, , , gc__pass, "u_int", "u_int");
 SDT_PROBE_DEFINE1(chan, , , gc__free, "uint64_t");
 /* A collector pass is over (what it found freed): channel nodes collected. */
 SDT_PROBE_DEFINE1(chan, , , gc__done, "u_int");
+/*
+ * The system route (5.6.3) was bound: listener id, connections made before
+ * the bind and moved to it.  Its bound listener is gone: listener id.
+ */
+SDT_PROBE_DEFINE2(chan, , , bind, "uint64_t", "u_int");
+/* The system route became the default (PID 1's first issuer). */
+SDT_PROBE_DEFINE0(chan, , , arm);
+SDT_PROBE_DEFINE1(chan, , , unbind, "uint64_t");
+/*
+ * A process's own line (5.6.1) was connected: client end id, the
+ * listener's id (the rendezvous's before the bind), errno.
+ */
+SDT_PROBE_DEFINE3(chan, , , line__connect, "uint64_t", "uint64_t", "int");
 
 /*
  * The charge of a message: what it pins, header and descriptor slots,
@@ -226,6 +239,7 @@ static void	chan_msgq_free(struct thread *td, struct chan_msgq *q);
 static void	chan_end_release(struct thread *td, struct chan_end *ce);
 static void	chan_pending_drop(struct thread *td, struct chanpair *cp);
 static void	chan_listener_rele(struct chanlistener *cl);
+static int	chan_ctl_shutdown(struct chan_end *ce, struct thread *td);
 static void	chan_call_free(struct chan_call *cc);
 static void	chan_gc_inflight_sub(struct file *fp);
 static void	chan_gc_maybe(void);
@@ -922,9 +936,10 @@ SYSCTL_PROC(_debug_chan, OID_AUTO, test_gc_release,
  * with chan_gc_lock still exclusive and freed with no lock held, which
  * closes the files it carries.
  *
- * Lock order: chan_gc_lock, the descriptor table lock, UNP_LINK, then a
- * listener's cl_mtx, a pair's cp_mtx (the pass alone takes a pending
- * connection's cp_mtx under its listener's cl_mtx), chan_gc_list_mtx.
+ * Lock order: chan_gc_lock, the descriptor table lock, UNP_LINK, then
+ * chan_sysroute_mtx, a listener's cl_mtx, a pair's cp_mtx (the pass, and the
+ * system route's bind as it moves lines, take a pending connection's cp_mtx
+ * under its listener's cl_mtx), chan_gc_list_mtx.
  *
  * Triggers, no timer (unp_gc_schedule(), coalesced): a close(2) of a
  * channel descriptor after closef() has dropped its reference
@@ -1326,6 +1341,7 @@ chan_gc_pass_detach(struct chan_gcpass *cg)
 				ce->ce_listener = NULL;
 			TAILQ_CONCAT(&cg->cg_pendq, &cl->cl_pending, ce_plink);
 			cl->cl_npending = 0;
+			cl->cl_nboot = 0;
 			if ((cl->cl_flags & CL_CONWAIT) != 0) {
 				cl->cl_flags &= ~CL_CONWAIT;
 				wakeup(&cl->cl_npending);
@@ -1695,7 +1711,8 @@ chan_end_fo_close(struct file *fp, struct thread *td)
 	 * A client end whose connection was not accepted takes the server
 	 * end off its listener first.
 	 */
-	if (ce->ce_pair->cp_listener != NULL && ce == &ce->ce_pair->cp_end[0])
+	if ((ce->ce_pair->cp_listener != NULL || ce->ce_pair->cp_sysroute) &&
+	    ce == &ce->ce_pair->cp_end[0])
 		chan_pending_drop(td, ce->ce_pair);
 	chan_end_release(td, ce);
 	return (0);
@@ -1915,6 +1932,149 @@ sys_chan_pair(struct thread *td, struct chan_pair_args *uap)
  * Listeners and connectors.
  */
 
+/*
+ * The system route (5.6.3): the default route of every process in prison0
+ * other than PID 1 that has no route installed (cap_process(2)).  The
+ * rendezvous, chan_sysroute_cl, is a listener with no file, made at boot:
+ * before the first bind, lines connected through the route wait on it.
+ * CHAN_CTL_BIND_SYSTEM moves them to the bound listener, where later lines
+ * go directly.  Once that listener's file is closed (CL_DEAD), lines get
+ * ECONNRESET until another bind.  chan_sysroute_mtx comes before any
+ * listener's cl_mtx; it covers chan_sysroute_bound and every move of a
+ * pending line from one listener to another.
+ */
+static struct mtx chan_sysroute_mtx;
+MTX_SYSINIT(chan_sysroute, &chan_sysroute_mtx, "chan sysroute", MTX_DEF);
+static struct chanlistener chan_sysroute_cl;
+static struct chanlistener *chan_sysroute_bound;	/* referenced */
+/*
+ * Whether the system route is the default of this boot (coordinator
+ * decision, design 15): set once, by PID 1's first non-test issuer
+ * (cap_authority), which Capsule creates before it starts SwitchBoard, and
+ * never cleared.  Before it, a boot can never bind the route (stock init,
+ * a test-local SwitchBoard), and a process with nothing installed has no
+ * route, as on dev.
+ */
+static int chan_sysroute_armed;		/* (a) */
+SYSCTL_INT(_kern_ipc_chan, OID_AUTO, sysroute_armed, CTLFLAG_RD,
+    &chan_sysroute_armed, 0,
+    "The system route is the default route (PID 1 created an issuer)");
+
+void
+chan_sysroute_arm(void)
+{
+	if (atomic_cmpset_rel_int(&chan_sysroute_armed, 0, 1))
+		SDT_PROBE0(chan, , , arm);
+}
+
+bool
+chan_sysroute_is_armed(void)
+{
+	return (atomic_load_acq_int(&chan_sysroute_armed) != 0);
+}
+
+static void
+chan_sysroute_init(void *arg __unused)
+{
+	struct chanlistener *cl = &chan_sysroute_cl;
+
+	mtx_init(&cl->cl_mtx, "chan rendezvous", NULL, MTX_DEF);
+	refcount_init(&cl->cl_refs, 1);		/* never released */
+	TAILQ_INIT(&cl->cl_pending);
+	cl->cl_backlog = 1;	/* route connections are outside it */
+	cl->cl_id = atomic_fetchadd_64(&chan_next_id, 1) + 1;
+	knlist_init_mtx(&cl->cl_sel.si_note, &cl->cl_mtx);
+	knlist_init_mtx(&cl->cl_csel.si_note, &cl->cl_mtx);
+	cl->cl_gc.gn_kind = CHAN_GC_LISTENER;
+}
+SYSINIT(chan_sysroute, SI_SUB_LOCK, SI_ORDER_ANY, chan_sysroute_init, NULL);
+
+static int
+sysctl_chan_sysroute_queued(SYSCTL_HANDLER_ARGS)
+{
+	u_int n;
+
+	mtx_lock(&chan_sysroute_cl.cl_mtx);
+	n = chan_sysroute_cl.cl_npending;
+	mtx_unlock(&chan_sysroute_cl.cl_mtx);
+	return (sysctl_handle_int(oidp, &n, 0, req));
+}
+SYSCTL_PROC(_kern_ipc_chan, OID_AUTO, sysroute_queued,
+    CTLTYPE_UINT | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, 0,
+    sysctl_chan_sysroute_queued, "IU",
+    "Lines connected through the system route before its first bind");
+
+static int
+sysctl_chan_sysroute_bound(SYSCTL_HANDLER_ARGS)
+{
+	struct chanlistener *cl;
+	uint64_t id;
+
+	id = 0;
+	mtx_lock(&chan_sysroute_mtx);
+	if ((cl = chan_sysroute_bound) != NULL) {
+		mtx_lock(&cl->cl_mtx);
+		if ((cl->cl_flags & (CL_DEAD | CL_SHUTDOWN)) == 0)
+			id = cl->cl_id;
+		mtx_unlock(&cl->cl_mtx);
+	}
+	mtx_unlock(&chan_sysroute_mtx);
+	return (sysctl_handle_64(oidp, &id, 0, req));
+}
+SYSCTL_PROC(_kern_ipc_chan, OID_AUTO, sysroute_bound,
+    CTLTYPE_U64 | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, 0,
+    sysctl_chan_sysroute_bound, "QU",
+    "Id of the listener bound as the system route, 0 for none");
+
+/* Connections waiting on cl that count against its backlog (5.3). */
+static u_int
+chan_backlog_used(const struct chanlistener *cl)
+{
+	mtx_assert(&cl->cl_mtx, MA_OWNED);
+	return (cl->cl_npending - cl->cl_nboot);
+}
+
+/*
+ * Queue a connection's server end on a live listener.  A process's own
+ * line is outside the backlog: there is at most one per process and route
+ * (5.3).
+ */
+static void
+chan_pending_insert_locked(struct chanlistener *cl, struct chan_end *server)
+{
+	mtx_assert(&cl->cl_mtx, MA_OWNED);
+	server->ce_listener = cl;
+	TAILQ_INSERT_TAIL(&cl->cl_pending, server, ce_plink);
+	cl->cl_npending++;
+	if (server->ce_pair->cp_bootstrap)
+		cl->cl_nboot++;
+	if ((cl->cl_flags & CL_ACCWAIT) != 0) {
+		cl->cl_flags &= ~CL_ACCWAIT;
+		wakeup(&cl->cl_pending);
+	}
+	selwakeuppri(&cl->cl_sel, PSOCK);
+	KNOTE_LOCKED(&cl->cl_sel.si_note, 0);
+	KNOTE_LOCKED(&cl->cl_csel.si_note, 0);
+}
+
+/* Take a pending server end off its listener: accepted, or its client gone. */
+static void
+chan_pending_remove_locked(struct chanlistener *cl, struct chan_end *server)
+{
+	mtx_assert(&cl->cl_mtx, MA_OWNED);
+	MPASS(server->ce_listener == cl);
+	TAILQ_REMOVE(&cl->cl_pending, server, ce_plink);
+	server->ce_listener = NULL;
+	cl->cl_npending--;
+	if (server->ce_pair->cp_bootstrap)
+		cl->cl_nboot--;
+	if ((cl->cl_flags & CL_CONWAIT) != 0) {
+		cl->cl_flags &= ~CL_CONWAIT;
+		wakeup(&cl->cl_npending);
+	}
+	KNOTE_LOCKED(&cl->cl_csel.si_note, 0);
+}
+
 static void
 chan_listener_rele(struct chanlistener *cl)
 {
@@ -2020,6 +2180,10 @@ chan_listener_fo_close(struct file *fp, struct thread *td)
 	TAILQ_FOREACH(ce, &pending, ce_plink)
 		ce->ce_listener = NULL;
 	cl->cl_npending = 0;
+	cl->cl_nboot = 0;
+	/* The system route has no listener now (5.6.3): its lines go. */
+	if ((cl->cl_flags & CL_SYSROUTE) != 0)
+		SDT_PROBE1(chan, , , unbind, cl->cl_id);
 	if ((cl->cl_flags & (CL_ACCWAIT | CL_CONWAIT)) != 0) {
 		cl->cl_flags &= ~(CL_ACCWAIT | CL_CONWAIT);
 		wakeup(&cl->cl_pending);
@@ -2081,7 +2245,7 @@ chan_connector_poll(struct file *fp, int events,
 	if ((cl->cl_flags & (CL_DEAD | CL_SHUTDOWN)) != 0)
 		revents |= POLLHUP;
 	else if ((events & (POLLOUT | POLLWRNORM)) != 0 &&
-	    cl->cl_npending < cl->cl_backlog)
+	    chan_backlog_used(cl) < cl->cl_backlog)
 		revents |= events & (POLLOUT | POLLWRNORM);
 	else if ((events & (POLLOUT | POLLWRNORM)) != 0)
 		selrecord(td, &cl->cl_csel);
@@ -2133,7 +2297,7 @@ filt_chancwrite(struct knote *kn, long hint __unused)
 		kn->kn_data = 0;
 		return (1);
 	}
-	kn->kn_data = cl->cl_backlog - cl->cl_npending;
+	kn->kn_data = cl->cl_backlog - chan_backlog_used(cl);
 	return (kn->kn_data > 0);
 }
 
@@ -2224,7 +2388,7 @@ sys_chan_connect(struct thread *td, struct chan_connect_args *uap)
 			error = ECONNRESET;
 			break;
 		}
-		if (cl->cl_npending < cl->cl_backlog)
+		if (chan_backlog_used(cl) < cl->cl_backlog)
 			break;
 		if ((uap->flags & CHAN_WAIT) == 0) {
 			error = EAGAIN;
@@ -2236,18 +2400,8 @@ sys_chan_connect(struct thread *td, struct chan_connect_args *uap)
 		if (error != 0)
 			break;
 	}
-	if (error == 0) {
-		server->ce_listener = cl;
-		TAILQ_INSERT_TAIL(&cl->cl_pending, server, ce_plink);
-		cl->cl_npending++;
-		if ((cl->cl_flags & CL_ACCWAIT) != 0) {
-			cl->cl_flags &= ~CL_ACCWAIT;
-			wakeup(&cl->cl_pending);
-		}
-		selwakeuppri(&cl->cl_sel, PSOCK);
-		KNOTE_LOCKED(&cl->cl_sel.si_note, 0);
-		KNOTE_LOCKED(&cl->cl_csel.si_note, 0);
-	}
+	if (error == 0)
+		chan_pending_insert_locked(cl, server);
 	mtx_unlock(&cl->cl_mtx);
 	if (error != 0) {
 		fdclose(td, fp, fd);
@@ -2278,22 +2432,44 @@ chan_pending_drop(struct thread *td, struct chanpair *cp)
 	struct chan_end *server;
 	bool mine;
 
-	cl = cp->cp_listener;
 	server = &cp->cp_end[1];
 	mine = false;
-	mtx_lock(&cl->cl_mtx);
-	if (server->ce_listener != NULL) {
-		TAILQ_REMOVE(&cl->cl_pending, server, ce_plink);
-		server->ce_listener = NULL;
-		cl->cl_npending--;
-		mine = true;
-		if ((cl->cl_flags & CL_CONWAIT) != 0) {
-			cl->cl_flags &= ~CL_CONWAIT;
-			wakeup(&cl->cl_npending);
+	if (!cp->cp_sysroute) {
+		cl = cp->cp_listener;
+		mtx_lock(&cl->cl_mtx);
+		if (server->ce_listener != NULL) {
+			chan_pending_remove_locked(cl, server);
+			mine = true;
 		}
-		KNOTE_LOCKED(&cl->cl_csel.si_note, 0);
+		mtx_unlock(&cl->cl_mtx);
+	} else {
+		/*
+		 * A system-route line (5.6.3) waits only on the rendezvous or
+		 * on the bound listener: it moves from one to the other, and
+		 * a bind that replaces the bound listener drops the lines
+		 * still pending on it, only under chan_sysroute_mtx.  So
+		 * either stays allocated while that is held (the bound one is
+		 * referenced until the next bind).  Otherwise only an accept,
+		 * its listener's close or the collector clears the pointer,
+		 * under the listener's lock.
+		 */
+		mtx_lock(&chan_sysroute_mtx);
+		cl = atomic_load_ptr(&server->ce_listener);
+		KASSERT(cl == NULL || cl == &chan_sysroute_cl ||
+		    cl == chan_sysroute_bound,
+		    ("chan_pending_drop: system-route line %ju on listener %p, "
+		    "neither the rendezvous nor the bound one",
+		    (uintmax_t)server->ce_id, cl));
+		if (cl != NULL) {
+			mtx_lock(&cl->cl_mtx);
+			if (server->ce_listener == cl) {
+				chan_pending_remove_locked(cl, server);
+				mine = true;
+			}
+			mtx_unlock(&cl->cl_mtx);
+		}
+		mtx_unlock(&chan_sysroute_mtx);
 	}
-	mtx_unlock(&cl->cl_mtx);
 	if (mine)
 		chan_end_release(td, server);
 }
@@ -2347,16 +2523,8 @@ sys_chan_accept(struct thread *td, struct chan_accept_args *uap)
 		if (error != 0)
 			break;
 	}
-	if (server != NULL) {
-		TAILQ_REMOVE(&cl->cl_pending, server, ce_plink);
-		server->ce_listener = NULL;
-		cl->cl_npending--;
-		if ((cl->cl_flags & CL_CONWAIT) != 0) {
-			cl->cl_flags &= ~CL_CONWAIT;
-			wakeup(&cl->cl_npending);
-		}
-		KNOTE_LOCKED(&cl->cl_csel.si_note, 0);
-	}
+	if (server != NULL)
+		chan_pending_remove_locked(cl, server);
 	mtx_unlock(&cl->cl_mtx);
 	if (error != 0) {
 		fdclose(td, fp, fd);
@@ -2382,6 +2550,420 @@ sys_chan_accept(struct thread *td, struct chan_accept_args *uap)
 out:
 	fdrop(lfp, td);
 	return (error);
+}
+
+/*
+ * A process's own line and the system route (5.6.1, 5.6.3).
+ */
+
+/*
+ * Connect a line for td's process: through the connector cfp (a route
+ * installed with cap_process(2) SET) or, cfp NULL, through the system
+ * route.  Both ends are charged to the process (5.3); the server end,
+ * CE_BOOTSTRAP, waits outside the backlog for an accept.  The client end's
+ * file is returned with one reference, installed nowhere.
+ */
+static int
+chan_line_connect(struct thread *td, struct file *cfp, struct file **fpp)
+{
+	struct chanlistener *cl;
+	struct chanpair *cp;
+	struct chan_end *server;
+	struct file *fp;
+	int error;
+
+	cl = cfp != NULL ? cfp->f_data : NULL;
+#ifdef MAC
+	/*
+	 * A policy sees the listener the line would reach now: the bound
+	 * one, else the rendezvous (held, so that it stays allocated while
+	 * the hook runs with no lock).  A bind between the hook and the
+	 * insertion below moves the line to the listener it binds.
+	 */
+	if (cl == NULL) {
+		struct chanlistener *target;
+
+		mtx_lock(&chan_sysroute_mtx);
+		target = chan_sysroute_bound != NULL ? chan_sysroute_bound :
+		    &chan_sysroute_cl;
+		refcount_acquire(&target->cl_refs);
+		mtx_unlock(&chan_sysroute_mtx);
+		error = mac_chan_check_connect(td->td_ucred, target);
+		chan_listener_rele(target);
+	} else
+		error = mac_chan_check_connect(td->td_ucred, cl);
+	if (error != 0)
+		return (error);
+#endif
+	error = chan_pair_alloc(td, td->td_ucred, lim_cur(td, RLIMIT_SBSIZE),
+	    cl, &cp);
+	if (error != 0)
+		return (error);
+	/* Neither end is visible yet. */
+	cp->cp_bootstrap = true;
+	cp->cp_sysroute = cfp == NULL;
+	server = &cp->cp_end[1];
+	server->ce_flags |= CE_BOOTSTRAP;
+	error = falloc_noinstall(td, &fp);
+	if (error != 0) {
+		chan_end_release(td, &cp->cp_end[0]);
+		chan_end_release(td, server);
+		return (error);
+	}
+	if (cfp != NULL) {
+		mtx_lock(&cl->cl_mtx);
+		if ((cl->cl_flags & (CL_DEAD | CL_SHUTDOWN)) != 0)
+			error = ECONNRESET;
+		else
+			chan_pending_insert_locked(cl, server);
+		mtx_unlock(&cl->cl_mtx);
+	} else {
+		mtx_lock(&chan_sysroute_mtx);
+		cl = chan_sysroute_bound != NULL ? chan_sysroute_bound :
+		    &chan_sysroute_cl;
+		mtx_lock(&cl->cl_mtx);
+		if ((cl->cl_flags & (CL_DEAD | CL_SHUTDOWN)) != 0)
+			error = ECONNRESET;
+		else {
+			/* Its cookie is the bound listener's, once it has one. */
+			cp->cp_end[0].ce_cookie = server->ce_cookie =
+			    cl->cl_cookie;
+			chan_pending_insert_locked(cl, server);
+		}
+		mtx_unlock(&cl->cl_mtx);
+		mtx_unlock(&chan_sysroute_mtx);
+	}
+	SDT_PROBE3(chan, , , line__connect, cp->cp_end[0].ce_id, cl->cl_id,
+	    error);
+	if (error != 0) {
+		falloc_abort(td, fp);
+		chan_end_release(td, &cp->cp_end[0]);
+		chan_end_release(td, server);
+		return (error);
+	}
+	cp->cp_end[0].ce_gc.gn_file = fp;
+	finit(fp, FREAD | FWRITE, DTYPE_CHANNEL, &cp->cp_end[0], &chan_end_ops);
+	*fpp = fp;
+	return (0);
+}
+
+/* ECONNRESET (EPERM when revoked) once a line can carry nothing more. */
+static int
+chan_line_dead(struct file *fp)
+{
+	struct chan_end *ce;
+	int error;
+
+	ce = fp->f_data;
+	mtx_lock(&ce->ce_pair->cp_mtx);
+	error = chan_end_dead_error(ce);
+	mtx_unlock(&ce->ce_pair->cp_mtx);
+	return (error);
+}
+
+#ifdef CHAN_TEST_HOOKS
+/*
+ * The line connect hold (debug.chan.test_hold_line*, as the receive hold)
+ * stops a connect after its line is marked connecting.  Each thread that
+ * then waits for that connect raises debug.chan.test_line_waiters, under
+ * its process lock, so it is asleep before the connect can finish; a
+ * write of N to debug.chan.test_line_waiter_wait sleeps (interruptibly)
+ * until the count reaches N.
+ */
+static u_int chan_test_line_waiters;	/* (chan_test_hold_mtx) */
+
+static void
+chan_test_line_waiter(void)
+{
+	mtx_lock(&chan_test_hold_mtx);
+	chan_test_line_waiters++;
+	wakeup(&chan_test_line_waiters);
+	mtx_unlock(&chan_test_hold_mtx);
+}
+
+static int
+chan_test_line_waiter_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	u_int v;
+	int error;
+
+	mtx_lock(&chan_test_hold_mtx);
+	v = chan_test_line_waiters;
+	mtx_unlock(&chan_test_hold_mtx);
+	error = sysctl_handle_int(oidp, &v, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&chan_test_hold_mtx);
+	while (chan_test_line_waiters < v && error == 0)
+		error = mtx_sleep(&chan_test_line_waiters, &chan_test_hold_mtx,
+		    PCATCH, "chanlwt", 0);
+	mtx_unlock(&chan_test_hold_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_chan, OID_AUTO, test_line_waiters,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    chan_test_line_waiter_sysctl, "IU",
+    "Threads that waited for another's line connect; a write of N waits "
+    "until N have");
+
+static struct chan_test_hold chan_test_line_hold = { .th_wmesg = "chanlhld" };
+/*
+ * The live line hold (debug.chan.test_hold_live*): stops a GET that found
+ * the process's line, after it dropped the process lock and before it
+ * checks the line for death, so that a route change by another thread
+ * lands in that window.
+ */
+static struct chan_test_hold chan_test_live_hold = { .th_wmesg = "chanlive" };
+SYSCTL_PROC(_debug_chan, OID_AUTO, test_hold_live,
+    CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_MPSAFE, &chan_test_live_hold, 0,
+    chan_test_hold_sysctl, "I",
+    "Arm the hold of the next GET that finds its line, before its check");
+SYSCTL_PROC(_debug_chan, OID_AUTO, test_hold_live_wait,
+    CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_MPSAFE, &chan_test_live_hold, 1,
+    chan_test_hold_sysctl, "I",
+    "Wait until a GET is held after finding its line");
+SYSCTL_PROC(_debug_chan, OID_AUTO, test_hold_live_release,
+    CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_MPSAFE, &chan_test_live_hold, 2,
+    chan_test_hold_sysctl, "I",
+    "Release the held GET");
+SYSCTL_PROC(_debug_chan, OID_AUTO, test_hold_line,
+    CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_MPSAFE, &chan_test_line_hold, 0,
+    chan_test_hold_sysctl, "I",
+    "Arm the hold of the next line connect, after it is marked connecting");
+SYSCTL_PROC(_debug_chan, OID_AUTO, test_hold_line_wait,
+    CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_MPSAFE, &chan_test_line_hold, 1,
+    chan_test_hold_sysctl, "I",
+    "Wait until a line connect is held");
+SYSCTL_PROC(_debug_chan, OID_AUTO, test_hold_line_release,
+    CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_MPSAFE, &chan_test_line_hold, 2,
+    chan_test_hold_sysctl, "I",
+    "Release the held line connect");
+#endif
+
+int
+chan_line_get(struct thread *td, struct file *cfp, uint64_t gen,
+    struct file **fpp)
+{
+	struct proc *p;
+	struct file *fp, *stale;
+	int error;
+
+	p = td->td_proc;
+	PROC_LOCK(p);
+	for (;;) {
+		/* The route this call read was replaced: read it again. */
+		if (p->p_cap_generation != gen) {
+			PROC_UNLOCK(p);
+			return (ERESTART);
+		}
+		fp = p->p_chanend;
+		if (fp == NULL)
+			break;
+		if (fp != CHAN_LINE_CONNECTING) {
+			if (!fhold(fp)) {
+				PROC_UNLOCK(p);
+				return (EBADF);
+			}
+			PROC_UNLOCK(p);
+#ifdef CHAN_TEST_HOOKS
+			chan_test_hold(&chan_test_live_hold);
+#endif
+			error = chan_line_dead(fp);
+			if (error != 0) {
+				fdrop(fp, td);
+				/*
+				 * A route change by another thread since the
+				 * read above ended this line (chan_line_close()):
+				 * the call is made again on the new route, as
+				 * for a route change during a connect.  Only a
+				 * line its server ended on this route stays
+				 * ECONNRESET until exec.
+				 */
+				PROC_LOCK(p);
+				if (p->p_cap_generation != gen)
+					error = ERESTART;
+				PROC_UNLOCK(p);
+				return (error);
+			}
+			*fpp = fp;
+			return (0);
+		}
+		/* Another thread connects it: wait for its outcome. */
+#ifdef CHAN_TEST_HOOKS
+		chan_test_line_waiter();
+#endif
+		SDT_PROBE2(chan, , , wait__start, 0, 'g');
+		error = msleep(&p->p_chanend, &p->p_mtx, PSOCK | PCATCH,
+		    "chanline", 0);
+		SDT_PROBE3(chan, , , wait__done, 0, 'g', error);
+		if (error != 0) {
+			PROC_UNLOCK(p);
+			return (error);
+		}
+	}
+	p->p_chanend = CHAN_LINE_CONNECTING;
+	PROC_UNLOCK(p);
+#ifdef CHAN_TEST_HOOKS
+	chan_test_hold(&chan_test_line_hold);
+#endif
+	error = chan_line_connect(td, cfp, &fp);
+	stale = NULL;
+	PROC_LOCK(p);
+	KASSERT(p->p_chanend == CHAN_LINE_CONNECTING,
+	    ("chan_line_get: line of %d changed while connecting", p->p_pid));
+	if (p->p_cap_generation != gen) {
+		/*
+		 * The route changed: whatever this connect gave, the call is
+		 * made again on the new route, and a line made on the old one
+		 * is not kept.
+		 */
+		if (error == 0)
+			stale = fp;
+		error = ERESTART;
+	} else if (error == 0 && !fhold(fp)) {
+		stale = fp;
+		error = EBADF;
+	}
+	/* p_chanend keeps the reference chan_line_connect() returned. */
+	p->p_chanend = error == 0 ? fp : NULL;
+	wakeup(&p->p_chanend);
+	PROC_UNLOCK(p);
+	if (stale != NULL)
+		fdrop(stale, td);
+	if (error == 0)
+		*fpp = fp;
+	return (error);
+}
+
+/*
+ * End p's line (exec, exit, a route change): the line belongs to one
+ * program image and one route.  It is shut down for every holder (the
+ * descriptors GET installed, a process sharing the table) as
+ * CHAN_CTL_SHUTDOWN does, so their sends, receives and calls give
+ * ECONNRESET and its server end sees the peer gone; an unaccepted server
+ * end is taken off its listener and freed.  So at most one line per
+ * process waits outside a listener's backlog (5.3).
+ */
+void
+chan_line_close(struct thread *td, struct proc *p)
+{
+	struct chan_end *ce;
+	struct file *fp;
+
+	PROC_LOCK(p);
+	fp = p->p_chanend;
+	/* A connect in progress sees the route change and keeps nothing. */
+	if (fp == CHAN_LINE_CONNECTING)
+		fp = NULL;
+	else
+		p->p_chanend = NULL;
+	PROC_UNLOCK(p);
+	if (fp == NULL)
+		return;
+	ce = fp->f_data;
+	(void)chan_ctl_shutdown(ce, td);
+	chan_pending_drop(td, ce->ce_pair);
+	fdrop(fp, td);
+}
+
+/*
+ * CHAN_CTL_BIND_SYSTEM: bind the listener lfp as the system route.  The
+ * issuer must be one PID 1 created, live, in the caller's prison (else
+ * EPERM); while another listener is bound, EBUSY.  Lines connected before
+ * the first bind move to it.
+ */
+static int
+chan_sysroute_bind(struct thread *td, struct file *lfp, int issuer_fd)
+{
+	TAILQ_HEAD(, chan_end) moved;
+	struct chanlistener *cl, *old;
+	struct chan_end *ce, *tce;
+	struct file *ifp;
+	u_int n, nboot;
+	int error;
+	bool ok;
+
+	error = fget(td, issuer_fd, &cap_write_rights, &ifp);
+	if (error != 0)
+		return (error);
+	ok = cap_authority_issuer_binds_system(td, ifp);
+	fdrop(ifp, td);
+	if (!ok)
+		return (EPERM);
+	cl = lfp->f_data;
+	TAILQ_INIT(&moved);
+	mtx_lock(&chan_sysroute_mtx);
+	if ((old = chan_sysroute_bound) != NULL) {
+		/* A listener closed or shut down no longer serves the route. */
+		mtx_lock(&old->cl_mtx);
+		error = (old->cl_flags & (CL_DEAD | CL_SHUTDOWN)) == 0 ?
+		    EBUSY : 0;
+		mtx_unlock(&old->cl_mtx);
+		if (error != 0) {
+			mtx_unlock(&chan_sysroute_mtx);
+			return (error);
+		}
+	}
+	/* The lines made before the bind (none after a first bind). */
+	mtx_lock(&chan_sysroute_cl.cl_mtx);
+	TAILQ_CONCAT(&moved, &chan_sysroute_cl.cl_pending, ce_plink);
+	n = chan_sysroute_cl.cl_npending;
+	nboot = chan_sysroute_cl.cl_nboot;
+	chan_sysroute_cl.cl_npending = chan_sysroute_cl.cl_nboot = 0;
+	mtx_unlock(&chan_sysroute_cl.cl_mtx);
+	mtx_lock(&cl->cl_mtx);
+	if ((cl->cl_flags & CL_SHUTDOWN) != 0) {
+		/* Shut down: it takes no connection.  They wait on. */
+		mtx_unlock(&cl->cl_mtx);
+		mtx_lock(&chan_sysroute_cl.cl_mtx);
+		TAILQ_CONCAT(&chan_sysroute_cl.cl_pending, &moved, ce_plink);
+		chan_sysroute_cl.cl_npending = n;
+		chan_sysroute_cl.cl_nboot = nboot;
+		mtx_unlock(&chan_sysroute_cl.cl_mtx);
+		mtx_unlock(&chan_sysroute_mtx);
+		return (EINVAL);
+	}
+	/* Its file is held by this call: it cannot be CL_DEAD. */
+	MPASS((cl->cl_flags & CL_DEAD) == 0);
+	while ((ce = TAILQ_FIRST(&moved)) != NULL) {
+		TAILQ_REMOVE(&moved, ce, ce_plink);
+		mtx_lock(&ce->ce_pair->cp_mtx);
+		ce->ce_cookie = ce->ce_peer->ce_cookie = cl->cl_cookie;
+		mtx_unlock(&ce->ce_pair->cp_mtx);
+		chan_pending_insert_locked(cl, ce);
+	}
+	cl->cl_flags |= CL_SYSROUTE;
+	refcount_acquire(&cl->cl_refs);
+	chan_sysroute_bound = cl;
+	mtx_unlock(&cl->cl_mtx);
+	/*
+	 * The listener replaced was closed (its pending list is empty) or
+	 * shut down, which keeps pending connections for its holder to
+	 * accept.  Its system-route lines are dropped, not moved: a line
+	 * belongs to the service manager it reached, there is no hand-over
+	 * (5.6.3), and their clients get ECONNRESET.  This keeps the
+	 * invariant chan_pending_drop() relies on: a system-route line is
+	 * pending only on the rendezvous or on chan_sysroute_bound.
+	 */
+	if (old != NULL) {
+		mtx_lock(&old->cl_mtx);
+		TAILQ_FOREACH_SAFE(ce, &old->cl_pending, ce_plink, tce)
+			if (ce->ce_pair->cp_sysroute) {
+				chan_pending_remove_locked(old, ce);
+				TAILQ_INSERT_TAIL(&moved, ce, ce_plink);
+			}
+		old->cl_flags &= ~CL_SYSROUTE;
+		mtx_unlock(&old->cl_mtx);
+	}
+	mtx_unlock(&chan_sysroute_mtx);
+	SDT_PROBE2(chan, , , bind, cl->cl_id, n);
+	while ((ce = TAILQ_FIRST(&moved)) != NULL) {
+		TAILQ_REMOVE(&moved, ce, ce_plink);
+		chan_end_release(td, ce);
+	}
+	if (old != NULL)
+		chan_listener_rele(old);
+	return (0);
 }
 
 /*
@@ -4148,7 +4730,7 @@ sys_chan_ctl(struct thread *td, struct chan_ctl_args *uap)
 	struct file *fp;
 	uint64_t token;
 	const cap_rights_t *rights;
-	int error;
+	int error, ifd;
 
 	AUDIT_ARG_FD(uap->fd);
 	AUDIT_ARG_CMD(uap->op);
@@ -4159,6 +4741,9 @@ sys_chan_ctl(struct thread *td, struct chan_ctl_args *uap)
 	case CHAN_CTL_SHUTDOWN:
 	case CHAN_CTL_CANCEL:
 		rights = &cap_shutdown_rights;
+		break;
+	case CHAN_CTL_BIND_SYSTEM:
+		rights = &cap_listen_rights;
 		break;
 	default:
 		return (EINVAL);
@@ -4209,6 +4794,18 @@ sys_chan_ctl(struct thread *td, struct chan_ctl_args *uap)
 		error = copyin(uap->arg, &token, sizeof(token));
 		if (error == 0)
 			error = chan_ctl_cancel(ce, td, token);
+		break;
+	case CHAN_CTL_BIND_SYSTEM:
+		if (fp->f_ops != &chan_listener_ops) {
+			error = EINVAL;
+			break;
+		}
+		error = copyin(uap->arg, &ifd, sizeof(ifd));
+		if (error != 0)
+			break;
+		/* Which issuer took over the default route of the host. */
+		AUDIT_ARG_VALUE(ifd);
+		error = chan_sysroute_bind(td, fp, ifd);
 		break;
 	}
 out:

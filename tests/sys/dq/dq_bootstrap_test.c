@@ -9,8 +9,11 @@
  * base libraries do now and names the slice expected to change it.
  *
  * Today DQ_IOC_ATTACH does not touch the route: the attached child keeps
- * the lookup channel it inherited (cap_process(2), MAC_CAP_PROCESS_*), and
- * resolves public names through it exactly as an unattached child does.
+ * the route it inherited (cap_process(2), MAC_CAP_PROCESS_*), connects its
+ * own line through it, and resolves public names on that line exactly as
+ * an unattached child does.  Since channel S4b a route is a channel(4)
+ * connector, and a test process under the plane has none installed: it
+ * uses the system route SwitchBoard binds.
  * Each attached row therefore has an unattached control; at BS-1 the
  * attached rows flip and the controls must not.
  *
@@ -21,14 +24,13 @@
 
 #include <sys/param.h>
 #include <sys/cap_process.h>
+#include <sys/channel.h>
+#include <sys/event.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
 #include <sys/wait.h>
-
-#include <dev/mac_capability/mac_capability_ioctl.h>
-#include <dev/mac_capability/mac_capability_channel_proto.h>
 
 #include <atf-c.h>
 #include <errno.h>
@@ -61,106 +63,102 @@ cap_proc(int op, int fd, void *data)
 	return (syscall(SYS_cap_process, op, fd, 0, data));
 }
 
-static int
-plane_connect(const char *name)
-{
-	struct mac_capability_connect_args ca;
-	int ctl, saved;
-
-	ctl = open("/dev/mac_capability", O_RDWR);
-	if (ctl == -1)
-		return (-1);
-	memset(&ca, 0, sizeof(ca));
-	strlcpy(ca.name, name, sizeof(ca.name));
-	if (ioctl(ctl, MAC_CAPABILITY_CONNECT, &ca) != 0) {
-		saved = errno;
-		(void)close(ctl);
-		errno = saved;
-		return (-1);
-	}
-	(void)close(ctl);
-	return (ca.fd);
-}
-
-static int
-chan_create(int pair[2])
-{
-	struct mac_capability_sendmsg_args sa;
-	struct mac_capability_recvmsg_args ra;
-	uint32_t op;
-	int fd, peer, saved;
-
-	fd = plane_connect("channel");
-	if (fd == -1)
-		return (-1);
-	op = CHANNEL_OP_CREATE;
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = &op;
-	sa.payload_len = sizeof(op);
-	memset(&ra, 0, sizeof(ra));
-	ra.fds = &peer;
-	ra.nfds = 1;
-	if (ioctl(fd, MAC_CAPABILITY_SENDMSG, &sa) != 0 ||
-	    ioctl(fd, MAC_CAPABILITY_RECVMSG, &ra) != 0 || ra.nfds != 1) {
-		saved = errno;
-		(void)close(fd);
-		errno = saved != 0 ? saved : EPROTO;
-		return (-1);
-	}
-	pair[0] = fd;
-	pair[1] = peer;
-	return (0);
-}
-
 /*
- * The kernel slot.  The test installs a channel of its own as its route,
- * so the far end is in its hands: a message the child sends on the
- * descriptor MAC_CAP_PROCESS_GET gave it arrives there and nowhere else.
+ * The kernel slot.  The test installs a route of its own, a listener's
+ * connector, so the listener is in its hands: the line the child's
+ * MAC_CAP_PROCESS_GET connects waits there, and a message the child sends
+ * on it arrives there and nowhere else.  The child holds its line until
+ * the test has read it (the test closes its end: the child's wait ends
+ * with ECONNRESET), since a line not yet accepted ends with its program.
  */
 struct slot_res {
-	int			 info_err, get_err, send_err, cloexec;
+	int			 info_err, get_err, send_err, cloexec, held;
 	struct mac_cap_process_info info;
 };
 
 static void
 slot_child(void *arg, void *result)
 {
-	struct mac_capability_sendmsg_args sa;
 	struct slot_res *r = result;
+	struct chan_msg m;
 	const char *tag = arg;
+	char byte;
 	int fd;
 
-	r->send_err = r->cloexec = NA;
+	r->send_err = r->cloexec = r->held = NA;
 	r->info_err = DQT_ERRNO_OF(cap_proc(MAC_CAP_PROCESS_INFO, -1, &r->info));
 	fd = cap_proc(MAC_CAP_PROCESS_GET, -1, NULL);
 	r->get_err = DQT_ERRNO_OF(fd);
 	if (fd == -1)
 		return;
 	r->cloexec = (fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0;
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = tag;
-	sa.payload_len = strlen(tag);
-	r->send_err = DQT_ERRNO_OF(ioctl(fd, MAC_CAPABILITY_SENDMSG, &sa));
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(char *, tag);
+	m.cm_len = strlen(tag);
+	r->send_err = DQT_ERRNO_OF(chan_send(fd, &m, CHAN_WAIT, NULL));
+	if (r->send_err != 0) {
+		/* A route change ends the line: the test's receive ends. */
+		(void)cap_proc(MAC_CAP_PROCESS_SET_NONE, -1, NULL);
+		return;
+	}
+	/* Hold the line until the test closes its end. */
+	memset(&m, 0, sizeof(m));
+	m.cm_data = &byte;
+	m.cm_len = sizeof(byte);
+	r->held = chan_recv(fd, &m, CHAN_WAIT, NULL) == -1 ? errno : 0;
 }
 
-/* One queued message on the test's end of the route, or errno. */
+/*
+ * Accept the child's line and read its one message, or errno: ECHILD when
+ * the child's result pipe (whose write end only the child holds) is
+ * readable first, so a child that gave up is seen at once.  The test's
+ * end is closed afterwards, which lets the child finish.
+ */
 static int
-route_recv(int end, char *buf, size_t len)
+route_recv(int listener, int child_pipe, char *buf, size_t len)
 {
-	struct mac_capability_recvmsg_args ra;
+	struct kevent kev[2], ev;
+	struct chan_msg m;
+	int end, error, kq;
 
 	memset(buf, 0, len);
-	memset(&ra, 0, sizeof(ra));
-	ra.payload = buf;
-	ra.payload_len = len - 1;
-	return (DQT_ERRNO_OF(ioctl(end, MAC_CAPABILITY_RECVMSG, &ra)));
+	kq = kqueue();
+	if (kq == -1)
+		return (errno);
+	EV_SET(&kev[0], listener, EVFILT_READ, EV_ADD, 0, 0, NULL);
+	EV_SET(&kev[1], child_pipe, EVFILT_READ, EV_ADD, 0, 0, NULL);
+	end = -1;
+	error = 0;
+	if (kevent(kq, kev, 2, NULL, 0, NULL) == -1)
+		error = errno;
+	while (error == 0 && end == -1) {
+		if (kevent(kq, NULL, 0, &ev, 1, NULL) == -1) {
+			if (errno != EINTR)
+				error = errno;
+			continue;
+		}
+		if ((int)ev.ident == child_pipe)
+			error = ECHILD;
+		else if ((end = chan_accept(listener, CHAN_CLOEXEC |
+		    CHAN_NONBLOCK, NULL)) == -1 && errno != EAGAIN)
+			error = errno;
+	}
+	(void)close(kq);
+	if (error != 0)
+		return (error);
+	memset(&m, 0, sizeof(m));
+	m.cm_data = buf;
+	m.cm_len = len - 1;
+	error = DQT_ERRNO_OF(chan_recv(end, &m, CHAN_WAIT, NULL));
+	(void)close(end);
+	return (error);
 }
 
 static void
 slot_check(const char *who, const struct slot_res *r,
-    const struct mac_cap_process_info *mine, int end, const char *tag)
+    const struct mac_cap_process_info *mine, int recv_err, const char *buf,
+    const char *tag)
 {
-	char buf[32];
 
 	printf("%s: present %u identity %ju responsible %ju generation %ju "
 	    "uid %u\n", who, r->info.present, (uintmax_t)r->info.uniqueid,
@@ -175,10 +173,11 @@ slot_check(const char *who, const struct slot_res *r,
 	ROW("MAC_CAP_PROCESS_GET", r->get_err, 0);
 	ROW("GET descriptor is close-on-exec", r->cloexec, 1);
 	ROW("send on the GET descriptor", r->send_err, 0);
-	ROW("arrives at the parent's far end", route_recv(end, buf,
-	    sizeof(buf)), 0);
-	ATF_CHECK_STREQ_MSG(tag, buf, "%s: the far end received \"%s\"", who,
+	ROW("arrives on a line at the parent's listener", recv_err, 0);
+	ATF_CHECK_STREQ_MSG(tag, buf, "%s: the line carried \"%s\"", who,
 	    buf);
+	ROW("the line ends when the parent closes its end", r->held,
+	    ECONNRESET);
 }
 
 ATF_TC(route_slot_inherited);
@@ -187,8 +186,8 @@ ATF_TC_HEAD(route_slot_inherited, tc)
 	atf_tc_set_md_var(tc, "descr", "BS-0 (a), (c), the kernel half: a "
 	    "child attached to a queue before it ran reports the route its "
 	    "parent installed (present, same generation and uid), and "
-	    "MAC_CAP_PROCESS_GET hands it a descriptor for that very "
-	    "channel: what it sends arrives at the parent's far end.  An "
+	    "MAC_CAP_PROCESS_GET connects its own line through it: what it "
+	    "sends arrives on a line at the parent's listener.  An "
 	    "unattached child sees the same.  BS-1 replaces the attached "
 	    "child's route (ENOENT or the supervisor's channel); the "
 	    "unattached rows stay");
@@ -198,50 +197,39 @@ ATF_TC_BODY(route_slot_inherited, tc)
 {
 	struct dqt_ctl c;
 	struct dqt_achild ach;
+	struct dqt_child uch;
 	struct mac_cap_process_info mine;
 	struct slot_res r;
-	char tag_a[] = "attached", tag_u[] = "unattached";
-	int pair[2];
+	char buf[32], tag_a[] = "attached", tag_u[] = "unattached";
+	int L[2], recv_err;
 
 	dqt_require_plane();
-	if (chan_create(pair) == -1) {
-		int enforce, error;
-		size_t len;
-
-		/*
-		 * With the policy enforcing (the production tier) Capsule's
-		 * claim refuses /dev/mac_capability to this test; it runs
-		 * in the plane-on test tier.
-		 */
-		error = errno;
-		len = sizeof(enforce);
-		if ((error == EACCES || error == EPERM) &&
-		    sysctlbyname("kern.mac_capability_isolation.enforce",
-		    &enforce, &len, NULL, 0) == 0 && enforce != 0)
-			atf_tc_skip("DEFERRED_DEVICE_TIER: /dev/mac_capability "
-			    "is claimed by the enforcing plane; this case runs "
-			    "in the plane-on test tier");
-		atf_tc_fail("channel: %s", strerror(error));
-	}
-	ATF_REQUIRE_EQ_MSG(0, cap_proc(MAC_CAP_PROCESS_SET, pair[0], NULL),
+	/* A route of the test's own: a listener's connector (channel S4b). */
+	ATF_REQUIRE_MSG(chan_listen(L, CHAN_CLOEXEC, 0, -1) == 0,
+	    "chan_listen: %s", strerror(errno));
+	ATF_REQUIRE_EQ_MSG(0, cap_proc(MAC_CAP_PROCESS_SET, L[1], NULL),
 	    "MAC_CAP_PROCESS_SET: %s", strerror(errno));
 	ATF_REQUIRE_EQ(0, cap_proc(MAC_CAP_PROCESS_INFO, -1, &mine));
 	ATF_REQUIRE_EQ(1, mine.present);
 
 	dqt_init(&c);
 	dqt_attach_spawn(&c, &ach, slot_child, tag_a);
+	recv_err = route_recv(L[0], ach.pipefd, buf, sizeof(buf));
 	memset(&r, 0, sizeof(r));
 	dqt_attach_collect(&ach, &r, sizeof(r));
-	slot_check("attached", &r, &mine, pair[1], tag_a);
+	slot_check("attached", &r, &mine, recv_err, buf, tag_a);
 
+	dqt_spawn(&uch, slot_child, tag_u);
+	recv_err = route_recv(L[0], uch.pipefd, buf, sizeof(buf));
 	memset(&r, 0, sizeof(r));
-	dqt_run_child(slot_child, tag_u, &r, sizeof(r));
-	slot_check("unattached", &r, &mine, pair[1], tag_u);
+	dqt_collect(&uch, &r, sizeof(r));
+	slot_check("unattached", &r, &mine, recv_err, buf, tag_u);
 
 	dqt_fini(&c);
-	ATF_CHECK_EQ(0, cap_proc(MAC_CAP_PROCESS_CLEAR, -1, NULL));
-	(void)close(pair[0]);
-	(void)close(pair[1]);
+	/* No route: since channel S4a CLEAR restores the default route. */
+	ATF_CHECK_EQ(0, cap_proc(MAC_CAP_PROCESS_SET_NONE, -1, NULL));
+	(void)close(L[0]);
+	(void)close(L[1]);
 }
 
 /*
@@ -249,7 +237,7 @@ ATF_TC_BODY(route_slot_inherited, tc)
  * itself, then asks for a public name the way base programs do.
  */
 struct lookup_res {
-	int			 info_err, present;
+	int			 info_err, present, get_err;
 	int			 clear;
 	int			 open_notify, open_log, open_sysctl;
 	int			 notify, logcmp, sysctlcmp;
@@ -277,11 +265,18 @@ lookup_child(void *arg, void *result)
 	struct logcmp_client *lc;
 	struct sysctlcmp_client *sc;
 	bool clear = *(bool *)arg;
+	int fd;
 
 	memset(&info, 0, sizeof(info));
 	r->info_err = DQT_ERRNO_OF(cap_proc(MAC_CAP_PROCESS_INFO, -1, &info));
 	r->present = info.present;
-	r->clear = clear ? DQT_ERRNO_OF(service_clear_ambient_lookup()) : NA;
+	fd = cap_proc(MAC_CAP_PROCESS_GET, -1, NULL);
+	r->get_err = DQT_ERRNO_OF(fd);
+	if (fd != -1)
+		(void)close(fd);
+	/* SET_NONE: CLEAR restores the default route since channel S4a. */
+	r->clear = clear ? DQT_ERRNO_OF(cap_proc(MAC_CAP_PROCESS_SET_NONE, -1,
+	    NULL)) : NA;
 
 	nc = NULL;
 	r->notify = DQT_ERRNO_OF(notify_client_open(&nc));
@@ -327,20 +322,26 @@ lookup_check(const char *who, const struct lookup_res *r, bool cleared)
 {
 	const struct lookup_want *w = cleared ? &want_cleared : &want_route;
 
-	printf("%s: present %d clear %d service_open %d/%d/%d clients "
-	    "%d/%d/%d present after %d\n", who, r->present, r->clear,
+	printf("%s: present %d GET %d clear %d service_open %d/%d/%d clients "
+	    "%d/%d/%d present after %d\n", who, r->present, r->get_err, r->clear,
 	    r->open_notify, r->open_log, r->open_sysctl, r->notify,
 	    r->logcmp, r->sysctlcmp, r->present2);
 	ROW("MAC_CAP_PROCESS_INFO", r->info_err, 0);
-	ROW("route present at birth", r->present, 1);
-	ROW("service_clear_ambient_lookup", r->clear, cleared ? 0 : NA);
+	/*
+	 * Since channel S4b nothing installs a route in the test's session:
+	 * it has the default, the system route, so INFO reports none and GET
+	 * connects a line.
+	 */
+	ROW("route installed at birth", r->present, 0);
+	ROW("GET at birth (the system route)", r->get_err, 0);
+	ROW("MAC_CAP_PROCESS_SET_NONE", r->clear, cleared ? 0 : NA);
 	ROW("service_open(system.Notify)", r->open_notify, w->open_notify);
 	ROW("service_open(system.Log)", r->open_log, w->open_log);
 	ROW("service_open(system.Sysctl)", r->open_sysctl, w->open_sysctl);
 	ROW("notify_client_open", r->notify, w->notify);
 	ROW("logcmp_client_open", r->logcmp, w->logcmp);
 	ROW("sysctlcmp_client_open", r->sysctlcmp, w->sysctlcmp);
-	ROW("route present afterwards", r->present2, cleared ? 0 : 1);
+	ROW("route installed afterwards", r->present2, 0);
 }
 
 static void
@@ -351,12 +352,16 @@ lookup_pair(bool clear)
 	struct mac_cap_process_info mine;
 	struct lookup_res r;
 
+	int fd;
+
 	/* A pin does not skip: without a route there is nothing to pin. */
 	ATF_REQUIRE_EQ_MSG(0, cap_proc(MAC_CAP_PROCESS_INFO, -1, &mine),
 	    "MAC_CAP_PROCESS_INFO: %s", strerror(errno));
-	ATF_REQUIRE_MSG(mine.present == 1, "the test program was started "
-	    "without a service lookup route (capability plane off, or the "
-	    "runner cleared it)");
+	fd = cap_proc(MAC_CAP_PROCESS_GET, -1, NULL);
+	ATF_REQUIRE_MSG(fd >= 0, "the test program has no service lookup "
+	    "route: %s (capability plane off, or the runner set none)",
+	    strerror(errno));
+	(void)close(fd);
 
 	dqt_init(&c);
 	dqt_attach_spawn(&c, &ach, lookup_child, &clear);
@@ -392,8 +397,8 @@ ATF_TC_BODY(public_lookup, tc)
 ATF_TC(cleared_lookup);
 ATF_TC_HEAD(cleared_lookup, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "BS-0 (d): a program that clears its "
-	    "own route (service_clear_ambient_lookup) gets the same answer "
+	atf_tc_set_md_var(tc, "descr", "BS-0 (d): a program that removes its "
+	    "own route (MAC_CAP_PROCESS_SET_NONE) gets the same answer "
 	    "from service_open and from the notify, log and sysctl clients "
 	    "whether it is attached or not.  This is what a confined "
 	    "program sees at BS-1 when the supervisor serves no bootstrap: "

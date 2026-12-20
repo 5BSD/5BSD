@@ -50,10 +50,16 @@ provider switchboard {
 	    int result);
 	probe mint__deny(const char *label, uint32_t domain, int error);
 
-	/* Minted ambient/domain lookup channel (domain.c) */
+	/* A lookup on a line (domain.c) */
 	probe domain__lookup(const char *name, const char *kind, uid_t uid);
 	probe domain__lookup__deny(const char *name, const char *kind,
 	    int error);
+
+	/* Lines and route listeners (domain.c) */
+	probe system__bind(int error);
+	probe line__accept(uint64_t end, int system);
+	probe line__close(unsigned int lines);
+	probe accept__pause(unsigned int lines);
 
 	/* IPC anointment refusal (anoint.c): endpoint, requester, missing names */
 	probe anoint__deny(const char *name, const char *requester,
@@ -61,10 +67,7 @@ provider switchboard {
 	/* Gated match succeeded (naming.c): endpoint, requester, names required */
 	probe anoint__allow(const char *name, const char *requester,
 	    unsigned int nrequires);
-	/*
-	 * A holder's set was initialized: a unit at exec (execute.c) or an
-	 * internal discovery route (domain.c, label org.5bsd.user-session).
-	 */
+	/* A unit's set was initialized at exec (execute.c). */
 	probe anoint__set(const char *label, unsigned int count, int all,
 	    int admin_rights);
 	/* Retired SVC_OP_MINT_DOMAIN set detail; compatibility only, never fired */

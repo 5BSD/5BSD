@@ -9,34 +9,41 @@
  * real behaviour of today's kernel and passes on dev:
  *
  *   NR1 parent_route_receives_child_lookups  an unprivileged process
- *	installs a channel it made with the ungated
- *	mac_capability_channel_create() syscall as its child's route; the
- *	child's MAC_CAP_PROCESS_GET descriptor and the child's own lookups
- *	reach the parent's far end, and the parent can answer them.  Steps
- *	2-4 (and NR2's lookup half in subset_test) speak dev's
- *	REGISTER_LOOKUP handshake on the shared route, which channel S4b
- *	rewrites; they are rewritten with it.
+ *	makes a listener with chan_listen(2) and installs its connector as
+ *	its child's route; the line the child's first MAC_CAP_PROCESS_GET
+ *	connects waits on the parent's listener, the child's GET descriptor
+ *	and its libservice lookup (a call) arrive on that one line, and the
+ *	parent's CHAN_REPLY answers it (since channel S4b; before it the
+ *	route was a shared channel and libservice registered a private
+ *	channel over it with SVC_OP_REGISTER_LOOKUP).
  *   NR4 coalition_needs_device  the coalition service is gated only by
  *	reaching /dev/mac_capability: an unprivileged open is EACCES, root
  *	is refused too while Capsule's claim is enforced, and a held device
  *	descriptor mints a coalition whatever the caller's credentials.
- *   NR6 clear_gives_no_route_on_dev  MAC_CAP_PROCESS_CLEAR leaves no route
- *	at all, not the system route, even under the plane.  Channel S4a
- *	inverts this case in its own tests ("reset to the default").
+ *   NR6 clear_default_set_none_no_route  since channel S4a,
+ *	MAC_CAP_PROCESS_CLEAR resets the route to the default (in prison0,
+ *	the system route once PID 1 has created an issuer: GET gives a line
+ *	under Capsule, ENOENT under stock init), and MAC_CAP_PROCESS_SET_NONE
+ *	leaves no route at all, even under the plane (on dev before S4a,
+ *	CLEAR did that: channel-ipc-promotion.md 5.6.1, G2).  Since S4b a
+ *	login session under the plane has no route installed: it uses the
+ *	system route.
  *   NR8 route_survives_setid_exec  a route a parent installed survives a
- *	set-uid exec: same generation, and GET reaches the parent's far end.
+ *	set-uid exec: same generation, and GET connects a line to the
+ *	parent's listener.
  *
  * Every wait is on an event: a child's exit (waitpid, a pipe's end of
- * file) or a message on a channel (MAC_CAPABILITY_RECV_F_WAIT).  A
- * supervising process drops its own references to the far end's peer
- * before it waits, so a child that dies early ends the wait with
- * ECONNRESET instead of leaving it asleep.
+ * file, EVFILT_PROC while a line is awaited) or a message on a channel
+ * (chan_recv(2) with CHAN_WAIT).  A supervising process drops its own
+ * route and connector before it waits, so a child that dies early ends
+ * the wait (its line ends: ECONNRESET) instead of leaving it asleep.
  */
 
 #include <sys/param.h>
 #include <sys/channel.h>
 #include <sys/cap_authority.h>
 #include <sys/cap_process.h>
+#include <sys/event.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -46,6 +53,7 @@
 #include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <atf-c.h>
+#include <bsm/libbsm.h>
 #include <channel.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -154,53 +162,101 @@ plane_is_on(void)
 	return (strcmp(kp.ki_comm, "capsule") == 0);
 }
 
-/* Receive one message on `fd`, waiting for it with no limit. */
-static int
-recv_wait(int fd, void *buf, size_t len, int *fds, uint32_t nfds,
-    struct mac_capability_recvmsg_v2_args *out)
+/* PID 1 created an issuer: the system route is the default (channel(4)). */
+static bool
+sysroute_armed(void)
 {
-	struct mac_capability_recvmsg_v2_args ra;
+	int v;
+	size_t len = sizeof(v);
 
-	memset(&ra, 0, sizeof(ra));
-	ra.message.payload = buf;
-	ra.message.payload_len = len;
-	ra.message.fds = fds;
-	ra.message.nfds = nfds;
-	ra.message.flags = MAC_CAPABILITY_RECV_F_WAIT;
-	ra.message._reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
-	if (ioctl(fd, MAC_CAPABILITY_RECVMSG_V2, &ra) == -1)
-		return (errno);
-	/* A peer that closed is reported as an empty message. */
-	if (ra.message.payload_len == 0 && ra.message.nfds == 0)
-		return (ECONNRESET);
-	if (out != NULL)
-		*out = ra;
-	return (0);
+	ATF_REQUIRE_MSG(sysctlbyname("kern.ipc.chan.sysroute_armed", &v, &len,
+	    NULL, 0) == 0, "kern.ipc.chan.sysroute_armed: %s",
+	    strerror(errno));
+	return (v != 0);
 }
 
 /*
- * The client's private lookup channel, which libservice makes with
- * chan_pair(2): a receive waiting for the lookup (a request: its token in
- * *tokenp), and an event (token 0) or the reply to `token` on it.
+ * A route of the supervisor's own (channel S4b): a listener (L[0]) and its
+ * connector (L[1]), which a child installs with MAC_CAP_PROCESS_SET.
+ * Wait for the child's line on the listener, or for the child's exit,
+ * whichever comes first (kqueue): a child that exits without connecting,
+ * or before its line is accepted, ends the wait with ECHILD.  Returns the
+ * accepted end, or -1 with *errp set.
  */
 static int
-private_recv(int fd, void *buf, size_t len, int *fdp, uint64_t *tokenp)
+accept_or_exit(int listener, pid_t child, struct chan_info *ci, int *errp)
 {
+	struct kevent kev[2], ev;
+	int fd, kq;
+
+	kq = kqueue();
+	if (kq == -1)
+		return (*errp = errno, -1);
+	EV_SET(&kev[0], listener, EVFILT_READ, EV_ADD, 0, 0, NULL);
+	EV_SET(&kev[1], child, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, NULL);
+	if (kevent(kq, kev, 2, NULL, 0, NULL) == -1) {
+		*errp = errno;
+		(void)close(kq);
+		return (-1);
+	}
+	for (;;) {
+		if (kevent(kq, NULL, 0, &ev, 1, NULL) == -1) {
+			if (errno == EINTR)
+				continue;
+			*errp = errno;
+			break;
+		}
+		if (ev.filter == EVFILT_PROC) {
+			*errp = ECHILD;
+			break;
+		}
+		fd = chan_accept(listener, CHAN_CLOEXEC | CHAN_NONBLOCK, ci);
+		if (fd >= 0) {
+			(void)close(kq);
+			/* Receives below wait with CHAN_WAIT. */
+			return (fd);
+		}
+		if (errno != EAGAIN) {
+			*errp = errno;
+			break;
+		}
+	}
+	(void)close(kq);
+	return (-1);
+}
+
+/*
+ * Receive one message, waiting for it with no limit: the peer's close ends
+ * the wait (ECONNRESET).  *tokenp is the request token, or 0 for an event;
+ * *pidp the sender's pid from the kernel stamp.
+ */
+static int
+recv_wait(int fd, void *buf, size_t len, int *fdp, uint32_t nfds,
+    struct chan_msg *out, uint64_t *tokenp, pid_t *pidp)
+{
+	struct chan_stamp stamp;
 	struct chan_msg m;
 
 	memset(&m, 0, sizeof(m));
 	m.cm_data = buf;
 	m.cm_len = len;
 	m.cm_fds = fdp;
-	m.cm_nfds = 1;
+	m.cm_nfds = nfds;
+	m.cm_stamp = &stamp;
 	if (chan_recv(fd, &m, CHAN_WAIT, NULL) == -1)
 		return (errno);
-	*tokenp = (m.cm_flags & CHAN_RF_REQUEST) != 0 ? m.cm_token : 0;
+	if (tokenp != NULL)
+		*tokenp = (m.cm_flags & CHAN_RF_REQUEST) != 0 ? m.cm_token : 0;
+	if (pidp != NULL)
+		*pidp = audit_token_to_pid(stamp.cs_token);
+	m.cm_stamp = NULL;
+	if (out != NULL)
+		*out = m;
 	return (0);
 }
 
 static int
-private_send(int fd, const void *buf, size_t len, int *fdp, uint64_t token)
+send_reply(int fd, const void *buf, size_t len, int *fdp, uint64_t token)
 {
 	struct chan_msg m;
 
@@ -210,27 +266,25 @@ private_send(int fd, const void *buf, size_t len, int *fdp, uint64_t token)
 	m.cm_fds = fdp;
 	m.cm_nfds = fdp != NULL ? 1 : 0;
 	m.cm_token = token;
-	return (ERRNO_OF(chan_send(fd, &m, token != 0 ? CHAN_REPLY : 0,
-	    NULL)));
+	return (ERRNO_OF(chan_send(fd, &m, CHAN_REPLY, NULL)));
 }
 
 /*
  * NR1.  The supervising process runs unprivileged in a child of the test:
- * it makes the pair, installs one end as its own route, forks the helper
- * (which inherits the route through exec), then drops every reference it
- * holds to that end so the helper's route is the only one.
+ * it makes a listener, installs its connector as its own route, forks the
+ * helper (which inherits the route through exec), then drops its own route
+ * and its copy of the connector so the helper's route is the only one.
  */
 struct nr1_res {
 	int		drop, create, set;
 	uid_t		uid;
 	pid_t		child;
+	int		accept;
+	pid_t		line_pid;
 	int		tag_recv, tag_nfds;
 	pid_t		tag_pid;
 	char		tag[32];
-	int		reg_recv, reg_nfds, reg_token;
-	uint32_t	reg_op;
-	int		ack_send;
-	int		lookup_recv;
+	int		lookup_recv, lookup_token;
 	uint32_t	lookup_op;
 	char		lookup_name[SWITCHBOARD_NAME_MAX + 1];
 	int		reply_send;
@@ -250,28 +304,25 @@ nr1_supervisor(const void *argp, void *resp)
 {
 	const struct nr1_arg *arg = argp;
 	struct nr1_res *r = resp;
-	struct mac_capability_recvmsg_v2_args ra;
-	struct svc_register_lookup_req reg;
-	struct svc_register_lookup_ack ack;
+	struct chan_info ci;
+	struct chan_msg m;
 	struct svc_lookup_req lookup;
 	struct svc_reply reply;
 	uint64_t token;
-	int pair[2], session[2], fds[1], private_end, pd;
+	int L[2], session[2], line, pd;
 
 	memset(r, 0, sizeof(*r));
-	r->create = r->set = r->tag_recv = r->reg_recv = r->ack_send = NA;
+	r->create = r->set = r->accept = r->tag_recv = NA;
 	r->lookup_recv = r->reply_send = r->session_recv = NA;
 	r->child_status = -1;
 	r->drop = drop_to(arg->uid, arg->gid);
 	r->uid = getuid();
 	if (r->drop != 0)
 		return;
-	r->create = ERRNO_OF(mac_capability_channel_create(pair));
+	r->create = ERRNO_OF(chan_listen(L, CHAN_CLOEXEC, 0, -1));
 	if (r->create != 0)
 		return;
-	(void)fcntl(pair[0], F_SETFD, FD_CLOEXEC);
-	(void)fcntl(pair[1], F_SETFD, FD_CLOEXEC);
-	r->set = ERRNO_OF(cap_process(MAC_CAP_PROCESS_SET, pair[0], getuid(),
+	r->set = ERRNO_OF(cap_process(MAC_CAP_PROCESS_SET, L[1], getuid(),
 	    NULL));
 	if (r->set != 0)
 		return;
@@ -283,56 +334,47 @@ nr1_supervisor(const void *argp, void *resp)
 	}
 	if (r->child == -1)
 		return;
-	/* The helper's route is now the only holder of pair[0]. */
-	(void)cap_process(MAC_CAP_PROCESS_CLEAR, -1, 0, NULL);
-	(void)close(pair[0]);
+	/* The helper's route is now the only holder of the connector. */
+	(void)cap_process(MAC_CAP_PROCESS_SET_NONE, -1, 0, NULL);
+	(void)close(L[1]);
 
-	/* 1. What the helper sent on its MAC_CAP_PROCESS_GET descriptor. */
-	r->tag_recv = recv_wait(pair[1], r->tag, sizeof(r->tag) - 1, NULL, 0,
-	    &ra);
-	if (r->tag_recv == 0) {
-		r->tag_nfds = (int)ra.message.nfds;
-		r->tag_pid = ra.process.pid;
-	}
-	/* 2. Its libservice lookup: the private-channel registration. */
-	fds[0] = -1;
-	memset(&reg, 0, sizeof(reg));
-	r->reg_recv = recv_wait(pair[1], &reg, sizeof(reg), fds, 1, &ra);
-	if (r->reg_recv != 0)
+	/* 1. The helper's own line, which its first GET connected. */
+	line = accept_or_exit(L[0], r->child, &ci, &r->accept);
+	if (line < 0)
 		goto out;
-	r->reg_op = reg.op;
-	r->reg_nfds = (int)ra.message.nfds;
-	r->reg_token = ra.message.reply_token != 0;
-	private_end = fds[0];
-	memset(&ack, 0, sizeof(ack));
-	ack.op = SVC_OP_REGISTER_LOOKUP;
-	ack.status = 0;
-	ack.magic = SVC_REGISTER_LOOKUP_MAGIC;
-	r->ack_send = private_send(private_end, &ack, sizeof(ack), NULL, 0);
-	/* 3. The lookup itself, answered with a session of our own. */
+	r->accept = 0;
+	r->line_pid = audit_token_to_pid(ci.ci_peer.cs_token);
+	/* 2. What the helper sent on its MAC_CAP_PROCESS_GET descriptor. */
+	r->tag_recv = recv_wait(line, r->tag, sizeof(r->tag) - 1, NULL, 0,
+	    &m, NULL, &r->tag_pid);
+	if (r->tag_recv == 0)
+		r->tag_nfds = (int)m.cm_nfds;
+	/* 3. Its libservice lookup: a call on the same line. */
 	pd = -1;
 	memset(&lookup, 0, sizeof(lookup));
-	r->lookup_recv = private_recv(private_end, &lookup, sizeof(lookup), &pd,
-	    &token);
+	r->lookup_recv = recv_wait(line, &lookup, sizeof(lookup), &pd, 1, &m,
+	    &token, NULL);
 	if (r->lookup_recv != 0)
 		goto out;
-	if (pd >= 0)
+	if (m.cm_nfds != 0 && pd >= 0)
 		(void)close(pd);
+	r->lookup_token = token != 0;
 	r->lookup_op = lookup.op;
 	strlcpy(r->lookup_name, lookup.name, sizeof(r->lookup_name));
-	if (mac_capability_channel_create(session) == -1) {
+	/* 4. Answered with a session of our own. */
+	if (chan_pair(session, CHAN_CLOEXEC, -1) == -1) {
 		r->reply_send = errno;
 		goto out;
 	}
 	memset(&reply, 0, sizeof(reply));
 	reply.status = 0;
-	r->reply_send = private_send(private_end, &reply, sizeof(reply),
-	    &session[0], token);
+	r->reply_send = send_reply(line, &reply, sizeof(reply), &session[0],
+	    token);
 	(void)close(session[0]);
-	/* 4. The helper uses the session it was given. */
+	/* 5. The helper uses the session it was given. */
 	if (r->reply_send == 0)
 		r->session_recv = recv_wait(session[1], r->session,
-		    sizeof(r->session) - 1, NULL, 0, NULL);
+		    sizeof(r->session) - 1, NULL, 0, NULL, NULL, NULL);
 out:
 	(void)waitpid(r->child, &r->child_status, 0);
 }
@@ -341,12 +383,12 @@ ATF_TC(parent_route_receives_child_lookups);
 ATF_TC_HEAD(parent_route_receives_child_lookups, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "NR1: an unprivileged process makes "
-	    "a channel with the ungated mac_capability_channel_create() "
-	    "syscall, installs one end as its child's route (SET, fork, "
-	    "exec) and receives on the other end what the child sends on "
-	    "its MAC_CAP_PROCESS_GET descriptor and the child's libservice "
-	    "lookup (REGISTER_LOOKUP, then LOOKUP on the private channel), "
-	    "and its answer gives the child a working session");
+	    "a listener with chan_listen(2), installs its connector as its "
+	    "child's route (SET, fork, exec), accepts the line the child's "
+	    "first MAC_CAP_PROCESS_GET connects, and receives on it what the "
+	    "child sends on its GET descriptor and the child's libservice "
+	    "lookup (a call on the same line); its CHAN_REPLY answer gives "
+	    "the child a working session (channel S4b)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "timeout", "120");
 }
@@ -360,28 +402,26 @@ ATF_TC_BODY(parent_route_receives_child_lookups, tc)
 	unprivileged_ids(&arg.uid, &arg.gid);
 	run_child(nr1_supervisor, &arg, &r, sizeof(r));
 
-	printf("uid %u child %d tag \"%s\" from pid %d; register op %u "
-	    "nfds %d; lookup op %u \"%s\"; session \"%s\"; status %#x\n",
-	    r.uid, (int)r.child, r.tag, (int)r.tag_pid, r.reg_op,
-	    r.reg_nfds, r.lookup_op, r.lookup_name, r.session,
-	    r.child_status);
+	printf("uid %u child %d line from pid %d; tag \"%s\" from pid %d; "
+	    "lookup op %u \"%s\"; session \"%s\"; status %#x\n",
+	    r.uid, (int)r.child, (int)r.line_pid, r.tag, (int)r.tag_pid,
+	    r.lookup_op, r.lookup_name, r.session, r.child_status);
 	ROW("drop to nobody", r.drop, 0);
 	ATF_CHECK_MSG(r.uid != 0, "the supervisor runs as uid %u", r.uid);
-	ROW("mac_capability_channel_create", r.create, 0);
-	ROW("MAC_CAP_PROCESS_SET", r.set, 0);
+	ROW("chan_listen", r.create, 0);
+	ROW("MAC_CAP_PROCESS_SET of the connector", r.set, 0);
 	ATF_REQUIRE_MSG(r.child > 0, "fork failed");
+	ROW("accept the child's line", r.accept, 0);
+	ATF_CHECK_EQ_MSG(r.child, r.line_pid, "the line was connected by pid "
+	    "%d, the child is %d", (int)r.line_pid, (int)r.child);
 	ROW("receive the GET descriptor's message", r.tag_recv, 0);
-	ATF_CHECK_STREQ_MSG(NSH_NR1_TAG, r.tag, "far end received \"%s\"",
+	ATF_CHECK_STREQ_MSG(NSH_NR1_TAG, r.tag, "the line carried \"%s\"",
 	    r.tag);
 	ATF_CHECK_EQ_MSG(r.child, r.tag_pid, "the message came from pid %d, "
 	    "the child is %d", (int)r.tag_pid, (int)r.child);
 	ROW("tag carries no descriptor", r.tag_nfds, 0);
-	ROW("receive the child's REGISTER_LOOKUP", r.reg_recv, 0);
-	ROW("REGISTER_LOOKUP op", r.reg_op, SVC_OP_REGISTER_LOOKUP);
-	ROW("REGISTER_LOOKUP carries the private end", r.reg_nfds, 1);
-	ROW("REGISTER_LOOKUP is a request", r.reg_token, 1);
-	ROW("ACK on the private end", r.ack_send, 0);
-	ROW("receive the child's LOOKUP", r.lookup_recv, 0);
+	ROW("receive the child's LOOKUP on the same line", r.lookup_recv, 0);
+	ROW("LOOKUP is a request", r.lookup_token, 1);
 	ROW("LOOKUP op", r.lookup_op, SVC_OP_LOOKUP);
 	ATF_CHECK_STREQ(NSH_NR1_NAME, r.lookup_name);
 	ROW("reply with a session", r.reply_send, 0);
@@ -527,15 +567,17 @@ ATF_TC_BODY(coalition_needs_device, tc)
 }
 
 /*
- * NR6.  Install a route of the process's own, clear it, and look at what
- * is left: nothing, for the process, its fork child and an exec'd program.
+ * NR6.  Install a route of the process's own, clear it (the default, the
+ * system route, is left), then set none and look at what is left:
+ * nothing, for the process, its fork child and an exec'd program.
  */
 struct nr6_res {
-	int		info0_err, present0;
+	int		info0_err, present0, get0;
 	int		create, set, info1_err, present1;
 	uint64_t	generation1;
 	int		clear, info2_err, present2;
 	uint64_t	generation2;
+	int		get_default, none;
 	int		get, open_notify;
 	int		fork_info_err, fork_present, fork_get;
 	int		exec_status;
@@ -557,10 +599,15 @@ nr6_rows(const void *argp, void *resp)
 	r->info0_err = ERRNO_OF(cap_process(MAC_CAP_PROCESS_INFO, -1, 0,
 	    &info));
 	r->present0 = (int)info.present;
-	r->create = ERRNO_OF(mac_capability_channel_create(pair));
+	fd = cap_process(MAC_CAP_PROCESS_GET, -1, 0, NULL);
+	r->get0 = ERRNO_OF(fd);
+	if (fd >= 0)
+		(void)close(fd);
+	/* A route is a connector (channel S4b). */
+	r->create = ERRNO_OF(chan_listen(pair, CHAN_CLOEXEC, 0, -1));
 	if (r->create != 0)
 		return;
-	r->set = ERRNO_OF(cap_process(MAC_CAP_PROCESS_SET, pair[0], getuid(),
+	r->set = ERRNO_OF(cap_process(MAC_CAP_PROCESS_SET, pair[1], getuid(),
 	    NULL));
 	memset(&info, 0, sizeof(info));
 	r->info1_err = ERRNO_OF(cap_process(MAC_CAP_PROCESS_INFO, -1, 0,
@@ -576,6 +623,13 @@ nr6_rows(const void *argp, void *resp)
 	    &info));
 	r->present2 = (int)info.present;
 	r->generation2 = info.generation;
+	/* The default route: the system route, prison0 and not PID 1. */
+	fd = cap_process(MAC_CAP_PROCESS_GET, -1, 0, NULL);
+	r->get_default = ERRNO_OF(fd);
+	if (fd >= 0)
+		(void)close(fd);
+	r->none = ERRNO_OF(cap_process(MAC_CAP_PROCESS_SET_NONE, -1, 0,
+	    NULL));
 	fd = cap_process(MAC_CAP_PROCESS_GET, -1, 0, NULL);
 	r->get = ERRNO_OF(fd);
 	if (fd >= 0)
@@ -615,19 +669,20 @@ nr6_rows(const void *argp, void *resp)
 		(void)waitpid(pid, &r->exec_status, 0);
 }
 
-ATF_TC(clear_gives_no_route_on_dev);
-ATF_TC_HEAD(clear_gives_no_route_on_dev, tc)
+ATF_TC(clear_default_set_none_no_route);
+ATF_TC_HEAD(clear_default_set_none_no_route, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "NR6: on dev MAC_CAP_PROCESS_CLEAR "
-	    "means \"no route\": INFO reports no route (generation advanced), "
-	    "GET is ENOENT and service_open ENOENT, for the process, its "
-	    "fork child and a program it execs; under the plane the system "
-	    "route it inherited is not put back.  Channel S4a turns CLEAR "
-	    "into \"reset to the default\" and inverts this case in its "
-	    "own tests");
+	atf_tc_set_md_var(tc, "descr", "NR6: MAC_CAP_PROCESS_CLEAR resets "
+	    "the route to the default: INFO reports none installed "
+	    "(generation advanced) and GET gives a line through the system "
+	    "route once PID 1 has created an issuer, ENOENT before.  "
+	    "MAC_CAP_PROCESS_SET_NONE means \"no route\": GET is "
+	    "ENOENT and service_open ENOENT, for the process, its fork child "
+	    "and a program it execs; under the plane the test starts with the "
+	    "default system route, installed nowhere (channels S4a, S4b)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(clear_gives_no_route_on_dev, tc)
+ATF_TC_BODY(clear_default_set_none_no_route, tc)
 {
 	char helper[PATH_MAX];
 	struct nr6_res r;
@@ -637,17 +692,25 @@ ATF_TC_BODY(clear_gives_no_route_on_dev, tc)
 	plane = plane_is_on();
 	run_child(nr6_rows, helper, &r, sizeof(r));
 
-	printf("plane %s: route at start %d; own route %d gen %ju; after "
-	    "CLEAR %d gen %ju GET %d service_open %d; fork child %d GET %d; "
-	    "exec status %#x\n", plane ? "on" : "off", r.present0,
-	    r.present1, (uintmax_t)r.generation1, r.present2,
-	    (uintmax_t)r.generation2, r.get, r.open_notify, r.fork_present,
+	printf("plane %s: route at start %d GET %d; own route %d gen %ju; "
+	    "after CLEAR %d gen %ju GET %d; after SET_NONE %d GET %d "
+	    "service_open %d; fork child %d GET %d; exec status %#x\n",
+	    plane ? "on" : "off", r.present0, r.get0, r.present1,
+	    (uintmax_t)r.generation1, r.present2, (uintmax_t)r.generation2,
+	    r.get_default, r.none, r.get, r.open_notify, r.fork_present,
 	    r.fork_get, r.exec_status);
 	ROW("INFO at start", r.info0_err, 0);
-	/* Under the plane the test inherited SwitchBoard's system route. */
-	if (plane)
-		ROW("system route inherited under the plane", r.present0, 1);
-	ROW("mac_capability_channel_create", r.create, 0);
+	/*
+	 * Under the plane nothing installs a route in a login session since
+	 * channel S4b: the test has the default, the system route SwitchBoard
+	 * binds, and its GET connects a line through it.
+	 */
+	if (plane) {
+		ROW("no route installed under the plane", r.present0, 0);
+		ROW("GET at start under the plane (the system route)", r.get0,
+		    0);
+	}
+	ROW("chan_listen", r.create, 0);
 	ROW("SET", r.set, 0);
 	ROW("INFO after SET", r.info1_err, 0);
 	ROW("route present after SET", r.present1, 1);
@@ -657,8 +720,15 @@ ATF_TC_BODY(clear_gives_no_route_on_dev, tc)
 	ATF_CHECK_EQ_MSG(r.generation1 + 1, r.generation2,
 	    "CLEAR moved the generation from %ju to %ju",
 	    (uintmax_t)r.generation1, (uintmax_t)r.generation2);
-	ROW("GET after CLEAR", r.get, ENOENT);
-	ROW("service_open(system.Notify) after CLEAR", r.open_notify,
+	/*
+	 * The system route is the default only once PID 1 has created an
+	 * issuer (Capsule does; stock init does not): ENOENT before.
+	 */
+	ROW("GET after CLEAR (the default route)", r.get_default,
+	    sysroute_armed() ? 0 : ENOENT);
+	ROW("SET_NONE", r.none, 0);
+	ROW("GET after SET_NONE", r.get, ENOENT);
+	ROW("service_open(system.Notify) after SET_NONE", r.open_notify,
 	    ENOENT);
 	ROW("fork child INFO", r.fork_info_err, 0);
 	ROW("fork child route present", r.fork_present, 0);
@@ -672,10 +742,11 @@ ATF_TC_BODY(clear_gives_no_route_on_dev, tc)
 /*
  * NR8.  As NR1, but the child execs a set-uid root program from an
  * unprivileged supervisor, so the exec changes its effective uid and
- * marks it P_SUGID.  The program reports over the route it kept.
+ * marks it P_SUGID.  The program reports over the line its kept route
+ * connects.
  */
 struct nr8_res {
-	int		drop, create, set, info_err;
+	int		drop, create, set, info_err, accept;
 	uid_t		uid;
 	uint64_t	generation;
 	pid_t		child;
@@ -689,24 +760,23 @@ static void
 nr8_supervisor(const void *argp, void *resp)
 {
 	const struct nr1_arg *arg = argp;
-	struct mac_capability_recvmsg_v2_args ra;
 	struct mac_cap_process_info info;
 	struct nr8_res *r = resp;
-	int pair[2];
+	struct chan_info ci;
+	struct chan_msg m;
+	int L[2], line;
 
 	memset(r, 0, sizeof(*r));
-	r->create = r->set = r->info_err = r->report_recv = NA;
+	r->create = r->set = r->info_err = r->accept = r->report_recv = NA;
 	r->child_status = -1;
 	r->drop = drop_to(arg->uid, arg->gid);
 	r->uid = getuid();
 	if (r->drop != 0)
 		return;
-	r->create = ERRNO_OF(mac_capability_channel_create(pair));
+	r->create = ERRNO_OF(chan_listen(L, CHAN_CLOEXEC, 0, -1));
 	if (r->create != 0)
 		return;
-	(void)fcntl(pair[0], F_SETFD, FD_CLOEXEC);
-	(void)fcntl(pair[1], F_SETFD, FD_CLOEXEC);
-	r->set = ERRNO_OF(cap_process(MAC_CAP_PROCESS_SET, pair[0], getuid(),
+	r->set = ERRNO_OF(cap_process(MAC_CAP_PROCESS_SET, L[1], getuid(),
 	    NULL));
 	memset(&info, 0, sizeof(info));
 	r->info_err = ERRNO_OF(cap_process(MAC_CAP_PROCESS_INFO, -1, 0,
@@ -721,15 +791,18 @@ nr8_supervisor(const void *argp, void *resp)
 	}
 	if (r->child == -1)
 		return;
-	(void)cap_process(MAC_CAP_PROCESS_CLEAR, -1, 0, NULL);
-	(void)close(pair[0]);
-	r->report_recv = recv_wait(pair[1], &r->report, sizeof(r->report),
-	    NULL, 0, &ra);
-	if (r->report_recv == 0) {
-		r->report_nfds = (int)ra.message.nfds;
-		r->report_pid = ra.process.pid;
-		if (ra.message.payload_len != sizeof(r->report))
-			r->report_recv = EMSGSIZE;
+	(void)cap_process(MAC_CAP_PROCESS_SET_NONE, -1, 0, NULL);
+	(void)close(L[1]);
+	line = accept_or_exit(L[0], r->child, &ci, &r->accept);
+	if (line >= 0) {
+		r->accept = 0;
+		r->report_recv = recv_wait(line, &r->report,
+		    sizeof(r->report), NULL, 0, &m, NULL, &r->report_pid);
+		if (r->report_recv == 0) {
+			r->report_nfds = (int)m.cm_nfds;
+			if (m.cm_len != sizeof(r->report))
+				r->report_recv = EMSGSIZE;
+		}
 	}
 	(void)waitpid(r->child, &r->child_status, 0);
 }
@@ -741,7 +814,7 @@ ATF_TC_HEAD(route_survives_setid_exec, tc)
 	    "a route of its own; its child execs a set-uid root program "
 	    "(effective uid 0, issetugid 1).  The program still has the "
 	    "route: MAC_CAP_PROCESS_INFO shows the parent's generation and "
-	    "its GET descriptor reaches the parent's far end (owner "
+	    "its GET connects a line to the parent's listener (owner "
 	    "question 4 keeps this)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "timeout", "120");
@@ -768,10 +841,11 @@ ATF_TC_BODY(route_survives_setid_exec, tc)
 	    r.report.present, (uintmax_t)r.report.generation,
 	    r.report.get_err, r.child_status);
 	ROW("drop to nobody", r.drop, 0);
-	ROW("mac_capability_channel_create", r.create, 0);
+	ROW("chan_listen", r.create, 0);
 	ROW("SET", r.set, 0);
 	ROW("INFO", r.info_err, 0);
-	ROW("receive the set-id program's report on the far end",
+	ROW("accept the set-id program's line", r.accept, 0);
+	ROW("receive the set-id program's report on its line",
 	    r.report_recv, 0);
 	ATF_REQUIRE_MSG(r.report_recv == 0, "no report: status %#x (%s)",
 	    r.child_status, nsh_exit_name(WIFEXITED(r.child_status) ?
@@ -799,7 +873,7 @@ ATF_TP_ADD_TCS(tp)
 
 	ATF_TP_ADD_TC(tp, parent_route_receives_child_lookups);
 	ATF_TP_ADD_TC(tp, coalition_needs_device);
-	ATF_TP_ADD_TC(tp, clear_gives_no_route_on_dev);
+	ATF_TP_ADD_TC(tp, clear_default_set_none_no_route);
 	ATF_TP_ADD_TC(tp, route_survives_setid_exec);
 	return (atf_no_error());
 }

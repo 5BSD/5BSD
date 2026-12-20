@@ -448,11 +448,11 @@ on_demand_broker(struct pending_lookup *pl, int kq)
 	ambient = (pl->ambient_lc != NULL);
 	if (ambient) {
 		/*
-		 * A pending lookup's channel is still listed (a closed one
+		 * A pending lookup's line is still listed (a closed one
 		 * dropped its lookups: on_demand_lookup_channel_gone()), so
-		 * "not live" means the route's owning unit is gone while a
-		 * process may still wait on the channel, with no timeout:
-		 * answer as lookup_channel_request() does.
+		 * "not live" means the line is marked to be closed, while its
+		 * program may still wait, with no timeout: answer as
+		 * lookup_channel_request() does.
 		 */
 		if (!lookup_channel_is_live(pl->ambient_lc)) {
 			lookup_channel_answer(pl->ambient_lc, request,
@@ -461,7 +461,8 @@ on_demand_broker(struct pending_lookup *pl, int kq)
 			lookup_channel_sync_events(pl->ambient_lc, kq);
 			return (false);
 		}
-		req_svc = lookup_channel_requester(pl->ambient_lc);
+		/* A line names no unit: the stamp decides (below). */
+		req_svc = NULL;
 		domain = &pl->ambient_domain;
 	} else {
 		req_svc = pending_requester(pl);

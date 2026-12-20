@@ -149,6 +149,7 @@ struct chan_info {
 #define	CHAN_CTL_INFO		1	/* arg: struct chan_info * */
 #define	CHAN_CTL_SHUTDOWN	2	/* arg: NULL */
 #define	CHAN_CTL_CANCEL		3	/* arg: const uint64_t *token */
+#define	CHAN_CTL_BIND_SYSTEM	4	/* listener; arg: const int *issuer_fd */
 
 #ifndef _KERNEL
 struct timespec;

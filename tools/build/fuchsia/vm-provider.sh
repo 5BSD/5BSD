@@ -65,6 +65,15 @@
 #   them), built from /usr/obj/5BSD-ports.  They are part of the guest test
 #   stage only, never of base or a base package set; a run without every
 #   pinned package refuses to start (TEST_PACKAGES_MISSING).
+#   INIT_PATH (a guest path): the program the kernel starts as PID 1 (loader
+#   init_path) in place of stock init (PLANE_OFF=1) or Capsule (plane on).
+#   It must exec that program (/sbin/init or /sbin/capsule) with its
+#   arguments once done, so the boot goes on as usual: a PID 1 fixture,
+#   such as channel_inject_test's channel_inject_init (PLANE_OFF=1), whose
+#   case pid1_system_route skips with DEFERRED_CHAN_PID1_BOOT in any other
+#   boot, or service_reachability_test's prebind_init (plane on), whose case
+#   prebind_lookup_answered skips with DEFERRED_SB_PREBIND_BOOT; run that
+#   case alone in the fixture's boot (the program's other cases skip there).
 #   ISOLATION_ENFORCE=1 retains production device isolation for deployment
 #   checks; the default 0 permits raw-device provider test fixtures.
 #   With PLANE_OFF=1 the default is 1 (the enforced tier, below), and the
@@ -96,6 +105,9 @@
 #   main is GENERIC, or any kernel without a test-kernel option; test is
 #   GENERIC-TEST, and must be asked for: a stage whose kernel carries a
 #   test-kernel option is refused unless KERNEL_TIER=test.
+#   STAGE_SRC (default: this runner's tree): the source tree the stage was
+#   built from; its sys/conf/test-options is the knob ledger the test-kernel
+#   proof checks, so a dev control run by a branch's runner reads its own.
 #
 # Mandatory options.  Before any tier, release/scripts/check-mandatory-kernel.sh
 # reads every kernel under the stage's boot directory and the run is refused
@@ -457,9 +469,13 @@ case $stack_tier_request in 0|1) ;; *) die "STACK_TIER must be 0 or 1";; esac
 case $kernel_tier in main|test) ;; *) die "KERNEL_TIER must be main or test";; esac
 src_root=$(cd "$(dirname "$0")/../../.." && pwd)
 tk_check=$src_root/release/scripts/check-test-kernel.sh
-tk_ledger=$src_root/sys/conf/test-options
+# STAGE_SRC: the source tree the stage was built from, when it is not this
+# runner's (a dev control run by a branch's runner): its ledger names the
+# knobs that stage's test kernel has, so a branch's new knobs do not make a
+# control's test-kernel proof inconsistent.
+tk_ledger=${STAGE_SRC:-$src_root}/sys/conf/test-options
 [ -f "$tk_check" ] && [ -f "$tk_ledger" ] ||
-    die "no release/scripts/check-test-kernel.sh or sys/conf/test-options in $src_root"
+    die "no release/scripts/check-test-kernel.sh in $src_root or sys/conf/test-options in ${STAGE_SRC:-$src_root}"
 # tk_run mode path name: sets tk_found (yes or no) and tk_option.
 tk_run() {
 	tk_status=0
@@ -547,7 +563,7 @@ EOF
 # loader.conf.local is read after loader.conf.d/capsule.conf: no init
 # fallback, so a Capsule that cannot start fails the run instead of silently
 # booting stock init (plane off) and turning every provider test into a skip.
-printf 'init_path="/sbin/capsule"\n' > "$x/loader.conf.local"
+printf 'init_path="%s"\n' "${INIT_PATH:-/sbin/capsule}" > "$x/loader.conf.local"
 if [ "$plane_off" = 1 ]; then
 	# No Capsule claims the device with the plane off; the isolation
 	# setting chosen above (enforcing by default) is written as is.
@@ -557,6 +573,9 @@ if [ "$plane_off" = 1 ]; then
 	    >> "$x/loader.conf"
 	printf 'capability_plane="NO"\n' >> "$x/loader.conf"
 	: > "$x/loader.conf.local"
+	# Read last, after loader.conf.d/capsule.conf's init_path.
+	[ -z "${INIT_PATH:-}" ] ||
+	    printf 'init_path="%s"\n' "$INIT_PATH" > "$x/loader.conf.local"
 fi
 # LOADER_EXTRA: more loader.conf lines, e.g. if_vxlan_load="YES".
 if [ "$root_fs" = zfs ]; then
@@ -1722,6 +1741,37 @@ if [ $forced = 0 ] && [ $lor_unknown = 0 ] && [ $rc = 0 ] && [ $guest_off = 1 ] 
     grep -aq 'Powering system off' "$log" && ! grep -aqE "$fatal" "$log"; then
 	verdict=VM_CLEAN
 fi
+# The conditions above, read again one by one when the run is not clean, so
+# that it always says why (VM_NOT_CLEAN_REASON; the conjunction stays the
+# verdict).
+if [ "$verdict" = VM_NOT_CLEAN ]; then
+	ncr() { echo "VM_NOT_CLEAN_REASON: $*"; }
+	logq() { LC_ALL=C tr -d '\r' < "$log" | grep -aq "$@"; }
+	[ $forced = 0 ] || ncr "forced: the guest was stopped, it did not power off by itself"
+	[ $lor_unknown = 0 ] || ncr "an unknown lock order reversal"
+	[ $rc = 0 ] || ncr "qemu_exit=$rc"
+	[ $guest_off = 1 ] || ncr "the guest did not power off"
+	stack_tier_met || ncr "the stack tier was asked for and not met"
+	[ "$(cat "$work/results/kyua-results/kyua-test.status" 2>/dev/null)" = 0 ] ||
+	    ncr "kyua test status $(cat "$work/results/kyua-results/kyua-test.status" 2>/dev/null || echo missing)"
+	logq -x 'KYUA_VM_DONE' || ncr "no KYUA_VM_DONE"
+	! logq '^STACK_TIER_FAIL' || ncr "STACK_TIER_FAIL"
+	[ "$(LC_ALL=C tr -d '\r' < "$log" | grep -ac -x 'TEST_KERNEL_PROOF_PASS')" = 1 ] ||
+	    ncr "TEST_KERNEL_PROOF_PASS not seen exactly once"
+	! logq '^TEST_KERNEL_PROOF_FAIL' || ncr "TEST_KERNEL_PROOF_FAIL"
+	{ [ "$plane_off" = 1 ] && logq -x 'PLANEOFF_READY' ||
+	  { logq -x 'PLANEON_GATE_PASS' && logq -x 'BSDTIME_LIFECYCLE_PASS'; }; } ||
+	    ncr "the tier gate did not pass (PLANEOFF_READY, or PLANEON_GATE_PASS and BSDTIME_LIFECYCLE_PASS)"
+	[ -z "$extra_script" ] ||
+	    [ "$(cat "$work/results/kyua-results/extra.exit" 2>/dev/null)" = 0 ] ||
+	    ncr "EXTRA_SCRIPT exit $(cat "$work/results/kyua-results/extra.exit" 2>/dev/null || echo missing)"
+	[ -z "$shutdown_script" ] || shutdown_script_passed || ncr "SHUTDOWN_SCRIPT did not pass"
+	[ "$reroot" = 0 ] || { logq '^REROOT_AFTER: pid1=capsule ' && ! logq '^REROOT_FAIL'; } ||
+	    ncr "the reroot into Capsule did not complete"
+	[ -z "${SINGLE_USER_SHELL:-}" ] || single_user_passed || ncr "the single-user shell did not pass"
+	grep -aq 'Powering system off' "$log" || ncr "no 'Powering system off' on the console"
+	! grep -aqE "$fatal" "$log" || ncr "a fatal console pattern matched"
+fi
 # --- phase verdict (tests/vm-provider-phase-bounds.sh runs this block)
 # A step that ran out the run deadline, or a lifecycle dependency that was
 # stopped or could not be read, is never clean, whatever else passed.  The
@@ -1766,7 +1816,8 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
     DEFERRED_GUEST_SETUP DEFERRED_DISPOSABLE_GUEST DEFERRED_TEST_KERNEL_TIER \
     DEFERRED_RACCT_ZERO_TIER DEFERRED_QUOTA_KERNEL_TIER \
     DEFERRED_DEBUG_KERNEL_TIER DEFERRED_ZFS_ROOT_TIER DEFERRED_SOAK_TIER \
-    DEFERRED_PRODUCTION_KERNEL_TIER DEFERRED_PANIC_RUN \
+    DEFERRED_PRODUCTION_KERNEL_TIER DEFERRED_PANIC_RUN DEFERRED_CHAN_PID1_BOOT \
+    DEFERRED_SB_PREBIND_BOOT \
     "configuration property 'authority_anchor'" \
     "configuration property 'rdom_scremote_hang'"; do
 	case $token in DEFERRED_*) deferred_known="$deferred_known $token";; esac
@@ -1800,6 +1851,10 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
 		echo "DEFERRED_TO_ZFS_ROOT_TIER=$ndefer (they check a ZFS behaviour: run with ROOT_FS=zfs and the same stage and suites; not a pass)";;
 	DEFERRED_PRODUCTION_KERNEL_TIER)
 		echo "DEFERRED_TO_PRODUCTION_KERNEL_TIER=$ndefer (they check a kernel without a test option: run with a stage whose kernel is GENERIC or GENERIC-NODEBUG; not a pass)";;
+	DEFERRED_CHAN_PID1_BOOT)
+		echo "DEFERRED_TO_CHAN_PID1_BOOT=$ndefer (they read what the PID 1 fixture recorded at boot: run sys/kern/channel_inject_test:pid1_system_route alone with PLANE_OFF=1 INIT_PATH=/usr/tests/sys/kern/channel_inject_init; not a pass)";;
+	DEFERRED_SB_PREBIND_BOOT)
+		echo "DEFERRED_TO_SB_PREBIND_BOOT=$ndefer (they read what the PID 1 fixture recorded at boot: run usr.sbin/switchboard/service_reachability_test:prebind_lookup_answered alone, plane on, with INIT_PATH=/usr/tests/usr.sbin/switchboard/prebind_init; not a pass)";;
 	DEFERRED_PANIC_RUN)
 		echo "DEFERRED_TO_PANIC_RUN=$ndefer (a case that ends the guest by design: run alone with its KYUA_VARS opt-in; the verdict is the panic text in the serial log; not a pass)";;
 	DEFERRED_SOAK_TIER)

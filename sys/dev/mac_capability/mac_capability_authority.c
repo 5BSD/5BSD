@@ -1344,6 +1344,25 @@ get_issuer(struct thread *td, int fd, struct file **fp)
 	return (0);
 }
 
+bool
+cap_authority_issuer_binds_system(struct thread *td, struct file *fp)
+{
+	struct authority_issuer *issuer;
+
+	if (fp->f_ops != &issuer_ops)
+		return (false);
+	issuer = fp->f_data;
+	if (issuer->cred->cr_prison != td->td_ucred->cr_prison ||
+	    atomic_load_acq_int(&issuer->revoked) != 0)
+		return (false);
+#ifdef MAC_CAPABILITY_TEST_PERMISSIVE
+	/* Set before the issuer is published, never changed. */
+	if (issuer->test_made)
+		return (false);
+#endif
+	return (true);
+}
+
 /* Capture ownership, not an endpoint lifetime. No descriptor survives this
  * function. The destination must be unpublished and have no owned reference. */
 int
@@ -1756,6 +1775,12 @@ sys_auth_issuer(struct thread *td, struct auth_issuer_args *uap)
 		goto refused;
 	}
 	td->td_retval[0] = fd;
+	/*
+	 * PID 1 has an issuer for the service manager it starts: the
+	 * system route becomes the default route of this boot (channel(4)).
+	 */
+	if (!test)
+		chan_sysroute_arm();
 	SDT_PROBE5(mac_capability, , , issuer__decision, identity,
 	    CAP_AUTH_ISSUER_O_ALLOW, reason, 0, 0);
 	if (test)

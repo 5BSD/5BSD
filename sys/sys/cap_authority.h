@@ -222,6 +222,7 @@ enum cap_auth_issuer_reason {
 #ifdef _KERNEL
 struct mac_capability_instance;
 struct proc;
+struct file;
 struct thread;
 struct ucred;
 struct vnode;
@@ -250,6 +251,12 @@ bool cap_authority_binding_matches(const struct cap_authority_binding *,
 /* cap_process(2) CAP_AUTH_BIND and CAP_AUTH_BIND_INVOCATION (until LA3). */
 int cap_authority_bind_call(struct thread *, int, int, void *);
 int cap_authority_debug_check(struct proc *, struct proc *);
+/*
+ * Whether fp is an issuer that may bind the system route of channel(4)
+ * (CHAN_CTL_BIND_SYSTEM): an issuer descriptor, in td's prison, not
+ * revoked, created by PID 1 (not a test issuer).  Existing state only.
+ */
+bool cap_authority_issuer_binds_system(struct thread *, struct file *);
 struct cap_authority *cap_authority_exec_prepare(struct proc *, struct vnode *);
 void cap_authority_exec(struct proc *, struct vnode *, struct cap_authority *);
 void cap_authority_fork(struct proc *, struct proc *);

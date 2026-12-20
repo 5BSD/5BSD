@@ -26,7 +26,8 @@ sb_nss_child_exec(const char *helper, int input, int output, int diagnostic)
 	    output == diagnostic)
 		_exit(126);
 	if (auth_clear() == -1 ||
-	    syscall(SYS_cap_process, MAC_CAP_PROCESS_CLEAR, -1, 0, NULL) == -1 ||
+	    syscall(SYS_cap_process, MAC_CAP_PROCESS_SET_NONE, -1, 0, NULL) ==
+	    -1 ||
 	    procctl(P_PID, getpid(), PROC_NO_NEW_PRIVS_CTL, &state) == -1)
 		_exit(126);
 	/* Before closefrom(), which closes the start directory too. */

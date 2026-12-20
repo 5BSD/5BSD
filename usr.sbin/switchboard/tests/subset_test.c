@@ -22,11 +22,13 @@
  *	cannot pass it on at all.  This is the anonymous half; the half
  *	where the requester is a unit holding software authority, whose end
  *	is also bound to that authority, is subset_stack_test.
- *   NR9 route_grants_nothing  a parent with no software authority installs
- *	a SwitchBoard route it obtained in its child: the child reaches the
- *	public names, and an endpoint with `requires` (and SwitchBoard's own
- *	control name) answers ENOENT, while approved software using the same
- *	route reaches its gated endpoint.
+ *   NR9 route_grants_nothing  a parent with no software authority cannot
+ *	hand its child the line it got from GET as a route (since channel
+ *	S4b the line is close-on-fork, locked: in the child the descriptor
+ *	is gone, SET is EBADF); the child on the system route
+ *	(CLEAR) reaches the public names, and an endpoint with `requires`
+ *	(and SwitchBoard's own control name) answers ENOENT, while approved
+ *	software using the same route reaches its gated endpoint.
  *
  * NR2's lookup half, NR7 and NR9 need SwitchBoard's system route (Capsule
  * as PID 1) and skip elsewhere with DEFERRED_PLANEON_TIER; NR2's library
@@ -131,9 +133,9 @@ static void
 require_plane(void)
 {
 	char plane[KENV_MVALLEN + 1];
-	struct mac_cap_process_info info;
 	struct kinfo_proc kp;
 	size_t len;
+	int fd;
 	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, 1 };
 
 	len = sizeof(kp);
@@ -150,11 +152,14 @@ require_plane(void)
 		atf_tc_fail("the capability plane is off: PID 1 is %s, not "
 		    "capsule", kp.ki_comm);
 	}
-	memset(&info, 0, sizeof(info));
-	ATF_REQUIRE_MSG(cap_process(MAC_CAP_PROCESS_INFO, -1, 0, &info) == 0,
-	    "MAC_CAP_PROCESS_INFO: %s", strerror(errno));
-	ATF_REQUIRE_MSG(info.present == 1, "the test program was started "
-	    "without SwitchBoard's route although the plane is on");
+	/*
+	 * Since channel S4b the route is the system route SwitchBoard binds,
+	 * installed nowhere (INFO reports none): GET connects a line.
+	 */
+	fd = cap_process(MAC_CAP_PROCESS_GET, -1, 0, NULL);
+	ATF_REQUIRE_MSG(fd >= 0, "no line to SwitchBoard although the plane "
+	    "is on: %s", strerror(errno));
+	(void)close(fd);
 }
 
 /* What a receive reports besides the payload. */
@@ -282,9 +287,8 @@ ATF_TC_HEAD(lookup_channel_refuses_claim, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "NR2, the SwitchBoard half: "
 	    "SVC_OP_NAME_CLAIM sent on a lookup channel, plain or sendable, "
-	    "answers ENOTSUP (domain.c lookup_channel_request) while the "
-	    "channel keeps serving lookups.  Written against dev's "
-	    "REGISTER_LOOKUP handshake, which channel S4b rewrites");
+	    "answers ENOTSUP (domain.c lookup_channel_request) on the "
+	    "process's own line, which keeps serving lookups (channel S4b)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(lookup_channel_refuses_claim, tc)
@@ -295,8 +299,7 @@ ATF_TC_BODY(lookup_channel_refuses_claim, tc)
 
 	require_plane();
 	chan = service_ambient_lookup_channel();
-	ATF_REQUIRE_MSG(chan >= 0, "private lookup channel: %s",
-	    strerror(errno));
+	ATF_REQUIRE_MSG(chan >= 0, "own line: %s", strerror(errno));
 
 	memset(&claim, 0, sizeof(claim));
 	claim.op = SVC_OP_NAME_CLAIM;
@@ -683,8 +686,11 @@ ATF_TC_BODY(relay_as_self_zero_hops, tc)
 
 /*
  * NR9.  The parent clears whatever software authority it inherited and
- * shows it holds none, takes the route it holds (GET) and installs that
- * very descriptor as the route of a child that first cleared its own.
+ * shows it holds none, and takes its line (GET).  Its child offers that
+ * descriptor number as its route: the line is close-on-fork, locked
+ * (cap_process(2) OWN LINES), so the child does not have it and SET is
+ * EBADF.  The child then takes the default, the system route (CLEAR), and
+ * looks names up through it.
  */
 #define	NR9_NAMES	4
 static const char *const nr9_names[NR9_NAMES] = {
@@ -731,11 +737,11 @@ nr9_rows(const void *arg __unused, void *resp)
 		struct nr9_res c;
 
 		memcpy(&c, r, sizeof(c));
-		c.child_clear = ERRNO_OF(cap_process(MAC_CAP_PROCESS_CLEAR,
-		    -1, 0, NULL));
 		c.child_set = ERRNO_OF(cap_process(MAC_CAP_PROCESS_SET, route,
 		    getuid(), NULL));
 		(void)close(route);
+		c.child_clear = ERRNO_OF(cap_process(MAC_CAP_PROCESS_CLEAR,
+		    -1, 0, NULL));
 		memset(&info, 0, sizeof(info));
 		(void)cap_process(MAC_CAP_PROCESS_INFO, -1, 0, &info);
 		c.child_present = (int)info.present;
@@ -776,8 +782,9 @@ ATF_TC(route_grants_nothing);
 ATF_TC_HEAD(route_grants_nothing, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "NR9: a parent that holds no "
-	    "software authority (auth_self(2): no valid grant) installs the "
-	    "SwitchBoard route it holds in its child.  The child, an "
+	    "software authority (auth_self(2): no valid grant) cannot install "
+	    "the line it got from GET as its child's route (since channel S4b "
+	    "the line does not survive fork: EBADF); the child on the system route (CLEAR), an "
 	    "anonymous caller (authority.c svc_authority_resolve), reaches "
 	    "the public system.Notify and system.Sysctl, and gets ENOENT "
 	    "for system.Network.Admin, whose endpoint requires "
@@ -795,18 +802,20 @@ ATF_TC_BODY(route_grants_nothing, tc)
 
 	require_plane();
 	run_child(nr9_rows, NULL, &r, sizeof(r));
-	printf("parent: clear %d valid %d GET %d gen %ju; child: CLEAR %d "
-	    "SET %d present %d gen %ju valid %d; networkcmpctl %#x\n",
+	printf("parent: clear %d valid %d GET %d gen %ju; child: SET %d "
+	    "CLEAR %d present %d gen %ju valid %d; networkcmpctl %#x\n",
 	    r.parent_clear, r.parent_valid, r.parent_get,
-	    (uintmax_t)r.parent_generation, r.child_clear, r.child_set,
+	    (uintmax_t)r.parent_generation, r.child_set, r.child_clear,
 	    r.child_present, (uintmax_t)r.child_generation, r.child_valid,
 	    r.approved_status);
 	ROW("parent auth_clear", r.parent_clear, 0);
 	ROW("parent holds no software authority", r.parent_valid, 0);
-	ROW("parent GET of its SwitchBoard route", r.parent_get, 0);
-	ROW("child CLEAR", r.child_clear, 0);
-	ROW("child SET of the parent's route", r.child_set, 0);
-	ROW("child route present", r.child_present, 1);
+	ROW("parent GET of its line to SwitchBoard", r.parent_get, 0);
+	ROW("child SET of the parent's line (gone: close-on-fork)",
+	    r.child_set, EBADF);
+	ROW("child CLEAR (the system route)", r.child_clear, 0);
+	ROW("child route installed (none: the system route)",
+	    r.child_present, 0);
 	ROW("child holds no software authority", r.child_valid, 0);
 	for (i = 0; i < NR9_NAMES; i++) {
 		printf("  %s: %d\n", nr9_names[i], r.open[i]);
@@ -816,7 +825,7 @@ ATF_TC_BODY(route_grants_nothing, tc)
 	}
 	ATF_CHECK_MSG(WIFEXITED(r.approved_status) &&
 	    WEXITSTATUS(r.approved_status) == 0, "networkcmpctl info through "
-	    "the installed route: status %#x", r.approved_status);
+	    "the system route: status %#x", r.approved_status);
 }
 
 ATF_TP_ADD_TCS(tp)

@@ -2,7 +2,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 15, 2026
+.Dd December 19, 2026
 .Dt LIBCAPSULERT 3
 .Os
 .Sh NAME
@@ -456,7 +456,8 @@ stop a loaded unit (ADMIN).
 is the protocol between a launched unit and
 .Xr switchboard 8
 over the unit's inherited channel (descriptor 3), and between any
-process and switchboard over an ambient lookup channel.
+process and switchboard over the process's own line
+.Pq Xr cap_process 2 .
 .Xr libservice 3
 implements it; services do not normally speak it directly.
 Every request begins with a 32-bit op word and draws a
@@ -498,9 +499,8 @@ Retired login-principal operation.
 Requests are refused; authenticated user grants are not minted.
 Software identity and attributes determine capability service admission.
 .It Dv SVC_OP_AMBIENT_HELLO
-behavioral probe answered with
-.Dv SVC_AMBIENT_HELLO_MAGIC
-only by a genuine lookup channel.
+Retired with the shared discovery routes; answered with
+.Er ENOTSUP .
 .It Dv SVC_OP_HELPER_OPEN
 launch and connect a bundle-local private helper unit
 .Pq Vt struct svc_helper_req .
@@ -509,9 +509,9 @@ liveness ping that re-arms the manifest
 .Va watchdog
 timer.
 .It Dv SVC_OP_REGISTER_LOOKUP
-adopt a caller-created private lookup channel; acknowledged with a
-.Vt struct svc_register_lookup_ack
-pushed on the adopted channel.
+Retired with the shared discovery routes: every process has its own line;
+answered with
+.Er ENOTSUP .
 .El
 Switchboard to service (events):
 .Bl -tag -width SVC_OP_ACTIVATE_NAME -compact

@@ -1439,14 +1439,14 @@ atf_test_case ambient_lookup_switchboard_death_resets cleanup
 ambient_lookup_switchboard_death_resets_head()
 {
 	atf_set "descr" \
-	    "a lookup whose switchboard exits fails with ECONNRESET; the route still works"
+	    "a lookup whose switchboard exits fails with ECONNRESET; the next switchboard's route works"
 	atf_set "require.user" "root"
 	atf_set "timeout" "90"
 	require_capsule_stack_kmods
 }
 ambient_lookup_switchboard_death_resets_body()
 {
-	local switchboard_pid
+	local switchboard_pid tailpid
 
 	capd_require_unit_issuer
 	find_capd_service_fixture
@@ -1477,9 +1477,19 @@ ambient_lookup_switchboard_death_resets_body()
 	ambient_probe_expect \
 	    "^FAIL org\.test\.cancel\.svc errno=54 " \
 	    probe.out
-	# The Capsule-held route survives: a new lookup's registration waits
-	# in it for the switchboard Capsule starts next, which answers.  If
-	# none came, the case would end at its timeout.
+	# Since channel S4b there is no hand-over: Capsule held the route the
+	# dead switchboard handed it (its system listener's connector), whose
+	# lines end with it.  The switchboard Capsule starts next hands over
+	# its own; a lookup through that one is answered.  The wait is for its
+	# hand-over line, the second in the log (tail -F follows the log by
+	# kqueue; if none came, the case would end at its timeout).
+	mkfifo handover.fifo || atf_fail "mkfifo"
+	tail -n +1 -F "$logfile" > handover.fifo 2>/dev/null &
+	tailpid=$!
+	grep -m 2 'startup: system connector handed to capsule' \
+	    < handover.fifo > /dev/null
+	kill "$tailpid" 2>/dev/null
+	wait "$tailpid" 2>/dev/null
 	ambient_probe_start org.test.route.absent probe2.out
 	ambient_probe_expect '^FAIL org\.test\.route\.absent errno=2 ' probe2.out
 }
@@ -1487,7 +1497,7 @@ ambient_lookup_switchboard_death_resets_cleanup()
 {
 	cleanup_common
 	rm -f probe.out probe2.out cancel-provider.ready \
-	    cancel-provider.trigger cancel-provider.result
+	    cancel-provider.trigger cancel-provider.result handover.fifo
 }
 
 atf_test_case ambient_lookup_requester_exit_answers cleanup

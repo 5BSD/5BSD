@@ -218,6 +218,19 @@ conn_dispatch(struct ctl_conn *c)
 			syslog(LOG_WARNING, "control: lookup dup: %m");
 			break;
 		}
+		/*
+		 * The route is a connector (channel S4b), which can make
+		 * many lines: the root client may install it, not pass it
+		 * on.  The one send of this reply consumes the transfer.
+		 */
+		if (cap_xfer_limit(c->pass_fd, CAP_XFER_ONCE) == -1) {
+			reply->status = errno;
+			syslog(LOG_WARNING, "control: lookup transfer limit: "
+			    "%m");
+			(void)close(c->pass_fd);
+			c->pass_fd = -1;
+			break;
+		}
 		syslog(LOG_INFO, "control: lookup route uid %u", c->euid);
 		break;
 	case CTL_OP_REBOOT:

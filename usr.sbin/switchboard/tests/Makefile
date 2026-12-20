@@ -147,6 +147,7 @@ PROGS+=		capd_lookup_exec
 PROGS+=		capd_service_fixture
 PROGS+=		capd_protocol_fixture
 PROGS+=		service_probe
+PROGS+=		prebind_init
 ATF_TESTS_C+=	activation_test
 ATF_TESTS_C+=	domain_test
 SRCS.domain_test= domain_test.c
@@ -186,7 +187,6 @@ LIBADD.bundle_registry_test=	capbundle ucl
 ATF_TESTS_C+=	rc_adopt_test
 ATF_TESTS_C+=	activation_calendar_test
 ATF_TESTS_C+=	sctl_gate_test
-ATF_TESTS_C+=	register_lookup_gate_test
 BINDIR=		${TESTSDIR}
 
 # rc_ingest.c is compiled into BOTH rc_ingest_test and rc_adopt_test.  A source
@@ -285,15 +285,6 @@ CFLAGS.sctl_gate_test+=	-I${SRCTOP}/sys
 
 # opcode-band invariants from switchboard_svc_proto.h.  No daemon objects.
 
-# register_lookup_gate_test is header-only: the pure adoption/scope predicate in
-# register_lookup_gate.h (which pulls switchboard.h for enum svc_domain_kind and
-# the wire struct from switchboard_svc_proto.h).  No daemon objects, no live plane.
-SRCS.register_lookup_gate_test=	register_lookup_gate_test.c
-CFLAGS.register_lookup_gate_test+=	-I${SRCTOP}/usr.sbin/switchboard
-CFLAGS.register_lookup_gate_test+=	-I${SRCTOP}/lib/libcapbundle
-CFLAGS.register_lookup_gate_test+=	-I${SRCTOP}/lib/libcapsulert
-CFLAGS.register_lookup_gate_test+=	-I${SRCTOP}/sys
-
 
 # capd_lookup_exec (from capsule/tests): switchboardctl against the private stack.
 CFLAGS.capd_lookup_exec+=	-I${SRCTOP}/lib/libcapsulert
@@ -310,6 +301,10 @@ CFLAGS.capd_service_fixture+=	-I${SRCTOP}/lib/libservice
 CFLAGS.capd_service_fixture+=	-I${SRCTOP}/lib/libcapsulert
 CFLAGS.capd_service_fixture+=	-I${SRCTOP}/sys
 
+# prebind_init: the plane-on PID 1 fixture of
+# service_reachability_test:prebind_lookup_answered (vm-provider.sh INIT_PATH).
+CFLAGS.prebind_init+=		-I${SRCTOP}/lib/libcapsulert
+CFLAGS.prebind_init+=		-I${SRCTOP}/sys
 # service_probe: the ambient-reachability helper for service_reachability_test.
 LIBADD.service_probe+=		service channel pthread
 CFLAGS.service_probe+=		-I${SRCTOP}/lib/libservice
@@ -341,9 +336,9 @@ CFLAGS.domain_test+=		-I${SRCTOP}/usr.sbin/switchboard
 CFLAGS.domain_test+=		-I${SRCTOP}/sys
 CFLAGS.domain_test+=		-ffunction-sections -fdata-sections
 LDFLAGS.domain_test+=		-Wl,--gc-sections
-# domain.c/naming.c reach libchannel; the minted-channel case drives the
-# switchboard side from a helper thread and plays the client with libservice.
-LIBADD.domain_test+=		channel service pthread capsulert
+# domain.c/naming.c reach libchannel; the line cases play SwitchBoard's event
+# loop and their clients use libservice routes; libbsm reads a line's peer pid.
+LIBADD.domain_test+=		channel service pthread capsulert bsm
 # anoint_test.c #includes ../anoint.c, ../domain.c and ../naming.c inline (the
 # same trick as domain_test) to drive the IPC-anointment match, the session-set
 # plumbing and the grant identity without a live switchboard.  USE_BSM_AUDIT is

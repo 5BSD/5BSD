@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 17, 2026
+.Dd December 19, 2026
 .Dt CHANNEL 4
 .Os
 .Sh NAME
@@ -317,6 +317,54 @@ and
 .Xr kevent 2
 .Dv CAP_EVENT .
 Every call is allowed in capability mode.
+.Ss Routes and lines
+A process's route to its service manager
+.Pq Xr cap_process 2
+is a connector it installed, the explicit
+.Dq no route ,
+or, with nothing installed, the default: the system route for a process
+in the host other than PID 1, once PID 1 has created an issuer
+.Pq Xr auth_issuer 2 ,
+none otherwise.
+The first
+.Dv MAC_CAP_PROCESS_GET
+connects the process's own line through its route; the server end waits
+on the route's listener, outside its backlog, and
+.Xr chan_accept 2
+reports it with
+.Dv CHAN_IF_BOOTSTRAP
+and the process in
+.Va ci_peer .
+Both ends are charged to the process, and a pair made with that accepted
+end as
+.Xr chan_pair 2 Ns 's
+.Fa charge_fd
+is charged to the process too.
+A line belongs to one program image and one route: a forked child
+connects its own, and exec (at its point of no return), exit and a route
+change end it.
+An ended line is shut down for every holder, as by
+.Dv CHAN_CTL_SHUTDOWN ,
+and a server end not yet accepted is dropped, so at most one line per
+process waits outside a backlog.
+.Pp
+The system route is a kernel object with no descriptor.
+Until a listener is bound to it, lines wait on it
+.Pq Va kern.ipc.chan.sysroute_queued ;
+.Xr chan_ctl 2
+.Dv CHAN_CTL_BIND_SYSTEM ,
+with an issuer PID 1 created, binds a listener and moves them to it.
+While it is bound, another bind fails with
+.Er EBUSY ;
+a bound listener that is shut down no longer counts.
+Once its file is closed, the route's lines and new connections fail with
+.Er ECONNRESET
+until another bind; lines to the old listener stay dead.
+Once it is shut down, new connections fail with
+.Er ECONNRESET ;
+lines already pending on it can still be accepted by its holder until
+another listener is bound, which drops them (their clients see
+.Er ECONNRESET ) .
 .Ss Bindings
 Until channel bindings become channel properties,
 .Xr cap_process 2
@@ -428,6 +476,15 @@ nor above
 The charge of the largest message (read only).
 .It Va kern.ipc.chan.inflight
 The number of ends and listeners carried in queued messages (read only).
+.It Va kern.ipc.chan.sysroute_queued
+The number of lines connected through the system route that wait for its
+first bind (read only).
+.It Va kern.ipc.chan.sysroute_bound
+The id of the listener bound as the system route, 0 when none is or it is
+shut down (read only).
+.It Va kern.ipc.chan.sysroute_armed
+1 once PID 1 has created an issuer and the system route is the default
+route of the boot, 0 before (read only).
 .El
 .Sh DTRACE PROBES
 The
@@ -452,9 +509,24 @@ provider has the probes
 .Nm pair-free ,
 .Nm call-free ,
 .Nm gc-pass ,
-.Nm gc-free
+.Nm gc-free ,
+.Nm gc-done ,
+.Nm arm ,
+.Nm bind ,
+.Nm unbind
 and
-.Nm gc-done .
+.Nm line-connect .
+.Nm arm
+fires once, when PID 1's first issuer makes the system route the default
+route;
+.Nm bind
+fires when a listener is bound as the system route, with its id and the
+number of lines it took over;
+.Nm unbind
+when that listener's file is closed;
+.Nm line-connect
+for each connect of a process's own line, with the client end, the
+listener and the error.
 .Nm wait-start
 fires as a thread is about to sleep, with the end and the kind of wait
 .Po
@@ -470,7 +542,9 @@ accept,
 room to connect
 ,
 .Ql b
-another receiver delivering the head
+another receiver delivering the head,
+.Ql g
+another thread's connect of the process's line, end 0
 .Pc .
 .Sh TEST KERNELS
 A kernel built with
@@ -502,9 +576,19 @@ likewise
 and
 .Va debug.chan.test_gc_wait
 stop the next collector pass that has channel candidates left, between
-its search and its re-check, and release it.
+its search and its re-check, and release it;
+.Va debug.chan.test_hold_line ,
+.Va debug.chan.test_hold_line_release
+and
+.Va debug.chan.test_hold_line_wait
+stop the next connect of a process's own line once it is marked as
+connecting, and
+.Va debug.chan.test_line_waiters
+counts the threads that then waited for it (a write of N waits until N
+have).
 .Sh SEE ALSO
 .Xr procstat 1 ,
+.Xr cap_process 2 ,
 .Xr chan_call 2 ,
 .Xr chan_ctl 2 ,
 .Xr chan_listen 2 ,

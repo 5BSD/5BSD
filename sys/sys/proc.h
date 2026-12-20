@@ -918,6 +918,15 @@ struct proc {
 	 * The process holds one count in the domain's members while non-NULL.
 	 */
 	struct rdom	*p_rdom;		/* (c) */
+	/*
+	 * channel(4): this program image's own line to the service manager
+	 * (channel-ipc-promotion.md 5.6.1), the client end's file, or
+	 * CHAN_LINE_CONNECTING while one of its threads connects it, or NULL.
+	 * Never inherited: do_fork() writes NULL for every new process,
+	 * outside the zeroed and copied ranges.  Closed at exec, exit and a
+	 * route change (chan_line_close()).
+	 */
+	struct file	*p_chanend;		/* (c) */
 };
 
 /* p_resp_kind */

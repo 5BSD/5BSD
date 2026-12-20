@@ -115,11 +115,13 @@ service_session_create(fd)   -----------------------------------------> direct c
 one, and returns its result verbatim: a genuine `ENOENT` there is not retried
 on the ambient channel. A program with no bootstrap (a CLI in a shell) goes
 straight to `service_connect_ambient()`, which sends the same `SVC_OP_LOOKUP`
-over the private lookup channel and waits for switchboard's answer with no
-time limit of its own.  Switchboard answers every lookup: an on-demand
-activation is bounded by `SERVICE_ACTIVATION_TIMEOUT_MS` (then `ETIMEDOUT`),
-and a reply that cannot be sent closes the client's private channel, so the
-client sees `ECONNRESET`, never silence.  A signal ends the wait as it ends a
+as one `chan_call(2)` on the process's own line to switchboard (connected by
+the kernel through the process's route at its first `cap_process(2)` GET:
+the system route that the boot's switchboard binds, or a unit's route) and
+waits for switchboard's answer with no time limit of its own.  Switchboard
+answers every lookup: an on-demand activation is bounded by
+`SERVICE_ACTIVATION_TIMEOUT_MS` (then `ETIMEDOUT`), and a reply that cannot
+be sent closes the line, so the client sees `ECONNRESET`, never silence.  A signal ends the wait as it ends a
 slow system call: a handler installed with `SA_RESTART` restarts it, any
 other gives `EINTR` (service_runtime(3)).
 
@@ -171,11 +173,11 @@ A consumer sees one of a small set of errors and must treat all of them as
 | Condition | errno |
 |---|---|
 | name unregistered, out of the channel's domain, or a missing required attribute | `ENOENT` |
-| no ambient channel in this process at all | `ENOENT` |
+| no route in this process (jailed, PID 1, `SET_NONE`) | `ENOENT` |
 | reserved name whose provider never published within 10 s | `ETIMEDOUT` |
 | provider died between claim and publish | its exit fails the waiters immediately |
 | the switchboard serving the lookup exited | `ECONNRESET` |
-| no switchboard running (restarting) | the lookup waits for the next one |
+| the system route not yet bound (early boot) | the lookup waits on the route and is answered after the bind |
 | more than 64 lookups pending at once | `EAGAIN` |
 | no room for the provider's unit | `ENOSPC` or `ENOMEM` |
 | the provider is disabled after too many failures | `ECANCELED` (libservice also reports `ECANCELED` for a lookup it cancels itself, for example when its session closes) |

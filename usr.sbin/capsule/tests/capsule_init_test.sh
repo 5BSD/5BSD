@@ -1317,14 +1317,15 @@ control_socket_lookup_route_body()
 {
 	require_pidfile
 	capd_find_lookup_exec
-	# Capsule keeps the boot discovery route and SwitchBoard serves it, even
-	# though a fixture skips /etc/rc.
-	atf_check -s exit:0 -o ignore \
+	# This SwitchBoard is not the boot's, so it cannot bind the system
+	# route: it hands its system listener's connector to Capsule before it
+	# reports READY (channel S4b; Capsule creates no route of its own).
+	atf_check -s exit:1 \
 	    grep "bootstrap: boot discovery channel created" "$CAPD_LOG"
 	atf_check -s exit:0 -o ignore \
-	    grep "domain: serving Capsule's system-domain lookup channel" "$CAPD_LOG"
+	    grep "startup: system connector handed to capsule" "$CAPD_LOG"
 	# The reply carries one descriptor that the kernel accepts as a
-	# discovery route (a non-channel is refused with EINVAL).
+	# discovery route (anything but a connector is refused with EINVAL).
 	atf_check -s exit:0 -o empty -e empty \
 	    "$capd_lookup_exec_bin" -s "$capsule_sock" /usr/bin/true
 	# Existing operations are unchanged.

@@ -5,26 +5,14 @@
  */
 
 /*
- * USDT provider for the libservice ambient discovery path.  Each probe exposes
- * one step of a process installing its OWN private lookup channel with switchboard
- * (docs/book/src/plane/discovery-and-lookup.md P2), so the fail-soft fallback
- * to the inherited shared channel is observable in production rather than
- * silent.  Trace with:  dtrace -n 'service_ambient*:::'
+ * USDT provider for the libservice ambient discovery path.  A process's
+ * lookups go over its own line to the service manager, which the kernel
+ * connects at its first cap_process(2) GET (channel-ipc-promotion.md 5.6.1).
+ * Trace with:  dtrace -n 'service_ambient*:::'
  */
 provider service_ambient {
-	/* mac_capability_channel_create() returned: create_errno==0 -> a pair. */
-	probe reg__create(int create_errno);
-	/* REGISTER send over the shared channel finished: send_ok (1/0). */
-	probe reg__send(int send_ok);
-	/* ACK receive on the private endpoint finished: ack_ok (1/0). */
-	probe reg__ack(int ack_ok);
-	/*
-	 * Final decision: use_private (1 -> the process now has a private lookup
-	 * channel; 0 -> fell soft to the inherited shared channel), with the three
-	 * inputs that produced it so a fallback's cause is always attributable.
-	 */
-	probe reg__result(int use_private, int create_errno, int send_ok,
-	    int ack_ok);
+	/* GET for the process's own line returned: error 0, or its errno. */
+	probe line(int error);
 };
 
 /* Shared runtime policy; compiled with the ambient provider in one DOF object. */

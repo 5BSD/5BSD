@@ -689,44 +689,21 @@ bootstrap_issuer_refuse(void)
 }
 
 /*
- * A descriptor for the discovery server end to delegate, creating the channel
- * on the first start of this Capsule.  Its client end becomes capsule.c's
- * ambient lookup for logins.  If the channel cannot be created on that first
- * start, this Capsule never owns one: every SwitchBoard mints its own route
- * and hands it over, as before (*fdp -1, return 0).  Once Capsule owns the
- * channel, a failed dup fails the start (-1): a SwitchBoard with its own
- * route would split discovery from the route every existing process holds.
+ * A descriptor for the discovery server end to delegate.  Since channel S4b
+ * Capsule creates no boot discovery channel: the kernel's system route,
+ * which the boot's SwitchBoard binds, is every process's default route
+ * (channel-ipc-promotion.md 5.6.3), and SwitchBoard no longer serves a
+ * channel handed to it, so one would be a route nobody answers.  A
+ * SwitchBoard that is not the boot's hands its own route over
+ * (CAPSULE_OP_SET_AMBIENT_LOOKUP).  So *fdp is always -1 and nothing is
+ * installed in SwitchBoard's slot; channel S7 removes this plumbing (fd 9,
+ * SWITCHBOARD_DISCOVERY_FD, bs.discovery_fd).
  */
 static int
 bootstrap_discovery_dup(int *fdp)
 {
-	int client, server;
 
 	*fdp = -1;
-	if (!bs.discovery_tried) {
-		bs.discovery_tried = true;
-		if (mac_capability_create_channel(&server, &client) == -1) {
-			syslog(LOG_WARNING, "bootstrap: no boot discovery "
-			    "channel: %m; switchboard provides the route");
-			return (0);
-		}
-		if (capsule_set_ambient_lookup(client) == -1) {
-			syslog(LOG_WARNING, "bootstrap: boot discovery channel "
-			    "client end: %m; switchboard provides the route");
-			(void)close(server);
-			return (0);
-		}
-		(void)fcntl(server, F_SETFD, FD_CLOEXEC | FD_CLOFORK);
-		bs.discovery_fd = server;
-		syslog(LOG_INFO, "bootstrap: boot discovery channel created");
-	}
-	if (bs.discovery_fd < 0)
-		return (0);
-	*fdp = fcntl(bs.discovery_fd, F_DUPFD_CLOEXEC, 0);
-	if (*fdp == -1) {
-		syslog(LOG_ERR, "bootstrap: dup discovery channel: %m");
-		return (-1);
-	}
 	return (0);
 }
 

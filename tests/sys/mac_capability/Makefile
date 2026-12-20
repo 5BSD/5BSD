@@ -81,7 +81,7 @@ ATF_TESTS_C+=	nested_supervisor_test
 CFLAGS.nested_supervisor_test+=	-I${SRCTOP}/lib/libchannel \
 				-I${SRCTOP}/lib/libcapsulert \
 				-I${SRCTOP}/lib/libservice
-LIBADD.nested_supervisor_test+=	channel service
+LIBADD.nested_supervisor_test+=	bsm channel service
 TEST_METADATA.nested_supervisor_test+=	is_exclusive="true"
 PROGS+=		nested_supervisor_helper nested_supervisor_setid
 CFLAGS.nested_supervisor_helper+=	-I${SRCTOP}/lib/libservice

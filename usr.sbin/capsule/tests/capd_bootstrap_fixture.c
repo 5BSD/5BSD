@@ -99,35 +99,72 @@ wait_reply(int channel_fd, uint64_t token)
 static void	write_file(const char *, const char *);
 
 /*
- * Receive one message from the discovery route Capsule handed over
- * (SWITCHBOARD_DISCOVERY_FD), as SwitchBoard does, and keep what it carries
- * without answering: for a registration, the client's private endpoint,
- * whose other end the client waits on for the ACK.  Writes
- * switchboard-lookup-held.out once held.
+ * Hand Capsule a route to this double, as a SwitchBoard that is not the
+ * boot's does (channel S4b): the connector of a listener of its own, in
+ * CAPSULE_OP_SET_AMBIENT_LOOKUP.  Returns the listener, or -1.
  */
 static int
-hold_lookup(void)
+hand_route(int channel_fd)
 {
-	struct chan_msg m;
-	const char *fd_string;
-	int discovery_fd;
+	struct capsule_req_hdr req;
+	struct capsule_reply reply;
+	struct chan_msg rq, rp;
+	int fds[2], error;
 
-	fd_string = getenv("SWITCHBOARD_DISCOVERY_FD");
-	if (fd_string == NULL) {
-		syslog(LOG_ERR, "SWITCHBOARD_DISCOVERY_FD not set");
+	if (chan_listen(fds, CHAN_CLOEXEC, 0, 0) == -1) {
+		syslog(LOG_ERR, "chan_listen: %m");
 		return (-1);
 	}
-	discovery_fd = atoi(fd_string);
+	memset(&req, 0, sizeof(req));
+	req.op = CAPSULE_OP_SET_AMBIENT_LOOKUP;
+	memset(&rq, 0, sizeof(rq));
+	rq.cm_data = &req;
+	rq.cm_len = sizeof(req);
+	rq.cm_fds = &fds[1];
+	rq.cm_nfds = 1;
+	memset(&rp, 0, sizeof(rp));
+	rp.cm_data = &reply;
+	rp.cm_len = sizeof(reply);
+	error = chan_call(channel_fd, &rq, &rp, 0, NULL) == -1 ? errno :
+	    reply.status;
+	(void)close(fds[1]);
+	if (error != 0) {
+		syslog(LOG_ERR, "SET_AMBIENT_LOOKUP: %s", strerror(error));
+		(void)close(fds[0]);
+		return (-1);
+	}
+	return (fds[0]);
+}
+
+/*
+ * Accept one line on the route handed over (hand_route()), receive one
+ * message on it, as SwitchBoard does, and keep it without answering: the
+ * client's lookup, whose answer it waits for.  Writes
+ * switchboard-lookup-held.out once held.  The line stays open until this
+ * process dies.
+ */
+static int
+hold_lookup(int listener)
+{
+	struct chan_msg m;
+	int line;
+
+	while ((line = chan_accept(listener, CHAN_CLOEXEC, NULL)) == -1) {
+		if (errno != EINTR) {
+			syslog(LOG_ERR, "chan_accept: %m");
+			return (-1);
+		}
+	}
 	for (;;) {
 		memset(&m, 0, sizeof(m));
 		m.cm_data = rx_payload;
 		m.cm_len = sizeof(rx_payload);
 		m.cm_fds = rx_fds;
 		m.cm_nfds = nitems(rx_fds);
-		if (chan_recv(discovery_fd, &m, CHAN_WAIT, NULL) == 0)
+		if (chan_recv(line, &m, CHAN_WAIT, NULL) == 0)
 			break;
 		if (errno != EINTR) {
-			syslog(LOG_ERR, "discovery chan_recv: %m");
+			syslog(LOG_ERR, "line chan_recv: %m");
 			return (-1);
 		}
 	}
@@ -452,8 +489,24 @@ main(int argc, char **argv)
 			pause();
 	}
 	if (strcmp(mode, "hold-lookup-then-flood") == 0) {
-		if (hold_lookup() != 0 || flood(channel_fd) != 0)
+		int listener;
+
+		if ((listener = hand_route(channel_fd)) == -1 ||
+		    hold_lookup(listener) != 0 || flood(channel_fd) != 0)
 			return (1);
+		for (;;)
+			pause();
+	}
+	if (strcmp(mode, "route-then-sleep") == 0) {
+		/*
+		 * The listener stays open, unaccepted, until this dies.  The
+		 * file is written either way, so the case's wait ends.
+		 */
+		if (hand_route(channel_fd) == -1) {
+			write_file("switchboard-route.out", "failed\n");
+			return (1);
+		}
+		write_file("switchboard-route.out", "handed\n");
 		for (;;)
 			pause();
 	}

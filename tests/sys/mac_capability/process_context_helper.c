@@ -1,8 +1,17 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Copyright (c) 2026 Kory Heard */
+/*
+ * The discovery context's lifetime and attenuation (cap_process(2)).  Since
+ * channel S4b a route is a channel(4) connector (SET): the listener and its
+ * connector come from chan_listen(2), and GET gives the process's own line
+ * through it, connected on first use, which nobody here accepts (a line
+ * waits on its listener).  Anything else offered to SET, a channel end or a
+ * mac_capability instance included, is EINVAL.
+ */
 #include <sys/types.h>
 #include <sys/cap_process.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 
@@ -40,10 +49,11 @@ waitok(pid_t p)
 	CHECK(waitpid(p, &st, 0) == p);
 	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
 }
+/* A listener (f[0]) and its connector (f[1]), the route SET installs. */
 static void
 pair(int f[2])
 {
-	CHECK(mac_capability_channel_create(f) == 0);
+	CHECK(chan_listen(f, 0, 0, -1) == 0);
 }
 static void
 set(int fd, uid_t uid)
@@ -60,6 +70,12 @@ clear(void)
 {
 	CHECK(call(MAC_CAP_PROCESS_CLEAR, -1, 0, NULL) == 0);
 }
+/* No route (SET_NONE): since channel S4a CLEAR restores the default. */
+static void
+none(void)
+{
+	CHECK(call(MAC_CAP_PROCESS_SET_NONE, -1, 0, NULL) == 0);
+}
 static void
 pass(const char *s)
 {
@@ -70,25 +86,26 @@ int
 main(int argc, char **argv)
 {
 	struct mac_cap_process_info a, b, c;
-	struct mac_capability_info_args fi;
 	int f[2], g[2], fd, token;
 	pid_t pid;
 	if (argc == 2 && strcmp(argv[1], "exec") == 0) {
 		fd = get();
 		CHECK(fd >= 0);
 		CHECK(fcntl(fd, F_GETFD) & FD_CLOEXEC);
+		CHECK(fcntl(fd, F_GETFD) & FD_CLOFORK);
 		close(fd);
 		return 0;
 	}
-	clear();
+	none();
 	CHECK(get() < 0 && errno == ENOENT);
 	pair(f);
-	set(f[0], getuid());
+	set(f[1], getuid());
 	info(&a);
-	close(f[0]);
+	close(f[1]);
 	fd = get();
 	CHECK(fd >= 0);
 	CHECK(fcntl(fd, F_GETFD) & FD_CLOEXEC);
+	CHECK(fcntl(fd, F_GETFD) & FD_CLOFORK);
 	close(fd);
 	pass("held-reference-and-cloexec");
 	pid = fork();
@@ -120,7 +137,7 @@ main(int argc, char **argv)
 	pid = fork();
 	CHECK(pid >= 0);
 	if (pid == 0) {
-		clear();
+		none();
 		CHECK(get() < 0 && errno == ENOENT);
 		_exit(0);
 	}
@@ -129,8 +146,20 @@ main(int argc, char **argv)
 	CHECK(fd >= 0);
 	close(fd);
 	pass("child-clear-isolated");
+	/*
+	 * The own line is not a route (channel S4b).  GET installs it
+	 * close-on-exec and close-on-fork, both locked, and SET refuses a
+	 * locked descriptor before it looks at what it is (no laundering of
+	 * enforced attenuation, as before S4b): ENOTCAPABLE.
+	 */
+	fd = get();
+	CHECK(fd >= 0);
+	CHECK(call(MAC_CAP_PROCESS_SET, fd, getuid(), NULL) < 0 &&
+	    errno == ENOTCAPABLE);
+	close(fd);
+	pass("own-line-is-not-a-route");
 	pair(g);
-	set(g[0], getuid());
+	set(g[1], getuid());
 	info(&b);
 	CHECK(b.generation != a.generation);
 	close(g[0]);
@@ -141,39 +170,55 @@ main(int argc, char **argv)
 	CHECK(call(MAC_CAP_PROCESS_SET, fd, getuid(), NULL) < 0 &&
 	    errno == EINVAL);
 	close(fd);
+	/*
+	 * Since channel S4b only a connector routes: a mac_capability
+	 * "channel" instance, a channel(4) end and a listener are all
+	 * EINVAL (the own line is ENOTCAPABLE, above).
+	 */
+	CHECK(mac_capability_channel_create(g) == 0);
+	CHECK(call(MAC_CAP_PROCESS_SET, g[0], getuid(), NULL) < 0 &&
+	    errno == EINVAL);
+	close(g[0]);
+	close(g[1]);
+	CHECK(chan_pair(g, 0, -1) == 0);
+	CHECK(call(MAC_CAP_PROCESS_SET, g[0], getuid(), NULL) < 0 &&
+	    errno == EINVAL);
+	close(g[0]);
+	close(g[1]);
+	pair(g);
+	CHECK(call(MAC_CAP_PROCESS_SET, g[0], getuid(), NULL) < 0 &&
+	    errno == EINVAL);
+	close(g[0]);
+	close(g[1]);
 	pass("wrong-object-rejected");
 	for (int which = 0; which < 4; which++) {
 		pair(g);
 		if (which < 2)
-			CHECK(cap_clofork_limit(g[0],
+			CHECK(cap_clofork_limit(g[1],
 				  which == 0 ? CAP_CLOFORK_LOCKED :
 					       CAP_CLOFORK_ONCE) == 0);
 		else
-			CHECK(cap_cloexec_limit(g[0],
+			CHECK(cap_cloexec_limit(g[1],
 				  which == 2 ? CAP_CLOEXEC_LOCKED :
 					       CAP_CLOEXEC_ONCE) == 0);
-		CHECK(call(MAC_CAP_PROCESS_SET, g[0], getuid(), NULL) < 0 &&
+		CHECK(call(MAC_CAP_PROCESS_SET, g[1], getuid(), NULL) < 0 &&
 		    errno == ENOTCAPABLE);
 		close(g[0]);
 		close(g[1]);
 	}
 	pass("locked-and-once-propagation-rejected");
+	/* A connector routes only with CAP_CONNECT (cap_process(2)). */
 	pair(g);
-	cap_ioctl_t allowed = MAC_CAPABILITY_GETINFO;
-	CHECK(cap_ioctls_limit(g[0], &allowed, 1) == 0);
-	set(g[0], getuid());
-	fd = get();
-	CHECK(fd >= 0);
-	CHECK(ioctl(fd, MAC_CAPABILITY_GETINFO, &fi) == 0);
-	struct mac_capability_sendmsg_args msg = { 0 };
-	CHECK(ioctl(fd, MAC_CAPABILITY_SENDMSG, &msg) < 0 &&
+	cap_rights_t rights;
+	CHECK(cap_rights_limit(g[1], cap_rights_init(&rights, CAP_FSTAT)) ==
+	    0);
+	CHECK(call(MAC_CAP_PROCESS_SET, g[1], getuid(), NULL) < 0 &&
 	    errno == ENOTCAPABLE);
-	close(fd);
 	close(g[0]);
 	close(g[1]);
-	pass("ioctl-rights-preserved");
+	pass("connect-right-required");
 	pair(g);
-	set(g[0], getuid());
+	set(g[1], getuid());
 	pid = fork();
 	CHECK(pid >= 0);
 	if (pid == 0) {
@@ -188,7 +233,7 @@ main(int argc, char **argv)
 	pid = fork();
 	CHECK(pid >= 0);
 	if (pid == 0) {
-		set(g[0], 2001);
+		set(g[1], 2001);
 		CHECK(setuid(2001) == 0);
 		fd = get();
 		CHECK(fd >= 0);
@@ -264,10 +309,10 @@ main(int argc, char **argv)
 	clear();
 	close(g[0]);
 	close(g[1]);
-	close(f[1]);
+	close(f[0]);
 	for (int i = 0; i < 128; i++) {
 		pair(g);
-		set(g[0], getuid());
+		set(g[1], getuid());
 		close(g[0]);
 		close(g[1]);
 		clear();

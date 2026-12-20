@@ -125,13 +125,14 @@ probe_contract_body()
 	    "${src}/anoint.c"
 	atf_check -s exit:1 -o empty grep -F 'SWITCHBOARD_PROBE_ANOINT_ALLOW' \
 	    "${src}/on_demand.c"
-	#  set: a unit at exec (execute.c) and a session channel at mint
-	#  (domain.c, under the session label).
+	#  set: a unit at exec (execute.c).  Since channel S4b no session
+	#  channel is minted (domain.c serves lines, whose scope is their
+	#  listener's), so domain.c fires it nowhere.
 	atf_check -s exit:0 -o ignore grep -F \
 	    'SWITCHBOARD_PROBE_ANOINT_SET(m->label, svc->domain.anoint.n,' \
 	    "${src}/execute.c"
-	atf_check -s exit:0 -o ignore grep -F \
-	    'SWITCHBOARD_PROBE_ANOINT_SET(SVC_SESSION_LABEL,' "${src}/domain.c"
+	atf_check -s exit:1 -o empty grep -F \
+	    'SWITCHBOARD_PROBE_ANOINT_SET(' "${src}/domain.c"
 	#  mint-domain/-deny/-anoint: SVC_OP_MINT_DOMAIN is retired.  Both
 	#  dispatchers refuse it (unit control channel: ENOTSUP; lookup
 	#  channel: EPERM), the handler that fired these probes is gone, and
