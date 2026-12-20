@@ -46,7 +46,7 @@
 
 #include <sys/zfshandle.h>
 
-#include <trustedzfs.h>	/* tzfs_mount() for service_storage_open() */
+#include <trustedzfs.h>	/* no TrustedZFS call is left here (removal: Makefile, BUILD.bazel) */
 #include <storage_namespace.h>
 
 #include "libservice.h"

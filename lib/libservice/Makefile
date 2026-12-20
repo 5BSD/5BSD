@@ -56,7 +56,7 @@ SRCS+=	service_ambient_provider.d
 CFLAGS+=	-DWITH_DTRACE
 .endif
 INCS=	service_runtime.h libservice.h libservice_session.h
-CFLAGS+=	-I${SRCTOP}/lib/libtrustedzfs	# tzfs_mount() for service_storage_open()
+CFLAGS+=	-I${SRCTOP}/lib/libtrustedzfs	# <trustedzfs.h>, no call left (see libservice.c)
 LIBADD=	capability channel pthread trustedzfs capsulert
 
 HAS_TESTS=
