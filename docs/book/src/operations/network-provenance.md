@@ -66,6 +66,8 @@ file has a one-line edit with a marker comment:
 | `5BSD: ether` | layer-2 `ether` rules (FreeBSD pf feature) |
 | `5BSD: rename` | FreeBSD interfaces can be renamed; `pfi_rename_ifnet()` moves the interface to the kif of its new name (glue listens to `ifnet_rename_event`), holding the old kif until then so that arriving packets always find one |
 | `5BSD: names` | FreeBSD can give two interfaces one name (a VNET jail's interface returning next to a renamed one); they share the kif of the name, as in FreeBSD pf, counted in `pfik_nifp`; groups, flags and `urpf-failed` are judged on the packet's own interface (`pf_pdesc.ifp`) |
+| `5BSD: kif epoch` | the packet path takes no OpenBSD `NET_LOCK` and reads its interface's kif without `PF_LOCK`, inside the net epoch: a kif taken off pf's table is freed after the net epoch (`NET_EPOCH_CALL`), no state may refer to it, and a stale kif's `pfik_ifp` may be NULL |
+| `5BSD: rule epoch` | `pf_test()` keeps using the rule, anchor rule and ruleset it matched after `PF_UNLOCK()` (OpenBSD relies on `NET_LOCK`): removed rules and anchors are freed after the net epoch (`pool_put_epoch()`, pools initialised with `PR_EPOCH`), while what a removed rule held is released at once, so a stale rule's table pointer may be NULL |
 | `5BSD` | other small adaptations, listed in `README.5BSD` |
 
 `grep -rn '5BSD' contrib/openbsd-pf/sys contrib/openbsd-pf/sbin` lists every

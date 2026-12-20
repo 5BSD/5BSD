@@ -2524,7 +2524,8 @@ pf_tbladdr_remove(struct pf_addr_wrap *aw)
 	if (aw->type != PF_ADDR_TABLE || aw->p.tbl == NULL)
 		return;
 	pfr_detach_table(aw->p.tbl);
-	aw->p.tbl = NULL;
+	/* 5BSD: rule epoch; pf_counters_inc() loads it without PF_LOCK */
+	atomic_store_ptr(&aw->p.tbl, NULL);
 }
 
 void
@@ -8832,6 +8833,7 @@ pf_counters_inc(int action, struct pf_pdesc *pd, struct pf_state *st,
     struct pf_rule *r, struct pf_rule *a)
 {
 	int dirndx;
+	/* 5BSD: rule epoch: atomic table pointer loads (pf_tbladdr_remove()) */
 	pd->kif->pfik_bytes[pd->af == AF_INET6][pd->dir == PF_OUT]
 	    [action != PF_PASS] += pd->tot_len;
 	pd->kif->pfik_packets[pd->af == AF_INET6][pd->dir == PF_OUT]
@@ -8862,25 +8864,27 @@ pf_counters_inc(int action, struct pf_pdesc *pd, struct pf_state *st,
 				ri->r->bytes[dirndx] += pd->tot_len;
 
 				if (ri->r->src.addr.type == PF_ADDR_TABLE)
-					pfr_update_stats(ri->r->src.addr.p.tbl,
+					pfr_update_stats(atomic_load_ptr(
+					    &ri->r->src.addr.p.tbl),
 					    &st->key[(st->direction == PF_IN)]->
 						addr[(st->direction == PF_OUT)],
 					    pd, ri->r->action, ri->r->src.neg);
 				if (ri->r->dst.addr.type == PF_ADDR_TABLE)
-					pfr_update_stats(ri->r->dst.addr.p.tbl,
+					pfr_update_stats(atomic_load_ptr(
+					    &ri->r->dst.addr.p.tbl),
 					    &st->key[(st->direction == PF_IN)]->
 						addr[(st->direction == PF_IN)],
 					    pd, ri->r->action, ri->r->dst.neg);
 			}
 		}
 		if (r->src.addr.type == PF_ADDR_TABLE)
-			pfr_update_stats(r->src.addr.p.tbl,
+			pfr_update_stats(atomic_load_ptr(&r->src.addr.p.tbl),
 			    (st == NULL) ? pd->src :
 			    &st->key[(st->direction == PF_IN)]->
 				addr[(st->direction == PF_OUT)],
 			    pd, r->action, r->src.neg);
 		if (r->dst.addr.type == PF_ADDR_TABLE)
-			pfr_update_stats(r->dst.addr.p.tbl,
+			pfr_update_stats(atomic_load_ptr(&r->dst.addr.p.tbl),
 			    (st == NULL) ? pd->dst :
 			    &st->key[(st->direction == PF_IN)]->
 				addr[(st->direction == PF_IN)],
@@ -9277,6 +9281,15 @@ pf_test(sa_family_t af, int fwdir, struct ifnet *ifp, struct mbuf **m0)
 	 * At the moment, we rely on NET_LOCK() to prevent removal of items
 	 * we've collected above ('r', 'anchor' and 'ruleset').  They'll have
 	 * to be refcounted when NET_LOCK() is gone.
+	 */
+	/*
+	 * 5BSD: rule epoch, instead of the above: the packet path takes no
+	 * NET_LOCK.  pf_test() runs inside the net epoch, and pf_rm_rule()
+	 * and the removal of an anchor free their memory after it
+	 * (pool_put_epoch()), so 'r', 'a' and 'ruleset' stay readable until
+	 * pf_test() returns.  What a removed rule held (tables, kifs) is
+	 * released at once: a stale rule's table pointer may be NULL
+	 * (pfr_update_stats()).
 	 */
 #ifdef PF_TEST_HOOKS
 	pf_testhook_pause(ifp, PF_TESTHOOK_UNLOCKED);	/* 5BSD: test kernels */
