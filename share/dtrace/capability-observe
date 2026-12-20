@@ -42,7 +42,6 @@ capsule)
     cat >> "$capture" <<D
 ${provider}${pid}:::ipc-reply { @status[probename, (int)arg1] = count(); }
 ${provider}${pid}:::ctl-cmd-done { @status[probename, (int)arg2] = count(); }
-${provider}${pid}:::channel-create { @status[probename, (int)arg0] = count(); }
 ${provider}${pid}:::coalition-create { @status[probename, (int)arg0] = count(); }
 ${provider}${pid}:::service-delegate { @status[probename, (int)arg1] = count(); }
 ${provider}${pid}:::ipc-dispatch-done { @native_duration_ns[probename] = quantize(arg2); }

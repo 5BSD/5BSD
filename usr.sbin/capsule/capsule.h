@@ -12,19 +12,18 @@
 void	capsule_main(int argc, char *argv[]) __dead2;
 
 /*
- * Install the ambient lookup channel client end (§21) that switchboard forwards
- * over CAPSULE_OP_SET_AMBIENT_LOOKUP.  capsule installs it in each
- * getty child's kernel process context so interactive logins inherit it.  Takes ownership of fd.  Best-effort: returns 0 on success, -1 (errno
- * set) on failure without disturbing any previously installed channel; the
- * caller logs and continues either way.
+ * Keep the connector of its system listener that a SwitchBoard that is not
+ * the boot's hands over (CAPSULE_OP_SET_SYSTEM_CONNECTOR), for CTL_OP_LOOKUP.
+ * Takes ownership of fd and replaces (closes) the one kept before.  Returns
+ * 0, or -1 (errno set, fd closed) leaving the kept one unchanged.
  */
-int	capsule_set_ambient_lookup(int fd);
+int	capsule_set_system_connector(int fd);
 
 /*
- * The lookup channel installed by capsule_set_ambient_lookup(), borrowed (the
- * caller must not close it), or -1 when none is held.
+ * The connector kept by capsule_set_system_connector(), borrowed (the caller
+ * must not close it), or -1 when none is kept.
  */
-int	capsule_ambient_lookup(void);
+int	capsule_system_connector(void);
 
 /*
  * Whether the /etc/rc SwitchBoard runs next is an autoboot, as init passes

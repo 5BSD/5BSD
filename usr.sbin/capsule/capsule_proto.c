@@ -368,23 +368,6 @@ handle_mint_system(const void *payload, uint32_t len, uint64_t reply_token)
 }
 
 static void
-handle_create_channel(uint64_t reply_token)
-{
-	int fds[2];
-
-	if (mac_capability_create_channel(&fds[0], &fds[1]) == -1) {
-		CAPSULE_PROBE_CHANNEL_CREATE(EIO);
-		proto_reply(EIO, reply_token, NULL, 0);
-		return;
-	}
-
-	CAPSULE_PROBE_CHANNEL_CREATE(0);
-	proto_reply(0, reply_token, fds, 2);
-	close(fds[0]);
-	close(fds[1]);
-}
-
-static void
 handle_create_coalition(uint64_t reply_token)
 {
 	int cfd;
@@ -420,14 +403,6 @@ handle_ping(uint64_t reply_token)
 	proto_reply(0, reply_token, NULL, 0);
 }
 
-/*
- * CAPSULE_OP_SET_AMBIENT_LOOKUP (§21): switchboard forwarded a dup of its SYSTEM
- * ambient lookup channel client end so capsule can carry it into
- * interactive logins.  Takes ownership of fd (installs or closes it).
- *
- * Best-effort: a malformed request or a failed install is reported in the
- * status reply and never disturbs the event loop.  The reply carries no fds.
- */
 /*
  * Apply a system lifecycle transition switchboard relayed from its ADMIN-gated
  * system.lifecycle capability (docs/book/src/plane/capsule.md, P4b).  The
@@ -479,35 +454,30 @@ handle_reload(const void *payload __unused, uint32_t len, uint64_t reply_token)
 }
 
 static void
-handle_set_ambient_lookup(uint32_t len, int fd, uint64_t reply_token)
+handle_set_system_connector(uint32_t len, int fd, uint64_t reply_token)
 {
+	int error;
 
-	if (len != sizeof(struct capsule_req_hdr) || fd < 0) {
+	/* Takes ownership of fd: kept for CTL_OP_LOOKUP, or closed. */
+	if (!validate_system_connector_req(len, fd, getpid() == 1, &error)) {
 		if (fd >= 0)
 			(void)close(fd);
-		proto_reply(EINVAL, reply_token, NULL, 0);
+		if (error == ENOTSUP)
+			syslog(LOG_WARNING, "capsule_proto: system connector "
+			    "refused: PID 1 holds none");
+		proto_reply(error, reply_token, NULL, 0);
 		return;
 	}
-	/*
-	 * Capsule's own boot-long channel is the route every process holds; a
-	 * SwitchBoard's own route must not replace it for later logins.
-	 */
-	if (bootstrap_owns_discovery()) {
-		(void)close(fd);
-		syslog(LOG_NOTICE, "capsule_proto: ambient lookup refused: "
-		    "Capsule serves the boot discovery channel");
-		proto_reply(EEXIST, reply_token, NULL, 0);
-		return;
-	}
-	if (capsule_set_ambient_lookup(fd) == -1) {
-		/* set_ambient_lookup already closed fd on failure. */
+	if (capsule_set_system_connector(fd) == -1) {
+		/* capsule_set_system_connector() closed fd on failure. */
+		error = errno;
 		syslog(LOG_NOTICE,
-		    "capsule_proto: ambient lookup install failed: %m");
-		proto_reply(errno, reply_token, NULL, 0);
+		    "capsule_proto: system connector not kept: %m");
+		proto_reply(error, reply_token, NULL, 0);
 		return;
 	}
-	syslog(LOG_INFO, "capsule_proto: ambient lookup channel installed for "
-	    "interactive logins");
+	syslog(LOG_INFO, "capsule_proto: system connector kept for "
+	    "CTL_OP_LOOKUP");
 	proto_reply(0, reply_token, NULL, 0);
 }
 
@@ -608,7 +578,7 @@ proto_dispatch_one(void)
 
 	/*
 	 * Keep at most one attached descriptor.  Only
-	 * CAPSULE_OP_SET_AMBIENT_LOOKUP (§21) sends one; any other descriptor
+	 * CAPSULE_OP_SET_SYSTEM_CONNECTOR sends one; any other descriptor
 	 * is closed rather than leaked.
 	 */
 	if (rx_nfds > 0)
@@ -676,12 +646,6 @@ proto_dispatch_one(void)
 	case CAPSULE_OP_MINT_SYSTEM:
 		handle_mint_system(&buf, rx_len, rx_token);
 		break;
-	case CAPSULE_OP_CREATE_CHANNEL:
-		if (rx_len != sizeof(struct capsule_req_hdr))
-			proto_reply(EINVAL, rx_token, NULL, 0);
-		else
-			handle_create_channel(rx_token);
-		break;
 	case CAPSULE_OP_CREATE_COALITION:
 		if (rx_len != sizeof(struct capsule_req_hdr))
 			proto_reply(EINVAL, rx_token, NULL, 0);
@@ -700,10 +664,9 @@ proto_dispatch_one(void)
 		else
 			handle_ping(rx_token);
 		break;
-	case CAPSULE_OP_SET_AMBIENT_LOOKUP:
-		/* Consumes recv_fd (installs or closes it). */
-		handle_set_ambient_lookup(rx_len, recv_fd,
-		    rx_token);
+	case CAPSULE_OP_SET_SYSTEM_CONNECTOR:
+		/* Consumes recv_fd (keeps or closes it). */
+		handle_set_system_connector(rx_len, recv_fd, rx_token);
 		recv_fd = -1;
 		break;
 	case CAPSULE_OP_DELEGATE_SERVICE:
@@ -745,7 +708,10 @@ proto_dispatch_one(void)
 	CAPSULE_PROBE_IPC_DISPATCH_DONE(op, dispatch_status, dur);
 	}
 
-	/* Close any descriptor an op did not consume (only §21 sends one). */
+	/*
+	 * Close any descriptor an op did not consume (only
+	 * SET_SYSTEM_CONNECTOR sends one).
+	 */
 	if (recv_fd >= 0)
 		(void)close(recv_fd);
 

@@ -66,9 +66,9 @@ capability engine:
    SIGKILL and SIGCONT protection from foreign programs are mandatory; PID 1
    cannot be signalled by an ambient `kill`.
 5. pdfork(2) exactly one child, `/usr/libexec/switchboard`, with four
-   delivered descriptors: the capsule channel at fd 3, a delegated channel
-   service at fd 4, a delegated coalition service at fd 5 and a delegated
-   capprotect instance at fd 6. The process descriptor capsule keeps is
+   delivered descriptors: the capsule channel at fd 3, a delegated coalition
+   service at fd 5, a delegated capprotect instance at fd 6 and its authority
+   issuer at fd 8 (fd 4 held a channel factory until channel S7). The process descriptor capsule keeps is
    restricted to supervision rights and locked against transfer, fork and
    exec.
 

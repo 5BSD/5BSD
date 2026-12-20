@@ -1113,11 +1113,16 @@ phase_say "PHASE_STEP gate-convergence end elapsed=$(( $(date +%s) - gate_begin 
 cat "$R/switchboard-status.txt"
 if [ -n "$missing" ]; then echo "PLANEON_GATE: not running:$missing"; gate=FAIL; fi
 # --- lookup probe (tests/vm-provider-phase-bounds.sh runs this block)
-# Capsule hands the ambient lookup channel only to gettys forked after
-# switchboard provides it.  If the console cannot reach even the user-visible
-# system.Log, log out once so the respawned getty's login gets the channel.
-# (Login sessions use a USER-domain channel: providers without
-# visible = ["user"] are ENOENT there by design.)
+# Until channel S7 Capsule installed a discovery route only in gettys forked
+# after switchboard handed it one, so a console login started earlier had
+# none and the relogin below fetched one.  Since S7 (and S4b) every login
+# reaches switchboard through the kernel's system route, whenever its getty
+# started: a lookup made before the bind waits and is answered after it.  The
+# relogin is therefore only a single retry of the probe in a fresh login
+# session; it no longer obtains a route.  The marker name
+# PLANEON_RELOGIN_FOR_AMBIENT_LOOKUP is kept for the tools that read it.
+# (Login sessions are USER-domain: providers without visible = ["user"] are
+# ENOENT there by design.)
 # The probe is an ambient lookup, which has no client timeout: a step.
 probe=0
 [ "$gate" != PASS ] ||

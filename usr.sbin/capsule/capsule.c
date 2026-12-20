@@ -109,12 +109,12 @@
 #include "protected_crypto.h"
 #include "capsule_ctl.h"
 #include "commands.h"		/* config_apply_claims */
-#include "capsule_ambient.h"	/* capsule_ambient_pin (§21 fd hygiene) */
+#include "capsule_ambient.h"	/* capsule_ambient_pin (system connector) */
 #include "capsule_lifecycle.h"	/* capsule_lifecycle_decide/_permits */
 #include "capsule_plane.h"	/* capsule_plane_disabled */
 #include "mac_capability_priv.h"
 #include "probes.h"		/* CAPSULE_PROBE_CAPSULE_* USDT probes */
-#include "service_bootstrap.h"	/* process-held getty discovery */
+#include "service_bootstrap.h"	/* child_no_route(): the explicit "no route" */
 
 #define	_PATH_INITLOG		"/var/log/init.log"
 #define	_PATH_RUNCOM		"/etc/rc"
@@ -206,12 +206,13 @@ static bool capsule_engine_up;
 static bool capsule_mac_up;
 
 /*
- * Discovery channel supplied by SwitchBoard for trusted login providers.
- * The master descriptor is retained by Capsule; each getty child installs a
- * held reference in its kernel process context before exec. No environment
- * variable or fixed descriptor is needed across getty and login.
+ * The connector of its SwitchBoard's system listener that a test or daemon
+ * personality Capsule keeps for CTL_OP_LOOKUP
+ * (CAPSULE_OP_SET_SYSTEM_CONNECTOR), or -1.  PID 1 keeps none: its gettys,
+ * like every prison0 process but PID 1, reach SwitchBoard through the
+ * kernel's system route (channel-ipc-promotion.md 5.6.3, S7).
  */
-static int capsule_ambient_lookup_fd = -1;
+static int capsule_system_connector_fd = -1;
 static void capsule_engine_start(void);
 static void capsule_dispatch(struct kevent *);
 static void capsule_lifecycle_apply(int op);
@@ -2178,24 +2179,23 @@ start_window_system(session_t *sp)
 }
 
 /*
- * Retain the lookup channel supplied by the supervised SwitchBoard instance.
- * It must survive fork so the getty child can install its process context,
- * but remain CLOEXEC so no extra master descriptor leaks into the session.
- * Replacing this master affects future gettys, not existing sessions.
+ * Keep the system connector a SwitchBoard that is not the boot's handed over,
+ * for CTL_OP_LOOKUP.  It closes on fork and exec (capsule_ambient_pin()); a
+ * replacement closes the one kept before.
  */
 int
-capsule_set_ambient_lookup(int fd)
+capsule_set_system_connector(int fd)
 {
-	bool replaced = (capsule_ambient_lookup_fd >= 0);
+	bool replaced = (capsule_system_connector_fd >= 0);
 	int saved;
 
-	if (capsule_ambient_pin(&capsule_ambient_lookup_fd, fd) == -1) {
+	if (capsule_ambient_pin(&capsule_system_connector_fd, fd) == -1) {
 		saved = errno;
 		CAPSULE_PROBE_CAPSULE_AMBIENT_FAIL(saved);
 		errno = saved;
 		return (-1);
 	}
-	CAPSULE_PROBE_CAPSULE_AMBIENT_INSTALL(capsule_ambient_lookup_fd,
+	CAPSULE_PROBE_CAPSULE_AMBIENT_INSTALL(capsule_system_connector_fd,
 	    (int)replaced);
 	return (0);
 }
@@ -2208,10 +2208,10 @@ capsule_rc_autoboot(void)
 }
 
 int
-capsule_ambient_lookup(void)
+capsule_system_connector(void)
 {
 
-	return (capsule_ambient_lookup_fd);
+	return (capsule_system_connector_fd);
 }
 
 static pid_t
@@ -2258,13 +2258,6 @@ start_getty(session_t *sp)
 		warning("getty repeating too quickly on port %s, sleeping %d secs",
 		    sp->se_device, GETTY_SLEEP);
 		sleep((unsigned) GETTY_SLEEP);
-	}
-
-	/* Install before either the window-system fork or getty exec. */
-	if (capsule_ambient_lookup_fd >= 0) {
-		CAPSULE_PROBE_CAPSULE_AMBIENT_CARRY(capsule_ambient_lookup_fd);
-		if (service_install_ambient_lookup(capsule_ambient_lookup_fd) == -1)
-			(void)service_clear_ambient_lookup();
 	}
 
 	if (sp->se_window) {

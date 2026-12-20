@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 19, 2026
+.Dd December 20, 2026
 .Dt SWITCHBOARD 8
 .Os
 .Sh NAME
@@ -94,9 +94,8 @@ program
 .It
 Inherit the channel fd from the
 .Ev CAPSULE_CHANNEL_FD
-environment variable and optional delegated service instance fds from
-.Ev SWITCHBOARD_CHANNEL_SVC_FD ,
-.Ev SWITCHBOARD_COALITION_SVC_FD ,
+environment variable and the delegated service instance fds from
+.Ev SWITCHBOARD_COALITION_SVC_FD
 and
 .Ev SWITCHBOARD_CAPPROTECT_FD .
 .It
@@ -225,16 +224,14 @@ inherits the following file descriptors from
 .It channel (fd 3)
 Mac_capability channel back to
 .Xr capsule 8 .
-Used to request activation tokens, channels, and coalitions.
+Used to request activation tokens and, without fd 5, coalitions.
 Always required.
-.It channel_svc (fd 4)
-Delegated mac_capability channel service instance.
-Allows
+.It fd 4
+Unused; it held a delegated mac_capability channel service instance.
 .Nm
-to create channels for its children directly, without
-round-tripping through
-.Xr capsule 8 .
-Optional.
+makes its channels with
+.Xr chan_pair 2 ,
+which needs no factory.
 .It coalition_svc (fd 5)
 Delegated mac_capability coalition service instance.
 Allows
@@ -476,9 +473,6 @@ File descriptor number for the mac_capability channel back to
 .Xr capsule 8 .
 Always 3.
 Required.
-.It Ev SWITCHBOARD_CHANNEL_SVC_FD
-File descriptor number for the delegated channel service instance.
-Optional.
 .It Ev SWITCHBOARD_COALITION_SVC_FD
 File descriptor number for the delegated coalition service instance.
 Optional.
@@ -601,7 +595,12 @@ A
 that is not the boot's cannot bind, since only an issuer PID 1 created
 can; it hands its system listener's connector to its
 .Xr capsule 8
-.Pq Dv CAPSULE_OP_SET_AMBIENT_LOOKUP ,
+.Po
+.Dv CAPSULE_OP_SET_SYSTEM_CONNECTOR ;
+a PID 1
+.Xr capsule 8
+refuses it
+.Pc ,
 which gives it to a root control client
 .Pq Dv CTL_OP_LOOKUP ,
 and the commands it runs install that connector as their route.

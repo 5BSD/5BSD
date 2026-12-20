@@ -151,7 +151,7 @@ static void	write_file(const char *, const char *);
 /*
  * Hand Capsule a route to this double, as a SwitchBoard that is not the
  * boot's does (channel S4b): the connector of a listener of its own, in
- * CAPSULE_OP_SET_AMBIENT_LOOKUP.  Returns the listener, or -1.
+ * CAPSULE_OP_SET_SYSTEM_CONNECTOR.  Returns the listener, or -1.
  */
 static int
 hand_route(int channel_fd)
@@ -166,7 +166,7 @@ hand_route(int channel_fd)
 		return (-1);
 	}
 	memset(&req, 0, sizeof(req));
-	req.op = CAPSULE_OP_SET_AMBIENT_LOOKUP;
+	req.op = CAPSULE_OP_SET_SYSTEM_CONNECTOR;
 	memset(&rq, 0, sizeof(rq));
 	rq.cm_data = &req;
 	rq.cm_len = sizeof(req);
@@ -179,7 +179,7 @@ hand_route(int channel_fd)
 	    reply.status;
 	(void)close(fds[1]);
 	if (error != 0) {
-		syslog(LOG_ERR, "SET_AMBIENT_LOOKUP: %s", strerror(error));
+		syslog(LOG_ERR, "SET_SYSTEM_CONNECTOR: %s", strerror(error));
 		(void)close(fds[0]);
 		return (-1);
 	}

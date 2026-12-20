@@ -491,7 +491,6 @@ main(int argc, char *argv[])
 
 	memset(&sd, 0, sizeof(sd));
 	sd.capsule_channel_fd = -1;
-	sd.channel_svc_fd = -1;
 	sd.coalition_svc_fd = -1;
 	sd.capprotect_fd = -1;
 	sd.authority_issuer_fd = -1;
@@ -536,16 +535,6 @@ main(int argc, char *argv[])
 		char *endp;
 		long val;
 
-		s = getenv("SWITCHBOARD_CHANNEL_SVC_FD");
-		if (s != NULL) {
-			errno = 0;
-			val = strtol(s, &endp, 10);
-			if (errno != 0 || *endp != '\0' ||
-			    val < 0 || val > INT_MAX)
-				sd.channel_svc_fd = -1;
-			else
-				sd.channel_svc_fd = (int)val;
-		}
 		s = getenv("SWITCHBOARD_COALITION_SVC_FD");
 		if (s != NULL) {
 			errno = 0;
@@ -589,11 +578,10 @@ main(int argc, char *argv[])
 				sd.authority_issuer_fd = (int)val;
 		}
 	}
-	if (sd.channel_svc_fd >= 0) {
-		(void)fcntl(sd.channel_svc_fd, F_SETFL, O_NONBLOCK);
-		syslog(LOG_INFO, "inherited service fds: channel=%d "
+	if (sd.coalition_svc_fd >= 0) {
+		syslog(LOG_INFO, "inherited service fds: "
 		    "coalition=%d capprotect=%d authority=%d%s",
-		    sd.channel_svc_fd, sd.coalition_svc_fd,
+		    sd.coalition_svc_fd,
 		    sd.capprotect_fd, sd.authority_issuer_fd,
 		    sd.boot_complete ? " boot-complete" : "");
 	}
@@ -629,7 +617,6 @@ main(int argc, char *argv[])
 	{
 		int lockfds[] = {
 			sd.capsule_channel_fd,
-			sd.channel_svc_fd,
 			sd.coalition_svc_fd,
 			sd.capprotect_fd,
 			sd.authority_issuer_fd,

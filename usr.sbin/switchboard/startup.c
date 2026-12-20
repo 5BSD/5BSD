@@ -91,7 +91,7 @@ startup_system_route(int kq)
 		    "%m");
 		return (0);
 	}
-	if (capsule_set_ambient_lookup(sd.capsule_channel_fd, connector) == -1)
+	if (capsule_set_system_connector(sd.capsule_channel_fd, connector) == -1)
 		syslog(LOG_NOTICE, "startup: capsule takes no system connector: "
 		    "%m");
 	else

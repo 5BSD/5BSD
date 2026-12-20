@@ -367,7 +367,6 @@ extern const char *switchboard_run_dir;
 
 struct switchboard_state {
 	int		capsule_channel_fd;	/* channel to capsule (fd 3) */
-	int		channel_svc_fd;		/* channel service instance (fd 4) */
 	int		coalition_svc_fd;	/* coalition service instance (fd 5) */
 	int		capprotect_fd;		/* capprotect service instance (fd 6) */
 	int		authority_issuer_fd; /* Kernel issuer; never delegated to units. */
@@ -468,7 +467,7 @@ int	capsule_mint_system_scoped(int channel_fd, uint32_t gates,
 	    const void *oid_payload, size_t payload_len);
 int	capsule_create_coalition(int channel_fd);
 int	capsule_send_ready(int channel_fd);
-int	capsule_set_ambient_lookup(int channel_fd, int lookup_fd);
+int	capsule_set_system_connector(int channel_fd, int connector_fd);
 /*
  * Relay a system lifecycle op (a CTL_OP_* lifecycle opcode) to capsule
  * (docs/book/src/plane/capsule.md, P4b).  Returns the Capsule's status
