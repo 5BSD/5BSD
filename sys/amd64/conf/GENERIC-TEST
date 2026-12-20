@@ -35,4 +35,8 @@ options 	CAPPROTECT_TEST_ALLOW_TRACED	# shield a traced process: never published
 options 	CAPABILITY_BROKER_TEST_PERMISSIVE	# exec guard switch: never published
 options 	GEOM_VCACHE_TEST	# g_vcache power-cut cache: never published
 options 	VFS_TEST_HOOKS		# dounmount() hold and failure: never published
+<<<<<<< dev
 options 	IFDESC_TEST_HOOKS	# ifnet(2) create and peer parks: never published
+=======
+options 	PF_TEST_HOOKS		# pf_test() packet pause: never published
+>>>>>>> fix/pf-kif-epoch-free

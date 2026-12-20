@@ -89,14 +89,57 @@ RB_GENERATE(pfi_ifhead, pfi_kif, pfik_tree, pfi_if_compare);
 #define PFI_BUFFER_MAX		0x10000
 #define PFI_MTYPE		M_PF
 
+/*
+ * 5BSD: kif epoch.  pf_test() and pf_test_eth() read an interface's kif
+ * (ifp->if_pf_kif) without PF_LOCK, inside the net epoch of the packet
+ * path, and use it until they return: pf_counters_inc() writes its
+ * counters after PF_UNLOCK().  OpenBSD's pf_test() runs under the net lock
+ * that its interface detach takes; 5BSD's packet path holds only the net
+ * epoch.  So a kif taken off pfi_ifs is freed after that epoch
+ * (NET_EPOCH_CALL), not at once.  struct pfi_kif is also the
+ * DIOCIGETIFACES record and keeps its size: the epoch context follows it
+ * in the same allocation.
+ */
+struct pfi_kif_mem {
+	struct pfi_kif		pkm_kif;	/* first: one allocation */
+	struct epoch_context	pkm_epoch;
+	bool			pkm_unlinked;	/* (PF_LOCK) off pfi_ifs */
+};
+#define	PFI_KIF_MEM(kif)	__containerof((kif), struct pfi_kif_mem, \
+				    pkm_kif)
+
+static void
+pfi_kif_free_epoch(epoch_context_t ctx)
+{
+	struct pfi_kif_mem *pkm;
+
+	pkm = __containerof(ctx, struct pfi_kif_mem, pkm_epoch);
+	free(pkm, PFI_MTYPE, sizeof(*pkm));
+}
+
+/*
+ * 5BSD: kif epoch.  True once pfi_kif_unref() has taken kif off pfi_ifs.
+ * It is freed after the net epoch: only a packet that read it before may
+ * still use it, and nothing may take a reference to it.
+ */
+int
+pfi_kif_unlinked(struct pfi_kif *kif)
+{
+	PF_ASSERT_LOCKED();
+
+	return (PFI_KIF_MEM(kif)->pkm_unlinked);
+}
+
 struct pfi_kif *
 pfi_kif_alloc(const char *kif_name, int mflags)
 {
+	struct pfi_kif_mem *pkm;	/* 5BSD: kif epoch */
 	struct pfi_kif *kif;
 
-	kif = malloc(sizeof(*pfi_all), PFI_MTYPE, mflags|M_ZERO);
-	if (kif == NULL)
+	pkm = malloc(sizeof(*pkm), PFI_MTYPE, mflags|M_ZERO);
+	if (pkm == NULL)
 		return (NULL);
+	kif = &pkm->pkm_kif;
 	strlcpy(kif->pfik_name, kif_name, sizeof(kif->pfik_name));
 	kif->pfik_tzero = gettime();
 	TAILQ_INIT(&kif->pfik_dynaddrs);
@@ -120,7 +163,7 @@ pfi_kif_free(struct pfi_kif *kif)
 	     kif->pfik_srcnodes || kif->pfik_flagrefs)
 		panic("kif is still alive");
 
-	free(kif, PFI_MTYPE, sizeof(*kif));
+	free(PFI_KIF_MEM(kif), PFI_MTYPE, sizeof(struct pfi_kif_mem));
 }
 
 void
@@ -161,7 +204,8 @@ pfi_vnet_fini(void)
 			kif->pfik_ifp->if_pf_kif = NULL;
 		if (kif->pfik_group != NULL)
 			kif->pfik_group->ifg_pf_kif = NULL;
-		free(kif, PFI_MTYPE, sizeof(*kif));
+		/* The pfil hooks are gone and their epoch is over. */
+		free(PFI_KIF_MEM(kif), PFI_MTYPE, sizeof(struct pfi_kif_mem));
 	}
 	pfi_all = NULL;
 	free(pfi_buffer, PFI_MTYPE, pfi_buffer_max * sizeof(*pfi_buffer));
@@ -210,6 +254,7 @@ void
 pfi_kif_ref(struct pfi_kif *kif, enum pfi_kif_refs what)
 {
 	PF_ASSERT_LOCKED();
+	KASSERT(!PFI_KIF_MEM(kif)->pkm_unlinked);	/* 5BSD: kif epoch */
 
 	switch (what) {
 	case PFI_KIF_REF_RULE:
@@ -239,6 +284,7 @@ pfi_kif_unref(struct pfi_kif *kif, enum pfi_kif_refs what)
 		return;
 
 	PF_ASSERT_LOCKED();
+	KASSERT(!PFI_KIF_MEM(kif)->pkm_unlinked);	/* 5BSD: kif epoch */
 
 	switch (what) {
 	case PFI_KIF_REF_NONE:
@@ -302,7 +348,9 @@ pfi_kif_unref(struct pfi_kif *kif, enum pfi_kif_refs what)
 		return;
 
 	RB_REMOVE(pfi_ifhead, &pfi_ifs, kif);
-	free(kif, PFI_MTYPE, sizeof(*kif));
+	/* 5BSD: kif epoch.  A packet in pf_test() may still use it. */
+	PFI_KIF_MEM(kif)->pkm_unlinked = true;
+	NET_EPOCH_CALL(pfi_kif_free_epoch, &PFI_KIF_MEM(kif)->pkm_epoch);
 }
 
 int

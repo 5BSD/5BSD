@@ -39,6 +39,7 @@
 #include "pflog.h"
 #include "pfsync.h"
 #include "pflow.h"
+#include "opt_pf.h"	/* 5BSD: PF_TEST_HOOKS */
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -1335,6 +1336,19 @@ pf_state_insert(struct pfi_kif *kif, struct pf_state_key **skwp,
 	PF_SDT2(state, state, insert, kif, skwp);	/* 5BSD: DTrace */
 
 	PF_ASSERT_LOCKED();
+
+	/*
+	 * 5BSD: kif epoch.  pf_test() reads the packet's kif without
+	 * PF_LOCK.  If its interface left (or was renamed) since, the kif
+	 * is off pfi_ifs and freed after this packet's net epoch: no state
+	 * may refer to it.  Each key pointer holds its own reference (one
+	 * key given twice holds two).
+	 */
+	if (pfi_kif_unlinked(kif)) {
+		pf_state_key_unref(skw);
+		pf_state_key_unref(sks);
+		return (-1);
+	}
 
 	st->kif = kif;
 	PF_STATE_ENTER_WRITE();
@@ -7721,8 +7735,14 @@ pf_routable_ifp(struct pf_addr *addr, sa_family_t af, struct pfi_kif *kif,
 #endif /* INET6 */
 	}
 
-	/* Skip checks for ipsec interfaces */
-	if (kif != NULL && kif->pfik_ifp->if_type == IFT_ENC)
+	/*
+	 * Skip checks for ipsec interfaces.  5BSD: kif epoch.  kif may be
+	 * the packet's own kif (urpf-failed), read by pf_test() without
+	 * PF_LOCK: if its interface left or was renamed since, pfik_ifp is
+	 * NULL (the check below then fails the packet).
+	 */
+	if (kif != NULL && kif->pfik_ifp != NULL &&
+	    kif->pfik_ifp->if_type == IFT_ENC)
 		goto out;
 
 	rt = rtalloc(sstosa(&ss), 0, rtableid);
@@ -8907,6 +8927,9 @@ pf_test(sa_family_t af, int fwdir, struct ifnet *ifp, struct mbuf **m0)
 	int			 have_pf_lock = 0;
 	struct mbuf		*ttlm = NULL;	/* 5BSD: see below */
 
+	/* 5BSD: kif epoch.  The kif read below is valid for the epoch. */
+	NET_EPOCH_ASSERT();
+
 	if (!pf_status.running)
 		return (PF_PASS);
 
@@ -8936,6 +8959,10 @@ pf_test(sa_family_t af, int fwdir, struct ifnet *ifp, struct mbuf **m0)
 	}
 	if (kif->pfik_flags & PFI_IFLAG_SKIP)
 		return (PF_PASS);
+#ifdef PF_TEST_HOOKS
+	/* 5BSD: test kernels; the kif is read, no PF_LOCK taken yet. */
+	pf_testhook_pause(ifp, PF_TESTHOOK_LOCK);
+#endif
 
 #ifdef DIAGNOSTIC
 	if (((*m0)->m_flags & M_PKTHDR) == 0)
@@ -9389,6 +9416,9 @@ log_packet:
 	}
 #endif	/* NPFLOG > 0 */
 
+#ifdef PF_TEST_HOOKS
+	pf_testhook_pause(ifp, PF_TESTHOOK_COUNT);	/* 5BSD: test kernels */
+#endif
 	pf_counters_inc(action, &pd, st, r, a);
 
 	switch (action) {
