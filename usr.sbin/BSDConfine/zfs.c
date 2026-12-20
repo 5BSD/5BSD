@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <spawn.h>
+#include <stdio.h>
 #include <string.h>
 #include <syslog.h>
 #include <unistd.h>
@@ -71,6 +72,31 @@ cf_zfs_dataset_of(const char *path, char *ds, size_t len)
 		return (0);
 	if (strlcpy(ds, sf.f_mntfromname, len) >= len)
 		return (ENAMETOOLONG);
+	return (0);
+}
+
+/*
+ * A session's dataset name, <staging dataset>/<sid>, or "" when the staging
+ * root is not a ZFS mount.  The controller creates it under this name, and
+ * reject, abort and daemon recovery derive it the same way when the
+ * session's header does not name it (a controller killed between the
+ * create and the first header write, or an unreadable header).
+ */
+int
+cf_zfs_session_dataset(const char *staging_root, const char *sid, char *ds,
+    size_t len)
+{
+	char stageds[MAXPATHLEN];
+	int error;
+
+	ds[0] = '\0';
+	if ((error = cf_zfs_dataset_of(staging_root, stageds,
+	    sizeof(stageds))) != 0 || stageds[0] == '\0')
+		return (error);
+	if (snprintf(ds, len, "%s/%s", stageds, sid) >= (int)len) {
+		ds[0] = '\0';
+		return (ENAMETOOLONG);
+	}
 	return (0);
 }
 

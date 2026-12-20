@@ -204,6 +204,11 @@ void	cf_mounter_main(void) __dead2;
 /* A test kernel's mirror pause point (mirror.c, cf_mirrors_set_pause). */
 #define	CF_TEST_PAUSE_DIR	"/var/run/confine-test"
 void	cf_mirrors_set_pause(struct cf_mirrors *m, const char *sid);
+/* Test kernels only (mirror.c): is this one; pause at <base>.at/.go. */
+bool	cf_test_kernel(void);
+void	cf_test_pause_at(const char *base, const char *what);
+/* The staging pause point: after the session dataset, before the header. */
+#define	CF_TEST_PAUSE_STAGING	CF_TEST_PAUSE_DIR "/staging"
 int	cf_mirrors_jails_refresh(struct cf_mirrors *m);
 int	cf_mirrors_hidden(struct cf_mirrors *m, const char *path);
 int	cf_nmount(const char *fstype, const char *from, const char *on,
@@ -251,6 +256,8 @@ int	cf_tree_remove(int parentfd, const char *name);
 
 /* zfs.c: the per-session dataset on ZFS staging (5.2.2, R4-1). */
 int	cf_zfs_dataset_of(const char *path, char *ds, size_t len);
+int	cf_zfs_session_dataset(const char *staging_root, const char *sid,
+	    char *ds, size_t len);
 int	cf_zfs_create(const char *ds, const char *mountpoint);
 int	cf_zfs_destroy(const char *ds);
 

@@ -251,6 +251,25 @@ cf_sess_ended(struct cf_sess *s, const struct cf_ended *e)
 }
 
 /*
+ * A session whose header names no dataset: its name is the staging
+ * dataset's child named by the sid, as the controller made it
+ * (cf_zfs_session_dataset), "" on UFS staging.  Reject destroys it if it
+ * exists; a failure leaves the record empty and reject derives it again.
+ */
+static void
+cf_sess_dataset(struct cf_sess *s)
+{
+	int error;
+
+	if (s->s_dataset[0] != '\0')
+		return;
+	if ((error = cf_zfs_session_dataset(cf_cfg.staging_root, s->s_sid,
+	    s->s_dataset, sizeof(s->s_dataset))) != 0)
+		syslog(LOG_WARNING, "session %s: dataset name: %s", s->s_sid,
+		    strerror(error));
+}
+
+/*
  * The controller is gone without saying how the session ended (it died,
  * or confine stop killed it): its owning jail descriptors are closed, so
  * the jails and their processes are gone; unmount what it left under R and
@@ -276,7 +295,9 @@ cf_sess_abort(struct cf_sess *s, const char *why)
 			 * The controller recorded the session dataset; the
 			 * daemon's record of a live session has none, and
 			 * writing that would lose it, so reject could not
-			 * destroy it (review 4, L6).
+			 * destroy it (review 4, L6).  A controller killed
+			 * before its first header write recorded nothing:
+			 * the name is derived (core-a-r5).
 			 */
 			if (s->s_dataset[0] == '\0') {
 				uid_t u;
@@ -286,6 +307,7 @@ cf_sess_abort(struct cf_sess *s, const char *why)
 				    cmd, sizeof(cmd), s->s_dataset,
 				    sizeof(s->s_dataset));
 			}
+			cf_sess_dataset(s);
 			(void)cf_header_write(fd, s->s_sid, s->s_uid,
 			    "aborted", s->s_command, s->s_dataset);
 			(void)close(fd);
@@ -1239,7 +1261,10 @@ cf_recover(void)
 			    s->s_sid);
 			strlcpy(state, "running", sizeof(state));
 			s->s_uid = 0;
+			/* Nothing a failed read left is trusted. */
+			s->s_dataset[0] = '\0';
 		}
+		cf_sess_dataset(s);
 		snprintf(R, sizeof(R), "%s/%s/" CF_S_ROOT,
 		    cf_cfg.staging_root, s->s_sid);
 		(void)cf_unmount_under(R);
