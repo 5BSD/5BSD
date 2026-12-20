@@ -231,6 +231,31 @@ struct svc_runtime {
 	uint8_t		installation[16];	/* per-unit resource-ownership id */
 	char		resource_owner[64];	/* flat owner key ("cap.<hex>") */
 	uint64_t	launch_id;	/* unique for each exec attempt */
+	/*
+	 * The launch token (dq-supervision-follows-responsibility.md G-1),
+	 * read from switchboard's own process descriptor of the child while
+	 * it waits at the launch gate (svc_launch_token_record()): its
+	 * uniqueid, its execgen before the exec (never admitted) and the jail
+	 * it was launched in.  launch_execgen is the launch image's execgen,
+	 * latched by the first message admitted on either path; 0 until then.
+	 * launch_supervised is set once, when the token path first finds the
+	 * launched process attached to, or following, a dq(4) queue.  All are
+	 * cleared with the control channel (svc_channel_close()), so a stopped
+	 * or removed unit admits nobody until its next launch.
+	 */
+	uint64_t	launch_uniqueid;
+	uint64_t	launch_execgen_fork;
+	uint64_t	launch_execgen;
+	int		launch_jid;
+	bool		launch_supervised;
+	/*
+	 * The instance key (F-3, G-3): 0, or the id of the dq(4) queue that
+	 * supervises this instance of a private helper.  Only is_helper units
+	 * are ever keyed; every other unit stays the one instance of its
+	 * label (R-D11).  Not touched by svc_channel_close(): a keyed slot is
+	 * removed when its process ends (F-3.7).
+	 */
+	uint64_t	dq_gid;
 	int		pd_fd;		/* process descriptor (parent holds) */
 	int		channel_fd;	/* Capsule's end of channel */
 	struct channel	*control_channel; /* owns channel_fd */
@@ -449,6 +474,8 @@ struct channel_message;
 void	svc_responsibility_requester(struct svc_runtime *unit,
 	    const struct channel_message *request);
 int	svc_responsibility_attribute(struct svc_runtime *svc, int pd_fd);
+int	svc_responsibility_verify(struct svc_runtime *svc, pid_t pid);
+int	svc_requester_dq_status(pid_t pid, uint64_t uniqueid, uint64_t *qgidp);
 const char *svc_responsibility_process_name(const struct svc_responsible *r,
 	    char *buf, size_t len);
 int	svc_responsibility_root_init(void);
@@ -526,6 +553,8 @@ int	svc_channel_send_event(struct svc_runtime *, const void *, size_t,
 int	supervisor_reload(int kq, char *summary, size_t sumlen);
 struct svc_runtime *svc_by_label(const char *label);
 struct svc_runtime *svc_by_label_scoped(const char *, uid_t);
+struct svc_runtime *svc_by_label_keyed(const char *, uid_t, uint64_t);
+struct svc_runtime *svc_by_launch_id(uint64_t);
 void	svc_remove(struct svc_runtime *svc);
 struct svc_new_client_msg;
 /*
@@ -604,6 +633,7 @@ struct svc_lookup_channel;
 /* on_demand.c — on-demand service launch for user bundles */
 int	svc_activate_cleanup_provider(const char *, int);
 int	on_demand_launch(const char *name, struct svc_runtime *requester,
+	    const struct svc_domain *domain, uint64_t dq_gid,
 	    struct channel_message *request, int kq);
 int	on_demand_launch_ambient(const char *name,
 	    struct svc_lookup_channel *lc, struct channel_message *request, int kq);
@@ -631,9 +661,15 @@ void	naming_remove_owner(struct svc_runtime *owner);
 int	naming_lookup(const char *name, struct svc_runtime *requester,
 	    const struct svc_domain *domain, const struct channel_sender *sender,
 	    int *errp, bool *sendablep);
+int	naming_lookup_keyed(const char *name, struct svc_runtime *requester,
+	    const struct svc_domain *domain, const struct channel_sender *sender,
+	    uint64_t dq_gid, int *errp, bool *sendablep);
 
 int naming_lookup_observed(const char *, struct svc_runtime *,
     const struct svc_domain *, const struct channel_message *, int *, bool *);
+int	naming_lookup_observed_keyed(const char *, struct svc_runtime *,
+	    const struct svc_domain *, const struct channel_message *, uint64_t,
+	    int *, bool *);
 
 /* anoint.c — IPC attribute sets and the endpoint match */
 void	svc_anoint_set_from_manifest(struct svc_anoint_set *set,
@@ -705,6 +741,56 @@ switchboard_hash_djb2(const char *s)
 }
 
 /*
+ * unit_token.c — the launch token: a supervised unit's own process, acting
+ * without software authority, is identified on its unit channel by the
+ * kernel audit token of the message (dq-supervision-follows-responsibility.md
+ * G-1, F-1.4).  The image check and the supervision check are separate so
+ * that both paths share the image check.  svc_dq_status_read() and
+ * svc_launch_token_latch() are defined elsewhere in switchboard
+ * (responsibility.c, on_demand.c); a unit test of unit_token.c supplies its
+ * own.
+ */
+int	svc_launch_token_record(struct svc_runtime *svc, int pd_fd);
+int	svc_launch_token_image(struct svc_runtime *svc, const audit_token_t *t);
+int	svc_launch_token_supervised(struct svc_runtime *svc);
+void	svc_domain_unattested(const struct svc_runtime *svc,
+	    const audit_token_t *t, struct svc_domain *out);
+void	svc_domain_anonymous(const audit_token_t *t, struct svc_domain *out);
+int	svc_dq_status_read(pid_t pid, uint32_t *flagsp, uint64_t *qgidp);
+int	svc_launch_token_latch(struct svc_runtime *svc, uint64_t qgid);
+bool	svc_helper_role_carrying(const struct svc_runtime *svc);
+
+/* Forget the launch token: nobody is admitted until the next launch. */
+static inline void
+svc_launch_token_clear(struct svc_runtime *svc)
+{
+
+	svc->launch_uniqueid = 0;
+	svc->launch_execgen_fork = 0;
+	svc->launch_execgen = 0;
+	svc->launch_jid = 0;
+	svc->launch_supervised = false;
+}
+
+/*
+ * The name of a unit instance in logs, sctl output, audit records and its
+ * run container: its label, or "label@q<gid>" for a keyed helper instance
+ * (F-3.3).
+ */
+#define	SVC_INSTANCE_NAME_MAX	(SWITCHBOARD_LABEL_MAX + 24)
+static inline const char *
+svc_instance_name(const struct svc_runtime *svc, char *buf, size_t len)
+{
+
+	if (svc->dq_gid == 0)
+		(void)strlcpy(buf, svc->manifest.label, len);
+	else
+		(void)snprintf(buf, len, "%s@q%ju", svc->manifest.label,
+		    (uintmax_t)svc->dq_gid);
+	return (buf);
+}
+
+/*
  * Initialize the fd fields of an svc_runtime to -1.
  * Used in startup.c, on_demand.c, and reload.c to avoid
  * repeating the same 4-line pattern.
@@ -726,6 +812,7 @@ svc_runtime_init_fds(struct svc_runtime *svc)
 		svc->activation_listen_fds[aidx] = -1;
 	svc->nactivation_listen = 0;
 	svc->protocol_ready = false;
+	svc_launch_token_clear(svc);
 	memset(svc->name_state, SVC_NAME_UNCLAIMED,
 	    sizeof(svc->name_state));
 }

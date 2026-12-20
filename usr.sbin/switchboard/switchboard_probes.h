@@ -194,6 +194,8 @@
 	DTRACE_PROBE2(switchboard, ipc__recv, label, op)
 #define	SWITCHBOARD_PROBE_IPC_REPLY(label, op, status)	\
 	DTRACE_PROBE3(switchboard, ipc__reply, label, op, status)
+#define	SWITCHBOARD_PROBE_UNIT_TOKEN(label, op, result)	\
+	DTRACE_PROBE3(switchboard, unit__token, label, op, result)
 
 /* Timeout tracking */
 #define	SWITCHBOARD_PROBE_TIMEOUT_ARM(label, type, seconds)	\

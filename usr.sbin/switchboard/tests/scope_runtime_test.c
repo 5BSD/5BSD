@@ -30,11 +30,11 @@ int main(void) {
  assert(svc_by_label_scoped("Same/demo",1002)==b);
  assert(naming_register("org.test.endpoint",a,false)==0);
  assert(naming_register("org.test.endpoint",b,false)==0);
- assert(naming_find_for_uid("org.test.endpoint",1001)->owner==a);
- assert(naming_find_for_uid("org.test.endpoint",1002)->owner==b);
- assert(naming_find_for_uid("org.test.endpoint",0)==NULL);
- assert(naming_find_for_uid("org.test.endpoint",(uid_t)-1)==NULL);
- assert(naming_find_for_uid("org.test.endpoint",1003)==NULL);
+ assert(naming_find_for_uid_keyed("org.test.endpoint",1001,0)->owner==a);
+ assert(naming_find_for_uid_keyed("org.test.endpoint",1002,0)->owner==b);
+ assert(naming_find_for_uid_keyed("org.test.endpoint",0,0)==NULL);
+ assert(naming_find_for_uid_keyed("org.test.endpoint",(uid_t)-1,0)==NULL);
+ assert(naming_find_for_uid_keyed("org.test.endpoint",1003,0)==NULL);
  assert(sctl_target("Same/demo",1001,false,false,&error)==a);
  assert(sctl_target("Same/demo",1002,false,false,&error)==b);
  assert(sctl_target("user:1002:Same/demo",1001,false,false,&error)==NULL);
@@ -53,8 +53,8 @@ int main(void) {
  a->state=b->state=SVC_STATE_STOPPED;
  assert(pending_launch_waiter(&p)==a);
  assert(naming_unregister("org.test.endpoint",a)==0);
- assert(naming_find_for_uid("org.test.endpoint",1001)==NULL);
- assert(naming_find_for_uid("org.test.endpoint",1002)->owner==b);
+ assert(naming_find_for_uid_keyed("org.test.endpoint",1001,0)==NULL);
+ assert(naming_find_for_uid_keyed("org.test.endpoint",1002,0)->owner==b);
  assert(naming_unregister("org.test.endpoint",b)==0);
  free(a);free(b);free(sd.services);
  puts("PASS scoped runtime slots/endpoints, no root namespace bypass, explicit authorized management, independent pending activation and unregister");return 0;

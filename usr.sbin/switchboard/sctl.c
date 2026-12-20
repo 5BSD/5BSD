@@ -131,18 +131,21 @@ sctl_cmd_status(struct sctl_reply *reply, char *summary, size_t sumlen)
 		for (i = 0; i < sd.nservices; i++) {
 			struct svc_runtime *svc = sd.services[i];
 			const char *state;
+			char iname[SVC_INSTANCE_NAME_MAX];
 
 			if ((unsigned)svc->state < nitems(state_names))
 				state = state_names[svc->state];
 			else
 				state = "unknown";
 
+			/* A keyed helper instance is label@q<gid> (F-3.3). */
+			(void)svc_instance_name(svc, iname, sizeof(iname));
 			if (svc->owner_uid != (uid_t)-1)
 				BUF_APPEND(summary, sumlen, &off, "  user:%ju:%s %-8s",
-				    (uintmax_t)svc->owner_uid, svc->manifest.label, state);
+				    (uintmax_t)svc->owner_uid, iname, state);
 			else
 				BUF_APPEND(summary, sumlen, &off,
-				    "  %-20s %-8s", svc->manifest.label, state);
+				    "  %-20s %-8s", iname, state);
 			if (svc->disabled)
 				BUF_APPEND(summary, sumlen, &off, " disabled");
 
@@ -250,6 +253,7 @@ static void
 sctl_tree_children(char *summary, size_t sumlen, size_t *off,
     uint64_t parent_id, unsigned depth)
 {
+	char iname[SVC_INSTANCE_NAME_MAX];
 	unsigned i;
 
 	if (depth > SCTL_TREE_MAX_DEPTH)
@@ -262,7 +266,8 @@ sctl_tree_children(char *summary, size_t sumlen, size_t *off,
 		    svc->coalition_id == parent_id)
 			continue;
 		BUF_APPEND(summary, sumlen, off, "%*s%s [%ju]",
-		    (int)(2 * depth), "", svc->manifest.label,
+		    (int)(2 * depth), "", svc_instance_name(svc, iname,
+		    sizeof(iname)),
 		    (uintmax_t)svc->coalition_id);
 		if (svc->pid > 0)
 			BUF_APPEND(summary, sumlen, off, " pid %jd",

@@ -98,6 +98,12 @@ provider switchboard {
 	/* Service IPC — channel messages */
 	probe ipc__recv(const char *label, uint32_t op);
 	probe ipc__reply(const char *label, uint32_t op, int status);
+	/*
+	 * A unit-channel request admitted (result 0) or refused (an errno)
+	 * by the launch token: a supervised unit acting without software
+	 * authority (dq-supervision-follows-responsibility.md G-1).
+	 */
+	probe unit__token(const char *label, uint32_t op, int result);
 
 	/* Timeout tracking */
 	probe timeout__arm(const char *label, const char *type, unsigned int seconds);
