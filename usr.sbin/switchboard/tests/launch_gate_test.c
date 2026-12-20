@@ -166,6 +166,23 @@ svc_responsibility_attribute(struct svc_runtime *svc __unused,
 	attribute_calls++;
 	return (0);
 }
+/* FSB: the launch token, the helper follow check and the gate pause. */
+int
+svc_launch_token_record(struct svc_runtime *svc __unused, int pd_fd __unused)
+{
+	return (0);
+}
+int
+svc_responsibility_verify(struct svc_runtime *svc __unused,
+    pid_t pid __unused)
+{
+	return (0);
+}
+const char *
+switchboard_test_getenv(const char *name __unused)
+{
+	return (NULL);
+}
 
 /*
  * An RC or oneshot command starts as init(8) starts /etc/rc: none of

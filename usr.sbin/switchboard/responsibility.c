@@ -174,25 +174,60 @@ svc_responsibility_decide(struct svc_runtime *unit,
 }
 
 /*
- * Whether the process pid and uniqueid name is attached to, or follows, a
- * dq(4) queue: 1 or 0, from procctl(2) PROC_DQ_STATUS by its pid, believed
- * only when the pid still names the same process afterwards (its
- * uniqueid, never reused), so the answer is about that process and not one
- * that took the pid later; -1 when that cannot be read (the process is
- * gone).
+ * procctl(2) PROC_DQ_STATUS of pid: 0 with its flags and queue id, or -1
+ * with errno.  Switchboard may read any process's status (launch-grant role
+ * CAP_AUTH_ROLE_RESPONSIBILITY: p_cansee).  The launch token's supervision
+ * check (unit_token.c) reads a unit's own pid this way; the pid is kept from
+ * reuse by switchboard's process descriptor of it.
  */
-static int
-requester_state(pid_t pid, uint64_t uniqueid)
+int
+svc_dq_status_read(pid_t pid, uint32_t *flagsp, uint64_t *qgidp)
 {
 	struct procctl_dq_status st;
-	audit_token_t tok;
 
 	memset(&st, 0, sizeof(st));
-	if (procctl(P_PID, pid, PROC_DQ_STATUS, &st) != 0 ||
+	if (procctl(P_PID, pid, PROC_DQ_STATUS, &st) != 0)
+		return (-1);
+	*flagsp = st.flags;
+	*qgidp = st.qgid;
+	return (0);
+}
+
+/*
+ * Whether the process pid and uniqueid name is attached to, or follows, a
+ * dq(4) queue (dq-supervision-follows-responsibility.md F-3.2): 1 with the
+ * queue's id in *qgidp, or 0 with *qgidp 0, from procctl(2) PROC_DQ_STATUS
+ * by its pid, believed only when the pid still names the same process
+ * afterwards (its uniqueid, never reused), so the answer is about that
+ * process and not one that took the pid later; -1 when that cannot be read
+ * (the process is gone).
+ */
+int
+svc_requester_dq_status(pid_t pid, uint64_t uniqueid, uint64_t *qgidp)
+{
+	audit_token_t tok;
+	uint64_t qgid;
+	uint32_t flags;
+
+	*qgidp = 0;
+	if (pid <= 0 || uniqueid == 0 ||
+	    svc_dq_status_read(pid, &flags, &qgid) != 0 ||
 	    audit_token_get(-1, pid, AUDIT_TOKEN_MAY_EXIT, &tok) != 0 ||
 	    audit_token_to_uniqueid(tok) != uniqueid)
 		return (-1);
-	return ((st.flags & (PROC_DQ_ATTACHED | PROC_DQ_FOLLOW)) != 0);
+	if ((flags & (PROC_DQ_ATTACHED | PROC_DQ_FOLLOW)) == 0)
+		return (0);
+	*qgidp = qgid;
+	return (1);
+}
+
+/* R2's form: 1 supervised, 0 not, -1 unreadable. */
+static int
+requester_state(pid_t pid, uint64_t uniqueid)
+{
+	uint64_t qgid;
+
+	return (svc_requester_dq_status(pid, uniqueid, &qgid));
 }
 
 /*
@@ -303,6 +338,63 @@ svc_responsibility_attribute(struct svc_runtime *svc, int pd_fd)
 		errno = error;
 	}
 	return (rc);
+}
+
+/*
+ * After the attribution of a helper launched for a requester, while the
+ * child still waits at its launch gate, check that the child follows what it
+ * must (dq-supervision-follows-responsibility.md F-3.5, G-3).  Read only for
+ * a launch attributed to its requester (SVC_PRESP_REQUESTER).
+ *   - The child follows queue G: the slot's key is G.  A key-0 slot that
+ *     gains a follow (the requester was attached between its request and
+ *     the gate) is checked for roles first: a role-carrying helper fails
+ *     the launch (EPERM).  A key that changes is logged: over-supervision,
+ *     never under (residual R-5).
+ *   - The child follows nothing while its requester was last seen
+ *     supervised: the launch fails (EPERM), so a supervised requester's
+ *     helper never runs unsupervised (whatever the follow's own rules did).
+ *   - The child follows nothing for an unsupervised requester: key 0.
+ * 0, or -1 with errno (the launch fails).
+ */
+int
+svc_responsibility_verify(struct svc_runtime *svc, pid_t pid)
+{
+	struct svc_responsible *r = &svc->responsible;
+	char before[SVC_INSTANCE_NAME_MAX];
+	uint64_t qgid;
+	uint32_t flags;
+
+	if (r->proc != SVC_PRESP_REQUESTER)
+		return (0);
+	if (svc_dq_status_read(pid, &flags, &qgid) != 0) {
+		syslog(LOG_ERR, "responsibility: %s: status of pid %d: %m",
+		    svc->manifest.label, (int)pid);
+		return (-1);
+	}
+	if ((flags & PROC_DQ_FOLLOW) == 0) {
+		if (r->requester_supervised) {
+			syslog(LOG_ERR, "responsibility: %s: helper for a "
+			    "supervised requester would run unsupervised",
+			    svc->manifest.label);
+			errno = EPERM;
+			return (-1);
+		}
+		return (0);
+	}
+	if (qgid == svc->dq_gid)
+		return (0);
+	if (svc->dq_gid == 0 && svc_helper_role_carrying(svc)) {
+		syslog(LOG_ERR, "responsibility: %s: role-carrying helper would "
+		    "follow queue %ju without its roles; not launched",
+		    svc->manifest.label, (uintmax_t)qgid);
+		errno = EPERM;
+		return (-1);
+	}
+	(void)svc_instance_name(svc, before, sizeof(before));
+	svc->dq_gid = qgid;
+	syslog(LOG_NOTICE, "responsibility: re-keyed %s to @q%ju", before,
+	    (uintmax_t)qgid);
+	return (0);
 }
 
 /*

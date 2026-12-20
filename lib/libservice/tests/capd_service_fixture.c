@@ -7,6 +7,7 @@
  */
 
 #include <sys/capsicum.h>
+#include <sys/jail.h>
 #include <sys/param.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -31,6 +32,7 @@
 #include <service_bootstrap.h>
 #include <service_private.h>
 #include <switchboard_svc_proto.h>
+#include <switchboard_ctl.h>
 
 static struct service_context *fixture_service_context;
 static struct service_provider *fixture_service_provider;
@@ -357,15 +359,16 @@ legacy_ready_only(void)
 	return (0);
 }
 
+/* As legacy_status_request(), on the control end chfd. */
 static int
-legacy_status_request(const void *request, size_t request_length)
+legacy_status_request_fd(int chfd, const void *request, size_t request_length)
 {
 	struct service_session *client;
 	struct svc_reply reply;
 	ssize_t received;
 	int fd;
 
-	fd = fcntl(fixture_service_channel_fd(), F_DUPFD_CLOEXEC, 0);
+	fd = fcntl(chfd, F_DUPFD_CLOEXEC, 0);
 	if (fd == -1)
 		return (-1);
 	if (service_session_create(fd, &client) == -1) {
@@ -386,6 +389,14 @@ legacy_status_request(const void *request, size_t request_length)
 		return (-1);
 	}
 	return (reply.status);
+}
+
+static int
+legacy_status_request(const void *request, size_t request_length)
+{
+
+	return (legacy_status_request_fd(fixture_service_channel_fd(), request,
+	    request_length));
 }
 
 static int
@@ -2068,6 +2079,270 @@ scenario_sendable_provider(const char *name, const char *result)
 	/* Hold the endpoint open past the fire-and-forget send. */
 	hold();
 }
+
+/*
+ * FSB modes (dq-supervision-follows-responsibility.md F-6, G-6).  Each waits
+ * for one byte on a trigger FIFO in its result directory, so the test decides
+ * when it acts (after attaching it, or after starting a guard), and records
+ * every outcome in its result file.
+ */
+
+/* Block until one byte arrives on the FIFO fifo (in the result directory). */
+static void
+await_trigger(const char *fifo, const char *result)
+{
+	ssize_t n;
+	char b;
+	int fd;
+
+	fd = openat(result_dir_fd, result_relative(fifo), O_RDONLY | O_CLOEXEC);
+	if (fd == -1)
+		fixture_fail(result, "trigger open %s", fifo);
+	do {
+		n = read(fd, &b, 1);
+	} while (n == -1 && errno == EINTR);
+	(void)close(fd);
+	if (n != 1)
+		fixture_fail(result, "trigger %s read %zd", fifo, n);
+}
+
+/* A raw request on the control end chfd: its reply status, or -1. */
+static int
+raw_status_fd(int chfd, uint32_t op)
+{
+	struct svc_heartbeat_req hb;
+
+	memset(&hb, 0, sizeof(hb));
+	hb.op = op;
+	return (legacy_status_request_fd(chfd, &hb, sizeof(hb)));
+}
+
+/* A raw request on the unit's control channel: its reply status, or -1. */
+static int
+raw_status(uint32_t op)
+{
+
+	return (raw_status_fd(fixture_service_channel_fd(), op));
+}
+
+/*
+ * helper-open-trigger <fifo> <unit> <result>: report ready, write
+ * "pid=<n>" and "phase=waiting", wait for the trigger, then open the helper
+ * <unit> as helper-open does and append the outcome (helper_open=ok with
+ * received=, or helper_open=failed with errno=) and "done=1".  The result
+ * file is opened once, before the trigger: when the unit's supervisor's
+ * queue is closed meanwhile (FSB pin SB-7), its later lookups fail, but the
+ * outcome is still written.
+ */
+static int
+scenario_helper_open_trigger(const char *fifo, const char *name,
+    const char *result)
+{
+	char message[64];
+	ssize_t n;
+	int fd, out;
+
+	if (fixture_service_initialize() == -1 ||
+	    fixture_service_ready() == -1)
+		fixture_fail(result, "helper-open-trigger init");
+	out = openat(result_dir_fd, result_relative(result),
+	    O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0600);
+	if (out == -1)
+		fixture_fail(result, "helper-open-trigger result");
+	dprintf(out, "pid=%jd\nphase=waiting\n", (intmax_t)getpid());
+	await_trigger(fifo, result);
+	fd = -1;
+	errno = 0;
+	if (service_helper_open(fixture_service_context, name, &fd) == -1) {
+		dprintf(out, "helper_open=failed\nerrno=%d\ndone=1\n", errno);
+		hold();
+	}
+	n = fixture_event_recv(fd, message, sizeof(message));
+	if (n <= 0 || (size_t)n > sizeof(message) || message[n - 1] != '\0') {
+		dprintf(out, "helper_open=connected\nexchange=failed\n"
+		    "errno=%d\ndone=1\n", errno);
+		hold();
+	}
+	dprintf(out, "helper_open=ok\nreceived=%.*s\ndone=1\n", (int)n,
+	    message);
+	close(fd);
+	hold();
+}
+
+/*
+ * token-probe <fifo> <result> <endpoint> <system-name>: report ready, wait
+ * for the trigger, then on its own control channel look up the switchboard
+ * control name, <endpoint> (which requires an attribute the unit holds) and
+ * <system-name> (a SYSTEM-scope name), send a HEARTBEAT, and write each
+ * status: control=, endpoint=, system=, heartbeat= (0 or an errno).
+ */
+static int
+scenario_token_probe(const char *fifo, const char *result,
+    const char *endpoint, const char *system_name)
+{
+	int control, ep, hb, sys, fd;
+
+	if (fixture_service_initialize() == -1 ||
+	    fixture_service_ready() == -1)
+		fixture_fail(result, "token-probe init");
+	write_result(result, "pid=%jd\nphase=waiting\n", (intmax_t)getpid());
+	await_trigger(fifo, result);
+	errno = 0;
+	fd = fixture_service_connect(SWITCHBOARD_CONTROL_NAME);
+	control = fd >= 0 ? 0 : errno;
+	if (fd >= 0)
+		close(fd);
+	errno = 0;
+	fd = fixture_service_connect(endpoint);
+	ep = fd >= 0 ? 0 : errno;
+	if (fd >= 0)
+		close(fd);
+	errno = 0;
+	fd = fixture_service_connect(system_name);
+	sys = fd >= 0 ? 0 : errno;
+	if (fd >= 0)
+		close(fd);
+	hb = raw_status(SVC_OP_HEARTBEAT);
+	if (hb == -1)
+		hb = errno;
+	write_result(result, "pid=%jd\ncontrol=%d\nendpoint=%d\nsystem=%d\n"
+	    "heartbeat=%d\ndone=1\n", (intmax_t)getpid(), control, ep, sys, hb);
+	hold();
+}
+
+/*
+ * sharer-heartbeat <fifo> <result>: report ready, wait for the trigger, then
+ * rfork(RFPROC | RFNOWAIT) without RFFDG: the child shares the descriptor
+ * table, so it holds the unit's control end, and sends a HEARTBEAT on it
+ * (sharer=<status or errno>); then the unit sends its own (self=).
+ */
+static int
+scenario_sharer_heartbeat(const char *fifo, const char *result)
+{
+	int chfd, p[2], self, sharer;
+	pid_t pid;
+
+	if (fixture_service_initialize() == -1 ||
+	    fixture_service_ready() == -1)
+		fixture_fail(result, "sharer-heartbeat init");
+	write_result(result, "pid=%jd\nphase=waiting\n", (intmax_t)getpid());
+	await_trigger(fifo, result);
+	/* The end's number, read here: libservice answers only its owner. */
+	chfd = fixture_service_channel_fd();
+	if (chfd == -1)
+		fixture_fail(result, "control end");
+	if (pipe2(p, O_CLOEXEC) == -1)
+		fixture_fail(result, "pipe");
+	pid = rfork(RFPROC | RFNOWAIT);
+	if (pid == -1)
+		fixture_fail(result, "rfork");
+	if (pid == 0) {
+		sharer = raw_status_fd(chfd, SVC_OP_HEARTBEAT);
+		if (sharer == -1)
+			sharer = errno;
+		(void)write(p[1], &sharer, sizeof(sharer));
+		_exit(0);
+	}
+	if (read(p[0], &sharer, sizeof(sharer)) != (ssize_t)sizeof(sharer))
+		fixture_fail(result, "sharer result");
+	self = raw_status(SVC_OP_HEARTBEAT);
+	if (self == -1)
+		self = errno;
+	write_result(result, "pid=%jd\nsharer=%d\nself=%d\ndone=1\n",
+	    (intmax_t)getpid(), sharer, self);
+	hold();
+}
+
+/*
+ * reexec-heartbeat <fifo> <result>: an ambient unit (no capability mode):
+ * report ready, write the control end's number, wait for the trigger, then
+ * execute its own program by path in mode heartbeat-fd <n> <result>.
+ * heartbeat-fd <n> <result>: the first statement is fcntl(n, F_GETFD); a
+ * closed end writes reexec=9 (EBADF), a surviving one sends a HEARTBEAT on
+ * it and writes reexec=<status or errno>.
+ */
+static int
+scenario_reexec_heartbeat(const char *self_path, const char *fifo,
+    const char *result)
+{
+	char nbuf[16];
+	int n;
+
+	if (fixture_service_initialize() == -1 ||
+	    service_provider_ready(fixture_service_provider) == -1)
+		fixture_fail(result, "reexec-heartbeat init");
+	n = fixture_service_channel_fd();
+	write_result(result, "pid=%jd\nend=%d\nphase=waiting\n",
+	    (intmax_t)getpid(), n);
+	await_trigger(fifo, result);
+	snprintf(nbuf, sizeof(nbuf), "%d", n);
+	execl(self_path, self_path, "heartbeat-fd", nbuf, result,
+	    (char *)NULL);
+	fixture_fail(result, "exec %s", self_path);
+}
+
+/*
+ * getfd_error is what fcntl(n, F_GETFD) answered as main()'s first statement,
+ * before anything could open a descriptor that takes the number n.
+ */
+static int
+scenario_heartbeat_fd(int n, int getfd_error, const char *result)
+{
+	struct svc_heartbeat_req hb;
+	struct service_session *client;
+	struct svc_reply reply;
+	ssize_t received;
+	int fd;
+
+	if (getfd_error != 0) {
+		write_result(result, "pid=%jd\nreexec=%d\ndone=1\n",
+		    (intmax_t)getpid(), getfd_error);
+		hold();
+	}
+	fd = fcntl(n, F_DUPFD_CLOEXEC, 0);
+	if (fd == -1 || service_session_create(fd, &client) == -1) {
+		write_result(result, "pid=%jd\nreexec=%d\ndone=1\n",
+		    (intmax_t)getpid(), errno);
+		hold();
+	}
+	memset(&hb, 0, sizeof(hb));
+	hb.op = SVC_OP_HEARTBEAT;
+	memset(&reply, 0, sizeof(reply));
+	received = fixture_session_call(client, &hb, sizeof(hb), &reply,
+	    sizeof(reply), 5000);
+	service_session_close(client);
+	write_result(result, "pid=%jd\nreexec=%d\ndone=1\n", (intmax_t)getpid(),
+	    received == (ssize_t)sizeof(reply) ? reply.status : errno);
+	hold();
+}
+
+/*
+ * jail-heartbeat <jid> <result>: an unsupervised ambient unit reports ready,
+ * sends a HEARTBEAT (before=), enters the persistent jail <jid> with
+ * jail_attach(2), as service_enter_namespace(3) does for a jailed unit, and
+ * sends another (after=).
+ */
+static int
+scenario_jail_heartbeat(const char *jidstr, const char *result)
+{
+	int after, before;
+
+	if (fixture_service_initialize() == -1 ||
+	    service_provider_ready(fixture_service_provider) == -1)
+		fixture_fail(result, "jail-heartbeat init");
+	before = raw_status(SVC_OP_HEARTBEAT);
+	if (before == -1)
+		before = errno;
+	if (jail_attach((int)strtol(jidstr, NULL, 10)) == -1)
+		fixture_fail(result, "jail_attach %s", jidstr);
+	after = raw_status(SVC_OP_HEARTBEAT);
+	if (after == -1)
+		after = errno;
+	write_result(result, "pid=%jd\nbefore=%d\nafter=%d\ndone=1\n",
+	    (intmax_t)getpid(), before, after);
+	hold();
+}
+
 static const char *
 result_relative(const char *path)
 {
@@ -2449,6 +2724,12 @@ usage(void)
 
 	fprintf(stderr,
 	    "usage: capd_service_fixture ready result\n"
+	    "       capd_service_fixture helper-open-trigger fifo unit result\n"
+	    "       capd_service_fixture token-probe fifo result endpoint name\n"
+	    "       capd_service_fixture sharer-heartbeat fifo result\n"
+	    "       capd_service_fixture reexec-heartbeat fifo result\n"
+	    "       capd_service_fixture heartbeat-fd n result\n"
+	    "       capd_service_fixture jail-heartbeat jid result\n"
 	    "       capd_service_fixture launch-report result\n"
 	    "       capd_service_fixture launch-count counts "
 	    "signal|exit0|exit1\n"
@@ -2503,8 +2784,30 @@ usage(void)
 int
 main(int argc, char **argv)
 {
+	int getfd_error, n;
 
+	/*
+	 * heartbeat-fd: the end's number is tested before anything here opens
+	 * a descriptor (FSB pin SB-12).
+	 */
+	if (argc == 4 && strcmp(argv[1], "heartbeat-fd") == 0) {
+		n = (int)strtol(argv[2], NULL, 10);
+		getfd_error = fcntl(n, F_GETFD) == -1 ? errno : 0;
+		prepare_results();
+		return (scenario_heartbeat_fd(n, getfd_error, argv[3]));
+	}
 	prepare_results();
+	if (argc == 5 && strcmp(argv[1], "helper-open-trigger") == 0)
+		return (scenario_helper_open_trigger(argv[2], argv[3], argv[4]));
+	if (argc == 6 && strcmp(argv[1], "token-probe") == 0)
+		return (scenario_token_probe(argv[2], argv[3], argv[4],
+		    argv[5]));
+	if (argc == 4 && strcmp(argv[1], "sharer-heartbeat") == 0)
+		return (scenario_sharer_heartbeat(argv[2], argv[3]));
+	if (argc == 4 && strcmp(argv[1], "reexec-heartbeat") == 0)
+		return (scenario_reexec_heartbeat(argv[0], argv[2], argv[3]));
+	if (argc == 4 && strcmp(argv[1], "jail-heartbeat") == 0)
+		return (scenario_jail_heartbeat(argv[2], argv[3]));
 	if (argc == 3 && strcmp(argv[1], "ready") == 0)
 		return (scenario_ready(argv[2]));
 	if (argc == 4 && strcmp(argv[1], "provider") == 0)

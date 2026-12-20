@@ -8,7 +8,8 @@ SRCS=	switchboard.c account_nss.c nss_child.c nss_exchange.c nss_protocol.c acti
 	lifecycle.c reclaim_publish.c registry_watch.c fd_budget.c management.c manifest_compare.c \
 	naming.c on_demand.c capsule_client.c rc_adopt.c responsibility.c \
 	rc_ingest.c \
-	reload.c sctl.c switchboard_audit.c startup.c svc_proto.c supervisor.c
+	reload.c sctl.c switchboard_audit.c startup.c svc_proto.c supervisor.c \
+	unit_token.c
 .PATH: ${.CURDIR}/nss-helper
 SUBDIR+= nss-helper
 HAS_TESTS=

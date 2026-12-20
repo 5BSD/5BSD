@@ -6968,6 +6968,15 @@ or launched
 .Pq Dv PROC_DQ_FOLLOW ,
 and the queue's
 .Va ds2_queue_id .
+A service that runs code its requester names asks the same with
+.Fn service_requester_supervised
+.Pq Xr libservice 3
+before it launches.
+.Xr switchboard 8
+gives a supervised requester's private helpers an instance of their own
+per queue, attributed to the requester so that it follows the queue, and
+refuses a helper that would lose its roles or attributes by following
+.Pq Er EPERM .
 .Pp
 Under
 .Va kern.dq.follow :

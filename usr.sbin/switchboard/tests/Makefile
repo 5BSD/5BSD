@@ -165,6 +165,33 @@ ATF_TESTS_C+=	restart_name_test
 ATF_TESTS_C+=	manifest_compare_test
 ATF_TESTS_C+=	management_enforce_test
 ATF_TESTS_C+=	responsibility_test
+# FSB (dq-supervision-follows-responsibility.md G-1, F-3.4): the launch
+# token and the role-carrying rule of unit_token.c, linked alone with the
+# dq(4) status read and the latch stubbed in the test (SB-10, SB-8u).
+ATF_TESTS_C+=	unit_token_test
+SRCS.unit_token_test=	unit_token_test.c unit_token.c
+CFLAGS.unit_token_test+=	-I${SRCTOP}/usr.sbin/switchboard -I${SRCTOP}/sys
+CFLAGS.unit_token_test+=	-I${SRCTOP}/lib/libcapbundle
+CFLAGS.unit_token_test+=	-I${SRCTOP}/lib/libcapsulert
+LIBADD.unit_token_test+=	bsm
+ATF_TESTS_C+=	fsb_unit_test
+SRCS.fsb_unit_test=	fsb_unit_test.c unit_token.c
+CFLAGS.fsb_unit_test+=	-I${SRCTOP}/usr.sbin/switchboard -I${SRCTOP}/sys
+CFLAGS.fsb_unit_test+=	-I${SRCTOP}/lib/libcapbundle
+CFLAGS.fsb_unit_test+=	-I${SRCTOP}/lib/libcapsulert
+LIBADD.fsb_unit_test+=	bsm
+# FSB stack pins (SB-1 to SB-20 as the design amends them): a dq(4)
+# controller, a status reader and the exec guard; alone, as the other stack
+# programs.
+ATF_TESTS_SH+=	fsb_test
+TEST_METADATA.fsb_test+=	is_exclusive="true"
+PROGS+=		fsb_supervisor
+CFLAGS.fsb_supervisor+=	-I${SRCTOP}/lib/libdq -I${SRCTOP}/sys
+LIBADD.fsb_supervisor+=	dq bsm
+PROGS+=		fsb_dqstatus
+PROGS+=		fsb_guard
+CFLAGS.fsb_guard+=	-I${SRCTOP}/lib/libdq -I${SRCTOP}/sys
+LIBADD.fsb_guard+=	dq
 ATF_TESTS_C+=	bundle_selection_test
 ATF_TESTS_C+=	rc_ingest_test
 # capsule_client_test drives the channel RPC client (capsule_client.c,
@@ -366,7 +393,7 @@ CFLAGS.on_demand_test+=		-ffunction-sections -fdata-sections
 LDFLAGS.on_demand_test+=	-Wl,--gc-sections
 # The idle-shutdown cases pull supervisor.c + svc_proto.c into the unit, which
 # reach libchannel and (in the mac_capability-gated case) a provider thread.
-LIBADD.on_demand_test+=		channel pthread capability
+LIBADD.on_demand_test+=		channel pthread capability bsm
 CFLAGS.fd_budget_test+=	-I${SRCTOP}/sys
 CFLAGS.launch_limits_test+=	-I${SRCTOP}/usr.sbin/switchboard
 CFLAGS.launch_limits_test+=	-I${SRCTOP}/lib/libcapbundle
