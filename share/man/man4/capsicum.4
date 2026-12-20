@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd June 27, 2026
+.Dd December 20, 2026
 .Dt CAPSICUM 4
 .Os
 .Sh NAME
@@ -234,6 +234,10 @@ greater detail in
 An extension to the POSIX shared memory API to support anonymous swap objects
 associated with file descriptors; described in greater detail in
 .Xr shm_open 2 .
+.It network interface descriptors
+File descriptors representing network interfaces, which carry rights to
+read and change one interface without naming it; described in
+.Xr ifnet 2 .
 .El
 .Pp
 In some cases,
@@ -244,6 +248,87 @@ restrict access to global namespaces:
 .It process IDs
 Processes can only act upon their own process ID with syscalls such as
 .Xr cpuset_setaffinity 2 .
+.It network interface names
+An interface request issued with
+.Xr ioctl 2
+on a socket names its interface by a string, a global namespace.
+In capability mode such requests are limited to reads; every other one
+fails with
+.Er ECAPMODE ,
+before the interface is looked up and before any privilege check.
+The reads permitted are
+.Dv SIOCGIFCONF ,
+.Dv SIOCIFGCLONERS
+and
+.Dv SIOCGIFGMEMB ;
+.Dv SIOCGIFINDEX ,
+.Dv SIOCGIFFLAGS ,
+.Dv SIOCGIFCAP ,
+.Dv SIOCGIFCAPNV ,
+.Dv SIOCGIFDATA ,
+.Dv SIOCGIFMETRIC ,
+.Dv SIOCGIFMTU ,
+.Dv SIOCGIFPHYS ,
+.Dv SIOCGIFDESCR ,
+.Dv SIOCGIFFIB ,
+.Dv SIOCGIFRDOMAIN ,
+.Dv SIOCGHWADDR ,
+.Dv SIOCGIFGROUP
+and
+.Dv SIOCGIFMAC ;
+.Dv SIOCGIFSTATUS ,
+.Dv SIOCGIFPSRCADDR ,
+.Dv SIOCGIFPDSTADDR ,
+.Dv SIOCGIFMEDIA ,
+.Dv SIOCGIFXMEDIA ,
+.Dv SIOCGIFRSSKEY ,
+.Dv SIOCGIFRSSHASH
+and
+.Dv SIOCGIFDOWNREASON ;
+the IPv4 reads
+.Dv SIOCGIFADDR ,
+.Dv SIOCGIFBRDADDR ,
+.Dv SIOCGIFDSTADDR ,
+.Dv SIOCGIFNETMASK
+and
+.Dv SIOCGIFALIAS ;
+and the IPv6 reads
+.Dv SIOCGIFADDR_IN6 ,
+.Dv SIOCGIFDSTADDR_IN6 ,
+.Dv SIOCGIFNETMASK_IN6 ,
+.Dv SIOCGIFAFLAG_IN6 ,
+.Dv SIOCGIFALIFETIME_IN6 ,
+.Dv SIOCGIFSTAT_IN6 ,
+.Dv SIOCGIFSTAT_ICMP6 ,
+.Dv SIOCGIFPSRCADDR_IN6 ,
+.Dv SIOCGIFPDSTADDR_IN6 ,
+.Dv SIOCGIFINFO_IN6 ,
+.Dv SIOCGNBRINFO_IN6 ,
+.Dv SIOCGSCOPE6 ,
+.Dv SIOCGSCOPE6DEF
+and
+.Dv SIOCGDEFIFACE_IN6 .
+Changes, creates, destroys and moves between jails are refused, and so
+are driver-private requests, reads among them (such as
+.Dv SIOCGIFGENERIC
+and
+.Dv SIOCG80211 ) ,
+whose meaning is the driver's.
+A sandbox that needs to change one interface is given an interface
+descriptor
+.Pq Xr ifnet 2 .
+.Pp
+A
+.Xr netlink 4
+route socket is an object, not a name: one made by a privileged process
+outside capability mode and passed into a process in capability mode
+creates, destroys and changes interfaces of its network stack there
+.Pq Dv RTM_NEWLINK , RTM_DELLINK , RTM_NEWADDR , RTM_DELADDR ,
+by name or by index, with its creator's privilege.
+Passing one delegates that stack-wide authority.
+In capability mode
+.Xr socket 2
+refuses to create one.
 .El
 .Pp
 .Fx
@@ -271,6 +356,8 @@ on files specified on a command line or establishing network connections.
 .Xr cap_rights_limit 2 ,
 .Xr cap_xfer_limit 2 ,
 .Xr fchmod 2 ,
+.Xr ifnet 2 ,
+.Xr ioctl 2 ,
 .Xr open 2 ,
 .Xr pdfork 2 ,
 .Xr pdgetpid 2 ,
@@ -286,6 +373,7 @@ on files specified on a command line or establishing network connections.
 .Xr capsicum_helpers 3 ,
 .Xr libcasper 3 ,
 .Xr dq 4 ,
+.Xr netlink 4 ,
 .Xr procdesc 4 ,
 .Xr unix 4
 .Sh HISTORY

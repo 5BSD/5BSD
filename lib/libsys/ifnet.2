@@ -2,7 +2,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
 .\"
-.Dd December 19, 2026
+.Dd December 20, 2026
 .Dt IFNET 2
 .Os
 .Sh NAME
@@ -80,6 +80,15 @@ which set close-on-exec and close-on-fork on the new descriptor.
 is not available in capability mode
 .Pq Xr capsicum 4 :
 naming an interface is the one step that uses a global name.
+In capability mode the same requests issued by name on a socket are
+limited to reads, and changes, creates, destroys and moves by name fail
+with
+.Er ECAPMODE
+(see
+.Xr capsicum 4
+for the reads permitted); a sandbox changes an interface through a
+descriptor it holds, or through a delegated route socket (see
+.Sx CAVEATS ) .
 .Ss Creating interfaces
 The
 .Fn ifnet_create
@@ -734,7 +743,7 @@ as they do when the same request is issued by name.
 A
 .Xr netlink 4
 route socket made by a privileged process outside capability mode and
-passed into a process in capability mode still creates, destroys and
+passed into a process in capability mode creates, destroys and
 changes interfaces of the socket's stack there
 .Pq Dv RTM_NEWLINK , RTM_DELLINK , RTM_NEWADDR , RTM_DELADDR ,
 by name or index, with its creator's privilege.
