@@ -1830,6 +1830,28 @@ vfs_anon_join(struct mount_anchor *ma)
 }
 
 /*
+ * Whether the record's last anchor has gone and its release (the record's
+ * own, or vfs_anon_release()) has been called or is about to be, by the drop
+ * that took the count to zero: the condition on which vfs_anon_join()
+ * refuses a join for the release (no anchor, not an orphan).  An orphan has
+ * no anchor either, but its release has ended; a join is refused on it only
+ * for an unmount by another route.  A consumer whose release unlists its own
+ * state tells from this a join refused (EBUSY) for that release from one
+ * refused for an unmount by another route, which the consumer's release does
+ * not follow.  The caller holds a reference on the record.
+ */
+bool
+vfs_anon_released(struct mount_anchor *ma)
+{
+	bool released;
+
+	mtx_lock(&ma->ma_mtx);
+	released = ma->ma_anchors == 0 && !ma->ma_orphan;
+	mtx_unlock(&ma->ma_mtx);
+	return (released);
+}
+
+/*
  * The record's mount with a reference the caller drops with vfs_rel(), or
  * NULL once any unmount has unlinked it.  The record's own mount reference
  * keeps the mount allocated while ma_mp is set.
@@ -1864,7 +1886,8 @@ vfs_anon_mount(struct mount_anchor *ma)
  * vnode files, which may sleep.
  */
 #ifdef VFS_TEST_HOOKS
-static void vfs_test_unmount_drop_hold(struct mount_anchor *ma);
+static void vfs_test_unmount_drop_hold(struct mount_anchor *ma,
+    struct mount *late);
 #endif
 void
 vfs_anon_drop(struct mount_anchor *ma, struct thread *td)
@@ -1874,7 +1897,7 @@ vfs_anon_drop(struct mount_anchor *ma, struct thread *td)
 
 	WITNESS_WARN(WARN_SLEEPOK, NULL, "anonymous mount release");
 #ifdef VFS_TEST_HOOKS
-	vfs_test_unmount_drop_hold(ma);
+	vfs_test_unmount_drop_hold(ma, NULL);
 #endif
 	mp = NULL;
 	mtx_lock(&ma->ma_mtx);
@@ -1887,6 +1910,10 @@ vfs_anon_drop(struct mount_anchor *ma, struct thread *td)
 	}
 	mtx_unlock(&ma->ma_mtx);
 	SDT_PROBE3(vfs, anon, , release, ma, mp, left);
+#ifdef VFS_TEST_HOOKS
+	if (mp != NULL)
+		vfs_test_unmount_drop_hold(ma, mp);
+#endif
 	if (left == 0 && ma->ma_release != NULL)
 		ma->ma_release(ma, mp, td);
 	else if (mp != NULL)
@@ -3434,8 +3461,12 @@ vfs_deferred_unmount(void *argi __unused, int pending __unused)
  * namespace unlock and the drop (zfs_handle.c).  The pid keeps every other
  * dropper out, the test's own exit included: a drop the test armed for and
  * that never came cannot park the test process, whose exit would then never
- * finish (the park is uninterruptible, as a last close is).  An unarmed
- * drop reads one word.
+ * finish (the park is uninterruptible, as a last close is).  With
+ * debug.vfs.test_unmount_drop_hold_late set to 1 the hold takes instead the
+ * drop of the last anchor, after the count has reached zero and before the
+ * record's release runs (the window in which a join is refused for that
+ * release while a consumer's release has not yet marked its own state);
+ * 0, the default, is the entry point.  An unarmed drop reads one word.
  */
 static const char vfs_test_unmount_marker[] __used =
     "@(#)5BSD VFS_TEST_HOOKS test kernel: not for publication";
@@ -3454,6 +3485,7 @@ static fsid_t vfs_test_unmount_drop_id;		/* (mtx) */
 static bool vfs_test_unmount_held;		/* (mtx) */
 static bool vfs_test_unmount_drop_held;		/* (mtx) */
 static int vfs_test_unmount_drop_pid;		/* (atomic) the dropper; 0: none */
+static int vfs_test_unmount_drop_late;		/* (atomic) 1: the last drop's point */
 
 /* Take the armed point if its ID is fsid; returns with the mutex held. */
 static bool
@@ -3508,26 +3540,35 @@ vfs_test_unmount_fail(struct mount *mp)
 }
 
 /*
- * The anchor drop hold.  The ID is read under ma_mtx, while ma_mp keeps the
- * mount allocated (the record's own reference); ma_mtx is released before
- * the test mutex is taken, so the hold adds no lock order.  A record whose
+ * The anchor drop hold, at the entry (late NULL) or, for the last anchor's
+ * drop, at the late point (late: the mount, referenced by the dropper).  At
+ * the entry the ID is read under ma_mtx, while ma_mp keeps the mount
+ * allocated (the record's own reference); ma_mtx is released before the
+ * test mutex is taken, so the hold adds no lock order.  A record whose
  * mount is already gone is never held.
  */
 static void
-vfs_test_unmount_drop_hold(struct mount_anchor *ma)
+vfs_test_unmount_drop_hold(struct mount_anchor *ma, struct mount *late)
 {
 	fsid_t fsid;
 	bool have;
 
 	if ((atomic_load_int(&vfs_test_unmount_armed) &
 	    VFS_TEST_UNMOUNT_DROP) == 0 ||
-	    atomic_load_int(&vfs_test_unmount_drop_pid) != curproc->p_pid)
+	    atomic_load_int(&vfs_test_unmount_drop_pid) != curproc->p_pid ||
+	    (atomic_load_int(&vfs_test_unmount_drop_late) != 0) !=
+	    (late != NULL))
 		return;
-	mtx_lock(&ma->ma_mtx);
-	have = ma->ma_mp != NULL;
-	if (have)
-		fsid = ma->ma_mp->mnt_stat.f_fsid;
-	mtx_unlock(&ma->ma_mtx);
+	if (late != NULL) {
+		have = true;
+		fsid = late->mnt_stat.f_fsid;
+	} else {
+		mtx_lock(&ma->ma_mtx);
+		have = ma->ma_mp != NULL;
+		if (have)
+			fsid = ma->ma_mp->mnt_stat.f_fsid;
+		mtx_unlock(&ma->ma_mtx);
+	}
 	if (!have || !vfs_test_unmount_take(&fsid, VFS_TEST_UNMOUNT_DROP,
 	    &vfs_test_unmount_drop_id))
 		return;
@@ -3592,6 +3633,10 @@ SYSCTL_INT(_debug_vfs, OID_AUTO, test_unmount_drop_hold_pid,
     CTLFLAG_RW | CTLFLAG_MPSAFE, &vfs_test_unmount_drop_pid, 0,
     "Test kernel only: the one process whose anchor drop the drop hold "
     "takes (0: none)");
+SYSCTL_INT(_debug_vfs, OID_AUTO, test_unmount_drop_hold_late,
+    CTLFLAG_RW | CTLFLAG_MPSAFE, &vfs_test_unmount_drop_late, 0,
+    "Test kernel only: 1 holds the last anchor's drop after the count "
+    "reached zero, before the record's release; 0 holds at its entry");
 
 /* arg1: the held flag (vfs_test_unmount_held or _drop_held). */
 static int

@@ -1154,6 +1154,7 @@ int	vfs_anon_anchor(struct thread *, struct mount_anchor *,
 	    int, int *);
 void	vfs_anon_drop(struct mount_anchor *, struct thread *);
 int	vfs_anon_join(struct mount_anchor *);
+bool	vfs_anon_released(struct mount_anchor *);
 struct mount *vfs_anon_mount(struct mount_anchor *);
 void	vfs_anon_hold(struct mount_anchor *);
 void	vfs_anon_rele(struct mount_anchor *);
