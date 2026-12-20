@@ -10,6 +10,7 @@
 #include <sys/channel.h>
 #include <sys/event.h>
 #include <sys/types.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <errno.h>
@@ -54,6 +55,55 @@ send_op(int channel_fd, uint32_t op)
 	if (chan_call(channel_fd, &rq, &rp, 0, NULL) == -1)
 		return (-1);
 	return (reply.status);
+}
+
+/*
+ * capsule_svc_proto.h's opcode 4, CREATE_CHANNEL, retired in channel S7
+ * (the header keeps the number unused, without a name).
+ */
+#define	FIXTURE_OP_CREATE_CHANNEL	4
+
+/*
+ * One request of a retired operation, with room for the two descriptors
+ * CREATE_CHANNEL answered with before S7.  Writes "status=<n> fds=<n>
+ * errno=<n>" to `path` (status -1 and the call's errno when chan_call(2)
+ * itself failed), so the case reads what Capsule answered.
+ */
+static void
+retired_op(int channel_fd, uint32_t op, const char *path)
+{
+	struct capsule_req_hdr req;
+	struct capsule_reply reply;
+	struct chan_msg rq, rp;
+	FILE *fp;
+	int fds[2], status, error;
+	uint32_t i;
+
+	memset(&req, 0, sizeof(req));
+	req.op = op;
+	memset(&rq, 0, sizeof(rq));
+	rq.cm_data = &req;
+	rq.cm_len = sizeof(req);
+	memset(&reply, 0, sizeof(reply));
+	memset(&rp, 0, sizeof(rp));
+	rp.cm_data = &reply;
+	rp.cm_len = sizeof(reply);
+	rp.cm_fds = fds;
+	rp.cm_nfds = nitems(fds);
+	error = 0;
+	if (chan_call(channel_fd, &rq, &rp, 0, NULL) == -1) {
+		error = errno;
+		status = -1;
+		rp.cm_nfds = 0;
+	} else
+		status = reply.status;
+	for (i = 0; i < rp.cm_nfds; i++)
+		(void)close(fds[i]);
+	fp = fopen(path, "w");
+	if (fp == NULL)
+		return;
+	fprintf(fp, "status=%d fds=%u errno=%d\n", status, rp.cm_nfds, error);
+	fclose(fp);
 }
 
 /* Far above any bound's room for records and replies. */
@@ -386,10 +436,20 @@ read_mode(void)
 }
 
 /*
- * What this start received as its discovery route: the environment
- * variable SwitchBoard reads, and whether SWITCHBOARD_DISCOVERY_FD (9) is a
- * channel(4) end ("channel"), or "none".
+ * What this start received besides the descriptors SwitchBoard keeps: the
+ * discovery route Capsule handed until channel S4b (fd 9, a channel(4) end
+ * named by SWITCHBOARD_DISCOVERY_FD) and the channel factory it delegated
+ * until channel S7 (fd 4, a mac_capability "channel" service instance, named
+ * by SWITCHBOARD_CHANNEL_SVC_FD).  fd 4 is read with F_KINFO first thing in
+ * main() (fd4_kinfo): "mac_capability" for a mac_capability instance,
+ * "none" when nothing occupies it, "other" for anything else, whose kinfo
+ * type and path follow on a line of their own.  Capsule closes every slot of
+ * its reserved range that it does not delegate, but the descriptor numbers
+ * it frees can be taken again before main() runs.
  */
+static struct kinfo_file fd4_kinfo;
+static int fd4_error;
+
 static void
 write_discovery(FILE *fp)
 {
@@ -402,6 +462,17 @@ write_discovery(FILE *fp)
 		fprintf(fp, "discovery_fd9=channel\n");
 	else
 		fprintf(fp, "discovery_fd9=none\n");
+	env = getenv("SWITCHBOARD_CHANNEL_SVC_FD");
+	fprintf(fp, "channel_svc_env=%s\n", env != NULL ? env : "none");
+	if (fd4_error == EBADF)
+		fprintf(fp, "channel_svc_fd4=none\n");
+	else if (fd4_error != 0)
+		fprintf(fp, "channel_svc_fd4=error %d\n", fd4_error);
+	else if (fd4_kinfo.kf_type == KF_TYPE_MAC_CAPABILITY)
+		fprintf(fp, "channel_svc_fd4=mac_capability\n");
+	else
+		fprintf(fp, "channel_svc_fd4=other\nfd4_kinfo=type %d path %s\n",
+		    fd4_kinfo.kf_type, fd4_kinfo.kf_path);
 }
 
 static void
@@ -426,6 +497,9 @@ main(int argc, char **argv)
 	FILE *fp;
 	int channel_fd;
 
+	/* Before anything here can take the lowest free descriptor. */
+	fd4_kinfo.kf_structsize = sizeof(fd4_kinfo);
+	fd4_error = fcntl(4, F_KINFO, &fd4_kinfo) == -1 ? errno : 0;
 	openlog("capd_bootstrap_fixture", LOG_PID, LOG_DAEMON);
 	fd_string = getenv("CAPSULE_CHANNEL_FD");
 	if (fd_string == NULL) {
@@ -507,6 +581,12 @@ main(int argc, char **argv)
 			return (1);
 		}
 		write_file("switchboard-route.out", "handed\n");
+		for (;;)
+			pause();
+	}
+	if (strcmp(mode, "create-channel-then-sleep") == 0) {
+		retired_op(channel_fd, FIXTURE_OP_CREATE_CHANNEL,
+		    "switchboard-retired.out");
 		for (;;)
 			pause();
 	}

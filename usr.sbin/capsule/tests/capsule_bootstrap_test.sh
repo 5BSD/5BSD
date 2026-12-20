@@ -202,16 +202,16 @@ bootstrap_starts_switchboard_cleanup()
 	cleanup_common
 }
 
-# R17 of the channel promotion (channel-ipc-promotion.md S0), inverted in
-# S4b: until S4b Capsule held the system route's server end and handed it to
-# every SwitchBoard start as fd 9, named by SWITCHBOARD_DISCOVERY_FD.  Since
-# S4b the kernel's system route replaces that channel and Capsule creates
-# none, so the start receives neither (S7 removes the plumbing and the
-# channel-factory descriptor).
+# R17 of the channel promotion (channel-ipc-promotion.md S0), inverted: until
+# S4b Capsule held the system route's server end and handed it to every
+# SwitchBoard start as fd 9, named by SWITCHBOARD_DISCOVERY_FD; until S7 it
+# also delegated a mac_capability channel factory as fd 4, named by
+# SWITCHBOARD_CHANNEL_SVC_FD.  The kernel's system route and chan_pair(2)
+# replace both, so the start receives neither.
 atf_test_case bootstrap_hands_discovery_fd cleanup
 bootstrap_hands_discovery_fd_head()
 {
-	atf_set "descr" "SwitchBoard's start receives no discovery route: no fd 9 and no SWITCHBOARD_DISCOVERY_FD"
+	atf_set "descr" "SwitchBoard's start receives no discovery route and no channel factory: no fd 9, no mac_capability instance at fd 4, neither variable"
 	atf_set "require.user" "root"
 	require_capsule_stack_kmods
 }
@@ -227,6 +227,13 @@ bootstrap_hands_discovery_fd_body()
 	atf_check -s exit:0 -o ignore grep -x "discovery_env=none" \
 	    switchboard-started.out
 	atf_check -s exit:0 -o ignore grep -x "discovery_fd9=none" \
+	    switchboard-started.out
+	atf_check -s exit:0 -o ignore grep -x "channel_svc_env=none" \
+	    switchboard-started.out
+	# fd 4 may be reused before the fixture's main(); what S7 removes is the
+	# mac_capability channel service there (the fixture names it).
+	cat switchboard-started.out
+	atf_check -s exit:0 -o ignore grep -E "^channel_svc_fd4=(none|other)$" \
 	    switchboard-started.out
 	atf_check -s exit:1 \
 	    grep "bootstrap: boot discovery channel created" "$logfile"
@@ -300,6 +307,41 @@ lookup_capsule_route_body()
 }
 lookup_capsule_route_cleanup()
 {
+	cleanup_common
+}
+
+# Channel S7: CAPSULE_OP_CREATE_CHANNEL (opcode 4) is retired.  Before S7
+# Capsule answered it with status 0 and a channel pair; SwitchBoard makes its
+# pairs with chan_pair(2) since S3.  Now the opcode is an unknown operation:
+# ENOTSUP (45, sys/errno.h), no descriptor, and Capsule goes on serving
+# the channel.
+atf_test_case create_channel_retired cleanup
+create_channel_retired_head()
+{
+	atf_set "descr" "CAPSULE_OP_CREATE_CHANNEL answers ENOTSUP with no descriptor, and Capsule keeps serving"
+	atf_set "require.user" "root"
+	require_capsule_stack_kmods
+}
+create_channel_retired_body()
+{
+	echo "create-channel-then-sleep" > mock-mode
+	build_mock_switchboard
+	start_capsule
+	if ! wait_for_file switchboard-retired.out; then
+		cat "$logfile" 2>/dev/null
+		atf_fail "bootstrap fixture did not report the retired operation"
+	fi
+	atf_check -s exit:0 -o ignore \
+	    grep -x "status=45 fds=0 errno=0" \
+	    switchboard-retired.out
+	atf_check -s exit:0 -o ignore grep "capsule_proto: unknown op 4" \
+	    "$logfile"
+	capd_capsule_ctl "$sockpath" status | grep -q running ||
+	    atf_fail "Capsule status request failed"
+}
+create_channel_retired_cleanup()
+{
+	rm -f mock-mode
 	cleanup_common
 }
 
@@ -832,6 +874,7 @@ atf_init_test_cases()
 	atf_add_test_case wait_file_follows_replaced_file
 	atf_add_test_case lookup_without_route
 	atf_add_test_case lookup_capsule_route
+	atf_add_test_case create_channel_retired
 	atf_add_test_case control_reload_reaches_switchboard
 	atf_add_test_case bootstrap_channel_loss_kills_switchboard
 	atf_add_test_case bootstrap_ready_logged
