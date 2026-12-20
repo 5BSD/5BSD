@@ -24,6 +24,16 @@
 #define	CONFINE_STATE_ENDED	1
 #define	CONFINE_STATE_ABORTED	2
 
+/*
+ * The end-of-session hint lists at most this many hidden names (D6), then
+ * a count of the rest: enough for every name of a typical installer's
+ * search, few enough to read (confine.fidl Ended.hidden).
+ */
+#define	CONFINE_HIDDEN_MAX	64
+
+/* At most this many --expose paths: the daemon's list bound, CF_MAXLIST. */
+#define	CONFINE_EXPOSE_MAX	64
+
 /* A session id: 128 random bits as 32 lowercase hexadecimal digits. */
 #define	CONFINE_SID_BYTES	16
 #define	CONFINE_SID_LEN		(2 * CONFINE_SID_BYTES)

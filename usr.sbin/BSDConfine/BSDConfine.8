@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
-.Dd December 19, 2026
+.Dd December 20, 2026
 .Dt BSDCONFINE 8
 .Os
 .Sh NAME
@@ -115,8 +115,77 @@ when the host mounts one at
 a read-only nullfs of the session's skeleton directory;
 .It Pa .confine/upper
 a read-write nullfs of staging, mounted
-.Cm nosuid .
+.Cm nosuid ;
+.It Pa .confine/hsock/ Ns Ar rand
+for each host file system holding an allowed socket, a read-only
+.Cm unixbypass
+nullfs of the session's link directory there
+.Pq below ;
+.Ar rand
+is 128 random bits.
 .El
+.Ss What a session sees
+The session's processes see the host's tree through a copy-on-write
+view whose changes are staged.
+Some names are hidden: absent
+.Pq Er ENOENT
+and never listed.
+For every credential, the staging root, the path of every other jail
+.Pq Cm other_jails
+and the
+.Pa .confine-sock
+directory at the root of each host file system are hidden.
+The classes of
+.Pa /etc/defaults/confine-review.ucl
+.Pq Cm caller_secrets , No relative to the caller's home , Cm host_secrets
+and
+.Cm other_homes ,
+every home directory in the password database but the caller's, other
+than
+.Pa /
+and the caller's home's ancestors) hide a name only when the session's
+credential could read it on the host, which the actor asks the kernel:
+hiding what the kernel refuses anyway changes nothing.
+They apply to names a host file or directory has; a name the session
+made is its own.
+A hidden directory hides everything under it, also after a session
+renames a directory above it: the host path of what a name shows is
+judged as well as the name.
+.Nm confine Fl -expose Ar path
+lifts these classes and
+.Cm other_jails
+for one subtree; the staging root and
+.Pa .confine-sock
+are never shown.
+Each hidden name a lookup reached is a review notice and is listed by
+.Nm confine
+when the session ends; each read of a
+.Cm system_credentials
+name
+.Pq Pa /etc/master.passwd , /etc/spwd.db
+is a review notice.
+.Pp
+Allowed host sockets
+.Pq Va unix_allow_default , No by default Pa /var/run/log
+are reached through hard links: for each, the controller links the
+socket node into
+.Ar mount Ns Pa /.confine-sock/ Ns Ar sid ,
+root 0711, on the socket's own file system, recording the directory in
+the session's header before making it, and a connect to the socket's name
+is answered with the link.
+An
+.Dv EVFILT_VNODE
+watch on the socket's directory links the socket again when its daemon
+makes it again, as
+.Xr syslogd 8
+does when restarted; a connect in between is refused, as on the host.
+A socket that cannot be linked is not allowed, and the caller's standard
+error says why.
+Every other host socket is refused with
+.Er ECONNREFUSED .
+The link directories are removed when the session ends, and by
+.Nm
+when it marks a session aborted.
 .Pp
 The session's processes run in a jail at
 .Pa root
@@ -136,6 +205,14 @@ caller's), umask and CPU mask, the caller's MAC label, and last the
 caller's user and group IDs, all before it is
 attached to the session's queue and executes the command.
 The actor takes the same attribution.
+It performs one
+.Fn *at
+call on one name beneath its own descriptor of staging, never following
+a symbolic link, with the caller's credential, so the kernel decides each
+change; it never executes anything.
+A signaller in the session's jail sends the session's signals; it and
+the actor take the caller's audit state and no discovery route, and
+neither can be traced.
 Naming the caller needs
 .Dv CAP_AUTH_ROLE_RESPONSIBILITY ,
 which the daemon's manifest asks
@@ -170,6 +247,10 @@ the configuration, see
 the staging root
 .It Pa /etc/defaults/devfs.rules
 .Dv devfsrules_confine
+.It Pa /etc/defaults/confine-review.ucl
+the hidden and flagged classes; required
+.It Ar mount Ns Pa /.confine-sock
+the allowed sockets' link directories of running sessions
 .El
 .Pp
 The staging root must be a file system of its own, mounted

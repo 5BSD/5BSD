@@ -1,0 +1,54 @@
+# /etc/defaults/confine-review.ucl: what confine(1) sessions hide and flag
+# (confine-and-learning-mode.md 5.3.7), and later what confine review
+# draws attention to.  Do not edit: /etc/confine.ucl replaces a class by
+# giving it again (confine.ucl(5)).
+#
+# A pattern is an fnmatch(3) pattern with FNM_PATHNAME; it hides the node
+# it matches and everything under it.  A hidden name is absent (ENOENT)
+# and never listed, but only when the session's credential could read it
+# on the host.  Computed classes, not listed here: other_homes (every home
+# directory in the password database but the caller's), other_jails (the
+# path of every other jail) and the staging root and the .confine-sock
+# directories, which every credential is refused.  --expose lifts a class
+# for one subtree.
+
+hidden {
+	# Relative to the caller's home directory.
+	caller_secrets = [
+		".ssh/id_*",
+		".ssh/*.key",
+		".gnupg",
+		".aws",
+		".config/gcloud",
+		".azure",
+		".netrc",
+		".docker/config.json",
+		".kube/config",
+		".password-store",
+		# Browser profile directories.
+		".mozilla",
+		".librewolf",
+		".config/chromium",
+		".config/google-chrome",
+		".config/BraveSoftware",
+		".config/vivaldi",
+	];
+	host_secrets = [
+		"/etc/ssh/ssh_host_*_key",
+		"/etc/ssl/private",
+		"/boot/entropy",
+		"/var/db/confine",
+		"/var/crash",
+		"/etc/confine.ucl",
+		"/usr/local/etc/confine",
+	];
+}
+
+# Visible (pw(8) and other tools need them), but every read is a review
+# item.  A caller who may not read them gets the kernel's EACCES anyway.
+flagged {
+	system_credentials = [
+		"/etc/master.passwd",
+		"/etc/spwd.db",
+	];
+}

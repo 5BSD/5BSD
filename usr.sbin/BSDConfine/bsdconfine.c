@@ -82,6 +82,8 @@ struct cf_sess {
 	bool			 s_started;
 	struct cf_ended		 s_ended;
 	bool			 s_have_ended;
+	void			*s_hidden;	/* CF_CTL_HIDDEN, or NULL */
+	size_t			 s_hiddenlen;
 	struct cf_waiter	 s_open;	/* the pending Open reply */
 	struct cf_conn		*s_owner;	/* the client that opened it */
 	int			 s_rejpd;	/* a reject's child, or -1 */
@@ -197,10 +199,20 @@ cf_reply_open(struct cf_waiter *w, uint32_t err, const char *reason,
 	w->w_req = NULL;
 }
 
+/*
+ * Wait's answer.  The hidden names (D6) are the controller's
+ * CF_CTL_HIDDEN, as cf_glue_hidden() made it: a u32 count of names left
+ * out, then at most CONFINE_HIDDEN_MAX "class\0path\0" pairs.
+ */
 static void
-cf_reply_wait(struct cf_waiter *w, uint32_t err, const struct cf_ended *e)
+cf_reply_wait(struct cf_waiter *w, uint32_t err, const struct cf_ended *e,
+    const struct cf_sess *s)
 {
 	struct bsd_confine_v1_Confine_Wait_Result r;
+	struct bsd_confine_v1_HiddenName hn[CONFINE_HIDDEN_MAX];
+	const char *p, *end, *k;
+	uint32_t more;
+	size_t n;
 
 	memset(&r, 0, sizeof(r));
 	if (err != 0) {
@@ -212,6 +224,30 @@ cf_reply_wait(struct cf_waiter *w, uint32_t err, const struct cf_ended *e)
 		r.value.response.status = e->ce_status;
 		r.value.response.reason = e->ce_reason;
 		r.value.response.reason_size = strlen(e->ce_reason);
+		n = 0;
+		if (s != NULL && s->s_hidden != NULL &&
+		    s->s_hiddenlen >= sizeof(more)) {
+			memcpy(&more, s->s_hidden, sizeof(more));
+			p = (const char *)s->s_hidden + sizeof(more);
+			end = (const char *)s->s_hidden + s->s_hiddenlen;
+			while (n < CONFINE_HIDDEN_MAX && p < end &&
+			    memchr(p, '\0', (size_t)(end - p)) != NULL) {
+				k = p;
+				p += strlen(p) + 1;
+				if (p >= end ||
+				    memchr(p, '\0', (size_t)(end - p)) == NULL)
+					break;
+				hn[n].kind = __DECONST(char *, k);
+				hn[n].kind_size = strlen(k);
+				hn[n].path = __DECONST(char *, p);
+				hn[n].path_size = strlen(p);
+				p += strlen(p) + 1;
+				n++;
+			}
+			r.value.response.hidden_more = more;
+		}
+		r.value.response.hidden = hn;
+		r.value.response.hidden_size = n;
 	}
 	if (w->w_conn != NULL && !w->w_conn->c_dead)
 		(void)bsd_confine_v1_Confine_Wait_reply(w->w_conn->c_conn,
@@ -234,7 +270,7 @@ cf_sess_ended(struct cf_sess *s, const struct cf_ended *e)
 	if (s->s_open.w_req != NULL)
 		cf_reply_open(&s->s_open, 0, NULL, s->s_sid, -1);
 	for (i = 0; i < s->s_nwait; i++)
-		cf_reply_wait(&s->s_wait[i], 0, e);
+		cf_reply_wait(&s->s_wait[i], 0, e, s);
 	free(s->s_wait);
 	s->s_wait = NULL;
 	s->s_nwait = 0;
@@ -310,6 +346,8 @@ cf_sess_abort(struct cf_sess *s, const char *why)
 			cf_sess_dataset(s);
 			(void)cf_header_write(fd, s->s_sid, s->s_uid,
 			    "aborted", s->s_command, s->s_dataset);
+			/* The allowed sockets' link directories (5.12). */
+			(void)cf_sockdirs_remove(fd, s->s_sid);
 			(void)close(fd);
 		}
 		(void)close(sdir);
@@ -345,6 +383,13 @@ cf_ctl_event(struct cf_sess *s)
 		s->s_started = true;
 		if (s->s_open.w_req != NULL)
 			cf_reply_open(&s->s_open, 0, NULL, s->s_sid, fd);
+		break;
+	case CF_CTL_HIDDEN:
+		/* The hint for Wait (D6): kept as the controller sent it. */
+		free(s->s_hidden);
+		s->s_hidden = buf;
+		s->s_hiddenlen = len;
+		buf = NULL;
 		break;
 	case CF_CTL_ENDED:
 		if (len != sizeof(e))
@@ -643,6 +688,48 @@ cf_stdio_ok(int fd)
 	return (0);
 }
 
+/*
+ * --expose (5.3.7): at most CF_MAXLIST absolute paths of fewer than
+ * PATH_MAX bytes, with no NUL, empty, "." or ".." component.
+ */
+static int
+cf_expose_ok(const struct bsd_confine_v1_OpenRequest *o, char *reason,
+    size_t rlen)
+{
+	const char *p, *c, *end;
+	size_t i;
+
+	if (o->expose_size > CF_MAXLIST) {
+		snprintf(reason, rlen, "more than %d --expose paths",
+		    CF_MAXLIST);
+		return (E2BIG);
+	}
+	for (i = 0; i < o->expose_size; i++) {
+		p = o->expose[i].data;
+		end = p + o->expose[i].data_size;
+		if (o->expose[i].data_size == 0 ||
+		    o->expose[i].data_size >= PATH_MAX || p[0] != '/' ||
+		    memchr(p, '\0', o->expose[i].data_size) != NULL)
+			goto bad;
+		for (c = p + 1; c < end; c++) {
+			const char *t = memchr(c, '/', (size_t)(end - c));
+
+			if (t == NULL)
+				t = end;
+			if ((t - c == 1 && c[0] == '.') ||
+			    (t - c == 2 && c[0] == '.' && c[1] == '.') ||
+			    (t == c && t != end))
+				goto bad;
+			c = t;
+		}
+	}
+	return (0);
+bad:
+	snprintf(reason, rlen, "--expose takes an absolute path with no "
+	    "\".\" or \"..\" component");
+	return (EINVAL);
+}
+
 /* The blob for the controller (bsdconfine.h). */
 static int
 cf_blob_make(const struct bsd_confine_v1_OpenRequest *o, void **bufp,
@@ -659,6 +746,11 @@ cf_blob_make(const struct bsd_confine_v1_OpenRequest *o, void **bufp,
 	h.bh_nexclude = (uint32_t)cf_cfg.nmirror_exclude;
 	h.bh_ninclude = (uint32_t)cf_cfg.nmirror_include;
 	h.bh_ninterps = (uint32_t)cf_cfg.ninterps;
+	h.bh_ncaller = (uint32_t)cf_cfg.ncaller_secrets;
+	h.bh_nhost = (uint32_t)cf_cfg.nhost_secrets;
+	h.bh_nflag = (uint32_t)cf_cfg.nsystem_credentials;
+	h.bh_nunix = (uint32_t)cf_cfg.nunix_allow;
+	h.bh_nexpose = (uint32_t)o->expose_size;
 	len = sizeof(h) + o->cwd_size + 1;
 	for (i = 0; i < o->argv_size; i++)
 		len += o->argv[i].data_size + 1;
@@ -671,6 +763,17 @@ cf_blob_make(const struct bsd_confine_v1_OpenRequest *o, void **bufp,
 		len += strlen(cf_cfg.mirror_include[i]) + 1;
 	for (i = 0; i < (size_t)cf_cfg.ninterps; i++)
 		len += strlen(cf_cfg.interps[i]) + 1;
+#define	CF_LIST_LEN(v, n) do {						\
+	for (i = 0; i < (size_t)(n); i++)				\
+		len += strlen((v)[i]) + 1;				\
+} while (0)
+	CF_LIST_LEN(cf_cfg.caller_secrets, cf_cfg.ncaller_secrets);
+	CF_LIST_LEN(cf_cfg.host_secrets, cf_cfg.nhost_secrets);
+	CF_LIST_LEN(cf_cfg.system_credentials, cf_cfg.nsystem_credentials);
+	CF_LIST_LEN(cf_cfg.unix_allow, cf_cfg.nunix_allow);
+#undef CF_LIST_LEN
+	for (i = 0; i < o->expose_size; i++)
+		len += o->expose[i].data_size + 1;
 	if (len > CF_CTL_MAX)
 		return (E2BIG);
 	if ((buf = malloc(len)) == NULL)
@@ -705,6 +808,17 @@ cf_blob_make(const struct bsd_confine_v1_OpenRequest *o, void **bufp,
 		PUT(cf_cfg.mirror_include[i], strlen(cf_cfg.mirror_include[i]));
 	for (i = 0; i < (size_t)cf_cfg.ninterps; i++)
 		PUT(cf_cfg.interps[i], strlen(cf_cfg.interps[i]));
+	for (i = 0; i < (size_t)cf_cfg.ncaller_secrets; i++)
+		PUT(cf_cfg.caller_secrets[i], strlen(cf_cfg.caller_secrets[i]));
+	for (i = 0; i < (size_t)cf_cfg.nhost_secrets; i++)
+		PUT(cf_cfg.host_secrets[i], strlen(cf_cfg.host_secrets[i]));
+	for (i = 0; i < (size_t)cf_cfg.nsystem_credentials; i++)
+		PUT(cf_cfg.system_credentials[i],
+		    strlen(cf_cfg.system_credentials[i]));
+	for (i = 0; i < (size_t)cf_cfg.nunix_allow; i++)
+		PUT(cf_cfg.unix_allow[i], strlen(cf_cfg.unix_allow[i]));
+	for (i = 0; i < o->expose_size; i++)
+		PUT(o->expose[i].data, o->expose[i].data_size);
 #undef PUT
 	h.bh_envc = (uint32_t)envc;
 	memcpy(buf, &h, sizeof(h));
@@ -744,6 +858,8 @@ cf_open(void *ctx, struct fidl_bsd_connection *conn __unused,
 		error = EINVAL;
 		goto fail;
 	}
+	if ((error = cf_expose_ok(o, reason, sizeof(reason))) != 0)
+		goto fail;
 	if ((error = cf_stdio_ok(o->fd0)) != 0 ||
 	    (error = cf_stdio_ok(o->fd1)) != 0 ||
 	    (error = cf_stdio_ok(o->fd2)) != 0) {
@@ -898,17 +1014,17 @@ cf_wait(void *ctx, struct fidl_bsd_connection *conn __unused,
 	w.w_req = req;
 	s = cf_sess_find(a->sid, a->sid_size);
 	if (s == NULL || !cf_may(req, s)) {
-		cf_reply_wait(&w, ENOENT, NULL);
+		cf_reply_wait(&w, ENOENT, NULL, NULL);
 		return;
 	}
 	if (s->s_have_ended) {
-		cf_reply_wait(&w, 0, &s->s_ended);
+		cf_reply_wait(&w, 0, &s->s_ended, s);
 		return;
 	}
 	grown = reallocarray(s->s_wait, (size_t)s->s_nwait + 1,
 	    sizeof(*grown));
 	if (grown == NULL) {
-		cf_reply_wait(&w, ENOMEM, NULL);
+		cf_reply_wait(&w, ENOMEM, NULL, NULL);
 		return;
 	}
 	s->s_wait = grown;
@@ -1067,6 +1183,7 @@ cf_reject_done(struct cf_sess *s, int status)
 		syslog(LOG_INFO, "session %s rejected", s->s_sid);
 		LIST_REMOVE(s, s_link);
 		free(s->s_wait);
+		free(s->s_hidden);
 		free(s);
 	} else
 		syslog(LOG_ERR, "session %s: reject: %s", s->s_sid,
@@ -1266,6 +1383,8 @@ cf_recover(void)
 		snprintf(R, sizeof(R), "%s/%s/" CF_S_ROOT,
 		    cf_cfg.staging_root, s->s_sid);
 		(void)cf_unmount_under(R);
+		/* Stale link directories of allowed sockets (5.5.2, 5.12). */
+		(void)cf_sockdirs_remove(fd, s->s_sid);
 		if (strcmp(state, "running") == 0) {
 			(void)cf_header_write(fd, s->s_sid, s->s_uid,
 			    "aborted", s->s_command, s->s_dataset);

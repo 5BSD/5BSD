@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
-.Dd December 17, 2026
+.Dd December 20, 2026
 .Dt CONFINE.UCL 5
 .Os
 .Sh NAME
@@ -55,6 +55,30 @@ and
 .Dq autofs .
 .It Va mirror_include
 Paths of other jails that are mirrored and visible after all.
+.It Va unix_allow_default
+Host unix sockets a session may connect to, absolute paths; default
+.Pa /var/run/log .
+Each is reached through a hard link in a directory the session's
+controller makes on the socket's file system
+.Pq Xr BSDConfine 8 .
+.It Va hidden
+An object whose keys
+.Va caller_secrets
+(patterns relative to the caller's home directory) and
+.Va host_secrets
+(absolute patterns) each replace that class of
+.Pa /etc/defaults/confine-review.ucl .
+A pattern is an
+.Xr fnmatch 3
+pattern with
+.Dv FNM_PATHNAME
+and hides the name it matches and everything under it, when the session's
+credential could read it on the host.
+.It Va flagged
+An object whose key
+.Va system_credentials
+replaces that class: names that stay visible but whose every read is a
+review notice.
 .It Va environment
 An object whose one key,
 .Va drop ,
@@ -65,11 +89,11 @@ and
 .Ev DBUS_SESSION_BUS_ADDRESS .
 .El
 .Pp
-The list of Linux interpreters whose images a session refuses is
-.Va linux_interpreters
-in
 .Pa /etc/defaults/confine-review.ucl
-when that file exists, and otherwise the list built into
+holds the classes' defaults and must exist; the list of Linux
+interpreters whose images a session refuses is its
+.Va linux_interpreters ,
+and otherwise the list built into
 .Xr libdq 3 .
 .Sh EXAMPLES
 .Bd -literal -offset indent

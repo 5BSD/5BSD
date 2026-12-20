@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
-.Dd December 17, 2026
+.Dd December 20, 2026
 .Dt CONFINE 1
 .Os
 .Sh NAME
@@ -12,6 +12,7 @@
 .Op Fl q
 .Op Fl -wait-all
 .Op Fl -net Ns = Ns Cm none
+.Op Fl -expose Ar path
 .Fl -
 .Ar command
 .Op Ar arg ...
@@ -63,7 +64,22 @@ is looked up in the session's
 The session id is printed on the standard error unless
 .Fl q
 is given.
+When the session ends,
+.Nm
+lists on the standard error each hidden name the session looked up
+(secrets of the caller's home, host secrets, other users' homes, other
+jails; see
+.Xr BSDConfine 8 ) ,
+with the
+.Fl -expose
+option that would show it, at most 64 of them and a count of the rest.
 .Bl -tag -width "--wait-all"
+.It Fl -expose Ar path
+Show the hidden names at or under
+.Ar path
+(resolved as the host shows it) and on the way to it.
+The kernel's permissions still apply.
+May be given up to 64 times; it is recorded in the session's header.
 .It Fl -wait-all
 End the session when its last process exits, not its first.
 .It Fl -net Ns = Ns Cm none

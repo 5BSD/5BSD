@@ -15,6 +15,10 @@
  *	pty.c		the session pty
  *	staging.c	the staging tree: create, describe, remove
  *	zfs.c		the per-session dataset on ZFS staging
+ *	actor.c		the actor process (5.2.3, 5.3.4; slice CF2b)
+ *	overlay_glue.c	the overlay's policy: hidden classes, flagged reads,
+ *			allowed host sockets and their hsock mounts (5.3.7,
+ *			5.5.2; slice CF2b)
  */
 #ifndef _BSDCONFINE_H_
 #define	_BSDCONFINE_H_
@@ -43,6 +47,10 @@
 #define	CF_R_UPPER		"/.confine/upper"
 #define	CF_R_DEV		"/dev"
 #define	CF_R_FD			"/dev/fd"
+#define	CF_R_HSOCK		"/.confine/hsock"
+
+/* An allowed socket's link directory: <mount point>/.confine-sock/<sid>. */
+#define	CF_SOCKDIR		".confine-sock"
 
 /* The session directory's entries, relative to <staging_root>/<sid>. */
 #define	CF_S_HEADER		"session.ucl"
@@ -53,6 +61,8 @@
 #define	CF_S_ROOT		"root"
 
 #define	CF_MAXLIST		64	/* entries of a configuration list */
+_Static_assert(CF_MAXLIST == CONFINE_EXPOSE_MAX,
+    "confine(1)'s --expose bound is the daemon's list bound");
 
 /*
  * /etc/confine.ucl (config.c).  An unset bound is -1: non-root sessions
@@ -75,6 +85,15 @@ struct cf_config {
 	char	*env_drop[CF_MAXLIST];
 	int	 ninterps;
 	char	*interps[CF_MAXLIST];	/* linux_interpreters, or none */
+	/* The hidden and flagged classes (5.3.7), from confine-review.ucl. */
+	int	 ncaller_secrets;
+	char	*caller_secrets[CF_MAXLIST];	/* relative to the home */
+	int	 nhost_secrets;
+	char	*host_secrets[CF_MAXLIST];	/* absolute patterns */
+	int	 nsystem_credentials;
+	char	*system_credentials[CF_MAXLIST];	/* flagged reads */
+	int	 nunix_allow;
+	char	*unix_allow[CF_MAXLIST];	/* unix_allow_default (5.5.2) */
 };
 
 int	cf_config_load(const char *path, struct cf_config *cfg, char *errbuf,
@@ -151,6 +170,8 @@ void	cf_reject_main(const struct cf_spawn_req *req) __dead2;
 #define	CF_CTL_ENDED	4	/* controller: struct cf_ended */
 #define	CF_CTL_HANGUP	5	/* daemon: the client that opened the session
 				   is gone: hang the session up (5.12) */
+#define	CF_CTL_HIDDEN	6	/* controller, before ENDED: the hidden names
+				   looked up (D6), "class\0path\0" pairs */
 struct cf_ctl_hdr {
 	uint32_t	ch_type;
 	uint32_t	ch_len;
@@ -171,7 +192,8 @@ int	cf_ctl_recv(int s, uint32_t *typep, void **bufp, size_t *lenp,
  * The blob: what the controller needs from the request besides the
  * credential.  Strings NUL-separated: cwd, then argc arguments, then envc
  * environment entries, then the overlay's settings from the
- * configuration (exclusions, interpreters).
+ * configuration (exclusions, interpreters, the classes, the allowed
+ * sockets) and the request's --expose paths, in the header's order.
  */
 struct cf_blob_hdr {
 	uint32_t	bh_flags;	/* CONFINE_OPEN_F_* */
@@ -180,6 +202,11 @@ struct cf_blob_hdr {
 	uint32_t	bh_nexclude;	/* mirror_exclude fstypes */
 	uint32_t	bh_ninclude;	/* mirror_include paths */
 	uint32_t	bh_ninterps;	/* linux_interpreters (0: built in) */
+	uint32_t	bh_ncaller;	/* caller_secrets patterns */
+	uint32_t	bh_nhost;	/* host_secrets patterns */
+	uint32_t	bh_nflag;	/* system_credentials patterns */
+	uint32_t	bh_nunix;	/* allowed host sockets */
+	uint32_t	bh_nexpose;	/* --expose paths */
 };
 
 /* The controller (session.c): the spawner's child; never returns. */
@@ -209,7 +236,10 @@ void	cf_test_pause_at(const char *base, const char *what);
 /* The staging pause point: after the session dataset, before the header. */
 #define	CF_TEST_PAUSE_STAGING	CF_TEST_PAUSE_DIR "/staging"
 int	cf_mirrors_jails_refresh(struct cf_mirrors *m);
-int	cf_mirrors_hidden(struct cf_mirrors *m, const char *path);
+int	cf_mirrors_hidden(struct cf_mirrors *m, const char *path,
+	    char *jroot, size_t jlen);
+bool	cf_under(const char *path, const char *dir);
+int	cf_walk_nofollow(int dirfd, const char *rel);
 int	cf_nmount(const char *fstype, const char *from, const char *on,
 	    const char *const *flags);
 int	cf_unmount_under(const char *dir);
@@ -253,6 +283,10 @@ int	cf_header_write(int sdirfd, const char *sid, uid_t uid,
 	    const char *state, const char *command, const char *dataset);
 int	cf_header_read(int sdirfd, uid_t *uidp, char *state, size_t slen,
 	    char *command, size_t clen, char *dataset, size_t dlen);
+struct ucl_object_s;
+int	cf_header_append(int sdirfd, const char *key,
+	    struct ucl_object_s *elem);
+struct ucl_object_s *cf_header_list(int sdirfd, const char *key);
 int	cf_tree_remove(int parentfd, const char *name);
 
 /* zfs.c: the per-session dataset on ZFS staging (5.2.2, R4-1). */
@@ -261,5 +295,55 @@ int	cf_zfs_session_dataset(const char *staging_root, const char *sid,
 	    char *ds, size_t len);
 int	cf_zfs_create(const char *ds, const char *mountpoint);
 int	cf_zfs_destroy(const char *ds);
+
+/*
+ * actor.c: the actor process (5.2.3's actor steps; it serves libdq's
+ * overlay actor on its socket) and calls to it, one at a time.
+ */
+struct dq_overlay_mut;
+int	cf_actor_start(const char *sid, const struct cf_cred *c, int ajd,
+	    int *pdp, pid_t *pidp);
+int	cf_actor_call(void *arg, const struct dq_overlay_mut *m);
+int	cf_actor_readable(int fd, uid_t uid, gid_t gid);
+void	cf_actor_stop(void);
+
+/*
+ * overlay_glue.c: the session's policy (5.3.7) and its allowed host
+ * sockets (5.5.2).
+ */
+struct cf_mirrors;
+struct dq_overlay;
+struct cf_glue_conf {
+	const struct cf_cred	*gc_cred;
+	const char		*gc_sid;
+	const char		*gc_R;
+	int			 gc_lowerfd;	/* the controller's host "/" */
+	struct cf_mirrors	*gc_ms;
+	char *const		*gc_caller;	/* caller_secrets */
+	int			 gc_ncaller;
+	char *const		*gc_host;	/* host_secrets */
+	int			 gc_nhost;
+	char *const		*gc_flag;	/* system_credentials */
+	int			 gc_nflag;
+	char *const		*gc_expose;	/* --expose */
+	int			 gc_nexpose;
+};
+int	cf_glue_init(const struct cf_glue_conf *gc, char *errbuf,
+	    size_t errlen);
+void	cf_glue_set_overlay(struct dq_overlay *o);
+struct dq_event;
+struct dq_resolve_body;
+struct dq_overlay_name;
+struct dq_overlay_verdict;
+int	cf_glue_policy(void *arg, const struct dq_event *ev,
+	    const struct dq_resolve_body *rb, const struct dq_overlay_name *n,
+	    struct dq_overlay_verdict *v);
+int	cf_glue_hidden(void **bufp, size_t *lenp);
+int	cf_hsock_setup(int sdirfd, int skelfd, char *const *paths, int n,
+	    int errfd);
+struct kevent;
+int	cf_hsock_watch(int kq);
+void	cf_hsock_event(const struct kevent *kev);
+int	cf_sockdirs_remove(int sdirfd, const char *sid);
 
 #endif /* !_BSDCONFINE_H_ */

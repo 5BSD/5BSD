@@ -34,6 +34,9 @@ type OpenRequest = resource struct {
     // The caller's audit token (audit_token_get(2)), as eight words.  The
     // session's processes are attributed to it (responsibility_set(2)).
     token array<uint64, 8>;
+    // --expose: absolute paths whose hidden names the session shows
+    // (5.3.7); at most 64 (CF_MAXLIST, the daemon's list bound).
+    expose vector<string:4095>:64;
     // The caller's descriptors 0, 1 and 2 (not named stdin, stdout and
     // stderr: <stdio.h> defines those names as macros).
     fd0 zx.Handle;
@@ -58,10 +61,22 @@ type Started = resource struct {
 //   0 EXITED  status is the first process's wait(2) status;
 //   1 FAILED  setup failed before exec: status is 125, reason the cause;
 //   2 ABORTED confine stop, or the controller died (5.12).
+// A hidden name the session looked up (D6): its class (caller_secrets,
+// host_secrets, other_homes, other_jails) and the hidden node, which
+// --expose would lift.
+type HiddenName = struct {
+    kind string:32;
+    path string:4095;
+};
+
 type Ended = struct {
     how uint32;
     status int32;
     reason string:1024;
+    // At most 64 (CONFINE_HIDDEN_MAX) hidden names, then how many more
+    // the session looked up.
+    hidden vector<HiddenName>:64;
+    hidden_more uint32;
 };
 
 type SessionInfo = struct {

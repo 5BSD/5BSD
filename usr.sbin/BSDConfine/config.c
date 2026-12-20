@@ -2,10 +2,12 @@
  * SPDX-License-Identifier: BSD-2-Clause
  * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
  *
- * /etc/confine.ucl (BSDConfine(8), confine.ucl in the manual), and the
- * linux_interpreters list of /etc/defaults/confine-review.ucl when that
- * file exists (CF1's open item: the list the overlay refuses with ENOEXEC,
- * D16).  Unknown keys are refused, so a misspelt bound is never ignored.
+ * /etc/confine.ucl (BSDConfine(8), confine.ucl in the manual), and from
+ * /etc/defaults/confine-review.ucl the hidden and flagged classes (5.3.7;
+ * the file is required since CF2b) and the linux_interpreters list (the
+ * list the overlay refuses with ENOEXEC, D16; libdq's own when absent).
+ * Unknown keys of /etc/confine.ucl are refused, so a misspelt bound is
+ * never ignored.
  */
 
 #include <sys/param.h>
@@ -107,6 +109,72 @@ cf_parse(const char *path, int *errorp, char *errbuf, size_t errlen)
 }
 
 /* linux_interpreters from the review defaults, if that file exists. */
+/*
+ * The hidden and flagged classes (5.3.7): "hidden { caller_secrets = [];
+ * host_secrets = []; }" and "flagged { system_credentials = []; }".  A
+ * class given replaces the one before it; other_homes and other_jails are
+ * computed, not listed.
+ */
+static int
+cf_classes(const ucl_object_t *root, const char *file,
+    struct cf_config *cfg, char *errbuf, size_t errlen)
+{
+	const ucl_object_t *o, *e;
+	ucl_object_iter_t it;
+	const char *k;
+	int error;
+
+	error = 0;
+	if ((o = ucl_object_lookup(root, "hidden")) != NULL) {
+		if (ucl_object_type(o) != UCL_OBJECT)
+			return (cf_err(errbuf, errlen, EINVAL,
+			    "%s: hidden: an object", file));
+		it = NULL;
+		while (error == 0 && (e = ucl_object_iterate(o, &it, true)) !=
+		    NULL) {
+			k = ucl_object_key(e);
+			if (strcmp(k, "caller_secrets") == 0)
+				error = cf_strings(e, "hidden.caller_secrets",
+				    cfg->caller_secrets,
+				    &cfg->ncaller_secrets, errbuf, errlen);
+			else if (strcmp(k, "host_secrets") == 0)
+				error = cf_strings(e, "hidden.host_secrets",
+				    cfg->host_secrets, &cfg->nhost_secrets,
+				    errbuf, errlen);
+			else
+				error = cf_err(errbuf, errlen, EINVAL,
+				    "%s: hidden: unknown class \"%s\"", file,
+				    k);
+		}
+	}
+	if (error == 0 && (o = ucl_object_lookup(root, "flagged")) != NULL) {
+		if (ucl_object_type(o) != UCL_OBJECT)
+			return (cf_err(errbuf, errlen, EINVAL,
+			    "%s: flagged: an object", file));
+		it = NULL;
+		while (error == 0 && (e = ucl_object_iterate(o, &it, true)) !=
+		    NULL) {
+			k = ucl_object_key(e);
+			if (strcmp(k, "system_credentials") == 0)
+				error = cf_strings(e,
+				    "flagged.system_credentials",
+				    cfg->system_credentials,
+				    &cfg->nsystem_credentials, errbuf, errlen);
+			else
+				error = cf_err(errbuf, errlen, EINVAL,
+				    "%s: flagged: unknown class \"%s\"", file,
+				    k);
+		}
+	}
+	return (error);
+}
+
+/*
+ * /etc/defaults/confine-review.ucl: the classes (required since CF2b: a
+ * session without them would show every host secret) and the Linux
+ * interpreters (libdq's built-in list when the key is absent).  Keys this
+ * daemon does not read are left to confine review (CF2c).
+ */
 static int
 cf_review_defaults(struct cf_config *cfg, char *errbuf, size_t errlen)
 {
@@ -115,17 +183,24 @@ cf_review_defaults(struct cf_config *cfg, char *errbuf, size_t errlen)
 	const ucl_object_t *o;
 	int error;
 
-	if (access(CF_REVIEW_DEFAULTS, F_OK) != 0)
-		return (0);	/* CF2c ships it; the built-in list until then */
 	if ((p = cf_parse(CF_REVIEW_DEFAULTS, &error, errbuf, errlen)) ==
 	    NULL)
 		return (error);
 	root = ucl_parser_get_object(p);
-	error = 0;
-	if (root != NULL &&
+	error = root == NULL ? cf_err(errbuf, errlen, EINVAL, "%s: empty",
+	    CF_REVIEW_DEFAULTS) : 0;
+	if (error == 0 &&
 	    (o = ucl_object_lookup(root, "linux_interpreters")) != NULL)
 		error = cf_strings(o, "linux_interpreters", cfg->interps,
 		    &cfg->ninterps, errbuf, errlen);
+	if (error == 0)
+		error = cf_classes(root, CF_REVIEW_DEFAULTS, cfg, errbuf,
+		    errlen);
+	if (error == 0 && (cfg->ncaller_secrets == 0 ||
+	    cfg->nhost_secrets == 0))
+		error = cf_err(errbuf, errlen, EINVAL, "%s: hidden: "
+		    "caller_secrets and host_secrets are required",
+		    CF_REVIEW_DEFAULTS);
 	ucl_object_unref(root);
 	ucl_parser_free(p);
 	return (error);
@@ -160,6 +235,10 @@ cf_config_load(const char *path, struct cf_config *cfg, char *errbuf,
 		if ((error = cf_add(cfg->env_drop, &cfg->nenv_drop,
 		    drop[i])) != 0)
 			return (error);
+	/* 5.5.2: unix_allow_default. */
+	if ((error = cf_add(cfg->unix_allow, &cfg->nunix_allow,
+	    "/var/run/log")) != 0)
+		return (error);
 	if ((error = cf_review_defaults(cfg, errbuf, errlen)) != 0)
 		return (error);
 	if (access(path, F_OK) != 0)
@@ -220,10 +299,22 @@ cf_config_load(const char *path, struct cf_config *cfg, char *errbuf,
 				    cfg->env_drop, &cfg->nenv_drop, errbuf,
 				    errlen);
 			}
-		} else
+		} else if (strcmp(k, "unix_allow_default") == 0)
+			error = cf_strings(e, k, cfg->unix_allow,
+			    &cfg->nunix_allow, errbuf, errlen);
+		else if (strcmp(k, "hidden") == 0 || strcmp(k, "flagged") == 0)
+			continue;	/* below, the classes */
+		else
 			error = cf_err(errbuf, errlen, EINVAL,
 			    "%s: unknown key \"%s\"", path, k);
 	}
+	if (error == 0 && root != NULL)
+		error = cf_classes(root, path, cfg, errbuf, errlen);
+	for (i = 0; error == 0 && i < (size_t)cfg->nunix_allow; i++)
+		if (cfg->unix_allow[i][0] != '/')
+			error = cf_err(errbuf, errlen, EINVAL,
+			    "unix_allow_default: %s: an absolute path",
+			    cfg->unix_allow[i]);
 	ucl_object_unref(root);
 	ucl_parser_free(p);
 	return (error);
@@ -246,5 +337,13 @@ cf_config_free(struct cf_config *cfg)
 		free(cfg->env_drop[i]);
 	for (i = 0; i < cfg->ninterps; i++)
 		free(cfg->interps[i]);
+	for (i = 0; i < cfg->ncaller_secrets; i++)
+		free(cfg->caller_secrets[i]);
+	for (i = 0; i < cfg->nhost_secrets; i++)
+		free(cfg->host_secrets[i]);
+	for (i = 0; i < cfg->nsystem_credentials; i++)
+		free(cfg->system_credentials[i]);
+	for (i = 0; i < cfg->nunix_allow; i++)
+		free(cfg->unix_allow[i]);
 	memset(cfg, 0, sizeof(*cfg));
 }
