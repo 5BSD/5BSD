@@ -170,10 +170,30 @@ makes, and the one
 makes of a table it shares with another process
 .Pq Xr rfork 2 No without Dv RFFDG .
 Only an exec with no fork between keeps it.
+.Pp
+These restrictions apply when a descriptor table is copied.
+If
+.Xr rfork 2
+creates a process that shares the caller's descriptor table
+.Pq Dv RFPROC No and neither Dv RFFDG No nor Dv RFCFDG ,
+the processes use the same entries: a locked or
+.Dv FD_CLOFORK
+entry remains accessible through that shared table, and a
+.Dv CAP_CLOFORK_ONCE
+entry is not consumed by that sharing operation.
+Changes to a shared entry are visible to both processes.
+A later table-copying fork applies the close-on-fork rules to the entries
+at that time.
+.Pp
+The propagation state belongs to each descriptor-table entry.
+A duplicated entry has its own copy of the state; consuming the one-time
+state on one entry does not itself consume it on a separate duplicate.
+A fork that inherits both entries consumes each entry independently.
 .Sh RETURN VALUES
 .Rv -std
 .Sh EXAMPLES
-Confine a pair channel so it cannot escape the current process:
+Restrict a pair channel across descriptor transfer, table-copying fork,
+and exec:
 .Bd -literal
 #include <sys/capsicum.h>
 
@@ -185,7 +205,8 @@ cap_clofork_limit(fd, CAP_CLOFORK_LOCKED);
 /* fd now cannot:
  *   - be sent to another process via SCM_RIGHTS
  *   - survive execve() into a new program
- *   - be inherited by fork() children
+ *   - be inherited by children that receive a copied fd table
+ * An rfork() child sharing this fd table can use the same entry.
  * The process can still set/clear FD_CLOEXEC and FD_CLOFORK
  * without error, but the locks override at exec/fork time.
  */
