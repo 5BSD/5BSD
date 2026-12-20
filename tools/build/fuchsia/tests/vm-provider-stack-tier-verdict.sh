@@ -46,4 +46,18 @@ met 1 || fail 'a met stack tier with required=yes not clean'
 rm -f "$t"
 met 1 && fail 'a missing tier.txt clean'
 met 0 || fail 'STACK_TIER=0 needs tier.txt'
-echo 'PASS STACK_TIER=1 needs stack-tier=yes and, in tier.txt, issuers freed, and created unless its suites need none'
+# Which suite lists need issuers (followups review 1 L7): a stack suite, a
+# program or case under one, or a directory above one.
+sed -n '/^# --- stack suites/,/^# --- end of the stack suites$/p' \
+    "$root/vm-provider.sh" > "$work/suites.sh"
+grep -q 'stack_suites_required()' "$work/suites.sh" || fail 'no suites block'
+req() { sh -c '. "$1"; stack_suites_required "$2"' req "$work/suites.sh" "$1"; }
+for l in usr.sbin/switchboard usr.sbin/capsule/ lib/libservice usr.sbin lib \
+    . 'sys/dq usr.sbin' 'usr.sbin/switchboard/switchboard_svc_test:drain'; do
+	req "$l" || fail "suites '$l' need no issuer"
+done
+for l in sys/dq sys 'sys/dq lib/libc' usr.sbin/bsd-build libexec \
+    lib/libservicex 'usr.sbin/capsulex'; do
+	req "$l" && fail "suites '$l' need an issuer"
+done
+echo 'PASS STACK_TIER=1 needs stack-tier=yes and, in tier.txt, issuers freed, and created unless its suites need none; parents of stack suites need them'

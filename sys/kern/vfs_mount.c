@@ -1863,6 +1863,9 @@ vfs_anon_mount(struct mount_anchor *ma)
  * mac_capability reaper, dq_taskq, AIO completion.  Each already closes
  * vnode files, which may sleep.
  */
+#ifdef VFS_TEST_HOOKS
+static void vfs_test_unmount_drop_hold(struct mount_anchor *ma);
+#endif
 void
 vfs_anon_drop(struct mount_anchor *ma, struct thread *td)
 {
@@ -1870,6 +1873,9 @@ vfs_anon_drop(struct mount_anchor *ma, struct thread *td)
 	u_int left;
 
 	WITNESS_WARN(WARN_SLEEPOK, NULL, "anonymous mount release");
+#ifdef VFS_TEST_HOOKS
+	vfs_test_unmount_drop_hold(ma);
+#endif
 	mp = NULL;
 	mtx_lock(&ma->ma_mtx);
 	KASSERT(ma->ma_anchors > 0, ("%s: record %p has no anchor", __func__,
@@ -3415,12 +3421,28 @@ vfs_deferred_unmount(void *argi __unused, int pending __unused)
  * unmount a setting acts on consumes it; an all-zero ID disarms.  The sleeps
  * are msleep()/wakeup() on one mutex, which they need; an unarmed unmount
  * reads one word at each point.
+ *
+ * Writing an ID to debug.vfs.test_unmount_drop_hold_fsid arms the anchor
+ * drop hold: the next vfs_anon_drop() of an anchor of that anonymous mount
+ * made by the process debug.vfs.test_unmount_drop_hold_pid names (0, the
+ * default, names none) stops at its entry, before the anchor count moves
+ * and holding no lock (the anchor and its record reference are still the
+ * dropper's), until
+ * debug.vfs.test_unmount_drop_hold_release is written;
+ * debug.vfs.test_unmount_drop_hold_wait sleeps until a drop is held.  A
+ * test uses it to hold a TrustedZFS verb's deferred drop between the verb's
+ * namespace unlock and the drop (zfs_handle.c).  The pid keeps every other
+ * dropper out, the test's own exit included: a drop the test armed for and
+ * that never came cannot park the test process, whose exit would then never
+ * finish (the park is uninterruptible, as a last close is).  An unarmed
+ * drop reads one word.
  */
 static const char vfs_test_unmount_marker[] __used =
     "@(#)5BSD VFS_TEST_HOOKS test kernel: not for publication";
 
 #define	VFS_TEST_UNMOUNT_HOLD	0x1
 #define	VFS_TEST_UNMOUNT_FAIL	0x2
+#define	VFS_TEST_UNMOUNT_DROP	0x4
 
 static struct mtx vfs_test_unmount_mtx;
 MTX_SYSINIT(vfs_test_unmount, &vfs_test_unmount_mtx, "vfs test unmount",
@@ -3428,18 +3450,21 @@ MTX_SYSINIT(vfs_test_unmount, &vfs_test_unmount_mtx, "vfs test unmount",
 static u_int vfs_test_unmount_armed;		/* (atomic) the points armed */
 static fsid_t vfs_test_unmount_hold_id;		/* (mtx) */
 static fsid_t vfs_test_unmount_fail_id;		/* (mtx) */
+static fsid_t vfs_test_unmount_drop_id;		/* (mtx) */
 static bool vfs_test_unmount_held;		/* (mtx) */
+static bool vfs_test_unmount_drop_held;		/* (mtx) */
+static int vfs_test_unmount_drop_pid;		/* (atomic) the dropper; 0: none */
 
-/* Take the armed point if its ID is mp's; returns with the mutex held. */
+/* Take the armed point if its ID is fsid; returns with the mutex held. */
 static bool
-vfs_test_unmount_take(struct mount *mp, u_int point, fsid_t *id)
+vfs_test_unmount_take(const fsid_t *fsid, u_int point, fsid_t *id)
 {
 
 	if ((atomic_load_int(&vfs_test_unmount_armed) & point) == 0)
 		return (false);
 	mtx_lock(&vfs_test_unmount_mtx);
 	if ((atomic_load_int(&vfs_test_unmount_armed) & point) == 0 ||
-	    fsidcmp(id, &mp->mnt_stat.f_fsid) != 0) {
+	    fsidcmp(id, fsid) != 0) {
 		mtx_unlock(&vfs_test_unmount_mtx);
 		return (false);
 	}
@@ -3448,30 +3473,65 @@ vfs_test_unmount_take(struct mount *mp, u_int point, fsid_t *id)
 	return (true);
 }
 
+/* Park on *heldp (taken by the caller) until a release clears it. */
+static void
+vfs_test_unmount_park(bool *heldp, const char *wmesg)
+{
+
+	mtx_assert(&vfs_test_unmount_mtx, MA_OWNED);
+	*heldp = true;
+	wakeup(heldp);
+	while (*heldp)
+		mtx_sleep(heldp, &vfs_test_unmount_mtx, 0, wmesg, 0);
+	mtx_unlock(&vfs_test_unmount_mtx);
+}
+
 static void
 vfs_test_unmount_hold(struct mount *mp)
 {
 
-	if (!vfs_test_unmount_take(mp, VFS_TEST_UNMOUNT_HOLD,
-	    &vfs_test_unmount_hold_id))
+	if (!vfs_test_unmount_take(&mp->mnt_stat.f_fsid,
+	    VFS_TEST_UNMOUNT_HOLD, &vfs_test_unmount_hold_id))
 		return;
-	vfs_test_unmount_held = true;
-	wakeup(&vfs_test_unmount_held);
-	while (vfs_test_unmount_held)
-		mtx_sleep(&vfs_test_unmount_held, &vfs_test_unmount_mtx, 0,
-		    "vfshold", 0);
-	mtx_unlock(&vfs_test_unmount_mtx);
+	vfs_test_unmount_park(&vfs_test_unmount_held, "vfshold");
 }
 
 static bool
 vfs_test_unmount_fail(struct mount *mp)
 {
 
-	if (!vfs_test_unmount_take(mp, VFS_TEST_UNMOUNT_FAIL,
-	    &vfs_test_unmount_fail_id))
+	if (!vfs_test_unmount_take(&mp->mnt_stat.f_fsid,
+	    VFS_TEST_UNMOUNT_FAIL, &vfs_test_unmount_fail_id))
 		return (false);
 	mtx_unlock(&vfs_test_unmount_mtx);
 	return (true);
+}
+
+/*
+ * The anchor drop hold.  The ID is read under ma_mtx, while ma_mp keeps the
+ * mount allocated (the record's own reference); ma_mtx is released before
+ * the test mutex is taken, so the hold adds no lock order.  A record whose
+ * mount is already gone is never held.
+ */
+static void
+vfs_test_unmount_drop_hold(struct mount_anchor *ma)
+{
+	fsid_t fsid;
+	bool have;
+
+	if ((atomic_load_int(&vfs_test_unmount_armed) &
+	    VFS_TEST_UNMOUNT_DROP) == 0 ||
+	    atomic_load_int(&vfs_test_unmount_drop_pid) != curproc->p_pid)
+		return;
+	mtx_lock(&ma->ma_mtx);
+	have = ma->ma_mp != NULL;
+	if (have)
+		fsid = ma->ma_mp->mnt_stat.f_fsid;
+	mtx_unlock(&ma->ma_mtx);
+	if (!have || !vfs_test_unmount_take(&fsid, VFS_TEST_UNMOUNT_DROP,
+	    &vfs_test_unmount_drop_id))
+		return;
+	vfs_test_unmount_park(&vfs_test_unmount_drop_held, "vfsdrop");
 }
 
 static SYSCTL_NODE(_debug, OID_AUTO, vfs, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
@@ -3486,8 +3546,17 @@ vfs_test_unmount_fsid_sysctl(SYSCTL_HANDLER_ARGS)
 	int error;
 
 	point = arg2;
-	id = point == VFS_TEST_UNMOUNT_HOLD ? &vfs_test_unmount_hold_id :
-	    &vfs_test_unmount_fail_id;
+	switch (point) {
+	case VFS_TEST_UNMOUNT_HOLD:
+		id = &vfs_test_unmount_hold_id;
+		break;
+	case VFS_TEST_UNMOUNT_FAIL:
+		id = &vfs_test_unmount_fail_id;
+		break;
+	default:
+		id = &vfs_test_unmount_drop_id;
+		break;
+	}
 	mtx_lock(&vfs_test_unmount_mtx);
 	fsid = *id;
 	mtx_unlock(&vfs_test_unmount_mtx);
@@ -3513,36 +3582,58 @@ SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_fail_fsid,
     VFS_TEST_UNMOUNT_FAIL, vfs_test_unmount_fsid_sysctl, "S,fsid",
     "Test kernel only: fail the next VFS_UNMOUNT of this file system ID "
     "with EBUSY (all zero: off)");
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_drop_hold_fsid,
+    CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
+    VFS_TEST_UNMOUNT_DROP, vfs_test_unmount_fsid_sysctl, "S,fsid",
+    "Test kernel only: hold the next anchor drop of this anonymous mount's "
+    "file system ID by the process debug.vfs.test_unmount_drop_hold_pid "
+    "names, at its entry (all zero: off)");
+SYSCTL_INT(_debug_vfs, OID_AUTO, test_unmount_drop_hold_pid,
+    CTLFLAG_RW | CTLFLAG_MPSAFE, &vfs_test_unmount_drop_pid, 0,
+    "Test kernel only: the one process whose anchor drop the drop hold "
+    "takes (0: none)");
 
+/* arg1: the held flag (vfs_test_unmount_held or _drop_held). */
 static int
 vfs_test_unmount_hold_wait_sysctl(SYSCTL_HANDLER_ARGS)
 {
+	bool *heldp;
 	int error, value;
 
+	heldp = arg1;
 	mtx_lock(&vfs_test_unmount_mtx);
-	value = vfs_test_unmount_held;
+	value = *heldp;
 	mtx_unlock(&vfs_test_unmount_mtx);
 	error = sysctl_handle_int(oidp, &value, 0, req);
 	if (error != 0 || req->newptr == NULL)
 		return (error);
 	mtx_lock(&vfs_test_unmount_mtx);
-	while (!vfs_test_unmount_held && error == 0)
-		error = mtx_sleep(&vfs_test_unmount_held,
-		    &vfs_test_unmount_mtx, PCATCH, "vfsholdw", 0);
+	while (!*heldp && error == 0)
+		error = mtx_sleep(heldp, &vfs_test_unmount_mtx, PCATCH,
+		    heldp == &vfs_test_unmount_drop_held ? "vfsdropw" :
+		    "vfsholdw", 0);
 	mtx_unlock(&vfs_test_unmount_mtx);
 	return (error);
 }
 SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_hold_wait,
-    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, &vfs_test_unmount_held, 0,
     vfs_test_unmount_hold_wait_sysctl, "I",
     "Test kernel only: reads 1 while an unmount is held; a write sleeps "
     "until one is");
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_drop_hold_wait,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, &vfs_test_unmount_drop_held,
+    0, vfs_test_unmount_hold_wait_sysctl, "I",
+    "Test kernel only: reads 1 while an anchor drop is held; a write sleeps "
+    "until one is");
 
+/* arg1: the held flag, as for the wait. */
 static int
 vfs_test_unmount_hold_release_sysctl(SYSCTL_HANDLER_ARGS)
 {
+	bool *heldp;
 	int error, value;
 
+	heldp = arg1;
 	value = 0;
 	error = sysctl_handle_int(oidp, &value, 0, req);
 	if (error != 0 || req->newptr == NULL)
@@ -3550,17 +3641,21 @@ vfs_test_unmount_hold_release_sysctl(SYSCTL_HANDLER_ARGS)
 	if (value != 1)
 		return (EINVAL);
 	mtx_lock(&vfs_test_unmount_mtx);
-	if (!vfs_test_unmount_held)
+	if (!*heldp)
 		error = ENOENT;
-	vfs_test_unmount_held = false;
-	wakeup(&vfs_test_unmount_held);
+	*heldp = false;
+	wakeup(heldp);
 	mtx_unlock(&vfs_test_unmount_mtx);
 	return (error);
 }
 SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_hold_release,
-    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, &vfs_test_unmount_held, 0,
     vfs_test_unmount_hold_release_sysctl, "I",
     "Test kernel only: write 1 to let the held unmount go on");
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_drop_hold_release,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, &vfs_test_unmount_drop_held,
+    0, vfs_test_unmount_hold_release_sysctl, "I",
+    "Test kernel only: write 1 to let the held anchor drop go on");
 #endif /* VFS_TEST_HOOKS */
 
 /*

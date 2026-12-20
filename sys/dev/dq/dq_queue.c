@@ -1311,6 +1311,8 @@ dq_event_rele(struct dq_event_k *ev)
 	dq_data_rele(ev->ev_reply);
 	if (ev->ev_caller_pr != NULL)
 		prison_free(ev->ev_caller_pr);
+	if (ev->ev_owner_pr != NULL)
+		prison_free(ev->ev_owner_pr);
 	if (ev->ev_object != NULL)
 		dq_object_rele(ev->ev_object);
 	/* The held exec of an EXEC_DECIDE (its process and vnodes). */
@@ -1524,6 +1526,7 @@ dq_event_alloc(struct dq_object *o, uint32_t op, const void *body,
 int
 dq_event_enqueue_locked(struct dq_queue *q, struct dq_event_k *ev)
 {
+	struct prison *opr;
 	uint32_t op;
 
 	DQ_LOCK_ASSERT(q);
@@ -1531,11 +1534,16 @@ dq_event_enqueue_locked(struct dq_queue *q, struct dq_event_k *ev)
 	 * The caller's jail as the owner's jail sees it, as ps(1) shows it
 	 * there (FreeBSD's convention, and dxe_jid's): its own id for the
 	 * owner's jail or one beneath it, 0 for any other.  q_owner_pr follows
-	 * the owner's jail_attach (dq_resolve.c).
+	 * the owner's jail_attach (dq_resolve.c).  A supervised EXEC_DECIDE,
+	 * whose body named the jail before the post, is named against the
+	 * owner jail its body used (ev_owner_pr), so an owner's jail_attach
+	 * between the two cannot leave dc_jid and dxe_jid relative to
+	 * different jails.
 	 */
+	opr = ev->ev_owner_pr != NULL ? ev->ev_owner_pr : q->q_owner_pr;
 	if (ev->ev_caller_pr != NULL)
-		ev->ev_hdr.de_caller.dc_jid = ev->ev_caller_pr == q->q_owner_pr ||
-		    prison_ischild(q->q_owner_pr, ev->ev_caller_pr) ?
+		ev->ev_hdr.de_caller.dc_jid = ev->ev_caller_pr == opr ||
+		    prison_ischild(opr, ev->ev_caller_pr) ?
 		    (uint32_t)ev->ev_caller_pr->pr_id : 0;
 	ev->ev_hdr.de_seq = ++q->q_seq;
 	if (q->q_count >= q->q_depth) {
@@ -2629,8 +2637,8 @@ dq_event_post_wait_q(struct dq_queue *q, uint32_t op, const void *body,
 int
 dq_event_post_wait_exec(struct dq_queue *q, const void *body, size_t bodylen,
     struct thread *td, sbintime_t deadline, struct dq_exec_hold *xh,
-    uint32_t cflags, struct dq_data **replyp, uint64_t *idp,
-    bool *deadlinep)
+    struct prison *opr, uint32_t cflags, struct dq_data **replyp,
+    uint64_t *idp, bool *deadlinep)
 {
 	struct dq_event_k *ev;
 	struct dq_post_answer pa;
@@ -2646,6 +2654,10 @@ dq_event_post_wait_exec(struct dq_queue *q, const void *body, size_t bodylen,
 	ev->ev_hdr.de_caller.dc_flags |= cflags;
 	dq_exec_hold_ref(xh);
 	ev->ev_xhold = xh;
+	if (opr != NULL) {
+		prison_hold(opr);
+		ev->ev_owner_pr = opr;
+	}
 	error = dq_event_post_wait_ev(q, NULL, ev, td, DQ_WAIT_CATCH,
 	    deadline, &pa);
 	*idp = ev->ev_hdr.de_id;

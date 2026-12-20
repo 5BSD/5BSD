@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 17, 2026
+.Dd December 19, 2026
 .Dt DQ 4
 .Os
 .Sh NAME
@@ -365,7 +365,10 @@ its jail id,
 .Va dc_jid ,
 is the id as
 .Xr ps 1
-shows it in the jail the queue's owner is in when the record is posted,
+shows it in the jail the queue's owner is in when the record is posted
+(for an attached or followed process's exec decision, when its record is
+built: see
+.Sx Exec decisions of attached processes ) ,
 which follows the owner's
 .Xr jail_attach 2
 after the open: the caller's jail's own id when that is the owner's jail
@@ -2261,6 +2264,10 @@ flag, and
 The bytes are shared with the waiter rather than copied (a reference to
 the event or to the reply buffer), so a data observer costs no copy under
 the queue lock.
+A record's header is the one the queue's reader gets, so its
+.Va dc_jid
+is named for the queue owner's jail, whatever jail the observer's holder
+is in.
 The descriptor answers
 .Xr read 2
 with the queue's batching rules,
@@ -7497,7 +7504,8 @@ Its global names, of the image, the named file, the working directory and
 the root, are their names under the queue owner's root: a file outside
 that root, or whose name cannot be found, has an empty name and
 .Dv DQ_EXEC_F_NAME_UNKNOWN .
-The jail's name is relative to the jail the owner is in now, which
+The jail's name is relative to the jail the owner is in when the record is
+built, which
 follows the owner's
 .Xr jail_attach 2
 after the open: the process's jail as the owner's jail sees it
@@ -7506,9 +7514,12 @@ or empty when the process is not in it or beneath it.
 .Va dxe_jid
 is the process's jail id, as
 .Xr ps 1
-shows it in the owner's jail, and 0 when the name is empty, as is the
+shows it in that jail, and 0 when the name is empty, as is the
 event header's
-.Va dc_jid .
+.Va dc_jid ,
+which this record names against the same jail even when the owner's
+.Xr jail_attach 2
+lands between the build and the post.
 .Dv DQ_EXEC_F_UNREADABLE
 is judged against the queue's credential.
 .Pp
@@ -8228,7 +8239,9 @@ between its activation reference and its queue lock),
 (an attached process's exec at its hold point, points 1 and 2, or after
 its decision's post returned and before the outcome is counted, point 3;
 an exec the guard decides, after its post ended without an answer and
-before the outcome is counted, point 4).
+before the outcome is counted, point 4;
+a supervised exec, attached or followed, after its decision's record was
+built and before it is posted, point 5).
 The gauge
 .Va debug.dq.owner_pwd_refs
 reads the references

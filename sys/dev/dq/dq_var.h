@@ -332,6 +332,13 @@ struct dq_event_k {
 						   names dc_jid relative to the
 						   queue owner's at the enqueue;
 						   NULL for the host (id 0) */
+	struct prison		*ev_owner_pr;	/* held: a supervised
+						   EXEC_DECIDE's owner jail, the
+						   one its body's jail name and
+						   dxe_jid were named against;
+						   the enqueue names dc_jid
+						   against it too.  NULL: the
+						   queue's q_owner_pr then */
 	size_t			 ev_size;
 	struct dq_event		 ev_hdr;	/* body follows */
 };
@@ -854,11 +861,14 @@ int	dq_event_post_wait_q(struct dq_queue *q, uint32_t op, const void *body,
  * ATTACHED, a launched one's FOLLOW.  *deadlinep is true when an EIO was
  * the deadline (unanswered, or a full queue at it), false when the queue
  * closed or died: the cause, not the clock read afterwards.
+ * opr, when not NULL, is the owner jail the body was named against
+ * (dq_exec_body); the event holds it and the enqueue names dc_jid
+ * against it, so the header and the body agree.
  */
 int	dq_event_post_wait_exec(struct dq_queue *q, const void *body,
 	    size_t bodylen, struct thread *td, sbintime_t deadline,
-	    struct dq_exec_hold *xh, uint32_t cflags, struct dq_data **replyp,
-	    uint64_t *idp, bool *deadlinep);
+	    struct dq_exec_hold *xh, struct prison *opr, uint32_t cflags,
+	    struct dq_data **replyp, uint64_t *idp, bool *deadlinep);
 /* Does p own a queue that has not died? */
 bool	dq_proc_owns_queue(struct proc *p);
 /* n slots of the queue were freed: wake that many waiters for one. */
@@ -1167,7 +1177,10 @@ bool	dq_faultinj_standing_refuse_writes(void);
  *                          supervised decision after its post returned,
  *                          before its outcome is classified (L5); point
  *                          4 in a guard decision whose post ended EIO,
- *                          before its outcome is classified;
+ *                          before its outcome is classified; point 5 in
+ *                          a supervised decision after its body was
+ *                          built (its jail named) and before its post
+ *                          (followups-r1 L1);
  *   DQ_FI_FOLLOW           supervision follows responsibility
  *   DQ_FI_DEST             a rename's or link's destination named by
  *                          dqres_dest_settle, before the redo (SR-W)
