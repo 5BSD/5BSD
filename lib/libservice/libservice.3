@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd December 19, 2026
+.Dd December 20, 2026
 .Dt LIBSERVICE 3
 .Os
 .Sh NAME
@@ -30,6 +30,8 @@ Service lifecycle library
 .Fn service_connect "struct service_context *context" "const char *name" "int *session_fd"
 .Ft int
 .Fn service_helper_open "struct service_context *context" "const char *name" "int *session_fd"
+.Ft int
+.Fn service_requester_supervised "const audit_token_t *token" "uint64_t *qgidp"
 .Ft int
 .Fn service_capability_open "struct service_context *context" "const char *name" "const char *type" "int *fd"
 .Ft int
@@ -508,6 +510,47 @@ which its launcher sets with
 before the process executes.
 Attribution is not authorization: it grants no service, process-management,
 signal, or tracing rights.
+.Ss Supervised requesters
+.Fn service_requester_supervised
+reports whether the process the audit token
+.Fa token
+names exactly
+.Pq its uniqueid and its exec generation, Xr audit_token 3
+is supervised by a
+.Xr dq 4
+queue: attached to one, or following one from its next exec
+.Pq Xr responsibility_set 2 .
+It returns 1 when it is, and stores the queue's id in
+.Fa *qgidp
+when
+.Fa qgidp
+is not
+.Dv NULL ;
+0 when it is not
+.Pq Fa *qgidp No is 0 ;
+and -1 with
+.Va errno
+set otherwise.
+A service takes the token from the request's kernel stamp
+.Pq Xr libchannel 3 Fn channel_message_audit_token .
+.Pp
+A service that runs code its requester names (a launcher) asks immediately
+before it launches, and either refuses or makes its launch follow the
+requester with
+.Xr responsibility_set 2 .
+The answer describes the moment of the call: a process may be attached after
+it.
+Callers treat -1 as supervised unless
+.Va errno
+is
+.Er ESRCH ,
+where the requester is gone or invisible and its request should not be acted
+on.
+The function opens no process descriptor and signals nothing.
+It is thread safe and keeps no state.
+It does not work in capability mode
+.Pq Er ECAPMODE ,
+so a service born in capability mode cannot use it.
 .Sh DESCRIPTOR OWNERSHIP
 .Bl -bullet
 .It
@@ -575,6 +618,7 @@ See
 for status and adaptation requirements.
 .Sh SEE ALSO
 .Xr kqueue 2 ,
+.Xr procctl 2 ,
 .Xr responsibility_set 2 ,
 .Xr audit_token 3 ,
 .Xr libchannel 3 ,
