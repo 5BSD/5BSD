@@ -6,8 +6,11 @@
 # A pattern is an fnmatch(3) pattern with FNM_PATHNAME; it hides the node
 # it matches and everything under it.  A hidden name is absent (ENOENT)
 # and never listed, but only when the session's credential could read it
-# on the host.  Computed classes, not listed here: other_homes (every home
-# directory in the password database but the caller's), other_jails (the
+# on the host.  A host_secrets pattern that matches the caller's home, or
+# a directory above it, is not applied to that caller.  Computed classes,
+# not listed here: other_homes (the home directory of every account whose
+# uid is at least pw.conf(5)'s minuid, default 1000, but the caller's;
+# never "/" or a directory above the caller's home), other_jails (the
 # path of every other jail) and the staging root and the .confine-sock
 # directories, which every credential is refused.  --expose lifts a class
 # for one subtree.
@@ -41,6 +44,8 @@ hidden {
 		"/var/crash",
 		"/etc/confine.ucl",
 		"/usr/local/etc/confine",
+		# root's home; not applied to a root session (its own home).
+		"/root",
 	];
 }
 

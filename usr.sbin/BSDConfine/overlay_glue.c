@@ -11,8 +11,11 @@
  *    (other_jails; mirror.c keeps the list), and ".confine-sock" at the
  *    root of a host file system (every session's link directories, R5-L1).
  *  - caller_secrets (patterns relative to the caller's home),
- *    host_secrets (absolute patterns) and other_homes (every home in the
- *    password database but the caller's) apply only to names the
+ *    host_secrets (absolute patterns; one that matches the caller's home
+ *    or a directory above it is not applied to that caller, so /root is
+ *    hidden from everyone but root) and other_homes (the home of every
+ *    account with a uid at or above pw.conf(5)'s minuid, but the
+ *    caller's) apply only to names the
  *    session's credential could open for read (TB3): hiding what the
  *    kernel already refuses changes nothing.  The kernel decides that, by
  *    the actor's faccessat(2) of the class's matched node (actor.c); a
@@ -284,7 +287,8 @@ cf_secret(const char *path, char *root, size_t len)
 		if (cf_pat_prefix(g.g_caller.l_v[i], path, root, len))
 			return (CF_CLS_CALLER);
 	for (i = 0; i < g.g_host.l_n; i++)
-		if (cf_pat_prefix(g.g_host.l_v[i], path, root, len))
+		if (cf_pat_prefix(g.g_host.l_v[i], path, root, len) &&
+		    (g.g_home[0] == '\0' || !cf_under(g.g_home, root)))
 			return (CF_CLS_HOST);
 	if (cf_homes_prefix(path, root, len))
 		return (CF_CLS_HOMES);
@@ -528,6 +532,44 @@ cf_glue_policy(void *arg __unused, const struct dq_event *ev __unused,
 }
 
 /*
+ * pw.conf(5)'s minuid: the lowest uid pw(8) gives a new login account.
+ * The file is read as pw(8) reads it (a keyword, then its value after
+ * blanks or "="; "#" starts a comment); without the file or the key,
+ * pw(8)'s own default, the start of its uid range.
+ */
+#define	CF_PW_CONF		"/etc/pw.conf"
+#define	CF_PW_MINUID_DEFAULT	1000	/* pw(8): the default "minuid" */
+static uid_t
+cf_pw_minuid(void)
+{
+	char *line, *k, *v, *end, *save;
+	size_t cap;
+	unsigned long n;
+	uid_t min;
+	FILE *fp;
+
+	min = CF_PW_MINUID_DEFAULT;
+	if ((fp = fopen(CF_PW_CONF, "re")) == NULL)
+		return (min);
+	line = NULL;
+	cap = 0;
+	while (getline(&line, &cap, fp) > 0) {
+		if ((k = strtok_r(line, " \t\r\n=", &save)) == NULL ||
+		    *k == '#' || strcmp(k, "minuid") != 0)
+			continue;
+		if ((v = strtok_r(NULL, " \t\r\n,=", &save)) == NULL)
+			continue;
+		errno = 0;
+		n = strtoul(v, &end, 0);
+		if (errno == 0 && *end == '\0' && n <= UID_MAX)
+			min = (uid_t)n;
+	}
+	free(line);
+	fclose(fp);
+	return (min);
+}
+
+/*
  * The session's classes, before any thread starts (the password database
  * is read here, never on a worker).
  */
@@ -536,6 +578,7 @@ cf_glue_init(const struct cf_glue_conf *gc, char *errbuf, size_t errlen)
 {
 	struct passwd *pw;
 	char buf[PATH_MAX], real[PATH_MAX];
+	uid_t minuid;
 	int i, error;
 
 	g.g_cred = gc->gc_cred;
@@ -586,12 +629,16 @@ cf_glue_init(const struct cf_glue_conf *gc, char *errbuf, size_t errlen)
 		error = cf_list_add(&g.g_expose, real);
 	}
 	/*
-	 * other_homes: every home but the caller's.  "/" and the caller's
-	 * home's ancestors are not homes to hide (a system account whose
-	 * home is "/" would hide the whole tree).
+	 * other_homes: the homes of login accounts (uid at or above pw.conf's
+	 * minuid) but the caller's; system accounts' homes (man's
+	 * /usr/share/man, unbound's) stay visible.  "/" and the caller's
+	 * home's ancestors are not homes to hide.
 	 */
+	minuid = cf_pw_minuid();
 	setpwent();
 	while (error == 0 && (pw = getpwent()) != NULL) {
+		if (pw->pw_uid < minuid)
+			continue;
 		if (pw->pw_dir[0] != '/' || realpath(pw->pw_dir, real) == NULL)
 			continue;	/* no such directory: nothing shown */
 		if (strcmp(real, "/") == 0 || (g.g_home[0] != '\0' &&

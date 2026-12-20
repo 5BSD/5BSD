@@ -1581,6 +1581,12 @@ hidden_readable_only_body()
 	chmod 700 /home/$CFV
 	atf_check -s exit:1 -e match:"Permission denied" \
 	    as_user $CFU confine -q -- cat /home/$CFV/f
+	# A system account's home (uid below pw.conf's minuid) stays visible:
+	# man's /usr/share/man.
+	atf_check -o inline:"ok\n" \
+	    as_user $CFU confine -q -- $HELPER stat /usr/share/man
+	# host_secrets' /root is not applied to root's own session.
+	atf_check -o inline:"ok\n" confine -q -- $HELPER stat /root
 	# other_jails: every credential (rev 3).
 	mkdir -p /var/tmp/cf2b_oj && chmod 700 /var/tmp/cf2b_oj
 	jail -c name=cf2b_oj path=/var/tmp/cf2b_oj persist || atf_fail "jail"

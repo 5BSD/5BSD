@@ -140,14 +140,23 @@ The classes of
 .Pq Cm caller_secrets , No relative to the caller's home , Cm host_secrets
 and
 .Cm other_homes ,
-every home directory in the password database but the caller's, other
-than
+the home directory of every account whose user ID is at least
+.Va minuid
+of
+.Xr pw.conf 5
+(1000 without it) but the caller's, never
 .Pa /
-and the caller's home's ancestors) hide a name only when the session's
+or a directory above the caller's home) hide a name only when the session's
 credential could read it on the host, which the actor asks the kernel:
 hiding what the kernel refuses anyway changes nothing.
 They apply to names a host file or directory has; a name the session
 made is its own.
+A
+.Cm host_secrets
+pattern matching the caller's home or a directory above it is not applied
+to that caller, so
+.Pa /root
+is hidden from every session but root's.
 A hidden directory hides everything under it, also after a session
 renames a directory above it: the host path of what a name shows is
 judged as well as the name.

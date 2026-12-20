@@ -74,6 +74,24 @@ pattern with
 .Dv FNM_PATHNAME
 and hides the name it matches and everything under it, when the session's
 credential could read it on the host.
+The computed class
+.Cm other_homes
+hides the home directory of every account whose user ID is at least
+.Va minuid
+in
+.Xr pw.conf 5
+(1000, the default of
+.Xr pw 8 ,
+without it), other than the caller's,
+.Pa / ,
+and the directories above the caller's home; system accounts' homes,
+such as
+.Pa /usr/share/man ,
+stay visible.
+A
+.Va host_secrets
+pattern that matches the caller's home or a directory above it is not
+applied to that caller.
 .It Va flagged
 An object whose key
 .Va system_credentials
