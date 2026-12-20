@@ -21,9 +21,11 @@ need_plane()
 {
 	local out
 
-	# The plane is on when this process has a discovery context.
-	$HELPER origin | grep -q '^present=1$' ||
-	    atf_skip "DEFERRED_PLANEON_TIER: no discovery context: confine reaches BSDConfine through SwitchBoard"
+	# The plane is on when this process has discovery: its own line
+	# connects (MAC_CAP_PROCESS_GET).  Since channel S4b that is usually
+	# the system route, which INFO does not report as present.
+	$HELPER origin | grep -q '^line=ok$' ||
+	    atf_skip "DEFERRED_PLANEON_TIER: no discovery line: confine reaches BSDConfine through SwitchBoard"
 	out=$(confine list 2>&1) ||
 	    atf_fail "confine list: $out; BSDConfine: $(grep BSDConfine /var/log/capability.log 2>/dev/null | tail -3 | tr '\n' ' ')"
 }
@@ -410,16 +412,22 @@ discovery_cleared_body()
 	local pid
 	need_plane
 	staging_up
+	# The control: this process, whose line connects (the system route
+	# since channel S4b, or a route installed for it), and whose lookup
+	# finds a route.
 	$HELPER origin > control.out
-	grep -q '^present=1$' control.out ||
-	    atf_skip "DEFERRED_PLANEON_TIER: no discovery context: $(cat control.out)"
-	if grep -q 'errno=2$' control.out; then
-		atf_fail "control: service_open has no route with the context: $(cat control.out | tr "\n" " ")"
+	grep -q '^line=ok$' control.out ||
+	    atf_fail "control: no discovery line: $(cat control.out | tr "\n" " ")"
+	if grep -q '^service_open=-1 errno=2$' control.out; then
+		atf_fail "control: service_open has no route: $(cat control.out | tr "\n" " ")"
 	fi
+	# The session: no route installed and no line (ENOENT), so its lookup
+	# finds no route either.
 	sh -c 'echo $$ > caller.pid; exec confine -q -- '"$HELPER"' origin' \
 	    > session.out || atf_fail "session: $(cat session.out | tr "\n" " ")"
 	pid=$(cat caller.pid)
-	atf_check -o match:"^present=0$" -o match:"^service_open=-1 errno=2$" \
+	atf_check -o match:"^present=0$" -o match:"^line errno=2$" \
+	    -o match:"^service_open=-1 errno=2$" \
 	    -o match:"^responsible_pid=$pid$" cat session.out
 }
 discovery_cleared_cleanup()

@@ -464,6 +464,18 @@ origin(void)
 		printf("present=%u\n", info.present);
 		printf("responsible_pid=%d\n", info.responsible_pid);
 	}
+	/*
+	 * The process's own line (MAC_CAP_PROCESS_GET): since channel S4b a
+	 * process in prison0 with no route installed uses the system route,
+	 * which INFO does not report as present, so the line, not present,
+	 * shows whether this process has discovery.
+	 */
+	fd = cap_process(MAC_CAP_PROCESS_GET, -1, 0, NULL);
+	if (fd >= 0) {
+		printf("line=ok\n");
+		close(fd);
+	} else
+		printf("line errno=%d\n", errno);
 	fflush(stdout);
 	fd = -1;
 	rv = service_open("system.Log", &fd);
