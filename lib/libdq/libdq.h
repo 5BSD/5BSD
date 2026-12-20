@@ -813,6 +813,10 @@ struct dq_overlay_layout {
 #define	DQ_OVERLAY_NF_CREATED	0x0001	/* made by the session */
 struct dq_overlay_name {
 	const char	*n_path;	/* the view path */
+	const char	*n_lpath;	/* the host path of the lower node the
+					   name shows or shadows (a redirected
+					   directory's origin, D1); NULL when
+					   no lower node has the name */
 	uint32_t	 n_layer;	/* DQ_OVERLAY_L_* */
 	uint32_t	 n_type;	/* S_IFMT, 0 when it does not exist */
 	uint32_t	 n_access;	/* DQ_OVERLAY_A_* */
@@ -831,7 +835,9 @@ struct dq_overlay_verdict {
  * Called once per name the walk reaches (n_access DQ_OVERLAY_A_WALK: only
  * HIDE counts there), once for the name the operation acts on, and once
  * per listed entry (ev the READDIR, rb NULL; HIDE counts).  It must not
- * call back into the overlay.
+ * call back into the overlay, except dq_overlay_notice().  A policy that
+ * hides host names judges n_lpath as well as n_path: after a directory
+ * redirect (D1) a lower node shows under a view path that is not its own.
  */
 typedef int dq_overlay_policy_fn(void *arg, const struct dq_event *ev,
 	    const struct dq_resolve_body *rb, const struct dq_overlay_name *n,
@@ -905,6 +911,8 @@ int	dq_overlay_actor_serve(int sock, int upperfd);
 #define	DQ_OVERLAY_C_NOTICE	6	/* c_notice, for the review */
 #define	DQ_OVERLAY_N_LINUX	1	/* "Linux binary refused" */
 #define	DQ_OVERLAY_N_UNREPRESENTABLE 2	/* metadata upper cannot hold */
+#define	DQ_OVERLAY_N_HIDDEN	3	/* the policy hid a name looked up */
+#define	DQ_OVERLAY_N_FLAGGED	4	/* the policy flagged a name read */
 struct dq_overlay_base {
 	dev_t		 b_dev;
 	ino_t		 b_ino;
@@ -972,6 +980,8 @@ int	dq_overlay_set_interpreters(struct dq_overlay *o,
 	    const char *const *paths);
 int	dq_overlay_set_crashhook(struct dq_overlay *o,
 	    void (*hook)(void *, int), void *arg);
+int	dq_overlay_notice(struct dq_overlay *o, uint32_t code,
+	    const char *path);
 int	dq_serve_overlay(struct dq_overlay *o, const struct dq_event *ev,
 	    const void *body, size_t bodylen);
 int	dq_overlay_changes(struct dq_overlay *o,

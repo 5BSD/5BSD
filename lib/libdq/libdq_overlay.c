@@ -524,12 +524,18 @@ ovl_verdict(struct ovl_ctx *c, const char *vpath, const struct ovl_node *n,
 	struct dq_overlay *o = c->c_o;
 	struct dq_overlay_name nm;
 	struct ovl_entry *e;
+	char lpath[PATH_MAX];
 
 	memset(v, 0, sizeof(*v));
 	if (o->o_policy == NULL)
 		return;
 	memset(&nm, 0, sizeof(nm));
 	nm.n_path = vpath;
+	if (n != NULL && n->n_exists && (n->n_lower || n->n_lname)) {
+		/* The lower node's own host path (D5; a D1 origin's). */
+		snprintf(lpath, sizeof(lpath), "/%s", n->n_lrel);
+		nm.n_lpath = lpath;
+	}
 	nm.n_type = n != NULL ? ovl_node_type(n) : 0;
 	nm.n_layer = n == NULL || !n->n_exists ? DQ_OVERLAY_L_NONE :
 	    n->n_upper ? DQ_OVERLAY_L_UPPER : DQ_OVERLAY_L_LOWER;
@@ -3593,6 +3599,28 @@ dq_overlay_root(struct dq_overlay *o, const char *cwd, int *rootfdp,
 	*rootfdp = fds[0];
 	if (cwdfdp != NULL)
 		*cwdfdp = fds[1];
+	return (0);
+}
+
+/*
+ * A notice for the review (what the policy hid or flagged), recorded in
+ * the index and reported by dq_overlay_changes() as DQ_OVERLAY_C_NOTICE.
+ * The policy callback may call it.
+ */
+int
+dq_overlay_notice(struct dq_overlay *o, uint32_t code, const char *path)
+{
+	int error;
+
+	if ((code != DQ_OVERLAY_N_HIDDEN && code != DQ_OVERLAY_N_FLAGGED) ||
+	    path == NULL || path[0] != '/') {
+		errno = EINVAL;
+		return (-1);
+	}
+	if ((error = ovl_rec_notice(o, code, path)) != 0) {
+		errno = error;
+		return (-1);
+	}
 	return (0);
 }
 

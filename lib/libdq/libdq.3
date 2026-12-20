@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 15, 2026
+.Dd December 20, 2026
 .Dt LIBDQ 3
 .Os
 .Sh NAME
@@ -109,6 +109,7 @@
 .Nm dq_overlay_mirror_forget ,
 .Nm dq_overlay_set_interpreters ,
 .Nm dq_overlay_set_crashhook ,
+.Nm dq_overlay_notice ,
 .Nm dq_serve_overlay ,
 .Nm dq_overlay_changes ,
 .Nm dq_overlay_destroy ,
@@ -464,6 +465,10 @@ DescriptorQueue controller library
 .Ft int
 .Fo dq_overlay_set_crashhook
 .Fa "struct dq_overlay *o" "void (*hook)(void *, int)" "void *arg"
+.Fc
+.Ft int
+.Fo dq_overlay_notice
+.Fa "struct dq_overlay *o" "uint32_t code" "const char *path"
 .Fc
 .Ft int
 .Fo dq_serve_overlay
@@ -2644,6 +2649,20 @@ or
 and for a connect
 .Va v_real
 answers REAL to an allowed socket.
+.Va n_lpath
+is the host path of the lower node the name shows or shadows, or
+.Dv NULL
+when none has the name.
+After a directory redirect a lower node shows under a view path that
+is not its own, so a policy that hides host names judges both paths.
+The callback must not call back into the overlay, except
+.Fn dq_overlay_notice ,
+which records a notice for the review
+.Pq Dv DQ_OVERLAY_N_HIDDEN : No a name the policy hid was looked up ; Dv DQ_OVERLAY_N_FLAGGED : No a name it flags was read
+in the index;
+.Fn dq_overlay_changes
+reports it as
+.Dv DQ_OVERLAY_C_NOTICE .
 The actor callback performs one
 .Vt struct dq_overlay_mut
 and returns its errno; without one every change is

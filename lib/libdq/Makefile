@@ -154,6 +154,7 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_overlay_mirror_forget.3 \
 		libdq.3 dq_overlay_set_interpreters.3 \
 		libdq.3 dq_overlay_set_crashhook.3 \
+		libdq.3 dq_overlay_notice.3 \
 		libdq.3 dq_serve_overlay.3 \
 		libdq.3 dq_overlay_changes.3 \
 		libdq.3 dq_overlay_destroy.3 \
