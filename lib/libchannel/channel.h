@@ -12,6 +12,7 @@
 
 #include <stddef.h>
 #include <sys/cap_authority.h>
+#include <bsm/audit.h>
 #include <stdint.h>
 
 struct channel;
@@ -271,6 +272,13 @@ const struct channel_process_identity *
 /* NULL unless the kernel stamped a currently valid issued authority. */
 const struct cap_authority_stamp *
 	channel_message_authority(const struct channel_message *);
+/*
+ * The sender's audit token as the kernel stamped it at the send
+ * (chan_stamp.cs_token): 0, or -1 with errno ENOENT for a message without a
+ * channel(4) stamp (a legacy mac_capability channel), EINVAL for NULL.
+ */
+int	channel_message_audit_token(const struct channel_message *,
+	    audit_token_t *);
 size_t	channel_message_fd_count(const struct channel_message *);
 int	channel_message_borrow_fd(const struct channel_message *, size_t);
 int	channel_message_take_fd(struct channel_message *, size_t);
