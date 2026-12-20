@@ -143,11 +143,19 @@ struct ovl_intent {
 					   parent, or of a filler's directory,
 					   cleared around the overlay's own
 					   entry there (M4); 0 if none */
+	bool		 i_filled;	/* RENAME_FILL: an OVL_R_FILL record
+					   names the fill copy */
+	uint64_t	 i_fdev;	/* its identity (i_ctmp: its name in */
+	uint64_t	 i_fino;	/* OVL_TMPDIR) */
 };
 #define	OVL_I_LOWER		0x0001	/* the source had a lower node */
 #define	OVL_I_LOWER2		0x0002	/* the target had a lower node */
 #define	OVL_I_MADECOPY		0x0004	/* redirect: step 1 made the copy */
 #define	OVL_I_DIR		0x0008	/* the source is a directory */
+#define	OVL_I_TRIAL		0x0010	/* RENAME_FILL: the kernel's verdict
+					   only, never filled (O-2: a rename
+					   across host mounts it allows is
+					   EXDEV) */
 
 /* Index record types (5.3.6); the values are the on-disk format. */
 #define	OVL_R_HEADER		1
@@ -160,8 +168,14 @@ struct ovl_intent {
 #define	OVL_R_DIR_REDIRECT	8
 #define	OVL_R_NOTICE		9
 #define	OVL_R_SEAL		10	/* reserved for CF3 */
+#define	OVL_R_FILL		11	/* a RENAME_FILL's copy, complete in
+					   the temporaries (5.3.4, M2) */
 
 #define	OVL_OP_REDIRECT		0x100	/* a MUT_INTENT's directory redirect */
+#define	OVL_OP_RENAME_FILL	0x101	/* a MUT_INTENT's rename of a lower
+					   non-directory: a placeholder is
+					   renamed for the kernel's verdict,
+					   then filled with the lower content */
 
 /* A served directory (every object the overlay mints is one). */
 struct ovl_obj {
@@ -192,10 +206,28 @@ struct ovl_waiter {
 	void		*w_ev;		/* a copy of the event: re-resolved */
 	size_t		 w_evlen;
 };
+/*
+ * A rename's fill (5.3.4, M2): the placeholder renamed to the target
+ * holds no content yet; a copy thread fills it from the lower source and
+ * answers the rename.  Meanwhile both names are pending (the view shows
+ * them as before the rename) and the job, in o_jobs under both names,
+ * holds every event on them (ovl_rfill_attach).
+ */
+struct ovl_fill {
+	struct ovl_intent f_in;		/* the RENAME_FILL intent, recorded;
+					   owns i_path, i_path2 */
+	char		 f_lrel[PATH_MAX];	/* the source's lower path */
+	struct stat	 f_lst;		/* its lstat at the verdict */
+	void		*f_ev;		/* the rename's event: answered by the
+					   fill, never resolved again */
+};
 struct ovl_job {
 	TAILQ_ENTRY(ovl_job) j_link;	/* the FIFO */
 	LIST_ENTRY(ovl_job) j_hlink;	/* running or queued, by path */
-	char		*j_path;	/* the view path copied up */
+	char		*j_path;	/* the view path copied up (a fill:
+					   the rename's target) */
+	char		*j_path2;	/* a fill: the rename's source */
+	struct ovl_fill	*j_fill;	/* a fill, or NULL: a copy-up */
 	STAILQ_HEAD(, ovl_waiter) j_waiters;	/* under o_copylock */
 };
 
@@ -265,6 +297,8 @@ struct dq_overlay {
 	pthread_t	*o_copythr;
 	int		 o_ncopythr;
 	bool		 o_copystop;
+	atomic_uint	 o_nfills;	/* fill jobs in o_jobs: events look
+					   for theirs only when non-zero */
 
 	/*
 	 * The requester's groups for the walk's search checks (H5): RESOLVE
@@ -317,6 +351,8 @@ int	ovl_rec_abort(struct dq_overlay *o, const struct ovl_intent *in)
 	    __hidden;
 int	ovl_rec_copyup_commit(struct dq_overlay *o,
 	    const struct ovl_intent *in, const struct stat *ust) __hidden;
+int	ovl_rec_fill(struct dq_overlay *o, const struct ovl_intent *in)
+	    __hidden;
 int	ovl_rec_notice(struct dq_overlay *o, uint32_t code, const char *path)
 	    __hidden;
 void	ovl_apply_commit(struct dq_overlay *o, const struct ovl_intent *in)
@@ -328,6 +364,16 @@ int	ovl_copy_start(struct dq_overlay *o) __hidden;
 void	ovl_copy_stop(struct dq_overlay *o) __hidden;
 int	ovl_copy_enqueue(struct dq_overlay *o, const char *vpath,
 	    const struct dq_event *ev) __hidden;
+int	ovl_rfill_enqueue(struct dq_overlay *o, struct ovl_fill *f) __hidden;
+int	ovl_rfill_attach(struct dq_overlay *o, const char *path,
+	    const char *path2, bool ancestors, const struct dq_event *ev)
+	    __hidden;
+void	ovl_rfill_run(struct dq_overlay *o, struct ovl_fill *f) __hidden;
+void	ovl_rfill_free(struct ovl_fill *f) __hidden;
+int	ovl_copy_make(struct dq_overlay *o, const char *lrel,
+	    const char *vpath, int tfd, char *tname, size_t tlen,
+	    struct stat *lstp, struct stat *tstp, struct ovl_base *b,
+	    int *lfdp, int *ufdp) __hidden;
 int	ovl_copyup_dir(struct dq_overlay *o, const char *vpath) __hidden;
 int	ovl_copyup_parents(struct dq_overlay *o, const char *vpath) __hidden;
 int	ovl_copyup_node(struct dq_overlay *o, const char *vpath,

@@ -322,6 +322,116 @@ ovl_tmp_remove(int tfd, const char *tname, bool dir)
 }
 
 /*
+ * The copy of the lower node lrel (lstat *lstp), complete in the
+ * temporary directory tfd under a new random name (tname): a regular
+ * file's content (copy_file_range(2), a clone on ZFS), its hash, synced;
+ * a symbolic link's target; a FIFO; a directory with no entries; then
+ * owner, mode, ACL and extended attributes, checked exact (its times and
+ * flags are set after it is placed).  *lstp is refreshed from the open
+ * lower node and *b is its base identity with the copy's hash; *tstp the
+ * copy's lstat.  The lower and upper descriptors (-1 for a link or a
+ * FIFO) are left open for the caller in *lfdp and *ufdp.  On an error the
+ * caller removes tname when it was made (tname[0] != '\0').  EIO with
+ * the "unrepresentable" notice when the metadata cannot be reproduced
+ * exactly (D10).
+ */
+int
+ovl_copy_make(struct dq_overlay *o, const char *lrel, const char *vpath,
+    int tfd, char *tname, size_t tlen, struct stat *lstp, struct stat *tstp,
+    struct ovl_base *b, int *lfdp, int *ufdp)
+{
+	struct stat lst;
+	char tgt[PATH_MAX], name[40];
+	off_t inoff, outoff;
+	ssize_t got;
+	int error, lfd, ufd;
+	bool dir, made;
+
+	lst = *lstp;
+	dir = S_ISDIR(lst.st_mode);
+	lfd = ufd = -1;
+	*lfdp = *ufdp = -1;
+	error = 0;
+	if (!S_ISLNK(lst.st_mode) && !S_ISFIFO(lst.st_mode)) {
+		lfd = openat(o->o_lowerfd, lrel[0] != '\0' ? lrel : ".",
+		    (dir ? O_RDONLY | O_DIRECTORY : O_RDONLY) | O_NOFOLLOW |
+		    O_CLOEXEC);
+		if (lfd < 0)
+			return (errno);
+		*lfdp = lfd;
+		if (fstat(lfd, &lst) != 0)
+			return (errno);
+	}
+	ovl_base_from_stat(b, &lst);
+	ovl_tmpname(name, sizeof(name));
+	if (strlcpy(tname, name, tlen) >= tlen)
+		return (ENAMETOOLONG);
+	if (dir)
+		error = mkdirat(tfd, tname, 0700) == 0 ? 0 : errno;
+	else if (S_ISLNK(lst.st_mode)) {
+		got = readlinkat(o->o_lowerfd, lrel, tgt, sizeof(tgt) - 1);
+		if (got < 0)
+			error = errno;
+		else {
+			tgt[got] = '\0';
+			error = symlinkat(tgt, tfd, tname) == 0 ? 0 : errno;
+		}
+	} else if (S_ISFIFO(lst.st_mode))
+		error = mkfifoat(tfd, tname, 0600) == 0 ? 0 : errno;
+	made = error == 0;
+	if (!dir && S_ISREG(lst.st_mode)) {
+		ufd = openat(tfd, tname, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW |
+		    O_CLOEXEC, 0600);
+		if (ufd < 0)
+			error = errno;
+		made = ufd >= 0;
+		*ufdp = ufd;
+		inoff = outoff = 0;
+		while (error == 0) {
+			got = copy_file_range(lfd, &inoff, ufd, &outoff,
+			    SSIZE_MAX, 0);
+			if (got < 0)
+				error = errno;
+			else if (got == 0)
+				break;
+		}
+		/* The hash of what the session holds: the copy. */
+		if (error == 0)
+			error = ovl_sha256_fd(ufd, b->b_sha256);
+		if (error == 0) {
+			b->b_hashed = 1;
+			if (fsync(ufd) != 0)
+				error = errno;
+		}
+	}
+	if (error != 0) {
+		if (!made)
+			tname[0] = '\0';	/* nothing to remove */
+		return (error);
+	}
+	if (dir) {
+		ufd = openat(tfd, tname, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
+		    O_CLOEXEC);
+		*ufdp = ufd;
+	}
+	error = ovl_copy_meta(lfd, &lst, ufd, tfd, tname);
+	if (error == 0 && fstatat(tfd, tname, tstp, AT_SYMLINK_NOFOLLOW) != 0)
+		error = errno;
+	if (error == 0) {
+		struct stat t = *tstp;
+
+		/* Exact before it is placed; its flags are set after. */
+		t.st_flags = lst.st_flags;
+		if (ovl_meta_equal(lfd, &lst, ufd, &t, false) != 0)
+			error = EIO;
+	}
+	if (error == EIO)
+		(void)ovl_rec_notice(o, DQ_OVERLAY_N_UNREPRESENTABLE, vpath);
+	*lstp = lst;
+	return (error);
+}
+
+/*
  * Copy one node up; its parent is in upper.  content: a regular file's
  * bytes (false only for directories, which have none).  0 when the node
  * is in upper afterwards (made here, or there already: a directory
@@ -347,10 +457,8 @@ ovl_copyup_node(struct dq_overlay *o, const char *vpath, bool content)
 	struct ovl_node n;
 	struct stat lst, pst, tst, ust;
 	struct timespec ts[2];
-	char tname[40], parent[PATH_MAX], tgt[PATH_MAX];
+	char tname[40], parent[PATH_MAX];
 	const char *name;
-	off_t inoff, outoff;
-	ssize_t got;
 	int dfd, error, lfd, tfd, ufd;
 	bool dir, haveintent, locked, placed;
 
@@ -369,91 +477,26 @@ ovl_copyup_node(struct dq_overlay *o, const char *vpath, bool content)
 	    S_ISBLK(lst.st_mode))
 		return (EPERM);		/* never copied (rev 1, 5.3.3) */
 	lfd = -1;
-	if (!S_ISLNK(lst.st_mode) && !S_ISFIFO(lst.st_mode)) {
-		lfd = openat(o->o_lowerfd, n.n_lrel[0] != '\0' ? n.n_lrel : ".",
-		    (dir ? O_RDONLY | O_DIRECTORY : O_RDONLY) | O_NOFOLLOW |
-		    O_CLOEXEC);
-		if (lfd < 0)
-			return (errno);
-		if (fstat(lfd, &lst) != 0) {
-			error = errno;
-			close(lfd);
-			return (error);
-		}
-	}
 	/* One name, not followed: no FD_RESOLVE_BENEATH (ovl_upper_dir). */
 	tfd = openat(o->o_upperfd, OVL_TMPDIR, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC);
-	if (tfd < 0) {
-		error = errno;
-		if (lfd >= 0)
-			close(lfd);
-		return (error);
-	}
+	if (tfd < 0)
+		return (errno);
 	memset(&in, 0, sizeof(in));
 	in.i_type = OVL_R_COPYUP_INTENT;
-	in.i_kind = lst.st_mode & S_IFMT;
 	in.i_path = __DECONST(char *, vpath);
 	in.i_ctmp = tname;
-	ovl_base_from_stat(&in.i_base, &lst);
 	haveintent = locked = placed = false;
 	dl = NULL;
 	dfd = -1;
+	tname[0] = '\0';
 
 	/* The node, complete, in the temporary directory. */
-	ovl_tmpname(tname, sizeof(tname));
-	if (dir)
-		error = mkdirat(tfd, tname, 0700) == 0 ? 0 : errno;
-	else if (S_ISLNK(lst.st_mode)) {
-		got = readlinkat(o->o_lowerfd, n.n_lrel, tgt, sizeof(tgt) - 1);
-		if (got < 0)
-			error = errno;
-		else {
-			tgt[got] = '\0';
-			error = symlinkat(tgt, tfd, tname) == 0 ? 0 : errno;
-		}
-	} else if (S_ISFIFO(lst.st_mode))
-		error = mkfifoat(tfd, tname, 0600) == 0 ? 0 : errno;
-	else {
-		ufd = openat(tfd, tname, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW |
-		    O_CLOEXEC, 0600);
-		if (ufd < 0)
-			error = errno;
-		inoff = outoff = 0;
-		while (error == 0) {
-			got = copy_file_range(lfd, &inoff, ufd, &outoff,
-			    SSIZE_MAX, 0);
-			if (got < 0)
-				error = errno;
-			else if (got == 0)
-				break;
-		}
-		/* The hash of what the session holds: the copy. */
-		if (error == 0)
-			error = ovl_sha256_fd(ufd, in.i_base.b_sha256);
-		if (error == 0) {
-			in.i_base.b_hashed = 1;
-			if (fsync(ufd) != 0)
-				error = errno;
-		}
-	}
-	if (error == 0 && dir)
-		ufd = openat(tfd, tname, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-		    O_CLOEXEC);
-	if (error == 0)
-		error = ovl_copy_meta(lfd, &lst, ufd, tfd, tname);
-	if (error == 0 && fstatat(tfd, tname, &tst, AT_SYMLINK_NOFOLLOW) != 0)
-		error = errno;
-	if (error == 0) {
-		/* Exact before it is placed; its flags are set after. */
-		tst.st_flags = lst.st_flags;
-		if (ovl_meta_equal(lfd, &lst, ufd, &tst, false) != 0)
-			error = EIO;
-	}
-	if (error == EIO)
-		(void)ovl_rec_notice(o, DQ_OVERLAY_N_UNREPRESENTABLE, vpath);
+	error = ovl_copy_make(o, n.n_lrel, vpath, tfd, tname, sizeof(tname),
+	    &lst, &tst, &in.i_base, &lfd, &ufd);
 	if (error != 0)
 		goto out;
+	in.i_kind = lst.st_mode & S_IFMT;
 	in.i_udev = (uint64_t)tst.st_dev;
 	in.i_uino = (uint64_t)tst.st_ino;
 
@@ -547,7 +590,7 @@ out:
 		ovl_dirlock_drop(o, dl);
 		pthread_rwlock_unlock(&o->o_renamelock);
 	}
-	if (!placed)
+	if (!placed && tname[0] != '\0')
 		ovl_tmp_remove(tfd, tname, dir);
 	if (haveintent && error != 0)
 		(void)ovl_rec_abort(o, &in);
@@ -644,16 +687,30 @@ ovl_copy_thread(void *arg)
 		pthread_mutex_unlock(&o->o_copylock);
 		ovl_crashpoint(o, DQ_OVERLAY_CP_COPY_JOB);
 
-		error = ovl_copyup_parents(o, j->j_path);
-		if (error == 0)
-			error = ovl_copyup_node(o, j->j_path, true);
+		if (j->j_fill != NULL) {
+			/*
+			 * A rename's fill answers the rename itself; the
+			 * events held on its names are resolved again.
+			 */
+			ovl_rfill_run(o, j->j_fill);
+			error = EAGAIN;
+		} else {
+			error = ovl_copyup_parents(o, j->j_path);
+			if (error == 0)
+				error = ovl_copyup_node(o, j->j_path, true);
+		}
 
 		/* No more waiters attach once the job leaves the map. */
 		pthread_mutex_lock(&o->o_copylock);
 		LIST_REMOVE(j, j_hlink);
+		if (j->j_fill != NULL)
+			atomic_fetch_sub(&o->o_nfills, 1);
 		pthread_mutex_unlock(&o->o_copylock);
 		ovl_waiters_run(o, j, error);
+		if (j->j_fill != NULL)
+			ovl_rfill_free(j->j_fill);
 		free(j->j_path);
+		free(j->j_path2);
 		free(j);
 		pthread_mutex_lock(&o->o_copylock);
 	}
@@ -688,7 +745,7 @@ ovl_copy_enqueue(struct dq_overlay *o, const char *vpath,
 		return (EIO);
 	}
 	LIST_FOREACH(j, &o->o_jobs, j_hlink)
-		if (strcmp(j->j_path, vpath) == 0)
+		if (j->j_fill == NULL && strcmp(j->j_path, vpath) == 0)
 			break;
 	if (j == NULL) {
 		if ((j = calloc(1, sizeof(*j))) == NULL ||
@@ -706,6 +763,95 @@ ovl_copy_enqueue(struct dq_overlay *o, const char *vpath,
 	}
 	STAILQ_INSERT_TAIL(&j->j_waiters, w, w_link);
 	pthread_mutex_unlock(&o->o_copylock);
+	return (0);
+}
+
+/*
+ * Queue a rename's fill (5.3.4, M2).  The job is in o_jobs, under both of
+ * the rename's names, before it can run, so every event on them from here
+ * on is held by ovl_rfill_attach() until the fill ends.  ENXIO when the
+ * pool is stopping: the caller undoes the rename.
+ */
+int
+ovl_rfill_enqueue(struct dq_overlay *o, struct ovl_fill *f)
+{
+	struct ovl_job *j;
+
+	if ((j = calloc(1, sizeof(*j))) == NULL ||
+	    (j->j_path = strdup(f->f_in.i_path2)) == NULL ||
+	    (j->j_path2 = strdup(f->f_in.i_path)) == NULL) {
+		if (j != NULL) {
+			free(j->j_path);
+			free(j);
+		}
+		return (ENOMEM);
+	}
+	j->j_fill = f;
+	STAILQ_INIT(&j->j_waiters);
+	pthread_mutex_lock(&o->o_copylock);
+	if (o->o_copystop) {
+		pthread_mutex_unlock(&o->o_copylock);
+		free(j->j_path);
+		free(j->j_path2);
+		free(j);
+		return (ENXIO);
+	}
+	LIST_INSERT_HEAD(&o->o_jobs, j, j_hlink);
+	atomic_fetch_add(&o->o_nfills, 1);
+	TAILQ_INSERT_TAIL(&o->o_jobq, j, j_link);
+	pthread_cond_signal(&o->o_copycv);
+	pthread_mutex_unlock(&o->o_copylock);
+	return (0);
+}
+
+/* A name the event acts on is a fill's, or (ancestors) is above one. */
+static bool
+ovl_rfill_hits(const struct ovl_job *j, const char *p, bool ancestors)
+{
+
+	if (p == NULL)
+		return (false);
+	if (strcmp(p, j->j_path) == 0 || strcmp(p, j->j_path2) == 0)
+		return (true);
+	return (ancestors && (ovl_path_under(j->j_path, p) ||
+	    ovl_path_under(j->j_path2, p)));
+}
+
+/*
+ * Hold ev on the fill whose names it acts on (path, path2; with ancestors,
+ * a directory above them, for a rename or rmdir that would move or remove
+ * them): 0 when held (resolved again when the fill ends), ENOENT when no
+ * fill is concerned.  No fill running costs one atomic load.
+ */
+int
+ovl_rfill_attach(struct dq_overlay *o, const char *path, const char *path2,
+    bool ancestors, const struct dq_event *ev)
+{
+	struct ovl_waiter *w;
+	struct ovl_job *j;
+
+	if (atomic_load(&o->o_nfills) == 0)
+		return (ENOENT);
+	if ((w = calloc(1, sizeof(*w))) == NULL ||
+	    (w->w_ev = malloc(ev->de_size)) == NULL) {
+		free(w);
+		return (ENOMEM);
+	}
+	memcpy(w->w_ev, ev, ev->de_size);
+	w->w_evlen = ev->de_size;
+	pthread_mutex_lock(&o->o_copylock);
+	LIST_FOREACH(j, &o->o_jobs, j_hlink)
+		if (j->j_fill != NULL && (ovl_rfill_hits(j, path, ancestors) ||
+		    ovl_rfill_hits(j, path2, ancestors)))
+			break;
+	if (j != NULL)
+		STAILQ_INSERT_TAIL(&j->j_waiters, w, w_link);
+	pthread_mutex_unlock(&o->o_copylock);
+	if (j == NULL) {
+		free(w->w_ev);
+		free(w);
+		return (ENOENT);
+	}
 	return (0);
 }
 

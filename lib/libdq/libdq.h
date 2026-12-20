@@ -963,6 +963,14 @@ struct dq_overlay_change {
 						   directory whose entry-refusing
 						   flags it cleared; not yet
 						   restored */
+#define	DQ_OVERLAY_CP_FILL_RENAMED	10	/* a lower file's rename: the
+						   actor renamed its placeholder
+						   to the target; no fill */
+#define	DQ_OVERLAY_CP_FILL_COPIED	11	/* the fill copy complete in the
+						   temporaries, recorded; not
+						   placed */
+#define	DQ_OVERLAY_CP_FILL_PLACED	12	/* the fill copy over the
+						   placeholder; no commit */
 
 struct dq_overlay *dq_overlay_create(int q, const struct dq_overlay_layout *l,
 	    uint32_t flags);

@@ -1633,8 +1633,27 @@ crash_run(struct fx *f, int point, cfn_t *fn)
 	    "the controller did not stop at point %d (status %#x)", point, st);
 }
 
+/*
+ * A staged file's rename (the source in upper: CF2b M2 renames a lower
+ * file by a placeholder and a fill instead, pinned by crash_fill_*).
+ */
+static void
+c_crash_rename_upper(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX], q[PATH_MAX];
+	int fd;
+
+	vp(f, p, sizeof(p), "c");
+	fd = open(p, O_WRONLY | O_APPEND);	/* copies "c" up */
+	REC(r, fd);
+	if (fd >= 0)
+		close(fd);
+	vp(f, q, sizeof(q), "c2");
+	REC(r, rename(p, q));
+}
+
 CASE_BEGIN(crash_after_actor_rename, "intent without commit: a controller "
-    "killed after the actor's rename; reconcile commits it")
+    "killed after the actor's rename of a staged file; reconcile commits it")
 {
 	struct fx f;
 	struct cres r;
@@ -1643,7 +1662,7 @@ CASE_BEGIN(crash_after_actor_rename, "intent without commit: a controller "
 
 	fx_env(&f, 256);
 	lw_file(&f, "c", 0644, 0, "c\n");
-	crash_run(&f, DQ_OVERLAY_CP_MUT_ACTED, c_crash_rename);
+	crash_run(&f, DQ_OVERLAY_CP_MUT_ACTED, c_crash_rename_upper);
 	fx_ctl(&f, 0, 0, 0);
 	ATF_REQUIRE_EQ(0, fx_run(&f, c_read, &r));	/* serves after it */
 	changes(&f, &l);
@@ -3985,6 +4004,225 @@ CASE_BEGIN(crash_copy_parent_flags, "review 2 M2: a controller killed after "
 	fx_env_done(&f);
 }
 
+/*
+ * CF2b, CF1 review 1 M2 and O-2 (design "CF2b implementation", the M2
+ * order): a lower file's rename gets the kernel's verdict on a placeholder
+ * before any copy; across host mounts that verdict comes before EXDEV.
+ */
+static void
+c_rename_m2(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX], q[PATH_MAX];
+
+	/* Another user's file in a sticky directory: refused. */
+	vp(f, p, sizeof(p), "t/theirs");
+	vp(f, q, sizeof(q), "t/moved");
+	REC(r, rename(p, q));
+	/* The caller's own file there: allowed, the content follows. */
+	vp(f, p, sizeof(p), "t/mine");
+	vp(f, q, sizeof(q), "t/mine2");
+	REC(r, rename(p, q));
+	REC(r, read_all(q, r->s[0], sizeof(r->s[0])));
+	REC(r, access(p, F_OK));
+}
+
+CASE_BEGIN(rename_refused_no_copy, "M2: a rename of a lower file the kernel "
+    "refuses (sticky) is EPERM with no copy of the file; an allowed one "
+    "reads in full after it")
+{
+	struct fx f;
+	struct cres r;
+	struct chlist l;
+	struct stat st;
+	char p[PATH_MAX];
+	uid_t uid;
+	gid_t gid;
+
+	user_tests(&uid, &gid);
+	fx_env(&f, 256);
+	lw_dir(&f, "t", 01777, 0);
+	lw_file(&f, "t/theirs", 0644, 0, "theirs\n");
+	lw_file(&f, "t/mine", 0644, uid, "mine\n");
+	fx_ctl(&f, 0, uid, gid);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_rename_m2, &r));
+	ATF_CHECK_EQ_MSG(EPERM, r.v[0], "refused rename: %s",
+	    strerror((int)r.v[0]));
+	vp(&f, p, sizeof(p), "t/theirs");
+	ATF_CHECK_MSG(up_stat(&f, p, &st) != 0,
+	    "the refused rename left a copy of the file in upper");
+	ATF_CHECK_EQ_MSG(0, r.v[1], "allowed rename: %s",
+	    strerror((int)r.v[1]));
+	ATF_CHECK_STREQ("mine\n", r.s[0]);
+	ATF_CHECK_EQ(ENOENT, r.v[3]);
+	/* One copy, the allowed rename's fill; none for the refused one. */
+	ATF_CHECK_EQ_MSG(1, atomic_load(&f.copyjobs), "copy jobs: %d",
+	    atomic_load(&f.copyjobs));
+	ATF_CHECK(up_tmp_empty(&f));
+	changes(&f, &l);
+	vp(&f, p, sizeof(p), "t/mine2");
+	ATF_CHECK_EQ(1, ch_count(&l, DQ_OVERLAY_C_CREATED, p));
+	vp(&f, p, sizeof(p), "t/mine");
+	ATF_CHECK_EQ(1, ch_count(&l, DQ_OVERLAY_C_DELETED, p));
+	vp(&f, p, sizeof(p), "t/theirs");
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_DELETED, p));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+static void
+c_xmount_verdict(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX], q[PATH_MAX];
+
+	/* Another user's file in a sticky directory, to another mount. */
+	vp(f, p, sizeof(p), "tm/t/theirs");
+	vp(f, q, sizeof(q), "theirs");
+	REC(r, rename(p, q));
+	/* The caller's own: the kernel allows it; across mounts, EXDEV. */
+	vp(f, p, sizeof(p), "tm/t/mine");
+	vp(f, q, sizeof(q), "mine");
+	REC(r, rename(p, q));
+	REC(r, read_all(p, r->s[0], sizeof(r->s[0])));
+	REC(r, access(q, F_OK));
+}
+
+CASE_BEGIN(rename_cross_mount_verdict, "O-2: across host mounts the "
+    "kernel's EPERM (sticky) comes before EXDEV, as the lookup gives it; an "
+    "allowed one is EXDEV and changes nothing")
+{
+	struct fx f;
+	struct cres r;
+	struct chlist l;
+	char p[PATH_MAX];
+	uid_t uid;
+	gid_t gid;
+
+	user_tests(&uid, &gid);
+	fx_env(&f, 256);
+	lw_path(&f, p, sizeof(p), "tm");
+	ATF_REQUIRE(mkdir(p, 0777) == 0);
+	{
+		char src[PATH_MAX];
+
+		snprintf(src, sizeof(src), "%s/tmsrc", f.S);
+		ATF_REQUIRE(mkdir(src, 0777) == 0);
+		ATF_REQUIRE(nmount_kv("nullfs", src, p, NULL) == 0);
+	}
+	lw_dir(&f, "tm/t", 01777, 0);
+	lw_file(&f, "tm/t/theirs", 0644, 0, "theirs\n");
+	lw_file(&f, "tm/t/mine", 0644, uid, "mine\n");
+	lw_path(&f, p, sizeof(p), "");
+	ATF_REQUIRE(chmod(p, 0777) == 0);
+	fx_ctl(&f, 0, uid, gid);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_xmount_verdict, &r));
+	ATF_CHECK_EQ_MSG(EPERM, r.v[0], "sticky across mounts: %s",
+	    strerror((int)r.v[0]));
+	ATF_CHECK_EQ_MSG(EXDEV, r.v[1], "allowed across mounts: %s",
+	    strerror((int)r.v[1]));
+	ATF_CHECK_STREQ("mine\n", r.s[0]);
+	ATF_CHECK_EQ(ENOENT, r.v[3]);
+	ATF_CHECK_EQ(0, atomic_load(&f.copyjobs));
+	ATF_CHECK(up_tmp_empty(&f));
+	changes(&f, &l);
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_CREATED, NULL));
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_DELETED, NULL));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+/* The fill's crash points: a lower file c renamed to c2. */
+static void
+c_fill_rename(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX], q[PATH_MAX];
+
+	vp(f, p, sizeof(p), "c");
+	vp(f, q, sizeof(q), "c2");
+	REC(r, rename(p, q));
+}
+
+static void
+c_fill_read(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+
+	vp(f, p, sizeof(p), "c");
+	REC(r, read_all(p, r->s[0], sizeof(r->s[0])));
+	vp(f, p, sizeof(p), "c2");
+	REC(r, read_all(p, r->s[1], sizeof(r->s[1])));
+}
+
+/* Killed before the fill commits: as before the rename (never answered). */
+static void
+fill_rolled_back(int point)
+{
+	struct fx f;
+	struct cres r;
+	struct chlist l;
+	struct stat st;
+	char p[PATH_MAX];
+
+	fx_env(&f, 256);
+	lw_file(&f, "c", 0644, 0, "c\n");
+	crash_run(&f, point, c_fill_rename);
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_fill_read, &r));
+	ATF_CHECK_EQ_MSG(0, r.v[0], "c after the crash: %s",
+	    strerror((int)r.v[0]));
+	ATF_CHECK_STREQ("c\n", r.s[0]);
+	ATF_CHECK_EQ_MSG(ENOENT, r.v[1], "c2 after the crash: %s",
+	    strerror((int)r.v[1]));
+	vp(&f, p, sizeof(p), "c2");
+	ATF_CHECK_MSG(up_stat(&f, p, &st) != 0, "the placeholder stayed");
+	ATF_CHECK(up_tmp_empty(&f));
+	changes(&f, &l);
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_CREATED, NULL));
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_DELETED, NULL));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+CASE_BEGIN(crash_fill_renamed, "M2: killed after the actor renamed the "
+    "placeholder, before the fill: reconcile removes it; c as before, no c2")
+{
+
+	fill_rolled_back(DQ_OVERLAY_CP_FILL_RENAMED);
+}
+
+CASE_BEGIN(crash_fill_copied, "M2: killed with the fill copy recorded in the "
+    "temporaries, not placed: rolled back, the temporaries purged")
+{
+
+	fill_rolled_back(DQ_OVERLAY_CP_FILL_COPIED);
+}
+
+CASE_BEGIN(crash_fill_placed, "M2: killed with the fill copy over the "
+    "placeholder, before the commit: reconcile commits the rename")
+{
+	struct fx f;
+	struct cres r;
+	struct chlist l;
+	char p[PATH_MAX];
+
+	fx_env(&f, 256);
+	lw_file(&f, "c", 0644, 0, "c\n");
+	crash_run(&f, DQ_OVERLAY_CP_FILL_PLACED, c_fill_rename);
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_fill_read, &r));
+	ATF_CHECK_EQ(ENOENT, r.v[0]);
+	ATF_CHECK_EQ_MSG(0, r.v[1], "c2 after the crash: %s",
+	    strerror((int)r.v[1]));
+	ATF_CHECK_STREQ("c\n", r.s[1]);
+	ATF_CHECK(up_tmp_empty(&f));
+	changes(&f, &l);
+	vp(&f, p, sizeof(p), "c2");
+	ATF_CHECK_EQ(1, ch_count(&l, DQ_OVERLAY_C_CREATED, p));
+	vp(&f, p, sizeof(p), "c");
+	ATF_CHECK_EQ(1, ch_count(&l, DQ_OVERLAY_C_DELETED, p));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -4037,5 +4275,10 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, write_in_immutable_dir);
 	ATF_TP_ADD_TC(tp, served_dir_close_race);
 	ATF_TP_ADD_TC(tp, crash_copy_parent_flags);
+	ATF_TP_ADD_TC(tp, rename_refused_no_copy);
+	ATF_TP_ADD_TC(tp, rename_cross_mount_verdict);
+	ATF_TP_ADD_TC(tp, crash_fill_renamed);
+	ATF_TP_ADD_TC(tp, crash_fill_copied);
+	ATF_TP_ADD_TC(tp, crash_fill_placed);
 	return (atf_no_error());
 }

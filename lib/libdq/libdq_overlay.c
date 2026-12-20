@@ -2273,6 +2273,358 @@ ovl_remove(struct ovl_ctx *c, const char *vpath)
  * metadata only, rev 3 D1), lower-only targets get placeholders, and the
  * actor's single renameat(2) or linkat(2) is the commit point (R5-M4).
  */
+static int ovl_upper_remove_id(struct dq_overlay *, const char *,
+    uint64_t, uint64_t);
+
+/*
+ * A lower non-directory renamed onto a name with no upper node
+ * (5.3.4, CF1 review 1 M2; design "CF2b implementation", the M2 order).
+ * The kernel's verdict comes first, on a placeholder, and the content
+ * only after it:
+ *
+ *  1. parents copied up (metadata); the rename lock (shared) and both
+ *     parents' locks;
+ *  2. a placeholder of the source (its type, owner, mode, flags; empty),
+ *     and of a lower-only target, in the temporaries; the intent
+ *     MUT_INTENT{RENAME_FILL} records both and the source's base;
+ *  3. both names pending (the view shows them as before), the
+ *     placeholders placed; the actor's renameat(2) of the source
+ *     placeholder onto the target is the verdict.  Refused: the
+ *     placeholders go, MUT_ABORT, the kernel's errno; nothing was copied;
+ *  4. allowed: the locks are dropped and a fill job, in the pool's job map
+ *     under both names, holds every event on them; a copy thread fills
+ *     the target from the lower source (ovl_rfill_run), records
+ *     OVL_R_FILL, renames the copy over the placeholder, commits as a
+ *     rename and answers the rename.
+ *
+ * With trial (O-2, a rename across host mounts), step 4 instead removes
+ * the renamed placeholder, aborts, and answers EXDEV: the kernel's own
+ * refusal (the sticky rule, flags, permissions) comes before EXDEV, as
+ * FreeBSD's lookup gives it.  Only a target with no upper node takes this
+ * path, so undoing the rename (a crash before the fill commits, a failed
+ * fill, a trial) is removing the placeholder; a target with an upper node
+ * keeps the copy-first order (the rename replaces it).
+ */
+static int
+ovl_rename_lower(struct ovl_ctx *c, const char *src, const char *dst,
+    bool trial) __no_lock_analysis
+{
+	struct dq_overlay *o = c->c_o;
+	const struct dq_resolve_body *rb = c->c_rb;
+	struct dq_overlay_mut m;
+	struct ovl_dirlocks ls;
+	struct ovl_node sn, dn;
+	struct ovl_ph ps, pt;
+	struct ovl_fill *f;
+	char spv[PATH_MAX], dpv[PATH_MAX];
+	int dfd, dfd2, error;
+	bool haveintent, pending, renamed;
+
+	ovl_parent(src, spv, sizeof(spv));
+	ovl_parent(dst, dpv, sizeof(dpv));
+	error = ovl_copyup_parents(o, src);
+	if (error == 0)
+		error = ovl_copyup_parents(o, dst);
+	if (error != 0)
+		return (ovl_copyup_errno(c, error));
+	if ((f = calloc(1, sizeof(*f))) == NULL)
+		return (ovl_errno(c, ENOMEM));
+	pthread_rwlock_rdlock(&o->o_renamelock);
+	error = ovl_dirlocks_take(o, &ls, spv, dpv, NULL);
+	memset(&ps, 0, sizeof(ps));
+	memset(&pt, 0, sizeof(pt));
+	ps.ph_tfd = pt.ph_tfd = -1;
+	dfd = dfd2 = -1;
+	haveintent = pending = renamed = false;
+	/* Again under the locks: the state the actor will act on. */
+	if (error == 0 && (error = ovl_node_get(o, src, &sn)) == 0 &&
+	    !sn.n_exists)
+		error = ENOENT;
+	if (error == 0)
+		error = ovl_node_get(o, dst, &dn);
+	if (error == 0 && (sn.n_upper || ovl_node_type(&sn) == S_IFDIR ||
+	    (dn.n_exists && dn.n_upper)))
+		error = EAGAIN;		/* raced: resolve again */
+	if (error == 0)
+		error = ovl_upper_dirfd(o, src, &dfd);
+	if (error == 0)
+		error = ovl_upper_dirfd(o, dst, &dfd2);
+	if (error == 0)
+		error = ovl_ph_make(o, &ps, src, &sn);
+	if (error == 0 && dn.n_exists)
+		error = ovl_ph_make(o, &pt, dst, &dn);
+	if (error == 0) {
+		f->f_in.i_type = OVL_R_MUT_INTENT;
+		f->f_in.i_op = OVL_OP_RENAME_FILL;
+		f->f_in.i_flags = OVL_I_LOWER | (dn.n_exists ? OVL_I_LOWER2 :
+		    0) | (trial ? OVL_I_TRIAL : 0);
+		f->f_in.i_path = strdup(src);
+		f->f_in.i_path2 = strdup(dst);
+		if (f->f_in.i_path == NULL || f->f_in.i_path2 == NULL)
+			error = ENOMEM;
+		ovl_base_from_stat(&f->f_in.i_base, &sn.n_lst);
+		if (dn.n_exists)
+			ovl_base_from_stat(&f->f_in.i_base2, &dn.n_lst);
+		f->f_in.i_udev = (uint64_t)ps.ph_st.st_dev;
+		f->f_in.i_uino = (uint64_t)ps.ph_st.st_ino;
+		f->f_in.i_ph[0] = ps.ph_path;
+		f->f_in.i_phtmp[0] = ps.ph_tname;
+		f->f_in.i_phkind[0] = ps.ph_st.st_mode & S_IFMT;
+		f->f_in.i_phdev[0] = (uint64_t)ps.ph_st.st_dev;
+		f->f_in.i_phino[0] = (uint64_t)ps.ph_st.st_ino;
+		if (dn.n_exists) {
+			f->f_in.i_ph[1] = pt.ph_path;
+			f->f_in.i_phtmp[1] = pt.ph_tname;
+			f->f_in.i_phkind[1] = pt.ph_st.st_mode & S_IFMT;
+			f->f_in.i_phdev[1] = (uint64_t)pt.ph_st.st_dev;
+			f->f_in.i_phino[1] = (uint64_t)pt.ph_st.st_ino;
+		}
+	}
+	if (error == 0) {
+		error = ovl_rec_intent(o, &f->f_in);
+		haveintent = error == 0;
+	}
+	/* The placeholders' names stay the ph buffers'; f owns its paths. */
+	f->f_in.i_ph[0] = f->f_in.i_ph[1] = NULL;
+	f->f_in.i_phtmp[0] = f->f_in.i_phtmp[1] = NULL;
+	if (error == 0)
+		ovl_crashpoint(o, DQ_OVERLAY_CP_MUT_INTENT);
+	if (error == 0) {
+		ovl_pending(o, src, true);
+		ovl_pending(o, dst, true);
+		pending = true;
+		error = ovl_ph_place(o, &ps, dfd, ovl_base(src), &sn);
+	}
+	if (error == 0 && dn.n_exists)
+		error = ovl_ph_place(o, &pt, dfd2, ovl_base(dst), &dn);
+	if (error == 0)
+		ovl_crashpoint(o, DQ_OVERLAY_CP_MUT_PLACED);
+	if (error == 0) {
+		memset(&m, 0, sizeof(m));
+		m.m_op = DQ_ROP_RENAME;
+		m.m_flags = rb->drs_mode;
+		m.m_dfd = dfd;
+		m.m_dfd2 = dfd2;
+		m.m_dpath = ovl_urel(spv);
+		m.m_dpath2 = ovl_urel(dpv);
+		m.m_fd = -1;
+		m.m_name = ovl_base(src);
+		m.m_name2 = ovl_base(dst);
+		m.m_placeholders[0].p_type = ps.ph_st.st_mode & S_IFMT;
+		m.m_placeholders[0].p_dev = ps.ph_st.st_dev;
+		m.m_placeholders[0].p_ino = ps.ph_st.st_ino;
+		if (dn.n_exists) {
+			m.m_placeholders[1].p_type = pt.ph_st.st_mode & S_IFMT;
+			m.m_placeholders[1].p_dev = pt.ph_st.st_dev;
+			m.m_placeholders[1].p_ino = pt.ph_st.st_ino;
+		}
+		error = ovl_act(o, &m);
+		renamed = error == 0;
+		if (renamed && (fsync(dfd) != 0 || fsync(dfd2) != 0))
+			error = errno;
+	}
+	if (renamed)
+		ovl_crashpoint(o, DQ_OVERLAY_CP_FILL_RENAMED);
+	if (error == 0 && trial)
+		error = EXDEV;		/* O-2: allowed, but across mounts */
+	if (error == 0) {
+		/* Step 4: the fill job holds the names from here on. */
+		strlcpy(f->f_lrel, sn.n_lrel, sizeof(f->f_lrel));
+		f->f_lst = sn.n_lst;
+		if ((f->f_ev = malloc(c->c_ev->de_size)) == NULL)
+			error = ENOMEM;
+		else
+			memcpy(f->f_ev, c->c_ev, c->c_ev->de_size);
+	}
+	if (error == 0 && (error = ovl_rfill_enqueue(o, f)) == 0) {
+		ovl_ph_close(&ps);
+		ovl_ph_close(&pt);
+		close(dfd);
+		close(dfd2);
+		ovl_dirlocks_drop(o, &ls);
+		pthread_rwlock_unlock(&o->o_renamelock);
+		return (0);
+	}
+	/* Refused, failed, or a trial: as before the rename. */
+	if (renamed)
+		(void)ovl_upper_remove_id(o, dst, (uint64_t)ps.ph_st.st_dev,
+		    (uint64_t)ps.ph_st.st_ino);
+	ovl_ph_undo(o, &ps);
+	ovl_ph_undo(o, &pt);
+	if (haveintent)
+		(void)ovl_rec_abort(o, &f->f_in);
+	if (pending) {
+		ovl_pending(o, src, false);
+		ovl_pending(o, dst, false);
+	}
+	ovl_ph_close(&ps);
+	ovl_ph_close(&pt);
+	if (dfd >= 0)
+		close(dfd);
+	if (dfd2 >= 0)
+		close(dfd2);
+	ovl_dirlocks_drop(o, &ls);
+	pthread_rwlock_unlock(&o->o_renamelock);
+	ovl_rfill_free(f);
+	if (error == EAGAIN)
+		return (ovl_resolve_event(o, c->c_ev));
+	return (ovl_errno(c, error));
+}
+
+void
+ovl_rfill_free(struct ovl_fill *f)
+{
+
+	if (f == NULL)
+		return;
+	free(f->f_in.i_path);
+	free(f->f_in.i_path2);
+	free(f->f_in.i_ctmp);
+	free(f->f_ev);
+	free(f);
+}
+
+/* A node of this identity at vpath in upper goes, flags first. */
+static int
+ovl_upper_remove_id(struct dq_overlay *o, const char *vpath, uint64_t dev,
+    uint64_t ino)
+{
+	struct stat st;
+	const char *rel = ovl_urel(vpath);
+
+	if (fstatat(o->o_upperfd, rel, &st, AT_SYMLINK_NOFOLLOW |
+	    AT_RESOLVE_BENEATH) != 0)
+		return (errno);
+	if ((uint64_t)st.st_dev != dev || (uint64_t)st.st_ino != ino)
+		return (ESTALE);
+	(void)chflagsat(o->o_upperfd, rel, 0, AT_SYMLINK_NOFOLLOW |
+	    AT_RESOLVE_BENEATH);
+	return (unlinkat(o->o_upperfd, rel, (S_ISDIR(st.st_mode) ?
+	    AT_REMOVEDIR : 0) | AT_RESOLVE_BENEATH) == 0 ? 0 : errno);
+}
+
+/*
+ * The fill (step 4 of ovl_rename_lower), on a copy thread: the lower
+ * source copied complete into the temporaries and recorded (OVL_R_FILL),
+ * then, under the rename lock and the target parent's lock, renamed over
+ * the placeholder, its times and flags set, the rename committed and
+ * answered.  On a failure the placeholder (or a placed copy) at the
+ * target goes, the rename is aborted, and the copy's errno answered
+ * through rename(2)'s set: the view is as before the rename.
+ */
+void
+ovl_rfill_run(struct dq_overlay *o, struct ovl_fill *f) __no_lock_analysis
+{
+	struct ovl_intent *in = &f->f_in;
+	const struct dq_event *ev = f->f_ev;
+	const struct dq_resolve_body *rb;
+	struct ovl_dirlock *dl;
+	struct ovl_base b;
+	struct stat lst, tst, ust;
+	struct timespec ts[2];
+	char tname[40], spv[PATH_MAX], dpv[PATH_MAX];
+	const char *name;
+	int dfd, error, lfd, tfd, ufd;
+	bool placed;
+
+	ovl_parent(in->i_path, spv, sizeof(spv));
+	ovl_parent(in->i_path2, dpv, sizeof(dpv));
+	name = ovl_base(in->i_path2);
+	lst = f->f_lst;
+	lfd = ufd = dfd = -1;
+	placed = false;
+	tname[0] = '\0';
+	tfd = openat(o->o_upperfd, OVL_TMPDIR, O_RDONLY | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC);
+	error = tfd < 0 ? errno : 0;
+	if (error == 0)
+		error = ovl_copy_make(o, f->f_lrel, in->i_path2, tfd, tname,
+		    sizeof(tname), &lst, &tst, &b, &lfd, &ufd);
+	if (error == 0) {
+		/* The base is the source's as the copy found it. */
+		in->i_base = b;
+		in->i_fdev = (uint64_t)tst.st_dev;
+		in->i_fino = (uint64_t)tst.st_ino;
+		if ((in->i_ctmp = strdup(tname)) == NULL)
+			error = ENOMEM;
+	}
+	if (error == 0)
+		error = ovl_rec_fill(o, in);
+	if (error == 0) {
+		in->i_filled = true;
+		ovl_crashpoint(o, DQ_OVERLAY_CP_FILL_COPIED);
+	}
+	pthread_rwlock_rdlock(&o->o_renamelock);
+	dl = ovl_dirlock_take(o, dpv);
+	if (error == 0 && dl == NULL)
+		error = ENOMEM;
+	if (error == 0)
+		error = ovl_upper_dir(o, dpv, &dfd);
+	/* Over the placeholder the actor renamed there (its flags off). */
+	if (error == 0 && (fstatat(dfd, name, &ust, AT_SYMLINK_NOFOLLOW) !=
+	    0 || (uint64_t)ust.st_dev != in->i_phdev[0] ||
+	    (uint64_t)ust.st_ino != in->i_phino[0]))
+		error = EIO;
+	if (error == 0 && ust.st_flags != 0 &&
+	    chflagsat(dfd, name, 0, AT_SYMLINK_NOFOLLOW) != 0)
+		error = errno;
+	if (error == 0 && renameat(tfd, tname, dfd, name) != 0)
+		error = errno;
+	placed = error == 0;
+	if (placed) {
+		ovl_crashpoint(o, DQ_OVERLAY_CP_FILL_PLACED);
+		ts[0] = lst.st_atim;
+		ts[1] = lst.st_mtim;
+		if (utimensat(dfd, name, ts, AT_SYMLINK_NOFOLLOW) != 0 ||
+		    (lst.st_flags != 0 && chflagsat(dfd, name, lst.st_flags,
+		    AT_SYMLINK_NOFOLLOW) != 0)) {
+			error = EIO;
+			(void)ovl_rec_notice(o, DQ_OVERLAY_N_UNREPRESENTABLE,
+			    in->i_path2);
+		}
+		if (error == 0 && fsync(dfd) != 0)
+			error = errno;
+	}
+	if (error == 0)
+		error = ovl_rec_mut_commit(o, in);
+	if (error == 0) {
+		pthread_rwlock_wrlock(&o->o_idxlock);
+		ovl_apply_commit(o, in);
+		pthread_rwlock_unlock(&o->o_idxlock);
+	} else {
+		/* As before the rename: the target's node of ours goes. */
+		if (placed)
+			(void)ovl_upper_remove_id(o, in->i_path2, in->i_fdev,
+			    in->i_fino);
+		else
+			(void)ovl_upper_remove_id(o, in->i_path2,
+			    in->i_phdev[0], in->i_phino[0]);
+		(void)ovl_rec_abort(o, in);
+	}
+	ovl_pending(o, in->i_path, false);
+	ovl_pending(o, in->i_path2, false);
+	if (dl != NULL)
+		ovl_dirlock_drop(o, dl);
+	pthread_rwlock_unlock(&o->o_renamelock);
+	if (!placed && tname[0] != '\0')
+		(void)unlinkat(tfd, tname, 0);
+	if (dfd >= 0)
+		close(dfd);
+	if (ufd >= 0)
+		close(ufd);
+	if (lfd >= 0)
+		close(lfd);
+	if (tfd >= 0)
+		close(tfd);
+	/* The rename's own answer; ESRCH (the requester left) is normal. */
+	if (error == 0) {
+		ovl_notes(o, DQ_ROP_RENAME, spv, dpv, false);
+		(void)dq_reply_resolve_ok(o->o_q, ev->de_id);
+	} else if (dq_event_resolve(ev, &rb, NULL, NULL, NULL, NULL) == 0)
+		(void)dq_reply_resolve_errno(o->o_q, ev->de_id,
+		    dq_resolve_errno_allowed_ev(rb, error) ? error : EIO);
+}
+
 static int
 ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
     __no_lock_analysis
@@ -2287,7 +2639,7 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 	struct stat ust;
 	char spv[PATH_MAX], dpv[PATH_MAX], origin[PATH_MAX];
 	int dfd, dfd2, error;
-	bool link_, sdir, redirect, excl, haveintent, madecopy, pending;
+	bool link_, sdir, redirect, excl, haveintent, madecopy, pending, m2;
 
 	link_ = rb->drs_op == DQ_ROP_LINK;
 	if ((o->o_flags & DQ_OVERLAY_F_READONLY) != 0)
@@ -2315,10 +2667,21 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 		/* The same file: rename(2) does nothing; link(2) EEXIST. */
 		return (link_ ? ovl_errno(c, EEXIST) :
 		    dq_reply_resolve_ok(o->o_q, c->c_ev->de_id));
-	/* Across real mounts (D2): as on the real tree. */
+	/*
+	 * A lower non-directory onto a name with no upper node: the kernel's
+	 * verdict on a placeholder first, the content after (M2); across
+	 * real mounts (D2) that verdict, then EXDEV (O-2).  Sockets and
+	 * devices are never copied (EPERM, as before).
+	 */
+	m2 = !link_ && !sdir && !sn.n_upper && !(dn.n_exists && dn.n_upper) &&
+	    !S_ISSOCK(sn.n_lst.st_mode) && !S_ISCHR(sn.n_lst.st_mode) &&
+	    !S_ISBLK(sn.n_lst.st_mode);
 	if (sn.n_hostdev != dpn.n_hostdev)
-		return (ovl_errno(c, EXDEV));
+		return (m2 ? ovl_rename_lower(c, src, dst, true) :
+		    ovl_errno(c, EXDEV));
 	redirect = !link_ && sdir && sn.n_ldir;
+	if (m2)
+		return (ovl_rename_lower(c, src, dst, false));
 	if (!sdir && !sn.n_upper)
 		/* A file in full first, on a copy thread; then again. */
 		return (ovl_copy_then(c, src, &sn, 0));
@@ -2771,6 +3134,19 @@ ovl_answer(struct ovl_ctx *c, const char *path, struct dq_walk_res *res,
 	if (res->tr_boundary)
 		return (ovl_answer_boundary(c, res));
 	vpath = res->tr_name;
+	/*
+	 * A rename being filled (5.3.4, M2): an event on either of its names,
+	 * or a rename or rmdir of a directory above them, waits for the fill
+	 * job and is resolved again after it (as a copy-up's waiters are);
+	 * no worker waits.
+	 */
+	error = ovl_rfill_attach(o, vpath, res2 != NULL && !res2->tr_boundary ?
+	    res2->tr_name : NULL, rb->drs_op == DQ_ROP_RENAME ||
+	    rb->drs_op == DQ_ROP_RMDIR, c->c_ev);
+	if (error == 0)
+		return (0);
+	if (error != ENOENT)
+		return (ovl_errno(c, error));
 	if (res->tr_exists) {
 		error = ovl_node_get(o, vpath, &n);
 		if (error != 0)
