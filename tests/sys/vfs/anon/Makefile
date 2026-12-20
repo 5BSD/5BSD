@@ -15,7 +15,8 @@ ATF_TESTS_SH+=	anon_dtrace_test
 LIBADD.mount_anon_test+=	jail
 # mount_anon(2) with nullfs (AM2).
 ATF_TESTS_C+=	mount_anon_nullfs_test
-# The last anchor's release beside a competing unmount, and orphans (r1).
+# The last anchor's release beside a competing unmount, and orphans (r1);
+# claims that wait for a last-anchor teardown (mapped-state G0).
 # The races need the unmount hold of the test kernel (GENERIC-TEST,
 # options VFS_TEST_HOOKS); elsewhere they skip DEFERRED_TEST_KERNEL_TIER.
 ATF_TESTS_C+=	anon_release_test

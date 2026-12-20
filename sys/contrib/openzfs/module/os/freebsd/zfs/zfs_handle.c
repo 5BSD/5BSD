@@ -109,6 +109,12 @@ SDT_PROBE_DEFINE2(trustedzfs, , , anon__release,
 /* The last anchor's unmount failed (errno): the mount stays, adoptable. */
 SDT_PROBE_DEFINE2(trustedzfs, , , anon__unmount__failed,
     "uint64_t", "int");
+/*
+ * A ZFD_MOUNT_F_WAIT claim's wait for a last-anchor teardown ended (ds
+ * guid, 0 when an entry was unlisted, else the sleep's EINTR/ERESTART).
+ */
+SDT_PROBE_DEFINE2(trustedzfs, , , anon__mount__wait,
+    "uint64_t", "int");
 
 /* invalidate reasons */
 #define	ZH_INVAL_GUID_MISS	1
@@ -153,6 +159,16 @@ typedef struct zfshandle_send_state {
  * unmount by fsid) waits for an anchor holder.  The registry entry holds a
  * reference on the record, never on the mount.  Lock order:
  * zfshandle_anon_mtx, then the record's ma_mtx, then the mount interlock.
+ *
+ * A claim with ZFD_MOUNT_F_WAIT that finds the dataset's entry in its last
+ * anchor's teardown sleeps on the list head, which outlives every entry,
+ * until an entry is unlisted (zfshandle_anon_unlist() advances
+ * zfshandle_anon_gen and wakes the head), then runs the whole verb again.
+ * Every unlisting wakes, not only the release's: an entry whose mount
+ * another route unmounted during the teardown can be unlisted as stale by
+ * the next claim, and the release then finds nothing to unlist.  One channel
+ * serves every dataset, so a teardown of another dataset wakes a waiter
+ * spuriously; it looks again.
  */
 struct zfshandle_anon {
 	LIST_ENTRY(zfshandle_anon) za_link;
@@ -168,6 +184,8 @@ static LIST_HEAD(, zfshandle_anon) zfshandle_anon_list =
 static struct mtx zfshandle_anon_mtx;
 MTX_SYSINIT(zfshandle_anon_mtx, &zfshandle_anon_mtx, "zfshandle anon mounts",
     MTX_DEF);
+/* (zfshandle_anon_mtx) entries unlisted; ZFD_MOUNT_F_WAIT waits for a move. */
+static uint64_t zfshandle_anon_gen;
 
 typedef struct zfshandle {
 	uint64_t	zh_pool_guid;
@@ -2712,6 +2730,20 @@ zfshandle_anon_mount(struct thread *td, const char *osname,
 	return (0);
 }
 
+/*
+ * Unlist an entry and wake the ZFD_MOUNT_F_WAIT claims: every unlisting goes
+ * through here (see the registry comment).  zfshandle_anon_mtx must be held.
+ */
+static void
+zfshandle_anon_unlist(struct zfshandle_anon *za)
+{
+
+	mtx_assert(&zfshandle_anon_mtx, MA_OWNED);
+	LIST_REMOVE(za, za_link);
+	zfshandle_anon_gen++;
+	wakeup(&zfshandle_anon_list);
+}
+
 /* zfshandle_anon_mtx must be held. */
 static struct zfshandle_anon *
 zfshandle_anon_find(uint64_t pool_guid, uint64_t ds_guid)
@@ -2730,10 +2762,11 @@ zfshandle_anon_find(uint64_t pool_guid, uint64_t ds_guid)
  * vfs_anon_drop() wherever the last anchor goes: a handle's close or
  * ZFD_UNMOUNT, a root descriptor's close).  With a mount, the entry is kept
  * listed but busy while the forced unmount runs under the kernel credential
- * (vfs_anon_release()), so a claim racing the teardown is refused (EBUSY,
- * and retried by the caller) instead of attempting a second VFS mount of an
- * objset still being torn down; then it goes.  Without one (another unmount
- * got there first), only the entry goes, if a claim has not replaced it.
+ * (vfs_anon_release()), so a claim racing the teardown is refused (EBUSY, or
+ * with ZFD_MOUNT_F_WAIT it waits for the unlisting) instead of attempting a
+ * second VFS mount of an objset still being torn down; then it goes.
+ * Without one (another unmount got there first), only the entry goes, if a
+ * claim has not replaced it.
  *
  * The entry is found by its record: a claim that found the record's mount
  * gone has already unlisted the entry and started a new one for the dataset,
@@ -2758,7 +2791,7 @@ zfshandle_anon_release(struct mount_anchor *ma, struct mount *mp,
 		if (mp != NULL)
 			za->za_mounting = B_TRUE;
 		else
-			LIST_REMOVE(za, za_link);
+			zfshandle_anon_unlist(za);
 	}
 	mtx_unlock(&zfshandle_anon_mtx);
 	SDT_PROBE2(trustedzfs, , , anon__release, guid, mp);
@@ -2769,7 +2802,7 @@ zfshandle_anon_release(struct mount_anchor *ma, struct mount *mp,
 			    error);
 		if (za != NULL) {
 			mtx_lock(&zfshandle_anon_mtx);
-			LIST_REMOVE(za, za_link);
+			zfshandle_anon_unlist(za);
 			mtx_unlock(&zfshandle_anon_mtx);
 		}
 	}
@@ -2914,11 +2947,16 @@ out:
  * drop is returned in *dropp for zfshandle_ioctl() to drop once that lock
  * is released: the drop can be the last anchor's, whose release may wait
  * for a competing unmount to end (vfs_anon_release()), and every
- * TrustedZFS verb would wait with it.
+ * TrustedZFS verb would wait with it.  For the same reason a
+ * ZFD_MOUNT_F_WAIT claim that finds the dataset in its last anchor's
+ * teardown does not sleep here: it fails EBUSY having allocated and anchored
+ * nothing, with *waitp set and the registry generation in *waitgenp, and
+ * zfshandle_ioctl() sleeps after the unlock (zfshandle_anon_wait()).
  */
 static int
 zfshandle_op_mount(zfshandle_t *zh, struct zfd_mount_args *args,
-    struct thread *td, struct mount_anchor **dropp)
+    struct thread *td, struct mount_anchor **dropp, boolean_t *waitp,
+    uint64_t *waitgenp)
 {
 	char name[ZFS_MAX_DATASET_NAME_LEN];
 	struct zfshandle_anon *za, *fresh, *stale;
@@ -2928,11 +2966,11 @@ zfshandle_op_mount(zfshandle_t *zh, struct zfd_mount_args *args,
 	dsl_dataset_t *ds;
 	objset_t *os;
 	boolean_t rdonly;
-	boolean_t joined;
+	boolean_t joined, teardown;
 	uint64_t fsid_guid;
 	int error, fd;
 
-	if (args->zm_rdonly > 1)
+	if (args->zm_rdonly > 1 || (args->zm_flags & ~ZFD_MOUNT_F_ALL) != 0)
 		return (SET_ERROR(EINVAL));
 	rdonly = args->zm_rdonly ? B_TRUE : B_FALSE;
 
@@ -2982,28 +3020,38 @@ zfshandle_op_mount(zfshandle_t *zh, struct zfd_mount_args *args,
 	mismatch = NULL;
 	ma = NULL;
 	joined = B_FALSE;
+	teardown = B_FALSE;
 	mtx_lock(&zfshandle_anon_mtx);
 	za = zfshandle_anon_find(zh->zh_pool_guid, zh->zh_ds_guid);
 	if (za != NULL && za->za_mounting) {
-		error = SET_ERROR(EBUSY);	/* transient: retried */
-	} else if (za != NULL) {
 		/*
-		 * EBUSY: an external unmount is tearing the mount down; its
-		 * vnodes are being reclaimed and its private data freed.
+		 * The last anchor's release is unmounting it (no other
+		 * ZFD_MOUNT can be between its insert and its mount here).
 		 */
+		error = SET_ERROR(EBUSY);
+		teardown = B_TRUE;
+	} else if (za != NULL) {
 		error = vfs_anon_join(za->za_ma);
 		if (error == ENOENT) {
-			LIST_REMOVE(za, za_link);
+			zfshandle_anon_unlist(za);
 			stale = za;
 			za = NULL;
 			error = 0;
 		} else if (error == EBUSY) {
 			/*
-			 * Transient, retried: busy comes before the mode test,
-			 * as when the registry held the count.  The last
-			 * anchor's release may be running; once it is done a
-			 * claim of either mode mounts afresh.
+			 * Busy comes before the mode test, as when the registry
+			 * held the count.  With the last anchor gone, its
+			 * release has been called or is about to be, and it
+			 * will unlist this entry: the teardown, entered before
+			 * the release marked the entry.  Otherwise an unmount by
+			 * another route (by fsid, or shutdown's) is tearing the
+			 * mount down while anchors remain; it does not unlist
+			 * the entry, which goes only with its last anchor, so
+			 * that is EBUSY at once even with ZFD_MOUNT_F_WAIT.
+			 * Once a teardown is done a claim of either mode mounts
+			 * afresh.
 			 */
+			teardown = vfs_anon_released(za->za_ma);
 		} else if (za->za_rdonly != rdonly) {
 			/* permanent: the mount's writability is shared state */
 			if (error == 0)
@@ -3022,6 +3070,14 @@ zfshandle_op_mount(zfshandle_t *zh, struct zfd_mount_args *args,
 		za->za_rdonly = rdonly;
 		za->za_mounting = B_TRUE;
 		LIST_INSERT_HEAD(&zfshandle_anon_list, za, za_link);
+	}
+	/*
+	 * The teardown's end is an unlisting, which advances the generation
+	 * under this mutex: the generation read here cannot miss it.
+	 */
+	if (teardown && (args->zm_flags & ZFD_MOUNT_F_WAIT) != 0) {
+		*waitp = B_TRUE;
+		*waitgenp = zfshandle_anon_gen;
 	}
 	mtx_unlock(&zfshandle_anon_mtx);
 	if (fresh != NULL)
@@ -3057,7 +3113,7 @@ zfshandle_op_mount(zfshandle_t *zh, struct zfd_mount_args *args,
 		}
 		mtx_lock(&zfshandle_anon_mtx);
 		if (error != 0)
-			LIST_REMOVE(za, za_link);
+			zfshandle_anon_unlist(za);
 		else {
 			za->za_ma = ma;
 			za->za_mounting = B_FALSE;
@@ -3218,18 +3274,48 @@ zfshandle_cmd_is_read(u_long cmd)
 	}
 }
 
+/*
+ * ZFD_MOUNT_F_WAIT: sleep until an entry has been unlisted since the
+ * registry generation was gen, which ZFD_MOUNT read when it found the
+ * dataset's entry in its last anchor's teardown; that teardown ends with the
+ * entry's unlisting, so the wakeup cannot be missed.  The caller holds no
+ * TrustedZFS lock and no anchor: the release it waits for may itself wait
+ * for an unmount by another route, and no verb may wait with it.  The caller
+ * then runs the whole verb again, the handle checks and the dataset's lookup
+ * included.  Interruptible (EINTR, or ERESTART to restart the ioctl); no
+ * timeout, so the caller's own deadline applies.
+ */
+static int
+zfshandle_anon_wait(uint64_t ds_guid, uint64_t gen)
+{
+	int error;
+
+	error = 0;
+	mtx_lock(&zfshandle_anon_mtx);
+	while (zfshandle_anon_gen == gen && error == 0)
+		error = msleep(&zfshandle_anon_list, &zfshandle_anon_mtx,
+		    PCATCH, "zfdmtw", 0);
+	mtx_unlock(&zfshandle_anon_mtx);
+	SDT_PROBE2(trustedzfs, , , anon__mount__wait, ds_guid, error);
+	return (error);
+}
+
 static int
 zfshandle_ioctl(struct file *fp, u_long cmd, void *data,
     struct ucred *active_cred, struct thread *td)
 {
 	zfshandle_t *zh = fp->f_data;
-	struct mount_anchor *drop = NULL;
+	struct mount_anchor *drop;
 	zfd_opset_t op;
-	uint64_t right;
-	boolean_t shared;
+	uint64_t right, waitgen;
+	boolean_t shared, wait;
 
 	int error;
 
+restart:
+	drop = NULL;
+	wait = B_FALSE;
+	waitgen = 0;
 	/*
 	 * Read-only verbs take the namespace gate shared so they run concurrently;
 	 * every mutating verb takes it exclusive (the object-to-name gate).
@@ -3445,7 +3531,8 @@ zfshandle_ioctl(struct file *fp, u_long cmd, void *data,
 	case ZFD_MOUNT:
 		error = zfshandle_require(zh, cmd, ZH_MOUNT);
 		if (error == 0)
-			error = zfshandle_op_mount(zh, data, td, &drop);
+			error = zfshandle_op_mount(zh, data, td, &drop, &wait,
+			    &waitgen);
 		break;
 	case ZFD_UNMOUNT:
 		error = zfshandle_require(zh, cmd, ZH_MOUNT);
@@ -3486,6 +3573,19 @@ out:
 	 */
 	if (drop != NULL)
 		vfs_anon_drop(drop, td);
+	/*
+	 * A ZFD_MOUNT_F_WAIT claim that met a last-anchor teardown waits for
+	 * it here, with no lock and no anchor (op_mount drops none on that
+	 * path), then runs again from the top: the handle may have been
+	 * invalidated meanwhile, and the dataset is looked up afresh.
+	 */
+	if (wait) {
+		KASSERT(error == EBUSY && drop == NULL,
+		    ("zfshandle: wait after error %d, drop %p", error, drop));
+		error = zfshandle_anon_wait(zh->zh_ds_guid, waitgen);
+		if (error == 0)
+			goto restart;
+	}
 	return (error);
 }
 

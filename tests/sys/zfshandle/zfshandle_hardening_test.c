@@ -537,6 +537,7 @@ ATF_TC_BODY(strict_ioctl_abi, tc)
 	strlcpy(book.zbm_bookname, "b", sizeof(book.zbm_bookname)); BAD_IOCTL(fd, ZFD_DESTROY_BOOKMARK, book);
 	memset(&blk, 0, sizeof(blk)); blk.zb_write = 2; BAD_IOCTL(fd, ZFD_BLKOPEN, blk);
 	memset(&mount, 0, sizeof(mount)); mount.zm_rdonly = 2; BAD_IOCTL(fd, ZFD_MOUNT, mount);
+	memset(&mount, 0, sizeof(mount)); mount.zm_flags = ~ZFD_MOUNT_F_ALL; BAD_IOCTL(fd, ZFD_MOUNT, mount);
 	close(fd);
 	ATF_CHECK_ERRNO(EINVAL, tzfs_open(ds, 0, ZHF_SEND_CONSUME) == -1);
 }
