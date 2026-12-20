@@ -14,6 +14,11 @@
 # after SR4:
 #   getty_under_switchboard   the parent is Capsule; no coalition
 #   logout_kills_background   a background job survives the logout
+# and kernel identity R2's, which passes from R2 on, whoever starts the
+# getty (Capsule until SR4, then SwitchBoard):
+#   switchboard_getty_self_responsible
+#                             the login is responsible for itself, and
+#                             what it starts answers to it
 #
 # The extra entry is added with `capsulectl rescan` (init(8)'s `init q`;
 # SwitchBoard serves it after SR4) and removed the same way.  Waits are on
@@ -208,8 +213,50 @@ logout_kills_background_cleanup()
 	line_remove
 }
 
+atf_test_case switchboard_getty_self_responsible cleanup
+switchboard_getty_self_responsible_head()
+{
+	atf_set "descr" "a getty is disclaimed before it executes (R2): the" \
+	    "login it becomes is responsible for itself, and a job it starts" \
+	    "answers to it"
+	atf_set "require.user" "root"
+	atf_set "require.progs" "python3.12"
+}
+switchboard_getty_self_responsible_body()
+{
+	local login rpid bg
+
+	require_plane_on
+	line_add
+	line_wait_banner
+	line_cmd "echo up" > /dev/null
+	login=$(session_proc)
+	[ -n "$login" ] || atf_fail "no login process on $(cat pty.name)"
+	rpid=$(ps -o rpid= -p "$login" | tr -d ' ')
+	[ "$rpid" = "$login" ] ||
+	    atf_fail "the login $(pdesc "$login") answers to $(pdesc "$rpid"), not to itself"
+	bg=$(line_cmd 'sleep 1000 > /dev/null 2>&1 &' '$!')
+	case $bg in ''|*[!0-9]*) atf_fail "no background job pid ('$bg')" ;; esac
+	echo "$bg" > bg.pid
+	rpid=$(ps -o rpid= -p "$bg" | tr -d ' ')
+	[ "$rpid" = "$login" ] ||
+	    atf_fail "the job $(pdesc "$bg") answers to $(pdesc "$rpid"), not to the login $(pdesc "$login")"
+}
+switchboard_getty_self_responsible_cleanup()
+{
+	. "$(atf_get_srcdir)/rc_units_helpers.sh"
+	local bg
+
+	if [ -f bg.pid ]; then
+		read -r bg < bg.pid
+		kill "$bg" 2>/dev/null
+	fi
+	line_remove
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case getty_under_switchboard
 	atf_add_test_case logout_kills_background
+	atf_add_test_case switchboard_getty_self_responsible
 }

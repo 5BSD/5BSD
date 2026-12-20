@@ -52,7 +52,8 @@ switchboard_manifest_equal(const struct svc_manifest *a,
 	    memcmp(&a->calendar, &b->calendar, sizeof(a->calendar)) != 0) ||
 	    a->nactivation_sockets != b->nactivation_sockets ||
 	    a->nanointments != b->nanointments ||
-	    a->nlaunch_responsible != b->nlaunch_responsible)
+	    a->nlaunch_responsible != b->nlaunch_responsible ||
+	    a->roles != b->roles)
 		return (false);
 	/*
 	 * Compare every activation source, not just the timer and path: a change

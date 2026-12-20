@@ -7,9 +7,10 @@
  * BSDConfine(8) over org.5bsd.Confine; it holds no privilege and sets no
  * id.  CF2a's verbs: run, list, stop and reject.
  *
- * run sends the caller's descriptors 0, 1 and 2, its audit token and its
- * discovery origin.  When one of the descriptors is a terminal the session
- * gets a pty; confine relays it:
+ * run sends the caller's descriptors 0, 1 and 2 and its audit token, to
+ * which the daemon attributes the session (responsibility_set(2)).  When
+ * one of the descriptors is a terminal the session gets a pty; confine
+ * relays it:
  *
  *  - stdin a terminal: the terminal is put in raw mode and every byte goes
  *    to the session, ^C and ^\ included.  On every second ^C (or ^\) the
@@ -26,7 +27,6 @@
 
 #include <sys/param.h>
 #include <sys/event.h>
-#include <sys/cap_process.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -124,9 +124,9 @@ cf_connect(void)
 	    &conn)) != 0)
 		errc(CONFINE_EXIT_FAILURE, error, "connection");
 	/*
-	 * Our descriptors 0-2 and the origin token travel with their own
-	 * inheritance state: the session's first process must inherit them
-	 * across the controller's fork and its own exec.
+	 * Our descriptors 0-2 travel with their own inheritance state: the
+	 * session's first process must inherit them across the controller's
+	 * fork and its own exec.
 	 */
 	fidl_bsd_connection_preserve_sent_inheritance(conn);
 	memset(&c, 0, sizeof(c));
@@ -694,7 +694,7 @@ cf_run(int argc, char **argv, uint32_t flags, bool quiet)
 	struct call c;
 	uint32_t txid;
 	size_t envc, i;
-	int error, origin, fd;
+	int error, fd;
 
 	/* TA7: a directory among 0, 1 and 2 is refused. */
 	for (fd = 0; fd < 3; fd++) {
@@ -709,9 +709,6 @@ cf_run(int argc, char **argv, uint32_t flags, bool quiet)
 		strlcpy(cwd, "/", sizeof(cwd));
 	if (audit_token_get(-1, 0, 0, &tok) != 0)
 		err(CONFINE_EXIT_FAILURE, "audit_token_get");
-	origin = cap_process(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0, NULL);
-	if (origin < 0)
-		err(CONFINE_EXIT_FAILURE, "the discovery origin");
 	cf_connect();
 
 	memset(&o, 0, sizeof(o));
@@ -737,7 +734,6 @@ cf_run(int argc, char **argv, uint32_t flags, bool quiet)
 	o.net = CONFINE_NET_NONE;
 	o.profile = "";
 	memcpy(o.token, &tok, sizeof(o.token));
-	o.origin = origin;
 	o.fd0 = STDIN_FILENO;
 	o.fd1 = STDOUT_FILENO;
 	o.fd2 = STDERR_FILENO;
@@ -746,7 +742,6 @@ cf_run(int argc, char **argv, uint32_t flags, bool quiet)
 	error = bsd_confine_v1_Confine_Open(conn, &o, cf_open_cb, &c, &txid);
 	if (error == 0)
 		cf_wait_done(&c);
-	(void)close(origin);
 	free(o.argv);
 	free(o.env);
 	if (error == 0)

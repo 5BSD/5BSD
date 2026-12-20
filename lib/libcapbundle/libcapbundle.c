@@ -650,6 +650,7 @@ capbundle_svc_fill_manifest(const struct capbundle_service *s,
 	m->watchdog_interval = s->watchdog_interval;
 	m->ambient = s->ambient;
 	m->oom_protect = s->oom_protect;
+	m->roles = s->roles;
 	m->unix_protocol = s->unix_protocol;
 	/* Pre-exec process policy: limits / band / umask. */
 	m->limits = s->limits;

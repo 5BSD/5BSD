@@ -170,13 +170,22 @@ capbundle_verify(const struct capbundle *b, char *errbuf, size_t errlen)
 			return (-1);
 		}
 
+		/* A private helper carries no roles (R-D11 L8). */
+		if (s->is_helper && s->roles != 0) {
+			if (errbuf != NULL)
+				snprintf(errbuf, errlen,
+				    "%s: helper '%s' cannot declare roles",
+				    b->name, s->label);
+			return (-1);
+		}
+
 		if (s->activation_exec && (s->activation_boot || s->is_helper ||
 		    s->nprovides != 0 || s->timer_interval_sec != 0 ||
 		    s->activation_path[0] != '\0' || s->nactivation_sockets != 0 ||
 		    s->has_calendar || s->queue_directory[0] != '\0' ||
 		    s->activation_on_mount || s->narguments != 0 ||
 		    s->nenvironment != 0 || s->ambient || s->unix_protocol ||
-		    s->oom_protect)) {
+		    s->oom_protect || s->roles != 0)) {
 			if (errbuf != NULL)
 				snprintf(errbuf, errlen,
 				    "%s: exec application cannot declare daemon launch settings",

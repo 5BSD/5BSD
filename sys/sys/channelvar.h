@@ -63,13 +63,12 @@ struct chan_kfd {
  * token does not hold is recorded at a shim send in a compat stamp that
  * only the shim reads; a native chan_recv(2) never sees it, nor the user
  * token it carries (a shim message is an event to it).  The sender's
- * image id and uniqueid are the audit token's (cs_token).
+ * image id and uniqueid are the audit token's (cs_token), its responsible
+ * process the stamp's (cs_responsible).
  */
 struct chan_compat_stamp {
 	uint64_t	ccs_token;	/* the sender's reply_token */
-	uint64_t	ccs_responsible_uniqueid; /* cap_process(2) origin */
 	int32_t		ccs_pid;
-	int32_t		ccs_responsible_pid;
 	uint32_t	ccs_uid;	/* cr_uid */
 	uint32_t	ccs_gid;	/* cr_gid */
 	int32_t		ccs_prison_id;

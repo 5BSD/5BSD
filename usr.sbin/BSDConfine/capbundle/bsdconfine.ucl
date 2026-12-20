@@ -11,6 +11,11 @@
 #
 # visible = ["user"]: confine(1) runs from login shells.  restart =
 # "on-failure": a restart aborts the sessions that were running (5.12).
+#
+# roles = ["responsibility"]: a session's first process and its actor are
+# attributed to the caller (responsibility_set(2), naming the caller's
+# audit token), which needs CAP_AUTH_ROLE_RESPONSIBILITY in the daemon's
+# launch grant.
 activation { ipc = ["org.5bsd.Confine"]; }
 control = "system";
 protect = ["ptrace", "signal", "wait", "sigkill", "sigcont", "sched",
@@ -20,6 +25,7 @@ program = "BSDConfine";
 restart = "on-failure";
 user = "root";
 ambient = true;
+roles = ["responsibility"];
 
 limits { nofile = 4096; core = 0; }
 umask = "0022";

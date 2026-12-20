@@ -363,16 +363,9 @@ mac_capability_channel_create(struct thread *td, void *uap_)
 static void
 channel_compat_stamp(struct thread *td, struct chan_compat_stamp *ccs)
 {
-	struct mac_cap_process_info info;
 	struct ucred *cred = td->td_ucred;
-	struct proc *p = td->td_proc;
 
-	PROC_LOCK(p);
-	mac_capability_process_info(p, &info);
-	PROC_UNLOCK(p);
-	ccs->ccs_responsible_uniqueid = info.responsible_uniqueid;
-	ccs->ccs_pid = info.pid;
-	ccs->ccs_responsible_pid = info.responsible_pid;
+	ccs->ccs_pid = td->td_proc->p_pid;
 	ccs->ccs_uid = cred->cr_uid;
 	ccs->ccs_gid = cred->cr_gid;
 	ccs->ccs_prison_id = cred->cr_prison->pr_id;

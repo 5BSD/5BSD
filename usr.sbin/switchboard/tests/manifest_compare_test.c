@@ -106,6 +106,8 @@ ATF_TC_BODY(capsule_changes, tc)
 	CHECK_CHANGE(b.cap_system++);
 	CHECK_CHANGE(b.protect_flags++);
 	CHECK_CHANGE(b.unix_protocol = !b.unix_protocol);
+	/* Launch roles (R2 D8): a change relaunches the unit. */
+	CHECK_CHANGE(b.roles = SVC_ROLE_RESPONSIBILITY);
 }
 
 /*

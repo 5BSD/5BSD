@@ -115,7 +115,6 @@ enum {
 	CF_SFD_STDIN,
 	CF_SFD_STDOUT,
 	CF_SFD_STDERR,
-	CF_SFD_ORIGIN,		/* the caller's origin token */
 	CF_SFD_CALLER,		/* the caller's process descriptor */
 	CF_SFD_COUNT
 };
@@ -227,7 +226,9 @@ struct cf_step_error {
 	int		 se_errno;
 	char		 se_what[128];
 };
-int	cf_cred_pre(const struct cf_cred *c, int originfd,
+int	cf_cred_pre(const struct cf_cred *c, bool attribute,
+	    struct cf_step_error *e);
+int	cf_cred_attribute(const struct cf_cred *c, int pd, pid_t pid,
 	    struct cf_step_error *e);
 int	cf_cred_post(const struct cf_cred *c, bool session, int ttyfd,
 	    const struct termios *tio, const struct winsize *ws,

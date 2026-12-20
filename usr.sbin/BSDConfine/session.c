@@ -87,7 +87,6 @@ struct cf_ctl {
 	char		 c_sid[CONFINE_SID_LEN + 1];
 	int		 c_ctl;
 	int		 c_stdio[3];
-	int		 c_origin;
 
 	/* The request's blob. */
 	uint32_t	 c_flags;
@@ -470,20 +469,19 @@ static void __dead2
 cf_actor_main(int sock)
 {
 	struct cf_step_error e;
-	int fds[3], v;
+	int fds[2], v;
 
 	setproctitle("session %s: actor", cf.c_sid);
 	fds[0] = sock;
 	fds[1] = cf.c_ajd;
-	fds[2] = cf.c_origin;
-	if (cf_child_fds(fds, 3) != 0)
+	if (cf_child_fds(fds, 2) != 0)
 		_exit(CONFINE_EXIT_FAILURE);
-	if (cf_cred_pre(cf.c_cred, 5, &e) != 0) {
+	/* The actor is attributed to the caller itself (it is never attached). */
+	if (cf_cred_pre(cf.c_cred, true, &e) != 0) {
 		syslog(LOG_ERR, "session %s: actor step %d: %s: %s", cf.c_sid,
 		    e.se_step, e.se_what, strerror(e.se_errno));
 		_exit(CONFINE_EXIT_FAILURE);
 	}
-	(void)close(5);
 	if (jail_attach_jd(4) != 0) {
 		syslog(LOG_ERR, "session %s: actor jail_attach_jd: %m",
 		    cf.c_sid);
@@ -642,7 +640,7 @@ cf_killpg(pid_t pg, int signo)
 
 /*
  * The installer child (5.2.3, TA2).  Descriptors: 3 the go socket, 4 the
- * session jail, 5 the origin token, 6-8 what becomes 0-2, 9 the pty slave.
+ * session jail, 5-7 what becomes 0-2, 8 the pty slave.
  */
 static void __dead2
 cf_installer_main(int go)
@@ -650,29 +648,30 @@ cf_installer_main(int go)
 	struct cf_step_error e;
 	const char *path;
 	char c;
-	int fds[7], i, tty;
+	int fds[6], i, tty;
 
 	/* Before its first word to the controller (review 4, L3). */
 	setproctitle("session %s: installer", cf.c_sid);
 	fds[0] = go;
 	fds[1] = cf.c_jd;
-	fds[2] = cf.c_origin;
 	for (i = 0; i < 3; i++)
-		fds[3 + i] = cf.c_pty.cp_slave >= 0 && isatty(cf.c_stdio[i]) ?
+		fds[2 + i] = cf.c_pty.cp_slave >= 0 && isatty(cf.c_stdio[i]) ?
 		    cf.c_pty.cp_slave : cf.c_stdio[i];
-	fds[6] = cf.c_pty.cp_slave;
+	fds[5] = cf.c_pty.cp_slave;
 	memset(&e, 0, sizeof(e));
-	if (cf_child_fds(fds, 7) != 0) {
+	if (cf_child_fds(fds, 6) != 0) {
 		e.se_step = 10;
 		e.se_errno = errno;
 		strlcpy(e.se_what, "descriptors", sizeof(e.se_what));
 		cf_child_fail(3, &e);
 	}
-	tty = cf.c_pty.cp_slave >= 0 ? 9 : -1;
-	/* Steps 1-4a, as host root. */
-	if (cf_cred_pre(cf.c_cred, 5, &e) != 0)
+	tty = cf.c_pty.cp_slave >= 0 ? 8 : -1;
+	/*
+	 * Steps 1-4a, as host root; steps 2 and 3 come from the controller
+	 * after the attach (cf_cred_attribute()).
+	 */
+	if (cf_cred_pre(cf.c_cred, false, &e) != 0)
 		cf_child_fail(3, &e);
-	(void)close(5);
 	/* Step 5. */
 	if (jail_attach_jd(4) != 0) {
 		e.se_step = 5;
@@ -688,7 +687,7 @@ cf_installer_main(int go)
 		cf_child_fail(3, &e);
 	/* Step 10: 0, 1 and 2; nothing else but the go socket. */
 	for (i = 0; i < 3; i++)
-		if (dup2(6 + i, i) < 0) {
+		if (dup2(5 + i, i) < 0) {
 			e.se_step = 10;
 			e.se_errno = errno;
 			strlcpy(e.se_what, "descriptors", sizeof(e.se_what));
@@ -1088,7 +1087,6 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 	cf.c_ctl = fds[CF_SFD_CTL];
 	for (i = 0; i < 3; i++)
 		cf.c_stdio[i] = fds[CF_SFD_STDIN + i];
-	cf.c_origin = fds[CF_SFD_ORIGIN];
 	/* The caller's process descriptor was the daemon's check only. */
 	(void)close(fds[CF_SFD_CALLER]);
 	cf.c_stagefd = cf.c_sdirfd = cf.c_jd = cf.c_ajd = cf.c_q = -1;
@@ -1195,8 +1193,6 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 		cf_installer_main(go[1]);
 	}
 	(void)close(go[1]);
-	(void)close(cf.c_origin);
-	cf.c_origin = -1;
 	for (i = 0; i < 3; i++)
 		(void)close(cf.c_stdio[i]);
 	if (cf.c_pty.cp_slave >= 0)
@@ -1225,6 +1221,15 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 	    cf.c_cwdfd, DQ_ATTACH_F_NODIRS) != 0)
 		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
 		    "attach: %s", strerror(errno));
+	/* Steps 2 and 3 for the installer, now attached (review 1 M2). */
+	if (cf_cred_attribute(cf.c_cred, cf.c_instpd, cf.c_instpid, &se) != 0) {
+		if (se.se_step == 3 && se.se_errno == EPERM)
+			cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
+			    "%s", se.se_what);
+		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
+		    "session setup step %d, %s: %s", se.se_step, se.se_what,
+		    strerror(se.se_errno));
+	}
 	/* The workers, after the attach. */
 	if ((error = cf_workers_start()) != 0)
 		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,

@@ -7258,6 +7258,10 @@ clock;
 .Va dxe_parent_owner_token
 is the owner token of the queue owner that forked the process, so the
 guard knows a Broker's own helpers.
+.Va dxe_responsible_pid
+is the pid of the process's responsible process
+.Pq Xr responsibility_set 2 ,
+the process's own when it is responsible for itself; it is never 0.
 The flags
 .Dv DQ_EXEC_F_TRANSITION ,
 .Dv DQ_EXEC_F_QUEUE_OWNER

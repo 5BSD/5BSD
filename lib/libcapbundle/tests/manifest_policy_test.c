@@ -667,8 +667,34 @@ ATF_TC_BODY(oom_policy, tc)
 	ATF_CHECK_EQ(-1, parse_unit("activation { boot = true; } oom_protect = [true];", &svc, err, sizeof(err)));
 	ATF_CHECK_EQ(-1, parse_unit("activation { boot = true; } oom_protect = true; oom_protect = false;", &svc, err, sizeof(err)));
 }
+/* Launch roles (kernel identity R2, D8; review 1 L1, L3). */
+ATF_TC_WITHOUT_HEAD(roles_policy);
+ATF_TC_BODY(roles_policy, tc)
+{
+	struct capbundle_service svc;
+	char err[256];
+
+	ATF_REQUIRE_EQ(0, parse_unit("activation { boot = true; }", &svc, err, sizeof(err)));
+	ATF_CHECK_EQ(0, svc.roles);
+	ATF_REQUIRE_EQ_MSG(0, parse_unit("activation { boot = true; } roles = [\"responsibility\"];", &svc, err, sizeof(err)), "%s", err);
+	ATF_CHECK_EQ(SVC_ROLE_RESPONSIBILITY, svc.roles);
+	ATF_REQUIRE_EQ_MSG(0, parse_unit("activation { boot = true; } roles = \"responsibility\";", &svc, err, sizeof(err)), "%s", err);
+	ATF_CHECK_EQ(SVC_ROLE_RESPONSIBILITY, svc.roles);
+	ATF_CHECK_EQ(-1, parse_unit("activation { boot = true; } roles = [\"core\"];", &svc, err, sizeof(err)));
+	ATF_CHECK(strstr(err, "unknown role") != NULL);
+	ATF_CHECK_EQ(-1, parse_unit("activation { boot = true; } roles = [\"responsibility\", \"responsibility\"];", &svc, err, sizeof(err)));
+	ATF_CHECK(strstr(err, "duplicate") != NULL);
+	ATF_CHECK_EQ(-1, parse_unit("activation { boot = true; } roles = [1];", &svc, err, sizeof(err)));
+	ATF_CHECK_EQ(-1, parse_unit("activation { boot = true; } roles = true;", &svc, err, sizeof(err)));
+	ATF_CHECK_EQ(-1, parse_unit("activation { boot = true; } roles = [\"responsibility\"]; roles = [\"responsibility\"];", &svc, err, sizeof(err)));
+	ATF_CHECK_EQ(-1, parse_unit("activation { exec = true; } roles = [\"responsibility\"];", &svc, err, sizeof(err)));
+	ATF_CHECK_EQ(-1, parse_unit("activation { helper = true; } roles = [\"responsibility\"];", &svc, err, sizeof(err)));
+	ATF_CHECK(strstr(err, "private helper") != NULL);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
+	ATF_TP_ADD_TC(tp, roles_policy);
 	ATF_TP_ADD_TC(tp, helper_unit_parses);
 	ATF_TP_ADD_TC(tp, helper_with_ipc_rejected);
 	ATF_TP_ADD_TC(tp, non_helper_defaults_false);

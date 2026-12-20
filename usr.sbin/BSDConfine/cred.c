@@ -7,11 +7,19 @@
  * nothing else:
  *
  *  1. setaudit_addr: before the jail, whose root lacks the audit privilege;
- *  2. cap_process ORIGIN_SET with the caller's origin token: before the
- *     jail ("the token must originate in the same prison");
- *  3. INFO: the origin must be the caller (R2-L5): its process ID and its
- *     lifetime ID (uniqueid) are the caller's audit token's.  No capability
- *     nonce is read (identity T1 removed them);
+ *  2. responsibility_set(2) to the caller, named by its audit token as
+ *     admission verified it, while the process has not executed: the
+ *     daemon's launch grant carries CAP_AUTH_ROLE_RESPONSIBILITY (`roles`
+ *     in its manifest), which its forks still hold (kernel identity R2; it
+ *     replaced cap_process ORIGIN_SET).  The actor does it here, before
+ *     the jail; the installer's controller does it for the installer after
+ *     attaching it to the session's queue (cf_cred_attribute()): attributed
+ *     first, an installer whose caller is attached to or following a dq(4)
+ *     queue would follow that queue, and the session's attach would be
+ *     EBUSY (review 1 M2), while an attached process keeps its binding
+ *     whatever it is attributed to;
+ *  3. the responsible process must be the caller (R2-L5): its process ID
+ *     and its lifetime ID (uniqueid) are the caller's audit token's;
  *  4. CLEAR: no discovery route (H3; CF0-12);
  *  4a. setusercontext(LOGIN_SETPRIORITY) while host root (U4, CF0-28);
  *  4b. the caller's resource limits (step 7's class overrides them);
@@ -31,7 +39,9 @@
 #include <sys/cap_process.h>
 #include <sys/ioctl.h>
 #include <sys/mac.h>
+#include <sys/sysctl.h>
 #include <sys/ucred.h>
+#include <sys/user.h>
 
 #include <bsm/audit.h>
 #include <bsm/libbsm.h>
@@ -59,8 +69,33 @@ cf_fail(struct cf_step_error *e, int step, int error, const char *what)
 	return (error);
 }
 
+/*
+ * Steps 2 and 3 for the not yet executed process pd names (pid), from a
+ * process with the role that can see the caller: the controller, after the
+ * installer's attach.
+ */
 int
-cf_cred_pre(const struct cf_cred *c, int originfd, struct cf_step_error *e)
+cf_cred_attribute(const struct cf_cred *c, int pd, pid_t pid,
+    struct cf_step_error *e)
+{
+	struct kinfo_proc kp;
+	size_t len = sizeof(kp);
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, pid };
+
+	memset(e, 0, sizeof(*e));
+	if (responsibility_set(pd, &c->cc_token, 0) != 0)
+		return (cf_fail(e, 2, errno, "responsibility to the caller"));
+	if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0)
+		return (cf_fail(e, 3, errno, "the first process's kinfo_proc"));
+	if (kp.ki_rpid != c->cc_pid ||
+	    kp.ki_r_uniqueid != audit_token_to_uniqueid(c->cc_token))
+		return (cf_fail(e, 3, EPERM,
+		    "the responsible process is not the caller"));
+	return (0);
+}
+
+int
+cf_cred_pre(const struct cf_cred *c, bool attribute, struct cf_step_error *e)
 {
 	struct mac_cap_process_info info;
 	struct passwd *pw;
@@ -82,14 +117,18 @@ cf_cred_pre(const struct cf_cred *c, int originfd, struct cf_step_error *e)
 
 	if (setaudit_addr(&c->cc_audit, sizeof(c->cc_audit)) != 0)
 		return (cf_fail(e, 1, errno, "setaudit_addr"));
-	if (cap_process(MAC_CAP_PROCESS_ORIGIN_SET, originfd, 0, NULL) != 0)
-		return (cf_fail(e, 2, errno, "the origin token"));
-	if (cap_process(MAC_CAP_PROCESS_INFO, -1, 0, &info) != 0)
-		return (cf_fail(e, 3, errno, "cap_process INFO"));
-	if (info.responsible_pid != c->cc_pid ||
-	    info.responsible_uniqueid != audit_token_to_uniqueid(c->cc_token))
-		return (cf_fail(e, 3, EPERM,
-		    "origin token does not belong to the caller"));
+	if (attribute) {
+		if (responsibility_set(-1, &c->cc_token, 0) != 0)
+			return (cf_fail(e, 2, errno,
+			    "responsibility to the caller"));
+		if (cap_process(MAC_CAP_PROCESS_INFO, -1, 0, &info) != 0)
+			return (cf_fail(e, 3, errno, "cap_process INFO"));
+		if (info.responsible_pid != c->cc_pid ||
+		    info.responsible_uniqueid !=
+		    audit_token_to_uniqueid(c->cc_token))
+			return (cf_fail(e, 3, EPERM,
+			    "the responsible process is not the caller"));
+	}
 	if (cap_process(MAC_CAP_PROCESS_CLEAR, -1, 0, NULL) != 0)
 		return (cf_fail(e, 4, errno, "cap_process CLEAR"));
 	if (cap_process(MAC_CAP_PROCESS_INFO, -1, 0, &info) != 0 ||

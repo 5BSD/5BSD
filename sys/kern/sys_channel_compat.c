@@ -142,7 +142,8 @@ chan_compat_sendmsg(struct thread *td, struct chan_end *ce,
  * The fields of dev's receive for the message taken: badge (the sending
  * end), token, credential trailer and, when asked, the process and
  * authority stamps.  A message a native chan_send(2) sent has no compat
- * stamp: what its audit token holds is reported, the rest zero.
+ * stamp: what its audit token holds is reported, the rest zero.  The
+ * responsible process is the stamp's for both (cs_responsible).
  */
 static void
 chan_compat_report(const struct chan_recv_out *ro,
@@ -152,6 +153,7 @@ chan_compat_report(const struct chan_recv_out *ro,
 {
 	const struct chan_compat_stamp *ccs = &ro->cro_compat;
 	const audit_token_t *tok = &ro->cro_stamp.cs_token;
+	const audit_token_t *rtok = &ro->cro_stamp.cs_responsible;
 
 	a->badge = ro->cro_stamp.cs_end;
 	memset(&a->trailer, 0, sizeof(a->trailer));
@@ -171,14 +173,13 @@ chan_compat_report(const struct chan_recv_out *ro,
 	a->trailer.imageid = audit_token_to_imageid(tok);
 	if (process != NULL) {
 		memset(process, 0, sizeof(*process));
-		if (ro->cro_have_compat) {
-			process->responsible_uniqueid =
-			    ccs->ccs_responsible_uniqueid;
+		if (ro->cro_have_compat)
 			process->pid = ccs->ccs_pid;
-			process->responsible_pid = ccs->ccs_responsible_pid;
-		} else
+		else
 			process->pid = audit_token_to_pid(tok);
 		process->uniqueid = audit_token_to_uniqueid(tok);
+		process->responsible_uniqueid = audit_token_to_uniqueid(rtok);
+		process->responsible_pid = audit_token_to_pid(rtok);
 	}
 	if (authority != NULL)
 		*authority = ro->cro_stamp.cs_authority;

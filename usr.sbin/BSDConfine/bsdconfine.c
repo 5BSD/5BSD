@@ -746,8 +746,7 @@ cf_open(void *ctx, struct fidl_bsd_connection *conn __unused,
 	}
 	if ((error = cf_stdio_ok(o->fd0)) != 0 ||
 	    (error = cf_stdio_ok(o->fd1)) != 0 ||
-	    (error = cf_stdio_ok(o->fd2)) != 0 ||
-	    (error = cf_stdio_ok(o->origin)) != 0) {
+	    (error = cf_stdio_ok(o->fd2)) != 0) {
 		snprintf(reason, sizeof(reason), "a descriptor "
 		    "is a directory or cannot be inherited: %s",
 		    strerror(error));
@@ -809,7 +808,6 @@ cf_open(void *ctx, struct fidl_bsd_connection *conn __unused,
 	fds[CF_SFD_STDIN] = o->fd0;
 	fds[CF_SFD_STDOUT] = o->fd1;
 	fds[CF_SFD_STDERR] = o->fd2;
-	fds[CF_SFD_ORIGIN] = o->origin;
 	fds[CF_SFD_CALLER] = cpd;
 	error = cf_spawn(cf_spawnsock, sr, fds, CF_SFD_COUNT, &pd);
 	(void)close(sv[1]);

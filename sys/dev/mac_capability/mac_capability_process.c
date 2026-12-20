@@ -3,10 +3,13 @@
  *
  * Copyright (c) 2026 Kory Heard
  *
- * Self-owned process discovery and independent responsible-process identity.
- * A held route survives descriptor cleanup and exec. Installing it never
- * creates authority: the caller must already hold the connector. Lines
- * cannot be transferred. No PID-based or root bypass.
+ * Self-owned process discovery.  A held route survives descriptor cleanup
+ * and exec. Installing it never creates authority: the caller must already
+ * hold the connector. Lines cannot be transferred. No PID-based or root
+ * bypass.  The responsible process that INFO and the channel stamps report
+ * is the kernel's (audit_token_responsible(), responsibility_set(2)); the
+ * origin calls that once set a separate one are gone
+ * (kernel-identity-and-coalitions.md 3.4).
  *
  * Routes (channel-ipc-promotion.md 5.6.1).  p_cap_context, shared across
  * fork and kept across exec, holds the route: a connector (SET) or the
@@ -42,6 +45,7 @@
 #include <sys/user.h>
 
 #include <bsm/audit_kevents.h>
+#include <bsm/audit_token.h>
 
 #include "mac_capability_internal.h"
 
@@ -53,10 +57,6 @@ struct mac_cap_process_context {
 	struct file *fp; /* NULL: the explicit "no route" (SET_NONE). */
 	struct ucred *cred; /* Pins the originating prison. */
 	uid_t uid; /* Legacy route-installation metadata, never an authority. */
-};
-struct origin_token {
-	struct mac_cap_process_info info;
-	struct ucred *cred;
 };
 static void
 context_drop(struct mac_cap_process_context *c)
@@ -70,15 +70,23 @@ context_drop(struct mac_cap_process_context *c)
 	crfree(c->cred);
 	free(c, M_CAP_PROCESS);
 }
+/*
+ * p's process stamp: its uniqueid and pid, those of its responsible process
+ * (audit_token_responsible(): p itself when it is responsible for itself, so
+ * never 0) and its discovery state.  p is locked.
+ */
 void
 mac_capability_process_info(struct proc *p, struct mac_cap_process_info *info)
 {
+	audit_token_t rtok;
+
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	bzero(info, sizeof(*info));
 	info->uniqueid = p->p_uniqueid;
 	info->pid = p->p_pid;
-	info->responsible_uniqueid = p->p_cap_responsible;
-	info->responsible_pid = p->p_cap_responsible_pid;
+	audit_token_responsible(p, &rtok);
+	info->responsible_uniqueid = audit_token_to_uniqueid(&rtok);
+	info->responsible_pid = audit_token_to_pid(&rtok);
 	info->generation = p->p_cap_generation;
 	/* SET_NONE installs no route: present stays 0. */
 	if (p->p_cap_context != NULL && p->p_cap_context->fp != NULL) {
@@ -96,8 +104,6 @@ context_fork(void *arg __unused, struct proc *parent, struct proc *child,
 	if (child->p_cap_context != NULL)
 		refcount_acquire(&child->p_cap_context->refs);
 	child->p_cap_generation = parent->p_cap_generation;
-	child->p_cap_responsible = parent->p_cap_responsible;
-	child->p_cap_responsible_pid = parent->p_cap_responsible_pid;
 	PROC_UNLOCK(parent);
 }
 static void
@@ -123,9 +129,7 @@ context_ctor(void *arg __unused, struct proc *p)
 	p->p_cap_authority_pending_exec = false;
 	p->p_cap_authority_stripped = false;
 	p->p_cap_context = NULL;
-	p->p_cap_responsible = 0;
 	p->p_cap_generation = 0;
-	p->p_cap_responsible_pid = 0;
 }
 static void
 context_init(void *arg __unused)
@@ -269,55 +273,11 @@ context_get(struct thread *td)
 		td->td_retval[0] = fd;
 	return (error);
 }
-static int
-origin_close(struct file *fp, struct thread *td __unused)
-{
-	struct origin_token *t = fp->f_data;
-	crfree(t->cred);
-	free(t, M_CAP_PROCESS);
-	return (0);
-}
-static int
-origin_stat(struct file *fp __unused, struct stat *sb,
-    struct ucred *cred __unused)
-{
-	bzero(sb, sizeof(*sb));
-	sb->st_mode = S_IFREG | 0400;
-	return (0);
-}
-static int
-origin_fill_kinfo(struct file *fp, struct kinfo_file *kif,
-    struct filedesc *fdp __unused)
-{
-	struct origin_token *t = fp->f_data;
-	kif->kf_type = KF_TYPE_UNKNOWN;
-	snprintf(kif->kf_path, sizeof(kif->kf_path), "process-origin:%ju/%d",
-	    (uintmax_t)t->info.uniqueid, t->info.pid);
-	return (0);
-}
-static const struct fileops origin_ops = {
-	.fo_read = invfo_rdwr,
-	.fo_write = invfo_rdwr,
-	.fo_truncate = invfo_truncate,
-	.fo_ioctl = invfo_ioctl,
-	.fo_poll = invfo_poll,
-	.fo_kqfilter = invfo_kqfilter,
-	.fo_stat = origin_stat,
-	.fo_close = origin_close,
-	.fo_chmod = invfo_chmod,
-	.fo_chown = invfo_chown,
-	.fo_sendfile = invfo_sendfile,
-	.fo_fill_kinfo = origin_fill_kinfo,
-	.fo_cmp = file_kcmp_generic,
-	.fo_flags = DFLAG_PASSABLE,
-};
 int
 sys_cap_process(struct thread *td, struct cap_process_args *a)
 {
 	struct mac_cap_process_info info;
-	struct origin_token *t;
-	struct file *fp;
-	int error, fd;
+
 	if (a->op == CAP_AUTH_BIND || a->op == CAP_AUTH_BIND_INVOCATION) {
 		if (a->uid != 0)
 			return (EINVAL);
@@ -349,43 +309,10 @@ sys_cap_process(struct thread *td, struct cap_process_args *a)
 		mac_capability_process_info(td->td_proc, &info);
 		PROC_UNLOCK(td->td_proc);
 		return (copyout(&info, a->data, sizeof(info)));
-	case MAC_CAP_PROCESS_ORIGIN_EXPORT:
-		t = malloc(sizeof(*t), M_CAP_PROCESS, M_WAITOK | M_ZERO);
-		t->cred = crhold(td->td_ucred);
-		PROC_LOCK(td->td_proc);
-		mac_capability_process_info(td->td_proc, &t->info);
-		PROC_UNLOCK(td->td_proc);
-		error = falloc_noinstall(td, &fp);
-		if (error != 0) {
-			crfree(t->cred);
-			free(t, M_CAP_PROCESS);
-			return (error);
-		}
-		finit(fp, FREAD, DTYPE_DEV, t, &origin_ops);
-		error = finstall(td, fp, &fd, O_CLOEXEC, NULL);
-		fdrop(fp, td);
-		if (error == 0)
-			td->td_retval[0] = fd;
-		return (error);
-	case MAC_CAP_PROCESS_ORIGIN_SET:
-		error = fget(td, a->fd, &cap_no_rights, &fp);
-		if (error != 0)
-			return (error);
-		if (fp->f_ops != &origin_ops) {
-			fdrop(fp, td);
-			return (EINVAL);
-		}
-		t = fp->f_data;
-		if (t->cred->cr_prison != td->td_ucred->cr_prison)
-			error = EPERM;
-		else {
-			PROC_LOCK(td->td_proc);
-			td->td_proc->p_cap_responsible = t->info.uniqueid;
-			td->td_proc->p_cap_responsible_pid = t->info.pid;
-			PROC_UNLOCK(td->td_proc);
-		}
-		fdrop(fp, td);
-		return (error);
+	/*
+	 * 5 and 6 were the origin calls (ORIGIN_EXPORT, ORIGIN_SET), retired
+	 * by responsibility_set(2): EINVAL, as any unknown operation.
+	 */
 	default:
 		return (EINVAL);
 	}

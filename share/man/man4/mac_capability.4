@@ -23,7 +23,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 17, 2026
+.Dd December 19, 2026
 .Dt MAC_CAPABILITY 4
 .Os
 .Sh NAME
@@ -129,8 +129,9 @@ is the sender's uniqueid
 .Pq never reused within a boot
 and
 .Va responsible_uniqueid
-that of the process it names as its origin
-.Pq Xr cap_process 2 .
+that of its responsible process
+.Pq Xr responsibility_set 2 ;
+the sender's own when it is responsible for itself.
 .Ss Capability control
 .Bl -tag -width MAC_CAPABILITY_REVOKE_MINT
 .It Dv MAC_CAPABILITY_REVOKE_SEND
@@ -1089,3 +1090,12 @@ became
 and
 .Dq imageid .
 Sizes and offsets are unchanged.
+In kernel identity slice R2 the process stamp's
+.Va responsible_uniqueid
+and
+.Va responsible_pid
+became the responsible process of
+.Xr responsibility_set 2 ,
+when the
+.Xr cap_process 2
+origin calls were removed.

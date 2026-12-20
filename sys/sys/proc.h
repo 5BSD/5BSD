@@ -848,9 +848,7 @@ struct proc {
 	bool p_cap_authsetid;		/* (c) */
 	bool p_cap_grantcore;		/* (c) */
 	struct mac_cap_process_context *p_cap_context; /* (c) Held discovery. */
-	uint64_t	p_cap_responsible; /* (c) Origin process's p_uniqueid. */
 	uint64_t	p_cap_generation; /* (c) Discovery replacement generation. */
-	pid_t		p_cap_responsible_pid; /* (c) Diagnostic only. */
 
 	u_int		p_asig;		/* (c) ASYNCEXIT pending signal. */
 	u_int		p_tree_refcnt;	/* (e) proctree refcount */
@@ -872,13 +870,18 @@ struct proc {
 	 * forked this process, cleared by the next exec commit (one
 	 * generation).  p_execguard: this image may bind the exec guard queue
 	 * (an excluded exec whose authority carries CAP_AUTH_ROLE_EXECGUARD);
-	 * set at every exec commit, not inherited.  p_dqqueues: the dq(4)
-	 * queues this process owns and that have not died (atomic).  All
-	 * four are set by fork.
+	 * set at every exec commit, not inherited.  p_respset: this image's
+	 * authority carried CAP_AUTH_ROLE_RESPONSIBILITY at its exec
+	 * (responsibility_set(2)); set at every exec commit, kept by
+	 * auth_clear(2), cleared when the authority is stripped (dq(4)
+	 * attach) or invalidated by a prison change, not inherited.
+	 * p_dqqueues: the dq(4) queues this process owns and that have not
+	 * died (atomic).  All five are set by fork.
 	 */
 	uint64_t	p_dqowner_token;	/* (c) */
 	uint64_t	p_dqbroker_token;	/* (c) */
 	bool		p_execguard;		/* (c) */
+	bool		p_respset;		/* (c) */
 	u_int		p_dqqueues;		/* atomic */
 	/*
 	 * The responsible process (kernel-identity-and-coalitions.md 3.1):

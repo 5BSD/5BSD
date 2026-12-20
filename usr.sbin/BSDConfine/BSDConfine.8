@@ -125,14 +125,23 @@ namespaces, the host's hostname and securelevel,
 .Va enforce_statfs Ns = Ns 2
 and no children; namespace changes are made by an actor process in a
 second jail at the same root.
-The first process takes the caller's audit state, discovery origin
-(checked to be the caller's), no discovery route, the login class's
+The first process takes the caller's audit state, the caller as its
+responsible process
+.Pq Xr responsibility_set 2 ,
+checked to be the caller, no discovery route, the login class's
 priority, the jail, the caller's resource limits, a session, the
 caller's login name (empty included), the
 pseudo-terminal, the login class's limits (never a hard limit above the
 caller's), umask and CPU mask, the caller's MAC label, and last the
 caller's user and group IDs, all before it is
 attached to the session's queue and executes the command.
+The actor takes the same attribution.
+Naming the caller needs
+.Dv CAP_AUTH_ROLE_RESPONSIBILITY ,
+which the daemon's manifest asks
+.Xr switchboard 8
+for
+.Pq Li roles = ["responsibility"] .
 .Pp
 When the first process exits (with
 .Fl -wait-all ,
@@ -226,10 +235,6 @@ not: lookups into it fail and the session keeps showing the mount below.
 .Nm
 first appeared in 5BSD.
 .Sh BUGS
-The installer's attribution to the caller uses the discovery origin of
-.Xr cap_process 2 ,
-which the responsibility work of the kernel identity design replaces.
-.Pp
 A session process whose process descriptor
 .Pq Xr pdfork 2
 was passed out of the session, over a descriptor the session was given,

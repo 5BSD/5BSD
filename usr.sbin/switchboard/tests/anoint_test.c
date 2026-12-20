@@ -300,6 +300,29 @@ capbundle_service(const struct capbundle *b, unsigned i)
 	return ((struct capbundle_service *)(uintptr_t)b);
 }
 
+/*
+ * Reached by svc_authority_issue_application() after the image is opened;
+ * launch_roles_need_system_bundle is refused before that, so these never
+ * answer for an image here.
+ */
+const char *
+capbundle_svc_program(const struct capbundle_service *s __unused)
+{
+
+	return (NULL);
+}
+
+int
+capbundle_svc_verify_image(const struct capbundle_service *s __unused,
+    int fd __unused, const char *path __unused, char *err, size_t errlen)
+{
+
+	if (err != NULL && errlen > 0)
+		err[0] = '\0';
+	errno = EAUTH;
+	return (-1);
+}
+
 static const struct fixture_endpoint *
 fx(const struct capbundle_service *s)
 {
@@ -2856,8 +2879,37 @@ ATF_TC_BODY(personal_namespace_uses_sender, tc)
 }
 
 
+/*
+ * Launch roles (kernel identity R2, D8; review 1 L1): a unit outside a
+ * root-owned System bundle that asks for one is refused before anything is
+ * opened or minted.
+ */
+ATF_TC_WITHOUT_HEAD(launch_roles_need_system_bundle);
+ATF_TC_BODY(launch_roles_need_system_bundle, tc)
+{
+	struct svc_runtime unit;
+	struct svc_domain domain;
+	int out;
+
+	memset(&domain, 0, sizeof(domain));
+	memset(&unit, 0, sizeof(unit));
+	svc_runtime_init_fds(&unit);
+	strlcpy(unit.manifest.label, "org.test.apps/agent",
+	    sizeof(unit.manifest.label));
+	unit.manifest.roles = SVC_ROLE_RESPONSIBILITY;
+	/* A root-owned bundle outside the System registry (index 1). */
+	unit.owner_uid = (uid_t)-1;
+	unit.bundle_idx = 1;
+	out = 7;
+	errno = 0;
+	ATF_CHECK_EQ(-1, svc_authority_issue_application(&domain, &unit, &out));
+	ATF_CHECK_EQ(EPERM, errno);
+	ATF_CHECK_EQ(-1, out);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
+	ATF_TP_ADD_TC(tp, launch_roles_need_system_bundle);
 
 	ATF_TP_ADD_TC(tp, personal_namespace_uses_sender);
 	ATF_TP_ADD_TC(tp, covers_table);

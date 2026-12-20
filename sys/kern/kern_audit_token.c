@@ -320,7 +320,9 @@ audit_token_responsible(struct proc *p, audit_token_t *tok)
 
 /*
  * Whether the caller may name responsible processes other than itself:
- * CAP_AUTH_ROLE_RESPONSIBILITY in its valid launch grant.  procctl(2)
+ * CAP_AUTH_ROLE_RESPONSIBILITY in its valid launch grant, or the
+ * responsibility right its image took from that role at exec (p_respset,
+ * kept when switchboard drops its grant; 3.5 D1).  procctl(2)
  * PROC_DQ_STATUS asks it too: a role holder needs only to see its target.
  * Takes the caller's own process lock.
  */
@@ -334,6 +336,10 @@ responsibility_role(struct thread *td)
 	p = td->td_proc;
 	PROC_LOCK(p);
 	roles = cap_authority_roles_locked(p, &managed);
+	if (p->p_respset) {
+		managed = true;
+		roles |= CAP_AUTH_ROLE_RESPONSIBILITY;
+	}
 	PROC_UNLOCK(p);
 	return (managed && (roles & CAP_AUTH_ROLE_RESPONSIBILITY) != 0);
 }

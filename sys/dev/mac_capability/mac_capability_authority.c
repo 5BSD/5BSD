@@ -776,8 +776,11 @@ cap_authority_cred_changed(struct proc *p, const struct ucred *old,
 
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	/* A process that changes prison is never excluded (rule 5). */
-	if (old->cr_prison != new->cr_prison)
+	if (old->cr_prison != new->cr_prison) {
 		cap_exclusion_clear_locked(p, CAPX_CLEAR_PRISON);
+		/* The responsibility right too, held authority or not. */
+		p->p_respset = false;
+	}
 	if (a == NULL || p->p_cap_authority_invalid)
 		return;
 	/* UNIX credential changes do not change software authority. A prison
@@ -811,6 +814,8 @@ void
 cap_authority_strip_locked(struct proc *p)
 {
 	PROC_LOCK_ASSERT(p, MA_OWNED);
+	/* An attached process attributes nobody else (3.5 D1). */
+	p->p_respset = false;
 	if (p->p_cap_authority == NULL || p->p_cap_authority_invalid)
 		return;
 	p->p_cap_authority_invalid = true;
@@ -1072,6 +1077,15 @@ cap_exclusion_exec(struct proc *p, struct image_params *imgp)
 	 */
 	p->p_execguard = imgp->cap_will_exclude &&
 	    (imgp->authority_roles & CAP_AUTH_ROLE_EXECGUARD) != 0;
+	/*
+	 * The responsibility right (kernel-identity-and-coalitions.md 3.5
+	 * D1): the role of the authority this exec selected, excluded or
+	 * not, kept when the process drops the authority (auth_clear(2):
+	 * switchboard, oes-core-exemption.md 1.12).  Replaced by every exec,
+	 * never inherited (fork clears it).
+	 */
+	p->p_respset =
+	    (imgp->authority_roles & CAP_AUTH_ROLE_RESPONSIBILITY) != 0;
 	SDT_PROBE2(cap_exclusion, , , exec, p->p_pid, imgp->cap_will_exclude);
 }
 

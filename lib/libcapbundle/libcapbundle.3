@@ -1,7 +1,7 @@
 .\"-
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd October 11, 2026
+.Dd December 19, 2026
 .Dt LIBCAPBUNDLE 3
 .Os
 .Sh NAME
@@ -100,6 +100,16 @@ accepts exactly one boolean and defaults to false.
 It is copied to the launch manifest, where Switchboard enforces trusted
 system-registry provenance before applying kernel OOM exclusion.
 Parsing or offline verification alone does not grant this privilege.
+.Sh LAUNCH ROLES
+The optional unit key
+.Va roles
+accepts one string or an array of unique role names; the only name is
+.Dq responsibility .
+It is copied to the launch manifest as
+.Dv SVC_ROLE_*
+bits, where Switchboard checks root-owned System bundle provenance before it
+puts the role into the unit's launch grant.
+An exec-only application or a private helper cannot declare it.
 .Sh TRUST
 .Nm
 rejects symlinks and special objects but does not establish ownership policy.

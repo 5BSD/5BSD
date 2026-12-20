@@ -81,6 +81,7 @@
 #include <sys/user.h>
 #include <sys/wait.h>
 
+#include <bsm/audit.h>
 #include <db.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -2242,6 +2243,16 @@ start_getty(session_t *sp)
 
 	if (pid)
 		return pid;
+
+	/*
+	 * A login is responsible for itself, and everything it starts answers
+	 * to it (responsibility_set(2); kernel-identity-and-coalitions.md
+	 * 3.4): disclaim before the exec, after which the call answers EBUSY.
+	 * A login that cannot be disclaimed still runs, answering to Capsule.
+	 */
+	if (responsibility_set(-1, NULL, 0) == -1)
+		warning("getty on port %s: responsibility_set: %m",
+		    sp->se_device);
 
 	if (too_quick) {
 		warning("getty repeating too quickly on port %s, sleeping %d secs",

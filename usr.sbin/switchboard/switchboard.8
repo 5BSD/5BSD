@@ -360,6 +360,14 @@ drops the authority
 .Xr capsule 8
 gave it (it only carried the Core role across its exec); exclusion lasts
 until its next exec.
+What the grant's
+.Dv CAP_AUTH_ROLE_RESPONSIBILITY
+gave its image at exec, the right to attribute the processes it launches
+to a third process, stays after the drop (see
+.Sx RESPONSIBLE PROCESS ) ;
+it is not a grant, and the processes
+.Nm
+forks do not inherit it.
 A
 .Nm
 whose parent is PID 1 but which the kernel did not exclude (the Core role
@@ -382,6 +390,56 @@ nor starts any unit.
 Programs a Core unit or
 .Nm
 starts are not excluded.
+.Sh RESPONSIBLE PROCESS
+Every process
+.Nm
+starts, units, rc commands and oneshots alike, waits behind a launch gate
+until
+.Nm
+has set its responsible process with
+.Xr responsibility_set 2 ,
+which is possible only before it executes.
+The decision is the one that sets the unit's coalition edge:
+.Bl -bullet
+.It
+a private helper is attributed to the process that requested it, named by
+the audit token of the request's sender;
+.It
+a per-user unit requested by a unit of the same owner, and a shared
+provider activated by any client, are responsible for themselves;
+.It
+everything else, boot, an operator start, rc commands and oneshots, is
+attributed to
+.Nm .
+.El
+.Pp
+A requester the kernel can no longer name
+.Pq Er ESRCH
+is replaced by
+.Nm ,
+which logs it and names the requester in the launch audit record
+.Pq Dq process_responsible=switchboard requester_gone=<pid>:<uniqueid> ,
+unless the requester was last seen attached to or following a
+.Xr dq 4
+queue (read when the request is taken and again at each launch while it
+lives), or was never seen at all: such a launch fails instead.
+Only the first launch for a request may fall back to
+.Nm ;
+a restart of the helper whose requester is gone fails.
+Any other failure to attribute fails the launch.
+Attributing to a third process needs
+.Dv CAP_AUTH_ROLE_RESPONSIBILITY ,
+which
+.Xr capsule 8
+puts into
+.Nm Ns 's
+launch grant; the right it gives at exec outlives the grant.
+A unit of a root-owned System bundle gets the same role in its own grant
+with
+.Dl roles = ["responsibility"];
+in its manifest
+.Pq Xr switchboard 5 ;
+the request refuses the launch of any other unit.
 .Sh OOM PROTECTION
 A unit may request
 .Va oom_protect = true
@@ -739,10 +797,6 @@ queue, and when that queue decides its programs' execs
 the controller receives the exec's arguments and environment.
 A manifest, a helper's in particular, must not pass secrets in its
 environment.
-.Nm
-does not yet call
-.Xr responsibility_set 2
-for the processes it launches, so none of its units follows a queue.
 .Pp
 A process launched for a supervised requester runs every image as an
 attached process does: without a change of identity, without a launch

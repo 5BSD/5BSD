@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd November 28, 2026
+.Dd December 19, 2026
 .Dt AUTH_GRANT 2
 .Os
 .Sh NAME
@@ -272,6 +272,11 @@ install, clear and invalidation; it is 0 from
 .Pp
 .Fn auth_clear
 removes the grant of the calling process.
+What an exec with the grant gave the image stays: base exclusion, and the
+right to attribute processes to a third process that
+.Dv CAP_AUTH_ROLE_RESPONSIBILITY
+gives
+.Pq Xr responsibility_set 2 .
 .Pp
 .Fn auth_libdir
 returns a new close-on-exec descriptor for library directory

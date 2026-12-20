@@ -32,7 +32,7 @@ Replacing or clearing it affects only the calling process and future
 children, not its parent, siblings, or existing children.
 .Pp
 The following operations are supported:
-.Bl -tag -width MAC_CAP_PROCESS_ORIGIN_EXPORT
+.Bl -tag -width MAC_CAP_PROCESS_CLEAR
 .It Dv MAC_CAP_PROCESS_SET
 Install the route
 .Fa fd
@@ -83,27 +83,25 @@ into
 .Fa data .
 The structure reports this process's uniqueid
 .Pq Va uniqueid ,
-the uniqueid of the process it names as its origin
+that of its responsible process
 .Pq Va responsible_uniqueid ,
 context generation, process IDs, informational UID label and whether a
 context exists.
+The responsible process is the one
+.Xr responsibility_set 2
+names; a process responsible for itself reports its own uniqueid and PID
+there, so those fields are never zero.
 A uniqueid is the audit token's
 .Pq see Xr audit_token 3 :
 set at fork and never reused within a boot.
 The same prison check as GET applies when a context exists.
-.It Dv MAC_CAP_PROCESS_ORIGIN_EXPORT
-Return an owned close-on-exec descriptor containing this process's uniqueid
-and PID.
-The token remains valid after the process exits.
-.It Dv MAC_CAP_PROCESS_ORIGIN_SET
-Associate the calling process with the origin token in
-.Fa fd .
-The token must originate in the same prison.
-The association is inherited by
-children and survives exec.
-It grants no service authority and does not change
-coalition membership or the caller's own identity.
 .El
+.Pp
+Operations 5 and 6, the former origin calls, are
+.Er EINVAL ;
+a launcher attributes the process it starts with
+.Xr responsibility_set 2
+instead.
 .Pp
 .Fa data
 must be NULL except for INFO.
@@ -379,7 +377,7 @@ read; see
 .Xr procctl 2
 for when a program should not opt in.
 .Sh RETURN VALUES
-GET and ORIGIN_EXPORT return a descriptor on success.
+GET returns a descriptor on success.
 Other operations return
 zero.
 On failure, -1 is returned and errno is set.
@@ -395,7 +393,7 @@ gone.
 GET could not reserve the line's two ends within the process's
 .Dv RLIMIT_SBSIZE .
 .It Bq Er EPERM
-The discovery context or origin token belongs to another prison.
+The discovery context belongs to another prison.
 .It Bq Er ENOTCAPABLE
 Installing the descriptor would bypass its fork or exec restrictions, or an
 operation exceeds its Capsicum rights.
@@ -417,6 +415,7 @@ The INFO output address is invalid.
 .Xr execve 2 ,
 .Xr fork 2 ,
 .Xr issetugid 2 ,
+.Xr responsibility_set 2 ,
 .Xr audit_token 3 ,
 .Xr libservice 3 ,
 .Xr channel 4 ,
@@ -443,3 +442,14 @@ became
 and
 .Va process_imageid ,
 at the same offsets.
+In kernel identity slice R2 the origin calls
+.Dv MAC_CAP_PROCESS_ORIGIN_EXPORT
+and
+.Dv MAC_CAP_PROCESS_ORIGIN_SET
+(operations 5 and 6) were removed:
+.Va responsible_uniqueid
+and
+.Va responsible_pid
+report the responsible process that
+.Xr responsibility_set 2
+sets.

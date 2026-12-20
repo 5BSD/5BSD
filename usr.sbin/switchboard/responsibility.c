@@ -22,12 +22,36 @@
  * The edge is attribution only: it never changes membership, signals, or
  * lifetime, and it is walkable from any process (ps -o coal,rcoal,rpid,
  * procstat coalition, OES events) back to a session or the system.
+ *
+ * The same decision names the unit's responsible PROCESS, which the kernel
+ * keeps per process (responsibility_set(2); kernel-identity-and-
+ * coalitions.md 3.4, dq-supervision-follows-responsibility.md R-D11):
+ *
+ *   - a private helper answers to the process that requested it, named by
+ *     the audit token of the request's sender;
+ *   - a per-user agent and a shared provider answer for themselves;
+ *   - everything else (boot, operator start, rc, adoption) answers to
+ *     switchboard.
+ *
+ * It is set on every launch after pdfork(2) and before the child executes
+ * (svc_responsibility_attribute()).  A requester that is gone by then
+ * cannot be named (ESRCH); the first launch for its request is then
+ * switchboard's, and the launch audit record names the requester, unless
+ * the requester was last seen supervised (attached to, or following, a
+ * dq(4) queue) or never seen at all: switchboard never takes over a
+ * supervised requester's helper (R-D10, Q5), and that launch fails.  A
+ * later launch for the same request (a restart) also fails: nobody else
+ * waits on a private helper.
  */
 
 #include <sys/types.h>
 #include <sys/capsicum.h>
+#include <sys/procctl.h>
 #include <sys/sysctl.h>
 
+#include <bsm/audit.h>
+#include <bsm/libbsm.h>
+#include <channel.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -69,6 +93,24 @@ dup_parent(int fd)
 	return (fcntl(fd, F_DUPFD_CLOEXEC, 0));
 }
 
+/*
+ * Forget the coalition edge only (a parent coalition that is gone): the
+ * responsible process decided with it stays.
+ */
+static void
+responsibility_coalition_clear(struct svc_responsible *r)
+{
+
+	if (r->parent_fd >= 0)
+		(void)close(r->parent_fd);
+	r->parent_fd = -1;
+	r->kind = SVC_RESP_UNSET;
+	memset(r->label, 0, sizeof(r->label));
+	r->uid = 0;
+	r->owner_uid = 0;
+	r->parent_id = 0;
+}
+
 void
 svc_responsibility_clear(struct svc_runtime *svc)
 {
@@ -87,6 +129,14 @@ svc_responsibility_decide(struct svc_runtime *unit,
 	struct svc_responsible *r = &unit->responsible;
 
 	svc_responsibility_clear(unit);
+	/* The process (R-D11); the coalition edge follows. */
+	if (requester != NULL)
+		r->proc = unit->manifest.is_helper ? SVC_PRESP_REQUESTER :
+		    SVC_PRESP_SELF;
+	else if (session != NULL)
+		r->proc = SVC_PRESP_SELF;
+	else
+		r->proc = SVC_PRESP_SWITCHBOARD;
 	if (requester != NULL) {
 		if (requester_manages(unit, requester) &&
 		    requester->coalition_fd >= 0) {
@@ -121,6 +171,171 @@ svc_responsibility_decide(struct svc_runtime *unit,
 		}
 	}
 	r->kind = SVC_RESP_SELF;
+}
+
+/*
+ * Whether the process pid and uniqueid name is attached to, or follows, a
+ * dq(4) queue: 1 or 0, from procctl(2) PROC_DQ_STATUS by its pid, believed
+ * only when the pid still names the same process afterwards (its
+ * uniqueid, never reused), so the answer is about that process and not one
+ * that took the pid later; -1 when that cannot be read (the process is
+ * gone).
+ */
+static int
+requester_state(pid_t pid, uint64_t uniqueid)
+{
+	struct procctl_dq_status st;
+	audit_token_t tok;
+
+	memset(&st, 0, sizeof(st));
+	if (procctl(P_PID, pid, PROC_DQ_STATUS, &st) != 0 ||
+	    audit_token_get(-1, pid, AUDIT_TOKEN_MAY_EXIT, &tok) != 0 ||
+	    audit_token_to_uniqueid(tok) != uniqueid)
+		return (-1);
+	return ((st.flags & (PROC_DQ_ATTACHED | PROC_DQ_FOLLOW)) != 0);
+}
+
+/*
+ * Record who requested a private helper, from the request's kernel stamp:
+ * its pid and uniqueid, its audit token read by pid while that pid is still
+ * the same process (uniqueid), and whether it is supervised.  A request
+ * without a stamp names nobody, and the launch is switchboard's.
+ */
+void
+svc_responsibility_requester(struct svc_runtime *unit,
+    const struct channel_message *request)
+{
+	struct svc_responsible *r = &unit->responsible;
+	const struct channel_process_identity *pi;
+	audit_token_t tok;
+
+	if (r->proc != SVC_PRESP_REQUESTER)
+		return;
+	r->have_requester_token = false;
+	r->requester_supervised = false;
+	r->requester_launches = 0;
+	pi = request != NULL ? channel_message_process(request) : NULL;
+	if (pi == NULL || pi->uniqueid == 0) {
+		syslog(LOG_NOTICE, "responsibility: %s: the request names no "
+		    "process; the launch is switchboard's",
+		    unit->manifest.label);
+		r->proc = SVC_PRESP_SWITCHBOARD;
+		return;
+	}
+	r->requester_pid = pi->pid;
+	r->requester_uniqueid = pi->uniqueid;
+	/* An exiting requester still names itself; the kernel decides. */
+	if (audit_token_get(-1, pi->pid, AUDIT_TOKEN_MAY_EXIT, &tok) == 0 &&
+	    audit_token_to_uniqueid(tok) == pi->uniqueid) {
+		r->requester_token = tok;
+		r->have_requester_token = true;
+	}
+	/* Never read counts as supervised: never replaced by switchboard. */
+	r->requester_supervised = requester_state(pi->pid, pi->uniqueid) != 0;
+}
+
+/*
+ * Set the responsible process of the child pd_fd names, which has not
+ * executed (its launch gate is closed), as decided.  The requester's
+ * supervision is read again first while it lives.  A requester the kernel
+ * cannot name (ESRCH: gone, or gone before switchboard read its token) is
+ * replaced by switchboard on the first launch for its request, unless it
+ * was last seen supervised; on a later launch (a restart) the launch
+ * fails.  Any other failure fails the launch: a child that is not
+ * attributed as decided would answer to switchboard's own launcher, and a
+ * supervised requester's helper would run unsupervised.  0, or -1 with
+ * errno.
+ */
+int
+svc_responsibility_attribute(struct svc_runtime *svc, int pd_fd)
+{
+	struct svc_responsible *r = &svc->responsible;
+	audit_token_t own;
+	int rc;
+
+	r->requester_gone = false;
+	switch (r->proc) {
+	case SVC_PRESP_SELF:
+		rc = responsibility_set(pd_fd, NULL, 0);
+		break;
+	case SVC_PRESP_REQUESTER:
+		r->requester_launches++;
+		rc = -1;
+		errno = ESRCH;
+		if (r->have_requester_token) {
+			int st = requester_state(r->requester_pid,
+			    r->requester_uniqueid);
+
+			if (st != -1)
+				r->requester_supervised = st != 0;
+			rc = responsibility_set(pd_fd, &r->requester_token, 0);
+		}
+		if (rc == 0 || errno != ESRCH)
+			break;
+		if (r->requester_supervised || r->requester_launches > 1) {
+			syslog(LOG_ERR, "responsibility: %s: requester pid %d "
+			    "uniqueid %ju is gone; not launched on its behalf "
+			    "(%s)", svc->manifest.label, (int)r->requester_pid,
+			    (uintmax_t)r->requester_uniqueid,
+			    r->requester_supervised ? "supervised" :
+			    "a restart");
+			errno = ESRCH;
+			return (-1);
+		}
+		syslog(LOG_NOTICE, "responsibility: %s: requester pid %d "
+		    "uniqueid %ju is gone; the launch is switchboard's",
+		    svc->manifest.label, (int)r->requester_pid,
+		    (uintmax_t)r->requester_uniqueid);
+		r->requester_gone = true;
+		/* FALLTHROUGH */
+	case SVC_PRESP_SWITCHBOARD:
+	default:
+		rc = audit_token_get(-1, 0, 0, &own);
+		if (rc == 0)
+			rc = responsibility_set(pd_fd, &own, 0);
+		break;
+	}
+	if (rc != 0) {
+		int error = errno;
+
+		syslog(LOG_ERR, "responsibility: %s: responsibility_set: %m",
+		    svc->manifest.label);
+		errno = error;
+	}
+	return (rc);
+}
+
+/*
+ * The responsible process as the launch record names it: "self",
+ * "switchboard", or "requester:<pid>:<uniqueid>", with
+ * " requester_gone=<pid>:<uniqueid>" when that requester was replaced.
+ */
+const char *
+svc_responsibility_process_name(const struct svc_responsible *r, char *buf,
+    size_t len)
+{
+
+	switch (r->proc) {
+	case SVC_PRESP_SELF:
+		(void)strlcpy(buf, "self", len);
+		break;
+	case SVC_PRESP_REQUESTER:
+		if (r->requester_gone)
+			(void)snprintf(buf, len,
+			    "switchboard requester_gone=%d:%ju",
+			    (int)r->requester_pid,
+			    (uintmax_t)r->requester_uniqueid);
+		else
+			(void)snprintf(buf, len, "requester:%d:%ju",
+			    (int)r->requester_pid,
+			    (uintmax_t)r->requester_uniqueid);
+		break;
+	case SVC_PRESP_SWITCHBOARD:
+	default:
+		(void)strlcpy(buf, "switchboard", len);
+		break;
+	}
+	return (buf);
 }
 
 /*
@@ -233,7 +448,7 @@ svc_responsibility_apply(struct svc_runtime *svc, int coalition_fd)
 			    "unavailable (%m); rooting the unit itself",
 			    svc->manifest.label,
 			    svc_responsibility_name(r, nbuf, sizeof(nbuf)));
-			svc_responsibility_clear(svc);
+			responsibility_coalition_clear(r);
 			r->kind = SVC_RESP_SELF;
 			rc = mac_cap_coalition_set_responsible(coalition_fd,
 			    -1, COALITION_RESP_SELF);

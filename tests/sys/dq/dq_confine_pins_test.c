@@ -71,6 +71,8 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
+#include <bsm/audit.h>
+
 #include <atf-c.h>
 #include <dirent.h>
 #include <errno.h>
@@ -1515,15 +1517,17 @@ ATF_TC_BODY(cf0_10_rename_exdev, tc)
 /* ------------------------------------------------------------ CF0-12 --- */
 
 /*
- * The session child's order (5.2.3, H3 gate) on dev: ORIGIN_SET with the
- * test's exported token, INFO, CLEAR, jail_attach_jd, setsid, setlogin,
- * setcred to "tests" last, attach, exec a helper that calls
- * service_open("system.Log") and reports INFO (the design names
- * system.Network, which is SYSTEM-only: switchboard refuses it to the
- * test's channel with the same ENOENT; see dq_confine_helper.c).
+ * The session child's order (5.2.3, H3 gate): the child is attributed to
+ * the test before it runs on (responsibility_set(2) by the test on its
+ * process descriptor; BSDConfine's child names the caller itself, with the
+ * role, since kernel identity R2 replaced ORIGIN_SET), INFO, CLEAR,
+ * jail_attach_jd, setsid, setlogin, setcred to "tests" last, attach, exec a
+ * helper that calls service_open("system.Log") and reports INFO (the
+ * design names system.Network, which is SYSTEM-only: switchboard refuses
+ * it to the test's channel with the same ENOENT; see dq_confine_helper.c).
  */
 struct origin_arg {
-	int		 token;
+	audit_token_t	 token;
 	int		 jd;
 	uid_t		 uid;
 	gid_t		 gid;
@@ -1570,7 +1574,7 @@ ATF_TC_BODY(cf0_12_origin_clear_no_route, tc)
 	struct setcred wc = SETCRED_INITIALIZER;
 	char out[1024], buf[64], want[128], c;
 	struct origin_arg a;
-	int ready[2], go[2], o[2], pd, status, jid, step, e;
+	int att[2], ready[2], go[2], o[2], pd, status, jid, step, e;
 	struct sr s;
 	size_t len;
 	ssize_t n;
@@ -1604,8 +1608,8 @@ ATF_TC_BODY(cf0_12_origin_clear_no_route, tc)
 	ATF_REQUIRE_MSG(strstr(out, "service_open=") != NULL &&
 	    strstr(out, want) == NULL, "control: service_open has no "
 	    "route with the context in place:\n%s", out);
-	a.token = cap_process(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0, NULL);
-	ATF_REQUIRE_MSG(a.token >= 0, "ORIGIN_EXPORT: %s", strerror(errno));
+	ATF_REQUIRE_MSG(audit_token_get(-1, 0, 0, &a.token) == 0,
+	    "audit_token_get: %s", strerror(errno));
 	{
 		char name[64];
 
@@ -1613,7 +1617,8 @@ ATF_TC_BODY(cf0_12_origin_clear_no_route, tc)
 		a.jd = jail_own("/", name, &jid, NULL);
 	}
 	sr_start(&s, decide_pass, NULL);
-	ATF_REQUIRE(pipe(ready) == 0 && pipe(go) == 0 && pipe(o) == 0);
+	ATF_REQUIRE(pipe(att) == 0 && pipe(ready) == 0 && pipe(go) == 0 &&
+	    pipe(o) == 0);
 	pid = pdfork(&pd, 0);
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
@@ -1622,13 +1627,15 @@ ATF_TC_BODY(cf0_12_origin_clear_no_route, tc)
 
 		close(s.q);
 		close(s.sroot);
+		close(att[1]);
 		close(ready[0]);
 		close(go[1]);
 		close(o[0]);
+		/* Step 1: the test attributes this process to itself. */
 		step = 1;
-		if (cap_process(MAC_CAP_PROCESS_ORIGIN_SET, a.token, 0,
-		    NULL) != 0)
+		if (read(att[0], &c, 1) != 1)
 			goto fail;
+		close(att[0]);
 		step = 2;
 		if (cap_process(MAC_CAP_PROCESS_INFO, -1, 0, &info) != 0 ||
 		    info.responsible_uniqueid != self.uniqueid)
@@ -1641,7 +1648,6 @@ ATF_TC_BODY(cf0_12_origin_clear_no_route, tc)
 		if (cap_process(MAC_CAP_PROCESS_INFO, -1, 0, &info) != 0 ||
 		    info.present != 0)
 			goto fail;
-		close(a.token);
 		step = 4;
 		if (jail_attach_jd(a.jd) != 0)
 			goto fail;
@@ -1674,10 +1680,14 @@ fail:
 		dprintf(o[1], "step %d errno %d\n", step, e);
 		_exit(20 + step);
 	}
+	close(att[0]);
 	close(ready[1]);
 	close(go[0]);
 	close(o[1]);
-	close(a.token);
+	ATF_REQUIRE_MSG(responsibility_set(pd, &a.token, 0) == 0,
+	    "responsibility_set: %s", strerror(errno));
+	ATF_REQUIRE_EQ(1, write(att[1], "a", 1));
+	close(att[1]);
 	if (read(ready[0], &c, 1) != 1) {
 		len = (size_t)read(o[0], out, sizeof(out) - 1);
 		out[len < sizeof(out) ? len : 0] = '\0';
@@ -1705,8 +1715,9 @@ fail:
 	    "present:\n%s", out);
 	snprintf(want, sizeof(want), "responsible_uniqueid=%ju\n",
 	    (uintmax_t)self.uniqueid);
-	ATF_CHECK_MSG(strstr(out, want) != NULL, "the origin is not the "
-	    "test's uniqueid (%ju):\n%s", (uintmax_t)self.uniqueid, out);
+	ATF_CHECK_MSG(strstr(out, want) != NULL, "the responsible process "
+	    "is not the test's uniqueid (%ju):\n%s", (uintmax_t)self.uniqueid,
+	    out);
 	snprintf(want, sizeof(want), "uid=%u euid=%u\n", (u_int)a.uid,
 	    (u_int)a.uid);
 	ATF_CHECK_MSG(strstr(out, want) != NULL, "\"%s\" not in:\n%s", want,

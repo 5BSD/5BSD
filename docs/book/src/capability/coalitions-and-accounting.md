@@ -174,6 +174,32 @@ kernel keeps it per process (`responsibility_set(2)`), `ps -o rpid` and
 EndpointSecurity's responsible audit token. rc-adopted and oneshot units have no coalition
 today, so they show no identity.
 
+switchboard sets the responsible process of every unit it starts, after
+`pdfork(2)` and before the child executes, from the same decision as the
+coalition edge (kernel identity slice R2):
+
+| Launched how | Responsible process |
+|---|---|
+| a private helper opened by a unit | the process that sent the request (its audit token from the channel stamp) |
+| a per-user unit requested by a unit with the same owner | itself |
+| a shared `system`/`core` provider, or any unit started from a login session | itself |
+| boot, an operator `start`, an rc or oneshot unit | switchboard |
+
+A requester that is gone when its helper starts cannot be verified, so the
+kernel refuses it (`ESRCH`); on the first launch for that request
+switchboard then attributes the helper to itself and names the requester in
+its launch audit record, unless the requester was last seen supervised by a
+dq(4) queue (or never seen): that launch fails, as does a restart of the
+helper. Capsule makes each getty responsible for itself before it executes,
+so a login and everything it starts answer to that login. Capsule puts
+`CAP_AUTH_ROLE_RESPONSIBILITY` into switchboard's launch grant; the right it
+gives the image at exec, which attributing to a third process needs, stays
+after switchboard drops the grant at start-up. A unit gets the role only when its
+manifest asks for it (`roles = ["responsibility"]`) and it
+belongs to a root-owned System bundle, as BSDConfine does for its
+sessions. The `cap_process(2)` origin calls that once carried a separate
+attribution are gone.
+
 The kernel watchdog is not what the manifest `watchdog { interval }` key
 uses. That feature is implemented by switchboard over the unit's service
 channel with `service_heartbeat(3)`; no shipped component calls

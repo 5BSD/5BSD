@@ -1013,7 +1013,7 @@ svc_exec_command(struct svc_runtime *svc, int kq, char *argv[], bool for_stop)
 	int ngroups = 0;
 	bool have_creds = false;
 	pid_t pid;
-	int pd_fd, authority_fd = -1, connector = -1;
+	int pd_fd, authority_fd = -1, connector = -1, gate[2];
 
 	/*
 	 * A start launch requires the unit be stopped/done.  A stop launch
@@ -1065,6 +1065,17 @@ svc_exec_command(struct svc_runtime *svc, int kq, char *argv[], bool for_stop)
 		    "authority: %m", m->label);
 	}
 	/*
+	 * The child waits on this gate until its responsible process is set
+	 * (responsibility_set(2) answers EBUSY once it has executed).
+	 */
+	if (pipe2(gate, O_CLOEXEC) == -1) {
+		syslog(LOG_ERR, "unit %s: launch gate: %m", m->label);
+		SWITCHBOARD_PROBE_SVC_EXEC_FAIL(m->label, errno);
+		if (authority_fd >= 0) close(authority_fd);
+		svc_authority_revoke_unit(svc);
+		return (-1);
+	}
+	/*
 	 * The command's route (domain_child_route()): the system route where
 	 * this SwitchBoard bound it, else its system listener's connector,
 	 * duplicated here for the child to install.
@@ -1075,15 +1086,27 @@ svc_exec_command(struct svc_runtime *svc, int kq, char *argv[], bool for_stop)
 		syslog(LOG_ERR, "unit %s: pdfork: %m", m->label);
 		SWITCHBOARD_PROBE_SVC_EXEC_FAIL(m->label, errno);
 		if (connector >= 0) close(connector);
+		close(gate[0]);
+		close(gate[1]);
 		if (authority_fd >= 0) close(authority_fd);
 		svc_authority_revoke_unit(svc);
 		return (-1);
 	}
 	if (pid == 0) {
 		sigset_t mask;
+		ssize_t nread;
+		char go;
 		int nullfd;
 
 		if (service_authority_clear() == -1)
+			_exit(126);
+		/* A closed gate without 'R' is a launch switchboard gave up. */
+		close(gate[1]);
+		do {
+			nread = read(gate[0], &go, sizeof(go));
+		} while (nread == -1 && errno == EINTR);
+		close(gate[0]);
+		if (nread != 1 || go != 'R')
 			_exit(126);
 		if (authority_fd >= 0) {
 			if (service_authority_install(authority_fd) == -1)
@@ -1185,6 +1208,34 @@ svc_exec_command(struct svc_runtime *svc, int kq, char *argv[], bool for_stop)
 		_exit(127);
 	}
 
+	close(gate[0]);
+	if (svc_responsibility_attribute(svc, pd_fd) == -1) {
+		int error = errno;
+
+		/* The child ends at the closed gate; closing pd_fd reaps it. */
+		close(gate[1]);
+		close(pd_fd);
+		if (connector >= 0) close(connector);
+		if (authority_fd >= 0) close(authority_fd);
+		svc_authority_revoke_unit(svc);
+		SWITCHBOARD_PROBE_SVC_EXEC_FAIL(m->label, error);
+		errno = error;
+		return (-1);
+	}
+	if (write(gate[1], "R", 1) != 1) {
+		int error = errno;
+
+		syslog(LOG_ERR, "unit %s: launch gate: %m", m->label);
+		close(gate[1]);
+		close(pd_fd);
+		if (connector >= 0) close(connector);
+		if (authority_fd >= 0) close(authority_fd);
+		svc_authority_revoke_unit(svc);
+		SWITCHBOARD_PROBE_SVC_EXEC_FAIL(m->label, error);
+		errno = error;
+		return (-1);
+	}
+	close(gate[1]);
 	if (authority_fd >= 0) close(authority_fd);
 	if (connector >= 0) close(connector);
 	svc->pid = pid;
@@ -2156,6 +2207,15 @@ svc_launch_finish(struct svc_runtime *svc, int kq)
 		    "(non-fatal, descendant cleanup degraded): %m", m->label);
 	/* Who this unit exists on behalf of; attribution, never fatal. */
 	svc_responsibility_apply(svc, L->coalition_fd);
+	/*
+	 * Its responsible process, from the same decision, while the launch
+	 * gate still holds the child before its exec (responsibility_set(2)
+	 * answers EBUSY after it).  Fatal: see svc_responsibility_attribute().
+	 */
+	if (svc_responsibility_attribute(svc, pd_fd) == -1) {
+		saved_errno = errno;
+		goto fail_postfork;
+	}
 	{
 		cap_rights_t rights;
 
@@ -2221,23 +2281,27 @@ svc_launch_finish(struct svc_runtime *svc, int kq)
 	    m->label, (intmax_t)pid, (uintmax_t)L->uid, (uintmax_t)L->gid);
 	SWITCHBOARD_PROBE_SVC_START(m->label, pid);
 	{
-		char rbuf[64] __unused;
+		char rbuf[64] __unused, pbuf[96] __unused;
 
 		/*
 		 * The responsibility token: this unit's coalition id, the id
-		 * of the coalition it answers to, and who that is.  Together
-		 * with the kernel's kinfo export this is what lets an audit
-		 * reader walk from a pid to the session or system that caused
-		 * it.
+		 * of the coalition it answers to, and who that is, and its
+		 * responsible process (with a gone requester it replaced).
+		 * Together with the kernel's kinfo export this is what lets an
+		 * audit reader walk from a pid to the session or system that
+		 * caused it.
 		 */
 		switchboard_audit(AUE_SWITCHBOARD_SVC_EXEC, getuid(), 0,
 		    "svc=%s pid=%jd uid=%u gid=%u creds_changed=%d "
-		    "coalition=%ju responsible=%ju:%s", m->label,
-		    (intmax_t)pid, (unsigned)L->uid, (unsigned)L->gid,
-		    L->have_creds ? 1 : 0, (uintmax_t)svc->coalition_id,
+		    "coalition=%ju responsible=%ju:%s process_responsible=%s",
+		    m->label, (intmax_t)pid, (unsigned)L->uid,
+		    (unsigned)L->gid, L->have_creds ? 1 : 0,
+		    (uintmax_t)svc->coalition_id,
 		    (uintmax_t)svc->responsible.parent_id,
 		    svc_responsibility_name(&svc->responsible, rbuf,
-		    sizeof(rbuf)));
+		    sizeof(rbuf)),
+		    svc_responsibility_process_name(&svc->responsible, pbuf,
+		    sizeof(pbuf)));
 	}
 
 	{
