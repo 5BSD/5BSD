@@ -1649,7 +1649,14 @@ unix_sockets_body()
 		    confine -q -- $HELPER connect /var/run/devd.pipe
 	fi
 	exec 9>&- 8<&-
+	# The allowed socket: a definite answer first (a regression fails
+	# here instead of waiting for a line that never comes) ...
 	tag=cf2b-logger-$$
+	off=$(stat -f %z /var/log/messages)
+	atf_check -o inline:"ok\n" confine -q -- $HELPER dsend /var/run/log \
+	    "<13>$tag: dsend"
+	$HELPER waitlog /var/log/messages $off 1 "$tag: dsend" > /dev/null
+	# ... then logger(1) itself, through syslog(3).
 	off=$(stat -f %z /var/log/messages)
 	atf_check confine -q -- logger -t $tag x
 	$HELPER waitlog /var/log/messages $off 1 "$tag: x" > /dev/null
@@ -1794,19 +1801,19 @@ socket_relink_body()
 	local off tag ctl
 	need_plane
 	staging_up
-	held_session 1 sh -c 'read x; logger -t "$1" relinked; echo done' sh \
-	    cf2b-relink-$$
 	tag=cf2b-relink-$$
+	held_session 1 sh -c 'read x; "$1" dsend /var/run/log "<13>$2: relinked"' \
+	    sh $HELPER $tag
 	off=$(stat -f %z /var/log/capability.log)
 	service syslogd restart > /dev/null || atf_fail "syslogd restart"
 	$HELPER waitlog /var/log/capability.log $off 1 \
 	    "allowed socket /var/run/log linked again" > /dev/null
 	# No polling: the controller waits in kevent(2).
 	ctl=$($HELPER ctlpid $SID)
-	procstat -kk $ctl | grep -q kqueue || atf_fail "controller not in kqueue: $(procstat -kk $ctl)"
+	procstat -kk $ctl | grep -q kqueue || atf_fail "controller not in kqueue: $(procstat -kk $ctl | tr '\n' ' ')"
 	off=$(stat -f %z /var/log/messages)
 	echo go >&7
-	expect_line 5 "^done$"
+	expect_line 5 "^ok$"
 	$HELPER waitlog /var/log/messages $off 1 "$tag: relinked" > /dev/null
 	exec 7>&-
 	wait $CPID

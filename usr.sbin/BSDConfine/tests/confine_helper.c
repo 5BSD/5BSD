@@ -42,6 +42,9 @@
  *  connect PATH    connect a new unix stream socket to PATH (5.5.2)
  *  listen PATH     bind and listen at PATH, print "listening", then
  *                  accept until stdin ends (a host socket)
+ *  dsend PATH TEXT connect a new unix datagram socket to PATH and send
+ *                  TEXT (a syslog line to /var/run/log): one result for
+ *                  both calls
  *  stat PATH       lstat(2) (TB7)
  *  fchmodro PATH   open(PATH, O_RDONLY), then fchmod(fd, 0600)
  *  flockhold PATH  open(PATH, O_RDONLY), flock(LOCK_EX), print "locked",
@@ -840,6 +843,22 @@ main(int argc, char **argv)
 		return (rpc("wait", argv[2], NULL));
 	if (argc == 4 && strcmp(argv[1], "signal") == 0)
 		return (rpc("signal", argv[2], argv[3]));
+	if (argc == 4 && strcmp(argv[1], "dsend") == 0) {
+		struct sockaddr_un sun;
+		int s;
+
+		memset(&sun, 0, sizeof(sun));
+		sun.sun_family = AF_UNIX;
+		if (strlcpy(sun.sun_path, argv[2], sizeof(sun.sun_path)) >=
+		    sizeof(sun.sun_path))
+			errx(2, "%s: too long", argv[2]);
+		sun.sun_len = (uint8_t)SUN_LEN(&sun);
+		if ((s = socket(AF_UNIX, SOCK_DGRAM, 0)) < 0)
+			err(1, "socket");
+		return (result(connect(s, (struct sockaddr *)&sun,
+		    sun.sun_len) != 0 || send(s, argv[3], strlen(argv[3]), 0) !=
+		    (ssize_t)strlen(argv[3]) ? -1 : 0));
+	}
 	if ((argc == 3 && (strcmp(argv[1], "revoke") == 0 ||
 	    strcmp(argv[1], "bind") == 0 || strcmp(argv[1], "connect") == 0 ||
 	    strcmp(argv[1], "listen") == 0 || strcmp(argv[1], "stat") == 0 ||
