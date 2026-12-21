@@ -2663,6 +2663,21 @@ in the index;
 .Fn dq_overlay_changes
 reports it as
 .Dv DQ_OVERLAY_C_NOTICE .
+A rename of a lower file that is not a directory, socket or device, onto
+a name with no node in upper, takes the kernel's verdict first: the actor
+renames a placeholder with the source's type, owner, mode and flags, and
+only an allowed rename is filled with the lower content, on a copy thread,
+before it is answered; a refused one copies nothing.
+Events on the two names meanwhile, and renames and removals of directories
+above them, wait for the fill.
+Across host mounts the same verdict comes before
+.Er EXDEV
+(the sticky rule, search and write permission, as the kernel's lookup
+checks them; the immutable, append-only and no-unlink flags of the source
+are left to the rename itself, as on the host).
+.Er EXDEV
+still comes first for a source in upper, a directory, and a target with a
+node in upper, and a parent directory's append-only flag is not judged.
 The actor callback performs one
 .Vt struct dq_overlay_mut
 and returns its errno; without one every change is

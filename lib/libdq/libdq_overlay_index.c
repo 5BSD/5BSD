@@ -642,7 +642,9 @@ ovl_rec_mut_commit(struct dq_overlay *o, const struct ovl_intent *in)
 
 /*
  * A RENAME_FILL's copy is complete in the temporaries: its name and
- * identity, durable before it is renamed over the placeholder (5.3.4, M2).
+ * identity, and the source's base as the copy found it with the copy's
+ * hash (review 1, M1: the commit and its replay use this base, not the
+ * intent's verdict-time one), durable before it is placed (5.3.4, M2).
  */
 int
 ovl_rec_fill(struct dq_overlay *o, const struct ovl_intent *in)
@@ -654,6 +656,7 @@ ovl_rec_fill(struct dq_overlay *o, const struct ovl_intent *in)
 	ovl_putstr(&b, in->i_ctmp);
 	ovl_put64(&b, in->i_fdev);
 	ovl_put64(&b, in->i_fino);
+	ovl_putbase(&b, &in->i_base);
 	return (ovl_append_buf(o, OVL_R_FILL, &b, NULL));
 }
 
@@ -976,6 +979,7 @@ ovl_replay(struct dq_overlay *o, uint32_t type, uint64_t seq,
 		in->i_ctmp = ovl_getstr(&r);
 		in->i_fdev = ovl_get64(&r);
 		in->i_fino = ovl_get64(&r);
+		ovl_getbase(&r, &in->i_base);	/* the copy's (M1) */
 		if (r.r_fail || in->i_ctmp == NULL)
 			return (EINTEGRITY);
 		in->i_filled = true;
@@ -1399,11 +1403,12 @@ ovl_reconcile_one(struct dq_overlay *o, struct ovl_intent *in)
 		    NULL));
 	case OVL_OP_RENAME_FILL:
 		/*
-		 * Committed only when the fill copy is in place at the
-		 * target.  The placeholder at the target (renamed, not filled)
-		 * or anywhere else is undone (ovl_reconcile_undo): the rename
-		 * was never answered, and its target had no upper node, so
-		 * removing the placeholder restores the view before it.
+		 * Committed only when the fill copy is in place at the target
+		 * (its base and hash from OVL_R_FILL).  Otherwise undone
+		 * (ovl_reconcile_undo): the source placeholder renamed to the
+		 * target, if the crash came before its removal, goes by
+		 * identity; the rename was never answered, and its target had
+		 * no upper node, so that restores the view before it.
 		 */
 		if (!in->i_filled || (in->i_flags & OVL_I_TRIAL) != 0 ||
 		    !ovl_upper_is(o, in->i_path2, in->i_fdev, in->i_fino, &st))

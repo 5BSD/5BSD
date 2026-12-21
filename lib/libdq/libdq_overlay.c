@@ -2086,6 +2086,9 @@ ovl_create(struct ovl_ctx *c, const char *vpath, const char *target)
 	pthread_rwlock_rdlock(&o->o_renamelock);
 	dl = ovl_dirlock_take(o, pv);
 	error = dl == NULL ? ENOMEM : ovl_node_get(o, vpath, &n);
+	/* A rename's fill on the name: again, to be held (H1). */
+	if (error == 0 && ovl_rfill_held(o, vpath, NULL, false))
+		error = EAGAIN;
 	if (error == 0 && n.n_exists)
 		error = EEXIST;
 	if (error == 0)
@@ -2109,6 +2112,8 @@ ovl_create(struct ovl_ctx *c, const char *vpath, const char *target)
 	}
 	ovl_dirlock_drop(o, dl);
 	pthread_rwlock_unlock(&o->o_renamelock);
+	if (error == EAGAIN)
+		return (ovl_resolve_event(o, c->c_ev));
 	if (error == 0) {
 		ovl_notes(o, rb->drs_op, pv, NULL, rb->drs_op == DQ_ROP_MKDIR);
 		return (dq_reply_resolve_ok(o->o_q, c->c_ev->de_id));
@@ -2152,6 +2157,12 @@ ovl_remove(struct ovl_ctx *c, const char *vpath)
 	pthread_rwlock_rdlock(&o->o_renamelock);
 	error = ovl_dirlocks_take(o, &ls, pv, dir ? vpath : NULL, NULL);
 	memset(&n, 0, sizeof(n));
+	/*
+	 * A rename's fill on the name, or (rmdir) below it: again, to be
+	 * held (H1).
+	 */
+	if (error == 0 && ovl_rfill_held(o, vpath, NULL, dir))
+		error = EAGAIN;
 	if (error == 0)
 		error = ovl_node_get(o, vpath, &n);
 	if (error == 0 && !n.n_exists)
@@ -2287,23 +2298,31 @@ static int ovl_upper_remove_id(struct dq_overlay *, const char *,
  *  2. a placeholder of the source (its type, owner, mode, flags; empty),
  *     and of a lower-only target, in the temporaries; the intent
  *     MUT_INTENT{RENAME_FILL} records both and the source's base;
- *  3. both names pending (the view shows them as before), the
- *     placeholders placed; the actor's renameat(2) of the source
- *     placeholder onto the target is the verdict.  Refused: the
- *     placeholders go, MUT_ABORT, the kernel's errno; nothing was copied;
- *  4. allowed: the locks are dropped and a fill job, in the pool's job map
- *     under both names, holds every event on them; a copy thread fills
- *     the target from the lower source (ovl_rfill_run), records
- *     OVL_R_FILL, renames the copy over the placeholder, commits as a
- *     rename and answers the rename.
+ *  3. the fill job is registered in the pool's job map under both names
+ *     (ovl_rfill_register; not runnable yet), so from here on every event
+ *     on them is held, and a mutation that takes one of these locks after
+ *     this one finds it (ovl_rfill_held: review 1, H1); both names are
+ *     marked pending (the view shows them as before), the placeholders
+ *     placed, and the actor's renameat(2) of the source placeholder onto
+ *     the target is the verdict.  Refused: the placeholders go, MUT_ABORT,
+ *     the job is cancelled (its held events resolved again), the kernel's
+ *     errno; nothing was copied;
+ *  4. allowed: the renamed placeholder is removed (by identity: it served
+ *     the verdict only, so no process can open it while the fill runs),
+ *     the job made runnable and the locks dropped; a copy thread fills the
+ *     target from the lower source (ovl_rfill_run), records OVL_R_FILL
+ *     with the copy's base and hash, renames the copy into place, commits
+ *     as a rename and answers the rename.
  *
- * With trial (O-2, a rename across host mounts), step 4 instead removes
- * the renamed placeholder, aborts, and answers EXDEV: the kernel's own
- * refusal (the sticky rule, flags, permissions) comes before EXDEV, as
- * FreeBSD's lookup gives it.  Only a target with no upper node takes this
- * path, so undoing the rename (a crash before the fill commits, a failed
- * fill, a trial) is removing the placeholder; a target with an upper node
- * keeps the copy-first order (the rename replaces it).
+ * With trial (O-2, a rename across host mounts), step 4 instead aborts and
+ * answers EXDEV: the lookup's refusals (the sticky rule, search, write on
+ * the target directory) come before EXDEV, as on FreeBSD.  The trial's
+ * placeholder carries none of the source's immutable, append-only or
+ * no-unlink flags: FreeBSD checks those in VOP_RENAME, after EXDEV (review
+ * 1, L2).  Only a target with no upper node takes this path, so undoing
+ * the rename (a crash before the fill commits, a failed fill, a trial)
+ * needs nothing but the placeholder's removal; a target with an upper
+ * node keeps the copy-first order (the rename replaces it).
  */
 static int
 ovl_rename_lower(struct ovl_ctx *c, const char *src, const char *dst,
@@ -2316,6 +2335,7 @@ ovl_rename_lower(struct ovl_ctx *c, const char *src, const char *dst,
 	struct ovl_node sn, dn;
 	struct ovl_ph ps, pt;
 	struct ovl_fill *f;
+	struct ovl_job *j;
 	char spv[PATH_MAX], dpv[PATH_MAX];
 	int dfd, dfd2, error;
 	bool haveintent, pending, renamed;
@@ -2335,7 +2355,11 @@ ovl_rename_lower(struct ovl_ctx *c, const char *src, const char *dst,
 	memset(&pt, 0, sizeof(pt));
 	ps.ph_tfd = pt.ph_tfd = -1;
 	dfd = dfd2 = -1;
+	j = NULL;
 	haveintent = pending = renamed = false;
+	/* Another rename's fill on these names: resolve again, held (H1). */
+	if (error == 0 && ovl_rfill_held(o, src, dst, false))
+		error = EAGAIN;
 	/* Again under the locks: the state the actor will act on. */
 	if (error == 0 && (error = ovl_node_get(o, src, &sn)) == 0 &&
 	    !sn.n_exists)
@@ -2345,6 +2369,13 @@ ovl_rename_lower(struct ovl_ctx *c, const char *src, const char *dst,
 	if (error == 0 && (sn.n_upper || ovl_node_type(&sn) == S_IFDIR ||
 	    (dn.n_exists && dn.n_upper)))
 		error = EAGAIN;		/* raced: resolve again */
+	if (error == 0 && trial)
+		/*
+		 * The flags FreeBSD checks in VOP_RENAME, after EXDEV, are not
+		 * the trial's (L2): only the lookup's refusals come first.
+		 */
+		sn.n_lst.st_flags &= ~(SF_IMMUTABLE | UF_IMMUTABLE |
+		    SF_APPEND | UF_APPEND | SF_NOUNLINK | UF_NOUNLINK);
 	if (error == 0)
 		error = ovl_upper_dirfd(o, src, &dfd);
 	if (error == 0)
@@ -2390,6 +2421,16 @@ ovl_rename_lower(struct ovl_ctx *c, const char *src, const char *dst,
 	if (error == 0)
 		ovl_crashpoint(o, DQ_OVERLAY_CP_MUT_INTENT);
 	if (error == 0) {
+		strlcpy(f->f_lrel, sn.n_lrel, sizeof(f->f_lrel));
+		f->f_lst = sn.n_lst;
+		if ((f->f_ev = malloc(c->c_ev->de_size)) == NULL)
+			error = ENOMEM;
+		else
+			memcpy(f->f_ev, c->c_ev, c->c_ev->de_size);
+	}
+	if (error == 0 && (j = ovl_rfill_register(o, f)) == NULL)
+		error = ENOMEM;
+	if (error == 0) {
 		ovl_pending(o, src, true);
 		ovl_pending(o, dst, true);
 		pending = true;
@@ -2425,18 +2466,23 @@ ovl_rename_lower(struct ovl_ctx *c, const char *src, const char *dst,
 	}
 	if (renamed)
 		ovl_crashpoint(o, DQ_OVERLAY_CP_FILL_RENAMED);
+	/*
+	 * The renamed placeholder served the verdict only: it goes now, by
+	 * identity, so nothing can open or write it while the fill runs.
+	 */
+	if (renamed) {
+		int rerr;
+
+		rerr = ovl_upper_remove_id(o, dst, (uint64_t)ps.ph_st.st_dev,
+		    (uint64_t)ps.ph_st.st_ino);
+		if (rerr != 0 && error == 0)
+			error = rerr;
+		if (rerr == 0 && fsync(dfd2) != 0 && error == 0)
+			error = errno;
+	}
 	if (error == 0 && trial)
 		error = EXDEV;		/* O-2: allowed, but across mounts */
-	if (error == 0) {
-		/* Step 4: the fill job holds the names from here on. */
-		strlcpy(f->f_lrel, sn.n_lrel, sizeof(f->f_lrel));
-		f->f_lst = sn.n_lst;
-		if ((f->f_ev = malloc(c->c_ev->de_size)) == NULL)
-			error = ENOMEM;
-		else
-			memcpy(f->f_ev, c->c_ev, c->c_ev->de_size);
-	}
-	if (error == 0 && (error = ovl_rfill_enqueue(o, f)) == 0) {
+	if (error == 0 && (error = ovl_rfill_queue(o, j)) == 0) {
 		ovl_ph_close(&ps);
 		ovl_ph_close(&pt);
 		close(dfd);
@@ -2446,9 +2492,6 @@ ovl_rename_lower(struct ovl_ctx *c, const char *src, const char *dst,
 		return (0);
 	}
 	/* Refused, failed, or a trial: as before the rename. */
-	if (renamed)
-		(void)ovl_upper_remove_id(o, dst, (uint64_t)ps.ph_st.st_dev,
-		    (uint64_t)ps.ph_st.st_ino);
 	ovl_ph_undo(o, &ps);
 	ovl_ph_undo(o, &pt);
 	if (haveintent)
@@ -2465,6 +2508,8 @@ ovl_rename_lower(struct ovl_ctx *c, const char *src, const char *dst,
 		close(dfd2);
 	ovl_dirlocks_drop(o, &ls);
 	pthread_rwlock_unlock(&o->o_renamelock);
+	if (j != NULL)
+		ovl_rfill_cancel(o, j);	/* its held events, again */
 	ovl_rfill_free(f);
 	if (error == EAGAIN)
 		return (ovl_resolve_event(o, c->c_ev));
@@ -2505,12 +2550,15 @@ ovl_upper_remove_id(struct dq_overlay *o, const char *vpath, uint64_t dev,
 
 /*
  * The fill (step 4 of ovl_rename_lower), on a copy thread: the lower
- * source copied complete into the temporaries and recorded (OVL_R_FILL),
- * then, under the rename lock and the target parent's lock, renamed over
- * the placeholder, its times and flags set, the rename committed and
- * answered.  On a failure the placeholder (or a placed copy) at the
- * target goes, the rename is aborted, and the copy's errno answered
- * through rename(2)'s set: the view is as before the rename.
+ * source copied complete into the temporaries and recorded (OVL_R_FILL,
+ * with the copy's base and hash: M1), then, under the rename lock and the
+ * target parent's lock, renamed into place, its times and flags set, the
+ * rename committed and answered.  A node at the target is replaced, as
+ * rename(2) replaces it: only a creation answered before the rename took
+ * its locks can be there (the job holds every later event on the name).
+ * On a failure a placed copy goes (by identity), the rename is aborted,
+ * and the copy's errno answered through rename(2)'s set: the view is as
+ * before the rename.
  */
 void
 ovl_rfill_run(struct dq_overlay *o, struct ovl_fill *f) __no_lock_analysis
@@ -2520,7 +2568,7 @@ ovl_rfill_run(struct dq_overlay *o, struct ovl_fill *f) __no_lock_analysis
 	const struct dq_resolve_body *rb;
 	struct ovl_dirlock *dl;
 	struct ovl_base b;
-	struct stat lst, tst, ust;
+	struct stat lst, tst;
 	struct timespec ts[2];
 	char tname[40], spv[PATH_MAX], dpv[PATH_MAX];
 	const char *name;
@@ -2560,14 +2608,6 @@ ovl_rfill_run(struct dq_overlay *o, struct ovl_fill *f) __no_lock_analysis
 		error = ENOMEM;
 	if (error == 0)
 		error = ovl_upper_dir(o, dpv, &dfd);
-	/* Over the placeholder the actor renamed there (its flags off). */
-	if (error == 0 && (fstatat(dfd, name, &ust, AT_SYMLINK_NOFOLLOW) !=
-	    0 || (uint64_t)ust.st_dev != in->i_phdev[0] ||
-	    (uint64_t)ust.st_ino != in->i_phino[0]))
-		error = EIO;
-	if (error == 0 && ust.st_flags != 0 &&
-	    chflagsat(dfd, name, 0, AT_SYMLINK_NOFOLLOW) != 0)
-		error = errno;
 	if (error == 0 && renameat(tfd, tname, dfd, name) != 0)
 		error = errno;
 	placed = error == 0;
@@ -2592,13 +2632,10 @@ ovl_rfill_run(struct dq_overlay *o, struct ovl_fill *f) __no_lock_analysis
 		ovl_apply_commit(o, in);
 		pthread_rwlock_unlock(&o->o_idxlock);
 	} else {
-		/* As before the rename: the target's node of ours goes. */
+		/* As before the rename: a copy of ours placed goes. */
 		if (placed)
 			(void)ovl_upper_remove_id(o, in->i_path2, in->i_fdev,
 			    in->i_fino);
-		else
-			(void)ovl_upper_remove_id(o, in->i_path2,
-			    in->i_phdev[0], in->i_phino[0]);
 		(void)ovl_rec_abort(o, in);
 	}
 	ovl_pending(o, in->i_path, false);
@@ -2710,6 +2747,12 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 	memset(&in, 0, sizeof(in));
 	haveintent = pending = false;
 	dfd = dfd2 = -1;
+	/*
+	 * A rename's fill on either name, or (a directory) below the source
+	 * or the target: again, to be held (H1).
+	 */
+	if (error == 0 && ovl_rfill_held(o, src, dst, true))
+		error = EAGAIN;
 	/* Again under the locks: the state the actor will act on. */
 	if (error == 0 && (error = ovl_node_get(o, src, &sn)) == 0 &&
 	    !sn.n_exists)

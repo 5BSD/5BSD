@@ -364,7 +364,12 @@ int	ovl_copy_start(struct dq_overlay *o) __hidden;
 void	ovl_copy_stop(struct dq_overlay *o) __hidden;
 int	ovl_copy_enqueue(struct dq_overlay *o, const char *vpath,
 	    const struct dq_event *ev) __hidden;
-int	ovl_rfill_enqueue(struct dq_overlay *o, struct ovl_fill *f) __hidden;
+struct ovl_job *ovl_rfill_register(struct dq_overlay *o, struct ovl_fill *f)
+	    __hidden;
+int	ovl_rfill_queue(struct dq_overlay *o, struct ovl_job *j) __hidden;
+void	ovl_rfill_cancel(struct dq_overlay *o, struct ovl_job *j) __hidden;
+bool	ovl_rfill_held(struct dq_overlay *o, const char *path,
+	    const char *path2, bool ancestors) __hidden;
 int	ovl_rfill_attach(struct dq_overlay *o, const char *path,
 	    const char *path2, bool ancestors, const struct dq_event *ev)
 	    __hidden;

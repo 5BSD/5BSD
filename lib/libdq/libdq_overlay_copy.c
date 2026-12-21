@@ -767,13 +767,18 @@ ovl_copy_enqueue(struct dq_overlay *o, const char *vpath,
 }
 
 /*
- * Queue a rename's fill (5.3.4, M2).  The job is in o_jobs, under both of
- * the rename's names, before it can run, so every event on them from here
- * on is held by ovl_rfill_attach() until the fill ends.  ENXIO when the
- * pool is stopping: the caller undoes the rename.
+ * A rename's fill job (5.3.4, M2), in three steps.  ovl_rfill_register()
+ * puts it in o_jobs under both of the rename's names, not yet runnable,
+ * while the rename holds its directory locks and before its placeholders
+ * are placed: from then on every event on the names is held by
+ * ovl_rfill_attach(), and every mutation that takes one of those locks
+ * after the rename finds it (ovl_rfill_held) and resolves again, to be
+ * held.  ovl_rfill_queue() makes it runnable after the verdict;
+ * ovl_rfill_cancel() takes it out after a refusal and resolves its held
+ * events again.  NULL (ENOMEM) when the job cannot be made.
  */
-int
-ovl_rfill_enqueue(struct dq_overlay *o, struct ovl_fill *f)
+struct ovl_job *
+ovl_rfill_register(struct dq_overlay *o, struct ovl_fill *f)
 {
 	struct ovl_job *j;
 
@@ -784,24 +789,50 @@ ovl_rfill_enqueue(struct dq_overlay *o, struct ovl_fill *f)
 			free(j->j_path);
 			free(j);
 		}
-		return (ENOMEM);
+		return (NULL);
 	}
 	j->j_fill = f;
 	STAILQ_INIT(&j->j_waiters);
 	pthread_mutex_lock(&o->o_copylock);
-	if (o->o_copystop) {
-		pthread_mutex_unlock(&o->o_copylock);
-		free(j->j_path);
-		free(j->j_path2);
-		free(j);
-		return (ENXIO);
-	}
 	LIST_INSERT_HEAD(&o->o_jobs, j, j_hlink);
 	atomic_fetch_add(&o->o_nfills, 1);
+	pthread_mutex_unlock(&o->o_copylock);
+	return (j);
+}
+
+/* Runnable (after the verdict); ENXIO when the pool is stopping. */
+int
+ovl_rfill_queue(struct dq_overlay *o, struct ovl_job *j)
+{
+
+	pthread_mutex_lock(&o->o_copylock);
+	if (o->o_copystop) {
+		pthread_mutex_unlock(&o->o_copylock);
+		return (ENXIO);
+	}
 	TAILQ_INSERT_TAIL(&o->o_jobq, j, j_link);
 	pthread_cond_signal(&o->o_copycv);
 	pthread_mutex_unlock(&o->o_copylock);
 	return (0);
+}
+
+/*
+ * Out of the map before it ran (a refusal, a trial, a failure before the
+ * fill): its held events are resolved again.  The fill itself stays the
+ * caller's.  Called with no overlay lock held.
+ */
+void
+ovl_rfill_cancel(struct dq_overlay *o, struct ovl_job *j)
+{
+
+	pthread_mutex_lock(&o->o_copylock);
+	LIST_REMOVE(j, j_hlink);
+	atomic_fetch_sub(&o->o_nfills, 1);
+	pthread_mutex_unlock(&o->o_copylock);
+	ovl_waiters_run(o, j, EAGAIN);
+	free(j->j_path);
+	free(j->j_path2);
+	free(j);
 }
 
 /* A name the event acts on is a fill's, or (ancestors) is above one. */
@@ -815,6 +846,34 @@ ovl_rfill_hits(const struct ovl_job *j, const char *p, bool ancestors)
 		return (true);
 	return (ancestors && (ovl_path_under(j->j_path, p) ||
 	    ovl_path_under(j->j_path2, p)));
+}
+
+/*
+ * Is a fill registered on a name this mutation acts on (or, with
+ * ancestors, below a directory it renames or removes)?  Under the
+ * mutation's directory locks: a true answer is EAGAIN for it, which
+ * resolves the event again and holds it on the job (review 1, H1).  No
+ * fill costs one atomic load.
+ */
+bool
+ovl_rfill_held(struct dq_overlay *o, const char *path, const char *path2,
+    bool ancestors)
+{
+	struct ovl_job *j;
+	bool hit;
+
+	if (atomic_load(&o->o_nfills) == 0)
+		return (false);
+	hit = false;
+	pthread_mutex_lock(&o->o_copylock);
+	LIST_FOREACH(j, &o->o_jobs, j_hlink)
+		if (j->j_fill != NULL && (ovl_rfill_hits(j, path, ancestors) ||
+		    ovl_rfill_hits(j, path2, ancestors))) {
+			hit = true;
+			break;
+		}
+	pthread_mutex_unlock(&o->o_copylock);
+	return (hit);
 }
 
 /*
