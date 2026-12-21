@@ -1582,8 +1582,15 @@ hidden_readable_only_body()
 	# man's /usr/share/man.
 	atf_check -o inline:"ok\n" \
 	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- $HELPER stat /usr/share/man
-	# host_secrets' /root is not applied to root's own session.
+	# host_secrets' /root is not applied to root's own session, but
+	# caller_secrets still hides root's own secrets there, with the hint.
+	install -d -m 700 /root/.ssh
+	echo s > /root/.ssh/id_cf2b_home
+	echo /root/.ssh/id_cf2b_home >> secrets.made
 	atf_check -o inline:"ok\n" confine -q -- $HELPER stat /root
+	atf_check -o inline:"No such file or directory\n" \
+	    -e match:"--expose /root/.ssh/id_cf2b_home \(caller_secrets\)" \
+	    confine -q -- $HELPER stat /root/.ssh/id_cf2b_home
 	# other_jails: every credential (rev 3).
 	mkdir -p /var/tmp/cf2b_oj && chmod 700 /var/tmp/cf2b_oj
 	jail -c name=cf2b_oj path=/var/tmp/cf2b_oj persist || atf_fail "jail"
@@ -1595,6 +1602,7 @@ hidden_readable_only_body()
 }
 hidden_readable_only_cleanup()
 {
+	[ -e secrets.made ] && xargs rm -f < secrets.made
 	[ -e jail.made ] && jail -r cf2b_oj
 	rmdir /var/tmp/cf2b_oj 2>/dev/null
 	common_cleanup
