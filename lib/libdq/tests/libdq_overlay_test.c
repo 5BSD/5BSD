@@ -4419,6 +4419,73 @@ CASE_BEGIN(fill_base_replayed, "review 1 M1: a renamed lower file's base "
 	fx_env_done(&f);
 }
 
+/*
+ * Review 1 round 2, L4: the same race with the pause at
+ * DQ_OVERLAY_CP_MUT_INTENT, before the fill job is registered (the rename
+ * holding its directory locks): the racing unlink and rename pass the
+ * fill check at their start (no job yet) and wait on the locks; only the
+ * re-check under the locks (ovl_rfill_held) holds them.
+ */
+static void
+c_fill_race_early(struct fx *f, struct cres *r)
+{
+	struct race_arg a[3];
+	pthread_t t[3];
+	char ch;
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		vp(f, a[i].c, sizeof(a[i].c), "c");
+		vp(f, a[i].c2, sizeof(a[i].c2), "c2");
+		vp(f, a[i].other, sizeof(a[i].other), "other");
+		a[i].which = i;		/* 0 the rename, 1 unlink, 2 rename */
+	}
+	(void)pthread_create(&t[0], NULL, race_call, &a[0]);
+	if (read(7, &ch, 1) != 1) {
+		pthread_join(t[0], NULL);
+		return;
+	}
+	for (i = 1; i < 3; i++)
+		(void)pthread_create(&t[i], NULL, race_call, &a[i]);
+	for (i = 0; i < 3; i++)
+		pthread_join(t[i], NULL);
+	for (i = 0; i < 3; i++)
+		VAL(r, a[i].error);
+	REC(r, read_all(a[0].c2, r->s[0], sizeof(r->s[0])));
+	REC(r, access(a[0].other, F_OK));
+}
+
+CASE_BEGIN(fill_holds_racing_events_early, "review 1 round 2 L4: an "
+    "unlink and a second rename that reach the rename before its fill job "
+    "is registered wait on its locks and are held by the re-check: ENOENT, "
+    "ENOENT, one copy at the target")
+{
+	struct fx f;
+	struct cres r;
+
+	fx_env(&f, 256);
+	lw_file(&f, "c", 0644, 0, "c\n");
+	pthread_mutex_init(&f.pmtx, NULL);
+	pthread_cond_init(&f.pcv, NULL);
+	f.pausepoint = DQ_OVERLAY_CP_MUT_INTENT;
+	f.pwant = 2;
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_MSG(f.nwork >= 4, "needs 4 workers: %d", f.nwork);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_fill_race_early, &r));
+	ATF_REQUIRE_EQ_MSG(3 + 2, r.n, "the program reported %d values", r.n);
+	ATF_CHECK_EQ_MSG(0, r.v[0], "rename: %s", strerror((int)r.v[0]));
+	ATF_CHECK_EQ_MSG(ENOENT, r.v[1], "racing unlink: %s",
+	    strerror((int)r.v[1]));
+	ATF_CHECK_EQ_MSG(ENOENT, r.v[2], "racing rename: %s",
+	    strerror((int)r.v[2]));
+	ATF_CHECK_STREQ("c\n", r.s[0]);
+	ATF_CHECK_EQ(ENOENT, r.v[4]);
+	ATF_CHECK_EQ_MSG(1, atomic_load(&f.copyjobs), "copy jobs: %d",
+	    atomic_load(&f.copyjobs));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -4477,6 +4544,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, crash_fill_copied);
 	ATF_TP_ADD_TC(tp, crash_fill_placed);
 	ATF_TP_ADD_TC(tp, fill_holds_racing_events);
+	ATF_TP_ADD_TC(tp, fill_holds_racing_events_early);
 	ATF_TP_ADD_TC(tp, fill_base_replayed);
 	return (atf_no_error());
 }

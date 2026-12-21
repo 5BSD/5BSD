@@ -128,6 +128,8 @@ struct cf_sockfs {
 /* A host directory holding allowed sockets: one EVFILT_VNODE watch. */
 struct cf_sockdir {
 	int		 d_fd;
+	int		 d_pfd;		/* its parent, watched while the
+					   directory is gone (-1: none) */
 	char		 d_path[PATH_MAX];
 };
 
@@ -921,6 +923,7 @@ cf_hsock_setup(int sdirfd, int skelfd, char *const *paths, int n, int errfd)
 				    "/" : dir) == 0)
 					break;
 			if (j == g.g_ndirs) {
+				g.g_dirs[j].d_pfd = -1;
 				g.g_dirs[j].d_fd = cf_walk_nofollow(
 				    g.g_lowerfd, dir[0] == '\0' ? "" : dir + 1);
 				strlcpy(g.g_dirs[j].d_path, dir[0] == '\0' ?
@@ -995,12 +998,47 @@ cf_hsock_watch(int kq)
 }
 
 /*
+ * While the directory is gone, its parent (reached without a link) is
+ * watched for NOTE_WRITE, so the directory's return is an event (review 1
+ * round 2, L3: the old vnode gets no event after its rmdir).
+ */
+static void
+cf_hsock_watch_parent(struct cf_sockdir *d)
+{
+	struct kevent kev;
+	char parent[PATH_MAX], *slash;
+	int fd;
+
+	if (d->d_pfd >= 0)
+		return;
+	strlcpy(parent, d->d_path, sizeof(parent));
+	if ((slash = strrchr(parent, '/')) == NULL)
+		return;
+	*slash = '\0';
+	fd = cf_walk_nofollow(g.g_lowerfd, parent[0] == '\0' ? "" :
+	    parent + 1);
+	if (fd < 0) {
+		syslog(LOG_ERR, "session %s: allowed socket directory %s: its "
+		    "parent: %m", g.g_sid, d->d_path);
+		return;
+	}
+	EV_SET(&kev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE, 0, d);
+	if (kevent(g.g_kq, &kev, 1, NULL, 0, NULL) != 0) {
+		syslog(LOG_ERR, "session %s: allowed socket directory %s: "
+		    "parent watch: %m", g.g_sid, d->d_path);
+		(void)close(fd);
+		return;
+	}
+	d->d_pfd = fd;
+}
+
+/*
  * The watched directory itself was removed or renamed (its daemon's
  * runtime directory made again): watch the directory now at its path,
  * reached without a link, instead of the old vnode (review 1, L5).  A
- * directory not there yet is watched again when the next event on the
- * old one comes; its sockets refuse meanwhile (ECONNREFUSED or ENOENT),
- * as on the host.
+ * directory not there yet: its parent is watched until it is (L3 of
+ * round 2), and its sockets refuse meanwhile (ECONNREFUSED or ENOENT), as
+ * on the host.  Once it is watched again, the parent's watch goes.
  */
 static void
 cf_hsock_rearm(struct cf_sockdir *d)
@@ -1012,7 +1050,8 @@ cf_hsock_rearm(struct cf_sockdir *d)
 	    d->d_path + 1);
 	if (fd < 0) {
 		syslog(LOG_NOTICE, "session %s: allowed socket directory %s: "
-		    "%m", g.g_sid, d->d_path);
+		    "%m; waiting for it", g.g_sid, d->d_path);
+		cf_hsock_watch_parent(d);
 		return;
 	}
 	EV_SET(&kev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE |
@@ -1025,6 +1064,10 @@ cf_hsock_rearm(struct cf_sockdir *d)
 	}
 	(void)close(d->d_fd);	/* its knote goes with it */
 	d->d_fd = fd;
+	if (d->d_pfd >= 0) {
+		(void)close(d->d_pfd);
+		d->d_pfd = -1;
+	}
 }
 
 /*
@@ -1041,7 +1084,8 @@ cf_hsock_event(const struct kevent *kev)
 	bool have, linked;
 	int i, error;
 
-	if ((kev->fflags & (NOTE_DELETE | NOTE_RENAME)) != 0)
+	if ((kev->fflags & (NOTE_DELETE | NOTE_RENAME)) != 0 ||
+	    (d->d_pfd >= 0 && (int)kev->ident == d->d_pfd))
 		cf_hsock_rearm(d);
 	for (i = 0; i < g.g_nsocks; i++) {
 		s = &g.g_socks[i];

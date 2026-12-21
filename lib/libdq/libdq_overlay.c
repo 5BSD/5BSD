@@ -2491,7 +2491,25 @@ ovl_rename_lower(struct ovl_ctx *c, const char *src, const char *dst,
 		pthread_rwlock_unlock(&o->o_renamelock);
 		return (0);
 	}
-	/* Refused, failed, or a trial: as before the rename. */
+	/*
+	 * Refused, failed, or a trial: as before the rename.  A renamed
+	 * placeholder still at the target (its removal above failed) is
+	 * removed again; if it stays, the intent is left unaborted and the
+	 * names pending, so the view never shows it and recovery removes it
+	 * by identity, and the session ends (review 1 round 2, L2).
+	 */
+	if (renamed) {
+		int rerr;
+
+		rerr = ovl_upper_remove_id(o, dst, (uint64_t)ps.ph_st.st_dev,
+		    (uint64_t)ps.ph_st.st_ino);
+		if (rerr != 0 && rerr != ENOENT && rerr != ESTALE) {
+			/* dq_serve_overlay() then returns ECANCELED. */
+			atomic_store(&o->o_ended, true);
+			haveintent = pending = false;	/* recovery's */
+			error = EIO;
+		}
+	}
 	ovl_ph_undo(o, &ps);
 	ovl_ph_undo(o, &pt);
 	if (haveintent)
@@ -2554,8 +2572,10 @@ ovl_upper_remove_id(struct dq_overlay *o, const char *vpath, uint64_t dev,
  * with the copy's base and hash: M1), then, under the rename lock and the
  * target parent's lock, renamed into place, its times and flags set, the
  * rename committed and answered.  A node at the target is replaced, as
- * rename(2) replaces it: only a creation answered before the rename took
- * its locks can be there (the job holds every later event on the name).
+ * rename(2) replaces it: only a creation whose event passed the fill
+ * check before the job was registered can be there (the job holds every
+ * later event on the name; the creation paths check again just before
+ * their REAL reply), which is the serial "create, then rename".
  * On a failure a placed copy goes (by identity), the rename is aborted,
  * and the copy's errno answered through rename(2)'s set: the view is as
  * before the rename.
@@ -3269,6 +3289,13 @@ ovl_answer(struct ovl_ctx *c, const char *path, struct dq_walk_res *res,
 			error = ovl_copyup_parents(o, vpath);
 			if (error != 0)
 				return (ovl_copyup_errno(c, error));
+			/*
+			 * A rename's fill registered on the name since the
+			 * check at the top: again, to be held (review 1
+			 * round 2, L1; one atomic load with no fill).
+			 */
+			if (ovl_rfill_held(o, vpath, NULL, false))
+				return (ovl_resolve_event(o, c->c_ev));
 			n.n_upper = true;
 			return (ovl_reply_real(c, vpath, &n));
 		}
@@ -3452,6 +3479,8 @@ ovl_answer(struct ovl_ctx *c, const char *path, struct dq_walk_res *res,
 		error = ovl_copyup_parents(o, vpath);
 		if (error != 0)
 			return (ovl_copyup_errno(c, error));
+		if (ovl_rfill_held(o, vpath, NULL, false))
+			return (ovl_resolve_event(o, c->c_ev));	/* R2 L1 */
 		n.n_upper = true;
 		return (ovl_reply_real(c, vpath, &n));
 
