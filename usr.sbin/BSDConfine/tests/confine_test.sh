@@ -1506,12 +1506,9 @@ users_cleanup()
 	[ -e users.made ] && while read u; do pw userdel $u -r; done < users.made
 	rm -f users.made
 }
-# Run a session as user $1: the rest is its command.
-as_user()
-{
-	local u=$1; shift
-	su -m $u -c "$(printf '%s ' "$@")"
-}
+# atf_check executes its command, so a session as user U is run as
+#	su -m U -c 'exec "$0" "$@"' confine ...
+# (su(1) hands the words after the command to the shell as $0, $1, ...).
 
 atf_test_case hidden_secret cleanup
 hidden_secret_head()
@@ -1532,19 +1529,19 @@ hidden_secret_body()
 	chown $CFU /home/$CFU/.ssh/id_ed25519 /home/$CFU/.ssh/config
 	atf_check -s exit:1 -e match:"id_ed25519: No such file or directory" \
 	    -e match:"--expose /home/$CFU/.ssh/id_ed25519 \(caller_secrets\)" \
-	    as_user $CFU confine -q -- cat /home/$CFU/.ssh/id_ed25519
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- cat /home/$CFU/.ssh/id_ed25519
 	atf_check -o inline:"config\n" -e empty \
-	    as_user $CFU confine -q -- ls /home/$CFU/.ssh
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- ls /home/$CFU/.ssh
 	# D1: the lower node shows under a new name; its host path decides.
 	atf_check -s exit:1 -e match:"No such file or directory" \
-	    as_user $CFU confine -q -- sh -c \
-	    "'mv /home/$CFU/.ssh /home/$CFU/.s2 && cat /home/$CFU/.s2/id_ed25519'"
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- sh -c \
+	    "mv /home/$CFU/.ssh /home/$CFU/.s2 && cat /home/$CFU/.s2/id_ed25519"
 	atf_check -o inline:"cf2b-secret\n" -e empty \
-	    as_user $CFU confine -q --expose /home/$CFU/.ssh/id_ed25519 -- \
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q --expose /home/$CFU/.ssh/id_ed25519 -- \
 	    cat /home/$CFU/.ssh/id_ed25519
 	# A name the session made at a secret's place is its own.
-	atf_check -o inline:"mine\n" as_user $CFU confine -q -- sh -c \
-	    "'mkdir -p /home/$CFU/.aws && echo mine > /home/$CFU/.aws/c && cat /home/$CFU/.aws/c'"
+	atf_check -o inline:"mine\n" su -m $CFU -c 'exec "$0" "$@"' confine -q -- sh -c \
+	    "mkdir -p /home/$CFU/.aws && echo mine > /home/$CFU/.aws/c && cat /home/$CFU/.aws/c"
 }
 hidden_secret_cleanup()
 {
@@ -1570,21 +1567,21 @@ hidden_readable_only_body()
 	mkdir -p /etc/ssl/private && chmod 700 /etc/ssl/private
 	# host_secrets the caller cannot read: the kernel's EACCES.
 	atf_check -s not-exit:0 -e match:"Permission denied" \
-	    as_user $CFU confine -q -- ls /etc/ssl/private
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- ls /etc/ssl/private
 	# ... and hidden from root, who could read it.
 	atf_check -s not-exit:0 -e match:"No such file or directory" \
 	    confine -q -- ls /etc/ssl/private
 	atf_check -o not-match:"^private$" confine -q -- ls /etc/ssl
 	# other_homes: hidden when readable, the kernel's answer otherwise.
 	atf_check -s exit:1 -e match:"No such file or directory" \
-	    as_user $CFU confine -q -- cat /home/$CFV/f
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- cat /home/$CFV/f
 	chmod 700 /home/$CFV
 	atf_check -s exit:1 -e match:"Permission denied" \
-	    as_user $CFU confine -q -- cat /home/$CFV/f
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- cat /home/$CFV/f
 	# A system account's home (uid below pw.conf's minuid) stays visible:
 	# man's /usr/share/man.
 	atf_check -o inline:"ok\n" \
-	    as_user $CFU confine -q -- $HELPER stat /usr/share/man
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- $HELPER stat /usr/share/man
 	# host_secrets' /root is not applied to root's own session.
 	atf_check -o inline:"ok\n" confine -q -- $HELPER stat /root
 	# other_jails: every credential (rev 3).
@@ -1592,7 +1589,7 @@ hidden_readable_only_body()
 	jail -c name=cf2b_oj path=/var/tmp/cf2b_oj persist || atf_fail "jail"
 	echo cf2b_oj > jail.made
 	atf_check -o inline:"No such file or directory\n" \
-	    as_user $CFU confine -q -- $HELPER stat /var/tmp/cf2b_oj
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- $HELPER stat /var/tmp/cf2b_oj
 	atf_check -o inline:"No such file or directory\n" \
 	    confine -q -- $HELPER stat /var/tmp/cf2b_oj
 }
@@ -1662,10 +1659,11 @@ unix_sockets_body()
 	atf_check -o inline:"ok\n" confine -q -- $HELPER dsend /var/run/log \
 	    "<13>$tag: dsend"
 	$HELPER waitlog /var/log/messages $off 1 "$tag: dsend" > /dev/null
-	# ... then logger(1) itself, through syslog(3).
+	# ... then logger(1) itself, through syslog(3) (it adds its pid to
+	# the tag, so the line is found by its message).
 	off=$(stat -f %z /var/log/messages)
-	atf_check confine -q -- logger -t $tag x
-	$HELPER waitlog /var/log/messages $off 1 "$tag: x" > /dev/null
+	atf_check confine -q -- logger -t $tag logger-$tag
+	$HELPER waitlog /var/log/messages $off 1 ": logger-$tag" > /dev/null
 }
 unix_sockets_cleanup()
 {
@@ -1780,6 +1778,7 @@ revoke_rules_body()
 	atf_check -o inline:"No such file or directory\n" \
 	    confine -q -- $HELPER revoke /nonexistent
 	atf_check -o inline:"No such file or directory\n" \
+	    -e match:"--expose /root/.ssh/id_cf2b \(caller_secrets\)" \
 	    confine -q -- $HELPER revoke /root/.ssh/id_cf2b
 	atf_check -o inline:"Invalid argument\n" \
 	    confine -q -- $HELPER revoke /etc/passwd
