@@ -247,6 +247,16 @@ fsb_cleanup()
 	    reached.out
 }
 
+# FSB review 1 H1: no run container was refused (a name another instance
+# held) or failed to be removed (removed under another name than its own).
+fsb_check_containers()
+{
+	if grep -Eq 'runtime container: File exists|runtime cleanup: remove' \
+	    "$logfile"; then
+		fsb_fail "a run container collided or leaked"
+	fi
+}
+
 # SwitchBoard's pid, from Capsule's log line.
 fsb_switchboard_pid()
 {
@@ -486,6 +496,7 @@ sb2_keyed_coalescing_by_queue_body()
 	grep -q "^fsb: pid $a op " "$sup1" || fsb_fail "A not posted to Q"
 	grep -q "^fsb: pid $c op " "$fsb_sup_out" ||
 	    fsb_fail "C not posted to Q2"
+	fsb_check_containers
 	fsb_check_sb6
 	assert_stack_alive
 }
@@ -498,6 +509,10 @@ sb2_keyed_coalescing_by_queue_cleanup()
 # SB-3: shared units stay shared
 # ===================================================================
 
+# SB-3 covers the SYSTEM provider only.  The per-user-agent half of the
+# design row is dropped (coordinator, 2026-12-21): the harness has no helper
+# for a per-user agent of a given uid, and R2 already pins per-user agents as
+# responsible for themselves.
 atf_test_case sb3_shared_provider_stays_shared cleanup
 sb3_shared_provider_stays_shared_head()
 {
@@ -868,6 +883,13 @@ sb9_guard_attached_helper_rekeyed_body()
 	[ -n "$h2" ] && [ "$h2" != "$h" ] ||
 	    fsb_fail "the unattached requester reached the re-keyed helper"
 	atf_check -s exit:0 -o inline:"flags=0x0 qgid=0\n" fsb_status "$h2"
+	# H1: the re-keyed helper's container goes with it, under its own
+	# name; the new key-0 instance above did not collide with it.
+	kill -9 "$h"
+	"$fsb_dir/fsb_dqstatus" -w "$h" || fsb_fail "cannot wait for $h"
+	fsb_wait "$logfile" "service org.test.fsb/probe@q$fsb_qgid: stopped" ||
+	    fsb_fail "the re-keyed helper's exit was not handled"
+	fsb_check_containers
 	fsb_check_sb6
 	assert_stack_alive
 }
@@ -906,6 +928,40 @@ sb11_table_sharer_refused_body()
 	assert_stack_alive
 }
 sb11_table_sharer_refused_cleanup()
+{
+	fsb_cleanup
+}
+
+# SB-12 cannot be red on RED-CLOEXEC: libservice hands the control end to
+# libchannel, whose channel_create() duplicates it with CAP_CLOEXEC_LOCKED
+# and closes fd 3, so the re-exec closes the end whatever switchboard set on
+# L->child_end.  The pin guards that behaviour, not switchboard's flag.
+atf_test_case sb11b_unsupervised_table_sharer_refused cleanup
+sb11b_unsupervised_table_sharer_refused_head()
+{
+	atf_set "descr" "FSB SB-11b (review 1 L3): an unsupervised unit's" \
+	    "table-sharing child, which holds the unit's authority, sends a" \
+	    "stamped heartbeat on the unit channel: refused EACCES (the" \
+	    "stamped path needs the launch image); the unit's own is admitted"
+	fsb_head
+}
+sb11b_unsupervised_table_sharer_refused_body()
+{
+	local a
+
+	fsb_require
+	fsb_bundle "" "\"sharer-heartbeat\", \"pa.trigger\", \"pa.out\"" \
+	    "$(fsb_opener b)" "$(fsb_opener c)"
+	start_stack
+	fsb_launch a
+	a=$fsb_pid
+	atf_check -s exit:0 -o inline:"flags=0x0 qgid=0\n" fsb_status "$a"
+	fsb_trigger a "$a"
+	atf_check -s exit:0 -o match:'^sharer=13$' cat "$WORK/pa.out"
+	atf_check -s exit:0 -o match:'^self=0$' cat "$WORK/pa.out"
+	assert_stack_alive
+}
+sb11b_unsupervised_table_sharer_refused_cleanup()
 {
 	fsb_cleanup
 }
@@ -1099,6 +1155,7 @@ atf_init_test_cases()
 	atf_add_test_case sb8_role_carrying_helper_refused
 	atf_add_test_case sb9_guard_attached_helper_rekeyed
 	atf_add_test_case sb11_table_sharer_refused
+	atf_add_test_case sb11b_unsupervised_table_sharer_refused
 	atf_add_test_case sb12_reexec_closes_the_end
 	atf_add_test_case sb13_keyed_helper_checks_in
 	atf_add_test_case sb14_token_domain_has_no_grants

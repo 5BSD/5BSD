@@ -509,8 +509,8 @@ supervisor_finish_native_exit(struct svc_runtime *svc, int exit_status,
 	/* A restart that found this cleanup pending runs now. */
 	resume = svc->cleanup.restart;
 	svc->cleanup.restart = false;
-	svc_run_container_remove(svc_instance_name(svc, iname, sizeof(iname)),
-	    svc->owner_uid);
+	svc_run_container_release(svc);
+	(void)svc_instance_name(svc, iname, sizeof(iname));
 	svc->state = SVC_STATE_STOPPED;
 	activation_source_resume(svc, switchboard_kq);
 	/*

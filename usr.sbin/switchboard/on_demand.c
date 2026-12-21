@@ -52,6 +52,7 @@ struct pending_lookup {
 	uid_t requester_owner_uid;
 	pid_t			 provider_pid;
 	uint64_t		 provider_launch_id;
+	uint64_t		 provider_dq_gid;	/* its instance key then */
 	char			 requester_label[SWITCHBOARD_LABEL_MAX];
 	pid_t			 requester_pid;
 	uint64_t		 requester_launch_id;
@@ -99,10 +100,11 @@ pending_provider_matches(const struct pending_lookup *pending,
 		    pending->provider_launch_id == provider->launch_id);
 	/*
 	 * A waiter registered while the provider's own launch was still
-	 * deferred has no launch generation to pin; the label alone
-	 * identifies whichever launch eventually satisfies it.
+	 * deferred has no launch generation to pin; the label and the
+	 * instance key identify whichever launch eventually satisfies it.
 	 */
 	return (pending->provider_owner_uid == provider->owner_uid &&
+	    pending->provider_dq_gid == provider->dq_gid &&
 	    strcmp(pending->provider_label, provider->manifest.label) == 0);
 }
 
@@ -111,8 +113,8 @@ pending_requester(const struct pending_lookup *pending)
 {
 	struct svc_runtime *requester;
 
-	requester = svc_by_label_keyed(pending->requester_label,
-	    pending->requester_owner_uid, pending->requester_dq_gid);
+	/* By its launch: a re-keyed requester keeps its replies (L4). */
+	requester = svc_by_launch_id(pending->requester_launch_id);
 	if (requester == NULL || requester->pid != pending->requester_pid ||
 	    requester->launch_id != pending->requester_launch_id ||
 	    requester->channel_fd < 0)
@@ -927,6 +929,7 @@ have_target:
 	    sizeof(pl->provider_label));
 	pl->provider_pid = target->pid;
 	pl->provider_launch_id = target->launch_id;
+	pl->provider_dq_gid = target->dq_gid;
 	pl->next = pending_list;
 	pending_list = pl;
 	npending++;
@@ -1477,8 +1480,6 @@ svc_launch_token_latch(struct svc_runtime *svc, uint64_t qgid)
 		svc_graceful_stop(svc, switchboard_kq);
 		return (EPERM);
 	}
-	svc->dq_gid = qgid;
-	syslog(LOG_NOTICE, "responsibility: re-keyed %s to @q%ju",
-	    svc->manifest.label, (uintmax_t)qgid);
+	svc_rekey(svc, qgid);
 	return (0);
 }

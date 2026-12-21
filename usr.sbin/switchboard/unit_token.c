@@ -108,12 +108,17 @@ svc_launch_token_supervised(struct svc_runtime *svc)
 
 	if (svc->launch_supervised)
 		return (0);
+	/* Refused once (H-2): no further status read or log line. */
+	if (svc->launch_refused)
+		return (EACCES);
 	if (svc->pid <= 0 || svc_dq_status_read(svc->pid, &flags, &qgid) != 0 ||
 	    (flags & (PROC_DQ_ATTACHED | PROC_DQ_FOLLOW)) == 0)
 		return (EACCES);
 	error = svc_launch_token_latch(svc, qgid);
-	if (error != 0)
+	if (error != 0) {
+		svc->launch_refused = true;
 		return (error);
+	}
 	svc->launch_supervised = true;
 	return (0);
 }
@@ -176,6 +181,7 @@ svc_helper_role_carrying(const struct svc_runtime *svc)
 	const struct svc_manifest *m = &svc->manifest;
 	bool system_bundle = bundle_registry_is_system(svc->bundle_idx);
 
+	/* Must stay identical to svc_authority_core() (authority.c). */
 	if (svc->owner_uid == (uid_t)-1 && system_bundle &&
 	    m->management == SVC_MGMT_CORE)
 		return (true);

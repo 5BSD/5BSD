@@ -196,6 +196,13 @@ struct svc_responsible {
 	bool		requester_gone;
 };
 
+/*
+ * Room for an instance name, a label or "label@q<gid>" (F-3.3), and for a
+ * helper's run container name, which adds "#<sequence>": two 20-digit
+ * numbers and their three marks.
+ */
+#define	SVC_INSTANCE_NAME_MAX	(SWITCHBOARD_LABEL_MAX + 48)
+
 struct svc_runtime {
 	/* UNIX services close bootstrap FDs; the manager retains their shield. */
 	int protection_lease;
@@ -256,6 +263,19 @@ struct svc_runtime {
 	 * removed when its process ends (F-3.7).
 	 */
 	uint64_t	dq_gid;
+	/*
+	 * The name the unit's run container was created under (the instance
+	 * name; a private helper's also carries a sequence number, so its
+	 * instances never collide), or "": the container is removed by this
+	 * name, never by the key at removal time (FSB review 1 H1).
+	 */
+	char		run_container[SVC_INSTANCE_NAME_MAX];
+	/*
+	 * The token path refused this launch (a role-carrying helper found
+	 * attached, H-2): later messages are refused without another status
+	 * read or log line.  Cleared with the launch token.
+	 */
+	bool		launch_refused;
 	int		pd_fd;		/* process descriptor (parent holds) */
 	int		channel_fd;	/* Capsule's end of channel */
 	struct channel	*control_channel; /* owns channel_fd */
@@ -620,6 +640,8 @@ void	activation_timer_fire(uintptr_t ident, int kq);
 void	activation_path_event(struct kevent *kev, int kq);
 void	activation_mount_event(struct kevent *kev, int kq);
 void	svc_run_container_remove(const char *label, uid_t owner);
+void	svc_run_container_release(struct svc_runtime *svc);
+void	svc_rekey(struct svc_runtime *svc, uint64_t dq_gid);
 bool	activation_socket_owns(int fd);
 void	activation_socket_event(struct kevent *kev, int kq);
 
@@ -769,6 +791,7 @@ svc_launch_token_clear(struct svc_runtime *svc)
 	svc->launch_execgen = 0;
 	svc->launch_jid = 0;
 	svc->launch_supervised = false;
+	svc->launch_refused = false;
 }
 
 /*
@@ -776,7 +799,6 @@ svc_launch_token_clear(struct svc_runtime *svc)
  * run container: its label, or "label@q<gid>" for a keyed helper instance
  * (F-3.3).
  */
-#define	SVC_INSTANCE_NAME_MAX	(SWITCHBOARD_LABEL_MAX + 24)
 static inline const char *
 svc_instance_name(const struct svc_runtime *svc, char *buf, size_t len)
 {
