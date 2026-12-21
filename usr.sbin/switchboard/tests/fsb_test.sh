@@ -52,11 +52,33 @@ assert_stack_alive()
 	    atf_fail "Capsule status request failed"
 }
 
+# On a failed body, the pieces' own output: the guard, the supervisors,
+# the parents' results, the fixtures' stderr and the stack log, so that a
+# failure is diagnosable from the report alone.
+fsb_dump()
+{
+	local rc=$? f
+
+	[ "$rc" -eq 0 ] && return 0
+	for f in "$WORK"/guard.out "$WORK"/sup*.out "$WORK"/p?.out \
+	    "$WORK"/fixture-errors "$WORK"/fixture-init-failure.result; do
+		[ -f "$f" ] || continue
+		echo "==== $f" >&2
+		cat "$f" >&2
+	done
+	if [ -n "${logfile:-}" ] && [ -f "$logfile" ]; then
+		echo "==== $logfile" >&2
+		cat "$logfile" >&2
+	fi
+	return "$rc"
+}
+
 # The rig: a unit issuer, dq(4) with test access, and the programs.
 fsb_require()
 {
 	local p v
 
+	trap fsb_dump EXIT
 	capd_require_unit_issuer
 	[ -c /dev/dq ] || atf_fail "/dev/dq is missing"
 	if v=$(sysctl -n debug.dq.unverified_open 2>/dev/null) &&
@@ -284,7 +306,8 @@ atf_test_case g7_running_unit_attach_refused cleanup
 g7_running_unit_attach_refused_head()
 {
 	atf_set "descr" "FSB step 0a (G-7): DQ_IOC_ATTACH of a running" \
-	    "capability-mode unit is refused EBUSY (it has executed), and the" \
+	    "capability-mode unit is refused (EPERM, from the attach's debug" \
+	    "check, which comes before the executed-process EBUSY), and the" \
 	    "unit keeps running unsupervised; so the FSB pins attach their" \
 	    "requesters at their exec through the exec guard"
 	fsb_head
@@ -303,7 +326,7 @@ g7_running_unit_attach_refused_body()
 	echo $! >> "$WORK/sup.pids"
 	fsb_wait -p $! "$out" "fsb: attach pid $pid error" ||
 	    fsb_fail "supervisor: $(cat "$out")"
-	atf_check -s exit:0 -o match:"^fsb: attach pid $pid error 16\$" \
+	atf_check -s exit:0 -o match:"^fsb: attach pid $pid error 1\$" \
 	    cat "$out"
 	# (+) the unit runs on, not supervised.
 	kill -0 "$pid" 2>/dev/null || fsb_fail "the unit $pid is gone"
