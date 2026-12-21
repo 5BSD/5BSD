@@ -123,6 +123,19 @@ naming_find_keyed(const char *name, uid_t owner_uid, uint64_t dq_gid)
 	return (best);
 }
 
+/* The first entry for name in owner_uid's namespace, of any instance key. */
+static struct naming_entry *
+naming_find_any_key(const char *name, uid_t owner_uid)
+{
+	struct naming_entry *e;
+
+	for (e = naming_hash[name_hash(name)]; e != NULL; e = e->next)
+		if (strcmp(e->name, name) == 0 &&
+		    e->owner->owner_uid == owner_uid)
+			return (e);
+	return (NULL);
+}
+
 static struct naming_entry *
 naming_find_scoped(const char *name, uid_t owner_uid)
 {
@@ -228,18 +241,21 @@ naming_register(const char *name, struct svc_runtime *owner, bool sendable)
 			return (0);
 	/* The instance key is the owner's (F-3.3). */
 	e = naming_find_keyed(name, owner->owner_uid, owner->dq_gid);
-	/* Never publish a personal shadow of a global runtime name. */
-	if (e == NULL && owner->owner_uid != (uid_t)-1)
-		e = naming_find_keyed(name, (uid_t)-1, owner->dq_gid);
 	/*
-	 * Two instances of one private helper under one queue key (G-3's
-	 * existing-key rule: a helper re-keyed at its latch to a key that
-	 * already had an instance) both serve the name: both are supervised
-	 * by that queue.  Every other name has one owner per key.
+	 * Two instances of one private helper under one queue key and owner
+	 * (G-3's existing-key rule: a helper re-keyed at its latch to a key
+	 * that already had an instance) both serve the name: both are
+	 * supervised by that queue.  Every other name has one owner per key.
 	 */
 	if (e != NULL && owner->dq_gid != 0 &&
 	    strncmp(name, "helper.", 7) == 0)
 		e = NULL;
+	/*
+	 * Never publish a personal shadow of a global runtime name: a global
+	 * entry of that name under any key refuses it, as before keys.
+	 */
+	if (e == NULL && owner->owner_uid != (uid_t)-1)
+		e = naming_find_any_key(name, (uid_t)-1);
 	if (e != NULL) {
 		syslog(LOG_WARNING,
 		    "naming: '%s' already registered (requested by '%s')",

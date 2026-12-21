@@ -271,6 +271,61 @@ svc_run_container_remove(const char *label, uid_t owner)
 	(void)close(base);
 }
 
+/*
+ * Remove the run container this unit's launch created, by the instance name
+ * it was created under (svc->run_container), and forget it.  Never derived
+ * again from the current key, which a re-key changes (svc_rekey();
+ * FSB review 1 H1).
+ */
+void
+svc_run_container_release(struct svc_runtime *svc)
+{
+
+	if (svc->run_container[0] == '\0')
+		return;
+	svc_run_container_remove(svc->run_container, svc->owner_uid);
+	svc->run_container[0] = '\0';
+}
+
+/*
+ * Re-key a launched private helper instance to dq_gid
+ * (dq-supervision-follows-responsibility.md G-3, F-3.5).  Its run container
+ * keeps the name it was created under: a helper's container name is unique
+ * to its launch (svc_run_container_name()), so a new instance of either key
+ * never collides with it, and it is removed by that name.
+ */
+void
+svc_rekey(struct svc_runtime *svc, uint64_t dq_gid)
+{
+	char before[SVC_INSTANCE_NAME_MAX];
+
+	(void)svc_instance_name(svc, before, sizeof(before));
+	svc->dq_gid = dq_gid;
+	syslog(LOG_NOTICE, "responsibility: re-keyed %s to @q%ju", before,
+	    (uintmax_t)dq_gid);
+}
+
+/*
+ * The name a launch's run container is created under: the instance name,
+ * and for a private helper also a sequence number of switchboard's own,
+ * because a helper may have several instances of one name at once (a key-0
+ * instance re-keyed while it runs, G-3's existing-key rule) and must never
+ * share or collide with another's container (FSB review 1 H1).
+ */
+static void
+svc_run_container_name(const struct svc_runtime *svc, char *buf, size_t len)
+{
+	static uint64_t helper_seq;
+	char iname[SVC_INSTANCE_NAME_MAX];
+
+	(void)svc_instance_name(svc, iname, sizeof(iname));
+	if (!svc->manifest.is_helper)
+		(void)strlcpy(buf, iname, len);
+	else
+		(void)snprintf(buf, len, "%s#%ju", iname,
+		    (uintmax_t)++helper_seq);
+}
+
 /* Build the immutable descriptor bootstrap consumed by libservice. */
 static int
 create_service_bootstrap(const struct svc_manifest *m, unsigned ntokens,
@@ -1814,8 +1869,10 @@ svc_exec_native(struct svc_runtime *svc, int kq)
 		errno = EOVERFLOW;
 		goto fail_tokens;
 	} else {
-		int cfd = svc_run_container_open(
-		    svc_instance_name(svc, iname, sizeof(iname)), svc->owner_uid,
+		int cfd;
+
+		svc_run_container_name(svc, iname, sizeof(iname));
+		cfd = svc_run_container_open(iname, svc->owner_uid,
 		    have_creds ? uid : 0, have_creds ? gid : 0);
 
 		if (cfd == -1) {
@@ -1828,6 +1885,9 @@ svc_exec_native(struct svc_runtime *svc, int kq)
 		strlcpy(service_types[nservices], "directory",
 		    sizeof(service_types[nservices]));
 		container_created = true;
+		/* Removed by this name, whatever the key is then (H1). */
+		(void)strlcpy(svc->run_container, iname,
+		    sizeof(svc->run_container));
 		container_index = nservices;
 		service_fds[nservices++] = cfd;
 	}
@@ -1932,8 +1992,7 @@ fail_tokens:
 	for (i = 0; i < nservices; i++)
 		close(service_fds[i]);
 	if (container_created)
-		svc_run_container_remove(svc_instance_name(svc, iname,
-		    sizeof(iname)), svc->owner_uid);
+		svc_run_container_release(svc);
 	return (-1);
 }
 
@@ -1946,7 +2005,6 @@ static void
 svc_launch_abort(struct svc_runtime *svc, int error, int kq __unused)
 {
 	struct svc_launch *L = svc->launch;
-	char iname[SVC_INSTANCE_NAME_MAX];
 	unsigned i;
 
 	if (L == NULL)
@@ -1971,8 +2029,7 @@ svc_launch_abort(struct svc_runtime *svc, int error, int kq __unused)
 			close(L->service_fds[i]);
 	/* Post-fork cleanup waits for the coalition completion gate. */
 	if (!L->forked)
-		svc_run_container_remove(svc_instance_name(svc, iname,
-		    sizeof(iname)), svc->owner_uid);
+		svc_run_container_release(svc);
 	free(L);
 	svc->launch = NULL;
 	svc->pid = 0;

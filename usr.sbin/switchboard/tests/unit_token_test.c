@@ -33,6 +33,7 @@ static uint32_t stub_flags;
 static uint64_t stub_qgid;
 static unsigned stub_reads;
 static unsigned stub_latches;
+static int stub_latch_error;
 
 int
 svc_dq_status_read(pid_t pid, uint32_t *flagsp, uint64_t *qgidp)
@@ -52,7 +53,7 @@ svc_launch_token_latch(struct svc_runtime *svc, uint64_t qgid)
 	(void)svc;
 	ATF_REQUIRE_EQ(stub_qgid, qgid);
 	stub_latches++;
-	return (0);
+	return (stub_latch_error);
 }
 
 bool
@@ -91,6 +92,7 @@ launch(uint64_t uniqueid)
 	stub_flags = 0;
 	stub_qgid = 0;
 	stub_reads = stub_latches = 0;
+	stub_latch_error = 0;
 }
 
 static int
@@ -198,6 +200,30 @@ ATF_TC_BODY(supervision_check, tc)
 	ATF_CHECK_EQ(0, stub_reads);
 }
 
+/*
+ * A latch refusal (H-2, a role-carrying helper) is final for the launch:
+ * later messages are refused with no status read and no second latch
+ * (FSB review 1 L1); the token clear forgets it.
+ */
+ATF_TC_WITHOUT_HEAD(refusal_runs_once);
+ATF_TC_BODY(refusal_runs_once, tc)
+{
+
+	launch(U);
+	stub_flags = PROC_DQ_ATTACHED;
+	stub_qgid = 5;
+	stub_latch_error = EPERM;
+	ATF_CHECK_EQ(EPERM, svc_launch_token_supervised(&svc));
+	ATF_CHECK(svc.launch_refused);
+	ATF_CHECK(!svc.launch_supervised);
+	ATF_CHECK_EQ(EACCES, svc_launch_token_supervised(&svc));
+	ATF_CHECK_EQ(EACCES, svc_launch_token_supervised(&svc));
+	ATF_CHECK_EQ(1, stub_reads);
+	ATF_CHECK_EQ(1, stub_latches);
+	svc_launch_token_clear(&svc);
+	ATF_CHECK(!svc.launch_refused);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -205,5 +231,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, no_launch_and_relaunch);
 	ATF_TP_ADD_TC(tp, stamped_first_message_latches);
 	ATF_TP_ADD_TC(tp, supervision_check);
+	ATF_TP_ADD_TC(tp, refusal_runs_once);
 	return (atf_no_error());
 }

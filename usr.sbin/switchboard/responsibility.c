@@ -360,7 +360,6 @@ int
 svc_responsibility_verify(struct svc_runtime *svc, pid_t pid)
 {
 	struct svc_responsible *r = &svc->responsible;
-	char before[SVC_INSTANCE_NAME_MAX];
 	uint64_t qgid;
 	uint32_t flags;
 
@@ -390,10 +389,7 @@ svc_responsibility_verify(struct svc_runtime *svc, pid_t pid)
 		errno = EPERM;
 		return (-1);
 	}
-	(void)svc_instance_name(svc, before, sizeof(before));
-	svc->dq_gid = qgid;
-	syslog(LOG_NOTICE, "responsibility: re-keyed %s to @q%ju", before,
-	    (uintmax_t)qgid);
+	svc_rekey(svc, qgid);
 	return (0);
 }
 

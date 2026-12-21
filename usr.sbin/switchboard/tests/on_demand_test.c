@@ -2136,6 +2136,18 @@ svc_helper_role_carrying(const struct svc_runtime *svc)
  (void)svc;
  return (false);
 }
+/* Re-key and the run container (execute.c, not linked). */
+void
+svc_rekey(struct svc_runtime *svc, uint64_t dq_gid)
+{
+ svc->dq_gid = dq_gid;
+}
+void
+svc_run_container_release(struct svc_runtime *svc)
+{
+ runtime_removals++;
+ svc->run_container[0] = '\0';
+}
 bool
 svc_responsible_allowed_scoped(const struct svc_manifest *m, uid_t owner,
     const struct svc_responsible *responsible)
