@@ -67,6 +67,7 @@
 #include <grp.h>
 #include <paths.h>
 #include <pthread.h>
+#include <pthread_np.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -1136,6 +1137,8 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 	cf.c_pty.cp_master = cf.c_pty.cp_slave = -1;
 	(void)cf_sid_text(req->sr_sid, cf.c_sid, sizeof(cf.c_sid));
 	setproctitle("session %s", cf.c_sid);
+	/* The main thread is told apart from the workers (tests: kqueue). */
+	pthread_set_name_np(pthread_self(), "cf-main");
 	(void)signal(SIGPIPE, SIG_IGN);
 
 	error = cf_ctl_recv(cf.c_ctl, &type, &buf, &len, NULL);

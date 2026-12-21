@@ -1575,6 +1575,11 @@ hidden_readable_only_body()
 	# other_homes: hidden when readable, the kernel's answer otherwise.
 	atf_check -s exit:1 -e match:"No such file or directory" \
 	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- cat /home/$CFV/f
+	# Review 1, M2: a search-only home (0711) still lets cf2bu open the
+	# readable files under it, so they are hidden too.
+	chmod 711 /home/$CFV
+	atf_check -s exit:1 -e match:"No such file or directory" \
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- cat /home/$CFV/f
 	chmod 700 /home/$CFV
 	atf_check -s exit:1 -e match:"Permission denied" \
 	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- cat /home/$CFV/f
@@ -1582,6 +1587,9 @@ hidden_readable_only_body()
 	# man's /usr/share/man.
 	atf_check -o inline:"ok\n" \
 	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- $HELPER stat /usr/share/man
+	# /root for another caller: hidden, or the kernel's EACCES (0700).
+	atf_check -o match:"^(No such file or directory|Permission denied)$" \
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- $HELPER stat /root/.profile
 	# host_secrets' /root is not applied to root's own session, but
 	# caller_secrets still hides root's own secrets there, with the hint.
 	install -d -m 700 /root/.ssh
@@ -1599,9 +1607,28 @@ hidden_readable_only_body()
 	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- $HELPER stat /var/tmp/cf2b_oj
 	atf_check -o inline:"No such file or directory\n" \
 	    confine -q -- $HELPER stat /var/tmp/cf2b_oj
+	# Review 1, L6: --expose lifts other_jails for the jail's exact path
+	# only, as mirror_include names a jail.
+	atf_check -o inline:"No such file or directory\n" \
+	    confine -q --expose /var/tmp -- $HELPER stat /var/tmp/cf2b_oj
+	atf_check -o inline:"ok\n" \
+	    confine -q --expose /var/tmp/cf2b_oj -- $HELPER stat /var/tmp/cf2b_oj
+	# Review 1, L3: a host_secrets name that is a symbolic link hides its
+	# target, the node the view reaches.
+	mkdir -p /var/tmp/cf2b_tgt && ln -sfh /var/tmp/cf2b_tgt /var/tmp/cf2b_lnk
+	set_conf "max_sessions_uid = 1;" \
+	    'hidden { host_secrets = ["/var/tmp/cf2b_lnk"]; }'
+	atf_check -o inline:"No such file or directory\n" \
+	    confine -q -- $HELPER stat /var/tmp/cf2b_tgt
+	# Review 1, L4: caller_secrets cannot drop the .ssh entries the
+	# home exception relies on.
+	set_conf "max_sessions_uid = 1;" 'hidden { caller_secrets = [".aws"]; }'
+	atf_check -s exit:125 -e match:"must keep" confine -q -- true
 }
 hidden_readable_only_cleanup()
 {
+	rm -f /var/tmp/cf2b_lnk
+	rmdir /var/tmp/cf2b_tgt 2>/dev/null
 	[ -e secrets.made ] && xargs rm -f < secrets.made
 	[ -e jail.made ] && jail -r cf2b_oj
 	rmdir /var/tmp/cf2b_oj 2>/dev/null
@@ -1823,7 +1850,9 @@ socket_relink_body()
 	    "allowed socket /var/run/log linked again" > /dev/null
 	# No polling: the controller waits in kevent(2).
 	ctl=$($HELPER ctlpid $SID)
-	procstat -kk $ctl | grep -q kqueue || atf_fail "controller not in kqueue: $(procstat -kk $ctl | tr '\n' ' ')"
+	# Its main thread (named cf-main), not just any of its threads.
+	procstat -kk $ctl | awk '$4 == "cf-main"' | grep -q kqueue ||
+	    atf_fail "the controller's main thread is not in kqueue: $(procstat -kk $ctl | tr '\n' ' ')"
 	off=$(stat -f %z /var/log/messages)
 	echo go >&7
 	expect_line 5 "^ok$"

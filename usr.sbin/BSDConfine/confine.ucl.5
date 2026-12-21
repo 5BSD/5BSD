@@ -91,7 +91,20 @@ stay visible.
 A
 .Va host_secrets
 pattern that matches the caller's home or a directory above it is not
-applied to that caller.
+applied to that caller; that caller's own keys there stay hidden by
+.Va caller_secrets ,
+so a list given for it must keep
+.Dq .ssh/id_*
+and
+.Dq .ssh/*.key
+or every request is refused.
+A
+.Va host_secrets
+pattern with no wildcard whose last component is a symbolic link also
+hides the link's target.
+The classes match names: a hidden file stays reachable through another
+name the host gives it, a hard link or a symbolic link elsewhere that
+points into it, unless that name is listed too.
 .It Va flagged
 An object whose key
 .Va system_credentials

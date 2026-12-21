@@ -310,6 +310,28 @@ cf_config_load(const char *path, struct cf_config *cfg, char *errbuf,
 	}
 	if (error == 0 && root != NULL)
 		error = cf_classes(root, path, cfg, errbuf, errlen);
+	/*
+	 * The home exception of host_secrets (a pattern matching the caller's
+	 * home is not applied to that caller) rests on caller_secrets hiding
+	 * the caller's own keys there: a replaced caller_secrets must keep
+	 * its two .ssh entries, the id_ and the .key patterns (review 1,
+	 * L4).  Refusing is safer
+	 * than documenting: a site file could otherwise show root's keys to
+	 * every root session without a word.
+	 */
+	if (error == 0) {
+		bool id = false, key = false;
+
+		for (i = 0; i < (size_t)cfg->ncaller_secrets; i++) {
+			id |= strcmp(cfg->caller_secrets[i], ".ssh/id_*") == 0;
+			key |= strcmp(cfg->caller_secrets[i], ".ssh/*.key") == 0;
+		}
+		if (!id || !key)
+			error = cf_err(errbuf, errlen, EINVAL, "%s: "
+			    "hidden.caller_secrets must keep \".ssh/id_*\" and "
+			    "\".ssh/*.key\" (the home exception of "
+			    "host_secrets relies on them)", path);
+	}
 	for (i = 0; error == 0 && i < (size_t)cfg->nunix_allow; i++)
 		if (cfg->unix_allow[i][0] != '/')
 			error = cf_err(errbuf, errlen, EINVAL,

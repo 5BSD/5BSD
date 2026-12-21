@@ -143,13 +143,13 @@ cf_actor_call(void *arg __unused, const struct dq_overlay_mut *m)
 }
 
 /*
- * Could the session's credential open the lower node fd (O_PATH) for
- * read?  The kernel's verdict, by the actor's faccessat(2) with
- * AT_EACCESS (5.3.7 precedence, TB3): 0 when it could, else the errno
- * (EIO when the actor is gone).
+ * Does the session's credential have access mode (R_OK, X_OK) to the
+ * lower node fd (O_PATH)?  The kernel's verdict, by the actor's
+ * faccessat(2) with AT_EACCESS (5.3.7 precedence, TB3): 0 when it has,
+ * else the errno (EIO when the actor is gone).
  */
 int
-cf_actor_readable(int fd, uid_t uid, gid_t gid)
+cf_actor_readable(int fd, uid_t uid, gid_t gid, int mode)
 {
 	struct dq_overlay_mut m;
 
@@ -157,7 +157,7 @@ cf_actor_readable(int fd, uid_t uid, gid_t gid)
 	m.m_op = DQ_OVERLAY_M_ACCESS;
 	m.m_dfd = m.m_dfd2 = -1;
 	m.m_fd = fd;
-	m.m_access = R_OK;
+	m.m_access = mode;
 	m.m_euid = uid;
 	m.m_egid = gid;
 	return (cf_actor_call(NULL, &m));

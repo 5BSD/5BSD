@@ -147,8 +147,9 @@ of
 (1000 without it) but the caller's, never
 .Pa /
 or a directory above the caller's home) hide a name only when the session's
-credential could read it on the host, which the actor asks the kernel:
-hiding what the kernel refuses anyway changes nothing.
+credential could read it on the host (a directory: read or search it),
+which the actor asks the kernel: hiding what the kernel refuses anyway
+changes nothing.
 They apply to names a host file or directory has; a name the session
 made is its own.
 A

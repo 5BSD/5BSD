@@ -304,7 +304,7 @@ struct dq_overlay_mut;
 int	cf_actor_start(const char *sid, const struct cf_cred *c, int ajd,
 	    int *pdp, pid_t *pidp);
 int	cf_actor_call(void *arg, const struct dq_overlay_mut *m);
-int	cf_actor_readable(int fd, uid_t uid, gid_t gid);
+int	cf_actor_readable(int fd, uid_t uid, gid_t gid, int mode);
 void	cf_actor_stop(void);
 
 /*

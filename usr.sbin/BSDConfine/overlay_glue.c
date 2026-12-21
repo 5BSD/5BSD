@@ -165,7 +165,9 @@ static struct {
 	int		 g_nfss;
 	struct cf_sockdir g_dirs[CF_MAXLIST];
 	int		 g_ndirs;
+	int		 g_kq;		/* the controller's: the watches */
 } g = {
+	.g_kq = -1,
 	.g_lowerfd = -1,
 	.g_nmtx = PTHREAD_MUTEX_INITIALIZER,
 	.g_rmtx = PTHREAD_MUTEX_INITIALIZER,
@@ -295,6 +297,21 @@ cf_secret(const char *path, char *root, size_t len)
 	return (-1);
 }
 
+/*
+ * --expose of a jail's path: exactly that path, as mirror_include names a
+ * jail (review 1, L6), so the jail's mounts are mirrored when it shows.
+ */
+static bool
+cf_exposed_exactly(const char *jroot)
+{
+	int i;
+
+	for (i = 0; i < g.g_expose.l_n; i++)
+		if (strcmp(g.g_expose.l_v[i], jroot) == 0)
+			return (true);
+	return (false);
+}
+
 /* --expose: path at or under an exposed path, or on the way to one. */
 static bool
 cf_lifted(const char *path)
@@ -344,10 +361,15 @@ cf_sockdir_name(const char *path)
 }
 
 /*
- * Could the session's credential open the lower node root for read?
- * Root's credential can; otherwise the actor asks the kernel.  An actor
- * that cannot answer counts as readable, so the name is hidden (fail
- * closed); a node that is gone is not hidden (nothing to show).
+ * Could the session's credential read the lower node root (5.3.7
+ * precedence, TB3)?  A file: R_OK.  A directory: R_OK or X_OK (review 1,
+ * M2): a search-only directory (a 0711 home) still lets the credential
+ * open the readable files under it.  Root's credential can.  The node is
+ * opened first and its identity read from the descriptor, so the verdict
+ * is kept for the node it describes (L1).  Only a node that is gone
+ * (ENOENT, ENOTDIR) is "not readable"; any other failure, and an actor
+ * that cannot answer, count as readable, so the name is hidden (fail
+ * closed).
  */
 static bool
 cf_readable(const char *root)
@@ -359,30 +381,32 @@ cf_readable(const char *root)
 
 	if (g.g_cred->cc_uid == 0)
 		return (true);
-	if (fstatat(g.g_lowerfd, root[1] == '\0' ? "." : root + 1, &st,
-	    AT_SYMLINK_NOFOLLOW) != 0)
-		return (false);
-	pthread_mutex_lock(&g.g_rmtx);
-	for (i = 0; i < g.g_nrd; i++)
-		if (g.g_rd[i].r_dev == st.st_dev &&
-		    g.g_rd[i].r_ino == st.st_ino) {
-			if (timespeccmp(&g.g_rd[i].r_ctime, &st.st_ctim, ==)) {
-				r = g.g_rd[i].r_readable;
-				pthread_mutex_unlock(&g.g_rmtx);
-				return (r);
-			}
-			break;
-		}
-	pthread_mutex_unlock(&g.g_rmtx);
 	fd = openat(g.g_lowerfd, root[1] == '\0' ? "." : root + 1,
 	    O_PATH | O_NOFOLLOW | O_CLOEXEC);
 	if (fd < 0)
-		return (false);
-	error = cf_actor_readable(fd, g.g_cred->cc_uid, g.g_cred->cc_gid);
-	(void)close(fd);
-	if (error == EIO)
+		return (errno != ENOENT && errno != ENOTDIR);
+	if (fstat(fd, &st) != 0) {
+		(void)close(fd);
 		return (true);
-	r = error == 0;
+	}
+	pthread_mutex_lock(&g.g_rmtx);
+	for (i = 0; i < g.g_nrd; i++)
+		if (g.g_rd[i].r_dev == st.st_dev &&
+		    g.g_rd[i].r_ino == st.st_ino &&
+		    timespeccmp(&g.g_rd[i].r_ctime, &st.st_ctim, ==)) {
+			r = g.g_rd[i].r_readable;
+			pthread_mutex_unlock(&g.g_rmtx);
+			(void)close(fd);
+			return (r);
+		}
+	pthread_mutex_unlock(&g.g_rmtx);
+	error = cf_actor_readable(fd, g.g_cred->cc_uid, g.g_cred->cc_gid,
+	    R_OK);
+	if (error == EACCES && S_ISDIR(st.st_mode))
+		error = cf_actor_readable(fd, g.g_cred->cc_uid,
+		    g.g_cred->cc_gid, X_OK);
+	(void)close(fd);
+	r = error != EACCES && error != EPERM;	/* else hidden: fail closed */
 	pthread_mutex_lock(&g.g_rmtx);
 	for (i = 0; i < g.g_nrd; i++)
 		if (g.g_rd[i].r_dev == st.st_dev &&
@@ -488,7 +512,7 @@ cf_glue_policy(void *arg __unused, const struct dq_event *ev __unused,
 			v->v_verdict = DQ_OVERLAY_END;	/* fail closed */
 			return (0);
 		}
-		if (r == 1 || (r == 2 && !cf_lifted(p[i])) ||
+		if (r == 1 || (r == 2 && !cf_exposed_exactly(root)) ||
 		    cf_sockdir_name(p[i])) {
 			if (r == 2 && !listing)
 				cf_note(CF_CLS_JAILS, root);
@@ -613,6 +637,15 @@ cf_glue_init(const struct cf_glue_conf *gc, char *errbuf, size_t errlen)
 			return (EINVAL);
 		}
 		error = cf_list_add(&g.g_host, real);
+		/*
+		 * A pattern with no wildcard whose last component is itself a
+		 * symbolic link (/root -> /usr/root): the node the view
+		 * reaches is its target, added as a second pattern (L3).
+		 */
+		if (error == 0 && strpbrk(gc->gc_host[i], "*?[") == NULL &&
+		    realpath(gc->gc_host[i], buf) != NULL &&
+		    strcmp(buf, real) != 0)
+			error = cf_list_add(&g.g_host, buf);
 	}
 	for (i = 0; error == 0 && i < gc->gc_nflag; i++) {
 		if (cf_pattern_resolve(gc->gc_flag[i], real, sizeof(real)) !=
@@ -833,7 +866,13 @@ cf_sockfs_get(int sdirfd, int skelfd, const struct statfs *sf,
 	return (error);
 }
 
-/* Link the socket's current node into its private directory (TB6). */
+/*
+ * Link the socket's current node into its private directory (TB6).  The
+ * link is kept when it is a socket, whichever socket the name held by
+ * then.  EAGAIN when the name changed between the stat and the link (gone,
+ * or no longer a socket): the change is an event on the watched directory,
+ * which tries again (review 1, L5).
+ */
 static int
 cf_sock_link(struct cf_sock *s)
 {
@@ -846,13 +885,11 @@ cf_sock_link(struct cf_sock *s)
 		return (ENOTSOCK);
 	if (linkat(s->s_dir->d_fd, s->s_name, s->s_fs->f_privfd, s->s_link,
 	    0) != 0)
-		return (errno);
-	/* The name may have been replaced between the stat and the link. */
+		return (errno == ENOENT ? EAGAIN : errno);
 	if (fstatat(s->s_fs->f_privfd, s->s_link, &lt, AT_SYMLINK_NOFOLLOW) !=
-	    0 || !S_ISSOCK(lt.st_mode) || lt.st_dev != st.st_dev ||
-	    lt.st_ino != st.st_ino) {
+	    0 || !S_ISSOCK(lt.st_mode)) {
 		(void)unlinkat(s->s_fs->f_privfd, s->s_link, 0);
-		return (ENOTSOCK);
+		return (EAGAIN);
 	}
 	return (0);
 }
@@ -911,6 +948,9 @@ cf_hsock_setup(int sdirfd, int skelfd, char *const *paths, int n, int errfd)
 					j = -1;
 				}
 			error = cf_sock_link(s);
+			/* Raced: allowed, linked when the watch sees it. */
+			if (error == EAGAIN)
+				error = 0;
 		}
 		if (error == 0 && (size_t)snprintf(s->s_real,
 		    sizeof(s->s_real), CF_R_HSOCK "/%s/%s", s->s_fs->f_rand,
@@ -942,14 +982,49 @@ cf_hsock_watch(int kq)
 	struct kevent kev;
 	int i;
 
+	g.g_kq = kq;
 	for (i = 0; i < g.g_ndirs; i++) {
 		EV_SET(&kev, g.g_dirs[i].d_fd, EVFILT_VNODE, EV_ADD | EV_CLEAR,
 		    NOTE_WRITE | NOTE_DELETE | NOTE_RENAME, 0, &g.g_dirs[i]);
 		if (kevent(kq, &kev, 1, NULL, 0, NULL) != 0)
 			return (errno);
+		kev.fflags = 0;
 		cf_hsock_event(&kev);
 	}
 	return (0);
+}
+
+/*
+ * The watched directory itself was removed or renamed (its daemon's
+ * runtime directory made again): watch the directory now at its path,
+ * reached without a link, instead of the old vnode (review 1, L5).  A
+ * directory not there yet is watched again when the next event on the
+ * old one comes; its sockets refuse meanwhile (ECONNREFUSED or ENOENT),
+ * as on the host.
+ */
+static void
+cf_hsock_rearm(struct cf_sockdir *d)
+{
+	struct kevent kev;
+	int fd;
+
+	fd = cf_walk_nofollow(g.g_lowerfd, d->d_path[1] == '\0' ? "" :
+	    d->d_path + 1);
+	if (fd < 0) {
+		syslog(LOG_NOTICE, "session %s: allowed socket directory %s: "
+		    "%m", g.g_sid, d->d_path);
+		return;
+	}
+	EV_SET(&kev, fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE |
+	    NOTE_DELETE | NOTE_RENAME, 0, d);
+	if (kevent(g.g_kq, &kev, 1, NULL, 0, NULL) != 0) {
+		syslog(LOG_ERR, "session %s: allowed socket directory %s: "
+		    "watch: %m", g.g_sid, d->d_path);
+		(void)close(fd);
+		return;
+	}
+	(void)close(d->d_fd);	/* its knote goes with it */
+	d->d_fd = fd;
 }
 
 /*
@@ -966,6 +1041,8 @@ cf_hsock_event(const struct kevent *kev)
 	bool have, linked;
 	int i, error;
 
+	if ((kev->fflags & (NOTE_DELETE | NOTE_RENAME)) != 0)
+		cf_hsock_rearm(d);
 	for (i = 0; i < g.g_nsocks; i++) {
 		s = &g.g_socks[i];
 		if (!s->s_ok || s->s_dir != d)
@@ -1050,13 +1127,24 @@ cf_sockdirs_remove(int sdirfd, const char *sid)
 				(void)close(pd);
 				pd = -1;
 			} else {
-				while ((de = readdir(dir)) != NULL)
+				struct cf_list names = { NULL, 0 };
+				int k;
+
+				/* The names first, then the unlinks (L5). */
+				while (error == 0 &&
+				    (de = readdir(dir)) != NULL)
 					if (strcmp(de->d_name, ".") != 0 &&
-					    strcmp(de->d_name, "..") != 0 &&
-					    unlinkat(pd, de->d_name, 0) != 0 &&
-					    error == 0)
-						error = errno;
+					    strcmp(de->d_name, "..") != 0)
+						error = cf_list_add(&names,
+						    de->d_name);
 				closedir(dir);
+				for (k = 0; k < names.l_n; k++) {
+					if (unlinkat(pd, names.l_v[k], 0) !=
+					    0 && errno != ENOENT && error == 0)
+						error = errno;
+					free(names.l_v[k]);
+				}
+				free(names.l_v);
 				(void)close(pd);
 				if (error == 0 && unlinkat(cs, sid,
 				    AT_REMOVEDIR) != 0 && errno != ENOENT)
