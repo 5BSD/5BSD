@@ -1589,6 +1589,7 @@ hidden_readable_only_body()
 	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- $HELPER stat /usr/share/man
 	# /root for another caller: hidden, or the kernel's EACCES (0700).
 	atf_check -o match:"^(No such file or directory|Permission denied)$" \
+	    -e ignore \
 	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- $HELPER stat /root/.profile
 	# host_secrets' /root is not applied to root's own session, but
 	# caller_secrets still hides root's own secrets there, with the hint.
@@ -1604,12 +1605,15 @@ hidden_readable_only_body()
 	jail -c name=cf2b_oj path=/var/tmp/cf2b_oj persist || atf_fail "jail"
 	echo cf2b_oj > jail.made
 	atf_check -o inline:"No such file or directory\n" \
+	    -e match:"--expose /var/tmp/cf2b_oj \(other_jails\)" \
 	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- $HELPER stat /var/tmp/cf2b_oj
 	atf_check -o inline:"No such file or directory\n" \
+	    -e match:"--expose /var/tmp/cf2b_oj \(other_jails\)" \
 	    confine -q -- $HELPER stat /var/tmp/cf2b_oj
 	# Review 1, L6: --expose lifts other_jails for the jail's exact path
 	# only, as mirror_include names a jail.
 	atf_check -o inline:"No such file or directory\n" \
+	    -e match:"--expose /var/tmp/cf2b_oj \(other_jails\)" \
 	    confine -q --expose /var/tmp -- $HELPER stat /var/tmp/cf2b_oj
 	atf_check -o inline:"ok\n" \
 	    confine -q --expose /var/tmp/cf2b_oj -- $HELPER stat /var/tmp/cf2b_oj
@@ -1619,6 +1623,7 @@ hidden_readable_only_body()
 	set_conf "max_sessions_uid = 1;" \
 	    'hidden { host_secrets = ["/var/tmp/cf2b_lnk"]; }'
 	atf_check -o inline:"No such file or directory\n" \
+	    -e match:"--expose /var/tmp/cf2b_tgt \(host_secrets\)" \
 	    confine -q -- $HELPER stat /var/tmp/cf2b_tgt
 	# Review 1, L4: caller_secrets cannot drop the .ssh entries the
 	# home exception relies on.
