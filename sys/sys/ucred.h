@@ -47,6 +47,15 @@
 #define	CRED_FLAG_GROUPSET	0x00000002	/* Groups have been set. */
 /* Kernel-only scoped operation: capability authority does not waive limits. */
 #define	CRED_FLAG_CAPABILITY_LIMITS 0x00000004
+/*
+ * Kernel-only: the credential of an interface or VNET descriptor whose mint
+ * checked every privilege its rights need, with the minter's restrictions
+ * in force (network-stacks-and-broker.md 2.2).  Set by the mints on their
+ * own copy after the checks; never on a process, thread or socket
+ * credential, never for a mint with IFNR_DRIVER, and crcopy() never copies
+ * it.  (0x00000008 is CRED_FLAG_NOPRIVS's, design rev 1.5.)
+ */
+#define	CRED_FLAG_DESCMINT	0x00000010
 
 /*
  * Number of groups inlined in 'struct ucred'.  It must stay reasonably low as

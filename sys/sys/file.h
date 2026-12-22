@@ -87,6 +87,7 @@ struct nameidata;
 #define	DTYPE_LAUNCHGRANT 137	/* launch grant (auth_grant(2)) */
 #define	DTYPE_CHANNEL	138	/* channel end, listener, connector (channel(4)) */
 #define	DTYPE_IFNET	139	/* network interface (ifnet(2)) */
+#define	DTYPE_VNET	140	/* virtual network stack (vnet(2)) */
 
 #ifdef _KERNEL
 

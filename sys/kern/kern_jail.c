@@ -80,6 +80,7 @@
 
 #include <net/if.h>
 #include <net/vnet.h>
+#include <net/vnet_desc.h>
 
 #include <netinet/in.h>
 
@@ -143,6 +144,9 @@ struct prison prison0 = {
 	.pr_childmax	= JAIL_MAX,
 	.pr_hostuuid	= DEFAULT_HOSTUUID,
 	.pr_children	= LIST_HEAD_INITIALIZER(prison0.pr_children),
+#ifdef VIMAGE
+	.pr_vnetdescs	= LIST_HEAD_INITIALIZER(prison0.pr_vnetdescs),
+#endif
 #ifdef VIMAGE
 	.pr_flags	= PR_HOST|PR_VNET|_PR_IP_SADDRSEL,
 #else
@@ -1053,7 +1057,7 @@ prison_ip_cnt(const struct prison *pr, const pr_family_t af)
 
 static int
 kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
-    bool priv)
+    bool priv, bool netonly)
 {
 	struct file *jfp_out, *rdom_fp;
 	struct nameidata nd;
@@ -1793,6 +1797,11 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 
 	/* If there's no prison to update, create a new one and link it in. */
 	created = pr == NULL;
+	if (!created && (pr->pr_flags & PR_NETONLY) != 0) {
+		error = EPERM;
+		vfs_opterror(opts, "network-only prison cannot be updated");
+		goto done_deref;
+	}
 	/*
 	 * An update that attaches would bind and then attach, and a refused
 	 * attach would leave the one-shot binding spent: bind and attach are
@@ -1806,6 +1815,13 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 		goto done_deref;
 	}
 	if (created) {
+		if (netonly && (!(pr_flags & PR_VNET) ||
+		    (gotchildmax && childmax != 0))) {
+			error = EINVAL;
+			vfs_opterror(opts, "network-only prison requires vnet and "
+			    "children.max=0");
+			goto done_deref;
+		}
 #ifdef MAC
 		error = mac_prison_check_create(td->td_ucred, opts, flags);
 		if (error != 0)
@@ -1874,6 +1890,9 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 		refcount_init(&pr->pr_uref, 0);
 		drflags |= PD_DEREF;
 		LIST_INIT(&pr->pr_children);
+#ifdef VIMAGE
+		LIST_INIT(&pr->pr_vnetdescs);
+#endif
 		mtx_init(&pr->pr_mtx, "jail mutex", NULL, MTX_DEF | MTX_DUPOK);
 		TASK_INIT(&pr->pr_task, 0, prison_complete, pr);
 
@@ -1901,6 +1920,12 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 		}
 		strlcpy(pr->pr_hostuuid, DEFAULT_HOSTUUID, HOSTUUIDLEN);
 		pr->pr_flags |= PR_HOST;
+#ifdef VIMAGE
+		if (netonly)
+			pr->pr_flags |= PR_NETONLY;
+#else
+		MPASS(!netonly);
+#endif
 #if defined(INET) || defined(INET6)
 #ifdef VIMAGE
 		if (!(pr_flags & PR_VNET))
@@ -2553,8 +2578,22 @@ int
 kern_jail_set(struct thread *td, struct uio *optuio, int flags)
 {
 
-	return (kern_jail_set_common(td, optuio, flags, true));
+	return (kern_jail_set_common(td, optuio, flags, true, false));
 }
+
+#ifdef VIMAGE
+int
+kern_jail_set_netonly(struct thread *td, struct uio *optuio, int flags)
+{
+
+	if ((flags & JAIL_CREATE) == 0 ||
+	    (flags & (JAIL_UPDATE | JAIL_ATTACH | JAIL_USE_DESC |
+	    JAIL_GET_DESC | JAIL_OWN_DESC)) != 0)
+		return (EINVAL);
+	/* vnet_create checks caller and parent-descriptor authority itself. */
+	return (kern_jail_set_common(td, optuio, flags, false, true));
+}
+#endif
 
 /*
  * Gate-authorized jail_set: the mac_capability SYS_GATE_JAIL perform op has
@@ -2568,7 +2607,7 @@ int
 kern_jail_set_gated(struct thread *td, struct uio *optuio, int flags)
 {
 
-	return (kern_jail_set_common(td, optuio, flags, false));
+	return (kern_jail_set_common(td, optuio, flags, false, false));
 }
 
 /*
@@ -2912,6 +2951,12 @@ kern_jail_get(struct thread *td, struct uio *optuio, int flags)
 		drflags |= PD_DEREF;
 	}
 	td->td_retval[0] = pr->pr_id;
+#ifdef VIMAGE
+	i = (pr->pr_flags & PR_NETONLY) != 0;
+	error = vfs_setopt(opts, JAIL_PARAM_NETONLY, &i, sizeof(i));
+	if (error != 0 && error != ENOENT)
+		goto done;
+#endif
 	if (jfd_out >= 0) {
 		error = vfs_setopt(opts, JAIL_PARAM_DESC, &jfd_out, sizeof(jfd_out));
 		if (error != 0 && error != ENOENT)
@@ -3162,6 +3207,11 @@ sys_jail_remove(struct thread *td, struct jail_remove_args *uap)
 		sx_xunlock(&allprison_lock);
 		return (EINVAL);
 	}
+	if ((pr->pr_flags & PR_NETONLY) != 0) {
+		mtx_unlock(&pr->pr_mtx);
+		sx_xunlock(&allprison_lock);
+		return (EPERM);
+	}
 #ifdef MAC
 	error = mac_prison_check_remove(td->td_ucred, pr);
 	if (error != 0) {
@@ -3202,6 +3252,12 @@ sys_jail_remove_jd(struct thread *td, struct jail_remove_jd_args *uap)
 	}
 	sx_xlock(&allprison_lock);
 	mtx_lock(&pr->pr_mtx);
+	if ((pr->pr_flags & PR_NETONLY) != 0) {
+		mtx_unlock(&pr->pr_mtx);
+		sx_xunlock(&allprison_lock);
+		prison_free(pr);
+		return (EPERM);
+	}
 	prison_remove(pr);
 	return (0);
 }
@@ -3331,6 +3387,8 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 
 	sx_assert(&allprison_lock, SX_LOCKED);
 	KASSERT(prison_isvalid(pr), ("Attaching to invalid prison %p", pr));
+	if ((pr->pr_flags & PR_NETONLY) != 0)
+		return (EINVAL);
 	/*
 	 * Note the caller's locking state, but gain and track our own
 	 * references.  The caller will see that locks have been
@@ -4259,6 +4317,9 @@ prison_cleanup_locked(struct prison *pr)
 	sx_assert(&allprison_lock, SA_XLOCKED);
 	mtx_assert(&pr->pr_mtx, MA_OWNED);
 	prison_knote(pr, NOTE_JAIL_REMOVE);
+#ifdef VIMAGE
+	vnetdesc_prison_cleanup(pr);
+#endif
 	knlist_detach(pr->pr_klist);
 	jaildesc_prison_cleanup(pr);
 	pr->pr_klist = NULL;
@@ -4461,6 +4522,22 @@ prison_ischild(struct prison *pr1, struct prison *pr2)
 		if (pr1 == pr2)
 			return (true);
 	return (false);
+}
+
+/*
+ * Return the first non-network-only ancestor of a prison.  The caller must
+ * hold a reference to pr; the returned pointer is borrowed from that tree.
+ */
+struct prison *
+prison_owner(struct prison *pr)
+{
+
+	KASSERT(pr != NULL, ("prison_owner: NULL prison"));
+	while ((pr->pr_flags & PR_NETONLY) != 0) {
+		pr = pr->pr_parent;
+		KASSERT(pr != NULL, ("prison_owner: root is network-only"));
+	}
+	return (pr);
 }
 
 /*
@@ -4818,6 +4895,7 @@ prison_priv_check_impl(struct ucred *cred, int priv)
 	case PRIV_NET_GENEVE:
 	case PRIV_NET_ME:
 	case PRIV_NET_WG:
+	case PRIV_NET_VNET:
 
 		/*
 		 * 802.11-related privileges.
@@ -5612,6 +5690,8 @@ SYSCTL_JAIL_PARAM(, persist, CTLTYPE_INT | CTLFLAG_RW,
 #ifdef VIMAGE
 SYSCTL_JAIL_PARAM(, vnet, CTLTYPE_INT | CTLFLAG_RDTUN,
     "E,jailsys", "Virtual network stack");
+SYSCTL_JAIL_PARAM(, netonly, CTLTYPE_INT | CTLFLAG_RD,
+    "B", "Network-only prison");
 #endif
 SYSCTL_JAIL_PARAM(, dying, CTLTYPE_INT | CTLFLAG_RD,
     "B", "Jail is in the process of shutting down");

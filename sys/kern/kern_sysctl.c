@@ -2337,18 +2337,78 @@ sysctl_find_oid(int *name, u_int namelen, struct sysctl_oid **noid,
  * to, and return the resulting error code.
  */
 
+#ifdef VIMAGE
+/*
+ * The handlers a VNIOC_SYSCTL request may reach without an opt-in
+ * (network-stacks-and-broker.md 2.4 rule 5): the standard value handlers,
+ * which read and write only the OID's own storage and decide nothing from
+ * req->td.  Any other handler is refused unless its OID carries
+ * CTLFLAG_VNETDESC, given after review that it decides no authority from
+ * req->td and touches only per-vnet state.
+ */
+static int (* const sysctl_vnetdesc_handlers[])(SYSCTL_HANDLER_ARGS) = {
+	sysctl_handle_bool,
+	sysctl_handle_8,
+	sysctl_handle_16,
+	sysctl_handle_32,
+	sysctl_handle_64,
+	sysctl_handle_int,
+	sysctl_handle_long,
+	sysctl_handle_string,
+	sysctl_handle_opaque,
+};
+
+static bool
+sysctl_vnetdesc_admits(const struct sysctl_oid *oid)
+{
+	u_int i;
+
+	if ((oid->oid_kind & CTLFLAG_VNET) == 0)
+		return (false);
+	if ((oid->oid_kind & CTLFLAG_VNETDESC) != 0)
+		return (true);
+	for (i = 0; i < nitems(sysctl_vnetdesc_handlers); i++)
+		if (oid->oid_handler == sysctl_vnetdesc_handlers[i])
+			return (true);
+	return (false);
+}
+#endif
+
 static int
 sysctl_root(SYSCTL_HANDLER_ARGS)
 {
 	struct sysctl_oid *oid;
 	struct rm_priotracker tracker;
+	struct ucred *cred;
+	bool vnetdesc;
 	int error, indx, lvl;
 
+	/*
+	 * A VNIOC_SYSCTL request carries the descriptor's credential only when
+	 * it writes (2.4 rule 5); a read is checked against nothing more.
+	 */
+	vnetdesc = (req->flags & SCTL_VNETDESC) != 0;
+	cred = req->cred != NULL ? req->cred : req->td->td_ucred;
 	SYSCTL_RLOCK(&tracker);
 
 	error = sysctl_find_oid(arg1, arg2, &oid, &indx, req);
 	if (error)
 		goto out;
+	/*
+	 * Descriptor authority reaches CTLFLAG_VNET OIDs whose handler is a
+	 * standard value handler or opted in, before every other check.
+	 */
+	if (vnetdesc) {
+#ifdef VIMAGE
+		if (!sysctl_vnetdesc_admits(oid)) {
+			error = EPERM;
+			goto out;
+		}
+#else
+		error = EOPNOTSUPP;
+		goto out;
+#endif
+	}
 
 	if ((oid->oid_kind & CTLTYPE) == CTLTYPE_NODE) {
 		/*
@@ -2380,7 +2440,8 @@ sysctl_root(SYSCTL_HANDLER_ARGS)
 	 * authority.  The flag is settable only from kernel_sysctl() in-kernel
 	 * callers; no userland sysctl path sets it.
 	 */
-	if (IN_CAPABILITY_MODE(req->td) && (req->flags & SCTL_GATED) == 0) {
+	if (IN_CAPABILITY_MODE(req->td) &&
+	    (req->flags & (SCTL_GATED | SCTL_VNETDESC)) == 0) {
 		if ((req->oldptr && !(oid->oid_kind & CTLFLAG_CAPRD)) ||
 		    (req->newptr && !(oid->oid_kind & CTLFLAG_CAPWR))) {
 			error = ECAPMODE;
@@ -2391,7 +2452,7 @@ sysctl_root(SYSCTL_HANDLER_ARGS)
 	/* Is this sysctl sensitive to securelevels? */
 	if (req->newptr && (oid->oid_kind & CTLFLAG_SECURE)) {
 		lvl = (oid->oid_kind & CTLMASK_SECURE) >> CTLSHIFT_SECURE;
-		error = securelevel_gt(req->td->td_ucred, lvl);
+		error = securelevel_gt(cred, lvl);
 		if (error)
 			goto out;
 	}
@@ -2405,7 +2466,7 @@ sysctl_root(SYSCTL_HANDLER_ARGS)
 	 * ops.  securelevel (above) and the MAC hook (below) still run.
 	 */
 	if (req->newptr && !(oid->oid_kind & CTLFLAG_ANYBODY) &&
-	    (req->flags & SCTL_GATED) == 0) {
+	    (req->flags & (SCTL_GATED | SCTL_VNETDESC)) == 0) {
 		int priv;
 
 		if (oid->oid_kind & CTLFLAG_PRISON)
@@ -2435,8 +2496,7 @@ sysctl_root(SYSCTL_HANDLER_ARGS)
 		arg2 = oid->oid_arg2;
 	}
 #ifdef MAC
-	error = mac_system_check_sysctl(req->td->td_ucred, oid, arg1, arg2,
-	    req);
+	error = mac_system_check_sysctl(cred, oid, arg1, arg2, req);
 	if (error != 0)
 		goto out;
 #endif
@@ -2553,10 +2613,10 @@ sys___sysctlbyname(struct thread *td, struct __sysctlbyname_args *uap)
  * This is used from various compatibility syscalls too.  That's why name
  * must be in kernel space.
  */
-int
-userland_sysctl(struct thread *td, int *name, u_int namelen, void *old,
+static int
+userland_sysctl_impl(struct thread *td, int *name, u_int namelen, void *old,
     size_t *oldlenp, int inkernel, const void *new, size_t newlen,
-    size_t *retval, int flags)
+    size_t *retval, int flags, struct ucred *cred, struct vnet *vnet)
 {
 	struct sysctl_req req;
 	int error = 0;
@@ -2566,6 +2626,8 @@ userland_sysctl(struct thread *td, int *name, u_int namelen, void *old,
 
 	req.td = td;
 	req.flags = flags;
+	req.cred = cred;
+	req.vnet = vnet;
 
 	if (oldlenp) {
 		if (inkernel) {
@@ -2598,7 +2660,8 @@ userland_sysctl(struct thread *td, int *name, u_int namelen, void *old,
 		memlocked = true;
 		sx_xlock(&sysctlmemlock);
 	}
-	CURVNET_SET(TD_TO_VNET(td));
+	/* A VNIOC_SYSCTL request runs in the descriptor's stack. */
+	CURVNET_SET(vnet != NULL ? vnet : TD_TO_VNET(td));
 
 	for (;;) {
 		req.oldidx = 0;
@@ -2627,6 +2690,37 @@ userland_sysctl(struct thread *td, int *name, u_int namelen, void *old,
 	}
 	return (error);
 }
+
+int
+userland_sysctl(struct thread *td, int *name, u_int namelen, void *old,
+    size_t *oldlenp, int inkernel, const void *new, size_t newlen,
+    size_t *retval, int flags)
+{
+
+	return (userland_sysctl_impl(td, name, namelen, old, oldlenp,
+	    inkernel, new, newlen, retval, flags, NULL, NULL));
+}
+
+#ifdef VIMAGE
+/*
+ * A sysctl request made through a VNET descriptor (VNIOC_SYSCTL): the
+ * buffers are td's user memory, as for sysctl(2); name and *oldlenp are in
+ * the kernel.  vnet is the descriptor's stack, set with CURVNET_SET for the
+ * whole request; cred is the descriptor's credential for a write (the
+ * securelevel and MAC checks run on it) and NULL for a read.  sysctl_root()
+ * admits only CTLFLAG_VNET OIDs with a standard or opted-in handler.
+ */
+int
+userland_sysctl_vnetdesc(struct thread *td, struct ucred *cred,
+    struct vnet *vnet, int *name, u_int namelen, void *old, size_t *oldlenp,
+    const void *new, size_t newlen, size_t *retval)
+{
+
+	MPASS(vnet != NULL && (cred != NULL || new == NULL));
+	return (userland_sysctl_impl(td, name, namelen, old, oldlenp, 1, new,
+	    newlen, retval, SCTL_VNETDESC, cred, vnet));
+}
+#endif
 
 /*
  * Drain into a sysctl struct.  The user buffer should be wired if a page
