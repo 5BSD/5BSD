@@ -19,6 +19,8 @@
  * returns the process's own line (p_chanend, channel(4)), connected on
  * first use; every route change closes it.
  */
+#include "opt_mac_capability.h"
+
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/cap_process.h>
@@ -98,6 +100,10 @@ static void
 context_fork(void *arg __unused, struct proc *parent, struct proc *child,
     int flags __unused)
 {
+#ifdef MAC_CAPABILITY_TEST_PERMISSIVE
+	/* The window a racing dq(4) attach can use (review 1 H1). */
+	mac_capability_test_issuer_fork_park(parent);
+#endif
 	PROC_LOCK(parent);
 	cap_authority_fork(parent, child);
 	child->p_cap_context = parent->p_cap_context;
@@ -128,6 +134,7 @@ context_ctor(void *arg __unused, struct proc *p)
 	p->p_cap_authority_invalid = false;
 	p->p_cap_authority_pending_exec = false;
 	p->p_cap_authority_stripped = false;
+	p->p_cap_authority_libdirs = false;
 	p->p_cap_context = NULL;
 	p->p_cap_generation = 0;
 }

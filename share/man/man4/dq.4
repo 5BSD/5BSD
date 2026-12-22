@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 19, 2026
+.Dd December 22, 2026
 .Dt DQ 4
 .Os
 .Sh NAME
@@ -3382,6 +3382,22 @@ fail with
 .Er EPERM ,
 and neither the target, its children nor an image it executes acts with
 the authority again.
+One thing of the stripped authority stays in use: its library
+directories, which
+.Xr auth_libdir 2
+keeps answering for the target and its children, and across their execs of
+an image the authority pins (any image when it pins none), so that a
+capability-mode program attached at its exec still loads the libraries its
+launch named
+.Pq Xr rtld 1 .
+They are the directory descriptors alone, with the rights the issuer
+gave them, and answer only while the process has
+.Dv P2_NO_NEW_PRIVS .
+They end when the authority or its issuer is revoked, the process changes
+jail, installs or clears a grant, executes an image the authority does not
+pin, or an exec installs a new grant.
+Descriptors already returned stay open after a revoke; a revoke stops new
+answers only.
 A target with no authority, or one already invalid, is unchanged, and so
 is the caller.
 Until the target executes an image the stripped authority still decides

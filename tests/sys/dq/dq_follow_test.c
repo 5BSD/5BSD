@@ -57,6 +57,7 @@
 #include "dqt_tree.h"
 #include "responsibility_pins.h"
 #include "dq_follow_t.h"
+#include "dq_libdir_pins.h"
 
 
 #define	HELPER		"dq_follow_helper"
@@ -2357,6 +2358,507 @@ ATF_TC_CLEANUP(f23_park_commit_vs_close, tc)
 	dqt_hooks_cleanup();
 }
 
+/*
+ * D336 keeps the library directories (fix/attach-keeps-libdirs): a program
+ * whose exec a follow commits holds no authority but its grant's library
+ * directories, only while it has P2_NO_NEW_PRIVS and runs an image the
+ * grant pins, and only until one of their ends.
+ */
+
+#define	LD_PATH		"./" LD_IMAGE
+#define	LD_OTHER	"libdir_other"
+#define	LD_OTHER_PATH	"./" LD_OTHER
+#define	LD_JAIL		"fk_libdir_jail"
+
+/* T and its gate: the attached image of the cases below. */
+struct fk_ld {
+	struct fkt	t;
+	struct ld_gate	gate;
+	int		grant;		/* the test's copy, or -1 */
+};
+
+/*
+ * The image's next line into rep, with its P2_NO_NEW_PRIVS (kinfo, while
+ * it waits on the gate).  A failed exec ("capexec=" from T, "exec=" from
+ * T or the image) or the end of T's output first fails the case.
+ */
+static void
+fk_ld_report(struct fk_ld *l, struct ld_report *rep)
+{
+	struct fkt *t = &l->t;
+	char *nl, *s;
+	ssize_t n;
+
+	for (;;) {
+		t->buf[t->len] = '\0';
+		s = strstr(t->buf + t->pos, "reached=");
+		if (s != NULL && strchr(s, '\n') != NULL)
+			break;
+		ATF_REQUIRE_MSG(strstr(t->buf + t->pos, "exec=") == NULL,
+		    "the exec failed: %s", fkt_flat(t));
+		ATF_REQUIRE_MSG(t->len < sizeof(t->buf) - 1, "T's output "
+		    "overflows: %s", fkt_flat(t));
+		n = read(t->out, t->buf + t->len, sizeof(t->buf) - 1 - t->len);
+		ATF_REQUIRE_MSG(n >= 0, "T's output: %s", strerror(errno));
+		ATF_REQUIRE_MSG(n > 0, "T's output ended before the image's "
+		    "line (the image never reached main): %s", fkt_flat(t));
+		t->len += (size_t)n;
+	}
+	ld_parse(s, rep);
+	nl = strchr(s, '\n');
+	t->pos = (size_t)(nl - t->buf) + 1;
+	rep->nnp = ld_nnp(t->pid);
+}
+
+/*
+ * T (its standard input the gate) follows P when follow is true, installs
+ * a fresh grant that pins image pinned (role RESPONSIBILITY, /lib and
+ * /usr/lib), then executes: in capability mode, fexecve(2) of exec_fd when
+ * it is not -1, else execv(2) of exec_path; rep is the image's line.  The
+ * follow comes first: P's self attribution needs p_candebug() of T, which
+ * T's installed grant refuses to any process that does not hold it
+ * (cap_authority_debug_check()); SwitchBoard attributes its own children
+ * as a third party, which makes no such check.
+ */
+static void
+fk_ld_start(struct dqt_ctl *c, struct fk_ld *l, int issuer, int pinned,
+    bool follow, int exec_fd, const char *exec_path, struct ld_report *rep)
+{
+	const char *argv[] = { LD_IMAGE, NULL };
+	int set;
+
+	l->grant = ld_grant(issuer, pinned, CAP_AUTH_ROLE_RESPONSIBILITY);
+	/* The first fork child receives the grant (CAP_CLOFORK_ONCE). */
+	ld_gate_open(&l->gate);
+	fkt_start(&l->t);
+	ld_gate_restore(&l->gate);
+	if (follow) {
+		set = fk_self_follow(c, l->t.pd, NULL, NULL);
+		ATF_REQUIRE_EQ_MSG(0, set, "P's responsibility_set: %d", set);
+	}
+	fkt_send(&l->t, 'g', l->grant, NULL);
+	ATF_REQUIRE_EQ_MSG(0, fkt_report(&l->t, "install"),
+	    "T's auth_install");
+	if (exec_fd != -1)
+		fkt_send(&l->t, 'c', exec_fd, argv);
+	else
+		fkt_exec_try(&l->t, exec_path, NULL, NULL);
+	/* Read by T only if the exec failed: it then reports and quits. */
+	fkt_send(&l->t, 'q', 0, NULL);
+	fk_ld_report(l, rep);
+}
+
+/* The image's next "name=" answer to a command. */
+static int
+fk_ld_ask(struct fk_ld *l, char cmd, const char *name)
+{
+
+	ld_cmd(&l->gate, cmd);
+	return (fkt_report(&l->t, name));
+}
+
+/* Let the image go; it exits 0. */
+static void
+fk_ld_end(struct dqt_ctl *c, struct fk_ld *l, bool follow)
+{
+	char status[64];
+	int st;
+
+	ld_gate_release(&l->gate);
+	st = fkt_end(&l->t);
+	ATF_CHECK_MSG(WIFEXITED(st) && WEXITSTATUS(st) == 0, "the image: %s",
+	    dqt_status_str(st, status, sizeof(status)));
+	if (follow)
+		ATF_CHECK_EQ(1, fk_follows(c, l->t.pid, NULL));
+	if (l->grant != -1)
+		ATF_REQUIRE_EQ(0, close(l->grant));
+	l->grant = -1;
+}
+
+ATF_TC(capmode_libdirs_follow);
+ATF_TC_HEAD(capmode_libdirs_follow, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "D336 (fix/attach-keeps-libdirs): a "
+	    "pre-exec T follows an attached P, then installs a launch grant "
+	    "(library directories /lib and /usr/lib, role RESPONSIBILITY) and "
+	    "executes the image it pins, dynamically linked, in capability "
+	    "mode: the follow commits and the image reaches main; "
+	    "auth_libdir(0) answers; the grant reads invalid, P2_NO_NEW_PRIVS "
+	    "is set and a third-party responsibility_set(2) is EPERM.  (+) The "
+	    "same run without the follow: the grant is valid, no "
+	    "P2_NO_NEW_PRIVS, the role works");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(capmode_libdirs_follow, tc)
+{
+	struct ld_report rep;
+	struct dqt_ctl c;
+	struct fk_ld l;
+	uint64_t committed;
+	int image, issuer;
+
+	ATF_REQUIRE(signal(SIGSYS, SIG_IGN) != SIG_ERR);
+	issuer = ld_require_issuer(tc);
+	image = ld_image(tc);
+	dqt_init(&c);
+	committed = fk_counter("committed");
+	fk_ld_start(&c, &l, issuer, image, true, image, NULL, &rep);
+	ld_check_attached(&rep, "running", "follow");
+	fk_ld_end(&c, &l, true);
+	ATF_CHECK_EQ(committed + 1, fk_counter("committed"));
+	/* (+) */
+	fk_ld_start(&c, &l, issuer, image, false, image, NULL, &rep);
+	ld_check_unattached(&rep, "running", "unfollowed");
+	fk_ld_end(&c, &l, false);
+	dqt_fini(&c);
+	ATF_REQUIRE_EQ(0, close(image));
+	ATF_REQUIRE_EQ(0, close(issuer));
+}
+
+ATF_TC(capmode_libdirs_unpinned);
+ATF_TC_HEAD(capmode_libdirs_unpinned, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "D336, review 1 M1 and L1: a followed "
+	    "T whose grant pins another image executes a copy of the image in "
+	    "capability mode with LD_LIBRARY_PATH_FDS naming /lib and "
+	    "/usr/lib: the image reaches main through the variable, and "
+	    "auth_libdir(0) is ENOENT (the grant's directories serve only "
+	    "an image it pins); the grant reads invalid, P2_NO_NEW_PRIVS is "
+	    "set, the role is gone");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(capmode_libdirs_unpinned, tc)
+{
+	struct ld_report rep;
+	struct dqt_ctl c;
+	struct fk_ld l;
+	char fds[32];
+	int image, issuer, lib, other, usrlib;
+
+	ATF_REQUIRE(signal(SIGSYS, SIG_IGN) != SIG_ERR);
+	issuer = ld_require_issuer(tc);
+	image = ld_image(tc);
+	dqt_copy_helper(tc, LD_HELPER, LD_OTHER);
+	other = open(LD_OTHER, O_RDONLY);
+	ATF_REQUIRE_MSG(other >= 0, "%s: %s", LD_OTHER, strerror(errno));
+	/* Inherited by T, then by the image: the caller's own directories. */
+	lib = open("/lib", O_RDONLY | O_DIRECTORY);
+	usrlib = open("/usr/lib", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(lib >= 0 && usrlib >= 0);
+	(void)snprintf(fds, sizeof(fds), "%d:%d", lib, usrlib);
+	ATF_REQUIRE_EQ(0, setenv("LD_LIBRARY_PATH_FDS", fds, 1));
+	dqt_init(&c);
+	fk_ld_start(&c, &l, issuer, image, true, other, NULL, &rep);
+	ATF_REQUIRE_EQ(0, unsetenv("LD_LIBRARY_PATH_FDS"));
+	ATF_REQUIRE_MSG(rep.reached == 1, "the unpinned image never reached "
+	    "main through LD_LIBRARY_PATH_FDS");
+	ATF_CHECK_EQ_MSG(ENOENT, rep.libdir, "auth_libdir(0) of an image the "
+	    "grant does not pin: errno %d, want ENOENT", rep.libdir);
+	ATF_CHECK_EQ_MSG(0u, rep.valid, "the grant reads valid");
+	ATF_CHECK_EQ_MSG(1, rep.nnp, "no P2_NO_NEW_PRIVS");
+	ATF_CHECK_EQ_MSG(EPERM, rep.respset, "a third-party "
+	    "responsibility_set: errno %d, want EPERM", rep.respset);
+	fk_ld_end(&c, &l, true);
+	dqt_fini(&c);
+	ATF_REQUIRE_EQ(0, close(lib));
+	ATF_REQUIRE_EQ(0, close(usrlib));
+	ATF_REQUIRE_EQ(0, close(other));
+	ATF_REQUIRE_EQ(0, close(image));
+	ATF_REQUIRE_EQ(0, close(issuer));
+}
+
+/*
+ * The lifetime cases run the image outside capability mode (it finds its
+ * libraries on the standard path) so that it can make the calls that end
+ * the directories itself; auth_libdir(2) answers the same either way.
+ */
+static void
+fk_ld_lifetime_start(const atf_tc_t *tc, struct dqt_ctl *c, struct fk_ld *l,
+    int *issuerp, int *imagep)
+{
+	struct ld_report rep;
+
+	ATF_REQUIRE(signal(SIGSYS, SIG_IGN) != SIG_ERR);
+	*issuerp = ld_require_issuer(tc);
+	*imagep = ld_image(tc);
+	dqt_init(c);
+	fk_ld_start(c, l, *issuerp, *imagep, true, -1, LD_PATH, &rep);
+	ATF_REQUIRE_EQ_MSG(1, rep.nnp, "the followed image has no "
+	    "P2_NO_NEW_PRIVS");
+	ATF_REQUIRE_EQ_MSG(0, rep.libdir, "auth_libdir(0) of the attached "
+	    "image: errno %d", rep.libdir);
+}
+
+ATF_TC(libdirs_kept_fork_and_pinned_exec);
+ATF_TC_HEAD(libdirs_kept_fork_and_pinned_exec, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "D336, review 1 M1 and M2: the kept "
+	    "library directories answer for a fork child of the attached "
+	    "image and after its exec of the image the grant pins, and stop "
+	    "after its exec of a copy the grant does not pin (ENOENT)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(libdirs_kept_fork_and_pinned_exec, tc)
+{
+	struct ld_report rep;
+	struct dqt_ctl c;
+	struct fk_ld l;
+	int image, issuer;
+
+	dqt_copy_helper(tc, LD_HELPER, LD_OTHER);
+	fk_ld_lifetime_start(tc, &c, &l, &issuer, &image);
+	ATF_CHECK_EQ_MSG(0, fk_ld_ask(&l, 'f', "fork"), "a fork child's "
+	    "auth_libdir(0)");
+	ld_cmd_path(&l.gate, 'x', LD_PATH);
+	fk_ld_report(&l, &rep);
+	ATF_CHECK_EQ_MSG(0, rep.libdir, "auth_libdir(0) after an exec of the "
+	    "pinned image: errno %d", rep.libdir);
+	ld_cmd_path(&l.gate, 'x', LD_OTHER_PATH);
+	fk_ld_report(&l, &rep);
+	ATF_CHECK_EQ_MSG(ENOENT, rep.libdir, "auth_libdir(0) after an exec "
+	    "of an image the grant does not pin: errno %d, want ENOENT",
+	    rep.libdir);
+	fk_ld_end(&c, &l, true);
+	dqt_fini(&c);
+	ATF_REQUIRE_EQ(0, close(image));
+	ATF_REQUIRE_EQ(0, close(issuer));
+}
+
+ATF_TC(libdirs_end_grant_revoke);
+ATF_TC_HEAD(libdirs_end_grant_revoke, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "D336, review 1 M2: auth_revoke(2) of "
+	    "the grant ends the attached image's library directories (ENOENT)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(libdirs_end_grant_revoke, tc)
+{
+	struct dqt_ctl c;
+	struct fk_ld l;
+	int image, issuer;
+
+	fk_ld_lifetime_start(tc, &c, &l, &issuer, &image);
+	ATF_REQUIRE_EQ_MSG(0, auth_revoke(issuer, l.grant), "auth_revoke: %s",
+	    strerror(errno));
+	ATF_CHECK_EQ(ENOENT, fk_ld_ask(&l, 'a', "ask"));
+	fk_ld_end(&c, &l, true);
+	dqt_fini(&c);
+	ATF_REQUIRE_EQ(0, close(image));
+	ATF_REQUIRE_EQ(0, close(issuer));
+}
+
+ATF_TC(libdirs_end_issuer_revoke);
+ATF_TC_HEAD(libdirs_end_issuer_revoke, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "D336, review 1 M2: closing the "
+	    "issuer's last descriptor (which revokes every grant it minted) "
+	    "ends the attached image's library directories (ENOENT)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(libdirs_end_issuer_revoke, tc)
+{
+	struct dqt_ctl c;
+	struct fk_ld l;
+	int image, issuer;
+
+	fk_ld_lifetime_start(tc, &c, &l, &issuer, &image);
+	/* Close-on-fork: nobody else holds it (ld_require_issuer()). */
+	ATF_REQUIRE_EQ(0, close(issuer));
+	ATF_CHECK_EQ(ENOENT, fk_ld_ask(&l, 'a', "ask"));
+	fk_ld_end(&c, &l, true);
+	dqt_fini(&c);
+	ATF_REQUIRE_EQ(0, close(image));
+}
+
+ATF_TC(libdirs_end_clear);
+ATF_TC_HEAD(libdirs_end_clear, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "D336, review 1 M2: the attached "
+	    "image's auth_clear(2) ends its library directories (ENOENT)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(libdirs_end_clear, tc)
+{
+	struct dqt_ctl c;
+	struct fk_ld l;
+	int image, issuer;
+
+	fk_ld_lifetime_start(tc, &c, &l, &issuer, &image);
+	ATF_REQUIRE_EQ(0, fk_ld_ask(&l, 'c', "clear"));
+	ATF_CHECK_EQ(ENOENT, fk_ld_ask(&l, 'a', "ask"));
+	fk_ld_end(&c, &l, true);
+	dqt_fini(&c);
+	ATF_REQUIRE_EQ(0, close(image));
+	ATF_REQUIRE_EQ(0, close(issuer));
+}
+
+static void
+fk_ld_jail_remove(void)
+{
+	int jid;
+
+	jid = jail_getid(LD_JAIL);
+	if (jid > 0)
+		(void)jail_remove(jid);
+}
+
+ATF_TC_WITH_CLEANUP(libdirs_end_prison);
+ATF_TC_HEAD(libdirs_end_prison, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "D336, review 1 M2: the attached "
+	    "image's jail_attach(2) into a jail bound to its own queue (the "
+	    "only jail an attached process may enter) ends its library "
+	    "directories (ENOENT)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(libdirs_end_prison, tc)
+{
+	struct dq_jail_bind b;
+	struct iovec iov[10];
+	struct dqt_ctl c;
+	struct fk_ld l;
+	char errmsg[256];
+	int image, issuer, jd, jid;
+
+	fk_ld_lifetime_start(tc, &c, &l, &issuer, &image);
+	jd = -1;
+	errmsg[0] = '\0';
+	iov[0].iov_base = __DECONST(char *, "path");
+	iov[0].iov_len = sizeof("path");
+	iov[1].iov_base = __DECONST(char *, "/");
+	iov[1].iov_len = sizeof("/");
+	iov[2].iov_base = __DECONST(char *, "name");
+	iov[2].iov_len = sizeof("name");
+	iov[3].iov_base = __DECONST(char *, LD_JAIL);
+	iov[3].iov_len = sizeof(LD_JAIL);
+	iov[4].iov_base = __DECONST(char *, "persist");
+	iov[4].iov_len = sizeof("persist");
+	iov[5].iov_base = NULL;
+	iov[5].iov_len = 0;
+	iov[6].iov_base = __DECONST(char *, "desc");
+	iov[6].iov_len = sizeof("desc");
+	iov[7].iov_base = &jd;
+	iov[7].iov_len = sizeof(jd);
+	iov[8].iov_base = __DECONST(char *, "errmsg");
+	iov[8].iov_len = sizeof("errmsg");
+	iov[9].iov_base = errmsg;
+	iov[9].iov_len = sizeof(errmsg);
+	jid = jail_set(iov, nitems(iov), JAIL_CREATE | JAIL_GET_DESC);
+	ATF_REQUIRE_MSG(jid > 0, "jail_set: %s (%s)", strerror(errno),
+	    errmsg);
+	memset(&b, 0, sizeof(b));
+	b.djb_version = DQ_API_VERSION;
+	b.djb_jailfd = jd;
+	b.djb_rootfd = -1;
+	ATF_REQUIRE_MSG(ioctl(c.q, DQ_IOC_JAIL_BIND, &b) == 0,
+	    "DQ_IOC_JAIL_BIND: %s", strerror(errno));
+	ld_cmd_int(&l.gate, 'j', jid);
+	ATF_REQUIRE_EQ_MSG(0, fkt_report(&l.t, "jail"), "the attached "
+	    "image's jail_attach");
+	ATF_CHECK_EQ(ENOENT, fk_ld_ask(&l, 'a', "ask"));
+	fk_ld_end(&c, &l, true);
+	ATF_REQUIRE_EQ(0, jail_remove(jid));
+	ATF_REQUIRE_EQ(0, close(jd));
+	dqt_fini(&c);
+	ATF_REQUIRE_EQ(0, close(image));
+	ATF_REQUIRE_EQ(0, close(issuer));
+}
+ATF_TC_CLEANUP(libdirs_end_prison, tc)
+{
+
+	fk_ld_jail_remove();
+}
+
+#define	LD_FORK_PARK	"debug.mac_capability.test_issuer_fork_park"
+
+static int
+fk_ld_fork_park(int value)
+{
+
+	return (sysctlbyname(LD_FORK_PARK, NULL, NULL, &value,
+	    sizeof(value)) == 0 ? 0 : errno);
+}
+
+ATF_TC(libdirs_fork_race_unattached);
+ATF_TC_HEAD(libdirs_fork_race_unattached, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "D336, review 1 H1: a fork whose "
+	    "parent is attached (DQ_IOC_ATTACH) while the fork is parked after "
+	    "the child's flags and tables are copied makes a child that is not "
+	    "attached and has no P2_NO_NEW_PRIVS but inherits the stripped "
+	    "grant's state: its auth_libdir(0) is ENOENT, so a set-id image it "
+	    "executes would not search the grant's directories.  (+) The "
+	    "attached parent's auth_libdir(0) answers (GENERIC-TEST knob "
+	    LD_FORK_PARK ")");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(libdirs_fork_race_unattached, tc)
+{
+	struct ld_gate gate;
+	struct fkt h;
+	char line[128];
+	size_t len;
+	pid_t x;
+	int cpid, dq, grant, image, issuer, nnp, out[2], race, state, status;
+
+	len = sizeof(state);
+	if (sysctlbyname(LD_FORK_PARK, &state, &len, NULL, 0) != 0)
+		atf_tc_skip("DEFERRED_KNOB_TIER: no %s (GENERIC-TEST, options "
+		    "MAC_CAPABILITY_TEST_PERMISSIVE)", LD_FORK_PARK);
+	ATF_REQUIRE_EQ_MSG(0, state, "%s is in use", LD_FORK_PARK);
+	issuer = ld_require_issuer(tc);
+	image = ld_image(tc);
+	grant = ld_grant(issuer, image, 0);
+	ATF_REQUIRE_EQ(0, pipe(out));
+	/*
+	 * H: the first fork child receives the grant (CAP_CLOFORK_ONCE),
+	 * installs it and executes the image it pins, unattached: a valid
+	 * grant, so H may attach its own child C (cap_authority_debug_check).
+	 */
+	ld_gate_open(&gate);
+	x = fork();
+	ATF_REQUIRE(x != -1);
+	if (x == 0) {
+		(void)close(out[0]);
+		if (dup2(out[1], STDOUT_FILENO) == -1 ||
+		    auth_install(grant) != 0)
+			_exit(124);
+		execl(LD_PATH, LD_IMAGE, "race", (char *)NULL);
+		_exit(126);
+	}
+	ld_gate_restore(&gate);
+	ATF_REQUIRE_EQ(0, close(out[1]));
+	fkt_init(&h, -1, out[0]);
+	cpid = fkt_report(&h, "cpid");
+	ATF_REQUIRE_EQ_MSG(0, fk_ld_fork_park(cpid), "arm %s: %s",
+	    LD_FORK_PARK, strerror(errno));
+	ld_cmd(&gate, 'g');
+	/* Until C's fork is parked (the case's own timeout bounds it). */
+	ATF_REQUIRE_EQ_MSG(0, fk_ld_fork_park(-1), "wait at %s",
+	    LD_FORK_PARK);
+	ld_cmd(&gate, 'q');
+	ATF_REQUIRE_EQ_MSG(0, fkt_report(&h, "attach"), "H's DQ_IOC_ATTACH of "
+	    "its child C");
+	ATF_REQUIRE_EQ(0, fk_ld_fork_park(0));
+	fkt_line(&h, "race=", line, sizeof(line));
+	ATF_REQUIRE_MSG(sscanf(line, "race=%d nnp=%d dq=%i", &race, &nnp,
+	    &dq) == 3, "the child's line \"%s\"", line);
+	/* The window: the child is neither attached nor P2_NO_NEW_PRIVS. */
+	ATF_REQUIRE_EQ_MSG(0, nnp, "the raced child has P2_NO_NEW_PRIVS");
+	ATF_REQUIRE_EQ_MSG(0, dq, "the raced child is attached (%#x)", dq);
+	ATF_CHECK_EQ_MSG(ENOENT, race, "the unattached raced child's "
+	    "auth_libdir(0): errno %d, want ENOENT", race);
+	ATF_CHECK_EQ_MSG(0, fkt_report(&h, "cattached"), "the attached C's "
+	    "auth_libdir(0)");
+	ld_gate_release(&gate);
+	ATF_REQUIRE_EQ(x, waitpid(x, &status, 0));
+	fk_check_exit(status, 0, "H");
+	ATF_REQUIRE_EQ(0, close(out[0]));
+	ATF_REQUIRE_EQ(0, close(grant));
+	ATF_REQUIRE_EQ(0, close(image));
+	ATF_REQUIRE_EQ(0, close(issuer));
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -2388,5 +2890,13 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, f21_park_set_vs_requester_exit);
 	ATF_TP_ADD_TC(tp, f22_park_set_vs_fork);
 	ATF_TP_ADD_TC(tp, f23_park_commit_vs_close);
+	ATF_TP_ADD_TC(tp, capmode_libdirs_follow);
+	ATF_TP_ADD_TC(tp, capmode_libdirs_unpinned);
+	ATF_TP_ADD_TC(tp, libdirs_kept_fork_and_pinned_exec);
+	ATF_TP_ADD_TC(tp, libdirs_end_grant_revoke);
+	ATF_TP_ADD_TC(tp, libdirs_end_issuer_revoke);
+	ATF_TP_ADD_TC(tp, libdirs_end_clear);
+	ATF_TP_ADD_TC(tp, libdirs_end_prison);
+	ATF_TP_ADD_TC(tp, libdirs_fork_race_unattached);
 	return (atf_no_error());
 }

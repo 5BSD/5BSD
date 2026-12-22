@@ -23,7 +23,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 19, 2026
+.Dd December 22, 2026
 .Dt MAC_CAPABILITY 4
 .Os
 .Sh NAME
@@ -775,6 +775,15 @@ The forward that stops consumes the setting.
 Reads 1 while a forward is stopped; a write sleeps until one is.
 .It Va debug.mac_capability.test_park_release
 Writing 1 lets the stopped forward go on.
+.It Va debug.mac_capability.test_issuer_fork_park
+A process ID arms it: that process's next fork stops after the child's
+process flags and tables are copied and before its launch-grant state is,
+the window in which a
+.Xr dq 4
+attach of the parent can race the fork.
+Writing \-1 sleeps until a fork is stopped, 0 lets it go on or disarms.
+It reads 0 (off), 1 (armed) or 2 (stopped).
+The exit of the process that armed it disarms it.
 .El
 .Pp
 No debug control is a tunable, and none can be written from a jail.

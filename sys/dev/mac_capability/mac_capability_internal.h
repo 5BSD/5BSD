@@ -313,6 +313,7 @@ u_int	mac_capability_test_issuer_state(void);
 void	mac_capability_test_issuer_anchor(void);
 int	mac_capability_test_issuer_wait_live(u_int);
 void	mac_capability_test_issuer_park(pid_t pid, size_t len);
+void	mac_capability_test_issuer_fork_park(struct proc *parent);
 #endif
 
 #endif /* _KERNEL */

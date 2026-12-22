@@ -838,6 +838,8 @@ struct proc {
 	bool p_cap_authority_pending_exec; /* (c) Await approved provider image. */
 	bool		p_noambient;	/* Immutable after fork; inherited protection. */
 	bool p_cap_authority_stripped; /* (c) Stripped at dq attach, no exec yet. */
+	bool p_cap_authority_libdirs; /* (c) Stripped at dq attach: library
+					  directories only (auth_libdir(2)). */
 	/*
 	 * p_cap_authsetid: P_SUGID only because an exec installed a software
 	 * authority, every id unchanged; cleared by any other setsugid(),
