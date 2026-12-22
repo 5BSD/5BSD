@@ -7,6 +7,8 @@
  * Module lifecycle, character device, service registry, instance creation.
  */
 
+#include "opt_mac_capability.h"
+
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/sdt.h>
@@ -356,6 +358,10 @@ mac_capability_instance_drain_releasers(struct mac_capability_instance *s)
 	    "mac_capability_instance_drain_releasers");
 	DROP_GIANT();
 	atomic_add_int(rp, MAC_CAPABILITY_REL_DRAIN);
+#if defined(MAC_CAPABILITY_TEST_PERMISSIVE) && !defined(KLD_MODULE)
+	/* Test kernel: record that a releaser was found, and let it go on. */
+	mac_capability_test_issuer_rele_mark(s, false);
+#endif
 	for (;;) {
 		sleepq_lock(rp);
 		if ((atomic_load_acq_int(rp) & ~MAC_CAPABILITY_REL_DRAIN) == 0) {
@@ -385,6 +391,10 @@ mac_capability_instance_free(struct mac_capability_instance *s)
 	knlist_destroy(&s->ci_wknotes);
 	mtx_destroy(&s->ci_mtx);
 	uma_zfree(mac_capability_instance_zone, s);
+#if defined(MAC_CAPABILITY_TEST_PERMISSIVE) && !defined(KLD_MODULE)
+	/* Test kernel: s is only compared, as the address a releaser holds. */
+	mac_capability_test_issuer_rele_mark(s, true);
+#endif
 	counter_u64_add(mac_capability_stat_instances, -1);
 	if (refcount_release(&svc->csvc_refcnt))
 		mac_capability_service_free(svc);

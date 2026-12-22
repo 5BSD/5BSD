@@ -1452,6 +1452,11 @@ mac_capability_instance_rele(struct mac_capability_instance *s)
 
 	atomic_add_int(&s->ci_releasing, 1);
 	last = refcount_release(&s->ci_refcnt);
+#if defined(MAC_CAPABILITY_TEST_PERMISSIVE) && !defined(KLD_MODULE)
+	/* Test kernel: the armed thread stops here, its reference dropped. */
+	if (!last)
+		mac_capability_test_issuer_rele_park(s);
+#endif
 	atomic_thread_fence_seq_cst();
 	if (!last && atomic_load_int(&s->ci_refwaiters) != 0 &&
 	    refcount_load(&s->ci_refcnt) <= 2)
