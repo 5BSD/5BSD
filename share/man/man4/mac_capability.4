@@ -23,7 +23,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 19, 2026
+.Dd December 22, 2026
 .Dt MAC_CAPABILITY 4
 .Os
 .Sh NAME
@@ -158,7 +158,7 @@ The mint ability can be removed with
 .Ss Introspection
 .Dv MAC_CAPABILITY_GETINFO
 returns the service name, badge, queue limits, and feature flags
-.Pq Dv MAC_CAPABILITY_INFO_F_SENDMSG , MAC_CAPABILITY_INFO_F_RECVMSG , MAC_CAPABILITY_INFO_F_CALL , MAC_CAPABILITY_INFO_F_KQUEUE , MAC_CAPABILITY_INFO_F_CHANNEL_CALL .
+.Pq Dv MAC_CAPABILITY_INFO_F_SENDMSG , MAC_CAPABILITY_INFO_F_RECVMSG , MAC_CAPABILITY_INFO_F_CALL , MAC_CAPABILITY_INFO_F_KQUEUE .
 Standard file-descriptor tools such as
 .Xr procstat 1
 show
@@ -230,39 +230,8 @@ Returns
 if the RX queue is full; wait for
 .Dv EVFILT_WRITE
 and retry.
-Setting
-.Dv MAC_CAPABILITY_SEND_F_WAIT
-in
 .Va flags
-instead sleeps until the queue has room and then sends, with no time limit,
-also on a non-blocking descriptor.
-The sleep is interruptible as for
-.Xr write 2
-on a full pipe: a signal whose handler was installed with
-.Dv SA_RESTART
-restarts the call, any other makes it fail with
-.Er EINTR .
-Nothing is sent and no descriptor is consumed before the message is accepted.
-With
-.Dv MAC_CAPABILITY_SEND_F_DEADLINE
-as well,
-.Va _reserved[0]
-(low 32 bits) and
-.Va _reserved[1]
-(high) hold an absolute
-.Dv CLOCK_MONOTONIC
-deadline in nanoseconds: the wait fails with
-.Er ETIMEDOUT
-once it passes, nothing having been sent, and a restart after a signal keeps
-that deadline.
-A send that finds room succeeds whatever the deadline; a deadline of 0 or one
-already past fails a send that would have to wait at once.
-A deadline later than the kernel can represent is the latest one it can.
-.Dv MAC_CAPABILITY_SEND_F_DEADLINE
-without
-.Dv MAC_CAPABILITY_SEND_F_WAIT
-fails with
-.Er EINVAL .
+must be zero.
 .It Dv MAC_CAPABILITY_RECVMSG
 Receive an async message.
 Blocks unless
@@ -280,48 +249,19 @@ and also
 if no further message was queued, so a dispatch loop need not issue a
 receive that would only fail with
 .Er EAGAIN .
-Setting
-.Dv MAC_CAPABILITY_RECV_F_WAIT
-on input waits for a message even on a non-blocking descriptor, for at most
-.Va _reserved[0]
-milliseconds
-.Pq Dv MAC_CAPABILITY_RECV_WAIT_FOREVER No for no limit , 0 No to poll ;
-a timeout fails with
-.Er ETIMEDOUT .
-The finite timeout uses one absolute monotonic deadline across queue wakeups;
-another receiver consuming a message does not restart the budget.
-With
-.Dv MAC_CAPABILITY_RECV_F_DEADLINE
-as well,
-.Va _reserved[0]
-(low 32 bits) and
-.Va _reserved[1]
-(high) hold an absolute
-.Dv CLOCK_MONOTONIC
-deadline in nanoseconds instead, which a receive restarted after a signal
-.Pq Dv SA_RESTART
-keeps; a relative wait would start again.
-A queued message is returned whatever the deadline; a deadline of 0 or one
-already past fails a receive that would have to wait at once.
-A deadline later than the kernel can represent is the latest one it can.
-.Dv MAC_CAPABILITY_RECV_F_DEADLINE
-without
-.Dv MAC_CAPABILITY_RECV_F_WAIT
-fails with
-.Er EINVAL .
-This replaces a readiness wait followed by a receive.
+On input
+.Va flags
+must be zero.
 .It Dv MAC_CAPABILITY_SENDMSG_V2
 As
 .Dv MAC_CAPABILITY_SENDMSG ,
-with per-descriptor work for any number of attachments done in the same call
-.Pf ( Dv MAC_CAPABILITY_SEND_F_WAIT
-applies as well).
+with per-descriptor work for any number of attachments done in the same call.
 .Va fd_specs
 is null or holds one
 .Vt struct mac_capability_fd_spec
 per descriptor: an expected
 .Va type
-.Pq Dv MAC_CAPABILITY_FD_TYPE_ANY , _SOCKET , _CHANNEL ,
+.Pq Dv MAC_CAPABILITY_FD_TYPE_ANY , _SOCKET ; No no device queue carries a channel, so Dv _CHANNEL No never matches ,
 expected
 .Va rights
 .Pq Dv MAC_CAPABILITY_FD_RIGHT_READ , _WRITE ; No zero keeps the rights ,
@@ -364,77 +304,6 @@ when it is unrestricted.
 A receiver can validate attachments without further system calls.
 Descriptors whose ioctl allowlist names the older commands should also list
 these to use them.
-.It Dv MAC_CAPABILITY_CHANNEL_CALL
-Send a request and receive its reply in one system call, for peers that
-exchange messages through
-.Dv MAC_CAPABILITY_SENDMSG
-and
-.Dv MAC_CAPABILITY_RECVMSG
-(channel endpoints and any service with an asynchronous handler).
-.Va request
-is accepted exactly as
-.Dv MAC_CAPABILITY_SENDMSG_V2
-accepts it, with the same queue limits, descriptor expectations, transfer
-authority and
-.Dv MAC_CAPABILITY_SEND_F_MOVE
-semantics, and must carry a nonzero
-.Va reply_token
-chosen by the caller.
-The caller then sleeps, interruptibly, until a message carrying that token
-arrives on its own receive side and receives it into
-.Va reply
-as
-.Dv MAC_CAPABILITY_RECVMSG_V4
-would, with the same process and authority stamps and descriptor
-information.
-Only that message is taken; events and other replies that arrive meanwhile
-stay queued for
-.Dv MAC_CAPABILITY_RECVMSG .
-A matched reply is handed to the sleeping caller directly and never occupies
-the receive queue, so a caller whose queue holds unread events up to the
-limit still receives it.
-.Va timeout_ms
-bounds the wait
-.Pq Dv MAC_CAPABILITY_RECV_WAIT_FOREVER No for no limit
-with one absolute deadline across wakeups.
-On
-.Er ETIMEDOUT
-the request remains sent; the kernel remembers the token as cancelled, in a
-ring of
-.Dv MAC_CAPABILITY_CALL_CANCELLED
-entries per descriptor whose oldest entry is evicted, and discards the late
-reply, closing its descriptors.
-On
-.Er EINTR
-the request also remains sent, but its reply is delivered through
-.Dv MAC_CAPABILITY_RECVMSG
-so the caller can still match it.
-Peer death completes the call with
-.Er ECONNRESET .
-When the reply does not fit, the call fails with
-.Er EMSGSIZE ,
-reports the required sizes as a receive does, and leaves the reply at the
-head of the receive queue for a larger
-.Dv MAC_CAPABILITY_RECVMSG_V4 .
-.Va reply.v3.message.flags
-must be zero on input and reports
-.Dv MAC_CAPABILITY_RECV_F_STATUS
-and
-.Dv MAC_CAPABILITY_RECV_F_EMPTY
-on success.
-Either
-.Dv MAC_CAPABILITY_REVOKE_SEND
-or
-.Dv MAC_CAPABILITY_REVOKE_RECV
-disables the command
-.Pq Er EACCES .
-Kernels without it fail with
-.Er ENOTTY ;
-.Dv MAC_CAPABILITY_GETINFO
-reports its presence as
-.Dv MAC_CAPABILITY_INFO_F_CHANNEL_CALL .
-Descriptors whose ioctl allowlist names the messaging commands must also list
-this one to use it.
 .It Dv MAC_CAPABILITY_CALL
 Synchronous request/reply in the caller's thread.
 Returns
@@ -532,10 +401,6 @@ Per-process racct/rctl operations via
 .Xr procdesc 4 .
 See
 .Xr mac_capability_accounting 4 .
-.It Sy mac_capability_channel
-Bidirectional capability channel for peer-to-peer messaging.
-See
-.Xr mac_capability_channel 4 .
 .It Sy mac_capability_mount
 Capability-based filesystem mounting.
 See
@@ -564,7 +429,7 @@ Async key-value store.
 Authority in the capability plane is a
 .Em held capability ,
 never an identity.
-A capability is a channel endpoint bound to an
+A capability is an instance descriptor bound to an
 .Pq Do object , rights Dc
 pair: the descriptor is the credential, holding it is holding the authority,
 and using it is presenting the capability.
@@ -641,13 +506,6 @@ allocated; a service leaves it when its last instance is freed.
 .It Va kern.mac_capability.service_details
 Newline-separated list of registered services with flags, queue depth,
 TX limit, instance limit, active instance count, and destroying state.
-.It Va kern.mac_capability.direct_delivery
-When 1 (the default), a service that only forwards messages to a peer, such
-as the channel bearer, receives each message directly on the peer's queue in
-the sender's context when nothing earlier is queued and the peer is below its
-TX limit, instead of through the service taskqueue.
-Ordering, flow control and peer-death behavior are unchanged.
-Set to 0 to always use the taskqueue path.
 .El
 .Sh TEST KERNELS
 Only PID 1 creates the authority issuer, the boot trust anchor that
@@ -777,6 +635,13 @@ Reads 1 while a forward is stopped; a write sleeps until one is.
 Writing 1 lets the stopped forward go on.
 .El
 .Pp
+The three
+.Va test_park
+controls are unreachable: nothing forwards a message since the device's
+channel service went, so no forward stops, and a write to
+.Va debug.mac_capability.test_park_wait
+sleeps until a signal ends it.
+.Pp
 No debug control is a tunable, and none can be written from a jail.
 The issuer controls only restrict;
 .Va debug.mac_capability.test_issuer_exclude_self
@@ -856,9 +721,7 @@ and subsystem providers
 .Va mac_capability_capprotect ,
 .Va mac_capability_isolation ,
 .Va mac_capability_system ,
-.Va mac_capability_coalition ,
-and
-.Va mac_capability_channel
+.Va mac_capability_coalition
 for claim, token, authorization, release, and denial events.
 .Pp
 Installed DTrace scripts for observing
@@ -927,15 +790,11 @@ Instance terminated or peer closed.
 .It Bq Er EINTR
 A signal whose handler was installed without
 .Dv SA_RESTART
-interrupted a send sleeping for room
-.Pq Dv MAC_CAPABILITY_SEND_F_WAIT
-or a receive sleeping for a message
-.Pq Dv MAC_CAPABILITY_RECV_F_WAIT .
+interrupted a receive sleeping for a message on a blocking descriptor.
 .It Bq Er EINVAL
 Invalid arguments, reserved fields nonzero, payload too large,
-too many file descriptors attached, or a deadline flag
-.Pq Dv MAC_CAPABILITY_SEND_F_DEADLINE , MAC_CAPABILITY_RECV_F_DEADLINE
-without its wait flag.
+too many file descriptors attached, or nonzero input flags
+.Pq Dv MAC_CAPABILITY_SENDMSG , MAC_CAPABILITY_RECVMSG .
 .It Bq Er EMSGSIZE
 Payload too large
 .Pq Dv MAC_CAPABILITY_SENDMSG ,
@@ -1033,7 +892,6 @@ if (kevent(kq, NULL, 0, &ev, 1, NULL) > 0) {
 .Xr mac_capability_isolation 4 ,
 .Xr mac_capability_mount 4 ,
 .Xr mac_capability_node 4 ,
-.Xr mac_capability_channel 4 ,
 .Xr mac_capability_system 4 ,
 .Xr capsule 8
 .Sh HISTORY

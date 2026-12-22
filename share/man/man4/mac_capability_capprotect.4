@@ -3,7 +3,7 @@
 .\"
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\"
-.Dd December 15, 2026
+.Dd December 22, 2026
 .Dt MAC_CAPABILITY_CAPPROTECT 4
 .Os
 .Sh NAME
@@ -252,10 +252,12 @@ Block incoming
 file descriptor transfers over local-domain sockets.
 This flag removes ambient descriptor receipt; it does not block attachments
 received over a previously held
-.Xr mac_capability_channel 4
-endpoint, nor descriptors returned in the reply to a
+.Xr channel 4
+end, nor descriptors returned in the reply to a
 .Dv MAC_CAPABILITY_CALL
-on such an endpoint, such as the token minted by
+on a
+.Xr mac_capability 4
+instance, such as the token minted by
 .Dv CP_OP_MINT .
 Such attachments remain subject to the channel's explicit authority,
 descriptor-transfer limit, close-on-exec state, and close-on-fork state.
@@ -541,9 +543,9 @@ The capability fd lacks the required rights for the operation.
 .Xr dtrace 1 ,
 .Xr pdfork 2 ,
 .Xr ptrace 2 ,
+.Xr channel 4 ,
 .Xr mac 4 ,
 .Xr mac_capability 4 ,
-.Xr mac_capability_channel 4 ,
 .Xr procdesc 4 ,
 .Xr capsule 8 ,
 .Xr switchboard 8

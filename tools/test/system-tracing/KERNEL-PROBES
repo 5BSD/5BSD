@@ -144,11 +144,7 @@ vm / mac_capability / kqueue / vfs
     VM_PAGER_* result (not errno).
   fault-busy-start: fault state, allocation flags; done: fault state.
   fault-oom: fault state, stage (0 allocation-pressure retry path, 1 OOM action).
-  mac_capability direct-accept: message identity, destination badge,
-    resulting queue length, reply token. message-receive: message, receiver badge.
-    Their difference measures accepted-direct-message queue residence.
-  direct-fallback: message, peer badge, reason (1 dead, 2 no service, 3 full).
-    Covers failed direct-room checks, not disabled direct mode or missing peers.
+  mac_capability message-receive: message, receiver badge.
   kqueue detach-start: knote, ident/fd, filter, file identity (NULL for non-fd).
     detach-done: knote. Both surround f_detach, before knote reclamation.
   vfs detach-start/done: knote, vnode, surrounding knlist removal before vdrop.

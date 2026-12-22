@@ -3928,7 +3928,6 @@ kern/subr_vmem.c		standard
 kern/subr_witness.c		optional witness
 kern/sys_capability.c		standard
 kern/sys_channel.c		standard
-kern/sys_channel_compat.c	standard
 kern/sys_eventfd.c		standard
 kern/kern_envfd.c		standard
 kern/sys_generic.c		standard
@@ -5248,7 +5247,6 @@ dev/mac_capability/mac_capability_process.c	standard
 dev/mac_capability/mac_capability_authority.c	standard
 dev/mac_capability/mac_capability_testissuer.c	optional mac_capability_test_permissive
 dev/mac_capability/mac_capability_system.c	standard
-dev/mac_capability/mac_capability_channel.c	standard
 dev/mac_capability/mac_capability_mount.c	standard
 dev/mac_capability/mac_capability_capprotect.c	standard
 dev/mac_capability/mac_capability_accounting.c	standard

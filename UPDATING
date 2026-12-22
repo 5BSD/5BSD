@@ -27,6 +27,28 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	world, or to merely disable the most expensive debugging functionality
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
+20261222:
+	Channel IPC slice S5: channels leave the mac_capability(4) device.
+	- The device's "channel" service and its dynamic pair system call
+	  (kern.mac_capability.channel_create_syscall) are gone, with
+	  libchannel's mac_capability_channel_create(); make pairs with
+	  chan_pair(2).  The transition shim is gone: no channel(4) end
+	  answers a mac_capability(4) command (ENOTTY).
+	- mac_capability(4) loses MAC_CAPABILITY_CHANNEL_CALL,
+	  MAC_CAPABILITY_INFO_F_CHANNEL_CALL, the send and receive WAIT and
+	  DEADLINE flags and the sysctl kern.mac_capability.direct_delivery.
+	  The retired flag bits and the deadline words that went with them
+	  are EINVAL; MAC_CAPABILITY_SENDMSG_V2 keeps SEND_F_MOVE and
+	  SEND_F_LOCK_INHERIT, and the other send and receive commands take
+	  no flag.  struct mac_capability_ops
+	  loses co_txdrain and co_direct_peer: rebuild modules that register
+	  mac_capability services with the kernel.
+	- libchannel(3) and libservice(3) drive channel(4) ends only;
+	  channel_create() refuses a mac_capability(4) instance.  libfidl's
+	  channel descriptor check reports EFTYPE (it reported the device's
+	  GETINFO errno) for a descriptor that is not a channel(4) end.
+	  Rebuild world with the kernel.
+
 20261221:
 	TrustedZFS ZFD_MOUNT can wait for a dataset's last-anchor teardown
 	(mapped-state slice G0).  struct zfd_mount_args gains zm_flags

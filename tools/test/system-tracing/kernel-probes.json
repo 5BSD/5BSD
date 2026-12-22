@@ -1114,40 +1114,13 @@
       "provider": "mac_capability",
       "module": "",
       "function": "",
-      "name": "direct-accept",
-      "types": [
-        "void *",
-        "uint64_t",
-        "int",
-        "uint64_t"
-      ],
-      "source": "sys/dev/mac_capability/mac_capability_dev.c",
-      "line": 52
-    },
-    {
-      "provider": "mac_capability",
-      "module": "",
-      "function": "",
-      "name": "direct-fallback",
-      "types": [
-        "void *",
-        "uint64_t",
-        "int"
-      ],
-      "source": "sys/dev/mac_capability/mac_capability_dev.c",
-      "line": 54
-    },
-    {
-      "provider": "mac_capability",
-      "module": "",
-      "function": "",
       "name": "message-receive",
       "types": [
         "void *",
         "uint64_t"
       ],
       "source": "sys/dev/mac_capability/mac_capability_dev.c",
-      "line": 56
+      "line": 55
     },
     {
       "provider": "fidl_bsd$target",
