@@ -11,8 +11,8 @@
 PACKAGE=	confine
 PROG=		BSDConfine
 MAN=		BSDConfine.8 confine.ucl.5
-SRCS=		bsdconfine.c config.c cred.c mirror.c pty.c session.c \
-		spawner.c staging.c zfs.c
+SRCS=		actor.c bsdconfine.c config.c cred.c mirror.c overlay_glue.c \
+		pty.c session.c spawner.c staging.c zfs.c
 
 DIRS+=		CF_CAP CF_CAP_UNITS CF_CAP_UNIT CF_CAP_BIN
 CF_CAP=		/Capabilities/System/Confine.cap
@@ -26,7 +26,12 @@ CF_CAP_BINPACKAGE=	confine
 
 BINDIR=		${CF_CAP_BIN}
 
-FILESGROUPS=	CAP_BUNDLE CAP_UNIT
+FILESGROUPS=	CAP_BUNDLE CAP_UNIT REVIEW
+# What sessions hide and flag (5.3.7); confine review's classes (CF2c).
+REVIEW=		confine-review.ucl
+REVIEWDIR=	/etc/defaults
+REVIEWMODE=	0444
+REVIEWPACKAGE=	confine
 CAP_BUNDLE=	capbundle/Bundle.ucl
 CAP_BUNDLEDIR=	${CF_CAP}
 CAP_BUNDLEMODE=	0444
@@ -42,6 +47,8 @@ CAPIMAGE_MANIFEST= ${CAP_UNIT}
 CFLAGS+=	-I${SRCTOP}/lib/libconfine -I${FIDLGEN.confine}
 # libdq.h and the dq(4) headers, for the controller.
 CFLAGS.session.c+=	-I${SRCTOP}/lib/libdq -I${SRCTOP}/sys
+CFLAGS.actor.c+=	-I${SRCTOP}/lib/libdq -I${SRCTOP}/sys
+CFLAGS.overlay_glue.c+=	-I${SRCTOP}/lib/libdq -I${SRCTOP}/sys
 CFLAGS+=	-I${SRCTOP}/lib/libservice -I${SRCTOP}/lib/libchannel
 CFLAGS+=	-I${SRCTOP}/contrib/libucl/include
 .include "${SRCTOP}/lib/libfidl/runtime-includes.mk"

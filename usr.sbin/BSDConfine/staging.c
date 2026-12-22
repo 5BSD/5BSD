@@ -88,34 +88,46 @@ cf_sid_parse(const char *text, uint8_t *sid)
 	return (0);
 }
 
+/* The header as an object, or NULL (errno) when none can be read. */
+static ucl_object_t *
+cf_header_load(int sdirfd)
+{
+	struct ucl_parser *p;
+	ucl_object_t *top;
+	int fd;
+
+	fd = openat(sdirfd, CF_S_HEADER, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		return (NULL);
+	if ((p = ucl_parser_new(UCL_PARSER_NO_FILEVARS)) == NULL) {
+		(void)close(fd);
+		errno = ENOMEM;
+		return (NULL);
+	}
+	top = ucl_parser_add_fd(p, fd) ? ucl_parser_get_object(p) : NULL;
+	(void)close(fd);
+	ucl_parser_free(p);
+	if (top != NULL && ucl_object_type(top) != UCL_OBJECT) {
+		ucl_object_unref(top);
+		top = NULL;
+	}
+	if (top == NULL)
+		errno = EINVAL;
+	return (top);
+}
+
 /*
  * session.ucl, replaced whole: written beside, synced, renamed, and the
  * directory synced, so a crash leaves the old header or the new one.
  */
-int
-cf_header_write(int sdirfd, const char *sid, uid_t uid, const char *state,
-    const char *command, const char *dataset)
+static int
+cf_header_emit(int sdirfd, const ucl_object_t *top)
 {
-	ucl_object_t *top;
 	unsigned char *text;
 	size_t len;
 	int fd, error;
 
-	top = ucl_object_typed_new(UCL_OBJECT);
-	if (top == NULL)
-		return (ENOMEM);
-	ucl_object_insert_key(top, ucl_object_fromint(1), "version", 0, false);
-	ucl_object_insert_key(top, ucl_object_fromstring(sid), "sid", 0,
-	    false);
-	ucl_object_insert_key(top, ucl_object_fromint(uid), "uid", 0, false);
-	ucl_object_insert_key(top, ucl_object_fromstring(state), "state", 0,
-	    false);
-	ucl_object_insert_key(top, ucl_object_fromstring(command), "command",
-	    0, false);
-	ucl_object_insert_key(top, ucl_object_fromstring(dataset), "dataset",
-	    0, false);
 	text = ucl_object_emit(top, UCL_EMIT_CONFIG);
-	ucl_object_unref(top);
 	if (text == NULL)
 		return (ENOMEM);
 	len = strlen((char *)text);
@@ -133,6 +145,97 @@ cf_header_write(int sdirfd, const char *sid, uid_t uid, const char *state,
 	if (error == 0 && fsync(sdirfd) != 0)
 		error = errno;
 	return (error);
+}
+
+/*
+ * The header's lists (CF2b): "sockdirs", the allowed-socket link
+ * directories the controller made on host file systems, each recorded
+ * before it is made (5.5.2), and "expose", the --expose paths (5.3.7).
+ * cf_header_write() keeps them from the header it replaces.
+ */
+static const char *const cf_header_lists[] = { "sockdirs", "expose" };
+
+int
+cf_header_write(int sdirfd, const char *sid, uid_t uid, const char *state,
+    const char *command, const char *dataset)
+{
+	ucl_object_t *top, *old;
+	const ucl_object_t *l;
+	size_t i;
+	int error;
+
+	top = ucl_object_typed_new(UCL_OBJECT);
+	if (top == NULL)
+		return (ENOMEM);
+	if ((old = cf_header_load(sdirfd)) != NULL) {
+		for (i = 0; i < nitems(cf_header_lists); i++)
+			if ((l = ucl_object_lookup(old, cf_header_lists[i])) !=
+			    NULL && ucl_object_type(l) == UCL_ARRAY)
+				ucl_object_insert_key(top, ucl_object_copy(l),
+				    cf_header_lists[i], 0, true);
+		ucl_object_unref(old);
+	}
+	ucl_object_insert_key(top, ucl_object_fromint(1), "version", 0, false);
+	ucl_object_insert_key(top, ucl_object_fromstring(sid), "sid", 0,
+	    false);
+	ucl_object_insert_key(top, ucl_object_fromint(uid), "uid", 0, false);
+	ucl_object_insert_key(top, ucl_object_fromstring(state), "state", 0,
+	    false);
+	ucl_object_insert_key(top, ucl_object_fromstring(command), "command",
+	    0, false);
+	ucl_object_insert_key(top, ucl_object_fromstring(dataset), "dataset",
+	    0, false);
+	error = cf_header_emit(sdirfd, top);
+	ucl_object_unref(top);
+	return (error);
+}
+
+/*
+ * Append elem (consumed) to the header's list key; the header must exist.
+ * Durable when it returns 0, as cf_header_write().
+ */
+int
+cf_header_append(int sdirfd, const char *key, ucl_object_t *elem)
+{
+	ucl_object_t *top, *l;
+	int error;
+
+	if ((top = cf_header_load(sdirfd)) == NULL) {
+		error = errno;
+		ucl_object_unref(elem);
+		return (error);
+	}
+	l = __DECONST(ucl_object_t *, ucl_object_lookup(top, key));
+	if (l == NULL) {
+		l = ucl_object_typed_new(UCL_ARRAY);
+		ucl_object_insert_key(top, l, key, 0, true);
+	} else if (ucl_object_type(l) != UCL_ARRAY) {
+		ucl_object_unref(top);
+		ucl_object_unref(elem);
+		return (EINVAL);
+	}
+	ucl_array_append(l, elem);
+	error = cf_header_emit(sdirfd, top);
+	ucl_object_unref(top);
+	return (error);
+}
+
+/* A copy of the header's list key (NULL with errno: none, or no header). */
+ucl_object_t *
+cf_header_list(int sdirfd, const char *key)
+{
+	ucl_object_t *top, *l;
+	const ucl_object_t *o;
+
+	if ((top = cf_header_load(sdirfd)) == NULL)
+		return (NULL);
+	o = ucl_object_lookup(top, key);
+	l = o != NULL && ucl_object_type(o) == UCL_ARRAY ?
+	    ucl_object_copy(o) : NULL;
+	ucl_object_unref(top);
+	if (l == NULL)
+		errno = ENOENT;
+	return (l);
 }
 
 int

@@ -98,6 +98,24 @@ struct fx {
 	int		 crashpoint;	/* the controller kills itself here */
 	void		(*crashact)(struct fx *);	/* first, at the point */
 	atomic_int	 copyjobs;	/* DQ_OVERLAY_CP_COPY_JOB seen */
+	/*
+	 * A pause at a crash point (review 1, H1): the controller stops
+	 * there, tells the program on its descriptor 7 (pausefd, the host
+	 * side of that pipe), and goes on once its workers have read pwant
+	 * more events, counted as they are read (before they are served, so
+	 * an event that blocks still counts), or, with pcountpoint set, pwant
+	 * passes of that crash point (each record read meanwhile is served
+	 * on its own thread: fx_serve_apart).
+	 */
+	int		 pausepoint;
+	int		 pausefd;
+	int		 pwant;
+	int		 pcountpoint;	/* count this crash point's passes
+					   instead of reads (0: reads) */
+	int		 pevents;
+	atomic_bool	 paused;
+	pthread_mutex_t	 pmtx;
+	pthread_cond_t	 pcv;
 	const char	*hostlock;	/* two_views_locks: the host's try */
 	int		 hostlock_errno;
 };
@@ -364,6 +382,24 @@ fx_crash(void *arg, int point)
 
 	if (point == DQ_OVERLAY_CP_COPY_JOB)
 		atomic_fetch_add(&f->copyjobs, 1);
+	if (point != 0 && point == f->pcountpoint &&
+	    atomic_load(&f->paused)) {
+		pthread_mutex_lock(&f->pmtx);
+		f->pevents++;
+		pthread_cond_signal(&f->pcv);
+		pthread_mutex_unlock(&f->pmtx);
+	}
+	if (point != 0 && point == f->pausepoint) {
+		f->pausepoint = 0;
+		pthread_mutex_lock(&f->pmtx);
+		f->pevents = 0;
+		atomic_store(&f->paused, true);
+		(void)write(f->pausefd, "p", 1);
+		while (f->pevents < f->pwant)
+			pthread_cond_wait(&f->pcv, &f->pmtx);
+		atomic_store(&f->paused, false);
+		pthread_mutex_unlock(&f->pmtx);
+	}
 	if (point == f->crashpoint) {
 		/* Once: an action's own copies pass the point again. */
 		f->crashpoint = 0;
@@ -373,6 +409,74 @@ fx_crash(void *arg, int point)
 	}
 }
 
+static void
+fx_serve(struct fx *f, const struct dq_event *e)
+{
+	size_t bodylen;
+
+	if (dq_serve_overlay(f->o, e, dq_event_body(e, &bodylen),
+	    bodylen) != 0 && errno != ESRCH)
+		fprintf(stderr, "worker: event op %u: %s\n", e->de_op,
+		    strerror(errno));
+}
+
+struct fx_one {
+	struct fx		*f;
+	const struct dq_event	*e;
+	pthread_t		 t;
+	bool			 started;
+};
+
+static void *
+fx_serve_thread(void *arg)
+{
+	struct fx_one *one = arg;
+
+	fx_serve(one->f, one->e);
+	return (NULL);
+}
+
+/*
+ * One read can return several records.  While a pause counts a crash
+ * point (pcountpoint), every record of the read is served on its own
+ * thread: served one after another, a record that waits on the paused
+ * mutation's locks would keep the next from reaching the point, and the
+ * pause would wait for it for ever (E3-ZT).  The records stay in buf until
+ * every thread is joined.
+ */
+static void
+fx_serve_apart(struct fx *f, const void *buf, size_t n)
+{
+	const struct dq_event *e;
+	struct fx_one *one;
+	size_t i, cnt;
+
+	cnt = 0;
+	for (e = dq_event_first(buf, n); e != NULL;
+	    e = dq_event_next(buf, n, e))
+		cnt++;
+	if ((one = calloc(cnt, sizeof(*one))) == NULL) {
+		for (e = dq_event_first(buf, n); e != NULL;
+		    e = dq_event_next(buf, n, e))
+			fx_serve(f, e);
+		return;
+	}
+	i = 0;
+	for (e = dq_event_first(buf, n); e != NULL;
+	    e = dq_event_next(buf, n, e), i++) {
+		one[i].f = f;
+		one[i].e = e;
+		one[i].started = pthread_create(&one[i].t, NULL,
+		    fx_serve_thread, &one[i]) == 0;
+		if (!one[i].started)
+			fx_serve(f, e);
+	}
+	for (i = 0; i < cnt; i++)
+		if (one[i].started)
+			pthread_join(one[i].t, NULL);
+	free(one);
+}
+
 /* The workers: kevent(2) on the queue, every record to the overlay. */
 static void *
 fx_worker(void *arg)
@@ -380,7 +484,7 @@ fx_worker(void *arg)
 	struct fx *f = arg;
 	struct kevent ev[2], got;
 	const struct dq_event *e;
-	size_t bodylen, len;
+	size_t len;
 	ssize_t n;
 	void *buf;
 	int kq, maxio;
@@ -404,12 +508,21 @@ fx_worker(void *arg)
 			break;
 		if (dq_read_events(f->q, buf, len, &n) != 0)
 			continue;	/* EAGAIN: another worker took it */
+		if (atomic_load(&f->paused) && f->pcountpoint == 0) {
+			pthread_mutex_lock(&f->pmtx);
+			for (e = dq_event_first(buf, (size_t)n); e != NULL;
+			    e = dq_event_next(buf, (size_t)n, e))
+				f->pevents++;
+			pthread_cond_signal(&f->pcv);
+			pthread_mutex_unlock(&f->pmtx);
+		}
+		if (atomic_load(&f->paused) && f->pcountpoint != 0) {
+			fx_serve_apart(f, buf, (size_t)n);
+			continue;
+		}
 		for (e = dq_event_first(buf, (size_t)n); e != NULL;
 		    e = dq_event_next(buf, (size_t)n, e))
-			if (dq_serve_overlay(f->o, e, dq_event_body(e,
-			    &bodylen), bodylen) != 0 && errno != ESRCH)
-				fprintf(stderr, "worker: event op %u: %s\n",
-				    e->de_op, strerror(errno));
+			fx_serve(f, e);
 	}
 	close(kq);
 	free(buf);
@@ -878,6 +991,7 @@ fx_run_as(struct fx *f, uid_t uid, gid_t gid, cfn_t *fn, struct cres *out)
 	ATF_REQUIRE(write(go[1], "g", 1) == 1);
 	close(hs[1]);
 	close(ha[0]);
+	f->pausefd = ha[1];
 	if (f->hostlock != NULL && read(hs[0], &c, 1) == 1) {
 		hfd = open(f->hostlock, O_RDONLY);
 		f->hostlock_errno = hfd < 0 ? errno :
@@ -1633,8 +1747,27 @@ crash_run(struct fx *f, int point, cfn_t *fn)
 	    "the controller did not stop at point %d (status %#x)", point, st);
 }
 
+/*
+ * A staged file's rename (the source in upper: CF2b M2 renames a lower
+ * file by a placeholder and a fill instead, pinned by crash_fill_*).
+ */
+static void
+c_crash_rename_upper(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX], q[PATH_MAX];
+	int fd;
+
+	vp(f, p, sizeof(p), "c");
+	fd = open(p, O_WRONLY | O_APPEND);	/* copies "c" up */
+	REC(r, fd);
+	if (fd >= 0)
+		close(fd);
+	vp(f, q, sizeof(q), "c2");
+	REC(r, rename(p, q));
+}
+
 CASE_BEGIN(crash_after_actor_rename, "intent without commit: a controller "
-    "killed after the actor's rename; reconcile commits it")
+    "killed after the actor's rename of a staged file; reconcile commits it")
 {
 	struct fx f;
 	struct cres r;
@@ -1643,7 +1776,7 @@ CASE_BEGIN(crash_after_actor_rename, "intent without commit: a controller "
 
 	fx_env(&f, 256);
 	lw_file(&f, "c", 0644, 0, "c\n");
-	crash_run(&f, DQ_OVERLAY_CP_MUT_ACTED, c_crash_rename);
+	crash_run(&f, DQ_OVERLAY_CP_MUT_ACTED, c_crash_rename_upper);
 	fx_ctl(&f, 0, 0, 0);
 	ATF_REQUIRE_EQ(0, fx_run(&f, c_read, &r));	/* serves after it */
 	changes(&f, &l);
@@ -3985,6 +4118,458 @@ CASE_BEGIN(crash_copy_parent_flags, "review 2 M2: a controller killed after "
 	fx_env_done(&f);
 }
 
+/*
+ * CF2b, CF1 review 1 M2 and O-2 (design "CF2b implementation", the M2
+ * order): a lower file's rename gets the kernel's verdict on a placeholder
+ * before any copy; across host mounts that verdict comes before EXDEV.
+ */
+static void
+c_rename_m2(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX], q[PATH_MAX];
+
+	/* Another user's file in a sticky directory: refused. */
+	vp(f, p, sizeof(p), "t/theirs");
+	vp(f, q, sizeof(q), "t/moved");
+	REC(r, rename(p, q));
+	/* The caller's own file there: allowed, the content follows. */
+	vp(f, p, sizeof(p), "t/mine");
+	vp(f, q, sizeof(q), "t/mine2");
+	REC(r, rename(p, q));
+	REC(r, read_all(q, r->s[0], sizeof(r->s[0])));
+	REC(r, access(p, F_OK));
+}
+
+CASE_BEGIN(rename_refused_no_copy, "M2: a rename of a lower file the kernel "
+    "refuses (sticky) is EPERM with no copy of the file; an allowed one "
+    "reads in full after it")
+{
+	struct fx f;
+	struct cres r;
+	struct chlist l;
+	struct stat st;
+	char p[PATH_MAX];
+	uid_t uid;
+	gid_t gid;
+
+	user_tests(&uid, &gid);
+	fx_env(&f, 256);
+	lw_dir(&f, "t", 01777, 0);
+	lw_file(&f, "t/theirs", 0644, 0, "theirs\n");
+	lw_file(&f, "t/mine", 0644, uid, "mine\n");
+	fx_ctl(&f, 0, uid, gid);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_rename_m2, &r));
+	ATF_CHECK_EQ_MSG(EPERM, r.v[0], "refused rename: %s",
+	    strerror((int)r.v[0]));
+	vp(&f, p, sizeof(p), "t/theirs");
+	ATF_CHECK_MSG(up_stat(&f, p, &st) != 0,
+	    "the refused rename left a copy of the file in upper");
+	ATF_CHECK_EQ_MSG(0, r.v[1], "allowed rename: %s",
+	    strerror((int)r.v[1]));
+	ATF_CHECK_STREQ("mine\n", r.s[0]);
+	ATF_CHECK_EQ(ENOENT, r.v[3]);
+	/* One copy, the allowed rename's fill; none for the refused one. */
+	ATF_CHECK_EQ_MSG(1, atomic_load(&f.copyjobs), "copy jobs: %d",
+	    atomic_load(&f.copyjobs));
+	ATF_CHECK(up_tmp_empty(&f));
+	changes(&f, &l);
+	vp(&f, p, sizeof(p), "t/mine2");
+	ATF_CHECK_EQ(1, ch_count(&l, DQ_OVERLAY_C_CREATED, p));
+	vp(&f, p, sizeof(p), "t/mine");
+	ATF_CHECK_EQ(1, ch_count(&l, DQ_OVERLAY_C_DELETED, p));
+	vp(&f, p, sizeof(p), "t/theirs");
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_DELETED, p));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+static void
+c_xmount_verdict(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX], q[PATH_MAX];
+
+	/* Another user's file in a sticky directory, to another mount. */
+	vp(f, p, sizeof(p), "tm/t/theirs");
+	vp(f, q, sizeof(q), "theirs");
+	REC(r, rename(p, q));
+	/* The caller's own: the kernel allows it; across mounts, EXDEV. */
+	vp(f, p, sizeof(p), "tm/t/mine");
+	vp(f, q, sizeof(q), "mine");
+	REC(r, rename(p, q));
+	REC(r, read_all(p, r->s[0], sizeof(r->s[0])));
+	REC(r, access(q, F_OK));
+}
+
+CASE_BEGIN(rename_cross_mount_verdict, "O-2: across host mounts the "
+    "kernel's EPERM (sticky) comes before EXDEV, as the lookup gives it; an "
+    "allowed one is EXDEV and changes nothing")
+{
+	struct fx f;
+	struct cres r;
+	struct chlist l;
+	char p[PATH_MAX];
+	uid_t uid;
+	gid_t gid;
+
+	user_tests(&uid, &gid);
+	fx_env(&f, 256);
+	lw_path(&f, p, sizeof(p), "tm");
+	ATF_REQUIRE(mkdir(p, 0777) == 0);
+	{
+		char src[PATH_MAX];
+
+		snprintf(src, sizeof(src), "%s/tmsrc", f.S);
+		ATF_REQUIRE(mkdir(src, 0777) == 0);
+		ATF_REQUIRE(nmount_kv("nullfs", src, p, NULL) == 0);
+	}
+	lw_dir(&f, "tm/t", 01777, 0);
+	lw_file(&f, "tm/t/theirs", 0644, 0, "theirs\n");
+	lw_file(&f, "tm/t/mine", 0644, uid, "mine\n");
+	lw_path(&f, p, sizeof(p), "");
+	ATF_REQUIRE(chmod(p, 0777) == 0);
+	fx_ctl(&f, 0, uid, gid);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_xmount_verdict, &r));
+	ATF_CHECK_EQ_MSG(EPERM, r.v[0], "sticky across mounts: %s",
+	    strerror((int)r.v[0]));
+	ATF_CHECK_EQ_MSG(EXDEV, r.v[1], "allowed across mounts: %s",
+	    strerror((int)r.v[1]));
+	ATF_CHECK_STREQ("mine\n", r.s[0]);
+	ATF_CHECK_EQ(ENOENT, r.v[3]);
+	ATF_CHECK_EQ(0, atomic_load(&f.copyjobs));
+	ATF_CHECK(up_tmp_empty(&f));
+	changes(&f, &l);
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_CREATED, NULL));
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_DELETED, NULL));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+/* The fill's crash points: a lower file c renamed to c2. */
+static void
+c_fill_rename(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX], q[PATH_MAX];
+
+	vp(f, p, sizeof(p), "c");
+	vp(f, q, sizeof(q), "c2");
+	REC(r, rename(p, q));
+}
+
+static void
+c_fill_read(struct fx *f, struct cres *r)
+{
+	char p[PATH_MAX];
+
+	vp(f, p, sizeof(p), "c");
+	REC(r, read_all(p, r->s[0], sizeof(r->s[0])));
+	vp(f, p, sizeof(p), "c2");
+	REC(r, read_all(p, r->s[1], sizeof(r->s[1])));
+}
+
+/* Killed before the fill commits: as before the rename (never answered). */
+static void
+fill_rolled_back(int point)
+{
+	struct fx f;
+	struct cres r;
+	struct chlist l;
+	struct stat st;
+	char p[PATH_MAX];
+
+	fx_env(&f, 256);
+	lw_file(&f, "c", 0644, 0, "c\n");
+	crash_run(&f, point, c_fill_rename);
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_fill_read, &r));
+	ATF_CHECK_EQ_MSG(0, r.v[0], "c after the crash: %s",
+	    strerror((int)r.v[0]));
+	ATF_CHECK_STREQ("c\n", r.s[0]);
+	ATF_CHECK_EQ_MSG(ENOENT, r.v[1], "c2 after the crash: %s",
+	    strerror((int)r.v[1]));
+	vp(&f, p, sizeof(p), "c2");
+	ATF_CHECK_MSG(up_stat(&f, p, &st) != 0, "the placeholder stayed");
+	ATF_CHECK(up_tmp_empty(&f));
+	changes(&f, &l);
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_CREATED, NULL));
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_DELETED, NULL));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+CASE_BEGIN(crash_fill_renamed, "M2: killed after the actor renamed the "
+    "placeholder, before the fill: reconcile removes it; c as before, no c2")
+{
+
+	fill_rolled_back(DQ_OVERLAY_CP_FILL_RENAMED);
+}
+
+CASE_BEGIN(crash_fill_copied, "M2: killed with the fill copy recorded in the "
+    "temporaries, not placed: rolled back, the temporaries purged")
+{
+
+	fill_rolled_back(DQ_OVERLAY_CP_FILL_COPIED);
+}
+
+/* Review 1, M1: the change set's base for a renamed lower file. */
+static bool
+base_is(const struct chlist *l, const char *path, const char *content)
+{
+	SHA256_CTX ctx;
+	uint8_t h[32];
+	int i;
+
+	SHA256_Init(&ctx);
+	SHA256_Update(&ctx, content, strlen(content));
+	SHA256_Final(h, &ctx);
+	for (i = 0; i < l->n; i++)
+		if (l->kind[i] == DQ_OVERLAY_C_DELETED &&
+		    strcmp(l->path[i], path) == 0)
+			return (l->ch[i].c_hasbase && l->ch[i].c_base.b_hashed &&
+			    l->ch[i].c_base.b_size == (off_t)strlen(content) &&
+			    memcmp(h, l->ch[i].c_base.b_sha256, 32) == 0);
+	return (false);
+}
+
+CASE_BEGIN(crash_fill_placed, "M2: killed with the fill copy over the "
+    "placeholder, before the commit: reconcile commits the rename")
+{
+	struct fx f;
+	struct cres r;
+	struct chlist l;
+	char p[PATH_MAX];
+
+	fx_env(&f, 256);
+	lw_file(&f, "c", 0644, 0, "c\n");
+	crash_run(&f, DQ_OVERLAY_CP_FILL_PLACED, c_fill_rename);
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_fill_read, &r));
+	ATF_CHECK_EQ(ENOENT, r.v[0]);
+	ATF_CHECK_EQ_MSG(0, r.v[1], "c2 after the crash: %s",
+	    strerror((int)r.v[1]));
+	ATF_CHECK_STREQ("c\n", r.s[1]);
+	ATF_CHECK(up_tmp_empty(&f));
+	changes(&f, &l);
+	vp(&f, p, sizeof(p), "c2");
+	ATF_CHECK_EQ(1, ch_count(&l, DQ_OVERLAY_C_CREATED, p));
+	vp(&f, p, sizeof(p), "c");
+	ATF_CHECK_EQ(1, ch_count(&l, DQ_OVERLAY_C_DELETED, p));
+	/* M1: recovery commits with the copy's base and hash. */
+	ATF_CHECK_MSG(base_is(&l, p, "c\n"),
+	    "recovered: the deletion's base has no hash of the copy");
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+/*
+ * Review 1, H1: events on a rename's names while it is between its
+ * verdict and its fill are held and see the rename done.  The controller
+ * pauses at DQ_OVERLAY_CP_FILL_RENAMED (the rename holding its directory
+ * locks, its fill job registered) until the three racing calls have
+ * reached its workers.
+ */
+struct race_arg {
+	char		 c[PATH_MAX], c2[PATH_MAX], other[PATH_MAX];
+	int		 which;
+	int		 error;
+};
+
+static void *
+race_call(void *arg)
+{
+	struct race_arg *a = arg;
+	int fd;
+
+	a->error = 0;
+	switch (a->which) {
+	case 0:
+		if (rename(a->c, a->c2) != 0)
+			a->error = errno;
+		break;
+	case 1:
+		if (unlink(a->c) != 0)
+			a->error = errno;
+		break;
+	case 2:
+		if (rename(a->c, a->other) != 0)
+			a->error = errno;
+		break;
+	default:
+		fd = open(a->c2, O_WRONLY | O_CREAT | O_APPEND, 0644);
+		if (fd < 0 || write(fd, "w\n", 2) != 2)
+			a->error = errno;
+		if (fd >= 0)
+			close(fd);
+		break;
+	}
+	return (NULL);
+}
+
+static void
+c_fill_race(struct fx *f, struct cres *r)
+{
+	struct race_arg a[4];
+	pthread_t t[4];
+	char ch;
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		vp(f, a[i].c, sizeof(a[i].c), "c");
+		vp(f, a[i].c2, sizeof(a[i].c2), "c2");
+		vp(f, a[i].other, sizeof(a[i].other), "other");
+		a[i].which = i;
+	}
+	(void)pthread_create(&t[0], NULL, race_call, &a[0]);
+	/* The controller paused inside the rename: the racing calls now. */
+	if (read(7, &ch, 1) != 1) {
+		pthread_join(t[0], NULL);
+		return;
+	}
+	for (i = 1; i < 4; i++)
+		(void)pthread_create(&t[i], NULL, race_call, &a[i]);
+	for (i = 0; i < 4; i++)
+		pthread_join(t[i], NULL);
+	for (i = 0; i < 4; i++)
+		VAL(r, a[i].error);
+	REC(r, read_all(a[0].c2, r->s[0], sizeof(r->s[0])));
+	REC(r, access(a[0].other, F_OK));
+	REC(r, access(a[0].c, F_OK));
+}
+
+CASE_BEGIN(fill_holds_racing_events, "review 1 H1: unlink, a second rename "
+    "and an O_CREAT write on a rename's names while it waits for its fill "
+    "are held: ENOENT, ENOENT, and the write lands in the renamed file")
+{
+	struct fx f;
+	struct cres r;
+	struct chlist l;
+	char p[PATH_MAX];
+
+	fx_env(&f, 256);
+	lw_file(&f, "c", 0644, 0, "c\n");
+	pthread_mutex_init(&f.pmtx, NULL);
+	pthread_cond_init(&f.pcv, NULL);
+	f.pausepoint = DQ_OVERLAY_CP_FILL_RENAMED;
+	f.pwant = 3;
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_MSG(f.nwork >= 4, "needs 4 workers (one paused, one per "
+	    "racing call on a regressed library): %d", f.nwork);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_fill_race, &r));
+	ATF_REQUIRE_EQ_MSG(4 + 3, r.n, "the program reported %d values", r.n);
+	ATF_CHECK_EQ_MSG(0, r.v[0], "rename: %s", strerror((int)r.v[0]));
+	ATF_CHECK_EQ_MSG(ENOENT, r.v[1], "racing unlink: %s",
+	    strerror((int)r.v[1]));
+	ATF_CHECK_EQ_MSG(ENOENT, r.v[2], "racing rename: %s",
+	    strerror((int)r.v[2]));
+	ATF_CHECK_EQ_MSG(0, r.v[3], "racing O_CREAT write: %s",
+	    strerror((int)r.v[3]));
+	ATF_CHECK_STREQ("c\nw\n", r.s[0]);
+	ATF_CHECK_EQ(ENOENT, r.v[5]);
+	ATF_CHECK_EQ(ENOENT, r.v[6]);
+	changes(&f, &l);
+	vp(&f, p, sizeof(p), "other");
+	ATF_CHECK_EQ(0, ch_count(&l, DQ_OVERLAY_C_CREATED, p));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+CASE_BEGIN(fill_base_replayed, "review 1 M1: a renamed lower file's base "
+    "carries the copy's hash, live and after the index is replayed")
+{
+	struct fx f;
+	struct cres r;
+	struct chlist l;
+	char p[PATH_MAX];
+
+	fx_env(&f, 256);
+	lw_file(&f, "c", 0644, 0, "c-content\n");
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_fill_rename, &r));
+	ATF_REQUIRE_EQ_MSG(0, r.v[0], "rename: %s", strerror((int)r.v[0]));
+	vp(&f, p, sizeof(p), "c");
+	changes(&f, &l);
+	ATF_CHECK_MSG(base_is(&l, p, "c-content\n"),
+	    "live: the deletion's base has no hash of the copy");
+	fx_ctl_done(&f);
+	/* A new controller replays the index. */
+	fx_ctl(&f, 0, 0, 0);
+	changes(&f, &l);
+	ATF_CHECK_MSG(base_is(&l, p, "c-content\n"),
+	    "replayed: the deletion's base has no hash of the copy");
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
+/*
+ * Review 1 round 2, L4: the same race with the pause at
+ * DQ_OVERLAY_CP_MUT_INTENT, before the fill job is registered (the rename
+ * holding its directory locks): the racing unlink and rename pass the
+ * fill check at their start (no job yet) and wait on the locks; only the
+ * re-check under the locks (ovl_rfill_held) holds them.  The pause ends
+ * after both have passed DQ_OVERLAY_CP_MUT_LOCKWAIT, so both are past the
+ * fill check and waiting on the rename's locks before the job exists
+ * (counting reads let the rename register first: evidence R11b).
+ */
+static void
+c_fill_race_early(struct fx *f, struct cres *r)
+{
+	struct race_arg a[3];
+	pthread_t t[3];
+	char ch;
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		vp(f, a[i].c, sizeof(a[i].c), "c");
+		vp(f, a[i].c2, sizeof(a[i].c2), "c2");
+		vp(f, a[i].other, sizeof(a[i].other), "other");
+		a[i].which = i;		/* 0 the rename, 1 unlink, 2 rename */
+	}
+	(void)pthread_create(&t[0], NULL, race_call, &a[0]);
+	if (read(7, &ch, 1) != 1) {
+		pthread_join(t[0], NULL);
+		return;
+	}
+	for (i = 1; i < 3; i++)
+		(void)pthread_create(&t[i], NULL, race_call, &a[i]);
+	for (i = 0; i < 3; i++)
+		pthread_join(t[i], NULL);
+	for (i = 0; i < 3; i++)
+		VAL(r, a[i].error);
+	REC(r, read_all(a[0].c2, r->s[0], sizeof(r->s[0])));
+	REC(r, access(a[0].other, F_OK));
+}
+
+CASE_BEGIN(fill_holds_racing_events_early, "review 1 round 2 L4: an "
+    "unlink and a second rename that reach the rename before its fill job "
+    "is registered wait on its locks and are held by the re-check: ENOENT, "
+    "ENOENT, one copy at the target")
+{
+	struct fx f;
+	struct cres r;
+
+	fx_env(&f, 256);
+	lw_file(&f, "c", 0644, 0, "c\n");
+	pthread_mutex_init(&f.pmtx, NULL);
+	pthread_cond_init(&f.pcv, NULL);
+	f.pausepoint = DQ_OVERLAY_CP_MUT_INTENT;
+	f.pcountpoint = DQ_OVERLAY_CP_MUT_LOCKWAIT;
+	f.pwant = 2;
+	fx_ctl(&f, 0, 0, 0);
+	ATF_REQUIRE_MSG(f.nwork >= 4, "needs 4 workers: %d", f.nwork);
+	ATF_REQUIRE_EQ(0, fx_run(&f, c_fill_race_early, &r));
+	ATF_REQUIRE_EQ_MSG(3 + 2, r.n, "the program reported %d values", r.n);
+	ATF_CHECK_EQ_MSG(0, r.v[0], "rename: %s", strerror((int)r.v[0]));
+	ATF_CHECK_EQ_MSG(ENOENT, r.v[1], "racing unlink: %s",
+	    strerror((int)r.v[1]));
+	ATF_CHECK_EQ_MSG(ENOENT, r.v[2], "racing rename: %s",
+	    strerror((int)r.v[2]));
+	ATF_CHECK_STREQ("c\n", r.s[0]);
+	ATF_CHECK_EQ(ENOENT, r.v[4]);
+	ATF_CHECK_EQ_MSG(1, atomic_load(&f.copyjobs), "copy jobs: %d",
+	    atomic_load(&f.copyjobs));
+	fx_ctl_done(&f);
+	fx_env_done(&f);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -4037,5 +4622,13 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, write_in_immutable_dir);
 	ATF_TP_ADD_TC(tp, served_dir_close_race);
 	ATF_TP_ADD_TC(tp, crash_copy_parent_flags);
+	ATF_TP_ADD_TC(tp, rename_refused_no_copy);
+	ATF_TP_ADD_TC(tp, rename_cross_mount_verdict);
+	ATF_TP_ADD_TC(tp, crash_fill_renamed);
+	ATF_TP_ADD_TC(tp, crash_fill_copied);
+	ATF_TP_ADD_TC(tp, crash_fill_placed);
+	ATF_TP_ADD_TC(tp, fill_holds_racing_events);
+	ATF_TP_ADD_TC(tp, fill_holds_racing_events_early);
+	ATF_TP_ADD_TC(tp, fill_base_replayed);
 	return (atf_no_error());
 }

@@ -34,6 +34,24 @@
  *  wait SID        Wait: the errno, or how, status and reason
  *  signal SID SIG  Signal: the errno
  *  deeptree DIR N  make a chain of N directories under DIR, by descriptor
+ *
+ * Slice CF2b (each prints "ok" or strerror(errno) of the one call, so a
+ * case matches the errno's text):
+ *  revoke PATH     revoke(2) (TB5, TB7)
+ *  bind PATH       bind a new unix stream socket at PATH (TA9)
+ *  connect PATH    connect a new unix stream socket to PATH (5.5.2)
+ *  listen PATH     bind and listen at PATH, print "listening", then
+ *                  accept until stdin ends (a host socket)
+ *  dsend PATH TEXT connect a new unix datagram socket to PATH and send
+ *                  TEXT (a syslog line to /var/run/log): one result for
+ *                  both calls
+ *  stat PATH       lstat(2) (TB7)
+ *  fchmodro PATH   open(PATH, O_RDONLY), then fchmod(fd, 0600)
+ *  flockhold PATH  open(PATH, O_RDONLY), flock(LOCK_EX), print "locked",
+ *                  wait for stdin's end
+ *  flocktry PATH   open(PATH, O_RDONLY), flock(LOCK_EX | LOCK_NB)
+ *  holdnull        open /dev/null, print "held", wait for stdin's end,
+ *                  then read and write it: "read=N write=ok" or the errno
  */
 
 #include <sys/param.h>
@@ -50,6 +68,7 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/uio.h>
+#include <sys/un.h>
 #include <sys/user.h>
 #include <sys/wait.h>
 
@@ -62,6 +81,7 @@
 #include <fidl/bsd/runtime_c.h>
 #include <libutil.h>
 #include <mqueue.h>
+#include <paths.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -687,6 +707,98 @@ ctlpid(const char *sid)
 	return (1);
 }
 
+/* CF2b: one call, its result as text. */
+static int
+result(int r)
+{
+
+	printf("%s\n", r == 0 ? "ok" : strerror(errno));
+	return (0);
+}
+
+static int
+unix_sock(const char *path, struct sockaddr_un *sun)
+{
+
+	memset(sun, 0, sizeof(*sun));
+	sun->sun_family = AF_UNIX;
+	if (strlcpy(sun->sun_path, path, sizeof(sun->sun_path)) >=
+	    sizeof(sun->sun_path))
+		errx(2, "%s: too long", path);
+	sun->sun_len = (uint8_t)SUN_LEN(sun);
+	return (socket(AF_UNIX, SOCK_STREAM, 0));
+}
+
+/* Wait for stdin's end: the case's event, never a timer. */
+static void
+stdin_end(void)
+{
+	char c;
+
+	while (read(STDIN_FILENO, &c, 1) > 0)
+		continue;
+}
+
+static int
+cf2b(const char *mode, const char *path)
+{
+	struct sockaddr_un sun;
+	struct stat st;
+	char c;
+	ssize_t n;
+	int s, fd;
+
+	if (strcmp(mode, "revoke") == 0)
+		return (result(revoke(path)));
+	if (strcmp(mode, "stat") == 0)
+		return (result(lstat(path, &st)));
+	if (strcmp(mode, "bind") == 0 || strcmp(mode, "connect") == 0 ||
+	    strcmp(mode, "listen") == 0) {
+		if ((s = unix_sock(path, &sun)) < 0)
+			err(1, "socket");
+		if (strcmp(mode, "connect") == 0)
+			return (result(connect(s, (struct sockaddr *)&sun,
+			    sun.sun_len)));
+		if (strcmp(mode, "bind") == 0)
+			return (result(bind(s, (struct sockaddr *)&sun,
+			    sun.sun_len)));
+		/* The backlog takes a connect that should never come. */
+		if (bind(s, (struct sockaddr *)&sun, sun.sun_len) != 0 ||
+		    listen(s, -1) != 0)
+			err(1, "%s", path);
+		printf("listening\n");
+		stdin_end();
+		(void)unlink(path);
+		return (0);
+	}
+	if (strcmp(mode, "holdnull") == 0) {
+		if ((fd = open(_PATH_DEVNULL, O_RDWR)) < 0)
+			err(1, "%s", _PATH_DEVNULL);
+		printf("held\n");
+		stdin_end();
+		if ((n = read(fd, &c, 1)) < 0)
+			return (result(-1));
+		if (write(fd, "x", 1) != 1)
+			return (result(-1));
+		printf("read=%zd write=ok\n", n);
+		return (0);
+	}
+	if ((fd = open(path, O_RDONLY)) < 0)
+		return (result(-1));
+	if (strcmp(mode, "fchmodro") == 0)
+		return (result(fchmod(fd, 0600)));
+	if (strcmp(mode, "flocktry") == 0)
+		return (result(flock(fd, LOCK_EX | LOCK_NB)));
+	if (strcmp(mode, "flockhold") == 0) {
+		if (flock(fd, LOCK_EX) != 0)
+			return (result(-1));
+		printf("locked\n");
+		stdin_end();
+		return (0);
+	}
+	return (2);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -731,6 +843,30 @@ main(int argc, char **argv)
 		return (rpc("wait", argv[2], NULL));
 	if (argc == 4 && strcmp(argv[1], "signal") == 0)
 		return (rpc("signal", argv[2], argv[3]));
+	if (argc == 4 && strcmp(argv[1], "dsend") == 0) {
+		struct sockaddr_un sun;
+		int s;
+
+		memset(&sun, 0, sizeof(sun));
+		sun.sun_family = AF_UNIX;
+		if (strlcpy(sun.sun_path, argv[2], sizeof(sun.sun_path)) >=
+		    sizeof(sun.sun_path))
+			errx(2, "%s: too long", argv[2]);
+		sun.sun_len = (uint8_t)SUN_LEN(&sun);
+		if ((s = socket(AF_UNIX, SOCK_DGRAM, 0)) < 0)
+			err(1, "socket");
+		return (result(connect(s, (struct sockaddr *)&sun,
+		    sun.sun_len) != 0 || send(s, argv[3], strlen(argv[3]), 0) !=
+		    (ssize_t)strlen(argv[3]) ? -1 : 0));
+	}
+	if ((argc == 3 && (strcmp(argv[1], "revoke") == 0 ||
+	    strcmp(argv[1], "bind") == 0 || strcmp(argv[1], "connect") == 0 ||
+	    strcmp(argv[1], "listen") == 0 || strcmp(argv[1], "stat") == 0 ||
+	    strcmp(argv[1], "fchmodro") == 0 ||
+	    strcmp(argv[1], "flockhold") == 0 ||
+	    strcmp(argv[1], "flocktry") == 0)) ||
+	    (argc == 2 && strcmp(argv[1], "holdnull") == 0))
+		return (cf2b(argv[1], argc == 3 ? argv[2] : NULL));
 	fprintf(stderr, "usage: confine_helper mode ...\n");
 	return (2);
 }

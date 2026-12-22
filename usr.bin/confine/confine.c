@@ -48,6 +48,7 @@
 #include <sysexits.h>
 #include <termios.h>
 #include <unistd.h>
+#include <vis.h>
 
 #include <libservice.h>
 
@@ -68,6 +69,10 @@ struct call {
 	uint32_t	 how;
 	int32_t		 exitstatus;
 	char		 reason[1025];
+	/* The hidden names the session looked up (D6), "class\tpath". */
+	char		*hidden[CONFINE_HIDDEN_MAX];
+	size_t		 nhidden;
+	uint32_t	 hidden_more;
 };
 
 static void __dead2
@@ -75,8 +80,9 @@ usage(void)
 {
 
 	fprintf(stderr,
-	    "usage: confine [run] [-q] [--wait-all] [--net=none] -- "
-	    "command [arg ...]\n"
+	    "usage: confine [run] [-q] [--wait-all] [--net=none] "
+	    "[--expose path]... --\n"
+	    "               command [arg ...]\n"
 	    "       confine list\n"
 	    "       confine stop session\n"
 	    "       confine reject session\n");
@@ -184,12 +190,53 @@ cf_wait_cb(void *ctx, int error,
 	struct call *c = ctx;
 
 	CF_RESULT(c, error, v, Wait, {
+		size_t i;
+
 		c->how = v->value.response.how;
 		c->exitstatus = v->value.response.status;
 		snprintf(c->reason, sizeof(c->reason), "%.*s",
 		    (int)v->value.response.reason_size,
 		    v->value.response.reason);
+		c->nhidden = 0;
+		for (i = 0; i < v->value.response.hidden_size &&
+		    c->nhidden < CONFINE_HIDDEN_MAX; i++)
+			if (asprintf(&c->hidden[c->nhidden], "%.*s\t%.*s",
+			    (int)v->value.response.hidden[i].kind_size,
+			    v->value.response.hidden[i].kind,
+			    (int)v->value.response.hidden[i].path_size,
+			    v->value.response.hidden[i].path) >= 0)
+				c->nhidden++;
+		c->hidden_more = v->value.response.hidden_more;
 	});
+}
+
+/*
+ * The end-of-session hint (5.1, D6): each hidden name the session looked
+ * up, with the --expose option that would lift it.  Names are vis(3)
+ * encoded.
+ */
+static void
+cf_hidden_hint(const struct call *w)
+{
+	char *tab, enc[4 * PATH_MAX + 1];
+	size_t i;
+
+	if (w->nhidden == 0 && w->hidden_more == 0)
+		return;
+	fprintf(stderr, "confine: the session looked up hidden names; to "
+	    "show one, run again with:\n");
+	for (i = 0; i < w->nhidden; i++) {
+		if ((tab = strchr(w->hidden[i], '\t')) == NULL)
+			continue;
+		*tab = '\0';
+		strnvis(enc, sizeof(enc), tab + 1, VIS_CSTYLE | VIS_TAB |
+		    VIS_NL | VIS_SHELL);
+		fprintf(stderr, "confine:   --expose %s (%s)\n", enc,
+		    w->hidden[i]);
+		*tab = '\t';
+	}
+	if (w->hidden_more > 0)
+		fprintf(stderr, "confine:   and %u more\n", w->hidden_more);
 }
 
 static void
@@ -666,6 +713,7 @@ cf_exit_status(const struct call *w)
 		warnc((int)w->status, "the session");
 		return (CONFINE_EXIT_FAILURE);
 	}
+	cf_hidden_hint(w);
 	switch (w->how) {
 	case CONFINE_ENDED_EXITED:
 		if (WIFEXITED(w->exitstatus))
@@ -685,7 +733,8 @@ cf_exit_status(const struct call *w)
 }
 
 static int
-cf_run(int argc, char **argv, uint32_t flags, bool quiet)
+cf_run(int argc, char **argv, uint32_t flags, bool quiet, char **expose,
+    size_t nexpose)
 {
 	struct bsd_confine_v1_OpenRequest o;
 	struct stat st;
@@ -733,6 +782,14 @@ cf_run(int argc, char **argv, uint32_t flags, bool quiet)
 	o.flags = flags;
 	o.net = CONFINE_NET_NONE;
 	o.profile = "";
+	if (nexpose > 0 && (o.expose = calloc(nexpose,
+	    sizeof(*o.expose))) == NULL)
+		err(CONFINE_EXIT_FAILURE, "malloc");
+	for (i = 0; i < nexpose; i++) {
+		o.expose[i].data = expose[i];
+		o.expose[i].data_size = strlen(expose[i]);
+	}
+	o.expose_size = nexpose;
 	memcpy(o.token, &tok, sizeof(o.token));
 	o.fd0 = STDIN_FILENO;
 	o.fd1 = STDOUT_FILENO;
@@ -744,6 +801,7 @@ cf_run(int argc, char **argv, uint32_t flags, bool quiet)
 		cf_wait_done(&c);
 	free(o.argv);
 	free(o.env);
+	free(o.expose);
 	if (error == 0)
 		error = c.error != 0 ? c.error : (int)c.status;
 	if (error != 0 && c.reason[0] != '\0')
@@ -765,10 +823,13 @@ main(int argc, char **argv)
 	static const struct option longopts[] = {
 		{ "wait-all",	no_argument,		NULL,	'W' },
 		{ "net",	required_argument,	NULL,	'N' },
+		{ "expose",	required_argument,	NULL,	'E' },
 		{ NULL,		0,			NULL,	0 }
 	};
 	struct fidl_bsd_empty empty = { 0 };
 	struct call c;
+	char *expose[CONFINE_EXPOSE_MAX], real[PATH_MAX];
+	size_t nexpose;
 	uint32_t flags, txid;
 	bool quiet;
 	int ch, error;
@@ -802,6 +863,7 @@ main(int argc, char **argv)
 	}
 	flags = 0;
 	quiet = false;
+	nexpose = 0;
 	while ((ch = getopt_long(argc, argv, "+q", longopts, NULL)) != -1) {
 		switch (ch) {
 		case 'q':
@@ -815,6 +877,24 @@ main(int argc, char **argv)
 				errx(EX_USAGE, "--net=%s: only \"none\" in "
 				    "this version", optarg);
 			break;
+		case 'E':
+			/*
+			 * The view resolves links, so the path is resolved
+			 * here as the host shows it; one that does not
+			 * exist is taken as written (absolute only).
+			 */
+			if (nexpose == CONFINE_EXPOSE_MAX)
+				errx(EX_USAGE, "more than %d --expose paths",
+				    CONFINE_EXPOSE_MAX);
+			if (realpath(optarg, real) == NULL) {
+				if (optarg[0] != '/')
+					errx(EX_USAGE, "--expose %s: %s",
+					    optarg, strerror(errno));
+				strlcpy(real, optarg, sizeof(real));
+			}
+			if ((expose[nexpose++] = strdup(real)) == NULL)
+				err(EX_OSERR, "strdup");
+			break;
 		default:
 			usage();
 		}
@@ -823,5 +903,5 @@ main(int argc, char **argv)
 	argv += optind;
 	if (argc == 0)
 		usage();
-	return (cf_run(argc, argv, flags, quiet));
+	return (cf_run(argc, argv, flags, quiet, expose, nexpose));
 }

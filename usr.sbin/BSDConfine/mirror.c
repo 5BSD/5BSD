@@ -157,7 +157,7 @@ cf_nmount(const char *fstype, const char *from, const char *on,
 }
 
 /* path is dir, or under it, by component. */
-static bool
+bool
 cf_under(const char *path, const char *dir)
 {
 	size_t len;
@@ -332,11 +332,13 @@ cf_mirrors_jails_refresh(struct cf_mirrors *ms)
 }
 
 /*
- * A name the session must not see: the staging root, and other jails'
- * paths.  -1 when the jail list is unknown (the caller fails closed).
+ * A name the session must not see: the staging root (1), and other jails'
+ * paths (2, the jail's path copied to jroot when it is not NULL).  -1 when
+ * the jail list is unknown (the caller fails closed).
  */
 int
-cf_mirrors_hidden(struct cf_mirrors *ms, const char *path)
+cf_mirrors_hidden(struct cf_mirrors *ms, const char *path, char *jroot,
+    size_t jlen)
 {
 	int i, hit;
 
@@ -345,8 +347,11 @@ cf_mirrors_hidden(struct cf_mirrors *ms, const char *path)
 	pthread_rwlock_rdlock(&ms->ms_jlock);
 	hit = ms->ms_jails_unknown ? -1 : 0;
 	for (i = 0; hit == 0 && i < ms->ms_njails; i++)
-		if (cf_under(path, ms->ms_jails[i]))
-			hit = 1;
+		if (cf_under(path, ms->ms_jails[i])) {
+			hit = 2;
+			if (jroot != NULL)
+				strlcpy(jroot, ms->ms_jails[i], jlen);
+		}
 	pthread_rwlock_unlock(&ms->ms_jlock);
 	return (hit);
 }
@@ -363,7 +368,7 @@ cf_excluded(struct cf_mirrors *ms, const struct statfs *sf)
 	for (i = 0; i < ms->ms_nexclude; i++)
 		if (strcmp(sf->f_fstypename, ms->ms_exclude[i]) == 0)
 			return (true);
-	return (cf_mirrors_hidden(ms, sf->f_mntonname) != 0);
+	return (cf_mirrors_hidden(ms, sf->f_mntonname, NULL, 0) != 0);
 }
 
 /*
@@ -371,7 +376,7 @@ cf_excluded(struct cf_mirrors *ms, const struct statfs *sf)
  * following a symbolic link; the final directory's descriptor, or -1 with
  * errno (ELOOP/ENOTDIR for a link on the way).
  */
-static int
+int
 cf_walk_nofollow(int dirfd, const char *rel)
 {
 	char buf[PATH_MAX], *p, *c;

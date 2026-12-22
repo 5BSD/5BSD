@@ -623,7 +623,7 @@ mount_count_head()
 }
 mount_count_body()
 {
-	local m0 m1 m2 p z bound sid1 sid2
+	local m0 m1 m2 p z h bound sid1 sid2
 	need_plane
 	staging_up
 	m0=$(staging_mounts)
@@ -631,8 +631,11 @@ mount_count_body()
 	[ "$(df -T /dev/fd | awk 'NR == 2 { print $2 }')" = fdescfs ] && p=1
 	z=0
 	grep -q '^zfs' staging.kind && z=1
-	# A session that touched nothing: M' = 1 (R), H = 0.
-	bound=$((1 + 0 + p + 3 + z))
+	# A session that touched nothing: M' = 1 (R); H = 1 when the default
+	# allowed socket /var/run/log exists (its hsock mount, CF2b).
+	h=0
+	[ -S /var/run/log ] && h=1
+	bound=$((1 + h + p + 3 + z))
 	held_session 1 sh -c 'read x'
 	sid1=$SID
 	m1=$(staging_mounts)
@@ -1485,6 +1488,407 @@ mirror_stale_later_mount_cleanup()
 	common_cleanup
 }
 
+# --- slice CF2b: the policy and the allowed sockets -----------------------
+
+CFU=cf2bu	# a user with a home (TUSER "tests" has none)
+CFV=cf2bv	# another user, whose home is other_homes for CFU
+
+user_up()	# name [mode of its home]
+{
+	pw useradd $1 -m -d /home/$1 -s /bin/sh || atf_fail "pw useradd $1"
+	echo $1 >> users.made
+	[ -n "$2" ] && chmod $2 /home/$1
+	return 0
+}
+users_cleanup()
+{
+	local u
+	[ -e users.made ] && while read u; do pw userdel $u -r; done < users.made
+	rm -f users.made
+}
+# atf_check executes its command, so a session as user U is run as
+#	su -m U -c 'exec "$0" "$@"' confine ...
+# (su(1) hands the words after the command to the shell as $0, $1, ...).
+
+atf_test_case hidden_secret cleanup
+hidden_secret_head()
+{
+	atf_set "descr" "A caller secret is ENOENT and unlisted, also after its directory is renamed; the end hint names --expose, which lifts it (5.3.7, D6)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+hidden_secret_body()
+{
+	need_plane
+	staging_up
+	set_conf "max_sessions_uid = 1;"
+	user_up $CFU
+	install -d -o $CFU -m 700 /home/$CFU/.ssh
+	echo cf2b-secret > /home/$CFU/.ssh/id_ed25519
+	echo cf2b-config > /home/$CFU/.ssh/config
+	chown $CFU /home/$CFU/.ssh/id_ed25519 /home/$CFU/.ssh/config
+	atf_check -s exit:1 -e match:"id_ed25519: No such file or directory" \
+	    -e match:"--expose /home/$CFU/.ssh/id_ed25519 \(caller_secrets\)" \
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- cat /home/$CFU/.ssh/id_ed25519
+	atf_check -o inline:"config\n" -e empty \
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- ls /home/$CFU/.ssh
+	# D1: the lower node shows under a new name; its host path decides.
+	atf_check -s exit:1 -e match:"No such file or directory" \
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- sh -c \
+	    "mv /home/$CFU/.ssh /home/$CFU/.s2 && cat /home/$CFU/.s2/id_ed25519"
+	atf_check -o inline:"cf2b-secret\n" -e empty \
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q --expose /home/$CFU/.ssh/id_ed25519 -- \
+	    cat /home/$CFU/.ssh/id_ed25519
+	# A name the session made at a secret's place is its own.
+	atf_check -o inline:"mine\n" su -m $CFU -c 'exec "$0" "$@"' confine -q -- sh -c \
+	    "mkdir -p /home/$CFU/.aws && echo mine > /home/$CFU/.aws/c && cat /home/$CFU/.aws/c"
+}
+hidden_secret_cleanup()
+{
+	common_cleanup
+	users_cleanup
+}
+
+atf_test_case hidden_readable_only cleanup
+hidden_readable_only_head()
+{
+	atf_set "descr" "TB3: the credential-dependent classes hide only what the caller could read; other_jails and .confine-sock hide for every credential (5.3.7)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+hidden_readable_only_body()
+{
+	need_plane
+	staging_up
+	set_conf "max_sessions_uid = 1;"
+	user_up $CFU
+	user_up $CFV 755
+	echo v > /home/$CFV/f
+	mkdir -p /etc/ssl/private && chmod 700 /etc/ssl/private
+	# host_secrets the caller cannot read: the kernel's EACCES.
+	atf_check -s not-exit:0 -e match:"Permission denied" \
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- ls /etc/ssl/private
+	# ... and hidden from root, who could read it.
+	atf_check -s not-exit:0 -e match:"No such file or directory" \
+	    confine -q -- ls /etc/ssl/private
+	atf_check -o not-match:"^private$" confine -q -- ls /etc/ssl
+	# other_homes: hidden when readable, the kernel's answer otherwise.
+	atf_check -s exit:1 -e match:"No such file or directory" \
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- cat /home/$CFV/f
+	# Review 1, M2: a search-only home (0711) still lets cf2bu open the
+	# readable files under it, so they are hidden too.
+	chmod 711 /home/$CFV
+	atf_check -s exit:1 -e match:"No such file or directory" \
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- cat /home/$CFV/f
+	chmod 700 /home/$CFV
+	atf_check -s exit:1 -e match:"Permission denied" \
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- cat /home/$CFV/f
+	# A system account's home (uid below pw.conf's minuid) stays visible:
+	# man's /usr/share/man.
+	atf_check -o inline:"ok\n" \
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- $HELPER stat /usr/share/man
+	# /root for another caller: hidden, or the kernel's EACCES (0700).
+	atf_check -o match:"^(No such file or directory|Permission denied)$" \
+	    -e ignore \
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- $HELPER stat /root/.profile
+	# host_secrets' /root is not applied to root's own session, but
+	# caller_secrets still hides root's own secrets there, with the hint.
+	install -d -m 700 /root/.ssh
+	echo s > /root/.ssh/id_cf2b_home
+	echo /root/.ssh/id_cf2b_home >> secrets.made
+	atf_check -o inline:"ok\n" confine -q -- $HELPER stat /root
+	atf_check -o inline:"No such file or directory\n" \
+	    -e match:"--expose /root/.ssh/id_cf2b_home \(caller_secrets\)" \
+	    confine -q -- $HELPER stat /root/.ssh/id_cf2b_home
+	# other_jails: every credential (rev 3).
+	mkdir -p /var/tmp/cf2b_oj && chmod 700 /var/tmp/cf2b_oj
+	jail -c name=cf2b_oj path=/var/tmp/cf2b_oj persist || atf_fail "jail"
+	echo cf2b_oj > jail.made
+	atf_check -o inline:"No such file or directory\n" \
+	    -e match:"--expose /var/tmp/cf2b_oj \(other_jails\)" \
+	    su -m $CFU -c 'exec "$0" "$@"' confine -q -- $HELPER stat /var/tmp/cf2b_oj
+	atf_check -o inline:"No such file or directory\n" \
+	    -e match:"--expose /var/tmp/cf2b_oj \(other_jails\)" \
+	    confine -q -- $HELPER stat /var/tmp/cf2b_oj
+	# Review 1, L6: --expose lifts other_jails for the jail's exact path
+	# only, as mirror_include names a jail.
+	atf_check -o inline:"No such file or directory\n" \
+	    -e match:"--expose /var/tmp/cf2b_oj \(other_jails\)" \
+	    confine -q --expose /var/tmp -- $HELPER stat /var/tmp/cf2b_oj
+	atf_check -o inline:"ok\n" \
+	    confine -q --expose /var/tmp/cf2b_oj -- $HELPER stat /var/tmp/cf2b_oj
+	# Review 1, L3: a host_secrets name that is a symbolic link hides its
+	# target, the node the view reaches.
+	mkdir -p /var/tmp/cf2b_tgt && ln -sfh /var/tmp/cf2b_tgt /var/tmp/cf2b_lnk
+	set_conf "max_sessions_uid = 1;" \
+	    'hidden { host_secrets = ["/var/tmp/cf2b_lnk"]; }'
+	atf_check -o inline:"No such file or directory\n" \
+	    -e match:"--expose /var/tmp/cf2b_tgt \(host_secrets\)" \
+	    confine -q -- $HELPER stat /var/tmp/cf2b_tgt
+	# Review 1, L4: caller_secrets cannot drop the .ssh entries the
+	# home exception relies on.
+	set_conf "max_sessions_uid = 1;" 'hidden { caller_secrets = [".aws"]; }'
+	atf_check -s exit:125 -e match:"must keep" confine -q -- true
+}
+hidden_readable_only_cleanup()
+{
+	rm -f /var/tmp/cf2b_lnk
+	rmdir /var/tmp/cf2b_tgt 2>/dev/null
+	[ -e secrets.made ] && xargs rm -f < secrets.made
+	[ -e jail.made ] && jail -r cf2b_oj
+	rmdir /var/tmp/cf2b_oj 2>/dev/null
+	common_cleanup
+	users_cleanup
+}
+
+atf_test_case pw_useradd cleanup
+pw_useradd_head()
+{
+	atf_set "descr" "M11: as root, pw useradd works in the session and the host's master.passwd is unchanged"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+pw_useradd_body()
+{
+	local before
+	need_plane
+	staging_up
+	before=$(sha256 -q /etc/master.passwd)
+	atf_check -o match:"^cftest:" confine -q -- sh -c \
+	    'pw useradd cftest && pw usershow cftest'
+	[ "$(sha256 -q /etc/master.passwd)" = "$before" ] ||
+	    atf_fail "the host's master.passwd changed"
+	pw usershow cftest > /dev/null 2>&1 && atf_fail "cftest on the host"
+	return 0
+}
+pw_useradd_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case unix_sockets cleanup
+unix_sockets_head()
+{
+	atf_set "descr" "5.5.2: a host socket not allowed is ECONNREFUSED; logger reaches the host syslogd through the allowed /var/run/log"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+unix_sockets_body()
+{
+	local off tag
+	need_plane
+	staging_up
+	mkfifo lin lout
+	$HELPER listen /var/run/cf2b.sock < lin > lout &
+	exec 9> lin
+	exec 8< lout
+	read l <&8
+	[ "$l" = listening ] || atf_fail "the host socket: $l"
+	atf_check -o inline:"ok\n" $HELPER connect /var/run/cf2b.sock
+	atf_check -o inline:"Connection refused\n" \
+	    confine -q -- $HELPER connect /var/run/cf2b.sock
+	if [ -S /var/run/devd.pipe ]; then
+		atf_check -o inline:"Connection refused\n" \
+		    confine -q -- $HELPER connect /var/run/devd.pipe
+	fi
+	exec 9>&- 8<&-
+	# The allowed socket: a definite answer first (a regression fails
+	# here instead of waiting for a line that never comes) ...
+	tag=cf2b-logger-$$
+	off=$(stat -f %z /var/log/messages)
+	atf_check -o inline:"ok\n" confine -q -- $HELPER dsend /var/run/log \
+	    "<13>$tag: dsend"
+	$HELPER waitlog /var/log/messages $off 1 "$tag: dsend" > /dev/null
+	# ... then logger(1) itself, through syslog(3) (it adds its pid to
+	# the tag, so the line is found by its message).
+	off=$(stat -f %z /var/log/messages)
+	atf_check confine -q -- logger -t $tag logger-$tag
+	$HELPER waitlog /var/log/messages $off 1 ": logger-$tag" > /dev/null
+}
+unix_sockets_cleanup()
+{
+	rm -f /var/run/cf2b.sock
+	common_cleanup
+}
+
+atf_test_case lower_fd_rules cleanup
+lower_fd_rules_head()
+{
+	atf_set "descr" "D14, D19: a root session's fchmod of an O_RDONLY /etc/passwd is EROFS; its flock of master.passwd does not block the host"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+lower_fd_rules_body()
+{
+	local mode
+	need_plane
+	staging_up
+	mode=$(stat -f %p /etc/passwd)
+	atf_check -o inline:"Read-only file system\n" \
+	    confine -q -- $HELPER fchmodro /etc/passwd
+	[ "$(stat -f %p /etc/passwd)" = "$mode" ] ||
+	    atf_fail "the host's /etc/passwd mode changed"
+	held_session 1 $HELPER flockhold /etc/master.passwd
+	expect_line 5 "^locked$"
+	# K1 privlocks: the lock stays on the mirror; the host's is free.
+	atf_check -o inline:"ok\n" $HELPER flocktry /etc/master.passwd
+	exec 7>&-
+	wait $CPID || atf_fail "session: $(cat err.1 | tr "\n" " ")"
+}
+lower_fd_rules_cleanup()
+{
+	common_cleanup
+}
+
+# The session's hsock mounts (under its R/.confine/hsock).
+hsock_mounts()
+{
+	mount -p | awk -v h=$STAGING/$SID/root/.confine/hsock/ \
+	    'index($2, h) == 1 { print substr($2, length(h) + 1) }'
+}
+
+atf_test_case hsock_layout cleanup
+hsock_layout_head()
+{
+	atf_set "descr" "TB2, TB4, TA9: hsock names are 128-bit random; a link directory holds only the allowed socket; a raced bind to / or /.confine is EROFS"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+hsock_layout_body()
+{
+	local h j m
+	need_plane
+	staging_up
+	[ -S /var/run/log ] || atf_skip "DEFERRED_GUEST_SETUP: no /var/run/log"
+	held_session 1 sh -c 'read x'
+	h=$(hsock_mounts)
+	[ $(echo "$h" | wc -l) -eq 1 ] || atf_fail "hsock mounts: $h"
+	echo "$h" | grep -Eq '^[0-9a-f]{32}$' || atf_fail "hsock name $h"
+	atf_check -o inline:"log\n" ls $STAGING/$SID/root/.confine/hsock/$h
+	# A REAL walk from R (the jail's own view) of a sibling of log.
+	j=confine_$SID
+	atf_check -o inline:"No such file or directory\n" \
+	    jexec $j $HELPER stat /.confine/hsock/$h/devd.pipe
+	atf_check -o inline:"ok\n" jexec $j $HELPER stat /.confine/hsock/$h/log
+	# TA9: a socket race that resolves to / or /.confine.
+	atf_check -o inline:"Read-only file system\n" \
+	    jexec $j $HELPER bind /cf2b.sock
+	atf_check -o inline:"Read-only file system\n" \
+	    jexec $j $HELPER bind /.confine/cf2b.sock
+	# The link directory is on the socket's file system, root 0711.
+	m=$(df /var/run | awk 'NR == 2 { print $NF }')
+	[ "$m" = / ] && m=
+	atf_check -o inline:"0 40711\n" stat -f "%u %p" $m/.confine-sock/$SID
+	exec 7>&-
+	wait $CPID
+	[ -e $m/.confine-sock/$SID ] && atf_fail "the link directory is left"
+	return 0
+}
+hsock_layout_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case revoke_rules cleanup
+revoke_rules_head()
+{
+	atf_set "descr" "TB5, TB7, CF0-26: revoke of a session device is EPERM and a host holder of /dev/null is untouched; absent or hidden names ENOENT; other names EINVAL; .confine-sock unseen"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+revoke_rules_body()
+{
+	need_plane
+	staging_up
+	mkfifo nin nout
+	$HELPER holdnull < nin > nout &
+	exec 9> nin
+	exec 8< nout
+	read l <&8
+	[ "$l" = held ] || atf_fail "holdnull: $l"
+	atf_check -o inline:"Operation not permitted\n" \
+	    confine -q -- $HELPER revoke /dev/null
+	exec 9>&-
+	read l <&8
+	exec 8<&-
+	[ "$l" = "read=0 write=ok" ] ||
+	    atf_fail "the host's /dev/null after the session's revoke: $l"
+	install -d -m 700 /root/.ssh
+	echo s > /root/.ssh/id_cf2b
+	atf_check -o inline:"No such file or directory\n" \
+	    confine -q -- $HELPER revoke /nonexistent
+	atf_check -o inline:"No such file or directory\n" \
+	    -e match:"--expose /root/.ssh/id_cf2b \(caller_secrets\)" \
+	    confine -q -- $HELPER revoke /root/.ssh/id_cf2b
+	atf_check -o inline:"Invalid argument\n" \
+	    confine -q -- $HELPER revoke /etc/passwd
+	# TB7: the link directories exist on the host and are not shown.
+	[ -d /.confine-sock ] || atf_skip "DEFERRED_GUEST_SETUP: /var/run is not on the root file system"
+	atf_check -o not-match:"\.confine-sock" confine -q -- ls -a /
+	atf_check -o inline:"No such file or directory\n" \
+	    confine -q -- $HELPER stat /.confine-sock
+}
+revoke_rules_cleanup()
+{
+	rm -f /root/.ssh/id_cf2b
+	common_cleanup
+}
+
+atf_test_case socket_relink cleanup
+socket_relink_head()
+{
+	atf_set "descr" "TB6, D7: a host syslogd restart during a session re-links /var/run/log by its EVFILT_VNODE watch; logger then reaches it"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+socket_relink_body()
+{
+	local off tag ctl
+	need_plane
+	staging_up
+	tag=cf2b-relink-$$
+	held_session 1 sh -c 'read x; "$1" dsend /var/run/log "<13>$2: relinked"' \
+	    sh $HELPER $tag
+	off=$(stat -f %z /var/log/capability.log)
+	service syslogd restart > /dev/null || atf_fail "syslogd restart"
+	$HELPER waitlog /var/log/capability.log $off 1 \
+	    "allowed socket /var/run/log linked again" > /dev/null
+	# No polling: the controller waits in kevent(2).
+	ctl=$($HELPER ctlpid $SID)
+	# Its main thread (named cf-main), not just any of its threads.
+	procstat -kk $ctl | awk '$4 == "cf-main"' | grep -q kqueue ||
+	    atf_fail "the controller's main thread is not in kqueue: $(procstat -kk $ctl | tr '\n' ' ')"
+	off=$(stat -f %z /var/log/messages)
+	echo go >&7
+	expect_line 5 "^ok$"
+	$HELPER waitlog /var/log/messages $off 1 "$tag: relinked" > /dev/null
+	exec 7>&-
+	wait $CPID
+}
+socket_relink_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case signaller_hardened cleanup
+signaller_hardened_head()
+{
+	atf_set "descr" "CF2a review 2 L1: a root session cannot trace the signaller beside it (tracing disabled)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+signaller_hardened_body()
+{
+	need_plane
+	staging_up
+	atf_check -o match:"disabled" confine -q -- sh -c \
+	    'proccontrol -m trace -q -p $(pgrep -f "session [0-9a-f]{32}: signaller$")'
+}
+signaller_hardened_cleanup()
+{
+	common_cleanup
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case root_session
@@ -1521,4 +1925,13 @@ atf_init_test_cases()
 	atf_add_test_case terminal
 	atf_add_test_case stop_prompt
 	atf_add_test_case stop_prompt_piped
+	atf_add_test_case hidden_secret
+	atf_add_test_case hidden_readable_only
+	atf_add_test_case pw_useradd
+	atf_add_test_case unix_sockets
+	atf_add_test_case lower_fd_rules
+	atf_add_test_case hsock_layout
+	atf_add_test_case revoke_rules
+	atf_add_test_case socket_relink
+	atf_add_test_case signaller_hardened
 }

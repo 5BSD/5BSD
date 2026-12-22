@@ -640,6 +640,26 @@ ovl_rec_mut_commit(struct dq_overlay *o, const struct ovl_intent *in)
 	return (ovl_append_buf(o, OVL_R_MUT_COMMIT, &b, NULL));
 }
 
+/*
+ * A RENAME_FILL's copy is complete in the temporaries: its name and
+ * identity, and the source's base as the copy found it with the copy's
+ * hash (review 1, M1: the commit and its replay use this base, not the
+ * intent's verdict-time one), durable before it is placed (5.3.4, M2).
+ */
+int
+ovl_rec_fill(struct dq_overlay *o, const struct ovl_intent *in)
+{
+	struct ovl_buf b;
+
+	memset(&b, 0, sizeof(b));
+	ovl_put64(&b, in->i_seq);
+	ovl_putstr(&b, in->i_ctmp);
+	ovl_put64(&b, in->i_fdev);
+	ovl_put64(&b, in->i_fino);
+	ovl_putbase(&b, &in->i_base);
+	return (ovl_append_buf(o, OVL_R_FILL, &b, NULL));
+}
+
 int
 ovl_rec_abort(struct dq_overlay *o, const struct ovl_intent *in)
 {
@@ -800,6 +820,8 @@ ovl_apply_commit(struct dq_overlay *o, const struct ovl_intent *in)
 		ovl_map_gc(&o->o_map, in->i_path);
 		break;
 	case DQ_ROP_RENAME:
+	case OVL_OP_RENAME_FILL:
+		/* A fill's commit is a file rename's (5.3.4, M2). */
 		ovl_replace_target(o, in);
 		if ((in->i_flags & OVL_I_DIR) != 0)
 			ovl_map_rekey(&o->o_map, in->i_path, in->i_path2);
@@ -947,6 +969,20 @@ ovl_replay(struct dq_overlay *o, uint32_t type, uint64_t seq,
 		if (type != OVL_R_COPYUP_ABORT && type != OVL_R_MUT_ABORT)
 			ovl_apply_commit(o, in);
 		ovl_intent_free(in);
+		return (0);
+	case OVL_R_FILL:
+		iseq = ovl_get64(&r);
+		if (r.r_fail || (in = ovl_intent_find(o, iseq)) == NULL ||
+		    in->i_op != OVL_OP_RENAME_FILL)
+			return (EINTEGRITY);
+		free(in->i_ctmp);
+		in->i_ctmp = ovl_getstr(&r);
+		in->i_fdev = ovl_get64(&r);
+		in->i_fino = ovl_get64(&r);
+		ovl_getbase(&r, &in->i_base);	/* the copy's (M1) */
+		if (r.r_fail || in->i_ctmp == NULL)
+			return (EINTEGRITY);
+		in->i_filled = true;
 		return (0);
 	case OVL_R_NOTICE:
 		if ((n = calloc(1, sizeof(*n))) == NULL)
@@ -1365,6 +1401,26 @@ ovl_reconcile_one(struct dq_overlay *o, struct ovl_intent *in)
 	case DQ_ROP_LINK:
 		return (ovl_upper_is(o, in->i_path2, in->i_udev, in->i_uino,
 		    NULL));
+	case OVL_OP_RENAME_FILL:
+		/*
+		 * Committed only when the fill copy is in place at the target
+		 * (its base and hash from OVL_R_FILL).  Otherwise undone
+		 * (ovl_reconcile_undo): the source placeholder renamed to the
+		 * target, if the crash came before its removal, goes by
+		 * identity; the rename was never answered, and its target had
+		 * no upper node, so that restores the view before it.
+		 */
+		if (!in->i_filled || (in->i_flags & OVL_I_TRIAL) != 0 ||
+		    !ovl_upper_is(o, in->i_path2, in->i_fdev, in->i_fino, &st))
+			return (false);
+		{
+			struct ovl_intent fin = *in;
+
+			/* Its times and flags may be missing, as a copy-up's. */
+			fin.i_path = in->i_path2;
+			ovl_copy_finish(o, &fin, &st);
+		}
+		return (!ovl_upper_is(o, in->i_path, 0, 0, NULL));
 	case OVL_OP_REDIRECT:
 		/* The single renameat (R5-M4): newpath there, source gone. */
 		return (ovl_upper_is(o, in->i_path2, in->i_udev, in->i_uino,
@@ -1399,6 +1455,27 @@ ovl_reconcile_undo(struct dq_overlay *o, struct ovl_intent *in)
 		if (in->i_ph[i] != NULL)
 			(void)ovl_upper_remove(o, in->i_ph[i], in->i_phdev[i],
 			    in->i_phino[i]);
+	if (in->i_op == OVL_OP_RENAME_FILL) {
+		/*
+		 * The source's placeholder renamed to the target, or the
+		 * fill copy placed there without its commit: removed by
+		 * identity, flags first.
+		 */
+		if (ovl_upper_is(o, in->i_path2, in->i_phdev[0],
+		    in->i_phino[0], NULL)) {
+			(void)chflagsat(o->o_upperfd, ovl_urel(in->i_path2), 0,
+			    AT_SYMLINK_NOFOLLOW | AT_RESOLVE_BENEATH);
+			(void)ovl_upper_remove(o, in->i_path2, in->i_phdev[0],
+			    in->i_phino[0]);
+		}
+		if (in->i_filled && ovl_upper_is(o, in->i_path2, in->i_fdev,
+		    in->i_fino, NULL)) {
+			(void)chflagsat(o->o_upperfd, ovl_urel(in->i_path2), 0,
+			    AT_SYMLINK_NOFOLLOW | AT_RESOLVE_BENEATH);
+			(void)ovl_upper_remove(o, in->i_path2, in->i_fdev,
+			    in->i_fino);
+		}
+	}
 	if (in->i_op == OVL_OP_REDIRECT && (in->i_flags & OVL_I_MADECOPY) != 0)
 		(void)ovl_upper_remove(o, in->i_path, in->i_udev, in->i_uino);
 }

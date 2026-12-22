@@ -67,6 +67,7 @@
 #include <grp.h>
 #include <paths.h>
 #include <pthread.h>
+#include <pthread_np.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -76,6 +77,7 @@
 #include <unistd.h>
 
 #include <libdq.h>
+#include <ucl.h>
 
 extern char **environ;
 
@@ -98,6 +100,16 @@ struct cf_ctl {
 	char		**c_include;
 	int		 c_ninclude;
 	char		**c_interps;	/* NULL-terminated, or NULL */
+	char		**c_caller;	/* the classes (5.3.7) */
+	int		 c_ncaller;
+	char		**c_host;
+	int		 c_nhost;
+	char		**c_flag;
+	int		 c_nflag;
+	char		**c_unix;	/* allowed host sockets (5.5.2) */
+	int		 c_nunix;
+	char		**c_expose;	/* --expose */
+	int		 c_nexpose;
 
 	/* Staging and R. */
 	int		 c_stagefd;
@@ -116,8 +128,7 @@ struct cf_ctl {
 	struct dq_overlay *c_o;
 	int		 c_lowerfd, c_upperfd, c_metafd, c_devfd;
 	int		 c_rootfd, c_cwdfd;
-	int		 c_actorsock, c_actorpd;
-	pthread_mutex_t	 c_actmtx;
+	int		 c_actorpd;
 	int		 c_nwork;
 	pthread_t	*c_work;
 	int		 c_stop[2];
@@ -150,17 +161,22 @@ static int
 cf_blob_take(void *buf, size_t len)
 {
 	struct cf_blob_hdr h;
-	char *p, *end, **v;
-	uint32_t i, n;
+	char *p, *end, **v, **t, **grown;
+	uint32_t i, n, nlist;
 
 	if (len < sizeof(h))
 		return (EBADMSG);
 	memcpy(&h, buf, sizeof(h));
 	p = (char *)buf + sizeof(h);
 	end = (char *)buf + len;
+	nlist = h.bh_ncaller + h.bh_nhost + h.bh_nflag + h.bh_nunix +
+	    h.bh_nexpose;
 	n = 1 + h.bh_argc + h.bh_envc + h.bh_nexclude + h.bh_ninclude +
-	    h.bh_ninterps;
-	if (h.bh_argc == 0 || n > len)
+	    h.bh_ninterps + nlist;
+	if (h.bh_argc == 0 || n > len || h.bh_ncaller > CF_MAXLIST ||
+	    h.bh_nhost > CF_MAXLIST || h.bh_nflag > CF_MAXLIST ||
+	    h.bh_nunix > CF_MAXLIST || h.bh_nexpose > CF_MAXLIST ||
+	    h.bh_ninclude > CF_MAXLIST)
 		return (EBADMSG);
 	v = calloc(n + 5, sizeof(*v));
 	if (v == NULL)
@@ -173,6 +189,30 @@ cf_blob_take(void *buf, size_t len)
 		v[i] = p;
 		p += strlen(p) + 1;
 	}
+	/*
+	 * The classes, the sockets and --expose follow the interpreters;
+	 * they are taken out before the NULL-terminated lists below are made
+	 * by moving entries.  Mirrors take the exposed paths as included
+	 * jail paths too (5.3.1: --expose lifts other_jails and mirrors that
+	 * jail's mounts).
+	 */
+	t = calloc(nlist + h.bh_ninclude + 1, sizeof(*t));
+	if (t == NULL) {
+		free(v);
+		return (ENOMEM);
+	}
+	memcpy(t, v + (n - nlist), nlist * sizeof(*t));
+	cf.c_caller = t;
+	cf.c_ncaller = (int)h.bh_ncaller;
+	cf.c_host = cf.c_caller + h.bh_ncaller;
+	cf.c_nhost = (int)h.bh_nhost;
+	cf.c_flag = cf.c_host + h.bh_nhost;
+	cf.c_nflag = (int)h.bh_nflag;
+	cf.c_unix = cf.c_flag + h.bh_nflag;
+	cf.c_nunix = (int)h.bh_nunix;
+	cf.c_expose = cf.c_unix + h.bh_nunix;
+	cf.c_nexpose = (int)h.bh_nexpose;
+	n -= nlist;
 	/* The lists, each NULL-terminated, in v. */
 	cf.c_flags = h.bh_flags;
 	cf.c_cwd = v[0];
@@ -196,31 +236,26 @@ cf_blob_take(void *buf, size_t len)
 		cf.c_interps = cf.c_include + h.bh_ninclude + 1;
 		cf.c_interps[h.bh_ninterps] = NULL;
 	}
-	return (0);
-}
-
-/*
- * The policy of CF2a (5.3.7's classes that do not depend on the
- * credential and that containment needs before CF2b's hidden classes):
- * the staging root, and every other jail's path that mirror_include does
- * not list (other_jails), are ENOENT and never listed.  While the jail
- * list is unknown (a refresh failed) the session ends: fail closed.
- */
-static int
-cf_policy(void *arg __unused, const struct dq_event *ev __unused,
-    const struct dq_resolve_body *rb __unused, const struct dq_overlay_name *n,
-    struct dq_overlay_verdict *v)
-{
-
-	switch (cf_mirrors_hidden(cf.c_ms, n->n_path)) {
-	case 0:
-		break;
-	case 1:
-		v->v_verdict = DQ_OVERLAY_HIDE;
-		break;
-	default:
-		v->v_verdict = DQ_OVERLAY_END;
-		break;
+	/* The mirrors' included jail paths: mirror_include, then --expose. */
+	if (h.bh_nexpose > 0) {
+		memcpy(t + nlist, cf.c_include, h.bh_ninclude * sizeof(*t));
+		cf.c_include = t + nlist;
+		cf.c_ninclude = (int)h.bh_ninclude;
+		/* t has room for nlist + ninclude + 1: grow it for expose. */
+		grown = reallocarray(t, nlist + h.bh_ninclude +
+		    h.bh_nexpose + 1, sizeof(*t));
+		if (grown == NULL)
+			return (ENOMEM);
+		t = grown;
+		cf.c_caller = t;
+		cf.c_host = cf.c_caller + h.bh_ncaller;
+		cf.c_flag = cf.c_host + h.bh_nhost;
+		cf.c_unix = cf.c_flag + h.bh_nflag;
+		cf.c_expose = cf.c_unix + h.bh_nunix;
+		cf.c_include = t + nlist;
+		memcpy(cf.c_include + h.bh_ninclude, cf.c_expose,
+		    h.bh_nexpose * sizeof(*t));
+		cf.c_ninclude += (int)h.bh_nexpose;
 	}
 	return (0);
 }
@@ -232,18 +267,6 @@ cf_forget(void *arg __unused, dev_t dev)
 
 	if (cf.c_o != NULL)
 		(void)dq_overlay_mirror_forget(cf.c_o, dev);
-}
-
-/* The actor callback: one call at a time on the socket. */
-static int
-cf_act(void *arg __unused, const struct dq_overlay_mut *m)
-{
-	int error;
-
-	pthread_mutex_lock(&cf.c_actmtx);
-	error = dq_overlay_actor_call(cf.c_actorsock, m);
-	pthread_mutex_unlock(&cf.c_actmtx);
-	return (error);
 }
 
 /*
@@ -461,90 +484,35 @@ cf_child_fds(const int *from, int n)
 }
 
 /*
- * The actor (5.2.3): steps 1-4a, the actor jail instead of the session
- * jail, steps 7-9 (no session, no terminal), tracing disabled, then only
- * its socket (3) and its own descriptor of upper (4), opened in the jail.
- */
-static void __dead2
-cf_actor_main(int sock)
-{
-	struct cf_step_error e;
-	int fds[2], v;
-
-	setproctitle("session %s: actor", cf.c_sid);
-	fds[0] = sock;
-	fds[1] = cf.c_ajd;
-	if (cf_child_fds(fds, 2) != 0)
-		_exit(CONFINE_EXIT_FAILURE);
-	/* The actor is attributed to the caller itself (it is never attached). */
-	if (cf_cred_pre(cf.c_cred, true, &e) != 0) {
-		syslog(LOG_ERR, "session %s: actor step %d: %s: %s", cf.c_sid,
-		    e.se_step, e.se_what, strerror(e.se_errno));
-		_exit(CONFINE_EXIT_FAILURE);
-	}
-	if (jail_attach_jd(4) != 0) {
-		syslog(LOG_ERR, "session %s: actor jail_attach_jd: %m",
-		    cf.c_sid);
-		_exit(CONFINE_EXIT_FAILURE);
-	}
-	(void)close(4);
-	if (open(CF_R_UPPER, O_RDONLY | O_DIRECTORY | O_NOFOLLOW |
-	    O_CLOEXEC) != 4) {
-		syslog(LOG_ERR, "session %s: actor upper: %m", cf.c_sid);
-		_exit(CONFINE_EXIT_FAILURE);
-	}
-	if (cf_cred_post(cf.c_cred, false, -1, NULL, NULL, &e) != 0) {
-		syslog(LOG_ERR, "session %s: actor step %d: %s: %s", cf.c_sid,
-		    e.se_step, e.se_what, strerror(e.se_errno));
-		_exit(CONFINE_EXIT_FAILURE);
-	}
-	v = PROC_TRACE_CTL_DISABLE;
-	if (procctl(P_PID, 0, PROC_TRACE_CTL, &v) != 0)
-		_exit(CONFINE_EXIT_FAILURE);
-	_exit(dq_overlay_actor_serve(3, 4) == 0 ? 0 : 1);
-}
-
-static int
-cf_actor_start(void)
-{
-	int sv[2];
-	pid_t pid;
-
-	if (socketpair(PF_LOCAL, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0)
-		return (errno);
-	cf_assert_single_threaded(getpid());
-	pid = pdfork(&cf.c_actorpd, PD_CLOEXEC);
-	cf.c_actorpid = pid;
-	if (pid < 0) {
-		(void)close(sv[0]);
-		(void)close(sv[1]);
-		return (errno);
-	}
-	if (pid == 0) {
-		(void)close(sv[0]);
-		cf_actor_main(sv[1]);
-	}
-	(void)close(sv[1]);
-	cf.c_actorsock = sv[0];
-	return (0);
-}
-
-/*
  * The signaller (M5): it enters the session jail as root and sends each
  * {signo, pgid} it reads with killpg(2).  A process group outside the jail
  * is not visible from inside it (ESRCH), so a group id the host reused can
  * never be signalled.  Descriptors: 3 its socket, 4 the session jail.
+ * Hardened as the actor is (CF2a review 2, L1): the caller's audit state
+ * and attribution, no discovery route (5.2.3 steps 1-4a, as host root),
+ * and tracing disabled, so a root session's installer, which is jail root
+ * beside it, can neither trace it nor reach a service through it.
  */
 static void __dead2
 cf_signaller_main(int sock)
 {
+	struct cf_step_error e;
 	int32_t m[2];
-	int fds[2];
+	int fds[2], v;
 
 	setproctitle("session %s: signaller", cf.c_sid);
 	fds[0] = sock;
 	fds[1] = cf.c_jd;
-	if (cf_child_fds(fds, 2) != 0 || jail_attach_jd(4) != 0)
+	if (cf_child_fds(fds, 2) != 0)
+		_exit(CONFINE_EXIT_FAILURE);
+	if (cf_cred_pre(cf.c_cred, true, &e) != 0) {
+		syslog(LOG_ERR, "session %s: signaller step %d: %s: %s",
+		    cf.c_sid, e.se_step, e.se_what, strerror(e.se_errno));
+		_exit(CONFINE_EXIT_FAILURE);
+	}
+	v = PROC_TRACE_CTL_DISABLE;
+	if (procctl(P_PID, 0, PROC_TRACE_CTL, &v) != 0 ||
+	    jail_attach_jd(4) != 0)
 		_exit(CONFINE_EXIT_FAILURE);
 	(void)close(4);
 	while (recv(3, m, sizeof(m), 0) == (ssize_t)sizeof(m))
@@ -725,6 +693,7 @@ cf_teardown(void)
 		(void)close(cf.c_jd);
 	cf.c_jd = -1;
 	cf_workers_stop();
+	cf_glue_set_overlay(NULL);
 	/* The signaller was in the jail: it is gone with it. */
 	if (cf.c_sigsock >= 0)
 		(void)close(cf.c_sigsock);
@@ -738,9 +707,7 @@ cf_teardown(void)
 		(void)close(cf.c_q);	/* step 1: lookups fail closed */
 	cf.c_q = -1;
 	/* Step 3: the actor ends when its socket closes. */
-	if (cf.c_actorsock >= 0)
-		(void)close(cf.c_actorsock);
-	cf.c_actorsock = -1;
+	cf_actor_stop();
 	if (cf.c_actorpd >= 0) {
 		kq = kqueue();
 		EV_SET(&kev, cf.c_actorpd, EVFILT_PROCDESC, EV_ADD, NOTE_EXIT,
@@ -796,6 +763,12 @@ cf_teardown(void)
 		cf_mirrors_teardown(cf.c_ms);
 	if (cf.c_R[0] != '\0')
 		(void)cf_unmount_under(cf.c_R);
+	/*
+	 * Step 9, after the hsock mounts went with step 5's unmounts: the
+	 * allowed sockets' link directories the header records (5.5.2).
+	 */
+	if (cf.c_sdirfd >= 0)
+		(void)cf_sockdirs_remove(cf.c_sdirfd, cf.c_sid);
 }
 
 static void
@@ -807,6 +780,9 @@ cf_ctl_end(uint32_t how, int status, const char *fmt, ...)
 	memset(&ce, 0, sizeof(ce));
 	ce.ce_how = how;
 	ce.ce_status = status;
+	void *hb;
+	size_t hl;
+
 	if (fmt != NULL) {
 		va_start(ap, fmt);
 		vsnprintf(ce.ce_reason, sizeof(ce.ce_reason), fmt, ap);
@@ -815,6 +791,11 @@ cf_ctl_end(uint32_t how, int status, const char *fmt, ...)
 	if (how == CONFINE_ENDED_FAILED)
 		syslog(LOG_NOTICE, "session %s: %s", cf.c_sid, ce.ce_reason);
 	cf_teardown();
+	/* The hidden names the session looked up, for the hint (D6). */
+	if (cf_glue_hidden(&hb, &hl) == 0) {
+		(void)cf_ctl_send(cf.c_ctl, CF_CTL_HIDDEN, hb, hl, -1);
+		free(hb);
+	}
 	if (cf.c_sdirfd >= 0)
 		(void)cf_header_write(cf.c_sdirfd, cf.c_sid, cf.c_cred->cc_uid,
 		    how == CONFINE_ENDED_EXITED ? "ended" : how ==
@@ -957,6 +938,63 @@ cf_queue_open(void)
 }
 
 /*
+ * The policy (5.3.7) and the allowed host sockets (5.5.2), before any
+ * child forks and any thread starts: the classes from the request's
+ * configuration and --expose (recorded in the header), each allowed
+ * socket linked into its file system's link directory and that directory
+ * mounted at R/.confine/hsock/<rand>.  A socket that cannot be allowed is
+ * reported on the caller's stderr and the session goes on.
+ */
+static char cf_policy_err[512];
+
+static int
+cf_policy_make(void)
+{
+	struct cf_glue_conf gc;
+	int skel, error, i;
+
+	memset(&gc, 0, sizeof(gc));
+	gc.gc_cred = cf.c_cred;
+	gc.gc_sid = cf.c_sid;
+	gc.gc_R = cf.c_R;
+	gc.gc_lowerfd = cf.c_lowerfd;
+	gc.gc_ms = cf.c_ms;
+	gc.gc_caller = cf.c_caller;
+	gc.gc_ncaller = cf.c_ncaller;
+	gc.gc_host = cf.c_host;
+	gc.gc_nhost = cf.c_nhost;
+	gc.gc_flag = cf.c_flag;
+	gc.gc_nflag = cf.c_nflag;
+	gc.gc_expose = cf.c_expose;
+	gc.gc_nexpose = cf.c_nexpose;
+	if ((error = cf_glue_init(&gc, cf_policy_err,
+	    sizeof(cf_policy_err))) != 0)
+		return (error);
+	for (i = 0; i < cf.c_nexpose; i++)
+		if ((error = cf_header_append(cf.c_sdirfd, "expose",
+		    ucl_object_fromstring(cf.c_expose[i]))) != 0) {
+			snprintf(cf_policy_err, sizeof(cf_policy_err),
+			    "the header's expose list: %s", strerror(error));
+			return (error);
+		}
+	skel = openat(cf.c_sdirfd, CF_S_SKEL "/hsock", O_SEARCH |
+	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (skel < 0) {
+		error = errno;
+		snprintf(cf_policy_err, sizeof(cf_policy_err),
+		    "the hsock mount points: %s", strerror(error));
+		return (error);
+	}
+	error = cf_hsock_setup(cf.c_sdirfd, skel, cf.c_unix, cf.c_nunix,
+	    cf.c_stdio[2]);
+	(void)close(skel);
+	if (error != 0)
+		snprintf(cf_policy_err, sizeof(cf_policy_err),
+		    "the allowed sockets: %s", strerror(error));
+	return (error);
+}
+
+/*
  * The overlay: it starts the index appender and the copy threads, so every
  * child of the controller is forked before it (M13, 5.2.3; review 1, H2).
  */
@@ -976,8 +1014,9 @@ cf_overlay_make(void)
 	cf.c_o = dq_overlay_create(cf.c_q, &l, 0);
 	if (cf.c_o == NULL)
 		return (errno);
-	if (dq_overlay_set_actor(cf.c_o, cf_act, NULL) != 0 ||
-	    dq_overlay_set_policy(cf.c_o, cf_policy, NULL) != 0 ||
+	cf_glue_set_overlay(cf.c_o);
+	if (dq_overlay_set_actor(cf.c_o, cf_actor_call, NULL) != 0 ||
+	    dq_overlay_set_policy(cf.c_o, cf_glue_policy, NULL) != 0 ||
 	    dq_overlay_set_mirror(cf.c_o, cf_mirror_ensure, cf.c_ms) != 0 ||
 	    (cf.c_interps != NULL && dq_overlay_set_interpreters(cf.c_o,
 	    (const char *const *)cf.c_interps) != 0))
@@ -1091,14 +1130,15 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 	(void)close(fds[CF_SFD_CALLER]);
 	cf.c_stagefd = cf.c_sdirfd = cf.c_jd = cf.c_ajd = cf.c_q = -1;
 	cf.c_lowerfd = cf.c_upperfd = cf.c_metafd = cf.c_devfd = -1;
-	cf.c_rootfd = cf.c_cwdfd = cf.c_actorsock = cf.c_actorpd = -1;
+	cf.c_rootfd = cf.c_cwdfd = cf.c_actorpd = -1;
 	cf.c_instpd = cf.c_sigsock = cf.c_sigpd = -1;
 	cf.c_mntsock = cf.c_mntpd = -1;
 	cf.c_actorpid = cf.c_sigpid = cf.c_mntpid = -1;
 	cf.c_pty.cp_master = cf.c_pty.cp_slave = -1;
-	pthread_mutex_init(&cf.c_actmtx, NULL);
 	(void)cf_sid_text(req->sr_sid, cf.c_sid, sizeof(cf.c_sid));
 	setproctitle("session %s", cf.c_sid);
+	/* The main thread is told apart from the workers (tests: kqueue). */
+	pthread_set_name_np(pthread_self(), "cf-main");
 	(void)signal(SIGPIPE, SIG_IGN);
 
 	error = cf_ctl_recv(cf.c_ctl, &type, &buf, &len, NULL);
@@ -1159,12 +1199,20 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 	if ((error = cf_queue_open()) != 0)
 		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
 		    "the queue: %s", strerror(error));
+	if ((error = cf_policy_make()) != 0)
+		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
+		    "%s", cf_policy_err);
+	/* The sockets' directories are watched from here on (TB6). */
+	if ((error = cf_hsock_watch(kq)) != 0)
+		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
+		    "the allowed sockets' watch: %s", strerror(error));
 
 	/*
 	 * The children, while the controller is single-threaded (5.2.3, M13;
 	 * each fork asserts it): the actor, the signaller, the installer.
 	 */
-	if ((error = cf_actor_start()) != 0)
+	if ((error = cf_actor_start(cf.c_sid, cf.c_cred, cf.c_ajd,
+	    &cf.c_actorpd, &cf.c_actorpid)) != 0)
 		cf_ctl_end(CONFINE_ENDED_FAILED, CONFINE_EXIT_FAILURE,
 		    "the actor: %s", strerror(error));
 	if ((error = cf_signaller_start()) != 0)
@@ -1296,6 +1344,8 @@ cf_session_main(const struct cf_spawn_req *req, int *fds)
 				break;
 		} else if (got.filter == EVFILT_JAIL) {
 			(void)cf_mirrors_jails_refresh(cf.c_ms);
+		} else if (got.filter == EVFILT_VNODE) {
+			cf_hsock_event(&got);
 		} else if (got.filter == EVFILT_PROCDESC) {
 			/* 5.12: the actor died: the session ends. */
 			(void)close(cf.c_actorpd);
