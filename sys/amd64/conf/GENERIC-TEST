@@ -25,6 +25,10 @@ include GENERIC
 
 ident		GENERIC-TEST
 
+# Test kernels only: lagg(4) for the network-stack pins (tests/sys/net/
+# netstack NS0-7, and the Linux unit-allocator regression case).
+device		lagg
+
 options 	DQ_TEST_OPEN		# dq(4) test access: never published
 options 	MAC_CAPABILITY_TEST_PERMISSIVE	# test issuers: never published
 options 	DQ_FAULT_INJECTION	# dq(4) fault knobs: never published
