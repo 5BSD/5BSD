@@ -33,10 +33,15 @@ ATF_TESTS_SH+=	ns0_bridge_test
 # Its cases share fixed jail names; run them one at a time.
 TEST_METADATA.ns0_bridge_test+=	is_exclusive="true"
 
+# The Linux per-VNET unit allocator outlives the vnet's lagg (needs
+# linux_common and lagg: GENERIC-TEST with linux64.ko preloaded).
+ATF_TESTS_C+=	linux_eth_unit_test
+
 # Writes and watches raw frames for ns0_bridge_test.
 PROGS+=		ns0_frame
 MAN.ns0_frame=
 
 LIBADD.ns0_pins_test+=	jail
+LIBADD.linux_eth_unit_test+=	jail
 
 .include <bsd.test.mk>

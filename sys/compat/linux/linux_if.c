@@ -129,7 +129,16 @@ linux_ifnet_vnet_uninit(void *arg __unused)
 	clear_unrhdr(V_linux_eth_unr);
 	delete_unrhdr(V_linux_eth_unr);
 }
-VNET_SYSUNINIT(linux_ifnet_vnet_uninit, SI_SUB_INIT_IF, SI_ORDER_ANY,
+/*
+ * vnet_destroy() runs destructors from the highest (subsystem, order) to
+ * the lowest, and equal ones in reverse registration order.  At
+ * SI_ORDER_ANY, linux_common.ko registered after a compiled-in (or earlier
+ * loaded) lagg, edsc or ng_eiface would delete the allocator before their
+ * destructors at SI_SUB_INIT_IF/SI_ORDER_ANY destroy their Ethernet
+ * interfaces, and linux_ifnet_departure() would free into it.
+ * SI_ORDER_FIRST runs this after all of them.
+ */
+VNET_SYSUNINIT(linux_ifnet_vnet_uninit, SI_SUB_INIT_IF, SI_ORDER_FIRST,
     linux_ifnet_vnet_uninit, NULL);
 
 /*
