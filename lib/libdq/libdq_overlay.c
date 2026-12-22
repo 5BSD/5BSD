@@ -2083,6 +2083,13 @@ ovl_create(struct ovl_ctx *c, const char *vpath, const char *target)
 	error = ovl_copyup_parents(o, vpath);
 	if (error != 0)
 		return (ovl_copyup_errno(c, error));
+	/*
+	 * An observation point (tests): the mutation is past the fill check
+	 * at the event's start and about to wait for its locks.  Gated as
+	 * every crash point is (ovl_crashpoint: nothing without a hook), so
+	 * it costs one pointer test and changes nothing.
+	 */
+	ovl_crashpoint(o, DQ_OVERLAY_CP_MUT_LOCKWAIT);
 	pthread_rwlock_rdlock(&o->o_renamelock);
 	dl = ovl_dirlock_take(o, pv);
 	error = dl == NULL ? ENOMEM : ovl_node_get(o, vpath, &n);
@@ -2154,6 +2161,13 @@ ovl_remove(struct ovl_ctx *c, const char *vpath)
 	memset(&n, 0, sizeof(n));
 	dir = ovl_node_get(o, vpath, &n) == 0 && n.n_exists &&
 	    ovl_node_type(&n) == S_IFDIR;
+	/*
+	 * An observation point (tests): the mutation is past the fill check
+	 * at the event's start and about to wait for its locks.  Gated as
+	 * every crash point is (ovl_crashpoint: nothing without a hook), so
+	 * it costs one pointer test and changes nothing.
+	 */
+	ovl_crashpoint(o, DQ_OVERLAY_CP_MUT_LOCKWAIT);
 	pthread_rwlock_rdlock(&o->o_renamelock);
 	error = ovl_dirlocks_take(o, &ls, pv, dir ? vpath : NULL, NULL);
 	memset(&n, 0, sizeof(n));
@@ -2349,6 +2363,13 @@ ovl_rename_lower(struct ovl_ctx *c, const char *src, const char *dst,
 		return (ovl_copyup_errno(c, error));
 	if ((f = calloc(1, sizeof(*f))) == NULL)
 		return (ovl_errno(c, ENOMEM));
+	/*
+	 * An observation point (tests): the mutation is past the fill check
+	 * at the event's start and about to wait for its locks.  Gated as
+	 * every crash point is (ovl_crashpoint: nothing without a hook), so
+	 * it costs one pointer test and changes nothing.
+	 */
+	ovl_crashpoint(o, DQ_OVERLAY_CP_MUT_LOCKWAIT);
 	pthread_rwlock_rdlock(&o->o_renamelock);
 	error = ovl_dirlocks_take(o, &ls, spv, dpv, NULL);
 	memset(&ps, 0, sizeof(ps));
@@ -2755,6 +2776,13 @@ ovl_rename(struct ovl_ctx *c, const char *src, const char *dst)
 		return (ovl_copyup_errno(c, error));
 
 	excl = sdir;	/* a directory's names all move */
+	/*
+	 * An observation point (tests): the mutation is past the fill check
+	 * at the event's start and about to wait for its locks.  Gated as
+	 * every crash point is (ovl_crashpoint: nothing without a hook), so
+	 * it costs one pointer test and changes nothing.
+	 */
+	ovl_crashpoint(o, DQ_OVERLAY_CP_MUT_LOCKWAIT);
 	if (excl)
 		pthread_rwlock_wrlock(&o->o_renamelock);
 	else

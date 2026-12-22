@@ -108,6 +108,8 @@ struct fx {
 	int		 pausepoint;
 	int		 pausefd;
 	int		 pwant;
+	int		 pcountpoint;	/* count this crash point's passes
+					   instead of reads (0: reads) */
 	int		 pevents;
 	atomic_bool	 paused;
 	pthread_mutex_t	 pmtx;
@@ -378,6 +380,13 @@ fx_crash(void *arg, int point)
 
 	if (point == DQ_OVERLAY_CP_COPY_JOB)
 		atomic_fetch_add(&f->copyjobs, 1);
+	if (point != 0 && point == f->pcountpoint &&
+	    atomic_load(&f->paused)) {
+		pthread_mutex_lock(&f->pmtx);
+		f->pevents++;
+		pthread_cond_signal(&f->pcv);
+		pthread_mutex_unlock(&f->pmtx);
+	}
 	if (point != 0 && point == f->pausepoint) {
 		f->pausepoint = 0;
 		pthread_mutex_lock(&f->pmtx);
@@ -429,7 +438,7 @@ fx_worker(void *arg)
 			break;
 		if (dq_read_events(f->q, buf, len, &n) != 0)
 			continue;	/* EAGAIN: another worker took it */
-		if (atomic_load(&f->paused)) {
+		if (atomic_load(&f->paused) && f->pcountpoint == 0) {
 			pthread_mutex_lock(&f->pmtx);
 			for (e = dq_event_first(buf, (size_t)n); e != NULL;
 			    e = dq_event_next(buf, (size_t)n, e))
@@ -4424,7 +4433,10 @@ CASE_BEGIN(fill_base_replayed, "review 1 M1: a renamed lower file's base "
  * DQ_OVERLAY_CP_MUT_INTENT, before the fill job is registered (the rename
  * holding its directory locks): the racing unlink and rename pass the
  * fill check at their start (no job yet) and wait on the locks; only the
- * re-check under the locks (ovl_rfill_held) holds them.
+ * re-check under the locks (ovl_rfill_held) holds them.  The pause ends
+ * after both have passed DQ_OVERLAY_CP_MUT_LOCKWAIT, so both are past the
+ * fill check and waiting on the rename's locks before the job exists
+ * (counting reads let the rename register first: evidence R11b).
  */
 static void
 c_fill_race_early(struct fx *f, struct cres *r)
@@ -4468,6 +4480,7 @@ CASE_BEGIN(fill_holds_racing_events_early, "review 1 round 2 L4: an "
 	pthread_mutex_init(&f.pmtx, NULL);
 	pthread_cond_init(&f.pcv, NULL);
 	f.pausepoint = DQ_OVERLAY_CP_MUT_INTENT;
+	f.pcountpoint = DQ_OVERLAY_CP_MUT_LOCKWAIT;
 	f.pwant = 2;
 	fx_ctl(&f, 0, 0, 0);
 	ATF_REQUIRE_MSG(f.nwork >= 4, "needs 4 workers: %d", f.nwork);

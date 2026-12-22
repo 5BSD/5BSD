@@ -943,6 +943,8 @@ struct dq_overlay_change {
  * with its number, where the index and upper are as a crash there would
  * leave them.  DQ_OVERLAY_CP_COPY_JOB is an observation point only: a copy
  * thread starts a job (one per node however many requests wait on it).
+ * So is DQ_OVERLAY_CP_MUT_LOCKWAIT: a mutation about to wait for its
+ * directory locks.  With no hook set, a point costs one pointer test.
  */
 #define	DQ_OVERLAY_CP_COPY_RENAMED	1	/* copy in place: no times,
 						   flags or commit yet */
@@ -971,6 +973,11 @@ struct dq_overlay_change {
 						   placed */
 #define	DQ_OVERLAY_CP_FILL_PLACED	12	/* the fill copy over the
 						   placeholder; no commit */
+#define	DQ_OVERLAY_CP_MUT_LOCKWAIT	13	/* observation only: a mutation
+						   (create, remove, rename) is
+						   past the fill check and about
+						   to wait for its directory
+						   locks */
 
 struct dq_overlay *dq_overlay_create(int q, const struct dq_overlay_layout *l,
 	    uint32_t flags);
