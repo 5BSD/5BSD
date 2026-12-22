@@ -4581,6 +4581,52 @@ ATF_TC_BODY(terminate_truncates_shm, tc)
 	close(shm_fd);
 }
 
+/*
+ * A read-only enlisted SHM member keeps its size: termination truncates
+ * only as ftruncate(2) through the enlisting descriptor would (FWRITE).
+ */
+ATF_TC(terminate_keeps_readonly_shm);
+ATF_TC_HEAD(terminate_keeps_readonly_shm, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "Terminating a coalition does not truncate a SHM member enlisted "
+	    "through a read-only descriptor");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_capability mac_capability_coalition");
+}
+ATF_TC_BODY(terminate_keeps_readonly_shm, tc)
+{
+	char path[64];
+	int cfd, rw_fd, ro_fd;
+	int32_t status;
+	struct stat sb;
+
+	cfd = mac_capability_connect("coalition");
+	ATF_REQUIRE(cfd >= 0);
+
+	snprintf(path, sizeof(path), "/coalition_ro_shm_%d", (int)getpid());
+	rw_fd = shm_open(path, O_RDWR | O_CREAT | O_EXCL, 0600);
+	ATF_REQUIRE_MSG(rw_fd >= 0, "shm_open %s: %s", path, strerror(errno));
+	ro_fd = shm_open(path, O_RDONLY, 0);
+	(void)shm_unlink(path);
+	ATF_REQUIRE_MSG(ro_fd >= 0, "shm_open %s O_RDONLY: %s", path,
+	    strerror(errno));
+	ATF_REQUIRE(ftruncate(rw_fd, 4096) == 0);
+
+	ATF_REQUIRE(coalition_enlist(cfd, ro_fd, &status) == 0);
+	ATF_CHECK_EQ(status, 0);
+
+	ATF_REQUIRE(coalition_op(cfd, COALITION_OP_TERMINATE, &status) == 0);
+	ATF_CHECK_EQ(status, 0);
+
+	ATF_REQUIRE(fstat(rw_fd, &sb) == 0);
+	ATF_CHECK_MSG(sb.st_size == 4096,
+	    "read-only enlisted SHM truncated to %jd", (intmax_t)sb.st_size);
+
+	close(cfd);
+	close(ro_fd);
+	close(rw_fd);
+}
+
 ATF_TC(terminate_reports_sealed_shm_failure);
 ATF_TC_HEAD(terminate_reports_sealed_shm_failure, tc)
 {
@@ -6073,6 +6119,7 @@ ATF_TP_ADD_TCS(tp)
 
 		/* SHM */
 		ATF_TP_ADD_TC(tp, terminate_truncates_shm);
+		ATF_TP_ADD_TC(tp, terminate_keeps_readonly_shm);
 		ATF_TP_ADD_TC(tp, terminate_reports_sealed_shm_failure);
 		ATF_TP_ADD_TC(tp, nested_process_termination_with_open_handles);
 		ATF_TP_ADD_TC(tp, enlist_shm_requires_ftruncate_right);

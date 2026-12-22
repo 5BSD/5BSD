@@ -2087,10 +2087,18 @@ coalition_terminate_members_locked(struct coalition *co, struct thread *td,
 			continue;
 		}
 
-		/* SHM — truncate to zero */
+		/*
+		 * SHM: truncate to zero, as ftruncate(2) on the enlisting
+		 * descriptor would, so only if that descriptor was opened
+		 * for writing.  shm_truncate() leaves the FWRITE test to its
+		 * callers (kern_ftruncate()); a read-only member is left as
+		 * it is.
+		 */
 		if (cm->cm_dtype == DTYPE_SHM && cm->cm_fp != NULL) {
-			coalition_record_error_locked(co,
-			    fo_truncate(cm->cm_fp, 0, td->td_ucred, td));
+			if ((cm->cm_fp->f_flag & FWRITE) != 0)
+				coalition_record_error_locked(co,
+				    fo_truncate(cm->cm_fp, 0, td->td_ucred,
+				    td));
 			continue;
 		}
 	}

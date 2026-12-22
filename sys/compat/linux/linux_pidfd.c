@@ -252,9 +252,10 @@ linux_pidfd_proc_exit(void *arg __unused, struct proc *p)
 		}
 	}
 	mtx_unlock(&linux_pidfd_list_mtx);
-	if (found)
+	if (found) {
 		LIN_SDT_PROBE1(pidfd, linux_pidfd_proc_exit, exit, pid);
 		linux_pidfd_queue_exit(p, pid, &start);
+	}
 }
 
 /*

@@ -26,6 +26,7 @@
 #include <sys/proc.h>
 #include <sys/refcount.h>
 #include <sys/sbuf.h>
+#include <sys/sleepqueue.h>
 #include <sys/sx.h>
 #include <sys/sysctl.h>
 #include <sys/taskqueue.h>
@@ -336,13 +337,47 @@ mac_capability_instance_init(struct mac_capability_service *svc, uint64_t badge)
 }
 
 /*
- * Free an instance that was never linked into the service list.
- * Used on error paths before the instance is visible.
+ * Wait until no releaser is still inside mac_capability_instance_rele()
+ * for s: such a releaser has dropped its reference but still reads s.  No
+ * new one can start, since no reference is left.  Each leaves with one
+ * atomic decrement of ci_releasing, and the last to leave after
+ * MAC_CAPABILITY_REL_DRAIN is set wakes us; the count is checked again
+ * with the sleep queue locked, which that wakeup() takes.
+ */
+static void
+mac_capability_instance_drain_releasers(struct mac_capability_instance *s)
+{
+	u_int *rp;
+
+	rp = __DEVOLATILE(u_int *, &s->ci_releasing);
+	if (atomic_load_acq_int(rp) == 0)
+		return;
+	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, NULL,
+	    "mac_capability_instance_drain_releasers");
+	DROP_GIANT();
+	atomic_add_int(rp, MAC_CAPABILITY_REL_DRAIN);
+	for (;;) {
+		sleepq_lock(rp);
+		if ((atomic_load_acq_int(rp) & ~MAC_CAPABILITY_REL_DRAIN) == 0) {
+			sleepq_release(rp);
+			break;
+		}
+		sleepq_add(rp, NULL, "capirel", SLEEPQ_SLEEP, 0);
+		sleepq_wait(rp, 0);
+	}
+	PICKUP_GIANT();
+}
+
+/*
+ * Free an instance: on error paths before the instance is visible, and from
+ * the last close once its reference count is zero.
  */
 void
 mac_capability_instance_free(struct mac_capability_instance *s)
 {
 	struct mac_capability_service *svc = s->ci_service;
+
+	mac_capability_instance_drain_releasers(s);
 
 	mac_capability_callback_state_rele(s->ci_callback_state);
 	cap_authority_binding_release(&s->ci_binding);
