@@ -783,6 +783,7 @@ the window in which a
 attach of the parent can race the fork.
 Writing \-1 sleeps until a fork is stopped, 0 lets it go on or disarms.
 It reads 0 (off), 1 (armed) or 2 (stopped).
+A signal sent to the stopped process waits until it is let go.
 The exit of the process that armed it disarms it.
 .El
 .Pp

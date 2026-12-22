@@ -2005,6 +2005,12 @@ sys_auth_self(struct thread *td, struct auth_self_args *uap)
  * and an image the grant pins (cap_authority_exec()).  NULL when p has
  * none, lacks P2_NO_NEW_PRIVS, or when the grant or its issuer was revoked
  * or p changed prison since.  PROC_LOCK(p) held.
+ *
+ * The places that clear p_cap_authority_libdirs (a prison change,
+ * auth_install(2), auth_clear(2), an exec of an unpinned image or one that
+ * installs a grant) are backed by the live checks here: a revoked grant or
+ * issuer, another prison or a missing P2_NO_NEW_PRIVS answers NULL
+ * whatever the flag says.
  */
 static struct cap_authority *
 cap_authority_libdirs_hold_locked(struct proc *p)
