@@ -103,7 +103,9 @@ struct fx {
 	 * there, tells the program on its descriptor 7 (pausefd, the host
 	 * side of that pipe), and goes on once its workers have read pwant
 	 * more events, counted as they are read (before they are served, so
-	 * an event that blocks still counts).
+	 * an event that blocks still counts), or, with pcountpoint set, pwant
+	 * passes of that crash point (each record read meanwhile is served
+	 * on its own thread: fx_serve_apart).
 	 */
 	int		 pausepoint;
 	int		 pausefd;
@@ -407,6 +409,74 @@ fx_crash(void *arg, int point)
 	}
 }
 
+static void
+fx_serve(struct fx *f, const struct dq_event *e)
+{
+	size_t bodylen;
+
+	if (dq_serve_overlay(f->o, e, dq_event_body(e, &bodylen),
+	    bodylen) != 0 && errno != ESRCH)
+		fprintf(stderr, "worker: event op %u: %s\n", e->de_op,
+		    strerror(errno));
+}
+
+struct fx_one {
+	struct fx		*f;
+	const struct dq_event	*e;
+	pthread_t		 t;
+	bool			 started;
+};
+
+static void *
+fx_serve_thread(void *arg)
+{
+	struct fx_one *one = arg;
+
+	fx_serve(one->f, one->e);
+	return (NULL);
+}
+
+/*
+ * One read can return several records.  While a pause counts a crash
+ * point (pcountpoint), every record of the read is served on its own
+ * thread: served one after another, a record that waits on the paused
+ * mutation's locks would keep the next from reaching the point, and the
+ * pause would wait for it for ever (E3-ZT).  The records stay in buf until
+ * every thread is joined.
+ */
+static void
+fx_serve_apart(struct fx *f, const void *buf, size_t n)
+{
+	const struct dq_event *e;
+	struct fx_one *one;
+	size_t i, cnt;
+
+	cnt = 0;
+	for (e = dq_event_first(buf, n); e != NULL;
+	    e = dq_event_next(buf, n, e))
+		cnt++;
+	if ((one = calloc(cnt, sizeof(*one))) == NULL) {
+		for (e = dq_event_first(buf, n); e != NULL;
+		    e = dq_event_next(buf, n, e))
+			fx_serve(f, e);
+		return;
+	}
+	i = 0;
+	for (e = dq_event_first(buf, n); e != NULL;
+	    e = dq_event_next(buf, n, e), i++) {
+		one[i].f = f;
+		one[i].e = e;
+		one[i].started = pthread_create(&one[i].t, NULL,
+		    fx_serve_thread, &one[i]) == 0;
+		if (!one[i].started)
+			fx_serve(f, e);
+	}
+	for (i = 0; i < cnt; i++)
+		if (one[i].started)
+			pthread_join(one[i].t, NULL);
+	free(one);
+}
+
 /* The workers: kevent(2) on the queue, every record to the overlay. */
 static void *
 fx_worker(void *arg)
@@ -414,7 +484,7 @@ fx_worker(void *arg)
 	struct fx *f = arg;
 	struct kevent ev[2], got;
 	const struct dq_event *e;
-	size_t bodylen, len;
+	size_t len;
 	ssize_t n;
 	void *buf;
 	int kq, maxio;
@@ -446,12 +516,13 @@ fx_worker(void *arg)
 			pthread_cond_signal(&f->pcv);
 			pthread_mutex_unlock(&f->pmtx);
 		}
+		if (atomic_load(&f->paused) && f->pcountpoint != 0) {
+			fx_serve_apart(f, buf, (size_t)n);
+			continue;
+		}
 		for (e = dq_event_first(buf, (size_t)n); e != NULL;
 		    e = dq_event_next(buf, (size_t)n, e))
-			if (dq_serve_overlay(f->o, e, dq_event_body(e,
-			    &bodylen), bodylen) != 0 && errno != ESRCH)
-				fprintf(stderr, "worker: event op %u: %s\n",
-				    e->de_op, strerror(errno));
+			fx_serve(f, e);
 	}
 	close(kq);
 	free(buf);
