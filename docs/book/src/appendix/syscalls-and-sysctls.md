@@ -46,7 +46,6 @@ it implies `CAPENABLED`). Today one call carries it.
 | 1029 | `chan_recv(fd, msg, flags, deadline)` | CAPENABLED | chan_send(2) | Receives the head message with its kernel stamp; EMSGSIZE reports the sizes |
 | 1030 | `chan_call(fd, request, reply, flags, deadline)` | CAPENABLED | chan_call(2) | A request and its reply through a kernel call record; SA_RESTART resumes, never resends |
 | 1031 | `chan_ctl(fd, op, arg)` | CAPENABLED | chan_ctl(2) | `CHAN_CTL_INFO`, `CHAN_CTL_SHUTDOWN`, `CHAN_CTL_CANCEL` |
-| dynamic | `mac_capability_channel_create(int fds[2])` | CAPENABLED | none | A `SYSCALL_MODULE` in `sys/dev/mac_capability/mac_capability_channel.c`; returns a self-owned channel pair; `lib/libchannel/channel_syscall.c` finds the number with `modfind("sys/mac_capability_channel_create")` |
 
 Numbers 1000 to 1011 (twelve calls) belong to the capability core, 1012 to
 1014 to the audit token (audit_token_get(2), pdopentoken(2)), 1015 to
@@ -102,7 +101,6 @@ the end rather than listed one by one.
 | `kern.mac_capability.service_names` | string RD | | Newline-separated registered service names | same |
 | `kern.mac_capability.dead_service_names` | string RD | | Destroyed services still kept allocated by open instances | same |
 | `kern.mac_capability.service_details` | string RD | | Services with flags, limits and instance counts | same |
-| `kern.mac_capability.direct_delivery` | int RW, tunable | 1 | Forwarding services (the channel bearer) deliver straight to the peer queue when nothing earlier is queued; 0 forces the taskqueue path | `sys/dev/mac_capability/mac_capability_dev.c` |
 | `kern.mac_capability_capprotect.max_auth` | uint RDTUN | 4096 | Cap on outstanding capprotect authorizations (0 = unlimited) | `mac_capability_capprotect.c` |
 | `kern.mac_capability_capprotect.auth_count` | uint RD | | Current authorizations | same |
 | `kern.mac_capability_coalition.count` | uint RD | | Active coalitions | `mac_capability_coalition.c` |
