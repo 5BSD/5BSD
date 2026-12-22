@@ -178,6 +178,17 @@ CFLAGS.staging_recovery_test.c+= -I${SRCTOP}/tests/sys/zfshandle
 LIBADD.staging_recovery_test= ${BSDFILESYSTEM_LIBADD}
 NO_SHARED.staging_recovery_test= yes
 
+# Mapped-state G0 through grant() on a real ZFS pool: a new durable claim's
+# local properties, and a claim relaunched after SIGKILL of its holder
+# waiting for the teardown (the unmount hold of GENERIC-TEST and dtrace;
+# elsewhere that case skips DEFERRED_TEST_KERNEL_TIER).  ZFS-root tier.
+ATF_TESTS_C+= bsdfilesystem_teardown_wait_test
+SRCS.bsdfilesystem_teardown_wait_test= bsdfilesystem_teardown_wait_test.c layout.c nvwalk.c
+CFLAGS.bsdfilesystem_teardown_wait_test+= ${CFLAGS.quota_test} -I${SRCTOP}/tests/sys/zfshandle
+LDFLAGS.bsdfilesystem_teardown_wait_test+= -Wl,--gc-sections
+LIBADD.bsdfilesystem_teardown_wait_test= ${BSDFILESYSTEM_LIBADD}
+NO_SHARED.bsdfilesystem_teardown_wait_test= yes
+
 ATF_TESTS_C+= abort_test
 SRCS.abort_test= abort_test.c layout.c nvwalk.c
 CFLAGS.abort_test+= ${CFLAGS.quota_test} -I${SRCTOP}/tests/sys/zfshandle

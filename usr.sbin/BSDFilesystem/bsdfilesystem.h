@@ -64,6 +64,8 @@ int	bsdfilesystem_layout_provision(struct bsdfilesystem_state *st);
 /* Borrows a dataset handle matching cfg.base; no raw device or pool access. */
 int	bsdfilesystem_layout_provision_fd(struct bsdfilesystem_state *st, int base_fd);
 int	bsdfilesystem_ensure_path(int root_fd, const char *relpath, uint64_t rights);
+int	bsdfilesystem_ensure_path_created(int root_fd, const char *relpath,
+	    uint64_t rights, bool *createdp);
 /* Live mounted claims one connection may hold at once (persistent + cache +
  * shared stores of a busy unit fit comfortably). */
 #define	BSDFILESYSTEM_CONN_MAX_CLAIMS	32
@@ -83,9 +85,23 @@ int	bsdfilesystem_count_snapshots(int fd);
  * under it.
  */
 #define	BSDFILESYSTEM_MAX_SNAPSHOTS	256
-/* A mount racing the previous holder's teardown is retried this often. */
-#define	BSDFILESYSTEM_MOUNT_BUSY_RETRIES	20
-#define	BSDFILESYSTEM_MOUNT_BUSY_WAIT_US	100000
+/*
+ * Values for the local properties of a durable claim (request.c,
+ * claim_ensure_local_properties()), from OpenZFS's sys/fs/zfs.h: the index
+ * values ZFS_SYNC_STANDARD and ZFS_CACHE_ALL, which the TrustedZFS property
+ * verb takes as numbers (as layout.c does for the ephemeral root's sync), and
+ * ZPROP_SRC_LOCAL and ZPROP_SRC_INHERITED, the sources tzfs_get_one_prop()
+ * reports for a value set on the dataset itself and for one taken from an
+ * ancestor.  They are copies (sys/fs/zfs.h needs libspl's headers, which a
+ * base program does not build with); bsdfilesystem_teardown_wait_test
+ * claim_local_properties checks them against a real ZFS: the values read
+ * back as standard and all, and a claim's inherited values are replaced
+ * while a local one is kept.
+ */
+#define	BSDFILESYSTEM_ZFS_SYNC_STANDARD	0
+#define	BSDFILESYSTEM_ZFS_CACHE_ALL	2
+#define	BSDFILESYSTEM_ZPROP_SRC_LOCAL	0x8
+#define	BSDFILESYSTEM_ZPROP_SRC_INHERITED 0x10
 int	bsdfilesystem_limit_readonly_dir(int dfd);
 int	bsdfilesystem_destroy_tree(int parent_fd, const char *relname);
 int	bsdfilesystem_destroy_snapshots(int target);

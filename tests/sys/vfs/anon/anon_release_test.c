@@ -14,7 +14,11 @@
  * release's wait ("anonrel") or returns.  R1-6 and R1-7 hold a TrustedZFS
  * verb's deferred anchor drop instead (the anchor drop hold of the same
  * option, keyed to the pid of the child expected to drop, so the case's own
- * exit can never park on it).  Without the holds the cases skip
+ * exit can never park on it).  The G0 cases (mapped-state-library.md 7.6,
+ * 15.3) hold a ZFS dataset's last-anchor teardown, after a SIGKILL of the
+ * claim holder, at the release's unmount or at the late anchor drop hold
+ * (after the count reached zero), and watch a ZFD_MOUNT_F_WAIT claim sleep
+ * ("zfdmtw").  Without the holds the cases skip
  * with DEFERRED_TEST_KERNEL_TIER.  Every wait is on an event: the hold's
  * own wait sysctl, a pipe, a child's exit, or the observer's output.
  */
@@ -989,6 +993,539 @@ ATF_TC_BODY(r1_zfs_join_before_deferred_drop, tc)
 	ATF_REQUIRE(close(zfd) == 0);
 }
 
+
+/*
+ * Mapped-state slice G0 (mapped-state-library.md 7.6, 15.3): ZFD_MOUNT_F_WAIT
+ * (tzfs_mount_wait()) waits for the dataset's last-anchor teardown instead of
+ * failing EBUSY, and nothing else.  The teardown is held with the unmount hold
+ * (the release's own MNT_BYCAP unmount, after the release marked the entry) or
+ * with the late anchor drop hold (after the count reached zero, before the
+ * release marked it); an unmount by FSID held with anchors left stays EBUSY at
+ * once.  Residual (accepted 2026-12-21, as for the R1 cases): a regression
+ * that left the claim asleep anywhere but "zfdmtw" while a hold is held would
+ * hang G0-1 or G0-2 until the ATF timeout instead of failing.
+ */
+/* The wait message of a ZFD_MOUNT_F_WAIT claim's sleep (zfs_handle.c). */
+#define	MOUNT_WAIT_WMESG	"zfdmtw"
+#define	DROP_LATE	"debug.vfs.test_unmount_drop_hold_late"
+
+static void
+require_drop_late(void)
+{
+	size_t len;
+
+	require_drop_hold();
+	len = 0;
+	if (sysctlbyname(DROP_LATE, NULL, &len, NULL, 0) != 0)
+		atf_tc_fail("the test kernel predates %s (rebuild GENERIC-TEST)",
+		    DROP_LATE);
+}
+
+static void
+set_drop_late(int late)
+{
+
+	ATF_REQUIRE_MSG(sysctlbyname(DROP_LATE, NULL, NULL, &late,
+	    sizeof(late)) == 0, "%s: %s", DROP_LATE, strerror(errno));
+}
+
+/* A ZFS dataset ds of the case's pool, never mounted by name. */
+static void
+g0_dataset(const atf_tc_t *tc, char *ds, size_t len)
+{
+
+	zht_require(tc);
+	zht_pool_create(tc);
+	snprintf(ds, len, "%s/data", zht_pool);
+	ATF_REQUIRE_EQ(0, zht_systemf("zfs create -o mountpoint=none %s", ds));
+}
+
+/*
+ * The claim holder a relaunch replaces: a child that claims ds (a handle and
+ * its root descriptor, two anchors), writes "kept" inside, reports the
+ * mount's fsid, and then blocks until the case SIGKILLs it.  Its exit drops
+ * both anchors; the second is the last.
+ */
+static pid_t
+g0_holder(const char *ds, fsid_t *fsid, int *blockp)
+{
+	pid_t pid;
+	int block[2], out[2], dirfd, fd, zfd;
+	char c;
+
+	ATF_REQUIRE(pipe(block) == 0);
+	ATF_REQUIRE(pipe(out) == 0);
+	(void)fflush(NULL);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		struct statfs sf;
+
+		close(block[1]);
+		close(out[0]);
+		zfd = tzfs_open(ds, ZH_MOUNT, 0);
+		if (zfd < 0)
+			_exit(120);
+		dirfd = tzfs_mount(zfd, false);
+		if (dirfd < 0)
+			_exit(121);
+		fd = openat(dirfd, "kept", O_CREAT | O_WRONLY, 0644);
+		if (fd < 0 || write(fd, "held", 4) != 4 || fsync(fd) != 0 ||
+		    close(fd) != 0 || fstatfs(dirfd, &sf) != 0)
+			_exit(122);
+		if (write(out[1], &sf.f_fsid, sizeof(sf.f_fsid)) !=
+		    sizeof(sf.f_fsid))
+			_exit(123);
+		(void)read(block[0], &c, 1);	/* until SIGKILL */
+		_exit(124);
+	}
+	close(block[0]);
+	close(out[1]);
+	ATF_REQUIRE_EQ_MSG((ssize_t)sizeof(*fsid), read(out[0], fsid,
+	    sizeof(*fsid)), "the claim holder exited before claiming");
+	close(out[0]);
+	*blockp = block[1];
+	return (pid);
+}
+
+/* SIGKILL the holder; its exit is parked by the armed hold, so not reaped. */
+static void
+g0_kill_holder(pid_t holder)
+{
+
+	ATF_REQUIRE_MSG(kill(holder, SIGKILL) == 0, "kill %d: %s",
+	    (int)holder, strerror(errno));
+}
+
+static void
+g0_reap_holder(pid_t holder, int block)
+{
+	int status;
+
+	status = anon_wait_exit(holder);
+	ATF_CHECK_MSG(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL,
+	    "the claim holder: status %#x", status);
+	close(block);
+}
+
+static volatile sig_atomic_t g0_signalled;
+
+static void
+g0_on_usr1(int sig __unused)
+{
+
+	g0_signalled = 1;
+}
+
+/* How a waiting claim takes SIGUSR1. */
+enum g0_sig {
+	G0_SIG_NONE,		/* the default action is never used */
+	G0_SIG_EINTR,		/* a handler without SA_RESTART */
+	G0_SIG_RESTART,		/* a handler with SA_RESTART */
+};
+
+/* The report of g0_waiter(). */
+struct g0_rep {
+	int	error;		/* tzfs_mount_wait()'s errno, 0 on success */
+	int	readback;	/* 0: "kept" read back as written */
+	int	signalled;	/* the SIGUSR1 handler ran */
+};
+
+/*
+ * A child that runs tzfs_mount_wait() on a fresh handle to ds once told
+ * to, reads "kept" back on success, and writes a struct g0_rep.  sig says
+ * how SIGUSR1 is handled.  It keeps only its pipes (as descriptors 3 and 4):
+ * an inherited anchor of the mount it waits on (the case's root descriptor or
+ * handle) would itself keep the teardown from ending, and a kernel that
+ * wrongly waited would then hang the case instead of failing it.
+ */
+static pid_t
+g0_waiter(const char *ds, enum g0_sig sig, int *gop, int *repp)
+{
+	struct g0_rep rep;
+	struct sigaction sa;
+	pid_t pid;
+	int go[2], out[2], dirfd, fd, zfd;
+	char c, data[8];
+
+	ATF_REQUIRE(pipe(go) == 0);
+	ATF_REQUIRE(pipe(out) == 0);
+	(void)fflush(NULL);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		int g, o;
+
+		/* Above the low descriptors, so the dup2s cannot collide. */
+		g = fcntl(go[0], F_DUPFD, 10);
+		o = fcntl(out[1], F_DUPFD, 10);
+		if (g < 0 || o < 0 || dup2(g, 3) != 3 || dup2(o, 4) != 4)
+			_exit(126);
+		closefrom(5);
+		go[0] = 3;
+		out[1] = 4;
+		if (sig != G0_SIG_NONE) {
+			memset(&sa, 0, sizeof(sa));
+			sa.sa_handler = g0_on_usr1;
+			sa.sa_flags = sig == G0_SIG_RESTART ? SA_RESTART : 0;
+			sigemptyset(&sa.sa_mask);
+			if (sigaction(SIGUSR1, &sa, NULL) != 0)
+				_exit(119);
+		}
+		zfd = tzfs_open(ds, ZH_MOUNT, 0);
+		if (zfd < 0)
+			_exit(120);
+		if (read(go[0], &c, 1) != 1)
+			_exit(125);
+		memset(&rep, 0, sizeof(rep));
+		rep.readback = -1;
+		dirfd = tzfs_mount_wait(zfd, false);
+		if (dirfd < 0)
+			rep.error = errno;
+		else if ((fd = openat(dirfd, "kept", O_RDONLY)) >= 0) {
+			if (read(fd, data, sizeof(data)) == 4 &&
+			    memcmp(data, "held", 4) == 0)
+				rep.readback = 0;
+			close(fd);
+		}
+		rep.signalled = g0_signalled;
+		_exit(write(out[1], &rep, sizeof(rep)) == sizeof(rep) ? 0 :
+		    123);
+	}
+	close(go[0]);
+	close(out[1]);
+	*gop = go[1];
+	*repp = out[0];
+	return (pid);
+}
+
+static void
+g0_report(int rep, struct g0_rep *r)
+{
+
+	ATF_REQUIRE_EQ_MSG((ssize_t)sizeof(*r), read(rep, r, sizeof(*r)),
+	    "no report from the waiting claim");
+	close(rep);
+}
+
+/*
+ * The observer of a waiting claim: "slept" at its sleep in the teardown wait,
+ * "exited" if it ends first.  It exits at the sleep, so nothing the claim
+ * does after waking (its anon-mount) can be read from it.
+ */
+static FILE *
+g0_observer(pid_t watched, pid_t *dtracep)
+{
+
+	return (observer(watched, MOUNT_WAIT_WMESG, dtracep));
+}
+
+/*
+ * A child that sets a user property through zfd2, a handle the case opened
+ * on a dataset unrelated to the teardown before any claim waited, once told
+ * to: a mutating TrustedZFS verb, so it takes the namespace lock exclusive.
+ * The handle is inherited, not minted here, because a mint
+ * (ZFS_IOC_DATASET_OPEN) takes that lock too: on a kernel that sleeps under
+ * it, the child would block before its observer is armed, and the case
+ * would hang instead of failing.  The child keeps only its pipe and that
+ * handle (as descriptors 3 and 4).  Exits 0, or with the errno.
+ */
+static pid_t
+g0_verb_child(int zfd2, int *gop)
+{
+	pid_t pid;
+	int go[2];
+	char c;
+
+	ATF_REQUIRE(pipe(go) == 0);
+	(void)fflush(NULL);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		int g, z;
+
+		g = fcntl(go[0], F_DUPFD, 10);
+		z = fcntl(zfd2, F_DUPFD, 10);
+		if (g < 0 || z < 0 || dup2(g, 3) != 3 || dup2(z, 4) != 4)
+			_exit(126);
+		closefrom(5);
+		if (read(3, &c, 1) != 1)
+			_exit(125);
+		_exit(tzfs_set_prop_string(4, "org.5bsd:g0", "verb") == 0 ?
+		    0 : errno);
+	}
+	close(go[0]);
+	*gop = go[1];
+	return (pid);
+}
+
+#define	G0_CASE(name, descr)						\
+	ATF_TC_WITH_CLEANUP(name);					\
+	ATF_TC_HEAD(name, tc)						\
+	{								\
+		atf_tc_set_md_var(tc, "descr", descr);			\
+		atf_tc_set_md_var(tc, "require.user", "root");		\
+		atf_tc_set_md_var(tc, "require.progs", "dtrace zpool zfs"); \
+		atf_tc_set_md_var(tc, "require.kmods", "dtraceall");	\
+		atf_tc_set_md_var(tc, "is.exclusive", "true");		\
+		atf_tc_set_md_var(tc, "timeout", "300");		\
+	}								\
+	ATF_TC_CLEANUP(name, tc)					\
+	{								\
+		int zero = 0;						\
+									\
+		(void)sysctlbyname(DROP_LATE, NULL, NULL, &zero,	\
+		    sizeof(zero));					\
+		release_cleanup();					\
+		zht_pool_cleanup(tc);					\
+	}
+
+/* The variants of g0_teardown_wait(). */
+enum g0_mode {
+	G0_RELEASE,	/* held at the release's unmount; a verb runs meanwhile */
+	G0_LATE,	/* held after the last drop, before the release */
+	G0_EINTR,	/* SIGUSR1 (no SA_RESTART) ends the sleep */
+	G0_RESTART,	/* SIGUSR1 (SA_RESTART) restarts the call */
+};
+
+/*
+ * The relaunch shape: the holder is SIGKILLed with the release's own unmount
+ * held (the entry marked busy) or with its last drop held before the release
+ * (G0_LATE, the entry not yet marked).  A plain claim fails EBUSY at once
+ * (unchanged); a ZFD_MOUNT_F_WAIT claim sleeps ("zfdmtw") and, once the
+ * teardown ends, mounts the dataset afresh and finds the holder's data.
+ *  - G0_RELEASE: while the claim sleeps, a mutating verb on another dataset
+ *    runs to its end without sleeping on the TrustedZFS namespace lock: the
+ *    claim waits holding no TrustedZFS lock (R1-5).  Were it to sleep under
+ *    the lock, the verb would wait until the teardown is let go, then end:
+ *    the case fails, it does not hang.  The verb's handle is opened before
+ *    any claim waits (g0_verb_child()).  Any other zfs(8) or TrustedZFS
+ *    ioctl that holds the namespace lock while the verb runs would make the
+ *    verb sleep on it and fail G0-1 falsely; that is why the G0 cases are
+ *    is.exclusive.
+ *  - G0_EINTR: SIGUSR1 ends the sleep with EINTR.
+ *  - G0_RESTART: SIGUSR1 interrupts the sleep and the call restarts (the
+ *    ioctl's ERESTART), waits again and mounts once the teardown ends.
+ */
+static void
+g0_teardown_wait(const atf_tc_t *tc, enum g0_mode mode)
+{
+	struct g0_rep rep;
+	char ds[256], ds2[256];
+	fsid_t fsid;
+	FILE *out;
+	pid_t dtrace, holder, vc, w;
+	u_int mounts, orphans;
+	int block, plain, status, vcgo, wgo, wrep, zfd, zfd2;
+	bool late, interrupt, verb_waited, waited;
+
+	late = mode == G0_LATE;
+	interrupt = mode == G0_EINTR;
+	verb_waited = false;
+	vc = -1;
+	vcgo = -1;
+	memset(&rep, 0, sizeof(rep));
+	if (late)
+		require_drop_late();
+	else
+		require_hooks();
+	g0_dataset(tc, ds, sizeof(ds));
+	snprintf(ds2, sizeof(ds2), "%s/other", zht_pool);
+	ATF_REQUIRE_EQ(0, zht_systemf("zfs create -o mountpoint=none %s",
+	    ds2));
+	/* Minted now: a mint takes the namespace lock (g0_verb_child()). */
+	zfd2 = tzfs_open(ds2, ZH_PROPS_WRITE, 0);
+	ATF_REQUIRE_MSG(zfd2 >= 0, "tzfs_open %s: %s", ds2, strerror(errno));
+	mounts = ANON_MOUNTS();
+	orphans = ANON_ORPHANS();
+	holder = g0_holder(ds, &fsid, &block);
+	save_fsid(&fsid);
+	if (late) {
+		set_drop_late(1);
+		arm_drop(holder, &fsid);
+	} else
+		set_fsid(HOLD_FSID, &fsid);
+	g0_kill_holder(holder);
+	if (late) {
+		status = 0;
+		ATF_REQUIRE_MSG(drop_held_or_exit(holder, &status), "the "
+		    "holder exited (status %#x) without its last drop held",
+		    status);
+	} else
+		hold_write(HOLD_WAIT);
+
+	/* Unchanged without the flag: EBUSY at once. */
+	zfd = tzfs_open(ds, ZH_MOUNT, 0);
+	ATF_REQUIRE_MSG(zfd >= 0, "tzfs_open %s: %s", ds, strerror(errno));
+	plain = tzfs_mount(zfd, false);
+	ATF_CHECK_ERRNO(EBUSY, plain == -1);
+	if (plain >= 0)
+		close(plain);
+	ATF_REQUIRE(close(zfd) == 0);
+
+	w = g0_waiter(ds, mode == G0_EINTR ? G0_SIG_EINTR :
+	    mode == G0_RESTART ? G0_SIG_RESTART : G0_SIG_NONE, &wgo, &wrep);
+	out = g0_observer(w, &dtrace);
+	ATF_REQUIRE(write(wgo, "g", 1) == 1);
+	waited = observed_wait(out, dtrace);
+	if (waited && mode == G0_RELEASE) {
+		/* The claim sleeps and the teardown is held. */
+		vc = g0_verb_child(zfd2, &vcgo);
+		out = observer(vc, "TrustedZFS namespace", &dtrace);
+		ATF_REQUIRE(write(vcgo, "g", 1) == 1);
+		verb_waited = observed_wait(out, dtrace);
+	}
+	if (waited && (mode == G0_EINTR || mode == G0_RESTART))
+		ATF_REQUIRE(kill(w, SIGUSR1) == 0);
+	if (interrupt || !waited) {
+		/* The claim is over (or ended without waiting). */
+		ATF_CHECK_EQ_MSG(0, exit_code(w), "the waiting claim");
+		g0_report(wrep, &rep);
+	}
+	hold_write(late ? DROP_RELEASE : HOLD_RELEASE);
+	g0_reap_holder(holder, block);
+	if (!interrupt && waited) {
+		ATF_CHECK_EQ_MSG(0, exit_code(w), "the waiting claim");
+		g0_report(wrep, &rep);
+	}
+	if (vc != -1) {
+		ATF_CHECK_EQ_MSG(0, exit_code(vc), "the verb on another "
+		    "dataset");
+		close(vcgo);
+	}
+	close(wgo);
+	ATF_REQUIRE(close(zfd2) == 0);
+	ATF_REQUIRE_MSG(waited, "the ZFD_MOUNT_F_WAIT claim did not sleep in "
+	    "the teardown (mode %d): %s", (int)mode, strerror(rep.error));
+	ATF_CHECK_MSG(!verb_waited, "a TrustedZFS verb slept on the namespace "
+	    "lock while the ZFD_MOUNT_F_WAIT claim waited");
+	if (interrupt) {
+		ATF_CHECK_EQ_MSG(EINTR, rep.error, "the interrupted wait: %s",
+		    strerror(rep.error));
+		ATF_CHECK(!anon_listed(&fsid, NULL));
+		ATF_CHECK_EQ(mounts, ANON_MOUNTS());
+	} else {
+		/*
+		 * The claim slept until the holder's entry was unlisted, which
+		 * the release does after its unmount, so a claim that succeeds
+		 * after the wake has mounted the dataset afresh.
+		 */
+		ATF_CHECK_EQ_MSG(0, rep.error, "the claim after the teardown: "
+		    "%s", strerror(rep.error));
+		ATF_CHECK_EQ_MSG(0, rep.readback, "the holder's data was not "
+		    "read back after the relaunch");
+		/* The waiter's anchors went with its exit. */
+		ATF_CHECK_EQ(mounts, ANON_MOUNTS());
+	}
+	if (mode == G0_RESTART)
+		ATF_CHECK_MSG(rep.signalled, "SIGUSR1 never reached the "
+		    "waiting claim");
+	ATF_CHECK_EQ(orphans, ANON_ORPHANS());
+}
+
+G0_CASE(g0_zfs_wait_release_unmount,
+    "G0-1: a ZFD_MOUNT_F_WAIT claim after SIGKILL of the claim holder waits "
+    "for the release's unmount, holding no TrustedZFS lock, then mounts "
+    "afresh; a plain claim is EBUSY");
+ATF_TC_BODY(g0_zfs_wait_release_unmount, tc)
+{
+
+	g0_teardown_wait(tc, G0_RELEASE);
+}
+
+G0_CASE(g0_zfs_wait_last_anchor_gone,
+    "G0-2: a ZFD_MOUNT_F_WAIT claim between the last anchor's drop and its "
+    "release waits for the teardown too; a plain claim is EBUSY");
+ATF_TC_BODY(g0_zfs_wait_last_anchor_gone, tc)
+{
+
+	g0_teardown_wait(tc, G0_LATE);
+}
+
+G0_CASE(g0_zfs_wait_interrupted,
+    "G0-3: a signal ends a ZFD_MOUNT_F_WAIT claim's wait with EINTR "
+    "(no SA_RESTART); there is no timeout");
+ATF_TC_BODY(g0_zfs_wait_interrupted, tc)
+{
+
+	g0_teardown_wait(tc, G0_EINTR);
+}
+
+G0_CASE(g0_zfs_wait_restarted,
+    "G0-3b: a signal whose handler has SA_RESTART restarts a "
+    "ZFD_MOUNT_F_WAIT claim, which waits again and mounts after the "
+    "teardown");
+ATF_TC_BODY(g0_zfs_wait_restarted, tc)
+{
+
+	g0_teardown_wait(tc, G0_RESTART);
+}
+
+/*
+ * G0-4 (stays, M-6).  A mount being unmounted by FSID (held after it set
+ * MNTK_UNMOUNT) while an anchor remains is EBUSY at once, with or without
+ * ZFD_MOUNT_F_WAIT: that unmount does not unlist the dataset's entry, whose
+ * end is only its last anchor's.  Were the claim to wait, closing the
+ * remaining anchors (which unlists the entry) would let it mount afresh and
+ * report success: the case fails instead of hanging.
+ */
+G0_CASE(g0_zfs_fsid_unmount_no_wait,
+    "G0-4: a claim beside an unmount by FSID in progress is EBUSY at once "
+    "even with ZFD_MOUNT_F_WAIT (the dataset's entry stays)");
+ATF_TC_BODY(g0_zfs_fsid_unmount_no_wait, tc)
+{
+	struct g0_rep rep;
+	char ds[256], fsidname[64];
+	fsid_t fsid;
+	FILE *out;
+	pid_t dtrace, um, w;
+	int dirfd, plain, umgo, wgo, wrep, zfd, zfd2;
+	bool waited;
+
+	memset(&rep, 0, sizeof(rep));
+	require_hooks();
+	g0_dataset(tc, ds, sizeof(ds));
+	zfd = tzfs_open(ds, ZH_MOUNT, 0);
+	ATF_REQUIRE_MSG(zfd >= 0, "tzfs_open %s: %s", ds, strerror(errno));
+	dirfd = tzfs_mount(zfd, false);
+	ATF_REQUIRE_MSG(dirfd >= 0, "tzfs_mount: %s", strerror(errno));
+	anon_fsid_of(dirfd, &fsid);
+	save_fsid(&fsid);
+	anon_fsid_name(&fsid, fsidname, sizeof(fsidname));
+
+	set_fsid(HOLD_FSID, &fsid);
+	um = unmounter(fsidname, MNT_FORCE, &umgo);
+	ATF_REQUIRE(write(umgo, "g", 1) == 1);
+	hold_write(HOLD_WAIT);
+
+	zfd2 = tzfs_open(ds, ZH_MOUNT, 0);
+	ATF_REQUIRE_MSG(zfd2 >= 0, "tzfs_open %s: %s", ds, strerror(errno));
+	plain = tzfs_mount(zfd2, false);
+	ATF_CHECK_ERRNO(EBUSY, plain == -1);
+	if (plain >= 0)
+		close(plain);
+	ATF_REQUIRE(close(zfd2) == 0);
+
+	w = g0_waiter(ds, G0_SIG_NONE, &wgo, &wrep);
+	out = g0_observer(w, &dtrace);
+	ATF_REQUIRE(write(wgo, "g", 1) == 1);
+	waited = observed_wait(out, dtrace);
+	hold_write(HOLD_RELEASE);
+	ATF_CHECK_EQ_MSG(0, exit_code(um), "the held forced FSID unmount");
+	close(umgo);
+	/* The entry's last anchors: their release unlists it. */
+	ATF_REQUIRE(close(dirfd) == 0);
+	ATF_REQUIRE(close(zfd) == 0);
+	ATF_CHECK_EQ_MSG(0, exit_code(w), "the ZFD_MOUNT_F_WAIT claim");
+	g0_report(wrep, &rep);
+	close(wgo);
+	ATF_CHECK_MSG(!waited, "the ZFD_MOUNT_F_WAIT claim slept beside an "
+	    "unmount by FSID");
+	ATF_CHECK_EQ_MSG(EBUSY, rep.error, "the ZFD_MOUNT_F_WAIT claim beside "
+	    "an unmount by FSID: %s", strerror(rep.error));
+	ATF_CHECK(!anon_listed(&fsid, NULL));
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -1000,5 +1537,10 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, r1_zfs_release_wait_outside_namespace_lock);
 	ATF_TP_ADD_TC(tp, r1_zfs_mismatch_drop_outside_namespace_lock);
 	ATF_TP_ADD_TC(tp, r1_zfs_join_before_deferred_drop);
+	ATF_TP_ADD_TC(tp, g0_zfs_wait_release_unmount);
+	ATF_TP_ADD_TC(tp, g0_zfs_wait_last_anchor_gone);
+	ATF_TP_ADD_TC(tp, g0_zfs_wait_interrupted);
+	ATF_TP_ADD_TC(tp, g0_zfs_wait_restarted);
+	ATF_TP_ADD_TC(tp, g0_zfs_fsid_unmount_no_wait);
 	return (atf_no_error());
 }

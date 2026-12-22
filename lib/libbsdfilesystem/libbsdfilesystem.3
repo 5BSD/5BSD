@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd October 12, 2026
+.Dd December 21, 2026
 .Dt LIBBSDFILESYSTEM 3
 .Os
 .Sh NAME
@@ -198,8 +198,11 @@ selecting a read-only mount when
 .Fa rdonly
 is nonzero.
 It is a thin wrapper over
-.Xr tzfs_mount 3
-and requires the handle to carry
+.Xr tzfs_mount_wait 3 :
+a store still being torn down by its last holder's exit (a consumer relaunched
+right after its previous instance) is waited for, not refused with
+.Er EBUSY .
+It requires the handle to carry
 .Dv ZH_MOUNT .
 .Pp
 Programs that acquire storage through their manifest, rather than driving

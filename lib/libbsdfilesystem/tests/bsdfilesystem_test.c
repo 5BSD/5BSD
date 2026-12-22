@@ -146,7 +146,7 @@ fs_transact(struct fs_transport *t, const void *record, size_t rqlen,
 }
 
 int
-tzfs_mount(int handle_fd, bool rdonly)
+tzfs_mount_wait(int handle_fd, bool rdonly)
 {
 	ATF_REQUIRE(handle_fd >= 0);
 	if (mount_fail) {

@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd October 19, 2026
+.Dd December 20, 2026
 .Dt BSDFILESYSTEM 8
 .Os
 .Sh NAME
@@ -72,6 +72,11 @@ and is unmounted when the last such descriptor and the last claim are gone;
 .Nm
 keeps one mount anchor per claim, so a consumer may hold its persistent
 store, its cache and shared stores at the same time over its one connection.
+A mounted claim made while the store's previous mount is still being torn
+down by its last holder's exit (a unit relaunched right after its previous
+instance let go) waits in the kernel for that teardown to end, then mounts
+the store afresh; only that client's requests wait, since each client is
+served by its own worker.
 .Nm
 is never driven by
 .Xr switchboard 8
@@ -98,6 +103,33 @@ Failure to enumerate or decode the existing objects denies creation and returns
 the underlying error; reaching the configured implementation limit returns
 .Er EDQUOT .
 Reopening an existing claim does not consume a new-object admission slot.
+.Pp
+A durable
+.Pq persistent or cache
+claim has the ZFS properties
+.Sy sync Ns = Ns Li standard ,
+.Sy recordsize
+equal to the system page size, and
+.Sy primarycache Ns = Ns Li all
+set on the claim itself, so the values of the datasets above it do not reach
+it by inheritance.
+They are set when the claim is created, and again at every writable open on
+each of them whose value is not set on the claim itself: a claim made before
+they were introduced, or one whose values were reset to inherited, gets them
+at its next writable open, while a value an administrator set on the claim is
+kept.
+A transaction's staging clone gets them when the transaction begins,
+before the consumer writes into it, and again before it replaces the claim.
+A change of
+.Sy recordsize
+applies only to blocks written after it; existing blocks keep their size.
+If one of them cannot be read or set, the open fails with the storage error
+and nothing is delivered; a claim the request created is destroyed again, and
+a transaction commit leaves the transaction as it was.
+Ephemeral claims get none of them and keep the
+.Va ephemeral.sync
+of their parent
+.Pq see Xr tzfs.conf 5 .
 .Pp
 Durable storage lives in a per-bundle
 .Em container ,

@@ -27,6 +27,17 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	world, or to merely disable the most expensive debugging functionality
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
+20261221:
+	TrustedZFS ZFD_MOUNT can wait for a dataset's last-anchor teardown
+	(mapped-state slice G0).  struct zfd_mount_args gains zm_flags
+	(ZFD_MOUNT_F_WAIT; unknown bits are EINVAL), so its size and the
+	ZFD_MOUNT ioctl number change: a program built against the old
+	<sys/zfshandle.h> gets ENOTTY from ZFD_MOUNT on the new kernel, and
+	libtrustedzfs (tzfs_mount(3), the new tzfs_mount_wait(3)) needs the
+	new kernel.  Rebuild world with the kernel.  BSDFilesystem(8) now
+	sets sync, recordsize and primarycache on durable claims (see its
+	manual).
+
 20261220:
 	Kernel identity slice R2: launchers set the responsible process with
 	responsibility_set(2), and the cap_process(2) origin calls are gone.

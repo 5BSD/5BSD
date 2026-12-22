@@ -378,8 +378,11 @@ to a root dirfd going away, drops one anchor; the last anchor runs
 `dounmount`. Every `ZFD_MOUNT` runs under the exclusive namespace lock, so
 the creation window is never observable; the teardown window is (release
 runs from `close(2)` without that lock), and its entry stays listed and
-busy so a claim racing it is refused with `EBUSY` (bsdfilesystem retries briefly)
-rather than racing the VFS. A join whose `rdonly` differs from the mount's
+busy so a claim racing it is refused with `EBUSY` rather than racing the
+VFS; a claim with `ZFD_MOUNT_F_WAIT` (`tzfs_mount_wait`, which bsdfilesystem
+uses) sleeps instead until the entry is unlisted, then claims afresh. A
+mount being unmounted by another route (by fsid, at shutdown) is `EBUSY` at
+once with or without the flag: that unmount does not unlist the entry. A join whose `rdonly` differs from the mount's
 is refused with `EROFS` or `EEXIST` — a permanent condition, distinct from
 the transient `EBUSY`: writability is the mount's shared state. This is what lets several
 consumers hold one store at the same time (a bundle's units over a shared

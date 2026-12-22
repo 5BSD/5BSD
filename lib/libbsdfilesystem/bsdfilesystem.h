@@ -114,7 +114,9 @@ int	bsdfilesystem_begin_session(struct bsdfilesystem_client *c, const char *sess
 /*
  * Convenience: mount a granted handle and return a directory fd for its root
  * (rdonly selects a read-only mount).  Thin wrapper over libtrustedzfs
- * tzfs_mount(); requires the handle to carry ZH_MOUNT.  Returns a dirfd or -1.
+ * tzfs_mount_wait(), which waits out a last-anchor teardown of the store
+ * instead of failing EBUSY; requires the handle to carry ZH_MOUNT.  Returns a
+ * dirfd or -1.
  */
 int	bsdfilesystem_mount_dir(int handle_fd, int rdonly);
 

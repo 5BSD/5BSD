@@ -131,15 +131,22 @@ rel_under(const char *parent, const char *child)
 /*
  * Ensure every component of relpath exists under root_fd (whose dataset is
  * root_name), creating what is missing, and return an open handle on the leaf
- * with the given rights.  Intermediate handles are closed.
+ * with the given rights.  Intermediate handles are closed.  With createdp,
+ * *createdp tells whether this call created the leaf: a leaf another caller
+ * created before this call's lookup is opened, not created; one created
+ * between the lookup and the create makes the create fail EEXIST, as
+ * without createdp.
  */
 int
-bsdfilesystem_ensure_path(int root_fd, const char *relpath, uint64_t rights)
+bsdfilesystem_ensure_path_created(int root_fd, const char *relpath,
+    uint64_t rights, bool *createdp)
 {
 	char comp[BSDFILESYSTEM_MAXPATH];
 	const char *p = relpath, *slash;
 	int cur = -1, next;
 
+	if (createdp != NULL)
+		*createdp = false;
 	/* Walk one component at a time from root_fd. */
 	for (;;) {
 		size_t n;
@@ -175,6 +182,8 @@ bsdfilesystem_ensure_path(int root_fd, const char *relpath, uint64_t rights)
 				errno = e;
 				return (-1);
 			}
+			if (slash == NULL && createdp != NULL)
+				*createdp = true;
 		}
 		if (cur != -1)
 			(void)close(cur);
@@ -184,6 +193,14 @@ bsdfilesystem_ensure_path(int root_fd, const char *relpath, uint64_t rights)
 		p = slash + 1;
 	}
 	return (cur);
+}
+
+int
+bsdfilesystem_ensure_path(int root_fd, const char *relpath, uint64_t rights)
+{
+
+	return (bsdfilesystem_ensure_path_created(root_fd, relpath, rights,
+	    NULL));
 }
 
 static int
