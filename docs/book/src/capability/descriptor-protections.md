@@ -78,11 +78,14 @@ sandbox that limits a descriptor's rights explicitly and then calls
 it gets `ENOTCAPABLE`; the inventory flags this as a compatibility risk for
 existing Capsicum programs. Tests are
 `tests/sys/kern/{jaildesc,timerfd,fcntl_readahead,posix_fadvise}_cap_test.c`.
-Separately, `reboot(2)`, `kldload(2)`, `kldunload(2)`, `kldfind(2)`,
-`kldnext(2)`, `kldstat(2)`, `kldfirstmod(2)`, `kldunloadf(2)`, `auditon(2)`,
-`jail_attach_jd(2)` and `jail_remove_jd(2)` are marked `CAPENABLED` so a
-born-in-capability-mode daemon can reach them; whether they succeed is
-decided by the `system` service ([System Gates](system-gates.md)).
+Separately, `reboot(2)`, `kldfind(2)`, `kldnext(2)`, `kldstat(2)`,
+`kldfirstmod(2)`, `audit(2)`, `jail_attach_jd(2)` and `jail_remove_jd(2)`
+are marked `CAPENABLED` so a born-in-capability-mode daemon can reach them;
+whether they succeed is decided by the `system` service
+([System Gates](system-gates.md)). `kldload(2)`, `kldunload(2)` and
+`kldunloadf(2)` are not: in capability mode they return `ECAPMODE`, and a
+sandboxed loader uses the system service's `SYS_OP_KLDLOAD` and
+`SYS_OP_KLDUNLOAD` perform operations instead.
 
 ## Process descriptors as capabilities
 

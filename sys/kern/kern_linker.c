@@ -36,6 +36,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/boottrace.h>
+#include <sys/capsicum.h>
 #include <sys/eventhandler.h>
 #include <sys/exterrvar.h>
 #include <sys/fcntl.h>
@@ -1363,12 +1364,27 @@ kern_kldload_gated(struct thread *td, const char *file, int *fileid)
 	return (kldload_common(td, file, fileid, false));
 }
 
+/*
+ * kldload(2), kldunload(2) and kldunloadf(2) are not CAPENABLED
+ * (syscalls.master): syscallenter() refuses them with ECAPMODE in capability
+ * mode, as upstream does, so these entry points never run in capability
+ * mode.  A program in capability mode loads and unloads modules only through
+ * the mac_capability system service (kern_kldload_gated() and
+ * kern_kldunload_gated()), which needs a held SYS_GATE_KLDLOAD or
+ * SYS_GATE_KLDUNLOAD claim or authorization.
+ */
+#define	KLD_SYSCALL_NOT_CAPMODE(td)					\
+	KASSERT(!IN_CAPABILITY_MODE(td),				\
+	    ("%s: capability mode is refused at the syscall boundary",	\
+	    __func__))
+
 int
 sys_kldload(struct thread *td, struct kldload_args *uap)
 {
 	char *pathname = NULL;
 	int error, fileid;
 
+	KLD_SYSCALL_NOT_CAPMODE(td);
 	td->td_retval[0] = -1;
 
 	pathname = malloc(MAXPATHLEN, M_TEMP, M_WAITOK);
@@ -1451,12 +1467,16 @@ int
 sys_kldunload(struct thread *td, struct kldunload_args *uap)
 {
 
+	KLD_SYSCALL_NOT_CAPMODE(td);
+
 	return (kern_kldunload(td, uap->fileid, LINKER_UNLOAD_NORMAL));
 }
 
 int
 sys_kldunloadf(struct thread *td, struct kldunloadf_args *uap)
 {
+
+	KLD_SYSCALL_NOT_CAPMODE(td);
 
 	if (uap->flags != LINKER_UNLOAD_NORMAL &&
 	    uap->flags != LINKER_UNLOAD_FORCE)

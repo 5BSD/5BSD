@@ -75,8 +75,9 @@ real_unload(const char *module)
 		return (errno);
 	/*
 	 * Unload THROUGH the held SYS_GATE_KLDUNLOAD token when born in
-	 * capability mode; fall back to the raw kldunload(2) when no token is
-	 * held (a unit test).
+	 * capability mode, which refuses the raw kldunload(2) with ECAPMODE;
+	 * fall back to the raw kldunload(2) when no token is held (a unit
+	 * test, outside capability mode).
 	 */
 	if (sysext_kld_token >= 0) {
 		if (service_system_kldunload(sysext_kld_token, id, 0) == -1)

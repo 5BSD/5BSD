@@ -1819,6 +1819,70 @@ ATF_TC_BODY(kldload_real_module_through_gate, tc)
 }
 
 /*
+ * GP3: kldload(2)/kldunload(2) are refused in capability mode (ECAPMODE), and
+ * the gate's perform operations stay the only way a sandboxed loader loads or
+ * unloads a module.  A capability-mode child holding the claim loads the empty
+ * kldcap.ko by absolute path through SYS_OP_KLDLOAD, finds the raw
+ * kldunload(2) of it refused, and unloads it through SYS_OP_KLDUNLOAD.  The
+ * parent then checks from outside capability mode that it is gone.
+ */
+#define	KLDCAP_PATH	"/usr/tests/sys/kern/kldcap.ko"
+
+ATF_TC_WITH_CLEANUP(kld_gate_load_unload_in_capmode);
+ATF_TC_HEAD(kld_gate_load_unload_in_capmode, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "in capability mode the gate loads and unloads a module while the "
+	    "raw kldunload(2) is refused with ECAPMODE");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(kld_gate_load_unload_in_capmode, tc)
+{
+	pid_t pid;
+	int svc, status;
+
+	ATF_REQUIRE_MSG(kldfind("kldcap.ko") == -1,
+	    "kldcap is already loaded before the case starts");
+	svc = sys_connect();
+	ATF_REQUIRE(sys_call_claim(svc,
+	    SYS_GATE_KLDLOAD | SYS_GATE_KLDUNLOAD) == 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		int fileid = -1;
+
+		if (cap_enter() == -1)
+			_exit(2);
+		if (sys_call_kldload(svc, KLDCAP_PATH, &fileid) == -1 ||
+		    fileid < 0)
+			_exit(3);
+		if (kldunload(fileid) != -1 || errno != ECAPMODE)
+			_exit(4);
+		if (sys_call_kldunload(svc, fileid, 0) == -1)
+			_exit(5);
+		_exit(0);
+	}
+	/* waitpid(2) returns when the child exits; no time bound. */
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "capability-mode kld through the gate failed (exit %d; 2=cap_enter "
+	    "3=gated load 4=raw kldunload not ECAPMODE 5=gated unload)",
+	    WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+	ATF_CHECK_MSG(kldfind("kldcap.ko") == -1,
+	    "kldcap is still loaded after the gated unload");
+	close(svc);
+}
+ATF_TC_CLEANUP(kld_gate_load_unload_in_capmode, tc)
+{
+	int id;
+
+	id = kldfind("kldcap.ko");
+	if (id != -1 && kldunload(id) == -1)
+		fprintf(stderr, "cleanup: kldunload %d: %s\n", id,
+		    strerror(errno));
+}
+
+/*
  * SYS_OP_JAIL_SET is denied to an image id that holds no SYS_GATE_JAIL claim.
  */
 ATF_TC(jail_requires_claim);
@@ -1931,6 +1995,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, kldload_requires_claim);
 	ATF_TP_ADD_TC(tp, kldload_gate_resolves_in_capmode);
 	ATF_TP_ADD_TC(tp, kldload_real_module_through_gate);
+	ATF_TP_ADD_TC(tp, kld_gate_load_unload_in_capmode);
 	ATF_TP_ADD_TC(tp, kld_enumeration_is_ungated);
 	ATF_TP_ADD_TC(tp, retired_gate_bit_rejected);
 	ATF_TP_ADD_TC(tp, mint_and_authorize);
