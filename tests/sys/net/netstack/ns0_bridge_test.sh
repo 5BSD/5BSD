@@ -25,9 +25,16 @@ ns0_station()
 	jexec $1 ifconfig $2 inet $3/24 up
 }
 
+# ns0_mac var jail if: set var to the interface's link-layer address.
+# 5BSD's ifconfig prints it as "lladdr"; FreeBSD's prints "ether".  The
+# helpers here set variables instead of printing, so that none of them runs
+# in a command substitution, where atf_fail would end only the subshell.
 ns0_mac()
 {
-	jexec $1 ifconfig $2 | awk '$1 == "ether" { print $2 }'
+	_mac=$(jexec $2 ifconfig $3 |
+	    awk '$1 == "lladdr" || $1 == "ether" { print $2; exit }')
+	[ -n "${_mac}" ] || atf_fail "no link-layer address for $3 in $2"
+	eval "$1=\${_mac}"
 }
 
 # ns0_rules jail rule...: load exactly these rules into the jail's pf.
@@ -42,17 +49,20 @@ ns0_rules()
 	    atf_fail "pf is not enabled in ${_j}"
 }
 
-# ns0_label_packets jail label: the packet counter of the rule with that
-# label (ether and IP rules both).
+# ns0_label_packets jail label: set ns0_packets to the packet counter of
+# the rule with that label (ether and IP rules both).  A label that no
+# loaded rule carries fails the case.
 ns0_label_packets()
 {
-	{ jexec $1 pfctl -vvs ethernet; jexec $1 pfctl -vvs rules; } |
+	ns0_packets=$({ jexec $1 pfctl -vvs ethernet; jexec $1 pfctl -vvs rules; } |
 	    awk -v l="label \"$2\"" '
 		index($0, l) { want = 1; next }
 		want && /Packets:/ {
 			for (i = 1; i <= NF; i++)
 				if ($i == "Packets:") { print $(i + 1); exit }
-		}'
+		}')
+	[ -n "${ns0_packets}" ] ||
+	    atf_fail "no packet counter for a rule labelled $2 in $1"
 }
 
 # ns0_watch_start jail if stop count [dstmac]: start the frame watcher in
@@ -69,13 +79,14 @@ ns0_watch_start()
 	    atf_fail "frame watcher did not attach: $(tr "\n" " " < watch.err)"
 }
 
-# ns0_watch_count: wait for the watcher to see its stop frame and print how
-# many counted frames came before it.
+# ns0_watch_count: wait for the watcher to see its stop frame and set
+# ns0_count to how many counted frames came before it.
 ns0_watch_count()
 {
 	wait ${ns0_watch_pid} ||
 	    atf_fail "frame watcher failed: $(tr "\n" " " < watch.err)"
-	awk '$1 == "count" { print $2 }' watch.out
+	ns0_count=$(awk '$1 == "count" { print $2 }' watch.out)
+	[ -n "${ns0_count}" ] || atf_fail "frame watcher reported no count"
 }
 
 ns0_bridge_setup()
@@ -119,23 +130,24 @@ ns0_10_member_ether_rule_not_evaluated_body()
 	atf_check -s exit:0 -o ignore jexec ns0_left ping -c 1 -t 5 192.0.2.2
 	atf_check -s exit:0 -o match:"192.0.2.2.*expires" \
 	    jexec ns0_left arp -n 192.0.2.2
-	atf_check -s exit:0 -o inline:"0\n" \
-	    ns0_label_packets ns0_router ns0-10-member
+	ns0_label_packets ns0_router ns0-10-member
+	[ "${ns0_packets}" = 0 ] ||
+	    atf_fail "the member's ether rule counted ${ns0_packets} packets"
 	# Control: the same rule acts on the interface once it is not a
 	# member, so it was loaded and matches this traffic.  The watcher on
 	# the interface sees the marker only after the epair's queue has run
 	# the IPv4 frame ahead of it through ether_demux() and the rule.
 	jexec ns0_router ifconfig ${bridge} deletem ${left}a
-	lmac=$(ns0_mac ns0_left ${left}b)
+	ns0_mac lmac ns0_left ${left}b
 	ns0_watch_start ns0_router ${FRAME} watch ${left}a 88b6 0800
 	atf_check -s exit:0 jexec ns0_left ${FRAME} send ${left}b ${lmac} \
 	    ff:ff:ff:ff:ff:ff 0800
 	atf_check -s exit:0 jexec ns0_left ${FRAME} send ${left}b ${lmac} \
 	    ff:ff:ff:ff:ff:ff 88b6
-	ns0_watch_count > /dev/null
-	packets=$(ns0_label_packets ns0_router ns0-10-member)
-	[ "${packets:-0}" -gt 0 ] ||
-	    atf_fail "control: rule on a non-member counted ${packets:-no} packets"
+	ns0_watch_count
+	ns0_label_packets ns0_router ns0-10-member
+	[ "${ns0_packets}" -gt 0 ] ||
+	    atf_fail "control: rule on a non-member counted ${ns0_packets} packets"
 }
 ns0_10_member_ether_rule_not_evaluated_cleanup()
 {
@@ -143,11 +155,11 @@ ns0_10_member_ether_rule_not_evaluated_cleanup()
 }
 
 # ns0_11_send: inject one 0x88b5 frame and then an IPv4 frame from the left
-# station; the right station's watcher stops at the IPv4 frame and reports
-# how many 0x88b5 frames came first.
+# station; the right station's watcher stops at the IPv4 frame, and
+# ns0_count is how many 0x88b5 frames came first.
 ns0_11_send()
 {
-	lmac=$(ns0_mac ns0_left ${left}b)
+	ns0_mac lmac ns0_left ${left}b
 	ns0_watch_start ns0_right ${FRAME} watch ${right}b 0800 88b5
 	jexec ns0_left ${FRAME} send ${left}b ${lmac} ff:ff:ff:ff:ff:ff 88b5 &&
 	    jexec ns0_left ${FRAME} send ${left}b ${lmac} ff:ff:ff:ff:ff:ff 0800 ||
@@ -173,14 +185,14 @@ ns0_11_non_ip_with_onlyip_off_body()
 	# The stop frame needs a working bridge: prove it first.
 	atf_check -s exit:0 -o ignore jexec ns0_left ping -c 1 -t 5 192.0.2.2
 	atf_check -s exit:0 -o ignore jexec ns0_router sysctl net.link.bridge.pfil_onlyip=0
-	n=$(ns0_11_send)
-	[ "${n}" = 1 ] ||
-	    atf_fail "pfil_onlyip=0: expected 1 non-IP frame bridged, saw ${n:-none}"
+	ns0_11_send
+	[ "${ns0_count}" = 1 ] ||
+	    atf_fail "pfil_onlyip=0: expected 1 non-IP frame bridged, saw ${ns0_count}"
 	# Control: dev's default drops it.
 	atf_check -s exit:0 -o ignore jexec ns0_router sysctl net.link.bridge.pfil_onlyip=1
-	n=$(ns0_11_send)
-	[ "${n}" = 0 ] ||
-	    atf_fail "pfil_onlyip=1: expected the non-IP frame dropped, saw ${n:-none}"
+	ns0_11_send
+	[ "${ns0_count}" = 0 ] ||
+	    atf_fail "pfil_onlyip=1: expected the non-IP frame dropped, saw ${ns0_count}"
 }
 ns0_11_non_ip_with_onlyip_off_cleanup()
 {
@@ -207,8 +219,8 @@ ns0_12_learning_before_ip_filter_body()
 	atf_check -s exit:0 -o ignore jexec ns0_router sysctl net.link.bridge.pfil_onlyip=0
 	ns0_rules ns0_router 'ether pass all' 'pass all no state' \
 	    "block drop in quick on ${left}a inet from 192.0.2.99 label ns0-12-forged"
-	lmac=$(ns0_mac ns0_left ${left}b)
-	vmac=$(ns0_mac ns0_right ${right}b)
+	ns0_mac lmac ns0_left ${left}b
+	ns0_mac vmac ns0_right ${right}b
 	# The victim is learned on its own member, and the sender resolves it.
 	atf_check -s exit:0 -o ignore jexec ns0_sender ping -c 1 -t 5 192.0.2.2
 	atf_check -s exit:0 -o match:"${vmac}.*${right}a" \
@@ -221,22 +233,22 @@ ns0_12_learning_before_ip_filter_body()
 	ns0_watch_start ns0_right ${FRAME} watch ${right}b 88b6 88b6
 	atf_check -s exit:0 jexec ns0_left ${FRAME} send ${left}b ${lmac} \
 	    ff:ff:ff:ff:ff:ff 88b6
-	ns0_watch_count > /dev/null
-	packets=$(ns0_label_packets ns0_router ns0-12-forged)
-	[ "${packets:-0}" -gt 0 ] ||
-	    atf_fail "the IP rule did not drop the forged frame (${packets:-no} packets)"
+	ns0_watch_count
+	ns0_label_packets ns0_router ns0-12-forged
+	[ "${ns0_packets}" -gt 0 ] ||
+	    atf_fail "the IP rule did not drop the forged frame (${ns0_packets} packets)"
 	atf_check -s exit:0 -o match:"${vmac}.*${left}a" \
 	    jexec ns0_router ifconfig ${bridge} addr
 	# Unicast for the victim now goes to the forger's member.
-	smac=$(ns0_mac ns0_sender ${third}b)
+	ns0_mac smac ns0_sender ${third}b
 	ns0_watch_start ns0_left ${FRAME} watch ${left}b 88b6 0800 ${vmac}
 	atf_check -s exit:0 jexec ns0_sender ${FRAME} send ${third}b ${smac} \
 	    ${vmac} 0800
 	atf_check -s exit:0 jexec ns0_sender ${FRAME} send ${third}b ${smac} \
 	    ${lmac} 88b6
-	n=$(ns0_watch_count)
-	[ "${n:-0}" -ge 1 ] ||
-	    atf_fail "unicast for the victim did not reach the forger's member (${n:-none})"
+	ns0_watch_count
+	[ "${ns0_count}" -ge 1 ] ||
+	    atf_fail "unicast for the victim did not reach the forger's member (${ns0_count})"
 }
 ns0_12_learning_before_ip_filter_cleanup()
 {
