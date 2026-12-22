@@ -574,12 +574,15 @@ ATF_TC_BODY(id3_allowed_reads, tc)
 /* ------------------------------------------------------- capfail trace --- */
 
 struct ctrace {
+	int	ready[2];	/* traced child -> parent: set up, trace me */
 	int	go[2];		/* parent -> traced child: tracing is on */
 };
 
 /*
  * The traced child, outside capability mode: a refused request and an
- * allowed one, each on NONAME (ENXIO, nothing changes).
+ * allowed one, each on NONAME (ENXIO, nothing changes).  Tracing starts
+ * only after it has written "ready", so the steps before (jail_attach,
+ * which capability mode refuses, and its own setup) are never recorded.
  */
 static int
 c_traced(void *arg)
@@ -588,10 +591,13 @@ c_traced(void *arg)
 	char b;
 	int s;
 
+	close(c->ready[0]);
 	close(c->go[1]);
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s == -1)
 		return (100);
+	if (write(c->ready[1], "r", 1) != 1)
+		return (104);
 	if (read(c->go[0], &b, 1) != 1)
 		return (101);
 	if (raw(s, SIOCSIFMTU, NONAME) != ENXIO)
@@ -610,10 +616,10 @@ ATF_TC_BODY(id3_capfail_trace, tc)
 	struct ktr_header h;
 	struct ktr_cap_fail cf;
 	struct ctrace c;
-	char path[MAXPATHLEN];
+	char b, path[MAXPATHLEN];
 	ssize_t n;
 	pid_t pid;
-	int fd, nioctl, nother, ojid, status;
+	int fd, nioctl, nother, ocode, ojid, otype, status;
 
 	ojid = id3_setup();
 	ATF_REQUIRE(getcwd(path, sizeof(path)) != NULL);
@@ -621,9 +627,15 @@ ATF_TC_BODY(id3_capfail_trace, tc)
 	    sizeof(path));
 	fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
 	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE(pipe(c.ready) == 0);
 	ATF_REQUIRE(pipe(c.go) == 0);
 	pid = ifd_spawn(ojid, c_traced, &c);
+	close(c.ready[1]);
 	close(c.go[0]);
+	/* The child is set up (or has exited, EOF) before tracing starts. */
+	ATF_REQUIRE_EQ_MSG(1, read(c.ready[0], &b, 1),
+	    "traced child not ready");
+	close(c.ready[0]);
 	ATF_REQUIRE_MSG(ktrace(path, KTROP_SET, KTRFAC_CAPFAIL, pid) == 0,
 	    "ktrace: %s", strerror(errno));
 	ATF_REQUIRE(write(c.go[1], "g", 1) == 1);
@@ -634,6 +646,7 @@ ATF_TC_BODY(id3_capfail_trace, tc)
 	    "traced child: status %#x", status);
 
 	nioctl = nother = 0;
+	ocode = otype = -1;
 	for (;;) {
 		n = read(fd, &h, sizeof(h));
 		if (n == 0)
@@ -646,14 +659,19 @@ ATF_TC_BODY(id3_capfail_trace, tc)
 			continue;
 		ATF_REQUIRE((size_t)h.ktr_len >= sizeof(cf));
 		memcpy(&cf, zbuf, sizeof(cf));
-		if (cf.cap_type == CAPFAIL_SYSCALL && cf.cap_code == SYS_ioctl)
+		if (cf.cap_type == CAPFAIL_SYSCALL && cf.cap_code == SYS_ioctl) {
 			nioctl++;
-		else
+		} else {
 			nother++;
+			otype = cf.cap_type;
+			ocode = cf.cap_code;
+		}
 	}
 	close(fd);
 	ATF_CHECK_EQ_MSG(1, nioctl, "%d refused-ioctl records", nioctl);
-	ATF_CHECK_EQ_MSG(0, nother, "%d other capability records", nother);
+	/* The last other record's type and code (system call number). */
+	ATF_CHECK_EQ_MSG(0, nother, "%d other capability records (type %d, "
+	    "code %d)", nother, otype, ocode);
 }
 
 ATF_TP_ADD_TCS(tp)
