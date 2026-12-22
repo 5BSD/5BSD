@@ -786,7 +786,7 @@ SYSCTL_PROC(_security_mac, OID_AUTO, fastpath,
 static int
 mac_policy_register(struct mac_policy_conf *mpc)
 {
-	struct mac_policy_list_head *mpc_list;
+	struct mac_policy_list_head *mpc_list, *other_list;
 	struct mac_policy_conf *last_mpc, *tmpc;
 	int error, slot, static_entry;
 
@@ -810,9 +810,23 @@ mac_policy_register(struct mac_policy_conf *mpc)
 
 	mpc_list = (static_entry) ? &mac_static_policy_list :
 	    &mac_policy_list;
+	other_list = (static_entry) ? &mac_policy_list :
+	    &mac_static_policy_list;
 	last_mpc = NULL;
 	LIST_FOREACH(tmpc, mpc_list, mpc_list) {
 		last_mpc = tmpc;
+		if (strcmp(tmpc->mpc_name, mpc->mpc_name) == 0) {
+			error = EEXIST;
+			goto out;
+		}
+	}
+
+	/*
+	 * Policy names are one namespace: mac_syscall(2) looks a name up in
+	 * the static list and then in the dynamic one, so a name may not
+	 * appear in both.
+	 */
+	LIST_FOREACH(tmpc, other_list, mpc_list) {
 		if (strcmp(tmpc->mpc_name, mpc->mpc_name) == 0) {
 			error = EEXIST;
 			goto out;
