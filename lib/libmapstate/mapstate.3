@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 6, 2026
+.Dd December 22, 2026
 .Dt MAPSTATE 3
 .Os
 .Sh NAME
@@ -383,6 +383,18 @@ the library cannot read the property through a directory descriptor, and
 without this flag refuses a durable store on ZFS
 .Pq see Sx DURABILITY ;
 a read-only open needs no statement.
+.It Dv MAPSTATE_O_NO_PREVSNAPSHOT
+if verification of the latest snapshot finds corruption, refuse the open
+with
+.Er EINTEGRITY
+instead of verifying and opening the previous snapshot.
+The refusal restores the prior epoch file as other refused opens do.
+This opt-in policy is useful for authoritative journals that cannot discard
+a recorded operation and then treat its retry as new work.
+It does not force verification of a clean store, detect every possible
+loss of committed data, or disable other rebuild conditions for derived stores.
+An authoritative consumer must also select an appropriate primary,
+durable schema and provide recovery before admitting requests.
 .It Dv MAPSTATE_O_NOWAIT
 do not wait for the epoch file's lock: if another process holds the
 store, fail with
@@ -511,7 +523,11 @@ otherwise verifies an unclean store with LMDB's
 verifier, and if the newest snapshot fails, verifies and opens the one
 before it
 .Pq Dv MDB_PREVSNAPSHOT ;
-if both fail, a derived store is rebuilt and a primary one is refused;
+if both fail, a derived store is rebuilt and a primary one is refused.
+With
+.Dv MAPSTATE_O_NO_PREVSNAPSHOT ,
+a failed latest-snapshot verification instead refuses the open immediately,
+without trying the previous snapshot;
 .It
 checks every frozen image against its digest, by
 .Xr pread 2 ;
