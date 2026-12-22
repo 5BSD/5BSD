@@ -23,7 +23,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd September 28, 2025
+.Dd December 22, 2026
 .Dt SYSCTL 9
 .Os
 .Sh NAME
@@ -914,6 +914,45 @@ Dynamically created OIDs automatically get this flag set.
 .It Dv CTLFLAG_VNET
 OID references a VIMAGE-enabled variable.
 .El
+.Sh VNET DESCRIPTOR REQUESTS
+The
+.Dv VNIOC_SYSCTL
+operation described in
+.Xr vnet_create 2
+uses the kernel-only request flag
+.Dv SCTL_VNETDESC .
+For these requests,
+.Va req->vnet
+is the selected virtual network stack, which is current
+.Pq Fn CURVNET_SET
+for the whole request, and
+.Va req->cred
+is the descriptor credential for a write and
+.Dv NULL
+for a read.
+.Va req->td
+still identifies the calling thread; it does not supply the descriptor's
+authority or target stack.
+.Pp
+The sysctl dispatcher admits a
+.Dv CTLFLAG_VNET
+leaf whose handler is one of the standard value handlers
+.Pq Fn sysctl_handle_bool , Fn sysctl_handle_8 , Fn sysctl_handle_16 , Fn sysctl_handle_32 , Fn sysctl_handle_64 , Fn sysctl_handle_int , Fn sysctl_handle_long , Fn sysctl_handle_string , Fn sysctl_handle_opaque ,
+or that carries
+.Dv CTLFLAG_VNETDESC ,
+and refuses every other node with
+.Er EPERM
+before invoking its handler.
+For a write it applies the securelevel and MAC checks using
+.Va req->cred .
+.Dv CTLFLAG_VNETDESC
+opts a custom handler in; give it only to a handler that decides no
+authority from
+.Va req->td
+and touches only per-vnet state.
+The request flag and context are supplied by the kernel descriptor path,
+not by user arguments to
+.Xr sysctl 2 .
 .Sh EXAMPLES
 Sample use of
 .Fn SYSCTL_DECL

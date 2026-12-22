@@ -29,6 +29,11 @@ BINDIR=		${TESTSDIR}
 #	   defaults; the fabric's configuration flips it for tap members
 #	   (learning off, IFBIF_LEARNING, plus static entries, OC-1 item 4)
 ATF_TESTS_C+=	ns0_pins_test
+# NS1: network-only prisons and the vnet descriptor (vnet_create(2)).
+ATF_TESTS_C+=	ns1_vnet_desc_test
+# NS1 pins that read kernel state with a guest dtrace(1); ns1_helper runs
+# one operation per trace.
+ATF_TESTS_SH+=	ns1_probes_test
 ATF_TESTS_SH+=	ns0_bridge_test
 # Its cases share fixed jail names; run them one at a time.
 TEST_METADATA.ns0_bridge_test+=	is_exclusive="true"
@@ -40,8 +45,11 @@ ATF_TESTS_C+=	linux_eth_unit_test
 # Writes and watches raw frames for ns0_bridge_test.
 PROGS+=		ns0_frame
 MAN.ns0_frame=
+PROGS+=		ns1_helper
+MAN.ns1_helper=
 
 LIBADD.ns0_pins_test+=	jail
 LIBADD.linux_eth_unit_test+=	jail
+LIBADD.ns1_vnet_desc_test+=	jail
 
 .include <bsd.test.mk>

@@ -4189,6 +4189,7 @@ net/rtsock.c			standard
 net/slcompress.c		optional netgraph_vjc
 net/toeplitz.c			standard
 net/vnet.c			optional vimage
+net/vnet_desc.c			standard
 net80211/ieee80211.c		optional wlan
 net80211/ieee80211_acl.c	optional wlan wlan_acl
 net80211/ieee80211_action.c	optional wlan

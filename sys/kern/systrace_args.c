@@ -3930,6 +3930,24 @@ systrace_args(int sysnum, void *params, uint64_t *uarg, int *n_args)
 		*n_args = 1;
 		break;
 	}
+	/* vnet_create */
+	case 1041: {
+		struct vnet_create_args *p = params;
+		iarg[a++] = p->jfd; /* int */
+		uarg[a++] = p->rights; /* uint64_t */
+		iarg[a++] = p->flags; /* int */
+		*n_args = 3;
+		break;
+	}
+	/* vnet_open */
+	case 1042: {
+		struct vnet_open_args *p = params;
+		iarg[a++] = p->fd; /* int */
+		uarg[a++] = p->rights; /* uint64_t */
+		iarg[a++] = p->flags; /* int */
+		*n_args = 3;
+		break;
+	}
 	default:
 		*n_args = 0;
 		break;
@@ -10536,6 +10554,38 @@ systrace_entry_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 			break;
 		};
 		break;
+	/* vnet_create */
+	case 1041:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "uint64_t";
+			break;
+		case 2:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* vnet_open */
+	case 1042:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "uint64_t";
+			break;
+		case 2:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
 	default:
 		break;
 	};
@@ -12778,6 +12828,16 @@ systrace_return_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 		break;
 	/* rdom_join */
 	case 1040:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* vnet_create */
+	case 1041:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* vnet_open */
+	case 1042:
 		if (ndx == 0 || ndx == 1)
 			p = "int";
 		break;
