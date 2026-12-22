@@ -23,13 +23,20 @@
  * SUCH DAMAGE.
  */
 
+#include <sys/param.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 
+#include <bsm/audit_kevents.h>
 #include <bsm/libbsm.h>
 #include <security/audit/audit_ioctl.h>
 
 #include <atf-c.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "utils.h"
@@ -92,10 +99,203 @@ ATF_TC_CLEANUP(ioctl_failure, tc)
 }
 
 
+/*
+ * 5BSD: sys_ioctl() refuses some requests before it looks at the
+ * descriptor: a command whose direction and length do not agree (ENOTTY)
+ * and an argument it cannot copy in (EFAULT).  The record of such a call
+ * names the descriptor and the command as well
+ * (5bsd-issues/2026-12-22-ioctl-early-errors-audited-without-fd-and-cmd.md);
+ * before, it carried the error alone.
+ *
+ * These cases do not wait for a record that may not come.  After the call
+ * under test each makes a fence, an ioctl(2) on descriptor -1 (EBADF), and
+ * reads this process's records up to the fence's: one thread's records
+ * reach the pipe in the order its calls finished.  setup()'s own ioctl(2)
+ * calls on the pipe may be among them; they succeeded and are passed over.
+ */
+
+/* One record, as far as these cases look at it. */
+struct rec {
+	u_short		event;
+	pid_t		subject;
+	int		error;		/* the return token's errno, or -1 */
+	int		nargs;
+	struct {
+		u_char		no;
+		char		name[32];
+		uint32_t	val;
+	} args[8];
+};
+
+static void
+read_rec(FILE *pipestream, struct rec *r)
+{
+	tokenstr_t tok;
+	u_char *buf;
+	int off, reclen;
+
+	memset(r, 0, sizeof(*r));
+	r->subject = -1;
+	r->error = -1;
+	reclen = au_read_rec(pipestream, &buf);
+	ATF_REQUIRE_MSG(reclen > 0, "au_read_rec: %s", strerror(errno));
+	for (off = 0; off < reclen; off += tok.len) {
+		ATF_REQUIRE(au_fetch_tok(&tok, buf + off, reclen - off) == 0);
+		switch (tok.id) {
+		case AUT_HEADER32:
+			r->event = tok.tt.hdr32.e_type;
+			break;
+		case AUT_HEADER32_EX:
+			r->event = tok.tt.hdr32_ex.e_type;
+			break;
+		case AUT_SUBJECT32:
+			r->subject = tok.tt.subj32.pid;
+			break;
+		case AUT_SUBJECT32_EX:
+			r->subject = tok.tt.subj32_ex.pid;
+			break;
+		case AUT_ARG32:
+			if (r->nargs == (int)nitems(r->args))
+				break;
+			r->args[r->nargs].no = tok.tt.arg32.no;
+			strlcpy(r->args[r->nargs].name, tok.tt.arg32.text,
+			    sizeof(r->args[r->nargs].name));
+			r->args[r->nargs].val = tok.tt.arg32.val;
+			r->nargs++;
+			break;
+		case AUT_RETURN32:
+			if (au_bsm_to_errno(tok.tt.ret32.status,
+			    &r->error) != 0)
+				r->error = -1;
+			break;
+		case AUT_RETURN64:
+			if (au_bsm_to_errno(tok.tt.ret64.err, &r->error) != 0)
+				r->error = -1;
+			break;
+		}
+	}
+	free(buf);
+}
+
+/* Whether r has argument number no, called name, with value val. */
+static bool
+has_arg(const struct rec *r, int no, const char *name, uint32_t val)
+{
+	int i;
+
+	for (i = 0; i < r->nargs; i++)
+		if (r->args[i].no == no &&
+		    strcmp(r->args[i].name, name) == 0 &&
+		    r->args[i].val == val)
+			return (true);
+	return (false);
+}
+
+/*
+ * Make the fence, then read this process's ioctl(2) records up to the
+ * fence's.  The record of the refused call is the one that failed for
+ * another reason than the fence's; require it and check that it names the
+ * descriptor and the command.
+ */
+static void
+check_refused(FILE *pipestream, int error, int fd, unsigned long cmd)
+{
+	struct rec cur, r;
+	int nrefused;
+
+	ATF_REQUIRE_ERRNO(EBADF, ioctl(-1, request) == -1);
+	memset(&r, 0, sizeof(r));
+	nrefused = 0;
+	for (;;) {
+		read_rec(pipestream, &cur);
+		if (cur.subject != getpid() || cur.event != AUE_IOCTL ||
+		    cur.error == 0)
+			continue;
+		if (cur.error == EBADF)
+			break;
+		r = cur;
+		nrefused++;
+	}
+	ATF_REQUIRE_EQ(0, fclose(pipestream));
+	ATF_REQUIRE_MSG(nrefused == 1, "%d records of the refused ioctl",
+	    nrefused);
+	ATF_CHECK_EQ_MSG(error, r.error, "record's errno %d, not %d", r.error,
+	    error);
+	ATF_CHECK_MSG(has_arg(&r, 1, "fd", (uint32_t)fd),
+	    "no argument 1 fd %#x", (uint32_t)fd);
+	ATF_CHECK_MSG(has_arg(&r, 2, "cmd", (uint32_t)cmd),
+	    "no argument 2 cmd %#x", (uint32_t)cmd);
+}
+
+
+ATF_TC_WITH_CLEANUP(ioctl_failure_command);
+ATF_TC_HEAD(ioctl_failure_command, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "The audit record of an ioctl(2) "
+	    "refused for the shape of its command names the descriptor and "
+	    "the command");
+}
+
+ATF_TC_BODY(ioctl_failure_command, tc)
+{
+	/*
+	 * A command that takes no parameters and states the largest
+	 * parameter length there is.
+	 */
+	unsigned long cmd = _IOC(IOC_VOID, 'f', 1, IOCPARM_MASK);
+	FILE *pipefd;
+
+	ATF_REQUIRE((filedesc = open("/dev/null", O_RDONLY)) != -1);
+	pipefd = setup(fds, auclass);
+	/* Failure reason: the command's direction and length disagree */
+	ATF_REQUIRE_ERRNO(ENOTTY, ioctl(filedesc, cmd) == -1);
+	check_refused(pipefd, ENOTTY, filedesc, cmd);
+	close(filedesc);
+}
+
+ATF_TC_CLEANUP(ioctl_failure_command, tc)
+{
+	cleanup();
+}
+
+
+ATF_TC_WITH_CLEANUP(ioctl_failure_argument);
+ATF_TC_HEAD(ioctl_failure_argument, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "The audit record of an ioctl(2) "
+	    "whose argument cannot be copied in names the descriptor and "
+	    "the command");
+}
+
+ATF_TC_BODY(ioctl_failure_argument, tc)
+{
+	FILE *pipefd;
+	void *arg;
+
+	ATF_REQUIRE((filedesc = open("/dev/null", O_RDONLY)) != -1);
+	/* A page that cannot be read. */
+	arg = mmap(NULL, getpagesize(), PROT_NONE, MAP_ANON | MAP_PRIVATE,
+	    -1, 0);
+	ATF_REQUIRE(arg != MAP_FAILED);
+	pipefd = setup(fds, auclass);
+	/* Failure reason: the argument is not readable */
+	ATF_REQUIRE_ERRNO(EFAULT, ioctl(filedesc, FIONBIO, arg) == -1);
+	check_refused(pipefd, EFAULT, filedesc, FIONBIO);
+	close(filedesc);
+}
+
+ATF_TC_CLEANUP(ioctl_failure_argument, tc)
+{
+	cleanup();
+}
+
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, ioctl_success);
 	ATF_TP_ADD_TC(tp, ioctl_failure);
+	ATF_TP_ADD_TC(tp, ioctl_failure_command);
+	ATF_TP_ADD_TC(tp, ioctl_failure_argument);
 
 	return (atf_no_error());
 }
