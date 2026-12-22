@@ -25,7 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd October 14, 2020
+.Dd December 20, 2026
 .Dt NETINTRO 4
 .Os
 .Sh NAME
@@ -184,6 +184,10 @@ The
 is made on a socket (typically of type
 .Dv SOCK_DGRAM )
 in the desired domain.
+In capability mode only the reads listed in
+.Xr capsicum 4
+are allowed; every other interface request fails with
+.Er ECAPMODE .
 Most of the requests supported in earlier releases
 take an
 .Vt ifreq
@@ -431,6 +435,7 @@ struct ifreq_buffer {
 .Sh SEE ALSO
 .Xr ioctl 2 ,
 .Xr socket 2 ,
+.Xr capsicum 4 ,
 .Xr intro 4 ,
 .Xr config 8 ,
 .Xr routed 8 ,

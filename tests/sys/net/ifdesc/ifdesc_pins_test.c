@@ -2,12 +2,14 @@
  * SPDX-License-Identifier: BSD-2-Clause
  * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
  *
- * ID0 pins of network-interface-descriptors.md (section 6.1): what dev
- * does today when interfaces are named by string.  Tests only; each case
- * says which later slice keeps or flips it:
+ * ID0 pins of network-interface-descriptors.md (section 6.1): how
+ * interfaces named by string behave, pinned on dev before the descriptor
+ * slices.  Each case says which later slice keeps or flips it:
  *
- *   ID0-1   capability mode creates, changes, moves and destroys by name
- *           (root), each step on its own; non-root: EPERM.  flipped by ID3
+ *   ID0-1   capability mode creating, changing, moving and destroying by
+ *           name, each step on its own: ECAPMODE for root and non-root
+ *           since ID3 (dev before ID3: root succeeded, non-root EPERM);
+ *           non-root outside capability mode: EPERM.     flipped by ID3
  *   ID0-3   a vmove keeps index and name, flushes addresses.     kept
  *   ID0-4   destroying an epair half in a jail destroys the other.  kept
  *   ID0-5   a name ioctl on a destroyed interface is ENXIO.         kept
@@ -48,13 +50,29 @@ struct c1_arg {
 	int		 jid;		/* O's child J, the vmove target */
 };
 
+/* The number of interfaces in the caller's stack, or -1. */
+static int
+c1_count_ifs(void)
+{
+	struct if_nameindex *ni, *p;
+	int n;
+
+	ni = if_nameindex();
+	if (ni == NULL)
+		return (-1);
+	for (n = 0, p = ni; p->if_index != 0; p++)
+		n++;
+	if_freenameindex(ni);
+	return (n);
+}
+
 /*
  * Root in O, one UDP socket.  An epair E is created before cap_enter, so
  * each capability-mode operation below acts on an interface that exists
- * whatever the others answer, and each flips on its own under ID3:
- * create a new epair, change E's MTU, move E's b half into J, destroy E.
- * err[0] proves capability mode is in force: open(2) of a path is
- * ECAPMODE.
+ * whatever the others answer: create a new epair, change E's MTU, move
+ * E's b half into J, destroy E.  Since ID3 each is ECAPMODE and leaves E
+ * as it was.  err[0] proves capability mode is in force: open(2) of a
+ * path is ECAPMODE.  val[2] counts O's interfaces before cap_enter.
  */
 static int
 c1_root(void *arg)
@@ -71,6 +89,8 @@ c1_root(void *arg)
 	if (r->err[9] != 0)
 		return (0);
 	ifd_peer_name(r->name[3], r->name[4], IFNAMSIZ);
+	r->err[10] = ifd_getmtu(s, r->name[3], &r->val[3]);
+	r->val[2] = c1_count_ifs();
 	if (cap_enter() != 0)
 		return (errno);
 	r->val[0] = cap_getmode(&mode) == 0 ? (int)mode : -1;
@@ -86,11 +106,21 @@ c1_root(void *arg)
 	return (0);
 }
 
+/* In O, after c1_root: its interface count (val[4]). */
+static int
+c1_count(void *arg)
+{
+	struct ifd_res *r = arg;
+
+	r->val[4] = c1_count_ifs();
+	return (0);
+}
+
 /*
  * In O: an epair U made as root, then, as nobody, the same four name
  * operations outside capability mode (create, MTU) and in it (all four),
- * on a socket nobody made: the refusals are the caller's privilege alone,
- * not a socket creator's (unlike a netlink socket's, ID0-6).
+ * on a socket nobody made: the refusals are the caller's own, not a
+ * socket creator's privilege (unlike a netlink socket's, ID0-6).
  */
 static int
 c1_user(void *arg)
@@ -122,26 +152,14 @@ c1_user(void *arg)
 	r->err[4] = ifd_vmove(u, SIOCSIFVNET, r->name[6], a->jid, NULL, 0);
 	r->err[5] = ifd_destroy(u, r->name[5]);
 	r->err[7] = ifd_getflags(u, r->name[5], NULL);
-	return (0);
-}
-
-static int
-c1_peer_in_j(void *arg)
-{
-	struct ifd_res *r = arg;
-	int s;
-
-	s = socket(AF_INET, SOCK_DGRAM, 0);
-	if (s == -1)
-		return (errno);
-	r->err[8] = ifd_getflags(s, r->name[4], NULL);
+	r->err[8] = ifd_getflags(u, r->name[6], NULL);
 	return (0);
 }
 
 IFD_TC(id0_1_capmode_name_changes,
-    "ID0-1 (flipped by ID3): in capability mode, root creates an epair "
-    "and changes, moves and destroys another by name on a UDP socket; "
-    "non-root gets EPERM from the privilege check for each");
+    "ID0-1 (flipped by ID3): in capability mode, creating an epair and "
+    "changing, moving and destroying another by name on a UDP socket are "
+    "ECAPMODE for root and non-root; outside it non-root gets EPERM");
 ATF_TC_BODY(id0_1_capmode_name_changes, tc)
 {
 	char o[MAXHOSTNAMELEN], j[MAXHOSTNAMELEN];
@@ -155,34 +173,38 @@ ATF_TC_BODY(id0_1_capmode_name_changes, tc)
 	ifd_run(ojid, c1_root, &a);
 	ATF_REQUIRE_EQ_MSG(0, a.r->err[9], "epair before cap_enter: %s",
 	    strerror(a.r->err[9]));
+	ATF_REQUIRE_EQ(0, a.r->err[10]);
+	ATF_REQUIRE(a.r->val[3] != IFD_MTU);
+	ATF_REQUIRE_MSG(a.r->val[2] > 0, "interface count %d", a.r->val[2]);
 	ATF_REQUIRE_EQ_MSG(1, a.r->val[0], "cap_getmode %d", a.r->val[0]);
 	ATF_REQUIRE_EQ_MSG(ECAPMODE, a.r->err[0],
 	    "open in capability mode: %d", a.r->err[0]);
-	/* ID3 flips each of the four to ECAPMODE, independently. */
-	ATF_CHECK_EQ_MSG(0, a.r->err[1], "SIOCIFCREATE2: %s",
-	    strerror(a.r->err[1]));
-	ATF_CHECK_EQ_MSG(0, a.r->err[2], "SIOCSIFMTU: %s",
-	    strerror(a.r->err[2]));
+	/* ID3: each of the four is ECAPMODE, independently. */
+	ATF_CHECK_EQ_MSG(ECAPMODE, a.r->err[1], "SIOCIFCREATE2: %d",
+	    a.r->err[1]);
+	ATF_CHECK_EQ_MSG(ECAPMODE, a.r->err[2], "SIOCSIFMTU: %d",
+	    a.r->err[2]);
+	ATF_CHECK_EQ_MSG(ECAPMODE, a.r->err[4], "SIOCSIFVNET: %d",
+	    a.r->err[4]);
+	ATF_CHECK_EQ_MSG(ECAPMODE, a.r->err[6], "SIOCIFDESTROY: %d",
+	    a.r->err[6]);
+	/* Nothing changed: the MTU read (allowed) shows E's own ... */
 	ATF_CHECK_EQ(0, a.r->err[3]);
-	ATF_CHECK_EQ(IFD_MTU, a.r->val[1]);
-	ATF_CHECK_EQ_MSG(0, a.r->err[4], "SIOCSIFVNET: %s",
-	    strerror(a.r->err[4]));
-	/* Moved out of O's stack, under the same name: O no longer has it. */
-	ATF_CHECK_STREQ(a.r->name[4], a.r->name[2]);
-	ATF_CHECK_EQ(ENXIO, a.r->err[5]);
-	ATF_CHECK_EQ_MSG(0, a.r->err[6], "SIOCIFDESTROY: %s",
-	    strerror(a.r->err[6]));
-	ATF_CHECK_EQ(ENXIO, a.r->err[7]);
-	/* The destroy took the half that was in J with it (ID0-4). */
-	if (a.r->err[4] == 0 && a.r->err[6] == 0) {
-		ifd_run(a.jid, c1_peer_in_j, a.r);
-		ATF_CHECK_EQ(ENXIO, a.r->err[8]);
-	}
+	ATF_CHECK_EQ(a.r->val[3], a.r->val[1]);
+	/* ... E's b half is still in O and E itself still exists ... */
+	ATF_CHECK_EQ_MSG(0, a.r->err[5], "b half after the move: %d",
+	    a.r->err[5]);
+	ATF_CHECK_EQ_MSG(0, a.r->err[7], "E after the destroy: %d",
+	    a.r->err[7]);
+	/* ... and no interface was created. */
+	ifd_run(ojid, c1_count, a.r);
+	ATF_CHECK_EQ_MSG(a.r->val[2], a.r->val[4],
+	    "interfaces in O: %d before, %d after", a.r->val[2], a.r->val[4]);
 
 	/*
-	 * Non-root: EPERM from priv_check for each operation, outside and
-	 * in capability mode (ID3 answers ECAPMODE in capability mode,
-	 * before the privilege check).
+	 * Non-root: EPERM from priv_check outside capability mode (kept);
+	 * in capability mode ECAPMODE, which ID3 checks before the
+	 * privilege.
 	 */
 	ifd_res_reset(a.r);
 	ifd_run(ojid, c1_user, &a);
@@ -193,16 +215,17 @@ ATF_TC_BODY(id0_1_capmode_name_changes, tc)
 	ATF_CHECK_EQ_MSG(EPERM, a.r->err[6], "MTU, not capmode: %d",
 	    a.r->err[6]);
 	ATF_REQUIRE_EQ(ECAPMODE, a.r->err[1]);
-	ATF_CHECK_EQ_MSG(EPERM, a.r->err[2], "create, capmode: %d",
+	ATF_CHECK_EQ_MSG(ECAPMODE, a.r->err[2], "create, capmode: %d",
 	    a.r->err[2]);
-	ATF_CHECK_EQ_MSG(EPERM, a.r->err[3], "MTU, capmode: %d",
+	ATF_CHECK_EQ_MSG(ECAPMODE, a.r->err[3], "MTU, capmode: %d",
 	    a.r->err[3]);
-	ATF_CHECK_EQ_MSG(EPERM, a.r->err[4], "vmove, capmode: %d",
+	ATF_CHECK_EQ_MSG(ECAPMODE, a.r->err[4], "vmove, capmode: %d",
 	    a.r->err[4]);
-	ATF_CHECK_EQ_MSG(EPERM, a.r->err[5], "destroy, capmode: %d",
+	ATF_CHECK_EQ_MSG(ECAPMODE, a.r->err[5], "destroy, capmode: %d",
 	    a.r->err[5]);
-	/* Control: the refused operations left U in place. */
+	/* Control: the refused operations left U and its b half in O. */
 	ATF_CHECK_EQ(0, a.r->err[7]);
+	ATF_CHECK_EQ(0, a.r->err[8]);
 }
 
 /* ------------------------------------------------------------ ID0-3 --- */
