@@ -106,6 +106,25 @@ The source and destination must both permit admission; a coalition that
 is closing, terminating, or in its grace period rejects a move.
 A process that has begun exiting cannot be enlisted.
 A jail must still be alive when its membership is attached.
+Because terminating the coalition removes its jails with no further check,
+a jail descriptor is accepted only where
+.Xr jail_remove_jd 2
+would remove the jail.
+The credential the descriptor was created with, that of the process which
+obtained it from
+.Xr jail_set 2
+or
+.Xr jail_get 2 ,
+must hold the privilege to remove jails, whoever enlists the descriptor.
+A descriptor an unprivileged process obtained with
+.Dv JAIL_GET_DESC
+is therefore refused with
+.Er EPERM ,
+also when a privileged process enlists it.
+The enlisting process, which for
+.Dv MAC_CAPABILITY_SENDMSG
+is the sender, must also be allowed by the MAC policies to remove the jail;
+a policy's refusal is returned as that policy's error.
 Logical jail removal asynchronously retires that membership, even if the
 coalition and jail descriptors remain open.
 Jail membership removal does not certify that all jailed processes have
@@ -475,7 +494,11 @@ rights under Capsicum.
 Jail descriptor.
 Requires
 .Dv CAP_JAIL_REMOVE
-rights.
+rights, and a descriptor whose credential may remove jails
+.Po
+see
+.Dv COALITION_OP_ENLIST
+.Pc .
 .It Dv DTYPE_MAC_CAPABILITY
 A
 .Xr mac_capability 4
@@ -733,6 +756,12 @@ The member fd lacks the required Capsicum rights.
 The target process or member was not found, or the process has begun exiting.
 .It Bq Er EPERM
 Permission denied.
+For
+.Dv COALITION_OP_ENLIST
+and
+.Dv COALITION_OP_ENLIST_SET ,
+the credential of a jail descriptor does not hold the privilege to remove
+jails.
 .It Bq Er ELOOP
 Enlisting a nested coalition would exceed
 .Dv COALITION_MAX_NESTING
@@ -757,6 +786,7 @@ is gone.
 .Sh SEE ALSO
 .Xr procstat 1 ,
 .Xr ps 1 ,
+.Xr jail 2 ,
 .Xr kqueue 2 ,
 .Xr mac_capability 4 ,
 .Xr mac_capability_capprotect 4 ,
