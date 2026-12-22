@@ -137,7 +137,7 @@ typedef struct zfshandle_send_state {
 	volatile u_int	zss_refs;
 	kmutex_t	zss_lock;
 	zfshandle_send_status_t zss_status;
-	boolean_t	zss_consumed;
+	u_int		zss_consumed;	/* sticky; see zfshandle_is_invalid() */
 	struct zfshandle_send_head zss_handles;
 } zfshandle_send_state_t;
 
@@ -194,7 +194,7 @@ typedef struct zfshandle {
 	uint64_t	zh_rights;
 	zfd_opset_t	zh_ops;
 	uint32_t	zh_flags;
-	boolean_t	zh_invalid;
+	u_int		zh_invalid;	/* sticky; see zfshandle_is_invalid() */
 	kmutex_t	zh_lock;		/* struct sx underneath */
 	struct selinfo	zh_sel;
 	struct mount_anchor *zh_anon_ma;	/* its anchor's record, or NULL */
@@ -345,20 +345,26 @@ zfshandle_send_share(zfshandle_t *child, zfshandle_t *parent)
 	mutex_exit(&shared->zss_lock);
 }
 
+/*
+ * zh_invalid and zss_consumed are sticky: each goes from 0 to 1 once and is
+ * never cleared.  Their writers, zfshandle_invalidate() under zh_lock and
+ * zfshandle_send_finish() under zss_lock, store with release order, so this
+ * test takes neither lock.  The handle and its send state stay allocated
+ * while the caller's file reference lasts: zh_send is set before the handle
+ * is installed, and the handle keeps its send-state reference until its last
+ * close.  A verb that passes just before the store goes on as it did when it
+ * passed just before the locked write; the authoritative test of the dataset
+ * is in zfshandle_hold().  The other readers of zh_invalid (poll, kevent,
+ * kinfo) hold zh_lock, as its writer does.
+ */
 static boolean_t
 zfshandle_is_invalid(zfshandle_t *zh)
 {
-	boolean_t invalid;
 
-	mutex_enter(&zh->zh_lock);
-	invalid = zh->zh_invalid;
-	mutex_exit(&zh->zh_lock);
-	if (invalid)
+	if (atomic_load_acq_int(&zh->zh_invalid) != 0)
 		return (B_TRUE);
-	mutex_enter(&zh->zh_send->zss_lock);
-	invalid = zh->zh_send->zss_consumed;
-	mutex_exit(&zh->zh_send->zss_lock);
-	return (invalid);
+	return (atomic_load_acq_int(&zh->zh_send->zss_consumed) != 0 ?
+	    B_TRUE : B_FALSE);
 }
 
 static zfd_opset_t
@@ -489,8 +495,8 @@ static void
 zfshandle_invalidate(zfshandle_t *zh, int reason)
 {
 	mutex_enter(&zh->zh_lock);
-	if (!zh->zh_invalid) {
-		zh->zh_invalid = B_TRUE;
+	if (zh->zh_invalid == 0) {
+		atomic_store_rel_int(&zh->zh_invalid, 1);
 		SDT_PROBE2(trustedzfs, , , invalidate, zh->zh_ds_guid, reason);
 		selwakeup(&zh->zh_sel);
 	}
@@ -1867,7 +1873,7 @@ zfshandle_send_finish(zfshandle_t *zh, int error)
 	}
 	zss->zss_status = ZH_SEND_SPENT;
 	if ((zh->zh_flags & ZHF_SEND_CONSUME) != 0) {
-		zss->zss_consumed = B_TRUE;
+		atomic_store_rel_int(&zss->zss_consumed, 1);
 		TAILQ_FOREACH(iter, &zss->zss_handles, zh_send_link)
 			zfshandle_invalidate(iter, ZH_INVAL_DESTROYED);
 	}
