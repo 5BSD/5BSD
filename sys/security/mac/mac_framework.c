@@ -215,6 +215,26 @@ SYSCTL_UINT(_security_mac, OID_AUTO, max_slots, CTLFLAG_RD, &mac_max_slots,
     0, "");
 
 /*
+ * How many slots no policy has taken yet.  The mask is one word that only
+ * loses bits, one per registration, and registrations are serialized (by
+ * boot, then by the policy lock held exclusively), so a single read without
+ * the lock gives the count before or after a registration in progress.
+ */
+static int
+sysctl_mac_slots_free(SYSCTL_HANDLER_ARGS)
+{
+	unsigned int mask, nfree;
+
+	mask = atomic_load_int(&mac_slot_offsets_free);
+	nfree = bitcount32(mask);
+	return (sysctl_handle_int(oidp, &nfree, 0, req));
+}
+SYSCTL_PROC(_security_mac, OID_AUTO, slots_free,
+    CTLTYPE_UINT | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, 0,
+    sysctl_mac_slots_free, "IU",
+    "Label slots no policy has taken; a slot is not freed by an unload");
+
+/*
  * Has the kernel started generating labeled objects yet?  All read/write
  * access to this variable is serialized during the boot process.  Following
  * the end of serialization, we don't update this flag; no locking.
