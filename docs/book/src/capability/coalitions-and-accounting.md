@@ -218,10 +218,10 @@ is attached.
 
 | Operation | Kernel primitive | Notes |
 |---|---|---|
-| `ACCT_OP_CHARGE` | `racct_add()` | any `RACCT_*` resource up to `RACCT_MAX`; `ACCT_STATUS_DENIED` when a limit would be exceeded |
+| `ACCT_OP_CHARGE` | `racct_add()` | any `RACCT_*` resource up to `RACCT_MAX`; `ACCT_STATUS_DENIED` when a limit would be exceeded; an amount above `INT64_MAX` is `EINVAL` |
 | `ACCT_OP_RELEASE` | `racct_sub()` | refused for resources that are not droppable (`RACCT_CAN_DROP`); the amount is clamped to current usage so a delegated holder cannot drive the counter negative |
-| `ACCT_OP_SET` | `racct_set()` | absolute value |
-| `ACCT_OP_ADD_RULE`, `ACCT_OP_REMOVE_RULE` | `rctl_rule_add()` / `_remove()` | actions `ACCT_RULE_DENY`, `LOG`, `THROTTLE`, `SIGNAL` (with a signal number), on a `RACCT_*` resource and a threshold |
+| `ACCT_OP_SET` | `racct_set()` | absolute value; a value above `INT64_MAX` is `EINVAL` |
+| `ACCT_OP_ADD_RULE`, `ACCT_OP_REMOVE_RULE` | `rctl_rule_add()` / `_remove()` | actions `ACCT_RULE_DENY`, `LOG`, `THROTTLE`, `SIGNAL` (with a signal number), on a `RACCT_*` resource and a threshold; a threshold above `INT64_MAX` answers `ACCT_STATUS_ERR` |
 | `ACCT_OP_GET_RULES` | rule walk | up to `ACCT_MAX_RULES` (16) entries |
 
 The resources it charges are therefore whatever racct(4) counts: CPU

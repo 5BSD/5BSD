@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd November 17, 2026
+.Dd December 22, 2026
 .Dt MAC_CAPABILITY_ACCOUNTING 4
 .Os
 .Sh NAME
@@ -46,6 +46,7 @@ Debit a resource amount via
 .It Dv ACCT_OP_RELEASE Pq 2
 Credit a resource amount via
 .Fn racct_sub .
+An amount larger than the current usage releases the current usage.
 .It Dv ACCT_OP_SET Pq 3
 Set a resource to an absolute value via
 .Fn racct_set .
@@ -57,9 +58,23 @@ enforcement rule.
 Remove an
 .Xr rctl 8
 enforcement rule.
+The rule removed is the one with exactly the given limit.
 .It Dv ACCT_OP_GET_RULES Pq 6
 Query the active enforcement rules for the target process.
 .El
+.Pp
+The kernel keeps resource counters and rule amounts as signed 64-bit
+values, so the
+.Fa amount
+of a charge or set request and the
+.Fa limit
+of a rule request must not exceed
+.Dv INT64_MAX .
+A larger value is refused before any counter or rule is changed:
+a charge or set request fails with
+.Er EINVAL ,
+and a rule request is answered with
+.Dv ACCT_STATUS_ERR .
 .Ss Wire Structures
 Charge, release, and set operations use:
 .Bd -literal -offset indent
@@ -146,6 +161,10 @@ field specifies the signal number (1 through
 is returned when the target process has exited.
 .Dv ACCT_STATUS_DENIED
 is returned when a charge or set operation would exceed a resource limit.
+.Dv ACCT_STATUS_ERR
+is returned for a rule request that names an invalid resource, action or
+signal number, or a limit larger than
+.Dv INT64_MAX .
 If the kernel is compiled without
 .Dv RACCT
 or
@@ -169,9 +188,14 @@ and racct limit violations.
 .Sh ERRORS
 .Bl -tag -width Er
 .It Bq Er EINVAL
-Request too small, reply buffer too small, invalid resource constant,
-invalid operation code, or invalid signal number for
-.Dv ACCT_RULE_SIGNAL .
+Request too small, reply buffer too small, invalid operation code,
+an invalid resource constant in a charge, release or set request,
+or an amount larger than
+.Dv INT64_MAX
+in a charge or set request.
+A rule request with an invalid resource, action, signal number or limit
+is not an error of the call; it is answered with
+.Dv ACCT_STATUS_ERR .
 .It Bq Er EPERM
 The caller lacks
 .Dv PRIV_ACCT

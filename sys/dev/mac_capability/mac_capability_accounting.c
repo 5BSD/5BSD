@@ -56,6 +56,20 @@ acct_op_charge(struct proc *p, const void *req, size_t reqlen,
 	if (cr->resource > RACCT_MAX)
 		return (EINVAL);
 
+	/*
+	 * RACCT keeps signed 64-bit counters.  racct_add() adds the amount,
+	 * and racct_set() the difference it makes, to them as an int64_t,
+	 * and rctl_enforce() compares the amount as one.  An amount above
+	 * INT64_MAX would therefore be taken as a negative one: a
+	 * subtraction from the process, user, jail and login class counters
+	 * that no limit is checked against.  Refuse it before any counter
+	 * is touched.  A release needs no bound: it is clamped to the
+	 * current usage below.
+	 */
+	if ((cr->op == ACCT_OP_CHARGE || cr->op == ACCT_OP_SET) &&
+	    cr->amount > (uint64_t)INT64_MAX)
+		return (EINVAL);
+
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 
 	memset(rp, 0, sizeof(*rp));
@@ -223,6 +237,20 @@ acct_op_rctl_rule(struct proc *p, const void *req, size_t reqlen,
 
 		rctl_action = acct_action_to_rctl(rr->action, rr->signal);
 		if (rctl_action < 0) {
+			rp->status = ACCT_STATUS_ERR;
+			return (0);
+		}
+
+		/*
+		 * A rule's amount is a signed 64-bit value (rr_amount), and
+		 * -1 there is RCTL_AMOUNT_UNDEFINED: rctl_rule_add() asserts
+		 * that a rule does not carry it, and rctl_rule_remove()
+		 * takes it as "any amount".  A limit above INT64_MAX would
+		 * become a negative amount, UINT64_MAX that wildcard.
+		 * Refuse it before a rule is built, for add and remove
+		 * alike.
+		 */
+		if (rr->limit > (uint64_t)INT64_MAX) {
 			rp->status = ACCT_STATUS_ERR;
 			return (0);
 		}
