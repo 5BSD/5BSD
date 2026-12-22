@@ -507,7 +507,6 @@ kern_bindat(struct thread *td, int dirfd, int fd, struct sockaddr *sa)
 		if (IN_CAPABILITY_MODE(td))
 			return (ECAPMODE);
 	}
-#endif
 
 	AUDIT_ARG_FD(fd);
 	AUDIT_ARG_SOCKADDR(td, dirfd, sa);
@@ -525,6 +524,7 @@ kern_bindat(struct thread *td, int dirfd, int fd, struct sockaddr *sa)
 #ifdef KTRACE
 	if (KTRPOINT(td, KTR_STRUCT))
 		ktrsockaddr(sa);
+#endif
 #ifdef MAC
 	error = mac_socket_check_bind(td->td_ucred, so, sa);
 	if (error != 0)
@@ -791,7 +791,6 @@ kern_connectat(struct thread *td, int dirfd, int fd, struct sockaddr *sa)
 		if (IN_CAPABILITY_MODE(td))
 			return (ECAPMODE);
 	}
-#endif
 
 	AUDIT_ARG_FD(fd);
 	AUDIT_ARG_SOCKADDR(td, dirfd, sa);
@@ -813,6 +812,7 @@ kern_connectat(struct thread *td, int dirfd, int fd, struct sockaddr *sa)
 #ifdef KTRACE
 	if (KTRPOINT(td, KTR_STRUCT))
 		ktrsockaddr(sa);
+#endif
 #ifdef MAC
 	error = mac_socket_check_connect(td->td_ucred, so, sa);
 	if (error != 0)
@@ -1031,7 +1031,6 @@ sendit(struct thread *td, int s, struct msghdr *mp, int flags)
 			error = ECAPMODE;
 			goto bad;
 		}
-#endif
 	} else {
 		to = NULL;
 	}
@@ -1041,6 +1040,7 @@ sendit(struct thread *td, int s, struct msghdr *mp, int flags)
 #ifdef COMPAT_OLDSOCK
 		    && (mp->msg_flags != MSG_COMPAT ||
 		    !SV_PROC_FLAG(td->td_proc, SV_AOUT))
+#endif
 		) {
 			error = EINVAL;
 			goto bad;

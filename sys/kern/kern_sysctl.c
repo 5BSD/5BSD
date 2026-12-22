@@ -2387,7 +2387,6 @@ sysctl_root(SYSCTL_HANDLER_ARGS)
 			goto out;
 		}
 	}
-#endif
 
 	/* Is this sysctl sensitive to securelevels? */
 	if (req->newptr && (oid->oid_kind & CTLFLAG_SECURE)) {
@@ -2440,6 +2439,7 @@ sysctl_root(SYSCTL_HANDLER_ARGS)
 	    req);
 	if (error != 0)
 		goto out;
+#endif
 #ifdef VIMAGE
 	if ((oid->oid_kind & CTLFLAG_VNET) && arg1 != NULL)
 		arg1 = (void *)(curvnet->vnet_data_base + (uintptr_t)arg1);
