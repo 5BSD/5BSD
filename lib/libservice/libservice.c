@@ -259,22 +259,13 @@ service_socket_name_valid(const char *name)
 	return (true);
 }
 
-/*
- * A channel end: a channel(4) end (chan_ctl(2) CHAN_CTL_INFO says
- * CHAN_END), or a mac_capability "channel" instance (GETINFO names the
- * service).
- */
+/* A channel end: chan_ctl(2) CHAN_CTL_INFO says CHAN_END. */
 static bool
 service_channel_descriptor_valid(int fd)
 {
-	struct capability_info info;
 	struct chan_info ci;
 
-	if (chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0)
-		return (ci.ci_kind == CHAN_END);
-	memset(&info, 0, sizeof(info));
-	return (capability_get_info(fd, &info) == 0 &&
-	    strcmp(info.name, "channel") == 0);
+	return (chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0 && ci.ci_kind == CHAN_END);
 }
 
 /*

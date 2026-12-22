@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd December 19, 2026
+.Dd December 22, 2026
 .Dt LIBCHANNEL 3
 .Os
 .Sh NAME
@@ -124,8 +124,8 @@ Capability channel library
 returns CHANNEL_WAIT_READ and/or CHANNEL_WAIT_WRITE readiness bits, zero on
 timeout, or minus one with errno on failure.
 A negative timeout waits indefinitely; zero polls once without sleeping.
-Positive timeouts use one monotonic deadline across interrupted receives,
-kqueue waits, and compatibility fallback.
+Positive timeouts use one monotonic deadline across interrupted receives and
+kqueue waits.
 Signals and wakeups do not restart the original timeout budget.
 Scheduler delays can still postpone when the calling thread runs again.
 .Pp
@@ -140,17 +140,11 @@ end
 .Xr chan_recv 2
 and, for a synchronous request,
 .Xr chan_call 2
-.Pc
-and of a
-.Xr mac_capability 4
-instance
-.Pq Dv MAC_CAPABILITY_SENDMSG , Dv MAC_CAPABILITY_RECVMSG , Dv MAC_CAPABILITY_CHANNEL_CALL ;
+.Pc ;
 see
-.Sx BACKENDS
+.Sx CHANNEL ENDS
 and
 .Sx SYNCHRONOUS CALLS .
-It does not use or expose
-.Dv MAC_CAPABILITY_CALL .
 .Pp
 A channel owns the descriptor passed successfully to
 .Fn channel_create .
@@ -167,10 +161,8 @@ drains the bounded outgoing queue.
 .Fn channel_wants_write
 reports whether write readiness should be enabled.
 .Pp
-Requests have nonzero correlation tokens: on a
-.Xr channel 4
-end the kernel assigns them when the request is sent, on an instance the
-library chooses fresh ones.
+Requests have nonzero correlation tokens, which the kernel assigns when the
+request is sent.
 Events have token zero.
 Replies are matched to outstanding requests before provider-side request
 classification.
@@ -289,25 +281,19 @@ for callers built before
 and
 .Va flags
 existed, which are then not read, or at least the current structure size.
-.Sh BACKENDS
+.Sh CHANNEL ENDS
 .Fn channel_create
-chooses how to drive the descriptor once, from what it is.
-A
-.Xr mac_capability 4
-instance, and an end of a transition pair made by
-.Fn mac_capability_channel_create ,
-answer
-.Dv MAC_CAPABILITY_GETINFO
-and are driven by the device's commands.
-Any other
+takes a
 .Xr channel 4
 end, from
 .Xr chan_pair 2 ,
 .Xr chan_connect 2
 or
 .Xr chan_accept 2 ,
-is driven by the native calls:
-the kernel records whether each message is an event, a request or a reply,
+or one received in a message; a listener, a connector or any other
+descriptor is refused
+.Pq Sx ERRORS .
+The kernel records whether each message is an event, a request or a reply,
 assigns a request's token when it is sent, and stamps the sender
 .Pq Sx MESSAGE OWNERSHIP ;
 .Fn channel_wait
@@ -317,14 +303,10 @@ and one absolute deadline;
 a peer that is gone is
 .Er ECONNRESET
 for sends, receives and calls alike.
-The two kinds of descriptor give the same results to the calls of this
-library, except:
-.Bl -bullet
-.It
-Each request sent on a
-.Xr channel 4
-end holds a call record in the kernel, which takes its size of the end's own
-receive bound until the reply is received or the request is cancelled
+.Pp
+Each request sent holds a call record in the kernel, which takes its size
+of the end's own receive bound until the reply is received or the request
+is cancelled
 .Pq Xr chan_send 2 , Dv CHAN_ASYNC_CALL .
 .Fn channel_request_cancel ,
 a timed-out
@@ -347,43 +329,15 @@ limit the requests alone cannot fill the bound, but a protocol whose peer
 waits for one of those messages before it answers can wait for ever with a
 smaller
 .Va kern.ipc.chan.recvspace .
-An instance has no such reservation.
-.It
-A send to a peer that is gone fails with
-.Er ECONNRESET
-on a
-.Xr channel 4
-end and with the device's
-.Er EPIPE
-on an instance.
-.It
-A revoked
-.Xr channel 4
-end refuses with
+.Pp
+A revoked end refuses with
 .Er EPERM ,
 which ends the channel; an
 .Er EPERM
 refusal of one message by a policy, on an end that is not revoked, does
 not.
-.It
-A synchronous call on a
-.Xr channel 4
-end interrupted by a signal is resumed until its reply or its deadline
-.Pq Sx SYNCHRONOUS CALLS ;
-on an instance it returns at once and the request completes from
-.Fn channel_dispatch .
-.It
-.Fn channel_create
-on a descriptor that is neither fails with
-.Er EINVAL ,
-.Xr chan_ctl 2 Ns 's answer, where it failed with the device's
-.Er ENOTTY
-before channel S3.
-.El
 .Pp
-On a
-.Xr channel 4
-end the library needs
+The library needs
 .Dv CAP_SEND ,
 .Dv CAP_RECV ,
 .Dv CAP_EVENT
@@ -397,8 +351,7 @@ refuses an end without
 with
 .Er ENOTCAPABLE ,
 since without it the library could not end the record of a request it
-gives up on, and the end's bound would fill with them;
-on an instance, the ioctl commands it issues.
+gives up on, and the end's bound would fill with them.
 .Sh DESCRIPTOR ATTACHMENTS
 Every send hands the message and all of its descriptors to the kernel in one
 system call, however many descriptors are attached.
@@ -447,10 +400,11 @@ Applies
 to every attached descriptor.
 .El
 .Pp
-On kernels without this support,
+For a message queued behind backpressure
 .Nm
-performs the same checks itself, narrowing or locking a private duplicate,
-with equivalent results at the cost of additional system calls.
+makes the type and rights checks itself when it queues the message, so the
+call that names a bad descriptor reports it; the kernel checks again and
+narrows when the message is sent.
 .Pp
 .Fn channel_message_fd_info
 reports the kernel's view of an attached descriptor, recorded when the message
@@ -468,9 +422,6 @@ when it holds no other rights and
 when it is unrestricted.
 A receiver can validate an attachment from this report without further system
 calls.
-It fails with
-.Er ENOTSUP
-when the kernel does not report descriptors.
 .Sh EVENT LOOP
 .Fn channel_fd
 returns the borrowed kernel descriptor.
@@ -483,7 +434,7 @@ enable
 only while it returns one.
 It returns zero while a request waits for room in the channel's own
 receive bound
-.Pq Sx BACKENDS :
+.Pq Sx CHANNEL ENDS :
 the next
 .Fn channel_dispatch
 sends it.
@@ -546,30 +497,39 @@ a receive system call, plus the clock reads bounding the wait.
 .Fn channel_call_request
 is
 .Fn channel_send_request
-whose reply, on kernels with
-.Dv MAC_CAPABILITY_CHANNEL_CALL ,
-is received in the same system call: when nothing is queued ahead of it the
-calling thread sleeps in the kernel for the message carrying the request's
-token, events and other replies that arrive meanwhile stay queued for
+whose reply is received in the same system call,
+.Xr chan_call 2 :
+when nothing is queued ahead of it the calling thread sleeps in the kernel
+for the request's reply, events and other replies that arrive meanwhile stay
+queued for
 .Fn channel_dispatch ,
 and
 .Fa handler
 runs with the reply before the function returns, so
 .Fa request
 may already have been passed to it.
+The reply goes to the kernel's record of the call, never to the receive
+queue, so a full queue never holds it back.
 After
 .Fa timeout_ms
 milliseconds
-.Pq negative: no limit
-the handler runs with
+.Pq negative: no limit ,
+one absolute deadline, the handler runs with
 .Er ETIMEDOUT
 and no reply; the request remains sent and its late reply is discarded,
 with every attached descriptor closed, exactly as a reply to a cancelled
 request is.
 Peer death completes the handler with the terminal error.
-When the kernel lacks the command, output is queued behind backpressure, or
-the kernel refuses the request with
-.Er EAGAIN ,
+A call interrupted by a signal, or whose reply is larger than the receive
+block, is resumed in the same function, without sending the request again;
+one whose reply cannot be delivered
+.Pq Er EFAULT , Er EMFILE , No a receive policy
+is cancelled and completes with that error, and one whose record the kernel
+abandoned, because its end was closed, completes with
+.Er ECANCELED .
+When output is queued behind backpressure, or the kernel has no room for the
+request
+.Pq Er EAGAIN ,
 the request is sent or queued as by
 .Fn channel_send_request
 and completes from
@@ -579,40 +539,9 @@ then does not apply, and
 .Fn channel_request_status
 reports
 .Er EINPROGRESS .
-A reply larger than the receive block, or a call interrupted by a signal,
-also completes from
-.Fn channel_dispatch .
 The two paths are the same request as the kernel sees it: descriptor
-expectations, transfer authority, moves and queue limits apply identically,
+expectations, transfer authority, moves and queue bounds apply identically,
 and a failed expectation fails the call before anything is sent.
-While the caller sleeps in the kernel it does not drain its receive queue;
-the reply itself is handed to it even when that queue is full, but a provider
-that sends more events than the queue holds
-.Pq the receive depth reported by Dv MAC_CAPABILITY_GETINFO
-before replying is held back until the caller dispatches, which a caller
-with a timeout observes as
-.Er ETIMEDOUT .
-Providers replying to synchronous callers should bound the events they emit
-before the reply, as they must for any client that waits for one message.
-.Pp
-On a
-.Xr channel 4
-end the call is
-.Xr chan_call 2 :
-the reply goes to the kernel's record of the call, never to the receive
-queue, so a full queue never holds it back, and
-.Fa timeout_ms
-bounds the wait for it as one absolute deadline.
-A call interrupted by a signal, or whose reply is larger than the receive
-block, is resumed in the same function, without sending the request again;
-one whose reply cannot be delivered
-.Pq Er EFAULT , Er EMFILE , No a receive policy
-is cancelled and completes with that error, and one whose record the kernel
-abandoned, because its end was closed, completes with
-.Er ECANCELED .
-Only a peer without room
-.Pq Er EAGAIN
-sends the request the ordinary way.
 .Pp
 .Fn channel_call
 is the form for callers without an event loop.
@@ -628,12 +557,6 @@ It fails with
 .Er ETIMEDOUT ,
 leaving the channel usable, or with the terminal channel error.
 .Pp
-Whether the kernel path is available on an instance is decided once per
-channel, from the descriptor's ioctl allowlist and the
-.Dv MAC_CAPABILITY_INFO_F_CHANNEL_CALL
-feature, without ever issuing an unsupported command; every
-.Xr channel 4
-end has it.
 Setting the environment variable
 .Ev LIBCHANNEL_NO_CHANNEL_CALL
 .Pq ignored by set-user-ID programs
@@ -852,6 +775,13 @@ Descriptor expectation failures are described in
 they do not end the channel.
 The terminal channel error is available through
 .Fn channel_error .
+.Fn channel_create
+fails with
+.Xr chan_ctl 2 Ns 's error for a descriptor that is not a channel
+.Pq Er EINVAL ,
+and with
+.Er EPROTONOSUPPORT
+for a listener or connector.
 .Sh DTRACE PROVIDER
 When built with DTrace support,
 .Nm
@@ -881,5 +811,4 @@ for status and adaptation requirements.
 .Xr audit_token 3 ,
 .Xr libservice 3 ,
 .Xr capsicum 4 ,
-.Xr channel 4 ,
-.Xr mac_capability 4
+.Xr channel 4

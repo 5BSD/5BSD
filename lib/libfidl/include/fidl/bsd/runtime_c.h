@@ -58,8 +58,8 @@ void fidl_bsd_connection_preserve_sent_inheritance(struct fidl_bsd_connection *)
  * One synchronous two-way call.  issue(context) makes exactly one generated
  * client call on the connection and returns its result.  When no other call
  * is outstanding and no output is queued, the request and its reply travel
- * in one system call (channel_call_request(3), kernels with
- * MAC_CAPABILITY_CHANNEL_CALL) and the call's callback has run, with its
+ * in one system call (channel_call_request(3), chan_call(2) on the
+ * channel(4) end) and the call's callback has run, with its
  * reply or an error, when issue() returns; otherwise the call is sent as
  * usual and the connection is polled until it completes.  Returns issue()'s
  * error, else the completion's: 0 with a reply, ETIMEDOUT after timeout_ms

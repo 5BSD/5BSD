@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd December 19, 2026
+.Dd December 22, 2026
 .Dt LIBSERVICE 3
 .Os
 .Sh NAME
@@ -400,16 +400,7 @@ value.
 The first terminal error wins, concurrent waiters are awakened, and every
 later call returns that error without sending another message.
 It also ends the session's channel
-.Po
-.Dv CHAN_CTL_SHUTDOWN
-on a
-.Xr channel 4
-end,
-.Dv MAC_CAPABILITY_TERMINATE
-on a
-.Xr mac_capability 4
-instance
-.Pc ,
+.Pq Dv CHAN_CTL_SHUTDOWN ,
 which wakes a thread asleep in the kernel on it; the provider sees the
 session close.
 This lets typed protocol code fail closed without racing session destruction;
@@ -430,12 +421,11 @@ does, to wake a thread asleep in the kernel on it.
 .Fn service_session_create
 refuses
 .Pq Er ENOTCAPABLE
-a descriptor that could not end it: a
+a
 .Xr channel 4
 end without
 .Dv CAP_SHUTDOWN ,
-or an instance whose ioctl rights exclude
-.Dv MAC_CAPABILITY_TERMINATE .
+which could not end it.
 .Sh PROCESS CONTEXT AND ATTRIBUTION
 UNIX login providers establish UNIX credentials without issuing software
 attributes or replacing the discovery channel for each account.
