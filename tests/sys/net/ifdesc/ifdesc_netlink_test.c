@@ -8,8 +8,9 @@
  *           privilege, whoever sends on it.                          kept
  *   Q8      the same in capability mode (owner decision 2026-12-17): a
  *           route socket root made and passed to a non-root process in
- *           capability mode changes and destroys an interface by index,
- *           while that process's own requests by name are ECAPMODE (ID3)
+ *           capability mode changes an interface by index and by name and
+ *           destroys it by index, while that process's own requests by
+ *           name are ECAPMODE (ID3)
  *
  * A program of its own: <netlink/netlink_route.h> and <net/route.h> define
  * the same RTM_ and RTA_ names, so this one has no route-socket helper
@@ -178,6 +179,36 @@ ATF_TC_BODY(id0_6_netlink_creator_privilege, tc)
 
 /* -------------------------------------------------------------- Q8 --- */
 
+/* The by-name step's MTU: other than epair's default and IFD_MTU. */
+#define	Q8_MTU_BYNAME	(IFD_MTU - 100)
+
+/* RTM_NEWLINK (modify) of the interface named name on ss: MTU mtu. */
+static int
+q8_newlink_byname(struct snl_state *ss, const char *name, uint32_t mtu)
+{
+	struct snl_writer nw;
+	struct nlmsghdr *hdr;
+	struct ifinfomsg *ifi;
+	struct snl_errmsg_data e;
+
+	memset(&e, 0, sizeof(e));
+	snl_init_writer(ss, &nw);
+	hdr = snl_create_msg_request(&nw, NL_RTM_NEWLINK);
+	ifi = snl_reserve_msg_object(&nw, struct ifinfomsg);
+	if (ifi == NULL)
+		return (ENOMEM);
+	ifi->ifi_index = 0;
+	snl_add_msg_attr_string(&nw, IFLA_IFNAME, name);
+	snl_add_msg_attr_u32(&nw, IFLA_MTU, mtu);
+	if ((hdr = snl_finalize_msg(&nw)) == NULL)
+		return (ENOMEM);
+	if (!snl_send_message(ss, hdr))
+		return (errno != 0 ? errno : EIO);
+	if (!snl_read_reply_code(ss, hdr->nlmsg_seq, &e))
+		return (e.error != 0 ? e.error : EIO);
+	return (e.error);
+}
+
 /* RTM_DELLINK of index idx on ss. */
 static int
 q8_dellink(struct snl_state *ss, int idx)
@@ -206,10 +237,10 @@ q8_dellink(struct snl_state *ss, int idx)
 /*
  * Non-root in O, then in capability mode: its own route socket and its
  * own requests by name are refused; root's route socket, received over
- * the unix socket, changes the epair and destroys it by index with root's
- * privilege.  The snl state is made before cap_enter (an unprivileged
- * route socket of its own) and root's socket is put in its place with
- * dup2, which capability mode allows.
+ * the unix socket, changes the epair by index and by name and destroys it
+ * by index, with root's privilege.  The snl state is made before
+ * cap_enter (an unprivileged route socket of its own) and root's socket is
+ * put in its place with dup2, which capability mode allows.
  */
 static int
 q8_user(void *arg)
@@ -247,6 +278,8 @@ q8_user(void *arg)
 	r->err[8] = ifd_getmtu(s, r->name[0], &r->val[3]);
 	r->err[9] = ifd_getflags(s, r->name[0], &flags);
 	r->val[4] = (flags & IFF_UP) != 0;
+	r->err[12] = q8_newlink_byname(&passed, r->name[0], Q8_MTU_BYNAME);
+	r->err[13] = ifd_getmtu(s, r->name[0], &r->val[5]);
 	r->err[10] = q8_dellink(&passed, r->val[0]);
 	r->err[11] = ifd_getflags(s, r->name[0], NULL);
 	snl_free(&passed);
@@ -255,9 +288,9 @@ q8_user(void *arg)
 
 IFD_TC(q8_netlink_delegation_capmode,
     "Q8: a netlink route socket made by root and passed to a non-root "
-    "process in capability mode changes (RTM_NEWLINK) and destroys "
-    "(RTM_DELLINK) an interface by index with root's privilege; the "
-    "process's own requests by name are ECAPMODE");
+    "process in capability mode changes an interface (RTM_NEWLINK) by "
+    "index and by name and destroys it (RTM_DELLINK) by index with root's "
+    "privilege; the process's own requests by name are ECAPMODE");
 ATF_TC_BODY(q8_netlink_delegation_capmode, tc)
 {
 	char o[MAXHOSTNAMELEN];
@@ -298,6 +331,10 @@ ATF_TC_BODY(q8_netlink_delegation_capmode, tc)
 	ATF_CHECK_EQ(IFD_MTU, a.r->val[3]);
 	ATF_CHECK_EQ(0, a.r->err[9]);
 	ATF_CHECK_EQ(1, a.r->val[4]);
+	ATF_CHECK_EQ_MSG(0, a.r->err[12],
+	    "RTM_NEWLINK by name on root's socket: %s", strerror(a.r->err[12]));
+	ATF_CHECK_EQ(0, a.r->err[13]);
+	ATF_CHECK_EQ(Q8_MTU_BYNAME, a.r->val[5]);
 	ATF_CHECK_EQ_MSG(0, a.r->err[10], "RTM_DELLINK on root's socket: %s",
 	    strerror(a.r->err[10]));
 	ATF_CHECK_EQ_MSG(ENXIO, a.r->err[11], "after RTM_DELLINK: %d",
