@@ -69,7 +69,7 @@ _nl_modify_ifp_generic(struct ifnet *ifp, struct nl_parsed_link *lattrs,
 	int error;
 
 	if (lattrs->ifla_ifalias != NULL) {
-		if (!nlp_has_priv(npt->nlp, PRIV_NET_SETIFDESCR)) {
+		if (!npt_has_priv(npt, PRIV_NET_SETIFDESCR)) {
 			nlmsg_report_err_msg(npt, "Not enough privileges to set descr");
 			return (EPERM);
 		}
@@ -83,7 +83,7 @@ _nl_modify_ifp_generic(struct ifnet *ifp, struct nl_parsed_link *lattrs,
 
 	if ((lattrs->ifi_change & IFF_UP) != 0 || lattrs->ifi_change == 0) {
 		/* Request to up or down the interface */
-		if (!nlp_has_priv(npt->nlp, PRIV_NET_SETIFFLAGS)) {
+		if (!npt_has_priv(npt, PRIV_NET_SETIFFLAGS)) {
 			nlmsg_report_err_msg(npt, "Not enough privileges to set flags");
 			return (EPERM);
 		}
@@ -94,7 +94,7 @@ _nl_modify_ifp_generic(struct ifnet *ifp, struct nl_parsed_link *lattrs,
 	}
 
 	if (lattrs->ifla_mtu > 0) {
-		if (!nlp_has_priv(npt->nlp, PRIV_NET_SETIFMTU)) {
+		if (!npt_has_priv(npt, PRIV_NET_SETIFMTU)) {
 			nlmsg_report_err_msg(npt, "Not enough privileges to set mtu");
 			return (EPERM);
 		}
@@ -116,7 +116,7 @@ _nl_modify_ifp_generic(struct ifnet *ifp, struct nl_parsed_link *lattrs,
 		 * function either sets or unsets IFF_PROMISC, and ifi_change
 		 * is usually set to 0xFFFFFFFF.
 		 */
-		if (!nlp_has_priv(npt->nlp, PRIV_NET_SETIFFLAGS)) {
+		if (!npt_has_priv(npt, PRIV_NET_SETIFFLAGS)) {
 			nlmsg_report_err_msg(npt, "Not enough privileges to set promisc");
 			return (EPERM);
 		}
@@ -124,7 +124,7 @@ _nl_modify_ifp_generic(struct ifnet *ifp, struct nl_parsed_link *lattrs,
 	}
 
 	if (lattrs->ifla_address != NULL) {
-		if (!nlp_has_priv(npt->nlp, PRIV_NET_SETIFMAC)) {
+		if (!npt_has_priv(npt, PRIV_NET_SETIFMAC)) {
 			nlmsg_report_err_msg(npt,
 			    "Not enough privileges to set IFLA_ADDRESS");
 			return (EPERM);

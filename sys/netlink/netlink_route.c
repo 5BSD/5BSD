@@ -85,7 +85,7 @@ rtnl_handle_message(struct nlmsghdr *hdr, struct nl_pstate *npt)
 	NLP_LOG(LOG_DEBUG2, nlp, "received msg %s(%d) len %d", cmd->name,
 	    hdr->nlmsg_type, hdr->nlmsg_len);
 
-	if (cmd->priv != 0 && !nlp_has_priv(nlp, cmd->priv)) {
+	if (cmd->priv != 0 && !npt_has_priv(npt, cmd->priv)) {
 		NLP_LOG(LOG_DEBUG2, nlp, "priv %d check failed for msg %s", cmd->priv, cmd->name);
 		return (EPERM);
 	} else if (cmd->priv != 0)

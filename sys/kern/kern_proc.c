@@ -1147,6 +1147,8 @@ fill_kinfo_proc_only(struct proc *p, struct kinfo_proc *kp)
 		kp->ki_cr_flags = 0;
 		if (cred->cr_flags & CRED_FLAG_CAPMODE)
 			kp->ki_cr_flags |= KI_CRF_CAPABILITY_MODE;
+		if (cred->cr_flags & CRED_FLAG_NOPRIVS)
+			kp->ki_cr_flags |= KI_CRF_NOPRIVS;
 		/* XXX bde doesn't like KI_NGROUPS */
 		if (1 + cred->cr_ngroups > KI_NGROUPS) {
 			kp->ki_ngroups = KI_NGROUPS;

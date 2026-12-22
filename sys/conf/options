@@ -701,7 +701,8 @@ DQ_FAULT_INJECTION	opt_dq.h
 RDOM_FAULT_INJECTION	opt_rdom.h
 # CAPPROTECT_TEST_ALLOW_TRACED makes a test kernel that is never published
 # (mac_capability_capprotect(4): a process that is traced may be shielded,
-# so that Capsule or SwitchBoard can be started under a debugger; a row of
+# so that Capsule or SwitchBoard can be started under a debugger, and the
+# debug.capprotect.active_shields count and exec park for the pins; a row of
 # the test-kernel option ledger, sys/conf/test-options).  It is
 # deliberately not in NOTES: LINT must not build it.
 CAPPROTECT_TEST_ALLOW_TRACED	opt_capprotect.h
@@ -713,6 +714,12 @@ DEV_PF			opt_pf.h
 # option ledger, sys/conf/test-options).  It is deliberately not in NOTES:
 # LINT must not build it.
 PF_TEST_HOOKS		opt_pf.h
+# NETLINK_TEST_HOOKS makes a test kernel that is never published (netlink(4):
+# register privileged generic netlink groups and broadcast on them from the
+# caller's thread, debug.netlink.test_rpcnl_*; a row of the test-kernel
+# option ledger, sys/conf/test-options).  It is deliberately not in NOTES:
+# LINT must not build it.
+NETLINK_TEST_HOOKS	opt_netlink.h
 DEV_SPLASH		opt_splash.h
 DEV_VLAN		opt_vlan.h
 

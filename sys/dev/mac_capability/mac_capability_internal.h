@@ -314,6 +314,8 @@ void	mac_capability_test_issuer_anchor(void);
 int	mac_capability_test_issuer_wait_live(u_int);
 void	mac_capability_test_issuer_park(pid_t pid, size_t len);
 void	mac_capability_test_issuer_fork_park(struct proc *parent);
+/* sys_check_gate() for one hook-path gate (mac_capability_system.c). */
+int	mac_capability_test_issuer_gate_check(struct ucred *, uint32_t);
 #endif
 
 #endif /* _KERNEL */

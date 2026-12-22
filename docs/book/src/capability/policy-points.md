@@ -97,7 +97,7 @@ shielded process may do itself.
 | `sched` | priority and cpuset changes by foreign processes | same | set on every base provider |
 | `core` | core dumps of the protected process | same | set on every base provider |
 | `ktrace` | ktrace attach | same | set on every base provider |
-| `noprivs`, `nofork`, `noipc`, `nofdrecv`, `noexec`, `nosock` | self-restrictions: every priv(9) check, forking, SysV/POSIX IPC, `SCM_RIGHTS` receipt, exec, socket creation | manifest `protect` | unset |
+| `noprivs`, `nofork`, `noipc`, `nofdrecv`, `noexec`, `nosock` | self-restrictions: every priv(9) check, forking, SysV/POSIX IPC, `SCM_RIGHTS` receipt, exec, socket creation. `noprivs` is inherited by children and executed images, and an image executed under it is given no launch grant authority (see [Bundles and Manifests](../plane/bundles-and-manifests.md)) | manifest `protect` | unset |
 | `visible` | accepted for compatibility; has no effect in the per-process model | any | ignored |
 
 The aliases `protect`, `restrict` and `all` expand to their flag sets. A

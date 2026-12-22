@@ -3092,6 +3092,7 @@ crcopy(struct ucred *dest, struct ucred *src)
 	bcopy(&src->cr_startcopy, &dest->cr_startcopy,
 	    (unsigned)((caddr_t)&src->cr_endcopy -
 		(caddr_t)&src->cr_startcopy));
+	/* CRED_FLAG_NOPRIVS is inherited by every copy and never cleared. */
 	dest->cr_flags = src->cr_flags;
 	crsetgroups(dest, src->cr_ngroups, src->cr_groups);
 	uihold(dest->cr_uidinfo);
@@ -3170,6 +3171,11 @@ _proc_set_cred(struct proc *p, struct ucred *newcred, bool enforce_proc_lim)
 
 	MPASS(oldcred != NULL);
 	PROC_LOCK_ASSERT(p, MA_OWNED);
+	/* No credential change sheds capprotect's NOPRIVS (crcopy() keeps it). */
+	KASSERT((oldcred->cr_flags & CRED_FLAG_NOPRIVS) == 0 ||
+	    (newcred->cr_flags & CRED_FLAG_NOPRIVS) != 0,
+	    ("%s: new credential %p of pid %d drops CRED_FLAG_NOPRIVS",
+	    __func__, newcred, p->p_pid));
 
 	if (newcred->cr_ruidinfo != oldcred->cr_ruidinfo) {
 		/*

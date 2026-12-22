@@ -25,7 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 8, 2026
+.Dd December 22, 2026
 .Dt EXECVE 2
 .Os
 .Sh NAME
@@ -175,6 +175,13 @@ These values may be used in changing the effective IDs later (see
 The set-ID bits are not honored if the respective file system has the
 .Cm nosuid
 option enabled or if the new process file is an interpreter file.
+They are not honored either in capability mode, or for a process without
+privilege
+.Po
+.Dv CP_SF_NOPRIVS ,
+.Xr mac_capability_capprotect 4
+.Pc :
+such a process would get IDs that it cannot drop again.
 Syscall
 tracing is disabled if effective IDs are changed.
 .Pp

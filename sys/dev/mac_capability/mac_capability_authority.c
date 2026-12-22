@@ -835,7 +835,12 @@ cap_authority_strip_locked(struct proc *p)
 	p->p_cap_authority_libdirs = true;
 	p->p_cap_authority_generation++;
 }
-/* Called before image activation: privileged code needs a secure loader. */
+/*
+ * Called before image activation: privileged code needs a secure loader.
+ * A process that may gain no privilege (P2_NO_NEW_PRIVS, CRED_FLAG_NOPRIVS)
+ * selects no authority here, so everything decided from the selection, the
+ * roles and the base exclusion included, agrees with the exec's commit.
+ */
 struct cap_authority *
 cap_authority_exec_prepare(struct proc *p, struct vnode *image)
 {
@@ -844,7 +849,8 @@ cap_authority_exec_prepare(struct proc *p, struct vnode *image)
 	PROC_LOCK(p);
 	if ((p->p_flag & P_TRACED) != 0 ||
 	    (p->p_traceflag & KTRFAC_MASK) != 0 ||
-	    (p->p_flag2 & P2_NO_NEW_PRIVS) != 0)
+	    (p->p_flag2 & P2_NO_NEW_PRIVS) != 0 ||
+	    (p->p_ucred->cr_flags & CRED_FLAG_NOPRIVS) != 0)
 		goto out;
 	/* Preserve an explicitly scoped managed launch of this same image. */
 	a = p->p_cap_authority;

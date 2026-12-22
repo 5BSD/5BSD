@@ -609,6 +609,11 @@ enum {
 					      domain (rdom(4), E4a) */
 #define	TDP2_RDOM_FOREIGN 0x10000000 /* ... by the limit of an object
 					      that another domain owns */
+#define	TDP2_FOREIGNCHK	0x08000000 /* The privilege check in progress is
+					      about another subject's
+					      credential (netlink group
+					      delivery): capprotect judges
+					      only the checked credential */
 #define	TDP2_DQ_ATTACH	0x40000000 /* Inside DQ_IOC_ATTACH's, or a self
 					      follow's (responsibility_set,
 					      R-D7 L2), p_candebug(): base

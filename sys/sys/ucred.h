@@ -47,6 +47,14 @@
 #define	CRED_FLAG_GROUPSET	0x00000002	/* Groups have been set. */
 /* Kernel-only scoped operation: capability authority does not waive limits. */
 #define	CRED_FLAG_CAPABILITY_LIMITS 0x00000004
+/*
+ * No privilege (mac_capability_capprotect(4) CP_SF_NOPRIVS): every priv(9)
+ * check made on this credential fails.  Set by capprotect when CP_SF_NOPRIVS
+ * is applied to a process; never cleared; inherited by every copy (crcopy()),
+ * so by forks, execs, set-id changes and every socket or file credential the
+ * process makes afterwards.
+ */
+#define	CRED_FLAG_NOPRIVS	0x00000008
 
 /*
  * Number of groups inlined in 'struct ucred'.  It must stay reasonably low as

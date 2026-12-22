@@ -15,8 +15,9 @@
 # debug.dq fault knobs of DQ_FAULT_INJECTION by sysctl; mac_capability(4),
 # at boot: kern.mac_capability.test_issuer="1"; ffs(4), by a test:
 # debug.ffs.test_hold_fsid; the exec guard, at boot:
-# security.execguard.enforce="0").  CAPPROTECT_TEST_ALLOW_TRACED has no knob: a
-# traced process may always be shielded (mac_capability_capprotect(4)).
+# security.execguard.enforce="0").  CAPPROTECT_TEST_ALLOW_TRACED needs no
+# knob: a traced process may always be shielded (mac_capability_capprotect(4));
+# its exec park (debug.capprotect.exec_park) is off until a test arms it.
 # GEOM_VCACHE_TEST has no knob either: it adds the VCACHE class, which does
 # nothing until a test creates a geom of it.
 #
@@ -37,3 +38,4 @@ options 	GEOM_VCACHE_TEST	# g_vcache power-cut cache: never published
 options 	VFS_TEST_HOOKS		# dounmount() hold and failure: never published
 options 	IFDESC_TEST_HOOKS	# ifnet(2) create and peer parks: never published
 options 	PF_TEST_HOOKS		# pf_test() packet pause: never published
+options 	NETLINK_TEST_HOOKS	# netlink(4) privileged test groups: never published
