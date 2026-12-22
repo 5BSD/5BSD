@@ -37,7 +37,18 @@ script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 # refuses a grab, and the run below ends on its own tick.
 dtrace -l -P "${provider}${pid}" >/dev/null
 capture=$(mktemp /tmp/capability-observe.XXXXXX)
-trap 'rm -f "$capture"' EXIT HUP INT TERM
+helpers=$(mktemp -d /tmp/capability-observe-helpers.XXXXXX)
+trap 'rm -rf "$capture" "$helpers"' EXIT HUP INT TERM
+# The helper scripts name their provider with $target, which dtrace sets only
+# under -p or -c.  Copy each with the pid filled in, and only when this pid
+# has that provider: without -Z a missing one would fail the whole run.
+helper_args=
+helper()
+{
+    dtrace -l -P "$2${pid}" >/dev/null 2>&1 || return 0
+    sed "s/\\\$target/${pid}/g" "$script_dir/$1" > "$helpers/$1"
+    helper_args="$helper_args -s $helpers/$1"
+}
 printf '%s\n' "${provider}${pid}::: { @functional[probefunc, probename] = count(); }" > "$capture"
 # Scalar status fields are provider-specific; payloads and labels are not read.
 case "$daemon" in
@@ -212,10 +223,10 @@ ERROR { daemon_faults++; }
 END { printf("DAEMON_SUMMARY faults=%d\n", daemon_faults); printf("DAEMON_FUNCTIONAL_EVENTS and provider-specific status/metrics\n"); }
 D
 case "$daemon" in
-BSDTime) set -- -s "$script_dir/channel-observe" -s "$script_dir/fidl-observe";;
-BSDMemory) set -- -s "$script_dir/bsdmemory-observe";;
-meshd) set -- ;; # Unix mesh sockets, not libchannel.
-*) set -- -s "$script_dir/channel-observe";;
+BSDTime) helper channel-observe libchannel; helper fidl-observe fidl_bsd;;
+BSDMemory) helper bsdmemory-observe bsdmemory;;
+meshd) ;; # Unix mesh sockets, not libchannel.
+*) helper channel-observe libchannel;;
 esac
 # -q suppresses automatic aggregate printing: print explicit common/status
 # aggregates, plus the selected daemon's optional metrics.
@@ -232,5 +243,5 @@ BSDSysctl) printf '%s\n' 'END { printf("TRANSPORT errno count\n"); printa(@trans
 BSDLog) printf '%s\n' 'END { printf("FLUSH elapsed ns\n"); printa(@flush_ns); }' >> "$capture";;
 meshd) printf '%s\n' 'END { printf("MESH dropped events; queue depth\n"); printa(@dropped); printa(@queue_depth); }' >> "$capture";;
 esac
-dtrace -q "$@" -s "$capture" \
+dtrace -q $helper_args -s "$capture" \
     -n "tick-${seconds}sec { exit(0); }"
