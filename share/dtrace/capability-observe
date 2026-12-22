@@ -32,7 +32,10 @@ case "$seconds" in ''|*[!0-9]*) usage; exit 2;; esac
 [ "${#seconds}" -le 4 ] && [ "$seconds" -ge 1 ] && [ "$seconds" -le 3600 ] || { usage; exit 2; }
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 # Fail if the named daemon provider is absent from this PID. No -Z fallback.
-dtrace -l -p "$pid" -P "${provider}${pid}" >/dev/null
+# USDT providers are registered when the daemon starts, so the script names
+# them without grabbing the process: a shielded daemon (capsule as PID 1)
+# refuses a grab, and the run below ends on its own tick.
+dtrace -l -P "${provider}${pid}" >/dev/null
 capture=$(mktemp /tmp/capability-observe.XXXXXX)
 trap 'rm -f "$capture"' EXIT HUP INT TERM
 printf '%s\n' "${provider}${pid}::: { @functional[probefunc, probename] = count(); }" > "$capture"
@@ -229,5 +232,5 @@ BSDSysctl) printf '%s\n' 'END { printf("TRANSPORT errno count\n"); printa(@trans
 BSDLog) printf '%s\n' 'END { printf("FLUSH elapsed ns\n"); printa(@flush_ns); }' >> "$capture";;
 meshd) printf '%s\n' 'END { printf("MESH dropped events; queue depth\n"); printa(@dropped); printa(@queue_depth); }' >> "$capture";;
 esac
-dtrace -q -p "$pid" "$@" -s "$capture" \
+dtrace -q "$@" -s "$capture" \
     -n "tick-${seconds}sec { exit(0); }"
