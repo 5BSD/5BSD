@@ -395,28 +395,29 @@ capsule_reload(int channel_fd)
  * Hand capsule a route to this SwitchBoard: the connector of its system
  * listener, when it is not the boot's and so cannot bind the system route
  * (startup_system_route()).  Capsule gives it to a root control client
- * (CTL_OP_LOOKUP).  lookup_fd is duped across as an attached descriptor; the
- * caller retains its own copy.
+ * (CTL_OP_LOOKUP); a PID 1 Capsule holds nothing for SwitchBoard and answers
+ * ENOTSUP (channel-ipc-promotion.md S7).  connector_fd is duped across as an
+ * attached descriptor; the caller retains its own copy.
  *
  * Best-effort discovery plumbing, never authority: the caller treats any
  * failure as "no route for capsule's clients" and continues.  Returns 0 on
  * success, -1 (errno set) on any communication or install failure.
  */
 int
-capsule_set_ambient_lookup(int channel_fd, int lookup_fd)
+capsule_set_system_connector(int channel_fd, int connector_fd)
 {
 	struct capsule_req_hdr req;
 	int status;
 
-	if (lookup_fd < 0) {
+	if (connector_fd < 0) {
 		errno = EBADF;
 		return (-1);
 	}
 	memset(&req, 0, sizeof(req));
-	req.op = CAPSULE_OP_SET_AMBIENT_LOOKUP;
+	req.op = CAPSULE_OP_SET_SYSTEM_CONNECTOR;
 
-	status = capsule_rpc_fds(channel_fd, &req, sizeof(req), &lookup_fd, 1,
-	    NULL, 0, NULL);
+	status = capsule_rpc_fds(channel_fd, &req, sizeof(req), &connector_fd,
+	    1, NULL, 0, NULL);
 	return (check_status(status));
 }
 

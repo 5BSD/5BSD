@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 19, 2026
+.Dd December 21, 2026
 .Dt CAPSULE 8
 .Os
 .Sh NAME
@@ -568,6 +568,22 @@ Return the discovery route this daemon holds: the connector of its own
 system listener, which that
 .Xr switchboard 8 ,
 not being the boot's, hands over at start.
+The hand-over
+.Pq Dv CAPSULE_OP_SET_SYSTEM_CONNECTOR
+is taken only by a
+.Nm
+that is not PID 1:
+as PID 1,
+.Nm
+holds nothing for
+.Xr switchboard 8
+and answers it with
+.Er ENOTSUP .
+The connector it keeps is close-on-fork and close-on-exec: no child of
+.Nm
+inherits it, and it leaves only in a
+.Dv CTL_OP_LOOKUP
+reply.
 Answered only when
 .Va lookup_route_export
 is set in
@@ -1104,21 +1120,15 @@ Claim update complete.
 .El
 .Pp
 .Em Minting :
-.Bl -tag -width "mint-file(path, actions, result)" -compact
-.It Li mint-file(path, actions, result)
-Action-narrowed file isolation token minted.
+.Bl -tag -width "service-delegate(name, result)" -compact
 .It Li mint-net(port_min, port_max, protocol, result)
 Network isolation token minted.
 .It Li mint-system(gates, result)
 System gate token minted.
 .It Li mint-vsock(cid, port_min, port_max, result)
 VSOCK endpoint token minted.
-.It Li channel-create(result)
-Channel created.
 .It Li coalition-create(result)
 Coalition created.
-.It Li kmod-ensure(name, result)
-Pre-exec kernel module prerequisite checked or loaded.
 .It Li service-delegate(name, result)
 Named capability service descriptor delegated for a service launch.
 .El

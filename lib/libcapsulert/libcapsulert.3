@@ -2,7 +2,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 19, 2026
+.Dd December 20, 2026
 .Dt LIBCAPSULERT 3
 .Os
 .Sh NAME
@@ -353,8 +353,8 @@ All requests originate from switchboard; Capsule only replies with a
 .Pq Va status
 plus at most
 .Dv CAPSULE_MAX_REPLY_FDS
-(2) descriptors.
-.Bl -tag -width CAPSULE_OP_SET_AMBIENT_LOOKUP -compact
+(1) descriptor.
+.Bl -tag -width CAPSULE_OP_SET_SYSTEM_CONNECTOR -compact
 .It Dv CAPSULE_OP_MINT_NET
 mint a network isolation token from a
 .Vt struct capsule_net_req
@@ -380,8 +380,6 @@ without minting.
 .It Dv CAPSULE_OP_RELEASE_NET , CAPSULE_OP_RELEASE_VSOCK , CAPSULE_OP_RELEASE_SYSTEM
 drop a dynamic claim
 .Pq Er ENOENT No if absent , Er EPERM No for a policy claim .
-.It Dv CAPSULE_OP_CREATE_CHANNEL
-create a restricted channel pair; returns both endpoints.
 .It Dv CAPSULE_OP_CREATE_COALITION
 create a coalition; returns its instance descriptor.
 .It Dv CAPSULE_OP_DELEGATE_SERVICE
@@ -392,12 +390,14 @@ switchboard reports that its inherited descriptors are confined and
 its capprotect shield is active.
 .It Dv CAPSULE_OP_PING
 liveness check.
-.It Dv CAPSULE_OP_SET_AMBIENT_LOOKUP
-hand Capsule the discovery route for installation in its kernel-held
-process context and inheritance by descendants.
-No fixed descriptor or environment variable is required, and route
-possession grants no user or application authority.
-Installation errors are returned in the reply status.
+.It Dv CAPSULE_OP_SET_SYSTEM_CONNECTOR
+hand a test or daemon personality Capsule the connector of the sender's
+system listener, which a switchboard that is not the boot's cannot bind;
+Capsule keeps it for a root control client
+.Pq Dv CTL_OP_LOOKUP
+and installs it nowhere.
+A PID 1 Capsule holds nothing for switchboard and answers
+.Er ENOTSUP .
 .It Dv CAPSULE_OP_LIFECYCLE
 apply the
 .Dv CTL_OP_*
@@ -407,8 +407,12 @@ transition in
 reload the Capsule configuration claims.
 .El
 Mint operations implicitly claim any resource not already held.
-Opcodes 1, 8, 9, 10, 11, 13, 15, 17, 22, 24 and 25 are retired: path,
-file and storage brokering moved to
+Opcodes 1, 4, 8, 9, 10, 11, 13, 15, 17, 22, 24 and 25 are retired and
+answered with
+.Er ENOTSUP :
+switchboard makes its channel pairs with
+.Xr chan_pair 2 ,
+path, file and storage brokering moved to
 .Xr BSDFilesystem 8 ,
 jails to
 .Xr BSDNamespace 8

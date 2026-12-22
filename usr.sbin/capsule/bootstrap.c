@@ -48,7 +48,6 @@
 #include "probes.h"
 #include "bootstrap_exec.h"
 #include "loss_guard.h"
-#include "service_bootstrap.h"
 
 /* Restart policy constants. */
 #define	BOOTSTRAP_MIN_UPTIME	5	/* seconds before reset */
@@ -64,13 +63,12 @@
 
 /* Well-known fds for switchboard. */
 #define	SWITCHBOARD_CHANNEL_FD	3	/* channel to capsule */
-#define	SWITCHBOARD_CHANNEL_SVC_FD	4	/* channel service instance (mintable) */
+/* fd 4 is unused: it held the retired channel factory (channel S7). */
 #define	SWITCHBOARD_COALITION_SVC_FD 5	/* coalition service instance (mintable) */
 #define	SWITCHBOARD_CAPPROTECT_FD	6	/* capprotect service instance */
 /* fd 7 is unused: it held the retired identity service instance. */
 #define	SWITCHBOARD_AUTHORITY_FD	8
-#define	SWITCHBOARD_DISCOVERY_FD	9	/* system discovery, server end */
-#define	SWITCHBOARD_LAST_FD	9	/* highest well-known fd */
+#define	SWITCHBOARD_LAST_FD	8	/* highest well-known fd */
 
 static struct {
 	pid_t		pid;
@@ -85,15 +83,6 @@ static struct {
 	int		issuer_refused;	/* errno that refused this start, or 0 */
 	/* Released for the creates in one take: Capsule's own limit never fails them. */
 	int		reserve_fd[BOOTSTRAP_ISSUER_RESERVE];
-	/*
-	 * The system discovery channel, kept for the whole boot.  Its client
-	 * end is capsule.c's ambient lookup (every getty, and each
-	 * SwitchBoard's own slot); its server end goes to each SwitchBoard.
-	 * Every slot names this one channel, so a restarted SwitchBoard serves
-	 * the routes of processes started under the one before it.
-	 */
-	int		discovery_fd;	/* server end */
-	bool		discovery_tried; /* created once per Capsule, or never */
 	/* The boot converged (a SwitchBoard reported READY): no rc replay. */
 	bool		boot_complete;
 	/* PID 1's SwitchBoard died before READY, and why. */
@@ -107,7 +96,7 @@ static struct {
 	char		ready_comm[MAXCOMLEN + 1];
 	/* Whether a world stop clears the loss count (capsule_lifecycle.h). */
 	struct capsule_loss_keep loss_keep;
-} bs = { .issuer_next_fd = -1, .discovery_fd = -1,
+} bs = { .issuer_next_fd = -1,
     .reserve_fd = { [0 ... BOOTSTRAP_ISSUER_RESERVE - 1] = -1 } };
 
 static uintptr_t next_timer_ident = 90000;
@@ -119,16 +108,13 @@ static void	bootstrap_backoff(int kq);
  * Runs in the post-fork child — async-signal-safe only.
  */
 /*
- * Fds to delegate to switchboard: channel_svc (channel factory), coalition_svc
- * (coalition factory), capprotect (shield).  -1 if unavailable.
+ * Fds to delegate to switchboard: coalition_svc (coalition factory),
+ * capprotect (shield), authority (issuer).  -1 if unavailable.
  */
 struct bootstrap_delegate_fds {
-	int	channel_svc_fd;
 	int	coalition_svc_fd;
 	int	capprotect_fd;
 	int	authority_fd;
-	int	discovery_fd;	/* dup of the discovery server end, or -1 */
-	int	lookup_fd;	/* discovery client end for the slot, or -1 */
 	bool	boot_complete;
 	bool	rc_fastboot;	/* /etc/rc without autoboot (after single-user) */
 	int	issuer_next_error;	/* the next start's issuer failed, or 0 */
@@ -172,8 +158,8 @@ static void __dead2
 bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *d)
 {
 	char channel_env[64];
-	char channel_svc_env[64], coalition_svc_env[64], capprotect_env[64];
-	char authority_env[64], discovery_env[64];
+	char coalition_svc_env[64], capprotect_env[64];
+	char authority_env[64];
 	char next_issuer_env[64];
 	char bundle_sys_env[PATH_MAX + 32], bundle_usr_env[PATH_MAX + 32];
 	char skip_rc_env[32], no_sigkill_env[40];
@@ -181,7 +167,9 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 	char *env[20];
 	char *argv[2];
 	int nullfd, fd, safe_base;
-	int src_fds[9], dst_fds[9], image_dst = -1;
+	/* One entry per reserved slot (fd 3 to SWITCHBOARD_LAST_FD) and the image. */
+	int src_fds[SWITCHBOARD_LAST_FD - SWITCHBOARD_CHANNEL_FD + 2];
+	int dst_fds[nitems(src_fds)], image_dst = -1;
 	unsigned envc, i, nfds;
 
 	/*
@@ -216,13 +204,6 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 		(void)close(nullfd);
 
 	/*
-	 * The system discovery route goes into the kernel slot, as for getty:
-	 * SwitchBoard's own lookups, rc and the rc-world daemons inherit it.
-	 */
-	if (d->lookup_fd >= 0 && service_install_ambient_lookup(d->lookup_fd) == -1)
-		_exit(126);
-
-	/*
 	 * Collect source→dest fd mappings, then move all sources
 	 * above the reserved range to avoid clobbering.
 	 */
@@ -230,11 +211,6 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 	src_fds[nfds] = child_channel_fd;
 	dst_fds[nfds] = SWITCHBOARD_CHANNEL_FD;
 	nfds++;
-	if (d->channel_svc_fd >= 0) {
-		src_fds[nfds] = d->channel_svc_fd;
-		dst_fds[nfds] = SWITCHBOARD_CHANNEL_SVC_FD;
-		nfds++;
-	}
 	if (d->coalition_svc_fd >= 0) {
 		src_fds[nfds] = d->coalition_svc_fd;
 		dst_fds[nfds] = SWITCHBOARD_COALITION_SVC_FD;
@@ -249,10 +225,6 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 	if (d->authority_fd >= 0) {
 		src_fds[nfds] = d->authority_fd;
 		dst_fds[nfds++] = SWITCHBOARD_AUTHORITY_FD;
-	}
-	if (d->discovery_fd >= 0) {
-		src_fds[nfds] = d->discovery_fd;
-		dst_fds[nfds++] = SWITCHBOARD_DISCOVERY_FD;
 	}
 	/* The pinned image, just above the reserved range, for fexecve(). */
 	if (d->core_image >= 0) {
@@ -324,11 +296,6 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 	    "CAPSULE_CHANNEL_FD=%d", SWITCHBOARD_CHANNEL_FD);
 	env[envc++] = channel_env;
 
-	if (d->channel_svc_fd >= 0) {
-		(void)snprintf(channel_svc_env, sizeof(channel_svc_env),
-		    "SWITCHBOARD_CHANNEL_SVC_FD=%d", SWITCHBOARD_CHANNEL_SVC_FD);
-		env[envc++] = channel_svc_env;
-	}
 	if (d->coalition_svc_fd >= 0) {
 		(void)snprintf(coalition_svc_env, sizeof(coalition_svc_env),
 		    "SWITCHBOARD_COALITION_SVC_FD=%d",
@@ -345,11 +312,6 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 		(void)snprintf(authority_env, sizeof(authority_env),
 		    "SWITCHBOARD_AUTHORITY_FD=%d", SWITCHBOARD_AUTHORITY_FD);
 		env[envc++] = authority_env;
-	}
-	if (d->discovery_fd >= 0) {
-		(void)snprintf(discovery_env, sizeof(discovery_env),
-		    "SWITCHBOARD_DISCOVERY_FD=%d", SWITCHBOARD_DISCOVERY_FD);
-		env[envc++] = discovery_env;
 	}
 	if (d->boot_complete)
 		env[envc++] = __DECONST(char *, "SWITCHBOARD_BOOT_COMPLETE=1");
@@ -692,33 +654,6 @@ bootstrap_issuer_refuse(void)
 }
 
 /*
- * A descriptor for the discovery server end to delegate.  Since channel S4b
- * Capsule creates no boot discovery channel: the kernel's system route,
- * which the boot's SwitchBoard binds, is every process's default route
- * (channel-ipc-promotion.md 5.6.3), and SwitchBoard no longer serves a
- * channel handed to it, so one would be a route nobody answers.  A
- * SwitchBoard that is not the boot's hands its own route over
- * (CAPSULE_OP_SET_AMBIENT_LOOKUP).  So *fdp is always -1 and nothing is
- * installed in SwitchBoard's slot; channel S7 removes this plumbing (fd 9,
- * SWITCHBOARD_DISCOVERY_FD, bs.discovery_fd).
- */
-static int
-bootstrap_discovery_dup(int *fdp)
-{
-
-	*fdp = -1;
-	return (0);
-}
-
-/* Capsule serves discovery itself: a SwitchBoard route must not replace it. */
-bool
-bootstrap_owns_discovery(void)
-{
-
-	return (bs.discovery_fd >= 0);
-}
-
-/*
  * The crash directory, or -1 (logged unless it does not exist, as before
  * /var is mounted).  It may be a symbolic link to a larger file system, as
  * for savecore(8).
@@ -836,32 +771,25 @@ bootstrap_start(int kq)
 	/* The descriptor reserve that keeps EMFILE from the issuer creates. */
 	bootstrap_reserve(true);
 
-	/* Create channel. */
+	/* The Capsule RPC pair: two channel(4) ends (chan_pair(2)). */
 	if (mac_capability_create_channel(&capsule_end, &child_end) == -1) {
 		syslog(LOG_ERR, "bootstrap: failed to create channel");
 		return (-1);
 	}
 
 	/*
-	 * Create service instance fds so switchboard can create channels,
-	 * coalitions, and shield itself without round-tripping through
-	 * the Capsule protocol.  These are mintable service instances —
-	 * switchboard calls MAC_CAPABILITY_MINT_INSTANCE on them to get fresh
-	 * instances for each service it launches.
+	 * Create service instance fds so switchboard can create coalitions and
+	 * shield itself without round-tripping through the Capsule protocol.
+	 * These are mintable service instances — switchboard calls
+	 * MAC_CAPABILITY_MINT_INSTANCE on them to get fresh instances for each
+	 * service it launches.  It makes its channels with chan_pair(2), which
+	 * needs no factory (channel-ipc-promotion.md S7).
 	 */
-	dfds.channel_svc_fd = mac_capability_connect_for_delegate("channel");
-	if (dfds.channel_svc_fd == -1) {
-		syslog(LOG_ERR, "bootstrap: channel service not available");
-		close(capsule_end);
-		close(child_end);
-		return (-1);
-	}
 	dfds.coalition_svc_fd = mac_capability_connect_for_delegate("coalition");
 	if (dfds.coalition_svc_fd == -1) {
 		syslog(LOG_ERR, "bootstrap: coalition service not available");
 		close(capsule_end);
 		close(child_end);
-		close(dfds.channel_svc_fd);
 		return (-1);
 	}
 	dfds.capprotect_fd = mac_capability_connect_for_delegate("capprotect");
@@ -869,7 +797,6 @@ bootstrap_start(int kq)
 		syslog(LOG_ERR, "bootstrap: capprotect service not available");
 		close(capsule_end);
 		close(child_end);
-		close(dfds.channel_svc_fd);
 		close(dfds.coalition_svc_fd);
 		return (-1);
 	}
@@ -879,7 +806,6 @@ bootstrap_start(int kq)
 	if (dfds.authority_fd < 0) {
 		close(capsule_end);
 		close(child_end);
-		close(dfds.channel_svc_fd);
 		close(dfds.coalition_svc_fd);
 		close(dfds.capprotect_fd);
 		return (-1);
@@ -908,7 +834,6 @@ bootstrap_start(int kq)
 		syslog(LOG_ERR, "bootstrap: launch grant for switchboard: %m");
 		close(capsule_end);
 		close(child_end);
-		close(dfds.channel_svc_fd);
 		close(dfds.coalition_svc_fd);
 		close(dfds.capprotect_fd);
 		close(dfds.authority_fd);
@@ -919,21 +844,6 @@ bootstrap_start(int kq)
 		dfds.core_image = -1;
 	}
 
-	/* The boot-long discovery route (see bs.discovery_fd). */
-	if (bootstrap_discovery_dup(&dfds.discovery_fd) == -1) {
-		close(capsule_end);
-		close(child_end);
-		close(dfds.channel_svc_fd);
-		close(dfds.coalition_svc_fd);
-		close(dfds.capprotect_fd);
-		close(dfds.authority_fd);
-		if (dfds.core_token >= 0)
-			close(dfds.core_token);
-		if (dfds.core_image >= 0)
-			close(dfds.core_image);
-		return (-1);
-	}
-	dfds.lookup_fd = dfds.discovery_fd >= 0 ? capsule_ambient_lookup() : -1;
 	dfds.boot_complete = bs.boot_complete;
 	dfds.rc_fastboot = !capsule_rc_autoboot();
 
@@ -955,17 +865,13 @@ bootstrap_start(int kq)
 	 * constructors run. SwitchBoard repeats the locked-state checks at startup.
 	 */
 	if (cap_xfer_limit(child_end, CAP_XFER_NONE) == -1 ||
-	    cap_xfer_limit(dfds.channel_svc_fd, CAP_XFER_NONE) == -1 ||
 	    cap_xfer_limit(dfds.coalition_svc_fd, CAP_XFER_NONE) == -1 ||
 	    cap_xfer_limit(dfds.capprotect_fd, CAP_XFER_NONE) == -1 ||
 	    (dfds.authority_fd >= 0 &&
-	    cap_xfer_limit(dfds.authority_fd, CAP_XFER_NONE) == -1) ||
-	    (dfds.discovery_fd >= 0 &&
-	    cap_xfer_limit(dfds.discovery_fd, CAP_XFER_NONE) == -1)) {
+	    cap_xfer_limit(dfds.authority_fd, CAP_XFER_NONE) == -1)) {
 		syslog(LOG_ERR, "bootstrap: confine delegated fd: %m");
 		close(capsule_end);
 		close(child_end);
-		close(dfds.channel_svc_fd);
 		close(dfds.coalition_svc_fd);
 		close(dfds.capprotect_fd);
 		if (dfds.authority_fd >= 0)
@@ -974,8 +880,6 @@ bootstrap_start(int kq)
 			close(dfds.core_token);
 		if (dfds.core_image >= 0)
 			close(dfds.core_image);
-		if (dfds.discovery_fd >= 0)
-			close(dfds.discovery_fd);
 		return (-1);
 	}
 
@@ -985,13 +889,11 @@ bootstrap_start(int kq)
 		CAPSULE_PROBE_ERROR("bootstrap", "pdfork failed");
 		close(capsule_end);
 		close(child_end);
-		if (dfds.channel_svc_fd >= 0) close(dfds.channel_svc_fd);
 		if (dfds.coalition_svc_fd >= 0) close(dfds.coalition_svc_fd);
 		if (dfds.capprotect_fd >= 0) close(dfds.capprotect_fd);
 		if (dfds.authority_fd >= 0) close(dfds.authority_fd);
 		if (dfds.core_token >= 0) close(dfds.core_token);
 		if (dfds.core_image >= 0) close(dfds.core_image);
-		if (dfds.discovery_fd >= 0) close(dfds.discovery_fd);
 		return (-1);
 	}
 
@@ -1003,8 +905,6 @@ bootstrap_start(int kq)
 
 	/* Parent — close delegated fds (child inherited them). */
 	close(child_end);
-	if (dfds.channel_svc_fd >= 0)
-		close(dfds.channel_svc_fd);
 	if (dfds.coalition_svc_fd >= 0)
 		close(dfds.coalition_svc_fd);
 	if (dfds.capprotect_fd >= 0)
@@ -1015,8 +915,6 @@ bootstrap_start(int kq)
 		close(dfds.core_token);
 	if (dfds.core_image >= 0)
 		close(dfds.core_image);
-	if (dfds.discovery_fd >= 0)
-		close(dfds.discovery_fd);
 
 	/*
 	 * The process descriptor is capsule's explicit and exclusive authority

@@ -3,13 +3,13 @@
  *
  * Copyright (c) 2026 Kory Heard
  *
- * Unit tests for the Capsule §21 ambient-lookup fd-hygiene helper
- * (capsule_ambient.h capsule_ambient_pin), the pure extraction of
- * capsule_set_ambient_lookup()'s body.  Covers the audit's fd-hygiene points:
+ * Unit tests for the descriptor hygiene of the system connector a test or
+ * daemon personality Capsule keeps for CTL_OP_LOOKUP (capsule_ambient.h
+ * capsule_ambient_pin, the body of capsule_set_system_connector()):
  *  - fd < 0 is rejected with EBADF and nothing is stored;
  *  - a second install closes the descriptor the first one pinned;
- *  - the pinned master keeps FD_CLOEXEC set (closes on getty's execve) and is
- *    CLOFORK-unlocked (survives the getty fork).
+ *  - the kept descriptor has FD_CLOEXEC and FD_CLOFORK set: no child of
+ *    Capsule inherits it (until channel S7 it survived fork, for getty).
  */
 #include <sys/capsicum.h>
 
@@ -53,8 +53,8 @@ ATF_TC_BODY(negative_fd_rejected, tc)
 }
 
 /*
- * A successful pin must leave the master with FD_CLOEXEC set (so it closes on
- * the getty child's execve) and CLOFORK unlocked (so it survives the fork).
+ * A successful pin must leave the descriptor with FD_CLOEXEC and FD_CLOFORK
+ * set, so no child of Capsule inherits it.
  */
 ATF_TC_WITHOUT_HEAD(pin_sets_cloexec_and_clofork);
 ATF_TC_BODY(pin_sets_cloexec_and_clofork, tc)
@@ -69,16 +69,10 @@ ATF_TC_BODY(pin_sets_cloexec_and_clofork, tc)
 	flags = fcntl(slot, F_GETFD);
 	ATF_REQUIRE(flags != -1);
 	ATF_CHECK_MSG((flags & FD_CLOEXEC) != 0,
-	    "the master must keep FD_CLOEXEC so it closes on execve");
+	    "the descriptor must have FD_CLOEXEC so it closes on execve");
 
-	/*
-	 * CLOFORK must be UNLOCKED: capsule_ambient_pin sets
-	 * CAP_CLOFORK_UNLOCKED, which means the fd is NOT close-on-fork and the
-	 * limit may still be tightened later.  Re-applying UNLOCKED must
-	 * therefore succeed (a LOCKED fd would reject the downgrade).
-	 */
-	ATF_CHECK_MSG(cap_clofork_limit(slot, CAP_CLOFORK_UNLOCKED) == 0,
-	    "the master must be CLOFORK-unlocked (survives the getty fork)");
+	ATF_CHECK_MSG((flags & FD_CLOFORK) != 0,
+	    "the descriptor must have FD_CLOFORK so no child inherits it");
 
 	(void)close(slot);
 }

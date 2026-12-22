@@ -137,10 +137,10 @@ mac_capability_mint_system_token(uint32_t gates)
 }
 
 /*
- * Create a channel: two connected channel(4) ends (chan_pair(2)), driven by
- * the native calls (channel-ipc-promotion.md S3), each end's bound charged
- * to Capsule's credential.  Sets *capsule_end and *child_end, both
- * close-on-exec.  Returns 0 on success, -1 on failure.
+ * Create the Capsule RPC pair for a SwitchBoard start: two connected
+ * channel(4) ends (chan_pair(2); channel-ipc-promotion.md S3, S7), each
+ * end's bound charged to Capsule's credential.  Sets *capsule_end and
+ * *child_end, both close-on-exec.  Returns 0 on success, -1 on failure.
  */
 int
 mac_capability_create_channel(int *capsule_end, int *child_end)

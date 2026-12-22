@@ -154,11 +154,10 @@ inheritance is a separate axis (`CAP_CLOFORK`), which is how a session's shell
 descendants share the session channel without any transfer.
 
 Closing or crashing either peer revokes the other endpoint. The system
-discovery route is the exception: Capsule holds its server end for the whole
-boot and hands it to each SwitchBoard (`SWITCHBOARD_DISCOVERY_FD`), so a
-SwitchBoard exit does not break it. A lookup sent while no SwitchBoard is
-running waits in the channel and is answered by the next one.  A lookup on a
-private channel whose switchboard exits before answering fails at once with
+route is a kernel object, not a channel anyone holds (channel S4b; Capsule
+holds nothing for it since S7): a line connected before the boot's SwitchBoard
+binds it waits and is answered after the bind, and lines to a SwitchBoard
+that exits stay dead. A lookup on a private channel whose switchboard exits before answering fails at once with
 `ECONNRESET`. A successful send
 means the kernel accepted the message, not that the provider processed it;
 typed protocols use non-zero reply tokens for acknowledgement, and only

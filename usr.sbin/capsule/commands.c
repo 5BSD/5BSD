@@ -174,11 +174,11 @@ cmd_lifecycle(uid_t euid, uint32_t op, struct ctl_reply *reply)
 
 /*
  * CTL_OP_LOOKUP: give a root client the discovery route this daemon holds,
- * the lookup channel its own SwitchBoard minted.  A daemon instance has no
- * logins to carry the route into, so its root control client asks for it here
- * (the test harness uses it to drive a private stack).  The route carries no
- * authority: SwitchBoard admits each request by the sender's kernel-stamped
- * software authority, never by UID.
+ * the connector of its own SwitchBoard's system listener.  A daemon instance
+ * has no logins to carry the route into, so its root control client asks for
+ * it here (the test harness uses it to drive a private stack).  The route
+ * carries no authority: SwitchBoard admits each request by the sender's
+ * kernel-stamped software authority, never by UID.
  *
  * The caller has already checked that lookup_route_export is set.  As PID 1
  * the system route must never leave through a socket, whatever opens one in
@@ -205,7 +205,7 @@ cmd_lookup(uid_t euid, struct ctl_reply *reply)
 		CAPSULE_PROBE_CTL_DENY(CTL_OP_LOOKUP, euid);
 		return (-1);
 	}
-	fd = capsule_ambient_lookup();
+	fd = capsule_system_connector();
 	if (fd < 0) {
 		reply->status = ENOENT;
 		syslog(LOG_INFO, "control: lookup: no route held yet");

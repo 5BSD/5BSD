@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 15, 2026
+.Dd December 21, 2026
 .Dt CAPSULE.CONF 5
 .Os
 .Sh NAME
@@ -62,9 +62,11 @@ Default:
 Boolean.
 When true, a daemon instance answers the root-only
 .Dv CTL_OP_LOOKUP
-control operation with the discovery route its
+control operation with the connector of its own
+.Xr switchboard 8 Ns 's
+system listener, which that
 .Xr switchboard 8
-minted (see
+hands over at start (see
 .Xr capsule 8 ) .
 The route grants no authority.
 The test harness sets it to drive a private stack.

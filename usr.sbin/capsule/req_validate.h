@@ -159,4 +159,28 @@ validate_vsock_req(const void *payload, uint32_t len,
 	return (true);
 }
 
+/*
+ * CAPSULE_OP_SET_SYSTEM_CONNECTOR: a SwitchBoard that is not the boot's hands
+ * over its system listener's connector, which this Capsule gives to a root
+ * control client (CTL_OP_LOOKUP).  A PID 1 Capsule holds nothing for
+ * SwitchBoard (channel-ipc-promotion.md S7: the kernel's system route is the
+ * boot's discovery), so it answers ENOTSUP, before any other check, as it
+ * does for an operation it does not have.  Otherwise the request is the bare
+ * header with one descriptor (EINVAL).
+ */
+static inline bool
+validate_system_connector_req(uint32_t len, int fd, bool pid1, int *errp)
+{
+
+	if (pid1) {
+		*errp = ENOTSUP;
+		return (false);
+	}
+	if (len != sizeof(struct capsule_req_hdr) || fd < 0) {
+		*errp = EINVAL;
+		return (false);
+	}
+	return (true);
+}
+
 #endif /* REQ_VALIDATE_H */

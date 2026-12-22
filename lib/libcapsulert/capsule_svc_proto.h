@@ -32,7 +32,8 @@
  * hands rights-limited fds directly; capsule mints no path tokens. */
 #define	CAPSULE_OP_MINT_NET		2	/* mint network isolation token */
 #define	CAPSULE_OP_MINT_SYSTEM		3	/* mint system gate token */
-#define	CAPSULE_OP_CREATE_CHANNEL	4	/* create a new channel */
+/* Opcode 4 (CREATE_CHANNEL) is retired: SwitchBoard makes its channel pairs
+ * with chan_pair(2) (channel-ipc-promotion.md S7); do not reuse. */
 #define	CAPSULE_OP_CREATE_COALITION	5	/* create a new coalition */
 #define	CAPSULE_OP_READY			6	/* switchboard initialization complete */
 #define	CAPSULE_OP_PING			7	/* liveness check */
@@ -41,7 +42,7 @@
 /* Opcode 9 (MINT_JAIL) is retired: bsdnamespace(8) owns jail self-service. */
 #define	CAPSULE_OP_MINT_VSOCK		19	/* mint VSOCK isolation token */
 /* 24, 25 retired: storage moved to switchboard<->bsdfilesystem direct (was MINT/DESTROY_STORAGE) */
-#define	CAPSULE_OP_SET_AMBIENT_LOOKUP	26	/* install ambient lookup fd in capsule */
+#define	CAPSULE_OP_SET_SYSTEM_CONNECTOR	26	/* system listener connector (not PID 1) */
 #define	CAPSULE_OP_LIFECYCLE		27	/* apply a system lifecycle transition (P4b) */
 #define	CAPSULE_OP_RELOAD		28	/* reload Capsule configuration claims (P4b) */
 /* Boot policy grants to verified Core recipients only. Application storage
@@ -89,7 +90,7 @@ struct capsule_lifecycle_req {
 
 /*
  * Common request header — used for operations with no extra parameters
- * (CREATE_CHANNEL, CREATE_COALITION, READY, PING).
+ * (CREATE_COALITION, READY, PING, SET_SYSTEM_CONNECTOR).
  */
 struct capsule_req_hdr {
 	uint32_t	op;
@@ -250,17 +251,6 @@ struct capsule_system_req {
 #endif
 
 /*
- * CAPSULE_OP_CREATE_CHANNEL
- *   req:  capsule_req_hdr { .op = CAPSULE_OP_CREATE_CHANNEL }
- *   reply: capsule_reply { .status }
- *   reply_fds[0] = endpoint A, reply_fds[1] = endpoint B
- *
- * Creates a new restricted channel for switchboard to pass to a
- * launched service.  switchboard keeps one end, gives the other
- * to the child via pdfork.
- */
-
-/*
  * CAPSULE_OP_CREATE_COALITION
  *   req:  capsule_req_hdr { .op = CAPSULE_OP_CREATE_COALITION }
  *   reply: capsule_reply { .status }
@@ -289,18 +279,18 @@ struct capsule_system_req {
  */
 
 /*
- * CAPSULE_OP_SET_AMBIENT_LOOKUP
- *   req:  capsule_req_hdr { .op = CAPSULE_OP_SET_AMBIENT_LOOKUP }
- *   req_fds[0] = ambient lookup channel client end (SCM_RIGHTS)
+ * CAPSULE_OP_SET_SYSTEM_CONNECTOR
+ *   req:  capsule_req_hdr { .op = CAPSULE_OP_SET_SYSTEM_CONNECTOR }
+ *   req_fds[0] = connector of the sender's system listener
  *   reply: capsule_reply { .status }
  *
- * SwitchBoard passes its retained discovery route to Capsule (PID 1), which
- * installs it in the kernel-held process context for descendant inheritance.
- * The route carries no user or application grants.  Ordinary fork/exec and
- * descriptor scrubbing need no environment variable or reserved descriptor.
- *
- * Installation failures are reported in the status-only reply without
- * disrupting the Capsule event loop.  No descriptors are returned.
+ * A SwitchBoard that is not the boot's cannot bind the kernel's system route
+ * (only an issuer PID 1 created binds it), so it hands its own system
+ * listener's connector to the Capsule that started it, a test or daemon
+ * personality Capsule, which gives it to a root control client
+ * (CTL_OP_LOOKUP).  Capsule installs it nowhere.  A PID 1 Capsule holds
+ * nothing for SwitchBoard and answers ENOTSUP (channel-ipc-promotion.md S7).
+ * No descriptors are returned.
  */
 
 /*
@@ -313,10 +303,10 @@ struct capsule_reply {
 };
 
 /*
- * Maximum number of reply fds per operation.
- * CREATE_CHANNEL returns 2, everything else returns 0 or 1.
+ * Maximum number of reply fds per operation: every operation returns 0 or 1
+ * (CREATE_CHANNEL, the one that returned 2, is retired).
  */
-#define	CAPSULE_MAX_REPLY_FDS	2
+#define	CAPSULE_MAX_REPLY_FDS	1
 
 /*
  * Safe snprintf accumulator.  Appends formatted text to buf at

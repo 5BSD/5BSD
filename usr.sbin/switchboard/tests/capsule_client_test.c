@@ -559,7 +559,6 @@ ATF_TC_BODY(create_channel_direct, tc)
 	int a, b;
 
 	sd.capsule_channel_fd = -1;
-	sd.channel_svc_fd = -1;
 	a = b = -1;
 	count_start();
 	ATF_REQUIRE_EQ_MSG(0, mac_cap_create_channel(&a, &b), "%s",

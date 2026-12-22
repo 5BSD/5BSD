@@ -11,8 +11,8 @@
  * access needed.  capsule hands switchboard one instance of each
  * mintable service; switchboard mints fresh instances from those.
  *
- * If a delegated fd is not available, falls back to the Capsule
- * channel protocol client.
+ * If the delegated coalition instance is not available, coalitions fall back
+ * to the Capsule channel protocol client.  Channels never involve Capsule.
  */
 
 #include <sys/types.h>
@@ -73,9 +73,8 @@ mint_instance(int svc_fd)
  * Create a connected channel pair: two channel(4) ends (chan_pair(2)),
  * close-on-exec, driven by the native calls (channel-ipc-promotion.md S3).
  * Each end's bound is charged to switchboard's credential: charging the
- * client (charge_fd) needs the bootstrap connection S4a brings.  The
- * delegated channel factory (SWITCHBOARD_CHANNEL_SVC_FD, fd 4) is not used;
- * it stays delegated until S7 deletes it.
+ * client (charge_fd) needs the bootstrap connection S4a brings.  Capsule
+ * delegates no channel factory (channel-ipc-promotion.md S7).
  */
 int
 mac_cap_create_channel(int *our_end, int *child_end)

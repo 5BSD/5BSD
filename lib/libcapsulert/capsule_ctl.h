@@ -55,8 +55,9 @@
 
 /*
  * Discovery route (root, daemon personality, opt-in).  With
- * lookup_route_export set, a daemon instance replies with the route its own
- * SwitchBoard minted, attached to the reply header as SCM_RIGHTS.  The route
+ * lookup_route_export set, a daemon instance replies with the connector of
+ * its own SwitchBoard's system listener (CAPSULE_OP_SET_SYSTEM_CONNECTOR),
+ * attached to the reply header as SCM_RIGHTS.  The route
  * carries no authority.  ENOTSUP: not enabled.  EPERM: not root, or PID 1
  * (which opens no control socket).  ENOENT: no route is held yet.
  */

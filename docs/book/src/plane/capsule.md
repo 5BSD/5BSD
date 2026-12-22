@@ -335,8 +335,11 @@ the boot: getty, login sessions and rc daemons use the kernel's system route,
 which the boot's switchboard binds before it starts any unit, so nobody
 installs it. A switchboard that is not the boot's (a test or daemon-personality
 Capsule's) cannot bind it and hands Capsule its system listener's connector
-(`CAPSULE_OP_SET_AMBIENT_LOOKUP`), which Capsule gives to a root control client
-(`CTL_OP_LOOKUP`). The single-user shell, and the scripts Capsule runs after a
+(`CAPSULE_OP_SET_SYSTEM_CONNECTOR`), which Capsule gives to a root control
+client (`CTL_OP_LOOKUP`); a PID 1 Capsule refuses that hand-over (`ENOTSUP`)
+and, since channel S7, holds nothing for switchboard: no discovery descriptor
+and no channel factory (switchboard makes its channel pairs with
+`chan_pair(2)`). The single-user shell, and the scripts Capsule runs after a
 failed boot, run with no route (`SET_NONE`): the route Capsule's issuer armed
 may be unbound then.
 See [Discovery and the Lookup Channel](discovery-and-lookup.md).
