@@ -27,7 +27,6 @@
 
 #include <bsm/libbsm.h>
 
-#include <dev/mac_capability/mac_capability_channel_proto.h>
 #include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <atf-c.h>
@@ -353,7 +352,7 @@ mac_cap_create_channel(int *our_end, int *child_end)
 {
 	int pair[2];
 
-	if (mac_capability_channel_create(pair) == -1)
+	if (chan_pair(pair, 0, -1) == -1)
 		return (-1);
 	*our_end = pair[0];
 	*child_end = pair[1];
@@ -542,23 +541,6 @@ ATF_TC_BODY(user_scope_hides_registered_name, tc)
 	ATF_CHECK_EQ(EACCES, error);		/* unregistered + out of scope */
 
 	naming_remove_owner(&provider);
-}
-
-/* Skip cleanly if the ungated channel-create syscall (P1) is not loaded. */
-static void
-require_channel_create_syscall(const atf_tc_t *tc)
-{
-	int probe[2];
-
-	(void)tc;
-	if (mac_capability_channel_create(probe) == -1) {
-		if (errno == ENOSYS)
-			atf_tc_skip("mac_capability_channel_create syscall "
-			    "unavailable (P1 module not loaded)");
-		return;		/* a transient failure — let the test proceed */
-	}
-	(void)close(probe[0]);
-	(void)close(probe[1]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1344,7 +1326,6 @@ ATF_TC_BODY(line_scope, tc)
 	int user, sys, kq, error, fd;
 	uint64_t token;
 
-	require_channel_create_syscall(tc);
 	kq = domain_kq();
 	domain_budget_init();
 	provider_register(&provider, SYSTEM_ONLY_NAME);

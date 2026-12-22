@@ -29,7 +29,6 @@
 #include <sys/event.h>
 #include <sys/socket.h>
 
-#include <dev/mac_capability/mac_capability_channel_proto.h>
 #include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <atf-c.h>
@@ -364,9 +363,8 @@ capbundle_svc_requires(const struct capbundle_service *s,
 }
 
 /*
- * mac_cap_create_channel: a genuine mac_capability channel pair when a test
- * asked for one (the end-to-end cases; ENODEV without the device so they can
- * skip), otherwise a socketpair so the pure resolve path can be driven
+ * mac_cap_create_channel: a genuine chan_pair(2) pair when a test asked for
+ * one (the end-to-end case), otherwise a socketpair so the pure resolve path can be driven
  * in-session — the provider under test is registered sendable, so
  * naming_lookup() never applies a transfer limit to the fake endpoint.
  */
@@ -377,7 +375,7 @@ real_channel_pair(int *our_end, int *child_end)
 {
 	int pair[2];
 
-	if (mac_capability_channel_create(pair) == -1)
+	if (chan_pair(pair, 0, -1) == -1)
 		return (-1);
 	*our_end = pair[0];
 	*child_end = pair[1];
@@ -1278,17 +1276,6 @@ ATF_TC_BODY(unregistered_gated_name_is_ondemand_eligible, tc)
 /* Lines carry their listener's set (channel-ipc-promotion.md 5.6.2).  */
 /* ------------------------------------------------------------------ */
 
-static void
-require_real_channel(int rv)
-{
-
-	if (rv == -1) {
-		if (errno == ENODEV)
-			atf_tc_skip("mac_capability channel device unavailable");
-		atf_tc_fail("mint: %s", strerror(errno));
-	}
-}
-
 static int
 test_kq(void)
 {
@@ -1507,14 +1494,10 @@ ATF_TC_BODY(session_reach_over_line, tc)
 {
 	struct svc_runtime gated, open_provider;
 	struct svc_anoint_set set;
-	int holder, plain, kq, probe[2];
+	int holder, plain, kq;
 
-	/* naming.c hands sessions over a real channel pair. */
-	if (mac_capability_channel_create(probe) == -1)
-		require_real_channel(-1);
-	close(probe[0]);
-	close(probe[1]);
 	kq = test_kq();
+	/* naming.c hands sessions over a real channel pair. */
 	want_real_channel = true;
 
 	set_one(&set, GATED_ANOINT);

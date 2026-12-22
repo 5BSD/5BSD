@@ -7,6 +7,7 @@
  * fork ownership and legacy peers.
  */
 #include <sys/types.h>
+#include <sys/channel.h>
 #include <sys/wait.h>
 
 #include <assert.h>
@@ -132,7 +133,7 @@ serve(enum mode mode, int *client_fd)
 	pid_t child;
 
 	require_plane();
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	child = fork();
 	ATF_REQUIRE(child >= 0);
 	if (child == 0) {

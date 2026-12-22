@@ -1,10 +1,8 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Copyright (c) 2026 Kory Heard */
 #include <sys/types.h>
-#include <sys/ioctl.h>
+#include <sys/channel.h>
 #include <sys/wait.h>
-#include <dev/mac_capability/mac_capability_channel_proto.h>
-#include <dev/mac_capability/mac_capability_ioctl.h>
 #include <atf-c.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -17,7 +15,6 @@
 #include <libservice.h>
 #include <service_runtime.h>
 #include <powercmp.h>
-#include "freebsd_test_suite/capability_tier.h"
 #include "config.h"
 #include "BSDPower_test.h"
 
@@ -79,24 +76,12 @@ __wrap_service_provider_quiesce_complete(struct service_provider *provider,
 static void
 channel_pair(int *client, int *provider)
 {
-	struct mac_capability_connect_args connect = { 0 };
-	struct mac_capability_sendmsg_args send = { 0 };
-	struct mac_capability_recvmsg_args receive = { 0 };
-	uint32_t operation = CHANNEL_OP_CREATE;
-	int control = open("/dev/mac_capability", O_RDWR | O_CLOEXEC);
-	if (control < 0)
-		capability_plane_skip(errno);
-	strlcpy(connect.name, "channel", sizeof(connect.name));
-	ATF_REQUIRE_EQ(0, ioctl(control, MAC_CAPABILITY_CONNECT, &connect));
-	close(control);
-	*client = connect.fd;
-	send.payload = &operation;
-	send.payload_len = sizeof(operation);
-	ATF_REQUIRE_EQ(0, ioctl(*client, MAC_CAPABILITY_SENDMSG, &send));
-	receive.fds = provider;
-	receive.nfds = 1;
-	ATF_REQUIRE_EQ(0, ioctl(*client, MAC_CAPABILITY_RECVMSG, &receive));
-	ATF_REQUIRE_EQ(1, receive.nfds);
+	int ends[2];
+
+	ATF_REQUIRE_MSG(chan_pair(ends, 0, -1) == 0, "chan_pair: %s",
+	    strerror(errno));
+	*client = ends[0];
+	*provider = ends[1];
 }
 
 enum op { INHIBIT, UNINHIBIT, INHIBITORS, SUSPEND };

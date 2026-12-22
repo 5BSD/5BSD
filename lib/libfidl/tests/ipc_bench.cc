@@ -24,11 +24,11 @@
  * statically with -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free.
  */
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/cpuset.h>
 #include <sys/ktrace.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
-#include <sys/sysctl.h>
 #include <sys/wait.h>
 
 #include <algorithm>
@@ -46,7 +46,6 @@
 #include <unistd.h>
 #include <vector>
 
-#include <dev/mac_capability/mac_capability_ioctl.h>
 #include <fidl/bsd/c_bridge.h>
 #include <fidl/bsd/c_wire.h>
 #include <fidl/bsd.runtime.test/cpp/bsd.h>
@@ -171,7 +170,7 @@ static Mode mode;
 /*
  * Synchronous scenarios (window 1) issue each request through the one-call
  * path (channel_call_request, fidl_bsd_connection_call, Connection::CallSync),
- * which kernels with MAC_CAPABILITY_CHANNEL_CALL complete in one system call;
+ * which on a channel(4) end is one chan_call(2) system call;
  * IPC_BENCH_NO_CALL=1 keeps the send/wait/receive sequence for comparison.
  */
 static bool sync_call;
@@ -304,7 +303,7 @@ struct RawServer {
 	{
 		channel_outgoing view = CHANNEL_OUTGOING_INITIALIZER(
 		    channel_message_data(m), channel_message_length(m));
-		int fds[MAC_CAPABILITY_MAX_FDS];
+		int fds[CHAN_MAX_FDS];
 		size_t n = channel_message_fd_count(m);
 		if (spec.dir == Dir::Both && n) {
 			for (size_t i = 0; i < n; ++i) {
@@ -764,7 +763,7 @@ struct RawClient : Client {
 		}
 		channel_outgoing view = CHANNEL_OUTGOING_INITIALIZER(
 		    bytes->data(), bytes->size());
-		int dups[MAC_CAPABILITY_MAX_FDS];
+		int dups[CHAN_MAX_FDS];
 		if (op == Op::Many) {
 			view.nfds = spec.fds;
 			if (spec.transfer == Transfer::Move) {
@@ -1236,19 +1235,17 @@ SyscallName(int code, char *buf, size_t size)
 		return "pddupfd";
 	case SYS_pdptrace:
 		return "pdptrace";
+	case SYS_chan_pair:
+		return "chan_pair";
+	case SYS_chan_send:
+		return "chan_send";
+	case SYS_chan_recv:
+		return "chan_recv";
+	case SYS_chan_call:
+		return "chan_call";
+	case SYS_chan_ctl:
+		return "chan_ctl";
 	}
-	static int channel_create = -1;
-	if (channel_create == -1) {
-		int value;
-		size_t length = sizeof(value);
-		channel_create = sysctlbyname(
-				     "kern.mac_capability.channel_create_syscall",
-				     &value, &length, nullptr, 0) == 0 ?
-		    value :
-		    -2;
-	}
-	if (code == channel_create)
-		return "mac_capability_channel_create";
 	snprintf(buf, size, "sys%d", code);
 	return buf;
 }
@@ -1463,18 +1460,10 @@ RunOne(const Spec &s, Mode m, uint64_t calls, uint64_t warmup, int trial)
 	    getenv("IPC_BENCH_NO_CALL") == nullptr;
 
 	int ends[2], report[2], lend[2];
-	if (mac_capability_channel_create(ends) != 0 || pipe(report) != 0 ||
+	if (chan_pair(ends, 0, -1) != 0 || pipe(report) != 0 ||
 	    pipe(lend) != 0)
 		die("setup");
 	lend_fd = lend[0];
-	if (getenv("IPC_BENCH_LEGACY") != nullptr) {
-		static const cap_ioctl_t older[] = { MAC_CAPABILITY_GETINFO,
-			MAC_CAPABILITY_SENDMSG, MAC_CAPABILITY_RECVMSG,
-			MAC_CAPABILITY_RECVMSG_V2, MAC_CAPABILITY_RECVMSG_V3 };
-		if (cap_ioctls_limit(ends[0], older, std::size(older)) != 0 ||
-		    cap_ioctls_limit(ends[1], older, std::size(older)) != 0)
-			die("legacy allowlist");
-	}
 	template_fds.clear();
 	for (size_t i = 0; i < s.fds; ++i) {
 		int fd = dup(lend_fd);
@@ -1567,8 +1556,6 @@ RunOne(const Spec &s, Mode m, uint64_t calls, uint64_t warmup, int trial)
 	struct rusage usage;
 	getrusage(RUSAGE_SELF, &usage);
 	std::string mode_name = ModeName(m);
-	if (getenv("IPC_BENCH_LEGACY") != nullptr)
-		mode_name += "-legacy";
 	if (getenv("IPC_BENCH_NO_CALL") != nullptr)
 		mode_name += "-nocall";
 	const char *dir_name = s.dir == Dir::Both ? "both" :
@@ -1741,8 +1728,7 @@ Usage()
 	    "       ipc_bench list\n"
 	    "  cppfd, cfd: each call sends one descriptor (Take)\n"
 	    "  IPC_BENCH_NO_CALL=1 keeps send/wait/receive for synchronous calls\n"
-	    "  IPC_BENCH_LEGACY=1 allowlists the older channel ioctls, forcing\n"
-	    "  userland descriptor checks; IPC_BENCH_CPUS=C[,S] pins the client\n"
+	    "  IPC_BENCH_CPUS=C[,S] pins the client\n"
 	    "  and server; IPC_BENCH_KTRACE_DIR holds the syscall trace file\n");
 	return 2;
 }

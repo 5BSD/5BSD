@@ -4,7 +4,7 @@
  * Copyright (c) 2026 Kory Heard
  *
  * system.Network.PF over bsd.network.v1 NetworkPf: the real worker
- * (pf_session.c network_pf_serve) on a real capability channel, driven by
+ * (pf_session.c network_pf_serve) on a real channel(4) pair, driven by
  * the real libnetworkcmp function (its source, with discovery replaced by
  * the test channel) and by the generated client bindings.  The worker is
  * handed a stand-in for /dev/pf narrowed exactly as network_pf_open() does,
@@ -13,6 +13,7 @@
  * needs a vnet jail and is not exercised here.
  */
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/ioctl.h>
 #include <sys/param.h>
 #include <sys/socket.h>
@@ -20,9 +21,6 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <net/pfvar.h>
-
-#include <dev/mac_capability/mac_capability_channel_proto.h>
-#include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <atf-c.h>
 #include <errno.h>
@@ -35,8 +33,6 @@
 #include <fidl/bsd.network.v1/c/bsd.h>
 #include <libservice.h>
 #include <networkcmp.h>
-
-#include "freebsd_test_suite/capability_tier.h"
 
 static int test_client_fd = -1;
 
@@ -55,46 +51,15 @@ test_service_open(const char *name, int *fd)
 
 #include "pf_session.h"
 
-static int
-capability_connect(const char *name)
-{
-	struct mac_capability_connect_args connect;
-	int control, error;
-
-	control = open("/dev/mac_capability", O_RDWR | O_CLOEXEC);
-	if (control < 0)
-		capability_plane_skip(errno);
-	memset(&connect, 0, sizeof(connect));
-	strlcpy(connect.name, name, sizeof(connect.name));
-	if (ioctl(control, MAC_CAPABILITY_CONNECT, &connect) == -1) {
-		error = errno;
-		close(control);
-		errno = error;
-		return (-1);
-	}
-	close(control);
-	return (connect.fd);
-}
-
 static void
 channel_pair(int *client, int *provider)
 {
-	struct mac_capability_recvmsg_args receive;
-	struct mac_capability_sendmsg_args send;
-	uint32_t operation;
+	int ends[2];
 
-	*client = capability_connect("channel");
-	ATF_REQUIRE(*client >= 0);
-	operation = CHANNEL_OP_CREATE;
-	memset(&send, 0, sizeof(send));
-	send.payload = &operation;
-	send.payload_len = sizeof(operation);
-	ATF_REQUIRE_EQ(0, ioctl(*client, MAC_CAPABILITY_SENDMSG, &send));
-	memset(&receive, 0, sizeof(receive));
-	receive.fds = provider;
-	receive.nfds = 1;
-	ATF_REQUIRE_EQ(0, ioctl(*client, MAC_CAPABILITY_RECVMSG, &receive));
-	ATF_REQUIRE_EQ(1, receive.nfds);
+	ATF_REQUIRE_MSG(chan_pair(ends, 0, -1) == 0, "chan_pair: %s",
+	    strerror(errno));
+	*client = ends[0];
+	*provider = ends[1];
 }
 
 /*

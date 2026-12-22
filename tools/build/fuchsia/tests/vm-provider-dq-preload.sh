@@ -24,7 +24,7 @@ for s in "sys" "sys/dq" "sys/dq lib/libdq" "lib/libdq sys/dq" \
 done
 for s in "sys/mac_capability/authority_issuer_probe_test" \
     "sys/mac_capability/authority_test_issuer_anchor_test:anchor" \
-    "sys/mac_capability/mac_capability_channel_test" "lib/libservice" \
+    "sys/mac_capability/channel_contract_test" "lib/libservice" \
     "lib/libservice/service_ambient_test:full_route_signal_eintr" \
     "lib/libservice/session_wait_test"; do
 	[ "$(loader "$s")" = 'dtraceall_load="YES"' ] ||

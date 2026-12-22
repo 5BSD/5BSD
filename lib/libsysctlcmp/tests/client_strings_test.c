@@ -8,12 +8,12 @@
  * needed size without a partial copy.
  */
 #include <sys/types.h>
+#include <sys/channel.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 
 #include <assert.h>
 #include <atf-c.h>
-#include <channel.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <fidl/bsd.sysctl.v1/c/bsd.h>
@@ -131,7 +131,7 @@ client_create(void)
 		    MAP_ANON | MAP_SHARED, -1, 0);
 		ATF_REQUIRE(script != MAP_FAILED);
 	}
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	server = fork();
 	ATF_REQUIRE(server >= 0);
 	if (server == 0) {

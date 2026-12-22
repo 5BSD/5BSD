@@ -101,7 +101,7 @@ LIBADD.worker_test+= filesystemcmp service
 LDFLAGS.worker_test+= -Wl,--gc-sections
 NO_SHARED.worker_test= yes
 
-# The state reactor runs over real capability channels (plane-on tier).
+# The state reactor runs over real channel(4) pairs.
 TEST_METADATA.state_test+= required_user="root"
 
 # Schema evolution: the real bsd:1 client and provider paired with next_peer,

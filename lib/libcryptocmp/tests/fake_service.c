@@ -11,9 +11,9 @@
  */
 #include <sys/param.h>
 #include <sys/types.h>
+#include <sys/channel.h>
 
 #include <assert.h>
-#include <channel.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <fidl/bsd.crypto.v1/c/bsd.h>
@@ -391,7 +391,7 @@ service_open(const char *name, int *fd)
 	if (name == NULL || strcmp(name, CRYPTOCMP_INTERFACE) != 0 ||
 	    fd == NULL)
 		return (errno = EINVAL, -1);
-	if (mac_capability_channel_create(ends) != 0)
+	if (chan_pair(ends, 0, -1) != 0)
 		return (-1);
 	assert(pthread_create(&thread, NULL, serve,
 	    (void *)(intptr_t)ends[1]) == 0);

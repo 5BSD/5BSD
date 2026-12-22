@@ -4,18 +4,13 @@
  * Copyright (c) 2026 Kory Heard
  *
  * The receive bound of a client's end (channel S3 review 1, H1 and L2),
- * through libchannel's public calls only, so the same program runs on
- * either backend.  On a channel(4) end every request sent holds a kernel
+ * through libchannel's public calls only.  Every request sent holds a kernel
  * call record that takes its size of the client end's own bound until its
  * reply is received or the request is cancelled.  A request the client
  * gives up on must give that room back, and a request the bound cannot
  * take yet must wait for the client's own receives, not ask for
- * writability (which reports the peer's room).  A mac_capability(4)
- * instance has no such reservation; there the same cases hold trivially.
- *
- * The pair is a chan_pair(2) pair when this libchannel drives channel(4)
- * ends, else a transition pair (mac_capability_channel_create(2)), driven
- * by the device's commands as before channel S3.
+ * writability (which reports the peer's room).  The pair is a chan_pair(2)
+ * pair.
  */
 
 #include <sys/types.h>
@@ -46,7 +41,7 @@ struct bound_state {
 	int		reply_error;
 };
 
-static bool
+static void
 pin_channels(struct channel **client, struct channel **provider)
 {
 	struct channel_options client_options =
@@ -54,26 +49,14 @@ pin_channels(struct channel **client, struct channel **provider)
 	struct channel_options provider_options =
 	    CHANNEL_OPTIONS_INITIALIZER(CHANNEL_ROLE_PROVIDER);
 	int pair[2];
-	bool native;
 
 	ATF_REQUIRE_MSG(chan_pair(pair, 0, -1) == 0, "chan_pair: %s",
 	    strerror(errno));
-	native = channel_create(pair[0], &client_options, client) == 0;
-	if (!native) {
-		(void)close(pair[0]);
-		(void)close(pair[1]);
-		if (mac_capability_channel_create(pair) == -1)
-			atf_tc_skip("no channel this libchannel drives: %s",
-			    strerror(errno));
-		ATF_REQUIRE_MSG(channel_create(pair[0], &client_options,
-		    client) == 0, "client: %s", strerror(errno));
-	}
 	/* On success channel_create() owns the descriptor. */
+	ATF_REQUIRE_MSG(channel_create(pair[0], &client_options, client) == 0,
+	    "client: %s", strerror(errno));
 	ATF_REQUIRE_MSG(channel_create(pair[1], &provider_options,
 	    provider) == 0, "provider: %s", strerror(errno));
-	printf("backend: %s\n", native ? "channel(4) end" :
-	    "mac_capability(4) transition pair");
-	return (native);
 }
 
 /*
@@ -174,7 +157,7 @@ setup(struct bound_state *state, struct channel **client,
 {
 
 	memset(state, 0, sizeof(*state));
-	(void)pin_channels(client, provider);
+	pin_channels(client, provider);
 	ATF_REQUIRE(channel_set_request_handler(*provider, request_handler,
 	    state) == 0);
 	ATF_REQUIRE(channel_set_event_handler(*client, event_handler,
@@ -295,9 +278,8 @@ ATF_TC_BODY(own_bound_full_request_waits_for_receive, tc)
 }
 
 /*
- * L2: a request sent after the provider closed reports the peer gone:
- * ECONNRESET on a channel(4) end, as its receive does; the device's EPIPE
- * on a mac_capability(4) instance (libchannel.3 BACKENDS).
+ * L2: a request sent after the provider closed reports the peer gone with
+ * ECONNRESET, as a receive does (libchannel.3 CHANNEL ENDS).
  */
 ATF_TC_WITHOUT_HEAD(request_after_peer_close);
 ATF_TC_BODY(request_after_peer_close, tc)
@@ -305,15 +287,13 @@ ATF_TC_BODY(request_after_peer_close, tc)
 	struct bound_state state;
 	struct channel_request *request;
 	struct channel *client, *provider;
-	bool native;
-
 	(void)tc;
 	memset(&state, 0, sizeof(state));
-	native = pin_channels(&client, &provider);
+	pin_channels(&client, &provider);
 	channel_destroy(provider);
 	ATF_CHECK_EQ(-1, channel_send_request(client, OUT("q", 1),
 	    reply_handler, &state, &request));
-	ATF_CHECK_EQ_MSG(native ? ECONNRESET : EPIPE, errno, "errno %d (%s)",
+	ATF_CHECK_EQ_MSG(ECONNRESET, errno, "errno %d (%s)",
 	    errno, strerror(errno));
 	ATF_CHECK_EQ(-1, channel_error(client));
 	channel_destroy(client);

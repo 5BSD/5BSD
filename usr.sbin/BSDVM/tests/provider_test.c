@@ -4,7 +4,7 @@
  * Copyright (c) 2026 Kory Heard
  *
  * Plane tests for BSDVM's per-client bsd.vm.v1 server.  Each test wires a real
- * mac_capability channel pair and forks a child running the production worker
+ * channel(4) pair and forks a child running the production worker
  * (vmd_test_worker -> vmd_worker).  Well-formed requests use the generated
  * bsd.vm.v1 client bindings (the encoder libvmcmp uses); adversarial frames go
  * through a raw libservice session.  When the AF_VSOCK transport is available,
@@ -13,14 +13,11 @@
  */
 
 #include <sys/capsicum.h>
-#include <sys/ioctl.h>
+#include <sys/channel.h>
 #include <sys/param.h>
 #include <sys/socket.h>
 #include <sys/vsock.h>
 #include <sys/wait.h>
-
-#include <dev/mac_capability/mac_capability_channel_proto.h>
-#include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <atf-c.h>
 #include <errno.h>
@@ -76,9 +73,9 @@ require_capability_device(void)
 	int fd;
 
 	/*
-	 * Probe with the open the fixture needs: on a live plane the node
-	 * exists but Capsule's claim refuses the open unless the image boots
-	 * with kern.mac_capability_isolation.enforce=0.
+	 * Plane-on tier only: on a live plane the node exists but Capsule's
+	 * claim refuses the open unless the image boots with
+	 * kern.mac_capability_isolation.enforce=0.
 	 */
 	fd = open("/dev/mac_capability", O_RDWR | O_CLOEXEC);
 	if (fd < 0)
@@ -86,45 +83,15 @@ require_capability_device(void)
 	close(fd);
 }
 
-static int
-capability_connect(const char *name)
-{
-	struct mac_capability_connect_args connect;
-	int control, error;
-
-	control = open("/dev/mac_capability", O_RDWR | O_CLOEXEC);
-	ATF_REQUIRE_MSG(control >= 0, "open mac_capability: %s", strerror(errno));
-	memset(&connect, 0, sizeof(connect));
-	strlcpy(connect.name, name, sizeof(connect.name));
-	if (ioctl(control, MAC_CAPABILITY_CONNECT, &connect) == -1) {
-		error = errno;
-		close(control);
-		errno = error;
-		return (-1);
-	}
-	close(control);
-	return (connect.fd);
-}
-
 static void
 channel_pair(int *client, int *provider)
 {
-	struct mac_capability_recvmsg_args receive;
-	struct mac_capability_sendmsg_args send;
-	uint32_t operation;
+	int ends[2];
 
-	*client = capability_connect("channel");
-	ATF_REQUIRE(*client >= 0);
-	operation = CHANNEL_OP_CREATE;
-	memset(&send, 0, sizeof(send));
-	send.payload = &operation;
-	send.payload_len = sizeof(operation);
-	ATF_REQUIRE_EQ(0, ioctl(*client, MAC_CAPABILITY_SENDMSG, &send));
-	memset(&receive, 0, sizeof(receive));
-	receive.fds = provider;
-	receive.nfds = 1;
-	ATF_REQUIRE_EQ(0, ioctl(*client, MAC_CAPABILITY_RECVMSG, &receive));
-	ATF_REQUIRE_EQ(1, receive.nfds);
+	ATF_REQUIRE_MSG(chan_pair(ends, 0, -1) == 0, "chan_pair: %s",
+	    strerror(errno));
+	*client = ends[0];
+	*provider = ends[1];
 }
 
 static void
@@ -406,7 +373,7 @@ ATF_TC_HEAD(bind_returns_accept_only_listener, tc)
 {
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel");
+	    "mac_capability");
 	atf_tc_set_md_var(tc, "descr",
 	    "Bind returns a concrete (cid,port) and an accept-only, "
 	    "non-re-delegable listening descriptor");
@@ -454,7 +421,7 @@ ATF_TC_HEAD(connect_reaches_a_bound_listener, tc)
 {
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel");
+	    "mac_capability");
 	atf_tc_set_md_var(tc, "descr",
 	    "Connect to a peer's advertised (cid,port) delivers a live "
 	    "connected socket that carries data end-to-end to the listener, "
@@ -536,7 +503,7 @@ ATF_TC_HEAD(list_reports_only_callers_window, tc)
 {
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel");
+	    "mac_capability");
 	atf_tc_set_md_var(tc, "descr",
 	    "List reports the caller's own port window and a distinct "
 	    "label sees a distinct window, never the caller's");
@@ -577,7 +544,7 @@ ATF_TC_HEAD(invalid_arguments_are_refused, tc)
 {
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel");
+	    "mac_capability");
 	atf_tc_set_md_var(tc, "descr",
 	    "A Bind outside the caller's window and a Connect to the wildcard "
 	    "CID are refused EINVAL without a descriptor; the session lives");
@@ -605,7 +572,7 @@ ATF_TC_HEAD(malformed_requests_are_rejected, tc)
 {
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel");
+	    "mac_capability");
 	atf_tc_set_md_var(tc, "descr",
 	    "A request before negotiation, an unknown method, a truncated "
 	    "header, a missing or trailing body, a pre-FIDL record and an "

@@ -37,7 +37,7 @@
  * A grant descriptor crosses one fork (CAP_CLOFORK_ONCE): every case mints
  * the grant a child installs right before forking that child, and forks
  * nothing in between.  Waits are on events only: a child's exit, a pipe's
- * end of file, a message on a channel (MAC_CAPABILITY_RECV_F_WAIT).  The
+ * end of file, a message on a channel (a blocking chan_recv(2)).  The
  * images the grants pin are copies of launch_authority_helper in the work
  * directory, which must not be on a nosuid mount: exec selects no
  * authority there (kept behaviour, design section 6.6), so the pins check
@@ -62,6 +62,8 @@
 #include <sys/wait.h>
 #include <sys/procdesc.h>
 
+#include <bsm/libbsm.h>
+
 #include <atf-c.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -76,7 +78,6 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "channel.h"
 #include "mac_capability_ioctl.h"
 #include "mac_capability_system_proto.h"
 #include "launch_authority.h"
@@ -283,29 +284,28 @@ open_image(const char *path)
 	return (fd);
 }
 
-/* GETINFO: the endpoint's binding check comes before anything. */
+/* CHAN_CTL_INFO: the end's binding check comes before anything. */
 static int
 probe(int fd)
 {
-	struct mac_capability_info_args info;
+	struct chan_info ci;
 
-	memset(&info, 0, sizeof(info));
-	return (ERRNO_OF(ioctl(fd, MAC_CAPABILITY_GETINFO, &info)));
+	return (ERRNO_OF(chan_ctl(fd, CHAN_CTL_INFO, &ci)));
 }
 
 /* One byte on a channel end, carrying the descriptors in fds. */
 static int
 send_fds(int fd, const int *fds, unsigned nfds)
 {
-	struct mac_capability_sendmsg_args sa;
+	struct chan_msg m;
 	char byte = 'a';
 
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = &byte;
-	sa.payload_len = 1;
-	sa.fds = fds;
-	sa.nfds = nfds;
-	return (ERRNO_OF(ioctl(fd, MAC_CAPABILITY_SENDMSG, &sa)));
+	memset(&m, 0, sizeof(m));
+	m.cm_data = &byte;
+	m.cm_len = 1;
+	m.cm_fds = __DECONST(int *, fds);
+	m.cm_nfds = nfds;
+	return (ERRNO_OF(chan_send(fd, &m, 0, NULL)));
 }
 
 static int
@@ -315,26 +315,26 @@ send_byte(int fd)
 	return (send_fds(fd, NULL, 0));
 }
 
-/* Receive one message with its stamps, waiting for it. */
+/* Receive one message with its sender's stamp, waiting for it. */
 static int
-recv_v3(int fd, struct mac_capability_recvmsg_v3_args *rx, void *buf,
-    size_t len)
+recv_stamp(int fd, struct chan_stamp *st, void *buf, size_t len)
 {
+	struct chan_msg m;
 
-	memset(rx, 0, sizeof(*rx));
-	rx->message.payload = buf;
-	rx->message.payload_len = len;
-	rx->message.flags = MAC_CAPABILITY_RECV_F_WAIT;
-	rx->message._reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
-	return (ERRNO_OF(ioctl(fd, MAC_CAPABILITY_RECVMSG_V3, rx)));
+	memset(st, 0, sizeof(*st));
+	memset(&m, 0, sizeof(m));
+	m.cm_data = buf;
+	m.cm_len = len;
+	m.cm_stamp = st;
+	return (ERRNO_OF(chan_recv(fd, &m, CHAN_WAIT, NULL)));
 }
 
 static void
 channel_pair(int pair[2])
 {
 
-	ATF_REQUIRE_MSG(mac_capability_channel_create(pair) == 0,
-	    "channel pair: %s", strerror(errno));
+	ATF_REQUIRE_MSG(chan_pair(pair, CHAN_CLOEXEC, -1) == 0,
+	    "chan_pair: %s", strerror(errno));
 }
 
 static void
@@ -1385,7 +1385,7 @@ ATF_TC_BODY(revoke, tc)
 {
 	struct exec_arg a;
 	struct la_report pre, r;
-	struct mac_capability_recvmsg_v3_args rx;
+	struct chan_stamp rx;
 	struct launch_grant_info tok;
 	cap_rights_t rights;
 	char pinned[MAXPATHLEN], byte;
@@ -1409,9 +1409,10 @@ ATF_TC_BODY(revoke, tc)
 	pid = spawn(install_then_exec, &a);
 	read_report(p[0], &pre);
 	ROW("install", pre.install, 0);
-	ATF_REQUIRE_EQ(0, recv_v3(announce[1], &rx, &byte, sizeof(byte)));
-	ATF_CHECK_EQ_MSG(1, rx.authority.valid, "the holder is valid before");
-	ATF_CHECK_EQ(tok.identity, rx.authority.identity);
+	ATF_REQUIRE_EQ(0, recv_stamp(announce[1], &rx, &byte, sizeof(byte)));
+	ATF_CHECK_EQ_MSG(1, rx.cs_authority.valid,
+	    "the holder is valid before");
+	ATF_CHECK_EQ(tok.identity, rx.cs_authority.identity);
 
 	ROW("revoke through another issuer", ERRNO_OF(auth_revoke(other,
 	    token)), EPERM);
@@ -2001,8 +2002,7 @@ ATF_TC_BODY(bind_to_grant, tc)
  * to it refuses chan_send(2), chan_recv(2), chan_call(2), chan_ctl(2) and
  * its other commands (FIONBIO from fcntl(F_SETFL), FIOSETOWN from
  * fcntl(F_SETOWN), FIONREAD) with EPERM; poll, kevent, fstat and close
- * stay unchecked.  The same for an end that chan_pair(2) made and the
- * transition pair's end.  The unbound peer answers everything.
+ * stay unchecked.  The unbound peer answers everything.
  */
 static void
 native_rows(int end, int peer, const char *what)
@@ -2077,14 +2077,14 @@ ATF_TC_HEAD(bind_native_calls, tc)
 	atf_tc_set_md_var(tc, "descr", "in a process without the grant a "
 	    "bound end refuses chan_send, chan_recv, chan_call, chan_ctl, "
 	    "FIONBIO, FIOSETOWN and FIONREAD with EPERM; poll, kevent, fstat "
-	    "and close are unchecked; for chan_pair(2) and transition ends");
+	    "and close are unchecked");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(bind_native_calls, tc)
 {
 	struct cap_authority_bind bind;
 	char pinned[MAXPATHLEN];
-	int image, issuer, native[2], shim[2], token;
+	int image, issuer, native[2], token;
 
 	issuer = require_issuer(tc);
 	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
@@ -2092,25 +2092,19 @@ ATF_TC_BODY(bind_native_calls, tc)
 	token = pinned_grant(issuer, image);
 	ATF_REQUIRE_MSG(chan_pair(native, CHAN_CLOEXEC, -1) == 0,
 	    "chan_pair: %s", strerror(errno));
-	channel_pair(shim);
 	/*
 	 * Receives and calls that do not wait, set before the bind (the
 	 * flag is the end's): a kernel that lets a call through returns at
 	 * once instead of waiting for a message or a reply.
 	 */
 	ATF_REQUIRE(fcntl(native[0], F_SETFL, O_NONBLOCK) == 0);
-	ATF_REQUIRE(fcntl(shim[0], F_SETFL, O_NONBLOCK) == 0);
 
 	memset(&bind, 0, sizeof(bind));
 	bind.token_fd = token;
 	bind.capability_fd = native[0];
 	ROW("bind a chan_pair(2) end", ERRNO_OF(bind_op(CAP_AUTH_BIND, issuer,
 	    &bind)), 0);
-	bind.capability_fd = shim[0];
-	ROW("bind a transition end", ERRNO_OF(bind_op(CAP_AUTH_BIND, issuer,
-	    &bind)), 0);
 	native_rows(native[0], native[1], "chan_pair(2) end");
-	native_rows(shim[0], shim[1], "transition end");
 
 	(void)close(token);
 	(void)close(image);
@@ -2202,7 +2196,7 @@ ATF_TC_HEAD(bind_to_invocation, tc)
 ATF_TC_BODY(bind_to_invocation, tc)
 {
 	struct cap_authority_bind_invocation inv;
-	struct mac_capability_recvmsg_v3_args rx, rx2;
+	struct chan_stamp rx, rx2;
 	struct exec_arg a;
 	struct la_report pre, first, again;
 	char pinned[MAXPATHLEN];
@@ -2230,23 +2224,24 @@ ATF_TC_BODY(bind_to_invocation, tc)
 	ROW("install", pre.install, 0);
 
 	/* What the kernel stamped on the pinned image's message. */
-	ATF_REQUIRE_EQ_MSG(0, recv_v3(announce[1], &rx, &byte, sizeof(byte)),
+	ATF_REQUIRE_EQ_MSG(0, recv_stamp(announce[1], &rx, &byte, sizeof(byte)),
 	    "receive the announcement: %s", strerror(errno));
-	ATF_CHECK_EQ(pid, rx.process.pid);
-	ATF_CHECK_EQ(1, rx.authority.valid);
-	ATF_REQUIRE(rx.process.uniqueid != 0 && rx.message.trailer.imageid != 0);
+	ATF_CHECK_EQ(pid, audit_token_to_pid(rx.cs_token));
+	ATF_CHECK_EQ(1, rx.cs_authority.valid);
+	ATF_REQUIRE(audit_token_to_uniqueid(rx.cs_token) != 0 &&
+	    audit_token_to_imageid(rx.cs_token) != 0);
 
 	memset(&inv, 0, sizeof(inv));
 	inv.token_fd = token;
 	inv.capability_fd = pair[0];
-	inv.process_uniqueid = rx.process.uniqueid;
+	inv.process_uniqueid = audit_token_to_uniqueid(rx.cs_token);
 	ROW("bind with a zero image id", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION,
 	    issuer, &inv)), EINVAL);
 	inv.process_uniqueid = 0;
-	inv.process_imageid = rx.message.trailer.imageid;
+	inv.process_imageid = audit_token_to_imageid(rx.cs_token);
 	ROW("bind with a zero identity", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION,
 	    issuer, &inv)), EINVAL);
-	inv.process_uniqueid = rx.process.uniqueid;
+	inv.process_uniqueid = audit_token_to_uniqueid(rx.cs_token);
 	ROW("bind to the invocation", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION,
 	    issuer, &inv)), 0);
 	ROW("bind again", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION, issuer, &inv)),
@@ -2261,11 +2256,13 @@ ATF_TC_BODY(bind_to_invocation, tc)
 	ROW("its fork child", first.child_probe, EPERM);
 
 	/* The next execution of the same image announces with a new image id. */
-	ATF_REQUIRE_EQ(0, recv_v3(announce[1], &rx2, &byte, sizeof(byte)));
-	ATF_CHECK_EQ(pid, rx2.process.pid);
-	ATF_CHECK_EQ(1, rx2.authority.valid);
-	ATF_CHECK_EQ(rx.process.uniqueid, rx2.process.uniqueid);
-	ATF_CHECK_MSG(rx2.message.trailer.imageid != rx.message.trailer.imageid,
+	ATF_REQUIRE_EQ(0, recv_stamp(announce[1], &rx2, &byte, sizeof(byte)));
+	ATF_CHECK_EQ(pid, audit_token_to_pid(rx2.cs_token));
+	ATF_CHECK_EQ(1, rx2.cs_authority.valid);
+	ATF_CHECK_EQ(audit_token_to_uniqueid(rx.cs_token),
+	    audit_token_to_uniqueid(rx2.cs_token));
+	ATF_CHECK_MSG(audit_token_to_imageid(rx2.cs_token) !=
+	    audit_token_to_imageid(rx.cs_token),
 	    "the image id did not change across exec");
 	write_all(gate[1], "g", 1);
 	read_report(p[0], &again);
@@ -2318,15 +2315,16 @@ anonymous_sender(void *varg)
 
 /*
  * LA0 pin: rewritten by LA2 (stamp).  Today a received message's
- * cap_authority_stamp (MAC_CAPABILITY_RECVMSG_V3; libchannel
+ * cap_authority_stamp (cs_authority of chan_recv(2)'s stamp; libchannel
  * channel_message_authority) names the sender's issuer and grant identity
  * while its grant is valid, and is all zero for an anonymous sender and
  * for a holder whose grant was revoked; the message itself is delivered in
  * every case (an unbound end).  LA2 deletes the stamp and keys SwitchBoard
- * on the audit token, which the trailer carries already: these rows say
- * what the stamp distinguished, so LA2 can show the token distinguishes
- * the same senders.  The holder is the pinned image of a constrained
- * grant; the revoked holder is its next execution after the revoke.
+ * on the audit token, which the message carries already (cs_token): these
+ * rows say what the stamp distinguished, so LA2 can show the token
+ * distinguishes the same senders.  The holder is the pinned image of a
+ * constrained grant; the revoked holder is its next execution after the
+ * revoke.
  */
 ATF_TC(stamp_names_grant_holder);
 ATF_TC_HEAD(stamp_names_grant_holder, tc)
@@ -2339,7 +2337,7 @@ ATF_TC_HEAD(stamp_names_grant_holder, tc)
 }
 ATF_TC_BODY(stamp_names_grant_holder, tc)
 {
-	struct mac_capability_recvmsg_v3_args rx;
+	struct chan_stamp rx;
 	struct launch_grant_info tok;
 	struct exec_arg a;
 	struct anon_arg an;
@@ -2365,17 +2363,17 @@ ATF_TC_BODY(stamp_names_grant_holder, tc)
 	pid = spawn(install_then_exec, &a);
 	read_report(p[0], &pre);
 	ROW("install", pre.install, 0);
-	ATF_REQUIRE_EQ(0, recv_v3(pair[1], &rx, &byte, sizeof(byte)));
-	ATF_CHECK_EQ(pid, rx.process.pid);
-	ATF_CHECK_EQ_MSG(1, rx.authority.valid, "a holder's stamp is valid");
-	ATF_CHECK_EQ(tok.issuer, rx.authority.issuer);
-	ATF_CHECK_EQ(tok.identity, rx.authority.identity);
-	ATF_CHECK_EQ(CAP_AUTH_MANAGED, rx.authority.kind);
-	ATF_CHECK_EQ(0, rx.authority.uid);
-	ATF_CHECK(rx.authority.generation != 0);
-	ATF_CHECK_EQ(0, rx.authority.reserved);
-	ATF_CHECK(rx.process.uniqueid != 0);
-	ATF_CHECK(rx.message.trailer.imageid != 0);
+	ATF_REQUIRE_EQ(0, recv_stamp(pair[1], &rx, &byte, sizeof(byte)));
+	ATF_CHECK_EQ(pid, audit_token_to_pid(rx.cs_token));
+	ATF_CHECK_EQ_MSG(1, rx.cs_authority.valid, "a holder's stamp is valid");
+	ATF_CHECK_EQ(tok.issuer, rx.cs_authority.issuer);
+	ATF_CHECK_EQ(tok.identity, rx.cs_authority.identity);
+	ATF_CHECK_EQ(CAP_AUTH_MANAGED, rx.cs_authority.kind);
+	ATF_CHECK_EQ(0, rx.cs_authority.uid);
+	ATF_CHECK(rx.cs_authority.generation != 0);
+	ATF_CHECK_EQ(0, rx.cs_authority.reserved);
+	ATF_CHECK(audit_token_to_uniqueid(rx.cs_token) != 0);
+	ATF_CHECK(audit_token_to_imageid(rx.cs_token) != 0);
 
 	/*
 	 * Revoke while the holder waits; its report shows the revoke, and
@@ -2385,18 +2383,19 @@ ATF_TC_BODY(stamp_names_grant_holder, tc)
 	ATF_REQUIRE(auth_revoke(issuer, token) == 0);
 	write_all(gate[1], "g", 1);
 	read_report(p[0], &r);
-	ATF_CHECK_EQ_MSG(rx.authority.generation, r.info.generation,
+	ATF_CHECK_EQ_MSG(rx.cs_authority.generation, r.info.generation,
 	    "the stamp's generation is the holder's");
 	ATF_CHECK_EQ(0, r.info.valid);
 	ATF_CHECK_EQ(1, r.info.revoked);
-	ATF_REQUIRE_EQ(0, recv_v3(pair[1], &rx, &byte, sizeof(byte)));
-	ATF_CHECK_EQ(pid, rx.process.pid);
-	ATF_CHECK_EQ_MSG(0, rx.authority.valid, "a revoked holder's stamp is "
+	ATF_REQUIRE_EQ(0, recv_stamp(pair[1], &rx, &byte, sizeof(byte)));
+	ATF_CHECK_EQ(pid, audit_token_to_pid(rx.cs_token));
+	ATF_CHECK_EQ_MSG(0, rx.cs_authority.valid, "a revoked holder's stamp is "
 	    "not valid");
-	ATF_CHECK_EQ(0, rx.authority.issuer);
-	ATF_CHECK_EQ(0, rx.authority.identity);
-	ATF_CHECK_EQ(0, rx.authority.generation);
-	ATF_CHECK_MSG(rx.process.uniqueid != 0, "the process stamp is there");
+	ATF_CHECK_EQ(0, rx.cs_authority.issuer);
+	ATF_CHECK_EQ(0, rx.cs_authority.identity);
+	ATF_CHECK_EQ(0, rx.cs_authority.generation);
+	ATF_CHECK_MSG(audit_token_to_uniqueid(rx.cs_token) != 0,
+	    "the process stamp is there");
 	write_all(gate[1], "g", 1);
 	read_report(p[0], &r);
 	wait_exit(pid, 0);
@@ -2414,16 +2413,17 @@ ATF_TC_BODY(stamp_names_grant_holder, tc)
 	ROW("the anonymous send", r.send, 0);
 	ROW("the anonymous sender holds no grant", r.self, ENOENT);
 	ATF_CHECK_EQ(0, r.info.valid);
-	ATF_REQUIRE_EQ(0, recv_v3(pair[1], &rx, &byte, sizeof(byte)));
-	ATF_CHECK_EQ(pid, rx.process.pid);
-	ATF_CHECK_EQ_MSG(0, rx.authority.valid, "an anonymous stamp is not "
+	ATF_REQUIRE_EQ(0, recv_stamp(pair[1], &rx, &byte, sizeof(byte)));
+	ATF_CHECK_EQ(pid, audit_token_to_pid(rx.cs_token));
+	ATF_CHECK_EQ_MSG(0, rx.cs_authority.valid, "an anonymous stamp is not "
 	    "valid");
-	ATF_CHECK_EQ(0, rx.authority.issuer);
-	ATF_CHECK_EQ(0, rx.authority.identity);
-	ATF_CHECK_EQ(0, rx.authority.generation);
-	ATF_CHECK_EQ(0, rx.authority.kind);
-	ATF_CHECK_EQ(0, rx.authority.uid);
-	ATF_CHECK_MSG(rx.process.uniqueid != 0, "the process stamp is there");
+	ATF_CHECK_EQ(0, rx.cs_authority.issuer);
+	ATF_CHECK_EQ(0, rx.cs_authority.identity);
+	ATF_CHECK_EQ(0, rx.cs_authority.generation);
+	ATF_CHECK_EQ(0, rx.cs_authority.kind);
+	ATF_CHECK_EQ(0, rx.cs_authority.uid);
+	ATF_CHECK_MSG(audit_token_to_uniqueid(rx.cs_token) != 0,
+	    "the process stamp is there");
 
 	(void)close(image);
 	(void)close(pair[0]);

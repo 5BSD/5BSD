@@ -4,7 +4,7 @@
  * Shared driver for the per-provider latency_bench programs
  * (tools/build/fuchsia/DAEMONS.md, "Latency").  A bench forks the provider's
  * real per-session server (its *_TESTING entry point) on one end of a
- * capability channel and drives the provider's real client library on the
+ * channel(4) pair and drives the provider's real client library on the
  * other, so the measured path is exactly what a protocol migration changes:
  * client encoding, libchannel transport, kernel channel, server decoding,
  * dispatch and the reply.  The same bench source is compiled against the
@@ -19,6 +19,7 @@
 #define DAEMON_BENCH_H
 
 #include <sys/types.h>
+#include <sys/channel.h>
 #include <sys/wait.h>
 
 #include <err.h>
@@ -30,8 +31,6 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-
-int mac_capability_channel_create(int fds[2]);
 
 /* The client end handed to the provider's client library by its faked
  * service_open(). */
@@ -67,8 +66,8 @@ daemon_bench_start(int (*serve)(int))
 	int ends[2];
 	pid_t child;
 
-	if (mac_capability_channel_create(ends) != 0)
-		err(1, "mac_capability_channel_create");
+	if (chan_pair(ends, 0, -1) != 0)
+		err(1, "chan_pair");
 	child = fork();
 	if (child == -1)
 		err(1, "fork");

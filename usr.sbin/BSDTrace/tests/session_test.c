@@ -4,15 +4,12 @@
  * Copyright (c) 2026 Kory Heard
  */
 
-#include <sys/ioctl.h>
+#include <sys/channel.h>
 #include <sys/param.h>
 #include <sys/capsicum.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
-
-#include <dev/mac_capability/mac_capability_channel_proto.h>
-#include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <atf-c.h>
 #include <errno.h>
@@ -22,7 +19,6 @@
 #include <string.h>
 #include <unistd.h>
 
-#include <channel.h>
 #include <fidl/bsd.trace.v1/c/bsd.h>
 #include <fidl/bsd/sync_c.h>
 #include <libservice.h>
@@ -53,10 +49,9 @@ struct wire_header {
 static void
 channel_pair(int *client, int *provider)
 {
-
 	int pair[2];
 
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(pair));
+	ATF_REQUIRE_EQ(0, chan_pair(pair, 0, -1));
 	*client = pair[0];
 	*provider = pair[1];
 }

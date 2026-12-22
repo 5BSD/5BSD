@@ -44,7 +44,6 @@ TEST_METADATA.authority_coredump_test+=	is_exclusive="true"
 PROGS+=		authcore_helper
 ATF_TESTS_C+=	authority_test_issuer_anchor_test
 LIBADD.authority_test_issuer_anchor_test+=	pthread
-LIBADD.mac_capability_channel_test+=	pthread
 ATF_TESTS_C+=	authority_issuer_probe_test
 PROGS+=		authority_issuer_helper
 ATF_TESTS_C+=	mac_capability_mount_test
@@ -54,23 +53,19 @@ ATF_TESTS_C+=	mac_ntpd_delegate_test
 # test cases cannot carry is_exclusive; it is program metadata):
 # - system: SYSCTL/SETTIME/KLDLOAD gate claims deny every other image id;
 # - mac_ntpd_delegate: probes the live clock gate and mac_ntpd sysctls;
-# - channel: ordering_mixed_paths toggles kern.mac_capability.direct_delivery;
 # - coalition: cases assert on kern.mac_capability_coalition.count;
 # - isolation: wildcard and overlapping net/vsock claims fail with EBUSY
 #   across image ids.
 TEST_METADATA.mac_capability_system_test+=	is_exclusive="true"
 TEST_METADATA.mac_ntpd_delegate_test+=	is_exclusive="true"
-TEST_METADATA.mac_capability_channel_test+=	is_exclusive="true"
 TEST_METADATA.mac_capability_coalition_test+=	is_exclusive="true"
 TEST_METADATA.mac_capability_isolation_test+=	is_exclusive="true"
-ATF_TESTS_C+=	mac_capability_channel_test
 # The channel contract pinned before the channel promotion
-# (channel-ipc-promotion.md, S0): regression pins and fails-before pins.
-# Its dtrace cases need dtraceall preloaded (vm-provider.sh does it); one
-# case toggles kern.mac_capability.direct_delivery, so it runs alone.
+# (channel-ipc-promotion.md, S0) on the channel(4) calls: regression pins
+# and fails-before pins.  Its dtrace cases need dtraceall preloaded
+# (vm-provider.sh does it).
 ATF_TESTS_C+=	channel_contract_test
-CFLAGS.channel_contract_test+=	-I${SRCTOP}/lib/libchannel
-LIBADD.channel_contract_test+=	channel jail pthread
+LIBADD.channel_contract_test+=	bsm jail pthread
 TEST_METADATA.channel_contract_test+=	is_exclusive="true"
 # Nested-supervisor pins on dev (nested-supervisors.md, slice NS0): the
 # route a parent installs in its children, CLEAR, the coalition gate, and a
@@ -88,7 +83,6 @@ CFLAGS.nested_supervisor_helper+=	-I${SRCTOP}/lib/libservice
 LIBADD.nested_supervisor_helper+=	service
 BINMODE.nested_supervisor_setid=	4555
 PROGS+=		mac_capability_exec_helper
-PROGS+=		mac_capability_channel_helper
 PROGS+=		mac_capability_isolation_helper
 PROGS+=		mac_capability_shield_helper
 # Debug and inspect answers for protected processes, and DTrace against
@@ -127,8 +121,7 @@ PROGS+=		capprotect_share_helper
 # need the stack tier, its access answers the enforced tier.
 ATF_TESTS_C+=	identity_semantics_test
 TEST_METADATA.identity_semantics_test+=	is_exclusive="true"
-CFLAGS.identity_semantics_test+=	-I${SRCTOP}/lib/libchannel
-LIBADD.identity_semantics_test+=	channel
+LIBADD.identity_semantics_test+=	bsm
 PROGS+=		identity_semantics_helper
 # T1 pin (kernel-identity-and-coalitions.md 4): no MAC policy rotates an
 # identity of its own at exec (fbt and sdt, from dtraceall).
@@ -143,16 +136,15 @@ ATF_TESTS_SH+=	exec_relabel_test
 # directories, and these grants have none.
 ATF_TESTS_C+=	launch_authority_pins_test
 TEST_METADATA.launch_authority_pins_test+=	is_exclusive="true"
-CFLAGS.launch_authority_pins_test+=	-I${SRCTOP}/lib/libchannel
-LIBADD.launch_authority_pins_test+=	channel util
+LIBADD.launch_authority_pins_test+=	bsm util
 PROGS+=		launch_authority_helper
 NO_SHARED.launch_authority_helper=	yes
 ATF_TESTS_SH+=	process_context_test
 PROGS+=		process_context_helper process_context_edge_helper \
 		process_context_ipc_helper
 .for helper in process_context_helper process_context_edge_helper process_context_ipc_helper
-CFLAGS.${helper}+=	-I${SRCTOP}/sys -I${SRCTOP}/lib/libchannel
-LIBADD.${helper}+=	channel capability pthread
+CFLAGS.${helper}+=	-I${SRCTOP}/sys
+LIBADD.${helper}+=	bsm pthread
 .endfor
 # authority_boot_helper runs only as PID 1 in an isolated VM image.
 PROGS+= authority_boot_helper authority_session_helper
@@ -163,8 +155,8 @@ CLEANFILES+= authority-inject.so
 authority-inject.so: ${.CURDIR}/authority_preload_helper.c
 	${CC} ${CFLAGS} ${LDFLAGS} -shared -fPIC -o ${.TARGET} ${.ALLSRC}
 all: authority-inject.so
-CFLAGS.authority_boot_helper+= -I${SRCTOP}/sys -I${SRCTOP}/lib/libchannel -I${SRCTOP}/lib/libcapability
-LIBADD.authority_boot_helper+= channel capability pthread
+CFLAGS.authority_boot_helper+= -I${SRCTOP}/sys -I${SRCTOP}/lib/libcapability
+LIBADD.authority_boot_helper+= bsm capability pthread
 NO_SHARED.authority_boot_helper= yes
 .PATH: ${SRCTOP}/usr.sbin/switchboard ${SRCTOP}/usr.sbin/switchboard/nss-helper
 SRCS.authority_boot_helper= authority_boot_helper.c nss_exchange.c nss_child.c nss_protocol.c
@@ -179,6 +171,7 @@ CFLAGS+=	-I${SRCTOP}/sys -I${SRCTOP}/sys/dev/mac_capability
 CFLAGS+=	-I${.CURDIR}/fixtures/include
 LIBADD.mac_capability_test+=	jail
 LIBADD.mac_capability_test+=	util
+LIBADD.mac_capability_test+=	bsm
 LIBADD.mac_capability_coalition_test+=	jail pthread
 LIBADD.mac_capability_isolation_test+=	jail
 LIBADD.mac_capability_isolation_helper+=	jail

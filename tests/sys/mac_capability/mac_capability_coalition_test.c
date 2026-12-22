@@ -2298,7 +2298,7 @@ ATF_TC_HEAD(deferred_capability_cleanup_retains_coalition, tc)
 	    "Deferred capability callback retains coalition without pinning instance");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_coalition mac_capability_channel");
+	    "mac_capability mac_capability_coalition mac_capability_capprotect");
 	atf_tc_set_md_var(tc, "timeout", "30");
 }
 ATF_TC_BODY(deferred_capability_cleanup_retains_coalition, tc)
@@ -2309,7 +2309,7 @@ ATF_TC_BODY(deferred_capability_cleanup_retains_coalition, tc)
 
 	/* Also exercise multiple independent readers of one callback record. */
 	for (unsigned holders = 1; holders <= nitems(cfds); holders++) {
-		member = mac_capability_connect("channel");
+		member = mac_capability_connect("capprotect");
 		ATF_REQUIRE(member >= 0);
 		for (unsigned i = 0; i < holders; i++) {
 			cfds[i] = mac_capability_connect("coalition");
@@ -2333,7 +2333,7 @@ ATF_TC_BODY(deferred_capability_cleanup_retains_coalition, tc)
 		ATF_CHECK_EQ(base, coalition_count());
 	}
 	/* A late subscriber observes a callback that already returned. */
-	member = mac_capability_connect("channel");
+	member = mac_capability_connect("capprotect");
 	cfds[0] = mac_capability_connect("coalition");
 	ATF_REQUIRE(member >= 0 && cfds[0] >= 0);
 	ATF_REQUIRE_EQ(0, ioctl(member, MAC_CAPABILITY_TERMINATE, NULL));
@@ -4803,12 +4803,12 @@ ATF_TC_HEAD(mac_capability_member_multiple_services, tc)
 	atf_tc_set_md_var(tc, "descr",
 	    "Multiple mac_capability members from different services are counted");
 	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_coalition mac_capability_channel");
+	    "mac_capability mac_capability_coalition mac_capability_capprotect");
 }
 ATF_TC_BODY(mac_capability_member_multiple_services, tc)
 {
 	struct coalition_stat_reply sr;
-	int cfd, ks_fd, channel_fd;
+	int cfd, ks_fd, other_fd;
 	int32_t status;
 
 	cfd = mac_capability_connect("coalition");
@@ -4817,13 +4817,14 @@ ATF_TC_BODY(mac_capability_member_multiple_services, tc)
 	ks_fd = mac_capability_connect("test_keystore");
 	ATF_REQUIRE(ks_fd >= 0);
 
-	channel_fd = mac_capability_connect("channel");
-	ATF_REQUIRE(channel_fd >= 0);
+	/* A member of a second service, which any process may connect. */
+	other_fd = mac_capability_connect("capprotect");
+	ATF_REQUIRE(other_fd >= 0);
 
 	ATF_REQUIRE(coalition_enlist(cfd, ks_fd, &status) == 0);
 	ATF_CHECK_EQ(status, 0);
 
-	ATF_REQUIRE(coalition_enlist(cfd, channel_fd, &status) == 0);
+	ATF_REQUIRE(coalition_enlist(cfd, other_fd, &status) == 0);
 	ATF_CHECK_EQ(status, 0);
 
 	/* Both are mac_capability members */
@@ -4833,7 +4834,7 @@ ATF_TC_BODY(mac_capability_member_multiple_services, tc)
 
 	close(cfd);
 	close(ks_fd);
-	close(channel_fd);
+	close(other_fd);
 }
 
 ATF_TC(terminate_revokes_multiple_services);
@@ -4842,11 +4843,11 @@ ATF_TC_HEAD(terminate_revokes_multiple_services, tc)
 	atf_tc_set_md_var(tc, "descr",
 	    "Termination revokes mac_capability members from different services");
 	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_coalition mac_capability_channel");
+	    "mac_capability mac_capability_coalition mac_capability_capprotect");
 }
 ATF_TC_BODY(terminate_revokes_multiple_services, tc)
 {
-	int cfd, ks_fd, channel_fd;
+	int cfd, ks_fd, other_fd;
 	int32_t status;
 	struct mac_capability_sendmsg_args sa;
 	char payload[] = "test";
@@ -4857,11 +4858,12 @@ ATF_TC_BODY(terminate_revokes_multiple_services, tc)
 	ks_fd = mac_capability_connect("test_keystore");
 	ATF_REQUIRE(ks_fd >= 0);
 
-	channel_fd = mac_capability_connect("channel");
-	ATF_REQUIRE(channel_fd >= 0);
+	/* A member of a second service, which any process may connect. */
+	other_fd = mac_capability_connect("capprotect");
+	ATF_REQUIRE(other_fd >= 0);
 
 	ATF_REQUIRE(coalition_enlist(cfd, ks_fd, &status) == 0);
-	ATF_REQUIRE(coalition_enlist(cfd, channel_fd, &status) == 0);
+	ATF_REQUIRE(coalition_enlist(cfd, other_fd, &status) == 0);
 
 	/* Terminate coalition */
 	ATF_REQUIRE(coalition_op(cfd, COALITION_OP_TERMINATE, &status) == 0);
@@ -4875,11 +4877,11 @@ ATF_TC_BODY(terminate_revokes_multiple_services, tc)
 	ATF_CHECK_ERRNO(EPIPE,
 	    ioctl(ks_fd, MAC_CAPABILITY_SENDMSG, &sa) == -1);
 	ATF_CHECK_ERRNO(EPIPE,
-	    ioctl(channel_fd, MAC_CAPABILITY_SENDMSG, &sa) == -1);
+	    ioctl(other_fd, MAC_CAPABILITY_SENDMSG, &sa) == -1);
 
 	close(cfd);
 	close(ks_fd);
-	close(channel_fd);
+	close(other_fd);
 }
 
 ATF_TC(coalition_is_mac_capability_type);

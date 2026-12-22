@@ -365,7 +365,7 @@ CFLAGS.on_demand_test+=		-I${SRCTOP}/sys
 CFLAGS.on_demand_test+=		-ffunction-sections -fdata-sections
 LDFLAGS.on_demand_test+=	-Wl,--gc-sections
 # The idle-shutdown cases pull supervisor.c + svc_proto.c into the unit, which
-# reach libchannel and (in the mac_capability-gated case) a provider thread.
+# reach libchannel and, over a chan_pair(2) pair, a provider thread.
 LIBADD.on_demand_test+=		channel pthread capability
 CFLAGS.fd_budget_test+=	-I${SRCTOP}/sys
 CFLAGS.launch_limits_test+=	-I${SRCTOP}/usr.sbin/switchboard
