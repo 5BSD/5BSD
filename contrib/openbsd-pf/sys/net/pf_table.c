@@ -2530,6 +2530,13 @@ pfr_update_stats(struct pfr_ktable *kt, struct pf_addr *a, struct pf_pdesc *pd,
 
 	PF_SDT4(table, addr, update, kt, a, pd, op);	/* 5BSD: DTrace */
 
+	/*
+	 * 5BSD: rule epoch.  pf_counters_inc() runs after PF_UNLOCK(): the
+	 * rule may have been removed since it matched, and pf_tbladdr_remove()
+	 * has then cleared its table pointer.
+	 */
+	if (kt == NULL)
+		return;
 	kt = pfr_ktable_select_active(kt);
 	if (kt == NULL)
 		return;

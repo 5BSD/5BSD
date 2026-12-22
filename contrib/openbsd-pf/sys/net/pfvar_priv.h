@@ -761,6 +761,7 @@ int	pf_eth_commit(u_int32_t, const char *);
 /* The points pf_test() stops a packet at (debug.pf.test_pause_point). */
 #define	PF_TESTHOOK_COUNT	0	/* before pf_counters_inc() */
 #define	PF_TESTHOOK_LOCK	1	/* kif read, before PF_LOCK */
+#define	PF_TESTHOOK_UNLOCKED	2	/* filtered, after PF_UNLOCK() */
 void	pf_testhook_pause(struct ifnet *, int);
 #endif
 

@@ -426,12 +426,15 @@ SYSCTL_BOOL(_net_pf, OID_AUTO, filter_local, CTLFLAG_VNET | CTLFLAG_RW,
  * test-kernel option ledger, sys/conf/test-options, which names this
  * marker and the pf_testhook_ symbol prefix).
  *
- * pf_test() has two points (pfvar_priv.h), chosen by
+ * pf_test() has three points (pfvar_priv.h), chosen by
  * debug.pf.test_pause_point: PF_TESTHOOK_COUNT (0), after filtering and
- * PF_UNLOCK(), just before pf_counters_inc() writes the packet's kif; and
+ * PF_UNLOCK(), just before pf_counters_inc() writes the packet's kif;
  * PF_TESTHOOK_LOCK (1), once the kif is read and before any PF_LOCK, so
  * that the rules and state creation run after whatever the test does
- * while the packet is stopped.  Writing an interface name to
+ * while the packet is stopped; and PF_TESTHOOK_UNLOCKED (2), right after
+ * filtering and PF_UNLOCK(), before pf_test() first uses the rule, anchor
+ * rule and ruleset it matched (scrub, divert, pflog, counters), so that a
+ * ruleset change can remove them first.  Writing an interface name to
  * debug.pf.test_pause_ifname arms the chosen point: the next packet on
  * that interface to reach it stops there, inside the net epoch of the
  * packet path, until debug.pf.test_pause_release is written.  With
@@ -542,7 +545,8 @@ pf_testhook_point_sysctl(SYSCTL_HANDLER_ARGS)
 	error = sysctl_handle_int(oidp, &value, 0, req);
 	if (error != 0 || req->newptr == NULL)
 		return (error);
-	if (value != PF_TESTHOOK_COUNT && value != PF_TESTHOOK_LOCK)
+	if (value != PF_TESTHOOK_COUNT && value != PF_TESTHOOK_LOCK &&
+	    value != PF_TESTHOOK_UNLOCKED)
 		return (EINVAL);
 	mtx_lock(&pf_testhook_mtx);
 	pf_testhook_point = value;
@@ -553,7 +557,8 @@ SYSCTL_PROC(_debug_pf, OID_AUTO, test_pause_point,
     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
     pf_testhook_point_sysctl, "I",
     "Test kernel only: where pf_test() stops the packet: 0 before it "
-    "counts on its kif, 1 after reading the kif, before PF_LOCK");
+    "counts on its kif, 1 after reading the kif, before PF_LOCK, 2 after "
+    "filtering and PF_UNLOCK, before it uses the rule it matched");
 
 static int
 pf_testhook_pid_sysctl(SYSCTL_HANDLER_ARGS)

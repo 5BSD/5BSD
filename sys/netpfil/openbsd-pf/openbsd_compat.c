@@ -56,6 +56,12 @@ stoeplitz_n32(u_int32_t n)
 /* pool(9) on UMA                                                      */
 /* ------------------------------------------------------------------ */
 
+/* PR_EPOCH: the trailer at pr_eoff (struct pool in openbsd_compat.h). */
+struct pool_epoch {
+	struct epoch_context	pe_ctx;
+	struct pool		*pe_pool;
+};
+
 void
 pool_init(struct pool *pp, size_t size, u_int align, int ipl, int flags,
     const char *wchan, void *palloc)
@@ -74,6 +80,11 @@ pool_init(struct pool *pp, size_t size, u_int align, int ipl, int flags,
 		pp->pr_qoff = roundup2(size, sizeof(uintptr_t));
 		zsize = pp->pr_qoff + sizeof(uintptr_t);
 	}
+	/* An item pool_put_epoch() frees after the net epoch. */
+	if (flags & PR_EPOCH) {
+		pp->pr_eoff = roundup2(zsize, _Alignof(struct pool_epoch));
+		zsize = pp->pr_eoff + sizeof(struct pool_epoch);
+	}
 	pp->pr_zone = uma_zcreate(wchan, zsize, NULL, NULL, NULL, NULL,
 	    align ? align - 1 : UMA_ALIGN_PTR, 0);
 }
@@ -87,6 +98,13 @@ pool_owner(struct pool *pp, void *v)
 void
 pool_destroy(struct pool *pp)
 {
+	/*
+	 * Items pool_put_epoch() has not freed yet are in the zone.  Nothing
+	 * calls pool_destroy() today (pf cannot be unloaded): this is for a
+	 * future caller and has never run.
+	 */
+	if (pp->pr_eoff != 0)
+		NET_EPOCH_DRAIN_CALLBACKS();
 	if (pp->pr_zone != NULL)
 		uma_zdestroy(pp->pr_zone);
 	pp->pr_zone = NULL;
@@ -136,15 +154,57 @@ pool_get(struct pool *pp, int flags)
 	return (v);
 }
 
-void
-pool_put(struct pool *pp, void *v)
+/* The item is back in the pool's counts and pf limits; not yet freed. */
+static void
+pool_put_count(struct pool *pp, void *v)
 {
 	/* Credit the VNET that allocated the item, whatever curvnet is. */
 	if (pp->pr_quota != 0)
 		pf_quota_release(*pool_owner(pp, v), pp->pr_quota - 1);
 	atomic_subtract_int(&pp->pr_nout, 1);
 	pp->pr_nput++;
+}
+
+void
+pool_put(struct pool *pp, void *v)
+{
+	pool_put_count(pp, v);
 	uma_zfree(pp->pr_zone, v);
+}
+
+/*
+ * The net epoch callback: no packet that could see the item is left.  It
+ * frees memory only (the zone is global), so it needs no VNET and no pf
+ * lock, and callbacks still pending when a VNET goes are harmless.
+ */
+static void
+pool_free_epoch(epoch_context_t ctx)
+{
+	struct pool_epoch *pe;
+	struct pool *pp;
+
+	pe = __containerof(ctx, struct pool_epoch, pe_ctx);
+	pp = pe->pe_pool;
+	uma_zfree(pp->pr_zone, (char *)pe - pp->pr_eoff);
+}
+
+/*
+ * As pool_put(), but the memory stays readable and writable until every
+ * thread now inside the net epoch has left it (a pool initialised with
+ * PR_EPOCH).  The item's contents are left as they are.  Never sleeps:
+ * callable under pf's locks.
+ */
+void
+pool_put_epoch(struct pool *pp, void *v)
+{
+	struct pool_epoch *pe;
+
+	KASSERT(pp->pr_eoff != 0,
+	    ("pool_put_epoch: pool %s without PR_EPOCH", pp->pr_wchan));
+	pool_put_count(pp, v);
+	pe = (struct pool_epoch *)((char *)v + pp->pr_eoff);
+	pe->pe_pool = pp;
+	NET_EPOCH_CALL(pool_free_epoch, &pe->pe_ctx);
 }
 
 /* Items out: the current VNET's for a pool with a pf limit. */

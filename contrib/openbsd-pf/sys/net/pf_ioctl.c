@@ -205,7 +205,7 @@ pfattach(int num)
 	struct cpumem_iter cmi;
 
 	pool_init(&pf_rule_pl, sizeof(struct pf_rule), 0,
-	    IPL_SOFTNET, 0, "pfrule", NULL);
+	    IPL_SOFTNET, PR_EPOCH, "pfrule", NULL);	/* 5BSD: rule epoch */
 	pool_init(&pf_src_tree_pl, sizeof(struct pf_src_node), 0,
 	    IPL_SOFTNET, 0, "pfsrctr", NULL);
 	pool_init(&pf_sn_item_pl, sizeof(struct pf_sn_item), 0,
@@ -225,7 +225,7 @@ pfattach(int num)
 	pool_init(&pf_pktdelay_pl, sizeof(struct pf_pktdelay), 0,
 	    IPL_SOFTNET, 0, "pfpktdelay", NULL);
 	pool_init(&pf_anchor_pl, sizeof(struct pf_anchor), 0,
-	    IPL_SOFTNET, 0, "pfanchor", NULL);
+	    IPL_SOFTNET, PR_EPOCH, "pfanchor", NULL);	/* 5BSD: rule epoch */
 
 	pool_init(&pf_statelim_pl, sizeof(struct pf_statelim), 0,
 	    IPL_SOFTNET, 0, "pfstlim", NULL);
@@ -425,7 +425,13 @@ pf_rm_rule(struct pf_rulequeue *rulequeue, struct pf_rule *rule)
 	pfi_kif_unref(rule->nat.kif, PFI_KIF_REF_RULE);
 	pfi_kif_unref(rule->route.kif, PFI_KIF_REF_RULE);
 	pf_remove_anchor(rule);
-	pool_put(&pf_rule_pl, rule);
+	/*
+	 * 5BSD: rule epoch.  A packet in pf_test() may still use the rule
+	 * after PF_UNLOCK(), without the NET_LOCK that keeps this away on
+	 * OpenBSD: free its memory after the net epoch.  What it holds
+	 * (tables, kifs, tags, anchor) is released above, at once.
+	 */
+	pool_put_epoch(&pf_rule_pl, rule);
 }
 
 u_int16_t

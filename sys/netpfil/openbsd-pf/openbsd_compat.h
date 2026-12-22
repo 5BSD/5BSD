@@ -612,12 +612,21 @@ obsd_mallocarray(size_t n, size_t size, struct malloc_type *type, int flags)
 #define	PR_LIMITFAIL	0x0004
 #define	PR_ZERO		0x0008
 #define	PR_RWLOCK	0x0010
+#define	PR_EPOCH	0x0100	/* pool_init(): items may be pool_put_epoch()'d */
 
 /*
  * A pool with a pf limit (pf_pool_limits[], PF_LIMIT_*) is accounted per
  * VNET (pf_quota.c): pr_quota is its PF_LIMIT_* index + 1, and each item
  * carries a hidden trailer at pr_qoff naming the accounting of the VNET
  * that allocated it, so a free in any context credits that VNET.
+ *
+ * A pool initialised with PR_EPOCH has a second hidden trailer at pr_eoff
+ * (an epoch context and the pool).  pool_put_epoch() gives such an item
+ * back at once (counts, pf limits) but frees its memory only after the
+ * net epoch: pf_test() runs inside the net epoch and keeps using the rule,
+ * anchor rule and ruleset it matched after PF_UNLOCK(), where OpenBSD
+ * relies on NET_LOCK, which 5BSD's packet path does not take, to keep a
+ * ruleset commit from freeing them.  pool_put() frees at once.
  */
 struct pool {
 	uma_zone_t	pr_zone;
@@ -630,6 +639,7 @@ struct pool {
 	u_long		pr_nput;
 	int		pr_quota;	/* PF_LIMIT_* + 1, or 0 */
 	size_t		pr_qoff;	/* offset of the owner trailer */
+	size_t		pr_eoff;	/* PR_EPOCH: the epoch trailer; else 0 */
 };
 typedef struct pool pool_t;
 
@@ -637,6 +647,7 @@ void	pool_init(struct pool *, size_t, u_int, int, int, const char *, void *);
 void	pool_destroy(struct pool *);
 void	*pool_get(struct pool *, int);
 void	pool_put(struct pool *, void *);
+void	pool_put_epoch(struct pool *, void *);
 int	pool_sethardlimit(struct pool *, u_int);
 u_int	pool_nout(void *);
 
