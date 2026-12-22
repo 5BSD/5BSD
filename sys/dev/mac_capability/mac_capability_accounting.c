@@ -283,10 +283,6 @@ acct_op_rctl_rule(struct proc *p, const void *req, size_t reqlen,
 		SDT_PROBE6(mac_capability_acct, , , state,
 		    (uintptr_t)(add ? "rule-add" : "rule-remove"),
 		    rr->resource, rr->limit, rp->status, p->p_pid, error);
-		if (rp->status == ACCT_STATUS_EPERM)
-			SDT_PROBE3(mac_capability_acct, , , deny,
-			    (uintptr_t)(add ? "rule-add" : "rule-remove"),
-			    p->p_ucred->cr_uid, error);
 
 		PROC_LOCK(p);
 		_PRELE(p);
