@@ -156,7 +156,6 @@ syscallenter(struct thread *td)
 		}
 	}
 
-#ifdef CAPABILITY_MODE
 	/*
 	 * In capability mode, we only allow access to system calls
 	 * flagged with SYF_CAPENABLED or SYF_CAPREQUIRED.
@@ -188,7 +187,6 @@ syscallenter(struct thread *td)
 			goto retval;
 		}
 	}
-#endif
 
 	/*
 	 * Fetch fast sigblock value at the time of syscall entry to

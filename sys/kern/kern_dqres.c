@@ -1101,13 +1101,11 @@ dq_islot_fetch_dirfd(struct thread *td, struct dq_islot *s, char **hintp,
 			s->ds_ferr = error;
 		return (0);
 	}
-#ifdef CAPABILITY_MODE
 	if ((fl & UF_LOOKUP_CAPMODE) != 0 && !IN_CAPABILITY_MODE(td)) {
 		s->ds_frf |= DQS_FRF_UNUSABLE;
 		if (s->ds_ferr == 0)
 			s->ds_ferr = ENOTCAPABLE;
 	}
-#endif
 	if (!filecaps_full(&fcaps) || IN_CAPABILITY_MODE(td))
 		s->ds_frf |= DQ_RF_STRICTREL;
 	if ((fl & UF_RESOLVE_BENEATH) != 0)

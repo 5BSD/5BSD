@@ -2154,14 +2154,12 @@ mount_anon_lower(struct thread *td, int lowerfd, struct mount_anon_lower *ml)
 		error = EBADF;
 		goto bad;
 	}
-#ifdef CAPABILITY_MODE
 	if ((fdflags & UF_LOOKUP_CAPMODE) != 0 && !IN_CAPABILITY_MODE(td)) {
 		SDT_PROBE6(capsicum, , , lookup__capmode__deny, lowerfd,
 		    td->td_proc->p_pid, td->td_ucred, 0, 0, ENOTCAPABLE);
 		error = ENOTCAPABLE;
 		goto bad;
 	}
-#endif
 	if (vp == NULL)
 		error = EINVAL;
 	else if (VN_IS_DOOMED(vp))
@@ -2180,7 +2178,6 @@ mount_anon_lower(struct thread *td, int lowerfd, struct mount_anon_lower *ml)
 	    &ml->ml_caps, &ml->ml_xcaps, &fdflags);
 	if (error != 0)
 		goto bad;
-#ifdef CAPABILITY_MODE
 	/*
 	 * The entry can change after the initial lookup.  Recheck its
 	 * capability-mode flag from the coherent identity-checked snapshot.
@@ -2193,7 +2190,6 @@ mount_anon_lower(struct thread *td, int lowerfd, struct mount_anon_lower *ml)
 		error = ENOTCAPABLE;
 		goto bad;
 	}
-#endif
 	ml->ml_fp = fp;
 	if ((fdflags & UF_RESOLVE_BENEATH) != 0)
 		ml->ml_oflags = O_RESOLVE_BENEATH;

@@ -1100,14 +1100,12 @@ revert_flags:
 		break;
 
 	case F_KINFO:
-#ifdef CAPABILITY_MODE
 		if (CAP_TRACING(td))
 			ktrcapfail(CAPFAIL_SYSCALL, &cmd);
 		if (IN_CAPABILITY_MODE(td)) {
 			error = ECAPMODE;
 			break;
 		}
-#endif
 		error = copyin((void *)arg, &kif_sz, sizeof(kif_sz));
 		if (error != 0)
 			break;
@@ -4459,11 +4457,9 @@ fgetvp_lookup_smr(struct nameidata *ndp, struct vnode **vpp, int *flagsp)
 	flags = fp->f_flag & FSEARCH;
 	flags |= (fde->fde_flags & UF_RESOLVE_BENEATH) != 0 ?
 	    O_RESOLVE_BENEATH : 0;
-#ifdef CAPABILITY_MODE
 	if (__predict_false((fde->fde_flags & UF_LOOKUP_CAPMODE) != 0 &&
 	    !IN_CAPABILITY_MODE(curthread)))
 		return (EAGAIN);
-#endif
 	vp = fp->f_vnode;
 	if (__predict_false(vp == NULL)) {
 		return (EAGAIN);
@@ -4522,11 +4518,9 @@ fgetvp_lookup_smr(struct nameidata *ndp, struct vnode **vpp, int *flagsp)
 	flags = fp->f_flag & FSEARCH;
 	flags |= (fde->fde_flags & UF_RESOLVE_BENEATH) != 0 ?
 	    O_RESOLVE_BENEATH : 0;
-#ifdef CAPABILITY_MODE
 	if (__predict_false((fde->fde_flags & UF_LOOKUP_CAPMODE) != 0 &&
 	    !IN_CAPABILITY_MODE(curthread)))
 		return (EAGAIN);
-#endif
 	vp = fp->f_vnode;
 	if (__predict_false(vp == NULL || vp->v_type != VDIR)) {
 		return (EAGAIN);
@@ -4589,7 +4583,6 @@ fgetvp_lookup_start(struct nameidata *ndp, struct vnode **vpp,
 		error = EBADF;
 		goto out_free;
 	}
-#ifdef CAPABILITY_MODE
 	if (__predict_false((flags & UF_LOOKUP_CAPMODE) != 0 &&
 	    !IN_CAPABILITY_MODE(td))) {
 		SDT_PROBE6(capsicum, , , lookup__capmode__deny,
@@ -4598,7 +4591,6 @@ fgetvp_lookup_start(struct nameidata *ndp, struct vnode **vpp,
 		error = ENOTCAPABLE;
 		goto out_free;
 	}
-#endif
 	/*
 	 * An empty path names the descriptor itself: an O_EMPTY_PATH open
 	 * (ISOPEN) is a reopen of its file, and the new entry keeps this

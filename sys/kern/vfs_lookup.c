@@ -429,7 +429,6 @@ namei_setup(struct nameidata *ndp, struct vnode **dpp, struct pwd **pwdp,
 	*pwdp = NULL;
 	*dpp = NULL;
 
-#ifdef CAPABILITY_MODE
 	/*
 	 * In capability mode, lookups must be restricted to happen in
 	 * the subtree with the root specified by the file descriptor:
@@ -456,7 +455,6 @@ namei_setup(struct nameidata *ndp, struct vnode **dpp, struct pwd **pwdp,
 				return (ECAPMODE);
 		}
 	}
-#endif
 	error = 0;
 
 	/*

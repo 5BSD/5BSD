@@ -501,7 +501,6 @@ kern_bindat(struct thread *td, int dirfd, int fd, struct sockaddr *sa)
 	int error;
 	bool dq;
 
-#ifdef CAPABILITY_MODE
 	if (dirfd == AT_FDCWD) {
 		if (CAP_TRACING(td))
 			ktrcapfail(CAPFAIL_NAMEI, "AT_FDCWD");
@@ -526,7 +525,6 @@ kern_bindat(struct thread *td, int dirfd, int fd, struct sockaddr *sa)
 #ifdef KTRACE
 	if (KTRPOINT(td, KTR_STRUCT))
 		ktrsockaddr(sa);
-#endif
 #ifdef MAC
 	error = mac_socket_check_bind(td->td_ucred, so, sa);
 	if (error != 0)
@@ -787,7 +785,6 @@ kern_connectat(struct thread *td, int dirfd, int fd, struct sockaddr *sa)
 	int error;
 	bool dq;
 
-#ifdef CAPABILITY_MODE
 	if (dirfd == AT_FDCWD) {
 		if (CAP_TRACING(td))
 			ktrcapfail(CAPFAIL_NAMEI, "AT_FDCWD");
@@ -816,7 +813,6 @@ kern_connectat(struct thread *td, int dirfd, int fd, struct sockaddr *sa)
 #ifdef KTRACE
 	if (KTRPOINT(td, KTR_STRUCT))
 		ktrsockaddr(sa);
-#endif
 #ifdef MAC
 	error = mac_socket_check_connect(td->td_ucred, so, sa);
 	if (error != 0)
@@ -1029,7 +1025,6 @@ sendit(struct thread *td, int s, struct msghdr *mp, int flags)
 			goto bad;
 		}
 		mp->msg_name = to;
-#ifdef CAPABILITY_MODE
 		if (CAP_TRACING(td))
 			ktrcapfail(CAPFAIL_SOCKADDR, mp->msg_name);
 		if (IN_CAPABILITY_MODE(td)) {
@@ -1046,7 +1041,6 @@ sendit(struct thread *td, int s, struct msghdr *mp, int flags)
 #ifdef COMPAT_OLDSOCK
 		    && (mp->msg_flags != MSG_COMPAT ||
 		    !SV_PROC_FLAG(td->td_proc, SV_AOUT))
-#endif
 		) {
 			error = EINVAL;
 			goto bad;

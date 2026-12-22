@@ -1366,7 +1366,6 @@ kern_shm_open2(struct thread *td, const char *userpath, int flags, mode_t mode,
 		if (error != 0)
 			return (error);
 
-#ifdef CAPABILITY_MODE
 		/*
 		 * shm_open(2) is only allowed for anonymous objects.
 		 */
@@ -1376,7 +1375,6 @@ kern_shm_open2(struct thread *td, const char *userpath, int flags, mode_t mode,
 			error = ECAPMODE;
 			goto outnofp;
 		}
-#endif
 
 		AUDIT_ARG_UPATH1_CANON(path);
 	} else {

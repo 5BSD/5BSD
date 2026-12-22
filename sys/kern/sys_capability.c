@@ -174,8 +174,6 @@ SDT_PROBE_DEFINE3(capsicum, , , pdfork, "pid_t", "pid_t", "int");
 SDT_PROBE_DEFINE3(capsicum, , , pdkill, "int", "pid_t", "int");
 SDT_PROBE_DEFINE3(capsicum, , , pdclose, "pid_t", "int", "int");
 
-#ifdef CAPABILITY_MODE
-
 #define        IOCTLS_MAX_COUNT        256     /* XXX: Is 256 sane? */
 
 FEATURE(security_capability_mode, "Capsicum Capability Mode");
@@ -220,24 +218,6 @@ sys_cap_getmode(struct thread *td, struct cap_getmode_args *uap)
 	i = IN_CAPABILITY_MODE(td) ? 1 : 0;
 	return (copyout(&i, uap->modep, sizeof(i)));
 }
-
-#else /* !CAPABILITY_MODE */
-
-int
-sys_cap_enter(struct thread *td, struct cap_enter_args *uap)
-{
-
-	return (ENOSYS);
-}
-
-int
-sys_cap_getmode(struct thread *td, struct cap_getmode_args *uap)
-{
-
-	return (ENOSYS);
-}
-
-#endif /* CAPABILITY_MODE */
 
 #ifdef CAPABILITIES
 

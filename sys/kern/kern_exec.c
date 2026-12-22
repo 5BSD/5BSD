@@ -600,7 +600,6 @@ do_execve(struct thread *td, struct image_args *args, struct mac *mac_p,
 
 interpret:
 	if (args->fname != NULL) {
-#ifdef CAPABILITY_MODE
 		if (CAP_TRACING(td))
 			ktrcapfail(CAPFAIL_NAMEI, args->fname);
 		/*
@@ -613,7 +612,6 @@ interpret:
 			error = ECAPMODE;
 			goto exec_fail;
 		}
-#endif
 
 		/*
 		 * Translate the file name. namei() returns a vnode
@@ -804,9 +802,7 @@ interpret:
 		imgp->proc->p_pdeathsig = 0;
 
 	if (credential_changing &&
-#ifdef CAPABILITY_MODE
 	    ((oldcred->cr_flags & CRED_FLAG_CAPMODE) == 0) &&
-#endif
 	    !IS_NOSUID(imgp) &&
 	    (p->p_flag & P_TRACED) == 0) {
 		imgp->credential_setid = true;
