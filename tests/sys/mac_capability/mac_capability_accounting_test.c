@@ -18,6 +18,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -928,6 +929,471 @@ ATF_TC_BODY(acct_remove_nonexistent_rule, tc)
 }
 
 /* ----------------------------------------------------------------
+ * Numeric domain
+ *
+ * racct(9) counters and rctl rule amounts are signed 64-bit values.  The
+ * service refuses a charge or set amount, and a rule limit, above INT64_MAX
+ * before it changes a counter or a rule; INT64_MAX itself stays valid, and
+ * a release stays clamped to the current usage.  Every case targets a child
+ * that only waits in pause(2), so the counters and rules read back are the
+ * ones the service made.  The child goes with its process descriptor.
+ * ---------------------------------------------------------------- */
+
+/* 2^63: the smallest value that is negative as an int64_t. */
+#define	ACCT_SIGN_BIT	((uint64_t)INT64_MAX + 1)
+
+static pid_t
+acct_paused_child(int fd, int *pdp)
+{
+	pid_t pid;
+
+	pid = pdfork(pdp, 0);
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(fd);
+		for (;;)
+			pause();
+	}
+	return (pid);
+}
+
+static void
+acct_reap_child(pid_t pid, int pd)
+{
+	int status;
+
+	ATF_REQUIRE_EQ(pdkill(pd, SIGKILL), 0);
+	ATF_REQUIRE_EQ(waitpid(pid, &status, 0), pid);
+	close(pd);
+}
+
+static void
+acct_get_rules(int fd, int pd, struct acct_rules_reply *rules)
+{
+	struct acct_get_rules_request greq;
+
+	memset(&greq, 0, sizeof(greq));
+	greq.op = ACCT_OP_GET_RULES;
+	memset(rules, 0, sizeof(*rules));
+	ATF_REQUIRE(acct_call_raw(fd, &greq, sizeof(greq), &pd, 1,
+	    rules, sizeof(*rules)) == 0);
+	ATF_REQUIRE_EQ(rules->status, ACCT_STATUS_OK);
+}
+
+/*
+ * A charge or set of "amount" on a child that holds 4096 of the resource
+ * fails with EINVAL and leaves the child's usage as it was.
+ *
+ * Without the bound the amount is used as an int64_t.  UINT64_MAX is then
+ * -1: a charge answers OK and takes one unit off the child, its user, jail
+ * and login class (which is why the child holds something first: every one
+ * of those counters stays non-negative, and the case fails on its checks).
+ * 2^63 as a charge, and either value as a set, drive the child's counter
+ * below zero, which racct_adjust_resource() asserts against for a resource
+ * that is not sloppy: an INVARIANTS kernel panics there, another kernel
+ * answers OK and zeroes the counters.
+ */
+static void
+acct_amount_refused(uint32_t op, uint64_t amount)
+{
+	struct acct_charge_request req;
+	struct acct_reply reply;
+	int64_t held;
+	int fd, pd;
+	pid_t pid;
+
+	fd = acct_connect();
+	pid = acct_paused_child(fd, &pd);
+
+	memset(&req, 0, sizeof(req));
+	req.op = ACCT_OP_CHARGE;
+	req.resource = RACCT_MEMLOCK;
+	req.amount = 4096;
+	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_REQUIRE_EQ(reply.status, ACCT_STATUS_OK);
+	held = racct_usage(pid, "memorylocked");
+	ATF_REQUIRE_MSG(held >= 4096, "memorylocked is %jd after a 4096 charge",
+	    (intmax_t)held);
+
+	req.op = op;
+	req.amount = amount;
+	ATF_CHECK_ERRNO(EINVAL,
+	    acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+	    &reply, sizeof(reply)) == -1);
+	ATF_CHECK_EQ(racct_usage(pid, "memorylocked"), held);
+
+	acct_reap_child(pid, pd);
+	close(fd);
+}
+
+ATF_TC(acct_charge_uint64_max_refused);
+ATF_TC_HEAD(acct_charge_uint64_max_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_CHARGE of UINT64_MAX fails with EINVAL and takes nothing "
+	    "off the usage");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_charge_uint64_max_refused, tc)
+{
+
+	acct_amount_refused(ACCT_OP_CHARGE, UINT64_MAX);
+}
+
+ATF_TC(acct_charge_sign_bit_refused);
+ATF_TC_HEAD(acct_charge_sign_bit_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_CHARGE of 2^63 fails with EINVAL and leaves the usage");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_charge_sign_bit_refused, tc)
+{
+
+	acct_amount_refused(ACCT_OP_CHARGE, ACCT_SIGN_BIT);
+}
+
+ATF_TC(acct_set_uint64_max_refused);
+ATF_TC_HEAD(acct_set_uint64_max_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_SET to UINT64_MAX fails with EINVAL and leaves the usage");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_set_uint64_max_refused, tc)
+{
+
+	acct_amount_refused(ACCT_OP_SET, UINT64_MAX);
+}
+
+ATF_TC(acct_set_sign_bit_refused);
+ATF_TC_HEAD(acct_set_sign_bit_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_SET to 2^63 fails with EINVAL and leaves the usage");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_set_sign_bit_refused, tc)
+{
+
+	acct_amount_refused(ACCT_OP_SET, ACCT_SIGN_BIT);
+}
+
+/*
+ * ACCT_OP_ADD_RULE with "limit" is answered ERR and the child's rule list
+ * stays as it was.
+ *
+ * Without the bound the limit becomes the rule's signed amount.  2^63 is a
+ * negative amount that rctl accepts: the rule is installed and listed.
+ * UINT64_MAX is -1, RCTL_AMOUNT_UNDEFINED, which rctl_rule_add() asserts a
+ * rule does not carry: an INVARIANTS kernel panics there, another kernel
+ * installs the rule.
+ */
+static void
+acct_rule_add_refused(uint64_t limit)
+{
+	struct acct_rule_request rreq;
+	struct acct_reply reply;
+	struct acct_rules_reply rules;
+	uint32_t nrules;
+	int fd, pd;
+	pid_t pid;
+
+	fd = acct_connect();
+	pid = acct_paused_child(fd, &pd);
+
+	acct_get_rules(fd, pd, &rules);
+	nrules = rules.nrules;
+
+	memset(&rreq, 0, sizeof(rreq));
+	rreq.op = ACCT_OP_ADD_RULE;
+	rreq.resource = RACCT_NOFILE;
+	rreq.action = ACCT_RULE_LOG;
+	rreq.limit = limit;
+	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_CHECK_EQ(reply.status, ACCT_STATUS_ERR);
+
+	acct_get_rules(fd, pd, &rules);
+	ATF_CHECK_EQ(rules.nrules, nrules);
+	ATF_CHECK(!acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_LOG, 0,
+	    limit));
+
+	acct_reap_child(pid, pd);
+	close(fd);
+}
+
+ATF_TC(acct_rule_add_uint64_max_refused);
+ATF_TC_HEAD(acct_rule_add_uint64_max_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_ADD_RULE with limit UINT64_MAX answers ERR and adds "
+	    "no rule");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_rule_add_uint64_max_refused, tc)
+{
+
+	acct_rule_add_refused(UINT64_MAX);
+}
+
+ATF_TC(acct_rule_add_sign_bit_refused);
+ATF_TC_HEAD(acct_rule_add_sign_bit_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_ADD_RULE with limit 2^63 answers ERR and adds no rule");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_rule_add_sign_bit_refused, tc)
+{
+
+	acct_rule_add_refused(ACCT_SIGN_BIT);
+}
+
+/*
+ * ACCT_OP_REMOVE_RULE with "limit" is answered ERR and leaves a rule of the
+ * same resource and action, with limit 1000, in place.
+ *
+ * Without the bound, UINT64_MAX is the amount -1, which rctl_rule_remove()
+ * takes as "any amount": the request answers OK and the rule is gone.  2^63
+ * matches no rule there either (ESRCH, answered ERR), so that value shows
+ * no difference on a kernel without the bound; its case pins the answer
+ * and that the rule stays.
+ */
+static void
+acct_rule_remove_refused(uint64_t limit)
+{
+	struct acct_rule_request rreq;
+	struct acct_reply reply;
+	struct acct_rules_reply rules;
+	uint32_t nrules;
+	int fd, pd;
+	pid_t pid;
+
+	fd = acct_connect();
+	pid = acct_paused_child(fd, &pd);
+
+	memset(&rreq, 0, sizeof(rreq));
+	rreq.op = ACCT_OP_ADD_RULE;
+	rreq.resource = RACCT_NOFILE;
+	rreq.action = ACCT_RULE_LOG;
+	rreq.limit = 1000;
+	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_REQUIRE_EQ(reply.status, ACCT_STATUS_OK);
+	acct_get_rules(fd, pd, &rules);
+	ATF_REQUIRE(acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_LOG, 0,
+	    1000));
+	nrules = rules.nrules;
+
+	rreq.op = ACCT_OP_REMOVE_RULE;
+	rreq.limit = limit;
+	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_CHECK_EQ(reply.status, ACCT_STATUS_ERR);
+
+	acct_get_rules(fd, pd, &rules);
+	ATF_CHECK_EQ(rules.nrules, nrules);
+	ATF_CHECK(acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_LOG, 0,
+	    1000));
+
+	acct_reap_child(pid, pd);
+	close(fd);
+}
+
+ATF_TC(acct_rule_remove_uint64_max_refused);
+ATF_TC_HEAD(acct_rule_remove_uint64_max_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_REMOVE_RULE with limit UINT64_MAX answers ERR and is "
+	    "not a wildcard");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_rule_remove_uint64_max_refused, tc)
+{
+
+	acct_rule_remove_refused(UINT64_MAX);
+}
+
+ATF_TC(acct_rule_remove_sign_bit_refused);
+ATF_TC_HEAD(acct_rule_remove_sign_bit_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_REMOVE_RULE with limit 2^63 answers ERR and removes "
+	    "no rule");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_rule_remove_sign_bit_refused, tc)
+{
+
+	acct_rule_remove_refused(ACCT_SIGN_BIT);
+}
+
+ATF_TC(acct_amount_int64_max_valid);
+ATF_TC_HEAD(acct_amount_int64_max_valid, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_CHARGE and ACCT_OP_SET of INT64_MAX are valid requests: "
+	    "a deny rule answers them DENIED, not EINVAL");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_amount_int64_max_valid, tc)
+{
+	struct acct_charge_request req;
+	struct acct_rule_request rreq;
+	struct acct_reply reply;
+	int64_t before;
+	int fd, pd;
+	pid_t pid;
+
+	fd = acct_connect();
+	pid = acct_paused_child(fd, &pd);
+
+	/*
+	 * The largest valid amount reaches racct(9) as before.  A deny rule
+	 * gives it a definite answer that changes no counter; granted, it
+	 * would overflow the counters of the child's user, jail and login
+	 * class.  The rule goes with the child.
+	 */
+	before = racct_usage(pid, "memorylocked");
+	memset(&rreq, 0, sizeof(rreq));
+	rreq.op = ACCT_OP_ADD_RULE;
+	rreq.resource = RACCT_MEMLOCK;
+	rreq.action = ACCT_RULE_DENY;
+	rreq.limit = (uint64_t)before + 4096;
+	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_REQUIRE_EQ(reply.status, ACCT_STATUS_OK);
+
+	memset(&req, 0, sizeof(req));
+	req.op = ACCT_OP_CHARGE;
+	req.resource = RACCT_MEMLOCK;
+	req.amount = INT64_MAX;
+	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_CHECK_EQ(reply.status, ACCT_STATUS_DENIED);
+	ATF_CHECK_EQ(racct_usage(pid, "memorylocked"), before);
+
+	req.op = ACCT_OP_SET;
+	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_CHECK_EQ(reply.status, ACCT_STATUS_DENIED);
+	ATF_CHECK_EQ(racct_usage(pid, "memorylocked"), before);
+
+	acct_reap_child(pid, pd);
+	close(fd);
+}
+
+ATF_TC(acct_rule_int64_max_valid);
+ATF_TC_HEAD(acct_rule_int64_max_valid, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A rule with limit INT64_MAX is added, listed and removed");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_rule_int64_max_valid, tc)
+{
+	struct acct_rule_request rreq;
+	struct acct_reply reply;
+	struct acct_rules_reply rules;
+	uint32_t nrules;
+	int fd, pd;
+	pid_t pid;
+
+	fd = acct_connect();
+	pid = acct_paused_child(fd, &pd);
+
+	acct_get_rules(fd, pd, &rules);
+	nrules = rules.nrules;
+
+	memset(&rreq, 0, sizeof(rreq));
+	rreq.op = ACCT_OP_ADD_RULE;
+	rreq.resource = RACCT_NOFILE;
+	rreq.action = ACCT_RULE_LOG;
+	rreq.limit = INT64_MAX;
+	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+	acct_get_rules(fd, pd, &rules);
+	ATF_CHECK_EQ(rules.nrules, nrules + 1);
+	ATF_CHECK(acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_LOG, 0,
+	    INT64_MAX));
+
+	rreq.op = ACCT_OP_REMOVE_RULE;
+	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+	acct_get_rules(fd, pd, &rules);
+	ATF_CHECK_EQ(rules.nrules, nrules);
+	ATF_CHECK(!acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_LOG, 0,
+	    INT64_MAX));
+
+	acct_reap_child(pid, pd);
+	close(fd);
+}
+
+ATF_TC(acct_release_uint64_max_clamped);
+ATF_TC_HEAD(acct_release_uint64_max_clamped, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_RELEASE of UINT64_MAX is not refused: it releases the "
+	    "current usage");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_release_uint64_max_clamped, tc)
+{
+	struct acct_charge_request req;
+	struct acct_reply reply;
+	int fd, pd;
+	pid_t pid;
+
+	fd = acct_connect();
+	pid = acct_paused_child(fd, &pd);
+
+	memset(&req, 0, sizeof(req));
+	req.op = ACCT_OP_CHARGE;
+	req.resource = RACCT_MEMLOCK;
+	req.amount = 4096;
+	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_REQUIRE_EQ(reply.status, ACCT_STATUS_OK);
+	ATF_REQUIRE(racct_usage(pid, "memorylocked") >= 4096);
+
+	req.op = ACCT_OP_RELEASE;
+	req.amount = UINT64_MAX;
+	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+	ATF_CHECK_EQ(racct_usage(pid, "memorylocked"), 0);
+
+	acct_reap_child(pid, pd);
+	close(fd);
+}
+
+/* ----------------------------------------------------------------
  * Connect authorization
  * ---------------------------------------------------------------- */
 
@@ -1009,6 +1475,19 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, acct_charge_zero);
 	ATF_TP_ADD_TC(tp, acct_set_then_get_rules);
 	ATF_TP_ADD_TC(tp, acct_remove_nonexistent_rule);
+
+	/* Numeric domain */
+	ATF_TP_ADD_TC(tp, acct_charge_uint64_max_refused);
+	ATF_TP_ADD_TC(tp, acct_charge_sign_bit_refused);
+	ATF_TP_ADD_TC(tp, acct_set_uint64_max_refused);
+	ATF_TP_ADD_TC(tp, acct_set_sign_bit_refused);
+	ATF_TP_ADD_TC(tp, acct_rule_add_uint64_max_refused);
+	ATF_TP_ADD_TC(tp, acct_rule_add_sign_bit_refused);
+	ATF_TP_ADD_TC(tp, acct_rule_remove_uint64_max_refused);
+	ATF_TP_ADD_TC(tp, acct_rule_remove_sign_bit_refused);
+	ATF_TP_ADD_TC(tp, acct_amount_int64_max_valid);
+	ATF_TP_ADD_TC(tp, acct_rule_int64_max_valid);
+	ATF_TP_ADD_TC(tp, acct_release_uint64_max_clamped);
 
 	return (atf_no_error());
 }
