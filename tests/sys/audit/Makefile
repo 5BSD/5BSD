@@ -25,6 +25,8 @@ ATF_TESTS_C+=	launch_authority
 ATF_TESTS_C+=	channel
 # mount_anon(2) records (AUE_MOUNT_ANON): a nullfs view names its lower.
 ATF_TESTS_C+=	mount_anon
+# jail_socket(2) records (AUE_JAIL_SOCKET): the descriptor and the socket.
+ATF_TESTS_C+=	jail_socket
 
 SRCS.file-attribute-access+=	file-attribute-access.c
 SRCS.file-attribute-access+=	utils.c
@@ -63,6 +65,8 @@ SRCS.channel+=		channel.c
 SRCS.channel+=		utils.c
 SRCS.mount_anon+=		mount_anon.c
 SRCS.mount_anon+=		utils.c
+SRCS.jail_socket+=		jail_socket.c
+SRCS.jail_socket+=		utils.c
 SRCS.dq_served+=		dq_served.c
 SRCS.dq_served+=		utils.c
 CFLAGS.dq_served.c+=		-I${SRCTOP}/sys -I${SRCTOP}/lib/libdq
