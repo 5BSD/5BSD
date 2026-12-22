@@ -1088,6 +1088,13 @@ interpret:
 	    (p->p_flag2 & P2_NO_NEW_PRIVS) != 0) {
 		execve_nosetid(imgp);
 		imgp->authority_setid = false;
+		/*
+		 * Nor the selected grant's roles: an exec the exec guard
+		 * attached after the grant was selected runs without them
+		 * (D336), including the responsibility right
+		 * (cap_exclusion_exec()).
+		 */
+		imgp->authority_roles = 0;
 	}
 
 	/*
