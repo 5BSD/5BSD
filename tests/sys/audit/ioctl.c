@@ -290,12 +290,66 @@ ATF_TC_CLEANUP(ioctl_failure_argument, tc)
 }
 
 
+/*
+ * auditpipe(4)'s statistics are 64-bit answers.  Once the records up to a
+ * fence have been read back, the pipe has inserted at least as many records
+ * as were read and each of them took a read(2) or more; a pipe this young
+ * has counted nothing past 32 bits, and no record is ever truncated.  A
+ * sanity check and not a pin: a kernel that stores only the low half of
+ * each answer passes as well, because ioctl(2) zeroes the answer first
+ * (5bsd-issues/2026-12-22-auditpipe-statistics-ioctls-store-32-bits.md).
+ */
+ATF_TC_WITH_CLEANUP(auditpipe_statistics);
+ATF_TC_HEAD(auditpipe_statistics, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "auditpipe(4)'s statistics ioctls "
+	    "answer in 64 bits and agree with the records read");
+}
+
+ATF_TC_BODY(auditpipe_statistics, tc)
+{
+	uint64_t drops, inserts, reads, truncates;
+	struct rec cur;
+	FILE *pipefd;
+	u_int nread;
+
+	pipefd = setup(fds, auclass);
+	ATF_REQUIRE_ERRNO(EBADF, ioctl(-1, request) == -1);
+	nread = 0;
+	do {
+		read_rec(pipefd, &cur);
+		nread++;
+	} while (cur.subject != getpid() || cur.event != AUE_IOCTL ||
+	    cur.error != EBADF);
+
+	drops = inserts = reads = truncates = UINT64_MAX;
+	ATF_REQUIRE_EQ(0, ioctl(fds[0].fd, AUDITPIPE_GET_INSERTS, &inserts));
+	ATF_REQUIRE_EQ(0, ioctl(fds[0].fd, AUDITPIPE_GET_READS, &reads));
+	ATF_REQUIRE_EQ(0, ioctl(fds[0].fd, AUDITPIPE_GET_DROPS, &drops));
+	ATF_REQUIRE_EQ(0, ioctl(fds[0].fd, AUDITPIPE_GET_TRUNCATES,
+	    &truncates));
+	ATF_CHECK_MSG(inserts >= nread && inserts <= UINT32_MAX,
+	    "%ju inserts, %u records read", (uintmax_t)inserts, nread);
+	ATF_CHECK_MSG(reads >= nread && reads <= UINT32_MAX,
+	    "%ju reads, %u records read", (uintmax_t)reads, nread);
+	ATF_CHECK_MSG(drops <= UINT32_MAX, "%ju drops", (uintmax_t)drops);
+	ATF_CHECK_MSG(truncates == 0, "%ju truncates", (uintmax_t)truncates);
+	ATF_REQUIRE_EQ(0, fclose(pipefd));
+}
+
+ATF_TC_CLEANUP(auditpipe_statistics, tc)
+{
+	cleanup();
+}
+
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, ioctl_success);
 	ATF_TP_ADD_TC(tp, ioctl_failure);
 	ATF_TP_ADD_TC(tp, ioctl_failure_command);
 	ATF_TP_ADD_TC(tp, ioctl_failure_argument);
+	ATF_TP_ADD_TC(tp, auditpipe_statistics);
 
 	return (atf_no_error());
 }
