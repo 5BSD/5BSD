@@ -29,14 +29,17 @@ FILESGROUPS+=	BOOK_CAPABILITY
 BOOK_CAPABILITY=	${BOOKSRC}/capability/authority-model.md \
 		${BOOKSRC}/capability/capability-mode-and-launch.md \
 		${BOOKSRC}/capability/coalitions-and-accounting.md \
+		${BOOKSRC}/capability/confine.md \
 		${BOOKSRC}/capability/descriptor-operations.md \
 		${BOOKSRC}/capability/descriptor-protections.md \
 		${BOOKSRC}/capability/descriptor-queue.md \
+		${BOOKSRC}/capability/descriptor-servers.md \
 		${BOOKSRC}/capability/mac-abac.md \
 		${BOOKSRC}/capability/mac-capability.md \
 		${BOOKSRC}/capability/oes.md \
 		${BOOKSRC}/capability/persistent-state-contract.md \
 		${BOOKSRC}/capability/policy-points.md \
+		${BOOKSRC}/capability/supervision.md \
 		${BOOKSRC}/capability/system-gates.md \
 		${BOOKSRC}/capability/system-security-compatibility.md \
 		${BOOKSRC}/capability/system-security.md \

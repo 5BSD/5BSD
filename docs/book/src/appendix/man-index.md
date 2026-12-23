@@ -16,6 +16,7 @@ Read the page with `man name` on an installed system, or from the tree with
 
 | Page | Description | Package | Former names |
 |---|---|---|---|
+| confine(1) | run a command in a reviewable view of the tree | confine | |
 | fidlgen-bsd(1) | generate native C and C++ FIDL bindings | libfidl-man | |
 
 ## Section 2: system calls
@@ -55,6 +56,13 @@ All of these are in `lib/libsys` and ship in `clibs`.
 | libservice(3) | switchboard discovery, provider lifecycle, and on-demand capability access | libservice | |
 | libcapbundle(3) | parse and validate capability bundles | libcapbundle | libappbundle.3 |
 | capreclaim(3) | reconcile a provider's per-bundle resources against the live set | libcapreclaim | |
+
+### Descriptor Servers and supervision
+
+| Page | Description | Package | Renamed from |
+|---|---|---|---|
+| libdq(3) | DescriptorQueue controller library | dq | |
+| libexecguard(3) | register a Descriptor Broker with the exec guard | dq | |
 
 ### Provider client libraries
 
@@ -112,6 +120,12 @@ was retired with the channel service in channel S5; see channel(4).
 | mac_capability_node(4) | MAC_CAPABILITY per-process inspection and control service |
 | mac_capability_system(4) | MAC_CAPABILITY system operation gating |
 
+### Descriptor Servers
+
+| Page | Description | Package |
+|---|---|---|
+| dq(4) | DescriptorQueue: file descriptors served by a user process | kernel-man |
+
 ### Security policies
 
 | Page | Description | Package |
@@ -136,6 +150,8 @@ was retired with the channel service in channel S5; see channel(4).
 | Page | Description | Package | Renamed from |
 |---|---|---|---|
 | capsule.conf(5) | configuration file for Capsule | capsule | authorityd.conf.5, oracled.conf.5 |
+| confine.ucl(5) | BSDConfine configuration | confine | |
+| execguard.ucl(5) | bsdexecguard configuration and program declarations | dq | |
 | switchboard(5) | capability bundle and unit manifest format | switchboard | serviced.5 |
 | tzfs.conf(5) | configuration file for the bsdfilesystem storage daemon | runtime | moved from `usr.sbin/tzfsd` |
 | mac_abac.conf(5) | ABAC policy configuration file | mac-abac | |
@@ -145,6 +161,9 @@ was retired with the channel service in channel S5; see channel(4).
 | Page | Description | Package |
 |---|---|---|
 | component(7) | capability service model for programs managed by switchboard | untagged (default package) |
+| confine(7) | running untrusted commands in a reviewable view of the system | confine |
+| descriptor_servers(7) | file descriptors whose objects a user process serves | untagged (default package) |
+| dq_supervision(7) | supervising programs with a Descriptor Broker | untagged (default package) |
 | fidl(7) | experimental FIDL integration, capability semantics, and port status | runtime-man (build registration; not installed in the initial port) |
 
 ## Section 8: system programs
@@ -211,6 +230,14 @@ The daemons that live in `runtime` have no package of their own.
 | mac_abac_ctl(8) | control utility for the ABAC MAC policy module | mac-abac |
 | mac_abacd(8) | load and maintain MAC ABAC policy rules | mac-abac |
 | oeslogger(8) | log OpenEndpointSecurity events as JSON | oes |
+
+### Descriptor Servers, supervision and confine
+
+| Page | Description | Package |
+|---|---|---|
+| BSDConfine(8) | the confine(1) session daemon | confine |
+| bsdexecguard(8) | the reference exec guard | dq |
+| dqjailctl(8) | start a served jail under its supervisor | jail |
 
 ### Observability
 
