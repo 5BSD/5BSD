@@ -598,7 +598,6 @@ void prison_proc_iterate(struct prison *, void (*)(struct proc *, void *), void 
 void prison_remove(struct prison *);
 void prison_set_allow(struct ucred *cred, unsigned flag, int enable);
 bool prison_ischild(struct prison *, struct prison *);
-struct prison *prison_owner(struct prison *);
 bool prison_isalive(const struct prison *);
 bool prison_isvalid(struct prison *);
 #if defined(INET) || defined(INET6)

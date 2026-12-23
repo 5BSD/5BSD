@@ -4544,22 +4544,6 @@ prison_ischild(struct prison *pr1, struct prison *pr2)
 }
 
 /*
- * Return the first non-network-only ancestor of a prison.  The caller must
- * hold a reference to pr; the returned pointer is borrowed from that tree.
- */
-struct prison *
-prison_owner(struct prison *pr)
-{
-
-	KASSERT(pr != NULL, ("prison_owner: NULL prison"));
-	while ((pr->pr_flags & PR_NETONLY) != 0) {
-		pr = pr->pr_parent;
-		KASSERT(pr != NULL, ("prison_owner: root is network-only"));
-	}
-	return (pr);
-}
-
-/*
  * Return true if the prison is currently alive.  A prison is alive if it
  * holds user references and it isn't being removed.
  */
