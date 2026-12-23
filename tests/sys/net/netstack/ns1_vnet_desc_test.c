@@ -766,6 +766,136 @@ ATF_TC_BODY(descmint_marks, tc)
 	ATF_REQUIRE_EQ(0, close(vfd));
 }
 
+/* Create a persistent vnet jail; returns its jid. */
+static int
+ns1_vnet_jail(const char *tag)
+{
+	struct iovec iov[6];
+	char name[64];
+	int jid, vnet;
+
+	(void)snprintf(name, sizeof(name), "ns1_%s_%d", tag, getpid());
+	vnet = JAIL_SYS_NEW;
+	iov[0] = (struct iovec){ __DECONST(char *, "name"), sizeof("name") };
+	iov[1] = (struct iovec){ name, strlen(name) + 1 };
+	iov[2] = (struct iovec){ __DECONST(char *, "vnet"), sizeof("vnet") };
+	iov[3] = (struct iovec){ &vnet, sizeof(vnet) };
+	iov[4] = (struct iovec){ __DECONST(char *, "persist"),
+	    sizeof("persist") };
+	iov[5] = (struct iovec){ NULL, 0 };
+	jid = jail_set(iov, nitems(iov), JAIL_CREATE);
+	ATF_REQUIRE_MSG(jid > 0, "jail_set %s: %s", name, strerror(errno));
+	return (jid);
+}
+
+ATF_TC(vnet_open_outside_subtree);
+ATF_TC_HEAD(vnet_open_outside_subtree, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "vnet_open refuses a stack outside the caller's jail subtree, by either descriptor type");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(vnet_open_outside_subtree, tc)
+{
+	struct iovec iov[4];
+	pid_t pid;
+	int caller, hostfd, other, otherfd, stack, status;
+
+	stack = (int)vnet_create(-1, VNR_INFO | VNR_DERIVE, 0);
+	ATF_REQUIRE_MSG(stack >= 0, "vnet_create: %s", strerror(errno));
+	caller = ns1_vnet_jail("caller");
+	other = ns1_vnet_jail("other");
+	otherfd = -1;
+	iov[0] = (struct iovec){ __DECONST(char *, "jid"), sizeof("jid") };
+	iov[1] = (struct iovec){ &other, sizeof(other) };
+	iov[2] = (struct iovec){ __DECONST(char *, "desc"), sizeof("desc") };
+	iov[3] = (struct iovec){ &otherfd, sizeof(otherfd) };
+	ATF_REQUIRE_MSG(jail_get(iov, nitems(iov), JAIL_GET_DESC) == other &&
+	    otherfd >= 0, "jail_get: %s", strerror(errno));
+
+	/* The same two opens succeed from the parent of both. */
+	hostfd = (int)vnet_open(stack, VNR_INFO, 0);
+	ATF_REQUIRE_MSG(hostfd >= 0, "open the stack: %s", strerror(errno));
+	ATF_REQUIRE_EQ(0, close(hostfd));
+	hostfd = (int)vnet_open(otherfd, VNR_INFO, 0);
+	ATF_REQUIRE_MSG(hostfd >= 0, "open the jail: %s", strerror(errno));
+	ATF_REQUIRE_EQ(0, close(hostfd));
+
+	(void)fflush(NULL);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		if (jail_attach(caller) != 0)
+			_exit(2);
+		if (vnet_open(stack, VNR_INFO, 0) != -1 || errno != EPERM)
+			_exit(3);
+		if (vnet_open(otherfd, VNR_INFO, 0) != -1 || errno != EPERM)
+			_exit(4);
+		_exit(0);
+	}
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_CHECK_EQ(0, jail_remove(caller));
+	ATF_CHECK_EQ(0, jail_remove(other));
+	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "jailed caller: status %#x (exit 2 attach, 3 sibling stack not EPERM, 4 sibling jail not EPERM)",
+	    status);
+	ATF_REQUIRE_EQ(0, close(otherfd));
+	ATF_REQUIRE_EQ(0, close(stack));
+}
+
+ATF_TC(sysctl_refuses_global_oids);
+ATF_TC_HEAD(sysctl_refuses_global_oids, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "NS1-7: a VNR_SYSCTL holder cannot read or write an OID that is not per-stack");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(sysctl_refuses_global_oids, tc)
+{
+	/*
+	 * A writable OID outside every stack whose handler is a standard
+	 * value handler.  The handler allowlist admits it, so CTLFLAG_VNET is
+	 * the only rule that refuses it (kern.hostname has its own handler and
+	 * is refused by the allowlist as well).
+	 */
+	static const char oid[] = "kern.sugid_coredump";
+	struct vnet_sysctl req;
+	size_t len, miblen;
+	int after, before, fd, mib[VNET_SYSCTL_NAME_MAX], readerr, value;
+	int writeerr;
+
+	len = sizeof(before);
+	ATF_REQUIRE_EQ(0, sysctlbyname(oid, &before, &len, NULL, 0));
+	miblen = nitems(mib);
+	ATF_REQUIRE_EQ(0, sysctlnametomib(oid, mib, &miblen));
+	fd = (int)vnet_create(-1, VNR_INFO | VNR_SYSCTL, 0);
+	ATF_REQUIRE_MSG(fd >= 0, "vnet_create: %s", strerror(errno));
+
+	memset(&req, 0, sizeof(req));
+	memcpy(req.vs_name, mib, miblen * sizeof(mib[0]));
+	req.vs_namelen = (uint32_t)miblen;
+	req.vs_old = &value;
+	req.vs_oldlen = sizeof(value);
+	readerr = ioctl(fd, VNIOC_SYSCTL, &req) == 0 ? 0 : errno;
+
+	value = before == 0 ? 1 : 0;
+	req.vs_old = NULL;
+	req.vs_oldlen = 0;
+	req.vs_new = &value;
+	req.vs_newlen = sizeof(value);
+	writeerr = ioctl(fd, VNIOC_SYSCTL, &req) == 0 ? 0 : errno;
+
+	/* Read, and put back, the global value before any check can fail. */
+	len = sizeof(after);
+	ATF_REQUIRE_EQ(0, sysctlbyname(oid, &after, &len, NULL, 0));
+	if (after != before)
+		(void)sysctlbyname(oid, NULL, NULL, &before, sizeof(before));
+	ATF_CHECK_EQ(EPERM, readerr);
+	ATF_CHECK_EQ(EPERM, writeerr);
+	ATF_CHECK_EQ_MSG(before, after, "the refused write reached %s", oid);
+	ATF_REQUIRE_EQ(0, close(fd));
+}
+
 ATF_TC(sysctl_from_capmode_nobody);
 ATF_TC_HEAD(sysctl_from_capmode_nobody, tc)
 {
@@ -880,12 +1010,11 @@ ATF_TC_HEAD(bpf_stats_refused, tc)
 }
 ATF_TC_BODY(bpf_stats_refused, tc)
 {
-	struct iovec iov[6];
 	struct vnet_sysctl req;
-	char buf[4096], name[64];
+	char buf[4096];
 	size_t miblen;
 	pid_t pid;
-	int fd, jid, mib[VNET_SYSCTL_NAME_MAX], status, vnet, zero;
+	int fd, jid, mib[VNET_SYSCTL_NAME_MAX], status, zero;
 
 	miblen = nitems(mib);
 	if (sysctlnametomib("net.bpf.stats", mib, &miblen) != 0)
@@ -898,17 +1027,7 @@ ATF_TC_BODY(bpf_stats_refused, tc)
 	 * network-only stack before NS6, so the stack has no bpf reader; the
 	 * refusal is decided before the handler either way.
 	 */
-	(void)snprintf(name, sizeof(name), "ns1_bpf_%d", getpid());
-	vnet = JAIL_SYS_NEW;
-	iov[0] = (struct iovec){ __DECONST(char *, "name"), sizeof("name") };
-	iov[1] = (struct iovec){ name, strlen(name) + 1 };
-	iov[2] = (struct iovec){ __DECONST(char *, "vnet"), sizeof("vnet") };
-	iov[3] = (struct iovec){ &vnet, sizeof(vnet) };
-	iov[4] = (struct iovec){ __DECONST(char *, "persist"),
-	    sizeof("persist") };
-	iov[5] = (struct iovec){ NULL, 0 };
-	jid = jail_set(iov, nitems(iov), JAIL_CREATE);
-	ATF_REQUIRE_MSG(jid > 0, "jail_set: %s", strerror(errno));
+	jid = ns1_vnet_jail("bpf");
 	(void)fflush(NULL);
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
@@ -947,6 +1066,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, parent_removal_hangs_up_descriptors);
 	ATF_TP_ADD_TC(tp, derived_descriptor_properties);
 	ATF_TP_ADD_TC(tp, descmint_marks);
+	ATF_TP_ADD_TC(tp, vnet_open_outside_subtree);
+	ATF_TP_ADD_TC(tp, sysctl_refuses_global_oids);
 	ATF_TP_ADD_TC(tp, sysctl_from_capmode_nobody);
 	ATF_TP_ADD_TC(tp, sysctl_from_capmode_minter);
 	ATF_TP_ADD_TC(tp, bpf_stats_refused);
