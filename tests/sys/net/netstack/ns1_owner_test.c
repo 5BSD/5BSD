@@ -3,9 +3,10 @@
  * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
  *
  * Only the owning descriptor of vnet_create(2) removes a network-only
- * prison: jail_get(2) and jail_set(2) with JAIL_OWN_DESC and coalition
- * enlistment refuse it with EPERM.  Every case runs the same request on an
- * ordinary jail as its control.
+ * prison: jail_get(2) and jail_set(2) with JAIL_OWN_DESC, jail_remove_jd(2)
+ * and coalition enlistment refuse it with EPERM; a lookup by lastjid moves on
+ * to the next jail.  No process attaches to one, and jail_set(2) does not make
+ * one.  Every case runs the same request on an ordinary jail as its control.
  */
 
 #include <sys/param.h>
@@ -14,6 +15,7 @@
 #include <sys/jail.h>
 #include <sys/poll.h>
 #include <sys/uio.h>
+#include <sys/wait.h>
 
 #include <net/vnet_desc.h>
 
@@ -187,14 +189,14 @@ ATF_TC_WITH_CLEANUP(jail_get_own_desc);
 ATF_TC_HEAD(jail_get_own_desc, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "jail_get(JAIL_OWN_DESC) refuses a "
-	    "network-only prison by jid, lastjid and name");
+	    "network-only prison by jid and name, and passes it by lastjid");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(jail_get_own_desc, tc)
 {
 	struct iovec iov[4];
 	char name[MAXHOSTNAMELEN];
-	int desc, error, jid, kq, n, next, own, ret, stack, watch;
+	int control, desc, error, jid, kq, n, next, own, ret, stack, watch;
 
 	stack = ns1_stack(&jid);
 	n = 0;
@@ -215,15 +217,31 @@ ATF_TC_BODY(jail_get_own_desc, tc)
 	ns1_check_refused("jid", ret, error, desc, next, stack);
 
 	/*
-	 * Each lookup gets its own stack, so that one accepted request does
-	 * not hide the next.
+	 * A lookup by lastjid moves on past a prison it cannot return: it
+	 * gives the jail after the stack.  Without ownership it still gives
+	 * the stack.  The stack is new, so that an accepted request above
+	 * does not hide this one.
 	 */
 	ATF_REQUIRE_EQ(0, close(stack));
 	stack = ns1_stack(&jid);
+	watch = ns1_control_jail(&control);
+	ATF_REQUIRE_MSG(control > jid, "control jail %d is not after %d",
+	    control, jid);
+	kq = ns1_watch_removal(watch);
+	ATF_REQUIRE_EQ(jid, ns1_get_by_int(JAIL_PARAM_LASTJID,
+	    sizeof(JAIL_PARAM_LASTJID), jid - 1, JAIL_GET_DESC, &desc));
+	ATF_REQUIRE_EQ(0, close(desc));
 	ret = ns1_get_by_int(JAIL_PARAM_LASTJID, sizeof(JAIL_PARAM_LASTJID),
-	    jid - 1, JAIL_OWN_DESC, &desc);
-	error = errno;
-	ns1_check_refused("lastjid", ret, error, desc, next, stack);
+	    jid - 1, JAIL_OWN_DESC, &own);
+	ATF_REQUIRE_MSG(ret == control, "jail_get(JAIL_OWN_DESC) by lastjid "
+	    "%d: %d, %s (stack %d, next jail %d)", jid - 1, ret,
+	    ret == -1 ? strerror(errno) : "no error", jid, control);
+	ATF_REQUIRE(own >= 0);
+	ATF_REQUIRE_EQ(0, close(own));
+	ns1_wait_removal(kq);
+	ATF_REQUIRE_EQ(0, close(kq));
+	ATF_REQUIRE_EQ(0, close(watch));
+	ns1_check_stack_lives(stack);
 
 	ATF_REQUIRE_EQ(0, close(stack));
 	stack = ns1_stack(&jid);
@@ -418,10 +436,142 @@ ATF_TC_CLEANUP(coalition_enlist_set, tc)
 	ns1_remove_control_jail();
 }
 
+/* jail_attach_jd(2) in a child; returns its errno. */
+static int
+ns1_attach_jd(int desc)
+{
+	pid_t pid;
+	int status;
+
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0)
+		_exit(jail_attach_jd(desc) == 0 ? 0 : errno);
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_REQUIRE_MSG(WIFEXITED(status), "attaching child: status %#x",
+	    status);
+	return (WEXITSTATUS(status));
+}
+
+ATF_TC_WITH_CLEANUP(attach_jd);
+ATF_TC_HEAD(attach_jd, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "jail_attach_jd(2) refuses a "
+	    "network-only prison, as jail_attach(2) does");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(attach_jd, tc)
+{
+	int desc, jid, stack, watch;
+
+	stack = ns1_stack(&jid);
+	ATF_REQUIRE_EQ(jid, ns1_get_by_int(JAIL_PARAM_JID,
+	    sizeof(JAIL_PARAM_JID), jid, JAIL_GET_DESC, &desc));
+	ATF_CHECK_EQ(EINVAL, ns1_attach_jd(desc));
+	ns1_check_stack_lives(stack);
+
+	/* Control: the same descriptor of an ordinary jail attaches. */
+	watch = ns1_control_jail(&jid);
+	ATF_CHECK_EQ(0, ns1_attach_jd(watch));
+}
+ATF_TC_CLEANUP(attach_jd, tc)
+{
+	ns1_remove_control_jail();
+}
+
+ATF_TC_WITH_CLEANUP(remove_jd);
+ATF_TC_HEAD(remove_jd, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "jail_remove_jd(2) refuses a "
+	    "network-only prison, as jail_remove(2) does");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(remove_jd, tc)
+{
+	int desc, jid, kq, stack, watch;
+
+	stack = ns1_stack(&jid);
+	ATF_REQUIRE_EQ(jid, ns1_get_by_int(JAIL_PARAM_JID,
+	    sizeof(JAIL_PARAM_JID), jid, JAIL_GET_DESC, &desc));
+	ATF_CHECK_ERRNO(EPERM, jail_remove_jd(desc) == -1);
+	ns1_check_stack_lives(stack);
+
+	/* Control: the same descriptor of an ordinary jail removes it. */
+	watch = ns1_control_jail(&jid);
+	kq = ns1_watch_removal(watch);
+	ATF_REQUIRE_EQ(0, jail_remove_jd(watch));
+	ns1_wait_removal(kq);
+}
+ATF_TC_CLEANUP(remove_jd, tc)
+{
+	ns1_remove_control_jail();
+}
+
+/* Refused jail_set(2) of the control jail with a caller-given "netonly". */
+static void
+ns1_check_set_netonly(int netonly, int flags)
+{
+	struct iovec iov[8];
+	char errmsg[JAIL_ERRMSGLEN];
+	int error, jid, n;
+
+	errmsg[0] = '\0';
+	n = 0;
+	IOV_SET(iov, n, JAIL_PARAM_NAME, __DECONST(char *, NS1_OWNER_JAIL),
+	    sizeof(NS1_OWNER_JAIL));
+	IOV_SET(iov, n, JAIL_PARAM_PERSIST, NULL, 0);
+	IOV_SET(iov, n, JAIL_PARAM_NETONLY, &netonly, sizeof(netonly));
+	IOV_SET(iov, n, JAIL_PARAM_ERRMSG, errmsg, sizeof(errmsg));
+	jid = jail_set(iov, n, flags);
+	error = errno;
+	ATF_CHECK_MSG(jid == -1 && error == EINVAL,
+	    "jail_set(netonly=%d, flags %#x): %d, %s", netonly, flags, jid,
+	    jid == -1 ? strerror(error) : "expected EINVAL");
+	ATF_CHECK_MATCH("netonly", errmsg);
+}
+
+ATF_TC_WITH_CLEANUP(jail_set_netonly);
+ATF_TC_HEAD(jail_set_netonly, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "jail_set(2) does not take \"netonly\" "
+	    "from its caller, for a new jail or an update");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(jail_set_netonly, tc)
+{
+	struct iovec iov[4];
+	int jid, n, netonly, watch;
+
+	for (netonly = 0; netonly <= 1; netonly++) {
+		ns1_check_set_netonly(netonly, JAIL_CREATE);
+		ATF_CHECK_EQ_MSG(-1, jail_getid(NS1_OWNER_JAIL),
+		    "netonly=%d: the refused call left a jail", netonly);
+		ns1_remove_control_jail();
+	}
+
+	/* Without the parameter the same name makes an ordinary jail. */
+	watch = ns1_control_jail(&jid);
+	ns1_check_set_netonly(1, JAIL_UPDATE);
+	netonly = -1;
+	n = 0;
+	IOV_SET(iov, n, JAIL_PARAM_JID, &jid, sizeof(jid));
+	IOV_SET(iov, n, JAIL_PARAM_NETONLY, &netonly, sizeof(netonly));
+	ATF_REQUIRE_EQ(jid, jail_get(iov, n, 0));
+	ATF_CHECK_EQ(0, netonly);
+	ATF_REQUIRE_EQ(0, close(watch));
+}
+ATF_TC_CLEANUP(jail_set_netonly, tc)
+{
+	ns1_remove_control_jail();
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, jail_get_own_desc);
 	ATF_TP_ADD_TC(tp, jail_set_own_desc);
+	ATF_TP_ADD_TC(tp, attach_jd);
+	ATF_TP_ADD_TC(tp, remove_jd);
+	ATF_TP_ADD_TC(tp, jail_set_netonly);
 	ATF_TP_ADD_TC(tp, coalition_enlist);
 	ATF_TP_ADD_TC(tp, coalition_enlist_set);
 	return (atf_no_error());
