@@ -2439,6 +2439,8 @@ scenario_sharer_heartbeat(const char *fifo, const char *result)
  * the control end's number, wait for the trigger, then execute its own program
  * by path in mode heartbeat-fd <n> <result>.  The path is the kernel's
  * (KERN_PROC_PATHNAME): SwitchBoard starts a unit with its name as argv[0].
+ * The unit was started by fexecve(2), so the kernel finds that path in the
+ * name cache, where SwitchBoard's open of the image by path has just put it.
  * heartbeat-fd <n> <result>: the first statement is fcntl(n, F_GETFD); a
  * closed end writes reexec=9 (EBADF), a surviving one sends a HEARTBEAT on
  * it and writes reexec=<status or errno>.  The new image has no dispatch

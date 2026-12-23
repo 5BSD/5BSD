@@ -12,6 +12,8 @@
  *   fsb_dqstatus -w pid	wait until pid exits (pdopenpid(2) with
  *			PD_DAEMON, EVFILT_PROCDESC NOTE_EXIT); exit 0 when it
  *			did, is exiting, or was already gone
+ *   fsb_dqstatus -r pid	(internal) the read itself, run by the plain form
+ *			as the role holder
  *
  * PROC_DQ_STATUS needs p_candebug(9) of the target, or p_cansee(9) for a
  * holder of CAP_AUTH_ROLE_RESPONSIBILITY (procctl(2); the design's Q10).
@@ -54,6 +56,17 @@ parse_pid(const char *s)
 	return ((pid_t)v);
 }
 
+/* The copy this process made, removed at exit on every path (err() exits). */
+static char role_copy[64];
+
+static void
+remove_copy(void)
+{
+
+	if (role_copy[0] != '\0')
+		(void)unlink(role_copy);
+}
+
 /* Copy this program's image to `copy`. */
 static void
 copy_self(const char *copy)
@@ -79,6 +92,7 @@ copy_self(const char *copy)
 	out = open(copy, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0755);
 	if (out == -1)
 		err(1, "%s", copy);
+	(void)strlcpy(role_copy, copy, sizeof(role_copy));
 	while ((n = read(in, buf, sizeof(buf))) > 0)
 		if (write(out, buf, n) != n)
 			err(1, "write %s", copy);
@@ -99,6 +113,8 @@ status_as_role_holder(const char *pidarg)
 	pid_t child;
 
 	snprintf(copy, sizeof(copy), "fsb_dqstatus.role.%d", (int)getpid());
+	if (atexit(remove_copy) != 0)
+		errx(1, "atexit");
 	copy_self(copy);
 	image = open(copy, O_RDONLY | O_CLOEXEC);
 	if (image == -1)
@@ -123,15 +139,20 @@ status_as_role_holder(const char *pidarg)
 	if (child == -1)
 		err(1, "fork");
 	if (child == 0) {
-		if (auth_install(grant) != 0)
-			err(1, "auth_install");
+		/* _exit: the parent removes the copy, not the child's atexit. */
+		if (auth_install(grant) != 0) {
+			warn("auth_install");
+			_exit(1);
+		}
 		execv(copy, argv);
-		err(1, "exec %s", copy);
+		warn("exec %s", copy);
+		_exit(1);
 	}
 	if (waitpid(child, &status, 0) != child)
 		err(1, "waitpid");
 	if (unlink(copy) != 0)
 		err(1, "unlink %s", copy);
+	role_copy[0] = '\0';
 	(void)close(grant);
 	(void)close(issuer);
 	(void)close(image);
@@ -153,6 +174,8 @@ main(int argc, char **argv)
 			/*
 			 * EBUSY: the process is exiting (P_WEXIT), which
 			 * audit_token_check(2) already reports as gone.
+			 * pdopenpid(2) also answers EBUSY for a system process
+			 * (P_SYSTEM), which no case here waits for.
 			 */
 			if (errno == ESRCH || errno == EBUSY)
 				return (0);
@@ -174,6 +197,7 @@ main(int argc, char **argv)
 		return (status_as_role_holder(argv[1]));
 	}
 	if (argc != 3 || strcmp(argv[1], "-r") != 0) {
+		/* -r pid is the role holder's own run, made by the plain form. */
 		fprintf(stderr, "usage: fsb_dqstatus [-w] pid\n");
 		return (2);
 	}
