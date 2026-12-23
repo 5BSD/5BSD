@@ -457,7 +457,6 @@ static struct mac_policy_ops abac_ops = {
 	.mpo_vnode_check_unlink = abac_vnode_check_unlink,
 	.mpo_vnode_check_write = abac_vnode_check_write,
 	.mpo_vnode_check_mmap_downgrade = abac_vnode_check_mmap_downgrade,
-	.mpo_vnode_setlabel_extattr = abac_vnode_setlabel_extattr,
 
 	/* Mount label lifecycle */
 	.mpo_mount_init_label = abac_mount_init_label,

@@ -15,6 +15,7 @@
 #include <sys/socket.h>
 #include <sys/socketvar.h>
 #include <sys/sysctl.h>
+#include <sys/systm.h>
 #include <sys/vnode.h>
 
 #include <security/mac/mac_policy.h>
@@ -199,6 +200,30 @@ HOOK_CHECK_IMPL(rdom_check_join, struct ucred *cred __unused,
     uint64_t cur_id __unused, uint64_t tgt_id __unused)
 HOOK_CHECK_IMPL(vnode_check_chroot, struct ucred *cred __unused,
     struct vnode *dvp __unused, struct label *dvplabel __unused)
+HOOK_CHECK_IMPL(vnode_setlabel_extattr, struct ucred *cred __unused,
+    struct vnode *vp __unused, struct label *vplabel __unused,
+    struct label *intlabel __unused)
+
+/*
+ * Claim the vnode label element "mac_test_hooks", with any value, so that
+ * __mac_set_fd(2) and __mac_set_file(2) get past the internalization, which
+ * fails unless exactly one policy claims each element, and reach every
+ * policy's vnode_setlabel_extattr.  Nothing is stored.
+ */
+#define	TEST_HOOKS_ELEMENT	"mac_test_hooks"
+
+HOOK_NOTIFY_DECL(vnode_internalize_label);
+static int
+test_vnode_internalize_label(struct label *label __unused, char *element_name,
+    char *element_data __unused, int *claimed)
+{
+
+	if (strcmp(element_name, TEST_HOOKS_ELEMENT) != 0)
+		return (0);
+	atomic_add_int(&counter_vnode_internalize_label, 1);
+	(*claimed)++;
+	return (0);
+}
 
 static struct mac_policy_ops test_hooks_ops = {
 	.mpo_proc_check_fork = test_proc_check_fork,
@@ -263,6 +288,8 @@ static struct mac_policy_ops test_hooks_ops = {
 	.mpo_pts_check_open = test_pts_check_open,
 	.mpo_rdom_check_join = test_rdom_check_join,
 	.mpo_vnode_check_chroot = test_vnode_check_chroot,
+	.mpo_vnode_setlabel_extattr = test_vnode_setlabel_extattr,
+	.mpo_vnode_internalize_label = test_vnode_internalize_label,
 };
 
 MAC_POLICY_SET(&test_hooks_ops, mac_test_hooks, "TrustedBSD MAC/Test Hooks",
