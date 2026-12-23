@@ -92,6 +92,32 @@ One that would is answered with
 also without a rule, and changes nothing.
 A set request may always lower a usage that is above this amount already.
 .Pp
+The kernel's own charges are not held to that amount.
+The virtual memory
+.Pq Dv RACCT_VMEM
+of all processes together can therefore exceed what a counter holds, because
+it counts address space, of which a process can map a lot at no cost.
+.Xr mmap 2
+and
+.Xr fork 2
+do not fail for this.
+The counter of the user, jail or login class stays at
+.Dv INT64_MAX ,
+and shows less than what its processes use until those that were alive then
+have exited.
+.Pp
+What was charged of a resource that cannot be released stays with the user,
+the jail and the login class when the process exits, whether the kernel or a
+caller charged it.
+These resources are
+.Dv RACCT_CPU ,
+.Dv RACCT_CORE
+and
+.Dv RACCT_WALLCLOCK .
+Their counters stay at
+.Dv INT64_MAX
+once they reach it.
+.Pp
 The kernel itself releases
 .Dv RACCT_NPROC
 and
@@ -249,6 +275,8 @@ Application-level errors are returned in the
 .Fa status
 field of the reply structure.
 .Sh SEE ALSO
+.Xr fork 2 ,
+.Xr mmap 2 ,
 .Xr mac_capability 4 ,
 .Xr procdesc 4 ,
 .Xr capsule 8 ,

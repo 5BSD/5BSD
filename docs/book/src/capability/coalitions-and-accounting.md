@@ -224,6 +224,13 @@ is attached.
 | `ACCT_OP_ADD_RULE`, `ACCT_OP_REMOVE_RULE` | `rctl_rule_add()` / `_remove()` | actions `ACCT_RULE_DENY`, `LOG`, `THROTTLE`, `SIGNAL` (with a signal number), on a `RACCT_*` resource and a threshold; a threshold above `INT64_MAX` answers `ACCT_STATUS_ERR` |
 | `ACCT_OP_GET_RULES` | rule walk | up to `ACCT_MAX_RULES` (16) entries |
 
+The bound covers what callers of the service charge. The kernel's own
+charges are refused only where a counter must stay exact and could not hold
+the sum. Virtual memory is not refused: it counts address space, so an
+ordinary user could otherwise fill the host's counter with guard mappings and
+make every `mmap(2)` and `fork(2)` fail. Its counters stop at `INT64_MAX`
+instead, and undercount until the processes alive at that time have exited.
+
 The resources it charges are therefore whatever racct(4) counts: CPU
 time, RSS, swap, memory locked, file descriptors, processes, and the rest
 of the `RACCT_*` set. A kernel built without `RACCT` or `RCTL` answers
