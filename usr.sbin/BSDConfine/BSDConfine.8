@@ -254,6 +254,21 @@ Each file is written to a temporary name, synced and renamed.
 A session without
 .Pa meta/SEAL
 is not sealed: its end reason says why, and it cannot be accepted.
+.Pp
+.Nm confine Cm review
+gets
+.Pa meta/changes
+as a read-only descriptor, and single staged files of a sealed session
+the same way: from the
+.Li @seal
+snapshot on ZFS staging, from the staging directory elsewhere, and only
+the node the change set records.
+Only the session's user and root may read them.
+.Nm confine Cm shell
+starts a session whose upper is the sealed session's frozen upper,
+mounted read-only, over a copy of its overlay index; that session is
+never listed and its staging is removed when it ends, also after a
+crash.
 .Ss Failures
 A controller that dies, or is stopped with
 .Nm confine Cm stop ,

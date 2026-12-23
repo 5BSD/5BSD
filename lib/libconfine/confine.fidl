@@ -16,9 +16,11 @@ using zx;
 
 type ProtocolInfo = struct { wire_version uint32; };
 
-// OPEN_F_*: none defined in wire major 1 except WAIT_ALL.
+// OPEN_F_*: none defined in wire major 1 except WAIT_ALL and SHELL.
 //   0x1 WAIT_ALL: the session ends with its last process, not its first
 //       (--wait-all, 5.7).
+//   0x2 SHELL: confine shell (5.8.3): the session is a read-only view
+//       over the sealed session named by base; it records nothing.
 type OpenRequest = resource struct {
     // The program and its arguments; argv[0] is looked up in PATH.
     argv vector<string>;
@@ -37,6 +39,9 @@ type OpenRequest = resource struct {
     // --expose: absolute paths whose hidden names the session shows
     // (5.3.7); at most 64 (CF_MAXLIST, the daemon's list bound).
     expose vector<string:4095>:64;
+    // SHELL: the sealed session to show (32 hexadecimal digits); empty
+    // otherwise.
+    base string:32;
     // The caller's descriptors 0, 1 and 2 (not named stdin, stdout and
     // stderr: <stdio.h> defines those names as macros).
     fd0 zx.Handle;
@@ -99,6 +104,22 @@ closed protocol Confine {
     strict Signal(struct { sid string:32; signo int32; }) -> () error uint32;
     // confine stop: abort a running session (5.1, rev 3.1).
     strict Stop(struct { sid string:32; }) -> () error uint32;
+    // confine review (5.8, CF2c): the session's change set, meta/changes,
+    // read-only (format in confine_changes.h).  REVIEW_F_SEALED: meta/SEAL
+    // exists and names the change set's SHA-256.  ENOENT for a session
+    // that is not the caller's (as Reject), EBUSY while it runs, EAGAIN
+    // when it has no change set.
+    strict Review(struct { sid string:32; }) -> (resource struct {
+        changes zx.Handle;
+        flags uint32;
+        state uint32;
+    }) error uint32;
+    // One staged file of a sealed session, read-only, for --diff, the
+    // file(1) helper and the users-and-groups lines: path is a view path
+    // the change set lists as created, modified or sqlite.  ENOENT
+    // otherwise.
+    strict ReviewOpen(struct { sid string:32; path string:4095; }) -> (
+            resource struct { file zx.Handle; }) error uint32;
     // confine reject: remove an ended session's staging.
     strict Reject(struct { sid string:32; }) -> () error uint32;
     // confine list: the caller's sessions (every session for root).

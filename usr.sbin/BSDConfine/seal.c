@@ -476,3 +476,33 @@ cf_seal(const struct cf_seal *s, char *reason, size_t rlen)
 	    r.r_count);
 	return (0);
 }
+
+/*
+ * Whether a session is sealed (review, ReviewOpen, accept): meta/SEAL
+ * reads "sealed <sid> <hex>" and hex is the SHA-256 of changesfd, the open
+ * meta/changes.  0 with *sealedp set either way, or the errno of a read.
+ */
+int
+cf_seal_check(int metafd, const char *sid, int changesfd, bool *sealedp)
+{
+	char buf[CONFINE_SID_LEN + 64 + 16], want[CONFINE_SID_LEN + 64 + 16];
+	char hex[65];
+	ssize_t n;
+	int fd, error;
+
+	*sealedp = false;
+	fd = openat(metafd, CF_SEAL_FILE, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0)
+		return (errno == ENOENT ? 0 : errno);
+	n = read(fd, buf, sizeof(buf) - 1);
+	error = n < 0 ? errno : 0;
+	(void)close(fd);
+	if (n < 0)
+		return (error);
+	buf[n] = '\0';
+	if ((error = cf_seal_file_hash(changesfd, hex)) != 0)
+		return (error);
+	(void)snprintf(want, sizeof(want), "sealed %s %s\n", sid, hex);
+	*sealedp = strcmp(buf, want) == 0;
+	return (lseek(changesfd, 0, SEEK_SET) == 0 ? 0 : errno);
+}

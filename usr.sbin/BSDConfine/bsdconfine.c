@@ -61,6 +61,7 @@
 #include <channel.h>
 #include <libservice.h>
 
+#include "confine_changes.h"
 #include "bsdconfine.h"
 
 struct cf_conn;
@@ -86,6 +87,7 @@ struct cf_sess {
 	size_t			 s_hiddenlen;
 	struct cf_waiter	 s_open;	/* the pending Open reply */
 	struct cf_conn		*s_owner;	/* the client that opened it */
+	bool			 s_shell;	/* confine shell: recorded nowhere */
 	int			 s_rejpd;	/* a reject's child, or -1 */
 	struct cf_waiter	 s_reject;	/* its pending reply */
 	int			 s_nwait;
@@ -101,6 +103,10 @@ struct cf_conn {
 };
 
 static LIST_HEAD(, cf_sess) cf_sessions = LIST_HEAD_INITIALIZER(cf_sessions);
+
+static int	cf_review_prepare(struct fidl_bsd_request *req, const char *sid,
+	    size_t sidlen, struct cf_sess **sp, int *metafdp, int *changesfdp,
+	    bool *sealedp);
 static LIST_HEAD(, cf_conn) cf_conns = LIST_HEAD_INITIALIZER(cf_conns);
 static struct cf_config cf_cfg;
 static const char *cf_cfgpath = CF_CONFIG;
@@ -918,6 +924,37 @@ cf_open(void *ctx, struct fidl_bsd_connection *conn __unused,
 	strlcpy(sr->sr_cfg.cw_staging_root, cf_cfg.staging_root,
 	    sizeof(sr->sr_cfg.cw_staging_root));
 	sr->sr_cfg.cw_devfs_ruleset = rs;
+	/*
+	 * confine shell (5.8.3): a read-only view over a sealed session of the
+	 * caller's; the controller mounts its frozen upper read-only.
+	 */
+	if ((o->flags & CONFINE_OPEN_F_SHELL) != 0) {
+		struct cf_sess *b;
+		int bmeta, bchg;
+		bool sealed;
+
+		error = cf_review_prepare(req, o->base, o->base_size, &b,
+		    &bmeta, &bchg, &sealed);
+		if (bchg >= 0)
+			(void)close(bchg);
+		if (bmeta >= 0)
+			(void)close(bmeta);
+		if (error == 0 && (!sealed || b->s_shell))
+			error = EAGAIN;
+		if (error != 0) {
+			snprintf(reason, sizeof(reason), "confine shell: "
+			    "the session %s", error == EAGAIN ?
+			    "is not sealed" : error == ENOENT ? "does not exist" :
+			    "cannot be read");
+			goto fail;
+		}
+		strlcpy(sr->sr_base, b->s_sid, sizeof(sr->sr_base));
+		strlcpy(sr->sr_base_dataset, b->s_dataset,
+		    sizeof(sr->sr_base_dataset));
+	} else if (o->base_size != 0) {
+		error = EINVAL;
+		goto fail;
+	}
 	if ((error = cf_blob_make(o, &blob, &bloblen)) != 0)
 		goto fail;
 	if (socketpair(PF_LOCAL, SOCK_STREAM | SOCK_CLOEXEC, 0, sv) != 0) {
@@ -949,6 +986,7 @@ cf_open(void *ctx, struct fidl_bsd_connection *conn __unused,
 	strlcpy(s->s_sid, sid, sizeof(s->s_sid));
 	s->s_uid = sr->sr_cred.cc_uid;
 	s->s_state = CONFINE_STATE_RUNNING;
+	s->s_shell = (o->flags & CONFINE_OPEN_F_SHELL) != 0;
 	cl = 0;
 	for (i = 0; i < (int)o->argv_size; i++) {
 		char vbuf[1024];
@@ -1096,6 +1134,43 @@ cf_stop(void *ctx __unused, struct fidl_bsd_connection *conn,
 }
 
 /*
+ * Start a reject's child for s (review 1, M6): it removes the session's
+ * staging and its dataset; its exit is watched (CF_EV_REJECT) and
+ * cf_reject_done() finishes.
+ */
+static int
+cf_reject_spawn(struct cf_sess *s)
+{
+	struct cf_spawn_req *sr;
+	struct kevent kev;
+	int error, pd;
+
+	if ((sr = calloc(1, sizeof(*sr))) == NULL)
+		return (ENOMEM);
+	sr->sr_kind = CF_SPAWN_REJECT;
+	sr->sr_len = sizeof(*sr);
+	error = cf_sid_parse(s->s_sid, sr->sr_sid);
+	strlcpy(sr->sr_cfg.cw_staging_root, cf_cfg.staging_root,
+	    sizeof(sr->sr_cfg.cw_staging_root));
+	strlcpy(sr->sr_dataset, s->s_dataset, sizeof(sr->sr_dataset));
+	if (error == 0)
+		error = cf_spawn(cf_spawnsock, sr, NULL, 0, &pd);
+	free(sr);
+	if (error != 0)
+		return (error);
+	EV_SET(&kev, pd, EVFILT_PROCDESC, EV_ADD, NOTE_EXIT, 0,
+	    (void *)(uintptr_t)CF_EV_REJECT);
+	if (kevent(cf_kq, &kev, 1, NULL, 0, NULL) != 0) {
+		/* Its exit could not be watched: not started (review 2, L6). */
+		error = errno;
+		(void)close(pd);
+		return (error);
+	}
+	s->s_rejpd = pd;
+	return (0);
+}
+
+/*
  * confine reject: remove an ended session's staging and its dataset, in a
  * child of the spawner (review 1, M6); the answer goes when its process
  * descriptor reports the exit.
@@ -1124,11 +1199,9 @@ cf_reject(void *ctx, struct fidl_bsd_connection *conn __unused,
     struct fidl_bsd_request *req,
     struct bsd_confine_v1_ConfineRejectRequest *a)
 {
-	struct cf_spawn_req *sr;
 	struct cf_waiter w;
 	struct cf_sess *s;
-	struct kevent kev;
-	int error, pd;
+	int error;
 
 	fidl_bsd_request_retain(req);
 	w.w_conn = ctx;
@@ -1142,33 +1215,10 @@ cf_reject(void *ctx, struct fidl_bsd_connection *conn __unused,
 		cf_reply_reject(&w, EBUSY);
 		return;
 	}
-	if ((sr = calloc(1, sizeof(*sr))) == NULL) {
-		cf_reply_reject(&w, ENOMEM);
-		return;
-	}
-	sr->sr_kind = CF_SPAWN_REJECT;
-	sr->sr_len = sizeof(*sr);
-	error = cf_sid_parse(s->s_sid, sr->sr_sid);
-	strlcpy(sr->sr_cfg.cw_staging_root, cf_cfg.staging_root,
-	    sizeof(sr->sr_cfg.cw_staging_root));
-	strlcpy(sr->sr_dataset, s->s_dataset, sizeof(sr->sr_dataset));
-	if (error == 0)
-		error = cf_spawn(cf_spawnsock, sr, NULL, 0, &pd);
-	free(sr);
-	if (error != 0) {
+	if ((error = cf_reject_spawn(s)) != 0) {
 		cf_reply_reject(&w, error);
 		return;
 	}
-	EV_SET(&kev, pd, EVFILT_PROCDESC, EV_ADD, NOTE_EXIT, 0,
-	    (void *)(uintptr_t)CF_EV_REJECT);
-	if (kevent(cf_kq, &kev, 1, NULL, 0, NULL) != 0) {
-		/* Its exit could not be watched: not started (review 2, L6). */
-		error = errno;
-		(void)close(pd);
-		cf_reply_reject(&w, error);
-		return;
-	}
-	s->s_rejpd = pd;
 	s->s_reject = w;
 }
 
@@ -1218,6 +1268,8 @@ cf_list(void *ctx __unused, struct fidl_bsd_connection *conn,
 		LIST_FOREACH(s, &cf_sessions, s_link) {
 			if (snd->uid != 0 && snd->uid != s->s_uid)
 				continue;
+			if (s->s_shell)
+				continue;	/* records nothing (5.8.3) */
 			if (n == 1024)
 				break;
 			v[n].sid = s->s_sid;
@@ -1236,12 +1288,256 @@ cf_list(void *ctx __unused, struct fidl_bsd_connection *conn,
 	free(v);
 }
 
+/*
+ * confine review (5.8, CF2c): the session's meta directory, by descriptor
+ * from the staging root with no link followed.
+ */
+static int
+cf_session_dir(const struct cf_sess *s, const char *sub, int *fdp)
+{
+	int st, sd, error;
+
+	*fdp = -1;
+	if ((st = open(cf_cfg.staging_root, O_SEARCH | O_DIRECTORY |
+	    O_CLOEXEC)) < 0)
+		return (errno);
+	sd = openat(st, s->s_sid, O_SEARCH | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC);
+	error = sd < 0 ? errno : 0;
+	(void)close(st);
+	if (sd < 0)
+		return (error);
+	if (sub == NULL) {
+		*fdp = sd;
+		return (0);
+	}
+	*fdp = openat(sd, sub, O_SEARCH | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC);
+	error = *fdp < 0 ? errno : 0;
+	(void)close(sd);
+	return (error);
+}
+
+/* An ended session of the caller's, with its meta and changes open. */
+static int
+cf_review_prepare(struct fidl_bsd_request *req, const char *sid,
+    size_t sidlen, struct cf_sess **sp, int *metafdp, int *changesfdp,
+    bool *sealedp)
+{
+	struct cf_sess *s;
+	int error;
+
+	*metafdp = *changesfdp = -1;
+	s = cf_sess_find(sid, sidlen);
+	if (s == NULL || !cf_may(req, s))
+		return (ENOENT);
+	if (s->s_state == CONFINE_STATE_RUNNING || s->s_rejpd >= 0)
+		return (EBUSY);
+	if ((error = cf_session_dir(s, CF_S_META, metafdp)) != 0)
+		return (error);
+	*changesfdp = openat(*metafdp, "changes", O_RDONLY | O_NOFOLLOW |
+	    O_CLOEXEC);
+	if (*changesfdp < 0) {
+		error = errno == ENOENT ? EAGAIN : errno;
+		(void)close(*metafdp);
+		*metafdp = -1;
+		return (error);
+	}
+	if ((error = cf_seal_check(*metafdp, s->s_sid, *changesfdp,
+	    sealedp)) != 0) {
+		(void)close(*changesfdp);
+		(void)close(*metafdp);
+		*metafdp = *changesfdp = -1;
+		return (error);
+	}
+	*sp = s;
+	return (0);
+}
+
+/* Read-only rights on a descriptor handed to a client. */
+static int
+cf_limit_ro(int fd)
+{
+	cap_rights_t r;
+
+	if (cap_rights_limit(fd, cap_rights_init(&r, CAP_READ, CAP_SEEK,
+	    CAP_FSTAT)) != 0)
+		return (errno);
+	return (0);
+}
+
+static void
+cf_review(void *ctx __unused, struct fidl_bsd_connection *conn,
+    struct fidl_bsd_request *req,
+    struct bsd_confine_v1_ConfineReviewRequest *a)
+{
+	struct bsd_confine_v1_Confine_Review_Result r;
+	struct cf_sess *s;
+	bool sealed;
+	int metafd, cfd, error;
+
+	memset(&r, 0, sizeof(r));
+	error = cf_review_prepare(req, a->sid, a->sid_size, &s, &metafd,
+	    &cfd, &sealed);
+	if (error == 0)
+		error = cf_limit_ro(cfd);
+	if (error != 0) {
+		r.tag = bsd_confine_v1_Confine_Review_Result_err_tag;
+		r.value.err = (uint32_t)error;
+	} else {
+		r.tag = bsd_confine_v1_Confine_Review_Result_response_tag;
+		r.value.response.changes = cfd;
+		r.value.response.flags = sealed ? CONFINE_REVIEW_F_SEALED : 0;
+		r.value.response.state = s->s_state;
+	}
+	(void)bsd_confine_v1_Confine_Review_reply(conn, req, &r);
+	if (cfd >= 0)
+		(void)close(cfd);
+	if (metafd >= 0)
+		(void)close(metafd);
+}
+
+/* ReviewOpen's search of the change set for one staged file. */
+struct cf_review_find {
+	const char	*f_path;
+	bool		 f_found;
+	struct cf_change f_ch;
+};
+
+static int
+cf_review_find_cb(void *arg, const struct cf_change *ch)
+{
+	struct cf_review_find *f = arg;
+
+	if (strcmp(ch->ch_path, f->f_path) != 0 || !ch->ch_hasstaged ||
+	    !ch->ch_hashed || (ch->ch_kind != CF_CH_CREATED &&
+	    ch->ch_kind != CF_CH_MODIFIED && ch->ch_kind != CF_CH_SQLITE))
+		return (0);
+	f->f_found = true;
+	f->f_ch = *ch;
+	f->f_ch.ch_path = f->f_path;
+	f->f_ch.ch_origin = NULL;
+	return (0);
+}
+
+/*
+ * The staged file of a sealed session: from the @seal snapshot on ZFS
+ * staging, from <sid>/upper elsewhere, one component at a time with no
+ * link followed, and only the node the change set records (inode, size
+ * and modification time; on ZFS the snapshot's device differs).
+ */
+static int
+cf_review_open_file(const struct cf_sess *s, const struct cf_review_find *f,
+    int *fdp)
+{
+	char dir[PATH_MAX], rel[PATH_MAX];
+	const char *name;
+	struct stat st;
+	int sd, base, dfd, fd, error;
+
+	*fdp = -1;
+	if ((name = strrchr(f->f_path, '/')) == NULL || name[1] == '\0')
+		return (ENOENT);
+	if (snprintf(rel, sizeof(rel), "%s%s%.*s", CF_S_UPPER,
+	    s->s_dataset[0] != '\0' ? "/" CF_SEAL_SNAPDIR : "",
+	    (int)(name - f->f_path), f->f_path) >= (int)sizeof(rel) ||
+	    strlcpy(dir, rel, sizeof(dir)) >= sizeof(dir))
+		return (ENAMETOOLONG);
+	if ((error = cf_session_dir(s, NULL, &sd)) != 0)
+		return (error);
+	base = cf_walk_nofollow(sd, dir);
+	error = base < 0 ? errno : 0;
+	(void)close(sd);
+	if (base < 0)
+		return (error);
+	dfd = base;
+	fd = openat(dfd, name + 1, O_RDONLY | O_NOFOLLOW | O_NONBLOCK |
+	    O_CLOEXEC);
+	error = fd < 0 ? errno : 0;
+	(void)close(dfd);
+	if (fd < 0)
+		return (error);
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+	    (uint64_t)st.st_ino != f->f_ch.ch_staged.s_ino ||
+	    (int64_t)st.st_size != f->f_ch.ch_staged.s_size ||
+	    st.st_mtim.tv_sec != f->f_ch.ch_staged.s_mtime.tv_sec ||
+	    st.st_mtim.tv_nsec != f->f_ch.ch_staged.s_mtime.tv_nsec ||
+	    (s->s_dataset[0] == '\0' &&
+	    (uint64_t)st.st_dev != f->f_ch.ch_staged.s_dev)) {
+		(void)close(fd);
+		return (ESTALE);
+	}
+	*fdp = fd;
+	return (0);
+}
+
+static void
+cf_review_open(void *ctx __unused, struct fidl_bsd_connection *conn,
+    struct fidl_bsd_request *req,
+    struct bsd_confine_v1_ConfineReviewOpenRequest *a)
+{
+	struct bsd_confine_v1_Confine_ReviewOpen_Result r;
+	struct cf_review_find f;
+	struct cf_sess *s;
+	char path[PATH_MAX];
+	bool sealed;
+	FILE *fp;
+	int metafd, cfd, fd, error;
+
+	memset(&r, 0, sizeof(r));
+	memset(&f, 0, sizeof(f));
+	fd = -1;
+	fp = NULL;
+	error = cf_review_prepare(req, a->sid, a->sid_size, &s, &metafd,
+	    &cfd, &sealed);
+	if (error == 0 && !sealed)
+		error = EAGAIN;
+	if (error == 0 && (a->path_size == 0 || a->path_size >= sizeof(path) ||
+	    memchr(a->path, '\0', a->path_size) != NULL || a->path[0] != '/'))
+		error = ENOENT;
+	if (error == 0) {
+		memcpy(path, a->path, a->path_size);
+		path[a->path_size] = '\0';
+		f.f_path = path;
+		if ((fp = fdopen(cfd, "r")) == NULL)
+			error = errno;
+		else {
+			cfd = -1;
+			error = cf_changes_read(fp, cf_review_find_cb, &f);
+		}
+	}
+	if (error == 0 && !f.f_found)
+		error = ENOENT;
+	if (error == 0)
+		error = cf_review_open_file(s, &f, &fd);
+	if (error == 0)
+		error = cf_limit_ro(fd);
+	if (error != 0) {
+		r.tag = bsd_confine_v1_Confine_ReviewOpen_Result_err_tag;
+		r.value.err = (uint32_t)error;
+	} else {
+		r.tag = bsd_confine_v1_Confine_ReviewOpen_Result_response_tag;
+		r.value.response.file = fd;
+	}
+	(void)bsd_confine_v1_Confine_ReviewOpen_reply(conn, req, &r);
+	if (fd >= 0)
+		(void)close(fd);
+	if (fp != NULL)
+		(void)fclose(fp);
+	if (cfd >= 0)
+		(void)close(cfd);
+	if (metafd >= 0)
+		(void)close(metafd);
+}
+
 static const struct bsd_confine_v1_Confine_server cf_server = {
 	.GetProtocolInfo = cf_info,
 	.Open = cf_open,
 	.Wait = cf_wait,
 	.Signal = cf_signal_req,
 	.Stop = cf_stop,
+	.Review = cf_review,
+	.ReviewOpen = cf_review_open,
 	.Reject = cf_reject,
 	.List = cf_list,
 };
@@ -1396,6 +1692,7 @@ cf_recover(void)
 			    "restarted", s->s_sid);
 			strlcpy(state, "aborted", sizeof(state));
 		}
+		s->s_shell = strcmp(state, "shell") == 0;
 		s->s_state = strcmp(state, "aborted") == 0 ?
 		    CONFINE_STATE_ABORTED : CONFINE_STATE_ENDED;
 		s->s_have_ended = true;
@@ -1452,6 +1749,11 @@ main(int argc, char **argv)
 	cf_recover();
 	if ((cf_kq = kqueue()) < 0)
 		err(1, "kqueue");
+	/* A confine shell a crash left behind: its staging goes (5.8.3). */
+	LIST_FOREACH(s, &cf_sessions, s_link)
+		if (s->s_shell && (error = cf_reject_spawn(s)) != 0)
+			syslog(LOG_ERR, "shell session %s: staging not "
+			    "removed: %s", s->s_sid, strerror(error));
 	/* An ambient provider (bsdconfine.ucl): no capability mode. */
 	if (service_provider_create(&provider) != 0 ||
 	    service_provider_protect(provider, SERVICE_PROTECT_EXTERNAL) != 0 ||
@@ -1499,6 +1801,16 @@ main(int argc, char **argv)
 					(void)close(s->s_pd);
 					s->s_pd = -1;
 				}
+				/*
+				 * confine shell records nothing (5.8.3):
+				 * its staging goes as a reject's does, and
+				 * cf_reject_done() drops the record.
+				 */
+				if (s->s_shell && s->s_rejpd < 0 &&
+				    (error = cf_reject_spawn(s)) != 0)
+					syslog(LOG_ERR, "shell session %s: "
+					    "staging not removed: %s",
+					    s->s_sid, strerror(error));
 			}
 		} else {
 			cc = kev.udata;

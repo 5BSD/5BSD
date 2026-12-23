@@ -191,6 +191,7 @@ ask_tok2(const audit_token_t *tok, struct call *c, bool wait)
 	o.cwd = "/";
 	o.cwd_size = 1;
 	o.profile = "";
+	o.base = "";	/* not a confine shell */
 	memcpy(o.token, tok, sizeof(o.token));
 	o.fd0 = 0;
 	o.fd1 = 1;

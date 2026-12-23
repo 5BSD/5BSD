@@ -149,6 +149,9 @@ struct cf_spawn_req {
 		int	 cw_devfs_ruleset;	/* resolved number */
 	}		 sr_cfg;
 	char		 sr_dataset[MAXPATHLEN];	/* REJECT: the session's */
+	/* SESSION with CONFINE_OPEN_F_SHELL: the sealed session shown. */
+	char		 sr_base[CONFINE_SID_LEN + 1];
+	char		 sr_base_dataset[MAXPATHLEN];
 };
 struct cf_spawn_reply {
 	int32_t		 sp_error;
@@ -312,6 +315,10 @@ struct cf_seal {
 	const struct cf_review_rules *s_rules;
 };
 int	cf_seal(const struct cf_seal *s, char *reason, size_t rlen);
+int	cf_seal_check(int metafd, const char *sid, int changesfd,
+	    bool *sealedp);
+/* The snapshot a sealed session's frozen upper is read from on ZFS. */
+#define	CF_SEAL_SNAPDIR		".zfs/snapshot/seal"
 
 /* zfs.c: the per-session dataset on ZFS staging (5.2.2, R4-1). */
 int	cf_zfs_dataset_of(const char *path, char *ds, size_t len);

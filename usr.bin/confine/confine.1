@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
-.Dd December 20, 2026
+.Dd December 23, 2026
 .Dt CONFINE 1
 .Os
 .Sh NAME
@@ -18,6 +18,15 @@
 .Op Ar arg ...
 .Nm
 .Cm list
+.Nm
+.Cm review
+.Op Fl -json
+.Op Fl -all
+.Op Fl -diff Op Ar path ...
+.Ar session
+.Nm
+.Cm shell
+.Ar session
 .Nm
 .Cm stop
 .Ar session
@@ -96,6 +105,44 @@ List the caller's sessions (every session for root): the id, the uid, the
 state
 .Pq Cm running , ended No or Cm aborted
 and the command.
+.It Cm review Oo Fl -json Oc Oo Fl -all Oc Oo Fl -diff Oo Ar path ... Oc Oc Ar session
+Show an ended session's change set: the counts of created, modified,
+deleted and renamed names, the items that need attention, the users and
+groups it added or changed, then every change grouped by directory.
+A copy identical to the host's file is no change.
+An item is
+.Cm critical
+when it touches trust (certificate stores, package repositories, policy
+and service directories), set-id bits or widened modes, or users and
+groups; the other classes (persistence, system and user configuration,
+permissions, PATH shadowing, staging paths, refusals, reads) are
+.Cm warn .
+The classes come from
+.Pa /etc/defaults/confine-review.ucl
+.Pq Xr confine.ucl 5 .
+Names under the ephemeral paths are left out unless
+.Fl -all
+is given; accept never applies them.
+.Fl -json
+prints the same data as one JSON object.
+.Fl -diff
+shows each named staged file, or every created and modified one: text
+as a unified
+.Xr diff 1
+against the host's file, anything else as sizes, SHA-256 and the
+.Xr file 1
+type, which a child computes in capability mode.
+Every name and line the session wrote is printed through
+.Xr vis 3 ,
+in the JSON output too.
+A session that could not be sealed says so and cannot be accepted.
+.It Cm shell Ar session
+Start a shell
+.Pq Ev SHELL , No else Pa /bin/sh
+in a new session that shows the sealed session's view, read-only and
+with no network: every change is refused with
+.Er EROFS .
+It records nothing and leaves no session behind.
 .It Cm stop Ar session
 Abort a running session.
 Its lookups fail with

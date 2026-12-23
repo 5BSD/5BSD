@@ -131,6 +131,7 @@ struct cf_ctl {
 	int		 c_q;
 	struct dq_overlay *c_o;
 	struct cf_review_rules *c_rules;	/* attention classes (5.8.2) */
+	bool		 c_shell;	/* confine shell (5.8.3): read-only */
 	int		 c_lowerfd, c_upperfd, c_metafd, c_devfd;
 	int		 c_rootfd, c_cwdfd;
 	int		 c_actorpd;
@@ -223,6 +224,16 @@ cf_blob_take(void *buf, size_t len)
 	n -= nlist;
 	/* The lists, each NULL-terminated, in v. */
 	cf.c_flags = h.bh_flags;
+	cf.c_shell = (h.bh_flags & CONFINE_OPEN_F_SHELL) != 0;
+	if (cf.c_shell) {
+		uint8_t base[CONFINE_SID_BYTES];
+
+		/* A session id, not a path: nothing to walk out of staging. */
+		if (cf_sid_parse(cf.c_req->sr_base, base) != 0) {
+			free(v);
+			return (EBADMSG);
+		}
+	}
 	cf.c_cwd = v[0];
 	cf.c_argv = v + 1;
 	memmove(v + 1 + h.bh_argc + 1, v + 1 + h.bh_argc,
@@ -722,8 +733,8 @@ cf_teardown(char *sealerr, size_t sealerrlen)
 	 * step 5 do not touch the staging tree the seal reads.
 	 */
 	sealerr[0] = '\0';
-	if (cf.c_o != NULL && cf.c_rules != NULL && cf.c_metafd >= 0 &&
-	    cf.c_upperfd >= 0) {
+	if (!cf.c_shell && cf.c_o != NULL && cf.c_rules != NULL &&
+	    cf.c_metafd >= 0 && cf.c_upperfd >= 0) {
 		memset(&sl, 0, sizeof(sl));
 		sl.s_o = cf.c_o;
 		sl.s_metafd = cf.c_metafd;
@@ -842,7 +853,7 @@ cf_ctl_end(uint32_t how, int status, const char *fmt, ...)
 		(void)cf_ctl_send(cf.c_ctl, CF_CTL_HIDDEN, hb, hl, -1);
 		free(hb);
 	}
-	if (cf.c_sdirfd >= 0)
+	if (cf.c_sdirfd >= 0 && !cf.c_shell)
 		(void)cf_header_write(cf.c_sdirfd, cf.c_sid, cf.c_cred->cc_uid,
 		    how == CONFINE_ENDED_EXITED ? "ended" : how ==
 		    CONFINE_ENDED_FAILED ? "failed" : "aborted", cf.c_command,
@@ -898,8 +909,10 @@ cf_staging_make(void)
 	 * as reject, abort and recovery derive it when the header below was
 	 * never written (cf_zfs_session_dataset).
 	 */
-	if ((error = cf_zfs_session_dataset(cf.c_req->sr_cfg.cw_staging_root,
-	    cf.c_sid, cf.c_ds, sizeof(cf.c_ds))) != 0)
+	/* confine shell has no upper of its own: it shows the base's. */
+	if (!cf.c_shell && (error = cf_zfs_session_dataset(
+	    cf.c_req->sr_cfg.cw_staging_root, cf.c_sid, cf.c_ds,
+	    sizeof(cf.c_ds))) != 0)
 		return (error);
 	if (cf.c_ds[0] != '\0') {
 		snprintf(p, sizeof(p), "%s/" CF_S_UPPER, cf.c_sdir);
@@ -914,8 +927,9 @@ cf_staging_make(void)
 	/* A test may kill the controller here (core-a-r5). */
 	if (cf_test_kernel())
 		cf_test_pause_at(CF_TEST_PAUSE_STAGING, cf.c_sid);
+	/* A "shell" record is removed by the daemon, never listed. */
 	return (cf_header_write(cf.c_sdirfd, cf.c_sid, cf.c_cred->cc_uid,
-	    "running", cf.c_command, cf.c_ds));
+	    cf.c_shell ? "shell" : "running", cf.c_command, cf.c_ds));
 }
 
 /* R and its mounts (5.2.2 setup order 1-8). */
@@ -949,9 +963,21 @@ cf_mounts_make(void)
 	snprintf(on, sizeof(on), "%s" CF_R_CONFINE, cf.c_R);
 	if ((error = cf_nmount("nullfs", from, on, ro)) != 0)
 		return (error);
-	snprintf(from, sizeof(from), "%s/" CF_S_UPPER, cf.c_sdir);
 	snprintf(on, sizeof(on), "%s" CF_R_UPPER, cf.c_R);
-	return (cf_nmount("nullfs", from, on, rw));
+	if (!cf.c_shell) {
+		snprintf(from, sizeof(from), "%s/" CF_S_UPPER, cf.c_sdir);
+		return (cf_nmount("nullfs", from, on, rw));
+	}
+	/*
+	 * confine shell (5.8.3): the base session's frozen upper, read-only:
+	 * its @seal snapshot on ZFS staging, its upper directory elsewhere.
+	 */
+	if (snprintf(from, sizeof(from), "%s/%s/" CF_S_UPPER "%s",
+	    cf.c_req->sr_cfg.cw_staging_root, cf.c_req->sr_base,
+	    cf.c_req->sr_base_dataset[0] != '\0' ? "/" CF_SEAL_SNAPDIR : "") >=
+	    (int)sizeof(from))
+		return (ENAMETOOLONG);
+	return (cf_nmount("nullfs", from, on, ro));
 }
 
 /*
@@ -971,8 +997,13 @@ cf_queue_open(void)
 	    fcntl(cf.c_q, F_SETFL, O_NONBLOCK) != 0)
 		return (errno);
 	cf.c_lowerfd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	cf.c_upperfd = openat(cf.c_sdirfd, CF_S_UPPER, O_RDONLY |
-	    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (cf.c_shell) {
+		/* The read-only mount: nothing here can write the base. */
+		snprintf(p, sizeof(p), "%s" CF_R_UPPER, cf.c_R);
+		cf.c_upperfd = open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	} else
+		cf.c_upperfd = openat(cf.c_sdirfd, CF_S_UPPER, O_RDONLY |
+		    O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 	cf.c_metafd = openat(cf.c_sdirfd, CF_S_META, O_RDONLY | O_DIRECTORY |
 	    O_NOFOLLOW | O_CLOEXEC);
 	snprintf(p, sizeof(p), "%s" CF_R_DEV, cf.c_R);
@@ -1049,6 +1080,61 @@ cf_policy_make(void)
 }
 
 /*
+ * confine shell (5.8.3): the base session's overlay index, copied into
+ * this session's meta, so the read-only view shows the base's whiteouts,
+ * copy-ups and redirects and its own overlay never writes the base's meta.
+ * Reached from the staging root by descriptor, no link followed.
+ */
+static int
+cf_shell_index(void)
+{
+	char buf[64 * 1024];
+	ssize_t n, w, off;
+	int bd, bm, in, out, error;
+
+	bd = openat(cf.c_stagefd, cf.c_req->sr_base, O_SEARCH | O_DIRECTORY |
+	    O_NOFOLLOW | O_CLOEXEC);
+	if (bd < 0)
+		return (errno);
+	bm = openat(bd, CF_S_META, O_SEARCH | O_DIRECTORY | O_NOFOLLOW |
+	    O_CLOEXEC);
+	error = bm < 0 ? errno : 0;
+	(void)close(bd);
+	if (bm < 0)
+		return (error);
+	in = openat(bm, "index", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	error = in < 0 ? errno : 0;
+	(void)close(bm);
+	if (in < 0)
+		return (error);
+	out = openat(cf.c_metafd, "index", O_WRONLY | O_CREAT | O_EXCL |
+	    O_NOFOLLOW | O_CLOEXEC, 0600);
+	if (out < 0) {
+		error = errno;
+		(void)close(in);
+		return (error);
+	}
+	error = 0;
+	while (error == 0 && (n = read(in, buf, sizeof(buf))) != 0) {
+		if (n < 0) {
+			error = errno;
+			break;
+		}
+		for (off = 0; off < n; off += w)
+			if ((w = write(out, buf + off, (size_t)(n - off))) < 0) {
+				error = errno;
+				break;
+			}
+	}
+	if (error == 0 && fsync(out) != 0)
+		error = errno;
+	(void)close(in);
+	if (close(out) != 0 && error == 0)
+		error = errno;
+	return (error);
+}
+
+/*
  * The overlay: it starts the index appender and the copy threads, so every
  * child of the controller is forked before it (M13, 5.2.3; review 1, H2).
  */
@@ -1065,7 +1151,14 @@ cf_overlay_make(void)
 	l.ol_lower_real = "";
 	l.ol_upper_real = CF_R_UPPER;
 	l.ol_dev_real = CF_R_DEV;
-	cf.c_o = dq_overlay_create(cf.c_q, &l, 0);
+	if (cf.c_shell) {
+		int error;
+
+		if ((error = cf_shell_index()) != 0)
+			return (error);
+	}
+	cf.c_o = dq_overlay_create(cf.c_q, &l, cf.c_shell ?
+	    DQ_OVERLAY_F_READONLY : 0);
 	if (cf.c_o == NULL)
 		return (errno);
 	cf_glue_set_overlay(cf.c_o);
