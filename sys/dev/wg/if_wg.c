@@ -3279,6 +3279,12 @@ static void
 wg_module_deinit(void)
 {
 	VNET_ITERATOR_DECL(vnet_iter);
+	/*
+	 * ifnet_detach_sxlock before the vnet list lock, the order of
+	 * vnet_destroy() and vnet_deregister_sysuninit(); the cloner
+	 * detach below takes it again (it is recursive).
+	 */
+	sx_xlock(&ifnet_detach_sxlock);
 	VNET_LIST_RLOCK();
 	VNET_FOREACH(vnet_iter) {
 		struct if_clone *clone = VNET_VNET(vnet_iter, wg_cloner);
@@ -3288,6 +3294,7 @@ wg_module_deinit(void)
 		}
 	}
 	VNET_LIST_RUNLOCK();
+	sx_xunlock(&ifnet_detach_sxlock);
 	NET_EPOCH_WAIT();
 	MPASS(LIST_EMPTY(&wg_list));
 	if (wg_osd_jail_slot != 0)
