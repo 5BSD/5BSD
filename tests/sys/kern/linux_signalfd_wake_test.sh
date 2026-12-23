@@ -15,11 +15,13 @@
 #   and a record made without it would find nobody to wake.
 #
 # Losing a wakeup takes a race; a wrong order shows on every run.
+#
+# signalfd_wake_head DESCR [PROG]: kyua refuses a property that is set twice.
 signalfd_wake_head()
 {
 	atf_set "descr" "$1"
 	atf_set "require.arch" "amd64"
-	atf_set "require.progs" "clang ld.lld"
+	atf_set "require.progs" "clang ld.lld${2:+ $2}"
 	atf_set "require.kmods" "linux64"
 }
 signalfd_wake_build()
@@ -52,8 +54,7 @@ wake_poll_body() { signalfd_wake_run wake_poll; }
 # enabled; everything that they print must be LINE, at least once.
 signalfd_order_head()
 {
-	signalfd_wake_head "$1"
-	atf_set "require.progs" "clang ld.lld dtrace"
+	signalfd_wake_head "$1" dtrace
 	atf_set "require.user" "root"
 }
 signalfd_order_run()
@@ -99,7 +100,9 @@ EOF2
 	[ $rc -eq 0 ] || atf_fail "dtrace: exit status $rc"
 	cat stderr.txt >&2
 	atf_check -o inline:"0\n" cat status
-	atf_check -o inline:"$2\n" sort -u order.out
+	# dtrace ends its output with an empty line even when quiet.
+	sed '/^$/d' order.out | sort -u >order.lines
+	atf_check -o inline:"$2\n" cat order.lines
 }
 atf_test_case hook_order
 hook_order_head() { signalfd_order_head "The signalfd wakeup hook runs with the signal queued"; }
