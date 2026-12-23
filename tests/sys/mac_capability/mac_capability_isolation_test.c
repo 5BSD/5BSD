@@ -22,6 +22,7 @@
 #include <sys/wait.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <netlink/netlink.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -1685,8 +1686,8 @@ ATF_TC_BODY(net_wildcard_blocks_socket_create, tc)
 }
 
 static int
-run_net_short_helper(const atf_tc_t *tc, int domain, const char *call,
-    size_t len)
+run_net_short_helper(const atf_tc_t *tc, const char *mode, int domain,
+    const char *call, size_t len)
 {
 	char domainstr[16], lenstr[16];
 	const char *path;
@@ -1699,7 +1700,7 @@ run_net_short_helper(const atf_tc_t *tc, int domain, const char *call,
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
-		execl(path, path, "net-short", domainstr, call, lenstr, NULL);
+		execl(path, path, mode, domainstr, call, lenstr, NULL);
 		_exit(255);
 	}
 	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
@@ -1708,12 +1709,16 @@ run_net_short_helper(const atf_tc_t *tc, int domain, const char *call,
 }
 
 /*
- * An address shorter than its family's sockaddr gets the EINVAL of the
- * protocol, not an answer computed from bytes the caller did not supply.
+ * An address shorter than its family's sockaddr gets UDP's own EINVAL, not an
+ * answer computed from bytes the caller did not supply.
  *
  * The claim covers every port and address, so a policy that reads past the
  * address refuses it with EACCES whatever it finds there.  It covers only one
  * direction because a claim for both would also refuse socket(2).
+ *
+ * getsockaddr() refuses length 0 before the policy sees the address, so that
+ * row holds with or without the policy's length check.  The other lengths
+ * reach the policy.
  */
 static void
 check_net_short(const atf_tc_t *tc, const char *call, uint8_t direction)
@@ -1741,15 +1746,15 @@ check_net_short(const atf_tc_t *tc, const char *call, uint8_t direction)
 		    family[i].domain, IPPROTO_UDP, 0, direction) == 0);
 
 		/* The claim is in force for a complete address. */
-		rc = run_net_short_helper(tc, family[i].domain, call,
-		    family[i].len);
+		rc = run_net_short_helper(tc, "net-short", family[i].domain,
+		    call, family[i].len);
 		ATF_REQUIRE_MSG(rc == EACCES,
 		    "domain %d %s, complete address: %d, expected EACCES",
 		    family[i].domain, call, rc);
 
 		for (j = 0; j < nitems(lens); j++) {
-			rc = run_net_short_helper(tc, family[i].domain, call,
-			    lens[j]);
+			rc = run_net_short_helper(tc, "net-short",
+			    family[i].domain, call, lens[j]);
 			ATF_CHECK_MSG(rc == EINVAL,
 			    "domain %d %s, %zu bytes: %d, expected EINVAL",
 			    family[i].domain, call, lens[j], rc);
@@ -1792,6 +1797,58 @@ ATF_TC_HEAD(net_short_sockaddr_sendto, tc)
 ATF_TC_BODY(net_short_sockaddr_sendto, tc)
 {
 	check_net_short(tc, "sendto", FI_NET_CONNECT);
+}
+
+/*
+ * A short inet address is not left to a protocol that would accept it.
+ *
+ * Netlink compares only the length of an address with its own sockaddr_nl,
+ * which is shorter than sockaddr_in, and never looks at the family.  An
+ * address of that length that says AF_INET therefore works on a netlink
+ * socket, and a claim for every AF_INET endpoint has to refuse it.
+ *
+ * SeND (IPPROTO_SEND) takes the same path in the policy: its own address says
+ * AF_INET6 and is shorter than sockaddr_in6.  It has no case here.  A send
+ * that passes the policy, which both the control and the failing side of such
+ * a case need, trips NET_EPOCH_ASSERT() in ifnet_byindex() on a kernel with
+ * INVARIANTS.
+ */
+static void
+check_net_short_netlink(const atf_tc_t *tc, const char *call,
+    uint8_t direction)
+{
+	int rc, svc;
+
+	require_isolation_enforced();
+
+	/* Without a claim netlink takes the address. */
+	rc = run_net_short_helper(tc, "net-short-netlink", AF_INET, call,
+	    sizeof(struct sockaddr_nl));
+	ATF_REQUIRE_MSG(rc == 0, "%s without a claim: %d, expected success",
+	    call, rc);
+
+	svc = fi_connect();
+	ATF_REQUIRE(fi_net_call(svc, FI_OP_CLAIM_NET, AF_INET, 0, 0,
+	    direction) == 0);
+	rc = run_net_short_helper(tc, "net-short-netlink", AF_INET, call,
+	    sizeof(struct sockaddr_nl));
+	ATF_CHECK_MSG(rc == EACCES, "%s under a claim: %d, expected EACCES",
+	    call, rc);
+	close(svc);
+}
+
+ATF_TC(net_short_sockaddr_netlink);
+ATF_TC_HEAD(net_short_sockaddr_netlink, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A claim covers a short AF_INET address that netlink accepts");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(net_short_sockaddr_netlink, tc)
+{
+	check_net_short_netlink(tc, "bind", FI_NET_BIND);
+	check_net_short_netlink(tc, "connect", FI_NET_CONNECT);
+	check_net_short_netlink(tc, "sendto", FI_NET_CONNECT);
 }
 
 ATF_TC(net_claim_invalid_request);
@@ -5691,6 +5748,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, net_short_sockaddr_bind);
 	ATF_TP_ADD_TC(tp, net_short_sockaddr_connect);
 	ATF_TP_ADD_TC(tp, net_short_sockaddr_sendto);
+	ATF_TP_ADD_TC(tp, net_short_sockaddr_netlink);
 	ATF_TP_ADD_TC(tp, net_claim_invalid_request);
 	ATF_TP_ADD_TC(tp, net_claim_rejects_bad_domain);
 	ATF_TP_ADD_TC(tp, net_claim_rejects_bad_protocol);

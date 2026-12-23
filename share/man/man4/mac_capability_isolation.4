@@ -216,8 +216,21 @@ or
 .Dv AF_INET6
 address shorter than its family's
 .Vt sockaddr
-matches no claim, and the protocol refuses it with
-.Er EINVAL .
+matches no claim when the protocol itself refuses it, as the protocols of the
+.Dv PF_INET
+and
+.Dv PF_INET6
+domains do, and the caller gets the protocol's error.
+The exception in those domains is
+.Xr send 4 ,
+whose address says
+.Dv AF_INET6
+and is shorter.
+For
+.Xr send 4
+and for sockets of other domains, such an address is matched as a call without
+an address: only a claim for any address and for a port range that includes 0
+covers it.
 .Pp
 IPv4 addresses are stored as v4-mapped IPv6.
 CIDR prefix lengths for
