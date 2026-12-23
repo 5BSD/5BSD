@@ -2,7 +2,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
 .\"
-.Dd December 20, 2026
+.Dd December 23, 2026
 .Dt IFNET 2
 .Os
 .Sh NAME
@@ -728,6 +728,12 @@ The
 and
 .Fn ifnet_derive
 system calls first appeared in 5BSD.
+A kernel that has them has the
+.Va kern.features.ifnet_desc
+sysctl; a program that may run on an older kernel checks it with
+.Xr feature_present 3
+before the first call, which would otherwise end the program with
+.Dv SIGSYS .
 .Sh CAVEATS
 .Dv IFNR_DRIVER
 reaches the driver's own request handler, which may act on other

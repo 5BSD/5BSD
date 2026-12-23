@@ -142,6 +142,8 @@ struct ifnetdesc {
 SDT_PROVIDER_DEFINE(ifdesc);
 SDT_PROBE_DEFINE2(ifdesc, , mint, check, "struct ucred *", "struct ucred *");
 
+FEATURE(ifnet_desc, "Network interface descriptors (ifnet_open(2))");
+
 static MALLOC_DEFINE(M_IFNETDESC, "ifnetdesc", "network interface descriptors");
 
 CTASSERT(IFNET_NAMESIZE == IFNAMSIZ);

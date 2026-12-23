@@ -25,6 +25,9 @@ ATF_TESTS_C+=	ifdesc_id2_test
 # ID3 also flips ID0-1 (ifdesc_pins_test) and adds the Q8 netlink case
 # (ifdesc_netlink_test).
 ATF_TESTS_C+=	ifdesc_id3_test
+# The rtsold slice (Q9): rtsold(8) changes its interfaces in capability mode
+# through descriptors minted before it enters capability mode.
+ATF_TESTS_SH+=	ifdesc_rtsold_test
 
 LIBADD+=	jail pthread util
 

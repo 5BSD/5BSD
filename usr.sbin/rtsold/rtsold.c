@@ -430,6 +430,7 @@ ifconfig(char *ifname)
 		goto bad;
 	}
 	memset(ifi, 0, sizeof(*ifi));
+	ifi->ifdesc = -1;
 	ifi->sdl = sdl;
 	ifi->ifi_rdnss = IFI_DNSOPT_STATE_NOINFO;
 	ifi->ifi_dnssl = IFI_DNSOPT_STATE_NOINFO;
@@ -450,6 +451,12 @@ ifconfig(char *ifname)
 #endif
 
 	/*
+	 * Mint the descriptor that later changes are made through, before
+	 * rtsold enters capability mode (interface_desc_open()).
+	 */
+	interface_desc_open(ifi);
+
+	/*
 	 * check if the interface is available.
 	 * also check if SIOCGIFMEDIA ioctl is OK on the interface.
 	 */
@@ -464,7 +471,7 @@ ifconfig(char *ifname)
 	}
 
 	/* activate interface: interface_up returns 0 on success */
-	flags = interface_up(ifi->ifname);
+	flags = interface_up(ifi);
 	if (flags == 0)
 		ifi->state = IFS_DELAY;
 	else if (flags == IFS_TENTATIVE)
@@ -582,7 +589,7 @@ rtsol_check_timer(void)
 			case IFS_DOWN:
 			case IFS_TENTATIVE:
 				/* interface_up returns 0 on success */
-				flags = interface_up(ifi->ifname);
+				flags = interface_up(ifi);
 				if (flags == 0)
 					ifi->state = IFS_DELAY;
 				else if (flags == IFS_TENTATIVE)
