@@ -27,6 +27,15 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	world, or to merely disable the most expensive debugging functionality
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
+20261223:
+	mac_abacd(8) and mac_abac_ctl(8) no longer lower-case the label keys of
+	a UCL policy.  A rule written with subject = { Type = "x"; } used to
+	match files labeled type=x; it now names the key "Type" and matches
+	nothing labeled type=x, so a deny rule written that way stops denying,
+	without an error.  Before upgrading, spell every label key in the
+	policy as the labels do.  Policy keywords are still matched without
+	regard to case.  See mac_abac.conf(5).
+
 20261221:
 	TrustedZFS ZFD_MOUNT can wait for a dataset's last-anchor teardown
 	(mapped-state slice G0).  struct zfd_mount_args gains zm_flags
