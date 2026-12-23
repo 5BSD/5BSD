@@ -219,7 +219,7 @@ static u_int oes_rename_cache_populated;
 	X(FILE_CHECK_LOCK,	OA(FILE_LOCK), ON(FILE_LOCK), 0, 0, ONOFP) \
 	X(FILE_CHECK_IOCTL,	OA(FILE_IOCTL), ON(FILE_IOCTL), 0, 0,	\
 	    OFP(file_check_ioctl))					\
-	X(FILE_CHECK_MMAP,	OA(FILE_MMAP), ON(FILE_MMAP), 0, 0,	\
+	X(FILE_CHECK_MMAP,	OA(FILE_MMAP), ON(FILE_MMAP), 0, OINV,	\
 	    OFP(file_check_mmap))					\
 	X(VNODE_CHECK_CREATE,	OA(CREATE), ON(CREATE), 0, OINV, ONOFP)	\
 	X(VNODE_CHECK_UNLINK,	OA(UNLINK), ON(UNLINK), 0, OINV, ONOFP)	\
@@ -3684,6 +3684,7 @@ oes_event_invalidates(oes_event_type_t event,
 	switch (event) {
 	case OES_EVENT_AUTH_MMAP:
 	case OES_EVENT_AUTH_MPROTECT:
+	case OES_EVENT_AUTH_FILE_MMAP:	/* served; see FILE_WRITE above */
 		return ((info->prot & PROT_WRITE) != 0);
 	default:
 		return (oes_event_invalidates_file(event));

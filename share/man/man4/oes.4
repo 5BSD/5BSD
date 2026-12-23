@@ -604,6 +604,9 @@ is set, for every hook that produces an AUTH event; and, for a hook whose
 event drops cached decisions, once some client has added a decision-cache
 entry.
 A change to a file drops every client's decisions on that file.
+Mapping a file, served or not, with
+.Dv PROT_WRITE
+counts as a change to it.
 A namespace change, and a change to a file that cannot be identified because
 the kernel has no memory for the event or cannot read the file's attributes,
 drops every cached decision.

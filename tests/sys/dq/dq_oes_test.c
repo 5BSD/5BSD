@@ -10,7 +10,8 @@
  * served object raise FILE_WRITE, FILE_SETATTR, FILE_FSYNC, FILE_LOCK,
  * FILE_IOCTL and FILE_MMAP with their payloads.  The same operations on a
  * real file produce no file event (D18: the hooks return at once for
- * anything but DTYPE_DQ).
+ * anything but DTYPE_DQ).  A writable mapping of a served object drops the
+ * decisions a client has cached on the file it presents.
  */
 
 #include <sys/param.h>
@@ -573,6 +574,103 @@ ATF_TC_BODY(served_ops_events, tc)
 	(void)close(backing);
 }
 
+struct map_arg {
+	int		 fd;
+	int		 prot;
+};
+
+/* Map the first page and leave it untouched: no page is ever written. */
+static void
+child_map(void *arg, void *result)
+{
+	struct map_arg *a = arg;
+	struct dqt_rr *r = result;
+	void *p;
+
+	p = mmap(NULL, getpagesize(), a->prot, MAP_SHARED, a->fd, 0);
+	r->rv = p == MAP_FAILED ? -1 : 0;
+	r->err = p == MAP_FAILED ? errno : 0;
+}
+
+static uint32_t
+map_and_count(oes_client_t *client, int fd, int prot)
+{
+	struct map_arg a;
+	struct dqt_rr r;
+	struct oes_stats st;
+
+	a.fd = fd;
+	a.prot = prot;
+	dqt_run_child(child_map, &a, &r, sizeof(r));
+	ATF_REQUIRE_MSG(r.rv == 0, "mmap with protection %#x: %s", prot,
+	    strerror(r.err));
+	memset(&st, 0, sizeof(st));
+	ATF_REQUIRE_MSG(oes_get_stats(client, &st) == 0, "oes_get_stats: %s",
+	    strerror(errno));
+	return (st.es_cache_entries);
+}
+
+/*
+ * The client subscribes to nothing: only its cache entry makes the hook
+ * run, so the case needs both halves of the rule, the live hook and the
+ * event that invalidates.
+ */
+ATF_TC(served_mmap_drops_cache);
+ATF_TC_HEAD(served_mmap_drops_cache, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a PROT_WRITE mapping of a served "
+	    "object drops the cached decisions on the presented file, before "
+	    "any page is written; a read-only mapping keeps them");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(served_mmap_drops_cache, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_object *o;
+	struct dq_policy pol;
+	oes_cache_entry_t e;
+	oes_client_t *client;
+	uint32_t n;
+	int backing;
+
+	dqt_fill(data, sizeof(data), 115);
+	backing = dqt_make_rw("backing", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	dqt_init(&c);
+	dqt_policy_write(&pol);
+	pol.dp_mmap_shared_write = DQ_ALLOW;
+	o = dqt_mint_backing(&c, backing, oracle_path, &pol, DQ_MINT_F_WRITE);
+
+	client = oes_client_create();
+	ATF_REQUIRE_MSG(client != NULL, "/dev/oes: %s", strerror(errno));
+	/*
+	 * An invalidation looks at the entry's file only, and nothing is ever
+	 * decided from this entry, so its process need not exist.
+	 */
+	memset(&e, 0, sizeof(e));
+	e.ece_key.eck_event = OES_EVENT_AUTH_OPEN;
+	e.ece_key.eck_flags = OES_CACHE_KEY_PROCESS | OES_CACHE_KEY_FILE;
+	e.ece_key.eck_process.ept_id = 1;
+	e.ece_key.eck_process.ept_uniqueid = 1;
+	e.ece_key.eck_imageid = 1;
+	e.ece_key.eck_file.eft_id = o->ident.di_ino;
+	e.ece_key.eck_file.eft_dev = o->ident.di_dev;
+	e.ece_result = OES_AUTH_ALLOW;
+	e.ece_ttl_ms = OES_MAX_CACHE_TTL_MS;
+	ATF_REQUIRE_MSG(oes_cache_add(client, &e) == 0, "oes_cache_add: %s",
+	    strerror(errno));
+
+	n = map_and_count(client, o->fd, PROT_READ);
+	ATF_REQUIRE_EQ_MSG(1, n, "%u entries after a read-only mapping", n);
+	n = map_and_count(client, o->fd, PROT_READ | PROT_WRITE);
+	ATF_CHECK_EQ_MSG(0, n, "a writable mapping left %u entries cached", n);
+
+	oes_client_destroy(client);
+	dqt_fini(&c);
+	(void)close(backing);
+}
+
 ATF_TC(real_file_no_ops_events);
 ATF_TC_HEAD(real_file_no_ops_events, tc)
 {
@@ -672,6 +770,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, served_file_events);
 	ATF_TP_ADD_TC(tp, real_file_no_events);
 	ATF_TP_ADD_TC(tp, served_ops_events);
+	ATF_TP_ADD_TC(tp, served_mmap_drops_cache);
 	ATF_TP_ADD_TC(tp, real_file_no_ops_events);
 	return (atf_no_error());
 }
