@@ -580,6 +580,35 @@ TEST_P(Notify, store_expired_entry)
 	leak(fd);
 }
 
+/* A valid outer header does not guarantee a complete notification body. */
+TEST_P(Notify, inval_inode_truncated)
+{
+	std::unique_ptr<mockfs_buf_out> out(new mockfs_buf_out);
+	out->header.unique = 0;
+	out->header.error = FUSE_NOTIFY_INVAL_INODE;
+	out->expected_errno = EINVAL;
+	out->body.inval_inode.ino = FUSE_ROOT_ID;
+	out->body.inval_inode.off = -1;
+	out->body.inval_inode.len = 0;
+	out->header.len = sizeof(out->header) + sizeof(out->body.inval_inode) - 1;
+	m_mock->write_response(*out);
+}
+
+TEST_P(Notify, inval_entry_truncated)
+{
+	std::unique_ptr<mockfs_buf_out> out(new mockfs_buf_out);
+	out->header.unique = 0;
+	out->header.error = FUSE_NOTIFY_INVAL_ENTRY;
+	out->expected_errno = EINVAL;
+	out->body.inval_entry.parent = FUSE_ROOT_ID;
+	out->body.inval_entry.namelen = 1;
+	out->header.len = sizeof(out->header) + sizeof(out->body.inval_entry) - 1;
+	m_mock->write_response(*out);
+	/* Complete fixed header, but missing the declared name. */
+	out->header.len = sizeof(out->header) + sizeof(out->body.inval_entry);
+	m_mock->write_response(*out);
+}
+
 TEST_P(Notify, store_malformed)
 {
 	std::unique_ptr<mockfs_buf_out> out(new mockfs_buf_out);
