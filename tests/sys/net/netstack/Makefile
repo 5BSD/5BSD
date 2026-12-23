@@ -38,6 +38,10 @@ ATF_TESTS_C+=	ns1_owner_test
 CFLAGS.ns1_owner_test+=	-I${SRCTOP}/sys -I${SRCTOP}/sys/dev/mac_capability
 # Its cases share one fixed jail name; run them one at a time.
 TEST_METADATA.ns1_owner_test+=	is_exclusive="true"
+# vnet_create(2) against a sibling thread (GENERIC-TEST park points).
+ATF_TESTS_C+=	ns1_race_test
+# The park state is the whole system's; run it alone.
+TEST_METADATA.ns1_race_test+=	is_exclusive="true"
 # NS1 pins that read kernel state with a guest dtrace(1); ns1_helper runs
 # one operation per trace.
 ATF_TESTS_SH+=	ns1_probes_test
@@ -60,5 +64,6 @@ LIBADD.linux_eth_unit_test+=	jail
 LIBADD.ns1_vnet_desc_test+=	jail
 LIBADD.ns1_rehome_test+=	jail
 LIBADD.ns1_owner_test+=	jail
+LIBADD.ns1_race_test+=	jail pthread
 
 .include <bsd.test.mk>
