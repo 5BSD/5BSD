@@ -43,7 +43,8 @@ typedef struct _dirdesc DIR;
  * the file's ELF header and trailer to look for an embedded signature
  * (mac_vnode_prepare_mmap()).  Those reads send FUSE requests that the pager
  * tests do not expect, and a failed or short read takes PROT_EXEC out of the
- * maximum (mmap(2)).  Needs <sys/mman.h>.
+ * maximum (mmap(2); pinned by the ReadImageCheck cases in read.cc).  Needs
+ * <sys/mman.h>.
  */
 #define DATA_PROT(prot)	((prot) | PROT_MAX(prot))
 

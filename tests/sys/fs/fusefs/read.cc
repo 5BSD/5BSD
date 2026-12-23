@@ -1376,6 +1376,163 @@ TEST_F(ReadSigbus, mmap_getblksz_fail)
 }
 
 /*
+ * 5BSD: with MAC_VERIEXEC_CAPIMAGE, mmap(2) of a regular file whose maximum
+ * protection includes PROT_EXEC reads the file's trailer and ELF header to
+ * look for an embedded signature (mac_vnode_prepare_mmap(),
+ * mac_veriexec_capimage_mmap_check()).  When those reads fail or come up
+ * short, a mapping that asks for PROT_EXEC fails with the error (EAUTH for a
+ * short read), and any other mapping goes ahead with PROT_EXEC removed from
+ * its maximum, so that mprotect(2) cannot add it (EACCES).  FreeBSD reads
+ * nothing at mmap time and reports read errors as SIGBUS on access.  These
+ * cases pin that behaviour for FUSE files, whose server decides what a read
+ * returns.  See mmap(2) and
+ * /home/koryheard/5bsd-issues/2026-12-23-capimage-mmap-probe-refuses-unreadable-data-mapping.md.
+ */
+class ReadImageCheck: public Read {
+public:
+virtual void SetUp() {
+	if (!feature_present("veriexec_capimage_mmap"))
+		GTEST_SKIP() << "kernel has no MAC_VERIEXEC_CAPIMAGE mmap check";
+	Read::SetUp();
+}
+
+/*
+ * The check asks for attributes again after a short read cleared them.
+ * Answer with the stated size, so that every check sees a file of at least
+ * 32 bytes and reads it (a smaller file is not checked at all).
+ */
+void expect_any_getattr(uint64_t ino, uint64_t size)
+{
+	EXPECT_CALL(*m_mock, process(
+		ResultOf([=](auto in) {
+			return (in.header.opcode == FUSE_GETATTR &&
+				in.header.nodeid == ino);
+		}, Eq(true)),
+		_)
+	).Times(AnyNumber())
+	.WillRepeatedly(Invoke(ReturnImmediate([=](auto i __unused, auto& out) {
+		SET_OUT_HEADER_LEN(out, attr);
+		out.body.attr.attr.ino = ino;
+		out.body.attr.attr.mode = S_IFREG | 0644;
+		out.body.attr.attr.size = size;
+		out.body.attr.attr_valid = UINT64_MAX;
+	})));
+}
+
+/*
+ * A file shorter than its stated size, as in Read.mmap_eof: every FUSE_READ
+ * returns CONTENTS only, so the check's trailer read comes up short.
+ */
+void expect_short_file(uint64_t ino)
+{
+	const char *CONTENTS = "abcdefgh";
+	size_t bufsize = strlen(CONTENTS);
+
+	expect_lookup("some_file.txt", ino, m_maxbcachebuf);
+	expect_open(ino, 0, 1);
+	expect_any_getattr(ino, m_maxbcachebuf);
+	EXPECT_CALL(*m_mock, process(
+		ResultOf([=](auto in) {
+			return (in.header.opcode == FUSE_READ &&
+				in.header.nodeid == ino &&
+				in.body.read.fh == Read::FH);
+		}, Eq(true)),
+		_)
+	).Times(AnyNumber())
+	.WillRepeatedly(Invoke(ReturnImmediate([=](auto in __unused,
+	    auto& out) {
+		out.header.len = sizeof(struct fuse_out_header) + bufsize;
+		memmove(out.body.bytes, CONTENTS, bufsize);
+	})));
+}
+};
+
+/*
+ * Short trailer read, data mapping: mmap(PROT_READ) succeeds, without
+ * PROT_EXEC in the maximum.  One mapping per case: each check starts from
+ * the attributes the lookup gave.
+ */
+TEST_F(ReadImageCheck, mmap_exec_capable_short_read)
+{
+	ssize_t len = getpagesize();
+	uint64_t ino = 42;
+	int fd;
+	void *p;
+
+	expect_short_file(ino);
+
+	fd = open("mountpoint/some_file.txt", O_RDONLY);
+	ASSERT_LE(0, fd) << strerror(errno);
+
+	p = mmap(NULL, len, PROT_READ, MAP_SHARED, fd, 0);
+	ASSERT_NE(MAP_FAILED, p) << strerror(errno);
+	ASSERT_EQ(-1, mprotect(p, len, PROT_READ | PROT_EXEC));
+	ASSERT_EQ(EACCES, errno);
+	ASSERT_EQ(0, munmap(p, len)) << strerror(errno);
+	leak(fd);
+}
+
+/* Short trailer read, executable mapping: EAUTH. */
+TEST_F(ReadImageCheck, mmap_exec_short_read)
+{
+	ssize_t len = getpagesize();
+	uint64_t ino = 42;
+	int fd;
+
+	expect_short_file(ino);
+
+	fd = open("mountpoint/some_file.txt", O_RDONLY);
+	ASSERT_LE(0, fd) << strerror(errno);
+
+	ASSERT_EQ(MAP_FAILED,
+	    mmap(NULL, len, PROT_READ | PROT_EXEC, MAP_SHARED, fd, 0));
+	ASSERT_EQ(EAUTH, errno);
+	leak(fd);
+}
+
+/*
+ * The server fails every FUSE_READ.  mmap(PROT_READ) succeeds without
+ * PROT_EXEC in the maximum; a mapping that asks for PROT_EXEC fails with the
+ * read's EIO.  EIO leaves the attribute cache alone, so both checks read.
+ */
+TEST_F(ReadImageCheck, mmap_exec_capable_read_error)
+{
+	const char FULLPATH[] = "mountpoint/some_file.txt";
+	const char RELPATH[] = "some_file.txt";
+	uint64_t ino = 42;
+	ssize_t len = getpagesize();
+	int fd;
+	void *p;
+
+	/* At least 32 bytes, or the check reads nothing. */
+	expect_lookup(RELPATH, ino, m_maxbcachebuf);
+	expect_open(ino, 0, 1);
+	expect_any_getattr(ino, m_maxbcachebuf);
+	EXPECT_CALL(*m_mock, process(
+		ResultOf([=](auto in) {
+			return (in.header.opcode == FUSE_READ &&
+				in.header.nodeid == ino);
+		}, Eq(true)),
+		_)
+	).Times(AnyNumber())
+	.WillRepeatedly(Invoke(ReturnErrno(EIO)));
+
+	fd = open(FULLPATH, O_RDONLY);
+	ASSERT_LE(0, fd) << strerror(errno);
+
+	p = mmap(NULL, len, PROT_READ, MAP_SHARED, fd, 0);
+	ASSERT_NE(MAP_FAILED, p) << strerror(errno);
+	ASSERT_EQ(-1, mprotect(p, len, PROT_READ | PROT_EXEC));
+	ASSERT_EQ(EACCES, errno);
+	ASSERT_EQ(0, munmap(p, len)) << strerror(errno);
+
+	ASSERT_EQ(MAP_FAILED,
+	    mmap(NULL, len, PROT_READ | PROT_EXEC, MAP_SHARED, fd, 0));
+	ASSERT_EQ(EIO, errno);
+	leak(fd);
+}
+
+/*
  * Just as when FOPEN_DIRECT_IO is used, reads with O_DIRECT should bypass
  * cache and to straight to the daemon
  */
