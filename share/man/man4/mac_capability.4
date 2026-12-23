@@ -23,7 +23,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt MAC_CAPABILITY 4
 .Os
 .Sh NAME
@@ -785,6 +785,22 @@ Writing \-1 sleeps until a fork is stopped, 0 lets it go on or disarms.
 It reads 0 (off), 1 (armed) or 2 (stopped).
 A signal sent to the stopped process waits until it is let go.
 The exit of the process that armed it disarms it.
+.It Va debug.mac_capability.test_rele_state
+Writing 1 arms it: the writing thread stops in its next release of an
+instance that is not the last one, after the reference is dropped and
+before the instance is read again.
+The thread goes on when the free of that instance is about to wait for it,
+when the instance has been freed, when it receives a signal, or when 0 is
+written, which also disarms.
+Writing 1 while a thread is stopped fails with
+.Er EBUSY .
+It reads 0 (off), 1 (armed), 2 (stopped), 3 (the free waited for the stopped
+thread) or 4 (the instance was freed while the thread was stopped).
+.It Va debug.mac_capability.test_rele_wait
+A write sleeps while the release is armed and has not stopped yet.
+It fails with
+.Er ENOENT
+if none is armed or it was disarmed instead.
 .El
 .Pp
 No debug control is a tunable, and none can be written from a jail.

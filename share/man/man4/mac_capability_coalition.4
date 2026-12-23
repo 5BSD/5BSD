@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd June 5, 2026
+.Dd December 22, 2026
 .Dt MAC_CAPABILITY_COALITION 4
 .Os
 .Sh NAME
@@ -494,6 +494,10 @@ Shared memory object.
 Requires
 .Dv CAP_FTRUNCATE
 rights.
+Truncated to zero, as
+.Xr ftruncate 2
+would truncate it through the enlisted descriptor: a member enlisted through
+a descriptor not opened for writing is left as it is.
 .El
 .Pp
 Nested coalitions are limited to a maximum depth of 16

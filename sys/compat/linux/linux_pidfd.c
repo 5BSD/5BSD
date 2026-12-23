@@ -252,9 +252,10 @@ linux_pidfd_proc_exit(void *arg __unused, struct proc *p)
 		}
 	}
 	mtx_unlock(&linux_pidfd_list_mtx);
-	if (found)
+	if (found) {
 		LIN_SDT_PROBE1(pidfd, linux_pidfd_proc_exit, exit, pid);
 		linux_pidfd_queue_exit(p, pid, &start);
+	}
 }
 
 /*
@@ -446,7 +447,6 @@ linux_pidfd_open(struct thread *td, struct linux_pidfd_open_args *args)
 	    (args->flags & LINUX_PIDFD_NONBLOCK) != 0, &fd);
 	if (error == 0)
 		td->td_retval[0] = fd;
-		LIN_SDT_PROBE1(pidfd, linux_pidfd_getfd, getfd, fd);
 	return (error);
 }
 
@@ -524,9 +524,11 @@ linux_pidfd_send_signal(struct thread *td,
 		goto out;
 	}
 	error = p_cansignal(td, p, sig);
-	if (error == 0 && sig != 0)
+	if (error == 0 && sig != 0) {
 		pksignal(p, sig, &ksi);
-		LIN_SDT_PROBE2(pidfd, linux_pidfd_send_signal, send, p->p_pid, sig);
+		LIN_SDT_PROBE2(pidfd, linux_pidfd_send_signal, send, p->p_pid,
+		    sig);
+	}
 	PROC_UNLOCK(p);
 out:
 	fdrop(fp, td);
@@ -587,6 +589,7 @@ linux_pidfd_getfd(struct thread *td, struct linux_pidfd_getfd_args *args)
 		PROC_LOCK(p);
 		if (error == 0) {
 			td->td_retval[0] = fd;
+			LIN_SDT_PROBE1(pidfd, linux_pidfd_getfd, getfd, fd);
 		} else if (error == EOPNOTSUPP) {
 			/* A kqueue/epoll descriptor cannot be passed. */
 			error = EBADF;
