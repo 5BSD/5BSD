@@ -1081,6 +1081,21 @@ if [ "$REROOT" = 1 ]; then
 	fi
 fi
 export VM_REROOT
+# --- knob values (tests/vm-provider-test-kernel-proof.sh runs this block)
+# knob_values: "knob NAME=VALUE" for each ledger knob, in ledger order, from
+# one sysctl(8).  -i skips a name this kernel lacks (written "absent") and
+# goes on past a name whose format it cannot read.  Outside the proof, so the
+# after-suites list of a rerooted boot has it too.
+knob_values() {
+	sysctl -ie $TEST_KNOBS 2>/dev/null | awk -v knobs="$TEST_KNOBS" '
+	    { i = index($0, "="); if (i > 1) v[substr($0, 1, i - 1)] = substr($0, i + 1) }
+	    END {
+		n = split(knobs, k, " ")
+		for (j = 1; j <= n; j++)
+			print "knob " k[j] "=" ((k[j] in v) ? v[k[j]] : "absent")
+	    }'
+}
+# --- end of the knob values
 if [ "$rerooted" = no ]; then
 # --- test-kernel proof (tests/vm-provider-test-kernel-proof.sh runs this block)
 # The booted kernel must be the file the host checked, and the ledger's knobs
@@ -1088,9 +1103,13 @@ if [ "$rerooted" = no ]; then
 bootfile=$(sysctl -n kern.bootfile 2>/dev/null || echo unknown)
 booted_sha256=$(sha256 -q "$bootfile" 2>/dev/null || echo unreadable)
 booted_version=$(sysctl -n kern.version 2>/dev/null | head -n 1)
+known=" $(sysctl -iN $TEST_KNOBS 2>/dev/null | tr '\n' ' ') "
 present= absent=
 for k in $TEST_KNOBS; do
-	if sysctl -N "$k" > /dev/null 2>&1; then present="$present $k"; else absent="$absent $k"; fi
+	case "$known" in
+	*" $k "*) present="$present $k" ;;
+	*) absent="$absent $k" ;;
+	esac
 done
 test_kernel=inconsistent
 if [ "$booted_sha256" = "$KERNEL_SHA256" ] && [ "$booted_version" = "$KERNEL_VERSION" ]; then
@@ -1108,7 +1127,7 @@ fi
 	echo "kernel-version host=$KERNEL_VERSION"
 	echo "kernel-version booted=$booted_version"
 	echo "kern.ident=$(sysctl -n kern.ident 2>/dev/null || echo unknown)"
-	for k in $TEST_KNOBS; do echo "knob $k=$(sysctl -n "$k" 2>/dev/null || echo absent)"; done
+	knob_values
 	echo "plane-off=$PLANE_OFF pid1=$(ps -o comm= -p 1 | tr -d ' ') capability_plane=$(kenv -q capability_plane || echo unset)"
 	echo "kern.mac_capability_isolation.enforce=$(sysctl -n kern.mac_capability_isolation.enforce 2>/dev/null || echo unset)"
 	echo "mac-modules=$(kldstat -v 2>/dev/null | awk '$2 ~ /^mac_/ { print $2 }' | sort -u | tr '\n' ' ')"
@@ -1532,7 +1551,7 @@ echo "ROOT_DF_AFTER: $(df -k / | awk 'NR == 2 { print $2 "K total, " $4 "K free"
 # The ledger's knobs again, after the suites, in tier.txt.
 {
 	echo "after-suites:"
-	for k in $TEST_KNOBS; do echo "knob $k=$(sysctl -n "$k" 2>/dev/null || echo absent)"; done
+	knob_values
 } >> "$R/tier.txt"
 sed -n '/^after-suites:$/,$s/^/TIER_INFO: /p' "$R/tier.txt"
 # The stack tier must have given its stacks test issuers, and freed them.

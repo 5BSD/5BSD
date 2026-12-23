@@ -13,8 +13,11 @@ fail() { echo "FAIL: $*"; exit 1; }
 sed -n '/^# --- kernel tier, host side/,/^# --- end of the kernel tier, host side$/p' \
     "$root/vm-provider.sh" > "$work/host.sh"
 grep -q 'check-test-kernel.sh' "$work/host.sh" || fail 'no host block'
-sed -n '/^# --- test-kernel proof/,/^# --- end of the test-kernel proof$/p' \
+sed -n '/^# --- knob values/,/^# --- end of the knob values$/p' \
     "$root/vm-provider.sh" > "$work/guest.sh"
+grep -q '^knob_values()' "$work/guest.sh" || fail 'no knob-values block'
+sed -n '/^# --- test-kernel proof/,/^# --- end of the test-kernel proof$/p' \
+    "$root/vm-provider.sh" >> "$work/guest.sh"
 grep -q 'TEST_KERNEL_PROOF_PASS' "$work/guest.sh" || fail 'no guest block'
 # The two verdict conditions about the proof, as one test.
 sed -n "/grep -acx 'TEST_KERNEL_PROOF_PASS'/,/TEST_KERNEL_PROOF_FAIL' &&/p" \
@@ -102,7 +105,7 @@ if host > "$work/err" 2>&1; then fail 'an unreadable stage passed'; fi
 # guest tier host-flag booted-sha booted-version knobs: the guest block.
 guest() {
 	sh -c '
-	    R=$1/results; mkdir -p "$R"; rm -f "$R/tier.txt"
+	    R=$1/results; mkdir -p "$R"; rm -f "$R/tier.txt" "$R/knob-calls"
 	    KERNEL_TIER=$2 TEST_KERNEL_HOST=$3 TEST_OPTION=X KERNEL_SHA256=good
 	    KERNEL_VERSION="5BSD good" TEST_KNOBS="debug.a.knob debug.b.knob"
 	    PLANE_OFF=0 booted=$4 booted_v=$5 stub_knobs=$6
@@ -110,8 +113,21 @@ guest() {
 		case "$1 $2" in
 		"-n kern.bootfile") echo /boot/kernel/kernel ;;
 		"-n kern.version") printf "%s\n    builder@host:/obj/GENERIC\n" "$booted_v" ;;
-		"-N "*) case " $stub_knobs " in *" $2 "*) return 0 ;; esac; return 1 ;;
-		"-n debug."*) case " $stub_knobs " in *" $2 "*) echo 1; return 0 ;; esac; return 1 ;;
+		"-iN "*|"-ie "*)
+		    # As sysctl -i: names the kernel lacks are skipped
+		    # silently.  Each knob call is counted.
+		    op=$1
+		    printf "%s\n" "$op" >> "$R/knob-calls"
+		    shift
+		    for name do
+			case " $stub_knobs " in
+			*" $name "*)
+			    if [ "$op" = -iN ]; then echo "$name"; else echo "$name=1"; fi ;;
+			esac
+		    done ;;
+		"-n debug."*)
+		    printf "%s\n" -n >> "$R/knob-calls"
+		    case " $stub_knobs " in *" $2 "*) echo 1; return 0 ;; esac; return 1 ;;
 		*) echo stub ;;
 		esac
 	    }
@@ -143,6 +159,13 @@ t=$work/results/tier.txt
 grep -q '^kernel-sha256 host=good booted=good ' "$t" || fail 'tier.txt hash'
 grep -qx 'kernel-version booted=5BSD good' "$t" || fail 'tier.txt version'
 grep -qx 'mac-modules=mac_test ' "$t" || fail 'tier.txt MAC modules'
+# One knob of two: its value and the other's absence, in ledger order, from one
+# sysctl for the names and one for the values (no per-knob sysctl).
+guest test yes good "$v" 'debug.a.knob' > /dev/null
+[ "$(grep '^knob ' "$t" | tr '\n' ' ')" = 'knob debug.a.knob=1 knob debug.b.knob=absent ' ] ||
+    fail "tier.txt knob values: $(grep '^knob ' "$t" | tr '\n' ' ')"
+[ "$(tr '\n' ' ' < "$work/results/knob-calls")" = '-iN -ie ' ] ||
+    fail "knob sysctl calls: $(tr '\n' ' ' < "$work/results/knob-calls")"
 
 # The stack tier: a test kernel, plane off, test issuers on, not anchored.
 sed -n '/^# --- stack tier/,/^# --- end of the stack tier$/p' \
