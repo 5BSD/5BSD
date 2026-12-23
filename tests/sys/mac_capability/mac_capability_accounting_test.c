@@ -47,8 +47,32 @@
 #ifndef RACCT_NPROC
 #define	RACCT_NPROC	6
 #endif
+#ifndef RACCT_NPTS
+#define	RACCT_NPTS	9
+#endif
+#ifndef RACCT_SWAP
+#define	RACCT_SWAP	10
+#endif
 #ifndef RACCT_NTHR
 #define	RACCT_NTHR	11
+#endif
+#ifndef RACCT_MSGQQUEUED
+#define	RACCT_MSGQQUEUED	12
+#endif
+#ifndef RACCT_MSGQSIZE
+#define	RACCT_MSGQSIZE	13
+#endif
+#ifndef RACCT_NMSGQ
+#define	RACCT_NMSGQ	14
+#endif
+#ifndef RACCT_NSEM
+#define	RACCT_NSEM	15
+#endif
+#ifndef RACCT_NSHM
+#define	RACCT_NSHM	17
+#endif
+#ifndef RACCT_SHMSIZE
+#define	RACCT_SHMSIZE	18
 #endif
 #ifndef RACCT_NSEMOP
 #define	RACCT_NSEMOP	16
@@ -1680,6 +1704,90 @@ ATF_TC_BODY(acct_nthr_not_lowered, tc)
 }
 
 /*
+ * The kernel also takes back, by the amount it charged, what it charged of a
+ * pseudo-terminal, a swap reservation and the System V objects: from the
+ * process when the call that charged it fails at a later step (msgsnd(2) can
+ * sleep in between), and from the user, jail and login class when the object
+ * goes.  So the service raises these, also for amounts it charged itself, but
+ * does not lower them.
+ *
+ * Without the refusal the release and the set to 0 answer OK.  The case
+ * charges the paused child itself and leaves the kernel nothing to take back,
+ * so the child's exit, which sets every one of them to 0, needs no care.  The
+ * child may have some usage already (swap), so the steps are relative to it.
+ */
+static void
+acct_kernel_amount_kept(int fd, int pd, pid_t pid, uint32_t resource,
+    const char *name)
+{
+	int64_t base;
+
+	base = racct_usage(pid, name);
+	ATF_REQUIRE_MSG(base >= 0, "%s: usage %jd", name, (intmax_t)base);
+
+	ATF_REQUIRE_EQ_MSG(acct_amount_status(fd, pd, ACCT_OP_CHARGE, resource,
+	    2), ACCT_STATUS_OK, "%s: charge refused", name);
+	ATF_REQUIRE_EQ_MSG(racct_usage(pid, name), base + 2,
+	    "%s: charge not applied", name);
+
+	ATF_CHECK_EQ_MSG(acct_amount_status(fd, pd, ACCT_OP_RELEASE, resource,
+	    1), ACCT_STATUS_DENIED, "%s: release answered", name);
+	ATF_CHECK_EQ_MSG(racct_usage(pid, name), base + 2,
+	    "%s: release lowered the usage", name);
+	ATF_CHECK_EQ_MSG(acct_amount_status(fd, pd, ACCT_OP_SET, resource, 0),
+	    ACCT_STATUS_DENIED, "%s: set to 0 answered", name);
+	ATF_CHECK_EQ_MSG(racct_usage(pid, name), base + 2,
+	    "%s: set lowered the usage", name);
+
+	ATF_CHECK_EQ_MSG(acct_amount_status(fd, pd, ACCT_OP_SET, resource,
+	    (uint64_t)base + 5), ACCT_STATUS_OK, "%s: raising set refused",
+	    name);
+	ATF_CHECK_EQ_MSG(racct_usage(pid, name), base + 5,
+	    "%s: raising set not applied", name);
+	ATF_CHECK_EQ_MSG(acct_amount_status(fd, pd, ACCT_OP_SET, resource,
+	    (uint64_t)base + 4), ACCT_STATUS_DENIED, "%s: lowering set answered",
+	    name);
+}
+
+ATF_TC(acct_kernel_amounts_not_lowered);
+ATF_TC_HEAD(acct_kernel_amounts_not_lowered, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_RELEASE and ACCT_OP_SET do not lower the resources the "
+	    "kernel takes back by amount (pseudo-terminals, swap, System V)");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_kernel_amounts_not_lowered, tc)
+{
+	static const struct {
+		uint32_t	resource;
+		const char	*name;
+	} kept[] = {
+		{ RACCT_NPTS, "pseudoterminals" },
+		{ RACCT_SWAP, "swapuse" },
+		{ RACCT_MSGQQUEUED, "msgqqueued" },
+		{ RACCT_MSGQSIZE, "msgqsize" },
+		{ RACCT_NMSGQ, "nmsgq" },
+		{ RACCT_NSEM, "nsem" },
+		{ RACCT_NSHM, "nshm" },
+		{ RACCT_SHMSIZE, "shmsize" },
+	};
+	int fd, pd;
+	pid_t pid;
+	u_int i;
+
+	fd = acct_connect();
+	pid = acct_paused_child(fd, &pd);
+	for (i = 0; i < nitems(kept); i++)
+		acct_kernel_amount_kept(fd, pd, pid, kept[i].resource,
+		    kept[i].name);
+	acct_reap_child(pid, pd);
+	close(fd);
+}
+
+/*
  * CPU and wall clock time only grow, so the service raises them but does not
  * lower them.  Without the refusal the set to 0 answers OK.
  *
@@ -2076,6 +2184,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, acct_usage_bound_and_fork);
 	ATF_TP_ADD_TC(tp, acct_nproc_not_lowered);
 	ATF_TP_ADD_TC(tp, acct_nthr_not_lowered);
+	ATF_TP_ADD_TC(tp, acct_kernel_amounts_not_lowered);
 	ATF_TP_ADD_TC(tp, acct_cputime_not_lowered);
 	ATF_TP_ADD_TC(tp, acct_wallclock_not_lowered);
 	ATF_TP_ADD_TC(tp, acct_vmem_overflow_refuses_nobody);

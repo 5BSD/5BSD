@@ -74,16 +74,47 @@ acct_usage(struct proc *p, int resource)
 }
 
 /*
- * Whether the kernel itself takes back one unit of the resource for the
- * process and for each of its threads, with racct_sub(), when they exit.
- * racct_sub() requires that the usage still has it, so the usage must not be
- * lowered here.
+ * Whether the kernel itself takes back, by amount, usage of the resource that
+ * it charged, whatever the usage is by then:
+ *
+ * - with racct_sub() on the process: RACCT_NPROC and RACCT_NTHR when a
+ *   process or a thread exits (kern_exit.c, kern_thr.c), and RACCT_NPTS,
+ *   RACCT_SWAP, RACCT_MSGQQUEUED, RACCT_MSGQSIZE, RACCT_NSHM and
+ *   RACCT_SHMSIZE when a later step of the call that charged them fails after
+ *   the process lock was dropped (tty_pts.c, swap_pager.c, msgsnd(2) in
+ *   sysv_msg.c, which may sleep in between, shmget(2) in sysv_shm.c);
+ * - with racct_sub_cred() on the user, jail and login class of the credential
+ *   that was charged, when the object goes: RACCT_NPTS, RACCT_SWAP,
+ *   RACCT_MSGQQUEUED, RACCT_MSGQSIZE, RACCT_NMSGQ, RACCT_NSEM, RACCT_NSHM and
+ *   RACCT_SHMSIZE (tty_pts.c, swap_pager.c, sysv_msg.c, sysv_sem.c,
+ *   sysv_shm.c).
+ *
+ * So the usage must not be lowered here.  A release from the process before
+ * the kernel's racct_sub() leaves it less than it subtracts: an INVARIANTS
+ * kernel panics, another kernel sets the process counter to zero and lowers
+ * the counters of the user, jail and login class twice.  A release of what a
+ * credential is charged for lowers those counters twice when the object goes.
+ * Both give room under their limits that nothing uses up.
  */
 static bool
 acct_kernel_released(int resource)
 {
 
-	return (resource == RACCT_NPROC || resource == RACCT_NTHR);
+	switch (resource) {
+	case RACCT_NPROC:
+	case RACCT_NTHR:
+	case RACCT_NPTS:
+	case RACCT_SWAP:
+	case RACCT_MSGQQUEUED:
+	case RACCT_MSGQSIZE:
+	case RACCT_NMSGQ:
+	case RACCT_NSEM:
+	case RACCT_NSHM:
+	case RACCT_SHMSIZE:
+		return (true);
+	default:
+		return (false);
+	}
 }
 
 /*
