@@ -1571,6 +1571,13 @@ curthread_pflags2_restore(int save)
  * without INVARIANTS stays correct if a nested one ever appears: the inner
  * operation's scope ends where it ends and the outer one's continues.
  */
+/*
+ * RED KERNEL ONLY (red/capprotect-cp1): debug.cp1_red selects one broken
+ * form of CP1 at boot (kern_thread.c).  5 keeps the operation's state after
+ * it ends (C2's scope removed).
+ */
+extern int cp1_red;
+
 struct descop_save {
 	struct ucred	*ds_cred;
 	uint64_t	 ds_privs;
@@ -1584,7 +1591,7 @@ curthread_descop_enter(struct descop_save *ds, struct ucred *cred,
 	struct thread *td;
 
 	td = curthread;
-	KASSERT((td->td_pflags2 & TDP2_DESCOP) == 0,
+	KASSERT(cp1_red == 5 || (td->td_pflags2 & TDP2_DESCOP) == 0,
 	    ("%s: thread %p is already inside a descriptor operation",
 	    __func__, td));
 	ds->ds_cred = td->td_descop_cred;
@@ -1600,6 +1607,8 @@ curthread_descop_exit(const struct descop_save *ds)
 	struct thread *td;
 
 	td = curthread;
+	if (cp1_red == 5)
+		return;
 	td->td_descop_cred = ds->ds_cred;
 	td->td_descop_privs = ds->ds_privs;
 	curthread_pflags2_restore(ds->ds_pflags2);

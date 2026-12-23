@@ -1398,13 +1398,18 @@ static bool
 cp_descop_exempt(struct thread *td, struct ucred *cred, int priv)
 {
 
-	if ((td->td_pflags2 & TDP2_DESCOP) == 0 || cred != td->td_descop_cred)
+	if ((td->td_pflags2 & TDP2_DESCOP) == 0 ||
+	    (cp1_red != 6 && cred != td->td_descop_cred))
 		return (false);
 	KASSERT((td->td_descop_privs & ~CP_DESCMINT_MASK) == 0,
 	    ("%s: td_descop_privs %#jx outside the bound", __func__,
 	    (uintmax_t)td->td_descop_privs));
 	if ((cred->cr_flags & CRED_FLAG_DESCMINT) == 0)
 		return (false);
+	if (cp1_red == 3)
+		return (true);
+	if (cp1_red == 4)
+		return (capprotect_descmint_bit(priv) != 0);
 	return ((td->td_descop_privs & capprotect_descmint_bit(priv)) != 0);
 }
 
@@ -1421,13 +1426,17 @@ cp_mac_priv_check(struct ucred *cred, int priv)
 	}
 	if ((td->td_pflags2 & TDP2_FOREIGNCHK) != 0)
 		return (0);
-	if ((td->td_pflags2 & TDP2_DESCOP) != 0 &&
+	if (cp1_red == 1) {
+		if (cred != td->td_proc->p_ucred)
+			return (0);
+	} else if ((td->td_pflags2 & TDP2_DESCOP) != 0 &&
 	    cp_descop_exempt(td, cred, priv)) {
 		SDT_PROBE3(mac_capability_capprotect, , , allow, "priv-descop",
 		    (uint64_t)td->td_proc->p_pid, (uint64_t)priv);
 		return (0);
 	}
-	if ((td->td_realucred->cr_flags & CRED_FLAG_NOPRIVS) != 0) {
+	if (cp1_red != 9 &&
+	    (td->td_realucred->cr_flags & CRED_FLAG_NOPRIVS) != 0) {
 		SDT_PROBE3(mac_capability_capprotect, , , deny, "priv-cred",
 		    (uint64_t)td->td_proc->p_pid, (uint64_t)0);
 		return (EPERM);
@@ -1466,7 +1475,8 @@ capprotect_noprivs(struct thread *td)
 {
 	uint32_t flags;
 
-	if ((td->td_realucred->cr_flags & CRED_FLAG_NOPRIVS) != 0)
+	if (cp1_red != 8 &&
+	    (td->td_realucred->cr_flags & CRED_FLAG_NOPRIVS) != 0)
 		return (true);
 	if (cp_no_shields())
 		return (false);

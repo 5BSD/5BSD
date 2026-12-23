@@ -119,7 +119,7 @@ static void
 vnetdesc_mark_mint(struct thread *td, struct ucred *cred)
 {
 
-	if (!capprotect_noprivs(td))
+	if (cp1_red == 10 || !capprotect_noprivs(td))
 		cred->cr_flags |= CRED_FLAG_DESCMINT;
 }
 

@@ -1060,7 +1060,7 @@ static uint32_t
 ifdesc_mark_mint(struct thread *td, struct ucred *cred, uint64_t rights)
 {
 
-	if ((rights & IFNR_DRIVER) != 0)
+	if (cp1_red != 7 && (rights & IFNR_DRIVER) != 0)
 		return (IFDF_DRIVERMINT);
 	if (capprotect_noprivs(td))
 		return (0);
@@ -1158,6 +1158,8 @@ sys_ifnet_open(struct thread *td, struct ifnet_open_args *uap)
 
 	/* The mint's own copy, marked once its checks pass (2.2). */
 	cred = crdup(td->td_ucred);
+	if (cp1_red == 2)
+		cred->cr_flags |= CRED_FLAG_DESCMINT;
 	SDT_PROBE2(ifdesc, , mint, check, cred, td->td_ucred);
 	error = ifdesc_mint_check(cred, uap->rights);
 	if (error != 0) {

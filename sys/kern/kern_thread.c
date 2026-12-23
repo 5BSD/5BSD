@@ -160,6 +160,19 @@ static bitstr_t *tid_bitmap;
 
 static MALLOC_DEFINE(M_TIDHASH, "tidhash", "thread hash");
 
+/*
+ * RED KERNEL ONLY (red/capprotect-cp1): which broken form of CP1 this
+ * kernel runs, set at boot (loader tunable debug.cp1_red); 0 is the fix.
+ * 1 cred != p_ucred exemption, 2 mark before the mint checks, 3 C1 removed,
+ * 4 C1 as the fixed list, 5 C2 scope removed, 6 C2 cred conjunct removed,
+ * 7 rule 6 dropped, 8 capprotect_noprivs() without the credential flag,
+ * 9 refusal without the real-credential condition, 10 vnetdesc_mark_mint()
+ * marks whoever mints.
+ */
+int cp1_red;
+SYSCTL_INT(_debug, OID_AUTO, cp1_red, CTLFLAG_RDTUN, &cp1_red, 0,
+    "RED KERNEL: broken form of CP1 (0 none)");
+
 static int maxthread;
 SYSCTL_INT(_kern, OID_AUTO, maxthread, CTLFLAG_RDTUN,
     &maxthread, 0, "Maximum number of threads");
