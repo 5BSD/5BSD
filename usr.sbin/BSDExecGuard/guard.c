@@ -32,6 +32,9 @@
  * A decision holds the configuration (a read lock, so SIGHUP's reload
  * waits for it) and takes the registrations' lock only to find and
  * reference its Broker; the jail lookup and the ioctls run without it.
+ * The program's declaration is read from the compiled store (store.c) with
+ * the worker's own view, ended before the decision goes on; a reload
+ * compiles the new configuration into it under the write lock.
  *
  * Registration (normative rules of 4.11): the token is checked with
  * TOKEN_INFO before it is kept; it must have been minted by the very
@@ -108,6 +111,21 @@ struct eg_guard {
 	uint64_t		 next_regid;
 	int			 nworkers;
 	pthread_t		*workers;
+	/*
+	 * The compiled policy (store.c), or NULL: the parsed form decides.
+	 * Recompiled under cfg_lock held for writing, so a decision (read
+	 * lock) never sees programs of one configuration with the assign
+	 * rules of another.  Each worker has its own view.
+	 */
+	struct eg_store		*store;
+	struct eg_store_view	**views;
+	int			 nviews;
+};
+
+/* What a worker hands eg_decide: the guard and its own store view. */
+struct eg_worker_arg {
+	struct eg_guard		*g;
+	struct eg_store_view	*view;
 };
 
 /*
@@ -617,15 +635,51 @@ eg_reply(struct eg_guard *g, uint64_t id, const struct dq_exec_answer *ans)
 		    (uintmax_t)id, eg_strerror(errno, ebuf, sizeof(ebuf)));
 }
 
+/*
+ * The declaration for the exec's program: from the store when the guard
+ * has one, else (or when the store fails: logged, the parsed form is the
+ * same configuration) from the parsed form.  *declp is filled; false when
+ * nothing declares the program.
+ */
+static bool
+eg_program_lookup(struct eg_guard *g, struct eg_store_view *view,
+    const struct eg_ident *file, const char *path, struct eg_store_prog *declp)
+{
+	static struct eg_ratelimit rl_store = EG_RATELIMIT_INIT;
+	const struct eg_program *prog;
+	char ebuf[64];
+	int error;
+
+	if (g->store != NULL && view != NULL) {
+		error = eg_store_program(view, file, path, declp);
+		if (error == 0)
+			return (true);
+		if (error == ENOENT)
+			return (false);
+		eg_log_limited(&rl_store, LOG_ERR, "store lookup: %s: deciding "
+		    "from the parsed configuration", eg_strerror(error, ebuf,
+		    sizeof(ebuf)));
+	}
+	prog = eg_config_program(g->cfg, file, path);
+	if (prog == NULL)
+		return (false);
+	declp->policy = prog->policy;
+	declp->index = (uint64_t)(prog - g->cfg->programs);
+	memcpy(declp->label, prog->label, sizeof(declp->label));
+	return (true);
+}
+
 /* The configuration read-locked. */
 static void
-eg_decide_locked(struct eg_guard *g, const struct dq_event *ev)
+eg_decide_locked(struct eg_guard *g, struct eg_store_view *view,
+    const struct dq_event *ev)
 {
 	static struct eg_ratelimit rl_bad = EG_RATELIMIT_INIT;
 	static struct eg_ratelimit rl_deny = EG_RATELIMIT_INIT;
 	const struct eg_config *cfg = g->cfg;
 	const struct dq_exec_event *de;
-	const struct eg_program *prog;
+	struct eg_store_prog decl;
+	const struct eg_store_prog *prog;
 	const struct eg_assign *a;
 	struct dq_exec_strings st;
 	struct dq_exec_answer ans;
@@ -659,7 +713,7 @@ eg_decide_locked(struct eg_guard *g, const struct dq_event *ev)
 		return;
 	}
 	eg_program_file(de, &st, &file, &path);
-	prog = eg_config_program(cfg, &file, path);
+	prog = eg_program_lookup(g, view, &file, path, &decl) ? &decl : NULL;
 	required = prog != NULL && prog->policy == EG_POLICY_REQUIRED;
 	label = NULL;
 	if (prog != NULL && prog->policy == EG_POLICY_NEVER) {
@@ -706,11 +760,12 @@ eg_decide_locked(struct eg_guard *g, const struct dq_event *ev)
 }
 
 static void
-eg_decide(struct eg_guard *g, const struct dq_event *ev)
+eg_decide(struct eg_guard *g, struct eg_store_view *view,
+    const struct dq_event *ev)
 {
 
 	pthread_rwlock_rdlock(&g->cfg_lock);
-	eg_decide_locked(g, ev);
+	eg_decide_locked(g, view, ev);
 	pthread_rwlock_unlock(&g->cfg_lock);
 }
 
@@ -738,7 +793,9 @@ eg_bufsize(void)
 static void *
 eg_worker(void *arg)
 {
-	struct eg_guard *g = arg;
+	struct eg_worker_arg *wa = arg;
+	struct eg_guard *g = wa->g;
+	struct eg_store_view *view = wa->view;
 	const struct dq_event *ev;
 	struct pollfd pfd[2];
 	size_t bufsize;
@@ -782,9 +839,10 @@ eg_worker(void *arg)
 		for (ev = dq_event_first(buf, (size_t)got); ev != NULL;
 		    ev = dq_event_next(buf, (size_t)got, ev))
 			if (ev->de_op == DQ_OP_EXEC_DECIDE)
-				eg_decide(g, ev);
+				eg_decide(g, view, ev);
 	}
 	free(buf);
+	free(wa);
 	return (NULL);
 }
 
@@ -792,12 +850,47 @@ eg_worker(void *arg)
  * Bind prepared, start the workers, arm.  The configuration is the
  * guard's from here on.
  */
+static void
+eg_views_free(struct eg_guard *g)
+{
+	int i;
+
+	for (i = 0; i < g->nviews; i++)
+		eg_store_view_free(g->views[i]);
+	free(g->views);
+	g->views = NULL;
+	g->nviews = 0;
+}
+
+int
+eg_guard_workers(const struct eg_config *cfg, int *np)
+{
+	size_t len;
+	u_int hold_max;
+
+	len = sizeof(hold_max);
+	if (sysctlbyname("security.execguard.hold_max", &hold_max, &len, NULL,
+	    0) != 0)
+		return (errno);
+	/* More workers than execs that can be held would only wait. */
+	*np = cfg->workers != 0 && (u_int)cfg->workers < hold_max ?
+	    cfg->workers : (int)hold_max;
+	return (0);
+}
+
 int
 eg_guard_start(struct eg_config *cfg, struct eg_guard **gp)
 {
+
+	return (eg_guard_start_store(cfg, NULL, gp));
+}
+
+int
+eg_guard_start_store(struct eg_config *cfg, struct eg_store *st,
+    struct eg_guard **gp)
+{
+	struct eg_worker_arg *wa;
 	struct eg_guard *g;
-	size_t len;
-	u_int hold_max;
 	int error, flags, i;
 
 	*gp = NULL;
@@ -808,22 +901,37 @@ eg_guard_start(struct eg_config *cfg, struct eg_guard **gp)
 	TAILQ_INIT(&g->regs);
 	LIST_INIT(&g->sessions);
 	arc4random_buf(&g->epoch, sizeof(g->epoch));
-	len = sizeof(hold_max);
-	if (sysctlbyname("security.execguard.hold_max", &hold_max, &len, NULL,
-	    0) != 0) {
-		error = errno;
+	error = eg_guard_workers(cfg, &g->nworkers);
+	if (error != 0) {
 		free(g);
 		return (error);
 	}
-	/* More workers than execs that can be held would only wait. */
-	g->nworkers = cfg->workers != 0 && (u_int)cfg->workers < hold_max ?
-	    cfg->workers : (int)hold_max;
-	if (cfg->workers != 0 && (u_int)cfg->workers > hold_max)
-		syslog(LOG_NOTICE, "execguard_workers %d: %u used "
-		    "(security.execguard.hold_max)", cfg->workers, hold_max);
+	if (cfg->workers != 0 && cfg->workers > g->nworkers)
+		syslog(LOG_NOTICE, "execguard_workers %d: %d used "
+		    "(security.execguard.hold_max)", cfg->workers,
+		    g->nworkers);
+	/* One view per worker, made before any worker runs. */
+	g->store = st;
+	if (st != NULL) {
+		g->views = calloc((size_t)g->nworkers, sizeof(*g->views));
+		if (g->views == NULL) {
+			free(g);
+			return (ENOMEM);
+		}
+		for (i = 0; i < g->nworkers; i++) {
+			error = eg_store_view_alloc(st, &g->views[i]);
+			if (error != 0) {
+				eg_views_free(g);
+				free(g);
+				return (error);
+			}
+			g->nviews = i + 1;
+		}
+	}
 	g->q = dq_open();
 	if (g->q == -1) {
 		error = errno;
+		eg_views_free(g);
 		free(g);
 		return (error);
 	}
@@ -849,7 +957,17 @@ eg_guard_start(struct eg_config *cfg, struct eg_guard **gp)
 		goto fail_locks;
 	}
 	for (i = 0; i < g->nworkers; i++) {
-		error = pthread_create(&g->workers[i], NULL, eg_worker, g);
+		wa = malloc(sizeof(*wa));
+		if (wa == NULL)
+			error = ENOMEM;
+		else {
+			wa->g = g;
+			wa->view = g->views != NULL ? g->views[i] : NULL;
+			error = pthread_create(&g->workers[i], NULL, eg_worker,
+			    wa);
+			if (error != 0)
+				free(wa);
+		}
 		if (error != 0) {
 			g->nworkers = i;
 			g->cfg = NULL;
@@ -880,6 +998,7 @@ fail:
 	}
 	free(g->workers);
 	(void)close(g->q);
+	eg_views_free(g);
 	free(g);
 	return (error);
 }
@@ -896,8 +1015,30 @@ eg_guard_reload(struct eg_guard *g, struct eg_config *cfg)
 	struct eg_config *old;
 	struct eg_session *s;
 	struct eg_reg *r, *rtmp;
+	uint8_t manifest[EG_STORE_MANIFEST_LEN];
+	char ebuf[64];
+	int error, what;
 
+	if (g->store != NULL)
+		eg_store_manifest(cfg, NULL, manifest);
 	pthread_rwlock_wrlock(&g->cfg_lock);
+	/*
+	 * Compiled under the write lock: no decision sees the new programs
+	 * with the old assign rules.  A store that cannot take the new
+	 * configuration is dropped; the parsed form decides from then on.
+	 */
+	if (g->store != NULL) {
+		error = eg_store_sync_config(g->store, cfg, manifest, &what);
+		if (error != 0) {
+			syslog(LOG_ERR, "reload: store: %s: deciding from the "
+			    "parsed configuration", eg_strerror(error, ebuf,
+			    sizeof(ebuf)));
+			g->store = NULL;
+		} else if ((what & EG_STORE_COMPILED) != 0)
+			syslog(LOG_INFO, "reload: policy compiled into the "
+			    "store%s", (what & EG_STORE_BE_CHANGED) != 0 ?
+			    " (boot environment changed)" : "");
+	}
 	old = g->cfg;
 	g->cfg = cfg;
 	pthread_mutex_lock(&g->mtx);
@@ -962,5 +1103,7 @@ eg_guard_stop(struct eg_guard *g)
 	pthread_mutex_destroy(&g->mtx);
 	eg_config_free(g->cfg);
 	free(g->workers);
+	/* The store is the caller's (eg_guard_start_store). */
+	eg_views_free(g);
 	free(g);
 }

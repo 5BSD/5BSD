@@ -91,13 +91,57 @@ const struct eg_broker_conf *eg_config_broker(const struct eg_config *cfg,
 bool	eg_code_runner(const struct eg_config *cfg, const char *path);
 bool	eg_path_under(const char *prefix, const char *path);
 
+/* store.c: the compiled policy (mapped-state-library.md 10, G1). */
+#define	EG_STORE_MANIFEST_LEN	64	/* SHA-256 of the inputs, then of the BE */
+#define	EG_STORE_NOWAIT		0x0001	/* EWOULDBLOCK: another guard has it */
+#define	EG_STORE_KEPT		0	/* eg_store_sync_config: unchanged */
+#define	EG_STORE_COMPILED	0x0001	/* ... compiled, policy_gen + 1 */
+#define	EG_STORE_BE_CHANGED	0x0002	/* ... and the boot environment changed */
+struct eg_store;
+struct eg_store_view;
+struct mapstate_txn;
+struct eg_store_prog {
+	enum eg_broker_policy	policy;
+	uint64_t		index;		/* in cfg->programs at compile */
+	char			label[EG_LABEL_MAX];
+};
+int	eg_store_open(int dirfd, uint32_t readers, uint32_t flags,
+	    struct eg_store **stp);
+int	eg_store_open_anon(uint32_t readers, struct eg_store **stp);
+int	eg_store_close(struct eg_store *st);
+bool	eg_store_anon(const struct eg_store *st);
+bool	eg_store_rebuilt(const struct eg_store *st);
+/* be NULL: this boot environment (vfs.root.mountfrom). */
+void	eg_store_manifest(const struct eg_config *cfg, const char *be,
+	    uint8_t out[EG_STORE_MANIFEST_LEN]);
+int	eg_config_compile(const struct eg_config *cfg, struct eg_store *st,
+	    struct mapstate_txn *tx,
+	    const uint8_t manifest[EG_STORE_MANIFEST_LEN]);
+int	eg_store_sync_config(struct eg_store *st, const struct eg_config *cfg,
+	    const uint8_t manifest[EG_STORE_MANIFEST_LEN], int *whatp);
+int	eg_store_generations(struct eg_store *st, uint64_t *policy_gen,
+	    uint64_t *probe_gen);
+int	eg_store_view_alloc(struct eg_store *st, struct eg_store_view **vp);
+void	eg_store_view_free(struct eg_store_view *sv);
+int	eg_store_program(struct eg_store_view *sv, const struct eg_ident *file,
+	    const char *path, struct eg_store_prog *out);
+
 /* guard.c */
 struct eg_guard;
+/* The workers a guard with cfg runs (execguard_workers, hold_max). */
+int	eg_guard_workers(const struct eg_config *cfg, int *np);
 /*
  * The guard takes cfg (on success: on an error the caller keeps it), and
  * eg_guard_stop() frees the one in use.
  */
 int	eg_guard_start(struct eg_config *cfg, struct eg_guard **gp);
+/*
+ * As eg_guard_start, deciding programs from st (compiled from cfg by the
+ * caller; the guard keeps it compiled across reloads but does not own it:
+ * close it after eg_guard_stop()).  st NULL: the parsed form only.
+ */
+int	eg_guard_start_store(struct eg_config *cfg, struct eg_store *st,
+	    struct eg_guard **gp);
 /* A session's fd is consumed; a label not under brokers is EPERM. */
 int	eg_guard_serve_session(struct eg_guard *g, int session_fd,
 	    const char *label);

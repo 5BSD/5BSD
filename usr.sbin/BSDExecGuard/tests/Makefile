@@ -10,17 +10,26 @@ PACKAGE=	dq-tests
 TESTSDIR=	${TESTSBASE}/usr.sbin/BSDExecGuard
 
 ATF_TESTS_C+=	guard_test
-SRCS.guard_test=	guard_test.c guard.c policy.c
+SRCS.guard_test=	guard_test.c guard.c policy.c store.c
 CFLAGS.guard_test+=	-DBSDEXECGUARD_TESTING
-LIBADD.guard_test+=	execguard dq service channel ucl fidl_bsd jail pthread
+LIBADD.guard_test+=	execguard dq service channel ucl fidl_bsd jail pthread \
+			mapstate md
 # Every exec in the guest is posted to the case's guard while it runs.
 TEST_METADATA.guard_test+=	is_exclusive="true"
+
+# The compiled policy (store.c, mapped-state-library.md 10, slice G1):
+# needs no dq(4) queue, so it runs on every tier.
+ATF_TESTS_C+=	guard_store_test
+SRCS.guard_store_test=	guard_store_test.c policy.c store.c
+CFLAGS.guard_store_test+=	-DBSDEXECGUARD_TESTING
+LIBADD.guard_store_test+=	ucl mapstate md
 
 CFLAGS+=	-I${SRCTOP}/usr.sbin/BSDExecGuard
 CFLAGS+=	-I${SRCTOP}/lib/libexecguard -I${FIDLGEN.execguard}
 CFLAGS+=	-I${SRCTOP}/lib/libdq -I${SRCTOP}/sys
 CFLAGS+=	-I${SRCTOP}/lib/libservice -I${SRCTOP}/lib/libchannel
 CFLAGS+=	-I${SRCTOP}/contrib/libucl/include
+CFLAGS+=	-I${SRCTOP}/lib/libmapstate
 .include "${SRCTOP}/lib/libfidl/runtime-includes.mk"
 
 .PATH:		${SRCTOP}/usr.sbin/BSDExecGuard

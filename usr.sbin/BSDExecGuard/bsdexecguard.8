@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
-.Dd November 26, 2026
+.Dd December 23, 2026
 .Dt BSDEXECGUARD 8
 .Os
 .Sh NAME
@@ -88,6 +88,35 @@ Nothing is muted.
 Refusals and denials are logged with
 .Xr syslog 3 ,
 each kind at most once a second, with the count of those held back.
+.Ss The store
+The program declarations are compiled into a
+.Xr mapstate 3
+store, schema
+.Dq execguard ,
+which the workers read with one view each.
+The store is opened from the unit's cache claim
+.Dq execguard
+of system.Filesystem
+.Pq Xr service_storage_open_cache 3 ;
+with no claim
+.Pq no pool, or any failure, logged
+it is kept in memory only.
+It is compiled again when the declarations or the boot environment
+.Pq the root mount's source
+changed since the last compile, when the store was rebuilt, and at every
+reload that changes them; a compile is synced before the guard answers.
+A clean restart with the same inputs compiles nothing.
+A guard whose store fails decides from its parsed configuration, as
+before.
+.Ic SIGTERM
+stops the guard and closes the store in order, so the next start is a
+clean one.
+.Pp
+The store is a cache: it holds nothing that cannot be compiled again.
+It is reachable only through the claim's descriptor
+.Pq no path names it ,
+but it is not protected against host root until slice K1 of the
+mapped-state design seals the claim.
 .Sh FILES
 .Bl -tag -width "/usr/local/share/execguard/policy.d" -compact
 .It Pa /etc/execguard.ucl
@@ -109,6 +138,7 @@ An accept that fails for want of resources while sessions are open waits
 for one to end.
 .Sh SEE ALSO
 .Xr libexecguard 3 ,
+.Xr mapstate 3 ,
 .Xr dq 4 ,
 .Xr execguard.ucl 5 ,
 .Xr switchboard 8

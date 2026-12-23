@@ -8,14 +8,16 @@
 PACKAGE=	dq
 PROG=		bsdexecguard
 MAN=		bsdexecguard.8 execguard.ucl.5
-SRCS=		bsdexecguard.c guard.c policy.c
+SRCS=		bsdexecguard.c guard.c policy.c store.c
 
 CFLAGS+=	-I${SRCTOP}/lib/libexecguard -I${FIDLGEN.execguard}
 CFLAGS+=	-I${SRCTOP}/lib/libdq -I${SRCTOP}/sys
 CFLAGS+=	-I${SRCTOP}/lib/libservice -I${SRCTOP}/lib/libchannel
 CFLAGS+=	-I${SRCTOP}/contrib/libucl/include
+CFLAGS+=	-I${SRCTOP}/lib/libmapstate -I${SRCTOP}/lib/libfilesystemcmp
 .include "${SRCTOP}/lib/libfidl/runtime-includes.mk"
-LIBADD=		execguard dq service channel ucl fidl_bsd jail pthread
+LIBADD=		execguard dq service channel ucl fidl_bsd jail pthread \
+		mapstate filesystemcmp md
 WARNS?=		6
 
 HAS_TESTS=
