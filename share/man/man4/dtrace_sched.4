@@ -22,7 +22,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd November 29, 2026
+.Dd December 23, 2026
 .Dt DTRACE_SCHED 4
 .Os
 .Sh NAME
@@ -45,7 +45,10 @@
 .Sh DESCRIPTION
 The DTrace
 .Nm sched
-provider allows tracing of CPU scheduling events in the ULE scheduler.
+provider allows tracing of CPU scheduling events in the ULE scheduler and in
+its copy, the ROLE instance
+.Pq Xr sched_role 4 ,
+which fires the probes at the same points.
 .Pp
 The
 .Fn sched:::change-pri

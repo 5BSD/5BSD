@@ -57,3 +57,7 @@ SDT_5BSD_OMIT|reserved|-|-|@(#)5BSD SDT_5BSD_OMIT measurement kernel: not for pu
 # interruptible, so a test that dies ends the hold (abac_vnode.c).
 ABAC_TEST_HOOKS|live|GENERIC-TEST|abac_testhook_|@(#)5BSD ABAC_TEST_HOOKS test kernel: not for publication|debug.abac.load_hold_pid,debug.abac.load_hold_point,debug.abac.load_hold_wait,debug.abac.load_hold_release
 NETLINK_TEST_HOOKS|live|GENERIC-TEST|nltest_hook_|@(#)5BSD NETLINK_TEST_HOOKS test kernel: not for publication|debug.netlink.test_rpcnl_next,debug.netlink.test_rpcnl_register,debug.netlink.test_rpcnl_bcast
+# SCHED_ROLE is a test-kernel option until the owner promotes the ROLE
+# instance (sched-instance-scope.md, decision D9); its knobs are ULE's under
+# the instance's own node.
+SCHED_ROLE|live|GENERIC-TEST|sched_role_|@(#)5BSD SCHED_ROLE test kernel: not for publication|kern.sched.role.quantum,kern.sched.role.slice,kern.sched.role.interact,kern.sched.role.preempt_thresh,kern.sched.role.static_boost,kern.sched.role.idlespins,kern.sched.role.idlespinthresh,kern.sched.role.affinity,kern.sched.role.balance,kern.sched.role.balance_interval,kern.sched.role.steal_idle,kern.sched.role.steal_thresh,kern.sched.role.trysteal_limit,kern.sched.role.always_steal

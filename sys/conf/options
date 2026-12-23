@@ -73,6 +73,12 @@ TSLOGSIZE	opt_global.h
 
 # Scheduler options
 SCHED_ULE	opt_sched.h
+# SCHED_ROLE adds the ROLE scheduler instance, sched_role(4), a copy of ULE in
+# scheduler slice S1, selected with kern.sched.name="ROLE".  Until the owner
+# promotes it, it makes a test kernel that is never published (a row of the
+# test-kernel option ledger, sys/conf/test-options), and it is deliberately
+# not in NOTES: LINT must not build it.
+SCHED_ROLE	opt_sched.h
 SCHED_STATS	opt_sched.h
 PREEMPTION	opt_sched.h
 FULL_PREEMPTION	opt_sched.h

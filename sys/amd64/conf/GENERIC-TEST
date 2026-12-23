@@ -19,7 +19,9 @@
 # knob: a traced process may always be shielded (mac_capability_capprotect(4));
 # its exec park (debug.capprotect.exec_park) is off until a test arms it.
 # GEOM_VCACHE_TEST has no knob either: it adds the VCACHE class, which does
-# nothing until a test creates a geom of it.
+# nothing until a test creates a geom of it.  SCHED_ROLE adds the ROLE
+# scheduler instance (sched_role(4)); ULE stays the one that boots until the
+# loader sets kern.sched.name="ROLE".
 #
 
 include GENERIC
@@ -38,6 +40,7 @@ options 	FFS_TEST_HOOKS		# ffs(4) resume hold: never published
 options 	CHAN_TEST_HOOKS		# channel(4) revoke, receive refusal: never published
 options 	CAPPROTECT_TEST_ALLOW_TRACED	# shield a traced process: never published
 options 	CAPABILITY_BROKER_TEST_PERMISSIVE	# exec guard switch: never published
+options 	SCHED_ROLE		# ROLE scheduler (copy of ULE, slice S1): never published
 options 	GEOM_VCACHE_TEST	# g_vcache power-cut cache: never published
 options 	VFS_TEST_HOOKS		# dounmount() hold and failure: never published
 options 	IFDESC_TEST_HOOKS	# ifnet(2), vnet_create(2) parks: never published
