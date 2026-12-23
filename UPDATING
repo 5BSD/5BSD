@@ -37,6 +37,10 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	and "write" separately do not together admit it.  Name both "read"
 	and "write" in one rule.  See mac_abac(4), "Compound operations".
 
+	mac_abacd(8) and mac_abac_ctl(8) refuse a UCL rule without an
+	"operations" key; it used to be read as every operation.  Write
+	operations = ["all"]; where that was meant.  See mac_abac.conf(5).
+
 	mac_abacd(8) and mac_abac_ctl(8) no longer lower-case the label keys of
 	a UCL policy.  A rule written with subject = { Type = "x"; } used to
 	match files labeled type=x; it now names the key "Type" and matches
