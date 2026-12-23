@@ -31,6 +31,8 @@ BINDIR=		${TESTSDIR}
 ATF_TESTS_C+=	ns0_pins_test
 # NS1: network-only prisons and the vnet descriptor (vnet_create(2)).
 ATF_TESTS_C+=	ns1_vnet_desc_test
+# What a socket made into a stack carries: NS1-9, NS1-11 and NS1-14.
+ATF_TESTS_C+=	ns1_rehome_test
 # NS1 pins that read kernel state with a guest dtrace(1); ns1_helper runs
 # one operation per trace.
 ATF_TESTS_SH+=	ns1_probes_test
@@ -51,5 +53,6 @@ MAN.ns1_helper=
 LIBADD.ns0_pins_test+=	jail
 LIBADD.linux_eth_unit_test+=	jail
 LIBADD.ns1_vnet_desc_test+=	jail
+LIBADD.ns1_rehome_test+=	jail
 
 .include <bsd.test.mk>
