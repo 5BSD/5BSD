@@ -431,7 +431,12 @@ struct dq_object {
 	u_int			 o_refs;
 	uint64_t		 o_id;
 	u_int			 o_kind;
-	enum dq_object_state	 o_state;
+	u_int			 o_state;	/* enum dq_object_state; o_mtx.
+						   LIVE to REVOKED once, by a
+						   release store: the usable
+						   test (dq_object_usable)
+						   loads it with acquire and
+						   no lock */
 	u_int			 o_inflight;	/* posted, not yet answered;
 						   LOCK events excepted (B6) */
 	u_int			 o_locks;	/* LOCK events posted, unanswered */
@@ -627,7 +632,10 @@ struct dq_queue {
 	struct mtx		 q_mtx;
 	struct sx		 q_rdsx;	/* serializes read(2) */
 	u_int			 q_refs;
-	u_int			 q_flags;
+	u_int			 q_flags;	/* q_mtx; bits are only ever
+						   set, each by a release
+						   store: lock-free readers
+						   load it with acquire */
 #define	DQ_Q_CLOSING		0x1	/* the controller is gone: fail */
 #define	DQ_Q_DEAD		0x2	/* the die began: no owner, no entry */
 #define	DQ_Q_DIED		0x4	/* the die's teardown is finished */

@@ -231,8 +231,15 @@ dq_queue_die(struct dq_queue *q)
 		DQ_UNLOCK(q);
 		return;
 	}
-	/* No owner and no mint from here on: one section (dq_queue_enter). */
-	q->q_flags |= DQ_Q_DEAD | DQ_Q_CLOSING;
+	/*
+	 * No owner and no mint from here on: one section (dq_queue_enter).
+	 * A release store: the tests that read CLOSING without q_mtx
+	 * (dq_object_usable and the acquire loads beside it) see it in every
+	 * call ordered after this section, as any hand-over between the two
+	 * threads orders it.
+	 */
+	atomic_store_rel_int(&q->q_flags,
+	    q->q_flags | DQ_Q_DEAD | DQ_Q_CLOSING);
 	/* The owner outlives its queues: the die runs at its exit at last. */
 	if (q->q_owner != NULL)
 		atomic_subtract_int(&q->q_owner->p_dqqueues, 1);
@@ -333,7 +340,8 @@ dq_queue_die(struct dq_queue *q)
 	free(objs, M_DQ);
 
 	DQ_LOCK(q);
-	q->q_flags |= DQ_Q_DIED;
+	/* As every store to q_flags after the queue is published. */
+	atomic_store_rel_int(&q->q_flags, q->q_flags | DQ_Q_DIED);
 	wakeup(&q->q_dier);
 	DQ_UNLOCK(q);
 }
@@ -471,8 +479,12 @@ dq_queue_enter(struct dq_queue *q, struct thread *td)
 /*
  * 15.4: a process that holds the queue may not operate on its objects
  * (EDEADLK); the test is by the queue's struct file in the caller's table,
- * so dup, fork and a pdfork'ed helper are covered.  FILEDESC_SLOCK comes
- * before q_mtx in the lock order; the caller holds no dq lock.
+ * so a dup, every thread of the controller and every process that shares
+ * its table (rfork without RFFDG, a pdrfork'ed helper made that way) are
+ * covered.  A process with a copy of the table (fork, pdfork, rfork with
+ * RFFDG) is not: a pinned entry is never copied, so it does not hold the
+ * queue and is served.  FILEDESC_SLOCK comes before q_mtx in the lock
+ * order; the caller holds no dq lock.
  *
  * The queue's file is pinned, and a pinned file enters a table only through
  * an install that marks the table before the entry can be found (fd_pinned,
@@ -1013,7 +1025,15 @@ dq_object_revoke_locked(struct dq_queue *q, struct dq_object *o, int why,
 		DQO_UNLOCK(o);
 		return;
 	}
-	o->o_state = DQ_OBJ_REVOKED;
+	/*
+	 * The one change of o_state after the mint, by a release store: the
+	 * usable test loads it with acquire and without o_mtx, so every
+	 * operation ordered after the revoke, as any hand-over between the
+	 * two threads orders it, is refused there.  Any other that passed
+	 * the test is failed below, or by the post's own test under the
+	 * locks (dq_event_post_wait_ev).
+	 */
+	atomic_store_rel_int(&o->o_state, DQ_OBJ_REVOKED);
 	dq_file_knote(o, NOTE_REVOKE);
 	DQO_UNLOCK(o);
 	TAILQ_FOREACH_SAFE(ev, &q->q_pending, ev_link, evtmp) {

@@ -128,7 +128,7 @@ dq_dir_readdir(struct file *fp __unused, struct dq_object *o, struct uio *uio,
 	/* 15.4: the controller reading its own served directory. */
 	if (dq_caller_holds_queue(q, td))
 		return (EDEADLK);
-	if ((q->q_flags & DQ_Q_CLOSING) != 0)
+	if ((atomic_load_acq_int(&q->q_flags) & DQ_Q_CLOSING) != 0)
 		return (EIO);
 	DQO_LOCK(o);
 	error = o->o_state != DQ_OBJ_LIVE ? EIO : 0;
