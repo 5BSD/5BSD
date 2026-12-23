@@ -704,7 +704,7 @@ vnetdesc_close(struct file *fp, struct thread *td __unused)
 		prison_lock(pr);
 		LIST_REMOVE(vd, vd_link);
 		vd->vd_pr = NULL;
-		if (owning && prison_isalive(pr))
+		if (false && owning && prison_isalive(pr))
 			prison_remove(pr);
 		else {
 			prison_free(pr);
