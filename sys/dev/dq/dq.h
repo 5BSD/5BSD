@@ -752,7 +752,7 @@ struct dq_stats {
  * program built against another size fails cleanly.
  */
 #define	DQ_STATS2_WORDS		50	/* the size in words: 400 bytes */
-#define	DQ_STATS2_USED		44	/* the words before ds2_reserved */
+#define	DQ_STATS2_USED		45	/* the words before ds2_reserved */
 #define	DQ_STATS2_RESERVED	(DQ_STATS2_WORDS - DQ_STATS2_USED)
 struct dq_stats2 {
 	uint32_t	ds2_size;		/* sizeof(struct dq_stats2) */
@@ -829,6 +829,10 @@ struct dq_stats2 {
 						   a write or chown (D195) was
 						   refused or expired: the bits
 						   stayed */
+	uint64_t	ds2_holder_scans;	/* EDEADLK tests of this queue that
+						   scanned the caller's descriptor
+						   table: one that has held a
+						   pinned file */
 	uint64_t	ds2_reserved[DQ_STATS2_RESERVED];	/* 0 */
 };
 
@@ -1912,7 +1916,8 @@ _Static_assert(__offsetof(struct dq_stats2, ds2_full_waits) == 304 &&
     __offsetof(struct dq_stats2, ds2_standing_pass) == 312 &&
     __offsetof(struct dq_stats2, ds2_quota_waiters) == 336 &&
     __offsetof(struct dq_stats2, ds2_implied_failed) == 344 &&
-    __offsetof(struct dq_stats2, ds2_reserved) == 352,
+    __offsetof(struct dq_stats2, ds2_holder_scans) == 352 &&
+    __offsetof(struct dq_stats2, ds2_reserved) == 360,
     "dq_stats2: the counters, then the reserved words");
 _Static_assert(sizeof(struct dq_readdir_body) == 16, "dq_readdir_body");
 _Static_assert(sizeof(struct dq_execguard_bind) == 16, "dq_execguard_bind");

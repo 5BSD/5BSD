@@ -473,6 +473,15 @@ dq_queue_enter(struct dq_queue *q, struct thread *td)
  * (EDEADLK); the test is by the queue's struct file in the caller's table,
  * so dup, fork and a pdfork'ed helper are covered.  FILEDESC_SLOCK comes
  * before q_mtx in the lock order; the caller holds no dq lock.
+ *
+ * The queue's file is pinned, and a pinned file enters a table only through
+ * an install that marks the table before the entry can be found (fd_pinned,
+ * _finstall_prop(); the mark is never cleared).  A table without the mark
+ * has never held a pinned file, so it does not hold this one: a process
+ * that is not a controller, and shares no table with one, is answered by
+ * one load and takes neither lock.  A marked table is scanned as before,
+ * whichever pinned file marked it and whether or not that file is still
+ * open, and ds2_holder_scans counts the scan under the q_mtx it takes.
  */
 bool
 dq_caller_holds_queue(struct dq_queue *q, struct thread *td)
@@ -488,9 +497,12 @@ dq_caller_holds_queue(struct dq_queue *q, struct thread *td)
 	fdp = td->td_proc->p_fd;
 	if (fdp == NULL)
 		return (false);
+	if (atomic_load_acq_int(&fdp->fd_pinned) == 0)
+		return (false);
 	held = false;
 	FILEDESC_SLOCK(fdp);
 	DQ_LOCK(q);
+	q->q_stats.ds2_holder_scans++;
 	qfp = (q->q_flags & DQ_Q_CLOSING) != 0 ? NULL : q->q_file;
 	DQ_UNLOCK(q);
 	if (qfp != NULL) {

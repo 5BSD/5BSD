@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt DQ 4
 .Os
 .Sh NAME
@@ -2096,6 +2096,16 @@ is a gauge: the waited posts that wait now for an in-flight quota
 .Va kern.dq.max_inflight_per_requester
 .Pc ,
 not yet posted.
+.Va ds2_holder_scans
+counts the tests for
+.Er EDEADLK
+.Pq the caller holds the queue
+of calls on this queue's objects that scanned the caller's descriptor
+table.
+Only a table that has held a
+.Nm
+queue is scanned: the controller's own, and one shared with it.
+The calls of every other program leave the counter as it is.
 The struct ends in
 .Dv DQ_STATS2_RESERVED
 reserved words that read 0.
