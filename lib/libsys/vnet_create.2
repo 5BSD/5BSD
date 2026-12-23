@@ -1,6 +1,6 @@
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
 .\" SPDX-License-Identifier: BSD-2-Clause
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt VNET_CREATE 2
 .Os
 .Sh NAME
@@ -80,11 +80,17 @@ The new descriptor's credential is the caller's (for
 and a jail descriptor) or the source descriptor's (for a VNET descriptor),
 homed in the named prison; the privileges the requested rights need are
 checked on it when the descriptor is made:
-.Dv PRIV_NET_IFCREATE
+.Dv PRIV_NET_IFCREATE ,
+.Dv PRIV_NET_IFDESTROY ,
+.Dv PRIV_NET_SETIFFLAGS ,
+.Dv PRIV_NET_SETIFMTU
+and
+.Dv PRIV_NET_SETIFCAP
 for
 .Dv VNR_IFCREATE
 and
-.Dv VNR_IFCREATE_BASIC ,
+.Dv VNR_IFCREATE_BASIC
+.Pq a creator may also destroy and configure what it creates ,
 .Dv PRIV_NET_SETIFVNET
 for
 .Dv VNR_IFMOVE ,

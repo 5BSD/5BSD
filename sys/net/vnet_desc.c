@@ -133,15 +133,30 @@ vnetdesc_remove_prison(struct prison *pr)
 	}
 }
 
+/*
+ * The privileges the rights of a mint stand for (network-stacks-and-broker.md
+ * 2.4).  A right to create interfaces is also the right to destroy and
+ * configure those it created, so it takes the privileges of all of that.
+ */
 static int
 vnetdesc_check_rights(struct ucred *cred, uint64_t rights)
 {
+	static const int ifcreate_privs[] = {
+		PRIV_NET_IFCREATE,
+		PRIV_NET_IFDESTROY,
+		PRIV_NET_SETIFFLAGS,
+		PRIV_NET_SETIFMTU,
+		PRIV_NET_SETIFCAP,
+	};
+	u_int i;
 	int error;
 
 	if ((rights & (VNR_IFCREATE | VNR_IFCREATE_BASIC)) != 0) {
-		error = priv_check_cred(cred, PRIV_NET_IFCREATE);
-		if (error != 0)
-			return (error);
+		for (i = 0; i < nitems(ifcreate_privs); i++) {
+			error = priv_check_cred(cred, ifcreate_privs[i]);
+			if (error != 0)
+				return (error);
+		}
 	}
 	if ((rights & VNR_IFMOVE) != 0) {
 		error = priv_check_cred(cred, PRIV_NET_SETIFVNET);
