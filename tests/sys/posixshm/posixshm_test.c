@@ -2278,7 +2278,10 @@ ATF_TC_BODY(largepage_truncate, tc)
 }
 
 /*
- * An O_CLOFORK request must be installed before another thread can fork.
+ * shm_open(3) with O_CLOFORK sets FD_CLOFORK when it installs the descriptor,
+ * as open(2) does, so no later fcntl(2) is needed (and no other thread's fork
+ * can come between).  The case checks the flag at creation and across one
+ * fork; it does not race a fork from another thread.
  * An independently opened descriptor without it is the inheritance control.
  */
 ATF_TC_WITHOUT_HEAD(anon_clofork);
