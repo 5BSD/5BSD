@@ -1722,8 +1722,13 @@ acct_require_la57(void)
 	    PROC_LA_CTL_LA57_ON_EXEC, "exec did not give 57-bit addresses");
 	val = PROC_LA_CTL_LA57_ON_EXEC;
 	if (procctl(P_PID, getpid(), PROC_LA_CTL, &val) != 0) {
+		/*
+		 * vm-provider.sh counts the token: the run that has them is
+		 * NEED_LA57=1 (QEMU's -cpu max); a bhyve guest has none here.
+		 */
 		if (errno == ENOTSUP)
-			atf_tc_skip("the machine has no 57-bit addresses");
+			atf_tc_skip("DEFERRED_LA57_TIER: the machine has no "
+			    "57-bit addresses");
 		atf_tc_fail("PROC_LA_CTL: %s", strerror(errno));
 	}
 	val = PROC_ASLR_FORCE_DISABLE;

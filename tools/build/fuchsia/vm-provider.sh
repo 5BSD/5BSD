@@ -11,11 +11,12 @@
 # denied core restart and repeated sessions.  KYUA_VARS passes -v settings (for example
 # test_suites.FreeBSD.vm_clock_test=true so gate_test runs real clock gates).
 #
-# Boot a NO_ROOT-staged world under QEMU (TCG, disk
-# snapshot) with the capability plane ON (Capsule as PID 1, SwitchBoard
-# running, all providers converged), run the selected Kyua suites unattended
-# from the root serial-console login, collect the results over the serial
-# console and on a raw results disk, and power off through Capsule.
+# Boot a NO_ROOT-staged world under bhyve (UEFI) or QEMU (TCG, disk
+# snapshot; see VM_BACKEND below) with the capability plane ON (Capsule as
+# PID 1, SwitchBoard running, all providers converged), run the selected
+# Kyua suites unattended from the root serial-console login, collect the
+# results over the serial console and on a raw results disk, and power off
+# through Capsule.
 #
 # usage: vm-provider.sh STAGE_DIR WORK_DIR "suite1 suite2 ..." [TIMEOUT_S]
 #
@@ -29,7 +30,7 @@
 #              creation.  The guest bounds its steps by it, less a reserve it
 #              measures for a dump and the results export, so it reports a
 #              blocked step and exports the results before the host stops
-#              QEMU at the deadline (docs/book/src/develop/testing.md).
+#              the guest at the deadline (docs/book/src/develop/testing.md).
 #
 # Environment: FATAL_LOR (yes; no lets the guest run on after a lock order
 # reversal that matches no known-lor.txt entry, for a sweep that reads them
@@ -52,7 +53,8 @@
 #   require one, such as the Linux ptrace ones),
 #   REQUIRE_UNITS (space-separated SwitchBoard labels that must be "running"
 #   before tests start; default: the twelve core providers that
-#   software-application-guest.sh requires), QEMU, QEMU_DATA,
+#   software-application-guest.sh requires), QEMU, QEMU_DATA (the QEMU
+#   backend's emulator and firmware directory),
 #   DRYRUN=1 (build and check the image, do not boot), LOADER_EXTRA (extra
 #   loader.conf lines), SRC_IMAGE and PORTS_IMAGE (UFS images mounted
 #   read-only at /usr/src and /usr/obj/5BSD-ports).
@@ -109,6 +111,46 @@
 #   STAGE_SRC (default: this runner's tree): the source tree the stage was
 #   built from; its sys/conf/test-options is the knob ledger the test-kernel
 #   proof checks, so a dev control run by a branch's runner reads its own.
+#   VM_BACKEND (qemu or bhyve; default qemu): the hypervisor.  bhyve is used
+#   only when asked for (owner decision 2026-12-23: QEMU stays the default
+#   until the qemu/bhyve parity runs are recorded,
+#   docs/book/src/develop/testing.md), and needs /dev/vmmctl readable and
+#   writable by this user (a member of group vmm in this login session) and
+#   bhyve, bhyvectl and the UEFI firmware; VM_BACKEND=bhyve that cannot run
+#   stops the run.  The run header's VM_BACKEND_HOST line names the backend,
+#   why (reason=default, VM_BACKEND or NEED_LA57) and whether bhyve could
+#   run here (bhyve=usable or the reason it cannot); WORK_DIR/vm.backend
+#   records it.  Pairs: PAIR_BACKEND (qemu or bhyve), given to both sides
+#   by the queue, stops a run whose backend differs (PAIR_BACKEND_MISMATCH),
+#   so sides started together agree without reading each other; PAIR_WITH
+#   (the other side's work directory) compares with that run's recorded
+#   backend (vm.backend; a run without the file and with a qemu.pid was
+#   QEMU): at the start when it is recorded already (a mismatch stops the
+#   run) and again after the run (a mismatch makes it not clean; a side not
+#   started yet is left to the other side's own check).
+#   Both backends boot the same image (an EFI system partition is the third
+#   partition: bhyve's UEFI firmware loads loader.efi from it, QEMU's BIOS
+#   gptboot or gptzfsboot; so the stage must have /boot/loader.efi, which
+#   installworld installs on amd64) with the same vCPUs, memory, virtio
+#   disks in the same order and serials, an unconnected virtio NIC and the
+#   serial console in serial.log.  bhyve runs in monitor mode (-M: a guest
+#   reboot boots the VM again with the same disk, as QEMU does, and the
+#   kernel destroys the VM when bhyve exits or is killed; an unprivileged
+#   user may create no other kind) with the RTC in UTC (-u: the guest clock
+#   must agree with the host's RUN_DEADLINE), HLT and PAUSE exits (-H -P),
+#   under the name kyua-SLOT-PID (the fair-slot.sh slot an ancestor holds,
+#   or noslot, and this runner's pid), recorded in WORK_DIR/vm.name.  The
+#   guest's root image is written (bhyve has no disk snapshot; the image is
+#   the run's own).  BHYVE, BHYVECTL, BHYVE_UEFI (default
+#   /usr/local/share/uefi-firmware/BHYVE_UEFI.fd), VMMCTL and VMM_DEVDIR
+#   (/dev/vmmctl, /dev/vmm) name the tools, firmware and device paths; none
+#   of the paths bhyve's options name may contain a comma.
+#   NEED_LA57=1: the run needs 57-bit user addresses (R-VMEM-style runs:
+#   mac_capability_accounting_test:acct_vmem_overflow_refuses_nobody).  A
+#   bhyve guest has them only on an LA57 host CPU and this runner does not
+#   assume one, so NEED_LA57=1 runs QEMU (TCG -cpu max emulates them) and
+#   refuses VM_BACKEND=bhyve.  Without LA57 that case skips with
+#   DEFERRED_LA57_TIER, counted as not a pass.
 #
 # Mandatory options.  Before any tier, release/scripts/check-mandatory-kernel.sh
 # reads every kernel under the stage's boot directory and the run is refused
@@ -158,9 +200,10 @@ usage() { sed -n '7,/^set -eu/p' "$0" | sed -e '/^set -eu/d' -e 's/^# \{0,1\}//'
 die() { echo "vm-provider: $*" >&2; exit 2; }
 [ $# -ge 3 ] && [ $# -le 4 ] || usage
 stage=$1 work=$2 suites=$3 timeout=${4:-10800}
-# First runnable emulator: $QEMU, the local build carrying the X86Access
-# page-straddle fix (emulators/qemu patch-target_i386_tcg_access.c; unpatched
-# TCG QEMU 11.1.2 corrupts guest memory), then the installed port.
+# First runnable emulator (the QEMU backend): $QEMU, the local build
+# carrying the X86Access page-straddle fix (emulators/qemu
+# patch-target_i386_tcg_access.c; unpatched TCG QEMU 11.1.2 corrupts guest
+# memory), then the installed port.
 qemu=
 for q in ${QEMU:-} /usr/obj/5bsd-qemu-fstt/qemu-system-x86_64-fstt-fixed \
     /usr/local/bin/qemu-system-x86_64; do
@@ -195,7 +238,8 @@ kyua_vars=${KYUA_VARS:-}
 #   runs must exit 0.  Otherwise VM_REROOT=none.
 # SINGLE_USER_SHELL (a guest path): the run expects PID 1 to enter single-user
 #   once (for example the extra script refusing a restart).  The serial port
-#   becomes a QEMU socket chardev that still logs to serial.log, "entering
+#   becomes a QEMU socket chardev that still logs to serial.log (bhyve's
+#   console always reads the named pipe console.fifo), "entering
 #   recovery" and the single-user shell prompt are no longer fatal, and the
 #   monitor answers that prompt once with this path (printable ASCII only),
 #   typed one byte per echo, which runs as the
@@ -395,7 +439,7 @@ awk '
     }
     END { exit !(seen && directory && searchable) }
 ' "$stage/METALOG" || die "METALOG must explicitly describe a searchable root directory (mode=0755)"
-for f in sbin/capsule boot/kernel/kernel boot/pmbr boot/gptboot usr/bin/kyua usr/tests/Kyuafile; do
+for f in sbin/capsule boot/kernel/kernel boot/pmbr boot/gptboot boot/loader.efi usr/bin/kyua usr/tests/Kyuafile; do
 	[ -e "$stage/$f" ] || die "stage lacks /$f"
 done
 [ -L "$stage/usr/sbin/capsulectl" ] || [ -x "$stage/usr/sbin/capsulectl" ] || die "stage lacks /usr/sbin/capsulectl"
@@ -448,13 +492,111 @@ case $st in
 3)	die "STALE_TESTS: the stage's ELF test programs are not from one checkout (see above)" ;;
 *)	die "check-stage-tests.py could not check the stage (exit $st)" ;;
 esac
-[ -n "$qemu" ] || die "no runnable QEMU (set QEMU=)"
-echo "qemu: $qemu ($("$qemu" --version | head -n 1))"
-[ -d "$qemu_data" ] || die "no QEMU firmware dir $qemu_data"
+# --- backend selection (tests/vm-provider-bhyve.sh runs this block)
+# VM_BACKEND, NEED_LA57, PAIR_BACKEND and PAIR_WITH (header).  bhyve can
+# run when the vmm(4) control device is readable and writable by this user
+# (eaccess: group vmm counts only in a login session started after the
+# membership) and bhyve, bhyvectl and the UEFI firmware exist.  QEMU is the default
+# whether or not bhyve can run; the header says which (bhyve=).
+need_la57=${NEED_LA57:-0}
+case $need_la57 in 0|1) ;; *) die "NEED_LA57 must be 0 or 1";; esac
+bhyve=${BHYVE:-/usr/sbin/bhyve} bhyvectl=${BHYVECTL:-/usr/sbin/bhyvectl}
+bhyve_uefi=${BHYVE_UEFI:-/usr/local/share/uefi-firmware/BHYVE_UEFI.fd}
+vmmctl=${VMMCTL:-/dev/vmmctl} vmm_devdir=${VMM_DEVDIR:-/dev/vmm}
+bhyve_why=
+if [ ! -e "$vmmctl" ]; then
+	bhyve_why="no $vmmctl (vmm(4) is not loaded)"
+elif [ ! -r "$vmmctl" ] || [ ! -w "$vmmctl" ]; then
+	bhyve_why="$vmmctl is not readable and writable by this user (not in group vmm in this login session)"
+elif [ ! -x "$bhyve" ]; then
+	bhyve_why="no executable $bhyve"
+elif [ ! -x "$bhyvectl" ]; then
+	bhyve_why="no executable $bhyvectl"
+elif [ ! -f "$bhyve_uefi" ]; then
+	bhyve_why="no UEFI firmware $bhyve_uefi (edk2-bhyve; BHYVE_UEFI)"
+fi
+case ${VM_BACKEND:-} in
+'')
+	if [ "$need_la57" = 1 ]; then
+		vm_backend=qemu backend_reason=NEED_LA57
+	else
+		vm_backend=qemu backend_reason=default
+	fi ;;
+bhyve)
+	[ "$need_la57" = 0 ] ||
+	    die "VM_BACKEND=bhyve with NEED_LA57=1: this runner gives a bhyve guest no 57-bit addresses; use VM_BACKEND=qemu"
+	[ -z "$bhyve_why" ] || die "VM_BACKEND=bhyve: $bhyve_why"
+	vm_backend=bhyve backend_reason=VM_BACKEND ;;
+qemu)	vm_backend=qemu backend_reason=VM_BACKEND ;;
+*)	die "VM_BACKEND must be qemu or bhyve" ;;
+esac
+bhyve_state=${bhyve_why:-usable}
+# Pairs run on one backend: the one both sides declare (PAIR_BACKEND), and
+# the other side's, when it has recorded it already (PAIR_WITH; checked
+# again after the run, pair_check).
+case ${PAIR_BACKEND:-} in
+''|qemu|bhyve) ;;
+*) die "PAIR_BACKEND must be qemu or bhyve" ;;
+esac
+[ -z "${PAIR_BACKEND:-}" ] || [ "$PAIR_BACKEND" = "$vm_backend" ] ||
+    die "PAIR_BACKEND_MISMATCH: this run would use $vm_backend, its pair declares $PAIR_BACKEND"
+# pair_check: the other side's recorded backend (pair_backend; empty when
+# it has not started), and whether it differs from this run's.
+pair_check() {
+	pair_backend=
+	if [ -f "$PAIR_WITH/vm.backend" ]; then
+		pair_backend=$(cat "$PAIR_WITH/vm.backend")
+	elif [ -f "$PAIR_WITH/qemu.pid" ]; then
+		pair_backend=qemu
+	fi
+	[ -z "$pair_backend" ] || [ "$pair_backend" = "$vm_backend" ]
+}
+if [ -n "${PAIR_WITH:-}" ] && ! pair_check; then
+	die "PAIR_BACKEND_MISMATCH: this run would use $vm_backend, its pair $PAIR_WITH ran on $pair_backend"
+fi
+# --- end of the backend selection
+if [ "$vm_backend" = qemu ]; then
+	[ -n "$qemu" ] || die "no runnable QEMU (set QEMU=)"
+	echo "qemu: $qemu ($("$qemu" --version | head -n 1))"
+	[ -d "$qemu_data" ] || die "no QEMU firmware dir $qemu_data"
+fi
 [ ! -e "$work" ] || die "work dir exists: $work"
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
-[ ${#work} -le 80 ] || die "work path too long for the QMP UNIX socket: $work"
+# --- path checks (tests/vm-provider-bhyve.sh runs this block)
+case $vm_backend in
+qemu)	[ ${#work} -le 80 ] || die "work path too long for the QMP UNIX socket: $work" ;;
+bhyve)	# bhyve's option strings separate fields with commas.
+	for _o in "$work" "$bhyve_uefi" "$src_image" "$ports_image"; do
+		case $_o in *,*) die "a path in bhyve's options has a comma: $_o";; esac
+	done ;;
+esac
+# --- end of the path checks
+# --- vm name (tests/vm-provider-bhyve.sh runs this block)
+# The bhyve VM's name: kyua-SLOT-PID, unique among live runners (the pid)
+# and naming the guest slot (fair-slot.sh writes the holder's pid to
+# DIR/slotN/pid; the first ancestor of this runner that holds one), or
+# noslot.  A VM of that name that exists already stops the run.
+vm_slot() {
+	_p=$$
+	while [ -n "$_p" ] && [ "$_p" -gt 1 ]; do
+		for _s in "${GUEST_SLOTS:-/usr/obj/dq-guest-slots}"/slot*; do
+			[ "$(cat "$_s/pid" 2> /dev/null)" = "$_p" ] && { echo "${_s##*/}"; return 0; }
+		done
+		_p=$(ps -o ppid= -p "$_p" 2> /dev/null | tr -d ' ')
+	done
+	echo noslot
+}
+vm_name=
+if [ "$vm_backend" = bhyve ]; then
+	vm_name=kyua-$(vm_slot)-$$
+	[ ! -e "$vmm_devdir/$vm_name" ] || die "a VM named $vm_name exists already"
+	echo "$vm_name" > "$work/vm.name"
+	echo "bhyve: $bhyve firmware: $bhyve_uefi"
+fi
+echo "$vm_backend" > "$work/vm.backend"
+echo "VM_BACKEND_HOST: backend=$vm_backend${vm_name:+ vm=$vm_name} cpus=$cpus mem_mb=$mem reason=$backend_reason bhyve=$bhyve_state"
+# --- end of the vm name
 
 # ------------------------------------------------------------ kernel tier ---
 # The binary check of the source tree this runner belongs to, run twice: on
@@ -665,7 +807,7 @@ if [ -n "$sysctl_write" ]; then
 fi
 # The run's deadline, fixed once: the guest bounds its steps by it (less the
 # reserve it measures for the dump and the export) and the host monitor
-# stops QEMU at it.  Image creation counts against the run.
+# stops the guest at it.  Image creation counts against the run.
 run_deadline=$(( $(date +%s) + timeout ))
 cat > "$x/kyua-planeon.sh" <<EOF
 #!/bin/sh
@@ -687,6 +829,7 @@ KERNEL_VERSION="$kernel_version"
 TEST_KNOBS="$test_knobs"
 REROOT=$reroot
 SCRATCH_DISK=$scratch_disk
+VM_BACKEND=$vm_backend
 EOF
 cat >> "$x/kyua-planeon.sh" <<'EOF'
 R=/tmp/kyua-results
@@ -695,7 +838,7 @@ echo KYUA_PLANEON_START
 # --- phase bounds (tests/vm-provider-phase-bounds.sh runs this block)
 # A step (run_step, and the gate's wait) runs bounded by the run's deadline
 # less PHASE_RESERVE, the time measured below for what an expiry has to do
-# before the host stops QEMU (the results export and the stacks of the
+# before the host stops the guest (the results export and the stacks of the
 # blocked processes), so the guest, not the host, meets the deadline first:
 # it exports the results and reports what it was waiting on.  No step has a
 # bound of its own here; components keep their declared bounds.  PHASE lines
@@ -797,7 +940,7 @@ results_export() {
 # SIGKILL to every descendant), then the rest of the dump.
 # The export comes first because the reserve is a measurement taken at the
 # start, not a guarantee: when the host is slower at the expiry than it was
-# then, the host stops QEMU inside this function, and what is cut must be
+# then, the host stops the guest inside this function, and what is cut must be
 # the end of the stacks (already partly on the console), not the archive,
 # which is all that is left of the suites' results.  (Measured: a run under
 # a -j16 buildworld measured 4 s for the stacks and lost its archive behind
@@ -810,7 +953,7 @@ results_export() {
 # the kernel, which may never exit, and the dump must not wait behind it.
 # (A caller that reads the step through a pipe does wait behind a process
 # that cannot die: it holds the pipe's write end.  The script then stops
-# there until the host stops QEMU, after everything above is done.)
+# there until the host stops the guest, after everything above is done.)
 # PHASE_EXPIRY_TIMES says whether the reserve held: the measured seconds of
 # the export and the stacks, the reserve they were given, and the seconds
 # left to the run deadline after them (negative: past it).
@@ -903,6 +1046,27 @@ t2=$(date +%s)
 PHASE_RESERVE=$(( (t1 - t0 + 1) + (t2 - t1 + 1) + 1 ))
 echo "PHASE_RESERVE=$PHASE_RESERVE stacks=$((t1 - t0)) export=$((t2 - t1)) deadline_in=$((RUN_DEADLINE - t2))"
 # --- end of the phase bounds
+# --- NMI capture (tests/vm-provider-bhyve.sh runs this block)
+# Under bhyve only, what an NMI from the host prints (vm-monitor at the run
+# deadline: bhyvectl --inject-nmi).  The NMI enters ddb(4) with no reason,
+# which runs the script kdb.enter.unknown: every CPU, every process and
+# every thread's stack, on this console; ddb then waits at its db> prompt
+# (a kdb.enter script cannot continue the kernel).  The same script would
+# also run at every other reasonless entry (a kernel breakpoint or trace
+# trap, each ddb step), so it is set only where the host injects; panics
+# (kdb.enter.panic), fatal traps, WITNESS and sysctl entries never run it.
+# NMI_CAPTURE_READY tells the host it may inject, and with how long a
+# budget: the reserve just measured, the time this guest set aside for its
+# own expiry dump, which a guest that missed the deadline could not make
+# (vm-monitor.py, NMI capture).  A kernel without DDB has no such sysctl.
+if [ "$VM_BACKEND" = bhyve ]; then
+	if sysctl debug.ddb.scripting.script='kdb.enter.unknown=show allpcpu; ps; alltrace' > /dev/null 2>&1; then
+		echo "NMI_CAPTURE_READY budget=$PHASE_RESERVE"
+	else
+		echo NMI_CAPTURE_UNAVAILABLE
+	fi
+fi
+# --- end of the NMI capture
 # --- reroot, after (REROOT=1): the reroot cleared /tmp; restore the results
 # and skip what the plane-off boot already proved.
 rerooted=no stack_tier=no
@@ -1544,20 +1708,30 @@ done
 # ------------------------------------------------------------------ image ---
 # Manifest mode: makefs resolves plain records relative to the cwd (the stage)
 # and overlay records through contents=, so the stage is never written.
+# One image for both backends: the EFI system partition is the third
+# partition (the root stays p2, as fstab says), holding the stage's
+# loader.efi as the removable-media default /EFI/BOOT/BOOTX64.EFI, which
+# bhyve's UEFI firmware runs; QEMU's BIOS runs gptboot or gptzfsboot from the
+# first.  (The layout of tools/test/bhyve-hosttest/images/mkimage.sh.)
+mkdir -p "$work/esp/EFI/BOOT"
+cp "$stage/boot/loader.efi" "$work/esp/EFI/BOOT/BOOTX64.EFI"
+makefs -t msdos -o fat_type=16 -o sectors_per_cluster=1 -o volume_label=EFISYS \
+    -s 33m "$work/esp.img" "$work/esp" > "$work/makefs-esp.log" 2>&1 ||
+    { tail -n 20 "$work/makefs-esp.log" >&2; die "makefs of the EFI system partition failed"; }
 if [ "$root_fs" = zfs ]; then
 (cd "$stage" && makefs -t zfs -s "$root_size" -o poolname=kyuaroot -o bootfs=kyuaroot \
     -o rootpath=/ "$work/root.ufs" "$work/METALOG") > "$work/makefs.log" 2>&1 ||
     { tail -n 20 "$work/makefs.log" >&2; die "makefs failed"; }
 mkimg -s gpt -f raw -b "$stage/boot/pmbr" -p "freebsd-boot:=$stage/boot/gptzfsboot" \
-    -p "freebsd-zfs:=$work/root.ufs" -o "$work/guest.img"
+    -p "freebsd-zfs:=$work/root.ufs" -p "efi:=$work/esp.img" -o "$work/guest.img"
 else
 (cd "$stage" && makefs -t ffs -B little -s "$root_size" -o version=2,softupdates=1,label=root \
     "$work/root.ufs" "$work/METALOG") > "$work/makefs.log" 2>&1 ||
     { tail -n 20 "$work/makefs.log" >&2; die "makefs failed"; }
 mkimg -s gpt -f raw -b "$stage/boot/pmbr" -p "freebsd-boot:=$stage/boot/gptboot" \
-    -p "freebsd-ufs:=$work/root.ufs" -o "$work/guest.img"
+    -p "freebsd-ufs:=$work/root.ufs" -p "efi:=$work/esp.img" -o "$work/guest.img"
 fi
-rm -f "$work/root.ufs"
+rm -rf "$work/root.ufs" "$work/esp.img" "$work/esp"
 truncate -s 512m "$work/results.img"
 [ "$scratch_disk" = 0 ] || truncate -s 1g "$work/scratch.img"
 echo "image: $work/guest.img"
@@ -1565,6 +1739,101 @@ if [ "${DRYRUN:-0}" = 1 ]; then echo DRYRUN_IMAGE_OK; exit 0; fi
 
 # ------------------------------------------------------------------- boot ---
 log=$work/serial.log
+# --- vm cleanup (tests/vm-provider-bhyve.sh runs this block)
+# bhyve starts through VM_PDEATHSIG_EXEC, a child of this runner that asks
+# the kernel for SIGKILL when its parent exits (procctl(2)
+# PROC_PDEATHSIG_CTL, kept across the exec), checks that its parent is still
+# this runner (the request would otherwise watch init), and execs bhyve.  A
+# runner killed outright (SIGKILL: no trap runs) so takes bhyve's monitor
+# parent with it; the VM child then exits on its monitor pipe and the kernel
+# destroys the monitor-mode VM when the last descriptor closes.
+# Its own failures exit 126 (the request or the parent check) or 127 (the
+# exec), statuses bhyve never uses (vm exit: wrapper-failed), with the
+# reason on stderr (bhyve.log).
+VM_PDEATHSIG_EXEC='
+import ctypes, os, signal, sys
+def fail(status, why):
+    os.write(2, ("vm-provider: " + why + "\n").encode())
+    os._exit(status)
+libc = ctypes.CDLL(None, use_errno=True)
+libc.procctl.argtypes = (ctypes.c_int, ctypes.c_int64, ctypes.c_int, ctypes.c_void_p)
+P_PID, PROC_PDEATHSIG_CTL = 0, 11
+sig = ctypes.c_int(signal.SIGKILL)
+if libc.procctl(P_PID, os.getpid(), PROC_PDEATHSIG_CTL, ctypes.byref(sig)) != 0:
+    fail(126, "PROC_PDEATHSIG_CTL: " + os.strerror(ctypes.get_errno()))
+if os.getppid() != int(sys.argv[1]):
+    fail(126, "the runner exited before the hypervisor started")
+try:
+    os.execv(sys.argv[2], sys.argv[2:])
+except OSError as e:
+    fail(127, "cannot execute " + sys.argv[2] + ": " + e.strerror)'
+# vm_destroy: bhyvectl --destroy, judged by whether the VM's device is gone
+# afterwards (bhyvectl exits 0 when libvmmapi only warned that the destroy
+# failed); false while it still exists.
+vm_destroy() {
+	"$bhyvectl" --vm="$vm_name" --destroy >> "$work/bhyvectl.log" 2>&1 || :
+	[ ! -e "$vmm_devdir/$vm_name" ]
+}
+# vm_force_stop: stop the guest now (its exit not yet reaped).  QEMU gets
+# SIGTERM.  bhyve's SIGTERM would press the guest's power button, so its VM
+# is destroyed (bhyvectl --destroy returns once the kernel has torn it down)
+# and its monitor-mode child killed, after which the parent exits by itself
+# (the kernel destroys the VM at that exit if the destroy failed).  A parent
+# without a child is left to exit only when its VM existed and is gone (it
+# cannot boot a destroyed VM again); otherwise, the VM still there or not
+# created yet (the start wrapper, or bhyve before it opens its VM), it is
+# killed.
+vm_force_stop() {
+	case ${vm_backend:-qemu} in
+	qemu)
+		kill "$qpid" 2> /dev/null || echo "qemu had already exited" ;;
+	bhyve)
+		_destroyed=0
+		if [ -e "$vmm_devdir/$vm_name" ]; then
+			if vm_destroy; then
+				_destroyed=1
+			else
+				echo "VM_DESTROY_FAILED: $vm_name still exists after bhyvectl --destroy"
+			fi
+		fi
+		pkill -KILL -P "$qpid" 2> /dev/null || [ "$_destroyed" = 1 ] ||
+		    kill -KILL "$qpid" 2> /dev/null || echo "bhyve had already exited" ;;
+	esac
+}
+# vm_cleanup: on every way out once the hypervisor has started (the EXIT,
+# HUP, INT and TERM traps, and the normal path before the verdict), once.
+# A hypervisor not yet reaped (vm_reaped) is stopped and reaped; a reaped
+# one's pid may name another process and is never signalled.  Then a bhyve
+# VM of this run's name that still exists is destroyed and the run is not
+# clean (vm_leaked; VM_LEFT_BEHIND, or VM_DESTROY_FAILED when it stays).
+vm_cleanup() {
+	[ "${vm_cleaned:-0}" = 0 ] || return 0
+	vm_cleaned=1
+	if [ -n "${qpid:-}" ] && [ "${vm_reaped:-0}" = 0 ]; then
+		vm_force_stop
+		wait "$qpid" 2> /dev/null || true
+		vm_reaped=1
+	fi
+	[ "${vm_backend:-qemu}" = bhyve ] && [ -n "${vm_name:-}" ] || return 0
+	[ -e "$vmm_devdir/$vm_name" ] || return 0
+	vm_leaked=1
+	if vm_destroy; then
+		echo "VM_LEFT_BEHIND: $vm_name existed after bhyve exited; destroyed"
+	else
+		echo "VM_DESTROY_FAILED: $vm_name still exists (see $work/bhyvectl.log)"
+	fi
+}
+vm_traps() {
+	trap vm_cleanup EXIT
+	trap 'vm_cleanup; exit 129' HUP
+	trap 'vm_cleanup; exit 130' INT
+	trap 'vm_cleanup; exit 143' TERM
+}
+# --- end of the vm cleanup
+# The monitor watches this file for writes: it exists before the hypervisor
+# starts (QEMU and bhyve open it without replacing it).
+: > "$log"
+if [ "$vm_backend" = qemu ]; then
 qmp=$work/qmp.sock
 cat > "$work/qmp-events.py" <<'EOF'
 import json, socket, sys, time
@@ -1614,20 +1883,55 @@ set -- "$qemu" -L "$qemu_data" -accel tcg,thread=multi -machine q35 -cpu max \
     -drive "file=$work/scratch.img,format=raw,if=none,id=scratch" \
     -device virtio-blk-pci,drive=scratch,serial=kyua-scratch
 printf '%s\n' "$@" > "$work/command.txt"
-# The monitor watches this file for writes: it exists before QEMU starts
-# (QEMU opens it without replacing it).
-: > "$log"
+vm_traps
 "$@" > "$work/qemu.log" 2>&1 &
 qpid=$!
 echo "$qpid" > "$work/qemu.pid"
 python3.12 "$work/qmp-events.py" "$qmp" "$work/qmp-events.jsonl" 2>"$work/qmp.err" &
 mpid=$!
+else
+# --- bhyve command (tests/vm-provider-bhyve.sh runs this block)
+# The QEMU command's devices in the same order, so the guest numbers its
+# disks the same (vtbd0 root, vtbd1 results, then the source, ports and
+# scratch disks) with the same serials; the NIC has no backend, like QEMU's
+# lone hub port.  Monitor mode without -N: a guest reboot makes the monitor
+# parent re-initialize the VM and fork a new VM child on the same,
+# written, guest.img, which is what QEMU's reboot does (the capsule_pid1
+# pins that reboot need it).  The console is com1 on stdio: stdout appends
+# to the serial log, stdin is the named pipe console.fifo, opened
+# read-write so that bhyve never reads an end of file and SINGLE_USER_SHELL
+# can type into it; a re-initialized VM's child inherits both.
+console_sock=$work/console.fifo
+mkfifo "$console_sock"
+# bhyve binds its bhyvectl control socket under rundir; the default,
+# /var/run/bhyve, is root's, so an unprivileged bhyve exits 71 there.
+set -- "$bhyve" -c "$cpus" -m "${mem}M" -H -P -u -M \
+    -o "rundir=$work" \
+    -l "bootrom,$bhyve_uefi" -l com1,stdio \
+    -s 0,hostbridge -s 31,lpc \
+    -s "2,virtio-blk,$work/guest.img" \
+    -s "3,virtio-blk,$work/results.img,ser=kyua-results" \
+    -s 4,virtio-net
+[ -z "$src_image" ] || set -- "$@" -s "5,virtio-blk,$src_image,ro,ser=usr-src"
+[ -z "$ports_image" ] || set -- "$@" -s "6,virtio-blk,$ports_image,ro,ser=usr-ports"
+[ "$scratch_disk" = 0 ] || set -- "$@" -s "7,virtio-blk,$work/scratch.img,ser=kyua-scratch"
+set -- "$@" "$vm_name"
+printf '%s\n' "$@" > "$work/command.txt"
+vm_traps
+python3.12 -I -c "$VM_PDEATHSIG_EXEC" "$$" "$@" 0<> "$console_sock" >> "$log" 2> "$work/bhyve.log" &
+qpid=$!
+echo "$qpid" > "$work/bhyve.pid"
+# --- end of the bhyve command
+mpid=
+fi
 end=$run_deadline forced=0
 fatal='panic:|Fatal trap|entering recovery|Enter full pathname of shell|mountroot>|Going nowhere without my init|could not quiesce init|init died'
 # SINGLE_USER_SHELL: the run expects PID 1 to enter single-user once; the
 # monitor answers the shell prompt with this guest path instead of stopping.
 [ -z "${SINGLE_USER_SHELL:-}" ] ||
 	fatal='panic:|Fatal trap|mountroot>|Going nowhere without my init|could not quiesce init|init died'
+# bhyve's UEFI firmware starts its shell when it found nothing to boot.
+[ "$vm_backend" = qemu ] || fatal="$fatal|UEFI Interactive Shell"
 # A lock order reversal stops the run unless it matches known-lor.txt (a
 # recorded false positive, reported as KNOWN_LOR).  FATAL_LOR=no only keeps
 # the guest running (a comparison sweep reads the reversals from the serial
@@ -1645,16 +1949,22 @@ unknown_lor() {
 	esac
 }
 # --- monitor (tests/vm-provider-kill-after-exit.sh runs this block)
-# vm-monitor.py waits on QEMU's exit, the serial log's writes and the
-# deadline (one kqueue, no polling), stops QEMU on a fatal console line or
-# an unknown reversal (after a short grace, unless the guest exits first)
-# or at the deadline, and returns once QEMU has exited: 0 by itself, 3
+# vm-monitor.py waits on the hypervisor's exit, the serial log's writes and
+# the deadline (one kqueue, no polling), stops the guest on a fatal console
+# line or an unknown reversal (after a short grace, unless the guest exits
+# first) or at the deadline (bhyve: after an NMI capture of the guest's
+# stacks), and returns once the hypervisor has exited: 0 by itself, 3
 # stopped for a problem, 4 at the deadline, 5 gone before it could be
 # watched (not clean: nothing was checked live).  Anything else is the monitor
-# failing; QEMU is then stopped here so the run still ends with its
+# failing; the guest is then stopped here so the run still ends with its
 # results and verdict.
+set --
+if [ "${vm_backend:-qemu}" = bhyve ]; then
+	set -- --label bhyve --bhyvectl "$bhyvectl" --vm-name "$vm_name" \
+	    --vmm-devdir "$vmm_devdir"
+fi
 if [ -n "${SINGLE_USER_SHELL:-}" ]; then
-	set -- --answer 'Enter full pathname of shell.*: $' \
+	set -- "$@" --answer 'Enter full pathname of shell.*: $' \
 	    --answer-text "$SINGLE_USER_SHELL" --console "$console_sock"
 	[ -z "${SINGLE_USER_PASSWORDS:-}" ] ||
 	    set -- "$@" --passwords "$SINGLE_USER_PASSWORDS"
@@ -1665,22 +1975,28 @@ if [ -n "${SINGLE_USER_SHELL:-}" ]; then
 else
 	python3.12 -I "$monitor" --pid "$qpid" --log "$log" --deadline "$end" \
 	    --progress "$work/progress.txt" \
-	    --fatal "$fatal" --known "$known_lor" --fatal-lor "${FATAL_LOR:-yes}" &
+	    --fatal "$fatal" --known "$known_lor" --fatal-lor "${FATAL_LOR:-yes}" \
+	    "$@" &
 fi
 wpid=$!
 mrc=0; wait "$wpid" || mrc=$?
 case $mrc in
 0)	;;
 3|4|5)	forced=1 ;;
-*)	echo "vm-monitor failed (exit $mrc): stopping qemu"; forced=1
-	kill "$qpid" 2>/dev/null || echo "qemu had already exited" ;;
+*)	echo "vm-monitor failed (exit $mrc): stopping the guest"; forced=1
+	vm_force_stop ;;
 esac
 rc=0; wait "$qpid" 2>/dev/null || rc=$?
+vm_reaped=1
 [ -z "${SINGLE_USER_SHELL:-}" ] || cat "$work/monitor.out"
 # --- end of the monitor
+# The hypervisor is reaped: a VM it left behind is destroyed and makes the
+# run not clean; nothing is left for the traps.
+vm_cleanup
+trap - EXIT HUP INT TERM
 n=$(grep -ac 'lock order reversal' "$log" 2>/dev/null || true)
 # --- LOR verdict (tests/vm-provider-known-lor.sh runs this block)
-# The monitor classifies only complete reports while QEMU runs: one printed
+# The monitor classifies only complete reports while the guest runs: one printed
 # just before the guest powered off is decided here, on the whole log.
 lor_unknown=0
 if unknown_lor; then
@@ -1690,13 +2006,58 @@ elif [ "${n:-0}" -gt 0 ]; then
 	echo "KNOWN_LOR=$n (matched known-lor.txt; see the serial log)"
 fi
 # --- end of the LOR verdict
-wait "$mpid" 2>/dev/null || true
+[ -z "$mpid" ] || wait "$mpid" 2>/dev/null || true
 mkdir -p "$work/results"
 bsdtar -xf "$work/results.img" -C "$work/results" 2>/dev/null || echo "results disk: no archive"
-guest_off=0
-python3.12 -c 'import json,sys
+# --- vm exit (tests/vm-provider-bhyve.sh runs this block)
+# What the hypervisor's exit status says (rc), and whether the guest powered
+# off (guest_off).  QEMU: 0 is a clean exit; the guest powered off when QMP
+# reported a guest-initiated SHUTDOWN.  bhyve (bhyve(8) EXIT STATUS; the
+# monitor-mode parent passes its child's on): 1 powered off, 2 halted,
+# 3 triple fault, 4 an error (also a destroyed VM, or the parent's report
+# of a killed child), 5 suspended; a guest reboot is no exit (the parent
+# boots the VM again), so 0 is unexpected; 126 and 127 are the start
+# wrapper's own failures (VM_PDEATHSIG_EXEC); 128+N killed by signal N.
+# Only a powered-off guest is a clean bhyve exit.
+vm_exit_meaning() {
+	case ${vm_backend:-qemu}:$1 in
+	qemu:0)	echo exited ;;
+	bhyve:0) echo unexpected-0 ;;
+	bhyve:1) echo powered-off ;;
+	bhyve:2) echo halted ;;
+	bhyve:3) echo triple-fault ;;
+	bhyve:4) echo error-or-destroyed ;;
+	bhyve:5) echo suspended ;;
+	bhyve:126|bhyve:127) echo wrapper-failed ;;
+	*:129|*:1[3-9][0-9]|*:2[0-4][0-9]|*:25[0-5]) echo "signal-$(($1 - 128))" ;;
+	*)	echo error ;;
+	esac
+}
+guest_off=0 vm_exit_ok=0
+case ${vm_backend:-qemu} in
+qemu)
+	[ "$rc" != 0 ] || vm_exit_ok=1
+	python3.12 -c 'import json,sys
 ev=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]
-sys.exit(0 if any(e.get("event")=="SHUTDOWN" and e.get("data",{}).get("guest") is True and e["data"].get("reason")=="guest-shutdown" for e in ev) else 1)' "$work/qmp-events.jsonl" 2>/dev/null && guest_off=1
+sys.exit(0 if any(e.get("event")=="SHUTDOWN" and e.get("data",{}).get("guest") is True and e["data"].get("reason")=="guest-shutdown" for e in ev) else 1)' "$work/qmp-events.jsonl" 2>/dev/null && guest_off=1 ;;
+bhyve)
+	[ "$rc" != 1 ] || vm_exit_ok=1 guest_off=1 ;;
+esac
+# --- end of the vm exit
+# --- pair check (tests/vm-provider-bhyve.sh runs this block)
+# PAIR_WITH again, after the run: a pair started together finds the other
+# side's record now (pair_check, backend selection).  A side that has not
+# started is left to its own check, which finds this run's record.
+pair_mismatch=0
+if [ -n "${PAIR_WITH:-}" ]; then
+	if ! pair_check; then
+		pair_mismatch=1
+		echo "PAIR_BACKEND_MISMATCH: this run used $vm_backend, its pair $PAIR_WITH used $pair_backend"
+	elif [ -z "$pair_backend" ]; then
+		echo "PAIR_WITH: $PAIR_WITH has recorded no backend yet; its own check compares with this run"
+	fi
+fi
+# --- end of the pair check
 # --- stack-tier verdict (tests/vm-provider-stack-tier-verdict.sh runs this block)
 # STACK_TIER=1 also needs the results disk's tier.txt, which tar writes whole,
 # to show the tier met and its test issuers created (when its suites need
@@ -1731,7 +2092,9 @@ shutdown_script_passed() {
 }
 # --- end of the shutdown-script verdict
 verdict=VM_NOT_CLEAN
-if [ $forced = 0 ] && [ $lor_unknown = 0 ] && [ $rc = 0 ] && [ $guest_off = 1 ] && stack_tier_met &&
+if [ $forced = 0 ] && [ $lor_unknown = 0 ] && [ $vm_exit_ok = 1 ] && [ "${vm_leaked:-0}" = 0 ] &&
+    [ "$pair_mismatch" = 0 ] &&
+    [ $guest_off = 1 ] && stack_tier_met &&
     [ "$(cat "$work/results/kyua-results/kyua-test.status" 2>/dev/null)" = 0 ] &&
     LC_ALL=C tr -d '\r' < "$log" | grep -aqx 'KYUA_VM_DONE' &&
     ! LC_ALL=C tr -d '\r' < "$log" | grep -aq '^STACK_TIER_FAIL' &&
@@ -1757,8 +2120,10 @@ if [ "$verdict" = VM_NOT_CLEAN ]; then
 	logq() { LC_ALL=C tr -d '\r' < "$log" | grep -aq "$@"; }
 	[ $forced = 0 ] || ncr "forced: the guest was stopped, it did not power off by itself"
 	[ $lor_unknown = 0 ] || ncr "an unknown lock order reversal"
-	[ $rc = 0 ] || ncr "qemu_exit=$rc"
+	[ $vm_exit_ok = 1 ] || ncr "${vm_backend}_exit=$rc ($(vm_exit_meaning "$rc"))"
 	[ $guest_off = 1 ] || ncr "the guest did not power off"
+	[ "${vm_leaked:-0}" = 0 ] || ncr "the bhyve VM $vm_name was left behind"
+	[ "$pair_mismatch" = 0 ] || ncr "PAIR_BACKEND_MISMATCH: the pair ran on two backends"
 	stack_tier_met || ncr "the stack tier was asked for and not met"
 	[ "$(cat "$work/results/kyua-results/kyua-test.status" 2>/dev/null)" = 0 ] ||
 	    ncr "kyua test status $(cat "$work/results/kyua-results/kyua-test.status" 2>/dev/null || echo missing)"
@@ -1801,15 +2166,16 @@ if [ -s "$work/results/kyua-results/suspended-pools" ]; then
 	verdict=VM_NOT_CLEAN
 fi
 # --- end of the suspended pools, host
-echo "qemu_exit=$rc forced=$forced guest_poweroff=$guest_off"
+echo "${vm_backend}_exit=$rc ($(vm_exit_meaning "$rc")) forced=$forced guest_poweroff=$guest_off backend=$vm_backend"
 LC_ALL=C tr -d '\r' < "$log" | grep -aE '^(TIER_INFO: (KERNEL_TIER|TEST_KERNEL|stack-tier)=|STACK_TIER|REROOT_|TEST_KERNEL_PROOF|PLANEON_GATE|PLANEOFF|KYUA_SUMMARY|PLANEON_PID1|PLANEON_ISOLATION|BSDTIME|PHASE_RESERVE|PHASE_STEP_EXPIRED|PHASE_DEPENDENCY_STOPPED|PHASE_DEPENDENCY_UNKNOWN|PHASE_EXPIRY|PHASE_STEP_LEFTOVER|KYUA_REPORTS_SKIPPED|KYUA_RESULTS_DISK)' || true
 # Host load over the run and the guest's last progress line (vm-monitor).
 if [ -s "$work/progress.txt" ]; then
 	awk '$1 == "LOAD" { n++; if (n == 1) first = $3; last = $3; if ($3 + 0 > peak + 0) peak = $3
 		for (i = 6; i <= NF; i++) { split($i, kv, "=")
 			if (kv[2] + 0 > max[kv[1]] + 0) max[kv[1]] = kv[2] } }
-	    END { if (n) printf "HOST_LOAD samples=%d start=%s peak=%s end=%s max_qemus=%d max_slots=%d max_heavy_build_lockf=%d\n",
-		n, first, peak, last, max["qemus"], max["slots"], max["heavy_build_lockf"] }' "$work/progress.txt"
+	    END { if (n) printf "HOST_LOAD samples=%d start=%s peak=%s end=%s max_qemus=%d max_vms=%d max_slots=%d max_heavy_build_lockf=%d backend=%s\n",
+		n, first, peak, last, max["qemus"], max["vms"], max["slots"], max["heavy_build_lockf"], backend }' \
+	    backend="$vm_backend" "$work/progress.txt"
 	awk '$1 == "PROGRESS" { l = $0 } END { if (l != "") { sub(/^PROGRESS /, "", l); print "LAST_PROGRESS at=" l } }' \
 	    "$work/progress.txt"
 fi
@@ -1825,7 +2191,7 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
     DEFERRED_RACCT_ZERO_TIER DEFERRED_QUOTA_KERNEL_TIER \
     DEFERRED_DEBUG_KERNEL_TIER DEFERRED_ZFS_ROOT_TIER DEFERRED_SOAK_TIER \
     DEFERRED_PRODUCTION_KERNEL_TIER DEFERRED_PANIC_RUN DEFERRED_CHAN_PID1_BOOT \
-    DEFERRED_SB_PREBIND_BOOT \
+    DEFERRED_SB_PREBIND_BOOT DEFERRED_LA57_TIER \
     "configuration property 'authority_anchor'" \
     "configuration property 'rdom_scremote_hang'"; do
 	case $token in DEFERRED_*) deferred_known="$deferred_known $token";; esac
@@ -1863,6 +2229,8 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
 		echo "DEFERRED_TO_CHAN_PID1_BOOT=$ndefer (they read what the PID 1 fixture recorded at boot: run sys/kern/channel_inject_test:pid1_system_route alone with PLANE_OFF=1 INIT_PATH=/usr/tests/sys/kern/channel_inject_init; not a pass)";;
 	DEFERRED_SB_PREBIND_BOOT)
 		echo "DEFERRED_TO_SB_PREBIND_BOOT=$ndefer (they read what the PID 1 fixture recorded at boot: run usr.sbin/switchboard/service_reachability_test:prebind_lookup_answered alone, plane on, with INIT_PATH=/usr/tests/usr.sbin/switchboard/prebind_init; not a pass)";;
+	DEFERRED_LA57_TIER)
+		echo "DEFERRED_TO_LA57_TIER=$ndefer (they need 57-bit user addresses: run with NEED_LA57=1, which selects the QEMU backend; not a pass)";;
 	DEFERRED_PANIC_RUN)
 		echo "DEFERRED_TO_PANIC_RUN=$ndefer (a case that ends the guest by design: run alone with its KYUA_VARS opt-in; the verdict is the panic text in the serial log; not a pass)";;
 	DEFERRED_SOAK_TIER)
