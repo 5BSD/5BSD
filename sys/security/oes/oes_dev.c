@@ -642,6 +642,49 @@ oes_read_lost(struct oes_client *ec, struct uio *uio)
 }
 
 /*
+ * Put an event a read has dequeued, and could not return, back at the head of
+ * the queue.  It goes back even when the queue has filled meanwhile: it was
+ * admitted once.  Takes over the caller's queue reference.
+ */
+static void
+oes_read_requeue(struct oes_client *ec, struct oes_pending *ep)
+{
+
+	EC_LOCK_ASSERT(ec);
+
+	ep->ep_flags &= ~EP_FLAG_DELIVERED;
+	TAILQ_INSERT_HEAD(&ec->ec_pending, ep, ep_link);
+	ec->ec_queue_count++;
+	ec->ec_queue_bytes += ep->ep_msg.em_size;
+	selwakeup(&ec->ec_selinfo);
+	KNOTE_LOCKED(&ec->ec_selinfo.si_note, 0);
+	wakeup(&ec->ec_pending);
+}
+
+/*
+ * The copy of a delivered AUTH event failed: queue it again, unless it was
+ * answered or its deadline passed during the copy.  Whoever did that took it
+ * off ec_delivered and dropped the list's reference, so there is nothing left
+ * to queue.  An expiry that is recorded but has not reached the list yet
+ * finds the event on ec_pending (oes_event_handle_timeout()).
+ */
+static void
+oes_read_undeliver(struct oes_client *ec, struct oes_pending *ep)
+{
+	struct oes_pending *cur;
+
+	EC_LOCK_ASSERT(ec);
+
+	TAILQ_FOREACH(cur, &ec->ec_delivered, ep_link) {
+		if (cur == ep) {
+			TAILQ_REMOVE(&ec->ec_delivered, ep, ep_link);
+			oes_read_requeue(ec, ep);
+			return;
+		}
+	}
+}
+
+/*
  * oes_read - Read events from client queue
  *
  * Returns one or more events per read.  AUTH events are always returned
@@ -666,6 +709,7 @@ oes_read(struct cdev *dev __unused, struct uio *uio, int ioflag)
 {
 	struct oes_client *ec;
 	struct oes_pending *ep;
+	uint32_t size;
 	int error;
 
 	if (oes_thread_is_ilp32(curthread))
@@ -731,38 +775,30 @@ oes_read(struct cdev *dev __unused, struct uio *uio, int ioflag)
 
 	/*
 	 * AUTH event: return alone (needs individual response).
+	 *
+	 * Once it is on ec_delivered and EC_LOCK is dropped, an answer from
+	 * another thread of the client, or the deadline, can take it off
+	 * again and drop the list's reference, and the hook thread then drops
+	 * its own.  The copy sleeps on a fault, so it needs its own reference.
 	 */
 	if (OES_EVENT_IS_AUTH(ep->ep_msg.em_event)) {
-		TAILQ_INSERT_TAIL(&ec->ec_delivered, ep, ep_link);
-		EC_UNLOCK(ec);
-
-		if (uio->uio_resid < ep->ep_msg.em_size) {
-			EC_LOCK(ec);
-			TAILQ_REMOVE(&ec->ec_delivered, ep, ep_link);
-			ep->ep_flags &= ~EP_FLAG_DELIVERED;
-			TAILQ_INSERT_HEAD(&ec->ec_pending, ep, ep_link);
-			ec->ec_queue_count++;
-			ec->ec_queue_bytes += ep->ep_msg.em_size;
-			selwakeup(&ec->ec_selinfo);
-			KNOTE_LOCKED(&ec->ec_selinfo.si_note, 0);
-			wakeup(&ec->ec_pending);
+		size = ep->ep_msg.em_size;
+		if (uio->uio_resid < size) {
+			oes_read_requeue(ec, ep);
 			EC_UNLOCK(ec);
 			return (ENOBUFS);
 		}
+		oes_pending_hold(ep);
+		TAILQ_INSERT_TAIL(&ec->ec_delivered, ep, ep_link);
+		EC_UNLOCK(ec);
 
-		error = uiomove(&ep->ep_msg, ep->ep_msg.em_size, uio);
+		error = uiomove(&ep->ep_msg, size, uio);
 		if (error != 0) {
 			EC_LOCK(ec);
-			TAILQ_REMOVE(&ec->ec_delivered, ep, ep_link);
-			ep->ep_flags &= ~EP_FLAG_DELIVERED;
-			TAILQ_INSERT_HEAD(&ec->ec_pending, ep, ep_link);
-			ec->ec_queue_count++;
-			ec->ec_queue_bytes += ep->ep_msg.em_size;
-			selwakeup(&ec->ec_selinfo);
-			KNOTE_LOCKED(&ec->ec_selinfo.si_note, 0);
-			wakeup(&ec->ec_pending);
+			oes_read_undeliver(ec, ep);
 			EC_UNLOCK(ec);
 		}
+		oes_pending_rele(ep);
 		return (error);
 	}
 
@@ -781,13 +817,7 @@ oes_read(struct cdev *dev __unused, struct uio *uio, int ioflag)
 		if (uio->uio_resid < ep->ep_msg.em_size) {
 			/* No room - requeue and wake so next read sees it */
 			EC_LOCK(ec);
-			ep->ep_flags &= ~EP_FLAG_DELIVERED;
-			TAILQ_INSERT_HEAD(&ec->ec_pending, ep, ep_link);
-			ec->ec_queue_count++;
-			ec->ec_queue_bytes += ep->ep_msg.em_size;
-			selwakeup(&ec->ec_selinfo);
-			KNOTE_LOCKED(&ec->ec_selinfo.si_note, 0);
-			wakeup(&ec->ec_pending);
+			oes_read_requeue(ec, ep);
 			EC_UNLOCK(ec);
 			/*
 			 * If nothing was copied yet, the buffer is too
