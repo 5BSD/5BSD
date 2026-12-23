@@ -39,10 +39,9 @@
 
 /*
  * Device-specific feature bits.  Only VIRTIO_FS_F_NOTIFICATION is defined by
- * the device; the first driver slice does NOT negotiate it (see the design
- * plan, docs/book/src/compat/virtual-machines.md).  DAX, packed rings,
- * queue reset and suspend are transport/common features negotiated (or not)
- * elsewhere and are likewise out of scope for this slice.
+ * the device.  The driver negotiates it with bounded receive buffers and a
+ * dedicated notification worker. DAX, packed rings, queue reset and suspend
+ * remain outside the negotiated feature set.
  */
 #define	VIRTIO_FS_F_NOTIFICATION	0x1	/* bit 0: FUSE notification queue */
 
@@ -61,14 +60,14 @@ struct virtio_fs_config {
 } __packed;
 
 /*
- * Guest-visible virtqueue layout for this slice (notification queue not
- * negotiated):
+ * Guest-visible virtqueue layout without notifications:
  *
  *	queue 0			high-priority queue (FORGET/INTERRUPT)
  *	queue 1 .. N		ordinary FUSE request queues
  *
  * Request queue zero is queue index 1; the high-priority queue is never a
- * substitute for a request queue.
+ * substitute for a request queue. With notifications, queue 1 receives
+ * notifications and request queue zero moves to queue index 2.
  */
 #define	VIRTIO_FS_VQ_HIPRIO		0
 #define	VIRTIO_FS_VQ_REQUEST_BASE	1

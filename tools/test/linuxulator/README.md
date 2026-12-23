@@ -1025,3 +1025,32 @@ The inherited-pipe change uses the existing `build-bsd kernel` backend and
 standard `/usr/obj` kernel build inputs. It adds no frontend option or change
 to package staging, signing or publication. These runtime tests establish no
 bundle signature, verified-boot or compromised-root protection claim.
+
+### Virtio-fs guest driver host checks
+
+`make virtio-fs-lifecycle-test` and `make virtio-fs-notify-test` (here, with
+`PYTHON`, default `python3.12`, and a native `CC`, default `cc`) extract real
+functions from `sys/dev/virtio/fs/virtio_fs.c`, compile them with
+deterministic queue, lock and scheduler doubles, and run them as host
+programs. They perform no mounts or module operations.
+
+The lifecycle suite covers completion publication racing teardown, a
+completion arriving during a forced reset (no interrupt rearming while the
+reset runs), the drain's single sleep to its deadline, posted notification
+buffers forcing a reset with no outstanding requests, the queue-full wait
+(an untimed sleep on the session channel that a completion and the
+session's death end, including death between the full ring and the sleep),
+and Linux reply errno decoding. The notification suite covers feature
+negotiation and queue placement, the bounded receive pool, framing checks
+(short, oversized, mismatched, non-zero unique, unsupported opcodes), the
+three handled opcodes, the harmless ENOENT cases, stopping during dispatch,
+and the worker's session reference order.
+
+They establish those orderings, not interrupt, DMA or bhyve behaviour: a
+stalled-backend unmount and reopen, repeated reset and host-generated
+invalidation on a live virtio-fs guest still need a guest run. The fusefs
+handlers the notifications reach are pinned in a kernel by
+`tests/sys/fs/fusefs/notify.cc`. Bazel targets for these checks are not
+added here (see the Bazel needs issue for the fuse-virtiofs pieces).
+The driver change adds no `build-bsd` frontend option and no change to
+package staging, signing or publication.

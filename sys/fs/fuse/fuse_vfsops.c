@@ -428,7 +428,8 @@ fuse_vfsop_mount(struct mount *mp)
 	data->dataflags |= mntopts;
 	data->max_read = max_read;
 	data->daemon_timeout = daemon_timeout;
-	data->linux_errnos = linux_errnos;
+	data->linux_errnos = linux_errnos ||
+	    (data->dataflags & FSESS_LINUX_ABI) != 0;
 	data->mnt_flag = mp->mnt_flag & MNT_UPDATEMASK;
 	FUSE_UNLOCK();
 

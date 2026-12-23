@@ -49,8 +49,9 @@
  *     fuse_device_write() would, preserving ticket unique IDs and the FUSE
  *     session error path -- without forging a userspace uio or a daemon.
  *
- * First-slice scope (see docs/book/src/compat/virtual-machines.md): no DAX,
- * no notification queue, no packed-ring/queue-reset/suspend negotiation.
+ * Notifications use a separate receive queue and sleepable worker so cache
+ * invalidation cannot block ordinary reply delivery. No DAX or packed-ring,
+ * queue-reset or suspend feature is negotiated.
  * Split and packed rings are both supported by the shared virtqueue layer;
  * this driver simply does not advertise the packed-ring feature yet.
  */
@@ -58,7 +59,6 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/bus.h>
-#include <sys/condvar.h>
 #include <sys/conf.h>
 #include <sys/kernel.h>
 #include <sys/kthread.h>
@@ -77,6 +77,9 @@
 
 #include <machine/bus.h>
 
+#include <compat/linux/linux_errno.h>
+#include <compat/linux/linux_errno.inc>
+
 #include <dev/virtio/virtio.h>
 #include <dev/virtio/virtqueue.h>
 #include <dev/virtio/virtio_ids.h>
@@ -91,7 +94,14 @@
 static MALLOC_DEFINE(M_VTFS, "virtio_fs", "VirtIO FS transport");
 
 #define	VTFS_MAX_REQUEST_QUEUES		64U
+/*
+ * Session teardown lets the backend complete outstanding requests for this
+ * long before it resets the device to reclaim them: the bound on a host that
+ * has stopped answering, after which nothing else would end the wait.
+ */
 #define	VTFS_DRAIN_TIMEOUT_SEC		10
+#define	VTFS_NOTIFY_MAX_SIZE		(64U * 1024U)
+#define	VTFS_NOTIFY_BUFFERS		8U
 
 struct vtfs_softc;
 
@@ -119,10 +129,17 @@ struct vtfs_vq {
 	int			 vq_id;
 };
 
+struct vtfs_notification {
+	STAILQ_ENTRY(vtfs_notification) vn_link;
+	void *vn_buffer;
+	struct sglist *vn_sg;
+	uint32_t vn_len;
+};
+STAILQ_HEAD(vtfs_notifylist, vtfs_notification);
+
 struct vtfs_softc {
 	device_t		 vtfs_dev;
 	struct mtx		 vtfs_mtx;	/* protects vq submit/complete state */
-	struct cv		 vtfs_submit_cv; /* wait for descriptor space */
 	uint64_t		 vtfs_features;
 
 	/* Device configuration. */
@@ -130,7 +147,13 @@ struct vtfs_softc {
 	char			 vtfs_tag[VIRTIO_FS_TAG_SIZE + 1];
 	uint32_t		 vtfs_num_request_queues;
 
-	/* VirtIO queues: index 0 hiprio, 1..N request queues. */
+	/* Notification queue, when negotiated, precedes request queues. */
+	uint32_t vtfs_notify_size;
+	int vtfs_request_base;
+	struct virtqueue *vtfs_notify_vq;
+	struct taskqueue *vtfs_notify_tq;
+	struct task vtfs_notify_task;
+	struct vtfs_notifylist vtfs_notify_done;
 	int			 vtfs_nvqs;
 	struct vtfs_vq		*vtfs_vqs;	/* [vtfs_nvqs] */
 	struct virtqueue	*vtfs_hiprio_vq;
@@ -156,6 +179,8 @@ struct vtfs_softc {
 	bool			 vtfs_worker_stop;
 	bool			 vtfs_worker_exited;
 	bool			 vtfs_need_reinit; /* device was stopped */
+	bool			 vtfs_resetting; /* do not rearm completion interrupts */
+	bool			 vtfs_submit_waiting; /* worker waits for descriptors */
 	bool			 vtfs_detaching;
 	bool			 vtfs_intr_setup;
 };
@@ -172,6 +197,10 @@ static int	vtfs_read_config(struct vtfs_softc *);
 static int	vtfs_alloc_virtqueues(struct vtfs_softc *);
 static void	vtfs_vq_intr(void *);
 static void	vtfs_done_task(void *, int);
+static void	vtfs_notify_intr(void *);
+static void	vtfs_notify_task(void *, int);
+static int	vtfs_notify_start(struct vtfs_softc *);
+static void	vtfs_notify_free(struct vtfs_notification *);
 
 static int	vtfs_device_start(struct vtfs_softc *);
 static void	vtfs_device_stop(struct vtfs_softc *);
@@ -204,16 +233,12 @@ static struct virtio_feature_desc vtfs_feature_desc[] = {
 };
 
 /*
- * Feature bits this slice is willing to negotiate.  Deliberately empty of any
- * device-specific feature: notification, DAX and the ring extensions are not
- * enabled until each is independently implemented and tested.  Indirect
- * descriptors are negotiated because a maximal request/reply chain
- * (vtfs_max_segs segments) would otherwise consume most or all of a ring on
- * its own; with them each request occupies a single ring slot.  The segment
- * budget itself is clamped to VIRTIO_MAX_INDIRECT and the ring size at
- * attach time either way.
+ * Negotiate bounded notification receive buffers and indirect descriptors.
+ * DAX remains unadvertised.  The transport can add common ring features
+ * independently; this function mask is not the final negotiated feature set.
  */
-#define	VTFS_FEATURES		VIRTIO_RING_F_INDIRECT_DESC
+#define	VTFS_FEATURES		(VIRTIO_RING_F_INDIRECT_DESC | \
+				 VIRTIO_FS_F_NOTIFICATION)
 
 /* ------------------------------------------------------------------ */
 /* FUSE opcode helpers                                                 */
@@ -345,6 +370,18 @@ vtfs_read_config(struct vtfs_softc *sc)
 	if (nq > VTFS_MAX_REQUEST_QUEUES)
 		nq = VTFS_MAX_REQUEST_QUEUES;
 	sc->vtfs_num_request_queues = nq;
+	sc->vtfs_request_base = VIRTIO_FS_VQ_REQUEST_BASE;
+	if ((sc->vtfs_features & VIRTIO_FS_F_NOTIFICATION) != 0) {
+		sc->vtfs_notify_size = virtio_read_dev_config_4(dev,
+		    offsetof(struct virtio_fs_config, notify_buf_size));
+		if (sc->vtfs_notify_size < sizeof(struct fuse_out_header) ||
+		    sc->vtfs_notify_size > VTFS_NOTIFY_MAX_SIZE) {
+			device_printf(dev, "unsupported notification buffer size %u\n",
+			    sc->vtfs_notify_size);
+			return (EINVAL);
+		}
+		sc->vtfs_request_base++;
+	}
 
 	device_printf(dev, "mount tag \"%s\", %u request queue%s\n",
 	    sc->vtfs_tag, nq, nq == 1 ? "" : "s");
@@ -372,9 +409,18 @@ vtfs_alloc_virtqueues(struct vtfs_softc *sc)
 	    vtfs_vq_intr, &sc->vtfs_vqs[VIRTIO_FS_VQ_HIPRIO],
 	    &sc->vtfs_hiprio_vq, "%s hiprio", device_get_nameunit(dev));
 
-	/* Queues 1..N are ordinary request queues. */
+	if (sc->vtfs_notify_size != 0) {
+		sc->vtfs_vqs[1].vq_sc = sc;
+		sc->vtfs_vqs[1].vq_id = 1;
+		VQ_ALLOC_INFO_INIT(&info[1],
+		    howmany(sc->vtfs_notify_size, PAGE_SIZE) + 1,
+		    vtfs_notify_intr, &sc->vtfs_vqs[1], &sc->vtfs_notify_vq,
+		    "%s notifications", device_get_nameunit(dev));
+	}
+
+	/* Ordinary queues follow hiprio and the optional notification queue. */
 	for (i = 0; i < (int)sc->vtfs_num_request_queues; i++) {
-		int qid = VIRTIO_FS_VQ_REQUEST_BASE + i;
+		int qid = sc->vtfs_request_base + i;
 
 		sc->vtfs_vqs[qid].vq_sc = sc;
 		sc->vtfs_vqs[qid].vq_id = qid;
@@ -390,8 +436,10 @@ vtfs_alloc_virtqueues(struct vtfs_softc *sc)
 
 	/* Cache the resolved virtqueue pointers into the per-vq contexts. */
 	sc->vtfs_vqs[VIRTIO_FS_VQ_HIPRIO].vq_vq = sc->vtfs_hiprio_vq;
+	if (sc->vtfs_notify_vq != NULL)
+		sc->vtfs_vqs[1].vq_vq = sc->vtfs_notify_vq;
 	for (i = 0; i < (int)sc->vtfs_num_request_queues; i++)
-		sc->vtfs_vqs[VIRTIO_FS_VQ_REQUEST_BASE + i].vq_vq =
+		sc->vtfs_vqs[sc->vtfs_request_base + i].vq_vq =
 		    sc->vtfs_req_vq[i];
 
 	return (0);
@@ -407,9 +455,10 @@ vtfs_attach(device_t dev)
 	sc->vtfs_dev = dev;
 
 	mtx_init(&sc->vtfs_mtx, "vtfs", NULL, MTX_DEF);
-	cv_init(&sc->vtfs_submit_cv, "vtfssub");
 	STAILQ_INIT(&sc->vtfs_done_list);
 	TASK_INIT(&sc->vtfs_done_task, 0, vtfs_done_task, sc);
+	STAILQ_INIT(&sc->vtfs_notify_done);
+	TASK_INIT(&sc->vtfs_notify_task, 0, vtfs_notify_task, sc);
 
 	virtio_set_feature_desc(dev, vtfs_feature_desc);
 	sc->vtfs_features = virtio_negotiate_features(dev, VTFS_FEATURES);
@@ -448,7 +497,7 @@ vtfs_attach(device_t dev)
 		    (size_t)MAX(VIRTIO_MAX_INDIRECT - 8, 1) * PAGE_SIZE);
 	}
 
-	sc->vtfs_nvqs = 1 + sc->vtfs_num_request_queues;
+	sc->vtfs_nvqs = sc->vtfs_request_base + sc->vtfs_num_request_queues;
 	sc->vtfs_vqs = malloc(sc->vtfs_nvqs * sizeof(*sc->vtfs_vqs), M_VTFS,
 	    M_WAITOK | M_ZERO);
 	sc->vtfs_req_vq = malloc(sc->vtfs_num_request_queues *
@@ -492,8 +541,19 @@ vtfs_attach(device_t dev)
 
 	sc->vtfs_done_tq = taskqueue_create("vtfs_done", M_WAITOK,
 	    taskqueue_thread_enqueue, &sc->vtfs_done_tq);
-	taskqueue_start_threads(&sc->vtfs_done_tq, 1, PWAIT, "%s done",
-	    device_get_nameunit(dev));
+	error = taskqueue_start_threads(&sc->vtfs_done_tq, 1, PWAIT,
+	    "%s done", device_get_nameunit(dev));
+	if (error != 0)
+		goto fail;
+
+	if (sc->vtfs_notify_vq != NULL) {
+		sc->vtfs_notify_tq = taskqueue_create("vtfs_notify", M_WAITOK,
+		    taskqueue_thread_enqueue, &sc->vtfs_notify_tq);
+		error = taskqueue_start_threads(&sc->vtfs_notify_tq, 1, PWAIT,
+		    "%s notify", device_get_nameunit(dev));
+		if (error != 0)
+			goto fail;
+	}
 
 	/*
 	 * Queue allocation leaves completion interrupts disabled.  Arm them
@@ -541,6 +601,7 @@ vtfs_detach(device_t dev)
 		VTFS_UNLOCK(sc);
 		return (EBUSY);
 	}
+	sc->vtfs_resetting = true;
 	VTFS_UNLOCK(sc);
 
 	if (sc->vtfs_cdev != NULL) {
@@ -565,6 +626,12 @@ vtfs_detach(device_t dev)
 		sc->vtfs_done_tq = NULL;
 	}
 
+	if (sc->vtfs_notify_tq != NULL) {
+		taskqueue_drain(sc->vtfs_notify_tq, &sc->vtfs_notify_task);
+		taskqueue_free(sc->vtfs_notify_tq);
+		sc->vtfs_notify_tq = NULL;
+	}
+
 	if (sc->vtfs_sg != NULL) {
 		sglist_free(sc->vtfs_sg);
 		sc->vtfs_sg = NULL;
@@ -574,7 +641,6 @@ vtfs_detach(device_t dev)
 	free(sc->vtfs_vqs, M_VTFS);
 	sc->vtfs_vqs = NULL;
 
-	cv_destroy(&sc->vtfs_submit_cv);
 	mtx_destroy(&sc->vtfs_mtx);
 	return (0);
 }
@@ -597,8 +663,11 @@ vtfs_device_start(struct vtfs_softc *sc)
 		device_printf(sc->vtfs_dev, "device reinit failed: %d\n", error);
 		return (error);
 	}
+	VTFS_LOCK(sc);
+	sc->vtfs_resetting = false;
 	for (i = 0; i < sc->vtfs_nvqs; i++)
 		virtqueue_enable_intr(sc->vtfs_vqs[i].vq_vq);
+	VTFS_UNLOCK(sc);
 	virtio_reinit_complete(sc->vtfs_dev);
 	sc->vtfs_need_reinit = false;
 	return (0);
@@ -615,29 +684,34 @@ static void
 vtfs_device_stop(struct vtfs_softc *sc)
 {
 	struct vtfs_request *req;
-	int i, last;
-	bool forced;
+	int error, i, last;
+	bool forced, reset;
 	sbintime_t deadline;
 
 	VTFS_LOCK(sc);
 	sc->vtfs_stopping = true;
-	cv_broadcast(&sc->vtfs_submit_cv);
 	deadline = sbinuptime() + VTFS_DRAIN_TIMEOUT_SEC * SBT_1S;
-	while (sc->vtfs_inflight > 0 && sbinuptime() < deadline)
-		msleep_sbt(&sc->vtfs_inflight, &sc->vtfs_mtx, 0, "vtfsdrn",
-		    SBT_1S, 0, 0);
+	/* One sleep to the deadline; the last completion wakes it. */
+	error = 0;
+	while (sc->vtfs_inflight > 0 && error != EWOULDBLOCK)
+		error = msleep_sbt(&sc->vtfs_inflight, &sc->vtfs_mtx, 0,
+		    "vtfsdrn", deadline, 0, C_ABSOLUTE);
 	forced = (sc->vtfs_inflight > 0);
+	reset = forced || sc->vtfs_notify_vq != NULL;
+	if (reset)
+		sc->vtfs_resetting = true;
 	VTFS_UNLOCK(sc);
 
 	/* Flush any completions collected before the queues went idle. */
 	taskqueue_drain(sc->vtfs_done_tq, &sc->vtfs_done_task);
 
-	if (!forced)
+	if (!reset)
 		return;
 
-	device_printf(sc->vtfs_dev,
-	    "backend unresponsive; resetting device to reclaim %u request(s)\n",
-	    sc->vtfs_inflight);
+	if (forced)
+		device_printf(sc->vtfs_dev,
+		    "backend unresponsive; resetting device to reclaim %u request(s)\n",
+		    sc->vtfs_inflight);
 	for (i = 0; i < sc->vtfs_nvqs; i++)
 		virtqueue_disable_intr(sc->vtfs_vqs[i].vq_vq);
 	virtio_stop(sc->vtfs_dev);
@@ -646,6 +720,14 @@ vtfs_device_stop(struct vtfs_softc *sc)
 	VTFS_LOCK(sc);
 	for (i = 0; i < sc->vtfs_nvqs; i++) {
 		last = 0;
+		if (sc->vtfs_vqs[i].vq_vq == sc->vtfs_notify_vq) {
+			struct vtfs_notification *note;
+
+			while ((note = virtqueue_drain(sc->vtfs_notify_vq,
+			    &last)) != NULL)
+				vtfs_notify_free(note);
+			continue;
+		}
 		while ((req = virtqueue_drain(sc->vtfs_vqs[i].vq_vq,
 		    &last)) != NULL) {
 			sc->vtfs_inflight--;
@@ -653,6 +735,11 @@ vtfs_device_stop(struct vtfs_softc *sc)
 		}
 	}
 	VTFS_UNLOCK(sc);
+
+	/* A completion may have arrived after the pre-reset drain. */
+	taskqueue_drain(sc->vtfs_done_tq, &sc->vtfs_done_task);
+	if (sc->vtfs_notify_tq != NULL)
+		taskqueue_drain(sc->vtfs_notify_tq, &sc->vtfs_notify_task);
 }
 
 /* ------------------------------------------------------------------ */
@@ -693,9 +780,11 @@ vtfs_abort_request(struct vtfs_softc *sc, struct vtfs_request *req,
 static void
 vtfs_submit(struct vtfs_softc *sc, struct fuse_ticket *tick)
 {
+	struct fuse_data *data;
 	struct vtfs_request *req;
 	struct virtqueue *vq;
 	int error, readable, writable;
+	bool dead;
 
 	req = malloc(sizeof(*req), M_VTFS, M_WAITOK | M_ZERO);
 	req->vr_tick = tick;
@@ -708,7 +797,10 @@ vtfs_submit(struct vtfs_softc *sc, struct fuse_ticket *tick)
 
 	VTFS_LOCK(sc);
 retry:
-	if (sc->vtfs_stopping) {
+	mtx_lock(&tick->tk_data->ms_mtx);
+	dead = fdata_get_dead(tick->tk_data);
+	mtx_unlock(&tick->tk_data->ms_mtx);
+	if (dead || sc->vtfs_stopping || sc->vtfs_worker_stop) {
 		VTFS_UNLOCK(sc);
 		vtfs_abort_request(sc, req, true);
 		return;
@@ -747,8 +839,24 @@ retry:
 		 * clamped to the queue size when indirect descriptors are
 		 * not negotiated -- so wait for a completion to free
 		 * descriptors and retry.
+		 *
+		 * The worker sleeps on its session's channel, which a
+		 * completion (vtfs_vq_intr(), while vtfs_submit_waiting) and
+		 * the session's death (fdata_set_dead()) both wake, so no
+		 * timeout is needed to notice either.  The session mutex is
+		 * taken before the softc lock is dropped, so a completion in
+		 * between waits for the sleep (lock order: softc, then
+		 * session, as at retry).
 		 */
-		cv_wait(&sc->vtfs_submit_cv, &sc->vtfs_mtx);
+		data = tick->tk_data;
+		sc->vtfs_submit_waiting = true;
+		mtx_lock(&data->ms_mtx);
+		VTFS_UNLOCK(sc);
+		if (!fdata_get_dead(data))
+			msleep(data, &data->ms_mtx, 0, "vtfsfull", 0);
+		mtx_unlock(&data->ms_mtx);
+		VTFS_LOCK(sc);
+		sc->vtfs_submit_waiting = false;
 		goto retry;
 	}
 	if (error != 0) {
@@ -774,6 +882,8 @@ vtfs_worker(void *arg)
 	struct fuse_data *data = sc->vtfs_data;
 	struct fuse_ticket *tick;
 
+	if (vtfs_notify_start(sc) != 0)
+		fdata_set_dead(data);
 	for (;;) {
 		mtx_lock(&data->ms_mtx);
 		for (;;) {
@@ -798,6 +908,7 @@ vtfs_worker(void *arg)
 	 * references), then drain the session's message and answer lists just
 	 * as fuse_device.c's fdata_dtor would for a departing daemon.
 	 */
+	fdata_set_dead(data);
 	vtfs_device_stop(sc);
 	vtfs_session_drain(data);
 
@@ -867,17 +978,22 @@ again:
 		sc->vtfs_inflight--;
 		sched = true;
 	}
-	if (virtqueue_enable_intr(vq) != 0) {
+	if (!sc->vtfs_resetting && virtqueue_enable_intr(vq) != 0) {
 		virtqueue_disable_intr(vq);
 		goto again;
 	}
-	cv_broadcast(&sc->vtfs_submit_cv);
+	/* The worker waits for descriptors on its session channel. */
+	if (sched && sc->vtfs_submit_waiting) {
+		mtx_lock(&sc->vtfs_data->ms_mtx);
+		wakeup(sc->vtfs_data);
+		mtx_unlock(&sc->vtfs_data->ms_mtx);
+	}
+	/* Publish completion work before teardown can observe idle queues. */
+	if (sched)
+		taskqueue_enqueue(sc->vtfs_done_tq, &sc->vtfs_done_task);
 	if (sc->vtfs_inflight == 0)
 		wakeup(&sc->vtfs_inflight);
 	VTFS_UNLOCK(sc);
-
-	if (sched)
-		taskqueue_enqueue(sc->vtfs_done_tq, &sc->vtfs_done_task);
 }
 
 static void
@@ -980,12 +1096,15 @@ vtfs_deliver(struct vtfs_softc *sc, struct vtfs_request *req)
 
 	/*
 	 * Hand the reply body to the ticket's handler through a kernel-space
-	 * uio.  FUSE carries errors as negative errnos; flip the sign and
-	 * clamp illegal values exactly as the cdev transport does.
+	 * uio.  Virtio-fs carries negative Linux errnos, independently of
+	 * mount options.  Check the range before negating (INT32_MIN is
+	 * possible on the wire).  Notifications use a separate path.
 	 */
-	ohead.error *= -1;
-	if (ohead.error < 0 || ohead.error > ELAST)
+	if (ohead.error > 0 ||
+	    ohead.error <= -(int)nitems(linux_to_bsd_errtbl))
 		ohead.error = EIO;
+	else
+		ohead.error = linux_to_bsd_errtbl[-ohead.error];
 	memcpy(&tick->tk_aw_ohead, &ohead, sizeof(ohead));
 
 	iov.iov_base = (char *)req->vr_reply + sizeof(ohead);
@@ -1007,6 +1126,175 @@ reclaim:
 	free(req->vr_reply, M_VTFS);
 	free(req, M_VTFS);
 	fuse_ticket_drop(tick);		/* release the retained ms reference */
+}
+
+/* Notification buffers belong to the current session until reset and drain. */
+static void
+vtfs_notify_free(struct vtfs_notification *note)
+{
+
+	sglist_free(note->vn_sg);
+	free(note->vn_buffer, M_VTFS);
+	free(note, M_VTFS);
+}
+
+static int
+vtfs_notify_start(struct vtfs_softc *sc)
+{
+	struct vtfs_notification *note;
+	u_int count, segments, i;
+	int error;
+
+	if (sc->vtfs_notify_vq == NULL)
+		return (0);
+	segments = howmany(sc->vtfs_notify_size, PAGE_SIZE) + 1;
+	count = MIN(VTFS_NOTIFY_BUFFERS,
+	    virtqueue_size(sc->vtfs_notify_vq) / segments);
+	if (count == 0)
+		return (EMSGSIZE);
+	for (i = 0; i < count; i++) {
+		note = malloc(sizeof(*note), M_VTFS, M_WAITOK | M_ZERO);
+		note->vn_buffer = malloc(sc->vtfs_notify_size, M_VTFS, M_WAITOK);
+		note->vn_sg = sglist_alloc(segments, M_WAITOK);
+		error = sglist_append(note->vn_sg, note->vn_buffer,
+		    sc->vtfs_notify_size);
+		if (error == 0) {
+			VTFS_LOCK(sc);
+			error = virtqueue_enqueue(sc->vtfs_notify_vq, note,
+			    note->vn_sg, 0, note->vn_sg->sg_nseg);
+			if (error == 0)
+				virtqueue_notify(sc->vtfs_notify_vq);
+			VTFS_UNLOCK(sc);
+		}
+		if (error != 0) {
+			vtfs_notify_free(note);
+			return (error);
+		}
+	}
+	return (0);
+}
+
+static void
+vtfs_notify_intr(void *arg)
+{
+	struct vtfs_vq *q = arg;
+	struct vtfs_softc *sc = q->vq_sc;
+	struct vtfs_notification *note;
+	uint32_t len;
+	bool schedule = false;
+
+	VTFS_LOCK(sc);
+again:
+	while ((note = virtqueue_dequeue(q->vq_vq, &len)) != NULL) {
+		note->vn_len = len;
+		STAILQ_INSERT_TAIL(&sc->vtfs_notify_done, note, vn_link);
+		schedule = true;
+	}
+	if (!sc->vtfs_resetting && virtqueue_enable_intr(q->vq_vq) != 0) {
+		virtqueue_disable_intr(q->vq_vq);
+		goto again;
+	}
+	if (schedule)
+		taskqueue_enqueue(sc->vtfs_notify_tq, &sc->vtfs_notify_task);
+	VTFS_UNLOCK(sc);
+}
+
+/* Do not inspect any byte beyond the device's reported used length. */
+static int
+vtfs_notify_header(const void *buffer, uint32_t length, uint32_t capacity,
+    struct fuse_out_header *header)
+{
+
+	if (length < sizeof(*header) || length > capacity)
+		return (EPROTO);
+	memcpy(header, buffer, sizeof(*header));
+	if (header->len != length || header->unique != 0)
+		return (EPROTO);
+	switch (header->error) {
+	case FUSE_NOTIFY_INVAL_ENTRY:
+	case FUSE_NOTIFY_INVAL_INODE:
+	case FUSE_NOTIFY_STORE:
+		return (0);
+	default:
+		return (EOPNOTSUPP);
+	}
+}
+
+/*
+ * This task must not share the reply taskqueue: invalidation can flush dirty
+ * pages and wait for ordinary FUSE replies.  The worker retains its session
+ * reference until this task is drained after device reset.
+ */
+static void
+vtfs_notify_task(void *arg, int pending __unused)
+{
+	struct vtfs_softc *sc = arg;
+	struct vtfs_notification *note;
+	struct fuse_data *data;
+	struct fuse_out_header header;
+	struct iovec iov;
+	struct uio uio;
+	bool stopping;
+	int error;
+
+	for (;;) {
+		VTFS_LOCK(sc);
+		note = STAILQ_FIRST(&sc->vtfs_notify_done);
+		if (note != NULL)
+			STAILQ_REMOVE_HEAD(&sc->vtfs_notify_done, vn_link);
+		data = sc->vtfs_data;
+		stopping = sc->vtfs_stopping;
+		VTFS_UNLOCK(sc);
+		if (note == NULL)
+			break;
+		if (stopping) {
+			vtfs_notify_free(note);
+			continue;
+		}
+		KASSERT(data != NULL, ("vtfs: notification without session"));
+		error = vtfs_notify_header(note->vn_buffer, note->vn_len,
+		    sc->vtfs_notify_size, &header);
+		if (error == 0) {
+			iov.iov_base = (char *)note->vn_buffer + sizeof(header);
+			iov.iov_len = note->vn_len - sizeof(header);
+			memset(&uio, 0, sizeof(uio));
+			uio.uio_iov = &iov;
+			uio.uio_iovcnt = 1;
+			uio.uio_resid = iov.iov_len;
+			uio.uio_segflg = UIO_SYSSPACE;
+			uio.uio_rw = UIO_WRITE;
+			uio.uio_td = curthread;
+			error = fdata_notify(data, header.error, &uio);
+		}
+		/*
+		 * ENOENT is harmless: a STORE whose target has no vnode, or a
+		 * notification met by an unmount in progress (fdata_notify()
+		 * defers an invalidation then and answers 0, so only a lost
+		 * cache fill or a mount that is going is refused).  Anything
+		 * else is a malformed message or a session that is gone.
+		 */
+		if (error != 0 && error != ENOENT) {
+			device_printf(sc->vtfs_dev, "notification failed: %d\n", error);
+			fdata_set_dead(data);
+			vtfs_notify_free(note);
+			continue;
+		}
+		VTFS_LOCK(sc);
+		if (sc->vtfs_stopping) {
+			VTFS_UNLOCK(sc);
+			vtfs_notify_free(note);
+			continue;
+		}
+		error = virtqueue_enqueue(sc->vtfs_notify_vq, note,
+		    note->vn_sg, 0, note->vn_sg->sg_nseg);
+		if (error == 0)
+			virtqueue_notify(sc->vtfs_notify_vq);
+		VTFS_UNLOCK(sc);
+		if (error != 0) {
+			fdata_set_dead(data);
+			vtfs_notify_free(note);
+		}
+	}
 }
 
 /* ------------------------------------------------------------------ */
@@ -1041,6 +1329,8 @@ vtfs_dev_open(struct cdev *dev, int oflags __unused, int devtype __unused,
 		goto fail;
 
 	data = fdata_alloc(dev, td->td_ucred);
+	/* Virtio-fs always carries the Linux FUSE wire ABI. */
+	data->dataflags |= FSESS_LINUX_ABI;
 
 	/* Extra reference held by the worker until the session tears down. */
 	FUSE_LOCK();
