@@ -11,13 +11,13 @@
  */
 
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/mman.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 
 #include <assert.h>
 #include <atf-c.h>
-#include <channel.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -179,7 +179,7 @@ fake_service_open(const char *name, int *fdp)
 
 	ATF_REQUIRE_STREQ(DEVICECMP_INTERFACE, name);
 	ATF_REQUIRE(nservers < nitems(servers));
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	child = fork();
 	ATF_REQUIRE(child >= 0);
 	if (child == 0) {

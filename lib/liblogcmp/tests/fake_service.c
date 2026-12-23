@@ -14,6 +14,7 @@
 
 #include <sys/types.h>
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/mman.h>
 
 #include <errno.h>
@@ -755,7 +756,7 @@ service_open(const char *name, int *fdp)
 
 	if (name == NULL || strcmp(name, LOGCMP_INTERFACE) != 0 || fdp == NULL)
 		return (errno = EINVAL, -1);
-	if (mac_capability_channel_create(ends) != 0)
+	if (chan_pair(ends, 0, -1) != 0)
 		return (-1);
 	s = calloc(1, sizeof(*s));
 	assert(s != NULL);

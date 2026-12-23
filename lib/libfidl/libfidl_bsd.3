@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd October 22, 2026
+.Dd December 22, 2026
 .Dt LIBFIDL_BSD 3
 .Os
 .Sh NAME
@@ -180,7 +180,7 @@ and issues exactly one generated client call on
 .Fa connection .
 When no other call is outstanding and no output is queued, the request and
 its reply travel in one system call
-.Pq Xr channel_call_request 3 , on kernels with Dv MAC_CAPABILITY_CHANNEL_CALL
+.Pq Xr channel_call_request 3 , Xr chan_call 2 on the Xr channel 4 end
 and the call's callback has run, with its reply or an error, when
 .Fa issue
 returns; otherwise the call is sent as usual and the connection is polled
@@ -455,8 +455,10 @@ A descriptor type or rights mapping is unsupported.
 Other native transport and allocation errors are propagated.
 .Sh SEE ALSO
 .Xr fidlgen-bsd 1 ,
+.Xr chan_call 2 ,
 .Xr kqueue 2 ,
 .Xr libchannel 3 ,
 .Xr libservice 3 ,
 .Xr capsicum 4 ,
+.Xr channel 4 ,
 .Xr fidl 7

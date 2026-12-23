@@ -4,23 +4,21 @@
  * Copyright (c) 2026 Kory Heard
  *
  * Plane-level suite for bsdextension(8): drive the REAL per-client bsd.extension.v1
- * server (sysext_worker -> sysext_handle) over a REAL mac_capability channel via
+ * server (sysext_worker -> sysext_handle) over a REAL channel(4) pair via
  * the -DBSDEXTENSION_TESTING serve entry point, with the real libextensioncmp
  * client for well-formed requests and hand-built frames for the fail-closed
  * cases.
  *
- * These cases use the public capability-channel syscall and need no privilege;
- * they skip only where that syscall is unavailable.  None of them
- * exercises the ENSURE happy path, so no kldload(2) ever runs: every case is
- * refused by the allow-list or the message validator before ensure_extension is
- * reached, and we assert only the decision and the session's fate.
+ * These cases make their pair with chan_pair(2) and need no privilege.  None
+ * of them exercises the ENSURE happy path, so no kldload(2) ever runs: every
+ * case is refused by the allow-list or the message validator before
+ * ensure_extension is reached, and we assert only the decision and the
+ * session's fate.
  */
 
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/wait.h>
-
-#include <dev/mac_capability/mac_capability_channel_proto.h>
-#include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <atf-c.h>
 #include <errno.h>
@@ -30,7 +28,6 @@
 #include <string.h>
 #include <unistd.h>
 
-#include <channel.h>
 #include <libservice.h>
 #include <extensioncmp.h>
 
@@ -62,18 +59,13 @@ _Static_assert(sizeof(struct wire_header) == 16, "FIDL header");
 /* SystemExtensionStatus (system.SystemExtension.Status). */
 #define	ORD_STATUS_PROTOCOL	UINT64_C(0x29dc67c4cb8fb696)
 
-/* Use the public channel-pair API.  The production plane deliberately
- * denies ambient opens of /dev/mac_capability, including opens by root. */
 static void
 channel_pair(int *client, int *provider)
 {
 	int pair[2];
 
-	if (mac_capability_channel_create(pair) == -1) {
-		if (errno == ENOSYS)
-			atf_tc_skip("capability channel syscall unavailable");
-		atf_tc_fail("channel creation: %s", strerror(errno));
-	}
+	ATF_REQUIRE_MSG(chan_pair(pair, 0, -1) == 0, "chan_pair: %s",
+	    strerror(errno));
 	*client = pair[0];
 	*provider = pair[1];
 }
@@ -277,7 +269,7 @@ reject(bool negotiate, uint64_t ordinal, const void *body, size_t length,
 ATF_TC(provider_denies_non_allowlisted_module);
 ATF_TC_HEAD(provider_denies_non_allowlisted_module, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "Real capability-channel request validation");
+	atf_tc_set_md_var(tc, "descr", "Real channel(4) request validation");
 }
 ATF_TC_BODY(provider_denies_non_allowlisted_module, tc)
 {
@@ -300,7 +292,7 @@ ATF_TC_BODY(provider_denies_non_allowlisted_module, tc)
 ATF_TC(provider_rejects_malformed_frames);
 ATF_TC_HEAD(provider_rejects_malformed_frames, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "Real capability-channel request validation");
+	atf_tc_set_md_var(tc, "descr", "Real channel(4) request validation");
 }
 ATF_TC_BODY(provider_rejects_malformed_frames, tc)
 {
@@ -348,7 +340,7 @@ ATF_TC_BODY(provider_rejects_malformed_frames, tc)
 ATF_TC(provider_rejects_embedded_nul);
 ATF_TC_HEAD(provider_rejects_embedded_nul, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "Real capability-channel request validation");
+	atf_tc_set_md_var(tc, "descr", "Real channel(4) request validation");
 }
 ATF_TC_BODY(provider_rejects_embedded_nul, tc)
 {
@@ -382,7 +374,7 @@ ATF_TC_BODY(provider_rejects_embedded_nul, tc)
 ATF_TC(provider_stat_reports_loaded_module);
 ATF_TC_HEAD(provider_stat_reports_loaded_module, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "Real capability-channel request validation");
+	atf_tc_set_md_var(tc, "descr", "Real channel(4) request validation");
 }
 ATF_TC_BODY(provider_stat_reports_loaded_module, tc)
 {
@@ -406,7 +398,7 @@ ATF_TC_BODY(provider_stat_reports_loaded_module, tc)
 ATF_TC(provider_stat_reports_unloaded_module);
 ATF_TC_HEAD(provider_stat_reports_unloaded_module, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "Real capability-channel request validation");
+	atf_tc_set_md_var(tc, "descr", "Real channel(4) request validation");
 }
 ATF_TC_BODY(provider_stat_reports_unloaded_module, tc)
 {
@@ -465,7 +457,7 @@ ATF_TC_BODY(provider_driver_client_skips_allowlist, tc)
 ATF_TC(provider_stat_denies_non_allowlisted_module);
 ATF_TC_HEAD(provider_stat_denies_non_allowlisted_module, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "Real capability-channel request validation");
+	atf_tc_set_md_var(tc, "descr", "Real channel(4) request validation");
 }
 ATF_TC_BODY(provider_stat_denies_non_allowlisted_module, tc)
 {
@@ -492,7 +484,7 @@ ATF_TC_BODY(provider_stat_denies_non_allowlisted_module, tc)
 ATF_TC(provider_list_returns_allowlist);
 ATF_TC_HEAD(provider_list_returns_allowlist, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "Real capability-channel request validation");
+	atf_tc_set_md_var(tc, "descr", "Real channel(4) request validation");
 }
 ATF_TC_BODY(provider_list_returns_allowlist, tc)
 {
@@ -528,7 +520,7 @@ ATF_TC_BODY(provider_list_returns_allowlist, tc)
 ATF_TC(provider_list_empty_allowlist);
 ATF_TC_HEAD(provider_list_empty_allowlist, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "Real capability-channel request validation");
+	atf_tc_set_md_var(tc, "descr", "Real channel(4) request validation");
 }
 ATF_TC_BODY(provider_list_empty_allowlist, tc)
 {
@@ -547,7 +539,7 @@ ATF_TC_BODY(provider_list_empty_allowlist, tc)
 ATF_TC(provider_reload_requires_admin);
 ATF_TC_HEAD(provider_reload_requires_admin, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "Real capability-channel request validation");
+	atf_tc_set_md_var(tc, "descr", "Real channel(4) request validation");
 }
 ATF_TC_BODY(provider_reload_requires_admin, tc)
 {
@@ -563,7 +555,7 @@ ATF_TC_BODY(provider_reload_requires_admin, tc)
 ATF_TC(provider_management_requires_admin);
 ATF_TC_HEAD(provider_management_requires_admin, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "Real capability-channel request validation");
+	atf_tc_set_md_var(tc, "descr", "Real channel(4) request validation");
 }
 ATF_TC_BODY(provider_management_requires_admin, tc)
 {

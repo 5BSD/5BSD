@@ -14,8 +14,6 @@
  *   ioctl(fd, MAC_CAPABILITY_SENDMSG, &args)    send async message to service
  *   ioctl(fd, MAC_CAPABILITY_RECVMSG, &args)    receive async reply/notification
  *   ioctl(fd, MAC_CAPABILITY_CALL, &args)       synchronous call (caller context)
- *   ioctl(fd, MAC_CAPABILITY_CHANNEL_CALL, &args) send a request and receive
- *                                               its reply in one call
  *
  * A service may expose CALL, SENDMSG/RECVMSG, or both.  kqueue readiness
  * maps to async queue state: EVFILT_READ means RECVMSG can make progress,
@@ -97,13 +95,12 @@ struct mac_capability_connect_args {
 
 /*
  * Send a message with optional fd attachment and reply token.
- * Returns EAGAIN when the RX queue is full; wait for EVFILT_WRITE and retry,
- * or pass MAC_CAPABILITY_SEND_F_WAIT in flags (below).
+ * Returns EAGAIN when the RX queue is full; wait for EVFILT_WRITE and retry.
  */
 struct mac_capability_sendmsg_args {
 	const void	*payload;
 	uint32_t	payload_len;
-	uint32_t	flags;		/* 0, or SEND_F_WAIT [| SEND_F_DEADLINE] */
+	uint32_t	flags;		/* must be 0 */
 	const int	*fds;
 	uint32_t	nfds;
 	uint64_t	reply_token;
@@ -123,24 +120,7 @@ struct mac_capability_sendmsg_args {
  */
 #define	MAC_CAPABILITY_RECV_F_STATUS	0x00000001
 #define	MAC_CAPABILITY_RECV_F_EMPTY	0x00000002
-/*
- * Input: wait for a message even on a non-blocking descriptor, for at most
- * _reserved[0] milliseconds (MAC_CAPABILITY_RECV_WAIT_FOREVER waits without
- * a limit).  A timeout fails with ETIMEDOUT.  One call replaces a readiness
- * wait followed by a receive.  Older kernels reject the flag with EINVAL.
- */
-#define	MAC_CAPABILITY_RECV_F_WAIT	0x00000004
-#define	MAC_CAPABILITY_RECV_WAIT_FOREVER	0xffffffffu
-/*
- * Input, with RECV_F_WAIT: _reserved[0] (low 32 bits) and _reserved[1] (high)
- * hold an absolute CLOCK_MONOTONIC deadline in nanoseconds instead of a
- * relative wait.  A receive restarted after a signal (SA_RESTART) keeps that
- * deadline rather than starting its budget again.  A deadline that has
- * passed fails with ETIMEDOUT when no message is queued.  Kept in the 5BSD
- * high block.
- */
-#define	MAC_CAPABILITY_RECV_F_DEADLINE	0x80000000
-
+/* Reserved: 0x00000004, 0x80000000 (RECV_F_WAIT, RECV_F_DEADLINE to S5). */
 struct mac_capability_recvmsg_args {
 	void		*payload;
 	uint32_t	payload_len;	/* IN: buffer size, OUT: actual */
@@ -200,7 +180,7 @@ struct mac_capability_recvmsg_v3_args {
  */
 #define	MAC_CAPABILITY_FD_TYPE_ANY	0	/* spec: no type requirement */
 #define	MAC_CAPABILITY_FD_TYPE_SOCKET	1
-#define	MAC_CAPABILITY_FD_TYPE_CHANNEL	2	/* a channel bearer endpoint */
+#define	MAC_CAPABILITY_FD_TYPE_CHANNEL	2	/* a channel; never queued here */
 #define	MAC_CAPABILITY_FD_TYPE_OTHER	3	/* info only */
 #define	MAC_CAPABILITY_FD_RIGHT_READ	0x00000001
 #define	MAC_CAPABILITY_FD_RIGHT_WRITE	0x00000002
@@ -209,25 +189,7 @@ struct mac_capability_recvmsg_v3_args {
 #define	MAC_CAPABILITY_FD_RIGHTS_EXACT	0x80000000	/* info: no other rights */
 #define	MAC_CAPABILITY_SEND_F_MOVE		0x00000001
 #define	MAC_CAPABILITY_SEND_F_LOCK_INHERIT	0x00000002
-/*
- * SENDMSG and SENDMSG_V2 flag: when the queue is full, sleep until it has
- * room and send, instead of failing with EAGAIN (also on a non-blocking
- * descriptor), with no time limit.  The sleep is interruptible: a signal
- * whose handler has SA_RESTART restarts the call, any other gives EINTR,
- * as write(2) on a full pipe.  Nothing is sent or consumed before the
- * message is accepted.  Older kernels reject the flag with EINVAL.  Kept in
- * the high block, away from flags shared with other send paths.
- */
-#define	MAC_CAPABILITY_SEND_F_WAIT		0x80000000
-/*
- * With SEND_F_WAIT: _reserved[0] (low 32 bits) and _reserved[1] (high) of the
- * sendmsg arguments hold an absolute CLOCK_MONOTONIC deadline in
- * nanoseconds; the wait for room fails with ETIMEDOUT once it passes (nothing
- * sent), and a restart after a signal keeps it.  Without it the wait has no
- * limit.  High block.
- */
-#define	MAC_CAPABILITY_SEND_F_DEADLINE		0x40000000
-
+/* Reserved: 0x40000000, 0x80000000 (SEND_F_DEADLINE, SEND_F_WAIT to S5). */
 /* Per-descriptor spec flag: as SEND_F_LOCK_INHERIT, for this one. */
 #define	MAC_CAPABILITY_FD_SPEC_LOCK_INHERIT	0x00000001
 
@@ -256,46 +218,7 @@ struct mac_capability_recvmsg_v4_args {
 };
 #define	MAC_CAPABILITY_RECVMSG_V4 \
 	_IOWR('Y', 16, struct mac_capability_recvmsg_v4_args)
-
-/*
- * Peer-to-peer synchronous call: send a request and sleep for its reply in
- * one system call.  The request is accepted exactly as MAC_CAPABILITY_SENDMSG_V2
- * would accept it (same queue limits, descriptor expectations, transfer
- * authority and SEND_F_MOVE semantics) and must carry a nonzero reply_token
- * of the caller's choosing.  The caller then sleeps, interruptibly, until a
- * message carrying that token arrives on its own receive side, and receives
- * it as MAC_CAPABILITY_RECVMSG_V4 would, with the same metadata (process and
- * authority stamps, descriptor info).  Only the matching reply is taken;
- * events and other replies that arrive meanwhile stay queued for
- * MAC_CAPABILITY_RECVMSG.  A matched reply is handed to the sleeping caller
- * directly and never occupies the receive queue, so a caller whose queue is
- * full of unread events cannot deadlock its peer's reply.
- *
- * timeout_ms bounds the sleep (MAC_CAPABILITY_RECV_WAIT_FOREVER: none).
- * On ETIMEDOUT the request remains sent; the kernel remembers the token as
- * cancelled (a small per-descriptor ring, oldest entry evicted) and discards
- * its late reply, closing attached descriptors.  On EINTR the request also
- * remains sent, but its reply is delivered through MAC_CAPABILITY_RECVMSG so
- * the caller can still match it.  Peer death completes the call with
- * ECONNRESET.  If the reply does not fit, the call fails with EMSGSIZE, the
- * required sizes are reported as for RECVMSG, and the reply is placed at the
- * head of the receive queue for a larger MAC_CAPABILITY_RECVMSG_V4.
- * reply.v3.message.flags must be zero on input and reports RECV_F_* as for a
- * receive.  MAC_CAPABILITY_REVOKE_SEND or _RECV disable this command
- * (EACCES); kernels without it fail with ENOTTY, and
- * MAC_CAPABILITY_INFO_F_CHANNEL_CALL in GETINFO reports its presence.
- */
-struct mac_capability_channel_call_args {
-	struct mac_capability_sendmsg_v2_args request;	/* reply_token != 0 */
-	struct mac_capability_recvmsg_v4_args reply;	/* OUT as RECVMSG_V4 */
-	uint32_t	timeout_ms;	/* MAC_CAPABILITY_RECV_WAIT_FOREVER: none */
-	uint32_t	flags;		/* reserved, must be 0 */
-	uint64_t	_reserved[4];
-};
-#define	MAC_CAPABILITY_CHANNEL_CALL \
-	_IOWR('Y', 17, struct mac_capability_channel_call_args)
-/* Timed-out call tokens remembered per descriptor (late replies discarded). */
-#define	MAC_CAPABILITY_CALL_CANCELLED	16
+/* Reserved: 'Y' 17 (MAC_CAPABILITY_CHANNEL_CALL to channel S5): ENOTTY. */
 
 /*
  * Synchronous call — request and reply in one ioctl.
@@ -326,7 +249,7 @@ struct mac_capability_call_args {
 #define	MAC_CAPABILITY_INFO_F_CALL	0x00000002u	/* synchronous CALL path */
 #define	MAC_CAPABILITY_INFO_F_KQUEUE	0x00000004u	/* kqueue readiness support */
 #define	MAC_CAPABILITY_INFO_F_RECVMSG	0x00000008u	/* async RECVMSG path */
-#define	MAC_CAPABILITY_INFO_F_CHANNEL_CALL	0x00000010u /* CHANNEL_CALL ioctl */
+/* Reserved: 0x00000010 (MAC_CAPABILITY_INFO_F_CHANNEL_CALL to channel S5). */
 
 struct mac_capability_info_args {
 	char		name[MAC_CAPABILITY_MAXNAME]; /* OUT: service name */

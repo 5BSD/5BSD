@@ -5,12 +5,11 @@
  */
 
 #include <sys/types.h>
+#include <sys/channel.h>
 #include <sys/event.h>
 #include <sys/mman.h>
 #include <sys/sysctl.h>
 #include <dev/mac_capability/mac_capability_coalition_proto.h>
-
-#include <dev/mac_capability/mac_capability_channel_proto.h>
 #include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <atf-c.h>
@@ -1567,21 +1566,17 @@ ATF_TC_BODY(idle_note_exit_reactivatable, tc)
 }
 
 /*
- * handle_idle exercises the real service channel, so it needs the
- * mac_capability channel device.  A provider thread drives svc_proto's
- * handle_idle over a genuine channel while the main thread plays the client.
+ * handle_idle exercises the real service channel, a chan_pair(2) pair.  A
+ * provider thread drives svc_proto's handle_idle over it while the main
+ * thread plays the client.
  */
-
-
 static void
 idle_channel_pair(int *first, int *second)
 {
-	int pair[2], error;
+	int pair[2];
 
-	error = mac_capability_channel_create(pair);
-	if (error == -1 && errno == ENOSYS)
-		atf_tc_skip("kernel channel creation syscall unavailable");
-	ATF_REQUIRE_MSG(error == 0, "channel pair: %s", strerror(errno));
+	ATF_REQUIRE_MSG(chan_pair(pair, 0, -1) == 0, "chan_pair: %s",
+	    strerror(errno));
 	*first = pair[0];
 	*second = pair[1];
 }
@@ -1763,8 +1758,7 @@ ATF_TC_HEAD(handle_idle_protocol, tc)
 	    "handle_idle arms/cancels the idle timer for a ready provider and "
 	    "rejects providers that are not RUNNING and protocol-ready with EBUSY");
 	atf_tc_set_md_var(tc, "require.user", "root");
-	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_capability");
 	atf_tc_set_md_var(tc, "timeout", "30");
 }
 ATF_TC_BODY(handle_idle_protocol, tc)
@@ -1915,8 +1909,7 @@ ATF_TC_HEAD(handle_ready_ambient_promotion, tc)
 	    "protocol_ready and stays STARTING until capability-mode entry.  This "
 	    "is what lets an on-demand ambient provider's waiter be drained.");
 	atf_tc_set_md_var(tc, "require.user", "root");
-	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_capability");
 	atf_tc_set_md_var(tc, "timeout", "30");
 }
 ATF_TC_BODY(handle_ready_ambient_promotion, tc)

@@ -18,6 +18,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/elf.h>
 #include <sys/linker.h>
 #include <sys/module.h>
@@ -40,7 +41,6 @@
 
 #include <kldelf.h>
 #include <sqlite3.h>
-#include <channel.h>
 #include <libservice.h>
 #include <extensioncmp.h>
 
@@ -641,11 +641,8 @@ channel_pair(int *client, int *provider)
 {
 	int pair[2];
 
-	if (mac_capability_channel_create(pair) == -1) {
-		if (errno == ENOSYS)
-			atf_tc_skip("capability channel syscall unavailable");
-		atf_tc_fail("channel creation: %s", strerror(errno));
-	}
+	ATF_REQUIRE_MSG(chan_pair(pair, 0, -1) == 0, "chan_pair: %s",
+	    strerror(errno));
 	*client = pair[0];
 	*provider = pair[1];
 }

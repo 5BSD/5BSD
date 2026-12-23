@@ -10,10 +10,10 @@
  * the added strict method, which closes only that session.
  */
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
-#include <channel.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -81,7 +81,7 @@ ATF_TC_BODY(v1_client_with_v2_provider, tc)
 	pid_t peer;
 
 	require_plane();
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	peer = launch_peer(tc, "serve", ends[1]);
 	ATF_REQUIRE_EQ(0, cryptocmp_client_create(ends[0], &client));
 	ATF_REQUIRE_EQ(0, cryptocmp_random(client, buf, sizeof(buf)));
@@ -106,7 +106,7 @@ ATF_TC_BODY(v2_client_with_v1_provider, tc)
 		atf_tc_skip("cryptodev /dev/crypto unavailable: %s",
 		    strerror(errno));
 	close(fd);
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	provider = fork();
 	ATF_REQUIRE(provider >= 0);
 	if (provider == 0) {

@@ -8,10 +8,10 @@
  * The real factory is exercised by oes_handoff_test.
  */
 #include <sys/types.h>
+#include <sys/channel.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
-#include <channel.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <fidl/bsd.oes.v1/c/bsd.h>
@@ -59,13 +59,10 @@ struct broker {
 };
 
 static void
-require_plane(int ends[2])
+channel_pair(int ends[2])
 {
-	if (mac_capability_channel_create(ends) == -1) {
-		if (errno == ENOSYS)
-			atf_tc_skip("capability channel syscall unavailable");
-		atf_tc_fail("channel creation: %s", strerror(errno));
-	}
+	ATF_REQUIRE_MSG(chan_pair(ends, 0, -1) == 0, "chan_pair: %s",
+	    strerror(errno));
 }
 
 static void
@@ -73,7 +70,7 @@ broker_start(struct broker *b)
 {
 	int ends[2], reports[2];
 
-	require_plane(ends);
+	channel_pair(ends);
 	ATF_REQUIRE_EQ(0, pipe(reports));
 	b->child = fork();
 	ATF_REQUIRE(b->child >= 0);

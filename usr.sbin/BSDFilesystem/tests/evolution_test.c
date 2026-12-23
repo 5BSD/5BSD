@@ -13,10 +13,10 @@
  *   Ping, and the added strict method closes only that session.
  */
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
-#include <channel.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -71,7 +71,7 @@ next_peer_open(const char *name, int *fdp)
 	int ends[2];
 
 	ATF_REQUIRE_STREQ(BSDFILESYSTEM_SERVICE_NAME, name);
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	peer = launch_peer(current, "serve", ends[1]);
 	*fdp = ends[0];
 	return (0);
@@ -141,7 +141,7 @@ ATF_TC_BODY(v2_client_with_v1_provider, tc)
 	st.persistent_fd = st.ephemeral_fd = -1;
 	st.boot_fd = st.lease_fd = -1;
 	st.root_fd = -1;
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	provider = fork();
 	ATF_REQUIRE(provider >= 0);
 	if (provider == 0) {

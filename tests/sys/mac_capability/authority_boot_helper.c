@@ -25,6 +25,7 @@
 #include <sys/ptrace.h>
 #include <sys/procdesc.h>
 #include <sys/procctl.h>
+#include <bsm/libbsm.h>
 #include <capability.h>
 #include <dev/dq/dq.h>
 #include <dev/mac_capability/mac_capability_capprotect_proto.h>
@@ -34,7 +35,6 @@
 #include <sys/wait.h>
 #include <dev/mac_capability/mac_capability_ioctl.h>
 #include <dev/mac_capability/mac_capability_isolation_proto.h>
-#include <channel.h>
 #include <dev/mac_capability/mac_capability_system_proto.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -175,13 +175,14 @@ wait_pins(pid_t pid)
 	else
 		CHECK(WEXITSTATUS(status) == 0);
 }
+/* One message on a channel(4) end. */
 static int
 send_one(int fd, const void *payload, size_t size)
 {
-	struct mac_capability_sendmsg_args args = { 0 };
-	args.payload = payload;
-	args.payload_len = size;
-	return (ioctl(fd, MAC_CAPABILITY_SENDMSG, &args));
+	struct chan_msg m = { 0 };
+	m.cm_data = __DECONST(void *, payload);
+	m.cm_len = size;
+	return (chan_send(fd, &m, 0, NULL));
 }
 static void
 bind_to(int issuer, int token, int fd)
@@ -425,7 +426,7 @@ provider_exec_tests(int issuer)
 	CHECK(auth_grant(issuer, &spec) == -1 && errno == EINVAL);
 	spec.role = 0;
 	token = auth_grant(issuer, &spec); CHECK(token >= 0);
-	CHECK(mac_capability_channel_create(pair) == 0);
+	CHECK(chan_pair(pair, CHAN_CLOEXEC, -1) == 0);
 	bind_to(issuer, token, pair[0]);
 	CHECK(fcntl(pair[0], F_SETFD, 0) == 0);
 	snprintf(identity, sizeof(identity), "%ju", (uintmax_t)token_info(token).identity);
@@ -746,7 +747,7 @@ application_exec_tests(int issuer)
 	CHECK(auth_install(token) == -1 && errno == EINVAL);
 	duplicate = register_app(issuer, image);
 	CHECK(duplicate == -1 && errno == EEXIST);
-	CHECK(mac_capability_channel_create(pair) == 0);
+	CHECK(chan_pair(pair, CHAN_CLOEXEC, -1) == 0);
 	bind_to(issuer, token, pair[0]);
 	CHECK(fcntl(pair[0], F_SETFD, 0) == 0);
 	snprintf(identity, sizeof(identity), "%ju", (uintmax_t)token_info(token).identity);
@@ -872,7 +873,7 @@ prison_transition_tests(int issuer)
 
 	token = issue(issuer);
 	spare = issue(issuer);
-	CHECK(mac_capability_channel_create(pair) == 0);
+	CHECK(chan_pair(pair, CHAN_CLOEXEC, -1) == 0);
 	bind_to(issuer, token, pair[0]);
 	child = fork();
 	CHECK(child >= 0);
@@ -1288,7 +1289,7 @@ strip_use_pins(int issuer)
 	debugger_start(&outsider, DEBUGGER_ROOT);
 	token = issue(issuer);
 	spare = issue(issuer);
-	CHECK(mac_capability_channel_create(pair) == 0);
+	CHECK(chan_pair(pair, CHAN_CLOEXEC, -1) == 0);
 	bind_to(issuer, token, pair[0]);
 	CHECK(auth_install(token) == 0);
 	close(token);
@@ -1938,7 +1939,7 @@ binding_lifetime_test(void)
 	issuer = auth_issuer(0); CHECK(issuer >= 0);
 	other = auth_issuer(0); CHECK(other >= 0);
 	token = issue(issuer);
-	CHECK(mac_capability_channel_create(pair) == 0);
+	CHECK(chan_pair(pair, CHAN_CLOEXEC, -1) == 0);
 	CHECK(token_info(token).references == 1);
 	binding = (struct cap_authority_bind){ token, -1, 0, 0 };
 	for (unsigned i = 0; i < 32; i++) {
@@ -2286,23 +2287,26 @@ run_tests(void)
 	wait_ok(child);
 	pass("unix-uid-changes-preserve-software-identity");
 
-	CHECK(mac_capability_channel_create(pair) == 0);
+	CHECK(chan_pair(pair, CHAN_CLOEXEC, -1) == 0);
 	bind_to(issuer, token, pair[0]);
 	CHECK(send_one(pair[0], &before, sizeof(before)) == 0);
-	struct mac_capability_recvmsg_v3_args recv = { 0 };
+	/*
+	 * Sent above, so queued: a receive whose deadline has passed takes
+	 * it, or fails with ETIMEDOUT instead of waiting.
+	 */
+	struct chan_stamp stamp;
+	struct chan_msg recv = { 0 };
 	struct launch_grant_info payload;
-	recv.message.payload = &payload;
-	recv.message.payload_len = sizeof(payload);
-	for (status = 0; status < 1000; status++) {
-		if (ioctl(pair[1], MAC_CAPABILITY_RECVMSG_V3, &recv) == 0)
-			break;
-		CHECK(errno == EAGAIN); usleep(1000);
-	}
-	CHECK(status < 1000);
-	CHECK(recv.authority.valid && recv.authority.issuer == before.issuer);
-	CHECK(recv.authority.identity == before.identity);
-	CHECK(recv.authority.generation == info().generation);
-	CHECK(recv.process.pid == 1);
+	const struct timespec past = { 0, 0 };
+	recv.cm_data = &payload;
+	recv.cm_len = sizeof(payload);
+	recv.cm_stamp = &stamp;
+	CHECK(chan_recv(pair[1], &recv, CHAN_WAIT, &past) == 0);
+	CHECK(stamp.cs_authority.valid &&
+	    stamp.cs_authority.issuer == before.issuer);
+	CHECK(stamp.cs_authority.identity == before.identity);
+	CHECK(stamp.cs_authority.generation == info().generation);
+	CHECK(audit_token_to_pid(stamp.cs_token) == 1);
 	pass("kernel-stamped-sender");
 
 	/* Copyin failures must release the message's retained authority. */
@@ -3007,11 +3011,12 @@ static void
 isolation_invocation_test(void)
 {
 	struct mac_capability_connect_args connect = { 0 };
-	struct mac_capability_recvmsg_v3_args received = { 0 };
+	struct chan_stamp stamp;
+	struct chan_msg received = { 0 };
 	struct cap_authority_bind_invocation binding = { 0 };
 	struct launch_grant_info software;
 	char args[5][32], byte;
-	int issuer, authority, ctl, file, token = -1, channel[2], gate[2], tries;
+	int issuer, authority, ctl, file, token = -1, channel[2], gate[2];
 	pid_t child;
 
 	issuer = auth_issuer(0); CHECK(issuer >= 0);
@@ -3025,7 +3030,7 @@ isolation_invocation_test(void)
 	CHECK(isolation_token_call(connect.fd, FI_OP_CLAIM, file, NULL) == 0);
 	CHECK(isolation_token_call(connect.fd, FI_OP_MINT, file, &token) == 0);
 	CHECK(token >= 0);
-	CHECK(mac_capability_channel_create(channel) == 0);
+	CHECK(chan_pair(channel, CHAN_CLOEXEC, -1) == 0);
 	CHECK(pipe(gate) == 0);
 	CHECK(fcntl(token, F_SETFD, 0) == 0);
 	CHECK(fcntl(channel[0], F_SETFD, 0) == 0);
@@ -3044,23 +3049,21 @@ isolation_invocation_test(void)
 		_exit(127);
 	}
 	close(channel[0]); close(gate[0]);
-	received.message.payload = &byte;
-	received.message.payload_len = sizeof(byte);
-	for (tries = 0; tries < 1000; tries++) {
-		if (ioctl(channel[1], MAC_CAPABILITY_RECVMSG_V3, &received) == 0)
-			break;
-		CHECK(errno == EAGAIN); usleep(1000);
-	}
-	CHECK(tries < 1000 && byte == 'r');
-	CHECK(received.authority.valid &&
-	    received.authority.issuer == software.issuer &&
-	    received.authority.identity == software.identity);
-	CHECK(received.process.pid == child && received.process.uniqueid != 0 &&
-	    received.message.trailer.imageid != 0);
+	/* Blocking: the child's message, or ECONNRESET once it is gone. */
+	received.cm_data = &byte;
+	received.cm_len = sizeof(byte);
+	received.cm_stamp = &stamp;
+	CHECK(chan_recv(channel[1], &received, 0, NULL) == 0 && byte == 'r');
+	CHECK(stamp.cs_authority.valid &&
+	    stamp.cs_authority.issuer == software.issuer &&
+	    stamp.cs_authority.identity == software.identity);
+	CHECK(audit_token_to_pid(stamp.cs_token) == child &&
+	    audit_token_to_uniqueid(stamp.cs_token) != 0 &&
+	    audit_token_to_imageid(stamp.cs_token) != 0);
 	binding.token_fd = authority;
 	binding.capability_fd = token;
-	binding.process_uniqueid = received.process.uniqueid;
-	binding.process_imageid = received.message.trailer.imageid;
+	binding.process_uniqueid = audit_token_to_uniqueid(stamp.cs_token);
+	binding.process_imageid = audit_token_to_imageid(stamp.cs_token);
 	CHECK(op(CAP_AUTH_BIND_INVOCATION, issuer, &binding) == 0);
 	CHECK(write(gate[1], "x", 1) == 1);
 	wait_ok(child);

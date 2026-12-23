@@ -7,10 +7,9 @@
  */
 #include <sys/types.h>
 #include <sys/capsicum.h>
-#include <sys/ioctl.h>
+#include <sys/channel.h>
 #include <sys/wait.h>
-#include <dev/mac_capability/mac_capability_ioctl.h>
-#include <channel.h>
+#include <bsm/libbsm.h>
 #include <lib/fidl/txn_header.h>
 #include <err.h>
 #include <errno.h>
@@ -35,15 +34,15 @@ int
 main(void)
 {
     struct packet outgoing = {0}, incoming = {0};
-    struct mac_capability_sendmsg_args send = {0};
-    struct mac_capability_recvmsg_v3_args receive = {0};
+    struct chan_msg send = {0}, receive = {0};
+    struct chan_stamp stamp;
     cap_rights_t rights;
     int channel[2], data[2], received = -1, status;
     pid_t pid;
     char byte;
 
     alarm(10);
-    CHECK(mac_capability_channel_create(channel) == 0);
+    CHECK(chan_pair(channel, 0, -1) == 0);
     CHECK(pipe(data) == 0);
     CHECK(write(data[1], "F", 1) == 1);
     CHECK(close(data[1]) == 0);
@@ -57,13 +56,14 @@ main(void)
         close(channel[0]);
         close(data[0]);
         CHECK(cap_enter() == 0);
-        receive.message.payload = &incoming;
-        receive.message.payload_len = sizeof(incoming);
-        receive.message.fds = &received;
-        receive.message.nfds = 1;
-        CHECK(ioctl(channel[1], MAC_CAPABILITY_RECVMSG_V3, &receive) == 0);
-        CHECK(receive.message.payload_len == sizeof(incoming));
-        CHECK(receive.message.nfds == 1);
+        receive.cm_data = &incoming;
+        receive.cm_len = sizeof(incoming);
+        receive.cm_fds = &received;
+        receive.cm_nfds = 1;
+        receive.cm_stamp = &stamp;
+        CHECK(chan_recv(channel[1], &receive, CHAN_WAIT, NULL) == 0);
+        CHECK(receive.cm_len == sizeof(incoming));
+        CHECK(receive.cm_nfds == 1);
         CHECK(received >= 0);
         CHECK(fidl_validate_txn_header(&incoming.header) == ZX_OK);
         CHECK(incoming.header.txid == 7);
@@ -71,17 +71,17 @@ main(void)
         CHECK(incoming.header.at_rest_flags[0] ==
             FIDL_MESSAGE_HEADER_AT_REST_FLAGS_0_USE_VERSION_V2);
         CHECK(incoming.handle == FIDL_HANDLE_PRESENT && incoming.padding == 0);
-        CHECK(receive.process.pid == getppid());
+        CHECK(audit_token_to_pid(stamp.cs_token) == getppid());
         CHECK(cap_rights_get(received, &rights) == 0);
         CHECK(cap_rights_is_set(&rights, CAP_READ));
         CHECK(!cap_rights_is_set(&rights, CAP_WRITE));
         CHECK(read(received, &byte, 1) == 1 && byte == 'F');
         /* A second delegation of the one-hop capability must fail. */
-        send.payload = &incoming;
-        send.payload_len = sizeof(incoming);
-        send.fds = &received;
-        send.nfds = 1;
-        CHECK(ioctl(channel[1], MAC_CAPABILITY_SENDMSG, &send) == -1);
+        send.cm_data = &incoming;
+        send.cm_len = sizeof(incoming);
+        send.cm_fds = &received;
+        send.cm_nfds = 1;
+        CHECK(chan_send(channel[1], &send, 0, NULL) == -1);
         CHECK(errno == ENOTCAPABLE);
         close(received);
         close(channel[1]);
@@ -91,11 +91,11 @@ main(void)
     fidl_init_txn_header(&outgoing.header, 7, 0x123456789,
         FIDL_MESSAGE_HEADER_DYNAMIC_FLAGS_STRICT_METHOD);
     outgoing.handle = FIDL_HANDLE_PRESENT;
-    send.payload = &outgoing;
-    send.payload_len = sizeof(outgoing);
-    send.fds = data;
-    send.nfds = 1;
-    CHECK(ioctl(channel[0], MAC_CAPABILITY_SENDMSG, &send) == 0);
+    send.cm_data = &outgoing;
+    send.cm_len = sizeof(outgoing);
+    send.cm_fds = data;
+    send.cm_nfds = 1;
+    CHECK(chan_send(channel[0], &send, 0, NULL) == 0);
     close(data[0]);
     CHECK(waitpid(pid, &status, 0) == pid);
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);

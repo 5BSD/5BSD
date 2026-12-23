@@ -65,8 +65,8 @@ struct channel_options {
 /*
  * Sender ABI, stamped by the kernel from the sending process's sysentvec
  * alongside uid/gid/prison/image id.  Values mirror SV_ABI_* (<sys/sysent.h>);
- * CHANNEL_ABI_UNKNOWN is reported for kernel-originated messages and by
- * kernels that predate the stamp.  Informational only; never a gate.
+ * CHANNEL_ABI_UNKNOWN when the ABI is not known.  Informational only; never a
+ * gate.
  */
 #define	CHANNEL_ABI_UNKNOWN	0
 #define	CHANNEL_ABI_LINUX	3
@@ -86,12 +86,12 @@ _Static_assert(sizeof(struct channel_sender) == 32,
 /*
  * Optional expectation for one attached descriptor.  The kernel checks the
  * type and rights of every descriptor before accepting the message and
- * narrows only the delivered copy to the requested rights.  Without kernel
- * support the library performs the same checks itself.
+ * narrows only the delivered copy to the requested rights; for a message
+ * queued behind others the library makes the same checks when it queues it.
  */
 #define	CHANNEL_FD_TYPE_ANY	0
 #define	CHANNEL_FD_TYPE_SOCKET	1
-#define	CHANNEL_FD_TYPE_CHANNEL	2	/* a channel endpoint */
+#define	CHANNEL_FD_TYPE_CHANNEL	2	/* a channel(4) end */
 #define	CHANNEL_FD_TYPE_OTHER	3	/* channel_message_fd_info() only */
 #define	CHANNEL_FD_RIGHT_READ	0x00000001
 #define	CHANNEL_FD_RIGHT_WRITE	0x00000002
@@ -169,8 +169,7 @@ int	channel_error(const struct channel *);
 int	channel_wants_write(const struct channel *);
 
 /*
- * Readiness wait (kqueue; mac_capability(4) instances do not support
- * poll(2)/select(2)).
+ * Readiness wait (a receive with CHAN_WAIT, or kqueue for writability).
  * Returns a bitmask of the ready filters, 0 on timeout, or -1 on error.
  */
 #define	CHANNEL_WAIT_READ	0x1
@@ -192,8 +191,6 @@ int	channel_request_send_wait(struct channel *, uint64_t * /*token*/,
 void	channel_request_sent(struct channel_request *, uint64_t /*token*/);
 void	channel_request_sent_forget(struct channel *, uint64_t /*token*/);
 void	channel_request_unsend(struct channel_request *, int);
-struct mac_capability_info_args;
-int	channel_fd_native(int, struct mac_capability_info_args *);
 
 int	channel_send_request(struct channel *, const struct channel_outgoing *,
 	    channel_reply_handler, void *, struct channel_request **);
@@ -266,7 +263,7 @@ size_t	channel_message_length(const struct channel_message *);
 uint64_t channel_message_token(const struct channel_message *);
 const struct channel_sender *
 	channel_message_sender(const struct channel_message *);
-/* NULL when the kernel or descriptor rights provide only legacy metadata. */
+/* NULL when the stamp names no process (uniqueid 0). */
 const struct channel_process_identity *
 	channel_message_process(const struct channel_message *);
 /* NULL unless the kernel stamped a currently valid issued authority. */
@@ -275,15 +272,14 @@ const struct cap_authority_stamp *
 /*
  * The sender's audit token as the kernel stamped it at the send
  * (chan_stamp.cs_token): 0, or -1 with errno ENOENT for a message without a
- * channel(4) stamp (a legacy mac_capability channel), EINVAL for NULL.
+ * channel(4) stamp, EINVAL for NULL.
  */
 int	channel_message_audit_token(const struct channel_message *,
 	    audit_token_t *);
 size_t	channel_message_fd_count(const struct channel_message *);
 int	channel_message_borrow_fd(const struct channel_message *, size_t);
 int	channel_message_take_fd(struct channel_message *, size_t);
-/* Kernel-reported type and rights of an attached descriptor; -1 (ENOTSUP)
- * when the kernel does not report them. */
+/* Kernel-reported type and rights of an attached descriptor. */
 int	channel_message_fd_info(const struct channel_message *, size_t,
 	    struct channel_fd_info *);
 void	channel_message_free(struct channel_message *);
@@ -291,18 +287,16 @@ void	channel_message_free(struct channel_message *);
 /*
  * Synchronous call (channel_call.c).  channel_call_request() is
  * channel_send_request() whose reply is received in the same system call
- * (chan_call(2) on a channel(4) end; MAC_CAPABILITY_CHANNEL_CALL on a
- * mac_capability(4) instance whose kernel has it): when nothing is queued
- * ahead the calling thread sleeps in the kernel for the reply to its
- * request, events and other replies stay queued for channel_dispatch(),
- * and the handler runs with the reply (or ETIMEDOUT after timeout_ms
- * milliseconds; -1 waits without limit) before this returns, so *request
- * may already have been handed to it.  On a channel(4) end a signal or a
- * reply larger than the receive block resumes the call without sending
- * again.  When the kernel lacks the command, output is queued, or the
- * kernel refuses the request with EAGAIN, the request is sent or queued as
- * usual and completes from channel_dispatch(); the timeout then does not
- * apply.  channel_request_status() tells the two apart.  A late reply to a
+ * (chan_call(2)): when nothing is queued ahead the calling thread sleeps in
+ * the kernel for the reply to its request, events and other replies stay
+ * queued for channel_dispatch(), and the handler runs with the reply (or
+ * ETIMEDOUT after timeout_ms milliseconds; -1 waits without limit) before
+ * this returns, so *request may already have been handed to it.  A signal
+ * or a reply larger than the receive block resumes the call without
+ * sending again.  When output is queued, or the kernel refuses the request
+ * with EAGAIN, the request is sent or queued as usual and completes from
+ * channel_dispatch(); the timeout then does not apply.
+ * channel_request_status() tells the two apart.  A late reply to a
  * timed-out call is discarded, with its descriptors closed, on either path.
  *
  * channel_call() wraps it for callers without an event loop: it runs the
@@ -317,19 +311,6 @@ int	channel_call_request(struct channel *, const struct channel_outgoing *,
 	    int /*timeout_ms*/);
 int	channel_call(struct channel *, const struct channel_outgoing *,
 	    struct channel_message **, int /*timeout_ms*/);
-
-/*
- * Create a fresh, self-owned transition pair (channel(4), "Transition from
- * mac_capability channels"): two connected ends that also answer the
- * mac_capability(4) channel commands, with no service connection and no
- * authority.  fds[0] and fds[1] are the two ends; a message sent on either
- * is delivered to the other, kernel-stamped with the sender's image id.
- * Works inside cap_enter().  Returns 0 on success, or -1 with errno (ENOSYS
- * when the kernel lacks the syscall).  Base makes its channels with
- * chan_pair(2); this stays for programs that still use the device's
- * commands, until those are removed from channel ends.
- */
-int	mac_capability_channel_create(int fds[2]);
 
 int	channel_request_cancel(struct channel_request *);
 int	channel_request_status(const struct channel_request *);

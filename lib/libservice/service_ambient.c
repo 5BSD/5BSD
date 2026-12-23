@@ -185,19 +185,6 @@ service_session_join_fd(int fd)
  */
 
 /*
- * Whether fd is a channel(4) end of its own, driven by the native calls,
- * rather than a mac_capability(4) instance or an end of a transition pair
- * (which answer the device's commands): libchannel's own rule, so both
- * libraries drive a descriptor the same way.
- */
-__hidden bool
-service_fd_native(int fd)
-{
-
-	return (channel_fd_native(fd, NULL) == 1);
-}
-
-/*
  * A wait in the kernel that libthr does not treat as a cancellation point
  * is made one, as read(2) is: a request pending on entry is acted on before
  * the call, and one that arrives during the sleep interrupts it (SIGCANCEL

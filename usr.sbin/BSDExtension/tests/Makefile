@@ -57,9 +57,9 @@ ATF_TESTS_C+=		allowlist_test
 SRCS.allowlist_test=	allowlist_test.c bsdextension.c policy.c reclaim.c \
 	rootload.c kerneldir.c blake2b-ref.c ${KLDELF_SRCS}
 
-# provider_test: drives the real bsd.extension.v1 server over a public capability
-# channel via sysext_test_serve(), with libextensioncmp and hand-built frames.
-# Requires the channel syscall, but no privilege.
+# provider_test: drives the real bsd.extension.v1 server over a channel(4) pair
+# via sysext_test_serve(), with libextensioncmp and hand-built frames.  No
+# privilege.
 ATF_TESTS_C+= inherited_session_test
 SRCS.inherited_session_test= inherited_session_test.c
 TEST_METADATA.inherited_session_test+= timeout="15"
@@ -76,7 +76,7 @@ SRCS.reclaim_test=	reclaim_test.c bsdextension.c policy.c reclaim.c \
 	rootload.c kerneldir.c blake2b-ref.c ${KLDELF_SRCS}
 
 # rootload_test: the root-load endpoint (system.SystemExtension.RootLoad) over a
-# public capability channel with fixture kernel and package directories and a
+# channel(4) pair with fixture kernel and package directories and a
 # real sqlite package database; the kernel linker calls are replaced by a
 # fake kernel that resolves MODULE_DEPEND through a module path as the real
 # linker does.  No privilege.  The module fixtures are relocatable objects

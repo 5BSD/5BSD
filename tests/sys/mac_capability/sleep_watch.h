@@ -4,24 +4,21 @@
  * Copyright (c) 2026 Kory Heard
  *
  * Wait, in a test, for one of its own threads to go to sleep in a
- * mac_capability channel wait, without polling.  The kernel tells a process
+ * channel(4) wait, without polling.  The kernel tells a process
  * no other way that another thread is asleep; dtrace(1)'s sched:::sleep
  * probe fires as a thread goes to sleep (as tests/sys/vfs does).  Events
  * name the sleeping thread and the sleep's absolute timeout (td_sleeptimo,
  * an sbintime_t; 0 for none):
  *
- *   'S' tid timo	a send sleeping for queue room
- *			(MAC_CAPABILITY_SEND_F_WAIT, "mcapsnd"; chan_send(2)
- *			with CHAN_WAIT, "chansnd");
+ *   'S' tid timo	a send sleeping for room in the peer's bound
+ *			(chan_send(2), "chansnd");
  *   'R' tid timo	a receive sleeping for a message
- *			(MAC_CAPABILITY_RECV_F_WAIT, "mac_capabilityrv";
- *			chan_recv(2), "chanrcv"), only for a receive whose
+ *			(chan_recv(2), "chanrcv"), only for a receive whose
  *			buffer is `recv_len` bytes, so a test can wait for one
  *			particular receive of several (SLEEP_WATCH_ANY_LEN:
  *			every receive);
  *   'C' tid timo	a call sleeping for its reply
- *			(MAC_CAPABILITY_CHANNEL_CALL, "mac_capabilitycl";
- *			chan_call(2), "chancall").
+ *			(chan_call(2), "chancall").
  *
  * Events of one thread come out in the order they happened, so a sleep
  * caused after the test acted (a restart after a signal) is the next event
@@ -42,7 +39,6 @@
 #define	_SLEEP_WATCH_H_
 
 #include <sys/types.h>
-#include <sys/ioctl.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
@@ -53,8 +49,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-
-#include <dev/mac_capability/mac_capability_ioctl.h>
 
 #define	SLEEP_WATCH_PROG	"/usr/sbin/dtrace"
 #define	SLEEP_WATCH_ANY_LEN	0xffffffffu
@@ -68,15 +62,6 @@ struct sleep_watch {
 	pid_t	pid;
 	FILE	*out;
 };
-
-/*
- * The payload length sits right after the payload pointer in
- * struct mac_capability_recvmsg_args, and the capacity cm_len right after
- * cm_data in struct chan_msg (<sys/channel.h>, not included here: some
- * users name helpers chan_send() and chan_recv() of their own).
- */
-_Static_assert(__offsetof(struct mac_capability_recvmsg_args, payload_len) ==
-    sizeof(void *), "recvmsg payload_len offset");
 
 /*
  * Start dtrace(1) on `script`, whose BEGIN clause prints READY; $1 is this
@@ -113,37 +98,35 @@ sleep_watch_dtrace(struct sleep_watch *w, const char *script,
 	atf_tc_fail("dtrace exited before its probes were enabled");
 }
 
+/*
+ * Watch this process's channel waits.  The receive capacity cm_len sits
+ * right after the cm_data pointer in struct chan_msg (<sys/channel.h>, not
+ * included here: some users name helpers chan_send() and chan_recv() of
+ * their own), which is what an 'R' event is filtered on.
+ */
 static inline void
 sleep_watch_start(struct sleep_watch *w, unsigned recv_len)
 {
-	char script[2048], cmd[32], len[32];
+	char script[2048], len[32];
 
-	snprintf(cmd, sizeof(cmd), "%lu",
-	    (unsigned long)MAC_CAPABILITY_RECVMSG);
 	snprintf(len, sizeof(len), "%u", recv_len);
 	snprintf(script, sizeof(script),
 	    "BEGIN { printf(\"READY\\n\"); }\n"
-	    "syscall::ioctl:entry /pid == $1 && arg1 == $2/ {\n"
-	    "	self->rlen = *(uint32_t *)copyin(arg2 + %zu, 4); }\n"
-	    "syscall::ioctl:return /pid == $1/ { self->rlen = 0; }\n"
 	    "syscall::chan_recv:entry /pid == $1/ {\n"
 	    "	self->rlen = *(uint32_t *)copyin(arg1 + %zu, 4); }\n"
 	    "syscall::chan_recv:return /pid == $1/ { self->rlen = 0; }\n"
 	    "sched:::sleep /pid == $1 &&\n"
-	    "    (stringof(curthread->td_wmesg) == \"mcapsnd\" ||\n"
-	    "    stringof(curthread->td_wmesg) == \"chansnd\")/ {\n"
+	    "    stringof(curthread->td_wmesg) == \"chansnd\"/ {\n"
 	    "	printf(\"S %%d %%d\\n\", tid, curthread->td_sleeptimo); }\n"
-	    "sched:::sleep /pid == $1 && $3 != 0 &&\n"
-	    "    ($3 == 0xffffffff || self->rlen == $3) &&\n"
-	    "    (stringof(curthread->td_wmesg) == \"mac_capabilityrv\" ||\n"
-	    "    stringof(curthread->td_wmesg) == \"chanrcv\")/ {\n"
+	    "sched:::sleep /pid == $1 && $2 != 0 &&\n"
+	    "    ($2 == 0xffffffff || self->rlen == $2) &&\n"
+	    "    stringof(curthread->td_wmesg) == \"chanrcv\"/ {\n"
 	    "	printf(\"R %%d %%d\\n\", tid, curthread->td_sleeptimo); }\n"
 	    "sched:::sleep /pid == $1 &&\n"
-	    "    (stringof(curthread->td_wmesg) == \"mac_capabilitycl\" ||\n"
-	    "    stringof(curthread->td_wmesg) == \"chancall\")/ {\n"
+	    "    stringof(curthread->td_wmesg) == \"chancall\"/ {\n"
 	    "	printf(\"C %%d %%d\\n\", tid, curthread->td_sleeptimo); }\n",
-	    sizeof(void *), sizeof(void *));
-	sleep_watch_dtrace(w, script, cmd, len);
+	    sizeof(void *));
+	sleep_watch_dtrace(w, script, len, NULL);
 }
 
 /*

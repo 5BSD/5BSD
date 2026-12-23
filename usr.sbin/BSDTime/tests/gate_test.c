@@ -2,6 +2,7 @@
 /* Copyright (c) 2026 Kory Heard */
 /* Real clock-gate coverage: run only in a disposable capability-plane VM. */
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 
@@ -9,7 +10,6 @@
 #include <dev/mac_capability/mac_capability_system_proto.h>
 
 #include <atf-c.h>
-#include <channel.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <libservice.h>
@@ -98,7 +98,7 @@ ATF_TC_BODY(gate_roundtrip, tc)
 		atf_tc_skip(
 		    "requires disposable VM and vm_clock_test=true; does change guest time");
 	int ends[2], status;
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	pid_t child = fork();
 	ATF_REQUIRE(child >= 0);
 	if (!child) {

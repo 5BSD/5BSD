@@ -2,6 +2,8 @@
 /* Copyright (c) 2026 Kory Heard */
 // Build against installed headers and a shared library, without source
 // includes.
+#include <sys/channel.h>
+
 #include <cstdlib>
 #include <fidl/bsd.runtime.test/cpp/bsd.h>
 namespace b = bsd_runtime_test::bsd;
@@ -29,7 +31,7 @@ int
 main()
 {
 	int ends[2];
-	if (mac_capability_channel_create(ends))
+	if (chan_pair(ends, 0, -1))
 		return 1;
 	auto client = Connection::Create(ends[0], CHANNEL_ROLE_CLIENT);
 	auto server = Connection::Create(ends[1], CHANNEL_ROLE_PROVIDER);

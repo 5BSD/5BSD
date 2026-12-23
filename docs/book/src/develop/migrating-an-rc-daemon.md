@@ -328,7 +328,7 @@ Step 0 is tested by `usr.sbin/switchboard/tests/rc_adopt_test.c` and by
 watching `switchboardctl services`. From step 2 on, the provider_test
 pattern applies: compile the daemon with a `-D<NAME>_TESTING` flag that
 exposes the session worker, connect a channel pair with
-`mac_capability_channel_create()`, and drive the real handler; BSDTime's
+`chan_pair(2)`, and drive the real handler; BSDTime's
 `tests/provider_test.c` adds one case that mints a real settime token on an
 unclaimed plane and performs a no-op round trip (set the clock to its current
 value, slew by zero) so the whole gate path is covered without moving the

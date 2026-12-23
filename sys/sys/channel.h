@@ -19,8 +19,9 @@
 #include <bsm/audit.h>
 
 /*
- * Compatibility values: those of the mac_capability(4) channel service,
- * to which every base protocol is sized.
+ * The sizes of one message, the same as a mac_capability(4) message's
+ * (MAC_CAPABILITY_MAX_MSG, MAC_CAPABILITY_MAX_FDS), to which every base
+ * protocol is sized.
  */
 #define	CHAN_MAX_MSG		14336	/* payload bytes of one message */
 #define	CHAN_MAX_FDS		32	/* descriptors of one message */

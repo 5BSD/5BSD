@@ -9,9 +9,9 @@
  * service_budget_timeout() (a scripted timeout shortens the call deadline).
  */
 #include <sys/types.h>
+#include <sys/channel.h>
 
 #include <assert.h>
-#include <channel.h>
 #include <errno.h>
 #include <fidl/bsd.audit.v1/c/bsd.h>
 #include <pthread.h>
@@ -243,7 +243,7 @@ service_open(const char *name, int *fdp)
 	pthread_mutex_unlock(&lock);
 	if (error != 0)
 		return (errno = error, -1);
-	if (mac_capability_channel_create(ends) != 0)
+	if (chan_pair(ends, 0, -1) != 0)
 		return (-1);
 	assert(pthread_create(&thread, NULL, serve,
 	    (void *)(intptr_t)ends[1]) == 0);
