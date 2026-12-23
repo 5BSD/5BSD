@@ -634,8 +634,130 @@ ATF_TC_CLEANUP(procident_userland_none, tc)
 	cleanup();
 }
 
+/*
+ * libbsm's procident parser on tokens built here, with no kernel or
+ * audit pipe: today's behaviour, pinned before any format change
+ * (locking-audit triage part 2, section 2).  The layout is the one
+ * fetch_procident_tok() documents: token id, a 2-byte body length, then
+ * a version byte and the rest of the 57-byte version 1 body; later
+ * versions append.
+ */
+#define	PI_V1_BODYLEN	57
+
+static size_t
+procident_build(u_char *buf, size_t size, uint16_t bodylen, u_char version)
+{
+	u_char *p;
+
+	ATF_REQUIRE(bodylen >= PI_V1_BODYLEN && size >= 3 + (size_t)bodylen);
+	memset(buf, 0xa5, 3 + (size_t)bodylen);	/* appended bytes, if any */
+	p = buf;
+	*p++ = AUT_PROCIDENT;
+	be16enc(p, bodylen);
+	p += 2;
+	*p++ = version;
+	be64enc(p, 0x0102030405060708ULL);	/* uniqueid */
+	p += 8;
+	be64enc(p, 9);				/* execgen */
+	p += 8;
+	be64enc(p, 10);				/* imageid */
+	p += 8;
+	be32enc(p, 11);				/* jid */
+	p += 4;
+	be64enc(p, 12);				/* responsible uniqueid */
+	p += 8;
+	be64enc(p, 13);				/* responsible execgen */
+	p += 8;
+	be32enc(p, 14);				/* responsible pid */
+	p += 4;
+	be64enc(p, 15);				/* image id after */
+	return (3 + (size_t)bodylen);
+}
+
+/*
+ * A version other than 1 is not refused: the parser reads the version 1
+ * fields, keeps the version byte, and skips the bytes a later version
+ * appends, so the next token is found where the body length says.
+ * Whether an unknown version should be refused is an open owner
+ * question; this pins what libbsm does today.
+ */
+ATF_TC_WITHOUT_HEAD(procident_parse_versions);
+ATF_TC_BODY(procident_parse_versions, tc)
+{
+	static const struct {
+		u_char		version;
+		uint16_t	bodylen;
+	} cases[] = {
+		{ 1, PI_V1_BODYLEN },
+		{ 2, PI_V1_BODYLEN + 8 },
+		{ 0, PI_V1_BODYLEN },
+		{ 255, PI_V1_BODYLEN + 100 },
+	};
+	u_char buf[256];
+	tokenstr_t tok;
+	size_t i, len;
+	const size_t tlen = 7;		/* a trailer token */
+
+	for (i = 0; i < nitems(cases); i++) {
+		len = procident_build(buf, sizeof(buf), cases[i].bodylen,
+		    cases[i].version);
+		ATF_REQUIRE(len + tlen <= sizeof(buf));
+		buf[len] = AUT_TRAILER;
+		be16enc(buf + len + 1, AUT_TRAILER_MAGIC);
+		be32enc(buf + len + 3, (uint32_t)(len + tlen));
+
+		ATF_REQUIRE_EQ_MSG(0, au_fetch_tok(&tok, buf, len + tlen),
+		    "version %u body %u refused", cases[i].version,
+		    cases[i].bodylen);
+		ATF_CHECK_EQ(AUT_PROCIDENT, tok.id);
+		ATF_CHECK_EQ(len, tok.len);
+		ATF_CHECK_EQ(cases[i].version, tok.tt.procident.version);
+		ATF_CHECK_EQ(cases[i].bodylen, tok.tt.procident.bodylen);
+		ATF_CHECK_EQ(0x0102030405060708ULL,
+		    tok.tt.procident.pi.api_uniqueid);
+		ATF_CHECK_EQ(11, tok.tt.procident.pi.api_jid);
+		ATF_CHECK_EQ(14, tok.tt.procident.pi.api_r_pid);
+		ATF_CHECK_EQ(15, tok.tt.procident.pi.api_image_after);
+		ATF_REQUIRE_EQ(0, au_fetch_tok(&tok, buf + len, tlen));
+		ATF_CHECK_EQ(AUT_TRAILER, tok.id);
+	}
+}
+
+/*
+ * Malformed lengths are refused, never read past: a body shorter than
+ * version 1's, a body length past the end of the buffer, and every cut
+ * of a well-formed token.
+ */
+ATF_TC_WITHOUT_HEAD(procident_parse_bad_lengths);
+ATF_TC_BODY(procident_parse_bad_lengths, tc)
+{
+	u_char buf[256];
+	tokenstr_t tok;
+	size_t len, cut;
+
+	len = procident_build(buf, sizeof(buf), PI_V1_BODYLEN, 1);
+
+	be16enc(buf + 1, PI_V1_BODYLEN - 1);
+	ATF_CHECK_EQ(-1, au_fetch_tok(&tok, buf, len));
+	be16enc(buf + 1, 0);
+	ATF_CHECK_EQ(-1, au_fetch_tok(&tok, buf, len));
+
+	be16enc(buf + 1, PI_V1_BODYLEN + 1);
+	ATF_CHECK_EQ(-1, au_fetch_tok(&tok, buf, len));
+	be16enc(buf + 1, UINT16_MAX);
+	ATF_CHECK_EQ(-1, au_fetch_tok(&tok, buf, len));
+
+	be16enc(buf + 1, PI_V1_BODYLEN);
+	ATF_REQUIRE_EQ(0, au_fetch_tok(&tok, buf, len));
+	for (cut = 1; cut < len; cut++)
+		ATF_CHECK_EQ_MSG(-1, au_fetch_tok(&tok, buf, cut),
+		    "token cut to %zu of %zu bytes was accepted", cut, len);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
+	ATF_TP_ADD_TC(tp, procident_parse_versions);
+	ATF_TP_ADD_TC(tp, procident_parse_bad_lengths);
 	ATF_TP_ADD_TC(tp, procident_token);
 	ATF_TP_ADD_TC(tp, procident_printed);
 	ATF_TP_ADD_TC(tp, procident_auditreduce);
