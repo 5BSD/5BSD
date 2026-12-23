@@ -776,7 +776,8 @@ void
 dqres_limits_note(struct thread *td, int fd, const cap_rights_t *rights,
     const struct fdinstall_prop *prop, bool clipped)
 {
-	uint32_t op, states;
+	uint32_t op __sdt_used;
+	uint32_t states;
 
 	states = prop->fip_xfer_state | prop->fip_cloexec_state << 8 |
 	    prop->fip_clofork_state << 16;
@@ -5716,7 +5717,7 @@ dqres_follow_commit(struct image_params *imgp)
 	struct thread *td;
 	struct ucred *cred;
 	struct proc *p;
-	uint64_t gid;
+	uint64_t gid __sdt_used;
 	int error;
 
 	p = imgp->proc;

@@ -398,15 +398,17 @@ chan_msgq_free(struct thread *td, struct chan_msgq *q)
 {
 	struct chan_msgq local;
 	struct chan_kmsg *km;
-	u_int n;
+	u_int n __sdt_used;
 
 	if (STAILQ_EMPTY(q))
 		return;
 	if (td->td_chan_defer != NULL) {
-		n = 0;
-		STAILQ_FOREACH(km, q, km_link)
-			n++;
-		SDT_PROBE1(chan, , , free__defer, n);
+		if (SDT_PROBES_ENABLED()) {
+			n = 0;
+			STAILQ_FOREACH(km, q, km_link)
+				n++;
+			SDT_PROBE1(chan, , , free__defer, n);
+		}
 		STAILQ_CONCAT(td->td_chan_defer, q);
 		return;
 	}
@@ -3500,7 +3502,8 @@ chan_send_commit(struct thread *td, struct chan_end *ce,
 	struct chan_end *peer, *blocked;
 	struct chan_kmsg *km, *discard;
 	struct chan_call *done;
-	u_int kind, len, nfds, reserve;
+	u_int kind, nfds, reserve;
+	u_int len __sdt_used;
 	bool gclock;
 	int error;
 

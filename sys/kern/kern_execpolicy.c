@@ -341,7 +341,7 @@ static void
 execguard_reserved(struct image_args *args, struct uidinfo *uip,
     struct prison *pr)
 {
-	struct thread *td;
+	struct thread *td __sdt_used;
 
 	td = curthread;
 	counter_u64_add(execguard_reserved_count, 1);
@@ -790,7 +790,7 @@ execguard_admit_wait(struct thread *td, struct image_args *args,
 {
 	struct uidinfo *uip;
 	struct prison *pr;
-	struct proc *p;
+	struct proc *p __sdt_used;
 	int error;
 	bool asked, waited;
 
