@@ -95,6 +95,13 @@ acct_usage(struct proc *p, int resource)
  * the counters of the user, jail and login class twice.  A release of what a
  * credential is charged for lowers those counters twice when the object goes.
  * Both give room under their limits that nothing uses up.
+ *
+ * For RACCT_NMSGQ and RACCT_NSEM only the credential side applies.  The
+ * kernel itself already counts those twice once a process exits:
+ * racct_proc_exit() lowers the credential's counters by the process's usage
+ * of every inexact (RACCT_SLOPPY) resource, and the object's removal lowers
+ * them again, clamped at zero (as upstream).  The refusal keeps a holder
+ * from doing the same while the process lives.
  */
 static bool
 acct_kernel_released(int resource)
