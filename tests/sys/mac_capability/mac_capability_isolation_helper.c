@@ -354,14 +354,15 @@ sctp_send_dstaddr(int s, struct sockaddr_storage *to, struct sockaddr *dst)
 	if (dst->sa_family == AF_INET) {
 		cmsg->cmsg_type = SCTP_DSTADDRV4;
 		cmsg->cmsg_len = CMSG_LEN(sizeof(struct in_addr));
-		memcpy(CMSG_DATA(cmsg), &((struct sockaddr_in *)dst)->sin_addr,
+		memcpy(CMSG_DATA(cmsg),
+		    &((struct sockaddr_in *)(void *)dst)->sin_addr,
 		    sizeof(struct in_addr));
 		msg.msg_controllen = CMSG_SPACE(sizeof(struct in_addr));
 	} else {
 		cmsg->cmsg_type = SCTP_DSTADDRV6;
 		cmsg->cmsg_len = CMSG_LEN(sizeof(struct in6_addr));
 		memcpy(CMSG_DATA(cmsg),
-		    &((struct sockaddr_in6 *)dst)->sin6_addr,
+		    &((struct sockaddr_in6 *)(void *)dst)->sin6_addr,
 		    sizeof(struct in6_addr));
 	}
 	return (sendmsg(s, &msg, 0));
