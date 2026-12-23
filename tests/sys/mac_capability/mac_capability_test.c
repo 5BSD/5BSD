@@ -8309,6 +8309,118 @@ ATF_TC_CLEANUP(unloaded_service_descriptor_ops, tc)
 	cleanup_fixture_release_all();
 }
 
+/*
+ * The release park of the test kernel.  A write of 1 to debug.mac_capability.
+ * test_rele_state arms it for the writing thread, whose next release of an
+ * instance reference that is not the last stops inside the release, with the
+ * reference already dropped.  A write of debug.mac_capability.test_rele_wait
+ * returns once that thread is parked (ENOENT if the park was disarmed
+ * first).  The free of that instance ends the park and leaves a mark to
+ * read: 3 if it found the releaser and waited for it, 4 if it freed the
+ * instance with the releaser still inside.  A write of 0 disarms and
+ * releases.
+ */
+#define	RELE_PARK_ARMED		1
+#define	RELE_PARK_DRAINED	3
+
+static int
+rele_park_state(void)
+{
+	size_t len;
+	int value;
+
+	len = sizeof(value);
+	if (sysctlbyname("debug.mac_capability.test_rele_state", &value, &len,
+	    NULL, 0) != 0)
+		return (-1);
+	return (value);
+}
+
+static int
+rele_park_set(int value)
+{
+
+	return (sysctlbyname("debug.mac_capability.test_rele_state", NULL,
+	    NULL, &value, sizeof(value)));
+}
+
+/*
+ * The last close of a descriptor frees the instance while another thread is
+ * still inside mac_capability_instance_rele(), having dropped a reference
+ * that was not the last: the free must wait for it.  The releaser here is an
+ * unload, which holds a reference to each open instance while it finalizes
+ * it; the descriptor holds the other one.
+ */
+ATF_TC_WITH_CLEANUP(close_waits_for_releaser_in_rele);
+ATF_TC_HEAD(close_waits_for_releaser_in_rele, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "The last close waits for a thread "
+	    "still inside the release of the same instance");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(close_waits_for_releaser_in_rele, tc)
+{
+	pid_t unloader;
+	int armed, error, fd, gate[2], module, one = 1, state;
+
+	if (rele_park_state() < 0)
+		atf_tc_skip("DEFERRED_TEST_KERNEL_TIER: needs the release "
+		    "park of the test kernel (GENERIC-TEST, "
+		    "debug.mac_capability.test_rele_state)");
+	require_cleanup_fixture();
+	module = kldload(CLEANUP_FIXTURE);
+	ATF_REQUIRE_MSG(module >= 0, "load cleanup fixture: %s", strerror(errno));
+	/* Callbacks return at once: only the park holds the unload. */
+	cleanup_fixture_set("debug.capability_cleanup_test.release", 1);
+	fd = mac_capability_connect("test_cleanup");
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE_EQ(0, pipe(gate));
+
+	unloader = fork();
+	ATF_REQUIRE(unloader >= 0);
+	if (unloader == 0) {
+		/* The parent's close must be the last one. */
+		close(fd);
+		close(gate[0]);
+		armed = rele_park_set(RELE_PARK_ARMED) == 0 ? 0 : errno;
+		if (write(gate[1], &armed, sizeof(armed)) != sizeof(armed) ||
+		    armed != 0)
+			_exit(1);
+		error = kldunload(module);
+		/* Never parked: end the parent's wait. */
+		if (rele_park_state() == RELE_PARK_ARMED)
+			(void)rele_park_set(0);
+		_exit(error == 0 ? 0 : 2);
+	}
+	close(gate[1]);
+	ATF_REQUIRE_EQ((ssize_t)sizeof(armed),
+	    read(gate[0], &armed, sizeof(armed)));
+	ATF_REQUIRE_MSG(armed == 0, "arm the release park: %s",
+	    strerror(armed));
+	ATF_REQUIRE_MSG(sysctlbyname("debug.mac_capability.test_rele_wait",
+	    NULL, NULL, &one, sizeof(one)) == 0,
+	    "the unload did not stop at its release of the instance: %s",
+	    strerror(errno));
+
+	/* The unload dropped its reference; this drops the last one. */
+	ATF_CHECK_EQ(0, close(fd));
+	state = rele_park_state();
+	(void)rele_park_set(0);
+	reap_ok(unloader, "unloader");
+	ATF_CHECK_EQ_MSG(RELE_PARK_DRAINED, state, "release park state %d "
+	    "after the close: 4 means the instance was freed with a releaser "
+	    "still inside the release", state);
+	ATF_CHECK(!dead_service_listed("test_cleanup"));
+	close(gate[0]);
+}
+ATF_TC_CLEANUP(close_waits_for_releaser_in_rele, tc)
+{
+
+	(void)rele_park_set(0);
+	cleanup_fixture_release_all();
+}
+
 ATF_TC(failed_init_completes_cleanup);
 ATF_TC_HEAD(failed_init_completes_cleanup, tc)
 {
@@ -8353,6 +8465,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, unload_waits_for_cleanup_callback);
 	ATF_TP_ADD_TC(tp, unload_waits_for_fdclose);
 	ATF_TP_ADD_TC(tp, unloaded_service_descriptor_ops);
+	ATF_TP_ADD_TC(tp, close_waits_for_releaser_in_rele);
 	/* Lifecycle */
 	ATF_TP_ADD_TC(tp, open_close);
 
