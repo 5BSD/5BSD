@@ -1950,6 +1950,11 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 			tok = au_to_arg32(3, "flags", ar->ar_arg_fflags);
 			kau_write(rec, tok);
 		}
+		/* The prison made, once it was. */
+		if (ARG_IS_VALID(kar, ARG_CMD)) {
+			tok = au_to_arg32(0, "jid", ar->ar_arg_cmd);
+			kau_write(rec, tok);
+		}
 		break;
 
 	case AUE_VNET_OPEN:

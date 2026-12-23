@@ -25,6 +25,8 @@ ATF_TESTS_C+=	launch_authority
 ATF_TESTS_C+=	channel
 # mount_anon(2) records (AUE_MOUNT_ANON): a nullfs view names its lower.
 ATF_TESTS_C+=	mount_anon
+# VNET descriptor records (AUE_VNET_CREATE, AUE_VNET_OPEN).
+ATF_TESTS_C+=	vnet_desc
 
 SRCS.file-attribute-access+=	file-attribute-access.c
 SRCS.file-attribute-access+=	utils.c
@@ -63,6 +65,8 @@ SRCS.channel+=		channel.c
 SRCS.channel+=		utils.c
 SRCS.mount_anon+=		mount_anon.c
 SRCS.mount_anon+=		utils.c
+SRCS.vnet_desc+=		vnet_desc.c
+SRCS.vnet_desc+=		utils.c
 SRCS.dq_served+=		dq_served.c
 SRCS.dq_served+=		utils.c
 CFLAGS.dq_served.c+=		-I${SRCTOP}/sys -I${SRCTOP}/lib/libdq

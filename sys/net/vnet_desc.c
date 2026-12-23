@@ -37,6 +37,7 @@
 #include <net/if_private.h>
 #endif
 #include <net/vnet_desc.h>
+#include <security/audit/audit.h>
 
 #ifdef MAC
 #include <security/mac/mac_framework.h>
@@ -201,6 +202,9 @@ sys_vnet_create(struct thread *td,
 	struct ucred *cred;
 	int childmax, error, fd, i, persist, vnet;
 
+	AUDIT_ARG_FD(uap->jfd);
+	AUDIT_ARG_VALUE((long)uap->rights);
+	AUDIT_ARG_FFLAGS(uap->flags);
 	if ((uap->rights & ~VNR_ALL) != 0 ||
 	    (uap->flags & ~(VNET_F_CLOEXEC | VNET_F_CLOFORK)) != 0)
 		return (EINVAL);
@@ -293,6 +297,8 @@ sys_vnet_create(struct thread *td,
 	error = kern_jail_create_netonly(td, parent, &opt, &pr);
 	if (error != 0)
 		goto out_jfp;
+	/* The new prison, which the arguments cannot name. */
+	AUDIT_ARG_CMD(pr->pr_id);
 	vnetdesc_rehome(cred, pr);
 	error = vnetdesc_check_rights(cred, uap->rights);
 	if (error == 0) {
@@ -331,6 +337,9 @@ sys_vnet_open(struct thread *td,
 	uint64_t source_rights;
 	int error, fd;
 
+	AUDIT_ARG_FD(uap->fd);
+	AUDIT_ARG_VALUE((long)uap->rights);
+	AUDIT_ARG_FFLAGS(uap->flags);
 	if ((uap->rights & ~VNR_ALL) != 0 ||
 	    (uap->flags & ~(VNET_F_CLOEXEC | VNET_F_CLOFORK)) != 0)
 		return (EINVAL);
