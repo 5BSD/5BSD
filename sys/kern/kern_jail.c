@@ -2964,6 +2964,17 @@ kern_jail_get(struct thread *td, struct uio *optuio, int flags)
 #ifdef MAC
  found_prison_nomac_alive:
 #endif
+	/*
+	 * A network-only prison belongs to the owning descriptor of
+	 * vnet_create(2); the last close of an owning jail descriptor would
+	 * remove the stack under its users.
+	 */
+	if ((flags & JAIL_OWN_DESC) != 0 &&
+	    (pr->pr_flags & PR_NETONLY) != 0) {
+		error = EPERM;
+		vfs_opterror(opts, "network-only prison cannot be owned");
+		goto done;
+	}
 	/* Get the parameters of the prison. */
 	if (!(drflags & PD_DEREF)) {
 		prison_hold(pr);
