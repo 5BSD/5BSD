@@ -331,6 +331,12 @@ ATF_TC_BODY(message_null_accessors, tc)
 	ATF_CHECK_EQ(0, channel_message_length(NULL));
 	ATF_CHECK_EQ(0, channel_message_token(NULL));
 	ATF_CHECK(channel_message_sender(NULL) == NULL);
+	errno = 0;
+	ATF_CHECK_ERRNO(EINVAL,
+	    channel_message_audit_token(NULL, &(audit_token_t){0}) == -1);
+	errno = 0;
+	ATF_CHECK_ERRNO(EINVAL,
+	    channel_message_audit_token(NULL, NULL) == -1);
 	ATF_CHECK_EQ(0, channel_message_fd_count(NULL));
 	errno = 0;
 	ATF_CHECK_ERRNO(EINVAL,
@@ -3369,6 +3375,8 @@ struct token_state {
 	audit_token_t token;
 	int rc;
 	int error;
+	int null_rc;
+	int null_error;
 	bool seen;
 };
 
@@ -3382,6 +3390,10 @@ token_event_handler(struct channel *channel, struct channel_message *message,
 	errno = 0;
 	state->rc = channel_message_audit_token(message, &state->token);
 	state->error = errno;
+	/* A real message and no place to put the token. */
+	errno = 0;
+	state->null_rc = channel_message_audit_token(message, NULL);
+	state->null_error = errno;
 	state->seen = true;
 	channel_message_free(message);
 }
@@ -3407,6 +3419,8 @@ ATF_TC_BODY(message_audit_token, tc)
 	ATF_REQUIRE(state.seen);
 	ATF_REQUIRE_MSG(state.rc == 0, "native: errno %d", state.error);
 	ATF_CHECK(memcmp(&state.token, &self, sizeof(self)) == 0);
+	ATF_CHECK_EQ(-1, state.null_rc);
+	ATF_CHECK_EQ(EINVAL, state.null_error);
 	channel_destroy(client);
 	channel_destroy(provider);
 
