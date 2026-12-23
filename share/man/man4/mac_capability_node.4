@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 15, 2026
+.Dd December 23, 2026
 .Dt MAC_CAPABILITY_NODE 4
 .Os
 .Sh NAME
@@ -297,8 +297,27 @@ struct node_procctl_set {
 } __packed;
 .Ed
 .It Dv NODE_OP_SET_CRED Pq 13
-Set credentials on the target process via
-.Xr setcred 2 .
+Set credentials on the target process as
+.Xr setcred 2
+would.
+The caller needs
+.Dv PRIV_CRED_SETCRED
+in its own credential, not the target's.
+MAC policies are asked first, and a refusal by one of them comes before
+the privilege check; a
+.Xr dq 4 Ns -attached
+target is refused.
+.Xr mac_do 4
+grants nothing here, whether the target is the caller or another process.
+A refusal is
+.Dv NODE_STATUS_EPERM
+for
+.Er EPERM
+or
+.Er EACCES
+and
+.Dv NODE_STATUS_ERR
+otherwise.
 The
 .Fa flags
 field selects which fields to apply:

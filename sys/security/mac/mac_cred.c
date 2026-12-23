@@ -215,12 +215,19 @@ mac_cred_check_relabel(struct ucred *cred, struct label *newlabel)
  * Called with no lock held by setcred() so that MAC modules may allocate memory
  * in preparation for checking privileges.  A call to this hook is always
  * followed by a matching call to mac_cred_setcred_exit().  Between these two,
- * setcred() may or may not call mac_cred_check_setcred().
+ * setcred() may or may not call mac_cred_check_setcred().  Modules may sleep
+ * here, so the sleepable dispatch is used.
+ *
+ * 5BSD: only a process changing its own credentials through setcred(2) is
+ * bracketed by these hooks.  kern_setcred_proc() (the mac_capability node
+ * service's SET_CRED) calls mac_cred_check_setcred() alone, so a module that
+ * grants a privilege for the calling program's own transition (mac_do(4)) is
+ * never armed there.
  */
 void
 mac_cred_setcred_enter(void)
 {
-	MAC_POLICY_PERFORM_NOSLEEP(cred_setcred_enter);
+	MAC_POLICY_PERFORM(cred_setcred_enter);
 }
 
 MAC_CHECK_PROBE_DEFINE3(cred_check_setcred, "unsigned int", "struct ucred *",
@@ -232,6 +239,10 @@ MAC_CHECK_PROBE_DEFINE3(cred_check_setcred, "unsigned int", "struct ucred *",
  * When called, the current process' lock is held.  It thus cannot perform
  * memory allocations, which must be done in advance in
  * mac_cred_setcred_enter().  It *MUST NOT* tamper with the process' lock.
+ *
+ * 5BSD: from kern_setcred_proc() the lock held is the target's, old_cred is
+ * the target's credential, curthread is the caller's thread, and no enter
+ * hook ran.
  */
 int
 mac_cred_check_setcred(u_int flags, const struct ucred *old_cred,
@@ -253,7 +264,7 @@ mac_cred_check_setcred(u_int flags, const struct ucred *old_cred,
 void
 mac_cred_setcred_exit(void)
 {
-	MAC_POLICY_PERFORM_NOSLEEP(cred_setcred_exit);
+	MAC_POLICY_PERFORM(cred_setcred_exit);
 }
 
 MAC_CHECK_PROBE_DEFINE2(cred_check_setuid, "struct ucred *", "uid_t");
