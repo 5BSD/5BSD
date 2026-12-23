@@ -815,6 +815,9 @@ uint32_t oes_strtab_add_buf(struct oes_strtab *st, void *msg_base,
  */
 void	oes_fill_process(oes_process_t *ep, struct proc *p,
 	    struct ucred *cred, struct oes_strtab *st, void *msg_base);
+void	oes_fill_process_cred(oes_process_t *ep, struct ucred *cred,
+	    struct oes_strtab *st, void *msg_base);
+void	oes_fill_process_abi(oes_process_t *ep, struct proc *p);
 void	oes_fill_file(oes_file_t *ef, struct vnode *vp, struct ucred *cred,
 	    struct oes_strtab *st, void *msg_base);
 /*

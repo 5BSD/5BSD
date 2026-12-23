@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 15, 2026
+.Dd December 23, 2026
 .Dt OES 4
 .Os
 .Sh NAME
@@ -248,6 +248,32 @@ A process that predates OES activation may have
 set until its next exec.
 Current-working-directory paths are also explicitly marked unavailable when
 they cannot be captured without violating MAC-hook lock constraints.
+.Pp
+.Nm
+fills this record under the source process's lock and never waits for it.
+If another thread holds the lock, the record still has the process and
+thread IDs, the command name, the ABI and the credential, that is, the user,
+group, jail, login-class, capability-mode and audit fields, but sets
+.Dv OES_PROC_META_PATH_UNAVAILABLE ,
+.Dv OES_PROC_META_CWD_UNAVAILABLE ,
+.Dv OES_PROC_META_PARENT_UNAVAILABLE ,
+.Dv OES_PROC_META_PARENT_TOKEN_UNAVAILABLE
+and
+.Dv OES_PROC_META_SESSION_UNAVAILABLE .
+A field a flag names as unavailable can be zero, empty or incomplete and
+says nothing about the process.
+When all five are set, the following fields are zero too, and no flag of
+their own says so: the start time, state, thread count, nice value, OS
+release and FIB, the reaper, the responsible process ID and its audit
+token, the coalition IDs and roles, the authority roles, and the
+.Va ep_flags
+bits other than those for a jail, capability mode, the
+.Tn Linux
+ABI and an OES client.
+.Pp
+.Dv OES_PROC_META_CREDENTIALS_UNAVAILABLE
+marks a record whose credential could not be read.
+Its user, group and jail IDs are zero, which does not mean root or the host.
 .Pp
 File objects include vnode identity, ownership, mode and flags, size, exact
 allocated bytes, preferred block size, generation, special-device ID,

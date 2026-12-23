@@ -2833,10 +2833,9 @@ oes_proc_event_exit(void *arg __unused, struct proc *p)
 		return;
 
 	/*
-	 * Filled under the process lock: without it the credential fields
-	 * stay zero (uid 0, jail 0) and a uid or gid mute does not match.
-	 * The parent reaping in wait(2) holds the lock often enough for that
-	 * to be seen.
+	 * Filled under the process lock: without it the record leaves out
+	 * the parent, the session and the executable path.  The parent
+	 * reaping in wait(2) holds the lock often enough for that to be seen.
 	 */
 	ep = oes_pending_alloc_exit(p, &xexit);
 	if (ep == NULL)

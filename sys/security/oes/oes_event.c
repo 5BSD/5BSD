@@ -477,7 +477,8 @@ oes_pending_alloc(oes_event_type_t event, struct proc *p)
 
 /*
  * The exit event of p, filled under p's process lock: oes_pending_init()
- * only tries for the lock and without it leaves the credential fields zero.
+ * only tries for the lock and without it leaves fields out (the parent,
+ * the session, the executable path).
  * The buffer is allocated and zeroed before the lock is taken.  *xexitp
  * gets p_xexit, read under the same hold.
  */
@@ -610,6 +611,24 @@ oes_pending_init(struct oes_pending *ep, oes_event_type_t event, struct proc *p)
 				    curthread->td_ucred->cr_imageid;
 			strlcpy(ep->ep_msg.em_process.ep_comm, p->p_comm,
 			    sizeof(ep->ep_msg.em_process.ep_comm));
+			oes_fill_process_abi(&ep->ep_msg.em_process, p);
+			ep->ep_msg.em_process.ep_meta_flags |=
+			    OES_PROC_META_CWD_UNAVAILABLE |
+			    OES_PROC_META_PARENT_UNAVAILABLE |
+			    OES_PROC_META_PARENT_TOKEN_UNAVAILABLE |
+			    OES_PROC_META_SESSION_UNAVAILABLE;
+			/*
+			 * The credential of the running thread stays in place
+			 * without the lock.  td_realucred, not td_ucred: an
+			 * AIO worker borrows its job's credential in td_ucred,
+			 * and the locked record is of the process's own.
+			 */
+			if (curthread->td_proc == p)
+				oes_fill_process_cred(&ep->ep_msg.em_process,
+				    curthread->td_realucred, &st, &ep->ep_msg);
+			else
+				ep->ep_msg.em_process.ep_meta_flags |=
+				    OES_PROC_META_CREDENTIALS_UNAVAILABLE;
 			oes_process_mark_path_unavailable(&ep->ep_msg,
 			    &ep->ep_msg.em_process);
 		}
