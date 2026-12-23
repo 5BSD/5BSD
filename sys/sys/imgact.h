@@ -281,8 +281,10 @@ bool	execve_block_sig(struct thread *td, struct proc *p, int *errorp);
 void	execve_block_wait(struct thread *td, struct proc *p);
 void	execve_unblock(struct thread *td, struct proc *p);
 void	execve_block_pass(struct thread *td);
-/* Test kernels (CAPPROTECT_TEST_ALLOW_TRACED) only; see kern_exec.c. */
+#ifdef CAPPROTECT_TEST_ALLOW_TRACED
+/* Test kernels only (needs opt_capprotect.h); see kern_exec.c. */
 extern void (*execve_block_wait_hook)(struct proc *p);
+#endif
 #endif
 
 #endif /* !_SYS_IMGACT_H_ */
