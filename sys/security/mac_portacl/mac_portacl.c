@@ -456,6 +456,19 @@ socket_check_bind(struct ucred *cred, struct socket *so,
 	    sa->sa_family != AF_INET6)
 		return (EINVAL);
 
+	/*
+	 * The hook sees the caller's address before the protocol does, and
+	 * only sa_len bytes of it are the caller's.  An address too short to
+	 * hold the port names no port: every protocol of these domains and
+	 * socket types refuses it, so leave the answer to the protocol.
+	 * sin_port and sin6_port share their offset.
+	 */
+	CTASSERT(offsetof(struct sockaddr_in, sin_port) ==
+	    offsetof(struct sockaddr_in6, sin6_port));
+	if (sa->sa_len < offsetof(struct sockaddr_in, sin_port) +
+	    sizeof(((struct sockaddr_in *)NULL)->sin_port))
+		return (0);
+
 	family = so->so_proto->pr_domain->dom_family;
 	type = so->so_type;
 	sin = (struct sockaddr_in *) sa;
