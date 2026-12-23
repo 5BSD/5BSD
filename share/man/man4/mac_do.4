@@ -35,6 +35,15 @@ and in
 .Bd -literal -offset indent
 mac_do_load="YES"
 .Ed
+.Pp
+The policy must be loaded at boot time:
+.Xr kldload 8
+after boot fails with
+.Er ENOEXEC
+and the console line
+.Dq mac_policy_modevent: can't load mac_do policy after booting ,
+and the module cannot be unloaded
+.Pq Xr kldunload 8 fails with Er EBUSY .
 .Sh DESCRIPTION
 The
 .Nm

@@ -2680,5 +2680,14 @@ static struct mac_policy_ops do_ops = {
 	.mpo_priv_grant = mac_do_priv_grant,
 };
 
-MAC_POLICY_SET(&do_ops, mac_do, "MAC/do", MPC_LOADTIME_FLAG_UNLOADOK, NULL);
+/*
+ * 5BSD: loaded at boot only and never unloaded, as mac_capability and
+ * mac_abac are.  mac_do_init() and mac_do_destroy() sleep (M_WAITOK,
+ * allprison_lock, OSD registration), which the framework's writer lock
+ * forbids once booted; a boot-time registration takes no lock.  A late
+ * kldload fails with ENOEXEC (the modevent's EBUSY is only printed, and the
+ * linker unloads a file whose every module failed); kldunload fails with
+ * EBUSY.
+ */
+MAC_POLICY_SET(&do_ops, mac_do, "MAC/do", MPC_LOADTIME_FLAG_NOTLATE, NULL);
 MODULE_VERSION(mac_do, 1);
