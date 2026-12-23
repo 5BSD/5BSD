@@ -162,8 +162,17 @@ invalidated pages, and
 notes.
 It can revoke an object
 .Pq Dv DQ_IOC_REVOKE :
-every operation then fails with
-.Er EIO .
+every operation that needs the Broker then fails with
+.Er EIO ,
+while
+.Xr fstat 2 ,
+.Xr fstatfs 2 ,
+.Xr fpathconf 2 ,
+.Dv F_KINFO ,
+.Xr lseek 2
+and
+.Xr poll 2
+keep answering from the frozen identity.
 .Pp
 An operation of a requester waits for its reply within a deadline: the
 policy's, which may be none, by default
@@ -173,8 +182,8 @@ A missed deadline fails the operation with
 .Er EIO
 and posts
 .Dv DQ_OP_INTERRUPT .
-When the Broker exits, its queue dies and every served object answers
-.Er EIO .
+When the Broker exits, its queue dies and every served object is
+revoked in the same way.
 .Pp
 A requester gets a served descriptor in one of two ways:
 .Bl -bullet
@@ -323,26 +332,17 @@ The
 DTrace provider fires on every event posted, delivered and answered
 .Pq Xr dq 4 , Dq DTRACE .
 .Ss Names
-The owner of 5BSD named the mechanism Descriptor Servers, the answering
-process the Descriptor Broker, and the swap answer Descriptor
-Substitution.
+This page uses the names Descriptor Servers, Descriptor Broker and
+Descriptor Substitution.
 The code and
 .Xr dq 4
-keep the older names: DescriptorQueue,
-.Li dq ,
+use DescriptorQueue,
+.Li dq
+and
 .Li DQ_* ,
-controller,
-.Li SWAP .
-A single rename pass is planned to bring the identifiers to the prefix
-.Li dsrv
-.Pq Li libdsrv , Pa /dev/dsrv , Li DSRV_*
-without compatibility names, and to place the whole supervision family,
-including
-.Xr confine 1 ,
-under the umbrella name
-.Em Capslock .
-Until that pass, the names on this page are the ones the system
-installs.
+controller, and
+.Li SWAP
+for the same things.
 .Sh FILES
 .Bl -tag -width "/usr/share/examples/dq/dqserve.c" -compact
 .It Pa /dev/dq
@@ -418,6 +418,9 @@ is the matching chapter of the 5BSD book.
 Descriptor Servers first appeared, as the
 .Xr dq 4
 DescriptorQueue, in 5BSD 16.0.
+The identifiers are to be renamed with the prefix
+.Li dsrv ,
+and the supervision family to Capslock.
 .Sh SECURITY CONSIDERATIONS
 A Broker sees every byte written to the objects it serves and decides
 every byte read from them, and a requester cannot tell.

@@ -96,8 +96,8 @@ or proxy
 .Pq Dv DQ_RESOLVE_FD , Sx Served answers .
 A Descriptor Broker is not one of the brokered system services, the
 providers that hand out capabilities on request.
-Code and this page keep the word controller; text written before
-2026-11-21 calls it the Descriptor Broker.
+Code and this page keep the word controller; older text calls it the
+Capability Broker.
 .Ss Opening the device
 .Pa /dev/dq
 is created mode 0600, owner root, group wheel.
@@ -8734,12 +8734,12 @@ An
 .Xr open 2
 of
 .Pa /dev/dq
-fails with:
+fails with, in this order:
 .Bl -tag -width Er
-.It Bq Er EOPNOTSUPP
-The caller is a 32-bit process.
 .It Bq Er EACCES
 The node's mode refuses the caller.
+.It Bq Er EOPNOTSUPP
+The caller is a 32-bit process.
 .It Bq Er EPERM
 The caller lacks
 .Dv PRIV_DRIVER .
@@ -8831,11 +8831,8 @@ in the source tree is the design record.
 The
 .Nm
 device first appeared in 5BSD 16.0.
-Its mechanism is to be renamed Descriptor Servers, with the prefix
-.Li dsrv
-for the device, the library and the identifiers, in one pass with no
-compatibility names; see
-.Xr descriptor_servers 7 .
+It is to be renamed Descriptor Servers, with the prefix
+.Li dsrv .
 .Sh AUTHORS
 .An Kory Heard Aq Mt koryheard@icloud.com
 .Sh SECURITY CONSIDERATIONS
@@ -8850,11 +8847,36 @@ Trust a controller as much as the files it serves.
 .Pp
 An attachment decides the names a process resolves and the sockets it
 creates.
-It is not a sandbox: it does not take away descriptors the process held
-before it was attached, signals to processes the ordinary rules let it
-signal, sysctls, System V and POSIX named IPC outside a jail, or sockets
-derived from a consulted one
-.Pq Xr accept 2 .
+It is not a sandbox.
+It does not consult:
+.Bl -bullet -compact
+.It
+descriptors the process held before it was attached, or receives over a
+socket
+.Pq Dv SCM_RIGHTS ,
+and the I/O made on them;
+.It
+the addresses an allowed socket connects, binds or sends to: only
+.Dv AF_UNIX
+names are consulted, so an
+.Dv AF_INET
+or
+.Dv AF_INET6
+socket, once created, reaches any address;
+.It
+sockets derived from a consulted one
+.Pq Xr accept 2 ;
+.It
+.Xr fexecve 2 ,
+unless the queue decides execs
+.Pq Dv DQ_QF_EXECDECIDE ;
+.It
+the file-handle calls that take no name, such as
+.Xr fhopen 2 ;
+.It
+signals to processes the ordinary rules let it signal, sysctls, and
+System V and POSIX named IPC outside a jail.
+.El
 Combine it with a jail and the shields of
 .Xr mac_capability 4
 where those matter.
@@ -8862,7 +8884,7 @@ where those matter.
 Served objects and attached processes fail closed when the controller
 dies:
 .Er EIO
-for every operation and lookup.
+for every lookup and every operation that needs the controller.
 A substituted descriptor
 .Pq Sx Descriptor substitution
 is the controller's real open file: it keeps working when the queue dies,

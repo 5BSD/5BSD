@@ -60,9 +60,9 @@ and attaches a process with
 .Dv DQ_IOC_ATTACH
 .Pq Fn dq_attach ,
 which takes a process descriptor.
-The target must be a child that has not executed an image since its
-fork, that the Broker could debug, with its own descriptor table and
-working-directory state; in practice a
+The target must be a process that has not executed an image since it
+was forked, that the Broker could debug, with its own descriptor table
+and working-directory state; in practice the Broker's own
 .Xr pdfork 2 Ns ed
 child that waits for a word from its parent before it calls
 .Xr execve 2 .
@@ -73,7 +73,8 @@ whichever call creates it.
 From then on each path-taking system call posts one
 .Dv DQ_OP_RESOLVE
 event: the process's own paths (open, stat, unlink, rename, exec,
-connect, and the others), paths it names for the kernel to use (mount
+.Dv AF_UNIX
+bind and connect, and the others), paths it names for the kernel to use (mount
 points,
 .Xr ktrace 2
 and
@@ -87,8 +88,9 @@ and
 post an event with no path.
 .Pp
 An attached process gains no privilege.
-Attaching sets no-new-privileges
-.Pq Xr procctl 2 Dv PROC_NO_NEW_PRIVS_STATUS :
+Attaching sets no-new-privileges, visible through
+.Xr procctl 2
+.Dv PROC_NO_NEW_PRIVS_STATUS :
 a set-user-ID image runs with the unchanged credential,
 .Xr setcred 2
 and
@@ -129,9 +131,9 @@ which posts the event after all and so makes an exception to a shorter
 rule.
 Among the rules that fit an event the longest path decides; an event no
 rule fits is posted.
-A pass is never made for a name with a
+A name with a
 .Ql ..
-component, nor for a relative name.
+component is never matched, and a relative name is never passed.
 .Ss A served root and working directory
 An attach may give the process a served directory of the Broker as its
 root and its working directory
@@ -237,7 +239,10 @@ A queue with
 also decides the execs themselves, after the image has been found and
 read: each is a
 .Dv DQ_OP_EXEC_DECIDE
-event answered like the guard's.
+event answered
+.Dv DQ_EXEC_PASS
+or
+.Dv DQ_EXEC_DENY .
 An exec whose deciding Broker has died fails closed.
 .Ss Tools
 .Bl -tag -width "bsdexecguard(8)"
@@ -276,16 +281,6 @@ also with
 .Pa exec_broker
 with
 .Fl lexecguard .
-.Ss Capslock
-The supervision family (the
-.Xr dq 4
-attachment and its features above, the exec guard, served jails,
-.Xr confine 1 )
-is to be renamed under the umbrella name
-.Em Capslock ,
-with every subsystem, tool and identifier renamed to match, in one pass
-that has not been made.
-Until then the names on this page are the ones the system installs.
 .Sh FILES
 .Bl -tag -width "/usr/share/examples/dq/" -compact
 .It Pa /dev/dq
@@ -299,7 +294,9 @@ finds a jail's Broker by default
 .El
 .Sh EXAMPLES
 Run a command under a Broker that passes every lookup, and print how many
-lookups it made of each kind; the exit status is the command's:
+lookups it made of each kind; the exit status is the command's, or 125
+when the command succeeded but a consultation was dropped or failed
+closed:
 .Bd -literal -offset indent
 # cc -o dqpass /usr/share/examples/dq/dqpass.c -ldq
 # ./dqpass sh -c 'ls /usr/bin | wc -l'
@@ -362,10 +359,35 @@ is the matching chapter of the 5BSD book.
 Supervision first appeared, with the
 .Xr dq 4
 device, in 5BSD 16.0.
+The family is to be renamed Capslock, with its tools and identifiers.
 .Sh SECURITY CONSIDERATIONS
 Supervision decides names, sockets and execs.
-It is not a sandbox: an attached process keeps the descriptors it held
-before it was attached, may signal the processes the ordinary rules let
+It is not a sandbox.
+Nothing is posted for:
+.Bl -bullet -compact
+.It
+descriptors the process held before it was attached, or receives over a
+socket, and the I/O made on them;
+.It
+the addresses an allowed socket connects, binds or sends to: only
+.Dv AF_UNIX
+names are consulted, so an
+.Dv AF_INET
+or
+.Dv AF_INET6
+socket, once the Broker has let it be created, reaches any address;
+.It
+sockets derived from a consulted one
+.Pq Xr accept 2 ;
+.It
+.Xr fexecve 2 ,
+unless the queue decides execs;
+.It
+the file-handle calls that take no name, such as
+.Xr fhopen 2 .
+.El
+.Pp
+An attached process also may signal the processes the ordinary rules let
 it signal, reads the sysctls it could read, and outside a jail shares
 System V and POSIX named IPC with the host.
 A process that must not reach the host is put in a jail as well; a

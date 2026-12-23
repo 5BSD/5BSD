@@ -1410,8 +1410,8 @@ and
 are served directories of
 .Fa q
 the caller holds, which become the process's served root and working
-directory (stage 1c-iii-c; see
-.Xr dq 4 ) .
+directory
+.Pq Xr dq 4 , Dq Served working directory and root .
 The attachment shares their
 .Vt struct file
 with the caller's descriptors, which the caller may close.
@@ -1594,8 +1594,8 @@ with
 runs a command attached and answers every lookup
 .Dv DQ_RESOLVE_PASS .
 .Ss Served answers
-From stage 1c-iii-a a lookup of an attached process may be answered with
-a served result, of a kind the event accepts:
+A lookup of an attached process may be answered with a served result, of
+a kind the event accepts:
 .Fn dq_resolve_accepts
 tests
 .Va drs_accept
@@ -1686,7 +1686,9 @@ says the controller performed a mutating operation.
 .Fn dq_tree_create
 prepares
 .Fn dq_serve_tree ,
-the served-tree controller in its stage 1c-iii-a mode: the directory
+the served-tree controller; without
+.Dv DQ_TREE_F_SERVED
+it answers lookups from real starts: the directory
 open at
 .Fa rootfd
 (the backing tree) is presented at the real-namespace directory
@@ -1779,7 +1781,7 @@ Renames honour
 .Fn dq_tree_objects
 counts the objects the tree holds.
 .Ss Served directories and REAL
-Stage 1c-iii-b serves directories and symbolic links.
+A controller can serve directories and symbolic links.
 .Fn dq_mint_dir
 mints a
 .Dv DQ_KIND_DIR
@@ -2026,7 +2028,7 @@ and friends.
 .Fn dq_tree_create
 with
 .Dv DQ_TREE_F_SERVED
-selects the stage 1c-iii-b mode, and
+makes the tree's directories served ones, and
 .Fn dq_tree_root
 then mints the tree's root as a served directory presented at
 .Fa prefix
@@ -2064,8 +2066,8 @@ of the backing binary.
 .Pp
 .Dv DQ_TREE_F_ROOT
 (with
-.Dv DQ_TREE_F_SERVED ,
-stage 1c-iii-c) serves the tree as the attached processes' root, given
+.Dv DQ_TREE_F_SERVED )
+serves the tree as the attached processes' root, given
 by
 .Fn dq_attach_starts
 with the root from
@@ -3237,7 +3239,12 @@ decide(int q, const struct dq_event *ev, const void *body,
 	return (dq_reply_resolve_pass(q, ev->de_id) == -1);
 }
 
-	q = dq_open();
+	pid_t pid;
+	int go[2], pd, q;
+	char b;
+
+	if ((q = dq_open()) == -1)
+		err(1, "dq_open");
 	/* Reads under /usr need no event. */
 	if (dq_standing_add(q, -1, "/usr", DQ_STANDING_F_SUBTREE,
 	    DQ_STANDING_OPS_READ, DQ_STANDING_PASS, 0, NULL) == -1)

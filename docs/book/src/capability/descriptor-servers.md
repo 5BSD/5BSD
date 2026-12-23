@@ -26,20 +26,18 @@ descriptor_servers(7). The design record, with its decisions, is
 
 ## Names
 
-The owner named the concepts after the code was written, so the two sets of
-names differ. The concept names are used in prose; the identifiers are what
-the system installs today.
+The prose uses the concept names; the code and manuals use older ones for
+the same things.
 
-| Concept | Today in the code and manuals | Planned |
-|---|---|---|
-| Descriptor Servers, the mechanism | DescriptorQueue, the dq(4) device, `/dev/dq`, `DQ_*`, libdq(3) | `dsrv`: `/dev/dsrv`, libdsrv, `DSRV_*` |
-| Descriptor Broker, the process that answers | the *controller* (dq(4), libdq(3)) | Descriptor Broker |
-| Descriptor Substitution, the swap answer | `DQ_RESOLVE_SWAP`, "swap" | Descriptor Substitution |
-| Boundary rights, a descriptor's transfer, exec and fork states | `CAP_XFER_*`, `CAP_CLOEXEC_*`, `CAP_CLOFORK_*` | to be decided by the owner |
-| the whole supervision family | dq, the exec guard, served jails, confine | Capslock |
+| Concept | In the code and manuals |
+|---|---|
+| Descriptor Servers, the mechanism | DescriptorQueue, the dq(4) device, `/dev/dq`, `DQ_*`, libdq(3) |
+| Descriptor Broker, the process that answers | the *controller* (dq(4), libdq(3)) |
+| Descriptor Substitution, the swap answer | `DQ_RESOLVE_SWAP`, "swap" |
+| Boundary rights, a descriptor's transfer, exec and fork states | `CAP_XFER_*`, `CAP_CLOEXEC_*`, `CAP_CLOFORK_*` |
 
-The rename to `dsrv` and to Capslock is one planned pass with no
-compatibility names. It has not been made.
+The identifiers are to be renamed with the prefix `dsrv`, and the supervision
+family to Capslock; neither rename has been made.
 
 ## The parts
 
@@ -212,7 +210,8 @@ errnos through. The calls most Brokers need:
 The examples in `/usr/share/examples/dq` are complete programs: `dqserve.c`
 serves a file, `dqswap.c` answers opens three ways side by side, `dqpass.c`
 supervises a command, `dqjail.c` supervises a jail and `exec_broker.c`
-registers with the exec guard. Each builds with `-ldq`.
+registers with the exec guard. Each builds with `-ldq`, `dqswap` and
+`dqjail` also with `-ljail`, and `exec_broker` with `-lexecguard`.
 
 ## Security
 

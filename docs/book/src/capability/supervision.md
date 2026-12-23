@@ -15,24 +15,27 @@ features built on that. The overview page is dq_supervision(7), and dq(4) is
 the reference.
 
 The family (attachment, standing rules, served jails, the exec guard and
-[confine](confine.md)) is to be renamed **Capslock**, with every subsystem,
-tool and identifier renamed to match, in one planned pass. Until that pass
-the names here are the ones the system installs.
+[confine](confine.md)) is to be renamed Capslock; the names here are the
+ones the system installs today.
 
 ## Attaching a program
 
 A Broker attaches a process with `DQ_IOC_ATTACH` (`dq_attach()` in libdq(3)),
-which takes a process descriptor. The target must be a child that has not
-executed an image since its fork, that the Broker could debug, and that has
-its own descriptor table and working-directory state. In practice it is a
-`pdfork(2)`ed child that waits for a word from its parent before it calls
+which takes a process descriptor. The target must be a process that has not
+executed an image since it was forked, that the Broker could debug, and that
+has its own descriptor table and working-directory state. In practice it is
+the Broker's own `pdfork(2)`ed child that waits for a word from its parent before it calls
 `execve(2)`, so that its exec and everything after it are consulted. The
 example `/usr/share/examples/dq/dqpass.c` does exactly that:
 
 ```c
-q = dq_open();
-pipe2(go, O_CLOEXEC);
-if ((pid = pdfork(&pd, PD_CLOEXEC)) == 0) {
+if ((q = dq_open()) == -1)
+	err(1, "dq_open");
+if (pipe2(go, O_CLOEXEC) == -1)
+	err(1, "pipe2");
+if ((pid = pdfork(&pd, PD_CLOEXEC)) == -1)
+	err(1, "pdfork");
+if (pid == 0) {
 	close(go[1]);
 	if (read(go[0], &b, 1) != 1)	/* wait until attached */
 		_exit(126);
@@ -40,8 +43,10 @@ if ((pid = pdfork(&pd, PD_CLOEXEC)) == 0) {
 	_exit(127);
 }
 close(go[0]);
-dq_attach(q, pd);
-write(go[1], "g", 1);			/* now exec */
+if (dq_attach(q, pd) == -1)
+	err(1, "dq_attach");
+if (write(go[1], "g", 1) != 1)		/* now exec */
+	err(1, "write");
 ```
 
 There is no detach. Every child of an attached process is attached to the
@@ -118,9 +123,9 @@ A rule names:
   `DQ_STANDING_ASK`, which posts the event after all and so carves an
   exception out of a shorter rule.
 
-The longest matching path decides; an event no rule fits is posted. A rule
-never passes a name with a `..` component or a relative name, so a pass is
-never made from a guess. A rule may carry an answer block, so that an open it
+The longest matching path decides; an event no rule fits is posted. A name
+with a `..` component is never matched, and a relative name is never passed,
+so a pass is never made from a guess. A rule may carry an answer block, so that an open it
 passes installs a narrowed descriptor. A queue holds at most 128 rules.
 
 `dqpass -r` adds subtree pass rules for reads:
@@ -256,7 +261,7 @@ Without more, a Broker sees an attached process's exec only as the lookup of
 its path, and `fexecve(2)` not at all. A queue with `DQ_QF_EXECDECIDE`
 (`dq_queue_execdecide()`) also decides the execs themselves, after the image
 has been found and read and after the exec's own errors: each is a
-`DQ_OP_EXEC_DECIDE` event answered as the guard's are. An exec whose deciding
+`DQ_OP_EXEC_DECIDE` event answered `DQ_EXEC_PASS` or `DQ_EXEC_DENY`. An exec whose deciding
 Broker has died fails closed: `EIO` for an attached process, `EACCES` for a
 launched one.
 
@@ -277,11 +282,21 @@ with `-ljail`, and `exec_broker` with `-lexecguard`.
 
 ## What supervision is not
 
-Supervision decides names, sockets and execs. It is not a sandbox. An
-attached process keeps the descriptors it held before it was attached, may
-signal the processes the ordinary rules let it signal, reads the sysctls it
-could read, and outside a jail shares System V and POSIX named IPC with the
-host. A program that must not reach the host is also put in a jail; a served
+Supervision decides names, sockets and execs. It is not a sandbox. Nothing
+is posted for:
+
+- descriptors the process held before it was attached, or receives over a
+  socket (`SCM_RIGHTS`), and the I/O made on them;
+- the addresses an allowed socket connects, binds or sends to: only
+  `AF_UNIX` names are consulted, so an `AF_INET` or `AF_INET6` socket, once
+  the Broker has let it be created, reaches any address;
+- sockets derived from a consulted one (`accept(2)`);
+- `fexecve(2)`, unless the queue decides execs (`DQ_QF_EXECDECIDE`);
+- the file-handle calls that take no name, such as `fhopen(2)`.
+
+An attached process also may signal the processes the ordinary rules let it
+signal, reads the sysctls it could read, and outside a jail shares System V
+and POSIX named IPC with the host. A program that must not reach the host is also put in a jail; a served
 jail does both at once.
 
 Supervision fails closed for attached and launched processes. The exec guard
