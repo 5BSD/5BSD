@@ -2386,8 +2386,9 @@ timesub(const time_t *timep, int_fast32_t offset,
 	}
 	tmp->tm_yday = idays;
 	/*
-	** Reduce before assigning to tm_wday, which may be narrower than
-	** the intermediate year used for extrapolated POSIX rules.
+	** 5BSD local (see FREEBSD-upgrade): reduce before assigning to
+	** tm_wday, which may be narrower than the intermediate year used
+	** for extrapolated POSIX rules.
 	*/
 	tmp->tm_wday = (TM_WDAY_BASE
 			+ ((y % DAYSPERWEEK - TM_YEAR_BASE % DAYSPERWEEK)
