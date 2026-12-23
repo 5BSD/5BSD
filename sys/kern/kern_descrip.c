@@ -689,6 +689,13 @@ kern_fcntl(struct thread *td, int fd, int cmd, intptr_t arg)
 	 * The policy sees every command on the descriptor before the cases
 	 * below take their own references; the extra lookup is paid only
 	 * while a policy registers the hook.
+	 *
+	 * The check is advisory per descriptor number: the reference is
+	 * dropped here and each case looks fd up again, so a concurrent
+	 * dup2(2) or close(2) can make the command act on a different file
+	 * than the one the policy checked.  A policy that needs its decision
+	 * bound to the file acted on must not rely on this hook as it is;
+	 * see docs/macf-new-hooks.md, mac_file_check_fcntl.
 	 */
 	if (mac_file_check_fcntl_enabled()) {
 		error = fget_unlocked(td, fd, &cap_no_rights, &fp);
