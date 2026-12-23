@@ -1816,17 +1816,17 @@ ATF_TC_BODY(net_short_sockaddr_sendto, tc)
  */
 static void
 check_net_short_netlink(const atf_tc_t *tc, const char *call,
-    uint8_t direction)
+    uint8_t direction, int unclaimed)
 {
 	int rc, svc;
 
 	require_isolation_enforced();
 
-	/* Without a claim netlink takes the address. */
+	/* Without a claim netlink takes the address, or answers `unclaimed`. */
 	rc = run_net_short_helper(tc, "net-short-netlink", AF_INET, call,
 	    sizeof(struct sockaddr_nl));
-	ATF_REQUIRE_MSG(rc == 0, "%s without a claim: %d, expected success",
-	    call, rc);
+	ATF_REQUIRE_MSG(rc == unclaimed, "%s without a claim: %d, expected %d",
+	    call, rc, unclaimed);
 
 	svc = fi_connect();
 	ATF_REQUIRE(fi_net_call(svc, FI_OP_CLAIM_NET, AF_INET, 0, 0,
@@ -1847,9 +1847,14 @@ ATF_TC_HEAD(net_short_sockaddr_netlink, tc)
 }
 ATF_TC_BODY(net_short_sockaddr_netlink, tc)
 {
-	check_net_short_netlink(tc, "bind", FI_NET_BIND);
-	check_net_short_netlink(tc, "connect", FI_NET_CONNECT);
-	check_net_short_netlink(tc, "sendto", FI_NET_CONNECT);
+	check_net_short_netlink(tc, "bind", FI_NET_BIND, 0);
+	/*
+	 * A netlink socket is connected when it is made and never
+	 * disconnects, so connect(2) answers EISCONN, after the policy's
+	 * check: EACCES under the claim still shows the claim applied.
+	 */
+	check_net_short_netlink(tc, "connect", FI_NET_CONNECT, EISCONN);
+	check_net_short_netlink(tc, "sendto", FI_NET_CONNECT, 0);
 }
 
 /*
