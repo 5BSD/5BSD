@@ -871,7 +871,7 @@ void
 dq_exec_queue_dying(struct dq_queue *q)
 {
 	struct dq_execguard_wlist *old;
-	pid_t pid;
+	pid_t pid __sdt_used;
 	bool was;
 
 	dq_exec_tokens_die(q);
@@ -1003,7 +1003,7 @@ dq_exec_token_info(struct dq_queue *q, struct dq_attach_token_info *ti,
 #define	DQ_EXEC_X_ENUM(n, v, s, d)	DQX_##n,
 enum dq_exec_reason_idx { DQ_EXEC_REASONS(DQ_EXEC_X_ENUM) DQX_N };
 #define	DQ_EXEC_X_CODE(n, v, s, d)	[DQX_##n] = v,
-static const int dq_exec_reason_code[DQX_N] = {
+static const int dq_exec_reason_code[DQX_N] __sdt_used = {
 	DQ_EXEC_REASONS(DQ_EXEC_X_CODE)
 };
 static counter_u64_t dq_exec_counters[DQX_N];
@@ -1880,7 +1880,9 @@ static const struct exec_hold_ops dq_exec_hold_ops = {
 #define	DQ_XD_X_ENUM(n, v, s, d)	DQXD_##n,
 enum dq_xd_reason_idx { DQ_XD_REASONS(DQ_XD_X_ENUM) DQXD_N };
 #define	DQ_XD_X_CODE(n, v, s, d)	[DQXD_##n] = v,
-static const int dq_xd_reason_code[DQXD_N] = { DQ_XD_REASONS(DQ_XD_X_CODE) };
+static const int dq_xd_reason_code[DQXD_N] __sdt_used = {
+	DQ_XD_REASONS(DQ_XD_X_CODE)
+};
 static counter_u64_t dq_xd_counters[DQXD_N];
 
 static SYSCTL_NODE(_kern_dq, OID_AUTO, execdecide,

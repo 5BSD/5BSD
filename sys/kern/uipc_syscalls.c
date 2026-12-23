@@ -330,7 +330,8 @@ kern_jail_socket(struct thread *td, int jfd, int domain, int type,
 	struct ucred *cred, *oldcred;
 	cap_rights_t rights;
 	uint8_t fdflags;
-	int fd, error, oflag, fflag, jid, posted;
+	int fd, error, oflag, fflag, posted;
+	int jid __sdt_used;
 	bool dq, reserved;
 
 	jfp = fp = NULL;

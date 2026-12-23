@@ -869,7 +869,7 @@ epair_clone_destroy(struct if_clone *ifc, struct ifnet *ifp, uint32_t flags)
 {
 	struct ifnet *oifp;
 	struct epair_softc *sca, *scb;
-	u_int ifindex __diagused, peerindex __diagused;
+	u_int ifindex __sdt_used, peerindex __sdt_used;
 	int unit;
 	bool linked;
 
