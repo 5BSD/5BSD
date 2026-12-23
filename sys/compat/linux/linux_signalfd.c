@@ -53,6 +53,10 @@
  * starts: it takes signals with a zero-timeout kern_sigtimedwait() and
  * sleeps until the hook or a mask replacement moves lsf_gen.  Like a Linux
  * signalfd read, it leaves the signals of the mask blocked while it waits.
+ * A signal of the mask that is unblocked in the reading thread ends the
+ * sleep; the read then takes it once more and returns it, so it is not
+ * delivered to a handler (Linux takes it before it looks for a signal).
+ * Only when that take finds nothing does the read fail with EINTR.
  */
 
 #include <sys/param.h>
@@ -266,7 +270,7 @@ linux_signalfd_read(struct file *fp, struct uio *uio, struct ucred *cred,
 	ksiginfo_t ksi;
 	sigset_t mask;
 	u_int gen;
-	int error, n;
+	int error, intr, n;
 	bool nonblock;
 
 	lsf = fp->f_data;
@@ -279,6 +283,7 @@ linux_signalfd_read(struct file *fp, struct uio *uio, struct ucred *cred,
 	zero.tv_sec = 0;
 	zero.tv_nsec = 0;
 	n = 0;
+	intr = 0;
 	error = 0;
 	while (uio->uio_resid >= (ssize_t)sizeof(ssi)) {
 		LSF_LOCK(lsf);
@@ -295,7 +300,7 @@ linux_signalfd_read(struct file *fp, struct uio *uio, struct ucred *cred,
 		 * does a mask replacement, both under lsf_mtx: sleep only if
 		 * neither happened since the mask was read.
 		 */
-		if (error == EAGAIN && n == 0 && !nonblock) {
+		if (error == EAGAIN && n == 0 && !nonblock && intr == 0) {
 			LSF_LOCK(lsf);
 			if (lsf->lsf_gen == gen)
 				error = msleep(&lsf->lsf_gen, &lsf->lsf_mtx,
@@ -305,7 +310,20 @@ linux_signalfd_read(struct file *fp, struct uio *uio, struct ucred *cred,
 			LSF_UNLOCK(lsf);
 			if (error == 0)
 				continue;
+			/*
+			 * A signal ended the sleep.  If it is one of the mask,
+			 * unblocked in this thread, it is still pending: take
+			 * it once more before reporting the interruption, as
+			 * Linux takes a signal of the mask before it looks for
+			 * one (and kern_sigtimedwait() did, waiting for it).
+			 */
+			if (error == EINTR || error == ERESTART) {
+				intr = error;
+				continue;
+			}
 		}
+		if (error == EAGAIN && intr != 0 && n == 0)
+			error = intr;
 		if (error != 0) {
 			if (error == EAGAIN && n > 0)
 				error = 0;

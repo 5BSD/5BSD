@@ -17,6 +17,10 @@
 # poll_record_order: linux_signalfd_poll() records the poller under the
 #   process lock it tested the pending set with.  A signal sent between a test
 #   and a record made without it would find nobody to wake.
+# read_unblocked_order: a pending signal of the mask that interrupts a
+#   blocked read in a thread where it is unblocked with a handler is
+#   returned by the read, as on Linux, not given up to the handler.  The D
+#   clause raises the signal in the reader once it is asleep in the read.
 #
 # Losing a wakeup takes a race; a wrong order shows on every run.
 #
@@ -195,6 +199,27 @@ fbt:linux64:linux_signalfd_poll:return
 	self->inpoll = 0;
 }'
 }
+atf_test_case read_unblocked_order
+read_unblocked_order_head() { signalfd_order_head "A blocked Linux signalfd read returns a signal of its mask that interrupts it"; }
+read_unblocked_order_body()
+{
+	# raise() posts the signal to the sleeping reader at its next signal
+	# check (the sleep queue checks again), once: the read must then take
+	# it.  "sigwait" is the sleep of a kernel that waits in
+	# kern_sigtimedwait().
+	signalfd_order_run read_unblocked "raise: reader asleep" '
+int raised;
+
+sched:::sleep
+/execname == "signalfd_wake" && !raised &&
+    (stringof(curthread->td_wmesg) == "lsfread" ||
+    stringof(curthread->td_wmesg) == "sigwait")/
+{
+	raised = 1;
+	raise(SIGUSR1);
+	printf("raise: reader asleep\n");
+}'
+}
 atf_init_test_cases()
 {
 	atf_add_test_case ready_after_create
@@ -207,4 +232,5 @@ atf_init_test_cases()
 	atf_add_test_case ptrace_requeue
 	atf_add_test_case hook_order
 	atf_add_test_case poll_record_order
+	atf_add_test_case read_unblocked_order
 }

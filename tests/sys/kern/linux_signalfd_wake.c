@@ -543,6 +543,101 @@ mask_read(void)
 }
 
 /*
+ * read_unblocked: a thread with SIGUSR1 unblocked and a handler blocks in
+ * read(2) on a blocking signalfd whose mask holds SIGUSR1.  The wrapper's D
+ * clause raises SIGUSR1 in that thread once it is asleep in the read
+ * ("lsfread", or "sigwait" on a kernel that waits in kern_sigtimedwait()).
+ * Linux takes a pending signal of the mask before it looks for an
+ * interruption, so the read returns the record and the handler does not
+ * run.  A read that gave up the signal on the interruption returns EINTR and
+ * the handler runs.  Without the wrapper nothing sends the signal: run it
+ * only through read_unblocked_order.
+ */
+struct sigaction_ {
+	void		(*handler)(int);
+	unsigned long	flags;
+	void		(*restorer)(void);
+	unsigned long	mask;
+};
+#define	SA_RESTORER_	0x04000000
+static volatile int unblocked_hits;
+static void
+unblocked_handler(int sig)
+{
+
+	if (sig == SIGUSR1)
+		unblocked_hits++;
+}
+void unblocked_restorer(void);
+__asm__(".globl unblocked_restorer\nunblocked_restorer:\n"
+    " mov $15,%eax\n syscall\n hlt\n");
+
+static int
+read_unblocked_waiter(void *arg)
+{
+	struct mask_wait *mw = arg;
+	struct signalfd_siginfo si;
+	unsigned long m;
+	long r;
+
+	m = M(SIGUSR1);
+	if (sys4(SYS_rt_sigprocmask, SIG_UNBLOCK, &m, 0, 8) != 0) {
+		mw->verdict = 22;
+		return (0);
+	}
+	mask_wait_ready(mw);
+	r = sys3(SYS_read, mw->sfd, &si, sizeof(si));
+	if (r != (long)sizeof(si))
+		mw->verdict = 20;
+	else if (si.signo != SIGUSR1)
+		mw->verdict = 21;
+	else if (unblocked_hits != 0)
+		mw->verdict = 23;
+	else
+		mw->verdict = 0;
+	return (0);
+}
+
+static int
+read_unblocked_child(void *arg)
+{
+	struct sigaction_ sa;
+	struct mask_wait mw;
+	struct thread th;
+
+	(void)arg;
+	sa.handler = unblocked_handler;
+	sa.flags = SA_RESTORER_;
+	sa.restorer = unblocked_restorer;
+	sa.mask = 0;
+	if (sys4(SYS_rt_sigaction, SIGUSR1, &sa, 0, 8) != 0)
+		return (1);
+	if (blocked(M(SIGUSR1)) != 0)
+		return (2);
+	xmemset(&mw, 0, sizeof(mw));
+	mw.sfd = signalfd4(-1, M(SIGUSR1), 8, 0);
+	if (mw.sfd < 0)
+		return (3);
+	mw.verdict = 99;
+	if (thread_create(&th, read_unblocked_waiter, &mw) != 0)
+		return (4);
+	if (thread_join(&th) != 0)
+		return (5);
+	if (mw.verdict == 20)
+		msg("read_unblocked: the read gave up the signal (EINTR)\n");
+	if (mw.verdict == 23)
+		msg("read_unblocked: the handler ran\n");
+	return (mw.verdict);
+}
+
+static int
+read_unblocked(void)
+{
+
+	return (child_verdict(run_child(read_unblocked_child, 0)));
+}
+
+/*
  * The tracee of linux_signalfd_ptrace.c (the wrapper's ptrace_requeue case);
  * not a subtest, since it needs its debugger.  It reports the addresses that
  * the debugger's remote calls use, then waits for the debugger's byte.  By
@@ -634,6 +729,7 @@ static const struct subtest tests[] = {
 	{ "mask_epoll", mask_epoll },
 	{ "mask_poll", mask_poll },
 	{ "mask_read", mask_read },
+	{ "read_unblocked", read_unblocked },
 };
 
 static int
