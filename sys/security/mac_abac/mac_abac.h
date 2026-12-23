@@ -645,6 +645,8 @@ extern int abac_slot;
 
 #define SLOT(l)		((struct abac_label *)mac_label_get((l), abac_slot))
 #define SLOT_SET(l, v)	mac_label_set((l), abac_slot, (intptr_t)(v))
+#define SLOT_CMPSET(l, o, v)						\
+	mac_label_cmpset((l), abac_slot, (intptr_t)(o), (intptr_t)(v))
 
 /*
  * Sentinel value for lazy-load vnodes (ZFS/singlelabel filesystems).
@@ -655,6 +657,11 @@ extern int abac_slot;
  *   valid pointer           = allocated label with parsed content
  *
  * This avoids allocating ~5KB per vnode when most have no label.
+ *
+ * The first two values and a label are replaced only under the exclusive
+ * vnode lock, with one exception: a holder of the shared lock may turn
+ * ABAC_LABEL_NEEDS_LOAD into one of the other two, once, with SLOT_CMPSET().
+ * A label therefore stays valid for as long as a hook holds the vnode lock.
  */
 #define ABAC_LABEL_NEEDS_LOAD	((struct abac_label *)(uintptr_t)1)
 

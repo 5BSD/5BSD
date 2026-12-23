@@ -162,3 +162,21 @@ mac_label_set(struct label *l, int slot, intptr_t v)
 	l->l_perpolicy[slot] = v;
 	SDT_PROBE3(mac_label, , , set, l, slot, v);
 }
+
+int
+mac_label_cmpset(struct label *l, int slot, intptr_t old, intptr_t v)
+{
+
+	KASSERT(l != NULL, ("mac_label_cmpset: NULL label"));
+
+	/*
+	 * Release: what v points to is written before v can be seen.  Readers
+	 * reach it through the value mac_label_get() returned, a dependent
+	 * load, which needs no barrier of its own.
+	 */
+	if (atomic_cmpset_rel_ptr((uintptr_t *)&l->l_perpolicy[slot],
+	    (uintptr_t)old, (uintptr_t)v) == 0)
+		return (0);
+	SDT_PROBE3(mac_label, , , set, l, slot, v);
+	return (1);
+}

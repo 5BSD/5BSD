@@ -113,95 +113,82 @@ abac_vnode_copy_label(struct label *src, struct label *dest)
 }
 
 /*
- * Helper function to read label from extended attribute.
- * Used by both associate_extattr (UFS multilabel) and lazy_load (ZFS).
+ * Read the label stored in vp's extended attribute into a label of the
+ * caller's own.  Returns NULL if there is none, or none that can be used (a
+ * read or parse error): the default object label then applies.  *defaultp
+ * tells whether that is because no label is stored.
  *
- * This function allocates a label structure ONLY if the extattr exists
- * and contains a valid label. If no extattr exists, the slot is set to
- * NULL (meaning "use default"). This saves ~5KB per unlabeled vnode.
+ * The vnode's slot is neither read nor written here, so holders of the
+ * shared vnode lock may do this at the same time.  Sleeps.
  */
-static void
-abac_vnode_read_extattr(struct vnode *vp, struct label *vplabel)
+static struct abac_label *
+abac_vnode_read_extattr(struct vnode *vp, bool *defaultp)
 {
-	struct abac_label *old, *vl;
+	struct abac_label *vl;
 	char *buf;
 	int buflen, error;
 
-	/* Free any existing label to prevent leaks on refresh/re-read */
-	old = SLOT(vplabel);
-	if (old != NULL && old != ABAC_LABEL_NEEDS_LOAD) {
-		SLOT_SET(vplabel, NULL);
-		abac_label_free(old);
-	}
+	*defaultp = false;
 
-	/*
-	 * Allocate buffer on heap - ABAC_MAX_LABEL_LEN (4KB) is allocated
-	 * on the heap for consistency with other label operations and to
-	 * reduce kernel stack pressure.
-	 *
-	 * M_WAITOK guarantees success (kernel will sleep until memory
-	 * is available, or panic if impossible).
-	 */
+	/* On the heap: 4KB is too much for the kernel stack. */
 	buf = malloc(ABAC_MAX_LABEL_LEN, M_TEMP, M_WAITOK | M_ZERO);
-
-	/*
-	 * Read the label from the system:mac_abac extended attribute.
-	 */
 	buflen = ABAC_MAX_LABEL_LEN - 1;
-
 	error = vn_extattr_get(vp, IO_NODELOCKED, ABAC_EXTATTR_NAMESPACE,
 	    abac_extattr_name, &buflen, buf, curthread);
-
-	if (error == ENOATTR || error == EOPNOTSUPP) {
-		/*
-		 * No label on this vnode - leave slot as NULL.
-		 * Check paths will use abac_default_object.
-		 */
+	if (error != 0) {
+		*defaultp = error == ENOATTR || error == EOPNOTSUPP;
 		free(buf, M_TEMP);
-		SLOT_SET(vplabel, NULL);
-		/* DTrace: default label assigned */
-		SDT_PROBE1(abac, label, extattr, default, 0);
-		atomic_add_64(&abac_labels_default, 1);
-		return;
-	} else if (error != 0) {
-		/*
-		 * Error reading extattr - leave slot as NULL (use default).
-		 */
-		free(buf, M_TEMP);
-		SLOT_SET(vplabel, NULL);
-		return;
+		return (NULL);
 	}
 
 	/*
-	 * Extattr exists - allocate label structure and parse.
-	 * This is the only path that allocates memory.
+	 * Only a vnode with a stored label gets one allocated: this saves
+	 * ~5KB for every other vnode.
 	 */
 	vl = abac_label_alloc(M_WAITOK);
-	if (vl == NULL) {
-		/* Allocation failed - use default */
-		free(buf, M_TEMP);
-		SLOT_SET(vplabel, NULL);
-		return;
+	if (vl != NULL) {
+		buf[buflen] = '\0';
+		if (abac_label_parse(buf, buflen, vl) != 0) {
+			abac_label_free(vl);
+			vl = NULL;
+		}
 	}
-
-	buf[buflen] = '\0';
-	error = abac_label_parse(buf, buflen, vl);
-	if (error != 0) {
-		/* Parse failed - free label, use default */
-		free(buf, M_TEMP);
-		abac_label_free(vl);
-		SLOT_SET(vplabel, NULL);
-		return;
-	}
-
 	free(buf, M_TEMP);
+	return (vl);
+}
 
-	/* Success - store allocated label in slot */
+/* Count and trace the result of abac_vnode_read_extattr() now in a slot. */
+static void
+abac_vnode_label_stored(struct vnode *vp, struct abac_label *vl,
+    bool isdefault)
+{
+
+	if (vl != NULL) {
+		/* Pass the hash for efficiency. */
+		SDT_PROBE2(abac, label, extattr, read, vl->vl_hash, vp);
+		atomic_add_64(&abac_labels_read, 1);
+	} else if (isdefault) {
+		SDT_PROBE1(abac, label, extattr, default, 0);
+		atomic_add_64(&abac_labels_default, 1);
+	}
+}
+
+/*
+ * Replace whatever the slot holds by the stored label.  The exclusive vnode
+ * lock keeps out every hook that may be using the old one.
+ */
+static void
+abac_vnode_replace_label(struct vnode *vp, struct label *vplabel)
+{
+	struct abac_label *old, *vl;
+	bool isdefault;
+
+	ASSERT_VOP_ELOCKED(vp, __func__);
+	vl = abac_vnode_read_extattr(vp, &isdefault);
+	old = SLOT(vplabel);
 	SLOT_SET(vplabel, vl);
-
-	/* DTrace: label read from extattr (pass hash for efficiency) */
-	SDT_PROBE2(abac, label, extattr, read, vl->vl_hash, vp);
-	atomic_add_64(&abac_labels_read, 1);
+	abac_label_free(old);		/* takes NULL and the sentinel */
+	abac_vnode_label_stored(vp, vl, isdefault);
 }
 
 /*
@@ -212,8 +199,7 @@ void
 abac_vnode_refresh_label(struct vnode *vp, struct label *vplabel)
 {
 
-	/* read_extattr handles freeing any existing label */
-	abac_vnode_read_extattr(vp, vplabel);
+	abac_vnode_replace_label(vp, vplabel);
 }
 
 /*
@@ -230,7 +216,7 @@ abac_vnode_obj_label(struct vnode *vp, struct label *vplabel)
 	if (vplabel == NULL)
 		return (&abac_default_object);
 	if (vp != NULL) {
-		/* A loaded label is freed under the exclusive lock (SETLABEL). */
+		/* A loaded label is replaced and freed under the exclusive lock. */
 		ASSERT_VOP_LOCKED(vp, __func__);
 		abac_vnode_lazy_load(vp, vplabel);
 	}
@@ -263,7 +249,8 @@ abac_vnode_associate_extattr(struct mount *mp, struct label *mplabel,
     struct vnode *vp, struct label *vplabel)
 {
 
-	abac_vnode_read_extattr(vp, vplabel);
+	/* A new vnode, locked exclusively by the file system's vget. */
+	abac_vnode_replace_label(vp, vplabel);
 	return (0);
 }
 
@@ -301,30 +288,33 @@ abac_vnode_associate_singlelabel(struct mount *mp, struct label *mplabel,
  * to read the extattr. If extattr exists, a label is allocated and parsed.
  * If not, the slot is set to NULL (use default).
  *
- * Multiple threads may race here but that's harmless - worst case we do
- * redundant reads, and the last one wins (all should produce same result).
+ * The hooks hold the vnode lock shared, so several threads may load the same
+ * label at once.  Each reads its own copy; the first to finish stores it and
+ * the others free theirs.  The slot must change only once: whoever finds a
+ * label in it uses that label until it drops the vnode lock.  Sleeps, as
+ * every vnode hook may (the vnode lock is a sleepable lockmgr lock).
  */
 void
 abac_vnode_lazy_load(struct vnode *vp, struct label *vplabel)
 {
 	struct abac_label *vl;
+	bool isdefault;
 
 	if (vp == NULL || vplabel == NULL)
 		return;
 
-	vl = SLOT(vplabel);
-
 	/* Check if lazy load is needed (sentinel marker) */
-	if (vl != ABAC_LABEL_NEEDS_LOAD)
+	if (SLOT(vplabel) != ABAC_LABEL_NEEDS_LOAD)
 		return;
 	ASSERT_VOP_LOCKED(vp, __func__);
 
-	/*
-	 * Slot has sentinel marker - try to read extattr.
-	 * read_extattr will set slot to either a valid label pointer
-	 * (if extattr exists) or NULL (if no extattr, use default).
-	 */
-	abac_vnode_read_extattr(vp, vplabel);
+	vl = abac_vnode_read_extattr(vp, &isdefault);
+	if (SLOT_CMPSET(vplabel, ABAC_LABEL_NEEDS_LOAD, vl) == 0) {
+		/* Another thread loaded it first; the caller uses that one. */
+		abac_label_free(vl);
+		return;
+	}
+	abac_vnode_label_stored(vp, vl, isdefault);
 }
 
 int
