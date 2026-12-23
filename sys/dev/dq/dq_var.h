@@ -516,6 +516,11 @@ struct dq_object {
 	bool			 o_hassib;
 	bool			 o_sibwatch;
 	u_int			 o_vnknotes;
+	u_short			 o_rwhint;	/* the identity's write-life hint
+						   (F_SET_RW_HINT), the same in
+						   every member of its group;
+						   q_mtx to write, atomic read
+						   (R2-12) */
 	/*
 	 * Pages (D102, C9).  o_object is the pager object, created at mint
 	 * with handle = o; it holds a reference on o, dropped from dq_taskq
@@ -1370,6 +1375,7 @@ void	dq_object_group_atime(struct dq_object *o, struct dq_timespec *at);
 u_int	dq_object_group_hold(struct dq_object *o, struct dq_object ***arrp,
 	    u_int *capp);
 void	dq_object_vnknotes(struct dq_object *o, int delta);
+void	dq_object_rwhint_set(struct dq_object *o, uint16_t hint);
 void	dq_object_ident_set(struct dq_object *o, const struct dq_ident_file *di,
 	    uint64_t gen, long hint, struct dq_agenrec *ar);
 void	dq_object_postop_fill(struct dq_object *o, uint32_t op,

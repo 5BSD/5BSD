@@ -630,6 +630,7 @@ static void
 dq_object_hash_locked(struct dq_queue *q, struct dq_object *o, uint64_t dev,
     uint64_t ino)
 {
+	struct dq_object *s;
 
 	DQ_LOCK_ASSERT(q);
 	dq_object_unhash_locked(q, o);
@@ -638,6 +639,12 @@ dq_object_hash_locked(struct dq_queue *q, struct dq_object *o, uint64_t dev,
 	DQO_LOCK(o);
 	o->o_hgen = o->o_ident.di_gen;	/* fixed for the object's life (N3) */
 	DQO_UNLOCK(o);
+	/* A new member takes the group's write-life hint (R2-12). */
+	DQ_GROUP_FOREACH(s, q, o) {
+		atomic_store_short(&o->o_rwhint,
+		    atomic_load_short(&s->o_rwhint));
+		break;
+	}
 	LIST_INSERT_HEAD(dq_idbucket(q, dev, ino), o, o_idlink);
 	o->o_hashed = true;
 	dq_object_group_recompute_locked(q, dev, ino, o->o_hgen);
@@ -756,6 +763,28 @@ dq_object_vnknotes(struct dq_object *o, int delta)
 	if (o->o_hashed)
 		dq_object_group_recompute_locked(q, o->o_hdev, o->o_hino,
 		    o->o_hgen);
+	DQ_UNLOCK(q);
+}
+
+/*
+ * F_SET_RW_HINT (R2-12): a vnode keeps one write-life hint per file
+ * (v_write_hint), so every member of o's identity group takes it; an
+ * object off the index (unkeyed, retired) keeps its own.  Under q_mtx, so
+ * a member hashed meanwhile takes the value set (dq_object_hash_locked).
+ */
+void
+dq_object_rwhint_set(struct dq_object *o, uint16_t hint)
+{
+	struct dq_object *s;
+	struct dq_queue *q;
+
+	q = o->o_queue;
+	DQ_LOCK(q);
+	if (o->o_hashed) {
+		DQ_GROUP_FOREACH(s, q, o)
+			atomic_store_short(&s->o_rwhint, hint);
+	} else
+		atomic_store_short(&o->o_rwhint, hint);
 	DQ_UNLOCK(q);
 }
 

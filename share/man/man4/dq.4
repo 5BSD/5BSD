@@ -2746,7 +2746,15 @@ and
 .Dv F_SETLK , F_SETLKW , F_GETLK ,
 the
 .Dv F_OFD_*
-commands and
+commands (which, as for a vnode, need a file system with OFD locks:
+the presented one, by
+.Va ds_fstypename ;
+for a file system without them, one this kernel does not know, or a
+revoked object they are
+.Er EOPNOTSUPP
+before anything is posted; on this kernel ufs, tmpfs, fusefs and ZFS
+have them, so an identity presenting nfs, msdosfs or nullfs, for
+example, refuses them as those vnodes do) and
 .Xr flock 2
 are
 .Dv DQ_OP_LOCK
@@ -7749,9 +7757,20 @@ covers both files for the whole copy, as one does for two vnodes.
 .Er EOPNOTSUPP .
 .It Xr fcntl 2 Dv F_READAHEAD , F_RDAHEAD , F_ISUNIONSTACK
 0, as a regular file.
-The kernel-private read/write hint commands reached through the Linux
-compatibility layer answer 0 and
-.Er EPERM .
+The Linux read/write life-time hint
+.Pq Dv F_GET_RW_HINT , F_SET_RW_HINT
+is kept per identity on the queue, as a vnode keeps it per file: every
+object of the identity group reads the hint one of them set, and an
+object minted into the group takes it; two queues presenting one
+identity keep separate hints, and an object out of the group (unkeyed
+or retired) keeps its own, which its next identity's group then
+replaces when that group has members, where a vnode would keep the
+newer value.
+Setting it needs the presented identity's owner, or
+.Dv PRIV_VFS_ADMIN ,
+decided before the argument is read, as for a vnode
+.Pq Er EPERM ;
+the hint has no consumer, as on a vnode.
 .It Xr fcntl 2 Dv F_ADD_SEALS , F_GET_SEALS
 .Er EINVAL .
 .It Xr getdirentries 2

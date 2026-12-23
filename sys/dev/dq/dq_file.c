@@ -3129,6 +3129,55 @@ dq_seek(struct file *fp, off_t offset, int whence, struct thread *td)
 	return (local ? dq_fop_local(fp, DQ_FOP_SEEK, error) : error);
 }
 
+/*
+ * fcntl_ofd_check() for a served file (C21): F_OFD_* locks as on a vnode of
+ * the file system the identity presents, by its name (ds_fstypename, NUL
+ * terminated at every identity's arrival, dq_ident_validate): 0
+ * when that file system is registered with VFCF_OFDLOCKS, else EOPNOTSUPP,
+ * as for a file system without them.  A revoked object answers as a
+ * revoked vnode does (no mount: EOPNOTSUPP).
+ */
+static int
+dq_object_ofd_check(struct dq_object *o)
+{
+	struct vfsconf *vfsp;
+	char name[DQ_MFSNAMELEN];
+	int error;
+
+	DQO_LOCK(o);
+	if (o->o_state == DQ_OBJ_REVOKED) {
+		DQO_UNLOCK(o);
+		return (EOPNOTSUPP);
+	}
+	memcpy(name, o->o_ident.di_statfs.ds_fstypename, sizeof(name));
+	DQO_UNLOCK(o);
+	vfsp = vfs_byname(name);
+	if (vfsp == NULL)
+		return (EOPNOTSUPP);
+	error = (vfsp->vfc_flags & VFCF_OFDLOCKS) != 0 ? 0 : EOPNOTSUPP;
+	vfs_unref_vfsconf(vfsp);
+	return (error);
+}
+
+/*
+ * VADMIN on the presented identity, as VOP_ACCESS(VADMIN) answers for a
+ * vnode: the owner, else PRIV_VFS_ADMIN (vaccess).
+ */
+static int
+dq_object_admin_check(struct dq_object *o, struct ucred *cred)
+{
+	mode_t mode;
+	uid_t uid;
+	gid_t gid;
+
+	DQO_LOCK(o);
+	mode = o->o_ident.di_mode;
+	uid = o->o_ident.di_uid;
+	gid = o->o_ident.di_gid;
+	DQO_UNLOCK(o);
+	return (vaccess(IFTOVT(mode), mode, uid, gid, VADMIN, cred));
+}
+
 static int
 dq_fcntl(struct file *fp, int cmd, intptr_t arg, struct thread *td)
 {
@@ -3153,11 +3202,23 @@ dq_fcntl(struct file *fp, int cmd, intptr_t arg, struct thread *td)
 		error = 0;
 		break;
 	case F_GET_RW_HINT:
-		td->td_retval[0] = 0;	/* WRITE_LIFE_NOT_SET */
+		/* The identity's hint, shared by its group (vn_fcntl's v_write_hint). */
+		td->td_retval[0] = atomic_load_short(&dq_fp_object(fp)->o_rwhint);
 		error = 0;
 		break;
+	case F_OFD_CHECK:
+		error = dq_object_ofd_check(dq_fp_object(fp));
+		break;
+	case F_RW_HINT_CHECK:
 	case F_SET_RW_HINT:
-		error = EPERM;	/* N12: a hint without a vnode has no consumer */
+		/*
+		 * vn_fcntl's VOP_ACCESS(VADMIN), on the presented identity: the
+		 * owner, or PRIV_VFS_ADMIN.  The hint has no consumer, as a
+		 * vnode's has none; it is stored and read back (R2-12).
+		 */
+		error = dq_object_admin_check(dq_fp_object(fp), td->td_ucred);
+		if (error == 0 && cmd == F_SET_RW_HINT)
+			dq_object_rwhint_set(dq_fp_object(fp), (uint16_t)arg);
 		break;
 	default:
 		error = EINVAL;

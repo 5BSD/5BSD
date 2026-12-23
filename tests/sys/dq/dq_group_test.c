@@ -1668,6 +1668,226 @@ ATF_TC_CLEANUP(overlapping_writes_pages_by_number, tc)
 	dqt_hooks_cleanup();
 }
 
+/*
+ * The write-life hint (C21, R2-12): Linux's F_SET_RW_HINT and
+ * F_GET_RW_HINT, which 5BSD keeps per vnode (v_write_hint).  A served file
+ * keeps one per identity on its queue, shared by its group and taken by a
+ * member minted later, and lets the presented identity's owner, or
+ * PRIV_VFS_ADMIN, set it (VADMIN, decided before the argument is read, as
+ * for a vnode).  dq_rwhint_linux runs on two descriptors of one file and
+ * exits with a bit per call that differed; descriptor 11 says the caller
+ * may set the hint, descriptor 12 that it already reads
+ * RWH_WRITE_LIFE_SHORT.  The control is two opens of a root-owned file;
+ * the served rows use the root-owned siblings a and b, and identities
+ * presented as owned by nobody over the same root-owned backing, so the
+ * owner rule is decided by the presented uid, not the backing's.
+ */
+#define	RWH_FD			9
+#define	RWH_FD2			10
+#define	RWH_MAYSET_FD		11
+#define	RWH_PRESET_FD		12
+#define	RWH_NOBODY		65534
+#define	RWH_OTHER		65533	/* neither owner nor privileged */
+
+enum rwh_as { RWH_ROOT, RWH_AS_NOBODY, RWH_AS_OTHER };
+
+static int
+rwhint_run(int exe, int fd, int fd2, enum rwh_as as, bool mayset,
+    bool preset)
+{
+	char *const argv[] = { __DECONST(char *, "dq_rwhint_linux"), NULL };
+	char *const envp[] = { NULL };
+	gid_t gid;
+	uid_t uid;
+	pid_t pid;
+	int status;
+
+	pid = fork();
+	ATF_REQUIRE(pid != -1);
+	if (pid == 0) {
+		if (dup2(fd, RWH_FD) != RWH_FD ||
+		    dup2(fd2, RWH_FD2) != RWH_FD2)
+			_exit(124);
+		if (mayset && dup2(exe, RWH_MAYSET_FD) != RWH_MAYSET_FD)
+			_exit(124);
+		if (preset && dup2(exe, RWH_PRESET_FD) != RWH_PRESET_FD)
+			_exit(124);
+		if (as != RWH_ROOT) {
+			uid = as == RWH_AS_NOBODY ? RWH_NOBODY : RWH_OTHER;
+			gid = (gid_t)uid;
+			if (setgroups(1, &gid) != 0 || setgid(gid) != 0 ||
+			    setuid(uid) != 0)
+				_exit(125);
+		}
+		fexecve(exe, argv, envp);
+		_exit(126);
+	}
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_REQUIRE_MSG(WIFEXITED(status), "dq_rwhint_linux status %#x",
+	    status);
+	return (WEXITSTATUS(status));
+}
+
+/* Two siblings of a's file presented as another inode owned by nobody. */
+static void
+rwhint_mint_nobody(struct grp *g, int inodd, struct dqt_object **o1,
+    struct dqt_object **o2)
+{
+	struct dq_ident_file *id;
+
+	id = calloc(1, sizeof(*id));
+	ATF_REQUIRE(id != NULL);
+	*id = g->a->ident;
+	id->di_ino += (uint64_t)inodd;	/* another file: its own group */
+	id->di_uid = RWH_NOBODY;
+	*o1 = dqt_mint_ident(&g->c, id, NULL, data, sizeof(data));
+	*o2 = dqt_mint_ident(&g->c, id, NULL, data, sizeof(data));
+	free(id);
+}
+
+#define	RWH_CHECK(bits, what) \
+	ATF_CHECK_EQ_MSG(0, (bits), "%s: bits %#x", (what), (bits))
+
+ATF_TC(rw_hint_set_by_owner);
+ATF_TC_HEAD(rw_hint_set_by_owner, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "Linux F_SET_RW_HINT on a served file: "
+	    "the presented owner or a privileged caller sets the hint, the "
+	    "group reads it back (also a member minted later), anyone else "
+	    "gets EPERM before the argument is read, as on a vnode (R2-12)");
+	atf_tc_set_md_var(tc, "require.arch", "amd64");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(rw_hint_set_by_owner, tc)
+{
+	struct grp g;
+	struct dqt_object *n1, *n2, *p1, *p2, *c;
+	int exe, bits;
+
+	/* Built with the tests (Makefile); missing, the row fails. */
+	dqt_copy_helper(tc, "dq_rwhint_linux", "dq_rwhint_linux");
+	exe = open("dq_rwhint_linux", O_EXEC | O_CLOEXEC);
+	ATF_REQUIRE_MSG(exe != -1, "dq_rwhint_linux: %s", strerror(errno));
+	grp_init(&g, 61);
+	/* The vnode control: nobody is refused, root (the owner) sets. */
+	bits = rwhint_run(exe, g.ca, g.cb, RWH_AS_NOBODY, false, false);
+	ATF_REQUIRE_EQ_MSG(0, bits, "vnode as nobody: bits %#x", bits);
+	bits = rwhint_run(exe, g.ca, g.cb, RWH_ROOT, true, false);
+	ATF_REQUIRE_EQ_MSG(0, bits, "vnode as root: bits %#x", bits);
+	/* Root-owned served siblings: the same answers. */
+	bits = rwhint_run(exe, g.a->fd, g.b->fd, RWH_AS_NOBODY, false, false);
+	RWH_CHECK(bits, "served root-owned, as nobody (2: a bad pointer not "
+	    "EPERM, 4: set not EPERM, 1/8: read not 0)");
+	bits = rwhint_run(exe, g.a->fd, g.b->fd, RWH_ROOT, true, false);
+	RWH_CHECK(bits, "served root-owned, as root (2: set refused, 4/8: "
+	    "not read back through each sibling)");
+	/* A member minted after the set takes the group's hint. */
+	c = dqt_mint_backing(&g.c, g.backing, bpath, NULL, DQ_MINT_F_WRITE);
+	bits = rwhint_run(exe, c->fd, g.a->fd, RWH_ROOT, true, true);
+	RWH_CHECK(bits, "a member minted later (1: the hint not inherited)");
+	/*
+	 * Presented as owned by nobody over the root-owned backing: a third
+	 * uid is refused, nobody (the presented owner) sets it.
+	 */
+	rwhint_mint_nobody(&g, 1, &n1, &n2);
+	bits = rwhint_run(exe, n1->fd, n2->fd, RWH_AS_OTHER, false, false);
+	RWH_CHECK(bits, "served nobody-owned, as a third uid (2/4: not EPERM)");
+	bits = rwhint_run(exe, n1->fd, n2->fd, RWH_AS_NOBODY, true, false);
+	RWH_CHECK(bits, "served nobody-owned, as nobody (2: the presented "
+	    "owner refused)");
+	/* Root on another nobody-owned identity: PRIV_VFS_ADMIN. */
+	rwhint_mint_nobody(&g, 2, &p1, &p2);
+	bits = rwhint_run(exe, p1->fd, p2->fd, RWH_ROOT, true, false);
+	RWH_CHECK(bits, "served nobody-owned, as root (2: privilege refused)");
+	grp_fini(&g);
+	(void)close(exe);
+}
+
+/*
+ * OFD locks on a served file follow the file system its identity presents
+ * (C21): F_OFD_SETLK and F_OFD_GETLK are EOPNOTSUPP for a file system
+ * without VFCF_OFDLOCKS (devfs, the oracle /dev/null), one this kernel
+ * does not know, or a revoked object, before anything is posted, as
+ * fcntl_ofd_check answers for a vnode (a revoked one has no mount); the
+ * backing file's own type still takes them.
+ */
+static int
+ofd_errno(int fd, int cmd)
+{
+	struct flock fl;
+
+	memset(&fl, 0, sizeof(fl));
+	fl.l_type = F_RDLCK;
+	fl.l_whence = SEEK_SET;
+	fl.l_start = 0;
+	fl.l_len = 1;
+	return (fcntl(fd, cmd, &fl) == -1 ? errno : 0);
+}
+
+static struct dqt_object *
+ofd_mint_as(struct grp *g, const char *fstype)
+{
+	struct dq_ident_file *id;
+	struct dqt_object *o;
+
+	id = calloc(1, sizeof(*id));
+	ATF_REQUIRE(id != NULL);
+	*id = g->a->ident;
+	id->di_ino++;			/* another file: not in a's group */
+	ATF_REQUIRE(strlcpy(id->di_statfs.ds_fstypename, fstype,
+	    sizeof(id->di_statfs.ds_fstypename)) <
+	    sizeof(id->di_statfs.ds_fstypename));
+	o = dqt_mint_ident(&g->c, id, NULL, data, sizeof(data));
+	free(id);
+	return (o);
+}
+
+ATF_TC(ofd_presented_fs_no_ofdlocks);
+ATF_TC_HEAD(ofd_presented_fs_no_ofdlocks, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "F_OFD_SETLK and F_OFD_GETLK on a "
+	    "served file presenting a file system without OFD locks (devfs) "
+	    "or an unknown one, or revoked: EOPNOTSUPP, nothing posted, as for "
+	    "a vnode (C21)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(ofd_presented_fs_no_ofdlocks, tc)
+{
+	struct grp g;
+	struct dqt_object *dev, *unknown, *rv;
+	unsigned locks;
+	int oracle, e;
+
+	oracle = open("/dev/null", O_RDWR);
+	ATF_REQUIRE(oracle != -1);
+	ATF_REQUIRE_EQ(EOPNOTSUPP, ofd_errno(oracle, F_OFD_GETLK));
+	ATF_REQUIRE_EQ(EOPNOTSUPP, ofd_errno(oracle, F_OFD_SETLK));
+	grp_init(&g, 62);
+	dev = ofd_mint_as(&g, "devfs");
+	unknown = ofd_mint_as(&g, "dqnosuchfs");
+	/* An OFD-capable type, revoked: as a revoked vnode (no mount). */
+	rv = ofd_mint_as(&g, g.a->ident.di_statfs.ds_fstypename);
+	ATF_REQUIRE_EQ(0, dq_revoke(g.c.q, rv->id));
+	locks = dqt_events(&g.c, DQ_OP_LOCK);
+	e = ofd_errno(dev->fd, F_OFD_GETLK);
+	ATF_CHECK_EQ_MSG(EOPNOTSUPP, e, "devfs F_OFD_GETLK: %s", strerror(e));
+	e = ofd_errno(dev->fd, F_OFD_SETLK);
+	ATF_CHECK_EQ_MSG(EOPNOTSUPP, e, "devfs F_OFD_SETLK: %s", strerror(e));
+	e = ofd_errno(unknown->fd, F_OFD_SETLK);
+	ATF_CHECK_EQ_MSG(EOPNOTSUPP, e, "unknown file system F_OFD_SETLK: %s",
+	    strerror(e));
+	e = ofd_errno(rv->fd, F_OFD_SETLK);
+	ATF_CHECK_EQ_MSG(EOPNOTSUPP, e, "revoked F_OFD_SETLK: %s", strerror(e));
+	ATF_CHECK_EQ_MSG(locks, dqt_events(&g.c, DQ_OP_LOCK),
+	    "a refused OFD lock was posted");
+	/* The backing file system's own type takes them, as the control. */
+	ATF_REQUIRE_EQ(0, ofd_errno(g.ca, F_OFD_GETLK));
+	e = ofd_errno(g.a->fd, F_OFD_GETLK);
+	ATF_CHECK_EQ_MSG(0, e, "backing type F_OFD_GETLK: %s", strerror(e));
+	grp_fini(&g);
+	(void)close(oracle);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -1690,5 +1910,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, other_generation_not_member);
 	ATF_TP_ADD_TC(tp, setident_keeps_newer_write_proof);
 	ATF_TP_ADD_TC(tp, overlapping_writes_pages_by_number);
+	ATF_TP_ADD_TC(tp, rw_hint_set_by_owner);
+	ATF_TP_ADD_TC(tp, ofd_presented_fs_no_ofdlocks);
 	return (atf_no_error());
 }
