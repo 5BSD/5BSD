@@ -229,7 +229,8 @@ charges are refused only where a counter must stay exact and could not hold
 the sum. Virtual memory is not refused: it counts address space, so an
 ordinary user could otherwise fill the host's counter with guard mappings and
 make every `mmap(2)` and `fork(2)` fail. Its counters stop at `INT64_MAX`
-instead, and undercount until the processes alive at that time have exited.
+instead, and can undercount until the use they count has dropped to zero. For
+a container that is never empty, such as the host, that can be the next boot.
 
 The resources it charges are therefore whatever racct(4) counts: CPU
 time, RSS, swap, memory locked, file descriptors, processes, and the rest

@@ -103,8 +103,10 @@ and
 do not fail for this.
 The counter of the user, jail or login class stays at
 .Dv INT64_MAX ,
-and shows less than what its processes use until those that were alive then
-have exited.
+and can show less than what its processes use until its use has dropped to
+zero.
+A counter whose use never does, such as that of the host, can stay low until
+the next boot.
 .Pp
 What was charged of a resource that cannot be released stays with the user,
 the jail and the login class when the process exits, whether the kernel or a
