@@ -28,7 +28,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd January 16, 2026
+.Dd December 22, 2026
 .Dt MAC 4
 .Os
 .Sh NAME
@@ -72,6 +72,25 @@ of object or subject being labeled.
 More information on the format for MAC labels can be found in the
 .Xr maclabel 7
 man page.
+.Ss Label Slots
+A policy that keeps its own data in MAC labels is given a label slot when
+it registers.
+The number of slots is fixed when the kernel is built and is reported by
+the read-only
+.Va security.mac.max_slots
+sysctl.
+A slot is never reused.
+Unloading a policy does not return its slot, because the framework has no
+means of clearing that policy's data from the labels that already exist,
+so a policy that takes a slot and can be unloaded uses one more slot each
+time it is loaded, until the system is rebooted.
+Once every slot is taken, a policy that needs one fails to register.
+.Pp
+The read-only
+.Va security.mac.slots_free
+sysctl reports how many slots no policy has taken since boot.
+Reading it reserves nothing: a policy registered afterwards may take a slot
+the reader counted.
 .Ss MAC Support for UFS2 File Systems
 By default, file system enforcement of labeled MAC policies relies on
 a single file system label
