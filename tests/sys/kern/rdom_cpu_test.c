@@ -927,56 +927,44 @@ migrator(int idx)
 static int
 chk_c13(int unused __unused)
 {
-	struct timespec t0, t1;
 	struct rdom_state s;
-	uint64_t wall, charged, loops, rate, expect, cal;
+	uint64_t charged, rus;
 	int rfd, d, i;
 
 	rfd = root_fd();
 	d = mkdom(rfd, "c13", NULL);
 	/*
-	 * The reference is the loop the threads run, by the guest clock: a
-	 * pinned thread of the same loop, never throttled, says how many loops
-	 * a nanosecond of running is.  (How many CPUs the migrating threads
-	 * get out of a busy host is not known; how much they ran is, by the
-	 * loops they made.)  A thread charged for a nanosecond once, not
-	 * twice, makes charged about loops / rate.
+	 * The reference is what the kernel says the migrating threads ran:
+	 * their rusage, read when they are reaped (a thread is charged at its
+	 * exit, before it is reaped, so the charge is complete then too).
+	 * Neither depends on how many CPUs a busy host gives the guest.  Before
+	 * this the case estimated the run time from the loops the threads made
+	 * and a pinned thread's loop rate, which a loaded guest moved by a
+	 * factor of two, so the green bound and the red twin overlapped (E2N
+	 * review 2, M-2: charged 9.66 s for an estimated 4.05 s, green).
 	 */
 	CK(cpu_set(d, RDOM_CPU_QUOTA_MAX, 1000 * MS) == 0);
-	shm[1] = 0;
-	(void)spawn(d, pinned_spin, 1);
-	clock_gettime(CLOCK_MONOTONIC, &t0);
-	nsleep_ms(1500);
-	loops = shm[1];
-	clock_gettime(CLOCK_MONOTONIC, &t1);
-	wall = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ULL +
-	    (uint64_t)(t1.tv_nsec - t0.tv_nsec);
-	reap_all(NULL);
-	cal = st_of(d).cpu_usage_ns;
-	CK(loops > 0);
-	rate = loops * 1000000 / wall;		/* loops per millisecond */
-	CK(rate > 0);
 	/* one cache line a thread: shared, the loop would be five times slower */
 	for (i = 1; i <= 4; i++) {
 		shm[i * 8] = 0;
 		(void)spawn(d, migrator, i * 8);
 	}
-	nsleep_ms(4000);
-	reap_all(NULL);
+	nsleep_ms(4000);	/* how long they run, not a wait for an event */
+	reap_all(&rus);
 	s = st_of(d);
-	loops = shm[8] + shm[16] + shm[24] + shm[32];
-	charged = s.cpu_usage_ns - cal;
-	expect = loops * 1000000 / rate;
-	note("c13: four migrating threads made %ju loops, %ju loops a ms "
-	    "pinned, so %ju ns of running; charged %ju ns\n", (uintmax_t)loops,
-	    (uintmax_t)rate / 1000, (uintmax_t)expect, (uintmax_t)charged);
+	charged = s.cpu_usage_ns;
+	note("c13: four migrating threads ran %ju ns by their rusage; charged "
+	    "%ju ns\n", (uintmax_t)rus, (uintmax_t)charged);
+	CK(rus > 0);
 	/*
-	 * Once, not twice.  The migrating loop makes fewer loops a nanosecond
-	 * than the pinned one (it migrates and yields): seen 1.5 charged to
-	 * the loops, 2.9 with the double charge.
+	 * Once, not twice: a thread charged twice at a migration is charged
+	 * about twice its rusage.  rusage is kept in ticks of a rate the guest
+	 * estimates, and its user and system split leaves out interrupt time,
+	 * so both bounds are ratios (n6b's lower bound, and an upper bound
+	 * halfway to the double charge).
 	 */
-	CK(charged <= expect * 2 + 100 * MS);
-	CK(charged * 10 >= expect * 6);
+	CK(charged <= rus + rus / 2);
+	CK(charged * 10 >= rus * 6);
 	return (0);
 }
 
