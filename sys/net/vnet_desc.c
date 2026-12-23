@@ -368,9 +368,6 @@ sys_vnet_open(struct thread *td,
 			cred = crdup(source);
 			crfree(source);
 		}
-		if (error == 0 && td->td_ucred->cr_prison != pr &&
-		    !prison_ischild(td->td_ucred->cr_prison, pr))
-			error = EPERM;
 		if (error == 0 && (uap->rights & ~source_rights) != 0)
 			error = ENOTCAPABLE;
 		if (error == 0)
@@ -401,9 +398,6 @@ sys_vnet_open(struct thread *td,
 			if (error == 0 && ((pr->pr_flags & PR_VNET) == 0 ||
 			    (pr->pr_flags & PR_NETONLY) != 0))
 				error = EINVAL;
-			else if (error == 0 && pr != td->td_ucred->cr_prison &&
-			    !prison_ischild(td->td_ucred->cr_prison, pr))
-				error = EPERM;
 			else if (error == 0)
 				error = priv_check_cred(fp->f_cred,
 				    PRIV_JAIL_ATTACH);
