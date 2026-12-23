@@ -319,6 +319,15 @@ case " $suites " in
 *" sys "*|*" sys/mac_capability "*|*" sys/mac_capability/cap_exclusion_test"*)
 	dq_loader_add 'filemon_load="YES"' ;;
 esac
+# mac_do loads at boot only (mac_do(4)).  Its suites declare require.kmods;
+# with its default rules (none) it grants nothing to anyone else.
+# sys/mac_capability runs keep their environment: the node case that needs
+# mac_do lives in sys/mac (mac_do_node_test).
+case " $suites " in
+*" sys "*|*" sys/mac "*|*" sys/mac/do"*|*" sys/mac/mac_do_lifecycle_test"*|\
+*" sys/mac/mac_do_node_test"*)
+	dq_loader_add 'mac_do_load="YES"' ;;
+esac
 # end of dq_loader
 # ptrace_sleep_test's presleep cases hold a lookup in a fusefs file system
 # they serve; the plane refuses a late kldload of fusefs.

@@ -8,7 +8,7 @@
 .\" <olce@FreeBSD.org> at Kumacom SARL under sponsorship from the FreeBSD
 .\" Foundation.
 .\"
-.Dd May 21, 2026
+.Dd December 23, 2026
 .Dt MAC_DO 4
 .Os
 .Sh NAME
@@ -505,9 +505,14 @@ current supplementary groups must be kept.
 .Sh BUGS
 Currently,
 .Nm
-considers only credentials transitions requested through the
+considers only credentials transitions a process requests for itself through
+the
 .Xr setcred 2
 system call.
+It never grants a credentials change that the
+.Xr mac_capability_node 4
+service applies to a process, whether the target is the caller or another
+process.
 This system call was in large part created so that
 .Nm
 can see whole credentials transitions to decide whether to authorize them, which

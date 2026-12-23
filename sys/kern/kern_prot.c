@@ -902,6 +902,15 @@ unlock_finish:
  * Caller must NOT hold PROC_LOCK(p); the function acquires it internally.
  * The process must not be exiting (caller should check P_WEXIT first).
  * MAC label changes are not supported in this variant.
+ *
+ * The checks run in kern_setcred()'s order: MAC, then dq(4), then the
+ * caller's privilege.  The MAC setcred enter/exit hooks are not called:
+ * they bracket a process's own setcred(2), and a module armed by them
+ * judges the calling program's transition (mac_do(4) grants
+ * PRIV_CRED_SETCRED for it), which is not what changes here.  So mac_do
+ * never grants this change; priv_check() still consults every module's
+ * priv_grant hook (no other in-tree module grants PRIV_CRED_SETCRED), and
+ * mac_cred_check_setcred() still lets every module refuse it.
  */
 int
 kern_setcred_proc(struct thread *td, struct proc *p, u_int flags,
@@ -937,17 +946,8 @@ kern_setcred_proc(struct thread *td, struct proc *p, u_int flags,
 	if (flags & SETCREDF_SUPP_GROUPS)
 		crextend(new_cred, wcred->sc_supp_groups_nb);
 
-#ifdef MAC
-	mac_cred_setcred_enter();
-#endif
-
 	PROC_LOCK(p);
 	old_cred = crcopysafe(p, new_cred);
-
-	/* Check that the caller has privilege to modify credentials. */
-	error = priv_check(td, PRIV_CRED_SETCRED);
-	if (error != 0)
-		goto unlock_finish;
 
 	if (flags & SETCREDF_UID)
 		change_euid(new_cred, uip);
@@ -979,6 +979,11 @@ kern_setcred_proc(struct thread *td, struct proc *p, u_int flags,
 		error = EPERM;
 		goto unlock_finish;
 	}
+
+	/* Check that the caller has privilege to modify credentials. */
+	error = priv_check(td, PRIV_CRED_SETCRED);
+	if (error != 0)
+		goto unlock_finish;
 
 #ifdef RACCT
 	crhold(new_cred);
@@ -1012,9 +1017,6 @@ unlock_finish:
 	}
 #endif
 
-#ifdef MAC
-	mac_cred_setcred_exit();
-#endif
 	crfree(to_free_cred);
 	if (uip != NULL)
 		uifree(uip);
