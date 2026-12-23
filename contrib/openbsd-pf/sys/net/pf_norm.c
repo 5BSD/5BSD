@@ -162,7 +162,7 @@ pf_normalize_init(void)
 	pool_init(&pf_frag_pl, sizeof(struct pf_fragment), 0,
 	    IPL_SOFTNET, 0, "pffrag", NULL);
 	pool_init(&pf_state_scrub_pl, sizeof(struct pf_state_scrub), 0,
-	    IPL_SOFTNET, 0, "pfstscr", NULL);
+	    IPL_SOFTNET, PR_EPOCH, "pfstscr", NULL);	/* 5BSD: state epoch */
 
 	pool_sethiwat(&pf_frag_pl, PFFRAG_FRAG_HIWAT);
 	pool_sethardlimit(&pf_frent_pl, PFFRAG_FRENT_HIWAT);
@@ -1385,10 +1385,15 @@ pf_normalize_tcp_init(struct pf_pdesc *pd, struct pf_state_peer *src)
 void
 pf_normalize_tcp_cleanup(struct pf_state *state)
 {
+	/*
+	 * 5BSD: state epoch.  A packet holding a reference to the state may
+	 * be in pf_normalize_tcp_stateful() (pf_test_state() takes no pf
+	 * lock), so the memory is freed after the net epoch.
+	 */
 	if (state->src.scrub)
-		pool_put(&pf_state_scrub_pl, state->src.scrub);
+		pool_put_epoch(&pf_state_scrub_pl, state->src.scrub);
 	if (state->dst.scrub)
-		pool_put(&pf_state_scrub_pl, state->dst.scrub);
+		pool_put_epoch(&pf_state_scrub_pl, state->dst.scrub);
 
 	/* Someday... flush the TCP segment reassembly descriptors. */
 }
