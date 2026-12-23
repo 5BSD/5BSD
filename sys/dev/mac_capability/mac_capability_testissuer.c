@@ -728,6 +728,126 @@ SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_park_release,
     mac_capability_test_issuer_park_release_sysctl, "I",
     "Test kernel only: write 1 to let the parked forward go on");
 
+/*
+ * Fork park (fix/attach-keeps-libdirs, review 1 H1).  The next fork by the
+ * process the arming names stops in the process_fork handler
+ * (mac_capability_process.c context_fork()), after fork1() copied the
+ * child's p_flag2 and tables and before the handler copies the authority
+ * state, until released: the window in which a dq(4) attach of the parent
+ * makes an unattached child, without P2_NO_NEW_PRIVS, that inherits the
+ * stripped state.  One knob, debug.mac_capability.test_issuer_fork_park:
+ * write a pid to arm it (EBUSY while armed or parked), -1 to sleep until a
+ * fork is parked (ENOENT if the park was disarmed instead), 0 to release
+ * the parked fork or disarm.  Reads 0 (off), 1 (armed) or 2 (parked).  The
+ * arming process's exit disarms and releases, so a failed test leaves
+ * nothing parked.  No lock is held where the fork parks.
+ */
+static struct mtx mac_capability_test_issuer_fork_mtx;
+MTX_SYSINIT(mac_capability_test_issuer_fork,
+    &mac_capability_test_issuer_fork_mtx, "mac_capability fork park",
+    MTX_DEF);
+static int mac_capability_test_issuer_fork_state;	/* 0, 1 armed, 2 */
+static pid_t mac_capability_test_issuer_fork_pid;	/* (fork_mtx) */
+static pid_t mac_capability_test_issuer_fork_owner;	/* (fork_mtx) */
+
+static void
+mac_capability_test_issuer_fork_off(void)
+{
+
+	mtx_assert(&mac_capability_test_issuer_fork_mtx, MA_OWNED);
+	atomic_store_int(&mac_capability_test_issuer_fork_state, 0);
+	mac_capability_test_issuer_fork_pid = 0;
+	mac_capability_test_issuer_fork_owner = 0;
+	wakeup(&mac_capability_test_issuer_fork_state);
+}
+
+void
+mac_capability_test_issuer_fork_park(struct proc *parent)
+{
+
+	if (atomic_load_int(&mac_capability_test_issuer_fork_state) != 1)
+		return;
+	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, NULL,
+	    "mac_capability fork park");
+	mtx_lock(&mac_capability_test_issuer_fork_mtx);
+	if (mac_capability_test_issuer_fork_state != 1 ||
+	    mac_capability_test_issuer_fork_pid != parent->p_pid) {
+		mtx_unlock(&mac_capability_test_issuer_fork_mtx);
+		return;
+	}
+	atomic_store_int(&mac_capability_test_issuer_fork_state, 2);
+	wakeup(&mac_capability_test_issuer_fork_state);
+	while (mac_capability_test_issuer_fork_state == 2)
+		mtx_sleep(&mac_capability_test_issuer_fork_state,
+		    &mac_capability_test_issuer_fork_mtx, 0, "mcfpark", 0);
+	mtx_unlock(&mac_capability_test_issuer_fork_mtx);
+}
+
+static void
+mac_capability_test_issuer_fork_exit(void *arg __unused, struct proc *p)
+{
+
+	if (atomic_load_int(&mac_capability_test_issuer_fork_state) == 0)
+		return;
+	mtx_lock(&mac_capability_test_issuer_fork_mtx);
+	if (mac_capability_test_issuer_fork_state != 0 &&
+	    mac_capability_test_issuer_fork_owner == p->p_pid)
+		mac_capability_test_issuer_fork_off();
+	mtx_unlock(&mac_capability_test_issuer_fork_mtx);
+}
+
+static void
+mac_capability_test_issuer_fork_init(void *arg __unused)
+{
+
+	EVENTHANDLER_REGISTER(process_exit,
+	    mac_capability_test_issuer_fork_exit, NULL, EVENTHANDLER_PRI_ANY);
+}
+SYSINIT(mac_capability_test_issuer_fork, SI_SUB_DRIVERS, SI_ORDER_ANY,
+    mac_capability_test_issuer_fork_init, NULL);
+
+static int
+mac_capability_test_issuer_fork_park_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	value = atomic_load_int(&mac_capability_test_issuer_fork_state);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	error = 0;
+	mtx_lock(&mac_capability_test_issuer_fork_mtx);
+	if (value > 0) {
+		if (mac_capability_test_issuer_fork_state == 0) {
+			mac_capability_test_issuer_fork_pid = value;
+			mac_capability_test_issuer_fork_owner =
+			    req->td->td_proc->p_pid;
+			atomic_store_int(&mac_capability_test_issuer_fork_state,
+			    1);
+		} else
+			error = EBUSY;
+	} else if (value == 0) {
+		mac_capability_test_issuer_fork_off();
+	} else if (value == -1) {
+		/* Until a fork parks, or the park is disarmed (0). */
+		while (error == 0 && mac_capability_test_issuer_fork_state == 1)
+			error = mtx_sleep(&mac_capability_test_issuer_fork_state,
+			    &mac_capability_test_issuer_fork_mtx, PCATCH,
+			    "mcfwait", 0);
+		if (error == 0 && mac_capability_test_issuer_fork_state != 2)
+			error = ENOENT;
+	} else
+		error = EINVAL;
+	mtx_unlock(&mac_capability_test_issuer_fork_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_issuer_fork_park,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    mac_capability_test_issuer_fork_park_sysctl, "I",
+    "Test kernel only: a pid parks that process's next fork before its "
+    "authority state is copied, -1 waits for it to park, 0 releases it "
+    "(read: 0 off, 1 armed, 2 parked)");
+
 static void
 mac_capability_test_issuer_init(void *arg __unused)
 {

@@ -24,6 +24,8 @@
  *        the table); "holes=<errno>" (written before the closes)
  *   'j'  jail_attach(n); "jail=<errno>"
  *   'g'  auth_install(descriptor n); "install=<errno>"
+ *   'c'  cap_enter(2), then fexecve(2) of descriptor n with argv; on failure
+ *        "capexec=<errno>" and wait again (in capability mode)
  *   'q'  _exit(0)
  *
  * Every report line starts with its name and '='.
@@ -34,6 +36,7 @@
 
 #include <sys/param.h>
 #include <sys/cap_authority.h>
+#include <sys/capsicum.h>
 #include <sys/jail.h>
 #include <sys/ucred.h>
 
@@ -158,6 +161,11 @@ fkt_loop(int cmd, int out)
 		case 'g':
 			dprintf(out, "install=%d\n", auth_install(c.n) == 0 ? 0 :
 			    errno);
+			break;
+		case 'c':
+			if (cap_enter() == 0)
+				fexecve(c.n, argv, environ);
+			dprintf(out, "capexec=%d\n", errno);
 			break;
 		case 'q':
 			_exit(0);

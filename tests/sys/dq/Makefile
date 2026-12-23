@@ -313,6 +313,14 @@ CFLAGS.dq_follow_helper+=	-I${SRCTOP}/tests/sys/kern
 MAN.dq_follow_helper=
 BINDIR.dq_follow_helper=	${TESTSDIR}
 
+# The image of the attached capability-mode pins (dq_execguard_test,
+# dq_follow_test).  Dynamic: run in capability mode under a launch grant, it
+# reaches main only if the run-time linker found libc through auth_libdir(2).
+PROGS+=		dq_libdir_helper
+SRCS.dq_libdir_helper=	dq_libdir_helper.c
+MAN.dq_libdir_helper=
+BINDIR.dq_libdir_helper=	${TESTSDIR}
+
 # dq_owner_test's exec'd image.
 PROGS+=		dq_owner_helper
 SRCS.dq_owner_helper=	dq_owner_helper.c

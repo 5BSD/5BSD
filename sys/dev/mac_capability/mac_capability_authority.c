@@ -756,6 +756,7 @@ cap_authority_fork(struct proc *parent, struct proc *child)
 	child->p_cap_authority_invalid = parent->p_cap_authority_invalid;
 	child->p_cap_authority_pending_exec = parent->p_cap_authority_pending_exec;
 	child->p_cap_authority_stripped = parent->p_cap_authority_stripped;
+	child->p_cap_authority_libdirs = parent->p_cap_authority_libdirs;
 }
 void
 cap_authority_exit(struct proc *p)
@@ -780,6 +781,8 @@ cap_authority_cred_changed(struct proc *p, const struct ucred *old,
 		cap_exclusion_clear_locked(p, CAPX_CLEAR_PRISON);
 		/* The responsibility right too, held authority or not. */
 		p->p_respset = false;
+		/* The loader's directories are the old prison's. */
+		p->p_cap_authority_libdirs = false;
 	}
 	if (a == NULL || p->p_cap_authority_invalid)
 		return;
@@ -796,9 +799,14 @@ cap_authority_cred_changed(struct proc *p, const struct ucred *old,
  * authority.  As after a prison transition the authority stays named, so
  * the identity remains readable, and is invalid for good: an attached
  * process cannot install another, and exec selects none for it
- * (P2_NO_NEW_PRIVS).  A pending authority is stripped the same way.  The
- * authority's debug protection alone outlasts the strip, until the image is
- * replaced (cap_authority_debug_check()).
+ * (P2_NO_NEW_PRIVS).  A pending authority is stripped the same way.  Two
+ * things outlast the strip: the authority's debug protection, until the
+ * image is replaced (cap_authority_debug_check()), and its library
+ * directories, which auth_libdir(2) keeps answering
+ * (p_cap_authority_libdirs) so that a capability-mode program attached or
+ * follow-committed at its exec can still load the libraries its launch
+ * named: the directory descriptors, with the rights the issuer gave them,
+ * and no role, no attribute, no authority.
  *
  * A process without a usable authority is left as it is.  Never sleeps;
  * the caller holds the process lock and may hold the pwddesc and filedesc
@@ -806,9 +814,12 @@ cap_authority_cred_changed(struct proc *p, const struct ucred *old,
  *
  * A fork of the target that shares neither its descriptor table nor its
  * working-directory state can race the attach: the child may be created
- * unattached and still inherit this state in the fork handler.  It then has
- * no usable authority and keeps the debug protection until it execs, which
- * is harmless.
+ * unattached, without P2_NO_NEW_PRIVS, and still inherit this state in the
+ * fork handler.  It then has no usable authority and keeps the debug
+ * protection until it execs, which is harmless; the library directories do
+ * not answer for it, because auth_libdir(2) requires P2_NO_NEW_PRIVS too
+ * (cap_authority_libdirs_hold_locked()), so a set-id image it executes
+ * never searches them.
  */
 void
 cap_authority_strip_locked(struct proc *p)
@@ -821,6 +832,7 @@ cap_authority_strip_locked(struct proc *p)
 	p->p_cap_authority_invalid = true;
 	p->p_cap_authority_pending_exec = false;
 	p->p_cap_authority_stripped = true;
+	p->p_cap_authority_libdirs = true;
 	p->p_cap_authority_generation++;
 }
 /* Called before image activation: privileged code needs a secure loader. */
@@ -897,8 +909,24 @@ cap_authority_exec(struct proc *p, struct vnode *image,
 			}
 			p->p_cap_authority_invalid = false;
 			p->p_cap_authority_pending_exec = false;
+			p->p_cap_authority_libdirs = false;
 			return;
 		}
+	}
+	/*
+	 * The library directories a dq(4) attach kept serve only an image the
+	 * grant pins (any image for an image-less grant), as the valid grant
+	 * did: the exec of another image leaves them.
+	 */
+	if (p->p_cap_authority_libdirs && a != NULL && a->nexec != 0) {
+		unsigned i;
+
+		for (i = 0; i < a->nexec; i++) {
+			if (a->executable[i] == image)
+				break;
+		}
+		if (i == a->nexec)
+			p->p_cap_authority_libdirs = false;
 	}
 	if (a == NULL || a->nexec == 0 || p->p_cap_authority_invalid)
 		return;
@@ -1863,6 +1891,7 @@ sys_auth_install(struct thread *td, struct auth_install_args *uap)
 		p->p_cap_authority_invalid = false;
 		p->p_cap_authority_pending_exec = a->nexec != 0;
 		p->p_cap_authority_stripped = false;
+		p->p_cap_authority_libdirs = false;
 		p->p_cap_authority_generation++;
 		mac_capability_cred_set_authority(newcred, p);
 		proc_set_cred(p, newcred);
@@ -1891,6 +1920,7 @@ sys_auth_clear(struct thread *td, struct auth_clear_args *uap __unused)
 	p->p_cap_authority_invalid = false;
 	p->p_cap_authority_pending_exec = false;
 	p->p_cap_authority_stripped = false;
+	p->p_cap_authority_libdirs = false;
 	p->p_cap_authority_generation++;
 	mac_capability_cred_set_authority(newcred, p);
 	proc_set_cred(p, newcred);
@@ -1966,9 +1996,43 @@ sys_auth_self(struct thread *td, struct auth_self_args *uap)
 }
 
 /*
+ * The authority a dq(4) attach invalidated (D336), held for its library
+ * directories only: an exec attached or follow-committed at its commit runs
+ * with no software authority, no role and no attribute, and P2_NO_NEW_PRIVS,
+ * but its loader still finds the libraries the launch named.  Only the
+ * state D336 leaves is served: P2_NO_NEW_PRIVS set (a fork racing the
+ * attach can inherit the flag without it, cap_authority_strip_locked()),
+ * and an image the grant pins (cap_authority_exec()).  NULL when p has
+ * none, lacks P2_NO_NEW_PRIVS, or when the grant or its issuer was revoked
+ * or p changed prison since.  PROC_LOCK(p) held.
+ *
+ * The places that clear p_cap_authority_libdirs (a prison change,
+ * auth_install(2), auth_clear(2), an exec of an unpinned image or one that
+ * installs a grant) are backed by the live checks here: a revoked grant or
+ * issuer, another prison or a missing P2_NO_NEW_PRIVS answers NULL
+ * whatever the flag says.
+ */
+static struct cap_authority *
+cap_authority_libdirs_hold_locked(struct proc *p)
+{
+	struct cap_authority *a = p->p_cap_authority;
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	if (a == NULL || !p->p_cap_authority_libdirs ||
+	    (p->p_flag2 & P2_NO_NEW_PRIVS) == 0 ||
+	    atomic_load_acq_int(&a->revoked) ||
+	    atomic_load_acq_int(&a->issuer->revoked) ||
+	    a->issuer->cred->cr_prison != p->p_ucred->cr_prison)
+		return (NULL);
+	cap_authority_retain(a);
+	return (a);
+}
+
+/*
  * auth_libdir(2): a fresh close-on-exec descriptor for library directory
- * index of the caller's valid grant, with the rights the issuer held, as
- * rtld(1) reads them (never from the environment).
+ * index of the caller's valid grant, or of the grant a dq(4) attach
+ * stripped (cap_authority_libdirs_hold_locked()), with the rights the
+ * issuer held, as rtld(1) reads them (never from the environment).
  */
 int
 sys_auth_libdir(struct thread *td, struct auth_libdir_args *uap)
@@ -1982,6 +2046,8 @@ sys_auth_libdir(struct thread *td, struct auth_libdir_args *uap)
 		return (EINVAL);
 	PROC_LOCK(td->td_proc);
 	a = cap_authority_hold_locked(td->td_proc);
+	if (a == NULL)
+		a = cap_authority_libdirs_hold_locked(td->td_proc);
 	PROC_UNLOCK(td->td_proc);
 	if (a == NULL)
 		return (ENOENT);
