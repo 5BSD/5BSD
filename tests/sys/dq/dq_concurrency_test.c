@@ -1944,7 +1944,7 @@ ATF_TC_HEAD(revoke_parked_reader, tc)
 	atf_tc_set_md_var(tc, "descr", "a read that passed the usable test "
 	    "before a revoke fails with EIO at its post and delivers no "
 	    "record; a read started after the revoke returned is EIO before "
-	    "the zero-length and EDEADLK tests");
+	    "the EDEADLK test");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(revoke_parked_reader, tc)
@@ -1991,13 +1991,14 @@ ATF_TC_BODY(revoke_parked_reader, tc)
 	dqt_run_child(child_one_read, &a, &r, sizeof(r));
 	ATF_CHECK_EQ_MSG(-1, r.rr.rv, "a later read returned %ld", r.rr.rv);
 	ATF_CHECK_EQ_MSG(EIO, r.rr.err, "a later read: errno %d", r.rr.err);
-	/* The usable test comes before the zero-length success... */
-	a.len = 0;
-	memset(&r, 0, sizeof(r));
-	dqt_run_child(child_one_read, &a, &r, sizeof(r));
-	ATF_CHECK_EQ_MSG(-1, r.rr.rv, "an empty read returned %ld", r.rr.rv);
-	ATF_CHECK_EQ_MSG(EIO, r.rr.err, "an empty read: errno %d", r.rr.err);
-	/* ...and before the controller's EDEADLK. */
+	/*
+	 * dq_read() also tests usability before its zero-length success, but
+	 * no read from user space can show that order: dofileread() answers
+	 * a zero-length read(2), readv(2) or pread(2) with 0 before
+	 * fo_read(), and aio_process_rw() skips fo_read() for one, as
+	 * FreeBSD does for every file type.  The usable test comes before
+	 * the controller's EDEADLK.
+	 */
 	errno = 0;
 	ATF_CHECK_EQ(-1, read(o->fd, buf, sizeof(buf)));
 	ATF_CHECK_EQ(EIO, errno);

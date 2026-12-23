@@ -2514,22 +2514,45 @@ scenario_heartbeat_fd(int n, int getfd_error, const char *result)
  * jail_attach(2), as service_enter_namespace(3) does for a jailed unit, and
  * sends another (after=).  Both go through libservice, whose dispatch thread
  * is the control end's receiver.
+ *
+ * As service_enter_namespace(3) does, every directory descriptor is closed
+ * before the attach: jail_attach(2) refuses with EPERM while the process
+ * holds one (pwd_chroot_chdir() -> chroot_refuse_vdir_fds()), and a unit
+ * holds its manifest's directories.  The result directory is one of them,
+ * so the result file is opened first and written through that descriptor.
  */
 static int
 scenario_jail_heartbeat(const char *jidstr, const char *result)
 {
-	int after, before;
+	struct stat sb;
+	FILE *out;
+	int after, before, fd, maxfd;
 
 	if (fixture_service_initialize() == -1 ||
 	    service_provider_enter_ambient(fixture_service_provider) == -1 ||
 	    service_provider_ready(fixture_service_provider) == -1)
 		fixture_fail(result, "jail-heartbeat init");
 	before = own_heartbeat();
-	if (jail_attach((int)strtol(jidstr, NULL, 10)) == -1)
-		fixture_fail(result, "jail_attach %s", jidstr);
+	out = result_fopen(result, "w");
+	if (out == NULL)
+		fixture_fail(result, "open %s", result);
+	maxfd = getdtablesize();
+	for (fd = 0; fd < maxfd; fd++)
+		if (fd != fileno(out) && fstat(fd, &sb) == 0 &&
+		    S_ISDIR(sb.st_mode))
+			(void)close(fd);
+	result_dir_fd = -1;
+	if (jail_attach((int)strtol(jidstr, NULL, 10)) == -1) {
+		fprintf(out, "event=fixture-error errno=%d detail=jail_attach %s\n",
+		    errno, jidstr);
+		(void)fclose(out);
+		hold();
+	}
 	after = own_heartbeat();
-	write_result(result, "pid=%jd\nbefore=%d\nafter=%d\ndone=1\n",
+	fprintf(out, "pid=%jd\nbefore=%d\nafter=%d\ndone=1\n",
 	    (intmax_t)getpid(), before, after);
+	if (fclose(out) == EOF)
+		err(1, "close %s", result);
 	hold();
 }
 
