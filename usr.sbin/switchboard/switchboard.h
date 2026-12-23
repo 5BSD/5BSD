@@ -670,7 +670,7 @@ void	on_demand_name_failed(struct svc_runtime *, const char *, int, int);
 void	on_demand_provider_failed(struct svc_runtime *svc, int error, int kq);
 void	on_demand_provider_exited(struct svc_runtime *svc, int error,
 	    bool restartable, int kq);
-void	on_demand_restart_abandoned(const char *label, uid_t owner_uid,
+void	on_demand_restart_check(const char *label, uid_t owner_uid,
 	    uint64_t dq_gid, int kq);
 void	on_demand_requester_gone(struct svc_runtime *svc, int kq);
 void	on_demand_timeout(uintptr_t ident, int kq);

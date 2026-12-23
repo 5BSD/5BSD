@@ -243,6 +243,8 @@
 	DTRACE_PROBE1(switchboard, on__demand__coalesce, name)
 #define	SWITCHBOARD_PROBE_ON_DEMAND_READY(name, nwaiters)	\
 	DTRACE_PROBE2(switchboard, on__demand__ready, name, nwaiters)
+#define	SWITCHBOARD_PROBE_ON_DEMAND_PARK(label, nwaiters)	\
+	DTRACE_PROBE2(switchboard, on__demand__park, label, nwaiters)
 #define	SWITCHBOARD_PROBE_ON_DEMAND_FAIL(name, error, nwaiters)	\
 	DTRACE_PROBE3(switchboard, on__demand__fail, name, error, nwaiters)
 #define	SWITCHBOARD_PROBE_ON_DEMAND_CANCEL(requester, pid, launch_id, nwaiters) \

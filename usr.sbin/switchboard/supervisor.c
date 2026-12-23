@@ -199,6 +199,8 @@ supervisor_exec_failed(struct svc_runtime *svc, int kq)
 		    svc->restart_count);
 		svc->state = SVC_STATE_STOPPED;
 		svc->disabled = true;
+		on_demand_restart_check(svc->manifest.label, svc->owner_uid,
+		    svc->dq_gid, kq);
 		return;
 	}
 	syslog(LOG_WARNING, "service %s: exec failed (%u), scheduling retry",
@@ -516,9 +518,8 @@ static void supervisor_native_exit_policy(struct svc_runtime *, int, bool,
 /*
  * Complete native exit policy after resource teardown, then answer the
  * on-demand waiters kept for a restart (on_demand_provider_exited()) when the
- * policy brought none: the unit is gone (removed), or is stopped with no
- * restart timer, launch or postponed restart.  The runtime is looked up again
- * by its identity because the policy may have removed it.
+ * policy brought none (on_demand_restart_check()).  The identity is copied
+ * first because the policy may remove the unit.
  */
 static void
 supervisor_finish_native_exit(struct svc_runtime *svc, int exit_status,
@@ -526,7 +527,6 @@ supervisor_finish_native_exit(struct svc_runtime *svc, int exit_status,
     time_t uptime_sec)
 {
 	char label[SWITCHBOARD_LABEL_MAX];
-	struct svc_runtime *again;
 	uint64_t dq_gid;
 	uid_t owner_uid;
 
@@ -535,12 +535,7 @@ supervisor_finish_native_exit(struct svc_runtime *svc, int exit_status,
 	dq_gid = svc->dq_gid;
 	supervisor_native_exit_policy(svc, exit_status, was_stopping,
 	    reload_pending, remove_pending, uptime_sec);
-	again = svc_by_label_keyed(label, owner_uid, dq_gid);
-	if (again == NULL || (again->state != SVC_STATE_STARTING &&
-	    again->state != SVC_STATE_RUNNING && !again->restart_pending &&
-	    again->launch == NULL && !again->cleanup.restart))
-		on_demand_restart_abandoned(label, owner_uid, dq_gid,
-		    switchboard_kq);
+	on_demand_restart_check(label, owner_uid, dq_gid, switchboard_kq);
 }
 
 /*
@@ -797,6 +792,8 @@ supervisor_cleanup_progress(struct svc_runtime *svc)
 	syslog(LOG_ERR, "service %s: cleanup failed: %s; the unit stays down "
 	    "until an operator starts it", svc->manifest.label, strerror(error));
 	supervisor_cleanup_disarm(svc);
+	on_demand_restart_check(svc->manifest.label, svc->owner_uid,
+	    svc->dq_gid, switchboard_kq);
 	return (false);
 }
 
@@ -1044,6 +1041,8 @@ supervisor_handle_timer(struct kevent *kev)
 		syslog(LOG_ERR, "service %s: cleanup deadline reached: %s; "
 		    "replacement blocked, runtime retained", svc->manifest.label,
 		    strerror(svc->cleanup.error));
+		on_demand_restart_check(svc->manifest.label, svc->owner_uid,
+		    svc->dq_gid, switchboard_kq);
 		return;
 	}
 
@@ -1097,6 +1096,8 @@ supervisor_handle_timer(struct kevent *kev)
 		if (sd.shutting_down) {
 			syslog(LOG_INFO, "service %s: restart cancelled "
 			    "(shutting down)", svc->manifest.label);
+			on_demand_restart_check(svc->manifest.label,
+			    svc->owner_uid, svc->dq_gid, switchboard_kq);
 			return;
 		}
 		syslog(LOG_INFO, "service %s: restart timer fired",

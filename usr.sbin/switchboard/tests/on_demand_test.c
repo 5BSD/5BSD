@@ -499,9 +499,61 @@ ATF_TC_BODY(ambient_unlive_channel_answered, tc)
 	/* The broker, once the provider is up. */
 	pending.request = NULL;
 	answered_count = 0;
-	(void)on_demand_broker(&pending, 0, -1);
+	ATF_CHECK_EQ(OD_BROKER_ANSWERED,
+	    on_demand_broker(&pending, &provider, -1));
 	ATF_CHECK_EQ(1, answered_count);
 	ATF_CHECK_EQ(ECONNRESET, answered_status);
+}
+
+/*
+ * A provider that reports READY and dies before SwitchBoard sends its
+ * activation: the send finds the channel closed.  With the process gone the
+ * waiter stays pinned and the name INACTIVE, for the exit to fail or keep
+ * (owner decision 2026-12-23); a closed channel under a live process fails
+ * the waiter at once, as before.
+ */
+ATF_TC(activation_to_dead_provider_keeps_waiter);
+ATF_TC_HEAD(activation_to_dead_provider_keeps_waiter, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "a failed activation send to an exited provider keeps its waiter "
+	    "for the exit; to a live one it fails the waiter");
+}
+ATF_TC_BODY(activation_to_dead_provider_keeps_waiter, tc)
+{
+	struct svc_runtime provider;
+	struct pending_lookup *pending;
+
+	/* pid 0: the process is gone (provider_process_gone()). */
+	runtime_init(&provider, "org.test.provider", 0, 0);
+	provider.channel_fd = -1;
+	provider.state = SVC_STATE_RUNNING;
+	provider.protocol_ready = true;
+	provider.manifest.nprovides = 1;
+	strlcpy(provider.manifest.provides[0], "org.test.endpoint",
+	    sizeof(provider.manifest.provides[0]));
+	provider.name_state[0] = SVC_NAME_INACTIVE;
+	pending = calloc(1, sizeof(*pending));
+	ATF_REQUIRE(pending != NULL);
+	pending_init(pending, &provider, "org.test.endpoint");
+	pending_list = pending;
+	npending = 1;
+
+	on_demand_check_ready(&provider, -1);
+	ATF_CHECK(pending_list == pending);
+	ATF_CHECK_EQ(1, npending);
+	ATF_CHECK_EQ(SVC_NAME_INACTIVE, provider.name_state[0]);
+
+	/* The same refusal with the process alive fails the waiter now. */
+	provider.pid = getpid();
+	provider.launch_id = 7;
+	pending->provider_pid = provider.pid;
+	pending->provider_launch_id = provider.launch_id;
+	on_demand_check_ready(&provider, -1);
+	ATF_CHECK(pending_list == NULL);
+	ATF_CHECK_EQ(0, npending);
+	pending_list = NULL;
+	npending = 0;
 }
 
 ATF_TC(timer_identifiers);
@@ -2053,6 +2105,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, provider_name_filter);
 	ATF_TP_ADD_TC(tp, ambient_requester_gone_answered);
 	ATF_TP_ADD_TC(tp, ambient_unlive_channel_answered);
+	ATF_TP_ADD_TC(tp, activation_to_dead_provider_keeps_waiter);
 	ATF_TP_ADD_TC(tp, timer_identifiers);
 	ATF_TP_ADD_TC(tp, timer_registration_failure);
 	ATF_TP_ADD_TC(tp, circuit_breaker_blocks_on_demand_relaunch);

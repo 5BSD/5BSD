@@ -1182,8 +1182,12 @@ The provider initializes that endpoint and returns
 Successful publication releases only that name's queued sessions.
 A failed result fails only that name, and a later lookup may retry it without
 affecting ready siblings.
-If the provider exits, all pending names owned by that exact runtime fail
-immediately.
+If the provider exits before serving them, its pending lookups wait for the
+restart its restart policy brings, within the activation bound, and are
+served by the restarted provider; they fail with
+.Er ECONNRESET
+as soon as no restart will come (a policy that does not restart after that
+exit, the unit stopped, removed or disabled, a failed cleanup, or shutdown).
 .Pp
 Services interact with the registry via
 .Xr libservice 3
@@ -1591,6 +1595,9 @@ An on-demand lookup initiated a service launch.
 Another lookup joined an in-progress launch.
 .It Li on-demand-ready(name, nwaiters)
 The service became ready and waiting lookups were released.
+.It Li on-demand-park(label, nwaiters)
+The provider exited before serving its pending lookups and a restart may serve
+them; they wait for it.
 .It Li on-demand-fail(name, error, nwaiters)
 A provider failed before publication and no restart will serve its pending
 lookups, which were completed with an error.
