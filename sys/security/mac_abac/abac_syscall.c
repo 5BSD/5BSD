@@ -195,7 +195,9 @@ int
 abac_rule_add_from_arg(struct abac_rule_arg *arg, const char *data)
 {
 	struct abac_rule *newrule;
+	uint32_t id, operations __sdt_used;
 	int error;
+	uint8_t action __sdt_used;
 
 	error = abac_rule_create(arg, data, &newrule);
 	if (error)
@@ -224,16 +226,20 @@ abac_rule_add_from_arg(struct abac_rule_arg *arg, const char *data)
 	abac_rule_end++;
 	abac_rebuild_active_sets();
 
-	/* Return assigned ID to caller */
-	arg->vr_id = newrule->vr_id;
+	/*
+	 * Return assigned ID to caller.  Once the lock is dropped another
+	 * thread may remove and free the rule, so the probe gets copies.
+	 */
+	id = newrule->vr_id;
+	action = newrule->vr_action;
+	operations = newrule->vr_operations;
+	arg->vr_id = id;
 
 	abac_gate_update_locked();
 	rw_wunlock(&abac_rules_lock);
 
 	/* DTrace: rule added */
-	SDT_PROBE3(abac, rules, rule, add,
-	    newrule->vr_id, newrule->vr_action,
-	    newrule->vr_operations);
+	SDT_PROBE3(abac, rules, rule, add, id, action, operations);
 
 	return (0);
 }
