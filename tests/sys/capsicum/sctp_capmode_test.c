@@ -5,12 +5,18 @@
  */
 
 /*
- * Capability mode admits no new socket endpoint: bind(2) and connect(2) are
- * not admitted, and sendto(2) refuses a destination with ECAPMODE.  SCTP
- * names endpoints on routes of its own, and they are refused the same way:
- * the destination of sctp_generic_sendmsg(2) and sctp_generic_sendmsg_iov(2),
- * sctp_connectx(3) (SCTP_CONNECT_X) and the addresses that sctp_bindx(3)
- * adds (SCTP_BINDX_ADD_ADDR).
+ * In capability mode bind(2) and connect(2) are refused, and sendto(2)
+ * refuses a destination with ECAPMODE.  SCTP names endpoints on routes of
+ * its own, and they are refused the same way: the destination of
+ * sctp_generic_sendmsg(2) and sctp_generic_sendmsg_iov(2), sctp_connectx(3)
+ * (SCTP_CONNECT_X) and the addresses that sctp_bindx(3) adds
+ * (SCTP_BINDX_ADD_ADDR).
+ *
+ * This does not make capability mode deny new SCTP endpoints on this
+ * system: bindat(2) and connectat(2) fall back to the protocol's bind and
+ * connect (capsicum(4) BUGS; issue
+ * 2026-12-23-capmode-bindat-connectat-fallback-removes-egress-confinement),
+ * which these cases do not cover.
  *
  * Each case makes the call outside capability mode first, on a socket of its
  * own, to show that it works there; then a child enters capability mode and

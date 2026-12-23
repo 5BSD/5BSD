@@ -102,8 +102,13 @@ The argument
 .Fa s
 is not a socket.
 .It Bq Er ECAPMODE
-The process is in capability mode
+The
+.Fa flags
+argument is
+.Dv SCTP_BINDX_ADD_ADDR
+and the process is in capability mode
 .Pq see Xr capsicum 4 .
+Removing addresses is allowed there.
 .El
 .Sh SEE ALSO
 .Xr bind 2 ,
