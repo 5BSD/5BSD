@@ -610,6 +610,13 @@ counts as a change to it.
 A namespace change, and a change to a file that cannot be identified because
 the kernel has no memory for the event or cannot read the file's attributes,
 drops every cached decision.
+Only decisions already in the cache are dropped.
+.Dv OES_IOC_CACHE_ADD
+does not check whether the file changed after the event that the decision
+answers was generated, so a decision added after such a change stays until its
+time to live ends.
+A client that caches decisions should use a short time to live, and should not
+add a decision on a file it knows has changed since the event.
 A client that has
 .Pa /dev/oes
 open and subscribes to nothing makes no hook live.
