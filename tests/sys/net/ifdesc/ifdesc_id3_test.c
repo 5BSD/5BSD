@@ -14,6 +14,10 @@
  *                          changes leave an existing interface as it was
  *   id3_allowed_reads      every allowlisted read answers in capability
  *                          mode what it answers outside it
+ *   id3_addrsel_policy     the IPv6 address selection policy changes
+ *                          ('u' group, in6_control()) are ECAPMODE for
+ *                          root and non-root in capability mode and leave
+ *                          the table as it was
  *   id3_capfail_trace      KTR_CAPFAIL records a refused request made
  *                          outside capability mode, and not an allowed one
  *
@@ -571,6 +575,108 @@ ATF_TC_BODY(id3_allowed_reads, tc)
 	log_report();
 }
 
+/* --------------------------------------------------- address selection --- */
+
+/*
+ * SIOCAADDRCTL_POLICY and SIOCDADDRCTL_POLICY change the vnet's RFC 6724
+ * policy table.  They are 'u' group requests, which soo_ioctl() hands to
+ * in6_control() and never to ifioctl(), so ID3's allowlist does not cover
+ * them; in6_control() refuses them in capability mode itself.
+ */
+#define	ID3_POL_A	"2001:db8:a3::"
+#define	ID3_POL_B	"2001:db8:b3::"
+
+static void
+pol_ent(struct in6_addrpolicy *p, const char *prefix, bool contiguous)
+{
+
+	memset(p, 0, sizeof(*p));
+	p->addr.sin6_family = p->addrmask.sin6_family = AF_INET6;
+	p->addr.sin6_len = p->addrmask.sin6_len = sizeof(p->addr);
+	(void)inet_pton(AF_INET6, prefix, &p->addr.sin6_addr);
+	/* A /48, or a mask with a hole, which in6_src_ioctl() refuses. */
+	(void)inet_pton(AF_INET6, contiguous ? "ffff:ffff:ffff::" :
+	    "ffff:00ff:ffff::", &p->addrmask.sin6_addr);
+	p->preced = 7;
+	p->label = 33;
+}
+
+/*
+ * Root: A is added outside capability mode; in capability mode adding B
+ * and deleting A are ECAPMODE.
+ */
+static int
+c_addrsel_root(void *arg __unused)
+{
+	struct in6_addrpolicy a, b;
+	int s6;
+
+	pol_ent(&a, ID3_POL_A, true);
+	pol_ent(&b, ID3_POL_B, true);
+	s6 = socket(AF_INET6, SOCK_DGRAM, 0);
+	if (s6 == -1)
+		return (100);
+	T_ERR(0, ioctl(s6, SIOCAADDRCTL_POLICY, &a));
+	if (cap_enter() != 0)
+		return (101);
+	T_ERR(ECAPMODE, ioctl(s6, SIOCAADDRCTL_POLICY, &b));
+	T_ERR(ECAPMODE, ioctl(s6, SIOCDADDRCTL_POLICY, &a));
+	return (0);
+}
+
+/* Root, outside capability mode: B was never added, A is still there. */
+static int
+c_addrsel_after(void *arg __unused)
+{
+	struct in6_addrpolicy a, b;
+	int s6;
+
+	pol_ent(&a, ID3_POL_A, true);
+	pol_ent(&b, ID3_POL_B, true);
+	s6 = socket(AF_INET6, SOCK_DGRAM, 0);
+	if (s6 == -1)
+		return (100);
+	T_ERR(ESRCH, ioctl(s6, SIOCDADDRCTL_POLICY, &b));
+	T_ERR(0, ioctl(s6, SIOCDADDRCTL_POLICY, &a));
+	return (0);
+}
+
+/* Non-root: EPERM outside capability mode, ECAPMODE (first) in it. */
+static int
+c_addrsel_user(void *arg __unused)
+{
+	struct in6_addrpolicy b;
+	int error, s6;
+
+	if ((error = ifd_drop_root()) != 0)
+		return (error);
+	pol_ent(&b, ID3_POL_B, true);
+	s6 = socket(AF_INET6, SOCK_DGRAM, 0);
+	if (s6 == -1)
+		return (100);
+	T_ERR(EPERM, ioctl(s6, SIOCAADDRCTL_POLICY, &b));
+	if (cap_enter() != 0)
+		return (101);
+	T_ERR(ECAPMODE, ioctl(s6, SIOCAADDRCTL_POLICY, &b));
+	T_ERR(ECAPMODE, ioctl(s6, SIOCDADDRCTL_POLICY, &b));
+	return (0);
+}
+
+IFD_TC(id3_addrsel_policy,
+    "In capability mode SIOCAADDRCTL_POLICY and SIOCDADDRCTL_POLICY are "
+    "ECAPMODE for root and non-root, before the privilege check, and "
+    "leave the policy table as it was");
+ATF_TC_BODY(id3_addrsel_policy, tc)
+{
+	int ojid;
+
+	ojid = id3_setup();
+	t_sub(ojid, c_addrsel_root, NULL);
+	t_sub(ojid, c_addrsel_after, NULL);
+	t_sub(ojid, c_addrsel_user, NULL);
+	log_report();
+}
+
 /* ------------------------------------------------------- capfail trace --- */
 
 struct ctrace {
@@ -579,22 +685,27 @@ struct ctrace {
 };
 
 /*
- * The traced child, outside capability mode: a refused request and an
- * allowed one, each on NONAME (ENXIO, nothing changes).  Tracing starts
- * only after it has written "ready", so the steps before (jail_attach,
- * which capability mode refuses, and its own setup) are never recorded.
+ * The traced child, outside capability mode: a refused interface request
+ * and an allowed one, each on NONAME (ENXIO, nothing changes), and a
+ * refused address selection change whose mask has a hole (EINVAL, nothing
+ * changes).  Tracing starts only after it has written "ready", so the
+ * steps before (jail_attach, which capability mode refuses, and its own
+ * setup) are never recorded.
  */
 static int
 c_traced(void *arg)
 {
+	struct in6_addrpolicy bad;
 	struct ctrace *c = arg;
 	char b;
-	int s;
+	int s, s6;
 
 	close(c->ready[0]);
 	close(c->go[1]);
+	pol_ent(&bad, ID3_POL_B, false);
 	s = socket(AF_INET, SOCK_DGRAM, 0);
-	if (s == -1)
+	s6 = socket(AF_INET6, SOCK_DGRAM, 0);
+	if (s == -1 || s6 == -1)
 		return (100);
 	if (write(c->ready[1], "r", 1) != 1)
 		return (104);
@@ -604,6 +715,8 @@ c_traced(void *arg)
 		return (102);
 	if (raw(s, SIOCGIFMTU, NONAME) != ENXIO)
 		return (103);
+	if (IFD_ERR(ioctl(s6, SIOCAADDRCTL_POLICY, &bad)) != EINVAL)
+		return (105);
 	return (0);
 }
 
@@ -668,7 +781,8 @@ ATF_TC_BODY(id3_capfail_trace, tc)
 		}
 	}
 	close(fd);
-	ATF_CHECK_EQ_MSG(1, nioctl, "%d refused-ioctl records", nioctl);
+	/* SIOCSIFMTU and SIOCAADDRCTL_POLICY. */
+	ATF_CHECK_EQ_MSG(2, nioctl, "%d refused-ioctl records", nioctl);
 	/* The last other record's type and code (system call number). */
 	ATF_CHECK_EQ_MSG(0, nother, "%d other capability records (type %d, "
 	    "code %d)", nother, otype, ocode);
@@ -679,6 +793,7 @@ ATF_TP_ADD_TCS(tp)
 
 	ATF_TP_ADD_TC(tp, id3_refused_requests);
 	ATF_TP_ADD_TC(tp, id3_allowed_reads);
+	ATF_TP_ADD_TC(tp, id3_addrsel_policy);
 	ATF_TP_ADD_TC(tp, id3_capfail_trace);
 	return (atf_no_error());
 }

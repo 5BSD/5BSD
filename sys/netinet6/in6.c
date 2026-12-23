@@ -62,8 +62,10 @@
 
 #include "opt_inet.h"
 #include "opt_inet6.h"
+#include "opt_ktrace.h"
 
 #include <sys/param.h>
+#include <sys/capsicum.h>
 #include <sys/eventhandler.h>
 #include <sys/errno.h>
 #include <sys/jail.h>
@@ -574,6 +576,23 @@ in6_control(struct socket *so, u_long cmd, void *data,
     struct ifnet *ifp, struct thread *td)
 {
 	switch (cmd) {
+	case SIOCAADDRCTL_POLICY:
+	case SIOCDADDRCTL_POLICY:
+		/*
+		 * The address selection policy table (RFC 6724) is
+		 * stack-wide: capability mode refuses changes to it before
+		 * the privilege check, as ifioctl() refuses interface
+		 * changes.  KTR_CAPFAIL tracing records the refusal outside
+		 * capability mode too.
+		 */
+		if (td != NULL &&
+		    __predict_false(IN_CAPABILITY_MODE(td) || CAP_TRACING(td))) {
+			if (CAP_TRACING(td))
+				ktrcapfail(CAPFAIL_SYSCALL, NULL);
+			if (IN_CAPABILITY_MODE(td))
+				return (ECAPMODE);
+		}
+		break;
 	case SIOCGETSGCNT_IN6:
 	case SIOCGETMIFCNT_IN6:
 		return (mrt6_ioctl ?
