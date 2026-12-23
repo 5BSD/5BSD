@@ -561,7 +561,11 @@ ATF_TC_BODY(activation_to_dead_provider_keeps_waiter, tc)
 	ATF_CHECK(pending_list == pending);
 	ATF_CHECK_EQ(1, npending);
 	ATF_CHECK_EQ(SVC_NAME_INACTIVE, provider.name_state[0]);
-	free(pending);
+	/* Freed here only if kept; old code freed it when failing it. */
+	if (pending_list == pending)
+		free(pending);
+	pending_list = NULL;
+	npending = 0;
 
 	/* An exited child whose process descriptor is still open. */
 	child = pdfork(&pd, 0);
@@ -577,7 +581,11 @@ ATF_TC_BODY(activation_to_dead_provider_keeps_waiter, tc)
 	ATF_CHECK(pending_list == pending);
 	ATF_CHECK_EQ(1, npending);
 	ATF_CHECK_EQ(SVC_NAME_INACTIVE, provider.name_state[0]);
-	free(pending);
+	/* Freed here only if kept; old code freed it when failing it. */
+	if (pending_list == pending)
+		free(pending);
+	pending_list = NULL;
+	npending = 0;
 	(void)close(pd);
 
 	/*
