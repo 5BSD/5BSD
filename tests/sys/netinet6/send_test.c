@@ -19,6 +19,7 @@
 #include <netinet/in.h>
 #include <netinet/ip6.h>
 #include <netinet/icmp6.h>
+#include <arpa/inet.h>
 
 /* <netinet6/send.h> declares a kernel hook with these types. */
 struct ifnet;
@@ -68,12 +69,13 @@ lo0_up(void)
 }
 
 /*
- * Send an IPv6 packet from ::1 to ::1 that carries an ICMPv6 header of the
+ * Send an IPv6 packet from ::1 to dst that carries an ICMPv6 header of the
  * given type (or no next header when type is -1), with the given direction
  * and interface index.  Returns 0 or the errno of sendto(2).
  */
 static int
-send_packet(int s, int direction, u_int ifidx, int type)
+send_packet_to(int s, int direction, u_int ifidx, int type,
+    const struct in6_addr *dst)
 {
 	struct {
 		struct ip6_hdr		ip6;
@@ -86,7 +88,7 @@ send_packet(int s, int direction, u_int ifidx, int type)
 	pkt.ip6.ip6_vfc = IPV6_VERSION;
 	pkt.ip6.ip6_hlim = 255;
 	pkt.ip6.ip6_src = in6addr_loopback;
-	pkt.ip6.ip6_dst = in6addr_loopback;
+	pkt.ip6.ip6_dst = *dst;
 	if (type < 0) {
 		pkt.ip6.ip6_nxt = IPPROTO_NONE;
 		pkt.ip6.ip6_plen = 0;
@@ -106,6 +108,14 @@ send_packet(int s, int direction, u_int ifidx, int type)
 	if (sendto(s, &pkt, len, 0, (struct sockaddr *)&ss, sizeof(ss)) < 0)
 		return (errno);
 	return (0);
+}
+
+/* The same, to ::1. */
+static int
+send_packet(int s, int direction, u_int ifidx, int type)
+{
+
+	return (send_packet_to(s, direction, ifidx, type, &in6addr_loopback));
 }
 
 #define	SEND_TC_HEAD(name, descr)					\
@@ -134,6 +144,48 @@ ATF_TC_BODY(send_out, tc)
 	ATF_CHECK_EQ_MSG(send_packet(s, SND_OUT, idx, -1), 0,
 	    "SND_OUT on lo0 failed");
 	close(s);
+}
+
+/*
+ * SND_OUT of a unicast packet on an Ethernet interface: ether_output()
+ * resolves the destination with nd6_resolve(), which asserts the network
+ * epoch.  The send must run in the epoch as a whole, not only its interface
+ * lookup: lo0 (send_out) asserts nothing on output.  The destination has no
+ * neighbour entry, so the packet waits for resolution (0) or the output
+ * fails (ENOENT, send(4)); neither is a panic.
+ */
+SEND_TC_HEAD(send_out_ether, "SND_OUT of a unicast packet on an epair runs nd6_resolve() in the epoch")
+ATF_TC_BODY(send_out_ether, tc)
+{
+	struct in6_addr dst;
+	struct ifreq ifr;
+	u_int idx;
+	int rc, s, sd;
+
+	sd = socket(AF_INET6, SOCK_DGRAM, 0);
+	ATF_REQUIRE_MSG(sd >= 0, "socket: %s", strerror(errno));
+	memset(&ifr, 0, sizeof(ifr));
+	strlcpy(ifr.ifr_name, "epair", sizeof(ifr.ifr_name));
+	ATF_REQUIRE_MSG(ioctl(sd, SIOCIFCREATE2, &ifr) == 0,
+	    "SIOCIFCREATE2 epair: %s", strerror(errno));
+	ATF_REQUIRE_MSG(ioctl(sd, SIOCGIFFLAGS, &ifr) == 0,
+	    "SIOCGIFFLAGS %s: %s", ifr.ifr_name, strerror(errno));
+	ifr.ifr_flags |= IFF_UP;
+	ATF_REQUIRE_MSG(ioctl(sd, SIOCSIFFLAGS, &ifr) == 0,
+	    "SIOCSIFFLAGS %s: %s", ifr.ifr_name, strerror(errno));
+	idx = if_nametoindex(ifr.ifr_name);
+	ATF_REQUIRE_MSG(idx != 0, "if_nametoindex(%s): %s", ifr.ifr_name,
+	    strerror(errno));
+	ATF_REQUIRE(inet_pton(AF_INET6, "2001:db8::1", &dst) == 1);
+
+	s = send_socket();
+	rc = send_packet_to(s, SND_OUT, idx, -1, &dst);
+	ATF_CHECK_MSG(rc == 0 || rc == ENOENT,
+	    "SND_OUT on %s: %d, expected 0 or ENOENT", ifr.ifr_name, rc);
+	close(s);
+	/* The jail's vnet goes with the case and takes the pair with it. */
+	(void)ioctl(sd, SIOCIFDESTROY, &ifr);
+	close(sd);
 }
 
 /*
@@ -191,6 +243,7 @@ ATF_TC_BODY(send_bad_direction, tc)
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, send_out);
+	ATF_TP_ADD_TC(tp, send_out_ether);
 	ATF_TP_ADD_TC(tp, send_in_not_nd);
 	ATF_TP_ADD_TC(tp, send_no_interface);
 	ATF_TP_ADD_TC(tp, send_bad_direction);

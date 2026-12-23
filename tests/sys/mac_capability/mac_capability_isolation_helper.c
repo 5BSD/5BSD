@@ -711,6 +711,12 @@ main(int argc, char **argv)
 	 * and is shorter than sockaddr_in6.  The other arguments, which
 	 * run_net_short_helper() passes, are not used.  Returns the errno of
 	 * sendto(2), 0 if it succeeded, or 255 if the call could not be made.
+	 *
+	 * The socket is made in the vnet of the case, the host's: while it is
+	 * open it takes that vnet's neighbour discovery input (a moment), and
+	 * socket(2) fails with EEXIST (255) if a sendd(8) is bound there, which
+	 * fails the case at its control step.  It stays in the host vnet like the
+	 * other short-address rows; run it on a guest without sendd.
 	 */
 	if (argc == 5 && strcmp(argv[1], "net-short-send") == 0) {
 		struct sockaddr_send ss;
