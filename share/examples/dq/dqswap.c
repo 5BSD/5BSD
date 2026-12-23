@@ -43,7 +43,7 @@
  *			keeps the session's login name and has no
  *			supplementary groups.  A swapped file
  *			keeps the credential of the open that made it (dq(4),
- *			"The substituted file and the restricted Capability
+ *			"The substituted file and the restricted Descriptor
  *			Broker"): one opened by root would keep set-ID bits
  *			and ignore quotas in the command's hands.
  *

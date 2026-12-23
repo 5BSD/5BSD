@@ -565,7 +565,7 @@ A controller opens a queue, mints descriptors that present an identity of
 its choosing, reads the events the kernel posts for operations on those
 descriptors and answers them by id.
 A controller that attaches programs is their
-.Em Capability Broker
+.Em Descriptor Broker
 .Pq Xr dq 4 :
 it answers the capability lifecycle hooks with allow
 .Pq Fn dq_reply_resolve_pass ,
@@ -1984,7 +1984,7 @@ from
 before the controller restricts itself.
 The order, and what each restriction bounds, is in
 .Xr dq 4 ,
-.Sx The substituted file and the restricted Capability Broker .
+.Sx The substituted file and the restricted Descriptor Broker .
 .Pp
 .Fn dq_event_readdir
 returns a
@@ -2400,7 +2400,7 @@ when the queue already has a rule on a folder covering one of those
 operations in the write class
 .Pc .
 .Ss The exec guard
-These calls are the transport of the exec guard and of the Capability
+These calls are the transport of the exec guard and of the Descriptor
 Brokers it hands processes to; the requests, their rules and their errors
 are those of
 .Xr dq 4 ,

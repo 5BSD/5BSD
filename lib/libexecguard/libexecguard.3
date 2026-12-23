@@ -9,7 +9,7 @@
 .Nm execguard_broker_deregister ,
 .Nm execguard_registration_fd ,
 .Nm execguard_registration_close
-.Nd register a Capability Broker with the exec guard
+.Nd register a Descriptor Broker with the exec guard
 .Sh LIBRARY
 .Pq libexecguard, \-lexecguard
 .Sh SYNOPSIS
@@ -31,7 +31,7 @@
 .Ft void
 .Fn execguard_registration_close "struct execguard_registration *reg"
 .Sh DESCRIPTION
-A Capability Broker that the exec guard may hand processes to at their exec
+A Descriptor Broker that the exec guard may hand processes to at their exec
 mints an exec attach token for its own
 .Xr dq 4
 queue

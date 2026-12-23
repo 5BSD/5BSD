@@ -82,7 +82,7 @@ is the library a controller is written with.
 A controller that attaches programs
 .Pq Sx Attachment and resolution
 is their
-.Em Capability Broker :
+.Em Descriptor Broker :
 the kernel puts each capability an attached program is about to obtain
 to it first, at the
 .Em capability lifecycle hooks ,
@@ -94,9 +94,10 @@ substitute
 .Pq Dv DQ_RESOLVE_SWAP , Sx Descriptor substitution
 or proxy
 .Pq Dv DQ_RESOLVE_FD , Sx Served answers .
-A Capability Broker is not one of the brokered system services, the
+A Descriptor Broker is not one of the brokered system services, the
 providers that hand out capabilities on request.
-Code and this page keep the word controller.
+Code and this page keep the word controller; text written before
+2026-11-21 calls it the Descriptor Broker.
 .Ss Opening the device
 .Pa /dev/dq
 is created mode 0600, owner root, group wheel.
@@ -3392,9 +3393,9 @@ the other preconditions and their errnos are unchanged.
 Attaching clears the target's exclusion, so an attached process is never
 excluded.
 An attached process may execute a Core image: it stays attached, runs
-without authority and is not excluded, and its Capability Broker decides
+without authority and is not excluded, and its Descriptor Broker decides
 that exec as any other.
-A Capability Broker is never consulted about an excluded process:
+A Descriptor Broker is never consulted about an excluded process:
 Capsule, switchboard and Core units are never attached, and their
 executions and descriptor passing are not posted to any queue.
 .Pp
@@ -4439,7 +4440,7 @@ and takes
 .Dv DQ_RESOLVE_FD
 or an errno: the controller reopens it.
 .Ss Descriptor substitution
-Descriptor substitution is the substitute answer of a Capability Broker:
+Descriptor substitution is the substitute answer of a Descriptor Broker:
 it answers an open with a real open file of the
 controller's: the
 .Dv DQ_RESOLVE_SWAP
@@ -4725,7 +4726,7 @@ comes before this last test.
 The file keeps the credential of the controller's open
 .Pq Va f_cred
 and the rights of the controller's descriptor; see
-.Sx The substituted file and the restricted Capability Broker .
+.Sx The substituted file and the restricted Descriptor Broker .
 .Pp
 .Sy Duties of a swapping controller .
 .Bl -bullet -compact
@@ -4734,7 +4735,7 @@ Restrict yourself before you answer: open the queue, attach the program,
 then give up privilege
 .Pq and enter a jail or capability mode where that fits ,
 and only then open the files you hand over
-.Pq Sx The substituted file and the restricted Capability Broker .
+.Pq Sx The substituted file and the restricted Descriptor Broker .
 Hold no descriptor from before that you will hand over.
 .It
 Open the file afresh for each answer, with the request's access mode and
@@ -4788,7 +4789,7 @@ Attached processes are not killed when the queue dies: a requester that
 outlives its controller keeps every swapped descriptor, and is given no
 new one.
 .El
-.Ss The substituted file and the restricted Capability Broker
+.Ss The substituted file and the restricted Descriptor Broker
 A swap hands over the controller's open file exactly as it is.
 The requester's descriptor is the same open file, with the credential the
 controller's thread had when it opened the file
@@ -7017,7 +7018,7 @@ records lost on a full queue.
 .Ss The exec guard
 One queue on the host may be bound as the exec guard queue.
 Its owner, the exec guard, decides the execs of unattached processes and
-may hand a process, at its exec, to a Capability Broker's queue.
+may hand a process, at its exec, to a Descriptor Broker's queue.
 .Pp
 .Dv DQ_IOC_EXECGUARD_BIND ,
 .Vt struct dq_execguard_bind ,
@@ -7118,7 +7119,7 @@ a jail that does not exist
 A removed jail leaves the list; a list whose jails are all gone watches
 none, not every jail.
 .Pp
-A Capability Broker gives the guard an exec attach token for its own
+A Descriptor Broker gives the guard an exec attach token for its own
 queue.
 .Dv DQ_IOC_EXEC_ATTACH_TOKEN ,
 .Vt struct dq_attach_token ,
@@ -8866,7 +8867,7 @@ A substituted descriptor
 .Pq Sx Descriptor substitution
 is the controller's real open file: it keeps working when the queue dies,
 cannot be revoked, and carries the credential of the controller's open
-.Pq Sx The substituted file and the restricted Capability Broker .
+.Pq Sx The substituted file and the restricted Descriptor Broker .
 Answer with a served descriptor when revocation matters.
 .Pp
 A controller that does not answer holds each requester until the
