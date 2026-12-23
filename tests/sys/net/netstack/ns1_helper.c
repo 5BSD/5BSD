@@ -11,6 +11,11 @@
  *   ns1_helper sysctl-hostname	VNIOC_SYSCTL write of kern.hostname
  *   ns1_helper sysctl-pfil		VNIOC_SYSCTL write of
  *					net.link.bridge.pfil_member
+ *   ns1_helper vnet-info		vnet_create(2) with VNR_INFO
+ *   ns1_helper vnet-ifcreate		vnet_create(2) with VNR_IFCREATE
+ *   ns1_helper vnet-ifcreate-basic	vnet_create(2) with VNR_IFCREATE_BASIC
+ *   ns1_helper vnet-open-ifcreate	vnet_open(2) of such a descriptor, for
+ *					VNR_IFCREATE
  */
 
 #include <sys/param.h>
@@ -48,6 +53,26 @@ vn_write(const char *oid, const void *val, size_t len)
 	return (ioctl(fd, VNIOC_SYSCTL, &req) == 0 ? 0 : errno);
 }
 
+/* vnet_create(2) with rights, and vnet_open(2) of the result if asked. */
+static int
+vn_open(uint64_t rights, int reopen)
+{
+	int error, fd, nfd;
+
+	fd = vnet_create(-1, VNR_INFO | VNR_DERIVE | rights, 0);
+	if (fd < 0)
+		return (errno);
+	error = 0;
+	if (reopen) {
+		nfd = vnet_open(fd, rights, 0);
+		error = nfd < 0 ? errno : 0;
+		if (nfd >= 0)
+			(void)close(nfd);
+	}
+	(void)close(fd);
+	return (error);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -69,7 +94,15 @@ main(int argc, char **argv)
 	else if (strcmp(argv[1], "sysctl-pfil") == 0) {
 		one = 1;
 		error = vn_write("net.link.bridge.pfil_member", &one, sizeof(one));
-	} else
+	} else if (strcmp(argv[1], "vnet-info") == 0)
+		error = vn_open(0, 0);
+	else if (strcmp(argv[1], "vnet-ifcreate") == 0)
+		error = vn_open(VNR_IFCREATE, 0);
+	else if (strcmp(argv[1], "vnet-ifcreate-basic") == 0)
+		error = vn_open(VNR_IFCREATE_BASIC, 0);
+	else if (strcmp(argv[1], "vnet-open-ifcreate") == 0)
+		error = vn_open(VNR_IFCREATE, 1);
+	else
 		errx(2, "unknown operation %s", argv[1]);
 	printf("errno %d\n", error);
 	return (0);
