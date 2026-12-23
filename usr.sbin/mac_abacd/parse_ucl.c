@@ -81,6 +81,30 @@ log_verbose(const char *fmt, ...)
 }
 
 /*
+ * Find a policy keyword in an object, ignoring case.  The parser keeps keys as
+ * written because the keys of a pattern object are label keys, which are
+ * case-sensitive.  A keyword given in two spellings resolves as libucl resolves
+ * a repeated key: the highest priority wins, then the first one written.
+ */
+static const ucl_object_t *
+policy_lookup(const ucl_object_t *obj, const char *name)
+{
+	const ucl_object_t *entry, *found = NULL;
+	ucl_object_iter_t it = NULL;
+	const char *key;
+
+	while ((entry = ucl_object_iterate(obj, &it, true)) != NULL) {
+		key = ucl_object_key(entry);
+		if (key == NULL || strcasecmp(key, name) != 0)
+			continue;
+		if (found == NULL || ucl_object_get_priority(entry) >
+		    ucl_object_get_priority(found))
+			found = entry;
+	}
+	return (found);
+}
+
+/*
  * Parse operation list (array of strings or single string)
  */
 static int
@@ -182,7 +206,7 @@ parse_pattern(const ucl_object_t *obj, struct abac_pattern_io *pattern)
 		return (-1);
 
 	/* Check for negate flag in object */
-	val = ucl_object_lookup(obj, "negate");
+	val = policy_lookup(obj, "negate");
 	if (val != NULL) {
 		if (ucl_object_type(val) != UCL_BOOLEAN)
 			return (-1);
@@ -197,7 +221,7 @@ parse_pattern(const ucl_object_t *obj, struct abac_pattern_io *pattern)
 		key = ucl_object_key(val);
 
 		/* Skip special keys */
-		if (key != NULL && strcmp(key, "negate") == 0)
+		if (key != NULL && strcasecmp(key, "negate") == 0)
 			continue;
 
 		if (key == NULL || ucl_object_type(val) != UCL_STRING)
@@ -255,10 +279,12 @@ parse_context(const ucl_object_t *obj, struct abac_context_io *ctx)
 
 	while ((entry = ucl_object_iterate(obj, &it, true)) != NULL) {
 		key = ucl_object_key(entry);
-		if (key == NULL || (strcmp(key, "jail") != 0 &&
-		    strcmp(key, "sandboxed") != 0 && strcmp(key, "tty") != 0 &&
-		    strcmp(key, "uid") != 0 && strcmp(key, "gid") != 0 &&
-		    strcmp(key, "ruid") != 0)) {
+		if (key == NULL || (strcasecmp(key, "jail") != 0 &&
+		    strcasecmp(key, "sandboxed") != 0 &&
+		    strcasecmp(key, "tty") != 0 &&
+		    strcasecmp(key, "uid") != 0 &&
+		    strcasecmp(key, "gid") != 0 &&
+		    strcasecmp(key, "ruid") != 0)) {
 			mac_abacd_log(LOG_ERR, "unknown context key: %s",
 			    key != NULL ? key : "(null)");
 			return (-1);
@@ -266,8 +292,8 @@ parse_context(const ucl_object_t *obj, struct abac_context_io *ctx)
 	}
 
 	/* Check for conflicting uid and ruid */
-	uid_val = ucl_object_lookup(obj, "uid");
-	ruid_val = ucl_object_lookup(obj, "ruid");
+	uid_val = policy_lookup(obj, "uid");
+	ruid_val = policy_lookup(obj, "ruid");
 	if (uid_val != NULL && ruid_val != NULL) {
 		mac_abacd_log(LOG_ERR,
 		    "uid and ruid cannot be used together (both use vc_uid field)");
@@ -275,7 +301,7 @@ parse_context(const ucl_object_t *obj, struct abac_context_io *ctx)
 	}
 
 	/* jail: "host", "any", or jail ID */
-	val = ucl_object_lookup(obj, "jail");
+	val = policy_lookup(obj, "jail");
 	if (val != NULL) {
 		ctx->vc_flags |= ABAC_CTX_JAIL;
 		if (ucl_object_type(val) == UCL_STRING) {
@@ -309,7 +335,7 @@ parse_context(const ucl_object_t *obj, struct abac_context_io *ctx)
 	}
 
 	/* sandboxed: true/false */
-	val = ucl_object_lookup(obj, "sandboxed");
+	val = policy_lookup(obj, "sandboxed");
 	if (val != NULL) {
 		if (ucl_object_type(val) != UCL_BOOLEAN)
 			return (-1);
@@ -318,7 +344,7 @@ parse_context(const ucl_object_t *obj, struct abac_context_io *ctx)
 	}
 
 	/* tty: true/false */
-	val = ucl_object_lookup(obj, "tty");
+	val = policy_lookup(obj, "tty");
 	if (val != NULL) {
 		if (ucl_object_type(val) != UCL_BOOLEAN)
 			return (-1);
@@ -338,7 +364,7 @@ parse_context(const ucl_object_t *obj, struct abac_context_io *ctx)
 	}
 
 	/* gid */
-	val = ucl_object_lookup(obj, "gid");
+	val = policy_lookup(obj, "gid");
 	if (val != NULL) {
 		if (ucl_object_type(val) != UCL_INT)
 			return (-1);
@@ -381,12 +407,13 @@ parse_rule(const ucl_object_t *obj, struct abac_rule_io *rule,
 		return (-1);
 	while ((entry = ucl_object_iterate(obj, &it, true)) != NULL) {
 		key = ucl_object_key(entry);
-		if (key == NULL || (strcmp(key, "set") != 0 &&
-		    strcmp(key, "action") != 0 &&
-		    strcmp(key, "operations") != 0 &&
-		    strcmp(key, "subject") != 0 && strcmp(key, "object") != 0 &&
-		    strcmp(key, "subj_ctx") != 0 &&
-		    strcmp(key, "obj_ctx") != 0)) {
+		if (key == NULL || (strcasecmp(key, "set") != 0 &&
+		    strcasecmp(key, "action") != 0 &&
+		    strcasecmp(key, "operations") != 0 &&
+		    strcasecmp(key, "subject") != 0 &&
+		    strcasecmp(key, "object") != 0 &&
+		    strcasecmp(key, "subj_ctx") != 0 &&
+		    strcasecmp(key, "obj_ctx") != 0)) {
 			mac_abacd_log(LOG_ERR, "unknown rule key: %s",
 			    key != NULL ? key : "(null)");
 			return (-1);
@@ -394,7 +421,7 @@ parse_rule(const ucl_object_t *obj, struct abac_rule_io *rule,
 	}
 
 	/* set (optional, defaults to 0) */
-	val = ucl_object_lookup(obj, "set");
+	val = policy_lookup(obj, "set");
 	if (val != NULL) {
 		if (ucl_object_type(val) != UCL_INT) {
 			mac_abacd_log(LOG_ERR, "rule %u: set must be an integer",
@@ -413,7 +440,7 @@ parse_rule(const ucl_object_t *obj, struct abac_rule_io *rule,
 	}
 
 	/* action (required) */
-	val = ucl_object_lookup(obj, "action");
+	val = policy_lookup(obj, "action");
 	if (parse_action(val, &rule->vr_action) < 0) {
 		mac_abacd_log(LOG_ERR, "rule %u: invalid or missing 'action'",
 		    rule->vr_id);
@@ -421,7 +448,7 @@ parse_rule(const ucl_object_t *obj, struct abac_rule_io *rule,
 	}
 
 	/* operations */
-	val = ucl_object_lookup(obj, "operations");
+	val = policy_lookup(obj, "operations");
 	if (parse_operations(val, &rule->vr_operations) < 0) {
 		mac_abacd_log(LOG_ERR, "rule %u: invalid operations",
 		    rule->vr_id);
@@ -429,7 +456,7 @@ parse_rule(const ucl_object_t *obj, struct abac_rule_io *rule,
 	}
 
 	/* subject pattern */
-	val = ucl_object_lookup(obj, "subject");
+	val = policy_lookup(obj, "subject");
 	if (parse_pattern(val, &rule->vr_subject) < 0) {
 		mac_abacd_log(LOG_ERR, "rule %u: invalid subject pattern",
 		    rule->vr_id);
@@ -437,7 +464,7 @@ parse_rule(const ucl_object_t *obj, struct abac_rule_io *rule,
 	}
 
 	/* object pattern */
-	val = ucl_object_lookup(obj, "object");
+	val = policy_lookup(obj, "object");
 	if (parse_pattern(val, &rule->vr_object) < 0) {
 		mac_abacd_log(LOG_ERR, "rule %u: invalid object pattern",
 		    rule->vr_id);
@@ -445,12 +472,12 @@ parse_rule(const ucl_object_t *obj, struct abac_rule_io *rule,
 	}
 
 	/* subject context constraints */
-	val = ucl_object_lookup(obj, "subj_ctx");
+	val = policy_lookup(obj, "subj_ctx");
 	if (parse_context(val, &rule->vr_subj_context) < 0)
 		return (-1);
 
 	/* object context constraints */
-	val = ucl_object_lookup(obj, "obj_ctx");
+	val = policy_lookup(obj, "obj_ctx");
 	if (parse_context(val, &rule->vr_obj_context) < 0)
 		return (-1);
 
@@ -533,9 +560,9 @@ validate_root(const ucl_object_t *root)
 		return (-1);
 	while ((entry = ucl_object_iterate(root, &it, true)) != NULL) {
 		key = ucl_object_key(entry);
-		if (key == NULL || (strcmp(key, "mode") != 0 &&
-		    strcmp(key, "default_policy") != 0 &&
-		    strcmp(key, "rules") != 0)) {
+		if (key == NULL || (strcasecmp(key, "mode") != 0 &&
+		    strcasecmp(key, "default_policy") != 0 &&
+		    strcasecmp(key, "rules") != 0)) {
 			mac_abacd_log(LOG_ERR, "unknown policy key: %s",
 			    key != NULL ? key : "(null)");
 			return (-1);
@@ -604,7 +631,7 @@ mac_abacd_compile_ucl(const char *path, bool verbose,
 
 	log_verbose("parsing UCL file: %s", path);
 
-	parser = ucl_parser_new(UCL_PARSER_KEY_LOWERCASE);
+	parser = ucl_parser_new(UCL_PARSER_DEFAULT);
 	if (parser == NULL) {
 		mac_abacd_log(LOG_ERR, "ucl_parser_new failed");
 		return (-1);
@@ -632,16 +659,16 @@ mac_abacd_compile_ucl(const char *path, bool verbose,
 		return (-1);
 	}
 
-	obj = ucl_object_lookup(root, "mode");
+	obj = policy_lookup(root, "mode");
 	if (decode_mode(obj, &settings->has_mode, &settings->mode) < 0)
 		error = -1;
-	obj = ucl_object_lookup(root, "default_policy");
+	obj = policy_lookup(root, "default_policy");
 	if (decode_default_policy(obj, &settings->has_default_policy,
 	    &settings->default_policy) < 0)
 		error = -1;
 
 	/* Do not invoke callbacks for a document with invalid global settings. */
-	obj = ucl_object_lookup(root, "rules");
+	obj = policy_lookup(root, "rules");
 	if (error == 0 && parse_rules_with_callback(obj, callback, ctx) < 0)
 		error = -1;
 
