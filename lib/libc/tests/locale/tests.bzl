@@ -16,7 +16,7 @@ _ALIASES = {"mbrtowc_2": "mbrtowc", "mbsnrtowcs_2": "mbsnrtowcs", "mbstowcs_2": 
 _CASES = {
     "btowc": ["btowc_test"],
     "c16rtomb": ["c16rtomb_c_locale_test", "c16rtomb_iso_8859_1_test", "c16rtomb_iso_8859_15_test", "c16rtomb_utf_8_test"],
-    "iswctype": ["iswctype_c_locale_test", "iswctype_euc_jp_test"],
+    "iswctype": ["iswctype_c_locale_test", "iswctype_euc_jp_test", "iswctype_gb18030_test", "iswctype_utf8_case_gap_test"],
     "mblen": ["mblen_test"],
     "mbrlen": ["mbrlen_test"],
     "mbrtoc16": ["mbrtoc16_c_locale_test", "mbrtoc16_iso_8859_1_test", "mbrtoc16_iso_8859_15_test", "mbrtoc16_utf_8_test"],
@@ -46,7 +46,7 @@ _CASES = {
 _LOCALES = {
     "btowc": ["ja_JP.eucJP"],
     "c16rtomb": ["en_US.ISO8859-1", "en_US.ISO8859-15", "en_US.UTF-8"],
-    "iswctype": ["ja_JP.eucJP"],
+    "iswctype": ["C.UTF-8", "ja_JP.eucJP", "zh_CN.GB18030"],
     "mblen": ["ja_JP.eucJP"],
     "mbrlen": ["ja_JP.eucJP"],
     "mbrtoc16": ["en_US.ISO8859-1", "en_US.ISO8859-15", "en_US.UTF-8"],
