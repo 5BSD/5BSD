@@ -4,6 +4,10 @@
 # The wake cases build linux_signalfd_wake.c and run one of its subtests.  No
 # case sets a timeout: no subtest waits on anything but its own events.
 #
+# The mask cases replace the mask of a signalfd so that it takes in a signal
+# already pending; ptrace_requeue has a native debugger (linux_signalfd_ptrace.c)
+# hand a signal back after the tracee blocked it.  Both must wake waiters.
+#
 # The order cases check, with DTrace, the two orders that the wakeups rest on:
 #
 # hook_order: the process_signal handler that wakes signalfd waiters runs with
@@ -13,6 +17,10 @@
 # poll_record_order: linux_signalfd_poll() records the poller under the
 #   process lock it tested the pending set with.  A signal sent between a test
 #   and a record made without it would find nobody to wake.
+# read_unblocked_order: a pending signal of the mask that interrupts a
+#   blocked read in a thread where it is unblocked with a handler is
+#   returned by the read, as on Linux, not given up to the handler.  The D
+#   clause raises the signal in the reader once it is asleep in the read.
 #
 # Losing a wakeup takes a race; a wrong order shows on every run.
 #
@@ -50,6 +58,32 @@ wake_epoll_after_close_body() { signalfd_wake_run wake_epoll_after_close; }
 atf_test_case wake_poll
 wake_poll_head() { signalfd_wake_head "A signal wakes a thread asleep in poll on a Linux signalfd"; }
 wake_poll_body() { signalfd_wake_run wake_poll; }
+atf_test_case mask_epoll
+mask_epoll_head() { signalfd_wake_head "Replacing a Linux signalfd's mask to take in a pending signal activates its epoll registration"; }
+mask_epoll_body() { signalfd_wake_run mask_epoll; }
+atf_test_case mask_poll
+mask_poll_head() { signalfd_wake_head "Replacing a Linux signalfd's mask to take in a pending signal wakes a thread asleep in poll on it"; }
+mask_poll_body() { signalfd_wake_run mask_poll; }
+atf_test_case mask_read
+mask_read_head() { signalfd_wake_head "A blocked read of a Linux signalfd follows a replacement of its mask"; }
+mask_read_body() { signalfd_wake_run mask_read; }
+atf_test_case ptrace_requeue
+ptrace_requeue_head()
+{
+	signalfd_wake_head "A signal a debugger hands back after the tracee blocked it activates a Linux signalfd's epoll registration" cc
+	atf_set "require.user" "root"
+}
+ptrace_requeue_body()
+{
+	# linux_signalfd_ptrace.c is the native debugger; its comment has the
+	# steps.  Every wait in it ends on a stop, an exit or a byte.
+	signalfd_wake_build
+	atf_check -s exit:0 -o empty -e empty cc -O2 -Wall -Werror \
+	    -o signalfd_ptrace "$(atf_get_srcdir)/linux_signalfd_ptrace.c"
+	./signalfd_ptrace ./signalfd_wake 2>stderr.txt; rc=$?
+	cat stderr.txt >&2
+	[ $rc -eq 0 ] || atf_fail "ptrace_requeue: exit status $rc"
+}
 # signalfd_order_run SUBTEST LINE CLAUSES: run SUBTEST with the D CLAUSES
 # enabled; everything that they print must be LINE, at least once.
 signalfd_order_head()
@@ -165,12 +199,38 @@ fbt:linux64:linux_signalfd_poll:return
 	self->inpoll = 0;
 }'
 }
+atf_test_case read_unblocked_order
+read_unblocked_order_head() { signalfd_order_head "A blocked Linux signalfd read returns a signal of its mask that interrupts it"; }
+read_unblocked_order_body()
+{
+	# raise() posts the signal to the sleeping reader at its next signal
+	# check (the sleep queue checks again), once: the read must then take
+	# it.  "sigwait" is the sleep of a kernel that waits in
+	# kern_sigtimedwait().
+	signalfd_order_run read_unblocked "raise: reader asleep" '
+int raised;
+
+sched:::sleep
+/execname == "signalfd_wake" && !raised &&
+    (stringof(curthread->td_wmesg) == "lsfread" ||
+    stringof(curthread->td_wmesg) == "sigwait")/
+{
+	raised = 1;
+	raise(SIGUSR1);
+	printf("raise: reader asleep\n");
+}'
+}
 atf_init_test_cases()
 {
 	atf_add_test_case ready_after_create
 	atf_add_test_case wake_epoll
 	atf_add_test_case wake_epoll_after_close
 	atf_add_test_case wake_poll
+	atf_add_test_case mask_epoll
+	atf_add_test_case mask_poll
+	atf_add_test_case mask_read
+	atf_add_test_case ptrace_requeue
 	atf_add_test_case hook_order
 	atf_add_test_case poll_record_order
+	atf_add_test_case read_unblocked_order
 }

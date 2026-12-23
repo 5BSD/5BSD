@@ -45,6 +45,18 @@
  * the inherited descriptor sees its own signals, as on Linux).  While no
  * signalfd exists the hook returns without taking the list mutex; see
  * linux_signalfd_count.
+ *
+ * Replacing the mask (signalfd4() on an existing descriptor) wakes every
+ * poller, knote and reader of the descriptor, and each tests the pending set
+ * again against the new mask.  A blocked read therefore sleeps on the
+ * descriptor, not in kern_sigtimedwait(), whose wait set is fixed when it
+ * starts: it takes signals with a zero-timeout kern_sigtimedwait() and
+ * sleeps until the hook or a mask replacement moves lsf_gen.  Like a Linux
+ * signalfd read, it leaves the signals of the mask blocked while it waits.
+ * A signal of the mask that is unblocked in the reading thread ends the
+ * sleep; the read then takes it once more and returns it, so it is not
+ * delivered to a handler (Linux takes it before it looks for a signal).
+ * Only when that take finds nothing does the read fail with EINTR.
  */
 
 #include <sys/param.h>
@@ -89,6 +101,7 @@ struct linux_signalfd {
 	LIST_ENTRY(linux_signalfd) lsf_link;	/* (l) */
 	sigset_t	lsf_mask;		/* (m) native signal set */
 	int		lsf_flags;		/* (m) LSF_NONBLOCK */
+	u_int		lsf_gen;		/* (m) moved by every wakeup */
 	struct mtx	lsf_mtx;
 	struct selinfo	lsf_sel;		/* (m) */
 };
@@ -96,6 +109,12 @@ struct linux_signalfd {
 
 #define	LSF_LOCK(lsf)		mtx_lock(&(lsf)->lsf_mtx)
 #define	LSF_UNLOCK(lsf)		mtx_unlock(&(lsf)->lsf_mtx)
+
+/*
+ * Knote hint of a mask replacement.  The hook passes a process pointer,
+ * which is never 1.
+ */
+#define	LSF_KN_MASK		((long)1)
 
 static LIST_HEAD(, linux_signalfd) linux_signalfd_list =
     LIST_HEAD_INITIALIZER(linux_signalfd_list);
@@ -179,6 +198,8 @@ linux_signalfd_signal(void *arg __unused, struct proc *p, int sig)
 	LIST_FOREACH(lsf, &linux_signalfd_list, lsf_link) {
 		LSF_LOCK(lsf);
 		if (SIGISMEMBER(lsf->lsf_mask, sig)) {
+			lsf->lsf_gen++;
+			wakeup(&lsf->lsf_gen);
 			selwakeuppri(&lsf->lsf_sel, PSOCK);
 			KNOTE_LOCKED(&lsf->lsf_sel.si_note,
 			    (long)(uintptr_t)p);
@@ -248,30 +269,61 @@ linux_signalfd_read(struct file *fp, struct uio *uio, struct ucred *cred,
 	struct timespec zero;
 	ksiginfo_t ksi;
 	sigset_t mask;
-	int error, n;
+	u_int gen;
+	int error, intr, n;
 	bool nonblock;
 
 	lsf = fp->f_data;
 	if (uio->uio_resid < (ssize_t)sizeof(ssi))
 		return (EINVAL);
 	LSF_LOCK(lsf);
-	mask = lsf->lsf_mask;
 	nonblock = (lsf->lsf_flags & LSF_NONBLOCK) != 0 ||
 	    (fp->f_flag & FNONBLOCK) != 0;
 	LSF_UNLOCK(lsf);
 	zero.tv_sec = 0;
 	zero.tv_nsec = 0;
 	n = 0;
+	intr = 0;
 	error = 0;
 	while (uio->uio_resid >= (ssize_t)sizeof(ssi)) {
+		LSF_LOCK(lsf);
+		mask = lsf->lsf_mask;
+		gen = lsf->lsf_gen;
+		LSF_UNLOCK(lsf);
 		ksiginfo_init(&ksi);
+		error = kern_sigtimedwait(td, mask, &ksi, &zero);
 		/*
 		 * The first record blocks unless the descriptor is
 		 * non-blocking; further records are taken only if already
-		 * pending, as Linux does.
+		 * pending, as Linux does.  A signal queued after the take
+		 * looked moves lsf_gen once it is queued (the hook), and so
+		 * does a mask replacement, both under lsf_mtx: sleep only if
+		 * neither happened since the mask was read.
 		 */
-		error = kern_sigtimedwait(td, mask, &ksi,
-		    (n > 0 || nonblock) ? &zero : NULL);
+		if (error == EAGAIN && n == 0 && !nonblock && intr == 0) {
+			LSF_LOCK(lsf);
+			if (lsf->lsf_gen == gen)
+				error = msleep(&lsf->lsf_gen, &lsf->lsf_mtx,
+				    PSOCK | PCATCH, "lsfread", 0);
+			else
+				error = 0;
+			LSF_UNLOCK(lsf);
+			if (error == 0)
+				continue;
+			/*
+			 * A signal ended the sleep.  If it is one of the mask,
+			 * unblocked in this thread, it is still pending: take
+			 * it once more before reporting the interruption, as
+			 * Linux takes a signal of the mask before it looks for
+			 * one (and kern_sigtimedwait() did, waiting for it).
+			 */
+			if (error == EINTR || error == ERESTART) {
+				intr = error;
+				continue;
+			}
+		}
+		if (error == EAGAIN && intr != 0 && n == 0)
+			error = intr;
 		if (error != 0) {
 			if (error == EAGAIN && n > 0)
 				error = 0;
@@ -385,6 +437,16 @@ linux_signalfd_kqevent(struct knote *kn, long hint)
 	 * process must not activate this knote, or EPOLLET would report an
 	 * already-seen record again.
 	 */
+	/*
+	 * A mask replacement: activate, and let kqueue_scan() decide.  It
+	 * evaluates every knote that is not EV_ONESHOT (a Linux epoll makes
+	 * none) again with hint 0, in the waiting thread: against that
+	 * thread's pending set and the new mask, below.
+	 */
+	if (hint == LSF_KN_MASK) {
+		kn->kn_data = 0;
+		return (1);
+	}
 	if (hint != 0) {
 		if (kn->kn_hook != NULL &&
 		    (void *)(uintptr_t)hint != kn->kn_hook)
@@ -528,6 +590,14 @@ linux_signalfd_common(struct thread *td, int fd, l_sigset_t *umask,
 		lsf = fp->f_data;
 		LSF_LOCK(lsf);
 		lsf->lsf_mask = mask;
+		/*
+		 * A signal already pending may be in the new mask.  Wake the
+		 * descriptor's readers, pollers and knotes to test again.
+		 */
+		lsf->lsf_gen++;
+		wakeup(&lsf->lsf_gen);
+		selwakeuppri(&lsf->lsf_sel, PSOCK);
+		KNOTE_LOCKED(&lsf->lsf_sel.si_note, LSF_KN_MASK);
 		LSF_UNLOCK(lsf);
 		fdrop(fp, td);
 		td->td_retval[0] = fd;
