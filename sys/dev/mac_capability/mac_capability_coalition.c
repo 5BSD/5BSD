@@ -1170,6 +1170,20 @@ coalition_enlist(struct coalition *co, struct thread *td, struct file *fp,
 			    td->td_proc->p_pid);
 			return (ENOENT);
 		}
+		/*
+		 * Terminating the coalition would remove a network-only
+		 * prison under the users of its stack; only the owning
+		 * descriptor of vnet_create(2) may do that.
+		 */
+		if ((pr->pr_flags & PR_NETONLY) != 0) {
+			JAILDESC_UNLOCK(jd);
+			uma_zfree(coalition_member_zone, cm);
+			fdrop(fp, td);
+			SDT_PROBE3(mac_capability_coalition, , , deny,
+			    "enlist-netonly-jail", EPERM,
+			    td->td_proc->p_pid);
+			return (EPERM);
+		}
 		prison_hold(pr);
 		JAILDESC_UNLOCK(jd);
 

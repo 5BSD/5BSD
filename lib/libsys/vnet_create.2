@@ -23,6 +23,14 @@ system call creates a child network-only prison with a new virtual network
 stack and returns an owning descriptor for it.
 The descriptor removes the prison when its last reference is closed, unless
 the prison has already begun removal through an ancestor.
+No other descriptor can own the prison:
+.Xr jail_get 2
+with
+.Dv JAIL_OWN_DESC ,
+and enlisting a jail descriptor of it in a coalition
+.Pq see Xr mac_capability_coalition 4 ,
+fail with
+.Er EPERM .
 .Pp
 If
 .Fa jfd
@@ -202,6 +210,7 @@ The kernel was built without VIMAGE.
 .Xr jail_socket 2 ,
 .Xr sysctl 3 ,
 .Xr capsicum 4 ,
+.Xr mac_capability_coalition 4 ,
 .Xr jail 8
 .Sh HISTORY
 The
