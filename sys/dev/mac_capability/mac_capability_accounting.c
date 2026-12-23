@@ -37,10 +37,42 @@ SDT_PROBE_DEFINE6(mac_capability_acct, , , state,
 SDT_PROBE_DEFINE3(mac_capability_acct, , , deny,
     "const char *", "uid_t", "int");
 
+/*
+ * The most a charge or a set may leave a process with, for any resource.
+ *
+ * The counters of a user, a jail and a login class are the sums of those of
+ * their processes, and a child inherits some of them from its parent.  With
+ * this bound every process that can exist may hold the maximum, and still the
+ * sums stay below half of INT64_MAX: no use of this service can bring them to
+ * the point where racct_add() and racct_set() refuse what other processes ask
+ * for because the counters cannot hold it.
+ */
+#define	ACCT_USAGE_MAX	(INT64_MAX / 2 / (PID_MAX + 1))
 
 /* ----------------------------------------------------------------
  * Operation handlers
  * ---------------------------------------------------------------- */
+
+#ifdef RACCT
+/*
+ * Return the current usage.  All racct mutators need PROC_LOCK, so it cannot
+ * change until the caller drops that lock.
+ */
+static uint64_t
+acct_usage(struct proc *p, int resource)
+{
+	int64_t cur;
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	KASSERT(p->p_racct != NULL, ("%s: process %d has no racct",
+	    __func__, p->p_pid));
+
+	RACCT_LOCK();
+	cur = p->p_racct->r_resources[resource];
+	RACCT_UNLOCK();
+	return (cur < 0 ? 0 : (uint64_t)cur);
+}
+#endif
 
 static int
 acct_op_charge(struct proc *p, const void *req, size_t reqlen,
@@ -75,6 +107,7 @@ acct_op_charge(struct proc *p, const void *req, size_t reqlen,
 	memset(rp, 0, sizeof(*rp));
 
 #ifdef RACCT
+	uint64_t amt, cur;
 	int error;
 
 	/*
@@ -83,7 +116,15 @@ acct_op_charge(struct proc *p, const void *req, size_t reqlen,
 	 */
 	switch (cr->op) {
 	case ACCT_OP_CHARGE:
-		error = racct_add(p, cr->resource, cr->amount);
+		/*
+		 * Neither term exceeds INT64_MAX, so the sum cannot wrap.  A
+		 * charge of zero leaves the usage as it is, wherever it is.
+		 */
+		cur = acct_usage(p, cr->resource);
+		if (cr->amount != 0 && cur + cr->amount > ACCT_USAGE_MAX)
+			error = ERANGE;
+		else
+			error = racct_add(p, cr->resource, cr->amount);
 		rp->status = (error == 0) ?
 		    ACCT_STATUS_OK : ACCT_STATUS_DENIED;
 		SDT_PROBE6(mac_capability_acct, , , state, (uintptr_t)"charge",
@@ -92,20 +133,14 @@ acct_op_charge(struct proc *p, const void *req, size_t reqlen,
 			SDT_PROBE3(mac_capability_acct, , , deny, (uintptr_t)"racct-limit",
 			    p->p_ucred->cr_uid, error);
 		break;
-	case ACCT_OP_RELEASE: {
-		uint64_t amt;
-		int64_t cur;
-
+	case ACCT_OP_RELEASE:
 		/*
 		 * racct_sub() trusts its caller: it guards the resource being
 		 * droppable and the amount not exceeding the current usage with
 		 * KASSERTs only (INVARIANTS -> panic; production -> a signed
 		 * underflow that corrupts the system-wide accounting the plane's
 		 * RCTL limits depend on).  A delegated non-root holder reaches
-		 * this op, so validate here before the call.  We hold PROC_LOCK,
-		 * so this proc's r_resources[] cannot change under us between the
-		 * read and racct_sub()'s own RACCT_LOCK (all racct mutators need
-		 * PROC_LOCK) -- no TOCTOU.
+		 * this op, so validate here before the call.
 		 */
 		if (!RACCT_CAN_DROP(cr->resource)) {
 			rp->status = ACCT_STATUS_DENIED;
@@ -118,23 +153,20 @@ acct_op_charge(struct proc *p, const void *req, size_t reqlen,
 			break;
 		}
 		amt = cr->amount;
-		KASSERT(p->p_racct != NULL, ("%s: process %d has no racct",
-		    __func__, p->p_pid));
-		RACCT_LOCK();
-		cur = p->p_racct->r_resources[cr->resource];
-		RACCT_UNLOCK();
-		if (cur < 0)
-			cur = 0;
-		if (amt > (uint64_t)cur)
-			amt = (uint64_t)cur;
+		cur = acct_usage(p, cr->resource);
+		if (amt > cur)
+			amt = cur;
 		racct_sub(p, cr->resource, amt);
 		rp->status = ACCT_STATUS_OK;
 		SDT_PROBE6(mac_capability_acct, , , state, (uintptr_t)"release",
 		    cr->resource, amt, rp->status, p->p_pid, 0);
 		break;
-	}
 	case ACCT_OP_SET:
-		error = racct_set(p, cr->resource, cr->amount);
+		cur = acct_usage(p, cr->resource);
+		if (cr->amount > cur && cr->amount > ACCT_USAGE_MAX)
+			error = ERANGE;
+		else
+			error = racct_set(p, cr->resource, cr->amount);
 		rp->status = (error == 0) ?
 		    ACCT_STATUS_OK : ACCT_STATUS_DENIED;
 		SDT_PROBE6(mac_capability_acct, , , state, (uintptr_t)"set",
