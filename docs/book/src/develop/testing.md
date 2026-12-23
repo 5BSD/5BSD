@@ -620,6 +620,18 @@ slots held, `lockf(1)` processes on the heavy-build lock; read-only) at the
 start, at every progress line and at the end; the run's output ends with
 `HOST_LOAD samples=... start= peak= end= max_qemus= max_slots=
 max_heavy_build_lockf=` and `LAST_PROGRESS at=EPOCH LINE`.
+During the kyua step the guest records guest-wide stalls (no vCPU getting
+host CPU, as under TCG on a loaded host): one `vmstat -w 1` stamped by awk,
+nothing forked per tick, writes `<end epoch> <gap>` to
+`kyua-results/guest-stalls` for every line at least 3 s after the one
+before (the stamps are whole seconds, so a line on time is 1 or 2 s after
+the last; 3 s or more means the wakeup was over a second late). After
+`HOST_LOAD` the run prints `GUEST_STALL count=N max=Ns at=TIME` (or
+`GUEST_STALL count=0`) and one `GUEST_STALL_GAP gap= end= cases=` line per
+stall, naming the cases running during it from `results.db` (when the host
+has sqlite3; "between cases" when none was). A stall is evidence, not a
+verdict: a case that timed out under host load is rerun once at low load
+before it counts against a branch (the branch process).
 `known-lor.txt` holds Python regular expressions matched against a whole
 report, through the end of its "attempted at" stack (a multi-hop report
 lists every hop first, so there is no line cap), each entry naming the
