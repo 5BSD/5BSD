@@ -37,10 +37,55 @@ SDT_PROBE_DEFINE6(mac_capability_acct, , , state,
 SDT_PROBE_DEFINE3(mac_capability_acct, , , deny,
     "const char *", "uid_t", "int");
 
+/*
+ * The most a charge or a set may leave a process with, for any resource.
+ *
+ * The counters of a user, a jail and a login class are the sums of those of
+ * their processes, and a child inherits some of them from its parent.  With
+ * this bound every process that can exist may hold the maximum, and still the
+ * sums stay below half of INT64_MAX: no use of this service can bring them to
+ * the point where racct_add() and racct_set() refuse what other processes ask
+ * for because the counters cannot hold it.
+ */
+#define	ACCT_USAGE_MAX	(INT64_MAX / 2 / (PID_MAX + 1))
 
 /* ----------------------------------------------------------------
  * Operation handlers
  * ---------------------------------------------------------------- */
+
+#ifdef RACCT
+/*
+ * Return the current usage.  All racct mutators need PROC_LOCK, so it cannot
+ * change until the caller drops that lock.
+ */
+static uint64_t
+acct_usage(struct proc *p, int resource)
+{
+	int64_t cur;
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	KASSERT(p->p_racct != NULL, ("%s: process %d has no racct",
+	    __func__, p->p_pid));
+
+	RACCT_LOCK();
+	cur = p->p_racct->r_resources[resource];
+	RACCT_UNLOCK();
+	return (cur < 0 ? 0 : (uint64_t)cur);
+}
+
+/*
+ * Whether the kernel itself takes back one unit of the resource for the
+ * process and for each of its threads, with racct_sub(), when they exit.
+ * racct_sub() requires that the usage still has it, so the usage must not be
+ * lowered here.
+ */
+static bool
+acct_kernel_released(int resource)
+{
+
+	return (resource == RACCT_NPROC || resource == RACCT_NTHR);
+}
+#endif
 
 static int
 acct_op_charge(struct proc *p, const void *req, size_t reqlen,
@@ -56,11 +101,26 @@ acct_op_charge(struct proc *p, const void *req, size_t reqlen,
 	if (cr->resource > RACCT_MAX)
 		return (EINVAL);
 
+	/*
+	 * RACCT keeps signed 64-bit counters.  racct_add() adds the amount,
+	 * and racct_set() the difference it makes, to them as an int64_t,
+	 * and rctl_enforce() compares the amount as one.  An amount above
+	 * INT64_MAX would therefore be taken as a negative one: a
+	 * subtraction from the process, user, jail and login class counters
+	 * that no limit is checked against.  Refuse it before any counter
+	 * is touched.  A release needs no bound: it is clamped to the
+	 * current usage below.
+	 */
+	if ((cr->op == ACCT_OP_CHARGE || cr->op == ACCT_OP_SET) &&
+	    cr->amount > (uint64_t)INT64_MAX)
+		return (EINVAL);
+
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 
 	memset(rp, 0, sizeof(*rp));
 
 #ifdef RACCT
+	uint64_t amt, cur;
 	int error;
 
 	/*
@@ -69,7 +129,15 @@ acct_op_charge(struct proc *p, const void *req, size_t reqlen,
 	 */
 	switch (cr->op) {
 	case ACCT_OP_CHARGE:
-		error = racct_add(p, cr->resource, cr->amount);
+		/*
+		 * Neither term exceeds INT64_MAX, so the sum cannot wrap.  A
+		 * charge of zero leaves the usage as it is, wherever it is.
+		 */
+		cur = acct_usage(p, cr->resource);
+		if (cr->amount != 0 && cur + cr->amount > ACCT_USAGE_MAX)
+			error = ERANGE;
+		else
+			error = racct_add(p, cr->resource, cr->amount);
 		rp->status = (error == 0) ?
 		    ACCT_STATUS_OK : ACCT_STATUS_DENIED;
 		SDT_PROBE6(mac_capability_acct, , , state, (uintptr_t)"charge",
@@ -78,20 +146,14 @@ acct_op_charge(struct proc *p, const void *req, size_t reqlen,
 			SDT_PROBE3(mac_capability_acct, , , deny, (uintptr_t)"racct-limit",
 			    p->p_ucred->cr_uid, error);
 		break;
-	case ACCT_OP_RELEASE: {
-		uint64_t amt;
-		int64_t cur;
-
+	case ACCT_OP_RELEASE:
 		/*
 		 * racct_sub() trusts its caller: it guards the resource being
 		 * droppable and the amount not exceeding the current usage with
 		 * KASSERTs only (INVARIANTS -> panic; production -> a signed
 		 * underflow that corrupts the system-wide accounting the plane's
 		 * RCTL limits depend on).  A delegated non-root holder reaches
-		 * this op, so validate here before the call.  We hold PROC_LOCK,
-		 * so this proc's r_resources[] cannot change under us between the
-		 * read and racct_sub()'s own RACCT_LOCK (all racct mutators need
-		 * PROC_LOCK) -- no TOCTOU.
+		 * this op, so validate here before the call.
 		 */
 		if (!RACCT_CAN_DROP(cr->resource)) {
 			rp->status = ACCT_STATUS_DENIED;
@@ -103,24 +165,41 @@ acct_op_charge(struct proc *p, const void *req, size_t reqlen,
 			    EINVAL);
 			break;
 		}
+		if (acct_kernel_released(cr->resource)) {
+			rp->status = ACCT_STATUS_DENIED;
+			SDT_PROBE6(mac_capability_acct, , , state,
+			    (uintptr_t)"release", cr->resource, cr->amount,
+			    rp->status, p->p_pid, EINVAL);
+			SDT_PROBE3(mac_capability_acct, , , deny,
+			    (uintptr_t)"racct-kernel", p->p_ucred->cr_uid,
+			    EINVAL);
+			break;
+		}
 		amt = cr->amount;
-		KASSERT(p->p_racct != NULL, ("%s: process %d has no racct",
-		    __func__, p->p_pid));
-		RACCT_LOCK();
-		cur = p->p_racct->r_resources[cr->resource];
-		RACCT_UNLOCK();
-		if (cur < 0)
-			cur = 0;
-		if (amt > (uint64_t)cur)
-			amt = (uint64_t)cur;
+		cur = acct_usage(p, cr->resource);
+		if (amt > cur)
+			amt = cur;
 		racct_sub(p, cr->resource, amt);
 		rp->status = ACCT_STATUS_OK;
 		SDT_PROBE6(mac_capability_acct, , , state, (uintptr_t)"release",
 		    cr->resource, amt, rp->status, p->p_pid, 0);
 		break;
-	}
 	case ACCT_OP_SET:
-		error = racct_set(p, cr->resource, cr->amount);
+		cur = acct_usage(p, cr->resource);
+		if (cr->amount < cur && acct_kernel_released(cr->resource)) {
+			rp->status = ACCT_STATUS_DENIED;
+			SDT_PROBE6(mac_capability_acct, , , state,
+			    (uintptr_t)"set", cr->resource, cr->amount,
+			    rp->status, p->p_pid, EINVAL);
+			SDT_PROBE3(mac_capability_acct, , , deny,
+			    (uintptr_t)"racct-kernel", p->p_ucred->cr_uid,
+			    EINVAL);
+			break;
+		}
+		if (cr->amount > cur && cr->amount > ACCT_USAGE_MAX)
+			error = ERANGE;
+		else
+			error = racct_set(p, cr->resource, cr->amount);
 		rp->status = (error == 0) ?
 		    ACCT_STATUS_OK : ACCT_STATUS_DENIED;
 		SDT_PROBE6(mac_capability_acct, , , state, (uintptr_t)"set",
@@ -180,23 +259,6 @@ rctl_action_to_acct(int rctl_action, uint32_t *signalp)
 }
 #endif /* RCTL */
 
-#ifdef RCTL
-static uint32_t
-acct_error_status(int error)
-{
-
-	switch (error) {
-	case 0:
-		return (ACCT_STATUS_OK);
-	case EPERM:
-	case EACCES:
-		return (ACCT_STATUS_EPERM);
-	default:
-		return (ACCT_STATUS_ERR);
-	}
-}
-#endif
-
 static int
 acct_op_rctl_rule(struct proc *p, const void *req, size_t reqlen,
     void *reply, size_t *replylenp, bool add)
@@ -227,6 +289,20 @@ acct_op_rctl_rule(struct proc *p, const void *req, size_t reqlen,
 			return (0);
 		}
 
+		/*
+		 * A rule's amount is a signed 64-bit value (rr_amount), and
+		 * -1 there is RCTL_AMOUNT_UNDEFINED: rctl_rule_add() asserts
+		 * that a rule does not carry it, and rctl_rule_remove()
+		 * takes it as "any amount".  A limit above INT64_MAX would
+		 * become a negative amount, UINT64_MAX that wildcard.
+		 * Refuse it before a rule is built, for add and remove
+		 * alike.
+		 */
+		if (rr->limit > (uint64_t)INT64_MAX) {
+			rp->status = ACCT_STATUS_ERR;
+			return (0);
+		}
+
 		PROC_LOCK_ASSERT(p, MA_OWNED);
 
 		/*
@@ -251,14 +327,10 @@ acct_op_rctl_rule(struct proc *p, const void *req, size_t reqlen,
 
 		error = add ? rctl_rule_add(rule) : rctl_rule_remove(rule);
 		rctl_rule_release(rule);
-		rp->status = acct_error_status(error);
+		rp->status = (error == 0) ? ACCT_STATUS_OK : ACCT_STATUS_ERR;
 		SDT_PROBE6(mac_capability_acct, , , state,
 		    (uintptr_t)(add ? "rule-add" : "rule-remove"),
 		    rr->resource, rr->limit, rp->status, p->p_pid, error);
-		if (rp->status == ACCT_STATUS_EPERM)
-			SDT_PROBE3(mac_capability_acct, , , deny,
-			    (uintptr_t)(add ? "rule-add" : "rule-remove"),
-			    p->p_ucred->cr_uid, error);
 
 		PROC_LOCK(p);
 		_PRELE(p);
