@@ -1,0 +1,29 @@
+<?xml version='1.0' ?>
+<audit>
+<record version="11" event="settimeofday(2)" modifier="0" time="Mon Nov 24 16:00:00 2025" msec=" + 123 msec" >
+<text>system gate settime owner 42 time 1764000000.000000000</text>
+<subject audit-uid="1001" uid="0" gid="0" ruid="1004" rgid="1005" pid="4301" sid="91" tid="4660 1.0.0.10" />
+<return errval="success" retval="0" />
+</record>
+<record version="11" event="kenv(8)" modifier="0" time="Mon Nov 24 16:00:00 2025" msec=" + 123 msec" >
+<argument arg-num="1" value="0x2" desc="what" />
+<text>gp5.audit.absent</text>
+<subject audit-uid="1001" uid="0" gid="0" ruid="1004" rgid="1005" pid="4301" sid="91" tid="4660 1.0.0.10" />
+<return errval="failure : No such file or directory" retval="4294967295" />
+</record>
+<record version="11" event="mac_syscall(2)" modifier="0" time="Mon Nov 24 16:00:00 2025" msec=" + 123 msec" >
+<text>mac_abac</text>
+<argument arg-num="2" value="0x1" desc="call" />
+<subject audit-uid="1001" uid="0" gid="0" ruid="1004" rgid="1005" pid="4301" sid="91" tid="4660 1.0.0.10" />
+<return errval="success" retval="0" />
+</record>
+<record version="11" event="rctl_add_rule(2)" modifier="0" time="Mon Nov 24 16:00:00 2025" msec=" + 123 msec" >
+<text>process:4301:openfiles:log=100000</text>
+<subject audit-uid="1001" uid="0" gid="0" ruid="1004" rgid="1005" pid="4301" sid="91" tid="4660 1.0.0.10" />
+<return errval="success" retval="0" />
+</record>
+<record version="11" event="rctl_remove_rule(2)" modifier="0" time="Mon Nov 24 16:00:00 2025" msec=" + 123 msec" >
+<text>process:4301:openfiles:log=100000</text>
+<subject audit-uid="1001" uid="0" gid="0" ruid="1004" rgid="1005" pid="4301" sid="91" tid="4660 1.0.0.10" />
+<return errval="failure : No such process" retval="4294967295" />
+</record>

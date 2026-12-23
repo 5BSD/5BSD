@@ -278,6 +278,25 @@ praudit_rights_body()
 		praudit -n $(atf_get_srcdir)/rights_trail
 }
 
+atf_test_case praudit_gate_ops
+praudit_gate_ops_head()
+{
+	atf_set "descr" "Verify that praudit names the events of the global " \
+			"operations (GP5) and prints their tokens"
+	atf_set "require.progs" praudit
+}
+
+praudit_gate_ops_body()
+{
+	local in=$(atf_get_srcdir)/gate_ops_trail
+
+	export TZ=UTC
+	atf_check -o file:$(atf_get_srcdir)/gate_ops_numeric praudit -n $in
+	# From standard input praudit prints no XML footer and exits 1.
+	atf_check -s exit:1 -o file:$(atf_get_srcdir)/gate_ops_xml \
+		praudit -xn < $in
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case praudit_delim_comma
@@ -294,4 +313,5 @@ atf_init_test_cases()
 	atf_add_test_case praudit_procident_old_reader
 	atf_add_test_case praudit_procident
 	atf_add_test_case praudit_rights
+	atf_add_test_case praudit_gate_ops
 }

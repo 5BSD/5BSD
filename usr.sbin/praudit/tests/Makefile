@@ -29,7 +29,10 @@ ${PACKAGE}FILES+=			\
 		input/procident_new_raw	\
 		input/procident_new_xml	\
 		input/rights_trail	\
-		input/rights_numeric
+		input/rights_numeric	\
+		input/gate_ops_trail	\
+		input/gate_ops_numeric	\
+		input/gate_ops_xml
 
 TEST_METADATA+= timeout="10"
 
