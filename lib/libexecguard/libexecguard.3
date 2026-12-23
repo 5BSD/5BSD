@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
-.Dd November 25, 2026
+.Dd December 23, 2026
 .Dt LIBEXECGUARD 3
 .Os
 .Sh NAME
@@ -48,7 +48,8 @@ the guard's policy
 .Pp
 .Fn execguard_broker_register
 opens a session with
-.Xr service_open 3 ,
+.Fn service_open
+.Pq In libservice.h , Xr libservice 3 ,
 negotiates the protocol and registers
 .Fa token_fd ,
 which stays the caller's: the guard receives a copy.
@@ -100,6 +101,38 @@ and
 return 0 on success and -1 with
 .Va errno
 set otherwise.
+.Sh EXAMPLES
+Register a Broker's queue with the guard, then serve the processes the
+guard attaches to it:
+.Bd -literal -offset indent
+struct execguard_registration *reg;
+struct execguard_reg_info info;
+int q, token;
+
+if ((q = dq_open()) == -1)
+	err(1, "dq_open");
+if (dq_exec_attach_token(q, &token, NULL, NULL) == -1)
+	err(1, "dq_exec_attach_token");
+if (execguard_broker_register(token, 0, 0, &reg, &info) == -1)
+	err(1, "execguard_broker_register");
+printf("registered %ju, priority %d\en",
+    (uintmax_t)info.registration_id, info.priority);
+/*
+ * Serve q as any controller does; when
+ * execguard_registration_fd(reg) becomes readable the guard has gone:
+ * close the registration and register the same token again once the
+ * guard is back.
+ */
+.Ed
+.Pp
+Minting the token needs a launch grant with
+.Dv CAP_AUTH_ROLE_DQ_SUPERVISOR
+and
+.Dv CAP_AUTH_ROLE_DQ_EXECATTACH ,
+or root on a test kernel
+.Pq Xr dq 4 , Dq The exec guard .
+.Pa /usr/share/examples/dq/exec_broker.c
+is a complete Broker.
 .Sh ERRORS
 .Bl -tag -width Er
 .It Bq Er EINVAL
@@ -122,11 +155,16 @@ The guard's answer was malformed.
 .El
 .Pp
 The errors of
-.Xr service_open 3
+.Fn service_open
 and of the session's transport are returned as they are.
 .Sh SEE ALSO
+.Xr pdfork 2 ,
 .Xr libdq 3 ,
+.Xr libservice 3 ,
 .Xr dq 4 ,
+.Xr execguard.ucl 5 ,
+.Xr dq_supervision 7 ,
+.Xr launch_authority 7 ,
 .Xr bsdexecguard 8
 .Sh HISTORY
 The library appeared in 5BSD.

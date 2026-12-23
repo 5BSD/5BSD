@@ -173,7 +173,7 @@ main(int argc, char **argv)
 			if (ev->de_op != DQ_OP_RESOLVE) {
 				/*
 				 * Anything else that waits for an answer (an
-				 * id) gets EIO at once, as dqpass(8) does,
+				 * id) gets EIO at once, as dqpass.c does,
 				 * instead of waiting for its deadline.
 				 */
 				if (ev->de_id != 0)

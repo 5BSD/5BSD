@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 20, 2026
+.Dd December 23, 2026
 .Dt LIBDQ 3
 .Os
 .Sh NAME
@@ -2358,7 +2358,7 @@ opened by handle
 .Pq Xr fhopen 2 , No root only ;
 .It
 a folder reached through another mount of its file system (a
-.Xr nullfs 5
+.Xr nullfs 4
 alias), which has another name, and a mount over a folder or an
 ancestor, which a rule never decides.
 .El
@@ -3212,18 +3212,117 @@ is a complete controller: a read-only redacting server, and with
 .Fl w
 a writable one, serving a shared writable mapping too, built on
 .Fn dq_serve_file .
+.Pp
+A controller that runs a command attached to its queue, hides
+.Pa /home
+from it and lets every other lookup through.
+The child waits on a pipe until it is attached, so that its exec and
+everything after it are consulted:
+.Bd -literal -offset indent
+static int
+decide(int q, const struct dq_event *ev, const void *body,
+    size_t bodylen, void *arg)
+{
+	const char *path;
+
+	/* Anything else that waits for an answer gets EIO at once. */
+	if (ev->de_op != DQ_OP_RESOLVE)
+		return (ev->de_id != 0 &&
+		    dq_reply(q, ev->de_id, EIO, NULL, 0) == -1);
+	if (dq_event_resolve(ev, NULL, &path, NULL, NULL, NULL) == -1)
+		return (dq_reply_resolve_errno(q, ev->de_id, EIO) == -1);
+	/* The text the program passed: a relative name is not caught. */
+	if (strncmp(path, "/home/", 6) == 0 || strcmp(path, "/home") == 0)
+		return (dq_reply_resolve_errno(q, ev->de_id, ENOENT) == -1);
+	return (dq_reply_resolve_pass(q, ev->de_id) == -1);
+}
+
+	q = dq_open();
+	/* Reads under /usr need no event. */
+	if (dq_standing_add(q, -1, "/usr", DQ_STANDING_F_SUBTREE,
+	    DQ_STANDING_OPS_READ, DQ_STANDING_PASS, 0, NULL) == -1)
+		err(1, "dq_standing_add");
+	if (pipe2(go, O_CLOEXEC) == -1)
+		err(1, "pipe2");
+	if ((pid = pdfork(&pd, PD_CLOEXEC)) == -1)
+		err(1, "pdfork");
+	if (pid == 0) {
+		close(go[1]);
+		if (read(go[0], &b, 1) != 1)
+			_exit(126);
+		execvp(argv[0], argv);
+		_exit(127);
+	}
+	close(go[0]);
+	if (dq_attach(q, pd) == -1)
+		err(1, "dq_attach");
+	if (write(go[1], "g", 1) != 1)
+		err(1, "write");
+	close(go[1]);
+	for (;;) {
+		struct pollfd pfd[2] = {
+			{ .fd = q, .events = POLLIN },
+			{ .fd = pd, .events = POLLHUP },
+		};
+
+		if (poll(pfd, 2, -1) == -1) {
+			if (errno == EINTR)
+				continue;
+			err(1, "poll");
+		}
+		if ((pfd[0].revents & POLLIN) != 0 &&
+		    dq_dispatch(q, decide, NULL) == -1)
+			err(1, "dq_dispatch");
+		if ((pfd[1].revents & POLLHUP) != 0)
+			break;
+	}
+.Ed
+.Pp
+The command's descendants stay attached after it exits; when this
+program exits, its queue dies and their lookups fail with
+.Er EIO .
+.Pa /usr/share/examples/dq/dqpass.c
+is the complete program,
+.Pa dqswap.c
+answers opens with served and substituted descriptors,
+.Pa dqjail.c
+serves a jail, and
+.Pa exec_broker.c
+registers with the exec guard, all in the same directory.
 .Sh SEE ALSO
+.Xr confine 1 ,
 .Xr fcntl 2 ,
 .Xr flock 2 ,
 .Xr ioctl 2 ,
 .Xr pdfork 2 ,
 .Xr read 2 ,
+.Xr responsibility_set 2 ,
 .Xr write 2 ,
 .Xr libcapability 3 ,
-.Xr dq 4
+.Xr libexecguard 3 ,
+.Xr dq 4 ,
+.Xr descriptor_servers 7 ,
+.Xr dq_supervision 7 ,
+.Xr dqjailctl 8
 .Sh HISTORY
 The
 .Nm
 library first appeared in 5BSD 16.0.
 .Sh AUTHORS
 .An Kory Heard Aq Mt koryheard@icloud.com
+.Sh SECURITY CONSIDERATIONS
+The library validates every record it parses and fails with
+.Er EINVAL
+rather than read past one, but what an event carries (a path, written
+bytes, an ioctl argument) comes from the requester and is untrusted.
+A path in a
+.Dv DQ_OP_RESOLVE
+event is the text the program passed, which may be relative to a start
+the event describes, and is resolved only after the controller answers;
+a controller that decides by path must decide on what the lookup will
+resolve, as
+.Fn dq_serve_tree
+and the overlays do, not on a string match alone.
+See
+.Xr dq 4
+for what an attachment does and does not cover.

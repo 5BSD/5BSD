@@ -26,9 +26,11 @@
  *   -D			pdfork with PD_DAEMON, so the command outlives this
  *			program (for showing what each descriptor does once
  *			the supervisor is gone).
- *   -j jail		the command enters this jail before it is attached
- *			(there is no jail-wide attach: a process that enters
- *			the jail later by other means is not attached).
+ *   -j jail		the command enters this jail before it is attached;
+ *			only the command and its descendants are attached
+ *			(a process that enters the jail later by other means
+ *			is not; dqjail.c serves a whole jail, dq(4) "Served
+ *			jails").
  *   -l log		the event log (default stderr): one line per record
  *			read from the queue.
  *   -u user		this program and the command run as this user
