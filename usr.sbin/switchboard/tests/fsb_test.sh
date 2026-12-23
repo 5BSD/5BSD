@@ -1168,8 +1168,10 @@ sb19_self_jailed_unit_refused_body()
 	jail -c name=fsb19 persist path=/ || atf_fail "cannot create a jail"
 	echo fsb19 > "$WORK/jail.name"
 	jid=$(jls -j fsb19 jid)
+	# Root, as jail_attach(2) needs: a unit runs as "capability" by default.
 	fsb_bundle "" "\"jail-heartbeat\", \"$jid\", \"pa.out\"" \
-	    "$(fsb_opener b)" "$(fsb_opener c)" 'ambient = true;'
+	    "$(fsb_opener b)" "$(fsb_opener c)" \
+	    'ambient = true; user = "root"; group = "wheel";'
 	start_stack
 	echo go >> "$WORK/pa.go"
 	fsb_wait_started "org.test.fsb/parenta" ||

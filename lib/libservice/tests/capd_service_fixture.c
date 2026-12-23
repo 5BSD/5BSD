@@ -12,6 +12,7 @@
 #include <sys/param.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/wait.h>
 
 #include <err.h>
@@ -2436,7 +2437,8 @@ scenario_sharer_heartbeat(const char *fifo, const char *result)
  * reexec-heartbeat <fifo> <result>: an ambient unit (no capability mode,
  * which libservice must be told before it reports ready): report ready, write
  * the control end's number, wait for the trigger, then execute its own program
- * by path in mode heartbeat-fd <n> <result>.
+ * by path in mode heartbeat-fd <n> <result>.  The path is the kernel's
+ * (KERN_PROC_PATHNAME): SwitchBoard starts a unit with its name as argv[0].
  * heartbeat-fd <n> <result>: the first statement is fcntl(n, F_GETFD); a
  * closed end writes reexec=9 (EBADF), a surviving one sends a HEARTBEAT on
  * it and writes reexec=<status or errno>.  The new image has no dispatch
@@ -2444,12 +2446,16 @@ scenario_sharer_heartbeat(const char *fifo, const char *result)
  * SwitchBoard answers every request and a closed end ends the wait.
  */
 static int
-scenario_reexec_heartbeat(const char *self_path, const char *fifo,
-    const char *result)
+scenario_reexec_heartbeat(const char *fifo, const char *result)
 {
-	char nbuf[16];
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1 };
+	char nbuf[16], self_path[MAXPATHLEN];
+	size_t len;
 	int n;
 
+	len = sizeof(self_path);
+	if (sysctl(mib, nitems(mib), self_path, &len, NULL, 0) != 0)
+		fixture_fail(result, "KERN_PROC_PATHNAME");
 	if (fixture_service_initialize() == -1 ||
 	    service_provider_enter_ambient(fixture_service_provider) == -1 ||
 	    service_provider_ready(fixture_service_provider) == -1)
@@ -2988,7 +2994,7 @@ main(int argc, char **argv)
 	if (argc == 4 && strcmp(argv[1], "sharer-heartbeat") == 0)
 		return (scenario_sharer_heartbeat(argv[2], argv[3]));
 	if (argc == 4 && strcmp(argv[1], "reexec-heartbeat") == 0)
-		return (scenario_reexec_heartbeat(argv[0], argv[2], argv[3]));
+		return (scenario_reexec_heartbeat(argv[2], argv[3]));
 	if (argc == 4 && strcmp(argv[1], "jail-heartbeat") == 0)
 		return (scenario_jail_heartbeat(argv[2], argv[3]));
 	if (argc == 3 && strcmp(argv[1], "ready") == 0)

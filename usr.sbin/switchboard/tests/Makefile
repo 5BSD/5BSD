@@ -189,6 +189,8 @@ PROGS+=		fsb_supervisor
 CFLAGS.fsb_supervisor+=	-I${SRCTOP}/lib/libdq -I${SRCTOP}/sys
 LIBADD.fsb_supervisor+=	dq bsm
 PROGS+=		fsb_dqstatus
+# Reads PROC_DQ_STATUS as a role holder: a pinned, set-id exec of a copy.
+NO_SHARED.fsb_dqstatus=	yes
 PROGS+=		fsb_guard
 CFLAGS.fsb_guard+=	-I${SRCTOP}/lib/libdq -I${SRCTOP}/sys
 LIBADD.fsb_guard+=	dq
