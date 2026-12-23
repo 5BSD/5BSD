@@ -189,6 +189,23 @@ int racct_types[] = {
 static const fixpt_t RACCT_DECAY_FACTOR = 0.3 * FSCALE;
 
 /*
+ * Tell whether the counters of 'resource' may hold less than the sum of what
+ * was added to them, so that a later subtraction may ask for more than is
+ * left.  Such a subtraction stops at zero.
+ *
+ * RACCT_VMEM is exact until a counter reaches INT64_MAX and stops there, see
+ * racct_would_overflow().  A counter never holds more than the true sum, so it
+ * is zero again when the last process it was charged for is gone.
+ */
+static bool
+racct_is_inexact(int resource)
+{
+
+	return (RACCT_IS_SLOPPY(resource) || RACCT_IS_DECAYING(resource) ||
+	    resource == RACCT_VMEM);
+}
+
+/*
  * Increase allocation of 'resource' by 'amount' for 'racct'.  A counter that
  * cannot hold the sum stays at INT64_MAX instead of wrapping to a negative
  * usage.  See racct_would_overflow() for the increases that are refused
@@ -252,7 +269,8 @@ racct_sub_racct(struct racct *dest, const struct racct *src)
 			KASSERT(src->r_resources[i] >= 0,
 			    ("%s: resource %d propagation meltdown: src < 0",
 			    __func__, i));
-			KASSERT(src->r_resources[i] <= dest->r_resources[i],
+			KASSERT(racct_is_inexact(i) ||
+			    src->r_resources[i] <= dest->r_resources[i],
 			    ("%s: resource %d propagation meltdown: src > dest",
 			    __func__, i));
 		}
@@ -336,7 +354,7 @@ racct_adjust_resource(struct racct *racct, int resource,
 
 	racct->r_resources[resource] += amount;
 	if (racct->r_resources[resource] < 0) {
-		KASSERT(RACCT_IS_SLOPPY(resource) || RACCT_IS_DECAYING(resource),
+		KASSERT(racct_is_inexact(resource),
 		    ("%s: resource %d usage < 0", __func__, resource));
 		racct->r_resources[resource] = 0;
 	}
@@ -353,10 +371,16 @@ racct_adjust_resource(struct racct *racct, int resource,
  * other jails; it is the only one to check.
  *
  * The other resources are never refused here.  Their counters stop at
- * INT64_MAX instead.  That is safe for a sloppy or a decaying one, because its
- * subtraction stops at zero, and for a non-droppable one, because it is not
- * given back at exit or on a credential change.  The resident set size, the
- * remaining one, is bounded by the size of the physical memory.
+ * INT64_MAX instead.  That is safe for one that racct_is_inexact() allows to
+ * be below the sum, because its subtraction stops at zero, and for a
+ * non-droppable one, because it is not given back at exit or on a credential
+ * change.  RACCT_VMEM is among them because it counts address space, which
+ * costs nothing: with 57-bit addresses, some 256 processes of one ordinary
+ * user can fill prison0's counter, and refusing it would then deny mmap(2) and
+ * fork(2) to every process of the host.  The resident set size, the remaining
+ * one, stays far below INT64_MAX: it is bounded for each process by the size
+ * of the physical memory, or by what the accounting service lets a process
+ * hold.
  */
 static bool
 racct_would_overflow(int resource, uint64_t amount)
@@ -367,7 +391,7 @@ racct_would_overflow(int resource, uint64_t amount)
 	RACCT_LOCK_ASSERT();
 
 	if (!RACCT_IS_RECLAIMABLE(resource) || !RACCT_IS_DENIABLE(resource) ||
-	    RACCT_IS_SLOPPY(resource))
+	    racct_is_inexact(resource))
 		return (false);
 
 	racct = prison0.pr_prison_racct->prr_racct;
