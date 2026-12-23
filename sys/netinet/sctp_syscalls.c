@@ -231,6 +231,13 @@ sys_sctp_generic_sendmsg(struct thread *td, struct sctp_generic_sendmsg_args *ua
 			to = NULL;
 			goto sctp_bad2;
 		}
+		/* As sendto(2): no new destination in capability mode. */
+		if (CAP_TRACING(td))
+			ktrcapfail(CAPFAIL_SOCKADDR, to);
+		if (IN_CAPABILITY_MODE(td)) {
+			error = ECAPMODE;
+			goto sctp_bad2;
+		}
 		cap_rights_set_one(&rights, CAP_CONNECT);
 	}
 
@@ -334,6 +341,13 @@ sys_sctp_generic_sendmsg_iov(struct thread *td, struct sctp_generic_sendmsg_iov_
 		error = getsockaddr(&to, uap->to, uap->tolen);
 		if (error != 0) {
 			to = NULL;
+			goto sctp_bad2;
+		}
+		/* As sendto(2): no new destination in capability mode. */
+		if (CAP_TRACING(td))
+			ktrcapfail(CAPFAIL_SOCKADDR, to);
+		if (IN_CAPABILITY_MODE(td)) {
+			error = ECAPMODE;
 			goto sctp_bad2;
 		}
 		cap_rights_set_one(&rights, CAP_CONNECT);

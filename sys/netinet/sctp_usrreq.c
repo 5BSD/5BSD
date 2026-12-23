@@ -33,6 +33,7 @@
  */
 
 #include <netinet/sctp_os.h>
+#include <sys/capsicum.h>
 #include <sys/proc.h>
 #include <netinet/sctp_pcb.h>
 #include <netinet/sctp_header.h>
@@ -1408,6 +1409,34 @@ sctp_connectx_check_mac(struct socket *so, struct sockaddr *sa,
 	return (0);
 }
 #endif				/* MAC */
+
+/*
+ * bind(2) and connect(2) are not admitted in capability mode, and sendto(2)
+ * refuses a destination there.  An option that binds or connects the socket
+ * to an address the caller names is refused the same way, with the same
+ * trace record.  The caller gave len bytes at addr; the record copies sa_len
+ * bytes, so it is made from a copy bounded by len.  A kernel caller passes no
+ * thread.
+ */
+static int
+sctp_capmode_check(void *p, const void *addr, size_t len)
+{
+	struct sockaddr_storage ss;
+	struct thread *td = p;
+
+	if (td == NULL)
+		return (0);
+	if (CAP_TRACING(td)) {
+		len = MIN(len, sizeof(ss));
+		memset(&ss, 0, sizeof(ss));
+		memcpy(&ss, addr, len);
+		ss.ss_len = MIN(ss.ss_len, len);
+		ktrcapfail(CAPFAIL_SOCKADDR, &ss);
+	}
+	if (IN_CAPABILITY_MODE(td))
+		return (ECAPMODE);
+	return (0);
+}
 
 static int
 sctp_do_connect_x(struct socket *so, struct sctp_inpcb *inp, void *optval,
@@ -4950,6 +4979,10 @@ sctp_setopt(struct socket *so, int optname, void *optval, size_t optsize,
 			error = EINVAL;
 			break;
 		}
+		error = sctp_capmode_check(p,
+		    (caddr_t)optval + sizeof(int), optsize - sizeof(int));
+		if (error != 0)
+			break;
 		error = sctp_do_connect_x(so, inp, optval, optsize, p, 0);
 		break;
 	case SCTP_CONNECT_X_DELAYED:
@@ -4958,6 +4991,10 @@ sctp_setopt(struct socket *so, int optname, void *optval, size_t optsize,
 			error = EINVAL;
 			break;
 		}
+		error = sctp_capmode_check(p,
+		    (caddr_t)optval + sizeof(int), optsize - sizeof(int));
+		if (error != 0)
+			break;
 		error = sctp_do_connect_x(so, inp, optval, optsize, p, 1);
 		break;
 	case SCTP_CONNECT_X_COMPLETE:
@@ -6031,6 +6068,9 @@ sctp_setopt(struct socket *so, int optname, void *optval, size_t optsize,
 
 			td = (struct thread *)p;
 			SCTP_CHECK_AND_CAST(sa, optval, struct sockaddr, optsize);
+			error = sctp_capmode_check(p, sa, optsize);
+			if (error != 0)
+				break;
 #ifdef INET
 			if (sa->sa_family == AF_INET) {
 				if (optsize < sizeof(struct sockaddr_in)) {
