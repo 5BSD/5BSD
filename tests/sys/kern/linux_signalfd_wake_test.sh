@@ -108,13 +108,29 @@ atf_test_case hook_order
 hook_order_head() { signalfd_order_head "The signalfd wakeup hook runs with the signal queued"; }
 hook_order_body()
 {
+	# tdsendsignal() queues the signal with sigqueue_add() and calls the
+	# hook directly, in the sending thread, so a thread-local flag set
+	# when sigqueue_add() succeeds tells whether the hook runs after it.
+	# (libdtrace's typing refuses an index into sq_signals.__bits.)
 	signalfd_order_run wake_epoll "hook: signal queued" '
+fbt:kernel:sigqueue_add:entry
+/execname == "signalfd_wake" && (int)arg1 == SIGUSR1/
+{
+	self->adding = 1;
+}
+
+fbt:kernel:sigqueue_add:return
+/self->adding/
+{
+	self->adding = 0;
+	self->queued = arg1 == 0;
+}
+
 fbt:linux64:linux_signalfd_signal:entry
 /execname == "signalfd_wake" && (int)arg2 == SIGUSR1/
 {
-	this->set = ((struct proc *)arg1)->p_sigqueue.sq_signals.__bits[0];
-	printf("hook: signal %s\n",
-	    (this->set & (1 << (SIGUSR1 - 1))) != 0 ? "queued" : "not queued");
+	printf("hook: signal %s\n", self->queued ? "queued" : "not queued");
+	self->queued = 0;
 }'
 }
 atf_test_case poll_record_order
