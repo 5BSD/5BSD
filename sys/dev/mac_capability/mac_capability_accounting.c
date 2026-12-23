@@ -72,6 +72,19 @@ acct_usage(struct proc *p, int resource)
 	RACCT_UNLOCK();
 	return (cur < 0 ? 0 : (uint64_t)cur);
 }
+
+/*
+ * Whether the kernel itself takes back one unit of the resource for the
+ * process and for each of its threads, with racct_sub(), when they exit.
+ * racct_sub() requires that the usage still has it, so the usage must not be
+ * lowered here.
+ */
+static bool
+acct_kernel_released(int resource)
+{
+
+	return (resource == RACCT_NPROC || resource == RACCT_NTHR);
+}
 #endif
 
 static int
@@ -152,6 +165,16 @@ acct_op_charge(struct proc *p, const void *req, size_t reqlen,
 			    EINVAL);
 			break;
 		}
+		if (acct_kernel_released(cr->resource)) {
+			rp->status = ACCT_STATUS_DENIED;
+			SDT_PROBE6(mac_capability_acct, , , state,
+			    (uintptr_t)"release", cr->resource, cr->amount,
+			    rp->status, p->p_pid, EINVAL);
+			SDT_PROBE3(mac_capability_acct, , , deny,
+			    (uintptr_t)"racct-kernel", p->p_ucred->cr_uid,
+			    EINVAL);
+			break;
+		}
 		amt = cr->amount;
 		cur = acct_usage(p, cr->resource);
 		if (amt > cur)
@@ -163,6 +186,16 @@ acct_op_charge(struct proc *p, const void *req, size_t reqlen,
 		break;
 	case ACCT_OP_SET:
 		cur = acct_usage(p, cr->resource);
+		if (cr->amount < cur && acct_kernel_released(cr->resource)) {
+			rp->status = ACCT_STATUS_DENIED;
+			SDT_PROBE6(mac_capability_acct, , , state,
+			    (uintptr_t)"set", cr->resource, cr->amount,
+			    rp->status, p->p_pid, EINVAL);
+			SDT_PROBE3(mac_capability_acct, , , deny,
+			    (uintptr_t)"racct-kernel", p->p_ucred->cr_uid,
+			    EINVAL);
+			break;
+		}
 		if (cr->amount > cur && cr->amount > ACCT_USAGE_MAX)
 			error = ERANGE;
 		else
