@@ -2363,8 +2363,6 @@ sysctl_vnetdesc_admits(const struct sysctl_oid *oid)
 {
 	u_int i;
 
-	if ((oid->oid_kind & CTLFLAG_VNET) == 0)
-		return (false);
 	if ((oid->oid_kind & CTLFLAG_VNETDESC) != 0)
 		return (true);
 	for (i = 0; i < nitems(sysctl_vnetdesc_handlers); i++)
