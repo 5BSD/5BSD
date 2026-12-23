@@ -102,7 +102,10 @@ EOF2
 	atf_check -o inline:"0\n" cat status
 	# dtrace ends its output with an empty line even when quiet.
 	sed '/^$/d' order.out | sort -u >order.lines
-	atf_check -o inline:"$2\n" cat order.lines
+	# Its own one-line reason, so that a wrong order is told apart from a
+	# failure of the steps above.
+	[ "$(cat order.lines)" = "$2" ] ||
+	    atf_fail "order: got '$(tr '\n' ';' <order.lines)' want '$2'"
 }
 atf_test_case hook_order
 hook_order_head() { signalfd_order_head "The signalfd wakeup hook runs with the signal queued"; }
@@ -111,7 +114,9 @@ hook_order_body()
 	# tdsendsignal() queues the signal with sigqueue_add() and calls the
 	# hook directly, in the sending thread, so a thread-local flag set
 	# when sigqueue_add() succeeds tells whether the hook runs after it.
-	# (libdtrace's typing refuses an index into sq_signals.__bits.)
+	# The earlier clause read p_sigqueue.sq_signals.__bits[0] and dtrace
+	# exited 1 in guests; the cause, a libdtrace typing refusal, is
+	# unconfirmed: 5bsd-issues/2026-12-23-libdtrace-typing-refuses-member-array-index.md.
 	signalfd_order_run wake_epoll "hook: signal queued" '
 fbt:kernel:sigqueue_add:entry
 /execname == "signalfd_wake" && (int)arg1 == SIGUSR1/
