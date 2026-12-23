@@ -210,6 +210,26 @@ the narrowed endpoint is still enforced by
 .Xr bind 2
 and
 .Xr connect 2 .
+.Pp
+The addresses that
+.Xr sctp 4
+takes from a caller by calls of its own are gated in the same way.
+A bind claim covers the addresses given to
+.Xr sctp_bindx 3 .
+A connect claim covers the destination of
+.Xr sctp_generic_sendmsg 2
+and
+.Xr sctp_generic_sendmsg_iov 2 ,
+every address given to
+.Xr sctp_connectx 3 ,
+and the
+.Dv SCTP_DSTADDRV4
+and
+.Dv SCTP_DSTADDRV6
+control messages of a send that can start an association.
+SCTP uses one port for all the addresses of an endpoint or association, and
+each address is matched with that port.
+.Pp
 An
 .Dv AF_INET
 or
@@ -570,6 +590,7 @@ struct fi_vsock_request {
 .Xr mac_capability 4 ,
 .Xr mac_capability_capprotect 4 ,
 .Xr mac_capability_system 4 ,
+.Xr sctp 4 ,
 .Xr capsule 8
 .Sh HISTORY
 The

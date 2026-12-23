@@ -409,7 +409,9 @@ another ident.  Cases that need a guest setup no tier provides yet
 (`devctl_device_test` with devd and auditd stopped,
 `bsd_build_test:generation_reconciliation`'s ACL subtest, which needs root,
 md(4) and a kernel with `options UFS_ACL`, as GENERIC has, or else the zfs
-module), and `disk_import_and_binding` run without its disk, skip with
+module), `disk_import_and_binding` run without its disk, and
+`mac_capability_isolation_test:net_sctp_*` without `sctp_load="YES"` in
+`LOADER_EXTRA`, skip with
 `DEFERRED_GUEST_SETUP` and are counted as `DEFERRED_GUEST_SETUP=N`, not as
 passes.  Destructive cases
 that need an opt-in and a guest of their own (`disposable_vm=yes`,
