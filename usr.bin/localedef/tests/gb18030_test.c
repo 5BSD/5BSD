@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
+/* Copyright (c) 2026 Kory Heard */
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -25,18 +26,15 @@ write_input(const char *path, const char *text)
 static void
 generate(const char *input, const char *category)
 {
-	const char *exe = getenv("LOCALDEF_TEST_PROGRAM");
 	char generated[PATH_MAX], installed[PATH_MAX];
 	int status;
 	pid_t pid;
 
-	if (exe == NULL)
-		exe = "localedef";
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
-		execlp(exe, exe, "-D", "-U", "-c", "-f", "map", "-i",
-		    input, "locale/zh_CN.GB18030", (char *)NULL);
+		execlp("localedef", "localedef", "-D", "-U", "-c", "-f",
+		    "map", "-i", input, "locale/zh_CN.GB18030", (char *)NULL);
 		_exit(127);
 	}
 	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
@@ -48,7 +46,13 @@ generate(const char *input, const char *category)
 	ATF_REQUIRE(rename(generated, installed) == 0);
 }
 
-ATF_TC_WITHOUT_HEAD(gb18030_roundtrip);
+ATF_TC(gb18030_roundtrip);
+ATF_TC_HEAD(gb18030_roundtrip, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "localedef stores four-byte GB18030 runes as libc does");
+	atf_tc_set_md_var(tc, "require.progs", "localedef");
+}
 ATF_TC_BODY(gb18030_roundtrip, tc)
 {
 	static const char encoded[] = "\201\060\204\071";
