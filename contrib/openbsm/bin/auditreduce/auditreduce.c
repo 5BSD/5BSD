@@ -65,6 +65,7 @@
 #include <fnmatch.h>
 #include <grp.h>
 #include <pwd.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sysexits.h>
@@ -72,6 +73,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <regex.h>
+#include <signal.h>
 #include <errno.h>
 
 #ifndef HAVE_STRLCPY
@@ -557,9 +559,23 @@ select_zone(const char *zone, uint32_t *optchkd)
 /*
  * Read each record from the audit trail.  Check if it is selected after
  * passing through each of the options 
+ *
+ * 5BSD: a record with a token that cannot be fetched is malformed.  It is
+ * never selected, with or without -v, and does not affect the records after
+ * it.
+ *
+ * 5BSD: au_read_rec() returns -1 at the end of the file, for a record cut
+ * short by it and for a byte that starts no record.  Look one byte ahead so
+ * that only the first of these ends the trail in silence.  After the others
+ * nothing says where the next record starts, so the rest is not read.
+ *
+ * Reports what went wrong, naming the input as fname, and returns the exit
+ * status for it: EXIT_SUCCESS if every record was well formed, EX_DATAERR if
+ * one was not, and EXIT_FAILURE if the trail could not be read or the
+ * selected records could not be written.
  */
 static int
-select_records(FILE *fp)
+select_records(FILE *fp, const char *fname)
 {
 	tokenstr_t tok_hdr32_copy;
 	u_char *buf;
@@ -569,18 +585,58 @@ select_records(FILE *fp)
 	int selected;
 	uint32_t optchkd;
 	int print;
+	int c;
+	int malformed;
+	int retval;
+	uintmax_t nread;
+	uintmax_t skipped;
 
-	int err = 0;
-	while ((reclen = au_read_rec(fp, &buf)) != -1) {
+	nread = 0;
+	skipped = 0;
+	retval = EXIT_SUCCESS;
+	for (;;) {
+		c = getc(fp);
+		if (c == EOF) {
+			if (ferror(fp)) {
+				warn("Couldn't read %s", fname);
+				return (EXIT_FAILURE);
+			}
+			break;
+		}
+		(void)ungetc(c, fp);
+		reclen = au_read_rec(fp, &buf);
+		if (reclen == -1) {
+			/* au_read_rec() has replaced a read error's errno. */
+			if (ferror(fp)) {
+				warnx("Couldn't read %s: read error", fname);
+				return (EXIT_FAILURE);
+			}
+			warnx("Stopped reading %s after %ju record%s: "
+			    "%s record", fname, nread, nread == 1 ? "" : "s",
+			    feof(fp) ? "truncated" : "malformed");
+			retval = EX_DATAERR;
+			break;
+		}
+		nread++;
 		optchkd = 0;
 		bytesread = 0;
 		selected = 1;
-		while ((selected == 1) && (bytesread < reclen)) {
+		malformed = 0;
+		/*
+		 * Fetch every token, also once the record is known not to
+		 * match, so that a malformed record is found whatever the
+		 * selection criteria are.
+		 */
+		while (bytesread < reclen) {
 			if (-1 == au_fetch_tok(&tok, buf + bytesread,
 			    reclen - bytesread)) {
 				/* Is this an incomplete record? */
-				err = 1;
+				malformed = 1;
 				break;
+			}
+			if (selected != 1) {
+				bytesread += tok.len;
+				continue;
 			}
 
 			/*
@@ -636,15 +692,33 @@ select_records(FILE *fp)
 			}
 			bytesread += tok.len;
 		}
+		if (malformed) {
+			skipped++;
+			free(buf);
+			continue;
+		}
 		/* Check if all the options were matched. */
-		print = ((selected == 1) && (!err) && (!(opttochk & ~optchkd)));
+		print = ((selected == 1) && (!(opttochk & ~optchkd)));
 		if (ISOPTSET(opttochk, OPT_v))
 			print = !print;
-		if (print)
-			(void) fwrite(buf, 1, reclen, stdout);
+		if (print &&
+		    fwrite(buf, 1, reclen, stdout) != (size_t)reclen) {
+			warn("Couldn't select records from %s", fname);
+			free(buf);
+			return (EXIT_FAILURE);
+		}
 		free(buf);
 	}
-	return (0);
+	if (skipped != 0) {
+		warnx("Skipped %ju malformed record%s in %s", skipped,
+		    skipped == 1 ? "" : "s", fname);
+		retval = EX_DATAERR;
+	}
+	if (fflush(stdout) == EOF) {
+		warn("Couldn't select records from %s", fname);
+		return (EXIT_FAILURE);
+	}
+	return (retval);
 }
 
 /* 
@@ -694,8 +768,9 @@ main(int argc, char **argv)
 	char timestr[128];
 	char *fname;
 	uint16_t *etp;
+	int malformed, retval;
 #ifdef HAVE_CAP_ENTER
-	int retval, status;
+	int status;
 	pid_t childpid, pid;
 #endif
 
@@ -892,15 +967,13 @@ main(int argc, char **argv)
 		if (retval != 0 && errno != ENOSYS)
 			err(EXIT_FAILURE, "cap_enter");
 #endif
-		if (select_records(stdin) == -1)
-			errx(EXIT_FAILURE,
-			    "Couldn't select records from stdin");
-		exit(EXIT_SUCCESS);
+		exit(select_records(stdin, "stdin"));
 	}
 
 	/*
 	 * XXX: We should actually be merging records here.
 	 */
+	malformed = 0;
 	for (i = 0; i < argc; i++) {
 		fname = argv[i];
 		fp = fopen(fname, "r");
@@ -915,31 +988,44 @@ main(int argc, char **argv)
 		 *
 		 * NB: Unlike praudit(1), auditreduce(1) terminates if it hits
 		 * any errors.  Propagate the error from the child to the
-		 * parent if any problems arise.
+		 * parent if any problems arise.  The exception is a malformed
+		 * record: the remaining files are still processed, and the
+		 * exit status reports it at the end.
 		 */
 #ifdef HAVE_CAP_ENTER
 		childpid = fork();
+		if (childpid == -1)
+			err(EXIT_FAILURE, "fork");
 		if (childpid == 0) {
 			/* Child. */
 			retval = cap_enter();
 			if (retval != 0 && errno != ENOSYS)
 				errx(EXIT_FAILURE, "cap_enter");
-			if (select_records(fp) == -1)
-				errx(EXIT_FAILURE,
-				    "Couldn't select records %s", fname);
-			exit(0);
+			exit(select_records(fp, fname));
 		}
 
 		/* Parent.  Await child termination, check exit value. */
-		while ((pid = waitpid(childpid, &status, 0)) != childpid);
-		if (WEXITSTATUS(status) != 0)
+		while ((pid = waitpid(childpid, &status, 0)) == -1 &&
+		    errno == EINTR)
+			;
+		if (pid == -1)
+			err(EXIT_FAILURE, "waitpid");
+		if (!WIFEXITED(status)) {
+			/* A reader that closed the pipe gets no message. */
+			if (WTERMSIG(status) != SIGPIPE)
+				warnx("Couldn't select records from %s: "
+				    "signal %d", fname, WTERMSIG(status));
 			exit(EXIT_FAILURE);
+		}
+		retval = WEXITSTATUS(status);
 #else
-		if (select_records(fp) == -1)
-			errx(EXIT_FAILURE, "Couldn't select records %s",
-			    fname);
+		retval = select_records(fp, fname);
 #endif
+		if (retval == EX_DATAERR)
+			malformed = 1;
+		else if (retval != EXIT_SUCCESS)
+			exit(EXIT_FAILURE);
 		fclose(fp);
 	}
-	exit(EXIT_SUCCESS);
+	exit(malformed ? EX_DATAERR : EXIT_SUCCESS);
 }

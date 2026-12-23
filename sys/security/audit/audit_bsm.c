@@ -633,6 +633,24 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 		}
 		break;
 
+	case AUE_JAIL_SOCKET:
+		if (ARG_IS_VALID(kar, ARG_FD)) {
+			tok = au_to_arg32(1, "jfd", ar->ar_arg_fd);
+			kau_write(rec, tok);
+		}
+		if (ARG_IS_VALID(kar, ARG_SOCKINFO)) {
+			tok = au_to_arg32(2, "domain",
+			    ar->ar_arg_sockinfo.so_domain);
+			kau_write(rec, tok);
+			tok = au_to_arg32(3, "type",
+			    ar->ar_arg_sockinfo.so_type);
+			kau_write(rec, tok);
+			tok = au_to_arg32(4, "protocol",
+			    ar->ar_arg_sockinfo.so_protocol);
+			kau_write(rec, tok);
+		}
+		break;
+
 	case AUE_SETSOCKOPT:
 	case AUE_SHUTDOWN:
 		if (ARG_IS_VALID(kar, ARG_FD)) {

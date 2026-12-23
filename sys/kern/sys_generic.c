@@ -769,6 +769,14 @@ sys_ioctl(struct thread *td, struct ioctl_args *uap)
 	com = (uint32_t)uap->com;
 
 	/*
+	 * Record the descriptor and the command here, so that a request
+	 * refused below, before kern_ioctl() records them, is attributed
+	 * as well.
+	 */
+	AUDIT_ARG_FD(uap->fd);
+	AUDIT_ARG_CMD(com);
+
+	/*
 	 * Interpret high order word to find amount of data to be
 	 * copied to/from the user's address space.
 	 */
