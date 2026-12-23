@@ -3,7 +3,7 @@
 .\"
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\"
-.Dd December 15, 2026
+.Dd December 23, 2026
 .Dt MAC_CAPABILITY_ISOLATION 4
 .Os
 .Sh NAME
@@ -210,6 +210,14 @@ the narrowed endpoint is still enforced by
 .Xr bind 2
 and
 .Xr connect 2 .
+An
+.Dv AF_INET
+or
+.Dv AF_INET6
+address shorter than its family's
+.Vt sockaddr
+matches no claim, and the protocol refuses it with
+.Er EINVAL .
 .Pp
 IPv4 addresses are stored as v4-mapped IPv6.
 CIDR prefix lengths for

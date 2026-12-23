@@ -1371,13 +1371,28 @@ fi_net_check(struct ucred *cred, int domain, int protocol,
 	if (atomic_load_acq_int(&fi_net_claim_count) == 0)
 		return (0);
 
-	/* Extract port from sockaddr */
+	/*
+	 * Extract port from sockaddr.
+	 *
+	 * The MAC hook sees the caller-controlled sockaddr before the
+	 * protocol does, and may read only sa_len bytes of it.  Every inet
+	 * protocol refuses an address shorter than its family's sockaddr
+	 * with EINVAL, so such an address reaches no endpoint a claim covers;
+	 * leave the answer to the protocol.  fi_net_addr_match() and
+	 * fi_auth_net_matches() rely on this check.
+	 */
 	if (sa != NULL) {
 		if (sa->sa_family == AF_INET) {
 			struct sockaddr_in *sin = (struct sockaddr_in *)sa;
+
+			if (sa->sa_len < sizeof(*sin))
+				return (0);
 			port = ntohs(sin->sin_port);
 		} else if (sa->sa_family == AF_INET6) {
 			struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)sa;
+
+			if (sa->sa_len < sizeof(*sin6))
+				return (0);
 			port = ntohs(sin6->sin6_port);
 		} else if (sa->sa_family == AF_BLUETOOTH) {
 			switch (protocol) {

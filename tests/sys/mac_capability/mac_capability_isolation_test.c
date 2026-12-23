@@ -26,6 +26,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1681,6 +1682,116 @@ ATF_TC_BODY(net_wildcard_blocks_socket_create, tc)
 	ATF_CHECK_EQ(rc, 1);
 
 	close(svc);
+}
+
+static int
+run_net_short_helper(const atf_tc_t *tc, int domain, const char *call,
+    size_t len)
+{
+	char domainstr[16], lenstr[16];
+	const char *path;
+	pid_t pid;
+	int status;
+
+	snprintf(domainstr, sizeof(domainstr), "%d", domain);
+	snprintf(lenstr, sizeof(lenstr), "%zu", len);
+	path = fi_helper_path(tc);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		execl(path, path, "net-short", domainstr, call, lenstr, NULL);
+		_exit(255);
+	}
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_REQUIRE(WIFEXITED(status));
+	return (WEXITSTATUS(status));
+}
+
+/*
+ * An address shorter than its family's sockaddr gets the EINVAL of the
+ * protocol, not an answer computed from bytes the caller did not supply.
+ *
+ * The claim covers every port and address, so a policy that reads past the
+ * address refuses it with EACCES whatever it finds there.  It covers only one
+ * direction because a claim for both would also refuse socket(2).
+ */
+static void
+check_net_short(const atf_tc_t *tc, const char *call, uint8_t direction)
+{
+	static const struct {
+		int	domain;
+		size_t	len;
+	} family[] = {
+		{ AF_INET, sizeof(struct sockaddr_in) },
+		{ AF_INET6, sizeof(struct sockaddr_in6) },
+	};
+	size_t i, j;
+	int rc, svc;
+
+	require_isolation_enforced();
+	svc = fi_connect();
+	for (i = 0; i < nitems(family); i++) {
+		const size_t lens[] = {
+			0,
+			offsetof(struct sockaddr, sa_data),
+			family[i].len - 1,
+		};
+
+		ATF_REQUIRE(fi_net_call(svc, FI_OP_CLAIM_NET,
+		    family[i].domain, IPPROTO_UDP, 0, direction) == 0);
+
+		/* The claim is in force for a complete address. */
+		rc = run_net_short_helper(tc, family[i].domain, call,
+		    family[i].len);
+		ATF_REQUIRE_MSG(rc == EACCES,
+		    "domain %d %s, complete address: %d, expected EACCES",
+		    family[i].domain, call, rc);
+
+		for (j = 0; j < nitems(lens); j++) {
+			rc = run_net_short_helper(tc, family[i].domain, call,
+			    lens[j]);
+			ATF_CHECK_MSG(rc == EINVAL,
+			    "domain %d %s, %zu bytes: %d, expected EINVAL",
+			    family[i].domain, call, lens[j], rc);
+		}
+	}
+	close(svc);
+}
+
+ATF_TC(net_short_sockaddr_bind);
+ATF_TC_HEAD(net_short_sockaddr_bind, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "bind(2) with a short inet address gets the protocol's EINVAL");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(net_short_sockaddr_bind, tc)
+{
+	check_net_short(tc, "bind", FI_NET_BIND);
+}
+
+ATF_TC(net_short_sockaddr_connect);
+ATF_TC_HEAD(net_short_sockaddr_connect, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "connect(2) with a short inet address gets the protocol's EINVAL");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(net_short_sockaddr_connect, tc)
+{
+	check_net_short(tc, "connect", FI_NET_CONNECT);
+}
+
+ATF_TC(net_short_sockaddr_sendto);
+ATF_TC_HEAD(net_short_sockaddr_sendto, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "sendto(2) with a short inet address gets the protocol's EINVAL");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(net_short_sockaddr_sendto, tc)
+{
+	check_net_short(tc, "sendto", FI_NET_CONNECT);
 }
 
 ATF_TC(net_claim_invalid_request);
@@ -5577,6 +5688,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, net_claim_same_address_blocks_foreign_claim);
 	ATF_TP_ADD_TC(tp, net_claim_blocks_connect);
 	ATF_TP_ADD_TC(tp, net_wildcard_blocks_socket_create);
+	ATF_TP_ADD_TC(tp, net_short_sockaddr_bind);
+	ATF_TP_ADD_TC(tp, net_short_sockaddr_connect);
+	ATF_TP_ADD_TC(tp, net_short_sockaddr_sendto);
 	ATF_TP_ADD_TC(tp, net_claim_invalid_request);
 	ATF_TP_ADD_TC(tp, net_claim_rejects_bad_domain);
 	ATF_TP_ADD_TC(tp, net_claim_rejects_bad_protocol);

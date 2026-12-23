@@ -461,6 +461,56 @@ main(int argc, char **argv)
 		    (error == EACCES || error == EPERM ? 1 : 2));
 	}
 
+	/*
+	 * net-short <domain> <bind|connect|sendto> <len>
+	 *
+	 * Pass the first <len> bytes of a loopback address to the call.
+	 * Returns the errno of the call, 0 if it succeeded, or 255 if the
+	 * call could not be made.
+	 */
+	if (argc == 5 && strcmp(argv[1], "net-short") == 0) {
+		struct sockaddr_storage ss;
+		unsigned long len;
+		ssize_t error;
+		int s;
+
+		domain = (int)strtol(argv[2], &end, 10);
+		if (*end != '\0')
+			return (255);
+		len = strtoul(argv[4], &end, 10);
+		if (*end != '\0' || len > sizeof(ss))
+			return (255);
+
+		memset(&ss, 0, sizeof(ss));
+		ss.ss_family = domain;
+		if (domain == AF_INET) {
+			struct sockaddr_in *sin = (struct sockaddr_in *)&ss;
+
+			sin->sin_port = htons(18450);
+			sin->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		} else if (domain == AF_INET6) {
+			struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)&ss;
+
+			sin6->sin6_port = htons(18450);
+			sin6->sin6_addr = in6addr_loopback;
+		} else
+			return (255);
+
+		s = socket(domain, SOCK_DGRAM, IPPROTO_UDP);
+		if (s < 0)
+			return (255);
+		if (strcmp(argv[3], "bind") == 0)
+			error = bind(s, (struct sockaddr *)&ss, len);
+		else if (strcmp(argv[3], "connect") == 0)
+			error = connect(s, (struct sockaddr *)&ss, len);
+		else if (strcmp(argv[3], "sendto") == 0)
+			error = sendto(s, "", 1, 0, (struct sockaddr *)&ss,
+			    len);
+		else
+			return (255);
+		return (error < 0 ? errno : 0);
+	}
+
 	if (argc == 3 && strcmp(argv[1], "vsock-provider-attach") == 0) {
 		unsigned long cid;
 
