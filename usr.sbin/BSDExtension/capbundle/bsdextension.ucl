@@ -17,8 +17,9 @@
 # needed.
 #
 # BSDExtension is born in capability mode as the unprivileged capability user.
-# kldload(2)/kldunload(2) are capmode-enabled but run priv_check(PRIV_KLD_LOAD/
-# UNLOAD), which the capability user fails; instead BSDExtension holds the
+# kldload(2)/kldunload(2) are refused in capability mode (ECAPMODE), and
+# elsewhere run priv_check(PRIV_KLD_LOAD/UNLOAD), which the capability user
+# fails; instead BSDExtension holds the
 # SYS_GATE_KLDLOAD (+ KLDUNLOAD) "system" gate (minted by Capsule from this
 # veriexec-verified declaration, delivered by switchboard, authorized via
 # service_provider_authorize_capabilities) and performs the load/unload THROUGH
@@ -26,7 +27,7 @@
 # claim replaces the privilege.  The kernel resolves the module path in kernel
 # context (a UIO_SYSSPACE namei, exempt from the capmode userspace-path
 # restriction), so the sandbox is never loosened (the raw syscall stays
-# priv-checked).  Read-only queries (kldfind/kldstat) are capmode-enabled and
+# refused).  Read-only queries (kldfind/kldstat) are capmode-enabled and
 # ungated, so no kldstat declaration is needed.
 # system.SystemExtension.Status is the read-only view (policy entries and the
 # recent load decisions; bsd.extension.v1 SystemExtensionStatus has no method

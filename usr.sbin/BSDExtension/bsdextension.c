@@ -188,9 +188,9 @@ sysext_decision_next(uint64_t after, struct sysext_decision *out)
  * dup'd in main() before entering capability mode.  A born-in-capmode broker
  * loads/unloads modules THROUGH this token (service_system_kldload/kldunload),
  * since the raw kldload(2) and kldunload(2) are refused in capability mode
- * (ECAPMODE).  -1 when no token is held (a unit test, or fail-soft), in which
- * case load/unload fall back to the direct syscalls, which work only outside
- * capability mode.
+ * (ECAPMODE).  -1 when no token is held: every load and unload then fails with
+ * ENOTCAPABLE.  The direct system calls are compiled in only for the unit
+ * tests, which hold no token and run outside capability mode.
  */
 int sysext_kld_token = -1;
 #define	g_kld_token	sysext_kld_token
@@ -787,11 +787,8 @@ ensure_extension_locked(const char *name, bool *loaded_now)
 
 	*loaded_now = false;
 	/*
-	 * Load THROUGH the held SYS_GATE_KLDLOAD token when born in capability
-	 * mode (the raw kldload(2) is refused there with ECAPMODE); fall back to
-	 * a direct kldload(2) when no token is held (a unit test, outside
-	 * capability mode).  Both resolve `name` the same way and treat an
-	 * already-loaded module (EEXIST) as success.
+	 * Load THROUGH the held SYS_GATE_KLDLOAD token; without it the load
+	 * fails.  An already-loaded module (EEXIST) is success.
 	 */
 #ifdef BSDEXTENSION_TESTING
 	if (sysext_test_kld_load != NULL) {
@@ -811,6 +808,7 @@ ensure_extension_locked(const char *name, bool *loaded_now)
 			return (0);
 		return (errno);
 	}
+#ifdef BSDEXTENSION_TESTING
 	if (kldload(name) != -1) {
 		*loaded_now = true;
 		return (0);
@@ -818,6 +816,9 @@ ensure_extension_locked(const char *name, bool *loaded_now)
 	if (errno == EEXIST)
 		return (0);
 	return (errno);
+#else
+	return (ENOTCAPABLE);
+#endif
 }
 
 /*
@@ -1970,13 +1971,13 @@ sysext_serve(void)
 		return (-1);
 	}
 	/*
-	 * Dup the delivered kldload/kldunload token before entering capmode;
-	 * fail-soft if none was delivered (loads then attempt the raw syscall,
-	 * which capability mode refuses with ECAPMODE).
+	 * Dup the delivered kldload/kldunload token before entering capmode.
+	 * If none was delivered the daemon still answers queries, and refuses
+	 * every load and unload with ENOTCAPABLE.
 	 */
 	if (service_system_token_dup(&sysext_kld_token) == -1) {
-		syslog(LOG_WARNING, "no kldload capability; module load/unload "
-		    "will fail in capability mode: %m");
+		syslog(LOG_WARNING, "no kldload token: %m; every module load "
+		    "and unload will be refused");
 		sysext_kld_token = -1;
 	}
 	if (service_provider_enter_capability_mode(provider) == -1 ||
