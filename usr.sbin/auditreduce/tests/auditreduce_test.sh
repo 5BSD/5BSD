@@ -5,8 +5,8 @@
 #
 
 #
-# auditreduce(1) and malformed records.  The trails are written here, record
-# by record, so that each case states the bytes it depends on:
+# auditreduce(1) and malformed records or trails.  The trails are written
+# here, record by record, so that each case states the bytes it depends on:
 #
 #	header32 token	0x14, record length (4 bytes), version 11,
 #			event (2), modifier (2), seconds (4), milliseconds (4)
@@ -17,7 +17,7 @@
 # of its number: 052 is 42, 053 is 43 and 054 is 44.
 #
 
-# The exit status for a run that skipped a malformed record: EX_DATAERR.
+# The exit status for a run that met malformed data: EX_DATAERR.
 MALFORMED=65
 
 # A well-formed record of 25 bytes: a header and a trailer.
@@ -84,7 +84,12 @@ malformed_skipped_head()
 malformed_skipped_body()
 {
 	make_trail
-	atf_check -s exit:$MALFORMED -o file:both -e match:"malformed" \
+	atf_check -s exit:$MALFORMED -o file:both \
+	    -e match:"Skipped 1 malformed record in trail" \
+	    auditreduce trail
+	cat bad42 good42 bad42 good43 > trail
+	atf_check -s exit:$MALFORMED -o file:both \
+	    -e match:"Skipped 2 malformed records in trail" \
 	    auditreduce trail
 }
 
@@ -175,6 +180,88 @@ malformed_file_then_file_body()
 	    auditreduce good44 trail
 }
 
+# au_read_rec(3) answers a truncated record and a byte that starts no record
+# just as it answers the end of the file.  An auditreduce that does not tell
+# them apart selects the records before that point, says nothing and exits 0.
+atf_test_case truncated_last_record
+truncated_last_record_head()
+{
+	atf_set "descr" "A last record cut short by the end of the file is" \
+	    "reported; the records before it and later files are selected"
+	atf_set "require.progs" auditreduce
+}
+
+truncated_last_record_body()
+{
+	local len
+
+	make_trail
+	cat good42 good44 > expected
+	# Cut after the first byte, inside the length, right after the
+	# length, and one byte before the end.
+	for len in 1 3 5 24; do
+		{ cat good42; head -c $len good43; } > trail
+		atf_check -s exit:$MALFORMED -o file:good42 \
+		    -e match:"trail after 1 record: truncated" \
+		    auditreduce trail
+		atf_check -s exit:$MALFORMED -o file:good42 \
+		    -e match:"stdin after 1 record: truncated" \
+		    -x "auditreduce < trail"
+		atf_check -s exit:$MALFORMED -o file:expected \
+		    -e match:"trail after 1 record: truncated" \
+		    auditreduce trail good44
+	done
+}
+
+atf_test_case stray_byte
+stray_byte_head()
+{
+	atf_set "descr" "A byte between two records that starts no record" \
+	    "is reported; the records before it and later files are selected"
+	atf_set "require.progs" auditreduce
+}
+
+stray_byte_body()
+{
+	local byte
+
+	make_trail
+	cat good42 good44 > expected
+	# \377 is also what EOF looks like once it is stored in a char.
+	for byte in 000 377; do
+		{ cat good42; printf "\\$byte"; cat good43; } > trail
+		atf_check -s exit:$MALFORMED -o file:good42 \
+		    -e match:"trail after 1 record: malformed" \
+		    auditreduce trail
+		atf_check -s exit:$MALFORMED -o file:good42 \
+		    -e match:"stdin after 1 record: malformed" \
+		    -x "auditreduce < trail"
+		atf_check -s exit:$MALFORMED -o file:expected \
+		    -e match:"trail after 1 record: malformed" \
+		    auditreduce trail good44
+	done
+}
+
+atf_test_case read_error
+read_error_head()
+{
+	atf_set "descr" "A trail that cannot be read is an error and not an" \
+	    "empty trail"
+	atf_set "require.progs" auditreduce
+}
+
+read_error_body()
+{
+	# A directory can be opened for reading; read(2) then fails.
+	atf_check mkdir dir
+	[ "$(sysctl -n security.bsd.allow_read_dir)" = 0 ] ||
+	    atf_skip "security.bsd.allow_read_dir lets read(2) succeed"
+	atf_check -s exit:1 -e match:"Couldn't read dir: Is a directory" \
+	    auditreduce dir
+	atf_check -s exit:1 -e match:"Couldn't read stdin: Is a directory" \
+	    -x "auditreduce < dir"
+}
+
 atf_test_case write_error
 write_error_head()
 {
@@ -186,9 +273,11 @@ write_error_head()
 write_error_body()
 {
 	make_trail
-	atf_check -s exit:1 -e match:"Couldn't select records both" \
+	atf_check -s exit:1 \
+	    -e match:"Couldn't select records from both: No space left" \
 	    -x "auditreduce both > /dev/full"
-	atf_check -s exit:1 -e match:"Couldn't select records from stdin" \
+	atf_check -s exit:1 \
+	    -e match:"Couldn't select records from stdin: No space left" \
 	    -x "auditreduce < both > /dev/full"
 }
 
@@ -226,6 +315,9 @@ atf_init_test_cases()
 	atf_add_test_case malformed_deselected
 	atf_add_test_case malformed_header
 	atf_add_test_case malformed_file_then_file
+	atf_add_test_case truncated_last_record
+	atf_add_test_case stray_byte
+	atf_add_test_case read_error
 	atf_add_test_case write_error
 	atf_add_test_case reader_gone
 }
