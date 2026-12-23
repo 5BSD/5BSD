@@ -35,6 +35,9 @@
 #include "mac_capability_accounting_proto.h"
 
 /* RACCT constants — may not be in userspace headers */
+#ifndef RACCT_CPU
+#define	RACCT_CPU	0
+#endif
 #ifndef RACCT_MEMLOCK
 #define	RACCT_MEMLOCK	5
 #endif
@@ -49,6 +52,9 @@
 #endif
 #ifndef RACCT_NSEMOP
 #define	RACCT_NSEMOP	16
+#endif
+#ifndef RACCT_WALLCLOCK
+#define	RACCT_WALLCLOCK	19
 #endif
 #ifndef RACCT_MAX
 #define	RACCT_MAX	24
@@ -1425,7 +1431,10 @@ ATF_TC_BODY(acct_release_uint64_max_clamped, tc)
  */
 #define	ACCT_USAGE_MAX	(INT64_MAX / 2 / 100000)
 
-/* The status of a charge, release or set on the process of pd. */
+/*
+ * The status of a charge, release or set on the process of pd, or on the
+ * caller if pd is -1.
+ */
 static uint32_t
 acct_amount_status(int fd, int pd, uint32_t op, uint32_t resource,
     uint64_t amount)
@@ -1438,7 +1447,8 @@ acct_amount_status(int fd, int pd, uint32_t op, uint32_t resource,
 	req.resource = resource;
 	req.amount = amount;
 	memset(&reply, 0, sizeof(reply));
-	ATF_REQUIRE_MSG(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+	ATF_REQUIRE_MSG(acct_call_raw(fd, &req, sizeof(req),
+	    pd == -1 ? NULL : &pd, pd == -1 ? 0 : 1,
 	    &reply, sizeof(reply)) == 0, "operation %u, resource %u: %s",
 	    op, resource, strerror(errno));
 	return (reply.status);
@@ -1667,6 +1677,74 @@ ATF_TC_BODY(acct_nthr_not_lowered, tc)
 {
 
 	acct_kernel_count_kept(RACCT_NTHR, "nthr");
+}
+
+/*
+ * CPU and wall clock time only grow, so the service raises them but does not
+ * lower them.  Without the refusal the set to 0 answers OK.
+ *
+ * racctd replaces both with the measured value about once a second, and may do
+ * so between any two steps, so the case does not compare the usage with what
+ * it set.  Every step has one answer for the raised value and for the measured
+ * one.  For that the measured value must be above 1 microsecond, which is why
+ * the case uses itself: getrusage(2) adds the time of the running thread to
+ * the CPU time that racctd reads.
+ */
+static void
+acct_time_total_kept(uint32_t resource)
+{
+	const uint64_t high = 1000 * (uint64_t)1000000;	/* 1000 seconds */
+	struct rusage ru;
+	int fd;
+
+	fd = acct_connect();
+	ATF_REQUIRE_EQ(getrusage(RUSAGE_SELF, &ru), 0);
+	ATF_REQUIRE(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec > 0 ||
+	    ru.ru_utime.tv_usec + ru.ru_stime.tv_usec > 1);
+
+	ATF_CHECK_EQ(acct_amount_status(fd, -1, ACCT_OP_SET, resource, high),
+	    ACCT_STATUS_OK);
+	ATF_CHECK_EQ(acct_amount_status(fd, -1, ACCT_OP_SET, resource, high),
+	    ACCT_STATUS_OK);
+	ATF_CHECK_EQ(acct_amount_status(fd, -1, ACCT_OP_RELEASE, resource, 1),
+	    ACCT_STATUS_DENIED);
+	ATF_CHECK_EQ(acct_amount_status(fd, -1, ACCT_OP_SET, resource, 0),
+	    ACCT_STATUS_DENIED);
+	/* The usage is still above 1: the refused set did not make it 0. */
+	ATF_CHECK_EQ(acct_amount_status(fd, -1, ACCT_OP_SET, resource, 1),
+	    ACCT_STATUS_DENIED);
+
+	close(fd);
+}
+
+ATF_TC(acct_cputime_not_lowered);
+ATF_TC_HEAD(acct_cputime_not_lowered, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_RELEASE and ACCT_OP_SET do not lower RACCT_CPU");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_cputime_not_lowered, tc)
+{
+
+	acct_time_total_kept(RACCT_CPU);
+}
+
+ATF_TC(acct_wallclock_not_lowered);
+ATF_TC_HEAD(acct_wallclock_not_lowered, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_RELEASE and ACCT_OP_SET do not lower RACCT_WALLCLOCK");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_wallclock_not_lowered, tc)
+{
+
+	acct_time_total_kept(RACCT_WALLCLOCK);
 }
 
 /*
@@ -1998,6 +2076,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, acct_usage_bound_and_fork);
 	ATF_TP_ADD_TC(tp, acct_nproc_not_lowered);
 	ATF_TP_ADD_TC(tp, acct_nthr_not_lowered);
+	ATF_TP_ADD_TC(tp, acct_cputime_not_lowered);
+	ATF_TP_ADD_TC(tp, acct_wallclock_not_lowered);
 	ATF_TP_ADD_TC(tp, acct_vmem_overflow_refuses_nobody);
 
 	return (atf_no_error());
