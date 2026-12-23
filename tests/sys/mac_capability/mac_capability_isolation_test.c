@@ -1801,18 +1801,22 @@ ATF_TC_BODY(net_short_sockaddr_sendto, tc)
 }
 
 /*
- * A short inet address is not left to a protocol that would accept it.
+ * A call is judged by the domain of the socket, not by the family that the
+ * caller wrote in the address.
  *
  * Netlink compares only the length of an address with its own sockaddr_nl,
  * which is shorter than sockaddr_in, and never looks at the family.  An
  * address of that length that says AF_INET therefore works on a netlink
- * socket, and a claim for every AF_INET endpoint has to refuse it.
+ * socket, but it reaches no AF_INET endpoint: a claim whose domain is AF_INET
+ * leaves it alone.  The policy matches it as a call without an address of
+ * the netlink domain, which a claim for any domain, any address and every
+ * port covers.
  *
- * SeND (IPPROTO_SEND) takes the same path in the policy: its own address says
- * AF_INET6 and is shorter than sockaddr_in6.  It has no case here.  A send
- * that passes the policy, which both the control and the failing side of such
- * a case need, trips NET_EPOCH_ASSERT() in ifnet_byindex() on a kernel with
- * INVARIANTS.
+ * SeND (IPPROTO_SEND) is the inet protocol that takes a short address: its
+ * own address says AF_INET6 and is shorter than sockaddr_in6.  It has no case
+ * here.  A send that passes the policy, which both the control and the
+ * failing side of such a case need, trips NET_EPOCH_ASSERT() in
+ * ifnet_byindex() on a kernel with INVARIANTS.
  */
 static void
 check_net_short_netlink(const atf_tc_t *tc, const char *call,
@@ -1833,8 +1837,17 @@ check_net_short_netlink(const atf_tc_t *tc, const char *call,
 	    direction) == 0);
 	rc = run_net_short_helper(tc, "net-short-netlink", AF_INET, call,
 	    sizeof(struct sockaddr_nl));
-	ATF_CHECK_MSG(rc == EACCES, "%s under a claim: %d, expected EACCES",
-	    call, rc);
+	ATF_CHECK_MSG(rc == unclaimed,
+	    "%s under an AF_INET claim: %d, expected %d", call, rc, unclaimed);
+	close(svc);
+
+	svc = fi_connect();
+	ATF_REQUIRE(fi_net_call(svc, FI_OP_CLAIM_NET, 0, 0, 0,
+	    direction) == 0);
+	rc = run_net_short_helper(tc, "net-short-netlink", AF_INET, call,
+	    sizeof(struct sockaddr_nl));
+	ATF_CHECK_MSG(rc == EACCES,
+	    "%s under a claim for any domain: %d, expected EACCES", call, rc);
 	close(svc);
 }
 
@@ -1842,7 +1855,7 @@ ATF_TC(net_short_sockaddr_netlink);
 ATF_TC_HEAD(net_short_sockaddr_netlink, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "A claim covers a short AF_INET address that netlink accepts");
+	    "A short AF_INET address on netlink is judged in the netlink domain");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(net_short_sockaddr_netlink, tc)
@@ -1855,6 +1868,268 @@ ATF_TC_BODY(net_short_sockaddr_netlink, tc)
 	 */
 	check_net_short_netlink(tc, "connect", FI_NET_CONNECT, EISCONN);
 	check_net_short_netlink(tc, "sendto", FI_NET_CONNECT, 0);
+}
+
+/*
+ * Run the helper's net-family command and return the errno of its call.
+ * token_fd is -1 for a call without a token.
+ */
+static int
+run_net_family(const atf_tc_t *tc, const char *sock, const char *call,
+    int family, const char *addr, uint16_t port, int token_fd)
+{
+	char family_str[16], port_str[16], token_str[16];
+	const char *path;
+	pid_t pid;
+	int status;
+
+	path = fi_helper_path(tc);
+	snprintf(family_str, sizeof(family_str), "%d", family);
+	snprintf(port_str, sizeof(port_str), "%u", (unsigned)port);
+	snprintf(token_str, sizeof(token_str), "%d", token_fd);
+
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		if (token_fd < 0)
+			execl(path, path, "net-family", sock, call, family_str,
+			    addr, port_str, NULL);
+		else
+			execl(path, path, "net-family", sock, call, family_str,
+			    addr, port_str, token_str, NULL);
+		_exit(255);
+	}
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_REQUIRE(WIFEXITED(status));
+	return (WEXITSTATUS(status));
+}
+
+#define	FAMILY_PORT		18480
+#define	FAMILY_OTHER_PORT	18481
+
+/*
+ * tcp_usr_bind() and udp_bind() take an AF_UNSPEC address as AF_INET, for old
+ * programs, when it reaches sin_zero and names INADDR_ANY.  An AF_INET claim
+ * covers that bind.  connect(2) has no such rule: the protocol refuses an
+ * AF_UNSPEC address there, and the claim does not answer first.
+ */
+static void
+check_net_unspec_bind(const atf_tc_t *tc, const char *sock, int protocol)
+{
+	int rc, svc;
+
+	rc = run_net_family(tc, sock, "bind", AF_UNSPEC, "0.0.0.0",
+	    FAMILY_PORT, -1);
+	ATF_REQUIRE_MSG(rc == 0, "%s AF_UNSPEC bind without a claim: %d",
+	    sock, rc);
+
+	svc = fi_connect();
+	ATF_REQUIRE(fi_net_call(svc, FI_OP_CLAIM_NET, AF_INET, protocol,
+	    htons(FAMILY_PORT), FI_NET_BIND) == 0);
+	rc = run_net_family(tc, sock, "bind", AF_UNSPEC, "0.0.0.0",
+	    FAMILY_PORT, -1);
+	ATF_CHECK_MSG(rc == EACCES,
+	    "%s AF_UNSPEC bind under an AF_INET claim: %d, expected EACCES",
+	    sock, rc);
+	rc = run_net_family(tc, sock, "bind", AF_UNSPEC, "0.0.0.0",
+	    FAMILY_OTHER_PORT, -1);
+	ATF_CHECK_MSG(rc == 0,
+	    "%s AF_UNSPEC bind outside the claim: %d, expected success",
+	    sock, rc);
+	/* Not INADDR_ANY: the protocol refuses it, not the claim. */
+	rc = run_net_family(tc, sock, "bind", AF_UNSPEC, "127.0.0.1",
+	    FAMILY_PORT, -1);
+	ATF_CHECK_MSG(rc == EAFNOSUPPORT,
+	    "%s AF_UNSPEC bind of 127.0.0.1: %d, expected EAFNOSUPPORT",
+	    sock, rc);
+	close(svc);
+}
+
+ATF_TC(net_unspec_bind_af_inet_claim);
+ATF_TC_HEAD(net_unspec_bind_af_inet_claim, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "An AF_INET claim covers a TCP or UDP bind of an AF_UNSPEC address");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(net_unspec_bind_af_inet_claim, tc)
+{
+	int rc, svc;
+
+	require_isolation_enforced();
+	check_net_unspec_bind(tc, "tcp4", IPPROTO_TCP);
+	check_net_unspec_bind(tc, "udp4", IPPROTO_UDP);
+
+	svc = fi_connect();
+	ATF_REQUIRE(fi_net_call(svc, FI_OP_CLAIM_NET, AF_INET, IPPROTO_TCP,
+	    htons(FAMILY_PORT), FI_NET_CONNECT) == 0);
+	rc = run_net_family(tc, "tcp4", "connect", AF_UNSPEC, "0.0.0.0",
+	    FAMILY_PORT, -1);
+	ATF_CHECK_MSG(rc == EAFNOSUPPORT,
+	    "AF_UNSPEC connect under a connect claim: %d, expected "
+	    "EAFNOSUPPORT", rc);
+	close(svc);
+}
+
+/*
+ * An AF_INET6 socket with IPV6_V6ONLY off takes a v4-mapped address and uses
+ * the IPv4 address.  A claim whose domain is AF_INET covers it, in bind(2),
+ * in connect(2), and through a token.
+ */
+ATF_TC(net_v4mapped_af_inet_claim);
+ATF_TC_HEAD(net_v4mapped_af_inet_claim, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "An AF_INET claim covers a v4-mapped AF_INET6 address");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(net_v4mapped_af_inet_claim, tc)
+{
+	int rc, svc;
+
+	require_isolation_enforced();
+
+	rc = run_net_family(tc, "tcp6", "bind", AF_INET6, "::ffff:127.0.0.1",
+	    FAMILY_PORT, -1);
+	ATF_REQUIRE_MSG(rc == 0, "v4-mapped bind without a claim: %d", rc);
+
+	svc = fi_connect();
+	ATF_REQUIRE(fi_net_call(svc, FI_OP_CLAIM_NET, AF_INET, IPPROTO_TCP,
+	    htons(FAMILY_PORT), FI_NET_BIND) == 0);
+	rc = run_net_family(tc, "tcp6", "bind", AF_INET6, "::ffff:127.0.0.1",
+	    FAMILY_PORT, -1);
+	ATF_CHECK_MSG(rc == EACCES,
+	    "v4-mapped bind under an AF_INET claim: %d, expected EACCES", rc);
+	rc = run_net_family(tc, "tcp6", "bind", AF_INET6, "::ffff:127.0.0.1",
+	    FAMILY_OTHER_PORT, -1);
+	ATF_CHECK_MSG(rc == 0,
+	    "v4-mapped bind outside the claim: %d, expected success", rc);
+	/* An IPv6 address is not in an AF_INET claim. */
+	rc = run_net_family(tc, "tcp6", "bind", AF_INET6, "::1",
+	    FAMILY_PORT, -1);
+	ATF_CHECK_MSG(rc == 0,
+	    "IPv6 bind under an AF_INET claim: %d, expected success", rc);
+	close(svc);
+
+	/* Nothing listens on the port: an allowed connect is refused. */
+	svc = fi_connect();
+	ATF_REQUIRE(fi_net_call_addr(svc, FI_OP_CLAIM_NET, AF_INET,
+	    IPPROTO_TCP, htons(FAMILY_PORT), FI_NET_CONNECT, "127.0.0.1",
+	    0) == 0);
+	rc = run_net_family(tc, "tcp4", "connect", AF_INET, "127.0.0.1",
+	    FAMILY_PORT, -1);
+	ATF_REQUIRE_MSG(rc == EACCES,
+	    "IPv4 connect under the claim: %d, expected EACCES", rc);
+	rc = run_net_family(tc, "tcp6", "connect", AF_INET6,
+	    "::ffff:127.0.0.1", FAMILY_PORT, -1);
+	ATF_CHECK_MSG(rc == EACCES,
+	    "v4-mapped connect under an AF_INET claim: %d, expected EACCES",
+	    rc);
+	rc = run_net_family(tc, "tcp6", "connect", AF_INET6,
+	    "::ffff:127.0.0.1", FAMILY_OTHER_PORT, -1);
+	ATF_CHECK_MSG(rc == ECONNREFUSED,
+	    "v4-mapped connect to another port: %d, expected "
+	    "ECONNREFUSED", rc);
+	close(svc);
+}
+
+ATF_TC(net_v4mapped_af_inet_token);
+ATF_TC_HEAD(net_v4mapped_af_inet_token, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "An AF_INET token admits a v4-mapped AF_INET6 bind");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(net_v4mapped_af_inet_token, tc)
+{
+	int rc, svc, token;
+	uint16_t port_net = htons(FAMILY_PORT);
+
+	require_isolation_enforced();
+	svc = fi_connect();
+	ATF_REQUIRE(fi_net_call(svc, FI_OP_CLAIM_NET, 0, IPPROTO_TCP,
+	    port_net, FI_NET_BIND) == 0);
+	rc = run_net_family(tc, "tcp6", "bind", AF_INET6, "::ffff:127.0.0.1",
+	    FAMILY_PORT, -1);
+	ATF_REQUIRE_MSG(rc == EACCES,
+	    "v4-mapped bind without a token: %d, expected EACCES", rc);
+
+	token = fi_net_mint(svc, AF_INET, IPPROTO_TCP, port_net, FI_NET_BIND);
+	ATF_REQUIRE_MSG(token >= 0, "fi_net_mint: %s", strerror(errno));
+	rc = run_net_family(tc, "tcp6", "bind", AF_INET6, "::ffff:127.0.0.1",
+	    FAMILY_PORT, token);
+	ATF_CHECK_MSG(rc == 0,
+	    "v4-mapped bind with an AF_INET token: %d, expected success", rc);
+	close(token);
+	close(svc);
+}
+
+/*
+ * rip_bind() and rip_connect() take an AF_IMPLINK address as AF_INET.  An
+ * AF_INET claim covers it.
+ */
+ATF_TC(net_implink_raw_af_inet_claim);
+ATF_TC_HEAD(net_implink_raw_af_inet_claim, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "An AF_INET claim covers a raw IPv4 connect of an AF_IMPLINK address");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(net_implink_raw_af_inet_claim, tc)
+{
+	int rc, svc;
+
+	require_isolation_enforced();
+	rc = run_net_family(tc, "raw4", "connect", AF_IMPLINK, "127.0.0.1", 0,
+	    -1);
+	ATF_REQUIRE_MSG(rc == 0, "AF_IMPLINK connect without a claim: %d", rc);
+
+	svc = fi_connect();
+	ATF_REQUIRE(fi_net_call_addr(svc, FI_OP_CLAIM_NET, AF_INET, 0, 0,
+	    FI_NET_CONNECT, "127.0.0.1", 0) == 0);
+	rc = run_net_family(tc, "raw4", "connect", AF_INET, "127.0.0.1", 0,
+	    -1);
+	ATF_REQUIRE_MSG(rc == EACCES,
+	    "AF_INET connect under the claim: %d, expected EACCES", rc);
+	rc = run_net_family(tc, "raw4", "connect", AF_IMPLINK, "127.0.0.1", 0,
+	    -1);
+	ATF_CHECK_MSG(rc == EACCES,
+	    "AF_IMPLINK connect under the claim: %d, expected EACCES", rc);
+	rc = run_net_family(tc, "raw4", "connect", AF_IMPLINK, "127.0.0.2", 0,
+	    -1);
+	ATF_CHECK_MSG(rc == 0,
+	    "AF_IMPLINK connect to another address: %d, expected success", rc);
+	close(svc);
+}
+
+/*
+ * An address that says AF_VSOCK on a socket of another domain reaches no
+ * vsock endpoint.  The network claims apply to it: a claim for any domain,
+ * any address and every port covers it.
+ */
+ATF_TC(net_vsock_family_other_domain);
+ATF_TC_HEAD(net_vsock_family_other_domain, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "An AF_VSOCK address on a netlink socket is judged by netlink's domain");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(net_vsock_family_other_domain, tc)
+{
+	int rc, svc;
+
+	require_isolation_enforced();
+	rc = run_net_family(tc, "netlink", "bind", AF_VSOCK, "0", 0, -1);
+	ATF_REQUIRE_MSG(rc == 0, "netlink bind without a claim: %d", rc);
+
+	svc = fi_connect();
+	ATF_REQUIRE(fi_net_call(svc, FI_OP_CLAIM_NET, 0, 0, 0,
+	    FI_NET_BIND) == 0);
+	rc = run_net_family(tc, "netlink", "bind", AF_VSOCK, "0", 0, -1);
+	ATF_CHECK_MSG(rc == EACCES,
+	    "AF_VSOCK address on netlink under a claim for any domain: %d, "
+	    "expected EACCES", rc);
+	close(svc);
 }
 
 /*
@@ -5928,6 +6203,11 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, net_short_sockaddr_connect);
 	ATF_TP_ADD_TC(tp, net_short_sockaddr_sendto);
 	ATF_TP_ADD_TC(tp, net_short_sockaddr_netlink);
+	ATF_TP_ADD_TC(tp, net_unspec_bind_af_inet_claim);
+	ATF_TP_ADD_TC(tp, net_v4mapped_af_inet_claim);
+	ATF_TP_ADD_TC(tp, net_v4mapped_af_inet_token);
+	ATF_TP_ADD_TC(tp, net_implink_raw_af_inet_claim);
+	ATF_TP_ADD_TC(tp, net_vsock_family_other_domain);
 	ATF_TP_ADD_TC(tp, net_sctp_generic_sendmsg);
 	ATF_TP_ADD_TC(tp, net_sctp_connectx);
 	ATF_TP_ADD_TC(tp, net_sctp_bindx);

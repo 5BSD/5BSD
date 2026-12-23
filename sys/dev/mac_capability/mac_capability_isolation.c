@@ -405,9 +405,13 @@ fi_is_authorized_jail(const struct mac_capability_authorization *context,
 	return (0);
 }
 
+/*
+ * The domain and the alternative domain are those that fi_net_call() chose;
+ * a token for either, or for any domain, applies.
+ */
 static bool
-fi_auth_net_matches(const struct fi_auth *fa, int domain, int protocol,
-    struct sockaddr *sa, uint8_t direction)
+fi_auth_net_matches(const struct fi_auth *fa, int domain, int altdomain,
+    int protocol, struct sockaddr *sa, uint8_t direction)
 {
 	struct fi_net_claim ac;
 	uint16_t port = 0, port_min, port_max;
@@ -467,7 +471,8 @@ fi_auth_net_matches(const struct fi_auth *fa, int domain, int protocol,
 	port_max = ntohs(fa->fa_net.port_max);
 	if ((fa->fa_net.direction & direction) != direction)
 		return (false);
-	if (fa->fa_net.domain != 0 && fa->fa_net.domain != domain)
+	if (fa->fa_net.domain != 0 && fa->fa_net.domain != domain &&
+	    fa->fa_net.domain != altdomain)
 		return (false);
 	if (fa->fa_net.protocol != 0 && protocol != 0 &&
 	    fa->fa_net.protocol != protocol)
@@ -489,7 +494,8 @@ fi_auth_net_matches(const struct fi_auth *fa, int domain, int protocol,
 static int
 fi_is_authorized_net(const struct mac_capability_authorization *context,
     uint64_t accessor, uint64_t owner, uint64_t claim_id,
-    int domain, int protocol, struct sockaddr *sa, uint8_t direction)
+    int domain, int altdomain, int protocol, struct sockaddr *sa,
+    uint8_t direction)
 {
 	struct fi_auth *fa;
 
@@ -499,7 +505,8 @@ fi_is_authorized_net(const struct mac_capability_authorization *context,
 		    mac_capability_instance_authorization_allows(fa->fa_inst,
 		    context, accessor) &&
 		    fa->fa_claim_id == claim_id &&
-		    fi_auth_net_matches(fa, domain, protocol, sa, direction))
+		    fi_auth_net_matches(fa, domain, altdomain, protocol, sa,
+		    direction))
 			return (1);
 	}
 	return (0);
@@ -1374,29 +1381,128 @@ fi_net_addr_short(const struct sockaddr *sa)
 }
 
 /*
- * Whether the protocol of the socket refuses every address for which
- * fi_net_addr_short() is true.  The protocols of the inet domains do, except
- * SeND: its sockaddr_send says AF_INET6 and is shorter than sockaddr_in6.
- * Protocols of other domains need not look at the family at all; netlink and
- * netgraph do not, and take such an address as one of their own.
+ * Whether the protocol of a PF_INET or PF_INET6 socket refuses every address
+ * for which fi_net_addr_short() is true.  All do except SeND: its
+ * sockaddr_send says AF_INET6 and is shorter than sockaddr_in6.
  */
 static bool
 fi_net_refuses_short(const struct socket *so)
 {
 
-	switch (so->so_proto->pr_domain->dom_family) {
-	case PF_INET:
-	case PF_INET6:
-		return (so->so_proto->pr_protocol != IPPROTO_SEND);
+	return (so->so_proto->pr_protocol != IPPROTO_SEND);
+}
+
+/*
+ * Whether bind(2) on this PF_INET socket takes the AF_UNSPEC address as
+ * AF_INET.  tcp_usr_bind() and udp_bind() do, for old programs, when the
+ * address reaches sin_zero and names INADDR_ANY.  connect(2) has no such
+ * rule.
+ */
+static bool
+fi_net_unspec_bind(const struct socket *so, const struct sockaddr *sa)
+{
+
+	switch (so->so_proto->pr_protocol) {
+	case IPPROTO_TCP:
+		if (so->so_type != SOCK_STREAM)
+			return (false);
+		break;
+	case IPPROTO_UDP:
+	case IPPROTO_UDPLITE:
+		if (so->so_type != SOCK_DGRAM)
+			return (false);
+		break;
 	default:
 		return (false);
+	}
+	return (sa->sa_len >= offsetof(struct sockaddr_in, sin_zero) &&
+	    ((const struct sockaddr_in *)sa)->sin_addr.s_addr == INADDR_ANY);
+}
+
+/*
+ * Choose the domain a call is judged by, and the address to compare.  The
+ * socket's protocol decides which endpoint an address names, not the family
+ * that the caller wrote in it.
+ *
+ * - On a PF_INET or PF_INET6 socket an AF_INET or AF_INET6 address is judged
+ *   by its own family: a PF_INET6 SCTP socket takes AF_INET addresses.  A
+ *   v4-mapped AF_INET6 address names an IPv4 endpoint, so AF_INET is the
+ *   alternative domain and claims of either domain apply.  An address that
+ *   the protocol takes as AF_INET under another family is copied to *sinbuf
+ *   and judged as AF_INET: AF_UNSPEC in a TCP or UDP bind, and AF_IMPLINK in
+ *   rip_connect().  The connect hook also sees the address of sendto(2), which
+ *   rip_send() refuses for AF_IMPLINK; such a send under a claim that covers
+ *   its address answers EACCES before the protocol's EAFNOSUPPORT.  Any other
+ *   address is matched as a call without an address in the socket's domain.
+ * - On a PF_BLUETOOTH socket an AF_BLUETOOTH address is compared; any other
+ *   is matched as a call without an address.
+ * - A socket of another domain reaches no inet or Bluetooth endpoint, whatever
+ *   family its address says: the call is matched without an address in the
+ *   socket's domain.
+ *
+ * A call without an address is covered only by a claim for any address and
+ * for a port range that includes 0.
+ *
+ * The MAC hook sees the caller-controlled sockaddr before the protocol does,
+ * and may read only sa_len bytes of it.  A short inet address that the
+ * protocol refuses reaches no endpoint that a claim covers: return false, and
+ * the caller gets the protocol's error.  fi_net_addr_match() and
+ * fi_auth_net_matches() rely on this check.
+ */
+static bool
+fi_net_call(const struct socket *so, uint8_t direction, struct sockaddr **sap,
+    struct sockaddr_in *sinbuf, int *domainp, int *altdomainp)
+{
+	struct sockaddr *sa;
+	int sockdomain;
+
+	sa = *sap;
+	sockdomain = so->so_proto->pr_domain->dom_family;
+	*domainp = sockdomain;
+	*altdomainp = 0;
+	switch (sockdomain) {
+	case PF_INET:
+		if ((sa->sa_family == AF_UNSPEC && direction == FI_NET_BIND &&
+		    fi_net_unspec_bind(so, sa)) ||
+		    (sa->sa_family == AF_IMPLINK && direction == FI_NET_CONNECT &&
+		    so->so_type == SOCK_RAW)) {
+			memset(sinbuf, 0, sizeof(*sinbuf));
+			memcpy(sinbuf, sa, MIN(sa->sa_len, sizeof(*sinbuf)));
+			sinbuf->sin_family = AF_INET;
+			sa = (struct sockaddr *)sinbuf;
+		}
+		/* FALLTHROUGH */
+	case PF_INET6:
+		if (sa->sa_family != AF_INET && sa->sa_family != AF_INET6) {
+			*sap = NULL;
+			return (true);
+		}
+		*domainp = sa->sa_family;
+		if (fi_net_addr_short(sa)) {
+			if (fi_net_refuses_short(so))
+				return (false);
+			*sap = NULL;
+			return (true);
+		}
+		if (sa->sa_family == AF_INET6 && IN6_IS_ADDR_V4MAPPED(
+		    &((struct sockaddr_in6 *)sa)->sin6_addr))
+			*altdomainp = AF_INET;
+		*sap = sa;
+		return (true);
+	case PF_BLUETOOTH:
+		if (sa->sa_family != AF_BLUETOOTH)
+			*sap = NULL;
+		return (true);
+	default:
+		*sap = NULL;
+		return (true);
 	}
 }
 
 /*
  * Check whether the socket's protocol, the address and the direction match
  * a network claim.  Fields set to 0 in the claim are wildcards.  The domain
- * is the family that the address names.
+ * is the one fi_net_call() chooses.
  */
 static int
 fi_net_check(struct ucred *cred, struct socket *so, struct sockaddr *sa,
@@ -1404,32 +1510,17 @@ fi_net_check(struct ucred *cred, struct socket *so, struct sockaddr *sa,
 {
 	struct mac_capability_authorization context;
 	struct fi_net_claim *nc;
+	struct sockaddr_in sinbuf;
 	uint64_t caller_imageid;
 	uint16_t port = 0;
-	int domain, protocol;
+	int altdomain, domain, protocol;
 
 	if (atomic_load_acq_int(&fi_net_claim_count) == 0)
 		return (0);
 
-	domain = sa->sa_family;
 	protocol = so->so_proto->pr_protocol;
-
-	/*
-	 * The MAC hook sees the caller-controlled sockaddr before the
-	 * protocol does, and may read only sa_len bytes of it.  Leave the
-	 * answer to a protocol that refuses a short inet address: it reaches
-	 * no endpoint that a claim covers.  Any other protocol may accept it
-	 * and give the bytes a meaning of its own, so it has no inet address
-	 * or port to compare; match it as a call without an address, which
-	 * only a claim for any address, and for a port range that includes 0,
-	 * covers.  fi_net_addr_match() and fi_auth_net_matches() rely on this
-	 * check.
-	 */
-	if (fi_net_addr_short(sa)) {
-		if (fi_net_refuses_short(so))
-			return (0);
-		sa = NULL;
-	}
+	if (!fi_net_call(so, direction, &sa, &sinbuf, &domain, &altdomain))
+		return (0);
 
 	/* Extract port from sockaddr. */
 	if (sa != NULL) {
@@ -1493,11 +1584,14 @@ fi_net_check(struct ucred *cred, struct socket *so, struct sockaddr *sa,
 		rw_rlock(&fi_auth_lock);
 
 	/*
-	 * Probe all 4 wildcard combinations of (port, domain):
-	 *   (port, domain)  — exact match
-	 *   (0, domain)     — "any port on this domain"
-	 *   (port, 0)       — "this port on any domain"
-	 *   (0, 0)          — "anything"
+	 * Probe the wildcard combinations of (port, domain), with the
+	 * alternative domain when fi_net_call() gave one:
+	 *   (port, domain)     — exact match
+	 *   (0, domain)        — "any port on this domain"
+	 *   (port, altdomain)  — exact match in the alternative domain
+	 *   (0, altdomain)     — "any port on the alternative domain"
+	 *   (port, 0)          — "this port on any domain"
+	 *   (0, 0)             — "anything"
 	 *
 	 * Matching logic:
 	 *   1. If ANY matching claim has our image id → allow immediately.
@@ -1506,7 +1600,7 @@ fi_net_check(struct ucred *cred, struct socket *so, struct sockaddr *sa,
 	 *   4. If no claims match at all → allow (unclaimed resource).
 	 */
 	{
-		u_long buckets[4];
+		u_long buckets[6];
 		uint64_t denied_imageid, denied_id;
 		int i, j;
 		bool denied, dup;
@@ -1517,8 +1611,10 @@ fi_net_check(struct ucred *cred, struct socket *so, struct sockaddr *sa,
 
 		buckets[0] = fi_net_hash_fn(port, domain);
 		buckets[1] = fi_net_hash_fn(0, domain);
-		buckets[2] = fi_net_hash_fn(port, 0);
-		buckets[3] = fi_net_hash_fn(0, 0);
+		buckets[2] = fi_net_hash_fn(port, altdomain);
+		buckets[3] = fi_net_hash_fn(0, altdomain);
+		buckets[4] = fi_net_hash_fn(port, 0);
+		buckets[5] = fi_net_hash_fn(0, 0);
 
 		for (i = 0; i < nitems(buckets); i++) {
 			dup = false;
@@ -1536,7 +1632,8 @@ fi_net_check(struct ucred *cred, struct socket *so, struct sockaddr *sa,
 				if (!(nc->fn_direction & direction))
 					continue;
 				if (nc->fn_domain != 0 &&
-				    nc->fn_domain != domain)
+				    nc->fn_domain != domain &&
+				    nc->fn_domain != altdomain)
 					continue;
 				if (nc->fn_protocol != 0 &&
 				    nc->fn_protocol != protocol)
@@ -1560,7 +1657,7 @@ fi_net_check(struct ucred *cred, struct socket *so, struct sockaddr *sa,
 				}
 				if (caller_imageid != 0 && fi_is_authorized_net(&context,
 				    caller_imageid, nc->fn_imageid, nc->fn_id, domain,
-				    protocol, sa, direction)) {
+				    altdomain, protocol, sa, direction)) {
 					SDT_PROBE6(mac_capability_isolation, , ,
 					    allow__net, nc->fn_imageid, caller_imageid,
 					    nc->fn_id, domain,
@@ -1714,6 +1811,13 @@ fi_check_socket_create(struct ucred *cred, int domain, int type __unused,
 	return (0);
 }
 
+/*
+ * A call is judged by the domain of the socket, not by the family that the
+ * caller wrote in the address: a socket of another domain whose address says
+ * AF_VSOCK reaches no vsock endpoint, and the network claims apply to it.
+ * fi_vsock_check() leaves an address of another family on a vsock socket to
+ * the protocol, which refuses it.
+ */
 static int
 fi_check_socket_bind(struct ucred *cred, struct socket *so,
     struct label *solabel __unused, struct sockaddr *sa)
@@ -1721,7 +1825,7 @@ fi_check_socket_bind(struct ucred *cred, struct socket *so,
 
 	if (sa == NULL)
 		return (0);
-	if (sa->sa_family == AF_VSOCK)
+	if (so->so_proto->pr_domain->dom_family == PF_VSOCK)
 		return (fi_vsock_check(cred, sa, FI_NET_BIND));
 	return (fi_net_check(cred, so, sa, FI_NET_BIND));
 }
@@ -1733,7 +1837,7 @@ fi_check_socket_connect(struct ucred *cred, struct socket *so,
 
 	if (sa == NULL)
 		return (0);
-	if (sa->sa_family == AF_VSOCK)
+	if (so->so_proto->pr_domain->dom_family == PF_VSOCK)
 		return (fi_vsock_check(cred, sa, FI_NET_CONNECT));
 	return (fi_net_check(cred, so, sa, FI_NET_CONNECT));
 }

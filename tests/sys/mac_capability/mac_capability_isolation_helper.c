@@ -696,6 +696,87 @@ main(int argc, char **argv)
 		return (error < 0 ? errno : 0);
 	}
 
+	/*
+	 * net-family <socket> <bind|connect> <family> <addr> <port> [token_fd]
+	 *
+	 * Make a socket of kind <socket> (tcp4, udp4, raw4, tcp6 or netlink),
+	 * then bind or connect it to an address whose sa_family is <family>,
+	 * whatever the socket's domain.  For tcp4, udp4 and raw4 the address
+	 * is a sockaddr_in holding the IPv4 <addr> and <port>; for tcp6 it is
+	 * a sockaddr_in6 holding the IPv6 <addr> and <port>, on a socket with
+	 * IPV6_V6ONLY off; for netlink it is a sockaddr_nl with port id 0 and
+	 * no groups, and <addr> and <port> are ignored.  With <token_fd>,
+	 * authorize on the token first.
+	 * Returns the errno of the call, 0 if it succeeded, 10 if the token
+	 * was refused, or 255 if the call could not be made.
+	 */
+	if ((argc == 7 || argc == 8) && strcmp(argv[1], "net-family") == 0) {
+		struct sockaddr_storage ss;
+		socklen_t len;
+		long family;
+		int error, off, s, token_fd;
+
+		family = strtol(argv[4], &end, 10);
+		if (*end != '\0' || family < 0 || family > UINT8_MAX)
+			return (255);
+		port = strtoul(argv[6], &end, 10);
+		if (*end != '\0' || port > UINT16_MAX)
+			return (255);
+		if (argc == 8) {
+			token_fd = (int)strtol(argv[7], &end, 10);
+			if (*end != '\0')
+				return (255);
+			if (fi_authorize(token_fd) != 0)
+				return (10);
+			close(token_fd);
+		}
+
+		memset(&ss, 0, sizeof(ss));
+		if (strcmp(argv[2], "tcp4") == 0 ||
+		    strcmp(argv[2], "udp4") == 0 ||
+		    strcmp(argv[2], "raw4") == 0) {
+			struct sockaddr_in *sin = (struct sockaddr_in *)&ss;
+
+			if (inet_pton(AF_INET, argv[5], &sin->sin_addr) != 1)
+				return (255);
+			sin->sin_port = htons((uint16_t)port);
+			len = sizeof(*sin);
+			if (strcmp(argv[2], "tcp4") == 0)
+				s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+			else if (strcmp(argv[2], "udp4") == 0)
+				s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+			else
+				s = socket(AF_INET, SOCK_RAW, 253);
+		} else if (strcmp(argv[2], "tcp6") == 0) {
+			struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)&ss;
+
+			if (inet_pton(AF_INET6, argv[5], &sin6->sin6_addr) != 1)
+				return (255);
+			sin6->sin6_port = htons((uint16_t)port);
+			len = sizeof(*sin6);
+			s = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+			off = 0;
+			if (s >= 0 && setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY,
+			    &off, sizeof(off)) != 0)
+				return (255);
+		} else if (strcmp(argv[2], "netlink") == 0) {
+			len = sizeof(struct sockaddr_nl);
+			s = socket(PF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+		} else
+			return (255);
+		if (s < 0)
+			return (255);
+		ss.ss_len = len;
+		ss.ss_family = (sa_family_t)family;
+		if (strcmp(argv[3], "bind") == 0)
+			error = bind(s, (struct sockaddr *)&ss, len);
+		else if (strcmp(argv[3], "connect") == 0)
+			error = connect(s, (struct sockaddr *)&ss, len);
+		else
+			return (255);
+		return (error < 0 ? errno : 0);
+	}
+
 	if ((argc == 5 || argc == 7) && strcmp(argv[1], "net-sctp") == 0)
 		return (sctp_route(argc - 2, argv + 2));
 
