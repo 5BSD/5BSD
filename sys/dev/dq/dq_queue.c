@@ -1504,7 +1504,13 @@ dq_event_alloc_flags(struct dq_object *o, uint32_t op, const void *body,
 		return (NULL);
 	refcount_init(&ev->ev_refs, 1);
 	ev->ev_state = DQ_EV_PENDING;
-	cv_init(&ev->ev_cv, "dqwait");
+	/*
+	 * The wait message says what the requester waits for: a LOCK's
+	 * answer ("dqlock", as lf_advlock sleeps on "lockf") or any other
+	 * answer ("dqwait"), page-ins included, so that a sleeper found
+	 * asleep on a served lock is told from one in a page-in.
+	 */
+	cv_init(&ev->ev_cv, op == DQ_OP_LOCK ? "dqlock" : "dqwait");
 	ev->ev_size = sizeof(struct dq_event) + bodylen;
 	ev->ev_hdr.de_version = DQ_API_VERSION;
 	ev->ev_hdr.de_size = ev->ev_size;

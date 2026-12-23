@@ -663,6 +663,7 @@ void	dqt_sleepwatch_drain(struct dqt_sleepwatch *w);
 void	dqt_sleepwatch_stop(struct dqt_sleepwatch *w);
 /* The kernel's wait channel messages a test waits for (dq_queue.c). */
 #define	DQT_WMESG_REPLY		"dqwait"	/* waiting for a reply */
+#define	DQT_WMESG_LOCK		"dqlock"	/* waiting for a LOCK's reply */
 #define	DQT_WMESG_INFLIGHT	"dqinfl"	/* the in-flight bound */
 /* Poll the queue's statistics until pred(st, arg) holds or ms elapse. */
 typedef bool (*dqt_stats_pred)(const struct dq_stats *st, uintptr_t arg);
