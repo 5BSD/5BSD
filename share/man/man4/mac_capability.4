@@ -506,6 +506,20 @@ allocated; a service leaves it when its last instance is freed.
 .It Va kern.mac_capability.service_details
 Newline-separated list of registered services with flags, queue depth,
 TX limit, instance limit, active instance count, and destroying state.
+.It Va kern.mac_capability.reap_queued
+Messages handed to the reaper (see
+.Sx DTRACE PROBES ,
+reap-defer) and not yet taken by one of its passes.
+.It Va kern.mac_capability.reap_freeing
+Messages a reaper pass has taken and not yet freed; a message whose last
+close blocks stays counted here until the close returns.
+.It Va kern.mac_capability.reap_fds
+Descriptor references that the messages of the two counts above hold.
+.It Va kern.mac_capability.reap_done
+Messages the reaper has freed since boot.
+.Pp
+Each of the four is read on its own; a reading of several is not a
+consistent snapshot.
 .El
 .Sh TEST KERNELS
 Only PID 1 creates the authority issuer, the boot trust anchor that
@@ -685,6 +699,10 @@ provider defines the following probes.
 connect, connect-done, send, send-done, recv, recv-done, dispatch,
 dispatch-done, reply, reply-done, notify, notify-done, call, call-done,
 forward, forward-done, revoke, revoke-done, close.
+The call probe's fourth argument is 1 when the instance is bound to a launch
+grant
+.Pq Dv CAP_AUTH_BIND ,
+0 otherwise.
 .Ss FD lifecycle
 fd-install, fd-close, fd-receive, fd-mint.
 .Ss Control
@@ -704,9 +722,10 @@ the messages still queued for its service; arguments: service name,
 badge, number of messages), reap-defer (a revoke, a dispatch task or a
 close hands messages that hold the last reference to a carried descriptor
 to the reaper thread, which frees them holding no lock and no instance
-reference, since that close may sleep or wait for its caller; argument:
-number of messages), reap-done (the reaper finished a pass; argument:
-number of messages freed).
+reference, since that close may sleep or wait for its caller; it fires
+after the messages are handed over; argument:
+number of messages), reap-done (the reaper finished a pass; arguments:
+number of messages freed, and the pass's duration in sbintime units).
 The reaper runs again after a pass when more were handed to it meanwhile.
 .Ss Authority issuers
 issuer-decision: every

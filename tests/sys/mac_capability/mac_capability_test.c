@@ -4169,13 +4169,16 @@ ATF_TC_HEAD(keystore_reaper_closes_last_reference, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
 	    "a socket whose last reference a kernel-service message held is "
-	    "closed by the reaper: its peer reads EOF");
+	    "closed by the reaper: its peer reads EOF, and reap_done counts "
+	    "the message");
 	atf_tc_set_md_var(tc, "require.kmods", "mac_capability");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(keystore_reaper_closes_last_reference, tc)
 {
 	unsigned entered = 0;
+	u_long done0, done1;
+	size_t dlen;
 	size_t len = sizeof(entered);
 	ssize_t n;
 	pid_t sender;
@@ -4218,11 +4221,21 @@ ATF_TC_BODY(keystore_reaper_closes_last_reference, tc)
 	 * frees the message once the handler returns must leave that
 	 * reference to the reaper.
 	 */
+	dlen = sizeof(done0);
+	ATF_REQUIRE_MSG(sysctlbyname("kern.mac_capability.reap_done", &done0,
+	    &dlen, NULL, 0) == 0, "reap_done: %s", strerror(errno));
 	keystore_hold_release(1);
 	ATF_REQUIRE_EQ(sender, waitpid(sender, &status, 0));
 	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
 	    "the sender: status %#x", status);
 	reaper_settle();
+	dlen = sizeof(done1);
+	ATF_REQUIRE_MSG(sysctlbyname("kern.mac_capability.reap_done", &done1,
+	    &dlen, NULL, 0) == 0, "reap_done: %s", strerror(errno));
+	/* At least: other processes' messages may be reaped meanwhile. */
+	ATF_CHECK_MSG(done1 >= done0 + 1,
+	    "reap_done went from %lu to %lu over a reaped message", done0,
+	    done1);
 	n = read(sv[1], &byte, 1);
 	ATF_CHECK_MSG(n == 0, "the reaper did not close the carried socket: "
 	    "its peer %s", n == 1 ? "read a byte" :

@@ -27,6 +27,7 @@
 #include <sys/sleepqueue.h>
 #include <sys/smp.h>
 #include <sys/sx.h>
+#include <sys/sysctl.h>
 #include <sys/taskqueue.h>
 #include <vm/uma.h>
 
@@ -152,6 +153,54 @@ static struct task mac_capability_reap_task;
 static struct taskqueue *mac_capability_reap_tq;
 
 /*
+ * Reaper gauges, for measuring the reaper (descriptor-perf-slices.md M-8;
+ * the reap-defer and reap-done probes count batches, not a backlog):
+ * messages published to the hand-over list and not yet taken by a pass
+ * (queued), messages a pass took and has not yet freed (freeing), the
+ * descriptor references the messages of both hold (fds), and the messages
+ * the reaper has freed since boot (done).  A message is counted in queued
+ * and fds before the push that publishes it, moved from queued to freeing
+ * after the pass takes the list and before it frees anything, and leaves
+ * freeing and fds after its free returns: neither gauge goes below zero,
+ * and a message whose free runs a close that blocks stays in freeing.
+ * A free that publishes more messages counts them in queued meanwhile.
+ * Each gauge is one atomic word; a reading of several is not a snapshot.
+ */
+static u_long mac_capability_reap_queued;	/* (atomic) */
+static u_long mac_capability_reap_freeing;	/* (atomic) */
+static u_long mac_capability_reap_fds;		/* (atomic) */
+static u_long mac_capability_reap_done;		/* (atomic) */
+
+SYSCTL_DECL(_kern_mac_capability);
+SYSCTL_ULONG(_kern_mac_capability, OID_AUTO, reap_queued, CTLFLAG_RD,
+    &mac_capability_reap_queued, 0,
+    "Messages handed to the reaper and not yet taken by a pass");
+SYSCTL_ULONG(_kern_mac_capability, OID_AUTO, reap_freeing, CTLFLAG_RD,
+    &mac_capability_reap_freeing, 0,
+    "Messages a reaper pass took and has not yet freed");
+SYSCTL_ULONG(_kern_mac_capability, OID_AUTO, reap_fds, CTLFLAG_RD,
+    &mac_capability_reap_fds, 0,
+    "Descriptor references held by messages queued for or being freed by "
+    "the reaper");
+SYSCTL_ULONG(_kern_mac_capability, OID_AUTO, reap_done, CTLFLAG_RD,
+    &mac_capability_reap_done, 0,
+    "Messages the reaper has freed since boot");
+
+/* The descriptor references a message handed to the reaper still holds. */
+static u_long
+mac_capability_msg_held_fds(const struct mac_capability_msg *msg)
+{
+	u_long n;
+	int i;
+
+	n = 0;
+	for (i = 0; i < msg->cm_nfds; i++)
+		if (msg->cm_fdset->fds[i] != NULL)
+			n++;
+	return (n);
+}
+
+/*
  * The hand-over list is a LIFO linked through cm_link: producers push with
  * a release compare-and-set, the reaper takes the whole list with a swap
  * and an acquire fence.  The order of the frees does not matter.  A push
@@ -161,18 +210,29 @@ static void
 mac_capability_reap(void *arg __unused, int pending __unused)
 {
 	struct mac_capability_msg *msg, *next;
+	sbintime_t start __sdt_used;
+	u_long fds;
 	int n;
 
+	start = getsbinuptime();
 	/* Set before the list is taken, so a waiter sees one or the other. */
 	atomic_store_rel_int(&mac_capability_reap_running, 1);
 	msg = (struct mac_capability_msg *)atomic_swap_ptr(
 	    (volatile uintptr_t *)&mac_capability_reap_head, (uintptr_t)NULL);
 	atomic_thread_fence_acq();
+	for (n = 0, next = msg; next != NULL; next = STAILQ_NEXT(next, cm_link))
+		n++;
+	atomic_subtract_long(&mac_capability_reap_queued, n);
+	atomic_add_long(&mac_capability_reap_freeing, n);
 	for (n = 0; msg != NULL; msg = next, n++) {
 		next = STAILQ_NEXT(msg, cm_link);
+		fds = mac_capability_msg_held_fds(msg);
 		mac_capability_msg_free(msg);
+		atomic_subtract_long(&mac_capability_reap_fds, fds);
+		atomic_subtract_long(&mac_capability_reap_freeing, 1);
+		atomic_add_long(&mac_capability_reap_done, 1);
 	}
-	SDT_PROBE1(mac_capability, , , reap__done, n);
+	SDT_PROBE2(mac_capability, , , reap__done, n, getsbinuptime() - start);
 	atomic_store_rel_int(&mac_capability_reap_running, 0);
 }
 
@@ -239,10 +299,12 @@ mac_capability_free_msgq_deferred(struct mac_capability_msgq *q)
 	struct mac_capability_msg *first, *last, *msg, *head;
 	struct file *fp;
 	bool keep;
+	u_long held;
 	int i, n;
 
 	first = last = NULL;
 	n = 0;
+	held = 0;
 	while ((msg = STAILQ_FIRST(q)) != NULL) {
 		STAILQ_REMOVE_HEAD(q, cm_link);
 		keep = false;
@@ -252,8 +314,10 @@ mac_capability_free_msgq_deferred(struct mac_capability_msgq *q)
 				continue;
 			if (refcount_release_if_not_last(&fp->f_count))
 				msg->cm_fdset->fds[i] = NULL;
-			else
+			else {
 				keep = true;
+				held++;
+			}
 		}
 		if (!keep) {
 			mac_capability_msg_free(msg);
@@ -267,13 +331,16 @@ mac_capability_free_msgq_deferred(struct mac_capability_msgq *q)
 	}
 	if (n == 0)
 		return;
-	SDT_PROBE1(mac_capability, , , reap__defer, n);
+	/* Counted before the push: the reaper may free them at once. */
+	atomic_add_long(&mac_capability_reap_queued, n);
+	atomic_add_long(&mac_capability_reap_fds, held);
 	head = atomic_load_ptr(&mac_capability_reap_head);
 	do {
 		STAILQ_NEXT(last, cm_link) = head;
 	} while (!atomic_fcmpset_rel_ptr(
 	    (volatile uintptr_t *)&mac_capability_reap_head,
 	    (uintptr_t *)&head, (uintptr_t)first));
+	SDT_PROBE1(mac_capability, , , reap__defer, n);
 	taskqueue_enqueue(mac_capability_reap_tq, &mac_capability_reap_task);
 }
 

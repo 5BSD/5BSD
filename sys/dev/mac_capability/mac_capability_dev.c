@@ -1238,8 +1238,10 @@ mac_capability_instance_ioctl(struct file *fp, u_long cmd, void *data,
 		ca->trailer.imageid = td->td_ucred->cr_imageid;
 		ca->trailer.abi = SV_PROC_ABI(td->td_proc);
 
-		SDT_PROBE3(mac_capability, , , call,
-		    svc->csvc_name, s->ci_badge, ca->req_len);
+		/* bound: the instance's binding names an authority (M-2). */
+		SDT_PROBE4(mac_capability, , , call,
+		    svc->csvc_name, s->ci_badge, ca->req_len,
+		    (int)(bound.authority != NULL));
 		error = svc->csvc_ops->co_call(s, req_buf, ca->req_len,
 		    files, call_fcaps, ca->req_nfds,
 		    reply_buf, &rlen,
