@@ -523,6 +523,7 @@ that event. These probes describe operations, not a complete handle graph.
 | `op-lock-wait` | guid, command, shared | an ioctl is about to acquire the namespace lock; shared is nonzero for a shared acquisition |
 | `op-entry` | guid, command, rights | that ioctl acquired the namespace lock |
 | `op-return` | guid, command, error | that ioctl is returning, before its final unlock |
+| `op-unlocked` | guid, command, error | that ioctl released the namespace lock, before a deferred anchor drop or mount wait |
 | `denied` | guid, command, rights required, rights held | a handle-rights check fails |
 | `invalidate` | guid, reason | a handle is invalidated: 1 GUID mismatch or 2 destroyed |
 | `anon-mount` | guid, anchor, joined | a handle mounted or joined an anonymous mount |
@@ -533,6 +534,8 @@ Pair `op-lock-wait`, `op-entry` and `op-return` on the same thread and
 command to separate initial lock acquisition from the operation. Some
 operations release and reacquire the lock internally, so the latter interval
 is not a continuous lock-hold measurement. Enabled probes add tracing cost.
+`op-return` to `op-unlocked` is the release itself. `FIONBIO` and `FIOASYNC`
+take no namespace lock and fire none of the operation probes.
 Send and receive have no dedicated probes; their ioctls use these operation
 probes. Capsicum can refuse an ioctl before it enters TrustedZFS, so an
 `op-entry` is not emitted for every attempted system call.
@@ -645,8 +648,9 @@ busy-drain sleep.  Highlights beyond the plan above:
   so no kernel rebuild is required.  `ZFD_MOUNT` instantiates the mount
   (no covered vnode, on mountlist, invisible to namei), opens the root
   vnode as a dirfd via the fhopen tail, and anchors the mount on the
-  handle; `ZFD_UNMOUNT`/handle-close forcibly unmount (`dounmount`
-  consumes the kern_unmount-style reference the handle holds).
+  handle; `ZFD_UNMOUNT` and handle close drop the handle's anchor, and the
+  last anchor's drop forcibly unmounts (`dounmount` consumes the
+  kern_unmount-style reference that anchor holds).
 - **Phase 4 pool handles** share the DTYPE with an internal ZHF_POOL
   flag: `ZPD_STAT` (spa/metaslab/scan direct reads), `ZPD_GET_PROPS`/
   `ZPD_SET_PROP` and `ZPD_SCRUB` via the FKIOCTL bridge, and
@@ -689,7 +693,7 @@ Phase 1 status:
   suites (12 test cases), all compiling; hooked into `tests/sys/Makefile`
   and `BSD.tests.dist`.
 - DTrace: `trustedzfs` SDT provider (mint/derive/handle-openat/op-entry/
-  op-return/denied/invalidate/anon-mount/anon-release) + `share/dtrace/trustedzfs-handles` and
+  op-return/op-unlocked/denied/invalidate/anon-mount/anon-release) + `share/dtrace/trustedzfs-handles` and
   `trustedzfs-denials`.
 
 Remaining deliberate constraints:

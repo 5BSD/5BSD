@@ -4,10 +4,12 @@
  * Copyright (c) 2026 Kory Heard
  *
  * TrustedZFS Phase 3 tests: anonymous mounts.  The dirfd is the only way
- * in; the handle anchors the mount.
+ * in; the handle and every root dirfd anchor the mount, and the last of them
+ * to go unmounts it.
  */
 
-#include <sys/types.h>
+#include <sys/param.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 
 #include <dirent.h>
@@ -25,10 +27,45 @@ zht_setup(const atf_tc_t *tc, char *ds, size_t dslen)
 	ATF_REQUIRE_EQ(0, zht_systemf("zfs create %s", ds));
 }
 
-static int
-anon_mount_count(void)
+static fsid_t
+mount_fsid(int fd)
 {
-	return (zht_systemf("mount | grep -q '\\[anon\\]'"));
+	struct statfs sfs;
+
+	ATF_REQUIRE_MSG(fstatfs(fd, &sfs) == 0, "fstatfs: %s",
+	    strerror(errno));
+	return (sfs.f_fsid);
+}
+
+/* Is this very mount on the mount list?  Its name there is "[anon]". */
+static bool
+anon_mounted(const fsid_t *fsid)
+{
+	struct statfs *sfs;
+	int i, n;
+
+	n = getmntinfo(&sfs, MNT_NOWAIT);
+	ATF_REQUIRE_MSG(n > 0, "getmntinfo: %s", strerror(errno));
+	for (i = 0; i < n; i++) {
+		if (memcmp(&sfs[i].f_fsid, fsid, sizeof(*fsid)) != 0)
+			continue;
+		ATF_REQUIRE_STREQ("[anon]", sfs[i].f_mntonname);
+		return (true);
+	}
+	return (false);
+}
+
+/* Create a file under a directory of the mount. */
+static bool
+can_create(int dirfd, const char *name)
+{
+	int fd;
+
+	fd = openat(dirfd, name, O_CREAT | O_EXCL | O_RDWR, 0644);
+	if (fd < 0)
+		return (false);
+	close(fd);
+	return (true);
 }
 
 ATF_TC_WITH_CLEANUP(mount_dirfd_io);
@@ -41,6 +78,7 @@ ATF_TC_HEAD(mount_dirfd_io, tc)
 ATF_TC_BODY(mount_dirfd_io, tc)
 {
 	char ds[256], buf[64];
+	fsid_t fsid;
 	int zfd, dirfd, fd;
 
 	zht_setup(tc, ds, sizeof(ds));
@@ -51,7 +89,8 @@ ATF_TC_BODY(mount_dirfd_io, tc)
 	ATF_REQUIRE_MSG(dirfd >= 0, "mount: %s", strerror(errno));
 
 	/* Visible on the mount list as [anon]... */
-	ATF_REQUIRE_EQ(0, anon_mount_count());
+	fsid = mount_fsid(dirfd);
+	ATF_REQUIRE(anon_mounted(&fsid));
 
 	/* ...and fully usable through the dirfd. */
 	fd = openat(dirfd, "hello.txt", O_CREAT | O_RDWR, 0644);
@@ -77,28 +116,45 @@ ATF_TC_WITH_CLEANUP(unmount_revokes);
 ATF_TC_HEAD(unmount_revokes, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "ZFD_UNMOUNT forcibly revokes the dirfd");
+	    "ZFD_UNMOUNT drops the handle's anchor; the root dirfd's close "
+	    "then unmounts and revokes what was opened below it");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(unmount_revokes, tc)
 {
 	char ds[256];
-	int zfd, dirfd;
+	fsid_t fsid;
+	int zfd, dirfd, subfd;
 
 	zht_setup(tc, ds, sizeof(ds));
 	zfd = tzfs_open(ds, ZH_MOUNT, 0);
 	ATF_REQUIRE(zfd >= 0);
 	dirfd = tzfs_mount(zfd, false);
-	ATF_REQUIRE(dirfd >= 0);
+	ATF_REQUIRE_MSG(dirfd >= 0, "mount: %s", strerror(errno));
+	fsid = mount_fsid(dirfd);
+	ATF_REQUIRE_EQ(0, mkdirat(dirfd, "sub", 0755));
+	/* Opened below the root: not an anchor. */
+	subfd = openat(dirfd, "sub", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(subfd >= 0);
 
 	ATF_REQUIRE_EQ(0, tzfs_unmount(zfd));
-	ATF_REQUIRE_EQ(-1, openat(dirfd, "x", O_CREAT | O_RDWR, 0644));
-	ATF_REQUIRE(anon_mount_count() != 0);
+	ATF_REQUIRE_MSG(anon_mounted(&fsid),
+	    "ZFD_UNMOUNT unmounted while the root dirfd anchors");
+	ATF_REQUIRE_MSG(can_create(dirfd, "x"),
+	    "create through the root dirfd: %s", strerror(errno));
+	ATF_REQUIRE_MSG(can_create(subfd, "x"),
+	    "create through the subdirectory: %s", strerror(errno));
 
-	/* Second unmount reports nothing mounted. */
+	/* The handle has no anchor left to drop. */
 	ATF_REQUIRE_ERRNO(ENOENT, tzfs_unmount(zfd) == -1);
 
 	close(dirfd);
+	ATF_REQUIRE_MSG(!anon_mounted(&fsid),
+	    "the last anchor's close left the mount listed");
+	ATF_REQUIRE_MSG(!can_create(subfd, "y"),
+	    "a subdirectory descriptor outlived the unmount");
+
+	close(subfd);
 	close(zfd);
 }
 ATF_TC_CLEANUP(unmount_revokes, tc)
@@ -110,26 +166,34 @@ ATF_TC_WITH_CLEANUP(close_unmounts);
 ATF_TC_HEAD(close_unmounts, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "closing the anchoring handle unmounts");
+	    "closing the handle leaves the root dirfd's mount; closing that "
+	    "too unmounts");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(close_unmounts, tc)
 {
 	char ds[256];
+	fsid_t fsid;
 	int zfd, dirfd;
 
 	zht_setup(tc, ds, sizeof(ds));
 	zfd = tzfs_open(ds, ZH_MOUNT, 0);
 	ATF_REQUIRE(zfd >= 0);
 	dirfd = tzfs_mount(zfd, false);
-	ATF_REQUIRE(dirfd >= 0);
-	ATF_REQUIRE_EQ(0, anon_mount_count());
+	ATF_REQUIRE_MSG(dirfd >= 0, "mount: %s", strerror(errno));
+	fsid = mount_fsid(dirfd);
+	ATF_REQUIRE(anon_mounted(&fsid));
 
 	close(zfd);
-	/* Forced unmount runs from the close path. */
-	ATF_REQUIRE(anon_mount_count() != 0);
-	ATF_REQUIRE_EQ(-1, openat(dirfd, "y", O_CREAT | O_RDWR, 0644));
+	ATF_REQUIRE_MSG(anon_mounted(&fsid),
+	    "the handle's close unmounted while the root dirfd anchors");
+	ATF_REQUIRE_MSG(can_create(dirfd, "y"),
+	    "create through the root dirfd: %s", strerror(errno));
+
+	/* The forced unmount runs from the close path. */
 	close(dirfd);
+	ATF_REQUIRE_MSG(!anon_mounted(&fsid),
+	    "the last anchor's close left the mount listed");
 }
 ATF_TC_CLEANUP(close_unmounts, tc)
 {

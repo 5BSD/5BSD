@@ -265,6 +265,7 @@ static const char *const dqt_hook_knobs[] = {
 	DQT_HOOK_FOLLOW,
 	DQT_HOOK_DEST,
 	DQT_HOOK_JAIL_SOCKET,
+	DQT_HOOK_USABLE,
 };
 
 void

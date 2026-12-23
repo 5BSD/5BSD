@@ -2291,7 +2291,7 @@ ATF_TC_BODY(stats2_reserved_zero, tc)
 
 	ATF_REQUIRE_EQ(400, sizeof(struct dq_stats2));
 	ATF_REQUIRE_EQ(DQ_STATS2_RESERVED, nitems(st.ds2_reserved));
-	ATF_REQUIRE_EQ(6, DQ_STATS2_RESERVED);	/* 50 words, 44 used */
+	ATF_REQUIRE_EQ(5, DQ_STATS2_RESERVED);	/* 50 words, 45 used */
 	dqt_init(&c);
 	dqt_stats2(&c, &st);
 	ATF_CHECK_EQ(sizeof(st), st.ds2_size);

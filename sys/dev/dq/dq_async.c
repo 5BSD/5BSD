@@ -1329,8 +1329,8 @@ dq_object_destroy_task(void *arg, int pending __unused)
 	 */
 	DQO_LOCK(o);
 	flush = o->o_state == DQ_OBJ_LIVE && !o->o_closing &&
-	    (q->q_flags & DQ_Q_CLOSING) == 0 && o->o_writemappings == 0 &&
-	    sbinuptime() < deadline;
+	    (atomic_load_acq_int(&q->q_flags) & DQ_Q_CLOSING) == 0 &&
+	    o->o_writemappings == 0 && sbinuptime() < deadline;
 	DQO_UNLOCK(o);
 	DQ_FI_PAUSE(DQ_FI_DESTROY_PASS, 2);
 	again = skipped = false;

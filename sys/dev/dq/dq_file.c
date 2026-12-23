@@ -1325,20 +1325,26 @@ dq_deadlock_check(struct dq_object *o, struct thread *td)
 	return (dq_caller_holds_queue(o->o_queue, td) ? EDEADLK : 0);
 }
 
-/* EIO once revoked or once the controller is gone (I10, 15.8). */
+/*
+ * EIO once revoked or once the controller is gone (I10, 15.8).
+ *
+ * No lock: CLOSING is set once and o_state leaves LIVE once, each by a
+ * release store under its lock (dq_queue_die, dq_object_revoke_locked), and
+ * the loads are acquire loads, so a call ordered after the revoke or the
+ * die, as any hand-over between the two threads orders it, is refused here.
+ * A call that passed this test is no different from one that released o_mtx
+ * just before the store: the post tests both again under q_mtx and o_mtx
+ * (dq_event_post_wait_ev), and a revoke fails the events already posted.
+ */
 static int
 dq_object_usable(struct dq_object *o)
 {
-	int error;
 
-	error = 0;
-	if ((o->o_queue->q_flags & DQ_Q_CLOSING) != 0)
+	if ((atomic_load_acq_int(&o->o_queue->q_flags) & DQ_Q_CLOSING) != 0)
 		return (EIO);
-	DQO_LOCK(o);
-	if (o->o_state != DQ_OBJ_LIVE)
-		error = EIO;
-	DQO_UNLOCK(o);
-	return (error);
+	if (atomic_load_acq_int(&o->o_state) != DQ_OBJ_LIVE)
+		return (EIO);
+	return (0);
 }
 
 int
@@ -1584,6 +1590,8 @@ dq_read(struct file *fp, struct uio *uio, struct ucred *active_cred __unused,
 	error = dq_deadlock_check(o, td);
 	if (error != 0)
 		return (error);
+	/* A test kernel parks a read that passed its tests, before its post. */
+	DQ_FI_PAUSE(DQ_FI_USABLE, 1);
 
 	foffset_lock_uio(fp, uio, flags);
 	start = uio->uio_offset;
@@ -1855,7 +1863,7 @@ dq_ident_refresh(struct dq_object *o, struct thread *td, bool *postedp)
 	DQO_LOCK(o);
 	event = (o->o_policy.dp_events & DQ_EVENTS_GETATTR) != 0 &&
 	    o->o_state == DQ_OBJ_LIVE &&
-	    (o->o_queue->q_flags & DQ_Q_CLOSING) == 0;
+	    (atomic_load_acq_int(&o->o_queue->q_flags) & DQ_Q_CLOSING) == 0;
 	DQO_UNLOCK(o);
 	if (postedp != NULL)
 		*postedp = event;
