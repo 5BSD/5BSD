@@ -6,9 +6,11 @@
  * Tests for the mac_capability accounting service (resource ledger and enforcement).
  */
 
-#include <sys/types.h>
+#include <sys/param.h>
 #include <sys/capsicum.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/procctl.h>
 #include <sys/procdesc.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -17,6 +19,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -1666,6 +1669,233 @@ ATF_TC_BODY(acct_nthr_not_lowered, tc)
 	acct_kernel_count_kept(RACCT_NTHR, "nthr");
 }
 
+/*
+ * One user can charge more virtual memory than a counter holds, and nobody
+ * else is refused for it.
+ *
+ * The user (65534) has a program with 57-bit addresses map 2^54 bytes of
+ * guards, which cost nothing, and fork until 2^63 bytes are charged.  Every
+ * child inherits the charge.  It then fills what is left of the range, in
+ * case a fork was refused.
+ *
+ * On a kernel that refuses the sum (red/acct-numeric-domains-vmem) the fork
+ * that would pass INT64_MAX fails with EAGAIN, and with the range filled to
+ * the last page mmap(2) and fork(2) of this process, which belongs to root,
+ * fail: the case reports the mmap(2) first.
+ *
+ * The counters of the user, the login class and the host are below the true
+ * sums from then on.  The exits of the 512 processes and a change of login
+ * class afterwards take more off them than they show, which an INVARIANTS
+ * kernel must accept.
+ */
+#ifdef __amd64__
+#define	ACCT_LA57_MAP	((size_t)1 << 54)
+#define	ACCT_LA57_FORKS	((int)(INT64_MAX / ACCT_LA57_MAP))
+#define	ACCT_LA57_PROBE	((size_t)64 << 20)
+#define	ACCT_LA57_UID	65534
+#define	ACCT_LA57_USER	"user:65534"
+
+struct acct_la57_report {
+	const char	*failed;	/* the parent has the same strings */
+	int		error;		/* errno of the failed step or fork */
+	int		forked;		/* children made */
+};
+
+/*
+ * Return in a process that has 57-bit user addresses and a fixed layout,
+ * which leaves the upper part of the address space in one piece.  Both take
+ * effect at an exec, so the first call executes the program again with the
+ * same arguments, and the case starts over.
+ */
+static void
+acct_require_la57(void)
+{
+	char path[PATH_MAX], *args, **argv, *cp;
+	size_t len;
+	int argc, i, mib[4], val;
+
+	ATF_REQUIRE_MSG(procctl(P_PID, getpid(), PROC_LA_STATUS, &val) == 0,
+	    "PROC_LA_STATUS: %s", strerror(errno));
+	if ((val & PROC_LA_STATUS_LA57) != 0)
+		return;
+	ATF_REQUIRE_MSG((val & ~PROC_LA_STATUS_LA48) !=
+	    PROC_LA_CTL_LA57_ON_EXEC, "exec did not give 57-bit addresses");
+	val = PROC_LA_CTL_LA57_ON_EXEC;
+	if (procctl(P_PID, getpid(), PROC_LA_CTL, &val) != 0) {
+		if (errno == ENOTSUP)
+			atf_tc_skip("the machine has no 57-bit addresses");
+		atf_tc_fail("PROC_LA_CTL: %s", strerror(errno));
+	}
+	val = PROC_ASLR_FORCE_DISABLE;
+	ATF_REQUIRE_MSG(procctl(P_PID, getpid(), PROC_ASLR_CTL, &val) == 0,
+	    "PROC_ASLR_CTL: %s", strerror(errno));
+
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PATHNAME;
+	mib[3] = -1;
+	len = sizeof(path);
+	ATF_REQUIRE_MSG(sysctl(mib, nitems(mib), path, &len, NULL, 0) == 0,
+	    "KERN_PROC_PATHNAME: %s", strerror(errno));
+	mib[2] = KERN_PROC_ARGS;
+	mib[3] = getpid();
+	len = 0;
+	ATF_REQUIRE_MSG(sysctl(mib, nitems(mib), NULL, &len, NULL, 0) == 0,
+	    "KERN_PROC_ARGS: %s", strerror(errno));
+	args = malloc(len);
+	ATF_REQUIRE(args != NULL);
+	ATF_REQUIRE_MSG(sysctl(mib, nitems(mib), args, &len, NULL, 0) == 0,
+	    "KERN_PROC_ARGS: %s", strerror(errno));
+	argc = 0;
+	for (cp = args; cp < args + len; cp += strlen(cp) + 1)
+		argc++;
+	argv = calloc(argc + 1, sizeof(*argv));
+	ATF_REQUIRE(argv != NULL);
+	for (cp = args, i = 0; i < argc; cp += strlen(cp) + 1, i++)
+		argv[i] = cp;
+	execv(path, argv);
+	atf_tc_fail("exec %s: %s", path, strerror(errno));
+}
+
+static bool
+acct_la57_guard(size_t size)
+{
+
+	return (mmap(NULL, size, PROT_NONE, MAP_GUARD, -1, 0) != MAP_FAILED);
+}
+
+/*
+ * The user's first process: charge the memory, report on "report", and stay,
+ * like all its children, until "release" is at its end.
+ */
+static void __dead2
+acct_la57_user(int report, int release)
+{
+	struct acct_la57_report r;
+	size_t size;
+	pid_t pid;
+	int status;
+	char c;
+
+	memset(&r, 0, sizeof(r));
+	if (setgid(ACCT_LA57_UID) != 0 || setuid(ACCT_LA57_UID) != 0) {
+		r.failed = "setuid";
+		r.error = errno;
+	} else if (!acct_la57_guard(ACCT_LA57_MAP)) {
+		r.failed = "mmap of the guard";
+		r.error = errno;
+	}
+	while (r.failed == NULL && r.forked < ACCT_LA57_FORKS) {
+		pid = fork();
+		if (pid == 0) {
+			close(report);
+			(void)read(release, &c, 1);
+			_exit(0);
+		}
+		if (pid == -1) {
+			r.error = errno;
+			break;
+		}
+		r.forked++;
+	}
+	if (r.failed == NULL) {
+		for (size = ACCT_LA57_MAP / 2; size >= (size_t)getpagesize();
+		    size /= 2)
+			(void)acct_la57_guard(size);
+	}
+	if (write(report, &r, sizeof(r)) != (ssize_t)sizeof(r))
+		_exit(1);
+	(void)read(release, &c, 1);
+	while ((pid = wait(&status)) > 0) {
+		if (status != 0)
+			_exit(2);
+	}
+	_exit(0);
+}
+#endif
+
+ATF_TC(acct_vmem_overflow_refuses_nobody);
+ATF_TC_HEAD(acct_vmem_overflow_refuses_nobody, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A user who charges 2^63 bytes of address space does not make "
+	    "mmap(2) and fork(2) fail for others");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_vmem_overflow_refuses_nobody, tc)
+{
+#ifdef __amd64__
+	struct acct_la57_report r;
+	int64_t before;
+	void *p;
+	pid_t child, user;
+	int fork_error, mmap_error, release[2], report[2], status;
+
+	acct_require_la57();
+	require_racct(true);
+	before = racct_usage_filter(ACCT_LA57_USER, "vmemoryuse");
+
+	ATF_REQUIRE_EQ(pipe(report), 0);
+	ATF_REQUIRE_EQ(pipe(release), 0);
+	user = fork();
+	ATF_REQUIRE_MSG(user != -1, "fork: %s", strerror(errno));
+	if (user == 0) {
+		close(report[0]);
+		close(release[1]);
+		acct_la57_user(report[1], release[0]);
+	}
+	close(report[1]);
+	close(release[0]);
+	/* A user process that dies leaves the pipe at its end. */
+	ATF_REQUIRE_EQ_MSG(read(report[0], &r, sizeof(r)),
+	    (ssize_t)sizeof(r), "the user's process died");
+	ATF_REQUIRE_MSG(r.failed == NULL, "%s: %s", r.failed,
+	    strerror(r.error));
+
+	/* What another user's process gets now; judged after the cleanup. */
+	mmap_error = fork_error = 0;
+	p = mmap(NULL, ACCT_LA57_PROBE, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_PRIVATE, -1, 0);
+	if (p == MAP_FAILED)
+		mmap_error = errno;
+	child = fork();
+	if (child == 0)
+		_exit(0);
+	if (child == -1)
+		fork_error = errno;
+
+	close(release[1]);
+	if (child != -1)
+		ATF_REQUIRE_EQ(waitpid(child, &status, 0), child);
+	ATF_REQUIRE_EQ(waitpid(user, &status, 0), user);
+	ATF_CHECK_EQ_MSG(status, 0, "the user's process ended with %#x",
+	    status);
+
+	ATF_CHECK_MSG(mmap_error == 0, "mmap of root failed: %s",
+	    strerror(mmap_error));
+	ATF_CHECK_MSG(fork_error == 0, "fork of root failed: %s",
+	    strerror(fork_error));
+	ATF_CHECK_MSG(r.forked == ACCT_LA57_FORKS,
+	    "fork %d of %d of the user failed: %s", r.forked + 1,
+	    ACCT_LA57_FORKS, strerror(r.error));
+
+	/* Move this memory off the login class that now shows less than it. */
+	child = fork();
+	ATF_REQUIRE_MSG(child != -1, "fork: %s", strerror(errno));
+	if (child == 0)
+		_exit(setloginclass("acct_la57") == 0 ? 0 : errno);
+	ATF_REQUIRE_EQ(waitpid(child, &status, 0), child);
+	ATF_REQUIRE(WIFEXITED(status));
+	ATF_CHECK_MSG(WEXITSTATUS(status) == 0, "setloginclass: %s",
+	    strerror(WEXITSTATUS(status)));
+
+	ATF_CHECK_MSG(racct_usage_filter(ACCT_LA57_USER, "vmemoryuse") <=
+	    before, "memory stays charged to the user");
+#else
+	atf_tc_skip("needs the 57-bit addresses of amd64");
+#endif
+}
+
 /* ----------------------------------------------------------------
  * Connect authorization
  * ---------------------------------------------------------------- */
@@ -1768,6 +1998,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, acct_usage_bound_and_fork);
 	ATF_TP_ADD_TC(tp, acct_nproc_not_lowered);
 	ATF_TP_ADD_TC(tp, acct_nthr_not_lowered);
+	ATF_TP_ADD_TC(tp, acct_vmem_overflow_refuses_nobody);
 
 	return (atf_no_error());
 }
