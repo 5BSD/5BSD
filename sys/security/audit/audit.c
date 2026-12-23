@@ -861,3 +861,47 @@ audit_proc_coredump(struct thread *td, char *path, int errcode)
 		ret = 1;
 	audit_commit(ar, errcode, ret);
 }
+
+/*
+ * A record of its own for an operation the kernel performs for td inside
+ * another system call (AUDIT_KERNEL_OP in audit.h): the mac_capability
+ * "system" service's perform operations step the clock, write a sysctl, load
+ * a module or create a jail inside an ioctl(2), whose own record is
+ * AUE_IOCTL.  Preselected as audit_proc_coredump() preselects AUE_CORE: by
+ * td's credential, or the non-attributable mask, and the outcome.  The text
+ * is copied; it may be longer than the record keeps (MAXPATHLEN).
+ */
+void
+audit_kernel_op(struct thread *td, au_event_t event, const char *text,
+    int error)
+{
+	struct kaudit_record *ar;
+	struct au_mask *aumask;
+	struct ucred *cred;
+	au_class_t class;
+	au_id_t auid;
+	int sorf;
+
+	cred = td->td_ucred;
+	auid = cred->cr_audit.ai_auid;
+	if (auid == AU_DEFAUDITID)
+		aumask = &audit_nae_mask;
+	else
+		aumask = &cred->cr_audit.ai_mask;
+	sorf = (error != 0) ? AU_PRS_FAILURE : AU_PRS_SUCCESS;
+	class = au_event_class(event);
+	if (au_preselect(event, class, aumask, sorf) == 0 &&
+	    audit_pipe_preselect(auid, event, class, sorf, 0) == 0)
+		return;
+
+	ar = audit_new(event, td);
+	if (ar == NULL)
+		return;
+	if (text != NULL) {
+		ar->k_ar.ar_arg_text = malloc(MAXPATHLEN, M_AUDITTEXT,
+		    M_WAITOK);
+		strlcpy(ar->k_ar.ar_arg_text, text, MAXPATHLEN);
+		ARG_SET_VALID(ar, ARG_TEXT);
+	}
+	audit_commit(ar, error, (error != 0) ? -1 : 0);
+}

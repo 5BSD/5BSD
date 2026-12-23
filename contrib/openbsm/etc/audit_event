@@ -654,6 +654,8 @@
 43992:AUE_RDOM_JOIN:rdom_join(2):ad
 43993:AUE_VNET_CREATE:vnet_create(2):nt
 43994:AUE_VNET_OPEN:vnet_open(2):nt
+44000:AUE_RCTL_ADD_RULE:rctl_add_rule(2):ad
+44001:AUE_RCTL_REMOVE_RULE:rctl_remove_rule(2):ad
 #
 # Solaris userspace events.
 #

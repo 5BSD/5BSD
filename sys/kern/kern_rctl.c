@@ -59,6 +59,8 @@
 #include <sys/tree.h>
 #include <vm/uma.h>
 
+#include <security/audit/audit.h>
+
 #ifdef MAC
 #include <security/mac/mac_framework.h>
 #endif
@@ -1902,6 +1904,7 @@ sys_rctl_add_rule(struct thread *td, struct rctl_add_rule_args *uap)
 	error = rctl_read_inbuf(&inputstr, uap->inbufp, uap->inbuflen);
 	if (error != 0)
 		return (error);
+	AUDIT_ARG_TEXT(inputstr);
 
 #ifdef MAC
 	error = mac_rctl_check_add_rule(td->td_ucred, inputstr);
@@ -1955,6 +1958,7 @@ sys_rctl_remove_rule(struct thread *td, struct rctl_remove_rule_args *uap)
 	error = rctl_read_inbuf(&inputstr, uap->inbufp, uap->inbuflen);
 	if (error != 0)
 		return (error);
+	AUDIT_ARG_TEXT(inputstr);
 
 #ifdef MAC
 	error = mac_rctl_check_remove_rule(td->td_ucred, inputstr);

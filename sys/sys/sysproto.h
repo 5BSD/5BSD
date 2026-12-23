@@ -3228,11 +3228,11 @@ int	freebsd14_setgroups(struct thread *, struct freebsd14_setgroups_args *);
 #define	SYS_AUE___mac_get_file	AUE_NULL
 #define	SYS_AUE___mac_set_fd	AUE_NULL
 #define	SYS_AUE___mac_set_file	AUE_NULL
-#define	SYS_AUE_kenv	AUE_NULL
+#define	SYS_AUE_kenv	AUE_KENV
 #define	SYS_AUE_lchflags	AUE_LCHFLAGS
 #define	SYS_AUE_uuidgen	AUE_NULL
 #define	SYS_AUE_sendfile	AUE_SENDFILE
-#define	SYS_AUE_mac_syscall	AUE_NULL
+#define	SYS_AUE_mac_syscall	AUE_MAC_SYSCALL
 #define	SYS_AUE_freebsd11_getfsstat	AUE_GETFSSTAT
 #define	SYS_AUE_freebsd11_statfs	AUE_STATFS
 #define	SYS_AUE_freebsd11_fstatfs	AUE_FSTATFS
@@ -3354,8 +3354,8 @@ int	freebsd14_setgroups(struct thread *, struct freebsd14_setgroups_args *);
 #define	SYS_AUE_rctl_get_racct	AUE_NULL
 #define	SYS_AUE_rctl_get_rules	AUE_NULL
 #define	SYS_AUE_rctl_get_limits	AUE_NULL
-#define	SYS_AUE_rctl_add_rule	AUE_NULL
-#define	SYS_AUE_rctl_remove_rule	AUE_NULL
+#define	SYS_AUE_rctl_add_rule	AUE_RCTL_ADD_RULE
+#define	SYS_AUE_rctl_remove_rule	AUE_RCTL_REMOVE_RULE
 #define	SYS_AUE_posix_fallocate	AUE_POSIX_FALLOCATE
 #define	SYS_AUE_posix_fadvise	AUE_POSIX_FADVISE
 #define	SYS_AUE_wait6	AUE_WAIT6

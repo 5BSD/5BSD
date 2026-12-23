@@ -776,7 +776,6 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 		}
 		break;
 
-	case AUE_ADJTIME:
 	case AUE_CLOCK_SETTIME:
 	case AUE_AUDIT:
 	case AUE_DUP2:
@@ -788,8 +787,6 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 	case AUE_GETRESUID:
 	case AUE_GETRESGID:
 	case AUE_KQUEUE:
-	case AUE_MODLOAD:
-	case AUE_MODUNLOAD:
 	case AUE_MSGSYS:
 	case AUE_NTP_ADJTIME:
 	case AUE_PIPE:
@@ -802,12 +799,56 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 	case AUE_SETPGRP:
 	case AUE_SETRLIMIT:
 	case AUE_SETSID:
-	case AUE_SETTIMEOFDAY:
 	case AUE_SYSARCH:
 
 		/*
 		 * Header, subject, and return tokens added at end.
 		 */
+		break;
+
+	/*
+	 * The mac_capability "system" service's perform operations record
+	 * these events with a text token naming the gate (audit_kernel_op());
+	 * the system calls themselves carry no argument tokens.
+	 */
+	case AUE_ADJTIME:
+	case AUE_MODLOAD:
+	case AUE_MODUNLOAD:
+	case AUE_SETTIMEOFDAY:
+		if (ARG_IS_VALID(kar, ARG_TEXT)) {
+			tok = au_to_text(ar->ar_arg_text);
+			kau_write(rec, tok);
+		}
+		break;
+
+	case AUE_KENV:
+		if (ARG_IS_VALID(kar, ARG_CMD)) {
+			tok = au_to_arg32(1, "what", ar->ar_arg_cmd);
+			kau_write(rec, tok);
+		}
+		if (ARG_IS_VALID(kar, ARG_TEXT)) {
+			tok = au_to_text(ar->ar_arg_text);
+			kau_write(rec, tok);
+		}
+		break;
+
+	case AUE_MAC_SYSCALL:
+		if (ARG_IS_VALID(kar, ARG_TEXT)) {
+			tok = au_to_text(ar->ar_arg_text);
+			kau_write(rec, tok);
+		}
+		if (ARG_IS_VALID(kar, ARG_CMD)) {
+			tok = au_to_arg32(2, "call", ar->ar_arg_cmd);
+			kau_write(rec, tok);
+		}
+		break;
+
+	case AUE_RCTL_ADD_RULE:
+	case AUE_RCTL_REMOVE_RULE:
+		if (ARG_IS_VALID(kar, ARG_TEXT)) {
+			tok = au_to_text(ar->ar_arg_text);
+			kau_write(rec, tok);
+		}
 		break;
 
 	case AUE_ACL_DELETE_FD:
@@ -835,7 +876,7 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 	 * audit args are being processed here, but I think
 	 * a bit analysis is required.
 	 *
-	 * Process AUE_JAIL_SET in the next block so we can pickup any path
+	 * AUE_JAIL_SET has a case of its own below so we can pickup any path
 	 * related tokens that might exist.
 	 */
 	case AUE_JAIL_GET:
@@ -843,7 +884,16 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
 	case AUE_JAIL_REMOVE:
 		break;
 
+	/* A perform operation's record names the gate in a text token. */
 	case AUE_JAIL_SET:
+		if (ARG_IS_VALID(kar, ARG_TEXT)) {
+			tok = au_to_text(ar->ar_arg_text);
+			kau_write(rec, tok);
+		}
+		ATFD1_TOKENS(1);
+		UPATH1_VNODE1_TOKENS;
+		break;
+
 	case AUE_CHDIR:
 	case AUE_CHROOT:
 	case AUE_FSTATAT:

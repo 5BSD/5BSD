@@ -151,6 +151,8 @@ void	 audit_cred_init(struct ucred *cred);
 void	 audit_cred_kproc0(struct ucred *cred);
 void	 audit_cred_proc1(struct ucred *cred);
 void	 audit_proc_coredump(struct thread *td, char *path, int errcode);
+void	 audit_kernel_op(struct thread *td, au_event_t event, const char *text,
+	    int error);
 void	 audit_thread_alloc(struct thread *td);
 void	 audit_thread_free(struct thread *td);
 
@@ -489,6 +491,18 @@ void	 audit_ret_svipc_id(int id);
 		audit_sysclose(td, fd);					\
 } while (0)
 
+/*
+ * A record of its own for an operation the kernel performs for td inside a
+ * system call that has its own record (the mac_capability "system" perform
+ * operations).  audit_kernel_op() preselects event for td's credential as a
+ * system call's record is preselected and commits it with text and error.
+ * A caller that composes the text tests AUDIT_SYSCALL_ENABLED() first.
+ */
+#define	AUDIT_KERNEL_OP(td, event, text, error)	do {			\
+	if (AUDIT_SYSCALL_ENABLED())					\
+		audit_kernel_op((td), (event), (text), (error));	\
+} while (0)
+
 #else /* !AUDIT */
 
 #define	AUDIT_ARG_ADDR(addr)
@@ -555,6 +569,8 @@ void	 audit_ret_svipc_id(int id);
 #define	AUDIT_SYSCALL_EXIT(error, td)
 
 #define	AUDIT_SYSCLOSE(p, fd)
+
+#define	AUDIT_KERNEL_OP(td, event, text, error)
 
 #endif /* AUDIT */
 
