@@ -635,8 +635,10 @@ recorder ended early, so the record does not cover the whole step) or
 `unfinished` (the guest never reached the stop, as after an expiry), and
 one `GUEST_STALL_GAP gap= idle= end= cases=` line per stall. `gap=` is the
 interval between the sampler's lines, so the stall itself is about a second
-shorter; `idle=` is the guest's idle CPU over that interval (high: the host
-starved the guest; 0: the guest's own load); `cases=` names the cases running
+shorter; `idle=` is the guest's idle CPU over that interval (high: the guest
+had spare CPU, so the host starved it; low does not decide, because a
+descheduled vCPU's missed ticks are charged to whatever ran next); `cases=`
+names the cases running
 during it from `results.db`, `between cases` when none was, and
 `unattributed` when the host has no sqlite3 or the store has no committed
 result (kyua commits at its end, so an expired step has none). A stall is

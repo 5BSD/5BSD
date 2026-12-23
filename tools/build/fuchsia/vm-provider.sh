@@ -1329,7 +1329,9 @@ vars=; for v in $KYUA_VARS; do vars="$vars -v $v"; done
 # before (it can cross one more second boundary); a gap of P+2 or more cannot
 # come from rounding and means the line was over a second late, which is the
 # threshold.  The idle column is the guest's own CPU split over that late
-# interval: high idle points at the host, idle 0 at the guest's own load.
+# interval.  High idle means the guest had spare CPU, so the host starved it;
+# low idle does not decide, because the ticks a descheduled vCPU missed are
+# charged at its next interrupt to whatever ran then.
 # The stamps are CLOCK_REALTIME (awk has no monotonic clock): a case that
 # steps the clock can invent or hide a gap, and the host's attribution then
 # names that case.  $R/guest-stalls.status says how the recording ended.
@@ -1350,7 +1352,9 @@ guest_stall_start() {
 	: > "$R/guest-stalls"
 	echo running > "$R/guest-stalls.status"
 	# guest_stall_gaps execs its awk, so $! is that awk: killing it ends
-	# the stamping awk and then iostat with SIGPIPE at their next line.
+	# the stamping awk and then iostat with SIGPIPE at their next line (a
+	# shell started with SIGPIPE ignored would leave iostat writing to the
+	# closed pipe until poweroff; it costs nothing).
 	iostat -C -n 0 -w "$GUEST_STALL_PERIOD" 2> /dev/null |
 	    awk '{ srand(); print srand(), $0; fflush() }' |
 	    guest_stall_gaps >> "$R/guest-stalls" &
@@ -1359,15 +1363,24 @@ guest_stall_start() {
 guest_stall_stop() {
 	[ -n "$guest_stall_pid" ] || return 0
 	# A recorder that is no longer running (killed by a test, or an awk
-	# error) left a record that does not cover the whole step.
-	if kill -0 "$guest_stall_pid" 2> /dev/null; then
+	# error) left a record that does not cover the whole step.  Its pid
+	# may then name another process (kyua forks heavily and pids wrap), so
+	# only this shell's child is the recorder: the awk, or the subshell
+	# that has not exec'd it yet.  By now this shell's only other children
+	# are the recorder's own stages (the kyua pipeline has ended).
+	case $(ps -o ppid= -o comm= -p "$guest_stall_pid" 2> /dev/null |
+	    awk '{ print $1, $2 }') in
+	"$$ awk"|"$$ sh") guest_stall_ours=yes ;;
+	*) guest_stall_ours=no ;;
+	esac
+	if [ "$guest_stall_ours" = yes ]; then
 		kill "$guest_stall_pid" 2> /dev/null || true
+		wait "$guest_stall_pid" 2> /dev/null || true
 		echo stopped > "$R/guest-stalls.status"
 	else
 		echo died > "$R/guest-stalls.status"
 		echo "GUEST_STALL_RECORDER_DIED"
 	fi
-	wait "$guest_stall_pid" 2> /dev/null || true
 	echo "GUEST_STALL_RECORDED=$(wc -l < "$R/guest-stalls" | tr -d ' ')"
 }
 # --- end of the guest stall, guest

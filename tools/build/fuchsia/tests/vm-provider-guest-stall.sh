@@ -84,7 +84,8 @@ out=$(run_guest '
 	# The pid is the gap awk itself (guest_stall_gaps execs it), so it is
 	# gone once guest_stall_stop returns; a recorder left behind a killed
 	# subshell would still be listed here.
-	pgrep -f "prev != .. && .1 - prev >= min" > /dev/null &&
+	# "[!]" keeps the pattern from matching the text of this script.
+	pgrep -f "prev [!]= .. && .1 - prev >= min" > /dev/null &&
 	    echo "recorder still running"
 	exit 0')
 [ -s "$work/stub.pid" ] && stub_pid=$(cat "$work/stub.pid")
@@ -108,6 +109,26 @@ out=$(run_guest '
 echo "$out" | grep -qx 'GUEST_STALL_RECORDER_DIED' ||
     { echo "FAIL: a dead recorder: '$out'"; exit 1; }
 [ "$(cat "$work/R/guest-stalls.status")" = died ]
+
+# A dead recorder's pid that now names another process (pid reuse) is not
+# signalled: an orphaned sleep (not this shell's child, like a process of
+# kyua's) stands in for it and must survive the stop.
+rm -rf "$work/R"; mkdir "$work/R"
+out=$(run_guest '
+	guest_stall_start
+	kill "$guest_stall_pid"
+	wait "$guest_stall_pid" 2> /dev/null || true
+	other=$(sh -c "sleep 60 > /dev/null 2>&1 & echo \$!")
+	guest_stall_pid=$other
+	guest_stall_stop
+	kill -0 "$other" 2> /dev/null && echo "other survived"
+	kill "$other" 2> /dev/null
+	exit 0')
+[ -s "$work/stub.pid" ] && stub_pid=$(cat "$work/stub.pid")
+echo "$out" | grep -qx 'GUEST_STALL_RECORDER_DIED' ||
+    { echo "FAIL: a reused pid read as the recorder: '$out'"; exit 1; }
+echo "$out" | grep -qx 'other survived' ||
+    { echo "FAIL: the stop signalled a process that is not the recorder"; exit 1; }
 
 rm -rf "$work/R"; mkdir "$work/R"
 out=$(PATH=/nonexistent R="$work/R" /bin/sh -c "
