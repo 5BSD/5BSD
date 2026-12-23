@@ -37,8 +37,8 @@
  * intercept normal delivery: as on Linux, the descriptor is only useful for
  * signals the reader keeps blocked.
  *
- * Wakeups: tdsendsignal() invokes the process_signal eventhandler for every
- * queued signal (with the process lock held).  Every signalfd whose mask
+ * Wakeups: tdsendsignal() invokes the process_signal eventhandler once a
+ * signal is queued, still under the process lock.  Every signalfd whose mask
  * contains the signal is woken; poll re-checks the reader's own pending set,
  * so a wakeup for another process's signal is merely spurious.  The
  * descriptor is not tied to the creating process (a forked child reading
@@ -114,8 +114,8 @@ static eventhandler_tag linux_signalfd_tag;
  * that found the list empty did.
  *
  * The count does not order a waiter's own test of the pending set against
- * the sender: poll records after its test, and the kqueue tests do not take
- * the process lock.  Those windows are the same with and without the count.
+ * the sender.  Poll tests and records under the process lock.  The kqueue
+ * tests do not take it; linux_signalfd_kqevent() says why they need not.
  */
 static u_int linux_signalfd_count;
 
@@ -338,15 +338,20 @@ linux_signalfd_poll(struct file *fp, int events, struct ucred *active_cred,
 	LSF_LOCK(lsf);
 	mask = lsf->lsf_mask;
 	LSF_UNLOCK(lsf);
+	/*
+	 * Test and record under one hold of the process lock.  A sender holds
+	 * it across the queueing of the signal and the process_signal hook, so
+	 * either the test sees the signal or the hook sees the record.
+	 */
 	PROC_LOCK(p);
 	if (linux_signalfd_pending(td, &mask))
 		revents = events & (POLLIN | POLLRDNORM);
-	PROC_UNLOCK(p);
 	if (revents == 0) {
 		LSF_LOCK(lsf);
 		selrecord(td, &lsf->lsf_sel);
 		LSF_UNLOCK(lsf);
 	}
+	PROC_UNLOCK(p);
 	return (revents);
 }
 
@@ -375,11 +380,10 @@ linux_signalfd_kqevent(struct knote *kn, long hint)
 	lsf = kn->kn_fp->f_data;
 	mtx_assert(&lsf->lsf_mtx, MA_OWNED);
 	/*
-	 * From the process_signal hook the signal is about to be queued
-	 * (tdsendsignal runs the hook before sigqueue_add); report ready,
-	 * the reader finds it queued by the time it runs.  The hint is the
-	 * target process; a signal for any other process must not activate
-	 * this knote, or EPOLLET would report an already-seen record again.
+	 * From the process_signal hook the signal is already queued: report
+	 * ready.  The hint is the target process; a signal for any other
+	 * process must not activate this knote, or EPOLLET would report an
+	 * already-seen record again.
 	 */
 	if (hint != 0) {
 		if (kn->kn_hook != NULL &&
@@ -391,9 +395,11 @@ linux_signalfd_kqevent(struct knote *kn, long hint)
 	td = curthread;
 	p = td->td_proc;
 	/*
-	 * Called with the signalfd mutex held, possibly from the
-	 * process_signal hook under the process lock: do not take the
-	 * process lock, read the pending bitmasks as they are.
+	 * Registration and kqueue_scan() come here with the signalfd mutex
+	 * held.  It is taken after the process lock, so read the pending
+	 * bitmasks without that lock.  The hook takes this mutex after the
+	 * signal's bit is set: if it already ran, the bit is seen here, and
+	 * if it has yet to run, it will activate the knote.
 	 */
 	set = td->td_sigqueue.sq_signals;
 	SIGSETOR(set, p->p_sigqueue.sq_signals);
