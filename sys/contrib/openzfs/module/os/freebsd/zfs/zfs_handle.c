@@ -19,6 +19,8 @@
  * ioctls from resolution through the final call, closing replacement races.
  */
 
+#include "opt_zfshandle.h"	/* 5BSD: ZFSHANDLE_TEST_HOOKS */
+
 #include <sys/types.h>
 #include <sys/atomic.h>
 #include <sys/param.h>
@@ -26,6 +28,7 @@
 #include <sys/capsicum.h>
 #include <sys/conf.h>
 #include <sys/errno.h>
+#include <sys/eventhandler.h>
 #include <sys/fcntl.h>
 #include <sys/file.h>
 #include <sys/filedesc.h>
@@ -223,6 +226,234 @@ SYSCTL_NODE(_vfs_zfs, OID_AUTO, trustedzfs, CTLFLAG_RD, 0,
 SYSCTL_INT(_vfs_zfs_trustedzfs, OID_AUTO, enum_max_entries, CTLFLAG_RDTUN,
     &zfshandle_enum_max_entries, 0,
     "Maximum entries returned by one cursor-free enumeration");
+
+#ifdef ZFSHANDLE_TEST_HOOKS
+/*
+ * Test kernels only (options ZFSHANDLE_TEST_HOOKS, GENERIC-TEST): one park
+ * point in zfshandle_ioctl(), for the tests that pin what a handle verb sees
+ * when another thread acts between its dispatch checks and the verb itself.
+ *
+ * Writing a pid to debug.zfshandle.test_park_verb arms the point for that
+ * process.  Its next handle verb that passes the dispatch checks (handle
+ * kind, invalidation, rights, operations) sleeps just before the verb runs,
+ * holding the namespace gate in the verb's own mode: shared for a read verb,
+ * exclusive for any other.  FIONBIO and FIOASYNC are answered before the
+ * gate and never park.  A write to debug.zfshandle.test_park_wait sleeps
+ * until the thread is parked (ESRCH: nothing is armed, or the armed process
+ * exited first); a write to debug.zfshandle.test_park_release lets the
+ * parked thread run its verb, or disarms.  A signal ends the park as well,
+ * and the verb then runs.
+ *
+ * A parked verb keeps the gate from every other thread that needs it in a
+ * conflicting mode, until it is released.  A handle verb arriving at the
+ * gate in such a mode ends the park instead of waiting behind it, and
+ * debug.zfshandle.test_park_collider then reads the pid of its process (0
+ * once a point is armed again): a test whose second verb should not have
+ * needed the gate fails on that pid instead of hanging.  /dev/zfs ioctls, and
+ * a send or receive that takes the gate back after its transfer, are not
+ * looked at; they wait for the release as they wait for any verb.
+ *
+ * Lock order: the armed process's lock, then zfshandle_test_mtx (arming);
+ * the namespace gate, then zfshandle_test_mtx (parking).  The mutex is a
+ * leaf.  With nothing armed or parked each hook reads one word.
+ */
+static const char zfshandle_test_marker[] __used =
+    "@(#)5BSD ZFSHANDLE_TEST_HOOKS test kernel: not for publication";
+
+#define	ZFSHANDLE_TEST_IDLE	0
+#define	ZFSHANDLE_TEST_ARMED	1
+#define	ZFSHANDLE_TEST_PARKED	2
+#define	ZFSHANDLE_TEST_RELEASED	3
+
+static struct mtx zfshandle_test_mtx;
+MTX_SYSINIT(zfshandle_test, &zfshandle_test_mtx, "zfshandle test park",
+    MTX_DEF);
+/* (zfshandle_test_mtx) written; the hooks' first test reads it unlocked. */
+static u_int zfshandle_test_state;
+static pid_t zfshandle_test_pid;	/* (zfshandle_test_mtx) armed process */
+/* (zfshandle_test_mtx) the parked verb holds the gate shared */
+static boolean_t zfshandle_test_shared;
+/* (zfshandle_test_mtx) written; the sysctl reads the word unlocked. */
+static int zfshandle_test_collider;
+static eventhandler_tag zfshandle_test_exit_tag;
+
+/* Called with the namespace gate held, shared or exclusive as "shared" says. */
+static void
+zfshandle_test_park(boolean_t shared)
+{
+	if (atomic_load_int(&zfshandle_test_state) != ZFSHANDLE_TEST_ARMED)
+		return;
+	mtx_lock(&zfshandle_test_mtx);
+	if (zfshandle_test_state != ZFSHANDLE_TEST_ARMED ||
+	    zfshandle_test_pid != curproc->p_pid) {
+		mtx_unlock(&zfshandle_test_mtx);
+		return;
+	}
+	zfshandle_test_shared = shared;
+	atomic_store_int(&zfshandle_test_state, ZFSHANDLE_TEST_PARKED);
+	wakeup(&zfshandle_test_state);
+	while (zfshandle_test_state == ZFSHANDLE_TEST_PARKED &&
+	    mtx_sleep(&zfshandle_test_state, &zfshandle_test_mtx, PCATCH,
+	    "zfdpark", 0) == 0)
+		;
+	zfshandle_test_pid = 0;
+	atomic_store_int(&zfshandle_test_state, ZFSHANDLE_TEST_IDLE);
+	wakeup(&zfshandle_test_state);
+	mtx_unlock(&zfshandle_test_mtx);
+}
+
+/*
+ * Called by a handle verb about to take the namespace gate, shared or
+ * exclusive as "shared" says.  The parked thread is asleep in
+ * zfshandle_test_park(), so the caller is never that thread.
+ */
+static void
+zfshandle_test_gate(boolean_t shared)
+{
+	if (atomic_load_int(&zfshandle_test_state) != ZFSHANDLE_TEST_PARKED)
+		return;
+	mtx_lock(&zfshandle_test_mtx);
+	if (zfshandle_test_state == ZFSHANDLE_TEST_PARKED &&
+	    (!shared || !zfshandle_test_shared)) {
+		zfshandle_test_collider = curproc->p_pid;
+		atomic_store_int(&zfshandle_test_state,
+		    ZFSHANDLE_TEST_RELEASED);
+		wakeup(&zfshandle_test_state);
+	}
+	mtx_unlock(&zfshandle_test_mtx);
+}
+
+/* An armed process that exits before it parks disarms the point. */
+static void
+zfshandle_test_exit(void *arg __unused, struct proc *p)
+{
+	if (atomic_load_int(&zfshandle_test_state) != ZFSHANDLE_TEST_ARMED)
+		return;
+	mtx_lock(&zfshandle_test_mtx);
+	if (zfshandle_test_state == ZFSHANDLE_TEST_ARMED &&
+	    zfshandle_test_pid == p->p_pid) {
+		zfshandle_test_pid = 0;
+		atomic_store_int(&zfshandle_test_state, ZFSHANDLE_TEST_IDLE);
+		wakeup(&zfshandle_test_state);
+	}
+	mtx_unlock(&zfshandle_test_mtx);
+}
+
+static void
+zfshandle_test_init(void *arg __unused)
+{
+	zfshandle_test_exit_tag = EVENTHANDLER_REGISTER(process_exit,
+	    zfshandle_test_exit, NULL, EVENTHANDLER_PRI_ANY);
+}
+SYSINIT(zfshandle_test_init, SI_SUB_INIT_IF, SI_ORDER_ANY,
+    zfshandle_test_init, NULL);
+
+static void
+zfshandle_test_uninit(void *arg __unused)
+{
+	EVENTHANDLER_DEREGISTER(process_exit, zfshandle_test_exit_tag);
+}
+SYSUNINIT(zfshandle_test_uninit, SI_SUB_INIT_IF, SI_ORDER_ANY,
+    zfshandle_test_uninit, NULL);
+
+static SYSCTL_NODE(_debug, OID_AUTO, zfshandle, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+    "TrustedZFS handle test hooks (ZFSHANDLE_TEST_HOOKS)");
+
+/* Arm the park point for the process whose pid is written. */
+static int
+zfshandle_test_arm_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct proc *p;
+	int error, pid;
+
+	pid = 0;
+	error = sysctl_handle_int(oidp, &pid, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (pid <= 0)
+		return (EINVAL);
+	p = pfind(pid);
+	if (p == NULL)
+		return (ESRCH);
+	/*
+	 * Under the process lock: an exit that has not set P_WEXIT yet runs
+	 * the process_exit handler after this, which then sees the arming.
+	 */
+	mtx_lock(&zfshandle_test_mtx);
+	if ((p->p_flag & P_WEXIT) != 0)
+		error = ESRCH;
+	else if (zfshandle_test_state != ZFSHANDLE_TEST_IDLE)
+		error = EBUSY;
+	else {
+		zfshandle_test_pid = pid;
+		zfshandle_test_collider = 0;
+		atomic_store_int(&zfshandle_test_state, ZFSHANDLE_TEST_ARMED);
+	}
+	mtx_unlock(&zfshandle_test_mtx);
+	PROC_UNLOCK(p);
+	return (error);
+}
+SYSCTL_PROC(_debug_zfshandle, OID_AUTO, test_park_verb,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    zfshandle_test_arm_sysctl, "I",
+    "Park the given process's next handle verb after its dispatch checks");
+
+static int
+zfshandle_test_wait_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, v;
+
+	v = 0;
+	error = sysctl_handle_int(oidp, &v, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&zfshandle_test_mtx);
+	while (zfshandle_test_state == ZFSHANDLE_TEST_ARMED) {
+		error = mtx_sleep(&zfshandle_test_state, &zfshandle_test_mtx,
+		    PCATCH, "zfdpwait", 0);
+		if (error != 0)
+			break;
+	}
+	if (error == 0 && zfshandle_test_state != ZFSHANDLE_TEST_PARKED)
+		error = ESRCH;
+	mtx_unlock(&zfshandle_test_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_zfshandle, OID_AUTO, test_park_wait,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    zfshandle_test_wait_sysctl, "I",
+    "Sleep until a thread is parked (ESRCH: nothing armed, or it exited)");
+
+static int
+zfshandle_test_release_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, v;
+
+	v = 0;
+	error = sysctl_handle_int(oidp, &v, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&zfshandle_test_mtx);
+	if (zfshandle_test_state == ZFSHANDLE_TEST_PARKED)
+		atomic_store_int(&zfshandle_test_state,
+		    ZFSHANDLE_TEST_RELEASED);
+	else if (zfshandle_test_state == ZFSHANDLE_TEST_ARMED) {
+		zfshandle_test_pid = 0;
+		atomic_store_int(&zfshandle_test_state, ZFSHANDLE_TEST_IDLE);
+	}
+	wakeup(&zfshandle_test_state);
+	mtx_unlock(&zfshandle_test_mtx);
+	return (0);
+}
+SYSCTL_PROC(_debug_zfshandle, OID_AUTO, test_park_release,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    zfshandle_test_release_sysctl, "I",
+    "Release the parked thread, or disarm");
+
+SYSCTL_INT(_debug_zfshandle, OID_AUTO, test_park_collider,
+    CTLFLAG_RD | CTLFLAG_MPSAFE, &zfshandle_test_collider, 0,
+    "Process whose handle verb ended the last park at the namespace gate");
+#endif /* ZFSHANDLE_TEST_HOOKS */
 
 void
 zfs_handle_init(void)
@@ -3339,6 +3570,9 @@ restart:
 	shared = zfshandle_cmd_is_read(cmd);
 	SDT_PROBE3(trustedzfs, , , op__lock__wait, zh->zh_ds_guid, (int)cmd,
 	    shared);
+#ifdef ZFSHANDLE_TEST_HOOKS
+	zfshandle_test_gate(shared);
+#endif
 	if (shared)
 		sx_slock(&zfshandle_namespace_sx);
 	else
@@ -3394,6 +3628,9 @@ restart:
 		error = SET_ERROR(ENOTCAPABLE);
 		goto out;
 	}
+#ifdef ZFSHANDLE_TEST_HOOKS
+	zfshandle_test_park(shared);
+#endif
 
 	switch (cmd) {
 	case ZFD_INFO:

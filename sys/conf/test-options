@@ -51,4 +51,5 @@ VFS_TEST_HOOKS|live|GENERIC-TEST|vfs_test_unmount_|@(#)5BSD VFS_TEST_HOOKS test 
 # checklist's one accepted exception to its no-polling rule (pf_freebsd.c).
 PF_TEST_HOOKS|live|GENERIC-TEST|pf_testhook_|@(#)5BSD PF_TEST_HOOKS test kernel: not for publication|debug.pf.test_pause_ifname,debug.pf.test_pause_point,debug.pf.test_pause_pid,debug.pf.test_pause_wait,debug.pf.test_pause_release
 GEOM_VCACHE_TEST|live|GENERIC-TEST|g_vcache_|@(#)5BSD GEOM_VCACHE_TEST test kernel: not for publication|-
+ZFSHANDLE_TEST_HOOKS|live|GENERIC-TEST|zfshandle_test_|@(#)5BSD ZFSHANDLE_TEST_HOOKS test kernel: not for publication|debug.zfshandle.test_park_verb,debug.zfshandle.test_park_wait,debug.zfshandle.test_park_release,debug.zfshandle.test_park_collider
 SDT_5BSD_OMIT|reserved|-|-|@(#)5BSD SDT_5BSD_OMIT measurement kernel: not for publication|-
