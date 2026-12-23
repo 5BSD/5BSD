@@ -996,8 +996,14 @@ chk_c2(int unused __unused)
 	CK(cpu_set(d, 10 * MS, 100 * MS) == 0);
 	base = parks_now();
 	(void)spawn(d, spin_forever, 0);
-	/* the spinner parks once per period: four parks, no sooner */
-	CK(parks_wait(base + 4, PARK_BOUND_MS) == 0);	/* parks_wait */
+	/*
+	 * The spinner parks once per period: first that it parks at all, then
+	 * four parks, no sooner.  Separate waits, so that a spinner that never
+	 * parks fails at the first and a park that is never ended (r2) at the
+	 * second, which is what r2 names (E2 review 2, M1).
+	 */
+	CK(parks_wait(base + 1, PARK_BOUND_MS) == 0);
+	CK(parks_wait(base + 4, PARK_BOUND_MS) == 0);
 	parks = parks_now() - base;
 	s = st_of(d);
 	CK(s.cpu_nr_periods + 1 >= parks);	/* no early resume */
@@ -1018,7 +1024,7 @@ CPU_TC(r2_no_wake_at_rollover);
 ATF_TC_BODY(r2_no_wake_at_rollover, tc)
 {
 
-	red_case(RDOM_CMUT_NO_ROLLOVER_WAKE, chk_c2, 0, "parks_wait");
+	red_case(RDOM_CMUT_NO_ROLLOVER_WAKE, chk_c2, 0, "base + 4");
 }
 
 /* ------------------------------------------------------------------ C3 --- */
