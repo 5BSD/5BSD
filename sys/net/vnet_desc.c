@@ -4,6 +4,8 @@
  * Copyright (c) 2026 Kory Heard
  */
 
+#include "opt_ifdesc.h"
+
 #include <sys/param.h>
 #include <sys/capsicum.h>
 #include <sys/file.h>
@@ -29,6 +31,11 @@
 
 #include <sys/sysctl.h>
 
+#include <net/if.h>
+#ifdef IFDESC_TEST_HOOKS
+#include <net/if_var.h>
+#include <net/if_private.h>
+#endif
 #include <net/vnet_desc.h>
 
 #ifdef MAC
@@ -183,17 +190,16 @@ sys_vnet_create(struct thread *td,
 	static char param_vnet[] = JAIL_PARAM_VNET;
 	static char param_childmax[] = JAIL_PARAM_CHILDREN_MAX;
 	static char param_persist[] = JAIL_PARAM_PERSIST;
-	static char param_desc[] = JAIL_PARAM_DESC;
 	struct cap_rights caprights;
 	struct fdinstall_prop prop = { 0 };
 	struct filecaps caps = { 0 }, xcaps = { 0 };
 	uint8_t fdflags;
-	struct iovec iov[10];
+	struct iovec iov[8];
 	struct uio opt;
 	struct file *jfp;
 	struct prison *parent, *pr;
 	struct ucred *cred;
-	int childmax, error, fd, i, jid, persist, vnet;
+	int childmax, error, fd, i, persist, vnet;
 
 	if ((uap->rights & ~VNR_ALL) != 0 ||
 	    (uap->flags & ~(VNET_F_CLOEXEC | VNET_F_CLOFORK)) != 0)
@@ -269,10 +275,6 @@ sys_vnet_create(struct thread *td,
 	iov[i++] = (struct iovec){ &childmax, sizeof(childmax) };
 	iov[i++] = (struct iovec){ param_persist, sizeof(param_persist) };
 	iov[i++] = (struct iovec){ &persist, sizeof(persist) };
-	if (uap->jfd != -1) {
-		iov[i++] = (struct iovec){ param_desc, sizeof(param_desc) };
-		iov[i++] = (struct iovec){ &uap->jfd, sizeof(uap->jfd) };
-	}
 	bzero(&opt, sizeof(opt));
 	opt.uio_iov = iov;
 	opt.uio_iovcnt = i;
@@ -281,22 +283,16 @@ sys_vnet_create(struct thread *td,
 	opt.uio_segflg = UIO_SYSSPACE;
 	opt.uio_rw = UIO_READ;
 	opt.uio_td = td;
-	error = kern_jail_set_netonly(td, &opt,
-	    JAIL_CREATE | (uap->jfd == -1 ? 0 : JAIL_AT_DESC));
+#ifdef IFDESC_TEST_HOOKS
+	ifdesc_test_park(IFDESC_TEST_PARK_VNET_CREATE);
+#endif
+	/*
+	 * The checks above were made on the held parent, not on uap->jfd,
+	 * which another thread may have replaced since.
+	 */
+	error = kern_jail_create_netonly(td, parent, &opt, &pr);
 	if (error != 0)
 		goto out_jfp;
-	jid = td->td_retval[0];
-	sx_slock(&allprison_lock);
-	pr = prison_find_child(parent, jid);
-	if (pr != NULL) {
-		prison_hold(pr);
-		prison_unlock(pr);
-	}
-	sx_sunlock(&allprison_lock);
-	if (pr == NULL) {
-		error = ENOENT;
-		goto out_jfp;
-	}
 	vnetdesc_rehome(cred, pr);
 	error = vnetdesc_check_rights(cred, uap->rights);
 	if (error == 0) {

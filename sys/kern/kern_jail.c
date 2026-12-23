@@ -1055,9 +1055,14 @@ prison_ip_cnt(const struct prison *pr, const pr_family_t af)
 }
 #endif	/* defined(INET) || defined(INET6) */
 
+/*
+ * A caller that has already looked up and checked the parent passes it, held,
+ * as parent; the call then never names it again by descriptor or jid.  prp,
+ * if not NULL, receives the prison with a hold for the caller.
+ */
 static int
 kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
-    bool priv, bool netonly)
+    bool priv, bool netonly, struct prison *parent, struct prison **prp)
 {
 	struct file *jfp_out, *rdom_fp;
 	struct nameidata nd;
@@ -1105,7 +1110,9 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 	unsigned tallow;
 	char numbuf[12];
 
-	mypr = td->td_ucred->cr_prison;
+	KASSERT(parent == NULL || (flags & JAIL_AT_DESC) == 0,
+	    ("kern_jail_set: a parent and JAIL_AT_DESC"));
+	mypr = parent != NULL ? parent : td->td_ucred->cr_prison;
 	if (((flags & (JAIL_CREATE | JAIL_AT_DESC)) == JAIL_CREATE) &&
 	    mypr->pr_childmax == 0)
 		return (EPERM);
@@ -1612,8 +1619,12 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 	drflags = PD_LIST_XLOCKED;
 	ppr = mypr;
 	if (!prison_isalive(ppr)) {
-		/* This jail is dying.  This process will surely follow. */
-		error = EAGAIN;
+		/*
+		 * This jail is dying.  This process will surely follow,
+		 * unless the caller named the jail: then it is a dead jail,
+		 * as for a descriptor.
+		 */
+		error = parent != NULL ? ENOENT : EAGAIN;
 		goto done_deref;
 	}
 	if (flags & JAIL_USE_DESC) {
@@ -2496,6 +2507,10 @@ kern_jail_set_common(struct thread *td, struct uio *optuio, int flags,
 
 	drflags &= ~PD_KILL;
 	td->td_retval[0] = pr->pr_id;
+	if (prp != NULL) {
+		prison_hold(pr);
+		*prp = pr;
+	}
 
 	if (created)
 		SDT_PROBE4(jail, kernel, kern_jail_set, create, pr->pr_id,
@@ -2578,20 +2593,23 @@ int
 kern_jail_set(struct thread *td, struct uio *optuio, int flags)
 {
 
-	return (kern_jail_set_common(td, optuio, flags, true, false));
+	return (kern_jail_set_common(td, optuio, flags, true, false, NULL,
+	    NULL));
 }
 
 #ifdef VIMAGE
+/*
+ * Create a network-only prison under parent, which the caller holds and has
+ * checked its authority over (vnet_create(2)).  On success *prp is the new
+ * prison, held.  ENOENT if parent has begun removal.
+ */
 int
-kern_jail_set_netonly(struct thread *td, struct uio *optuio, int flags)
+kern_jail_create_netonly(struct thread *td, struct prison *parent,
+    struct uio *optuio, struct prison **prp)
 {
 
-	if ((flags & JAIL_CREATE) == 0 ||
-	    (flags & (JAIL_UPDATE | JAIL_ATTACH | JAIL_USE_DESC |
-	    JAIL_GET_DESC | JAIL_OWN_DESC)) != 0)
-		return (EINVAL);
-	/* vnet_create checks caller and parent-descriptor authority itself. */
-	return (kern_jail_set_common(td, optuio, flags, false, true));
+	return (kern_jail_set_common(td, optuio, JAIL_CREATE, false, true,
+	    parent, prp));
 }
 #endif
 
@@ -2607,7 +2625,8 @@ int
 kern_jail_set_gated(struct thread *td, struct uio *optuio, int flags)
 {
 
-	return (kern_jail_set_common(td, optuio, flags, false, false));
+	return (kern_jail_set_common(td, optuio, flags, false, false, NULL,
+	    NULL));
 }
 
 /*

@@ -1266,7 +1266,7 @@ out:
  * marker and the ifdesc_test_ symbol prefix).
  *
  * Writing a pid to debug.ifdesc.test_park_create (test_park_peer,
- * test_park_vreclaim, test_park_destroy) arms
+ * test_park_vreclaim, test_park_destroy, test_park_vnet_create) arms
  * that point for that process, one point at a time (EBUSY while one is
  * armed or parked; ESRCH for no such process).  The next thread of the
  * process to reach the point parks there, holding no lock, until
@@ -1278,8 +1278,9 @@ out:
  * and before the descriptor is installed; IFDESC_TEST_PARK_VRECLAIM in
  * IFNIOC_VRECLAIM, after its jail is checked and held and before the move;
  * IFDESC_TEST_PARK_DESTROY in IFNIOC_DESTROY, after step 4 and before the
- * destroy re-checks the stack under ifnet_detach_sxlock.
- * A write of
+ * destroy re-checks the stack under ifnet_detach_sxlock;
+ * IFDESC_TEST_PARK_VNET_CREATE in vnet_create(2), after its parent is
+ * checked and held and before the prison is created.  A write of
  * debug.ifdesc.test_park_wait sleeps until a thread is parked; it fails
  * with ESRCH if nothing is armed or the armed process exits first (the
  * process_exit handler ends the wait).  Writing test_park_release with
@@ -1406,6 +1407,10 @@ SYSCTL_PROC(_debug_ifdesc, OID_AUTO, test_park_destroy,
     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
     IFDESC_TEST_PARK_DESTROY, ifdesc_test_arm_sysctl, "I",
     "Park the given process's next IFNIOC_DESTROY after its stack check");
+SYSCTL_PROC(_debug_ifdesc, OID_AUTO, test_park_vnet_create,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
+    IFDESC_TEST_PARK_VNET_CREATE, ifdesc_test_arm_sysctl, "I",
+    "Park the given process's next vnet_create(2) with its parent checked");
 
 static int
 ifdesc_test_wait_sysctl(SYSCTL_HANDLER_ARGS)
