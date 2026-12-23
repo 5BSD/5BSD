@@ -338,12 +338,23 @@ void	dqt_quota_sleep_wait(u_int quota, uint64_t count);
 #define	DQT_HOOK_USABLE		"debug.dq.usable_pause"
 /* 1: an observer's read(2), a record off its queue and not yet copied. */
 #define	DQT_HOOK_OBSERVER_COPY	"debug.dq.observer_copy_pause"
+/*
+ * 1: the controller's read(2) of the queue, the head event marked as being
+ * copied out and not yet copied (R2-2b).
+ */
+#define	DQT_HOOK_READ_COPY	"debug.dq.read_copy_pause"
 void	dqt_hook_arm(const char *knob, u_int point);
 bool	dqt_hook_wait(const char *knob, uint64_t parked, int ms);
 void	dqt_hook_release(const char *knob);
 void	dqt_hooks_cleanup(void);
 uint64_t dqt_counter(const char *name);
 bool	dqt_park_wait(uint64_t parks, int ms);
+/*
+ * debug.dq.waits_woken: decisions of answer waits on an unanswered event
+ * (given up, or waiting on), counted as made (R2-2b).  dqt_woken_wait
+ * blocks until it reaches count, false after ms.
+ */
+bool	dqt_woken_wait(uint64_t count, int ms);
 /* Fails, never skips, when the queue device is absent or refuses. */
 int	dqt_open_queue(void);
 void	dqt_init(struct dqt_ctl *c);		/* queue + 1 reader thread */

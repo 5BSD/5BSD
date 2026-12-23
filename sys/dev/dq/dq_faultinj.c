@@ -642,6 +642,9 @@ static struct dq_faultinj_hold dq_faultinj_holds[DQ_FI_NHOLDS] = {
 	[DQ_FI_OBSERVER_COPY] =		{ .fh_wmesg = "dqfiob",
 					  .fh_maxpoint = 1,
 					  .fh_sleepok = true },
+	[DQ_FI_READ_COPY] =		{ .fh_wmesg = "dqfirc",
+					  .fh_maxpoint = 1,
+					  .fh_sleepok = true },
 };
 
 void
@@ -809,6 +812,9 @@ DQ_FAULTINJ_HOLD_SYSCTLS_N(usable_pause, DQ_FI_USABLE,
     "read between its usable test and its post", "1");
 DQ_FAULTINJ_HOLD_SYSCTLS_N(observer_copy_pause, DQ_FI_OBSERVER_COPY,
     "observer read between taking a record and copying it", "1");
+DQ_FAULTINJ_HOLD_SYSCTLS_N(read_copy_pause, DQ_FI_READ_COPY,
+    "queue read between marking an event as being copied and copying it",
+    "1");
 
 /*
  * Points 1 and 2: kern_execpolicy.c's exec_hold(), for an attached exec
@@ -1027,6 +1033,34 @@ SYSCTL_PROC(_debug_dq, OID_AUTO, destroy_park_wait,
     CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, 0,
     dq_faultinj_park_wait_sysctl, "S",
     "Test kernel only: sleep until debug.dq.destroy_parks reaches N");
+
+/*
+ * Decisions of waits for an answer on an unanswered event (R2-2b): the
+ * event given up (withdrawn, or handed to the reader while under copy),
+ * or the wait going on through the boundary (dq_wait_delivered), each
+ * counted in the q_mtx hold in which it is made; and
+ * debug.dq.waits_woken_wait, which sleeps until that count reaches
+ * wa_count.  A test that holds the controller's copy of the event at
+ * debug.dq.read_copy_pause knows from it that the waiter has decided
+ * before it lets the copy go.
+ */
+SYSCTL_PROC(_debug_dq, OID_AUTO, waits_woken,
+    CTLTYPE_U64 | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, DQ_FI_WAITS_WOKEN,
+    dq_faultinj_count_sysctl, "QU",
+    "Test kernel only: answer waits that decided on an unanswered event");
+
+static int
+dq_faultinj_woken_wait_sysctl(SYSCTL_HANDLER_ARGS)
+{
+
+	return (dq_faultinj_hookwait(req, &dq_faultinj_count_mtx,
+	    &dq_faultinj_counts[DQ_FI_WAITS_WOKEN],
+	    &dq_faultinj_counts[DQ_FI_WAITS_WOKEN], true, "dqfiww"));
+}
+SYSCTL_PROC(_debug_dq, OID_AUTO, waits_woken_wait,
+    CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, 0,
+    dq_faultinj_woken_wait_sysctl, "S",
+    "Test kernel only: sleep until debug.dq.waits_woken reaches N");
 
 /*
  * The reachability walk of a queue owner's root (dq_fullpath_under, over
