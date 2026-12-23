@@ -125,6 +125,8 @@ The enlisting process, which for
 .Dv MAC_CAPABILITY_SENDMSG
 is the sender, must also be allowed by the MAC policies to remove the jail;
 a policy's refusal is returned as that policy's error.
+The policies are asked only when the jail is enlisted: a rule that would
+refuse the removal later does not stop the coalition from removing it.
 Logical jail removal asynchronously retires that membership, even if the
 coalition and jail descriptors remain open.
 Jail membership removal does not certify that all jailed processes have
