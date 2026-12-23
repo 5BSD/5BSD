@@ -334,6 +334,8 @@ void	dqt_quota_sleep_wait(u_int quota, uint64_t count);
 /* SR-W: 1 a rename/link destination settled, before the redo. */
 #define	DQT_HOOK_DEST		"debug.dq.dest_park"
 #define	DQT_HOOK_JAIL_SOCKET	"debug.dq.jail_socket_park"
+/* 1: a read(2) of a served file after its tests, before anything is posted. */
+#define	DQT_HOOK_USABLE		"debug.dq.usable_pause"
 void	dqt_hook_arm(const char *knob, u_int point);
 bool	dqt_hook_wait(const char *knob, uint64_t parked, int ms);
 void	dqt_hook_release(const char *knob);
