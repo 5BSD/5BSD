@@ -31,10 +31,10 @@
 .Nm dq_supervision
 .Nd supervising programs with a Descriptor Broker
 .Sh DESCRIPTION
-Supervision puts a program's acquisition of capabilities before a user
+Supervision puts each capability a program is about to acquire to a user
 process, its
 .Em Descriptor Broker ,
-before the kernel acts.
+before the kernel acts on it.
 A supervised program is
 .Em attached
 to the Broker's queue: every name it resolves and every socket it creates
@@ -109,6 +109,10 @@ with
 .Er EACCES :
 an attached process never reaches the real namespace unconsulted.
 The processes themselves are not killed; they keep what they hold.
+(A
+.Xr confine 1
+session is the exception: its controller's death removes the session's
+jail.)
 .Ss Standing rules
 A Broker answers in advance what it always answers the same way.
 A standing rule

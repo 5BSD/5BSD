@@ -220,7 +220,8 @@ that is refused creates nothing.
 .It Dv DQ_RESOLVE_FD
 Serve: the Broker mints an object as part of the reply, and the
 requester's open returns a descriptor for it.
-Every later operation on it is an event, and the Broker can revoke it.
+Its later operations are served as any served object's are, and the
+Broker can revoke it.
 .It Dv DQ_RESOLVE_SWAP
 Descriptor Substitution: the Broker opens a real file itself and hands
 the open file to the requester as the result of its open.

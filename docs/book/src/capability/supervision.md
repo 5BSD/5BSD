@@ -1,7 +1,7 @@
 # Supervision
 
-Supervision puts a program's acquisition of capabilities before a
-Descriptor Broker, a user process, before the kernel acts. A supervised
+Supervision puts each capability a program is about to acquire to a
+Descriptor Broker, a user process, before the kernel acts on it. A supervised
 program is *attached* to the Broker's queue. Every name it resolves and every
 socket it creates is posted to the queue and waits for the Broker's answer.
 The same is true of everything the program forks, executes, or has started
