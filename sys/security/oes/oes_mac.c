@@ -2417,8 +2417,13 @@ oes_deliver_notify_locked(struct oes_pending *ep)
 			EC_UNLOCK(ec);
 			continue;
 		}
-		if (oes_client_is_uid_muted(ec, ep->ep_msg.em_process.ep_uid) ||
-		    oes_client_is_gid_muted(ec, ep->ep_msg.em_process.ep_gid)) {
+		/* Ids nothing filled are zero and must not match a root mute. */
+		if ((ep->ep_msg.em_process.ep_meta_flags &
+		    OES_PROC_META_CREDENTIALS_UNAVAILABLE) == 0 &&
+		    (oes_client_is_uid_muted(ec,
+		    ep->ep_msg.em_process.ep_uid) ||
+		    oes_client_is_gid_muted(ec,
+		    ep->ep_msg.em_process.ep_gid))) {
 			EC_UNLOCK(ec);
 			continue;
 		}

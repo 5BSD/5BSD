@@ -433,10 +433,105 @@ ATF_TC_CLEANUP(subject_fallback_socket, tc)
 	fallback_cleanup();
 }
 
+/*
+ * A deferred event is matched against uid and gid mutes by its record's
+ * ids, so a record made without the lock must have the subject's: a mute of
+ * the subject applies to it and a mute of root does not.
+ */
+ATF_TC_WITH_CLEANUP(subject_fallback_id_mutes);
+ATF_TC_HEAD(subject_fallback_id_mutes, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "UID and GID mutes match the subject's "
+	    "own ids in a deferred event whose record was made without the "
+	    "process lock");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(subject_fallback_id_mutes, tc)
+{
+	static const struct {
+		const char	*what;
+		u_long		 mute;
+		uint32_t	 id;
+		int		 events;	/* the subject's, wanted */
+	} clients[] = {
+		{ "no mute",		0,		  0,		1 },
+		{ "subject's uid",	OES_IOC_MUTE_UID, SUBJECT_UID,	0 },
+		{ "subject's gid",	OES_IOC_MUTE_GID, SUBJECT_GID,	0 },
+		{ "uid 0",		OES_IOC_MUTE_UID, 0,		1 },
+		{ "gid 0",		OES_IOC_MUTE_GID, 0,		1 },
+	};
+	struct oes_mute_uid_args uid_args;
+	struct oes_mute_gid_args gid_args;
+	struct gated_child fence, subject;
+	test_msg_buf buffer;
+	oes_message_t *msg = &buffer.msg;
+	int events, fds[nitems(clients)], error;
+	u_int i;
+
+	fallback_knob_claim();
+	for (i = 0; i < nitems(clients); i++) {
+		fds[i] = fallback_client(OES_EVENT_NOTIFY_SOCKET_CREATE);
+		if (clients[i].mute == OES_IOC_MUTE_UID) {
+			memset(&uid_args, 0, sizeof(uid_args));
+			uid_args.emu_uid = clients[i].id;
+			error = ioctl(fds[i], OES_IOC_MUTE_UID, &uid_args);
+		} else if (clients[i].mute == OES_IOC_MUTE_GID) {
+			memset(&gid_args, 0, sizeof(gid_args));
+			gid_args.emg_gid = clients[i].id;
+			error = ioctl(fds[i], OES_IOC_MUTE_GID, &gid_args);
+		} else
+			error = 0;
+		ATF_REQUIRE_MSG(error == 0, "mute %s: %s", clients[i].what,
+		    strerror(errno));
+	}
+	gated_child_start(&subject, true, NULL);
+	gated_child_start(&fence, false, NULL);
+
+	fallback_knob_set(subject.pid);
+	gated_child_run(&subject);
+	fallback_knob_set(0);
+	/*
+	 * Deferred events are delivered in the order they were made, so a
+	 * client that has the fence's event has any it gets of the subject's.
+	 */
+	gated_child_run(&fence);
+
+	for (i = 0; i < nitems(clients); i++) {
+		events = 0;
+		for (;;) {
+			ATF_REQUIRE_MSG(test_wait_event(fds[i], msg,
+			    OES_TEST_DEADLINE_MS) == 0,
+			    "%s: the fence event did not arrive",
+			    clients[i].what);
+			if (msg->em_event != OES_EVENT_NOTIFY_SOCKET_CREATE)
+				continue;
+			if (msg->em_process.ep_pid == fence.pid)
+				break;
+			if (msg->em_process.ep_pid != subject.pid)
+				continue;
+			ATF_REQUIRE_MSG((msg->em_process.ep_meta_flags &
+			    OES_PROC_META_PATH_UNAVAILABLE) != 0,
+			    "the record was made with the process lock");
+			events++;
+		}
+		ATF_CHECK_EQ_MSG(clients[i].events, events,
+		    "client with %s: %d events of the subject, want %d",
+		    clients[i].what, events, clients[i].events);
+		close(fds[i]);
+	}
+}
+ATF_TC_CLEANUP(subject_fallback_id_mutes, tc)
+{
+
+	fallback_cleanup();
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, responsible_token_in_exec_event);
 	ATF_TP_ADD_TC(tp, subject_fallback_open);
 	ATF_TP_ADD_TC(tp, subject_fallback_socket);
+	ATF_TP_ADD_TC(tp, subject_fallback_id_mutes);
 	return (atf_no_error());
 }
