@@ -193,6 +193,7 @@ rh_parent(const char *what, const char *host, int *jidp)
 	RH_ITEM("host.hostname", host, strlen(host) + 1);
 	RH_ITEM("desc", &desc, sizeof(desc));
 	RH_ITEM("errmsg", errmsg, sizeof(errmsg));
+	ifd_made(name);
 	*jidp = jail_set(iov, n, JAIL_CREATE | JAIL_OWN_DESC);
 	ATF_REQUIRE_MSG(*jidp > 0 && desc >= 0, "jail_set %s: %s (%s)", name,
 	    strerror(errno), errmsg);

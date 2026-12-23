@@ -13,6 +13,7 @@
 #include <sys/event.h>
 #include <sys/ioctl.h>
 #include <sys/jail.h>
+#include <sys/ktrace.h>
 #include <sys/poll.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
@@ -30,6 +31,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <jail.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +40,66 @@
 #include <unistd.h>
 
 #include <atf-c.h>
+
+/*
+ * What the cleanups of the cases that make a persistent jail or a host
+ * interface remove after a failed check.  Everything else a case makes goes
+ * with its descriptors.
+ */
+#define	NS1_JAILS	"ns1jails"	/* jails, by name */
+#define	NS1_IF		"ns1if"		/* the host interface, if there is one */
+
+static void
+ns1_record(const char *file, const char *name)
+{
+	FILE *f;
+
+	f = fopen(file, "a");
+	ATF_REQUIRE_MSG(f != NULL, "%s: %s", file, strerror(errno));
+	fprintf(f, "%s\n", name);
+	ATF_REQUIRE_EQ(0, fclose(f));
+}
+
+/* No ATF calls: this runs in the cleanup. */
+static void
+ns1_cleanup(void)
+{
+	struct ifreq ifr;
+	char name[MAXHOSTNAMELEN];
+	FILE *f;
+	int jid, s;
+
+	f = fopen(NS1_JAILS, "r");
+	if (f != NULL) {
+		while (fgets(name, sizeof(name), f) != NULL) {
+			name[strcspn(name, "\n")] = '\0';
+			jid = jail_getid(name);
+			if (jid > 0)
+				(void)jail_remove(jid);
+		}
+		fclose(f);
+	}
+	f = fopen(NS1_IF, "r");
+	if (f != NULL) {
+		s = socket(AF_INET, SOCK_DGRAM, 0);
+		while (s >= 0 && fgets(name, sizeof(name), f) != NULL) {
+			name[strcspn(name, "\n")] = '\0';
+			memset(&ifr, 0, sizeof(ifr));
+			strlcpy(ifr.ifr_name, name, sizeof(ifr.ifr_name));
+			(void)ioctl(s, SIOCIFDESTROY, &ifr);
+		}
+		if (s >= 0)
+			close(s);
+		fclose(f);
+	}
+}
+
+#define	NS1_TC_CLEANUP(name)						\
+	ATF_TC_CLEANUP(name, tc)					\
+	{								\
+									\
+		ns1_cleanup();						\
+	}
 
 /* Create an epair in the caller's stack; return its two names. */
 static void
@@ -55,6 +117,7 @@ ns1_epair(char *a, char *b)
 	strlcpy(a, ifr.ifr_name, IFNAMSIZ);
 	strlcpy(b, ifr.ifr_name, IFNAMSIZ);
 	b[strlen(b) - 1] = 'b';
+	ns1_record(NS1_IF, a);
 	ATF_REQUIRE_EQ(0, close(s));
 }
 
@@ -87,6 +150,8 @@ ns1_destroy(const char *name)
 	strlcpy(ifr.ifr_name, name, sizeof(ifr.ifr_name));
 	ATF_REQUIRE_MSG(ioctl(s, SIOCIFDESTROY, &ifr) == 0,
 	    "destroy %s: %s", name, strerror(errno));
+	/* Its name may be another's from here on. */
+	ATF_REQUIRE_EQ(0, unlink(NS1_IF));
 	ATF_REQUIRE_EQ(0, close(s));
 }
 
@@ -248,14 +313,14 @@ ns1_vnet_sysctl(int fd, int writeonlyfd)
 	ATF_REQUIRE_STREQ(original, hostname);
 }
 
-ATF_TC(create_info_and_narrow_rights);
+ATF_TC_WITH_CLEANUP(create_info_and_narrow_rights);
 ATF_TC_HEAD(create_info_and_narrow_rights, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
 	    "create an owning VNET descriptor and narrow its rights");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC(vnet_open_jail_capsicum_right);
+ATF_TC_WITH_CLEANUP(vnet_open_jail_capsicum_right);
 ATF_TC_HEAD(vnet_open_jail_capsicum_right, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
@@ -292,6 +357,7 @@ ATF_TC_BODY(vnet_open_jail_capsicum_right, tc)
 	iov[8] = (struct iovec){ __DECONST(char *, JAIL_PARAM_CHILDREN_MAX),
 	    sizeof(JAIL_PARAM_CHILDREN_MAX) };
 	iov[9] = (struct iovec){ &childmax, sizeof(childmax) };
+	ns1_record(NS1_JAILS, name);
 	jid = jail_set(iov, nitems(iov), JAIL_CREATE);
 	ATF_REQUIRE_MSG(jid > 0, "parent jail creation: %s", strerror(errno));
 	iov[0] = (struct iovec){ __DECONST(char *, JAIL_PARAM_JID),
@@ -331,6 +397,7 @@ ATF_TC_BODY(vnet_open_jail_capsicum_right, tc)
 	ATF_REQUIRE_EQ(0, close(childfd));
 	ATF_REQUIRE_EQ(0, jail_remove(jid));
 }
+NS1_TC_CLEANUP(vnet_open_jail_capsicum_right)
 
 ATF_TC_BODY(create_info_and_narrow_rights, tc)
 {
@@ -473,6 +540,7 @@ ATF_TC_BODY(create_info_and_narrow_rights, tc)
 	ATF_REQUIRE_EQ(ENOENT, errno);
 	ns1_destroy(loaned);
 }
+NS1_TC_CLEANUP(create_info_and_narrow_rights)
 
 ATF_TC(create_under_descendant_jaildesc);
 ATF_TC_HEAD(create_under_descendant_jaildesc, tc)
@@ -783,12 +851,13 @@ ns1_vnet_jail(const char *tag)
 	iov[4] = (struct iovec){ __DECONST(char *, "persist"),
 	    sizeof("persist") };
 	iov[5] = (struct iovec){ NULL, 0 };
+	ns1_record(NS1_JAILS, name);
 	jid = jail_set(iov, nitems(iov), JAIL_CREATE);
 	ATF_REQUIRE_MSG(jid > 0, "jail_set %s: %s", name, strerror(errno));
 	return (jid);
 }
 
-ATF_TC(vnet_open_outside_subtree);
+ATF_TC_WITH_CLEANUP(vnet_open_outside_subtree);
 ATF_TC_HEAD(vnet_open_outside_subtree, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
@@ -841,6 +910,201 @@ ATF_TC_BODY(vnet_open_outside_subtree, tc)
 	    status);
 	ATF_REQUIRE_EQ(0, close(otherfd));
 	ATF_REQUIRE_EQ(0, close(stack));
+}
+NS1_TC_CLEANUP(vnet_open_outside_subtree)
+
+/* A descriptor of jail jid. */
+static int
+ns1_jail_desc(int jid)
+{
+	struct iovec iov[4];
+	int fd;
+
+	fd = -1;
+	iov[0] = (struct iovec){ __DECONST(char *, "jid"), sizeof("jid") };
+	iov[1] = (struct iovec){ &jid, sizeof(jid) };
+	iov[2] = (struct iovec){ __DECONST(char *, "desc"), sizeof("desc") };
+	iov[3] = (struct iovec){ &fd, sizeof(fd) };
+	ATF_REQUIRE_MSG(jail_get(iov, nitems(iov), JAIL_GET_DESC) == jid &&
+	    fd >= 0, "jail_get %d: %s", jid, strerror(errno));
+	return (fd);
+}
+
+ATF_TC(vnet_open_right_of_the_type);
+ATF_TC_HEAD(vnet_open_right_of_the_type, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "vnet_open requires CAP_IOCTL of a VNET descriptor and never judges it as a jail descriptor");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(vnet_open_right_of_the_type, tc)
+{
+	cap_rights_t rights;
+	int derived, fd, limited;
+
+	fd = (int)vnet_create(-1, VNR_INFO | VNR_DERIVE, 0);
+	ATF_REQUIRE_MSG(fd >= 0, "vnet_create: %s", strerror(errno));
+	/* The jail descriptor's right does not stand in for CAP_IOCTL. */
+	limited = dup(fd);
+	ATF_REQUIRE(limited >= 0);
+	cap_rights_init(&rights, CAP_JAIL_VNET);
+	ATF_REQUIRE_EQ(0, cap_rights_limit(limited, &rights));
+	ATF_REQUIRE_EQ(-1, vnet_open(limited, VNR_INFO, 0));
+	ATF_CHECK_EQ_MSG(ENOTCAPABLE, errno, "without CAP_IOCTL: %s",
+	    strerror(errno));
+	ATF_REQUIRE_EQ(0, close(limited));
+	/* CAP_IOCTL alone is enough. */
+	limited = dup(fd);
+	ATF_REQUIRE(limited >= 0);
+	cap_rights_init(&rights, CAP_IOCTL);
+	ATF_REQUIRE_EQ(0, cap_rights_limit(limited, &rights));
+	derived = (int)vnet_open(limited, VNR_INFO, 0);
+	ATF_REQUIRE_MSG(derived >= 0, "with CAP_IOCTL: %s", strerror(errno));
+	ATF_REQUIRE_EQ(0, close(derived));
+	ATF_REQUIRE_EQ(0, close(limited));
+	ATF_REQUIRE_EQ(0, close(fd));
+}
+
+/*
+ * A jail descriptor that carries only the right vnet_open(2) needs of it
+ * must open without a capability-failure record.  The same process first
+ * opens one that lacks the right, so the trace has exactly one record: none
+ * would mean the trace did not work.
+ */
+ATF_TC_WITH_CLEANUP(vnet_open_no_false_capfail);
+ATF_TC_HEAD(vnet_open_no_false_capfail, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "vnet_open of a jail descriptor with only CAP_JAIL_VNET leaves no capability-failure trace record");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(vnet_open_no_false_capfail, tc)
+{
+	struct ktr_header h;
+	struct ktr_cap_fail cf;
+	cap_rights_t rights;
+	char b, buf[8192], path[MAXPATHLEN];
+	ssize_t n;
+	pid_t pid;
+	int fd, go[2], good, jid, nfail, none, ready[2], status;
+
+	ATF_REQUIRE(getcwd(path, sizeof(path)) != NULL);
+	ATF_REQUIRE(strlcat(path, "/ktrace.out", sizeof(path)) < sizeof(path));
+	fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+	ATF_REQUIRE(fd >= 0);
+	jid = ns1_vnet_jail("capfail");
+	good = ns1_jail_desc(jid);
+	none = dup(good);
+	ATF_REQUIRE(none >= 0);
+	cap_rights_init(&rights, CAP_JAIL_VNET);
+	ATF_REQUIRE_EQ(0, cap_rights_limit(good, &rights));
+	cap_rights_init(&rights);
+	ATF_REQUIRE_EQ(0, cap_rights_limit(none, &rights));
+	ATF_REQUIRE_EQ(0, pipe(ready));
+	ATF_REQUIRE_EQ(0, pipe(go));
+	(void)fflush(NULL);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(ready[0]);
+		close(go[1]);
+		if (write(ready[1], "r", 1) != 1 || read(go[0], &b, 1) != 1)
+			_exit(2);
+		if (vnet_open(none, VNR_INFO, 0) != -1 ||
+		    errno != ENOTCAPABLE)
+			_exit(3);
+		if (vnet_open(good, VNR_INFO, 0) == -1)
+			_exit(4);
+		_exit(0);
+	}
+	close(ready[1]);
+	close(go[0]);
+	ATF_REQUIRE_EQ_MSG(1, read(ready[0], &b, 1), "the child is not ready");
+	ATF_REQUIRE_MSG(ktrace(path, KTROP_SET, KTRFAC_CAPFAIL, pid) == 0,
+	    "ktrace: %s", strerror(errno));
+	ATF_REQUIRE_EQ(1, write(go[1], "g", 1));
+	/* The child's records are written by the time it has exited. */
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child: status %#x (exit 3 refusal, 4 open)", status);
+
+	nfail = 0;
+	while ((n = read(fd, &h, sizeof(h))) != 0) {
+		ATF_REQUIRE_EQ_MSG((ssize_t)sizeof(h), n, "header: %zd", n);
+		ATF_REQUIRE(h.ktr_len >= 0 && h.ktr_len <= (int)sizeof(buf));
+		ATF_REQUIRE_EQ(h.ktr_len, read(fd, buf, h.ktr_len));
+		if ((h.ktr_type & ~KTR_TYPE) != KTR_CAPFAIL ||
+		    h.ktr_pid != pid)
+			continue;
+		ATF_REQUIRE((size_t)h.ktr_len >= sizeof(cf));
+		memcpy(&cf, buf, sizeof(cf));
+		if (cf.cap_type == CAPFAIL_NOTCAPABLE)
+			nfail++;
+	}
+	ATF_CHECK_EQ_MSG(1, nfail, "%d records; the refused open leaves one, "
+	    "the good open none", nfail);
+	ATF_REQUIRE_EQ(0, close(fd));
+	ATF_REQUIRE_EQ(0, close(good));
+	ATF_REQUIRE_EQ(0, close(none));
+	ATF_REQUIRE_EQ(0, jail_remove(jid));
+}
+NS1_TC_CLEANUP(vnet_open_no_false_capfail)
+
+ATF_TC(sysctl_size_probe);
+ATF_TC_HEAD(sysctl_size_probe, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "VNIOC_SYSCTL: asking for a size needs VNR_INFO and returns it; a short buffer returns nothing");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(sysctl_size_probe, tc)
+{
+	struct vnet_sysctl probe, req;
+	size_t miblen;
+	int fd, mib[VNET_SYSCTL_NAME_MAX], value, wfd;
+	char small;
+
+	fd = (int)vnet_create(-1, VNR_INFO | VNR_SYSCTL | VNR_DERIVE, 0);
+	ATF_REQUIRE_MSG(fd >= 0, "vnet_create: %s", strerror(errno));
+	wfd = (int)vnet_open(fd, VNR_SYSCTL, 0);
+	ATF_REQUIRE_MSG(wfd >= 0, "write-only descriptor: %s",
+	    strerror(errno));
+	miblen = nitems(mib);
+	ATF_REQUIRE_EQ(0, sysctlnametomib("net.link.bridge.pfil_member", mib,
+	    &miblen));
+	memset(&probe, 0, sizeof(probe));
+	memcpy(probe.vs_name, mib, miblen * sizeof(mib[0]));
+	probe.vs_namelen = (uint32_t)miblen;
+
+	/* Neither buffer: a size request, refused without VNR_INFO. */
+	req = probe;
+	ATF_REQUIRE_EQ_MSG(-1, ioctl(wfd, VNIOC_SYSCTL, &req),
+	    "a size read without VNR_INFO");
+	ATF_REQUIRE_EQ_MSG(ENOTCAPABLE, errno, "without VNR_INFO: %s",
+	    strerror(errno));
+	req = probe;
+	ATF_REQUIRE_MSG(ioctl(fd, VNIOC_SYSCTL, &req) == 0,
+	    "size request: %s", strerror(errno));
+	ATF_REQUIRE_EQ(sizeof(value), req.vs_oldlen);
+
+	/* The write-only descriptor can still write. */
+	req = probe;
+	value = 0;
+	req.vs_new = &value;
+	req.vs_newlen = sizeof(value);
+	ATF_REQUIRE_MSG(ioctl(wfd, VNIOC_SYSCTL, &req) == 0,
+	    "write without VNR_INFO: %s", strerror(errno));
+
+	/* A failed request returns nothing, the size included. */
+	req = probe;
+	req.vs_old = &small;
+	req.vs_oldlen = sizeof(small);
+	ATF_REQUIRE_EQ(-1, ioctl(fd, VNIOC_SYSCTL, &req));
+	ATF_REQUIRE_EQ_MSG(ENOMEM, errno, "short buffer: %s",
+	    strerror(errno));
+	ATF_REQUIRE_EQ(sizeof(small), req.vs_oldlen);
+	ATF_REQUIRE_EQ(0, close(wfd));
+	ATF_REQUIRE_EQ(0, close(fd));
 }
 
 ATF_TC(sysctl_refuses_global_oids);
@@ -1001,7 +1265,7 @@ ATF_TC_BODY(sysctl_from_capmode_minter, tc)
 	    WIFEXITED(status) ? WEXITSTATUS(status) : -1);
 }
 
-ATF_TC(bpf_stats_refused);
+ATF_TC_WITH_CLEANUP(bpf_stats_refused);
 ATF_TC_HEAD(bpf_stats_refused, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
@@ -1057,6 +1321,7 @@ ATF_TC_BODY(bpf_stats_refused, tc)
 	    WIFEXITED(status) ? WEXITSTATUS(status) : -1);
 	ATF_REQUIRE_EQ(0, close(fd));
 }
+NS1_TC_CLEANUP(bpf_stats_refused)
 
 ATF_TP_ADD_TCS(tp)
 {
@@ -1067,6 +1332,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, derived_descriptor_properties);
 	ATF_TP_ADD_TC(tp, descmint_marks);
 	ATF_TP_ADD_TC(tp, vnet_open_outside_subtree);
+	ATF_TP_ADD_TC(tp, vnet_open_right_of_the_type);
+	ATF_TP_ADD_TC(tp, vnet_open_no_false_capfail);
+	ATF_TP_ADD_TC(tp, sysctl_size_probe);
 	ATF_TP_ADD_TC(tp, sysctl_refuses_global_oids);
 	ATF_TP_ADD_TC(tp, sysctl_from_capmode_nobody);
 	ATF_TP_ADD_TC(tp, sysctl_from_capmode_minter);
