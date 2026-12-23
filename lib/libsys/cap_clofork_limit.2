@@ -23,7 +23,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd July 23, 2026
+.Dd December 23, 2026
 .Dt CAP_CLOFORK_LIMIT 2
 .Os
 .Sh NAME
@@ -182,8 +182,14 @@ entry remains accessible through that shared table, and a
 .Dv CAP_CLOFORK_ONCE
 entry is not consumed by that sharing operation.
 Changes to a shared entry are visible to both processes.
-A later table-copying fork applies the close-on-fork rules to the entries
-at that time.
+A later copy of the table, by a table-copying fork or by the
+.Xr execve 2
+that unshares it, leaves out the locked and
+.Dv FD_CLOFORK
+entries it has at that time.
+Only the fork consumes a
+.Dv CAP_CLOFORK_ONCE
+entry; the copy an exec makes keeps it in that state.
 .Pp
 The propagation state belongs to each descriptor-table entry.
 A duplicated entry has its own copy of the state; consuming the one-time
