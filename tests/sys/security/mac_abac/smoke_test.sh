@@ -307,8 +307,10 @@ ucl_label_key_case_body()
 	    '    object = "ToolPin=String";' \
 	    '    Subj_Ctx = { UID = 1234; }; }];' \
 	    >policy.ucl
-	# The UCL parser logs its summary on stderr.
-	atf_check -s exit:0 -o match:'loaded 1 rules' -e ignore \
+	# The UCL parser logs its summary on stderr, and nothing else for a
+	# policy it takes whole (a warning about a key would show here).
+	atf_check -s exit:0 -o match:'loaded 1 rules' \
+	    -e inline:"parsed 1 rules (0 errors)\n" \
 	    mac_abac_ctl rule load policy.ucl
 	atf_check -s exit:0 -o save:list mac_abac_ctl rule list
 	# These hold with and without case-sensitive label keys.
