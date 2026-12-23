@@ -89,27 +89,41 @@ Refusals and denials are logged with
 .Xr syslog 3 ,
 each kind at most once a second, with the count of those held back.
 .Ss The store
-The program declarations are compiled into a
+The configuration is compiled into a
 .Xr mapstate 3
 store, schema
-.Dq execguard ,
-which the workers read with one view each.
-The store is opened from the unit's cache claim
+.Dq execguard :
+the program declarations, the
+.Ic assign
+rules,
+.Ic no_taker
+and the code runners
+.Pq Xr execguard.ucl 5 .
+A decision reads its policy from the store, in one view of its worker's
+own and without a lock, so it sees one compile whole; a guard whose store
+fails, or that has none, decides from its parsed configuration, as
+before.
+.Pp
+At start the store is opened from the unit's cache claim
 .Dq execguard
 of system.Filesystem
-.Pq Xr service_storage_open_cache 3 ;
-with no claim
+.Pq Xr service_storage_open_cache 3 .
+With no claim
 .Pq no pool, or any failure, logged
-it is kept in memory only.
-It is compiled again when the declarations or the boot environment
-.Pq the root mount's source
+the guard starts with the store in memory only and asks for the claim
+again at each
+.Dv SIGHUP
+until it has it; the claim's store, compiled, then replaces the
+memory-only one at the workers' next decisions, without a restart.
+The store is compiled again when the configuration or the boot
+environment
+.Pq the root file system's type and source
 changed since the last compile, when the store was rebuilt, and at every
-reload that changes them; a compile is synced before the guard answers.
+reload that changes them; a compile is synced before the guard answers
+from it.
 A clean restart with the same inputs compiles nothing.
-A guard whose store fails decides from its parsed configuration, as
-before.
 .Ic SIGTERM
-stops the guard and closes the store in order, so the next start is a
+stops the guard and closes its stores in order, so the next start is a
 clean one.
 .Pp
 The store is a cache: it holds nothing that cannot be compiled again.
@@ -117,6 +131,16 @@ It is reachable only through the claim's descriptor
 .Pq no path names it ,
 but it is not protected against host root until slice K1 of the
 mapped-state design seals the claim.
+.Ss Capability mode
+Once the store is open the guard enters capability mode
+.Pq Xr capsicum 4 .
+A reload then reads the configuration and the declarations from a
+descriptor of
+.Pa /
+opened at start, following symbolic links itself, absolute ones
+included, so a declared program behind a link keeps its identity.
+.Xr syslog 3
+uses the connection made at start.
 .Sh FILES
 .Bl -tag -width "/usr/local/share/execguard/policy.d" -compact
 .It Pa /etc/execguard.ucl
@@ -139,6 +163,7 @@ for one to end.
 .Sh SEE ALSO
 .Xr libexecguard 3 ,
 .Xr mapstate 3 ,
+.Xr capsicum 4 ,
 .Xr dq 4 ,
 .Xr execguard.ucl 5 ,
 .Xr switchboard 8
@@ -155,3 +180,16 @@ which does not yet grant the exec guard role, so it can bind only on a
 test kernel.
 While it is not running, and when it dies, every exec runs: required
 scopes, which fail closed, are not built yet.
+.Pp
+In capability mode the guard cannot look up a jail's parent
+.Pq Xr jail_get 2 :
+an exec in a jail below the jail of a jailed Broker is not offered to that
+Broker, and is decided as one no Broker took
+.Pq logged once a second .
+An exec in the Broker's own jail, and any exec for a Broker on the host,
+need no lookup.
+Without a status event from
+.Xr switchboard 8 ,
+a guard started memory only takes the claim at a
+.Dv SIGHUP ,
+not when system.Filesystem becomes ready.

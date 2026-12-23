@@ -16,9 +16,19 @@
  * the file or the path wins); within one key MAPSTATE_FA_REPLACE keeps
  * the last declared.
  *
+ * pol.assign holds the assign rules by index, pol.conf their count and
+ * no_taker, and pol.runner every code runner (the built-in list and
+ * code_runners) by identity and by path.  A decision reads pol.prog,
+ * pol.conf and pol.assign in one view (eg_store_classify()), so it sees
+ * one compile whole and needs no lock: a reload's compile is one commit.
+ * No decision reads pol.runner in G1 (the base decides nothing by it): it
+ * is compiled so its format is fixed now, as verdict and scan are.
+ *
  * The source manifest is a SHA-256 over what the compile reads (every
- * declaration, in order, with its identity) and the boot environment's
- * identity (the root mount's source, vfs.root.mountfrom), so a policy
+ * declaration, in order, with its identity; the assign rules; no_taker;
+ * the code runners) and the boot environment's identity (the root file
+ * system's type and source, statfs(2) of "/", read once per process,
+ * before capability mode: eg_store_be()), so a policy
  * change and a boot environment switch both recompile, and a clean
  * restart with the same inputs keeps the tables and the generation.
  * policy_gen lives in the live table ms.gen and is incremented by every
@@ -38,13 +48,15 @@
 
 #include <sys/param.h>
 #include <sys/endian.h>
-#include <sys/sysctl.h>
+#include <sys/mount.h>
 
 #include <errno.h>
 #include <pthread.h>
 #include <sha256.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <syslog.h>
@@ -74,6 +86,44 @@ struct eg_gen_disk {
 };
 static const char eg_gen_key[] = "gen";
 
+/* The record of pol.conf (key "conf"). */
+struct eg_conf_disk {
+	uint8_t		ecd_version[4];		/* 1 */
+	uint8_t		ecd_nassigns[4];
+	uint8_t		ecd_flags[4];		/* EG_CONF_F_* */
+	uint8_t		ecd_pad[4];
+};
+#define	EG_CONF_VERSION		1
+#define	EG_CONF_F_NO_TAKER_DENY	0x0001
+static const char eg_conf_key[] = "conf";
+
+/*
+ * The record of pol.assign (key 'a' and the rule's index, 4 bytes
+ * little-endian): the fixed part, then the jail name and the path prefix,
+ * each of its own length (0: any), without terminators.
+ */
+struct eg_assign_disk {
+	uint8_t		ead_version[4];		/* 1 */
+	uint8_t		ead_uid[8];		/* int64; -1: any */
+	uint8_t		ead_jail_len[2];
+	uint8_t		ead_prefix_len[2];
+	uint8_t		ead_pad[4];
+	char		ead_label[EG_LABEL_MAX];
+};
+#define	EG_ASSIGN_VERSION	1
+#define	EG_KEY_ASSIGN		'a'
+#define	EG_ASSIGN_KEYLEN	(1 + 4)
+/* A jail's name fits pr_name (MAXHOSTNAMELEN); a prefix is a path. */
+#define	EG_ASSIGN_VAL_MAX	(sizeof(struct eg_assign_disk) + \
+				 MAXHOSTNAMELEN + PATH_MAX)
+
+/* The record of pol.runner (keys as pol.prog's). */
+struct eg_runner_disk {
+	uint8_t		erd_version[4];		/* 1 */
+	uint8_t		erd_flags[4];		/* 0 */
+};
+#define	EG_RUNNER_VERSION	1
+
 /*
  * Bounds (10.1).  Programs: a store holds at most EG_STORE_PROGRAMS_MAX
  * declarations, each under two keys; a configuration with more is not
@@ -85,8 +135,16 @@ static const char eg_gen_key[] = "gen";
  * address space, none of it memory until written.  verdict_max and
  * scan_max are the defaults of 10.1 until execguard.ucl carries them
  * (P1): kern.dq.exec_cache_max's default, 4096.
+ *
+ * Assign rules and code runners are written by hand in execguard.ucl, not
+ * installed by packages, so their bound is a sixteenth of the programs':
+ * 1024 records of at most one jail name and one path (about 4.5 MB of
+ * pol.assign image per reader).  A configuration over either bound is not
+ * compiled (ENOSPC) and the guard decides from its parsed form, logged.
  */
 #define	EG_STORE_PROGRAMS_MAX	16384
+#define	EG_STORE_ASSIGNS_MAX	(EG_STORE_PROGRAMS_MAX / 16)
+#define	EG_STORE_RUNNERS_MAX	(EG_STORE_PROGRAMS_MAX / 16)
 #define	EG_CDB_RECORD_OVERHEAD	24
 #define	EG_STORE_VERDICT_MAX	4096
 #define	EG_STORE_SCAN_MAX	4096
@@ -96,6 +154,9 @@ enum {
 	EG_T_GEN,
 	EG_T_VERDICT,
 	EG_T_SCAN,
+	EG_T_CONF,
+	EG_T_ASSIGN,
+	EG_T_RUNNER,
 	EG_T_COUNT
 };
 
@@ -143,6 +204,44 @@ static const struct mapstate_table eg_tables[EG_T_COUNT] = {
 		.mt_val_max = 128,
 		.mt_max_entries = EG_STORE_SCAN_MAX,
 	},
+	/* "conf" -> the number of assign rules and no_taker. */
+	[EG_T_CONF] = {
+		.mt_name = "pol.conf",
+		.mt_kind = MAPSTATE_FROZEN,
+		.mt_key_min = sizeof(eg_conf_key) - 1,
+		.mt_key_max = sizeof(eg_conf_key) - 1,
+		.mt_val_min = sizeof(struct eg_conf_disk),
+		.mt_val_max = sizeof(struct eg_conf_disk),
+		.mt_max_entries = 1,
+		.mt_frozen_max_bytes = sizeof(eg_conf_key) - 1 +
+		    sizeof(struct eg_conf_disk) + EG_CDB_RECORD_OVERHEAD,
+	},
+	/* rule index -> struct eg_assign_disk and its strings (10.1). */
+	[EG_T_ASSIGN] = {
+		.mt_name = "pol.assign",
+		.mt_kind = MAPSTATE_FROZEN,
+		.mt_key_min = EG_ASSIGN_KEYLEN,
+		.mt_key_max = EG_ASSIGN_KEYLEN,
+		.mt_val_min = sizeof(struct eg_assign_disk),
+		.mt_val_max = EG_ASSIGN_VAL_MAX,
+		.mt_max_entries = EG_STORE_ASSIGNS_MAX,
+		.mt_frozen_max_bytes = EG_STORE_ASSIGNS_MAX *
+		    (EG_ASSIGN_KEYLEN + EG_ASSIGN_VAL_MAX +
+		    EG_CDB_RECORD_OVERHEAD),
+	},
+	/* identity or path -> a code runner (10.1). */
+	[EG_T_RUNNER] = {
+		.mt_name = "pol.runner",
+		.mt_kind = MAPSTATE_FROZEN,
+		.mt_key_min = 2,
+		.mt_key_max = 1 + PATH_MAX,
+		.mt_val_min = sizeof(struct eg_runner_disk),
+		.mt_val_max = sizeof(struct eg_runner_disk),
+		.mt_max_entries = 2 * EG_STORE_RUNNERS_MAX,
+		.mt_frozen_max_bytes = 2 * EG_STORE_RUNNERS_MAX *
+		    (1 + PATH_MAX + sizeof(struct eg_runner_disk) +
+		    EG_CDB_RECORD_OVERHEAD),
+	},
 };
 
 /*
@@ -172,6 +271,7 @@ struct eg_store {
 	bool		 anon;
 	bool		 rebuilt;		/* the open made it again */
 	bool		 absent;		/* a frozen table is absent */
+	_Atomic uint64_t lookups;		/* decisions it answered */
 };
 
 struct eg_store_view {
@@ -280,17 +380,33 @@ eg_store_rebuilt(const struct eg_store *st)
 	return (st->rebuilt);
 }
 
-/* The boot environment's identity: the root mount's source. */
-static void
-eg_be_identity(char *buf, size_t len)
-{
-	size_t l;
+/*
+ * The boot environment's identity: the root file system's type and source
+ * ("zfs:zroot/ROOT/default", "ufs:/dev/ada0p2"), what a boot environment
+ * switch changes.  Read once per process (statfs(2) of "/" is refused in
+ * capability mode, and nothing but a reroot, which ends this process,
+ * changes it); the guard reads it before cap_enter(2).  "" if statfs
+ * fails, so every start compiles as if the boot environment changed.
+ */
+static pthread_once_t eg_be_once = PTHREAD_ONCE_INIT;
+static char eg_be_buf[MFSNAMELEN + 1 + MNAMELEN];
 
-	l = len;
-	if (sysctlbyname("vfs.root.mountfrom", buf, &l, NULL, 0) != 0 ||
-	    l == 0)
-		buf[0] = '\0';
-	buf[len - 1] = '\0';
+static void
+eg_be_read(void)
+{
+	struct statfs sfs;
+
+	if (statfs("/", &sfs) == 0)
+		(void)snprintf(eg_be_buf, sizeof(eg_be_buf), "%s:%s",
+		    sfs.f_fstypename, sfs.f_mntfromname);
+}
+
+const char *
+eg_store_be(void)
+{
+
+	(void)pthread_once(&eg_be_once, eg_be_read);
+	return (eg_be_buf);
 }
 
 static void
@@ -317,17 +433,15 @@ void
 eg_store_manifest(const struct eg_config *cfg, const char *be,
     uint8_t out[EG_STORE_MANIFEST_LEN])
 {
-	char bebuf[MAXPATHLEN];
 	const struct eg_program *p;
+	const struct eg_assign *a;
 	SHA256_CTX c;
 	size_t i;
 
-	if (be == NULL) {
-		eg_be_identity(bebuf, sizeof(bebuf));
-		be = bebuf;
-	}
+	if (be == NULL)
+		be = eg_store_be();
 	SHA256_Init(&c);
-	SHA256_Update(&c, "execguard-manifest-1", 20);
+	SHA256_Update(&c, "execguard-manifest-2", 20);
 	eg_sha_str(&c, be);
 	eg_sha_u64(&c, cfg->nprograms);
 	for (i = 0; i < cfg->nprograms; i++) {
@@ -339,6 +453,24 @@ eg_store_manifest(const struct eg_config *cfg, const char *be,
 		eg_sha_u64(&c, p->ident.gen);
 		eg_sha_u64(&c, (uint64_t)p->policy);
 		eg_sha_str(&c, p->label);
+	}
+	eg_sha_u64(&c, cfg->no_taker_deny ? 1 : 0);
+	eg_sha_u64(&c, cfg->nassigns);
+	for (i = 0; i < cfg->nassigns; i++) {
+		a = &cfg->assigns[i];
+		eg_sha_str(&c, a->jail);
+		eg_sha_u64(&c, (uint64_t)a->uid);
+		eg_sha_str(&c, a->path_prefix);
+		eg_sha_str(&c, a->label);
+	}
+	eg_sha_u64(&c, cfg->ncode_runners);
+	for (i = 0; i < cfg->ncode_runners; i++)
+		eg_sha_str(&c, cfg->code_runners[i]);
+	eg_sha_u64(&c, cfg->nrunner_idents);
+	for (i = 0; i < cfg->nrunner_idents; i++) {
+		eg_sha_u64(&c, cfg->runner_idents[i].dev);
+		eg_sha_u64(&c, cfg->runner_idents[i].ino);
+		eg_sha_u64(&c, cfg->runner_idents[i].gen);
 	}
 	/* The BE part alone, so a BE change can be told from a policy one. */
 	SHA256_Final(out, &c);
@@ -412,7 +544,134 @@ eg_store_generations(struct eg_store *st, uint64_t *policy_gen,
 	return (0);
 }
 
-/* Compile pol.prog from cfg into tx, and the source manifest. */
+/* pol.conf: the number of assign rules and no_taker. */
+static int
+eg_compile_conf(const struct eg_config *cfg, struct eg_store *st,
+    struct mapstate_txn *tx)
+{
+	struct mapstate_frozen *fz;
+	struct eg_conf_disk rec;
+	int error;
+
+	memset(&rec, 0, sizeof(rec));
+	le32enc(rec.ecd_version, EG_CONF_VERSION);
+	le32enc(rec.ecd_nassigns, (uint32_t)cfg->nassigns);
+	le32enc(rec.ecd_flags, cfg->no_taker_deny ? EG_CONF_F_NO_TAKER_DENY :
+	    0);
+	error = mapstate_frozen_begin(tx, st->t[EG_T_CONF], &fz);
+	if (error != 0)
+		return (error);
+	error = mapstate_frozen_add(fz, eg_conf_key, sizeof(eg_conf_key) - 1,
+	    &rec, sizeof(rec), 0);
+	if (error != 0) {
+		mapstate_frozen_abort(fz);
+		return (error);
+	}
+	return (mapstate_frozen_commit(fz));
+}
+
+static size_t
+eg_assign_key(uint8_t *key, uint32_t index)
+{
+
+	key[0] = EG_KEY_ASSIGN;
+	le32enc(key + 1, index);
+	return (EG_ASSIGN_KEYLEN);
+}
+
+/* pol.assign: every rule under its index, in the order declared. */
+static int
+eg_compile_assigns(const struct eg_config *cfg, struct eg_store *st,
+    struct mapstate_txn *tx)
+{
+	struct mapstate_frozen *fz;
+	struct eg_assign_disk *rec;
+	const struct eg_assign *a;
+	uint8_t key[EG_ASSIGN_KEYLEN], *buf;
+	size_t i, jlen, plen;
+	int error;
+
+	buf = malloc(EG_ASSIGN_VAL_MAX);
+	if (buf == NULL)
+		return (ENOMEM);
+	rec = (struct eg_assign_disk *)(void *)buf;
+	error = mapstate_frozen_begin(tx, st->t[EG_T_ASSIGN], &fz);
+	if (error != 0) {
+		free(buf);
+		return (error);
+	}
+	for (i = 0; i < cfg->nassigns; i++) {
+		a = &cfg->assigns[i];
+		jlen = a->jail != NULL ? strlen(a->jail) : 0;
+		plen = a->path_prefix != NULL ? strlen(a->path_prefix) : 0;
+		if (jlen >= MAXHOSTNAMELEN || plen >= PATH_MAX) {
+			error = ENAMETOOLONG;
+			break;
+		}
+		memset(rec, 0, sizeof(*rec));
+		le32enc(rec->ead_version, EG_ASSIGN_VERSION);
+		le64enc(rec->ead_uid, (uint64_t)(int64_t)a->uid);
+		le16enc(rec->ead_jail_len, (uint16_t)jlen);
+		le16enc(rec->ead_prefix_len, (uint16_t)plen);
+		strlcpy(rec->ead_label, a->label, sizeof(rec->ead_label));
+		if (jlen != 0)
+			memcpy(buf + sizeof(*rec), a->jail, jlen);
+		if (plen != 0)
+			memcpy(buf + sizeof(*rec) + jlen, a->path_prefix, plen);
+		error = mapstate_frozen_add(fz, key,
+		    eg_assign_key(key, (uint32_t)i), buf,
+		    sizeof(*rec) + jlen + plen, 0);
+		if (error != 0)
+			break;
+	}
+	free(buf);
+	if (error != 0) {
+		mapstate_frozen_abort(fz);
+		return (error);
+	}
+	return (mapstate_frozen_commit(fz));
+}
+
+/* pol.runner: every code runner by path, and by identity when it exists. */
+static int
+eg_compile_runners(const struct eg_config *cfg, struct eg_store *st,
+    struct mapstate_txn *tx)
+{
+	struct mapstate_frozen *fz;
+	struct eg_runner_disk rec;
+	uint8_t key[1 + PATH_MAX];
+	const char *path;
+	size_t i;
+	int error;
+
+	memset(&rec, 0, sizeof(rec));
+	le32enc(rec.erd_version, EG_RUNNER_VERSION);
+	error = mapstate_frozen_begin(tx, st->t[EG_T_RUNNER], &fz);
+	if (error != 0)
+		return (error);
+	for (i = 0; error == 0 && (path = eg_code_runner_path(cfg, i)) != NULL;
+	    i++) {
+		if (strlen(path) >= PATH_MAX)
+			continue;
+		error = mapstate_frozen_add(fz, key, eg_path_key(key, path),
+		    &rec, sizeof(rec), MAPSTATE_FA_REPLACE);
+	}
+	for (i = 0; error == 0 && i < cfg->nrunner_idents; i++)
+		error = mapstate_frozen_add(fz, key,
+		    eg_ident_key(key, &cfg->runner_idents[i]), &rec,
+		    sizeof(rec), MAPSTATE_FA_REPLACE);
+	if (error != 0) {
+		mapstate_frozen_abort(fz);
+		return (error);
+	}
+	return (mapstate_frozen_commit(fz));
+}
+
+/*
+ * Compile the policy tables (pol.prog, pol.conf, pol.assign, pol.runner)
+ * from cfg into tx, and the source manifest: one commit, so a reader sees
+ * one configuration whole.
+ */
 int
 eg_config_compile(const struct eg_config *cfg, struct eg_store *st,
     struct mapstate_txn *tx, const uint8_t manifest[EG_STORE_MANIFEST_LEN])
@@ -424,8 +683,18 @@ eg_config_compile(const struct eg_config *cfg, struct eg_store *st,
 	size_t i, klen;
 	int error;
 
-	if (cfg->nprograms > EG_STORE_PROGRAMS_MAX)
+	if (cfg->nprograms > EG_STORE_PROGRAMS_MAX ||
+	    cfg->nassigns > EG_STORE_ASSIGNS_MAX ||
+	    eg_code_runner_count(cfg) > EG_STORE_RUNNERS_MAX ||
+	    cfg->nrunner_idents > EG_STORE_RUNNERS_MAX)
 		return (ENOSPC);
+	error = eg_compile_conf(cfg, st, tx);
+	if (error == 0)
+		error = eg_compile_assigns(cfg, st, tx);
+	if (error == 0)
+		error = eg_compile_runners(cfg, st, tx);
+	if (error != 0)
+		return (error);
 	error = mapstate_frozen_begin(tx, st->t[EG_T_PROG], &fz);
 	if (error != 0)
 		return (error);
@@ -568,11 +837,10 @@ eg_prog_get(struct eg_store_view *sv, const uint8_t *key, size_t klen,
 /*
  * The program declaration for file or path, as eg_config_program() finds
  * it in the parsed form: 0 with *out filled, ENOENT, or an error of the
- * store (the caller then decides from the parsed form).  One view, ended
- * before the return: nothing blocks while it is held.
+ * store (the caller then decides from the parsed form).  The view begun.
  */
-int
-eg_store_program(struct eg_store_view *sv, const struct eg_ident *file,
+static int
+eg_store_program_locked(struct eg_store_view *sv, const struct eg_ident *file,
     const char *path, struct eg_store_prog *out)
 {
 	struct eg_prog_disk byid, bypath;
@@ -581,29 +849,23 @@ eg_store_program(struct eg_store_view *sv, const struct eg_ident *file,
 	bool hid, hpath;
 	int error;
 
-	error = mapstate_view_begin(sv->v);
-	if (error != 0)
-		return (error);
 	hid = hpath = false;
 	if (file != NULL && file->valid) {
 		error = eg_prog_get(sv, key, eg_ident_key(key, file), &byid);
 		if (error == 0)
 			hid = true;
 		else if (error != ENOENT)
-			goto out;
+			return (error);
 	}
 	if (path != NULL && path[0] != '\0' && strlen(path) < PATH_MAX) {
 		error = eg_prog_get(sv, key, eg_path_key(key, path), &bypath);
 		if (error == 0)
 			hpath = true;
 		else if (error != ENOENT)
-			goto out;
+			return (error);
 	}
-	error = 0;
-	if (!hid && !hpath) {
-		error = ENOENT;
-		goto out;
-	}
+	if (!hid && !hpath)
+		return (ENOENT);
 	if (hid && hpath)
 		best = le64dec(byid.epd_index) >= le64dec(bypath.epd_index) ?
 		    &byid : &bypath;
@@ -613,7 +875,183 @@ eg_store_program(struct eg_store_view *sv, const struct eg_ident *file,
 	out->index = le64dec(best->epd_index);
 	memcpy(out->label, best->epd_label, sizeof(out->label));
 	out->label[sizeof(out->label) - 1] = '\0';
-out:
+	return (0);
+}
+
+/* As above, in a view of its own, ended before the return. */
+int
+eg_store_program(struct eg_store_view *sv, const struct eg_ident *file,
+    const char *path, struct eg_store_prog *out)
+{
+	int error;
+
+	error = mapstate_view_begin(sv->v);
+	if (error != 0)
+		return (error);
+	error = eg_store_program_locked(sv, file, path, out);
 	mapstate_view_end(sv->v);
 	return (error);
+}
+
+static int
+eg_conf_get(struct eg_store_view *sv, struct eg_conf_disk *rec)
+{
+	size_t len;
+	int error;
+
+	error = mapstate_get_copy(sv->v, sv->st->t[EG_T_CONF], eg_conf_key,
+	    sizeof(eg_conf_key) - 1, rec, sizeof(*rec), &len);
+	if (error == 0 && (len != sizeof(*rec) ||
+	    le32dec(rec->ecd_version) != EG_CONF_VERSION))
+		error = EINTEGRITY;
+	return (error);
+}
+
+/*
+ * Whether assign rule index matches (jail name, real uid, path); its label
+ * in label when it does.  Reads the record in place, under the view.
+ */
+static int
+eg_assign_match(struct eg_store_view *sv, uint32_t index, const char *jail,
+    uint32_t ruid, const char *path, bool *matchp,
+    char label[EG_LABEL_MAX])
+{
+	struct eg_assign_disk hdr;
+	const struct eg_assign_disk *rec;
+	char prefix[PATH_MAX];
+	uint8_t key[EG_ASSIGN_KEYLEN];
+	const uint8_t *val;
+	const void *p;
+	size_t len, jlen, plen;
+	int64_t uid;
+	int error;
+
+	*matchp = false;
+	error = mapstate_get(sv->v, sv->st->t[EG_T_ASSIGN], key,
+	    eg_assign_key(key, index), &p, &len);
+	if (error == ENOENT)
+		return (EINTEGRITY);	/* pol.conf counts it */
+	if (error != 0)
+		return (error);
+	/* No alignment promise: copy the fixed part out. */
+	if (len < sizeof(*rec))
+		return (EINTEGRITY);
+	val = p;
+	memcpy(&hdr, val, sizeof(hdr));
+	rec = &hdr;
+	jlen = le16dec(rec->ead_jail_len);
+	plen = le16dec(rec->ead_prefix_len);
+	if (le32dec(rec->ead_version) != EG_ASSIGN_VERSION ||
+	    len != sizeof(*rec) + jlen + plen || plen >= sizeof(prefix))
+		return (EINTEGRITY);
+	if (jail == NULL)
+		jail = "";
+	if (jlen != 0 && (strlen(jail) != jlen ||
+	    memcmp(val + sizeof(*rec), jail, jlen) != 0))
+		return (0);
+	uid = (int64_t)le64dec(rec->ead_uid);
+	if (uid != -1 && (uint64_t)uid != ruid)
+		return (0);
+	if (plen != 0) {
+		memcpy(prefix, val + sizeof(*rec) + jlen, plen);
+		prefix[plen] = '\0';
+		if (!eg_path_under(prefix, path))
+			return (0);
+	}
+	*matchp = true;
+	memcpy(label, rec->ead_label, EG_LABEL_MAX);
+	label[EG_LABEL_MAX - 1] = '\0';
+	return (0);
+}
+
+/*
+ * The decision's policy part (guard.c's eg_decide), from one view: the
+ * program's declaration, then, unless it settles the exec, the assign
+ * rules top to bottom.  The view ends before the return, so the caller's
+ * registration lookup and OFFER_CHECK run with none held (10.5).  0, or an
+ * error of the store (the caller then decides from the parsed form).
+ */
+int
+eg_store_classify(struct eg_store_view *sv, const struct eg_ident *file,
+    const char *path, const char *jail, uint32_t ruid,
+    struct eg_class *out)
+{
+	struct eg_conf_disk conf;
+	struct eg_store_prog decl;
+	uint32_t i, n;
+	bool match;
+	int error;
+
+	memset(out, 0, sizeof(*out));
+	error = mapstate_view_begin(sv->v);
+	if (error != 0)
+		return (error);
+	error = eg_conf_get(sv, &conf);
+	if (error != 0)
+		goto out;
+	out->no_taker_deny = (le32dec(conf.ecd_flags) &
+	    EG_CONF_F_NO_TAKER_DENY) != 0;
+	error = eg_store_program_locked(sv, file, path, &decl);
+	if (error == 0) {
+		out->declared = true;
+		out->policy = decl.policy;
+		if (decl.policy == EG_POLICY_NEVER)
+			goto out;
+		if (decl.policy == EG_POLICY_REQUIRED) {
+			/* A required program never falls to the rules. */
+			memcpy(out->label, decl.label, sizeof(out->label));
+			goto out;
+		}
+	} else if (error != ENOENT)
+		goto out;
+	error = 0;
+	n = le32dec(conf.ecd_nassigns);
+	for (i = 0; i < n; i++) {
+		error = eg_assign_match(sv, i, jail, ruid, path, &match,
+		    out->label);
+		if (error != 0 || match)
+			break;
+	}
+out:
+	mapstate_view_end(sv->v);
+	if (error == 0)
+		atomic_fetch_add_explicit(&sv->st->lookups, 1,
+		    memory_order_relaxed);
+	return (error);
+}
+
+/* Whether the store knows file or path as a code runner: 0, ENOENT. */
+int
+eg_store_runner(struct eg_store_view *sv, const struct eg_ident *file,
+    const char *path)
+{
+	struct eg_runner_disk rec;
+	uint8_t key[1 + PATH_MAX];
+	size_t len;
+	int error;
+
+	error = mapstate_view_begin(sv->v);
+	if (error != 0)
+		return (error);
+	error = ENOENT;
+	if (file != NULL && file->valid)
+		error = mapstate_get_copy(sv->v, sv->st->t[EG_T_RUNNER], key,
+		    eg_ident_key(key, file), &rec, sizeof(rec), &len);
+	if (error == ENOENT && path != NULL && path[0] != '\0' &&
+	    strlen(path) < PATH_MAX)
+		error = mapstate_get_copy(sv->v, sv->st->t[EG_T_RUNNER], key,
+		    eg_path_key(key, path), &rec, sizeof(rec), &len);
+	if (error == 0 && (len != sizeof(rec) ||
+	    le32dec(rec.erd_version) != EG_RUNNER_VERSION))
+		error = EINTEGRITY;
+	mapstate_view_end(sv->v);
+	return (error);
+}
+
+/* The decisions this store answered (eg_store_classify()), since open. */
+uint64_t
+eg_store_lookups(const struct eg_store *st)
+{
+
+	return (atomic_load_explicit(&st->lookups, memory_order_relaxed));
 }

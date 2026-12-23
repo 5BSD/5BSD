@@ -29,12 +29,25 @@
  * finds the attach allowed; else no_taker (pass, or deny), and a required
  * program is denied.  An event the guard cannot read is denied (fail
  * closed).  Nothing is muted: the verdict cache is not in the kernel yet.
- * A decision holds the configuration (a read lock, so SIGHUP's reload
- * waits for it) and takes the registrations' lock only to find and
- * reference its Broker; the jail lookup and the ioctls run without it.
- * The program's declaration is read from the compiled store (store.c) with
- * the worker's own view, ended before the decision goes on; a reload
- * compiles the new configuration into it under the write lock.
+ * The policy part of a decision (the declaration, the assign rules,
+ * no_taker) is read from the compiled store (store.c) in one view of the
+ * worker's own, ended before the decision goes on (mapped-state-library.md
+ * 10.5), and takes no lock: a reload's compile is one commit, so a view
+ * sees one configuration whole.  The store decisions read is published as
+ * an atomic pointer (g->pol), which the READY switch replaces
+ * (eg_guard_swap_store, 7.5 L7); a worker picks the new one up at its next
+ * decision.  Only without a store, or when the store fails (logged), does
+ * a decision read the parsed configuration, under the configuration's
+ * read lock.  The registrations' lock is taken only to find and reference
+ * the Broker; the jail lookup and the ioctls run without any lock.
+ * Compiles (reload, the READY switch) are serialised by store_mtx.  Lock
+ * order: store_mtx, then cfg_lock, then mtx.
+ *
+ * In capability mode (bsdexecguard.c enters it after the store opens) the
+ * jail lookup of offer rule 1 (jail_get(2)) is refused: an exec in a jail
+ * below a jailed Broker's own is then not offered to that Broker (fail
+ * closed, logged once).  An exec in the Broker's own jail, and any exec
+ * for a Broker on the host, need no lookup.
  *
  * Registration (normative rules of 4.11): the token is checked with
  * TOKEN_INFO before it is kept; it must have been minted by the very
@@ -57,6 +70,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -112,20 +126,31 @@ struct eg_guard {
 	int			 nworkers;
 	pthread_t		*workers;
 	/*
-	 * The compiled policy (store.c), or NULL: the parsed form decides.
-	 * Recompiled under cfg_lock held for writing, so a decision (read
-	 * lock) never sees programs of one configuration with the assign
-	 * rules of another.  Each worker has its own view.
+	 * The compiled policy decisions read (store.c), or NULL: the parsed
+	 * form decides.  Published with release order, read with acquire
+	 * (eg_classify).  A store replaced by the READY switch stays on the
+	 * new pol's older list until eg_guard_stop(): one switch per run
+	 * (memory only to the claim), so at most one retired store.  Freeing
+	 * it while workers run would need hazard pointers or an epoch on the
+	 * read path, for one anonymous store's memory.
 	 */
-	struct eg_store		*store;
-	struct eg_store_view	**views;
-	int			 nviews;
+	_Atomic(struct eg_pol *)  pol;
+	atomic_bool		 store_failed;	/* a reload's compile failed */
+	pthread_mutex_t		 store_mtx;	/* compiles: reload, switch */
 };
 
-/* What a worker hands eg_decide: the guard and its own store view. */
+/* A store and one view of it per worker, indexed by the worker. */
+struct eg_pol {
+	struct eg_store		*st;
+	struct eg_store_view	**views;
+	int			 nviews;
+	struct eg_pol		*older;		/* retired: freed at stop */
+};
+
+/* What a worker hands eg_decide: the guard and its index. */
 struct eg_worker_arg {
 	struct eg_guard		*g;
-	struct eg_store_view	*view;
+	int			 widx;
 };
 
 /*
@@ -557,6 +582,7 @@ fail:
 static bool
 eg_jail_within(int jid, int owner_jid)
 {
+	static struct eg_ratelimit rl = EG_RATELIMIT_INIT;
 	char parent[16], jidbuf[16];
 
 	if (owner_jid == 0)
@@ -566,8 +592,15 @@ eg_jail_within(int jid, int owner_jid)
 		if (jid == owner_jid)
 			return (true);
 		snprintf(jidbuf, sizeof(jidbuf), "%d", jid);
-		if (jail_getv(0, "jid", jidbuf, "parent", parent, NULL) == -1)
+		if (jail_getv(0, "jid", jidbuf, "parent", parent, NULL) == -1) {
+			/* Fail closed; in capability mode, always (above). */
+			if (errno == ECAPMODE)
+				eg_log_limited(&rl, LOG_NOTICE, "jail %d below a "
+				    "Broker's jail %d: not offered in capability "
+				    "mode (jail_get(2) is refused)", jid,
+				    owner_jid);
 			return (false);
+		}
 		jid = (int)strtol(parent, NULL, 10);
 	}
 	return (false);
@@ -636,59 +669,88 @@ eg_reply(struct eg_guard *g, uint64_t id, const struct dq_exec_answer *ans)
 }
 
 /*
- * The declaration for the exec's program: from the store when the guard
- * has one, else (or when the store fails: logged, the parsed form is the
- * same configuration) from the parsed form.  *declp is filled; false when
- * nothing declares the program.
+ * The policy part from the parsed configuration (no store, or the store
+ * failed): what eg_store_classify() answers from the compiled form.  The
+ * configuration read-locked.
  */
-static bool
-eg_program_lookup(struct eg_guard *g, struct eg_store_view *view,
-    const struct eg_ident *file, const char *path, struct eg_store_prog *declp)
+static void
+eg_config_classify(const struct eg_config *cfg, const struct eg_ident *file,
+    const char *path, const char *jail, uint32_t ruid, struct eg_class *c)
+{
+	const struct eg_program *prog;
+	const struct eg_assign *a;
+	size_t i;
+
+	memset(c, 0, sizeof(*c));
+	c->no_taker_deny = cfg->no_taker_deny;
+	prog = eg_config_program(cfg, file, path);
+	if (prog != NULL) {
+		c->declared = true;
+		c->policy = prog->policy;
+		if (prog->policy == EG_POLICY_NEVER)
+			return;
+		if (prog->policy == EG_POLICY_REQUIRED) {
+			memcpy(c->label, prog->label, sizeof(c->label));
+			return;
+		}
+	}
+	for (i = 0; i < cfg->nassigns; i++) {
+		a = &cfg->assigns[i];
+		if ((a->jail == NULL || (jail != NULL &&
+		    strcmp(a->jail, jail) == 0)) &&
+		    (a->uid == -1 || (uint32_t)a->uid == ruid) &&
+		    (a->path_prefix == NULL ||
+		    eg_path_under(a->path_prefix, path))) {
+			memcpy(c->label, a->label, sizeof(c->label));
+			return;
+		}
+	}
+}
+
+/*
+ * The policy part of the decision: from the store decisions read now (the
+ * worker's view of it), else, with none or when it fails (logged), from the
+ * parsed configuration under its read lock.
+ */
+static void
+eg_classify(struct eg_guard *g, int widx, const struct eg_ident *file,
+    const char *path, const char *jail, uint32_t ruid, struct eg_class *c)
 {
 	static struct eg_ratelimit rl_store = EG_RATELIMIT_INIT;
-	const struct eg_program *prog;
+	struct eg_pol *pol;
 	char ebuf[64];
 	int error;
 
-	if (g->store != NULL && view != NULL) {
-		error = eg_store_program(view, file, path, declp);
+	pol = atomic_load_explicit(&g->pol, memory_order_acquire);
+	if (pol != NULL && !atomic_load_explicit(&g->store_failed,
+	    memory_order_acquire)) {
+		error = eg_store_classify(pol->views[widx], file, path, jail,
+		    ruid, c);
 		if (error == 0)
-			return (true);
-		if (error == ENOENT)
-			return (false);
+			return;
 		eg_log_limited(&rl_store, LOG_ERR, "store lookup: %s: deciding "
 		    "from the parsed configuration", eg_strerror(error, ebuf,
 		    sizeof(ebuf)));
 	}
-	prog = eg_config_program(g->cfg, file, path);
-	if (prog == NULL)
-		return (false);
-	declp->policy = prog->policy;
-	declp->index = (uint64_t)(prog - g->cfg->programs);
-	memcpy(declp->label, prog->label, sizeof(declp->label));
-	return (true);
+	pthread_rwlock_rdlock(&g->cfg_lock);
+	eg_config_classify(g->cfg, file, path, jail, ruid, c);
+	pthread_rwlock_unlock(&g->cfg_lock);
 }
 
-/* The configuration read-locked. */
 static void
-eg_decide_locked(struct eg_guard *g, struct eg_store_view *view,
-    const struct dq_event *ev)
+eg_decide(struct eg_guard *g, int widx, const struct dq_event *ev)
 {
 	static struct eg_ratelimit rl_bad = EG_RATELIMIT_INIT;
 	static struct eg_ratelimit rl_deny = EG_RATELIMIT_INIT;
-	const struct eg_config *cfg = g->cfg;
 	const struct dq_exec_event *de;
-	struct eg_store_prog decl;
-	const struct eg_store_prog *prog;
-	const struct eg_assign *a;
 	struct dq_exec_strings st;
 	struct dq_exec_answer ans;
 	struct eg_ident file;
+	struct eg_class c;
 	struct eg_reg *r;
 	const char *label, *path, *why;
 	char ebuf[64];
 	bool required;
-	size_t i;
 
 	if (dq_event_exec(ev, &de, &st) != 0) {
 		/* Fail closed: an exec the guard cannot read is not passed. */
@@ -713,23 +775,13 @@ eg_decide_locked(struct eg_guard *g, struct eg_store_view *view,
 		return;
 	}
 	eg_program_file(de, &st, &file, &path);
-	prog = eg_program_lookup(g, view, &file, path, &decl) ? &decl : NULL;
-	required = prog != NULL && prog->policy == EG_POLICY_REQUIRED;
-	label = NULL;
-	if (prog != NULL && prog->policy == EG_POLICY_NEVER) {
+	eg_classify(g, widx, &file, path, st.jailname, de->dxe_ruid, &c);
+	if (c.declared && c.policy == EG_POLICY_NEVER) {
 		eg_reply(g, ev->de_id, &ans);
 		return;
 	}
-	if (required)
-		label = prog->label[0] != '\0' ? prog->label : NULL;
-	for (i = 0; label == NULL && !required && i < cfg->nassigns; i++) {
-		a = &cfg->assigns[i];
-		if ((a->jail == NULL || strcmp(a->jail, st.jailname) == 0) &&
-		    (a->uid == -1 || (uint32_t)a->uid == de->dxe_ruid) &&
-		    (a->path_prefix == NULL ||
-		    eg_path_under(a->path_prefix, path)))
-			label = a->label;
-	}
+	required = c.declared && c.policy == EG_POLICY_REQUIRED;
+	label = c.label[0] != '\0' ? c.label : NULL;
 	why = "no broker named";
 	if (label != NULL) {
 		why = "no taker";
@@ -748,7 +800,7 @@ eg_decide_locked(struct eg_guard *g, struct eg_store_view *view,
 		}
 	}
 	/* No Broker took it. */
-	if (required || (label != NULL && cfg->no_taker_deny)) {
+	if (required || (label != NULL && c.no_taker_deny)) {
 		dq_exec_answer_init(&ans, DQ_EXEC_DENY);
 		ans.dxa_errno = EACCES;
 		eg_log_limited(&rl_deny, LOG_NOTICE, "%s pid %d: %s: %s: "
@@ -757,16 +809,6 @@ eg_decide_locked(struct eg_guard *g, struct eg_store_view *view,
 	} else
 		dq_exec_answer_init(&ans, DQ_EXEC_PASS);
 	eg_reply(g, ev->de_id, &ans);
-}
-
-static void
-eg_decide(struct eg_guard *g, struct eg_store_view *view,
-    const struct dq_event *ev)
-{
-
-	pthread_rwlock_rdlock(&g->cfg_lock);
-	eg_decide_locked(g, view, ev);
-	pthread_rwlock_unlock(&g->cfg_lock);
 }
 
 /*
@@ -795,7 +837,7 @@ eg_worker(void *arg)
 {
 	struct eg_worker_arg *wa = arg;
 	struct eg_guard *g = wa->g;
-	struct eg_store_view *view = wa->view;
+	int widx = wa->widx;
 	const struct dq_event *ev;
 	struct pollfd pfd[2];
 	size_t bufsize;
@@ -839,28 +881,81 @@ eg_worker(void *arg)
 		for (ev = dq_event_first(buf, (size_t)got); ev != NULL;
 		    ev = dq_event_next(buf, (size_t)got, ev))
 			if (ev->de_op == DQ_OP_EXEC_DECIDE)
-				eg_decide(g, view, ev);
+				eg_decide(g, widx, ev);
 	}
 	free(buf);
 	free(wa);
 	return (NULL);
 }
 
+/* A pol of st with nworkers views (allocated before any worker uses it). */
+static int
+eg_pol_new(struct eg_store *st, int nworkers, struct eg_pol **polp)
+{
+	struct eg_pol *pol;
+	int error, i;
+
+	*polp = NULL;
+	pol = calloc(1, sizeof(*pol));
+	if (pol == NULL)
+		return (ENOMEM);
+	pol->views = calloc((size_t)nworkers, sizeof(*pol->views));
+	if (pol->views == NULL) {
+		free(pol);
+		return (ENOMEM);
+	}
+	for (i = 0; i < nworkers; i++) {
+		error = eg_store_view_alloc(st, &pol->views[i]);
+		if (error != 0) {
+			while (--i >= 0)
+				eg_store_view_free(pol->views[i]);
+			free(pol->views);
+			free(pol);
+			return (error);
+		}
+	}
+	pol->nviews = nworkers;
+	pol->st = st;
+	*polp = pol;
+	return (0);
+}
+
 /*
- * Bind prepared, start the workers, arm.  The configuration is the
- * guard's from here on.
+ * Free pol and the older ones it retired, closing their stores (every view
+ * freed first, mapstate(3)): the first close error, or 0.  No worker runs.
  */
+static int
+eg_pol_free(struct eg_pol *pol)
+{
+	struct eg_pol *older;
+	int error, first, i;
+
+	first = 0;
+	for (; pol != NULL; pol = older) {
+		older = pol->older;
+		for (i = 0; i < pol->nviews; i++)
+			eg_store_view_free(pol->views[i]);
+		free(pol->views);
+		error = eg_store_close(pol->st);
+		if (first == 0)
+			first = error;
+		free(pol);
+	}
+	return (first);
+}
+
+/* Without the store (an error before the guard took it): views only. */
 static void
-eg_views_free(struct eg_guard *g)
+eg_pol_release(struct eg_pol *pol)
 {
 	int i;
 
-	for (i = 0; i < g->nviews; i++)
-		eg_store_view_free(g->views[i]);
-	free(g->views);
-	g->views = NULL;
-	g->nviews = 0;
+	for (i = 0; i < pol->nviews; i++)
+		eg_store_view_free(pol->views[i]);
+	free(pol->views);
+	free(pol);
 }
+
 
 int
 eg_guard_workers(const struct eg_config *cfg, int *np)
@@ -885,12 +980,15 @@ eg_guard_start(struct eg_config *cfg, struct eg_guard **gp)
 	return (eg_guard_start_store(cfg, NULL, gp));
 }
 
+static void eg_guard_teardown(struct eg_guard *, bool, int *);
+
 int
 eg_guard_start_store(struct eg_config *cfg, struct eg_store *st,
     struct eg_guard **gp)
 {
 	struct eg_worker_arg *wa;
 	struct eg_guard *g;
+	struct eg_pol *pol;
 	int error, flags, i;
 
 	*gp = NULL;
@@ -911,29 +1009,20 @@ eg_guard_start_store(struct eg_config *cfg, struct eg_store *st,
 		    "(security.execguard.hold_max)", cfg->workers,
 		    g->nworkers);
 	/* One view per worker, made before any worker runs. */
-	g->store = st;
+	pol = NULL;
 	if (st != NULL) {
-		g->views = calloc((size_t)g->nworkers, sizeof(*g->views));
-		if (g->views == NULL) {
+		error = eg_pol_new(st, g->nworkers, &pol);
+		if (error != 0) {
 			free(g);
-			return (ENOMEM);
-		}
-		for (i = 0; i < g->nworkers; i++) {
-			error = eg_store_view_alloc(st, &g->views[i]);
-			if (error != 0) {
-				eg_views_free(g);
-				free(g);
-				return (error);
-			}
-			g->nviews = i + 1;
+			return (error);
 		}
 	}
+	atomic_init(&g->pol, pol);
+	atomic_init(&g->store_failed, false);
 	g->q = dq_open();
 	if (g->q == -1) {
 		error = errno;
-		eg_views_free(g);
-		free(g);
-		return (error);
+		goto fail_pol;
 	}
 	if (dq_execguard_bind(g->q, DQ_EXECGUARD_F_PREPARE) != 0 ||
 	    pipe2(g->stop, O_CLOEXEC) != 0 ||
@@ -948,6 +1037,7 @@ eg_guard_start_store(struct eg_config *cfg, struct eg_store *st,
 		goto fail;
 	}
 	pthread_mutex_init(&g->mtx, NULL);
+	pthread_mutex_init(&g->store_mtx, NULL);
 	pthread_cond_init(&g->cv, NULL);
 	pthread_rwlock_init(&g->cfg_lock, NULL);
 	g->cfg = cfg;
@@ -962,23 +1052,24 @@ eg_guard_start_store(struct eg_config *cfg, struct eg_store *st,
 			error = ENOMEM;
 		else {
 			wa->g = g;
-			wa->view = g->views != NULL ? g->views[i] : NULL;
+			wa->widx = i;
 			error = pthread_create(&g->workers[i], NULL, eg_worker,
 			    wa);
 			if (error != 0)
 				free(wa);
 		}
 		if (error != 0) {
+			/* The caller keeps cfg and st on an error. */
 			g->nworkers = i;
 			g->cfg = NULL;
-			eg_guard_stop(g);
+			eg_guard_teardown(g, false, NULL);
 			return (error);
 		}
 	}
 	if (dq_execguard_arm(g->q) != 0) {
 		error = errno;
 		g->cfg = NULL;
-		eg_guard_stop(g);
+		eg_guard_teardown(g, false, NULL);
 		return (error);
 	}
 	*gp = g;
@@ -986,6 +1077,7 @@ eg_guard_start_store(struct eg_config *cfg, struct eg_store *st,
 fail_locks:
 	pthread_rwlock_destroy(&g->cfg_lock);
 	pthread_cond_destroy(&g->cv);
+	pthread_mutex_destroy(&g->store_mtx);
 	pthread_mutex_destroy(&g->mtx);
 fail:
 	if (g->stop[0] != -1) {
@@ -998,15 +1090,63 @@ fail:
 	}
 	free(g->workers);
 	(void)close(g->q);
-	eg_views_free(g);
+fail_pol:
+	if (pol != NULL)
+		eg_pol_release(pol);
 	free(g);
 	return (error);
 }
 
 /*
+ * The READY switch (mapped-state-library.md 7.5 L7): st compiled from the
+ * configuration in use, one view per worker made, then published.  A
+ * worker reads the new pointer at its next decision; the store it read
+ * before is retired, not freed (struct eg_guard).  store_mtx keeps a
+ * reload's compile from landing in the old store after this compile read
+ * the configuration.
+ */
+int
+eg_guard_swap_store(struct eg_guard *g, struct eg_store *st, int *whatp)
+{
+	uint8_t manifest[EG_STORE_MANIFEST_LEN];
+	struct eg_pol *pol, *old;
+	int error;
+
+	pthread_mutex_lock(&g->store_mtx);
+	pthread_rwlock_rdlock(&g->cfg_lock);
+	eg_store_manifest(g->cfg, NULL, manifest);
+	error = eg_store_sync_config(st, g->cfg, manifest, whatp);
+	pthread_rwlock_unlock(&g->cfg_lock);
+	if (error == 0)
+		error = eg_pol_new(st, g->nworkers, &pol);
+	if (error == 0) {
+		old = atomic_load_explicit(&g->pol, memory_order_relaxed);
+		pol->older = old;
+		atomic_store_explicit(&g->store_failed, false,
+		    memory_order_relaxed);
+		atomic_store_explicit(&g->pol, pol, memory_order_release);
+	}
+	pthread_mutex_unlock(&g->store_mtx);
+	return (error);
+}
+
+struct eg_store *
+eg_guard_store(struct eg_guard *g)
+{
+	struct eg_pol *pol;
+
+	pol = atomic_load_explicit(&g->pol, memory_order_acquire);
+	return (pol != NULL ? pol->st : NULL);
+}
+
+/*
  * A new configuration (SIGHUP).  Decisions in progress finish with the old
  * one.  Registrations whose label is no longer under brokers end, with
- * their sessions; the others take their new priority.
+ * their sessions; the others take their new priority.  The store is
+ * compiled first, in one commit: decisions read it without a lock and see
+ * the old policy or the new one, never a mix.  A store that cannot take
+ * the new configuration is not used until a later compile succeeds: the
+ * parsed form decides (store_failed).
  */
 void
 eg_guard_reload(struct eg_guard *g, struct eg_config *cfg)
@@ -1015,30 +1155,30 @@ eg_guard_reload(struct eg_guard *g, struct eg_config *cfg)
 	struct eg_config *old;
 	struct eg_session *s;
 	struct eg_reg *r, *rtmp;
+	struct eg_pol *pol;
 	uint8_t manifest[EG_STORE_MANIFEST_LEN];
 	char ebuf[64];
 	int error, what;
 
-	if (g->store != NULL)
+	error = 0;
+	pthread_mutex_lock(&g->store_mtx);
+	pol = atomic_load_explicit(&g->pol, memory_order_relaxed);
+	if (pol != NULL) {
 		eg_store_manifest(cfg, NULL, manifest);
-	pthread_rwlock_wrlock(&g->cfg_lock);
-	/*
-	 * Compiled under the write lock: no decision sees the new programs
-	 * with the old assign rules.  A store that cannot take the new
-	 * configuration is dropped; the parsed form decides from then on.
-	 */
-	if (g->store != NULL) {
-		error = eg_store_sync_config(g->store, cfg, manifest, &what);
+		error = eg_store_sync_config(pol->st, cfg, manifest, &what);
 		if (error != 0) {
+			/* Before the parsed form changes: no mix either way. */
+			atomic_store_explicit(&g->store_failed, true,
+			    memory_order_release);
 			syslog(LOG_ERR, "reload: store: %s: deciding from the "
 			    "parsed configuration", eg_strerror(error, ebuf,
 			    sizeof(ebuf)));
-			g->store = NULL;
 		} else if ((what & EG_STORE_COMPILED) != 0)
 			syslog(LOG_INFO, "reload: policy compiled into the "
 			    "store%s", (what & EG_STORE_BE_CHANGED) != 0 ?
 			    " (boot environment changed)" : "");
 	}
+	pthread_rwlock_wrlock(&g->cfg_lock);
 	old = g->cfg;
 	g->cfg = cfg;
 	pthread_mutex_lock(&g->mtx);
@@ -1054,6 +1194,11 @@ eg_guard_reload(struct eg_guard *g, struct eg_config *cfg)
 			eg_session_end_locked(s);
 	pthread_mutex_unlock(&g->mtx);
 	pthread_rwlock_unlock(&g->cfg_lock);
+	/* A compile that succeeded makes the store current again. */
+	if (pol != NULL && error == 0)
+		atomic_store_explicit(&g->store_failed, false,
+		    memory_order_release);
+	pthread_mutex_unlock(&g->store_mtx);
 	eg_config_free(old);
 	syslog(LOG_INFO, "configuration reloaded");
 }
@@ -1077,12 +1222,17 @@ eg_guard_sessions(struct eg_guard *g)
 	return (n);
 }
 
-/* Stop the workers and the sessions; closing the queue ends the binding. */
-void
-eg_guard_stop(struct eg_guard *g)
+/*
+ * Stop the workers and the sessions; closing the queue ends the binding.
+ * close_stores: close the stores the guard owns (*errp the first error);
+ * otherwise (a failed start) only their views are freed.
+ */
+static void
+eg_guard_teardown(struct eg_guard *g, bool close_stores, int *errp)
 {
+	struct eg_pol *pol;
 	struct eg_reg *r;
-	int i;
+	int error, i;
 
 	(void)write(g->stop[1], "s", 1);
 	for (i = 0; i < g->nworkers; i++)
@@ -1100,10 +1250,29 @@ eg_guard_stop(struct eg_guard *g)
 	(void)close(g->ended[1]);
 	pthread_rwlock_destroy(&g->cfg_lock);
 	pthread_cond_destroy(&g->cv);
+	pthread_mutex_destroy(&g->store_mtx);
 	pthread_mutex_destroy(&g->mtx);
 	eg_config_free(g->cfg);
 	free(g->workers);
-	/* The store is the caller's (eg_guard_start_store). */
-	eg_views_free(g);
+	/* Every worker has ended: no view is in use. */
+	pol = atomic_load_explicit(&g->pol, memory_order_acquire);
+	error = 0;
+	if (pol != NULL) {
+		if (close_stores)
+			error = eg_pol_free(pol);
+		else
+			eg_pol_release(pol);	/* a failed start: one pol */
+	}
+	if (errp != NULL)
+		*errp = error;
 	free(g);
+}
+
+int
+eg_guard_stop(struct eg_guard *g)
+{
+	int error;
+
+	eg_guard_teardown(g, true, &error);
+	return (error);
 }

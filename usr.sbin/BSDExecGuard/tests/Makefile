@@ -24,6 +24,27 @@ SRCS.guard_store_test=	guard_store_test.c policy.c store.c
 CFLAGS.guard_store_test+=	-DBSDEXECGUARD_TESTING
 LIBADD.guard_store_test+=	ucl mapstate md
 
+# A guard killed during execs and started again (G1, rev 1 15.3): the
+# guard core in a child, on the knob tier as guard_test.
+ATF_TESTS_C+=	execguard_restart_test
+SRCS.execguard_restart_test=	execguard_restart_test.c guard.c policy.c \
+			store.c
+CFLAGS.execguard_restart_test+=	-DBSDEXECGUARD_TESTING
+LIBADD.execguard_restart_test+=	execguard dq service channel ucl fidl_bsd \
+			jail pthread mapstate md
+TEST_METADATA.execguard_restart_test+=	is_exclusive="true"
+
+# The store across a power cut on UFS (g_vcache, test kernel), ZFS checksum
+# errors and boot environments (ZFS root): G1, 15.4.  libmapstate's
+# g_vcache helpers.
+ATF_TESTS_C+=	guard_crash_test
+SRCS.guard_crash_test=	guard_crash_test.c policy.c store.c
+CFLAGS.guard_crash_test+=	-DBSDEXECGUARD_TESTING \
+			-I${SRCTOP}/lib/libmapstate/tests \
+			-I${SRCTOP}/contrib/lmdb
+LIBADD.guard_crash_test+=	ucl mapstate md geom
+TEST_METADATA.guard_crash_test+=	is_exclusive="true"
+
 CFLAGS+=	-I${SRCTOP}/usr.sbin/BSDExecGuard
 CFLAGS+=	-I${SRCTOP}/lib/libexecguard -I${FIDLGEN.execguard}
 CFLAGS+=	-I${SRCTOP}/lib/libdq -I${SRCTOP}/sys
