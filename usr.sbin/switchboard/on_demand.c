@@ -77,6 +77,14 @@ struct pending_lookup {
 	struct svc_domain	 ambient_domain;
 	struct channel_message	*request;
 	uintptr_t		 timeout_ident;
+	/*
+	 * Nonzero while the waiter's provider has exited and a restart may
+	 * serve it (on_demand_provider_exited()): the waiter is unpinned
+	 * from the dead launch (provider_pid and provider_launch_id 0) and
+	 * this is the errno it is answered with if no restart comes
+	 * (on_demand_restart_check()).  Its activation bound runs on.
+	 */
+	int			 restart_error;
 };
 
 static struct pending_lookup *pending_list;
@@ -453,6 +461,22 @@ would_deadlock(const char *name, struct svc_runtime *requester,
 }
 
 /*
+ * Whether a send failure leaves the provider's waiters for its exit to judge:
+ * the send closed the provider's channel (svc_channel_send_event()).  No
+ * liveness test is made.  A dying process closes its descriptors
+ * (fdescfree()) before its process descriptor reports the exit
+ * (procdesc_exit()), and kill(2) finds the zombie the descriptor keeps, so
+ * neither tells a provider in that window from a live one.  A live process
+ * whose channel closed leaves its waiters to their activation bound.
+ */
+static bool
+provider_channel_gone(const struct svc_runtime *provider)
+{
+
+	return (provider->channel_fd < 0);
+}
+
+/*
  * Broker a resolved lookup to a waiting requester.
  *
  * Resolves pl->name on behalf of the pending's requester and sends the reply
@@ -465,19 +489,29 @@ would_deadlock(const char *name, struct svc_runtime *requester,
  * uses its channel's domain, an ambient requester the domain captured at
  * launch — so activation never widens a caller's authority.
  *
- * provider_dq_gid is the instance key of the provider whose name became ready
- * (F-3.3): the requester is connected to an instance of that key.
+ * provider is the unit whose name became ready; the requester is connected to
+ * an instance of its key (F-3.3).
  *
- * Returns true if a client fd was delivered.
+ * Returns OD_BROKER_DELIVERED if a client fd was delivered, OD_BROKER_ANSWERED
+ * if the request was answered otherwise (or had nobody to answer), and
+ * OD_BROKER_PROVIDER_GONE if the provider's channel closed under the lookup
+ * (it died between its READY and the notify): then nothing was answered, the
+ * caller keeps pl and its request, and the provider's exit decides whether a
+ * restart may serve it (on_demand_provider_exited()).
  */
-static bool
-on_demand_broker(struct pending_lookup *pl, uint64_t provider_dq_gid, int kq)
+#define	OD_BROKER_DELIVERED	0
+#define	OD_BROKER_ANSWERED	1
+#define	OD_BROKER_PROVIDER_GONE	2
+
+static int
+on_demand_broker(struct pending_lookup *pl, struct svc_runtime *provider,
+    int kq)
 {
 	struct channel_message *request = pl->request;
 	struct svc_runtime *req_svc = NULL;
 	const struct svc_domain *domain;
 	struct svc_domain actual;
-	bool ambient, sendable;
+	bool ambient, looked_up, sendable;
 	int client_fd, error;
 	int32_t status;
 
@@ -495,7 +529,7 @@ on_demand_broker(struct pending_lookup *pl, uint64_t provider_dq_gid, int kq)
 			    ECONNRESET, NULL, 0);
 			channel_message_free(request);
 			lookup_channel_sync_events(pl->ambient_lc, kq);
-			return (false);
+			return (OD_BROKER_ANSWERED);
 		}
 		/* A line names no unit: the stamp decides (below). */
 		req_svc = NULL;
@@ -504,11 +538,12 @@ on_demand_broker(struct pending_lookup *pl, uint64_t provider_dq_gid, int kq)
 		req_svc = pending_requester(pl);
 		if (req_svc == NULL || req_svc->channel_fd < 0) {
 			channel_message_free(request);
-			return (false);
+			return (OD_BROKER_ANSWERED);
 		}
 		domain = &req_svc->domain;
 	}
 
+	looked_up = true;
 	if (!ambient && channel_message_authority(request) == NULL) {
 		/*
 		 * A unit admitted by its launch token (G-1): no authority
@@ -517,15 +552,25 @@ on_demand_broker(struct pending_lookup *pl, uint64_t provider_dq_gid, int kq)
 		 */
 		domain = &pl->requester_domain;
 		client_fd = naming_lookup_observed_keyed(pl->name, req_svc,
-		    domain, request, provider_dq_gid, &error, &sendable);
+		    domain, request, provider->dq_gid, &error, &sendable);
 	} else if (svc_authority_resolve(request, &actual, &req_svc) == -1) {
 		error = EACCES;
 		client_fd = -1;
+		looked_up = false;
 	} else {
 		domain = &actual;
 		client_fd = naming_lookup_observed_keyed(pl->name, req_svc,
-		    domain, request, provider_dq_gid, &error, &sendable);
+		    domain, request, provider->dq_gid, &error, &sendable);
 	}
+	/*
+	 * The provider died between its READY and this notify: the failed
+	 * send closed its channel and withdrew its names (or an earlier
+	 * waiter's did), so the lookup failed for a reason the provider's
+	 * exit has not been judged on yet.  Keep the request unanswered
+	 * (provider_channel_gone()).
+	 */
+	if (client_fd < 0 && looked_up && provider_channel_gone(provider))
+		return (OD_BROKER_PROVIDER_GONE);
 	if (client_fd >= 0) {
 		status = 0;
 		/*
@@ -565,7 +610,8 @@ on_demand_broker(struct pending_lookup *pl, uint64_t provider_dq_gid, int kq)
 			lookup_channel_sync_events(pl->ambient_lc, kq);
 		else
 			svc_channel_sync_events(req_svc, kq);
-		return (status == 0);
+		return (status == 0 ? OD_BROKER_DELIVERED :
+		    OD_BROKER_ANSWERED);
 	}
 	/* Out-of-scope (EACCES) looks like unregistered (ENOENT) on the wire. */
 	status = (error == EACCES) ? ENOENT : error;
@@ -579,7 +625,7 @@ on_demand_broker(struct pending_lookup *pl, uint64_t provider_dq_gid, int kq)
 		lookup_channel_sync_events(pl->ambient_lc, kq);
 	else
 		svc_channel_sync_events(req_svc, kq);
-	return (false);
+	return (OD_BROKER_ANSWERED);
 }
 
 /*
@@ -927,9 +973,33 @@ od_launch(const char *name, struct svc_runtime *requester,
 have_target:
 	strlcpy(pl->provider_label, target->manifest.label,
 	    sizeof(pl->provider_label));
-	pl->provider_pid = target->pid;
-	pl->provider_launch_id = target->launch_id;
 	pl->provider_dq_gid = target->dq_gid;
+	if (target->cleanup.pending && target->cleanup.error != 0) {
+		/*
+		 * Its cleanup already failed or ran out its deadline: the
+		 * unit stays down until an operator starts it, and its
+		 * restart check has run.  Answer as that check would.
+		 */
+		error = ECONNRESET;
+		goto fail_timer;
+	}
+	if (target->cleanup.pending && !target->cleanup.was_stopping) {
+		/*
+		 * The unit's process exited (not a requested stop) and its
+		 * coalition is being cleaned up; pid and launch id still
+		 * name the dead launch.  Wait for the next launch under the
+		 * same rules as the waiters that exit left
+		 * (on_demand_provider_exited()): the decision after the
+		 * cleanup serves or answers this one too.  An idle or
+		 * operator stop's cleanup keeps the waiter pinned, as before.
+		 */
+		pl->provider_pid = 0;
+		pl->provider_launch_id = 0;
+		pl->restart_error = ECONNRESET;
+	} else {
+		pl->provider_pid = target->pid;
+		pl->provider_launch_id = target->launch_id;
+	}
 	pl->next = pending_list;
 	pending_list = pl;
 	npending++;
@@ -1011,8 +1081,26 @@ on_demand_check_ready(struct svc_runtime *svc, int kq)
 		if (!pending || svc->name_state[i] != SVC_NAME_INACTIVE)
 			continue;
 		if (send_activation(svc, svc->manifest.provides[i]) == -1) {
+			int error = errno != 0 ? errno : EIO;
+
+			/*
+			 * The provider died between its READY and this
+			 * activation (the failed send closed its channel):
+			 * its waiters stay pinned, the name INACTIVE, and its
+			 * exit fails them or keeps them for the restart, as
+			 * in on_demand_name_ready().  A live channel that
+			 * refused the send fails them now.
+			 */
+			if (provider_channel_gone(svc)) {
+				syslog(LOG_WARNING, "on_demand: provider '%s' "
+				    "went away before the activation of '%s'; "
+				    "its waiters follow its exit",
+				    svc->manifest.label,
+				    svc->manifest.provides[i]);
+				continue;
+			}
 			on_demand_name_failed(svc, svc->manifest.provides[i],
-			    errno != 0 ? errno : EIO, kq);
+			    error, kq);
 			continue;
 		}
 		svc->name_state[i] = SVC_NAME_ACTIVATING;
@@ -1041,7 +1129,7 @@ on_demand_name_activating(struct svc_runtime *svc, const char *name)
 void
 on_demand_name_ready(struct svc_runtime *svc, const char *name, int kq)
 {
-	struct pending_lookup **pp, *pl;
+	struct pending_lookup **pp, *pl, *ready;
 	struct kevent kev;
 	unsigned nwaiters;
 	int index;
@@ -1050,7 +1138,13 @@ on_demand_name_ready(struct svc_runtime *svc, const char *name, int kq)
 	if (index < 0)
 		return;
 	svc->name_state[index] = SVC_NAME_READY;
-	nwaiters = 0;
+	/*
+	 * Take the waiters off pending_list first, then serve them: a
+	 * deferred launch or a broker can reach code that walks or edits
+	 * pending_list (a failed launch removes its unit, whose restart check
+	 * answers kept waiters), which must not meet this walk's pointer.
+	 */
+	ready = NULL;
 	pp = &pending_list;
 	while ((pl = *pp) != NULL) {
 		if (strcmp(pl->name, name) != 0 ||
@@ -1058,6 +1152,14 @@ on_demand_name_ready(struct svc_runtime *svc, const char *name, int kq)
 			pp = &pl->next;
 			continue;
 		}
+		*pp = pl->next;
+		npending--;
+		pl->next = ready;
+		ready = pl;
+	}
+	nwaiters = 0;
+	while ((pl = ready) != NULL) {
+		ready = pl->next;
 		if (pl->request == NULL) {
 			struct svc_runtime *waiter;
 
@@ -1075,14 +1177,26 @@ on_demand_name_ready(struct svc_runtime *svc, const char *name, int kq)
 					    "'%s' failed: %m",
 					    waiter->manifest.label);
 			}
-		} else
-			(void)on_demand_broker(pl, svc->dq_gid, kq);
+		} else if (on_demand_broker(pl, svc, kq) ==
+		    OD_BROKER_PROVIDER_GONE) {
+			/*
+			 * Still pinned to this launch, still timed: its exit
+			 * fails the waiter or keeps it for the restart
+			 * (on_demand_provider_exited()).
+			 */
+			syslog(LOG_WARNING, "on_demand: provider '%s' went "
+			    "away before endpoint '%s' reached its waiter; "
+			    "the waiter follows its exit", svc->manifest.label,
+			    name);
+			pl->next = pending_list;
+			pending_list = pl;
+			npending++;
+			continue;
+		}
 		EV_SET(&kev, pl->timeout_ident, EVFILT_TIMER,
 		    EV_DELETE, 0, 0, NULL);
 		(void)kevent(kq, &kev, 1, NULL, 0, NULL);
-		*pp = pl->next;
 		free(pl);
-		npending--;
 		nwaiters++;
 	}
 	if (nwaiters != 0)
@@ -1170,14 +1284,15 @@ on_demand_provider_failed(struct svc_runtime *svc, int error, int kq)
 			continue;
 		}
 
+		/* Logged before the reply, so a reader of the log sees it first. */
+		syslog(LOG_WARNING,
+		    "on_demand: provider '%s' failed before endpoint '%s' "
+		    "became ready", svc->manifest.label, pl->name);
 		pending_reply_status(pl, status, kq);
 		channel_message_free(pl->request);
 		EV_SET(&kev, pl->timeout_ident, EVFILT_TIMER,
 		    EV_DELETE, 0, 0, NULL);
 		(void)kevent(kq, &kev, 1, NULL, 0, NULL);
-		syslog(LOG_WARNING,
-		    "on_demand: provider '%s' failed before endpoint '%s' "
-		    "became ready", svc->manifest.label, pl->name);
 		*pp = pl->next;
 		free(pl);
 		npending--;
@@ -1190,6 +1305,126 @@ on_demand_provider_failed(struct svc_runtime *svc, int error, int kq)
 		    "on-demand provider failed svc=%s waiters=%u",
 		    svc->manifest.label, failed);
 	}
+}
+
+/*
+ * The provider's process exited before its waiters were served.  When its
+ * restart policy may relaunch it (restartable, judged by the caller from the
+ * exit status), the waiters wait for that restart within their activation
+ * bound (owner decision 2026-12-23, as lookups wait for SwitchBoard's answer):
+ * each is unpinned from the dead launch, so the next launch of the same unit
+ * (label, owner and instance key) activates and serves it.  The restart
+ * decision itself comes after the coalition's cleanup; when it brings no
+ * restart, on_demand_restart_check() answers the waiters with error.
+ * Otherwise they fail now, as on_demand_provider_failed() does.
+ */
+void
+on_demand_provider_exited(struct svc_runtime *svc, int error,
+    bool restartable, int kq)
+{
+	struct pending_lookup *pl;
+	unsigned parked;
+
+	if (!restartable) {
+		on_demand_provider_failed(svc, error, kq);
+		return;
+	}
+	if (error <= 0)
+		error = ECONNRESET;
+	parked = 0;
+	for (pl = pending_list; pl != NULL; pl = pl->next) {
+		if (!pending_provider_matches(pl, svc))
+			continue;
+		pl->provider_pid = 0;
+		pl->provider_launch_id = 0;
+		pl->restart_error = error;
+		parked++;
+	}
+	if (parked != 0) {
+		syslog(LOG_INFO, "on_demand: provider '%s' exited before "
+		    "serving %u waiter%s; they wait for its restart",
+		    svc->manifest.label, parked, parked == 1 ? "" : "s");
+		SWITCHBOARD_PROBE_ON_DEMAND_PARK(svc->manifest.label, parked);
+		/* Status 0: nothing failed, the waiters wait. */
+		switchboard_audit(AUE_SWITCHBOARD_ONDEMAND, getuid(), 0,
+		    "on-demand provider exited svc=%s waiters=%u awaiting "
+		    "restart", svc->manifest.label, parked);
+	}
+}
+
+/*
+ * The unit (label, owner_uid, dq_gid) left its exit handling with no restart
+ * coming: answer every waiter on_demand_provider_exited() kept for it with
+ * the error its exit carried.
+ */
+static void
+on_demand_restart_abandoned(const char *label, uid_t owner_uid,
+    uint64_t dq_gid, int kq)
+{
+	struct pending_lookup **pp, *pl;
+	struct kevent kev;
+	unsigned failed;
+	int error;
+
+	error = 0;
+	failed = 0;
+	pp = &pending_list;
+	while ((pl = *pp) != NULL) {
+		if (pl->restart_error == 0 || pl->provider_launch_id != 0 ||
+		    pl->provider_owner_uid != owner_uid ||
+		    pl->provider_dq_gid != dq_gid ||
+		    strcmp(pl->provider_label, label) != 0) {
+			pp = &pl->next;
+			continue;
+		}
+		error = pl->restart_error;
+		/* Logged before the reply, so a reader of the log sees it first. */
+		syslog(LOG_WARNING, "on_demand: provider '%s' is not "
+		    "restarted; failing the waiter for '%s'", label, pl->name);
+		pending_reply_status(pl, error, kq);
+		channel_message_free(pl->request);
+		EV_SET(&kev, pl->timeout_ident, EVFILT_TIMER,
+		    EV_DELETE, 0, 0, NULL);
+		(void)kevent(kq, &kev, 1, NULL, 0, NULL);
+		*pp = pl->next;
+		free(pl);
+		npending--;
+		failed++;
+	}
+	if (failed != 0) {
+		SWITCHBOARD_PROBE_ON_DEMAND_FAIL(label, error, failed);
+		switchboard_audit(AUE_SWITCHBOARD_ONDEMAND, getuid(), error,
+		    "on-demand provider not restarted svc=%s waiters=%u",
+		    label, failed);
+	}
+}
+
+/*
+ * Answer the waiters kept for a restart of the unit (label, owner_uid,
+ * dq_gid) when none is coming: the unit is gone or disabled, SwitchBoard is
+ * shutting down, or the unit is stopped with no restart timer, launch,
+ * postponed restart or cleanup still deciding (a cleanup that failed or ran
+ * out its deadline decides nothing).  Called wherever a unit's restart may
+ * end: after its exit policy, at an exec failure that disables it, at its
+ * removal, when its restart timer meets the shutdown, and when its cleanup
+ * fails or runs out its deadline.  The identity is passed by value because
+ * the unit may already be freed.
+ */
+void
+on_demand_restart_check(const char *label, uid_t owner_uid, uint64_t dq_gid,
+    int kq)
+{
+	struct svc_runtime *svc;
+
+	svc = svc_by_label_keyed(label, owner_uid, dq_gid);
+	if (svc != NULL && !svc->disabled && !sd.shutting_down &&
+	    (svc->state == SVC_STATE_STARTING ||
+	    svc->state == SVC_STATE_RUNNING || svc->restart_pending ||
+	    svc->launch != NULL ||
+	    ((svc->cleanup.pending || svc->cleanup.restart) &&
+	    svc->cleanup.error == 0)))
+		return;
+	on_demand_restart_abandoned(label, owner_uid, dq_gid, kq);
 }
 
 /*

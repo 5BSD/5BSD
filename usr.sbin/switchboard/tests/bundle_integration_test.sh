@@ -794,6 +794,184 @@ on_demand_crash_relaunch_cleanup() {
 	cleanup_common
 }
 
+# An on-demand bundle org.test.crash whose unit crashd exits 1 on its first
+# launch, before claiming its name, and serves org.test.crash.svc on every
+# later one (the fixture's crash-once).  $1 is the restart policy, $2 extra
+# Unit.ucl lines.
+crash_once_bundle()
+{
+	local dir="${APPS_DIR}/Crasher.cap"
+
+	write_test_bundle "$dir" org.test.crash crashd \
+	    "activation { ipc = [\"org.test.crash.svc\"]; }
+visible = [\"user\"];
+restart = \"$1\";
+$2" 'activation { boot = true; }'
+	cp ready_svc "${dir}/Units/crashd.unit/bin/crashd"
+	chmod 755 "${dir}/Units/crashd.unit/bin/crashd"
+	printf '%s\n' \
+	    "arguments = [\"crash-once\", \"${WORK}/crashd.invocations\", \"crashd\", \"org.test.crash.svc\"];" \
+	    >> "${dir}/Units/crashd.unit/Unit.ucl"
+}
+
+# ---------------------------------------------------------------
+# On-demand waiters and their provider's restart (owner decision 2026-12-23).
+# The client's result file holds errno=; ECONNRESET (54) is the answer when
+# no restart will come, ETIMEDOUT (60) the activation bound's.
+# ---------------------------------------------------------------
+
+# Fail with the client's result and whether the activation bound expired.
+od_restart_fail()
+{
+	local timed=no
+
+	grep -q "on_demand: timeout waiting for 'org.test.crash.svc'" \
+	    "$logfile" 2>/dev/null && timed=yes
+	fail_with_log "$1 (client: $(tr '\n' ' ' < "$lookup_result"); activation bound expired: $timed)"
+}
+
+# Wait for SwitchBoard's log line on file events.
+od_log_wait()
+{
+	capd_wait_path "$logfile" "$1" ||
+	    od_restart_fail "no log line '$1'"
+}
+
+atf_test_case on_demand_restart_serves_waiter cleanup
+on_demand_restart_serves_waiter_head() {
+	atf_set "descr" "A lookup whose restart=on-failure provider exits before claiming the name waits for the restart and is served by it, within the activation bound"
+	atf_set "require.user" "root"
+	require_capsule_stack_kmods
+}
+on_demand_restart_serves_waiter_body() {
+	use_private_control
+	prepare_paths
+	build_lookup_client
+	build_ready_svc
+	crash_once_bundle on-failure ""
+	start_stack
+
+	# The one lookup launches crashd, which exits 1; it must be answered
+	# by the restarted crashd (before this decision it failed at once).
+	# The crash, the 2 s restart backoff and the second start must fit in
+	# SERVICE_ACTIVATION_TIMEOUT_MS: a failure that says the activation
+	# bound expired (errno=60) under host load is a load timeout, rerun at
+	# low load before it counts (the branch process); errno=54 is the
+	# regression this pins.
+	await_lookup_client "org.test.crash.svc" ||
+	    od_restart_fail "the lookup was not served by the restart"
+	atf_check -s exit:0 -o inline:"2\n" cat "${WORK}/crashd.invocations"
+	atf_check -s exit:0 -o ignore \
+	    grep "provider 'org.test.crash/crashd' exited before serving 1 waiter; they wait for its restart" \
+	    "$logfile"
+	: > "${WORK}/body.done"
+}
+on_demand_restart_serves_waiter_cleanup() {
+	prepare_paths
+	[ -e "${WORK}/body.done" ] || [ -e "${WORK}/evidence.shown" ] || case_evidence
+	rm -f "${WORK}/crashd.invocations"
+	cleanup_common
+}
+
+atf_test_case on_demand_no_restart_fails_waiter cleanup
+on_demand_no_restart_fails_waiter_head() {
+	atf_set "descr" "A lookup whose restart=never provider exits before claiming the name fails ECONNRESET at the exit, not at the activation bound"
+	atf_set "require.user" "root"
+	require_capsule_stack_kmods
+}
+on_demand_no_restart_fails_waiter_body() {
+	use_private_control
+	prepare_paths
+	build_lookup_client
+	build_ready_svc
+	crash_once_bundle never ""
+	start_stack
+
+	if await_lookup_client "org.test.crash.svc"; then
+		od_restart_fail "the lookup succeeded with no restart to serve it"
+	fi
+	grep -qx 'errno=54' "$lookup_result" ||
+	    od_restart_fail "the lookup did not fail ECONNRESET"
+	od_log_wait "provider 'org.test.crash/crashd' failed before endpoint 'org.test.crash.svc' became ready"
+	atf_check -s exit:0 -o inline:"1\n" cat "${WORK}/crashd.invocations"
+	atf_check -s exit:1 grep "they wait for its restart" "$logfile"
+	: > "${WORK}/body.done"
+}
+on_demand_no_restart_fails_waiter_cleanup() {
+	prepare_paths
+	[ -e "${WORK}/body.done" ] || [ -e "${WORK}/evidence.shown" ] || case_evidence
+	rm -f "${WORK}/crashd.invocations"
+	cleanup_common
+}
+
+atf_test_case on_demand_restart_abandoned_fails_waiter cleanup
+on_demand_restart_abandoned_fails_waiter_head() {
+	atf_set "descr" "A lookup kept for a restart fails ECONNRESET when the exit's restart decision disables the unit (max_failures = 1), not at the activation bound"
+	atf_set "require.user" "root"
+	require_capsule_stack_kmods
+}
+on_demand_restart_abandoned_fails_waiter_body() {
+	use_private_control
+	prepare_paths
+	build_lookup_client
+	build_ready_svc
+	crash_once_bundle on-failure "max_failures = 1;"
+	start_stack
+
+	if await_lookup_client "org.test.crash.svc"; then
+		od_restart_fail "the lookup succeeded though the unit was disabled"
+	fi
+	grep -qx 'errno=54' "$lookup_result" ||
+	    od_restart_fail "the lookup did not fail ECONNRESET"
+	od_log_wait "they wait for its restart"
+	od_log_wait "provider 'org.test.crash/crashd' is not restarted; failing the waiter for 'org.test.crash.svc'"
+	atf_check -s exit:0 -o inline:"1\n" cat "${WORK}/crashd.invocations"
+	: > "${WORK}/body.done"
+}
+on_demand_restart_abandoned_fails_waiter_cleanup() {
+	prepare_paths
+	[ -e "${WORK}/body.done" ] || [ -e "${WORK}/evidence.shown" ] || case_evidence
+	rm -f "${WORK}/crashd.invocations"
+	cleanup_common
+}
+
+atf_test_case on_demand_removed_in_backoff_fails_waiter cleanup
+on_demand_removed_in_backoff_fails_waiter_head() {
+	atf_set "descr" "A lookup kept for a restart fails ECONNRESET when a reload removes the unit during its restart backoff, not at the activation bound"
+	atf_set "require.user" "root"
+	require_capsule_stack_kmods
+}
+on_demand_removed_in_backoff_fails_waiter_body() {
+	use_private_control
+	prepare_paths
+	build_lookup_client
+	build_ready_svc
+	# throttle = 60 holds the restart past the activation bound, so only
+	# the removal can answer the waiter before the bound.
+	crash_once_bundle on-failure "throttle = 60;"
+	start_stack
+
+	lookup_client_start "org.test.crash.svc"
+	od_log_wait "they wait for its restart"
+	od_log_wait "service org.test.crash/crashd: scheduling restart in 60s"
+	rm -rf "${APPS_DIR}/Crasher.cap"
+	atf_check -s exit:0 -o ignore "$SWITCHBOARDCTL" reload
+	capd_wait_path "$lookup_result" "rc=" ||
+	    od_restart_fail "waiting for the lookup's result failed"
+	grep -qx 'rc=1' "$lookup_result" ||
+	    od_restart_fail "the lookup succeeded though the unit was removed"
+	grep -qx 'errno=54' "$lookup_result" ||
+	    od_restart_fail "the lookup did not fail ECONNRESET"
+	od_log_wait "provider 'org.test.crash/crashd' is not restarted; failing the waiter for 'org.test.crash.svc'"
+	: > "${WORK}/body.done"
+}
+on_demand_removed_in_backoff_fails_waiter_cleanup() {
+	prepare_paths
+	[ -e "${WORK}/body.done" ] || [ -e "${WORK}/evidence.shown" ] || case_evidence
+	rm -f "${WORK}/crashd.invocations"
+	cleanup_common
+}
+
 # ---------------------------------------------------------------
 # Test: one bundle can contain eager and on-demand binaries
 # ---------------------------------------------------------------
@@ -932,6 +1110,10 @@ atf_init_test_cases() {
 	atf_add_test_case multiple_provides_failure_isolated
 	atf_add_test_case requester_crash_cancels_pending_lookup
 	atf_add_test_case on_demand_crash_relaunch
+	atf_add_test_case on_demand_restart_serves_waiter
+	atf_add_test_case on_demand_no_restart_fails_waiter
+	atf_add_test_case on_demand_restart_abandoned_fails_waiter
+	atf_add_test_case on_demand_removed_in_backoff_fails_waiter
 	atf_add_test_case reload_noop
 	atf_add_test_case reload_attribution
 	atf_add_test_case folder_watch_loads_and_unloads
