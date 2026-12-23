@@ -12,6 +12,7 @@
 #include <sys/event.h>
 #include <sys/filio.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 
@@ -19,6 +20,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -561,6 +563,280 @@ ATF_TC_BODY(get_stats2, tc)
 	(void)close(oracle);
 }
 
+/*
+ * An observer that holds one record, and a read(2) of it that will fail
+ * with EFAULT: its buffer is not accessible.  The read stops with the
+ * record off the queue and not yet copied (debug.dq.observer_copy_pause),
+ * so what poll(2) and kevent(2) see there is an empty observer.
+ */
+#define	OBS_RECSIZE	(sizeof(struct dq_event) + sizeof(struct dq_read_body))
+
+struct failed_read {
+	pthread_t	thr;
+	void		*bad;
+	int		obs;
+	int		error;
+	ssize_t		rv;
+};
+
+static void *
+failed_read_main(void *arg)
+{
+	struct failed_read *f = arg;
+
+	f->rv = read(f->obs, f->bad, OBS_BUFSIZE);
+	f->error = f->rv == -1 ? errno : 0;
+	return (NULL);
+}
+
+/* An observer of c, non-blocking, with one record (a REPLY) in it. */
+static int
+observer_one_record(struct dqt_ctl *c, int oracle)
+{
+	struct dqt_object *o;
+	struct dqt_read_arg a;
+	struct dqt_rr r;
+	char buf[OBS_RECSIZE];
+	int flags, obs;
+
+	o = dqt_mint(c, oracle, oracle_path, data, sizeof(data), NULL);
+	obs = dq_mint_observer(c->q, 0);
+	ATF_REQUIRE_MSG(obs != -1, "dq_mint_observer: %s", strerror(errno));
+	flags = fcntl(obs, F_GETFL);
+	ATF_REQUIRE_EQ(0, fcntl(obs, F_SETFL, flags | O_NONBLOCK));
+	a.fd = o->fd;
+	a.len = 100;
+	dqt_run_child(dqt_child_read, &a, &r, sizeof(r));
+	ATF_REQUIRE_EQ(100, r.rv);
+	/* Its READ and its REPLY; the first is read off. */
+	ATF_REQUIRE_EQ((ssize_t)OBS_RECSIZE, read(obs, buf, sizeof(buf)));
+	return (obs);
+}
+
+/* Start the read; true once it is parked before its copy. */
+static bool
+failed_read_start(struct failed_read *f, int obs)
+{
+
+	f->obs = obs;
+	f->rv = 0;
+	f->error = 0;
+	f->bad = mmap(NULL, OBS_BUFSIZE, PROT_NONE, MAP_ANON | MAP_PRIVATE,
+	    -1, 0);
+	ATF_REQUIRE_MSG(f->bad != MAP_FAILED, "mmap: %s", strerror(errno));
+	dqt_hook_arm(DQT_HOOK_OBSERVER_COPY, 1);
+	ATF_REQUIRE_EQ(0, pthread_create(&f->thr, NULL, failed_read_main, f));
+	return (dqt_hook_wait(DQT_HOOK_OBSERVER_COPY, 1, DQT_WAIT_MS));
+}
+
+/* Let the read go; its copy fails and the record is put back. */
+static void
+failed_read_finish(struct failed_read *f)
+{
+
+	dqt_hook_release(DQT_HOOK_OBSERVER_COPY);
+	ATF_REQUIRE_EQ(0, pthread_join(f->thr, NULL));
+	ATF_REQUIRE_EQ_MSG(-1, f->rv, "the read into an inaccessible buffer "
+	    "returned %zd", f->rv);
+	ATF_REQUIRE_EQ_MSG(EFAULT, f->error, "the read into an inaccessible "
+	    "buffer: %s", strerror(f->error));
+}
+
+/* The record put back is the one the failed read took. */
+static void
+require_record_kept(int obs)
+{
+	const struct dq_event *ev;
+	char buf[2 * OBS_RECSIZE];
+	ssize_t got;
+
+	got = read(obs, buf, sizeof(buf));
+	ATF_REQUIRE_EQ_MSG((ssize_t)OBS_RECSIZE, got, "the read after the "
+	    "failed one returned %zd: %s", got,
+	    got == -1 ? strerror(errno) : "a wrong length");
+	ev = dq_event_first(buf, (size_t)got);
+	ATF_REQUIRE(ev != NULL);
+	ATF_CHECK_EQ(DQ_OP_REPLY, ev->de_op);
+}
+
+ATF_TC_WITH_CLEANUP(failed_copy_wakes_kevent);
+ATF_TC_HEAD(failed_copy_wakes_kevent, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a record put back by a read(2) whose "
+	    "copy failed is reported to a knote added while the record was "
+	    "off the queue (debug.dq.observer_copy_pause)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(failed_copy_wakes_kevent, tc)
+{
+	struct dqt_ctl c;
+	struct failed_read f;
+	struct kevent kev;
+	struct timespec zero = { 0, 0 };
+	bool parked;
+	int kq, n, obs, oracle, during;
+
+	dqt_require_fault_knob(DQT_HOOK_OBSERVER_COPY);
+	dqt_fill(data, sizeof(data), 83);
+	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	dqt_init(&c);
+	obs = observer_one_record(&c, oracle);
+	kq = kqueue();
+	ATF_REQUIRE(kq != -1);
+
+	parked = failed_read_start(&f, obs);
+	EV_SET(&kev, obs, EVFILT_READ, EV_ADD, 0, 0, NULL);
+	during = kevent(kq, &kev, 1, &kev, 1, &zero);
+	failed_read_finish(&f);
+	ATF_REQUIRE_MSG(parked, "the read never reached the pause point");
+	ATF_REQUIRE_EQ_MSG(0, during, "kevent with the record off the queue: "
+	    "expected 0 events, got %d", during);
+
+	/* The read has returned: its knote is active already, or never. */
+	n = kevent(kq, NULL, 0, &kev, 1, &zero);
+	ATF_REQUIRE_EQ_MSG(1, n, "the record put back by the failed read was "
+	    "not reported to the knote: kevent returned %d", n);
+	ATF_CHECK_EQ(1, kev.data);
+	require_record_kept(obs);
+	(void)close(kq);
+	(void)close(obs);
+	dqt_fini(&c);
+	(void)close(oracle);
+}
+ATF_TC_CLEANUP(failed_copy_wakes_kevent, tc)
+{
+
+	dqt_hooks_cleanup();
+}
+
+/* poll(2) on the observer; the pipe ends a poll nothing else woke. */
+struct poll_wait {
+	pthread_t	thr;
+	int		obs;
+	int		end;	/* ends the wait when it reads or hangs up */
+	int		done;	/* closed when poll(2) returned */
+	int		rv;
+	short		revents;
+};
+
+static void *
+poll_wait_main(void *arg)
+{
+	struct poll_wait *p = arg;
+	struct pollfd pfd[2];
+
+	pfd[0].fd = p->obs;
+	pfd[0].events = POLLIN;
+	pfd[0].revents = 0;
+	pfd[1].fd = p->end;
+	pfd[1].events = POLLIN;
+	pfd[1].revents = 0;
+	p->rv = poll(pfd, nitems(pfd), INFTIM);
+	p->revents = pfd[0].revents;
+	(void)close(p->done);
+	return (NULL);
+}
+
+/*
+ * Wait until this process sleeps in poll(2); false once done hangs up (the
+ * poll returned instead).  dqt_sleepwatch_next_before() would not do: it
+ * polls too, and would report its own sleep.
+ */
+static bool
+poll_asleep(struct dqt_sleepwatch *w, int done)
+{
+	struct kevent kev[2];
+	pid_t pid;
+	bool asleep;
+	int kq;
+
+	kq = kqueue();
+	if (kq == -1)
+		return (false);
+	EV_SET(&kev[0], w->fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
+	EV_SET(&kev[1], done, EVFILT_READ, EV_ADD, 0, 0, NULL);
+	asleep = false;
+	if (kevent(kq, kev, 2, NULL, 0, NULL) == 0) {
+		while (kevent(kq, NULL, 0, kev, 1, NULL) == 1 &&
+		    (int)kev[0].ident == w->fd &&
+		    dqt_sleepwatch_any(w, &pid)) {
+			if (pid == getpid()) {
+				asleep = true;
+				break;
+			}
+		}
+	}
+	(void)close(kq);
+	return (asleep);
+}
+
+ATF_TC_WITH_CLEANUP(failed_copy_wakes_poll);
+ATF_TC_HEAD(failed_copy_wakes_poll, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a record put back by a read(2) whose "
+	    "copy failed wakes a poll(2) that went to sleep while the record "
+	    "was off the queue (debug.dq.observer_copy_pause)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(failed_copy_wakes_poll, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_sleepwatch w;
+	struct failed_read f;
+	struct poll_wait p;
+	bool asleep, parked;
+	int done[2], end[2], e, obs, oracle;
+
+	dqt_require_fault_knob(DQT_HOOK_OBSERVER_COPY);
+	dqt_fill(data, sizeof(data), 84);
+	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	dqt_init(&c);
+	obs = observer_one_record(&c, oracle);
+	/* The queue's reader is done: only the poll below sleeps in select. */
+	dqt_stop(&c);
+	ATF_REQUIRE_EQ(0, pipe2(end, O_CLOEXEC));
+	ATF_REQUIRE_EQ(0, pipe2(done, O_CLOEXEC));
+	e = dqt_sleepwatch_start(&w, "select");
+	ATF_REQUIRE_EQ_MSG(0, e, "dtrace: %s", strerror(e));
+
+	parked = failed_read_start(&f, obs);
+	p.obs = obs;
+	p.end = end[0];
+	p.done = done[1];
+	p.rv = -1;
+	p.revents = 0;
+	ATF_REQUIRE_EQ(0, pthread_create(&p.thr, NULL, poll_wait_main, &p));
+	/* False if the poll returned (closing done) instead of sleeping. */
+	asleep = poll_asleep(&w, done[0]);
+	failed_read_finish(&f);
+	/*
+	 * The failed read has returned, so it has woken the poll or never
+	 * will.  End the poll either way: one the observer woke reports it.
+	 */
+	(void)close(end[1]);
+	ATF_REQUIRE_EQ(0, pthread_join(p.thr, NULL));
+	dqt_sleepwatch_stop(&w);
+	ATF_REQUIRE_MSG(parked, "the read never reached the pause point");
+	ATF_REQUIRE_MSG(asleep, "the poll did not sleep with the record off "
+	    "the queue: rv %d revents %#x", p.rv, p.revents);
+	ATF_REQUIRE_MSG((p.revents & POLLIN) != 0, "the record put back by "
+	    "the failed read did not wake the poll: rv %d revents %#x", p.rv,
+	    p.revents);
+	require_record_kept(obs);
+	(void)close(end[0]);
+	(void)close(done[0]);
+	(void)close(obs);
+	dqt_fini(&c);
+	(void)close(oracle);
+}
+ATF_TC_CLEANUP(failed_copy_wakes_poll, tc)
+{
+
+	dqt_hooks_cleanup();
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -571,5 +847,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, mint_observer_args);
 	ATF_TP_ADD_TC(tp, write_data_bodies);
 	ATF_TP_ADD_TC(tp, get_stats2);
+	ATF_TP_ADD_TC(tp, failed_copy_wakes_kevent);
+	ATF_TP_ADD_TC(tp, failed_copy_wakes_poll);
 	return (atf_no_error());
 }

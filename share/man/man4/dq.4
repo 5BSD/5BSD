@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt DQ 4
 .Os
 .Sh NAME
@@ -2297,6 +2297,15 @@ it is installed
 both locked, and cannot be sent.
 Copies are best effort: one that cannot be allocated or that would exceed
 the depth is a counted drop with a sequence gap.
+A record that a
+.Xr read 2
+could not copy out stays first in the observer, and
+.Xr poll 2
+and
+.Xr kqueue 2
+waiters are told of it again.
+The records that arrive during that read are kept too, so the observer may
+then hold one more than the depth.
 Once the queue is gone the observer drains what it holds and reads end of
 file.
 .Pp

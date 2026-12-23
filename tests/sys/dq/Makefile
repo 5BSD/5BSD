@@ -162,6 +162,8 @@ TEST_METADATA.dq_mac_test+=	is_exclusive="true"
 TEST_METADATA.dq_async_test+=	is_exclusive="true"
 # C9: the debug.dq pause knobs and counters are system-wide (review 4 R4-3).
 TEST_METADATA.dq_mmap_test+=	is_exclusive="true"
+# Sets debug.dq.observer_copy_pause, which parks any observer's read: alone.
+TEST_METADATA.dq_observer_test+=	is_exclusive="true"
 # C10: debug.dq.proofs_live and ident_walks are system-wide.
 TEST_METADATA.dq_group_test+=	is_exclusive="true"
 # Mounts and force-unmounts a tmpfs: run alone.

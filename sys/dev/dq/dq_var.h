@@ -1188,8 +1188,12 @@ bool	dq_faultinj_standing_refuse_writes(void);
  *                          2 in responsibility_set(2)'s third-party
  *                          window, the target held and unlocked and
  *                          proctree_lock dropped; point 3 at an exec's
- *                          follow commit after its closing test.
- * No lock is held at any point.
+ *                          follow commit after its closing test;
+ *   DQ_FI_OBSERVER_COPY    an observer's read(2) between taking a record
+ *                          off its queue and copying it out (point 1).
+ * No lock is held at any point, except the observer's reader lock (an
+ * sx(9), which only another read of that observer waits for) at
+ * DQ_FI_OBSERVER_COPY.
  */
 #define	DQ_FI_VM_HOLD		0
 #define	DQ_FI_DESTROY_PASS	1
@@ -1205,7 +1209,8 @@ bool	dq_faultinj_standing_refuse_writes(void);
 #define	DQ_FI_FOLLOW		11
 #define	DQ_FI_DEST		12
 #define	DQ_FI_JAIL_SOCKET	13
-#define	DQ_FI_NHOLDS		14
+#define	DQ_FI_OBSERVER_COPY	14
+#define	DQ_FI_NHOLDS		15
 #define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */
