@@ -35,6 +35,20 @@ fsb_wait()
 	"$(atf_get_srcdir)/capd_wait_file" "$@"
 }
 
+# Wait until <file>, written by the fixture running as <pid>, has one of the
+# texts.  Fails when the fixture exits first, and when it reports an error:
+# it writes "event=fixture-error" and then holds, so no other event comes.
+fsb_wait_result()
+{
+	local file got pid
+
+	pid="$1"
+	file="$2"
+	shift 2
+	got=$(fsb_wait -p "$pid" "$file" "$@" "event=fixture-error") ||
+	    return 1
+	[ "$got" != "event=fixture-error" ]
+}
 fsb_fail()
 {
 	cat "$logfile" >&2 2>/dev/null
@@ -146,7 +160,7 @@ fsb_bundle()
 	activation { helper = true; }
 	restart = "never";
 	directories = ["$WORK"];
-	arguments = ["helper-provider", "helper-probe.out"];
+	arguments = ["helper-provider-all", "helper-probe.out"];
 	$probe_extra
 	UCL
 	cp "$capd_service_fixture" "$dir/Units/probe.unit/bin/probe"
@@ -180,8 +194,8 @@ fsb_launch()
 	    fsb_fail "parent$u: no launch outcome"
 	fsb_pid=$(fsb_started_pid "org.test.fsb/parent$u")
 	[ -n "$fsb_pid" ] || fsb_fail "parent$u was not launched"
-	fsb_wait -p "$fsb_pid" "$WORK/p$u.out" "phase=waiting" ||
-	    fsb_fail "parent$u ($fsb_pid) exited before it was ready"
+	fsb_wait_result "$fsb_pid" "$WORK/p$u.out" "phase=waiting" ||
+	    fsb_fail "parent$u ($fsb_pid) did not become ready: $(cat "$WORK/p$u.out")"
 }
 
 # Trigger parent<X> (pid fsb_pid of its launch) and wait for its outcome.
@@ -190,14 +204,16 @@ fsb_trigger()
 	local u="$1" pid="$2"
 
 	printf t > "$WORK/p$u.trigger"
-	fsb_wait -p "$pid" "$WORK/p$u.out" "done=1" ||
-	    fsb_fail "parent$u ($pid) exited before its outcome: $(cat "$WORK/p$u.out")"
+	fsb_wait_result "$pid" "$WORK/p$u.out" "done=1" ||
+	    fsb_fail "parent$u ($pid) has no outcome: $(cat "$WORK/p$u.out")"
 }
 
-# fsb_dqstatus of pid: "flags=0x<f> qgid=<id>".
-fsb_status()
+# Require fsb_dqstatus of <pid> to print "flags=<flags> qgid=<id>".
+# atf_check runs a program, never a shell function, so it names the program.
+fsb_check_status()
 {
-	"$fsb_dir/fsb_dqstatus" "$1"
+	atf_check -s exit:0 -o inline:"flags=$2 qgid=$3\n" \
+	    "$fsb_dir/fsb_dqstatus" "$1"
 }
 
 # The H-1 order: fsb_guard for <image>, <count> ATTACH answers, with the
@@ -294,8 +310,8 @@ fsb_check_sb6()
 	sb=$(fsb_switchboard_pid)
 	cap=$daemon_pid
 	[ -n "$sb" ] && [ -n "$cap" ] || fsb_fail "no SwitchBoard/Capsule pid"
-	atf_check -s exit:0 -o inline:"flags=0x0 qgid=0\n" fsb_status "$sb"
-	atf_check -s exit:0 -o inline:"flags=0x0 qgid=0\n" fsb_status "$cap"
+	fsb_check_status "$sb" 0x0 0
+	fsb_check_status "$cap" 0x0 0
 }
 
 # ===================================================================
@@ -330,7 +346,7 @@ g7_running_unit_attach_refused_body()
 	    cat "$out"
 	# (+) the unit runs on, not supervised.
 	kill -0 "$pid" 2>/dev/null || fsb_fail "the unit $pid is gone"
-	atf_check -s exit:0 -o inline:"flags=0x0 qgid=0\n" fsb_status "$pid"
+	fsb_check_status "$pid" 0x0 0
 	assert_stack_alive
 }
 g7_running_unit_attach_refused_cleanup()
@@ -355,8 +371,7 @@ fsb_sb1_flow()
 	fsb_launch a
 	sb1_a=$fsb_pid
 	fsb_require_attach "$sb1_a"
-	atf_check -s exit:0 -o inline:"flags=0x1 qgid=$fsb_qgid\n" \
-	    fsb_status "$sb1_a"
+	fsb_check_status "$sb1_a" 0x1 "$fsb_qgid"
 	fsb_trigger a "$sb1_a"
 	atf_check -s exit:0 -o match:'^helper_open=ok$' cat "$WORK/pa.out"
 	atf_check -s exit:0 -o match:'^received=pong$' cat "$WORK/pa.out"
@@ -365,8 +380,7 @@ fsb_sb1_flow()
 	h1=$(fsb_started_pid "org.test.fsb/probe@q$fsb_qgid")
 	[ -n "$h1" ] || fsb_fail "helper H1 was not started"
 	sb1_h1=$h1
-	atf_check -s exit:0 -o inline:"flags=0x1 qgid=$fsb_qgid\n" \
-	    fsb_status "$h1"
+	fsb_check_status "$h1" 0x1 "$fsb_qgid"
 	grep -q "^fsb: follow pid $h1 setter " "$fsb_sup_out" ||
 	    fsb_fail "no FOLLOW of H1 ($h1): $(cat "$fsb_sup_out")"
 	grep -Eq "^fsb: pid $h1 op [0-9]+ path .*helper-probe\\.out\$" \
@@ -378,7 +392,7 @@ fsb_sb1_flow()
 	# parentb, unattached (the guard gave its one ATTACH).
 	fsb_launch b
 	sb1_b=$fsb_pid
-	atf_check -s exit:0 -o inline:"flags=0x0 qgid=0\n" fsb_status "$sb1_b"
+	fsb_check_status "$sb1_b" 0x0 0
 	fsb_trigger b "$sb1_b"
 	atf_check -s exit:0 -o match:'^helper_open=ok$' cat "$WORK/pb.out"
 	atf_check -s exit:0 -o match:'^received=pong$' cat "$WORK/pb.out"
@@ -386,7 +400,7 @@ fsb_sb1_flow()
 	[ -n "$h2" ] || fsb_fail "helper H2 was not started"
 	[ "$h2" != "$h1" ] || fsb_fail "parentb reached the keyed helper"
 	sb1_h2=$h2
-	atf_check -s exit:0 -o inline:"flags=0x0 qgid=0\n" fsb_status "$h2"
+	fsb_check_status "$h2" 0x0 0
 	if grep -q "^fsb: pid $h2 " "$fsb_sup_out"; then
 		fsb_fail "H2's lookups were posted to Q"
 	fi
@@ -428,8 +442,7 @@ sb6_switchboard_never_supervised_body()
 	fsb_check_sb6
 	atf_check -s exit:0 -o inline:"$sb1_sbexecgen\n" \
 	    sh -c "ps -o execgen= -p $(fsb_switchboard_pid) | tr -d ' '"
-	atf_check -s exit:0 -o inline:"flags=0x1 qgid=$fsb_qgid\n" \
-	    fsb_status "$sb1_a"
+	fsb_check_status "$sb1_a" 0x1 "$fsb_qgid"
 	assert_stack_alive
 }
 sb6_switchboard_never_supervised_cleanup()
@@ -513,8 +526,8 @@ sb2_keyed_coalescing_by_queue_body()
 	h2=$(fsb_started_pid "org.test.fsb/probe@q$q2")
 	[ -n "$h" ] && [ -n "$h2" ] || fsb_fail "a keyed helper is missing"
 	[ "$h" != "$h2" ] || fsb_fail "Q2 reached Q's helper"
-	atf_check -s exit:0 -o inline:"flags=0x1 qgid=$q\n" fsb_status "$h"
-	atf_check -s exit:0 -o inline:"flags=0x1 qgid=$q2\n" fsb_status "$h2"
+	fsb_check_status "$h" 0x1 "$q"
+	fsb_check_status "$h2" 0x1 "$q2"
 	# (+) each requester's own lookups were posted to its own queue.
 	grep -q "^fsb: pid $a op " "$sup1" || fsb_fail "A not posted to Q"
 	grep -q "^fsb: pid $c op " "$fsb_sup_out" ||
@@ -564,12 +577,12 @@ arguments = [\"idle-provider\", \"org.test.fsb3.svc\", \"3600\",
 	    fsb_fail "parenta was not launched"
 	a=$(fsb_started_pid "org.test.fsb/parenta")
 	fsb_require_attach "$a"
-	fsb_wait -p "$a" "$WORK/pa.out" "confined=" "errno=" >/dev/null ||
-	    fsb_fail "parenta exited before its outcome"
+	fsb_wait_result "$a" "$WORK/pa.out" "confined=" "errno=" ||
+	    fsb_fail "parenta has no outcome: $(cat "$WORK/pa.out")"
 	atf_check -s exit:0 -o match:'^connect=ok$' cat "$WORK/pa.out"
 	p=$(fsb_started_pid "org.test.fsb3.svc/svc")
 	[ -n "$p" ] || fsb_fail "the provider was not started"
-	atf_check -s exit:0 -o inline:"flags=0x0 qgid=0\n" fsb_status "$p"
+	fsb_check_status "$p" 0x0 0
 	atf_check -s exit:0 -o inline:"$p\n" \
 	    sh -c "ps -o rpid= -p $p | tr -d ' '"
 	if grep -q "org.test.fsb3.svc/svc@q" "$logfile"; then
@@ -600,16 +613,26 @@ fsb_gate_env()
 }
 
 # Trigger parenta so that its helper's launch pauses at the gate; returns
-# once SwitchBoard is paused there.
+# once SwitchBoard is paused there.  parenta is answered only after the
+# launch, so an outcome of parenta before the byte means that the launch did
+# not pause; that outcome is written to the same file and ends the wait.
 fsb_gate_reach()
 {
-	local a="$1" r
+	local a="$1" got r
 
-	cat "$WORK/gate.reached" > "$WORK/reached.out" &
+	: > "$WORK/reached.out"
+	cat "$WORK/gate.reached" >> "$WORK/reached.out" &
 	r=$!
+	{
+		fsb_wait_result "$a" "$WORK/pa.out" "done=1"
+		echo "OUTCOME" >> "$WORK/reached.out"
+	} &
 	printf t > "$WORK/pa.trigger"
-	fsb_wait -p "$r" "$WORK/reached.out" ||
-	    fsb_fail "the helper's launch did not reach the gate"
+	got=$(fsb_wait "$WORK/reached.out" "OUTCOME" "r") || got=error
+	if [ "$got" != "r" ]; then
+		kill "$r" 2>/dev/null
+		fsb_fail "the helper's launch did not pause at the gate: $(cat "$WORK/pa.out")"
+	fi
 	# (m) the reached byte.
 	atf_check -s exit:0 -o inline:"r" cat "$WORK/reached.out"
 }
@@ -624,7 +647,7 @@ sb4_requester_gone_at_the_gate_head()
 }
 sb4_requester_gone_at_the_gate_body()
 {
-	local a
+	local a line
 
 	fsb_require
 	fsb_bundle "" "$(fsb_opener a)" "$(fsb_opener b)" "$(fsb_opener c)"
@@ -638,8 +661,16 @@ sb4_requester_gone_at_the_gate_body()
 	kill -9 "$a"
 	"$fsb_dir/fsb_dqstatus" -w "$a" || fsb_fail "cannot wait for $a"
 	printf g > "$WORK/gate"
-	fsb_wait "$logfile" "responsibility: org.test.fsb/probe: requester pid $a" ||
-	    fsb_fail "no requester-gone line"
+	# Released, the launch is refused, or (a regression) goes on.
+	line=$(fsb_wait "$logfile" \
+	    "responsibility: org.test.fsb/probe: requester pid $a" \
+	    "service org.test.fsb/probe@q$fsb_qgid: started pid" \
+	    "service org.test.fsb/probe: started pid") ||
+	    fsb_fail "no outcome of the released launch"
+	case "$line" in
+	responsibility:*) ;;
+	*)	fsb_fail "the helper was launched for a dead requester" ;;
+	esac
 	grep -q "requester pid $a uniqueid [0-9]* is gone; not launched on its behalf (supervised)" \
 	    "$logfile" || fsb_fail "the launch was not refused as supervised"
 	[ ! -e "$WORK/helper-probe.out" ] || fsb_fail "the helper ran"
@@ -683,8 +714,8 @@ sb7_queue_dies_before_helper_exec_body()
 	fsb_wait -p "$fsb_sup_pid" "$fsb_sup_out" "fsb: queue closed" ||
 	    fsb_fail "the queue did not close"
 	printf g > "$WORK/gate"
-	fsb_wait -p "$a" "$WORK/pa.out" "done=1" ||
-	    fsb_fail "parenta exited before its outcome"
+	fsb_wait_result "$a" "$WORK/pa.out" "done=1" ||
+	    fsb_fail "parenta has no outcome: $(cat "$WORK/pa.out")"
 	atf_check -s exit:0 -o match:'^helper_open=failed$' cat "$WORK/pa.out"
 	atf_check -s exit:0 -o match:'^errno=54$' cat "$WORK/pa.out"
 	dead1=$(sysctl -n kern.dq.follow.refused_dead)
@@ -692,6 +723,7 @@ sb7_queue_dies_before_helper_exec_body()
 	    fsb_fail "refused_dead did not move ($dead0 -> $dead1)"
 	kill -0 "$a" 2>/dev/null || fsb_fail "parenta was killed"
 	[ ! -e "$WORK/helper-probe.out" ] || fsb_fail "the helper ran"
+	fsb_check_containers
 	fsb_check_sb6
 	assert_stack_alive
 }
@@ -881,7 +913,7 @@ sb9_guard_attached_helper_rekeyed_head()
 }
 sb9_guard_attached_helper_rekeyed_body()
 {
-	local b c h h2
+	local b c h h2 line n0 n1
 
 	fsb_require
 	fsb_bundle "" "$(fsb_opener a)" "$(fsb_opener b)" "$(fsb_opener c)"
@@ -896,8 +928,7 @@ sb9_guard_attached_helper_rekeyed_body()
 	atf_check -s exit:0 -o match:'^received=pong$' cat "$WORK/pb.out"
 	grep -q "re-keyed org.test.fsb/probe to @q$fsb_qgid" "$logfile" ||
 	    fsb_fail "the helper was not re-keyed to $fsb_qgid"
-	atf_check -s exit:0 -o inline:"flags=0x1 qgid=$fsb_qgid\n" \
-	    fsb_status "$h"
+	fsb_check_status "$h" 0x1 "$fsb_qgid"
 	fsb_launch c
 	c=$fsb_pid
 	fsb_trigger c "$c"
@@ -905,13 +936,26 @@ sb9_guard_attached_helper_rekeyed_body()
 	h2=$(fsb_started_pid "org.test.fsb/probe")
 	[ -n "$h2" ] && [ "$h2" != "$h" ] ||
 	    fsb_fail "the unattached requester reached the re-keyed helper"
-	atf_check -s exit:0 -o inline:"flags=0x0 qgid=0\n" fsb_status "$h2"
+	fsb_check_status "$h2" 0x0 0
 	# H1: the re-keyed helper's container goes with it, under its own
 	# name; the new key-0 instance above did not collide with it.
+	# SwitchBoard removes the container before it logs "stopped", and
+	# nothing else starts or stops here: exactly one entry goes.
+	n0=$(ls -A "$SWITCHBOARD_RUN_DIR" | wc -l)
 	kill -9 "$h"
 	"$fsb_dir/fsb_dqstatus" -w "$h" || fsb_fail "cannot wait for $h"
-	fsb_wait "$logfile" "service org.test.fsb/probe@q$fsb_qgid: stopped" ||
+	line=$(fsb_wait "$logfile" \
+	    "service org.test.fsb/probe@q$fsb_qgid: stopped" \
+	    "service org.test.fsb/probe: cleanup failed" \
+	    "service org.test.fsb/probe: cleanup deadline reached") ||
 	    fsb_fail "the re-keyed helper's exit was not handled"
+	case "$line" in
+	*": stopped") ;;
+	*)	fsb_fail "the re-keyed helper was not cleaned up" ;;
+	esac
+	n1=$(ls -A "$SWITCHBOARD_RUN_DIR" | wc -l)
+	[ "$n1" -eq "$((n0 - 1))" ] ||
+	    fsb_fail "the run directory kept the helper's container ($n0 -> $n1)"
 	fsb_check_containers
 	fsb_check_sb6
 	assert_stack_alive
@@ -978,7 +1022,7 @@ sb11b_unsupervised_table_sharer_refused_body()
 	start_stack
 	fsb_launch a
 	a=$fsb_pid
-	atf_check -s exit:0 -o inline:"flags=0x0 qgid=0\n" fsb_status "$a"
+	fsb_check_status "$a" 0x0 0
 	fsb_trigger a "$a"
 	atf_check -s exit:0 -o match:'^sharer=13$' cat "$WORK/pa.out"
 	atf_check -s exit:0 -o match:'^self=0$' cat "$WORK/pa.out"
@@ -1014,8 +1058,8 @@ sb12_reexec_closes_the_end_body()
 	fsb_wait "$logfile" "service org.test.fsb/parenta: application reported ready" ||
 	    fsb_fail "parenta's READY was not admitted"
 	printf t > "$WORK/pa.trigger"
-	fsb_wait -p "$a" "$WORK/pa.out" "done=1" ||
-	    fsb_fail "parenta exited before its outcome"
+	fsb_wait_result "$a" "$WORK/pa.out" "done=1" ||
+	    fsb_fail "parenta has no outcome: $(cat "$WORK/pa.out")"
 	atf_check -s exit:0 -o match:'^reexec=9$' cat "$WORK/pa.out"
 	assert_stack_alive
 }
@@ -1063,7 +1107,7 @@ arguments = [\"idle-provider\", \"org.test.fsb14.s\", \"3600\", \"$(pwd)/fsb14s\
 	# (+) the same manifest unattached (the guard gave its one ATTACH).
 	fsb_launch b
 	b=$fsb_pid
-	atf_check -s exit:0 -o inline:"flags=0x0 qgid=0\n" fsb_status "$b"
+	fsb_check_status "$b" 0x0 0
 	fsb_trigger b "$b"
 	atf_check -s exit:0 -o match:'^control=0$' cat "$WORK/pb.out"
 	atf_check -s exit:0 -o match:'^endpoint=0$' cat "$WORK/pb.out"
@@ -1099,8 +1143,9 @@ sb19_self_jailed_unit_refused_body()
 	echo go >> "$WORK/pa.go"
 	fsb_wait "$logfile" "service org.test.fsb/parenta: started pid" ||
 	    fsb_fail "parenta was not launched"
-	fsb_wait -p "$(fsb_started_pid org.test.fsb/parenta)" \
-	    "$WORK/pa.out" "done=1" || fsb_fail "parenta exited early"
+	fsb_wait_result "$(fsb_started_pid org.test.fsb/parenta)" \
+	    "$WORK/pa.out" "done=1" ||
+	    fsb_fail "parenta has no outcome: $(cat "$WORK/pa.out")"
 	atf_check -s exit:0 -o match:'^before=0$' cat "$WORK/pa.out"
 	atf_check -s exit:0 -o match:'^after=13$' cat "$WORK/pa.out"
 	assert_stack_alive
@@ -1144,9 +1189,9 @@ arguments = [\"idle-provider\", \"org.test.fsb15.svc\", \"3600\",
 	"$capd_lookup_exec_bin" -s "$CAPD_CAPSULE_SOCKET" "$dqpass" \
 	    "$(atf_get_srcdir)/service_probe" helper.org.test.fsb.probe \
 	    > fsb15.out 2> fsb15.err || rc=$?
-	# (m) the probe ran and printed its answer: ENOENT, as on dev
-	# (the line refuses helper.* names with EACCES, shown as ENOENT).
-	atf_check -s exit:0 -o match:'^FAIL helper\.org\.test\.fsb\.probe errno=2' \
+	# (m) the probe ran and printed its answer, as on dev: the line
+	# refuses every helper.* name with EACCES (domain.c).
+	atf_check -s exit:0 -o match:'^FAIL helper\.org\.test\.fsb\.probe errno=13( |$)' \
 	    cat fsb15.out
 	if grep -q "service org.test.fsb/probe" "$logfile"; then
 		fsb_fail "a helper was launched"
