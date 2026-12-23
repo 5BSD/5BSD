@@ -39,6 +39,7 @@
 #include <sys/sysctl.h>
 
 #include <net/if.h>
+#include <net/if_desc.h>
 #include <net/if_types.h>
 #include <net/route.h>
 #include <net/if_dl.h>
@@ -87,32 +88,101 @@ ifinit(void)
 	return (0);
 }
 
+/*
+ * Mint the interface descriptor (ifnet(2)) through which interface_up()
+ * changes ifi's interface.  rtsold enters capability mode after
+ * ifconfig(), and there an interface can be changed only through a
+ * descriptor minted before (capsicum(4)).  If the descriptor cannot be
+ * minted, for example in a jail without the privilege, ifi->ifdesc stays
+ * -1 and the changes are made by name, which capability mode refuses
+ * (rtsold.8, CAVEATS).
+ */
+void
+interface_desc_open(struct ifinfo *ifi)
+{
+	static const unsigned long cmds[] = { IFNIOC_INFO, SIOCGIFFLAGS,
+	    SIOCSIFFLAGS, SIOCGIFINFO_IN6, SIOCSIFINFO_IN6 };
+	cap_rights_t rights;
+	int fd;
+
+	ifi->ifdesc = -1;
+	fd = ifnet_open(ifi->ifname, 0, IFNR_INFO | IFNR_FLAGS | IFNR_ND6,
+	    IFNET_F_CLOEXEC | IFNET_F_CLOFORK);
+	if (fd < 0) {
+		warnmsg(LOG_INFO, __func__, "ifnet_open(%s): %s",
+		    ifi->ifname, strerror(errno));
+		return;
+	}
+	if (caph_rights_limit(fd, cap_rights_init(&rights, CAP_IOCTL)) < 0 ||
+	    caph_ioctls_limit(fd, cmds, nitems(cmds)) < 0) {
+		warnmsg(LOG_ERR, __func__, "caph_rights_limit(%s): %s",
+		    ifi->ifname, strerror(errno));
+		(void)close(fd);
+		return;
+	}
+	ifi->ifdesc = fd;
+}
+
+/*
+ * The descriptor to change ifi's interface through now, or -1 to change it
+ * by name.  rtsold names its interfaces, while a descriptor follows its
+ * interface through renames and moves, so the descriptor is used only
+ * while its interface has ifi's name and is in rtsold's network stack.
+ * Otherwise (the interface was renamed, or destroyed and another one took
+ * its name, or it is in another stack) the request goes by name, as it
+ * always did, and is refused in capability mode.
+ */
+static int
+interface_desc(struct ifinfo *ifi)
+{
+	struct ifnet_info info;
+
+	if (ifi->ifdesc < 0)
+		return (-1);
+	memset(&info, 0, sizeof(info));
+	if (ioctl(ifi->ifdesc, IFNIOC_INFO, &info) < 0)
+		return (-1);
+	if (strncmp(info.ifni_name, ifi->ifname, sizeof(info.ifni_name)) != 0)
+		return (-1);
+	return (ifi->ifdesc);
+}
+
 int
-interface_up(char *name)
+interface_up(struct ifinfo *ifi)
 {
 	struct ifreq ifr;
 	struct in6_ndireq nd;
-	int llflag;
+	char *name;
+	int desc, llflag;
 	int s;
 
-	memset(&ifr, 0, sizeof(ifr));
-	strlcpy(ifr.ifr_name, name, sizeof(ifr.ifr_name));
-	memset(&nd, 0, sizeof(nd));
-	strlcpy(nd.ifname, name, sizeof(nd.ifname));
+	name = ifi->ifname;
+	desc = interface_desc(ifi);
 
-	if (ioctl(ifsock, SIOCGIFFLAGS, (caddr_t)&ifr) < 0) {
+	/* A request on a descriptor names no interface (ifnet(2)). */
+	memset(&ifr, 0, sizeof(ifr));
+	memset(&nd, 0, sizeof(nd));
+	if (desc < 0) {
+		strlcpy(ifr.ifr_name, name, sizeof(ifr.ifr_name));
+		strlcpy(nd.ifname, name, sizeof(nd.ifname));
+	}
+
+	if (ioctl(desc < 0 ? ifsock : desc, SIOCGIFFLAGS, (caddr_t)&ifr) < 0) {
 		warnmsg(LOG_WARNING, __func__, "ioctl(SIOCGIFFLAGS): %s",
 		    strerror(errno));
 		return (-1);
 	}
 	if (!(ifr.ifr_flags & IFF_UP)) {
 		ifr.ifr_flags |= IFF_UP;
-		if (ioctl(ifsock, SIOCSIFFLAGS, (caddr_t)&ifr) < 0)
+		if (ioctl(desc < 0 ? ifsock : desc, SIOCSIFFLAGS,
+		    (caddr_t)&ifr) < 0)
 			warnmsg(LOG_ERR, __func__,
 			    "ioctl(SIOCSIFFLAGS): %s", strerror(errno));
 		return (-1);
 	}
-	if ((s = socket(AF_INET6, SOCK_DGRAM, 0)) < 0) {
+	if (desc >= 0)
+		s = desc;
+	else if ((s = socket(AF_INET6, SOCK_DGRAM, 0)) < 0) {
 		warnmsg(LOG_WARNING, __func__, "socket(AF_INET6, SOCK_DGRAM): %s",
 		    strerror(errno));
 		return (-1);
@@ -120,8 +190,7 @@ interface_up(char *name)
 	if (ioctl(s, SIOCGIFINFO_IN6, (caddr_t)&nd) < 0) {
 		warnmsg(LOG_WARNING, __func__, "ioctl(SIOCGIFINFO_IN6): %s",
 		    strerror(errno));
-		close(s);
-		return (-1);
+		goto fail;
 	}
 
 	warnmsg(LOG_DEBUG, __func__, "checking if %s is ready...", name);
@@ -133,14 +202,12 @@ interface_up(char *name)
 				warnmsg(LOG_WARNING, __func__,
 				    "ioctl(SIOCSIFINFO_IN6): %s",
 		    		    strerror(errno));
-				close(s);
-				return (-1);
+				goto fail;
 			}
 		} else {
 			warnmsg(LOG_WARNING, __func__,
 			    "%s is disabled.", name);
-			close(s);
-			return (-1);
+			goto fail;
 		}
 	}
 	if (!(nd.ndi.flags & ND6_IFF_ACCEPT_RTADV)) {
@@ -150,17 +217,16 @@ interface_up(char *name)
 				warnmsg(LOG_WARNING, __func__,
 				    "ioctl(SIOCSIFINFO_IN6): %s",
 		    		    strerror(errno));
-				close(s);
-				return (-1);
+				goto fail;
 			}
 		} else {
 			warnmsg(LOG_WARNING, __func__,
 			    "%s does not accept Router Advertisement.", name);
-			close(s);
-			return (-1);
+			goto fail;
 		}
 	}
-	close(s);
+	if (desc < 0)
+		close(s);
 
 	if (cap_llflags_get(capllflags, name, &llflag) != 0) {
 		warnmsg(LOG_WARNING, __func__,
@@ -182,6 +248,11 @@ interface_up(char *name)
 			    name);
 		return (-1);
 	}
+
+fail:
+	if (desc < 0)
+		close(s);
+	return (-1);
 }
 
 int
