@@ -424,7 +424,10 @@ struct oes_pending {
 	oes_message_t		ep_msg;
 };
 
-/* Pending event flags */
+/*
+ * Pending event flags.  Once an event is queued, EXPIRED is set under ep_mtx
+ * and DELIVERED changes under the client's ec_mtx, so both use atomic(9).
+ */
 #define EP_FLAG_AUTH		0x0001	/* This is an AUTH event */
 #define EP_FLAG_DELIVERED	0x0002	/* Delivered to userspace */
 #define EP_FLAG_EXPIRED		0x0004	/* Deadline expired */

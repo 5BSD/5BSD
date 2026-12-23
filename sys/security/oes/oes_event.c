@@ -348,7 +348,7 @@ oes_auth_group_update_timeouts(struct oes_auth_group *ag,
 		    timespeccmp(&now, &ep->ep_deadline, >=)) {
 			ep->ep_responded = true;
 			ep->ep_result = action;
-			ep->ep_flags |= EP_FLAG_EXPIRED;
+			atomic_set_int(&ep->ep_flags, EP_FLAG_EXPIRED);
 			mtx_unlock(&ep->ep_mtx);
 
 			SDT_PROBE3(oes, , , auth__timeout,
@@ -955,7 +955,7 @@ oes_event_dequeue(struct oes_client *ec)
 			ec->ec_queue_bytes -= ep->ep_msg.em_size;
 		else
 			ec->ec_queue_bytes = 0;
-		ep->ep_flags |= EP_FLAG_DELIVERED;
+		atomic_set_int(&ep->ep_flags, EP_FLAG_DELIVERED);
 	}
 
 	return (ep);

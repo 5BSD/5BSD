@@ -652,7 +652,7 @@ oes_read_requeue(struct oes_client *ec, struct oes_pending *ep)
 
 	EC_LOCK_ASSERT(ec);
 
-	ep->ep_flags &= ~EP_FLAG_DELIVERED;
+	atomic_clear_int(&ep->ep_flags, EP_FLAG_DELIVERED);
 	TAILQ_INSERT_HEAD(&ec->ec_pending, ep, ep_link);
 	ec->ec_queue_count++;
 	ec->ec_queue_bytes += ep->ep_msg.em_size;
