@@ -204,6 +204,82 @@ Direction flags:
 .El
 .Pp
 Listen is not separately enforced; bind is the gate.
+.Pp
+A call is judged by the domain of its socket, not by the address family
+that the caller wrote in the address.
+On a
+.Dv PF_INET
+or
+.Dv PF_INET6
+socket an
+.Dv AF_INET
+or
+.Dv AF_INET6
+address is matched in its own family.
+An
+.Dv AF_INET6
+socket without
+.Dv IPV6_V6ONLY
+accepts a v4-mapped address such as
+.Li ::ffff:10.0.0.1
+and uses the IPv4 address: claims and tokens whose domain is
+.Dv AF_INET
+or
+.Dv AF_INET6
+both apply to it.
+They also apply on a socket with
+.Dv IPV6_V6ONLY ,
+which refuses a v4-mapped address: under a claim that covers it the caller
+gets
+.Er EACCES
+before the protocol's own error.
+An address that the protocol takes as
+.Dv AF_INET
+under another family is matched as
+.Dv AF_INET :
+an
+.Dv AF_UNSPEC
+address that
+.Xr tcp 4
+and
+.Xr udp 4
+accept in
+.Xr bind 2 ,
+for old programs, when it names
+.Dv INADDR_ANY ,
+and an
+.Dv AF_IMPLINK
+address in
+.Xr connect 2
+on a raw
+.Xr ip 4
+socket.
+A raw
+.Xr ip 4
+socket refuses an
+.Dv AF_IMPLINK
+destination in
+.Xr sendto 2 ;
+under a claim that covers its address the caller gets
+.Er EACCES
+instead of the protocol's
+.Er EAFNOSUPPORT .
+The protocols of these domains refuse an address of any other family, and
+the policy leaves the answer to them: the caller gets the protocol's error
+under any claim, and the
+.Dv AF_UNSPEC
+.Xr connect 2
+that dissolves a
+.Xr udp 4
+association still dissolves it.
+Every address on a socket of another domain, whatever family it says, is
+matched as a call without an address in the socket's domain: only a claim
+for that domain or for any domain, for any address and for a port range
+that includes 0, covers it.
+An address that says
+.Dv AF_VSOCK
+is subject to vsock isolation only on a vsock socket.
+.Pp
 Socket creation is enforced only for fully-wildcard (domain-wide) claims.
 A token narrowed from such a claim permits creating an unconnected socket;
 the narrowed endpoint is still enforced by
@@ -229,9 +305,6 @@ and
 control messages of a send that can start an association.
 SCTP uses one port for all the addresses of an endpoint or association, and
 each address is matched with that port.
-See
-.Sx BUGS
-for IPv4 addresses given in their v4-mapped form.
 .Pp
 An
 .Dv AF_INET
@@ -250,10 +323,8 @@ whose address says
 .Dv AF_INET6
 and is shorter.
 For
-.Xr send 4
-and for sockets of other domains, such an address is matched as a call without
-an address: only a claim for any address and for a port range that includes 0
-covers it.
+.Xr send 4 ,
+such an address is matched as a call without an address.
 .Pp
 IPv4 addresses are stored as v4-mapped IPv6.
 CIDR prefix lengths for
@@ -599,25 +670,3 @@ struct fi_vsock_request {
 The
 .Nm
 service first appeared in 5BSD.
-.Sh BUGS
-An address is matched by the address family that the caller gave.
-An
-.Dv AF_INET6
-socket without
-.Dv IPV6_V6ONLY
-accepts a v4-mapped address such as
-.Li ::ffff:10.0.0.1
-and then uses the IPv4 address, but a claim whose domain is
-.Dv AF_INET
-does not match it.
-This applies to
-.Xr bind 2 ,
-.Xr connect 2 ,
-.Xr sendto 2 ,
-.Xr sctp_bindx 3
-and the
-.Dv SCTP_DSTADDRV6
-control message.
-A claim for any domain
-.Pq a domain of 0
-covers both forms.
