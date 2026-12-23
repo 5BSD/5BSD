@@ -312,8 +312,6 @@ sys_vnet_create(struct thread *td,
 	error = kern_jail_create_netonly(td, parent, &opt, &pr);
 	if (error != 0)
 		goto out_jfp;
-	/* The new prison, which the arguments cannot name. */
-	AUDIT_ARG_CMD(pr->pr_id);
 	vnetdesc_rehome(cred, pr);
 	error = vnetdesc_check_rights(cred, uap->rights);
 	if (error == 0) {
@@ -324,6 +322,11 @@ sys_vnet_create(struct thread *td,
 	if (error != 0)
 		vnetdesc_remove_prison(pr);
 	else {
+		/*
+		 * The new prison, which the arguments cannot name.  A failed
+		 * call leaves none, so its record names none.
+		 */
+		AUDIT_ARG_CMD(pr->pr_id);
 		prison_free(pr);
 		td->td_retval[0] = fd;
 	}
