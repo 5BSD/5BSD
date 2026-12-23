@@ -852,7 +852,7 @@ TEST_F(Write, mmap)
 
 	p = mmap(NULL, len, DATA_PROT(PROT_READ | PROT_WRITE), MAP_SHARED, fd, 0);
 	ASSERT_NE(MAP_FAILED, p) << strerror(errno);
-	/* PROT_MAX held, so no image check ran. */
+	/* PROT_MAX keeps PROT_EXEC out; the strict mock shows no check ran. */
 	ASSERT_EQ(-1, mprotect(p, len, PROT_READ | PROT_EXEC));
 	ASSERT_EQ(EACCES, errno);
 
@@ -1302,7 +1302,7 @@ TEST_F(WriteBack, mmap_direct_io)
 
 	p = mmap(NULL, len, DATA_PROT(PROT_READ | PROT_WRITE), MAP_SHARED, fd, 0);
 	ASSERT_NE(MAP_FAILED, p) << strerror(errno);
-	/* PROT_MAX held, so no image check ran. */
+	/* PROT_MAX keeps PROT_EXEC out; the strict mock shows no check ran. */
 	ASSERT_EQ(-1, mprotect(p, len, PROT_READ | PROT_EXEC));
 	ASSERT_EQ(EACCES, errno);
 
