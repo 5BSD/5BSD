@@ -2303,7 +2303,6 @@ tdsendsignal(struct proc *p, struct thread *td, int sig, ksiginfo_t *ksi)
 
 	ps = p->p_sigacts;
 	KNOTE_LOCKED(p->p_klist, NOTE_SIGNAL | sig);
-	EVENTHANDLER_INVOKE(process_signal, p, sig);
 	procdesc_jobstate(p);
 	prop = sigprop(sig);
 
@@ -2386,6 +2385,11 @@ tdsendsignal(struct proc *p, struct thread *td, int sig, ksiginfo_t *ksi)
 	ret = sigqueue_add(sigqueue, sig, ksi);
 	if (ret != 0)
 		return (ret);
+	/*
+	 * After the signal is queued: a handler wakes threads that test the
+	 * pending set, some of them without the process lock.
+	 */
+	EVENTHANDLER_INVOKE(process_signal, p, sig);
 	signotify(td);
 	/*
 	 * Every SIGKILL (kill, killpg, pdkill, a process descriptor's close,
