@@ -46,7 +46,7 @@ filemon_load="YES"'
     { echo "FAIL: dq and cap_exclusion modules do not add up"; exit 1; }
 for s in "sys/mac" "sys/mac/do" "sys/mac/do/regression" \
     "sys/mac/mac_do_lifecycle_test" "sys/mac/mac_do_node_test" \
-    "sys/mac/mac_do_node_test:node_set_cred_mac_do_not_armed"; do
+    "sys/mac/mac_do_node_test:node_set_cred_not_granted"; do
 	[ "$(loader "$s")" = 'mac_do_load="YES"' ] ||
 	    { echo "FAIL: no mac_do alone for \"$s\""; exit 1; }
 done

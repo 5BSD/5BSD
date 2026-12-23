@@ -28,6 +28,14 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
 20261223:
+	mac_do(4) can be loaded only at boot (from loader.conf) and cannot be
+	unloaded: a late kldload fails with ENOEXEC and kldunload with EBUSY.
+	mac_do never grants a credential change made through the
+	mac_capability_node(4) SET_CRED operation, on another process or on
+	the caller; such a change needs PRIV_CRED_SETCRED in the caller's own
+	credential, and MAC policies are asked before the privilege check.
+	setcred(2) on the calling process is unchanged.  See mac_do(4).
+
 	mac_abac(4) matches a request for more than one operation (a
 	read-write shmat(2) asks for read and write) against an allow rule
 	only when the rule names every operation asked for; a deny rule still
