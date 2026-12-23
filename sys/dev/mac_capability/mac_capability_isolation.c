@@ -1432,8 +1432,11 @@ fi_net_unspec_bind(const struct socket *so, const struct sockaddr *sa)
  *   and judged as AF_INET: AF_UNSPEC in a TCP or UDP bind, and AF_IMPLINK in
  *   rip_connect().  The connect hook also sees the address of sendto(2), which
  *   rip_send() refuses for AF_IMPLINK; such a send under a claim that covers
- *   its address answers EACCES before the protocol's EAFNOSUPPORT.  Any other
- *   address is matched as a call without an address in the socket's domain.
+ *   its address answers EACCES before the protocol's EAFNOSUPPORT.  Every
+ *   inet protocol refuses an address of any other family, so such a call
+ *   reaches no endpoint: return false, and the caller gets the protocol's
+ *   error (for UDP's connect(2) of an AF_UNSPEC address, after the
+ *   association was dissolved).
  * - On a PF_BLUETOOTH socket an AF_BLUETOOTH address is compared; any other
  *   is matched as a call without an address.
  * - A socket of another domain reaches no inet or Bluetooth endpoint, whatever
@@ -1469,14 +1472,19 @@ fi_net_call(const struct socket *so, uint8_t direction, struct sockaddr **sap,
 			memset(sinbuf, 0, sizeof(*sinbuf));
 			memcpy(sinbuf, sa, MIN(sa->sa_len, sizeof(*sinbuf)));
 			sinbuf->sin_family = AF_INET;
+			sinbuf->sin_len = MIN(sa->sa_len, sizeof(*sinbuf));
 			sa = (struct sockaddr *)sinbuf;
 		}
 		/* FALLTHROUGH */
 	case PF_INET6:
-		if (sa->sa_family != AF_INET && sa->sa_family != AF_INET6) {
-			*sap = NULL;
-			return (true);
-		}
+		/*
+		 * Every inet protocol refuses an address of any other
+		 * family (UDP's connect(2) after it has dissolved the
+		 * association: a disconnect).  It reaches no endpoint,
+		 * so leave the answer to the protocol.
+		 */
+		if (sa->sa_family != AF_INET && sa->sa_family != AF_INET6)
+			return (false);
 		*domainp = sa->sa_family;
 		if (fi_net_addr_short(sa)) {
 			if (fi_net_refuses_short(so))

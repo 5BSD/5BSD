@@ -1911,7 +1911,8 @@ run_net_family(const atf_tc_t *tc, const char *sock, const char *call,
  * tcp_usr_bind() and udp_bind() take an AF_UNSPEC address as AF_INET, for old
  * programs, when it reaches sin_zero and names INADDR_ANY.  An AF_INET claim
  * covers that bind.  connect(2) has no such rule: the protocol refuses an
- * AF_UNSPEC address there, and the claim does not answer first.
+ * AF_UNSPEC address there, and no claim answers first: the address reaches
+ * no endpoint (net_udp_disconnect_under_claim).
  */
 static void
 check_net_unspec_bind(const atf_tc_t *tc, const char *sock, int protocol)
@@ -2065,8 +2066,8 @@ ATF_TC_BODY(net_v4mapped_af_inet_token, tc)
 }
 
 /*
- * rip_bind() and rip_connect() take an AF_IMPLINK address as AF_INET.  An
- * AF_INET claim covers it.
+ * rip_connect() takes an AF_IMPLINK address as AF_INET (rip_bind() refuses
+ * every family but AF_INET).  An AF_INET claim covers the connect.
  */
 ATF_TC(net_implink_raw_af_inet_claim);
 ATF_TC_HEAD(net_implink_raw_af_inet_claim, tc)
@@ -2099,6 +2100,88 @@ ATF_TC_BODY(net_implink_raw_af_inet_claim, tc)
 	    -1);
 	ATF_CHECK_MSG(rc == 0,
 	    "AF_IMPLINK connect to another address: %d, expected success", rc);
+	close(svc);
+}
+
+/*
+ * rip_send() refuses an AF_IMPLINK destination with EAFNOSUPPORT, but the
+ * connect hook, which also sees the destination of sendto(2), cannot tell a
+ * send from a connect, and rip_connect() takes AF_IMPLINK as AF_INET.  Under
+ * a claim that covers the address the send answers EACCES first: a documented
+ * difference (mac_capability_isolation(4)).
+ */
+ATF_TC(net_implink_raw_sendto_af_inet_claim);
+ATF_TC_HEAD(net_implink_raw_sendto_af_inet_claim, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A raw IPv4 sendto of an AF_IMPLINK address answers EACCES under "
+	    "a claim covering it, EAFNOSUPPORT otherwise");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(net_implink_raw_sendto_af_inet_claim, tc)
+{
+	int rc, svc;
+
+	require_isolation_enforced();
+	rc = run_net_family(tc, "raw4", "sendto", AF_IMPLINK, "127.0.0.1", 0,
+	    -1);
+	ATF_REQUIRE_MSG(rc == EAFNOSUPPORT,
+	    "AF_IMPLINK sendto without a claim: %d, expected EAFNOSUPPORT", rc);
+
+	svc = fi_connect();
+	ATF_REQUIRE(fi_net_call_addr(svc, FI_OP_CLAIM_NET, AF_INET, 0, 0,
+	    FI_NET_CONNECT, "127.0.0.1", 0) == 0);
+	rc = run_net_family(tc, "raw4", "sendto", AF_IMPLINK, "127.0.0.1", 0,
+	    -1);
+	ATF_CHECK_MSG(rc == EACCES,
+	    "AF_IMPLINK sendto under the claim: %d, expected EACCES", rc);
+	rc = run_net_family(tc, "raw4", "sendto", AF_IMPLINK, "127.0.0.2", 0,
+	    -1);
+	ATF_CHECK_MSG(rc == EAFNOSUPPORT,
+	    "AF_IMPLINK sendto to another address: %d, expected EAFNOSUPPORT",
+	    rc);
+	close(svc);
+}
+
+/*
+ * connect(2) of an AF_UNSPEC address dissolves the association of a
+ * connected UDP socket before udp_connect() refuses the address with
+ * EAFNOSUPPORT.  The address reaches no endpoint, so no claim answers first:
+ * under a claim for every AF_INET address and port, a program whose token
+ * admitted the first connect can still disconnect.
+ */
+ATF_TC(net_udp_disconnect_under_claim);
+ATF_TC_HEAD(net_udp_disconnect_under_claim, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A UDP connect(AF_UNSPEC) disconnects under an AF_INET claim for "
+	    "every address and port");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(net_udp_disconnect_under_claim, tc)
+{
+	int rc, svc, token;
+
+	require_isolation_enforced();
+	rc = run_net_family(tc, "udp4", "disconnect", AF_UNSPEC, "127.0.0.1",
+	    FAMILY_PORT, -1);
+	ATF_REQUIRE_MSG(rc == EAFNOSUPPORT,
+	    "UDP disconnect without a claim: %d, expected EAFNOSUPPORT", rc);
+
+	svc = fi_connect();
+	ATF_REQUIRE(fi_net_call(svc, FI_OP_CLAIM_NET, AF_INET, 0, 0,
+	    FI_NET_CONNECT) == 0);
+	token = fi_net_mint(svc, AF_INET, IPPROTO_UDP, htons(FAMILY_PORT),
+	    FI_NET_CONNECT);
+	ATF_REQUIRE_MSG(token >= 0, "fi_net_mint: %s", strerror(errno));
+	rc = run_net_family(tc, "udp4", "disconnect", AF_UNSPEC, "127.0.0.1",
+	    FAMILY_PORT, token);
+	ATF_REQUIRE_MSG(rc != 11, "the token did not admit the first connect");
+	ATF_CHECK_MSG(rc != 12, "UDP disconnect under the claim left the "
+	    "socket connected");
+	ATF_CHECK_MSG(rc == EAFNOSUPPORT, "UDP disconnect under the claim: "
+	    "%d, expected EAFNOSUPPORT", rc);
+	close(token);
 	close(svc);
 }
 
@@ -6207,6 +6290,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, net_v4mapped_af_inet_claim);
 	ATF_TP_ADD_TC(tp, net_v4mapped_af_inet_token);
 	ATF_TP_ADD_TC(tp, net_implink_raw_af_inet_claim);
+	ATF_TP_ADD_TC(tp, net_implink_raw_sendto_af_inet_claim);
+	ATF_TP_ADD_TC(tp, net_udp_disconnect_under_claim);
 	ATF_TP_ADD_TC(tp, net_vsock_family_other_domain);
 	ATF_TP_ADD_TC(tp, net_sctp_generic_sendmsg);
 	ATF_TP_ADD_TC(tp, net_sctp_connectx);

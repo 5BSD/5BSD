@@ -697,7 +697,8 @@ main(int argc, char **argv)
 	}
 
 	/*
-	 * net-family <socket> <bind|connect> <family> <addr> <port> [token_fd]
+	 * net-family <socket> <bind|connect|sendto|disconnect> <family> <addr>
+	 *     <port> [token_fd]
 	 *
 	 * Make a socket of kind <socket> (tcp4, udp4, raw4, tcp6 or netlink),
 	 * then bind or connect it to an address whose sa_family is <family>,
@@ -707,6 +708,11 @@ main(int argc, char **argv)
 	 * IPV6_V6ONLY off; for netlink it is a sockaddr_nl with port id 0 and
 	 * no groups, and <addr> and <port> are ignored.  With <token_fd>,
 	 * authorize on the token first.
+	 * sendto sends one byte to the address.  disconnect, for udp4 only,
+	 * first connects the socket to the AF_INET <addr> and <port> (11 if
+	 * that fails), then connects it to the address whose family is
+	 * <family>; it returns 12 if the socket is still connected after
+	 * that, whatever the second connect answered.
 	 * Returns the errno of the call, 0 if it succeeded, 10 if the token
 	 * was refused, or 255 if the call could not be made.
 	 */
@@ -772,7 +778,29 @@ main(int argc, char **argv)
 			error = bind(s, (struct sockaddr *)&ss, len);
 		else if (strcmp(argv[3], "connect") == 0)
 			error = connect(s, (struct sockaddr *)&ss, len);
-		else
+		else if (strcmp(argv[3], "sendto") == 0)
+			error = sendto(s, "x", 1, 0, (struct sockaddr *)&ss,
+			    len) < 0 ? -1 : 0;
+		else if (strcmp(argv[3], "disconnect") == 0 &&
+		    strcmp(argv[2], "udp4") == 0) {
+			struct sockaddr_storage peer;
+			socklen_t peerlen;
+			int saved;
+
+			ss.ss_family = AF_INET;
+			if (connect(s, (struct sockaddr *)&ss, len) != 0)
+				return (11);
+			ss.ss_family = (sa_family_t)family;
+			error = connect(s, (struct sockaddr *)&ss, len);
+			saved = errno;
+			peerlen = sizeof(peer);
+			if (getpeername(s, (struct sockaddr *)&peer,
+			    &peerlen) == 0)
+				return (12);
+			if (errno != ENOTCONN)
+				return (255);
+			errno = saved;
+		} else
 			return (255);
 		return (error < 0 ? errno : 0);
 	}
