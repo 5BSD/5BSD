@@ -2877,6 +2877,16 @@ kern_jail_get(struct thread *td, struct uio *optuio, int flags)
 			    prison_ischild(mypr, pr)) {
 				mtx_lock(&pr->pr_mtx);
 				drflags |= PD_LOCKED;
+				/*
+				 * Enumeration moves on past a prison it
+				 * cannot return, as with the MAC check below.
+				 */
+				if ((flags & JAIL_OWN_DESC) != 0 &&
+				    (pr->pr_flags & PR_NETONLY) != 0) {
+					mtx_unlock(&pr->pr_mtx);
+					drflags &= ~PD_LOCKED;
+					continue;
+				}
 #ifdef MAC
 				/*
 				 * We special-case this one check because we
@@ -2967,7 +2977,8 @@ kern_jail_get(struct thread *td, struct uio *optuio, int flags)
 	/*
 	 * A network-only prison belongs to the owning descriptor of
 	 * vnet_create(2); the last close of an owning jail descriptor would
-	 * remove the stack under its users.
+	 * remove the stack under its users.  A search by lastjid has skipped
+	 * it already.
 	 */
 	if ((flags & JAIL_OWN_DESC) != 0 &&
 	    (pr->pr_flags & PR_NETONLY) != 0) {

@@ -243,6 +243,10 @@ It will fetch the jail with the jid above and closest to the passed value.
 The first jail (usually but not always jid 1) can be found by passing a
 .Va lastjid
 of zero.
+Jails the caller may not get are passed over.
+With
+.Dv JAIL_OWN_DESC
+this includes network-only prisons, which cannot be owned.
 .Pp
 The
 .Fa flags
@@ -472,7 +476,11 @@ will fail if:
 .It Bq Er EPERM
 The
 .Dv JAIL_OWN_DESC
-flag is given for a network-only prison.
+flag is given for a network-only prison named by
+.Va jid ,
+.Va name
+or
+.Va desc .
 .It Bq Er ENOENT
 The jail referred to by a
 .Va jid
