@@ -220,6 +220,17 @@ struct fuse_data {
 	uint64_t			isimpl;
 	uint64_t			mnt_flag;
 	enum fuse_data_cache_mode	cache_mode;
+	/*
+	 * fuse_vfsop_unmount() is past a successful vflush(): this unmount can
+	 * no longer fail (FUSE_LOCK).
+	 */
+	bool				unmount_commit;
+	/*
+	 * An invalidation arrived while an unmount that may still fail was in
+	 * progress; it is applied as fuse_internal_invalidate_deferred() if the
+	 * mount survives (atomic; see fdata_notify()).
+	 */
+	u_int				inval_deferred;
 };
 
 #define FSESS_DEAD                0x0001 /* session is to be closed */
@@ -411,6 +422,7 @@ void fuse_warn(struct fuse_data *data, unsigned flag, const char *msg);
 struct fuse_data *fdata_alloc(struct cdev *dev, struct ucred *cred);
 void fdata_trydestroy(struct fuse_data *data);
 void fdata_set_dead(struct fuse_data *data);
+int fdata_notify(struct fuse_data *data, int code, struct uio *uio);
 
 static inline bool
 fdata_get_dead(struct fuse_data *data)

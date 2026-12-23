@@ -913,7 +913,7 @@ ATF_TC_BODY(setident_ino_change_accepted, tc)
 
 /*
  * Audit 2026-12-02 1b: FreeBSD passes a fusefs daemon's errno 1..ELAST
- * through (fuse_device.c:532-540) and an NFS server's NFSv2/v3 status
+ * through (fuse_device.c:642-650) and an NFS server's NFSv2/v3 status
  * below 10000 (nfscl_maperr), so a served object presented as fusefs or
  * nfs (ds_fstypename) has the wider set: a fusefs object's controller
  * answering ENOATTR to a read or EXDEV to a write, or ENOTSUP and ESTALE,

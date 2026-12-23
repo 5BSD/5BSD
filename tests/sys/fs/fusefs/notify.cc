@@ -32,9 +32,14 @@ extern "C" {
 #include <sys/types.h>
 
 #include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/sysctl.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 }
+
+#include <atomic>
 
 #include "mockfs.hh"
 #include "utils.hh"
@@ -56,6 +61,8 @@ virtual void SetUp() {
 	m_init_flags |= GetParam();
 	FuseTest::SetUp();
 }
+
+void inval_expired_entry(bool mapped);
 
 /* Ignore an optional FUSE_FSYNC */
 void maybe_expect_fsync(uint64_t ino)
@@ -310,6 +317,62 @@ TEST_P(Notify, inval_entry_invalidates_parent_attrs)
 }
 
 
+/* Expired pathname entries must not hide attributes of an open directory. */
+TEST_P(Notify, inval_entry_expired_parent_attrs)
+{
+	const char DNAME[] = "some_dir";
+	const char FNAME[] = "foo";
+	const uint64_t ino = 41;
+	struct inval_entry_args iea;
+	struct stat sb;
+	void *thr0_value;
+	pthread_t th0;
+	int fd;
+
+	EXPECT_LOOKUP(FUSE_ROOT_ID, DNAME)
+	.WillOnce(Invoke(ReturnImmediate([=](auto in __unused, auto& out) {
+		SET_OUT_HEADER_LEN(out, entry);
+		out.body.entry.nodeid = ino;
+		out.body.entry.attr.ino = ino;
+		out.body.entry.attr.mode = S_IFDIR | 0755;
+		out.body.entry.attr.nlink = 2;
+		out.body.entry.attr_valid = UINT64_MAX;
+		out.body.entry.entry_valid = 0;
+	})));
+	expect_opendir(ino);
+	fd = open("mountpoint/some_dir", O_RDONLY | O_DIRECTORY);
+	ASSERT_LE(0, fd) << strerror(errno);
+	ASSERT_EQ(0, fstat(fd, &sb)) << strerror(errno);
+	ASSERT_EQ(2u, sb.st_nlink);
+
+	EXPECT_CALL(*m_mock, process(
+		ResultOf([=](auto in) {
+			return (in.header.opcode == FUSE_GETATTR &&
+			    in.header.nodeid == ino);
+		}, Eq(true)), _))
+	.WillOnce(Invoke(ReturnImmediate([=](auto in __unused, auto& out) {
+		SET_OUT_HEADER_LEN(out, attr);
+		out.body.attr.attr.ino = ino;
+		out.body.attr.attr.mode = S_IFDIR | 0755;
+		out.body.attr.attr.nlink = 3;
+		out.body.attr.attr_valid = UINT64_MAX;
+	})));
+	iea.mock = m_mock;
+	iea.parent = ino;
+	iea.name = FNAME;
+	iea.namelen = strlen(FNAME);
+	ASSERT_EQ(0, pthread_create(&th0, NULL, inval_entry, &iea))
+	    << strerror(errno);
+	pthread_join(th0, &thr0_value);
+	ASSERT_EQ(0, (intptr_t)thr0_value);
+
+	/* Do not refresh the expired pathname by looking the directory up. */
+	ASSERT_EQ(0, fstat(fd, &sb)) << strerror(errno);
+	EXPECT_EQ(3u, sb.st_nlink);
+	leak(fd);
+}
+
+
 TEST_P(Notify, inval_inode_nonexistent)
 {
 	struct inval_inode_args iia;
@@ -326,6 +389,82 @@ TEST_P(Notify, inval_inode_nonexistent)
 	pthread_join(th0, &thr0_value);
 	/* It's not an error for an inode to not be cached */
 	EXPECT_EQ(0, (intptr_t)thr0_value);
+}
+
+
+/* Open descriptors and mappings outlive a pathname's entry-cache TTL. */
+void
+Notify::inval_expired_entry(bool mapped)
+{
+	const std::string initial(4096, 'A');
+	const std::string changed(4096, 'B');
+	const ino_t ino = 42;
+	char buf[4096];
+	struct inval_inode_args iia;
+	struct stat sb;
+	pthread_t thread;
+	void *result;
+	void *mapping = MAP_FAILED;
+
+	EXPECT_LOOKUP(FUSE_ROOT_ID, "foo")
+	.WillOnce(Invoke(ReturnImmediate([=](auto in __unused, auto& out) {
+		SET_OUT_HEADER_LEN(out, entry);
+		out.body.entry.nodeid = ino;
+		out.body.entry.attr.ino = ino;
+		out.body.entry.attr.mode = S_IFREG | 0644;
+		out.body.entry.attr.nlink = 1;
+		out.body.entry.attr.size = initial.size();
+		out.body.entry.attr_valid = UINT64_MAX;
+		out.body.entry.entry_valid = 0;
+	})));
+	expect_open(ino, 0, 1);
+	expect_read(ino, 0, initial.size(), initial.size(), initial.data());
+	int fd = open("mountpoint/foo", O_RDONLY);
+	ASSERT_LE(0, fd) << strerror(errno);
+	if (mapped) {
+		/*
+		 * Keep PROT_EXEC out of the maximum: an exec-capable mapping
+		 * runs MAC_VERIEXEC_CAPIMAGE's image check, whose reads this
+		 * test does not expect.
+		 */
+		mapping = mmap(NULL, sizeof(buf), PROT_READ | PROT_MAX(PROT_READ),
+		    MAP_SHARED, fd, 0);
+		ASSERT_NE(MAP_FAILED, mapping) << strerror(errno);
+		memcpy(buf, mapping, sizeof(buf));
+	} else {
+		ASSERT_EQ((ssize_t)sizeof(buf), pread(fd, buf, sizeof(buf), 0));
+	}
+	ASSERT_EQ(0, memcmp(buf, initial.data(), sizeof(buf)));
+
+	expect_read(ino, 0, changed.size(), changed.size(), changed.data());
+	expect_getattr(ino, changed.size());
+	iia.mock = m_mock;
+	iia.ino = ino;
+	iia.off = 0;
+	iia.len = 0;
+	ASSERT_EQ(0, pthread_create(&thread, NULL, inval_inode, &iia));
+	pthread_join(thread, &result);
+	EXPECT_EQ(0, (intptr_t)result);
+	/* No pathname lookup may refresh the vnode or its page cache. */
+	ASSERT_EQ(0, fstat(fd, &sb)) << strerror(errno);
+	if (mapped) {
+		memcpy(buf, mapping, sizeof(buf));
+		EXPECT_EQ(0, munmap(mapping, sizeof(buf)));
+	} else {
+		ASSERT_EQ((ssize_t)sizeof(buf), pread(fd, buf, sizeof(buf), 0));
+	}
+	EXPECT_EQ(0, memcmp(buf, changed.data(), sizeof(buf)));
+	leak(fd);
+}
+
+TEST_P(Notify, inval_inode_expired_entry_pread)
+{
+	inval_expired_entry(false);
+}
+
+TEST_P(Notify, inval_inode_expired_entry_mmap)
+{
+	inval_expired_entry(true);
 }
 
 TEST_P(Notify, inval_inode_with_clean_cache)
@@ -412,6 +551,186 @@ TEST_P(Notify, notify_after_unmount)
 	iea.name = name;
 	iea.namelen = strlen(name);
 	iea.mock->notify_inval_entry(iea.parent, iea.name, iea.namelen, ENODEV);
+}
+
+/*
+ * The daemon must stay able to answer FUSE_DESTROY while it sends a
+ * notification during unmount.  Before the fix the notification slept in
+ * vfs_busy() until the unmount ended while the unmount waited for the
+ * FUSE_DESTROY answer; only the daemon timeout ended that, leaving the
+ * session dead and its mount gone.
+ */
+class NotifyUnmount: public Notify {
+public:
+void SetUp() override {
+	/*
+	 * Ends the old deadlock, so that the case fails instead of hanging;
+	 * the passing path never waits for it.  Half the 20 s kyua timeout
+	 * that the Makefile gives each case.
+	 */
+	m_daemon_timeout = 10;
+	Notify::SetUp();
+}
+};
+
+TEST_P(NotifyUnmount, notification_during_destroy)
+{
+	EXPECT_CALL(*m_mock, process(
+		ResultOf([](auto in) {
+			return (in.header.opcode == FUSE_DESTROY);
+		}, Eq(true)), _))
+	.WillOnce(Invoke(ReturnImmediate([this](auto in, auto& out) {
+		/* The unmount is in progress, so the mount cannot be busied. */
+		m_mock->notify_inval_entry(FUSE_ROOT_ID, "foo", 3, ENOENT);
+		/*
+		 * The unmount is still in progress: it waits for this answer.
+		 * Had the first notification waited for the unmount to end, the
+		 * session would be dead now and this would fail with ENODEV.
+		 */
+		m_mock->notify_inval_entry(FUSE_ROOT_ID, "foo", 3, ENOENT);
+		m_mock->m_quit = true;
+		out.header.len = sizeof(out.header);
+		out.header.unique = in.header.unique;
+		out.header.error = 0;
+	})));
+
+	ASSERT_EQ(0, ::unmount("mountpoint", 0)) << strerror(errno);
+}
+
+/*
+ * A notification that arrives while an unmount that will fail is in
+ * progress must still take effect.  The test kernel's VFS_TEST_HOOKS hold
+ * the unmount after its busy drain (MNTK_UNMOUNT set) and then fail its
+ * VFS_UNMOUNT with EBUSY.  The kernel defers the invalidation (the write
+ * returns 0) and applies it when the unmount fails.
+ */
+#define	HOLD_FSID	"debug.vfs.test_unmount_hold_fsid"
+#define	HOLD_WAIT	"debug.vfs.test_unmount_hold_wait"
+#define	HOLD_RELEASE	"debug.vfs.test_unmount_hold_release"
+#define	FAIL_FSID	"debug.vfs.test_unmount_fail_fsid"
+
+class NotifyFailedUnmount: public Notify {
+public:
+static pthread_t s_main;
+static std::atomic<bool> s_released;
+static std::atomic<bool> s_unmounted;
+int m_unmount_error;
+
+virtual void SetUp() override {
+	size_t len = 0;
+
+	if (sysctlbyname(HOLD_FSID, NULL, &len, NULL, 0) != 0)
+		GTEST_SKIP() << "DEFERRED_TEST_KERNEL_TIER: needs the unmount "
+		    "hold of the test kernel (GENERIC-TEST, " HOLD_FSID ")";
+	if (geteuid() != 0)
+		GTEST_SKIP() << "the unmount hold controls need root";
+	Notify::SetUp();
+}
+
+virtual void TearDown() override {
+	static const fsid_t zero = {};
+
+	/* A setting no unmount consumed must not act on a later one. */
+	(void)sysctlbyname(HOLD_FSID, NULL, NULL, &zero, sizeof(zero));
+	(void)sysctlbyname(FAIL_FSID, NULL, NULL, &zero, sizeof(zero));
+	Notify::TearDown();
+}
+
+static void interrupt(int sig __unused) {}
+
+/*
+ * The unmount, in its own thread.  If it returns before the test released
+ * the hold, it never was held: interrupt the test's wait for the hold.
+ */
+static void* unmount_th(void *arg) {
+	NotifyFailedUnmount *t = (NotifyFailedUnmount*)arg;
+
+	t->m_unmount_error = ::unmount("mountpoint", 0) == 0 ? 0 : errno;
+	s_unmounted = true;
+	if (!s_released)
+		pthread_kill(s_main, SIGUSR2);
+	return (NULL);
+}
+};
+
+pthread_t NotifyFailedUnmount::s_main;
+std::atomic<bool> NotifyFailedUnmount::s_released;
+std::atomic<bool> NotifyFailedUnmount::s_unmounted;
+
+TEST_P(NotifyFailedUnmount, notification_during_failed_unmount)
+{
+	const static char FULLPATH[] = "mountpoint/foo";
+	const static char RELPATH[] = "foo";
+	const off_t size0 = 8, size1 = 16;
+	struct sigaction sa;
+	struct statfs sfs;
+	struct stat sb;
+	pthread_t th;
+	ino_t ino = 42;
+	int fd, one = 1;
+
+	FuseTest::expect_lookup(RELPATH, ino, S_IFREG | 0644, size0, 1);
+	expect_open(ino, 0, 1);
+	fd = open(FULLPATH, O_RDONLY);
+	ASSERT_LE(0, fd) << strerror(errno);
+	ASSERT_EQ(0, fstat(fd, &sb)) << strerror(errno);
+	ASSERT_EQ(size0, sb.st_size);
+
+	ASSERT_EQ(0, statfs("mountpoint", &sfs)) << strerror(errno);
+	ASSERT_EQ(0, sysctlbyname(HOLD_FSID, NULL, NULL, &sfs.f_fsid,
+	    sizeof(sfs.f_fsid))) << strerror(errno);
+	ASSERT_EQ(0, sysctlbyname(FAIL_FSID, NULL, NULL, &sfs.f_fsid,
+	    sizeof(sfs.f_fsid))) << strerror(errno);
+
+	bzero(&sa, sizeof(sa));
+	sa.sa_handler = interrupt;
+	ASSERT_EQ(0, sigaction(SIGUSR2, &sa, NULL)) << strerror(errno);
+	s_main = pthread_self();
+	s_released = false;
+	s_unmounted = false;
+	ASSERT_EQ(0, pthread_create(&th, NULL, unmount_th, this))
+	    << strerror(errno);
+
+	/* Sleeps until the unmount is held, MNTK_UNMOUNT set. */
+	if (sysctlbyname(HOLD_WAIT, NULL, NULL, &one, sizeof(one)) != 0) {
+		int e = errno;
+
+		pthread_join(th, NULL);
+		FAIL() << "the unmount was never held: wait " << strerror(e)
+		    << ", unmount " << strerror(m_unmount_error);
+	}
+
+	/*
+	 * Deferred, so the write succeeds at once.  A kernel that refuses it
+	 * fails here (ENOENT); one that waits for the unmount's end blocks
+	 * here until the case's timeout, since the unmount waits for the
+	 * release below.
+	 */
+	EXPECT_EQ(0, m_mock->notify_inval_inode(ino, 0, 0));
+
+	s_released = true;
+	ASSERT_EQ(0, sysctlbyname(HOLD_RELEASE, NULL, NULL, &one,
+	    sizeof(one))) << strerror(errno);
+	pthread_join(th, NULL);
+	ASSERT_EQ(EBUSY, m_unmount_error) << strerror(m_unmount_error);
+
+	/* The invalidation was applied: the attributes are asked for again. */
+	EXPECT_CALL(*m_mock, process(
+		ResultOf([=](auto in) {
+			return (in.header.opcode == FUSE_GETATTR &&
+				in.header.nodeid == ino);
+		}, Eq(true)),
+		_)
+	).WillOnce(Invoke(ReturnImmediate([=](auto i __unused, auto& out) {
+		SET_OUT_HEADER_LEN(out, attr);
+		out.body.attr.attr.ino = ino;
+		out.body.attr.attr.mode = S_IFREG | 0644;
+		out.body.attr.attr.size = size1;
+		out.body.attr.attr_valid = UINT64_MAX;
+	})));
+	ASSERT_EQ(0, fstat(fd, &sb)) << strerror(errno);
+	EXPECT_EQ(size1, sb.st_size);
+	leak(fd);
 }
 
 /* FUSE_NOTIFY_STORE with a file that's not in the entry cache */
@@ -867,3 +1186,6 @@ TEST_F(LinuxNotify, notification_opcode)
 {
 	EXPECT_EQ(0, m_mock->notify_inval_inode(999, -1, 0));
 }
+
+INSTANTIATE_TEST_SUITE_P(N, NotifyUnmount, Values(0, FUSE_ASYNC_READ));
+INSTANTIATE_TEST_SUITE_P(N, NotifyFailedUnmount, Values(0, FUSE_ASYNC_READ));
