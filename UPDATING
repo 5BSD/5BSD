@@ -39,6 +39,10 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	launch grant: no roles, no bindings, no auth_libdir(2) directories.
 	CP_OP_PROTECT with CP_SF_NOPRIVS waits for an execve(2) of its target
 	to end and can fail with EINTR.
+	A unit manifest whose "protect" list holds noprivs (also through
+	restrict or all) no longer parses for a unit that needs its grant:
+	one without "ambient = true", a Core unit, or one with roles,
+	attributes or system capabilities.
 	netlink(4) KPI: a request's privilege decisions use the credential in
 	its struct nl_pstate (npt_get_cred(), npt_has_priv()), which carries
 	the sender's CRED_FLAG_NOPRIVS; nlp_get_cred() and nlp_has_priv() keep
