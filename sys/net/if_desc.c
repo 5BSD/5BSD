@@ -125,8 +125,12 @@ struct ifnetdesc {
 };
 
 /*
- * ifd_flags.  IFDF_DRIVERMINT: minted with IFNR_DRIVER, so its credential
- * was never marked CRED_FLAG_DESCMINT (2.2 rule 6).
+ * ifd_flags.  IFDF_DRIVERMINT: the credential comes from a mint with
+ * IFNR_DRIVER, so it was never marked CRED_FLAG_DESCMINT
+ * (network-stacks-and-broker.md 2.2 rule 6).  A derived descriptor shares
+ * its source's credential and so this flag.  Nothing reads it yet: it is
+ * there for the assertion of the capability protection work (CP1, C3) that
+ * no operation runs on a marked credential of such a mint.
  */
 #define	IFDF_DRIVERMINT	0x00000001
 
@@ -980,7 +984,7 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
  * new descriptor records.  A mint with IFNR_DRIVER is never marked (rule
  * 6): driver requests check device-wide privileges of the driver's choice,
  * not network-object ones.  ifnet_derive(2) shares its source's credential
- * and marks nothing.  Which mints are marked is decided here alone.
+ * and flags and marks nothing.  Which mints are marked is decided here alone.
  */
 static uint32_t
 ifdesc_mark_mint(struct ucred *cred, uint64_t rights)
@@ -1248,8 +1252,8 @@ sys_ifnet_derive(struct thread *td, struct ifnet_derive_args *uap)
 #endif
 	} else
 		if_ref(ifp);
-	error = ifdesc_install(td, ifp, uap->rights, false, 0, srcfp->f_cred,
-	    ifdesc_oflags(uap->flags), &caps, &prop, &xcaps, &fd);
+	error = ifdesc_install(td, ifp, uap->rights, false, src->ifd_flags,
+	    srcfp->f_cred, ifdesc_oflags(uap->flags), &caps, &prop, &xcaps, &fd);
 	if (error == 0)
 		td->td_retval[0] = fd;
 out:
