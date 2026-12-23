@@ -96,6 +96,8 @@
 
 #define	ONSIG	32		/* NSIG for osig* syscalls.  XXX. */
 
+EVENTHANDLER_LIST_DEFINE(process_signal);
+
 SDT_PROVIDER_DECLARE(proc);
 SDT_PROBE_DECLARE(capsicum, , , signal__capmode__deny);
 SDT_PROBE_DECLARE(capsicum, , , pdkill);
@@ -2389,7 +2391,7 @@ tdsendsignal(struct proc *p, struct thread *td, int sig, ksiginfo_t *ksi)
 	 * After the signal is queued: a handler wakes threads that test the
 	 * pending set, some of them without the process lock.
 	 */
-	EVENTHANDLER_INVOKE(process_signal, p, sig);
+	EVENTHANDLER_DIRECT_INVOKE(process_signal, p, sig);
 	signotify(td);
 	/*
 	 * Every SIGKILL (kill, killpg, pdkill, a process descriptor's close,
