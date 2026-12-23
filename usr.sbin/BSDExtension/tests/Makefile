@@ -5,8 +5,9 @@ TESTSDIR=	${TESTSBASE}/usr.sbin/BSDExtension
 # These suites link the bsdextension object compiled with -DBSDEXTENSION_TESTING: main()
 # and the accept loop are compiled out, the pure-logic functions gain external
 # linkage, and the test-only sysext_test_serve() entry point is exposed.  See
-# usr.sbin/BSDExtension/bsdextension.h.  There is no runtime behavioural difference from a
-# production build.
+# usr.sbin/BSDExtension/bsdextension.h.  One runtime difference from a production
+# build: without a kldload or kldunload token the test object calls kldload(2) or
+# kldunload(2) directly, where the production object fails with ENOTCAPABLE.
 #
 # bsdextension.c is shared by the test programs, so it is compiled once with the
 # global flags below (per-program CFLAGS.<prog> would not reach a shared
