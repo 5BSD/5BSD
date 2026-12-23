@@ -400,6 +400,8 @@ PROGS+=		linux_ptrace_kill_native
 PROGS+=		linux_ptrace_native
 PROGS+=		rdom_linux_native
 PROGS+=		linux_ptrace_capmode
+# linux_perf_event_test limits a descriptor's ioctls with it.
+PROGS+=		linux_perf_ioctl_limit
 PROGS+=		ptrace_exit_native
 .endif
 

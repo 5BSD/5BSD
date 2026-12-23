@@ -22,7 +22,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd September 13, 2026
+.Dd December 23, 2026
 .Dt LINUX 4
 .Os
 .Sh NAME
@@ -72,6 +72,18 @@ This is used to make sure Linux processes load Linux shared libraries
 instead of their similarly-named FreeBSD counterparts, and also
 to provide alternative versions of certain other files and virtual
 file systems.
+.Pp
+The ioctl commands of a Linux performance event descriptor
+.Pq Fn perf_event_open
+have no native equivalents.
+An allowlist set on such a descriptor with
+.Xr cap_ioctls_limit 2
+holds the Linux command numbers, the ones the Linux program passes to
+.Xr ioctl 2 .
+A command outside the list is refused with
+.Er ENOTCAPABLE ,
+which the Linux program sees as
+.Dv EPERM .
 .Pp
 To install Linux shared libraries and system files into
 .Pa /compat/linux ,
@@ -205,6 +217,7 @@ Linux kernel objects file system, see
 .El
 .Sh SEE ALSO
 .Xr brandelf 1 ,
+.Xr cap_ioctls_limit 2 ,
 .Xr dtrace_syscall 4 ,
 .Xr fdescfs 4 ,
 .Xr linprocfs 4 ,
