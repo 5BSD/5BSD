@@ -169,6 +169,18 @@ attach_starts_fn(void *arg __unused, void *out)
 	/* An empty symbolic link: readlink(2) 0 bytes, followed ENOENT. */
 	r->err[25] = (int)readlink("/empty", buf, sizeof(buf));
 	r->err[26] = DQT_ERRNO_OF(stat("/empty/a", &st));
+	/*
+	 * A served directory marked by cap_lookup_capmode(2): fchdir outside
+	 * capability mode is ENOTCAPABLE, as for a vnode.  It runs last, so a
+	 * kernel that lets it through moves no cwd checked above.
+	 */
+	fd = open("/d/e", O_RDONLY | O_DIRECTORY);
+	if (fd >= 0 && cap_lookup_capmode(fd) != 0)
+		r->err[27] = -errno;
+	else
+		r->err[27] = fd < 0 ? errno : DQT_ERRNO_OF(fchdir(fd));
+	if (fd >= 0)
+		close(fd);
 }
 
 DQT_TREE_TC(attach_starts);
@@ -209,6 +221,8 @@ ATF_TC_BODY(attach_starts, tc)
 	ATF_CHECK_EQ_MSG(0, r.err[25], "readlink of an empty link: %d",
 	    r.err[25]);
 	DQT_CHECK_ERRNO(ENOENT, r.err[26], "stat through an empty link");
+	DQT_CHECK_ERRNO(ENOTCAPABLE, r.err[27],
+	    "fchdir served dir marked cap_lookup_capmode");
 	DQT_CHECK_ERRNO(ENOTDIR, r.err[14], "fchdir served file");
 	DQT_CHECK_ERRNO(ENOTCAPABLE, r.err[15], "fchdir O_RESOLVE_BENEATH");
 	DQT_CHECK_ERRNO(0, r.err[16], "fchdir served dir");

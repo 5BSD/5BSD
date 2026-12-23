@@ -661,6 +661,11 @@ linux_fchroot(struct thread *td, struct linux_fchroot_args *args)
 		fdrop(fp, td);
 		return (ENOTCAPABLE);
 	}
+	error = fchdir_lookup_capmode(td, args->fd, fdflags);
+	if (error != 0) {
+		fdrop(fp, td);
+		return (error);
+	}
 	vp = fp->f_vnode;
 	if (vp->v_type != VDIR) {
 		fdrop(fp, td);

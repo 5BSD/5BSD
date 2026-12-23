@@ -23,7 +23,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd June 26, 2026
+.Dd December 23, 2026
 .Dt CAP_LOOKUP_CAPMODE 2
 .Os
 .Sh NAME
@@ -50,6 +50,12 @@ system call (such as
 .Xr connectat 2 ,
 .Xr fstatat 2 ,
 etc.).
+Because a working or root directory starts every relative lookup made
+after it is set,
+.Xr fchdir 2
+and
+.Xr fchroot 2
+refuse such a descriptor in the same way.
 .Pp
 Once set, any attempt to use the descriptor for path lookups from a
 process not in capability mode will fail with
@@ -87,6 +93,8 @@ The running kernel was compiled without
 .El
 .Sh SEE ALSO
 .Xr cap_enter 2 ,
+.Xr chdir 2 ,
+.Xr chroot 2 ,
 .Xr openat 2 ,
 .Xr capsicum 4
 .Sh HISTORY
