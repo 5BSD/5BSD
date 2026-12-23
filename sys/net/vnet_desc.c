@@ -722,16 +722,19 @@ vnetdesc_close(struct file *fp, struct thread *td __unused)
 	pr = vd->vd_pr;
 	owning = (vd->vd_flags & VDF_OWNING) != 0;
 	if (pr != NULL) {
-		sx_xlock(&allprison_lock);
+		/* Only removing the prison needs the tree's lock. */
+		if (owning)
+			sx_xlock(&allprison_lock);
 		prison_lock(pr);
 		LIST_REMOVE(vd, vd_link);
 		vd->vd_pr = NULL;
-		if (owning && prison_isalive(pr))
+		if (owning && prison_isalive(pr)) {
+			/* Drops both locks and this descriptor's reference. */
 			prison_remove(pr);
-		else {
-			prison_free(pr);
-			prison_unlock(pr);
-			sx_xunlock(&allprison_lock);
+		} else {
+			prison_free_locked(pr);
+			if (owning)
+				sx_xunlock(&allprison_lock);
 		}
 	}
 	seldrain(&vd->vd_selinfo);
