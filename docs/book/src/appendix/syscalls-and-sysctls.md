@@ -70,16 +70,21 @@ call succeeds. See [System Gates](../capability/system-gates.md).
 | Number | Name | Gate that decides |
 |---|---|---|
 | 55 | `reboot` | `SYS_GATE_REBOOT` |
-| 304 | `kldload` | `SYS_GATE_KLDLOAD` |
-| 305 | `kldunload` | `SYS_GATE_KLDUNLOAD` |
 | 306 | `kldfind` | none (enumeration is open) |
 | 307 | `kldnext` | none |
 | 308 | `kldstat` | none (the `KLDSTAT` gate was retired) |
 | 309 | `kldfirstmod` | none |
-| 444 | `kldunloadf` | `SYS_GATE_KLDUNLOAD` |
 | 445 | `audit` | `SYS_GATE_AUDIT` |
 | 597 | `jail_attach_jd` | `SYS_GATE_JAIL` with `CAP_JAIL_ATTACH` on the descriptor |
 | 598 | `jail_remove_jd` | `SYS_GATE_JAIL` with `CAP_JAIL_REMOVE` on the descriptor |
+
+`kldload` (304), `kldunload` (305) and `kldunloadf` (444) were in this table
+until 2026-12-22. They are `STD` again, as upstream: in capability mode they
+return `ECAPMODE` at the system call boundary. A program in capability mode
+loads or unloads a module only through the system service's perform
+operations (`SYS_OP_KLDLOAD`, `SYS_OP_KLDUNLOAD`), which need a held
+`SYS_GATE_KLDLOAD` or `SYS_GATE_KLDUNLOAD` claim or authorization. The
+read-only queries (306-309) stay enabled because DTrace enumerates modules.
 
 Separately, `bind` and `connect` on INET sockets now work from capability
 mode through `bindat` and `connectat` with a real descriptor, because

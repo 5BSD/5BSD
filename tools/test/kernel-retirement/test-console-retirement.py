@@ -65,6 +65,26 @@ class ConsoleRetirement(unittest.TestCase):
             # Off the kernel module path (the 20261011 exclusion stands).
             self.assertEqual(kmoddir, '/usr/tests/sys/mac_capability/fixtures')
 
+    def test_kldcap_fixture_only_with_tests_never_kernel_package(self):
+        # kld_capmode_test's empty module: tests package, off the module path.
+        result = subprocess.run(['make', '-C', str(SRC / 'sys/modules'),
+            'WITHOUT_TESTS=yes', '-V', 'SUBDIR'],
+            capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('kldcap_test', result.stdout.split())
+        result = subprocess.run(['make', '-C', str(SRC / 'sys/modules'),
+            'WITH_TESTS=yes', '-V', 'SUBDIR'],
+            capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('kldcap_test', result.stdout.split())
+        result = subprocess.run(['make', '-C',
+            str(SRC / 'sys/modules/kldcap_test'), '-V', 'KMODTAGS',
+            '-V', 'KMODDIR'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tags, kmoddir = result.stdout.splitlines()
+        self.assertEqual(tags, 'package=tests')
+        self.assertEqual(kmoddir, '/usr/tests/sys/kern')
+
     def test_capability_fixture_plist_routing(self):
         # The kernel stage's METALOG goes through mtree-to-plist.awk with
         # kernel=yes; a fixture must land in its test package, not kernel.

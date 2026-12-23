@@ -74,18 +74,22 @@ real_unload(const char *module)
 	if (id == -1)
 		return (errno);
 	/*
-	 * Unload THROUGH the held SYS_GATE_KLDUNLOAD token when born in
-	 * capability mode; fall back to the raw kldunload(2) when no token is
-	 * held (a unit test).
+	 * Unload THROUGH the held SYS_GATE_KLDUNLOAD token; without it the
+	 * unload fails.  Only the unit tests, which hold no token and run
+	 * outside capability mode, call kldunload(2) directly.
 	 */
 	if (sysext_kld_token >= 0) {
 		if (service_system_kldunload(sysext_kld_token, id, 0) == -1)
 			return (errno);
 		return (0);
 	}
+#ifdef BSDEXTENSION_TESTING
 	if (kldunload(id) == -1)
 		return (errno);
 	return (0);
+#else
+	return (ENOTCAPABLE);
+#endif
 }
 
 static int (*unloader)(const char *module) = real_unload;

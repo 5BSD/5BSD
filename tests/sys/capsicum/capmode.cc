@@ -331,6 +331,24 @@ FORK_TEST(Capmode, AllowedModuleQueries) {
   EXPECT_EQ(ENOENT, errno);
   EXPECT_EQ(-1, kldfind("capsicum_test_no_such_file.ko"));
   EXPECT_EQ(ENOENT, errno);
+  // The enumeration calls stay available (DTrace walks the file list).
+  int fileid = kldnext(0);
+  EXPECT_OK(fileid);
+  struct kld_file_stat kfs;
+  memset(&kfs, 0, sizeof(kfs));
+  kfs.version = sizeof(kfs);
+  EXPECT_OK(kldstat(fileid, &kfs));
+}
+
+FORK_TEST(Capmode, DisallowedModuleLoadUnload) {
+  // kldload(2), kldunload(2) and kldunloadf(2) are refused at the system
+  // call boundary, for root too.  File id -1 names no file, so a kernel that
+  // wrongly let the calls through would answer ENOENT or EPERM and change
+  // nothing.
+  EXPECT_OK(cap_enter());  // Enter capability mode.
+  EXPECT_CAPMODE(kldload("capsicum_test_no_such_module"));
+  EXPECT_CAPMODE(kldunload(-1));
+  EXPECT_CAPMODE(kldunloadf(-1, LINKER_UNLOAD_FORCE));
 }
 #endif
 

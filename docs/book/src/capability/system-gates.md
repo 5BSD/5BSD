@@ -24,9 +24,9 @@ after the kernel's own priv(9) check and adds image-id isolation on top. That
 shape suits an ambient daemon that can still make the system call.
 
 A born-in-capability-mode broker cannot make the system call. Capability
-mode refuses `settimeofday(2)`, `adjtime(2)` and `jail_set(2)` at the
-syscall boundary, and `kldload(2)` needs a path lookup the sandbox cannot
-perform. The second shape of a gate therefore adds *perform* operations:
+mode refuses `settimeofday(2)`, `adjtime(2)`, `jail_set(2)`, `kldload(2)`,
+`kldunload(2)` and `kldunloadf(2)` at the syscall boundary (`ECAPMODE`), and
+a module load also needs a path lookup the sandbox cannot perform. The second shape of a gate therefore adds *perform* operations:
 the broker sends a request over its capability descriptor, and the kernel
 executes the primitive in kernel context on the broker's behalf. The held
 gate is the sole authority; no priv(9) check runs behind it, and capability
