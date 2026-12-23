@@ -492,13 +492,27 @@ struct sched_instance {
 struct sched_selection {
 	const char *name;
 	const struct sched_instance *instance;
+	u_int caps;			/* SCHED_CAP_* */
 };
+
+/*
+ * What an instance supports beyond the interface functions, for kernel code
+ * outside the scheduler that depends on the instance's internals: read with
+ * sched_capabilities(), declared with DECLARE_SCHEDULER_CAPS().  A bit is
+ * added by the slice that adds its first reader (sched-instance-scope.md
+ * section 8).
+ *
+ * SCHED_CAP_RDOM_CPU: the instance calls rdom_cpu_switchout() when a thread
+ * leaves the CPU, and its td_sched starts with struct td_rdomcpu, so that
+ * td_rdomcpu() finds it (rdom(4) CPU bandwidth, kern_rdom_cpu.c).
+ */
+#define	SCHED_CAP_RDOM_CPU	0x00000001
 
 #define _SCHED_DECLARE_FIELD_FUN(args, ret_type, fn, ...)		\
 	.SCHED_ITF_FIELD_NAME(fn) = &_SCHED_ITF_IMPL_FUNCTION_NAME(	\
 	    _SCHED_ITF_ARG1 args, fn),
 
-#define	DECLARE_SCHEDULER(var_name, string_name)			\
+#define	DECLARE_SCHEDULER_CAPS(var_name, string_name, capabilities)	\
 	static const struct sched_instance				\
 	__CONCAT(_sched_instance_, var_name) = {			\
 		SCHED_ITF_NOCOMMON(_SCHED_DECLARE_FIELD_FUN,		\
@@ -508,12 +522,16 @@ struct sched_selection {
 	__CONCAT(_sched_selector_, var_name) = {			\
 		.name = string_name,					\
 		.instance = &__CONCAT(_sched_instance_, var_name),	\
+		.caps = (capabilities),					\
 	};								\
 	DATA_SET(sched_instance_set,					\
 	    __CONCAT(_sched_selector_, var_name));
 
+#define	DECLARE_SCHEDULER(var_name, string_name)			\
+	DECLARE_SCHEDULER_CAPS(var_name, string_name, 0)
+
 void sched_instance_select(void);
-bool sched_is_ule(void);
+u_int sched_capabilities(void);
 
 /*
  * Miscellaneous.

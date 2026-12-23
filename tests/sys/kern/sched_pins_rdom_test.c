@@ -17,6 +17,10 @@
  * a quota is never enforced.  control: the same spinner in a domain with no
  * quota is never throttled, and a domain with twice the quota is charged
  * about twice the time.
+ *
+ * rdom_cpu_capability (slice S1) pins the gate in front of that contract: on
+ * an instance that declares SCHED_CAP_RDOM_CPU (ULE, and ROLE, its copy) a
+ * quota can be set at all.
  */
 
 #include "sched_pins.h"
@@ -332,9 +336,91 @@ ATF_TC_CLEANUP(rdom_quota_smoke, tc)
 	(void)retire_key(rfd, "s0_unl");
 }
 
+/*
+ * The instances whose selector declares SCHED_CAP_RDOM_CPU (sys/sched.h):
+ * ULE and ROLE, which is ULE's copy in slice S1.
+ */
+static bool
+instance_has_rdom_cpu(const char *name)
+{
+
+	return (strcmp(name, "ULE") == 0 || strcmp(name, "ROLE") == 0);
+}
+
+#define	CAP_KEY		"s1_cap"
+#define	CAP_MUTATE	"debug.rdom.cpu_mutate"
+#define	CAP_PRETEND	0x80	/* RDOM_CMUT_PRETEND_4BSD, sys/rdom_faultinj.h */
+
+ATF_TC_WITH_CLEANUP(rdom_cpu_capability);
+ATF_TC_HEAD(rdom_cpu_capability, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "class: must-keep (slice S1).  On an "
+	    "instance that declares SCHED_CAP_RDOM_CPU (ULE, ROLE) a CPU "
+	    "quota can be set on a domain: RDOM_POLICY with "
+	    "RDOM_KNOB_CPU_BANDWIDTH returns 0, not EOPNOTSUPP.  rdom(4) "
+	    "asks the active instance's capability bits, not its name "
+	    "(sched_capabilities()).  catches: an instance selector without "
+	    "the bit, or a gate that tests the name.  control: on a test "
+	    "kernel the knob debug.rdom.cpu_mutate=0x80 makes the gate "
+	    "refuse, and the same call must then fail with EOPNOTSUPP "
+	    "(printed as not run without the knob).  Red: "
+	    "red/sched-s1-nocaps.");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(rdom_cpu_capability, tc)
+{
+	char name[32];
+	size_t nlen = sizeof(name);
+	u_int off = 0, on = CAP_PRETEND;
+	int rfd, fd, e;
+
+	require_guest();
+	ctl_open();
+	ATF_REQUIRE_EQ(0, sysctlbyname("kern.sched.name", name, &nlen, NULL,
+	    0));
+	if (!instance_has_rdom_cpu(name))
+		atf_tc_skip("instance %s is not one that declares "
+		    "SCHED_CAP_RDOM_CPU", name);
+	rfd = root_fd();
+	ATF_REQUIRE_MSG(rfd >= 0, "RDOM_ROOT: %s", strerror(errno));
+	fd = open_key(rfd, CAP_KEY, RDOM_CREATE, NULL);
+	ATF_REQUIRE_MSG(fd >= 0, "create %s: %s", CAP_KEY, strerror(errno));
+	e = cpu_set(fd, 20 * MS, RDOM_PERIOD);
+	ATF_CHECK_MSG(e == 0, "instance %s: CPU quota refused: %s", name,
+	    strerror(e));
+	ATF_CHECK_EQ(0, cpu_set(fd, RDOM_CPU_UNLIMITED, 0));
+
+	if (sysctlbyname(CAP_MUTATE, NULL, NULL, &on, sizeof(on)) == 0) {
+		e = cpu_set(fd, 20 * MS, RDOM_PERIOD);
+		ATF_REQUIRE_EQ(0, sysctlbyname(CAP_MUTATE, NULL, NULL, &off,
+		    sizeof(off)));
+		ATF_CHECK_MSG(e == EOPNOTSUPP, "control: the refusing gate "
+		    "gave %s, not EOPNOTSUPP", strerror(e));
+	} else {
+		printf("rdom_cpu_capability: control not run: no %s (not a "
+		    "test kernel)\n", CAP_MUTATE);
+	}
+	close(fd);
+	close(rfd);
+}
+ATF_TC_CLEANUP(rdom_cpu_capability, tc)
+{
+	u_int off = 0;
+	int rfd;
+
+	(void)sysctlbyname(CAP_MUTATE, NULL, NULL, &off, sizeof(off));
+	ctl = open("/dev/rdom", O_RDWR | O_CLOEXEC);
+	if (ctl < 0)
+		return;
+	rfd = root_fd();
+	if (rfd >= 0)
+		(void)retire_key(rfd, CAP_KEY);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, rdom_quota_smoke);
+	ATF_TP_ADD_TC(tp, rdom_cpu_capability);
 	return (atf_no_error());
 }

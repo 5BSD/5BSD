@@ -3524,4 +3524,4 @@ SYSCTL_INT(_kern_sched_ule, OID_AUTO, always_steal, CTLFLAG_RWTUN,
     "Always run the stealer from the idle thread");
 #endif
 
-DECLARE_SCHEDULER(ule, "ULE");
+DECLARE_SCHEDULER_CAPS(ule, "ULE", SCHED_CAP_RDOM_CPU);
