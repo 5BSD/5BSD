@@ -520,8 +520,8 @@ vnetdesc_ioctl(struct file *fp, u_long cmd, void *data,
 	case VNIOC_SYSCTL:
 		/*
 		 * A sysctl(2) request on the descriptor's stack: VNR_INFO to
-		 * read, VNR_SYSCTL to write.  The buffers are the caller's
-		 * memory, handled as sysctl(2) handles them.
+		 * read or to ask for a size, VNR_SYSCTL to write.  The buffers
+		 * are the caller's memory, handled as sysctl(2) handles them.
 		 */
 		req = (struct vnet_sysctl *)data;
 		if (req->vs_namelen == 0 ||
@@ -536,7 +536,8 @@ vnetdesc_ioctl(struct file *fp, u_long cmd, void *data,
 			error = ENOENT;
 		else if ((req->vs_new != NULL &&
 		    (vd->vd_rights & VNR_SYSCTL) == 0) ||
-		    (req->vs_old != NULL && (vd->vd_rights & VNR_INFO) == 0))
+		    ((req->vs_old != NULL || req->vs_new == NULL) &&
+		    (vd->vd_rights & VNR_INFO) == 0))
 			error = ENOTCAPABLE;
 		else {
 			/* vd holds pr, and pr its vnet, until the file closes. */
@@ -553,7 +554,8 @@ vnetdesc_ioctl(struct file *fp, u_long cmd, void *data,
 		    req->vs_new != NULL ? fp->f_cred : NULL, pr->pr_vnet,
 		    req->vs_name, req->vs_namelen, req->vs_old, &oldlen,
 		    req->vs_new, req->vs_newlen, &result);
-		if (error == 0 || error == ENOMEM)
+		/* An ioctl(2) that fails returns nothing, ENOMEM included. */
+		if (error == 0)
 			req->vs_oldlen = result;
 		return (error);
 	default:

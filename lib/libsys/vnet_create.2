@@ -136,12 +136,17 @@ components and the caller's old and new buffers, which it handles as
 .Xr sysctl 3
 handles its own:
 .Va vs_oldlen
-is the old buffer's size on entry and the length of the data on return,
+is the old buffer's size on entry and the length of the data on success,
 and a
 .Dv NULL
 .Va vs_old
 asks for the size.
-Reading requires
+A buffer too small for the data receives what fits and the request fails with
+.Er ENOMEM ,
+leaving
+.Va vs_oldlen
+unchanged; ask for the size to learn how much is needed.
+Reading, and asking for the size alone, requires
 .Dv VNR_INFO ;
 writing requires
 .Dv VNR_SYSCTL .
@@ -183,6 +188,10 @@ The descriptor lacks the required Capsicum or VNET right.
 .It Bq Er EPERM
 The caller or descriptor credential lacks a required privilege, or the
 requested prison is outside the caller's prison subtree.
+.It Bq Er ENOMEM
+The old buffer of a
+.Dv VNIOC_SYSCTL
+request is too small for the data.
 .It Bq Er ENOENT
 The target prison is dying or no longer exists.
 .It Bq Er EOPNOTSUPP
