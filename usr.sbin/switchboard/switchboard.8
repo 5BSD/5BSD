@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 20, 2026
+.Dd December 23, 2026
 .Dt SWITCHBOARD 8
 .Os
 .Sh NAME
@@ -1592,8 +1592,8 @@ Another lookup joined an in-progress launch.
 .It Li on-demand-ready(name, nwaiters)
 The service became ready and waiting lookups were released.
 .It Li on-demand-fail(name, error, nwaiters)
-A provider failed before publication and its pending lookups were completed
-with an error.
+A provider failed before publication and no restart will serve its pending
+lookups, which were completed with an error.
 .It Li on-demand-cancel(requester, pid, launch_id, nwaiters)
 A requester process exited and its incarnation-bound pending lookups were
 discarded.
