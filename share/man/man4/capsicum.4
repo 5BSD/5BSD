@@ -345,6 +345,39 @@ Passing one delegates that stack-wide authority.
 In capability mode
 .Xr socket 2
 refuses to create one.
+.It socket addresses
+In capability mode
+.Xr bind 2
+and
+.Xr connect 2
+are refused, and
+.Xr sendto 2
+and
+.Xr sendmsg 2
+with a destination fail with
+.Er ECAPMODE .
+The routes of
+.Xr sctp 4
+are refused the same way: a destination given to
+.Xr sctp_sendmsg 3 ,
+.Xr sctp_sendx 3 ,
+.Fn sctp_generic_sendmsg
+or
+.Fn sctp_generic_sendmsg_iov ,
+.Xr sctp_connectx 3
+.Pq Dv SCTP_CONNECT_X
+and the addresses that
+.Xr sctp_bindx 3
+adds
+.Pq Dv SCTP_BINDX_ADD_ADDR .
+A send without a destination uses an association the socket already has.
+On this system
+.Xr bindat 2
+and
+.Xr connectat 2
+still bind and connect sockets of these protocols in capability mode;
+see
+.Sx BUGS .
 .El
 .Pp
 .Fx
@@ -436,3 +469,25 @@ and
 .Dv SIOCDADDRCTL_POLICY ,
 which change a stack-wide table and are issued on an IPv6 socket, are not
 yet refused in capability mode.
+.Pp
+.Xr bindat 2
+and
+.Xr connectat 2
+fall back to the protocol's plain bind and connect for a socket whose
+protocol has no form relative to a directory descriptor, which is every
+inet, inet6, vsock and
+.Xr sctp 4
+socket.
+A process in capability mode can therefore still bind such a socket, and
+connect it to any address, with
+.Fn bindat s s addr
+and
+.Fn connectat s s addr ,
+although
+.Xr bind 2 ,
+.Xr connect 2 ,
+.Xr sendto 2
+and the
+.Xr sctp 4
+routes above refuse it.
+Whether to keep that fallback is an open decision.
