@@ -42,11 +42,10 @@
 #include <sys/_mutex.h>
 
 /*-
- * struct procdesc describes a process descriptor, and essentially consists
- * of two pointers -- one to the file descriptor, and one to the process.
- * When both become NULL, the process descriptor will be freed.  An important
- * invariant is that there is only ever one process descriptor for a process,
- * so a single file pointer will suffice.
+ * A process has at most one shared procdesc object.  Separate process
+ * descriptor files can reference that object; duplicated descriptors can
+ * share one such file.  The object also has a process-side reference and
+ * remains allocated until the process and all file references are gone.
  *
  * Locking key:
  * (c) - Constant after initial setup.

@@ -479,8 +479,8 @@ ATF_TC_BODY(pdopenpid_fork_then_open, tc)
 }
 
 /*
- * Closing one fd should not kill the process when another fd still references
- * the same procdesc.
+ * Closing a PD_DAEMON descriptor does not kill the process, even when a
+ * separate non-daemon descriptor refers to the same procdesc.
  */
 ATF_TC_WITHOUT_HEAD(pdopenpid_close_one_of_two);
 ATF_TC_BODY(pdopenpid_close_one_of_two, tc)
@@ -549,7 +549,13 @@ ATF_TC_BODY(pdopenpid_open_twice, tc)
 	ATF_REQUIRE_EQ(0, pdgetpid(fd2, &pid2));
 	ATF_REQUIRE_EQ(pid1, pid2);
 
-	/* Close the first, process should survive. */
+	/*
+	 * Closing the first (non-daemon) file sends SIGKILL, since PD_DAEMON
+	 * is per file; fd2 still refers to the process until it is reaped,
+	 * so pdkill(0) succeeds whether or not it has exited yet.  This does
+	 * not show that the process survives; pdclose_nondaemon_kills pins
+	 * the kill.
+	 */
 	ATF_REQUIRE(close(fd1) == 0);
 	ATF_REQUIRE_MSG(pdkill(fd2, 0) == 0,
 	    "pdkill(0) after closing first fd: %s", strerror(errno));
@@ -559,6 +565,84 @@ ATF_TC_BODY(pdopenpid_open_twice, tc)
 	ATF_REQUIRE_MSG(pdwait(fd2, NULL, WEXITED, NULL, NULL) == 0,
 	    "pdwait: %s", strerror(errno));
 	ATF_REQUIRE(close(fd2) == 0);
+}
+
+/*
+ * 5BSD pins for the per-file close contract documented in pdfork(2).
+ *
+ * The child blocks reading a pipe whose only write end the parent holds,
+ * so nothing ends it but a signal or the parent's close of that pipe.  The
+ * parent closes a process descriptor file and then the pipe: if the close
+ * sent SIGKILL, the signal was posted before the pipe closed and is acted
+ * on before the child's read(2) can return to user mode, so the status is
+ * SIGKILL; if not, the child sees end-of-file and exits 0.  Neither case
+ * waits on a timer.
+ */
+static pid_t
+pdclose_child(int *pfdp, int pdflags, int *pipewp)
+{
+	pid_t child;
+	int pipefd[2];
+	char c;
+
+	ATF_REQUIRE(pipe(pipefd) == 0);
+	child = pdfork(pfdp, pdflags);
+	ATF_REQUIRE_MSG(child >= 0, "pdfork: %s", strerror(errno));
+	if (child == 0) {
+		close(pipefd[1]);
+		while (read(pipefd[0], &c, 1) != 0)
+			;
+		_exit(0);
+	}
+	ATF_REQUIRE(close(pipefd[0]) == 0);
+	*pipewp = pipefd[1];
+	return (child);
+}
+
+/*
+ * Closing the last reference to a non-daemon file kills the process, even
+ * though a separately opened PD_DAEMON file for it stays open.
+ */
+ATF_TC_WITHOUT_HEAD(pdclose_nondaemon_kills);
+ATF_TC_BODY(pdclose_nondaemon_kills, tc)
+{
+	pid_t child;
+	int fd1, fd2, pipew, status;
+
+	child = pdclose_child(&fd1, 0, &pipew);
+	fd2 = pdopenpid(child, PD_DAEMON);
+	ATF_REQUIRE_MSG(fd2 >= 0, "pdopenpid: %s", strerror(errno));
+
+	ATF_REQUIRE(close(fd1) == 0);
+	ATF_REQUIRE(close(pipew) == 0);
+	ATF_REQUIRE_MSG(pdwait(fd2, &status, WEXITED, NULL, NULL) == 0,
+	    "pdwait: %s", strerror(errno));
+	ATF_REQUIRE_MSG(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL,
+	    "closing the non-daemon file did not kill the child (status %#x)",
+	    status);
+	ATF_REQUIRE(close(fd2) == 0);
+}
+
+/*
+ * Closing one of two duplicates of a non-daemon descriptor releases no
+ * file, so it does not kill the process.
+ */
+ATF_TC_WITHOUT_HEAD(pdclose_dup_does_not_kill);
+ATF_TC_BODY(pdclose_dup_does_not_kill, tc)
+{
+	int fd1, fd1dup, pipew, status;
+
+	(void)pdclose_child(&fd1, 0, &pipew);
+	fd1dup = dup(fd1);
+	ATF_REQUIRE_MSG(fd1dup >= 0, "dup: %s", strerror(errno));
+
+	ATF_REQUIRE(close(fd1) == 0);
+	ATF_REQUIRE(close(pipew) == 0);
+	ATF_REQUIRE_MSG(pdwait(fd1dup, &status, WEXITED, NULL, NULL) == 0,
+	    "pdwait: %s", strerror(errno));
+	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "closing a duplicate killed the child (status %#x)", status);
+	ATF_REQUIRE(close(fd1dup) == 0);
 }
 
 /*
@@ -1722,6 +1806,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, pdopenpid_fork_then_open);
 	ATF_TP_ADD_TC(tp, pdopenpid_close_one_of_two);
 	ATF_TP_ADD_TC(tp, pdopenpid_open_twice);
+	ATF_TP_ADD_TC(tp, pdclose_nondaemon_kills);
+	ATF_TP_ADD_TC(tp, pdclose_dup_does_not_kill);
 	ATF_TP_ADD_TC(tp, pdopenpid_pdwait_only_one);
 	ATF_TP_ADD_TC(tp, pdopenpid_self);
 	ATF_TP_ADD_TC(tp, pdopenpid_exiting);
