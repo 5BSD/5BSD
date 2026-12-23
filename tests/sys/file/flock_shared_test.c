@@ -17,6 +17,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/event.h>
 #include <sys/file.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
@@ -245,27 +246,33 @@ fork_locker(int fd, int how, int sig)
 static int
 interrupt_and_reap(pid_t pid, int sig, enum sleep_kind kind)
 {
-	struct timespec t0, t;
-	pid_t got;
+	struct timespec t0, t, limit = { 30, 0 };
+	struct kevent kev;
 	long ms;
-	int status;
+	int kq, n, status;
 
+	/*
+	 * Watch for the exit before the signal: the child sleeps on the
+	 * lock until it is signalled, so it cannot have exited yet.
+	 */
+	kq = kqueue();
+	ATF_REQUIRE(kq >= 0);
+	EV_SET(&kev, pid, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, NULL);
+	ATF_REQUIRE_EQ(0, kevent(kq, &kev, 1, NULL, 0, NULL));
 	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &t0));
 	ATF_REQUIRE_EQ(0, kill(pid, sig));
-	for (;;) {
-		got = waitpid(pid, &status, WNOHANG);
-		ATF_REQUIRE(got != -1);
-		if (got == pid)
-			break;
-		ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &t));
-		if (t.tv_sec - t0.tv_sec >= 30) {
-			(void)kill(pid, SIGKILL);
-			atf_tc_fail("the lock request of pid %d (%s) was not "
-			    "interrupted by its signal in 30 s", (int)pid,
-			    sleep_kind_name(kind));
-		}
-		usleep(10000);
+	do {
+		n = kevent(kq, NULL, 0, &kev, 1, &limit);
+	} while (n == -1 && errno == EINTR);
+	ATF_REQUIRE(n != -1);
+	(void)close(kq);
+	if (n == 0) {
+		(void)kill(pid, SIGKILL);
+		atf_tc_fail("the lock request of pid %d (%s) was not "
+		    "interrupted by its signal in 30 s", (int)pid,
+		    sleep_kind_name(kind));
 	}
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
 	ATF_REQUIRE_EQ(0, clock_gettime(CLOCK_MONOTONIC, &t));
 	ms = (t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000;
 	printf("interrupted by one signal (%s) in %ld ms\n",

@@ -501,7 +501,7 @@ ATF_TC_BODY(flock_block_interrupt, tc)
 	w.fd = o2->fd;
 	dqt_spawn(&wch, child_flock_block, &w);
 	ATF_REQUIRE(dqt_wait_locks(&f.c, o2, 1, DQT_WAIT_MS));
-	ATF_REQUIRE(dqt_wait_wmesg(wch.pid, DQT_WMESG_REPLY, DQT_WAIT_MS));
+	ATF_REQUIRE(dqt_wait_wmesg(wch.pid, DQT_WMESG_LOCK, DQT_WAIT_MS));
 	ATF_REQUIRE_EQ(0, kill(wch.pid, SIGUSR1));
 	dqt_collect(&wch, &r, sizeof(r));
 	ATF_CHECK_EQ(-1, r.rv);
