@@ -7,6 +7,7 @@
  */
 
 #include <sys/capsicum.h>
+#include <sys/event.h>
 #include <sys/jail.h>
 #include <sys/param.h>
 #include <sys/resource.h>
@@ -181,9 +182,14 @@ receive_event(struct channel *channel __unused,
 	channel_message_free(message);
 }
 
+/*
+ * Each wait is bounded by timeout_ms; a negative timeout_ms waits without a
+ * deadline, and then only the channel's own end (its peer closing, an error)
+ * stops the pump early.
+ */
 static int
-pump_channel(struct channel *channel, bool until_event,
-    struct event_receive *receive)
+pump_channel_for(struct channel *channel, bool until_event,
+    struct event_receive *receive, int timeout_ms)
 {
 	int result, wants_write;
 
@@ -195,7 +201,7 @@ pump_channel(struct channel *channel, bool until_event,
 			return (-1);
 		if (!until_event && !wants_write)
 			return (0);
-		result = channel_wait(channel, wants_write, 5000);
+		result = channel_wait(channel, wants_write, timeout_ms);
 		if (result == 0) {
 			errno = ETIMEDOUT;
 			return (-1);
@@ -210,7 +216,7 @@ pump_channel(struct channel *channel, bool until_event,
 }
 
 static int
-fixture_event_send(int fd, const void *data, size_t length)
+fixture_event_send_for(int fd, const void *data, size_t length, int timeout_ms)
 {
 	struct channel_options options =
 	    CHANNEL_OPTIONS_INITIALIZER(CHANNEL_ROLE_CLIENT);
@@ -229,13 +235,20 @@ fixture_event_send(int fd, const void *data, size_t length)
 	result = channel_send_event(channel, &(struct channel_outgoing)
 	    CHANNEL_OUTGOING_INITIALIZER(data, length));
 	if (result == 0)
-		result = pump_channel(channel, false, NULL);
+		result = pump_channel_for(channel, false, NULL, timeout_ms);
 	channel_destroy(channel);
 	return (result);
 }
 
+static int
+fixture_event_send(int fd, const void *data, size_t length)
+{
+
+	return (fixture_event_send_for(fd, data, length, 5000));
+}
+
 static ssize_t
-fixture_event_recv(int fd, void *data, size_t capacity)
+fixture_event_recv_for(int fd, void *data, size_t capacity, int timeout_ms)
 {
 	struct channel_options options =
 	    CHANNEL_OPTIONS_INITIALIZER(CHANNEL_ROLE_CLIENT);
@@ -257,7 +270,7 @@ fixture_event_recv(int fd, void *data, size_t capacity)
 	receive.capacity = capacity;
 	receive.length = -1;
 	if (channel_set_event_handler(channel, receive_event, &receive) == -1 ||
-	    pump_channel(channel, true, &receive) == -1) {
+	    pump_channel_for(channel, true, &receive, timeout_ms) == -1) {
 		error = receive.error != 0 ? receive.error : errno;
 		channel_destroy(channel);
 		errno = error;
@@ -265,6 +278,13 @@ fixture_event_recv(int fd, void *data, size_t capacity)
 	}
 	channel_destroy(channel);
 	return (receive.length);
+}
+
+static ssize_t
+fixture_event_recv(int fd, void *data, size_t capacity)
+{
+
+	return (fixture_event_recv_for(fd, data, capacity, 5000));
 }
 
 static volatile sig_atomic_t enter_requested;
@@ -359,9 +379,14 @@ legacy_ready_only(void)
 	return (0);
 }
 
-/* As legacy_status_request(), on the control end chfd. */
+/*
+ * As legacy_status_request(), on the control end chfd, waiting timeout_ms for
+ * the reply; SERVICE_CLIENT_TIMEOUT_INFINITE waits for the reply or for the
+ * channel's end.
+ */
 static int
-legacy_status_request_fd(int chfd, const void *request, size_t request_length)
+legacy_status_request_fd(int chfd, const void *request, size_t request_length,
+    uint32_t timeout_ms)
 {
 	struct service_session *client;
 	struct svc_reply reply;
@@ -381,7 +406,7 @@ legacy_status_request_fd(int chfd, const void *request, size_t request_length)
 	}
 	memset(&reply, 0, sizeof(reply));
 	received = fixture_session_call(client, request, request_length, &reply,
-	    sizeof(reply), 5000);
+	    sizeof(reply), timeout_ms);
 	service_session_close(client);
 	if (received != sizeof(reply)) {
 		if (received >= 0)
@@ -396,7 +421,7 @@ legacy_status_request(const void *request, size_t request_length)
 {
 
 	return (legacy_status_request_fd(fixture_service_channel_fd(), request,
-	    request_length));
+	    request_length, 5000));
 }
 
 static int
@@ -1965,6 +1990,83 @@ scenario_helper_provider(const char *result)
 	hold();
 }
 
+struct helper_serve {
+	struct service_listener	*listener;
+	const char		*result;
+};
+
+/*
+ * Answer "pong" to every client of the helper, for as long as the helper
+ * lives.  Each accepted end stays open: closing it would revoke the client's
+ * peer.  Neither wait has a deadline: the accept ends when the listener does,
+ * and a send ends when the client's end does.  A client that went away is not
+ * the provider's failure, so its end is closed and the next one is served.
+ */
+static void *
+helper_serve_thread(void *argument)
+{
+	struct service_identity identity;
+	struct helper_serve *serve;
+	int client;
+
+	serve = argument;
+	for (;;) {
+		memset(&identity, 0, sizeof(identity));
+		identity.size = sizeof(identity);
+		if (service_listener_accept(serve->listener, &identity,
+		    &client) == -1) {
+			write_result(serve->result,
+			    "event=fixture-error errno=%d detail=%s\n", errno,
+			    "helper-provider-all accept");
+			_exit(1);
+		}
+		if (fixture_event_send_for(client, "pong", 5, -1) == -1)
+			(void)close(client);
+	}
+}
+
+/*
+ * helper-provider-all <result>: scenario_helper_provider for a helper that
+ * several clients share.  SwitchBoard starts one keyed helper instance for
+ * every program of one supervisor's queue, so the instance must serve each of
+ * them, which the one-client mode above does not.
+ */
+static int
+scenario_helper_provider_all(const char *result)
+{
+	static struct helper_serve serve;
+	const char *label;
+	char synthetic[SWITCHBOARD_NAME_MAX + 1];
+	pthread_t thread;
+	char *p;
+
+	if (fixture_service_initialize() == -1)
+		fixture_fail(result, "helper-provider-all init errno=%d",
+		    errno);
+	label = fixture_service_label();
+	if (label == NULL || label[0] == '\0')
+		fixture_fail(result, "helper-provider-all label unavailable");
+	if (snprintf(synthetic, sizeof(synthetic), "helper.%s", label) >=
+	    (int)sizeof(synthetic))
+		fixture_fail(result,
+		    "helper-provider-all synthetic name too long");
+	for (p = synthetic; *p != '\0'; p++)
+		if (*p == '/')
+			*p = '.';
+	if (service_provider_expose(fixture_service_provider, synthetic,
+	    &serve.listener) == -1)
+		fixture_fail(result, "helper-provider-all expose %s errno=%d",
+		    synthetic, errno);
+	if (fixture_service_ready() == -1)
+		fixture_fail(result, "helper-provider-all readiness errno=%d",
+		    errno);
+	write_result(result, "helper=exposed\nname=%s\n", synthetic);
+	serve.result = result;
+	if (pthread_create(&thread, NULL, helper_serve_thread, &serve) != 0)
+		fixture_fail(result, "helper-provider-all pthread_create");
+	hold();
+}
+
 /*
  * Private-helper consumer.  A boot-start parent unit that opens a helper
  * declared in its own bundle by short unit name.  service_helper_open() drives
@@ -2106,23 +2208,51 @@ await_trigger(const char *fifo, const char *result)
 		fixture_fail(result, "trigger %s read %zd", fifo, n);
 }
 
-/* A raw request on the control end chfd: its reply status, or -1. */
+/*
+ * A raw HEARTBEAT on the control end chfd: its reply status, or -1.
+ *
+ * The request is sent and its reply received on a duplicate of the end,
+ * outside libservice.  An end has one receive queue, whichever descriptor
+ * reads it, and libservice's dispatch thread, once started, is its reader and
+ * discards a reply it did not ask for.  So only a process whose dispatch
+ * thread never started may call this: sharer-heartbeat and its rfork child,
+ * one at a time.  Every other mode sends its own HEARTBEAT through
+ * service_provider_heartbeat().
+ *
+ * The wait has no deadline: SwitchBoard answers every request on a control
+ * end, and the end closing (SwitchBoard closed the unit's channel, or died)
+ * ends the wait with an error.
+ */
 static int
-raw_status_fd(int chfd, uint32_t op)
+raw_heartbeat_fd(int chfd)
 {
 	struct svc_heartbeat_req hb;
 
 	memset(&hb, 0, sizeof(hb));
-	hb.op = op;
-	return (legacy_status_request_fd(chfd, &hb, sizeof(hb)));
+	hb.op = SVC_OP_HEARTBEAT;
+	return (legacy_status_request_fd(chfd, &hb, sizeof(hb),
+	    SERVICE_CLIENT_TIMEOUT_INFINITE));
 }
 
-/* A raw request on the unit's control channel: its reply status, or -1. */
+/* A raw READY on the unit's control end, as raw_heartbeat_fd(). */
 static int
-raw_status(uint32_t op)
+raw_ready(void)
+{
+	struct svc_ready_req ready;
+
+	memset(&ready, 0, sizeof(ready));
+	ready.op = SVC_OP_READY;
+	return (legacy_status_request_fd(fixture_service_channel_fd(), &ready,
+	    sizeof(ready), SERVICE_CLIENT_TIMEOUT_INFINITE));
+}
+
+/* The unit's own HEARTBEAT through libservice: 0, or SwitchBoard's errno. */
+static int
+own_heartbeat(void)
 {
 
-	return (raw_status_fd(fixture_service_channel_fd(), op));
+	return (service_provider_heartbeat(fixture_service_provider) == 0 ? 0 :
+	    errno);
 }
 
 /*
@@ -2157,7 +2287,11 @@ scenario_helper_open_trigger(const char *fifo, const char *name,
 		dprintf(out, "helper_open=failed\nerrno=%d\ndone=1\n", errno);
 		hold();
 	}
-	n = fixture_event_recv(fd, message, sizeof(message));
+	/*
+	 * No deadline: the helper answers every client it accepts, and its
+	 * exit, or its closing this client's end, ends the wait with an error.
+	 */
+	n = fixture_event_recv_for(fd, message, sizeof(message), -1);
 	if (n <= 0 || (size_t)n > sizeof(message) || message[n - 1] != '\0') {
 		dprintf(out, "helper_open=connected\nexchange=failed\n"
 		    "errno=%d\ndone=1\n", errno);
@@ -2202,9 +2336,7 @@ scenario_token_probe(const char *fifo, const char *result,
 	sys = fd >= 0 ? 0 : errno;
 	if (fd >= 0)
 		close(fd);
-	hb = raw_status(SVC_OP_HEARTBEAT);
-	if (hb == -1)
-		hb = errno;
+	hb = own_heartbeat();
 	write_result(result, "pid=%jd\ncontrol=%d\nendpoint=%d\nsystem=%d\n"
 	    "heartbeat=%d\ndone=1\n", (intmax_t)getpid(), control, ep, sys, hb);
 	hold();
@@ -2215,37 +2347,84 @@ scenario_token_probe(const char *fifo, const char *result,
  * rfork(RFPROC | RFNOWAIT) without RFFDG: the child shares the descriptor
  * table, so it holds the unit's control end, and sends a HEARTBEAT on it
  * (sharer=<status or errno>); then the unit sends its own (self=).
+ *
+ * Both requests are raw ones (see raw_heartbeat_fd()), so this mode never
+ * starts libservice's dispatch thread: it reports READY with a raw request
+ * and enters capability mode with cap_enter(2), as cancel-activation does.
+ * The unit sends its own HEARTBEAT only once the sharer's result has arrived,
+ * so the end has one receiver at a time.
+ *
+ * The sharer holds both ends of the result pipe, as the unit does, so its
+ * death cannot show as end-of-file there.  The unit waits for the result or
+ * for the sharer's exit, whichever comes first.
  */
 static int
 scenario_sharer_heartbeat(const char *fifo, const char *result)
 {
-	int chfd, p[2], self, sharer;
+	struct kevent kev;
+	ssize_t n;
 	pid_t pid;
+	int chfd, kq, p[2], self, sharer, status;
+	bool exited;
 
-	if (fixture_service_initialize() == -1 ||
-	    fixture_service_ready() == -1)
+	if (fixture_service_initialize() == -1)
 		fixture_fail(result, "sharer-heartbeat init");
+	status = raw_ready();
+	if (status != 0)
+		fixture_fail(result, "sharer-heartbeat READY status %d", status);
+	if (cap_enter() == -1)
+		fixture_fail(result, "sharer-heartbeat cap_enter");
 	write_result(result, "pid=%jd\nphase=waiting\n", (intmax_t)getpid());
 	await_trigger(fifo, result);
 	/* The end's number, read here: libservice answers only its owner. */
 	chfd = fixture_service_channel_fd();
 	if (chfd == -1)
 		fixture_fail(result, "control end");
-	if (pipe2(p, O_CLOEXEC) == -1)
+	if (pipe2(p, O_CLOEXEC | O_NONBLOCK) == -1)
 		fixture_fail(result, "pipe");
+	kq = kqueue1(O_CLOEXEC);
+	if (kq == -1)
+		fixture_fail(result, "kqueue");
+	EV_SET(&kev, p[0], EVFILT_READ, EV_ADD, 0, 0, NULL);
+	if (kevent(kq, &kev, 1, NULL, 0, NULL) == -1)
+		fixture_fail(result, "kevent pipe");
 	pid = rfork(RFPROC | RFNOWAIT);
 	if (pid == -1)
 		fixture_fail(result, "rfork");
 	if (pid == 0) {
-		sharer = raw_status_fd(chfd, SVC_OP_HEARTBEAT);
+		sharer = raw_heartbeat_fd(chfd);
 		if (sharer == -1)
 			sharer = errno;
 		(void)write(p[1], &sharer, sizeof(sharer));
 		_exit(0);
 	}
-	if (read(p[0], &sharer, sizeof(sharer)) != (ssize_t)sizeof(sharer))
-		fixture_fail(result, "sharer result");
-	self = raw_status(SVC_OP_HEARTBEAT);
+	/* A sharer that is already gone has written its result, or never will. */
+	exited = false;
+	EV_SET(&kev, pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+	if (kevent(kq, &kev, 1, NULL, 0, NULL) == -1) {
+		if (errno != ESRCH)
+			fixture_fail(result, "kevent sharer %jd", (intmax_t)pid);
+		exited = true;
+	}
+	for (;;) {
+		n = read(p[0], &sharer, sizeof(sharer));
+		if (n == (ssize_t)sizeof(sharer))
+			break;
+		if (n != -1 || errno != EAGAIN)
+			fixture_fail(result, "sharer result read %zd", n);
+		if (exited)
+			fixture_fail(result, "sharer %jd exited without a result",
+			    (intmax_t)pid);
+		if (kevent(kq, NULL, 0, &kev, 1, NULL) == -1) {
+			if (errno == EINTR)
+				continue;
+			fixture_fail(result, "kevent wait");
+		}
+		if (kev.filter == EVFILT_PROC)
+			exited = true;
+	}
+	(void)close(kq);
+	self = raw_heartbeat_fd(chfd);
 	if (self == -1)
 		self = errno;
 	write_result(result, "pid=%jd\nsharer=%d\nself=%d\ndone=1\n",
@@ -2254,12 +2433,15 @@ scenario_sharer_heartbeat(const char *fifo, const char *result)
 }
 
 /*
- * reexec-heartbeat <fifo> <result>: an ambient unit (no capability mode):
- * report ready, write the control end's number, wait for the trigger, then
- * execute its own program by path in mode heartbeat-fd <n> <result>.
+ * reexec-heartbeat <fifo> <result>: an ambient unit (no capability mode,
+ * which libservice must be told before it reports ready): report ready, write
+ * the control end's number, wait for the trigger, then execute its own program
+ * by path in mode heartbeat-fd <n> <result>.
  * heartbeat-fd <n> <result>: the first statement is fcntl(n, F_GETFD); a
  * closed end writes reexec=9 (EBADF), a surviving one sends a HEARTBEAT on
- * it and writes reexec=<status or errno>.
+ * it and writes reexec=<status or errno>.  The new image has no dispatch
+ * thread, so it is the end's only receiver; its wait has no deadline, since
+ * SwitchBoard answers every request and a closed end ends the wait.
  */
 static int
 scenario_reexec_heartbeat(const char *self_path, const char *fifo,
@@ -2269,6 +2451,7 @@ scenario_reexec_heartbeat(const char *self_path, const char *fifo,
 	int n;
 
 	if (fixture_service_initialize() == -1 ||
+	    service_provider_enter_ambient(fixture_service_provider) == -1 ||
 	    service_provider_ready(fixture_service_provider) == -1)
 		fixture_fail(result, "reexec-heartbeat init");
 	n = fixture_service_channel_fd();
@@ -2309,7 +2492,7 @@ scenario_heartbeat_fd(int n, int getfd_error, const char *result)
 	hb.op = SVC_OP_HEARTBEAT;
 	memset(&reply, 0, sizeof(reply));
 	received = fixture_session_call(client, &hb, sizeof(hb), &reply,
-	    sizeof(reply), 5000);
+	    sizeof(reply), SERVICE_CLIENT_TIMEOUT_INFINITE);
 	service_session_close(client);
 	write_result(result, "pid=%jd\nreexec=%d\ndone=1\n", (intmax_t)getpid(),
 	    received == (ssize_t)sizeof(reply) ? reply.status : errno);
@@ -2317,10 +2500,12 @@ scenario_heartbeat_fd(int n, int getfd_error, const char *result)
 }
 
 /*
- * jail-heartbeat <jid> <result>: an unsupervised ambient unit reports ready,
+ * jail-heartbeat <jid> <result>: an unsupervised ambient unit (no capability
+ * mode, which libservice must be told before it reports ready) reports ready,
  * sends a HEARTBEAT (before=), enters the persistent jail <jid> with
  * jail_attach(2), as service_enter_namespace(3) does for a jailed unit, and
- * sends another (after=).
+ * sends another (after=).  Both go through libservice, whose dispatch thread
+ * is the control end's receiver.
  */
 static int
 scenario_jail_heartbeat(const char *jidstr, const char *result)
@@ -2328,16 +2513,13 @@ scenario_jail_heartbeat(const char *jidstr, const char *result)
 	int after, before;
 
 	if (fixture_service_initialize() == -1 ||
+	    service_provider_enter_ambient(fixture_service_provider) == -1 ||
 	    service_provider_ready(fixture_service_provider) == -1)
 		fixture_fail(result, "jail-heartbeat init");
-	before = raw_status(SVC_OP_HEARTBEAT);
-	if (before == -1)
-		before = errno;
+	before = own_heartbeat();
 	if (jail_attach((int)strtol(jidstr, NULL, 10)) == -1)
 		fixture_fail(result, "jail_attach %s", jidstr);
-	after = raw_status(SVC_OP_HEARTBEAT);
-	if (after == -1)
-		after = errno;
+	after = own_heartbeat();
 	write_result(result, "pid=%jd\nbefore=%d\nafter=%d\ndone=1\n",
 	    (intmax_t)getpid(), before, after);
 	hold();
@@ -2765,6 +2947,7 @@ usage(void)
 	    "       capd_service_fixture idle-provider name seconds prefix\n"
 	    "       capd_service_fixture idle-cancel name seconds ready\n"
 	    "       capd_service_fixture helper-provider result\n"
+	    "       capd_service_fixture helper-provider-all result\n"
 	    "       capd_service_fixture lifecycle-exit marker status\n"
 	    "       capd_service_fixture lifecycle-restart-once state marker "
 	    "status content\n"
@@ -2886,6 +3069,8 @@ main(int argc, char **argv)
 		return (scenario_watchdog_wedge(argv[2], argv[3]));
 	if (argc == 3 && strcmp(argv[1], "helper-provider") == 0)
 		return (scenario_helper_provider(argv[2]));
+	if (argc == 3 && strcmp(argv[1], "helper-provider-all") == 0)
+		return (scenario_helper_provider_all(argv[2]));
 	if (argc == 4 && strcmp(argv[1], "helper-open") == 0)
 		return (scenario_helper_open(argv[2], argv[3]));
 	if (argc == 4 && strcmp(argv[1], "connect") == 0)
