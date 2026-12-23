@@ -195,7 +195,9 @@ int
 abac_rule_add_from_arg(struct abac_rule_arg *arg, const char *data)
 {
 	struct abac_rule *newrule;
+	uint32_t id, operations __sdt_used;
 	int error;
+	uint8_t action __sdt_used;
 
 	error = abac_rule_create(arg, data, &newrule);
 	if (error)
@@ -224,16 +226,20 @@ abac_rule_add_from_arg(struct abac_rule_arg *arg, const char *data)
 	abac_rule_end++;
 	abac_rebuild_active_sets();
 
-	/* Return assigned ID to caller */
-	arg->vr_id = newrule->vr_id;
+	/*
+	 * Return assigned ID to caller.  Once the lock is dropped another
+	 * thread may remove and free the rule, so the probe gets copies.
+	 */
+	id = newrule->vr_id;
+	action = newrule->vr_action;
+	operations = newrule->vr_operations;
+	arg->vr_id = id;
 
 	abac_gate_update_locked();
 	rw_wunlock(&abac_rules_lock);
 
 	/* DTrace: rule added */
-	SDT_PROBE3(abac, rules, rule, add,
-	    newrule->vr_id, newrule->vr_action,
-	    newrule->vr_operations);
+	SDT_PROBE3(abac, rules, rule, add, id, action, operations);
 
 	return (0);
 }
@@ -513,7 +519,7 @@ abac_rules_list(struct abac_rule_list_arg *list_arg)
 	const struct abac_rule *rule;
 	uint32_t copied = 0;
 	uint32_t offset;
-	size_t buf_used = 0;
+	size_t buf_used = 0, buflen = 0;
 	char *kbuf = NULL, *subj_buf = NULL, *obj_buf = NULL;
 	int i, slot, error = 0;
 
@@ -523,7 +529,10 @@ abac_rules_list(struct abac_rule_list_arg *list_arg)
 	offset = list_arg->vrl_offset;
 
 	if (list_arg->vrl_buf != NULL && list_arg->vrl_buflen > 0) {
-		kbuf = malloc(list_arg->vrl_buflen, M_TEMP, M_WAITOK);
+		/* The caller chooses vrl_buflen; a full table needs no more. */
+		buflen = MIN(list_arg->vrl_buflen, (size_t)ABAC_MAX_RULES *
+		    (sizeof(struct abac_rule_out) + 2 * ABAC_PATTERN_MAX_LEN));
+		kbuf = malloc(buflen, M_TEMP, M_WAITOK);
 		subj_buf = malloc(ABAC_MAX_LABEL_LEN, M_TEMP, M_WAITOK);
 		obj_buf = malloc(ABAC_MAX_LABEL_LEN, M_TEMP, M_WAITOK);
 	}
@@ -547,11 +556,11 @@ abac_rules_list(struct abac_rule_list_arg *list_arg)
 
 		if (kbuf != NULL) {
 			size_t needed = abac_rule_out_size(rule);
-			if (buf_used + needed > list_arg->vrl_buflen)
+			if (buf_used + needed > buflen)
 				break;
 
 			size_t written = abac_rule_serialize(rule,
-			    kbuf + buf_used, list_arg->vrl_buflen - buf_used,
+			    kbuf + buf_used, buflen - buf_used,
 			    subj_buf, obj_buf);
 			if (written == 0)
 				break;

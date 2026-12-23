@@ -42,7 +42,8 @@
 #   dtraceall are preloaded for them; with sys/mac_capability or its
 #   issuer-decision probe programs, mac_capability_channel_test,
 #   channel_contract_test, lib/libservice
-#   or its service_ambient_test, dtraceall; with sys/mac_capability or
+#   or its service_ambient_test, sys/security/mac_abac or its
+#   label_command_test, dtraceall; with sys/mac_capability or
 #   its cap_exclusion_test, also filemon (all of sys gets all three); with
 #   sys/kern or sys/kern/ptrace_sleep_test, fusefs (its presleep cases serve
 #   one); with a kernel that does not compile them in (MINIMAL), ufs and
@@ -283,8 +284,8 @@ esac
 # dq_dtrace_test and dq_socket_test's probes, and for the issuer-decision
 # probe in authority_issuer_probe_test and authority_test_issuer_anchor_test,
 # and for the sched:::sleep waits of mac_capability_channel_test's and
-# service_ambient_test's signal cases, and channel_contract_test's sleep
-# waits and probe counts.
+# service_ambient_test's signal cases, channel_contract_test's sleep
+# waits and probe counts, and mac_abac label_command_test's sleep waits.
 # LOADER_EXTRA still carries
 # the Linux modules, mac_test_hooks and the rest of the recipe (DQ chapter
 # of the book, section 17); a module named twice is loaded once.
@@ -309,7 +310,9 @@ case " $suites " in
 *" sys/mac_capability/mac_capability_channel_test"*|\
 *" sys/mac_capability/channel_contract_test"*|\
 *" lib/libservice "*|*" lib/libservice/service_ambient_test"*|\
-*" lib/libservice/session_wait_test"*)
+*" lib/libservice/session_wait_test"*|\
+*" sys/security "*|*" sys/security/mac_abac "*|\
+*" sys/security/mac_abac/label_command_test"*)
 	dq_loader_add 'dtraceall_load="YES"' ;;
 esac
 case " $suites " in

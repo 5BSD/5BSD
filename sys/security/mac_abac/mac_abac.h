@@ -922,8 +922,6 @@ int abac_vnode_check_write(struct ucred *active_cred, struct ucred *file_cred,
     struct vnode *vp, struct label *vplabel);
 void abac_vnode_check_mmap_downgrade(struct ucred *cred, struct vnode *vp,
     struct label *vplabel, int *prot);
-int abac_vnode_setlabel_extattr(struct ucred *cred, struct vnode *vp,
-    struct label *vplabel, struct label *intlabel);
 void abac_mount_init_label(struct label *label);
 void abac_mount_destroy_label(struct label *label);
 
