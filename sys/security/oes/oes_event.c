@@ -1091,6 +1091,23 @@ oes_event_respond_internal(struct oes_client *ec, uint64_t msg_id,
 		if (in_delivered && error == 0) {
 			TAILQ_REMOVE(&ec->ec_delivered, ep, ep_link);
 			oes_pending_rele(ep);
+		} else if (!in_delivered) {
+			/*
+			 * Answered while queued: never read and answered by
+			 * its ID, put back by a read whose copy failed after
+			 * the client could see its ID, or answered by the
+			 * timeout before oes_event_handle_timeout() unlinked
+			 * it.  It has its answer, so it is not delivered
+			 * again; take it off the queue with the queue's
+			 * reference.  The waiting hook thread holds its own.
+			 */
+			TAILQ_REMOVE(&ec->ec_pending, ep, ep_link);
+			ec->ec_queue_count--;
+			if (ec->ec_queue_bytes >= ep->ep_msg.em_size)
+				ec->ec_queue_bytes -= ep->ep_msg.em_size;
+			else
+				ec->ec_queue_bytes = 0;
+			oes_pending_rele(ep);
 		}
 	}
 

@@ -709,13 +709,28 @@ sent to no client: discarded at the deferred-delivery bound, or not
 allocated because no memory was free at once,
 .Va el_queue
 discarded because the client's own queue was full or the copy for it could
-not be allocated, and
+not be allocated, or written out by a read that then failed (see below), and
 .Va el_count ,
 their sum.
 .Pp
 The message is not queued: it is made from the counts when the client
 reads, so it cannot itself be lost; the counts are cleared as it is made
 and restored if it cannot be copied out.
+.Pp
+A read whose copy out fails puts the event it was copying back at the head
+of the queue, AUTH and NOTIFY alike, unless an AUTH event was answered or
+expired meanwhile.
+NOTIFY events copied before it are returned, and the read succeeds with
+them.
+A read into several buffers
+.Pq Xr readv 2
+can fail after writing part of an event; it then fails with
+.Er EFAULT ,
+and the NOTIFY events it wrote before that event are counted in
+.Va el_queue .
+A failed read can show an AUTH event's
+.Va em_id ;
+an answer to an event while it is queued takes it off the queue.
 .Xr poll 2
 and
 .Xr kqueue 2

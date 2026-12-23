@@ -16,6 +16,12 @@
  * park a read need a test kernel and say so elsewhere.
  *
  * A copy fails because the buffer is mapped PROT_NONE.
+ *
+ * The last cases need no test kernel.  An AUTH event answered after a failed
+ * read showed its ID is not delivered again, and a NOTIFY event whose copy
+ * fails is queued again: a read returns the events it copied before it, or,
+ * if the failed copy wrote part of the event (a read into several buffers),
+ * fails and reports the events before it as lost.
  */
 
 #include <sys/param.h>
@@ -23,6 +29,7 @@
 #include <sys/mman.h>
 #include <sys/procdesc.h>
 #include <sys/sysctl.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
@@ -556,6 +563,200 @@ ATF_TC_BODY(unread_event_stays_queued, tc)
 	require_empty(fd);
 }
 
+ATF_TC(answered_while_queued);
+ATF_TC_HEAD(answered_while_queued, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "An AUTH event answered after a failed read is not delivered again");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(answered_while_queued, tc)
+{
+	struct head h;
+	struct opener o;
+	int fd;
+
+	setup();
+	fd = open_client();
+	o = start_opener();
+	ATF_REQUIRE(wait_queued(fd, &o));
+	/* The event goes back on the queue; its ID is in h. */
+	ATF_REQUIRE_EQ(read_head(fd, &h), EFAULT);
+	ATF_REQUIRE_EQ(head_msg(&h)->em_process.ep_pid, o.pid);
+	answer(fd, head_msg(&h)->em_id);
+	ATF_REQUIRE_EQ(opener_status(&o), 0);
+	require_empty(fd);
+	require_next_event(fd);
+}
+
+/* A NOTIFY client for this process's descendants' opens. */
+static int
+open_notify_client(void)
+{
+	oes_event_type_t ev = OES_EVENT_NOTIFY_OPEN;
+	int fd;
+
+	fd = test_open_oes();
+	ATF_REQUIRE_MSG(fd >= 0, "%s: %s", OES_DEVICE_PATH, strerror(errno));
+	ATF_REQUIRE(test_set_descendants_scope(fd) == 0);
+	ATF_REQUIRE(test_set_mode(fd, OES_MODE_NOTIFY) == 0);
+	ATF_REQUIRE(test_subscribe(fd, &ev, 1, OES_SUB_REPLACE) == 0);
+	return (fd);
+}
+
+/*
+ * One NOTIFY_OPEN event per opener, queued when the opener has exited: the
+ * opening thread queues it before open(2) returns (it is not deferred), and
+ * the opener opens nothing else.  The test process opens nothing once its
+ * client exists.
+ */
+static pid_t
+queue_open(void)
+{
+	struct opener o;
+
+	o = start_opener();
+	ATF_REQUIRE_EQ(opener_status(&o), 0);
+	return (o.pid);
+}
+
+/*
+ * RW bytes of writable memory, at least, followed by inaccessible memory;
+ * returns where the inaccessible memory starts.
+ */
+static uint8_t *
+wide_fault_buf(size_t rw)
+{
+	size_t page, len;
+	uint8_t *p;
+
+	page = getpagesize();
+	rw = roundup2(rw, page);
+	len = roundup2(OES_MSG_MAX_SIZE, page);
+	p = mmap(NULL, rw + len, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE,
+	    -1, 0);
+	ATF_REQUIRE(p != MAP_FAILED);
+	ATF_REQUIRE(mprotect(p + rw, len, PROT_NONE) == 0);
+	return (p + rw);
+}
+
+ATF_TC(notify_failed_copy_requeued);
+ATF_TC_HEAD(notify_failed_copy_requeued, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A NOTIFY event whose copy fails is read again, not lost");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(notify_failed_copy_requeued, tc)
+{
+	static test_msg_buf buf;
+	pid_t pid;
+	int fd;
+
+	setup();
+	fd = open_notify_client();
+	pid = queue_open();
+	ATF_REQUIRE_ERRNO(EFAULT, read(fd, none_buf, OES_MSG_MAX_SIZE) == -1);
+	require_read(fd, &buf, pid);
+	require_empty(fd);
+}
+
+/*
+ * Every NOTIFY_OPEN event of these cases has the same size: the same opener
+ * image opening the same path.  The first event read tells the size.
+ */
+static uint32_t
+notify_size(int fd)
+{
+	static test_msg_buf buf;
+
+	require_read(fd, &buf, queue_open());
+	return (buf.msg.em_size);
+}
+
+ATF_TC(notify_failed_copy_returns_batch);
+ATF_TC_HEAD(notify_failed_copy_returns_batch, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A NOTIFY read returns the events copied before a failed copy");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(notify_failed_copy_returns_batch, tc)
+{
+	static test_msg_buf buf;
+	uint8_t *none, *p;
+	uint32_t size;
+	pid_t first, second;
+	ssize_t n;
+	int fd;
+
+	setup();
+	fd = open_notify_client();
+	size = notify_size(fd);
+	none = wide_fault_buf(size);
+	first = queue_open();
+	second = queue_open();
+	/* The first event ends where the memory does; the second faults. */
+	p = none - size;
+	n = read(fd, p, size + OES_MSG_MAX_SIZE);
+	ATF_REQUIRE_MSG(n == (ssize_t)size, "read: %zd, %s; expected the "
+	    "first event's %u bytes", n, n < 0 ? strerror(errno) : "", size);
+	memcpy(buf.raw, p, size);
+	ATF_REQUIRE_EQ(buf.msg.em_process.ep_pid, first);
+	require_read(fd, &buf, second);
+	require_empty(fd);
+}
+
+#define	PART_LEN	64	/* of the second event, in the first buffer */
+
+ATF_TC(notify_failed_copy_part_written);
+ATF_TC_HEAD(notify_failed_copy_part_written, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A NOTIFY read that fails after writing part of an event reports "
+	    "the events written before it as lost and keeps that event");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(notify_failed_copy_part_written, tc)
+{
+	static test_msg_buf buf;
+	struct iovec iov[2];
+	uint8_t *none, *p;
+	uint32_t size;
+	pid_t second;
+	ssize_t n;
+	int fd;
+
+	setup();
+	fd = open_notify_client();
+	size = notify_size(fd);
+	none = wide_fault_buf(size + PART_LEN);
+	(void)queue_open();
+	second = queue_open();
+	/*
+	 * The first buffer takes the first event and PART_LEN bytes of the
+	 * second; the rest of the second faults in the second buffer.
+	 */
+	p = none - size - PART_LEN;
+	iov[0].iov_base = p;
+	iov[0].iov_len = size + PART_LEN;
+	iov[1].iov_base = none;
+	iov[1].iov_len = OES_MSG_MAX_SIZE;
+	n = readv(fd, iov, 2);
+	ATF_REQUIRE_MSG(n == -1 && errno == EFAULT, "readv: %zd, %s", n,
+	    n < 0 ? strerror(errno) : "no error");
+	n = read(fd, buf.raw, sizeof(buf.raw));
+	ATF_REQUIRE_MSG(n >= (ssize_t)sizeof(buf.msg), "read: %zd, %s", n,
+	    n < 0 ? strerror(errno) : "short");
+	ATF_REQUIRE_EQ_MSG(buf.msg.em_event, OES_EVENT_NOTIFY_LOST,
+	    "event %#x, expected the loss marker", buf.msg.em_event);
+	ATF_REQUIRE_EQ_MSG(buf.msg.em_event_data.lost.el_queue, 1,
+	    "%ju events lost at the queue, expected 1",
+	    (uintmax_t)buf.msg.em_event_data.lost.el_queue);
+	require_read(fd, &buf, second);
+	require_empty(fd);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -565,5 +766,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, expired_during_failed_copy);
 	ATF_TP_ADD_TC(tp, failed_copy_keeps_order);
 	ATF_TP_ADD_TC(tp, unread_event_stays_queued);
+	ATF_TP_ADD_TC(tp, answered_while_queued);
+	ATF_TP_ADD_TC(tp, notify_failed_copy_requeued);
+	ATF_TP_ADD_TC(tp, notify_failed_copy_returns_batch);
+	ATF_TP_ADD_TC(tp, notify_failed_copy_part_written);
 	return (atf_no_error());
 }
