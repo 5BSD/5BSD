@@ -67,6 +67,7 @@ struct opener {
 
 struct reader {
 	int		fd;
+	uint32_t	deadline_ms;	/* first to try; 0: the default */
 	void		*buf;
 	size_t		len;
 	ssize_t		n;
@@ -90,9 +91,13 @@ require_read_hold(void)
 	int v;
 
 	len = sizeof(v);
-	if (sysctlbyname(READ_HOLD, &v, &len, NULL, 0) != 0)
-		atf_tc_skip("DEFERRED_STACK_TIER: no %s: %s (test kernels only)",
-		    READ_HOLD, strerror(errno));
+	if (sysctlbyname(READ_HOLD, &v, &len, NULL, 0) == 0)
+		return;
+	/* Any other error is a test kernel whose hold does not work. */
+	ATF_REQUIRE_EQ_MSG(errno, ENOENT, "%s: %s", READ_HOLD,
+	    strerror(errno));
+	atf_tc_skip("DEFERRED_STACK_TIER: no %s (test kernels only)",
+	    READ_HOLD);
 }
 
 static void
@@ -128,17 +133,52 @@ open_client(void)
 	return (fd);
 }
 
-/* The shortest deadline the interface allows. */
 static void
-shorten_deadline(int fd)
+limit_deadline(int fd, uint32_t ms)
 {
 	struct oes_event_deadline_args args;
 
 	memset(&args, 0, sizeof(args));
 	args.oeda_event = OES_EVENT_AUTH_OPEN;
-	args.oeda_milliseconds = OES_MIN_DEADLINE_MS;
+	args.oeda_milliseconds = ms;
 	ATF_REQUIRE_MSG(ioctl(fd, OES_IOC_SET_DEADLINE_MAX, &args) == 0,
 	    "OES_IOC_SET_DEADLINE_MAX: %s", strerror(errno));
+}
+
+/*
+ * An opener that waits for release_opener() before it opens TARGET, for a
+ * caller that must not fork later: a fork can abort another thread's sleep.
+ */
+static struct opener
+start_gated_opener(int *gatep)
+{
+	struct opener o;
+	int gate[2];
+	char c;
+
+	ATF_REQUIRE(pipe2(gate, O_CLOEXEC) == 0);
+	o.pid = pdfork(&o.pd, PD_CLOEXEC);
+	ATF_REQUIRE(o.pid >= 0);
+	if (o.pid == 0) {
+		/* Without the write end, the end of the test ends the read. */
+		if (dup2(gate[0], STDERR_FILENO + 1) == -1)
+			_exit(2);
+		closefrom(STDERR_FILENO + 2);
+		if (read(STDERR_FILENO + 1, &c, 1) != 1)
+			_exit(2);
+		_exit(open(TARGET, O_RDONLY) >= 0 ? 0 : 1);
+	}
+	close(gate[0]);
+	*gatep = gate[1];
+	return (o);
+}
+
+static void
+release_opener(int gate)
+{
+
+	ATF_REQUIRE_EQ(write(gate, "", 1), 1);
+	close(gate);
 }
 
 static struct opener
@@ -274,17 +314,23 @@ reader_main(void *arg)
 
 /*
  * Start an opener and park the read of its event into buf.  The start of the
- * event is in *h.  With a short deadline a slow guest can see the event
- * expire before it is read; then nothing has parked, and another opener is
- * started.
+ * event is in *h.
+ *
+ * A slow guest can see the event expire before its read has parked.  A case
+ * that waits for the deadline starts with a short one and doubles it with
+ * another opener each time that happens, up to the default deadline, which a
+ * longer limit does not raise.
  */
 static struct opener
 park_read(struct reader *r, pthread_t *td, struct head *h)
 {
 	struct opener o;
+	uint32_t ms;
 	int error;
 
-	for (;;) {
+	for (ms = r->deadline_ms;; ms = MIN(ms * 2, OES_DEFAULT_DEADLINE_MS)) {
+		if (ms != 0)
+			limit_deadline(r->fd, ms);
 		o = start_opener();
 		error = wait_queued(r->fd, &o) ? read_head(r->fd, h) : EAGAIN;
 		if (error == EFAULT) {
@@ -303,6 +349,9 @@ park_read(struct reader *r, pthread_t *td, struct head *h)
 		ATF_REQUIRE_EQ_MSG(error, EAGAIN, "the read did not park: %s",
 		    strerror(error));
 		(void)opener_status(&o);
+		ATF_REQUIRE_MSG(ms != 0 && ms < OES_DEFAULT_DEADLINE_MS,
+		    "the event expired before its read parked, with the "
+		    "default deadline of %d ms", OES_DEFAULT_DEADLINE_MS);
 	}
 }
 
@@ -379,8 +428,7 @@ ATF_TC_BODY(expired_during_copy, tc)
 	require_read_hold();
 	setup();
 	r = (struct reader){ .fd = open_client(), .buf = buf.raw,
-	    .len = sizeof(buf.raw) };
-	shorten_deadline(r.fd);
+	    .len = sizeof(buf.raw), .deadline_ms = OES_MIN_DEADLINE_MS };
 	o = park_read(&r, &td, &h);
 	/* Nobody answers: the open returns when the deadline has passed. */
 	(void)opener_status(&o);
@@ -436,8 +484,7 @@ ATF_TC_BODY(expired_during_failed_copy, tc)
 	require_read_hold();
 	setup();
 	r = (struct reader){ .fd = open_client(), .buf = none_buf,
-	    .len = OES_MSG_MAX_SIZE };
-	shorten_deadline(r.fd);
+	    .len = OES_MSG_MAX_SIZE, .deadline_ms = OES_MIN_DEADLINE_MS };
 	o = park_read(&r, &td, &h);
 	(void)opener_status(&o);
 	finish_read(td);
@@ -455,14 +502,16 @@ ATF_TC_BODY(failed_copy_keeps_order, tc)
 	struct head h;
 	pthread_t td;
 	struct opener first, second;
+	int gate;
 
 	require_read_hold();
 	setup();
 	r = (struct reader){ .fd = open_client(), .buf = none_buf,
 	    .len = OES_MSG_MAX_SIZE };
+	second = start_gated_opener(&gate);
 	first = park_read(&r, &td, &h);
 	/* The parked read has emptied the queue: this waits for the second. */
-	second = start_opener();
+	release_opener(gate);
 	ATF_REQUIRE(wait_queued(r.fd, &second));
 	finish_read(td);
 	ATF_REQUIRE_MSG(r.n == -1 && r.error == EFAULT,
