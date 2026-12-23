@@ -344,12 +344,11 @@ sys_vnet_open(struct thread *td,
 {
 	cap_rights_t rights;
 	struct fdinstall_prop prop = { 0 };
-	struct filecaps caps = { 0 }, xcaps = { 0 };
+	struct filecaps caps = { 0 }, havecaps = { 0 }, xcaps = { 0 };
 	uint8_t fdflags;
 	struct file *fp;
 	struct prison *pr;
 	struct ucred *cred;
-	uint64_t source_rights;
 	int error, fd;
 
 	AUDIT_ARG_FD(uap->fd);
@@ -360,9 +359,21 @@ sys_vnet_open(struct thread *td,
 		return (EINVAL);
 	pr = NULL;
 	cred = NULL;
-	cap_rights_init(&rights, CAP_IOCTL);
-	error = fget(td, uap->fd, &rights, &fp);
-	if (error == 0 && fp->f_type == DTYPE_VNET) {
+	/* Which right the descriptor needs depends on what it is. */
+	error = fget_cap(td, uap->fd, &cap_no_rights, NULL, &fp, &havecaps);
+	if (error != 0)
+		return (error);
+	if (fp->f_type == DTYPE_VNET)
+		cap_rights_init(&rights, CAP_IOCTL);
+	else
+		cap_rights_init(&rights, CAP_JAIL_VNET);
+	error = cap_check(&havecaps.fc_rights, &rights);
+	filecaps_free(&havecaps);
+	if (error != 0) {
+		fdrop(fp, td);
+		return (error);
+	}
+	if (fp->f_type == DTYPE_VNET) {
 		struct vnetdesc *vd;
 
 		vd = fp->f_data;
@@ -375,7 +386,6 @@ sys_vnet_open(struct thread *td,
 		else {
 			pr = vd->vd_pr;
 			prison_hold(pr);
-			source_rights = vd->vd_rights;
 			cred = crhold(fp->f_cred);
 			error = 0;
 		}
@@ -391,8 +401,6 @@ sys_vnet_open(struct thread *td,
 		if (error == 0 && td->td_ucred->cr_prison != pr &&
 		    !prison_ischild(td->td_ucred->cr_prison, pr))
 			error = EPERM;
-		if (error == 0 && (uap->rights & ~source_rights) != 0)
-			error = ENOTCAPABLE;
 		if (error == 0)
 			error = vnetdesc_check_rights(cred, uap->rights);
 		if (error == 0)
@@ -404,12 +412,6 @@ sys_vnet_open(struct thread *td,
 			    uap->flags, 0, &caps, &prop, &xcaps, &fd);
 		}
 	} else {
-		if (error == 0)
-			fdrop(fp, td);
-		cap_rights_init(&rights, CAP_JAIL_VNET);
-		error = fget(td, uap->fd, &rights, &fp);
-		if (error != 0)
-			return (error);
 		error = jaildesc_get_prison(fp, &pr);
 		if (error == 0) {
 			sx_slock(&allprison_lock);
