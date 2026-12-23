@@ -17,10 +17,17 @@
 #include <sys/un.h>
 #include <sys/vsock.h>
 #include <sys/wait.h>
+#include <net/if.h>
 #include <netinet/in.h>
+#include <netinet/ip6.h>
 #include <netinet/sctp.h>
 #include <netinet/sctp_uio.h>
 #include <netlink/netlink.h>
+
+/* <netinet6/send.h> declares a kernel hook with these types. */
+struct ifnet;
+struct mbuf;
+#include <netinet6/send.h>
 
 #include <arpa/inet.h>
 
@@ -694,6 +701,47 @@ main(int argc, char **argv)
 		else
 			return (255);
 		return (error < 0 ? errno : 0);
+	}
+
+	/*
+	 * net-short-send <domain> <call> <len>
+	 *
+	 * Send an IPv6 packet from ::1 to ::1 with no next header out of lo0
+	 * on a SeND (IPPROTO_SEND) socket.  Its sockaddr_send says AF_INET6
+	 * and is shorter than sockaddr_in6.  The other arguments, which
+	 * run_net_short_helper() passes, are not used.  Returns the errno of
+	 * sendto(2), 0 if it succeeded, or 255 if the call could not be made.
+	 */
+	if (argc == 5 && strcmp(argv[1], "net-short-send") == 0) {
+		struct sockaddr_send ss;
+		struct ip6_hdr ip6;
+		u_int idx;
+		ssize_t error;
+		int s;
+
+		idx = if_nametoindex("lo0");
+		if (idx == 0)
+			return (255);
+		memset(&ip6, 0, sizeof(ip6));
+		ip6.ip6_vfc = IPV6_VERSION;
+		ip6.ip6_hlim = 255;
+		ip6.ip6_nxt = IPPROTO_NONE;
+		ip6.ip6_src = in6addr_loopback;
+		ip6.ip6_dst = in6addr_loopback;
+		memset(&ss, 0, sizeof(ss));
+		ss.send_len = sizeof(ss);
+		ss.send_family = AF_INET6;
+		ss.send_direction = SND_OUT;
+		ss.send_ifidx = idx;
+
+		s = socket(PF_INET6, SOCK_RAW, IPPROTO_SEND);
+		if (s < 0)
+			return (255);
+		error = sendto(s, &ip6, sizeof(ip6), 0,
+		    (struct sockaddr *)&ss, sizeof(ss));
+		error = error < 0 ? errno : 0;
+		close(s);
+		return ((int)error);
 	}
 
 	/*
