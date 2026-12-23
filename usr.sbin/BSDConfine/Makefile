@@ -12,7 +12,7 @@ PACKAGE=	confine
 PROG=		BSDConfine
 MAN=		BSDConfine.8 confine.ucl.5
 SRCS=		actor.c bsdconfine.c config.c cred.c mirror.c overlay_glue.c \
-		pty.c session.c spawner.c staging.c zfs.c
+		pty.c seal.c session.c spawner.c staging.c zfs.c
 
 DIRS+=		CF_CAP CF_CAP_UNITS CF_CAP_UNIT CF_CAP_BIN
 CF_CAP=		/Capabilities/System/Confine.cap
@@ -49,10 +49,11 @@ CFLAGS+=	-I${SRCTOP}/lib/libconfine -I${FIDLGEN.confine}
 CFLAGS.session.c+=	-I${SRCTOP}/lib/libdq -I${SRCTOP}/sys
 CFLAGS.actor.c+=	-I${SRCTOP}/lib/libdq -I${SRCTOP}/sys
 CFLAGS.overlay_glue.c+=	-I${SRCTOP}/lib/libdq -I${SRCTOP}/sys
+CFLAGS.seal.c+=	-I${SRCTOP}/lib/libdq -I${SRCTOP}/sys
 CFLAGS+=	-I${SRCTOP}/lib/libservice -I${SRCTOP}/lib/libchannel
 CFLAGS+=	-I${SRCTOP}/contrib/libucl/include
 .include "${SRCTOP}/lib/libfidl/runtime-includes.mk"
-LIBADD=		confine dq service channel fidl_bsd ucl jail util bsm pthread
+LIBADD=		confine dq service channel fidl_bsd ucl jail util bsm pthread md
 WARNS?=		6
 # Full binding at load: no lazy PLT work after the spawner forks.
 LDFLAGS+=	-Wl,-z,now

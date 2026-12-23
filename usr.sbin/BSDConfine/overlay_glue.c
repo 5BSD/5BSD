@@ -700,6 +700,17 @@ cf_glue_set_overlay(struct dq_overlay *o)
 }
 
 /*
+ * The caller's home as the policy resolved it (realpath), for the review's
+ * "~/" patterns at seal (CF2c); NULL when it has none.
+ */
+const char *
+cf_glue_home(void)
+{
+
+	return (g.g_home[0] != '\0' ? g.g_home : NULL);
+}
+
+/*
  * The hidden nodes for the end-of-session hint (D6), for CF_CTL_HIDDEN:
  * a u32 count of the nodes left out past CONFINE_HIDDEN_MAX, then
  * "class\0path\0" for each node kept.

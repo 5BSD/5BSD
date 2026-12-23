@@ -751,6 +751,7 @@ cf_blob_make(const struct bsd_confine_v1_OpenRequest *o, void **bufp,
 	h.bh_nflag = (uint32_t)cf_cfg.nsystem_credentials;
 	h.bh_nunix = (uint32_t)cf_cfg.nunix_allow;
 	h.bh_nexpose = (uint32_t)o->expose_size;
+	h.bh_nephemeral = (uint32_t)cf_cfg.nephemeral;
 	len = sizeof(h) + o->cwd_size + 1;
 	for (i = 0; i < o->argv_size; i++)
 		len += o->argv[i].data_size + 1;
@@ -771,6 +772,7 @@ cf_blob_make(const struct bsd_confine_v1_OpenRequest *o, void **bufp,
 	CF_LIST_LEN(cf_cfg.host_secrets, cf_cfg.nhost_secrets);
 	CF_LIST_LEN(cf_cfg.system_credentials, cf_cfg.nsystem_credentials);
 	CF_LIST_LEN(cf_cfg.unix_allow, cf_cfg.nunix_allow);
+	CF_LIST_LEN(cf_cfg.ephemeral, cf_cfg.nephemeral);
 #undef CF_LIST_LEN
 	for (i = 0; i < o->expose_size; i++)
 		len += o->expose[i].data_size + 1;
@@ -819,6 +821,8 @@ cf_blob_make(const struct bsd_confine_v1_OpenRequest *o, void **bufp,
 		PUT(cf_cfg.unix_allow[i], strlen(cf_cfg.unix_allow[i]));
 	for (i = 0; i < o->expose_size; i++)
 		PUT(o->expose[i].data, o->expose[i].data_size);
+	for (i = 0; i < (size_t)cf_cfg.nephemeral; i++)
+		PUT(cf_cfg.ephemeral[i], strlen(cf_cfg.ephemeral[i]));
 #undef PUT
 	h.bh_envc = (uint32_t)envc;
 	memcpy(buf, &h, sizeof(h));

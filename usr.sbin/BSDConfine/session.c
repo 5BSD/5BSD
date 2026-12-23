@@ -26,8 +26,9 @@
  *     jail and kills what is left in it, reaps every descendant, and seals
  *     what CF2a seals (5.7 steps 1, 3, 4, 5, 10): the queue and workers,
  *     the actor, the actor jail, then every mount under R, deepest first.
- *     Steps 2, 6-9 (network, SQLite, change set, freeze, socket links) come
- *     with CF6, CF2c, CF3 and CF2b.
+ *     Steps 7 and 8 (the change set and the freeze, seal.c) run before
+ *     the overlay goes; step 9 (socket links) is CF2b's; steps 2 and 6
+ *     (network, SQLite checkpoint) come with CF6 and CF3.
  *
  * R's layout (5.2.2, decided in CF2a for the tmpfs lock-order issue
  * 2026-12-16-confine-seal-unmount-tmpfs-ufs-lock-order.md):
@@ -81,6 +82,7 @@
 
 extern char **environ;
 
+#include "confine_changes.h"
 #include "bsdconfine.h"
 
 struct cf_ctl {
@@ -110,6 +112,8 @@ struct cf_ctl {
 	int		 c_nunix;
 	char		**c_expose;	/* --expose */
 	int		 c_nexpose;
+	char		**c_ephemeral;	/* listed, never applied (5.8.1) */
+	int		 c_nephemeral;
 
 	/* Staging and R. */
 	int		 c_stagefd;
@@ -126,6 +130,7 @@ struct cf_ctl {
 	/* The queue, the overlay and its workers. */
 	int		 c_q;
 	struct dq_overlay *c_o;
+	struct cf_review_rules *c_rules;	/* attention classes (5.8.2) */
 	int		 c_lowerfd, c_upperfd, c_metafd, c_devfd;
 	int		 c_rootfd, c_cwdfd;
 	int		 c_actorpd;
@@ -170,12 +175,13 @@ cf_blob_take(void *buf, size_t len)
 	p = (char *)buf + sizeof(h);
 	end = (char *)buf + len;
 	nlist = h.bh_ncaller + h.bh_nhost + h.bh_nflag + h.bh_nunix +
-	    h.bh_nexpose;
+	    h.bh_nexpose + h.bh_nephemeral;
 	n = 1 + h.bh_argc + h.bh_envc + h.bh_nexclude + h.bh_ninclude +
 	    h.bh_ninterps + nlist;
 	if (h.bh_argc == 0 || n > len || h.bh_ncaller > CF_MAXLIST ||
 	    h.bh_nhost > CF_MAXLIST || h.bh_nflag > CF_MAXLIST ||
 	    h.bh_nunix > CF_MAXLIST || h.bh_nexpose > CF_MAXLIST ||
+	    h.bh_nephemeral > CF_MAXLIST ||
 	    h.bh_ninclude > CF_MAXLIST)
 		return (EBADMSG);
 	v = calloc(n + 5, sizeof(*v));
@@ -212,6 +218,8 @@ cf_blob_take(void *buf, size_t len)
 	cf.c_nunix = (int)h.bh_nunix;
 	cf.c_expose = cf.c_unix + h.bh_nunix;
 	cf.c_nexpose = (int)h.bh_nexpose;
+	cf.c_ephemeral = cf.c_expose + h.bh_nexpose;
+	cf.c_nephemeral = (int)h.bh_nephemeral;
 	n -= nlist;
 	/* The lists, each NULL-terminated, in v. */
 	cf.c_flags = h.bh_flags;
@@ -252,6 +260,7 @@ cf_blob_take(void *buf, size_t len)
 		cf.c_flag = cf.c_host + h.bh_nhost;
 		cf.c_unix = cf.c_flag + h.bh_nflag;
 		cf.c_expose = cf.c_unix + h.bh_nunix;
+		cf.c_ephemeral = cf.c_expose + h.bh_nexpose;
 		cf.c_include = t + nlist;
 		memcpy(cf.c_include + h.bh_ninclude, cf.c_expose,
 		    h.bh_nexpose * sizeof(*t));
@@ -678,11 +687,16 @@ cf_installer_main(int go)
 	    CONFINE_EXIT_NOEXEC);
 }
 
-/* The teardown: everything this controller made, in seal order. */
+/*
+ * The teardown: everything this controller made, in seal order.  A seal
+ * failure (steps 7 and 8, seal.c) leaves its cause in sealerr; the session
+ * is then not sealed and nothing else changes.
+ */
 static void
-cf_teardown(void)
+cf_teardown(char *sealerr, size_t sealerrlen)
 {
 	struct kevent kev;
+	struct cf_seal sl;
 	int kq;
 
 	/*
@@ -700,6 +714,31 @@ cf_teardown(void)
 	if (cf.c_sigpd >= 0)
 		(void)close(cf.c_sigpd);
 	cf.c_sigsock = cf.c_sigpd = -1;
+	/*
+	 * Seal steps 7 and 8 (5.7), here rather than after step 5: the change
+	 * set needs the overlay's index, which goes with the overlay below.
+	 * The workers have stopped and the jail is gone, so no request reaches
+	 * the overlay and nothing writes under upper (TC0); the unmounts of
+	 * step 5 do not touch the staging tree the seal reads.
+	 */
+	sealerr[0] = '\0';
+	if (cf.c_o != NULL && cf.c_rules != NULL && cf.c_metafd >= 0 &&
+	    cf.c_upperfd >= 0) {
+		memset(&sl, 0, sizeof(sl));
+		sl.s_o = cf.c_o;
+		sl.s_metafd = cf.c_metafd;
+		sl.s_upperfd = cf.c_upperfd;
+		sl.s_lowerfd = cf.c_lowerfd;
+		sl.s_sid = cf.c_sid;
+		sl.s_ds = cf.c_ds;
+		sl.s_home = cf_glue_home();
+		sl.s_ephemeral = cf.c_ephemeral;
+		sl.s_nephemeral = cf.c_nephemeral;
+		sl.s_rules = cf.c_rules;
+		if (cf_seal(&sl, sealerr, sealerrlen) != 0)
+			syslog(LOG_ERR, "session %s: not sealed: %s",
+			    cf.c_sid, sealerr);
+	}
 	if (cf.c_o != NULL)
 		dq_overlay_destroy(cf.c_o);
 	cf.c_o = NULL;
@@ -776,12 +815,13 @@ cf_ctl_end(uint32_t how, int status, const char *fmt, ...)
 {
 	struct cf_ended ce;
 	va_list ap;
+	char sealerr[512];
+	void *hb;
+	size_t hl, rl;
 
 	memset(&ce, 0, sizeof(ce));
 	ce.ce_how = how;
 	ce.ce_status = status;
-	void *hb;
-	size_t hl;
 
 	if (fmt != NULL) {
 		va_start(ap, fmt);
@@ -790,7 +830,13 @@ cf_ctl_end(uint32_t how, int status, const char *fmt, ...)
 	}
 	if (how == CONFINE_ENDED_FAILED)
 		syslog(LOG_NOTICE, "session %s: %s", cf.c_sid, ce.ce_reason);
-	cf_teardown();
+	cf_teardown(sealerr, sizeof(sealerr));
+	/* A session that ran but could not be sealed says so (CF2c C2). */
+	if (sealerr[0] != '\0') {
+		rl = strlen(ce.ce_reason);
+		(void)snprintf(ce.ce_reason + rl, sizeof(ce.ce_reason) - rl,
+		    "%snot sealed: %s", rl > 0 ? "; " : "", sealerr);
+	}
 	/* The hidden names the session looked up, for the hint (D6). */
 	if (cf_glue_hidden(&hb, &hl) == 0) {
 		(void)cf_ctl_send(cf.c_ctl, CF_CTL_HIDDEN, hb, hl, -1);
@@ -969,6 +1015,14 @@ cf_policy_make(void)
 	gc.gc_nexpose = cf.c_nexpose;
 	if ((error = cf_glue_init(&gc, cf_policy_err,
 	    sizeof(cf_policy_err))) != 0)
+		return (error);
+	/*
+	 * The attention classes the seal writes into meta/changes (5.8.2,
+	 * CF2c), read now so a broken file fails the session before it runs;
+	 * the daemon validated the same files for this request.
+	 */
+	if ((error = cf_review_rules_load(CF_REVIEW_DEFAULTS, CF_CONFIG,
+	    &cf.c_rules, cf_policy_err, sizeof(cf_policy_err))) != 0)
 		return (error);
 	for (i = 0; i < cf.c_nexpose; i++)
 		if ((error = cf_header_append(cf.c_sdirfd, "expose",

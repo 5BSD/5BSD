@@ -94,6 +94,8 @@ struct cf_config {
 	char	*system_credentials[CF_MAXLIST];	/* flagged reads */
 	int	 nunix_allow;
 	char	*unix_allow[CF_MAXLIST];	/* unix_allow_default (5.5.2) */
+	int	 nephemeral;
+	char	*ephemeral[CF_MAXLIST];	/* listed, never applied (5.8.1) */
 };
 
 int	cf_config_load(const char *path, struct cf_config *cfg, char *errbuf,
@@ -193,7 +195,8 @@ int	cf_ctl_recv(int s, uint32_t *typep, void **bufp, size_t *lenp,
  * credential.  Strings NUL-separated: cwd, then argc arguments, then envc
  * environment entries, then the overlay's settings from the
  * configuration (exclusions, interpreters, the classes, the allowed
- * sockets) and the request's --expose paths, in the header's order.
+ * sockets), the request's --expose paths and the configuration's
+ * ephemeral paths, in the header's order.
  */
 struct cf_blob_hdr {
 	uint32_t	bh_flags;	/* CONFINE_OPEN_F_* */
@@ -207,6 +210,7 @@ struct cf_blob_hdr {
 	uint32_t	bh_nflag;	/* system_credentials patterns */
 	uint32_t	bh_nunix;	/* allowed host sockets */
 	uint32_t	bh_nexpose;	/* --expose paths */
+	uint32_t	bh_nephemeral;	/* ephemeral paths (5.8.1; CF2c) */
 };
 
 /* The controller (session.c): the spawner's child; never returns. */
@@ -289,12 +293,33 @@ int	cf_header_append(int sdirfd, const char *key,
 struct ucl_object_s *cf_header_list(int sdirfd, const char *key);
 int	cf_tree_remove(int parentfd, const char *name);
 
+/*
+ * seal.c: seal steps 7 and 8 (5.7; CF2c): meta/changes, the ZFS snapshot,
+ * meta/SEAL.  0, or the errno with the cause in reason.
+ */
+struct dq_overlay;
+struct cf_review_rules;
+struct cf_seal {
+	struct dq_overlay	*s_o;
+	int			 s_metafd;	/* <sid>/meta */
+	int			 s_upperfd;	/* <sid>/upper */
+	int			 s_lowerfd;	/* the host "/" */
+	const char		*s_sid;
+	const char		*s_ds;		/* the session dataset, or "" */
+	const char		*s_home;	/* the caller's, or NULL */
+	char *const		*s_ephemeral;
+	int			 s_nephemeral;
+	const struct cf_review_rules *s_rules;
+};
+int	cf_seal(const struct cf_seal *s, char *reason, size_t rlen);
+
 /* zfs.c: the per-session dataset on ZFS staging (5.2.2, R4-1). */
 int	cf_zfs_dataset_of(const char *path, char *ds, size_t len);
 int	cf_zfs_session_dataset(const char *staging_root, const char *sid,
 	    char *ds, size_t len);
 int	cf_zfs_create(const char *ds, const char *mountpoint);
 int	cf_zfs_destroy(const char *ds);
+int	cf_zfs_snapshot(const char *ds, const char *name);
 
 /*
  * actor.c: the actor process (5.2.3's actor steps; it serves libdq's
@@ -339,6 +364,7 @@ int	cf_glue_policy(void *arg, const struct dq_event *ev,
 	    const struct dq_resolve_body *rb, const struct dq_overlay_name *n,
 	    struct dq_overlay_verdict *v);
 int	cf_glue_hidden(void **bufp, size_t *lenp);
+const char *cf_glue_home(void);
 int	cf_hsock_setup(int sdirfd, int skelfd, char *const *paths, int n,
 	    int errfd);
 struct kevent;

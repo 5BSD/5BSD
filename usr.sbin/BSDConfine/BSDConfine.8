@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
-.Dd December 20, 2026
+.Dd December 23, 2026
 .Dt BSDCONFINE 8
 .Os
 .Sh NAME
@@ -236,6 +236,24 @@ the last), the jail is removed, which kills what is left in it, every
 descendant is reaped, and every mount under
 .Pa root
 is unmounted.
+.Ss Seal
+When a session that ran ends, its controller writes the change set
+.Pa meta/changes
+in the session directory: every name the session created, modified,
+deleted or renamed, with the staged file's SHA-256, its base identity,
+its attributes and its attention classes
+.Pq Xr confine 1 Cm review ;
+a copy identical to its base is no change.
+On ZFS staging it then takes the snapshot
+.Ar dataset Ns Li @seal .
+Last it writes
+.Pa meta/SEAL ,
+which names the hash of
+.Pa meta/changes .
+Each file is written to a temporary name, synced and renamed.
+A session without
+.Pa meta/SEAL
+is not sealed: its end reason says why, and it cannot be accepted.
 .Ss Failures
 A controller that dies, or is stopped with
 .Nm confine Cm stop ,
@@ -258,7 +276,11 @@ the staging root
 .It Pa /etc/defaults/devfs.rules
 .Dv devfsrules_confine
 .It Pa /etc/defaults/confine-review.ucl
-the hidden and flagged classes; required
+the hidden, flagged and attention classes; required
+.It Pa /var/db/confine/ Ns Ar sid Ns Pa /meta/changes
+a sealed session's change set
+.It Pa /var/db/confine/ Ns Ar sid Ns Pa /meta/SEAL
+the seal: the change set's hash
 .It Ar mount Ns Pa /.confine-sock
 the allowed sockets' link directories of running sessions
 .El

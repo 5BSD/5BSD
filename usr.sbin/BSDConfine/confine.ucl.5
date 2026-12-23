@@ -110,6 +110,15 @@ An object whose key
 .Va system_credentials
 replaces that class: names that stay visible but whose every read is a
 review notice.
+.It Va ephemeral
+Absolute paths whose changes a session's change set lists with the class
+.Cm ephemeral
+but that accept never applies; default
+.Pa /tmp ,
+.Pa /var/tmp ,
+.Pa /var/run
+and
+.Pa /dev .
 .It Va attention
 An object whose keys
 .Va users_groups ,
