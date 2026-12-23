@@ -1282,7 +1282,7 @@ TEST_F(Read, mmap_eof)
 
 	p = mmap(NULL, len, DATA_PROT(PROT_READ), MAP_SHARED, fd, 0);
 	ASSERT_NE(MAP_FAILED, p) << strerror(errno);
-	/* PROT_MAX held, so no image check ran. */
+	/* PROT_MAX keeps PROT_EXEC out; the strict mock shows no check ran. */
 	ASSERT_EQ(-1, mprotect(p, len, PROT_READ | PROT_EXEC));
 	ASSERT_EQ(EACCES, errno);
 
@@ -1354,7 +1354,7 @@ TEST_F(ReadSigbus, mmap_getblksz_fail)
 
 	p = mmap(NULL, len, DATA_PROT(PROT_READ), MAP_SHARED, fd, 0);
 	ASSERT_NE(MAP_FAILED, p) << strerror(errno);
-	/* PROT_MAX held, so no image check ran. */
+	/* PROT_MAX keeps PROT_EXEC out; the strict mock shows no check ran. */
 	ASSERT_EQ(-1, mprotect(p, len, PROT_READ | PROT_EXEC));
 	ASSERT_EQ(EACCES, errno);
 
@@ -1385,8 +1385,8 @@ TEST_F(ReadSigbus, mmap_getblksz_fail)
  * its maximum, so that mprotect(2) cannot add it (EACCES).  FreeBSD reads
  * nothing at mmap time and reports read errors as SIGBUS on access.  These
  * cases pin that behaviour for FUSE files, whose server decides what a read
- * returns.  See mmap(2) and
- * /home/koryheard/5bsd-issues/2026-12-23-capimage-mmap-probe-refuses-unreadable-data-mapping.md.
+ * returns.  See mmap(2) and 5BSD issue
+ * 2026-12-23-capimage-mmap-probe-refuses-unreadable-data-mapping.
  */
 class ReadImageCheck: public Read {
 public:
