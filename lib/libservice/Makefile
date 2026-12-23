@@ -48,8 +48,10 @@ MLINKS+=	libservice.3 service_worker_drop_inherited_authority.3
 MLINKS+=	libservice.3 service_worker_protect_available.3
 MLINKS+=	libservice.3 service_idle_shutdown.3
 MLINKS+=	libservice.3 service_activation_socket.3
+MLINKS+=	libservice.3 service_requester_supervised.3
 
-SRCS=	service_runtime.c libservice.c service_ambient.c service_client.c
+SRCS=	service_runtime.c libservice.c service_ambient.c service_client.c \
+	service_requester.c
 # USDT probes for the ambient discovery path (private-vs-fallback visibility).
 .if ${MK_DTRACE} != "no"
 SRCS+=	service_ambient_provider.d
@@ -57,7 +59,7 @@ CFLAGS+=	-DWITH_DTRACE
 .endif
 INCS=	service_runtime.h libservice.h libservice_session.h
 CFLAGS+=	-I${SRCTOP}/lib/libtrustedzfs	# <trustedzfs.h>, no call left (see libservice.c)
-LIBADD=	capability channel pthread trustedzfs capsulert
+LIBADD=	capability channel pthread trustedzfs capsulert bsm
 
 HAS_TESTS=
 SUBDIR.${MK_TESTS}+=	tests

@@ -437,6 +437,97 @@ with
 in its manifest
 .Pq Xr switchboard 5 ;
 the request refuses the launch of any other unit.
+.Ss Supervised units
+A process supervised by a
+.Xr dq 4
+queue, attached to it or following it from its next exec, acts without its
+software authority, so its messages on its unit channel carry no authority
+stamp.
+.Nm
+identifies a unit's process on that channel by the kernel audit token on
+each message
+.Pq Xr audit_token 3 ,
+which it reads for every launch through its own process descriptor of the
+child while the launch gate still holds it.
+A request on the unit channel is the unit's own in one of two forms, and in
+both the sender's token names the launched process, in the jail it was
+launched in, running the launch image (the first image after the launch
+exec; the process before its exec never speaks):
+.Bl -bullet
+.It
+an authority stamp that resolves to the unit's current launch;
+.It
+no authority stamp, from that process while
+.Xr procctl 2
+.Dv PROC_DQ_STATUS
+reports it attached to or following a queue.
+.El
+.Pp
+Anything else is refused with
+.Er EACCES :
+another process that holds the unit's channel, a later image of the unit's
+process, the unit after it entered a jail.
+A request admitted by its token carries none of the unit's grants: a
+lookup is resolved as the unit's own line resolves an unstamped process's
+lookup, and a private helper is opened with the unit's discovery scope and
+none of its attributes.
+A supervised unit discovers, over its unit channel as over its line, only
+user-visible names, and gated names only if they require no attribute, as
+an unstamped process does: the token carries none of the unit's discovery
+scope or attributes.
+A unit that jails itself loses its unit channel, supervised or not: an
+unsupervised unit has no valid authority stamp after the jail entry, and
+every unit's channel is bound to the jail it was launched in.
+.Pp
+The control and lifecycle planes are not reached by token: a supervised
+sender gets no control connection, so status queries
+.Pq Cm status , services , tree
+and management requests
+.Pq Cm reload , start , stop
+are refused to it as to any sender without software authority.
+.Ss Private helpers of supervised requesters
+A private helper has one instance per requester queue: the requester's
+queue, read with
+.Dv PROC_DQ_STATUS
+when it opens the helper, keys the instance, and an unsupervised requester's
+key is 0.
+A supervised requester never reaches an unsupervised instance, nor the
+reverse.
+A keyed instance is named
+.Ar label Ns Li @q Ns Ar gid
+in the log, in the audit records and by
+.Nm switchboardctl Cm status ;
+its responsible process is its requester, so it follows the requester's
+queue from its exec, and the launch is checked before the child runs: a
+helper that does not follow while its requester was last seen supervised is
+not launched.
+A keyed instance ends with its process: it is never restarted, kept for an
+idle relaunch or relaunched by a reload, and the next request with that key
+launches a new one.
+Operator requests address key 0 only; an operator ends a keyed instance by
+ending its process, or its queue's death ends it.
+.Pp
+A role-carrying helper is refused to a supervised requester with
+.Er EPERM ,
+since it would run without what it declared: a Core unit, a unit with
+launch roles, or one that declares software attributes, system gates or
+.Ql ambient
+(in a System bundle, where
+.Ql ambient
+is honoured).
+A System bundle helper that declares none of these is not role-carrying.
+.Pp
+Supervision can only be added to an instance, never removed: a requester
+attached between its request and the helper's launch gate re-keys the
+instance to its queue, and a key-0 helper attached at its exec by the exec
+guard is re-keyed at its first message (a role-carrying one is stopped and
+its waiters answered
+.Er EPERM ) ;
+requesters already waiting on such an instance stay connected to it.
+Two instances of one key may then both serve the helper.
+Instances of one helper share the unit's bundle storage and the services
+minted for its label: a helper must tolerate concurrent instances and must
+not trust state in that storage across them.
 .Sh OOM PROTECTION
 A unit may request
 .Va oom_protect = true
@@ -1458,6 +1549,9 @@ Service exec setup failed.
 IPC message received from service.
 .It Li ipc-reply(label, op, status)
 IPC reply sent to service.
+.It Li unit-token(label, op, result)
+A unit-channel request without an authority stamp admitted by the
+launch token (result 0) or refused (an errno).
 .El
 .Ss Timeouts
 .Bl -tag -width "timeout-fire(label, type)" -compact

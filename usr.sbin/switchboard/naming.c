@@ -94,18 +94,53 @@ name_valid(const char *name)
 	return (has_dot);
 }
 
+/*
+ * The entry for name in owner_uid's namespace whose owner has the instance
+ * key dq_gid (dq-supervision-follows-responsibility.md F-3.3): entries read
+ * the key from their owner, so a helper re-keyed after it registered moves
+ * with its names.  Key 0 has one entry per name; several owners of one
+ * helper name under one nonzero key (G-3's existing-key rule) give the
+ * owner launched most recently.
+ */
+static struct naming_entry *
+naming_find_keyed(const char *name, uid_t owner_uid, uint64_t dq_gid)
+{
+	struct naming_entry *best, *e;
+	unsigned h;
+
+	best = NULL;
+	h = name_hash(name);
+	for (e = naming_hash[h]; e != NULL; e = e->next) {
+		if (strcmp(e->name, name) != 0 ||
+		    e->owner->owner_uid != owner_uid ||
+		    e->owner->dq_gid != dq_gid)
+			continue;
+		if (dq_gid == 0)
+			return (e);
+		if (best == NULL || e->owner->launch_id > best->owner->launch_id)
+			best = e;
+	}
+	return (best);
+}
+
+/* The first entry for name in owner_uid's namespace, of any instance key. */
+static struct naming_entry *
+naming_find_any_key(const char *name, uid_t owner_uid)
+{
+	struct naming_entry *e;
+
+	for (e = naming_hash[name_hash(name)]; e != NULL; e = e->next)
+		if (strcmp(e->name, name) == 0 &&
+		    e->owner->owner_uid == owner_uid)
+			return (e);
+	return (NULL);
+}
+
 static struct naming_entry *
 naming_find_scoped(const char *name, uid_t owner_uid)
 {
-	struct naming_entry *e;
-	unsigned h;
 
-	h = name_hash(name);
-	for (e = naming_hash[h]; e != NULL; e = e->next) {
-		if (strcmp(e->name, name) == 0 && e->owner->owner_uid == owner_uid)
-			return (e);
-	}
-	return (NULL);
+	return (naming_find_keyed(name, owner_uid, 0));
 }
 
 static struct naming_entry *
@@ -115,11 +150,11 @@ naming_find(const char *name)
 }
 
 static struct naming_entry *
-naming_find_for_uid(const char *name, uid_t sender_uid)
+naming_find_for_uid_keyed(const char *name, uid_t sender_uid, uint64_t dq_gid)
 {
-	struct naming_entry *e = naming_find(name);
+	struct naming_entry *e = naming_find_keyed(name, (uid_t)-1, dq_gid);
 	return (e != NULL || sender_uid == (uid_t)-1 ? e :
-	    naming_find_scoped(name, sender_uid));
+	    naming_find_keyed(name, sender_uid, dq_gid));
 }
 
 /*
@@ -199,12 +234,28 @@ naming_register(const char *name, struct svc_runtime *owner, bool sendable)
 		return (ENOSPC);
 	}
 
-	e = naming_find_scoped(name, owner->owner_uid);
-	/* Never publish a personal shadow of a global runtime name. */
+	/* Already this owner's. */
+	h = name_hash(name);
+	for (e = naming_hash[h]; e != NULL; e = e->next)
+		if (e->owner == owner && strcmp(e->name, name) == 0)
+			return (0);
+	/* The instance key is the owner's (F-3.3). */
+	e = naming_find_keyed(name, owner->owner_uid, owner->dq_gid);
+	/*
+	 * Two instances of one private helper under one queue key and owner
+	 * (G-3's existing-key rule: a helper re-keyed at its latch to a key
+	 * that already had an instance) both serve the name: both are
+	 * supervised by that queue.  Every other name has one owner per key.
+	 */
+	if (e != NULL && owner->dq_gid != 0 &&
+	    strncmp(name, "helper.", 7) == 0)
+		e = NULL;
+	/*
+	 * Never publish a personal shadow of a global runtime name: a global
+	 * entry of that name under any key refuses it, as before keys.
+	 */
 	if (e == NULL && owner->owner_uid != (uid_t)-1)
-		e = naming_find(name);
-	if (e != NULL && e->owner == owner)
-		return (0);
+		e = naming_find_any_key(name, (uid_t)-1);
 	if (e != NULL) {
 		syslog(LOG_WARNING,
 		    "naming: '%s' already registered (requested by '%s')",
@@ -247,27 +298,29 @@ naming_unregister(const char *name, struct svc_runtime *owner)
 	unsigned h;
 
 	h = name_hash(name);
-	for (pp = &naming_hash[h]; (e = *pp) != NULL; pp = &e->next) {
-		if (strcmp(e->name, name) == 0 &&
-		    e->owner->owner_uid == owner->owner_uid) {
-			if (e->owner != owner) {
-				syslog(LOG_WARNING,
-				    "naming: '%s' unregister denied: "
-				    "owned by '%s', requested by '%s'",
-				    name, e->owner->manifest.label,
-				    owner->manifest.label);
-				return (EPERM);
-			}
-			*pp = e->next;
-			free(e);
-			naming_total--;
-			syslog(LOG_INFO, "naming: '%s' unregistered", name);
-			SWITCHBOARD_PROBE_NAMING_UNREGISTER(name);
-			SWITCHBOARD_PROBE_NAMING_COUNT(naming_total);
-			return (0);
-		}
+	/*
+	 * The owner's own entry; another instance of the same key may own
+	 * the same helper name (G-3), and other keys' entries are others'.
+	 */
+	for (pp = &naming_hash[h]; (e = *pp) != NULL; pp = &e->next)
+		if (e->owner == owner && strcmp(e->name, name) == 0)
+			break;
+	if (e == NULL) {
+		e = naming_find_keyed(name, owner->owner_uid, owner->dq_gid);
+		if (e == NULL)
+			return (ENOENT);
+		syslog(LOG_WARNING, "naming: '%s' unregister denied: "
+		    "owned by '%s', requested by '%s'", name,
+		    e->owner->manifest.label, owner->manifest.label);
+		return (EPERM);
 	}
-	return (ENOENT);
+	*pp = e->next;
+	free(e);
+	naming_total--;
+	syslog(LOG_INFO, "naming: '%s' unregistered", name);
+	SWITCHBOARD_PROBE_NAMING_UNREGISTER(name);
+	SWITCHBOARD_PROBE_NAMING_COUNT(naming_total);
+	return (0);
 }
 
 /*
@@ -379,7 +432,7 @@ naming_lookup_self_control(const char *name, struct svc_runtime *requester,
 static int
 naming_lookup_impl(const char *name, struct svc_runtime *requester,
     const struct svc_domain *domain, const struct channel_sender *sender,
-    int *errp, bool *sendablep)
+    uint64_t dq_gid, int *errp, bool *sendablep)
 {
 	struct naming_entry *e;
 	struct svc_runtime *provider;
@@ -425,7 +478,8 @@ naming_lookup_impl(const char *name, struct svc_runtime *requester,
 		return (naming_lookup_self_control(name, requester, domain,
 		    sender, true, errp));
 
-	e = naming_find_for_uid(name, sender_uid);
+	/* Only the instances of the requester's key (F-3.3). */
+	e = naming_find_for_uid_keyed(name, sender_uid, dq_gid);
 	/* A name becomes visible only after its independent activation succeeds. */
 	if (e == NULL || !e->owner->protocol_ready ||
 	    e->owner->state != SVC_STATE_RUNNING) {
@@ -664,7 +718,22 @@ naming_lookup(const char *name, struct svc_runtime *requester,
     const struct svc_domain *domain, const struct channel_sender *sender,
     int *errp, bool *sendablep)
 {
-	return (naming_lookup_impl(name, requester, domain, sender, errp, sendablep));
+	return (naming_lookup_impl(name, requester, domain, sender, 0, errp,
+	    sendablep));
+}
+
+/*
+ * As naming_lookup(), connecting to an instance with the instance key dq_gid
+ * (dq-supervision-follows-responsibility.md F-3.3): nonzero only for a
+ * private helper opened by a supervised requester.
+ */
+int
+naming_lookup_keyed(const char *name, struct svc_runtime *requester,
+    const struct svc_domain *domain, const struct channel_sender *sender,
+    uint64_t dq_gid, int *errp, bool *sendablep)
+{
+	return (naming_lookup_impl(name, requester, domain, sender, dq_gid,
+	    errp, sendablep));
 }
 
 int
@@ -672,6 +741,15 @@ naming_lookup_observed(const char *name, struct svc_runtime *requester,
     const struct svc_domain *domain, const struct channel_message *request,
     int *errp, bool *sendablep)
 {
-	return (naming_lookup_impl(name, requester, domain, channel_message_sender(request),
-	    errp, sendablep));
+	return (naming_lookup_impl(name, requester, domain,
+	    channel_message_sender(request), 0, errp, sendablep));
+}
+
+int
+naming_lookup_observed_keyed(const char *name, struct svc_runtime *requester,
+    const struct svc_domain *domain, const struct channel_message *request,
+    uint64_t dq_gid, int *errp, bool *sendablep)
+{
+	return (naming_lookup_impl(name, requester, domain,
+	    channel_message_sender(request), dq_gid, errp, sendablep));
 }
