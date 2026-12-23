@@ -351,6 +351,9 @@ print_file_info(struct procstat *procstat, struct filestat *fst,
 		printf(" [ifnet] %s",
 		    fst->fs_path != NULL ? fst->fs_path : "-");
 		break;
+	case PS_FST_TYPE_VNET:
+		printf(" [vnet]");
+		break;
 	default:
 		if (vflg)
 			fprintf(stderr,
