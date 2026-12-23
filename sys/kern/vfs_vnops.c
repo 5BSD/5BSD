@@ -4173,6 +4173,9 @@ vn_mmap(struct file *fp, vm_map_t map, vm_offset_t *addr, vm_size_t size,
 	vm_prot_t maxprot;
 	boolean_t writecounted;
 	int error;
+#ifdef MAC
+	int mac_maxprot;
+#endif
 
 	vp = fp->f_vnode;
 
@@ -4231,9 +4234,13 @@ vn_mmap(struct file *fp, vm_map_t map, vm_offset_t *addr, vm_size_t size,
 		return (EINVAL);
 
 #ifdef MAC
-	error = mac_vnode_prepare_mmap(td, fp, maxprot, &image_owner);
+	/* A data mapping may lose VM_PROT_EXECUTE from its maximum here. */
+	mac_maxprot = maxprot;
+	error = mac_vnode_prepare_mmap(td, fp, prot, &mac_maxprot,
+	    &image_owner);
 	if (error != 0)
 		return (error);
+	maxprot = mac_maxprot;
 #endif
 	writecounted = FALSE;
 	error = vm_mmap_vnode(td, size, prot, &maxprot, &flags, vp,

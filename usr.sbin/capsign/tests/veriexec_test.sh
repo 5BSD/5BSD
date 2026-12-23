@@ -239,11 +239,17 @@ int main(int argc, char **argv)
     if (fd < 0 || pread(fd, &c, 1, 64) != 1) err(1, "damage read");
     c ^= 1;
     if (pwrite(fd, &c, 1, 64) != 1 || close(fd) != 0) err(1, "damage write");
-    for (int i = 0; i < 2; i++) {
-        void *bad = mapfile(argv[3], page, PROT_READ | (i ? PROT_EXEC : 0));
-        if (bad != MAP_FAILED || errno != EAUTH)
-            errx(1, "corrupt signature escaped executable maximum protection check");
-    }
+    void *bad = mapfile(argv[3], page, PROT_READ | PROT_EXEC);
+    if (bad != MAP_FAILED || errno != EAUTH)
+        errx(1, "corrupt signature escaped executable mapping check");
+    /* A damaged image maps as data, without PROT_EXEC in its maximum. */
+    bad = mapfile(argv[3], page, PROT_READ);
+    if (bad == MAP_FAILED) err(1, "damaged image data mapping");
+    if (((unsigned char *)bad)[64] != c)
+        errx(1, "damaged image data mapping read wrong bytes");
+    if (mprotect(bad, page, PROT_READ | PROT_EXEC) != -1 || errno != EACCES)
+        errx(1, "corrupt signature escaped executable maximum protection check");
+    if (munmap(bad, page) != 0) err(1, "unmap damaged data mapping");
     /* Non-executable data inspection remains possible, even when damaged. */
     void *data = mapfile(argv[3], page, PROT_READ | PROT_MAX(PROT_READ));
     if (data == MAP_FAILED) err(1, "read-only data inspection");
@@ -424,6 +430,9 @@ int main(int argc, char **argv)
         errx(1, "expected filesystem %s, got %s", argv[5], fs.f_fstypename);
     size_t page = (size_t)getpagesize();
     unsigned count = 0;
+    /* Text pins are UFS/ZFS only (vn_text_pin_supported()); elsewhere a
+     * signed image cannot be verified for exec and maps only as data. */
+    int pinnable = strcmp(argv[5], "ufs") == 0 || strcmp(argv[5], "zfs") == 0;
     for (int kind = 0; kind < 3; kind++)
     for (int shared = 0; shared < 2; shared++)
     for (int unlinked = 0; unlinked < 2; unlinked++)
@@ -440,9 +449,20 @@ int main(int argc, char **argv)
         void *p = mmap(NULL, page, prot, shared ? MAP_SHARED : MAP_PRIVATE, fd, 0);
         int saved = errno;
         if (close(fd) != 0) err(1, "close original backing");
-        if (kind == 2) {
+        if (kind == 2 && executable) {
             if (p != MAP_FAILED || saved != EAUTH)
                 errx(1, "damaged accepted kind=%d shared=%d unlinked=%d exec=%d result=%p errno=%d", kind, shared, unlinked, executable, p, saved);
+        } else if (kind == 1 && !pinnable && executable) {
+            if (p != MAP_FAILED || saved != EOPNOTSUPP)
+                errx(1, "unpinnable signed accepted shared=%d unlinked=%d result=%p errno=%d", shared, unlinked, p, saved);
+        } else if (kind == 2 || (kind == 1 && !pinnable)) {
+            /* A damaged image, or a signed one that cannot be pinned, maps
+             * as data and is never promotable to exec; no pin is taken. */
+            if (p == MAP_FAILED) { errno = saved; err(1, "refused data mmap kind=%d shared=%d unlinked=%d", kind, shared, unlinked); }
+            if (*(volatile unsigned char *)p != 0x7f) errx(1, "mapped bytes differ");
+            if (mprotect(p, page, PROT_READ | PROT_EXEC) != -1 || errno != EACCES)
+                errx(1, "refused data mapping promoted kind=%d shared=%d unlinked=%d errno=%d", kind, shared, unlinked, errno);
+            if (munmap(p, page) != 0) err(1, "unmap");
         } else {
             if (p == MAP_FAILED) { errno = saved; err(1, "mmap kind=%d shared=%d unlinked=%d exec=%d", kind, shared, unlinked, executable); }
             if (*(volatile unsigned char *)p != 0x7f) errx(1, "mapped bytes differ");

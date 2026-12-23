@@ -1015,10 +1015,12 @@ mac_vnode_check_lookup(struct ucred *cred, struct vnode *dvp,
 }
 
 /* Returns an owned mapping reference, or NULL when no policy requests a pin.
- * Caller drops it after insertion/failure; a successful mapping retains it. */
+ * Caller drops it after insertion/failure; a successful mapping retains it.
+ * Instead of failing a mapping whose prot lacks VM_PROT_EXECUTE, it may clear
+ * VM_PROT_EXECUTE in *maxprotp; the caller maps with the updated maximum. */
 extern bool mac_vnode_check_mmap_image_fp_flag;
-int	mac_vnode_prepare_mmap(struct thread *, struct file *, int,
-	    struct file **);
+int	mac_vnode_prepare_mmap(struct thread *, struct file *, int prot,
+	    int *maxprotp, struct file **);
 
 int	mac_vnode_check_mmap_impl(struct ucred *cred, struct vnode *vp, int prot,
 	    int flags, int maxprot);

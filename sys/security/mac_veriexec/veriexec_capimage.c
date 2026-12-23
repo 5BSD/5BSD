@@ -201,6 +201,19 @@ mac_veriexec_capimage_check(struct ucred *cred, struct vnode *vp, off_t size,
 	return (capimage_check(cred, vp, size, required, NULL, source, NULL, false, false));
 }
 
+/*
+ * Never requires a signature: a file with no recognized signature (shorter
+ * than 32 bytes, unmarked, no 5BSD note) returns 0 without a pin and maps as
+ * on FreeBSD.  A verified image returns 0 with a pin.  Every other result is
+ * an error that mac_vnode_prepare_mmap() turns into "not executable" for a
+ * mapping without PROT_EXEC: a GETATTR or probe read error (EIO, EINTR or
+ * ERESTART from an interrupted FUSE or NFS read, or the server's errno), a
+ * short read or a marked but damaged trailer (EAUTH, including a marked file
+ * above CAPIMAGE_FILE_MAX), and a recognized signature that cannot be pinned
+ * (EOPNOTSUPP, ETXTBSY), read in full or verified (EAUTH).  The narrowed
+ * mapping is weaker than an unsigned one, so a failed signature still never
+ * reads as unsigned.  A PROT_EXEC mapping gets the error itself.
+ */
 int
 mac_veriexec_capimage_mmap_check(struct ucred *cred, struct vnode *vp,
     struct label *label __unused, bool *pin)

@@ -731,9 +731,26 @@ static struct fileops mac_mmap_image_ops = {
 	.fo_sendfile = invfo_sendfile, .fo_fill_kinfo = mac_mmap_image_kinfo,
 };
 
+/*
+ * A vnode_check_mmap_image refusal means "this file may not be mapped
+ * executable".  It fails a mapping whose prot includes PROT_EXEC with the
+ * policy's error (ERESTART restarts mmap(2)).  Every refusal of a mapping
+ * whose prot lacks PROT_EXEC (typically a data mapping whose maximum
+ * includes it only by default), EINTR and ERESTART included, lets the
+ * mapping proceed with VM_PROT_EXECUTE cleared in *maxprotp: narrowing only
+ * removes a permission the caller did not ask for, so it never needs a
+ * retry.  vn_mmap() passes that maximum to the map entry's
+ * max_protection, so mprotect(2) can never make the mapping executable
+ * (EACCES).  It takes no text pin.  An explicit PROT_MAX() naming
+ * PROT_EXEC is not distinguishable from the default here and is narrowed the
+ * same way.  A pin request is unchanged: a pin failure fails the mapping.
+ * Checking at promotion (mac_vnode_check_mprotect()) instead of at mmap is a
+ * separate design: issue 2026-12-23-capimage-mmap-probe-refuses-unreadable-
+ * data-mapping.md, step 2.
+ */
 int
-mac_vnode_prepare_mmap(struct thread *td, struct file *backing, int maxprot,
-    struct file **owner)
+mac_vnode_prepare_mmap(struct thread *td, struct file *backing, int prot,
+    int *maxprotp, struct file **owner)
 {
 	struct vnode *vp = backing->f_vnode;
 	struct file *fresh;
@@ -743,12 +760,19 @@ mac_vnode_prepare_mmap(struct thread *td, struct file *backing, int maxprot,
 	*owner = NULL;
 	/* Include initially non-executable mappings that mprotect can promote. */
 	if (!mac_vnode_check_mmap_image_fp_flag ||
-	    (maxprot & VM_PROT_EXECUTE) == 0 || vp->v_type != VREG)
+	    (*maxprotp & VM_PROT_EXECUTE) == 0 || vp->v_type != VREG)
 		return (0);
 	vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
 	MAC_POLICY_CHECK(vnode_check_mmap_image, td->td_ucred, vp,
 	    vp->v_label, &pin);
-	if (error == 0 && pin)
+	if (error != 0) {
+		VOP_UNLOCK(vp);
+		if ((prot & VM_PROT_EXECUTE) != 0)
+			return (error);
+		*maxprotp &= ~VM_PROT_EXECUTE;
+		return (0);
+	}
+	if (pin)
 		error = VOP_SET_TEXT(vp);
 	VOP_UNLOCK(vp);
 	if (error != 0 || !pin)
