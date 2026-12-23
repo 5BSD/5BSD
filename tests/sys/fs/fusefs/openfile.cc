@@ -413,8 +413,15 @@ TEST_F(OpenFile, final_release_does_not_wait_for_reply)
 	ASSERT_EQ(0, close(fd));
 }
 
+/*
+ * fusefs is not MNT_LOCAL, so aio(4) on its files is "unsafe" and refused
+ * with EOPNOTSUPP unless vfs.aio.enable_unsafe is set (aio_queue_file()), as
+ * the upstream AioRead and AioWrite cases also require.
+ */
 TEST_F(OpenFile, aio_uses_issuing_description)
 {
+	if (!is_unsafe_aio_enabled())
+		GTEST_SKIP() << "vfs.aio.enable_unsafe must be set for this test";
 	lookup(2); opened(11, O_RDWR); opened(12, O_RDWR);
 	written(11, O_RDWR, 0);
 	flushed(11); released(11, O_RDWR);
@@ -427,8 +434,9 @@ TEST_F(OpenFile, aio_uses_issuing_description)
 	struct aiocb cb = {};
 	cb.aio_fildes = a; cb.aio_buf = &byte; cb.aio_nbytes = 1;
 	ASSERT_EQ(0, aio_write(&cb)) << strerror(errno);
-	for (unsigned n = 0; n < 5000 && aio_error(&cb) == EINPROGRESS; n++)
-		usleep(1000);
+	const struct aiocb *list[1] = { &cb };
+	while (aio_suspend(list, 1, NULL) != 0)
+		ASSERT_EQ(EINTR, errno) << strerror(errno);
 	ASSERT_EQ(0, aio_error(&cb));
 	ASSERT_EQ(1, aio_return(&cb));
 	ASSERT_EQ(0, close(a)); ASSERT_EQ(0, close(b));
