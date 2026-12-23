@@ -1,0 +1,435 @@
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd December 23, 2026
+.Dt DESCRIPTOR_SERVERS 7
+.Os
+.Sh NAME
+.Nm descriptor_servers
+.Nd file descriptors whose objects a user process serves
+.Sh DESCRIPTION
+A
+.Em Descriptor Server
+stands behind file descriptors that other processes hold.
+To the process holding one, the descriptor is a regular file, a directory
+or a symbolic link: it answers
+.Xr fstat 2 ,
+.Xr read 2 ,
+.Xr mmap 2 ,
+.Xr flock 2
+and the other calls as a file does, with the errors a file would give.
+Behind it, a user process decides what each operation returns.
+The same mechanism lets that process decide, for the programs it
+supervises, what every name they look up resolves to: a real file, a
+file it serves, another file of its choosing, or an error.
+.Pp
+The kernel side is the
+.Xr dq 4
+device and the library is
+.Xr libdq 3 .
+This page introduces the concepts and the names;
+.Xr dq 4
+is the reference for every answer, and
+.Xr dq_supervision 7
+describes how processes are put under a Descriptor Broker.
+.Ss Terms
+.Bl -tag -width "Descriptor Broker"
+.It Descriptor Server
+The mechanism: a queue on which the kernel posts the operations made on
+served descriptors and the lookups of attached processes, and on which
+they are answered.
+Today it is the
+.Xr dq 4
+device, one queue per open of
+.Pa /dev/dq .
+.It Descriptor Broker
+The process that owns a queue and answers it.
+.Xr dq 4
+and
+.Xr libdq 3
+call it the
+.Em controller .
+.It requester
+A process that holds a served descriptor, or whose lookups are posted to
+a queue.
+It sees ordinary Unix behaviour and cannot tell the descriptor is served,
+except through the declared differences of
+.Xr dq 4 .
+.It served object
+What a served descriptor refers to: a file, a directory or a symbolic
+link, minted by the Broker on its queue.
+A served object has no vnode; its descriptor is a
+.Vt struct file
+with operations of its own.
+.It identity
+Everything
+.Xr fstat 2 ,
+.Xr fstatfs 2
+and
+.Xr fpathconf 2
+report for a served object, and its path: chosen by the Broker when it
+mints the object, usually copied from a real file.
+.It event
+A record the kernel posts on the queue for an operation it cannot answer
+from the identity: a read, a write, an attribute change, a lock, a lookup.
+Each event names the operation, the object, and the requesting process,
+thread, credential and jail.
+.It reply
+The Broker's answer to an event, by its id, in any order: an errno, or
+the operation's result.
+An errno the requester's system call could not return on a real file
+reaches the requester as
+.Er EIO .
+.It Descriptor Substitution
+An answer that hands the requester one of the Broker's own open files in
+place of the file it asked to open.
+.El
+.Ss Served objects
+A Broker opens
+.Pa /dev/dq ,
+which needs
+.Dv PRIV_DRIVER ,
+and mints an object with
+.Dv DQ_IOC_MINT
+.Pq Fn dq_mint_file , Fn dq_mint_dir :
+an identity, a policy, and the kind
+.Dv DQ_KIND_FILE ,
+.Dv DQ_KIND_DIR
+or
+.Dv DQ_KIND_SYMLINK .
+The kernel installs a descriptor for it in the Broker.
+.Pp
+The policy decides what is an event.
+Reads always are, unless the policy caches data
+.Pq Dv DQ_CACHE_DATA ,
+in which case they are served from the object's pages.
+Writes, truncation and space calls are events on an object minted
+writable
+.Pq Dv DQ_MINT_F_WRITE ,
+whose policy makes writes events
+.Pq Va dp_write No = Dv DQ_EVENT ,
+and are refused as on a read-only descriptor otherwise.
+Attribute changes, advisory locks, and, under a policy whose writes are
+events,
+.Xr fsync 2
+are events, and so are, when the policy asks, the
+.Xr ioctl 2
+commands a regular file does not answer itself.
+.Xr fstat 2
+answers from the identity unless the policy asks for
+.Dv DQ_OP_GETATTR
+events.
+A served directory answers
+.Xr getdirentries 2
+with
+.Dv DQ_OP_READDIR
+events.
+.Pp
+Mappings work: a served file's pages are filled through events, and,
+when the policy allows a shared writable mapping, written back through
+events;
+.Xr msync 2
+and
+.Xr sendfile 2
+work on it.
+The Broker can push changes to the kernel: a new identity
+.Pq Dv DQ_IOC_SETIDENT ,
+invalidated pages, and
+.Xr kqueue 2
+notes.
+It can revoke an object
+.Pq Dv DQ_IOC_REVOKE :
+every operation then fails with
+.Er EIO .
+.Pp
+An operation of a requester waits for its reply within a deadline: the
+policy's, which may be none, by default
+.Va kern.dq.default_deadline_ms .
+A blocking lock waits as it would on a real file.
+A missed deadline fails the operation with
+.Er EIO
+and posts
+.Dv DQ_OP_INTERRUPT .
+When the Broker exits, its queue dies and every served object answers
+.Er EIO .
+.Pp
+A requester gets a served descriptor in one of two ways:
+.Bl -bullet
+.It
+By inheritance: the Broker mints, forks, and the child holds the
+descriptor.
+A minted descriptor cannot be sent with
+.Dv SCM_RIGHTS
+.Pq Dv CAP_XFER_NONE .
+The child never holds the queue: the queue's descriptor is closed in
+every child and at every exec, and only its owner may use it.
+.It
+As the answer to a lookup of an attached process
+.Pq Dv DQ_RESOLVE_FD ,
+below.
+.El
+.Pp
+A process that holds a queue is refused every operation on that queue's
+objects that would post an event, with
+.Er EDEADLK ,
+so a Broker cannot wait on itself.
+.Ss The Descriptor Broker's answers
+A Broker that attaches a process
+.Pq Xr dq_supervision 7
+is asked first about every name that process resolves, and about every
+socket it creates, before the kernel acts: a
+.Dv DQ_OP_RESOLVE
+event.
+The event carries the operation
+.Pq open, stat, unlink, rename, exec, connect and so on ,
+the path text the process passed, its start, the open flags, and the set
+of errnos the system call can return.
+The answers are:
+.Bl -tag -width "DQ_RESOLVE_REALP"
+.It Dv DQ_RESOLVE_PASS
+The lookup proceeds unchanged in the real namespace.
+.It an errno
+The system call fails with it, and nothing is touched: an
+.Xr open 2
+with
+.Dv O_CREAT
+that is refused creates nothing.
+.It Dv DQ_RESOLVE_FD
+Serve: the Broker mints an object as part of the reply, and the
+requester's open returns a descriptor for it.
+Every later operation on it is an event, and the Broker can revoke it.
+.It Dv DQ_RESOLVE_SWAP
+Descriptor Substitution: the Broker opens a real file itself and hands
+the open file to the requester as the result of its open.
+.It Dv DQ_RESOLVE_REAL , Dv DQ_RESOLVE_REALP
+The name is resolved again at a real path the Broker gives, as if the
+process had passed that path.
+.Dv DQ_RESOLVE_REALP
+is the form for a restricted lookup (capability mode, a rights-limited
+start,
+.Dv O_RESOLVE_BENEATH ) ,
+which keeps the restriction.
+.It Dv DQ_RESOLVE_ATTR , Dv DQ_RESOLVE_LINK , Dv DQ_RESOLVE_OK
+The Broker answers a
+.Xr stat 2 ,
+a
+.Xr readlink 2 ,
+or a namespace change it performed itself.
+.El
+.Pp
+Which answers an event accepts is published in the event
+.Pq Va drs_accept ;
+.Dv DQ_RESOLVE_PASS
+and an errno are always accepted.
+A Broker can also answer in advance with
+.Em standing rules
+.Pq Xr dq_supervision 7 .
+.Ss Choosing an answer
+.Bl -tag -width "substitute"
+.It serve
+when every operation must be seen, decided or recorded, when the bytes
+are computed or filtered, or when the Broker must be able to revoke the
+descriptor.
+Every operation costs a round trip to the Broker.
+.It substitute
+when the requester should get a real file, at full speed, that is not
+the one it named.
+Once the open returns, nothing the requester does with the descriptor
+reaches the Broker: it cannot be revoked and it keeps working after the
+Broker exits.
+.It real
+when a name should mean another real path, with every later lookup and
+permission check made by the kernel as usual.
+.It pass
+for everything the Broker does not need to decide.
+.El
+.Ss Descriptor Substitution
+A substituted file is the Broker's open file exactly as it is: the same
+.Vt struct file ,
+with the credential the Broker's thread had when it opened it, and the
+rights of the Broker's descriptor limited by its transfer ceiling.
+The kernel still checks the requester's MAC policy and file permission
+on the object.
+The file must present as what the requester's open would have produced
+(its access mode and status flags, offset 0, no locks of its own);
+otherwise the reply fails, mostly with
+.Er EFTYPE ,
+and the Broker may answer again.
+Because the file keeps the Broker's credential, a write through it is
+judged by that credential where a file system consults it: whether a
+write clears the set-user-ID bits, whether reserved blocks may be used,
+whether quota limits apply.
+A Broker that runs as root should open substitutes as the requester's
+user.
+.Xr dq 4
+lists every rule under
+.Dq Descriptor substitution .
+.Ss Boundary rights on answers
+A Broker narrows what a descriptor it installs may do and where it may go
+with an
+.Em answer block
+.Pq Dv DQ_RR_F_LIMITS :
+the Capsicum rights, the
+.Xr fcntl 2
+and
+.Xr ioctl 2
+limits, the transfer ceiling, and the transfer, close-on-exec and
+close-on-fork states, which 5BSD calls the
+.Em Boundary rights
+.Po
+.Xr cap_rights_limit 2 ,
+.Xr cap_xfer_limit 2 ,
+.Xr cap_cloexec_limit 2 ,
+.Xr cap_clofork_limit 2
+.Pc .
+It can only narrow them.
+A substituted file can thus be made read-only, never sent, and kept
+across one exec only.
+.Ss Observation
+.Dv DQ_IOC_MINT_OBSERVER
+gives a read-only descriptor that receives a copy of every event and
+reply on a queue, with the data removed unless asked for.
+The
+.Dq dq.observe
+service of
+.Xr mac_capability 4
+lists the queues and objects of the system, metadata only.
+The
+.Li dq
+DTrace provider fires on every event posted, delivered and answered
+.Pq Xr dq 4 , Dq DTRACE .
+.Ss Names
+The owner of 5BSD named the mechanism Descriptor Servers, the answering
+process the Descriptor Broker, and the swap answer Descriptor
+Substitution.
+The code and
+.Xr dq 4
+keep the older names: DescriptorQueue,
+.Li dq ,
+.Li DQ_* ,
+controller,
+.Li SWAP .
+A single rename pass is planned to bring the identifiers to the prefix
+.Li dsrv
+.Pq Li libdsrv , Pa /dev/dsrv , Li DSRV_*
+without compatibility names, and to place the whole supervision family,
+including
+.Xr confine 1 ,
+under the umbrella name
+.Em Capslock .
+Until that pass, the names on this page are the ones the system
+installs.
+.Sh FILES
+.Bl -tag -width "/usr/share/examples/dq/dqserve.c" -compact
+.It Pa /dev/dq
+the device
+.It Pa /usr/include/dev/dq/dq.h
+the kernel interface
+.It Pa /usr/include/libdq.h
+the library
+.It Pa /usr/share/examples/dq/dqserve.c
+serves a file, redacted or writable
+.It Pa /usr/share/examples/dq/dqswap.c
+answers opens with a pass, a served descriptor or a substitute
+.El
+.Sh EXAMPLES
+Serve a file read-only with a word blanked out:
+.Bd -literal -offset indent
+# printf 'user=alice\enpassword=hunter2\en' > /tmp/creds
+# cc -o dqserve /usr/share/examples/dq/dqserve.c -ldq
+# ./dqserve /tmp/creds hunter2
+user=alice
+password=*******
+.Ed
+.Pp
+Serve the same file writable instead: the child appends, locks, syncs and
+writes through a shared mapping, and each operation is an event the
+Broker applies to the real file with
+.Fn dq_serve_file :
+.Bd -literal -offset indent
+# ./dqserve -w /tmp/creds
+.Ed
+.Pp
+Run
+.Xr cat 1
+as the user
+.Dq nobody ,
+attached to a Broker that substitutes
+.Pa /tmp/alt
+for
+.Pa /etc/shells ,
+serves
+.Pa /etc/hosts
+from memory, and passes every other name; the event log goes to the
+standard error:
+.Bd -literal -offset indent
+# echo substituted > /tmp/alt; chmod 644 /tmp/alt
+# cc -o dqswap /usr/share/examples/dq/dqswap.c -ldq -ljail
+# ./dqswap -s /etc/shells=/tmp/alt -p /etc/hosts \e
+    cat /etc/shells /etc/hosts
+.Ed
+.Pp
+The paths are compared with the text the command passes, so they are
+given as absolute paths on both sides.
+.Pp
+The core of a Broker written with
+.Xr libdq 3 ,
+answering every read from a buffer, is in that page's
+.Sx EXAMPLES .
+.Sh SEE ALSO
+.Xr cap_rights_limit 2 ,
+.Xr cap_xfer_limit 2 ,
+.Xr libdq 3 ,
+.Xr dq 4 ,
+.Xr mac_capability 4 ,
+.Xr confine 7 ,
+.Xr dq_supervision 7 ,
+.Xr fileops 9
+.Pp
+.Pa docs/book/src/capability/descriptor-servers.md
+in the source tree, installed under
+.Pa /usr/share/doc/5bsd ,
+is the matching chapter of the 5BSD book.
+.Sh HISTORY
+Descriptor Servers first appeared, as the
+.Xr dq 4
+DescriptorQueue, in 5BSD 16.0.
+.Sh SECURITY CONSIDERATIONS
+A Broker sees every byte written to the objects it serves and decides
+every byte read from them, and a requester cannot tell.
+Opening
+.Pa /dev/dq
+needs
+.Dv PRIV_DRIVER
+for that reason; trust a Broker as far as the files it serves.
+.Pp
+Served objects fail closed: when the Broker dies, they answer
+.Er EIO .
+A substituted file does not: it is a real open file the requester keeps.
+Choose serving over substitution when the Broker must keep the power to
+cut a requester off.
+.Pp
+A Broker that does not answer holds each requester until the deadline.

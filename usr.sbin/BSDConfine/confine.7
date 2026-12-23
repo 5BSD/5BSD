@@ -1,0 +1,267 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+.Dd December 23, 2026
+.Dt CONFINE 7
+.Os
+.Sh NAME
+.Nm confine
+.Nd running untrusted commands in a reviewable view of the system
+.Sh DESCRIPTION
+.Xr confine 1
+runs a command that should not be trusted with the system, such as an
+installer piped from the network, in a
+.Em session .
+The command and everything it starts see the host's file systems and run
+with the caller's identity, but every change they make lands in staging
+that only the session can see, and the host does not change.
+When the session ends, its changes stay in staging until they are
+rejected.
+.Pp
+A session is built from parts of the base system that exist on their
+own: a jail, nullfs mounts, a
+.Xr dq 4
+Descriptor Broker that serves the session a copy-on-write view of the
+host
+.Pq Xr descriptor_servers 7 ,
+and supervision of every process in the session
+.Pq Xr dq_supervision 7 .
+This page describes how they fit together and what a session does and
+does not protect.
+.Ss Components
+.Bl -tag -width "BSDConfine(8)"
+.It Xr confine 1
+The command a user runs.
+It holds no privilege: it asks the daemon to run a session, relays the
+terminal, and reports how the session ended.
+.It Xr BSDConfine 8
+The daemon, a unit of the base system bundle
+.Pa /Capabilities/System/Confine.cap ,
+started on demand by
+.Xr switchboard 8
+when a client opens the service
+.Dq org.5bsd.Confine .
+It runs as root.
+It admits each caller by its audit token, and runs each session in a
+controller process of its own.
+.It controller
+One per session.
+It makes the session's mounts and jails, owns the session's
+.Xr dq 4
+queue, and answers every lookup of the session's processes from the
+overlay.
+.It overlay
+The copy-on-write view
+.Pq Xr libdq 3 , Dq Overlays :
+the host's file systems below, the session's staging above.
+A file is copied up when the session first opens it for writing; a
+removed or renamed host name is recorded so the session no longer sees
+it, and the host's file stays.
+.It actor
+A process in a second jail at the session's root that makes the
+session's namespace changes (creations, removals, renames, attribute
+changes) in staging, one
+.Fn *at
+call at a time with the caller's credential, so the kernel decides each
+one as it would on the host.
+It never executes anything.
+.It signaller
+A process in the session's jail that sends the session's signals.
+.It Xr confine.ucl 5
+The daemon's configuration: who may run sessions and how many, the
+staging root, the hidden classes.
+.El
+.Pp
+.Xr confine 1
+and
+.Xr BSDConfine 8
+speak the FIDL protocol
+.Li bsd.confine.v1 ,
+whose schema is
+.Pa /usr/share/fidl/confine.fidl ;
+its bindings are a private library and not an interface for other
+programs.
+.Ss The life of a session
+.Bl -enum
+.It
+.Nm confine Fl - Ar command
+sends the command, the caller's environment and working directory, its
+descriptors 0, 1 and 2, and its audit token.
+.It
+The daemon checks the caller
+.Pq Xr BSDConfine 8 , Dq Admission :
+a jailed, supervised or capability-mode caller is refused, and so is a
+caller that is not root unless the administrator has allowed non-root
+sessions.
+.It
+A controller creates
+.Pa /var/db/confine/ Ns Ar sid ,
+mounts a read-only nullfs of the host's
+.Pa /
+as the session's root, a devfs with a restricted ruleset, and staging,
+and creates the session's jail with its own network stack, which has only
+a loopback interface.
+Further host mounts are mirrored into the session when it first reaches
+them.
+.It
+The session's first process takes the caller's credential, login class,
+resource limits, audit state and MAC label, names the caller as its
+responsible process
+.Pq Xr responsibility_set 2 ,
+is attached to the session's queue, and executes the command.
+.It
+While the session runs, every name its processes look up is answered
+by the overlay, and every change is staged.
+.Ql confine list
+shows it
+.Cm running .
+.It
+When the first process exits, or the last one with
+.Fl -wait-all ,
+the jail is removed, which kills whatever is left in it, and the mounts
+are unmounted.
+The session is
+.Cm ended ,
+or
+.Cm aborted
+when it was stopped or its controller died.
+.It
+.Ql confine reject Ar sid
+removes the staging.
+.El
+.Ss What a session sees
+The host's tree, with these exceptions:
+.Bl -bullet
+.It
+Some names are hidden: absent
+.Pq Er ENOENT
+and never listed.
+Always the staging root, other jails' trees and the session-socket
+directories.
+For a name the caller could read on the host: the caller's secrets
+(SSH keys,
+.Pa .gnupg ,
+cloud credentials, browser profiles), host secrets (host keys,
+.Pa /etc/ssl/private ,
+.Pa /root
+for anyone but root) and other users' home directories.
+.Ql confine --expose Ar path
+shows one subtree.
+.It
+Host devices other than the basic ones are absent, host processes are
+invisible and cannot be signalled, host System V IPC is out of reach,
+and only the host sockets the configuration allows
+.Pq by default Pa /var/run/log
+can be connected to.
+.It
+Set-user-ID programs run without their privilege for a non-root caller,
+so
+.Xr su 1 ,
+.Xr passwd 1
+and
+.Xr crontab 1
+do not work.
+.It
+Each difference from the host that a program can observe has its own
+error, listed in
+.Xr BSDConfine 8 ,
+.Dq DECLARED DIFFERENCES .
+.El
+.Ss Review
+Each hidden name a session's lookup reaches, and each read of
+.Pa /etc/master.passwd
+or
+.Pa /etc/spwd.db ,
+is recorded in the session's index as a review notice.
+.Xr confine 1
+lists the hidden names when the session ends, with the
+.Fl -expose
+option that would show each one.
+Reviewing and accepting a session's changes into the host, and a
+learning mode that drafts a policy from what a session did, are planned
+for later versions; in this version a session's staging can only be
+inspected by root and rejected.
+.Sh FILES
+.Bl -tag -width "/var/db/confine/sid/session.ucl" -compact
+.It Pa /etc/confine.ucl
+the daemon's configuration
+.It Pa /etc/defaults/confine-review.ucl
+the default hidden and flagged classes
+.It Pa /var/db/confine
+the staging root, a file system of its own mounted
+.Cm nosuid
+.It Pa /var/db/confine/ Ns Ar sid
+one session, mode 0700, owned by root
+.It Pa /var/db/confine/ Ns Ar sid Ns Pa /session.ucl
+the session's header: its state, command, caller and mounts
+.It Pa /var/db/confine/ Ns Ar sid Ns Pa /upper
+the staged changes; a dataset of its own on ZFS
+.It Pa /var/db/confine/ Ns Ar sid Ns Pa /meta
+the overlay's index: whiteouts, renames and review notices
+.It Pa /var/db/confine/ Ns Ar sid Ns Pa /root
+the session's root while it runs
+.El
+.Sh EXAMPLES
+Allow members of
+.Dq staff
+one session each, in
+.Pa /etc/confine.ucl :
+.Bd -literal -offset indent
+max_sessions_uid = 1;
+allow_groups = ["staff"];
+.Ed
+.Pp
+Run an installer, then look at what it would have changed before
+throwing it away:
+.Bd -literal -offset indent
+$ fetch -o - https://example.org/install.sh | confine -- sh
+confine: session 9f2c41d07a6e4b3f8c15e0a2d7b96f41
+$ su root -c 'find /var/db/confine/9f2c41d07a6e4b3f8c15e0a2d7b96f41/upper'
+$ confine reject 9f2c41d07a6e4b3f8c15e0a2d7b96f41
+.Ed
+.Sh SEE ALSO
+.Xr confine 1 ,
+.Xr jail 2 ,
+.Xr responsibility_set 2 ,
+.Xr libdq 3 ,
+.Xr dq 4 ,
+.Xr nullfs 4 ,
+.Xr confine.ucl 5 ,
+.Xr descriptor_servers 7 ,
+.Xr dq_supervision 7 ,
+.Xr BSDConfine 8 ,
+.Xr jail 8 ,
+.Xr switchboard 8
+.Pp
+.Pa docs/book/src/capability/confine.md
+in the source tree, installed under
+.Pa /usr/share/doc/5bsd ,
+is the matching chapter of the 5BSD book.
+.Sh HISTORY
+.Nm
+first appeared in 5BSD.
+It is part of the supervision family planned to be renamed Capslock
+.Pq Xr dq_supervision 7 .
+.Sh SECURITY CONSIDERATIONS
+A session's processes run as the caller, so the kernel's permissions
+still decide what they may read: hiding a name the caller cannot read
+changes nothing, and a session can read whatever the caller can read and
+is not hidden.
+Hidden classes match names: a hidden file stays readable through another
+name the host gives it, such as a hard link or a symbolic link outside
+the hidden tree, unless that name is hidden too.
+.Pp
+A session never changes the host's files, but it can still affect the
+host: it uses CPU, memory and disk within the caller's resource limits,
+sends to the allowed sockets, and writes into staging, which belongs to
+root and is not charged to the caller.
+For that reason non-root sessions are refused until the administrator
+sets
+.Va max_sessions_uid .
+.Pp
+A session is refused while Veriexec enforces, and to a caller that is
+itself supervised, jailed or in capability mode.
+.Pp
+Staging holds whatever the command wrote, which may include secrets it
+was given.
+Back-up and indexing tools should not descend into
+.Pa /var/db/confine .
