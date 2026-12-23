@@ -114,8 +114,8 @@ static eventhandler_tag linux_signalfd_tag;
  * that found the list empty did.
  *
  * The count does not order a waiter's own test of the pending set against
- * the sender: poll records after its test, and the kqueue tests do not take
- * the process lock.  Those windows are the same with and without the count.
+ * the sender.  Poll tests and records under the process lock.  The kqueue
+ * tests do not take it; their window is the same with and without the count.
  */
 static u_int linux_signalfd_count;
 
@@ -338,15 +338,20 @@ linux_signalfd_poll(struct file *fp, int events, struct ucred *active_cred,
 	LSF_LOCK(lsf);
 	mask = lsf->lsf_mask;
 	LSF_UNLOCK(lsf);
+	/*
+	 * Test and record under one hold of the process lock.  A sender holds
+	 * it across the queueing of the signal and the process_signal hook, so
+	 * either the test sees the signal or the hook sees the record.
+	 */
 	PROC_LOCK(p);
 	if (linux_signalfd_pending(td, &mask))
 		revents = events & (POLLIN | POLLRDNORM);
-	PROC_UNLOCK(p);
 	if (revents == 0) {
 		LSF_LOCK(lsf);
 		selrecord(td, &lsf->lsf_sel);
 		LSF_UNLOCK(lsf);
 	}
+	PROC_UNLOCK(p);
 	return (revents);
 }
 
