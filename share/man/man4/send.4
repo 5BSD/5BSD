@@ -194,12 +194,12 @@ is neither
 .Dv SND_IN
 nor
 .Dv SND_OUT .
-.It Bq Er ENOBUFS
-Shortage of space to receive the incoming (SeND-protected) or outgoing
-(SeND-validated) packet from the SeND application.
 .It Bq Er ENETUNREACH
 No interface has the index in
 .Va send_ifidx .
+.It Bq Er ENOBUFS
+Shortage of space to receive the incoming (SeND-protected) or outgoing
+(SeND-validated) packet from the SeND application.
 .It Bq Er ENOSYS
 A packet received from user space and passed to the NDP stack for further
 processing is neither Neighbor Solicitation, Neighbor Advertisement,
