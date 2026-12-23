@@ -26,6 +26,7 @@
 #include <sys/ioctl.h>
 #include <sys/jail.h>
 #include <sys/mman.h>
+#include <sys/procctl.h>
 #include <sys/ptrace.h>
 #include <sys/rdom.h>
 #include <sys/rdom_faultinj.h>
@@ -1904,6 +1905,29 @@ stress_worker(int arg)
 	_exit(0);
 }
 
+/*
+ * The caller is a reaper (PROC_REAP_ACQUIRE): kill every descendant and wait
+ * for each of them.  SIGKILL ends a thread parked in a group (the park
+ * sleeps interruptibly), so the waits end; a parked thread leaves the park
+ * before its process exits, and a process is counted out of its domain when
+ * it is reaped.  0, or -1 if the kill or a wait failed.
+ */
+static int
+reap_descendants(void)
+{
+	struct procctl_reaper_kill rk;
+	pid_t w;
+
+	memset(&rk, 0, sizeof(rk));
+	rk.rk_sig = SIGKILL;
+	if (procctl(P_PID, getpid(), PROC_REAP_KILL, &rk) != 0 &&
+	    errno != ESRCH)
+		return (-1);
+	while ((w = waitpid(-1, NULL, 0)) > 0 || (w == -1 && errno == EINTR))
+		;
+	return (errno == ECHILD ? 0 : -1);
+}
+
 static int
 chk_c11(int nested)
 {
@@ -1913,7 +1937,6 @@ chk_c11(int nested)
 	struct rdom_state s, s2;
 	char key[8];
 	int rfd, i, round, nw;
-	pid_t pid;
 
 	rfd = root_fd();
 	for (i = 0; i < NDOM; i++) {
@@ -1926,6 +1949,8 @@ chk_c11(int nested)
 		if (nested)
 			CK(cpu_set(ssub[i], qs[i] * MS / 2, ps[i] * MS) == 0);
 	}
+	/* the workers' children are reparented to us, not to init */
+	CK(procctl(P_PID, getpid(), PROC_REAP_ACQUIRE, NULL) == 0);
 	nw = 12;
 	for (i = 0; i < nw; i++)
 		(void)spawn(sdom[i % NDOM], stress_worker, i);
@@ -1960,29 +1985,26 @@ chk_c11(int nested)
 		if (nested)
 			CK(cpu_set(ssub[i], qs[i] * MS / 2, ps[i] * MS) == 0);
 	}
-	for (i = 0; i < nkids; i++) {
-		pid = kids[i];
-		kill(pid, SIGKILL);
-		(void)waitpid(pid, NULL, 0);
-	}
+	/*
+	 * Kill every worker and every child a worker forked, and reap them
+	 * all.  A worker's child outlives the worker's kill; it is ours to
+	 * reap (we are their reaper), not init's, so the members are gone
+	 * when the last wait returns.  Waiting for that is the event: no
+	 * retry and no bound of our own (the case's timeout is the bound).
+	 * Before this the case gave init's reaping ten seconds, which a child
+	 * parked behind the carried debt of a throttled group overran under
+	 * host load.
+	 */
+	CK(reap_descendants() == 0);
 	nkids = 0;
 	for (i = 0; i < NDOM; i++) {
-		/*
-		 * A worker's own children outlive its kill and may be parked
-		 * in the group for a period: wait until the members are gone
-		 * (a bounded retry; there is no event to wait on from here).
-		 */
-		for (round = 0; round < 500; round++) {
-			CK(tstate(sdom[i], &t) == 0);
-			CK(info(sdom[i], &s) == 0);
-			CK(info(ssub[i], &s2) == 0);
-			if (s.members == 0 && s2.members == 0 && t.parked == 0)
-				break;
-			nsleep_ms(20);
-		}
-		CK(s.members == 0);
-		CK(t.parked == 0);	/* nobody is left parked */
+		/* Reaped, so counted out, and their threads left every park. */
 		CK(info(sdom[i], &s) == 0);
+		CK(info(ssub[i], &s2) == 0);
+		CK(tstate(sdom[i], &t) == 0);
+		CK(s.members == 0);
+		CK(s2.members == 0);
+		CK(t.parked == 0);	/* nobody is left parked */
 		/* every boundary the debt is repaid: it ends at zero */
 		for (round = 0; round < 4096 && t.used != 0; round++) {
 			CK(rollover(sdom[i]) == 0);
