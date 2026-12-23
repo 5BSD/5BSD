@@ -2121,10 +2121,18 @@ alloc_data(void *const data, const size_t size)
 	return (hdr);
 }
 
-/* Destructor for 'osd_thread_slot'. */
+/*
+ * Destructor for 'osd_thread_slot'.  A block still in use (between the
+ * setcred() enter and exit hooks) holds a configuration reference, which
+ * clear_data() would have dropped.
+ */
 static void
 dealloc_thread_osd(void *const value)
 {
+	struct mac_do_data_header *const hdr = value;
+
+	if (hdr->priv != 0)
+		clear_data(hdr);
 	free(value, M_MAC_DO);
 }
 
