@@ -8,8 +8,8 @@
  * VNET descriptor records, class nt: vnet_create(2) (AUE_VNET_CREATE) and
  * vnet_open(2) (AUE_VNET_OPEN) name the descriptor they were given, the
  * rights asked for and the flags; a vnet_create(2) that succeeded also names
- * the prison it made.  A refused call leaves the same arguments and its
- * errno, and no prison.
+ * the prison it made.  A failed call leaves the same arguments and its
+ * errno, and no prison, even when it failed after making one.
  *
  * No wait for something that may not come: after the call the case makes
  * a fence, a failing socket(2) (AUE_SOCKET, class nt too), and reads this
@@ -19,6 +19,7 @@
 
 #include <sys/param.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 
@@ -200,6 +201,50 @@ ATF_TC_CLEANUP(vnet_create_args, tc)
 	cleanup();
 }
 
+ATF_TC_WITH_CLEANUP(vnet_create_no_descriptor);
+ATF_TC_HEAD(vnet_create_no_descriptor, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "The record of a vnet_create(2) that "
+	    "made its prison but no descriptor does not name the prison");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(vnet_create_no_descriptor, tc)
+{
+	struct pollfd fds[1];
+	struct rlimit full, none;
+	struct rec r;
+	FILE *pipestream;
+	int error, vfd;
+
+	require_vimage();
+	pipestream = setup(fds, "nt");
+	/*
+	 * With a descriptor limit of 0 the only failure is the install's,
+	 * which comes after the prison is made.
+	 */
+	ATF_REQUIRE_EQ(0, getrlimit(RLIMIT_NOFILE, &full));
+	none = full;
+	none.rlim_cur = 0;
+	ATF_REQUIRE_EQ(0, setrlimit(RLIMIT_NOFILE, &none));
+	vfd = vnet_create(-1, VNR_INFO, 0);
+	error = errno;
+	ATF_REQUIRE_EQ(0, setrlimit(RLIMIT_NOFILE, &full));
+	ATF_REQUIRE_MSG(vfd == -1 && error == EMFILE, "vnet_create: %d, %s",
+	    vfd, vfd == -1 ? strerror(error) : "expected EMFILE");
+	fence();
+	ATF_REQUIRE_MSG(record_before_fence(pipestream, AUE_VNET_CREATE, &r),
+	    "no AUE_VNET_CREATE record");
+	check_args(&r, -1, VNR_INFO, 0);
+	ATF_CHECK_EQ(au_errno_to_bsm(EMFILE), r.error);
+	ATF_CHECK_MSG(!r.has_jid, "the record names prison %u, which is gone",
+	    r.jid);
+	ATF_REQUIRE_EQ(0, fclose(pipestream));
+}
+ATF_TC_CLEANUP(vnet_create_no_descriptor, tc)
+{
+	cleanup();
+}
+
 ATF_TC_WITH_CLEANUP(vnet_open_args);
 ATF_TC_HEAD(vnet_open_args, tc)
 {
@@ -246,6 +291,7 @@ ATF_TC_CLEANUP(vnet_open_args, tc)
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, vnet_create_args);
+	ATF_TP_ADD_TC(tp, vnet_create_no_descriptor);
 	ATF_TP_ADD_TC(tp, vnet_open_args);
 	return (atf_no_error());
 }
