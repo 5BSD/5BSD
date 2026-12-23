@@ -37,3 +37,4 @@ options 	GEOM_VCACHE_TEST	# g_vcache power-cut cache: never published
 options 	VFS_TEST_HOOKS		# dounmount() hold and failure: never published
 options 	IFDESC_TEST_HOOKS	# ifnet(2) create and peer parks: never published
 options 	PF_TEST_HOOKS		# pf_test() packet pause: never published
+options 	ABAC_TEST_HOOKS		# mac_abac(4) label load hold: never published

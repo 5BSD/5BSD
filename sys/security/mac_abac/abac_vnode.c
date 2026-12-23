@@ -9,15 +9,20 @@
  * Handles vnode label lifecycle, extattr integration, and access checks.
  */
 
+#include "opt_abac.h"
+
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
+#include <sys/lock.h>
 #include <sys/malloc.h>
 #include <sys/mount.h>
+#include <sys/mutex.h>
 #include <sys/namei.h>
 #include <sys/priv.h>
 #include <sys/proc.h>
 #include <sys/sbuf.h>
+#include <sys/sysctl.h>
 #include <sys/syslog.h>
 #include <sys/ucred.h>
 #include <sys/vnode.h>
@@ -263,6 +268,166 @@ abac_vnode_associate_singlelabel(struct mount *mp, struct label *mplabel,
 	SLOT_SET(vplabel, ABAC_LABEL_NEEDS_LOAD);
 }
 
+#ifdef ABAC_TEST_HOOKS
+/*
+ * Label load hold (options ABAC_TEST_HOOKS, a test kernel only: a row of the
+ * test-kernel option ledger, sys/conf/test-options, which names this marker
+ * and the abac_testhook_ symbol prefix).
+ *
+ * Writing a process ID to debug.abac.load_hold_pid arms the hold: the next
+ * lazy load of a vnode label by that process stops at the point
+ * debug.abac.load_hold_point names (1: the label was found unread, before
+ * the attribute is read; 2: the attribute was read, before the label is
+ * stored) until debug.abac.load_hold_release is written.  That load consumes
+ * the setting, so other threads of the process are not held; 0 disarms.  A
+ * write of debug.abac.load_hold_wait sleeps until a load is held, and fails
+ * with ENOENT once the setting is gone and no load is held.
+ *
+ * The held thread owns the vnode lock (shared, in the tests).  A signal ends
+ * its sleep and the load goes on, so the hold never outlives the process.
+ * The sleeps are mtx_sleep()/wakeup() on one mutex; an unarmed load reads
+ * one word at each point.
+ */
+static const char abac_testhook_marker[] __used =
+    "@(#)5BSD ABAC_TEST_HOOKS test kernel: not for publication";
+
+#define	ABAC_TESTHOOK_READ	1
+#define	ABAC_TESTHOOK_STORE	2
+
+static struct mtx abac_testhook_mtx;
+MTX_SYSINIT(abac_testhook, &abac_testhook_mtx, "abac test hold", MTX_DEF);
+static int abac_testhook_pid;		/* (atomic; mtx to write) 0: unarmed */
+static int abac_testhook_point = ABAC_TESTHOOK_STORE;	/* (mtx) */
+static bool abac_testhook_held;		/* (mtx) */
+
+static void
+abac_testhook_hold(int point)
+{
+	int error, pid;
+
+	pid = atomic_load_int(&abac_testhook_pid);
+	if (pid == 0 || pid != curproc->p_pid)
+		return;
+	mtx_lock(&abac_testhook_mtx);
+	if (abac_testhook_pid != pid || abac_testhook_point != point) {
+		mtx_unlock(&abac_testhook_mtx);
+		return;
+	}
+	atomic_store_int(&abac_testhook_pid, 0);
+	abac_testhook_held = true;
+	wakeup(&abac_testhook_pid);
+	error = 0;
+	while (abac_testhook_held && error == 0)
+		error = mtx_sleep(&abac_testhook_held, &abac_testhook_mtx,
+		    PCATCH, "abachold", 0);
+	abac_testhook_held = false;
+	mtx_unlock(&abac_testhook_mtx);
+}
+
+static SYSCTL_NODE(_debug, OID_AUTO, abac, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+    "Test kernel only: mac_abac test controls");
+
+static int
+abac_testhook_pid_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	value = atomic_load_int(&abac_testhook_pid);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (value < 0)
+		return (EINVAL);
+	mtx_lock(&abac_testhook_mtx);
+	if (value != 0 && abac_testhook_held)
+		error = EBUSY;
+	else {
+		atomic_store_int(&abac_testhook_pid, value);
+		wakeup(&abac_testhook_pid);
+	}
+	mtx_unlock(&abac_testhook_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_abac, OID_AUTO, load_hold_pid,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    abac_testhook_pid_sysctl, "I",
+    "Test kernel only: hold the next label load of this process (0: off)");
+
+static int
+abac_testhook_point_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	mtx_lock(&abac_testhook_mtx);
+	value = abac_testhook_point;
+	mtx_unlock(&abac_testhook_mtx);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (value != ABAC_TESTHOOK_READ && value != ABAC_TESTHOOK_STORE)
+		return (EINVAL);
+	mtx_lock(&abac_testhook_mtx);
+	abac_testhook_point = value;
+	mtx_unlock(&abac_testhook_mtx);
+	return (0);
+}
+SYSCTL_PROC(_debug_abac, OID_AUTO, load_hold_point,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    abac_testhook_point_sysctl, "I",
+    "Test kernel only: where a label load is held (1: before it reads the "
+    "attribute, 2: before it stores the label)");
+
+static int
+abac_testhook_wait_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	mtx_lock(&abac_testhook_mtx);
+	value = abac_testhook_held;
+	mtx_unlock(&abac_testhook_mtx);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&abac_testhook_mtx);
+	while (!abac_testhook_held && abac_testhook_pid != 0 && error == 0)
+		error = mtx_sleep(&abac_testhook_pid, &abac_testhook_mtx,
+		    PCATCH, "abacholdw", 0);
+	if (error == 0 && !abac_testhook_held)
+		error = ENOENT;
+	mtx_unlock(&abac_testhook_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_abac, OID_AUTO, load_hold_wait,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    abac_testhook_wait_sysctl, "I",
+    "Test kernel only: reads 1 while a label load is held; a write sleeps "
+    "until one is");
+
+static int
+abac_testhook_release_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	value = 0;
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (value != 1)
+		return (EINVAL);
+	mtx_lock(&abac_testhook_mtx);
+	if (!abac_testhook_held)
+		error = ENOENT;
+	abac_testhook_held = false;
+	wakeup(&abac_testhook_held);
+	mtx_unlock(&abac_testhook_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_abac, OID_AUTO, load_hold_release,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    abac_testhook_release_sysctl, "I",
+    "Test kernel only: write 1 to let the held label load go on");
+#endif /* ABAC_TEST_HOOKS */
+
 /*
  * Lazy load vnode label from extended attribute.
  *
@@ -294,7 +459,13 @@ abac_vnode_lazy_load(struct vnode *vp, struct label *vplabel)
 		return;
 	ASSERT_VOP_LOCKED(vp, __func__);
 
+#ifdef ABAC_TEST_HOOKS
+	abac_testhook_hold(ABAC_TESTHOOK_READ);
+#endif
 	vl = abac_vnode_read_extattr(vp, &isdefault);
+#ifdef ABAC_TEST_HOOKS
+	abac_testhook_hold(ABAC_TESTHOOK_STORE);
+#endif
 	if (SLOT_CMPSET(vplabel, ABAC_LABEL_NEEDS_LOAD, vl) == 0) {
 		/* Another thread loaded it first; the caller uses that one. */
 		abac_label_free(vl);
