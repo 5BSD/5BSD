@@ -38,6 +38,8 @@
 
 #include <netinet/in.h>
 
+#include <bsm/audit.h>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -936,6 +938,157 @@ ATF_TC_BODY(noprivs_protect_during_exec_signal, tc)
 	protect_exec_case(tc, true);
 }
 
+/*
+ * auditon(A_SETPMASK) of a process inside execve(2) has the same shape: it
+ * replaces the process's credential, which the exec works from without a
+ * reference and replaces at its end.  A set-user-ID exec builds its new
+ * credential from the old one, so a mask set in between was lost (and the old
+ * credential freed under the exec).  The call now waits for the exec, through
+ * the same execve_block_sig() as CP_OP_PROTECT, so the exec park tells when it
+ * waits.
+ */
+#define	SETPMASK_SUCCESS	0x00012345u
+#define	SETPMASK_FAILURE	0x00006789u
+
+struct setpmask_thread {
+	pid_t	pid;
+	int	error;		/* auditon(A_SETPMASK)'s errno, or 0 */
+	int	off_error;
+};
+
+static void *
+setpmask_during_exec(void *arg)
+{
+	struct setpmask_thread *st = arg;
+	struct auditpinfo api;
+
+	memset(&api, 0, sizeof(api));
+	api.ap_pid = st->pid;
+	api.ap_mask.am_success = SETPMASK_SUCCESS;
+	api.ap_mask.am_failure = SETPMASK_FAILURE;
+	st->error = auditon(A_SETPMASK, &api, sizeof(api)) == 0 ? 0 : errno;
+	st->off_error = exec_park(0);
+	return (NULL);
+}
+
+static void
+setpmask_exec_case(const atf_tc_t *tc, bool interrupt)
+{
+	struct setpmask_thread st;
+	struct auditpinfo api;
+	struct sigaction sa;
+	pthread_t thr;
+	char buf[64];
+	ssize_t len, n;
+	size_t vlen;
+	pid_t pid;
+	int error, in[2], out[2], pd, value;
+	bool masked;
+
+	vlen = sizeof(value);
+	if (sysctlbyname(EXEC_PARK_OID, &value, &vlen, NULL, 0) != 0)
+		atf_tc_skip("DEFERRED_TEST_KERNEL_TIER: needs %s "
+		    "(CAPPROTECT_TEST_ALLOW_TRACED)", EXEC_PARK_OID);
+	if (interrupt) {
+		/* No SA_RESTART: the wait ends with EINTR. */
+		memset(&sa, 0, sizeof(sa));
+		sa.sa_handler = protect_signal;
+		ATF_REQUIRE(sigaction(SIGUSR1, &sa, NULL) == 0);
+	}
+	ATF_REQUIRE(pipe2(in, O_CLOEXEC) == 0);
+	ATF_REQUIRE(pipe2(out, O_CLOEXEC) == 0);
+	pid = pdfork(&pd, 0);
+	ATF_REQUIRE_MSG(pid >= 0, "pdfork: %s", strerror(errno));
+	if (pid == 0) {
+		close(in[1]);
+		close(out[0]);
+		_exit(exec_target(tc, in[0], out[1]));
+	}
+	close(in[0]);
+	close(out[1]);
+
+	error = exec_park(pid);
+	ATF_REQUIRE_MSG(error == 0, "arm the park: %s", strerror(error));
+	ATF_REQUIRE(write(in[1], "x", 1) == 1);
+	error = exec_park(-1);
+	ATF_REQUIRE_MSG(error == 0, "wait for the parked exec: %s",
+	    strerror(error));
+
+	memset(&st, 0, sizeof(st));
+	st.pid = pid;
+	ATF_REQUIRE_EQ(0, pthread_create(&thr, NULL, setpmask_during_exec,
+	    &st));
+	error = exec_park(-2);
+	if (error == 0) {
+		if (interrupt)
+			ATF_REQUIRE_EQ(0, pthread_kill(thr, SIGUSR1));
+		else
+			ATF_REQUIRE_EQ(0, exec_park(0));
+	}
+	ATF_REQUIRE_EQ(0, pthread_join(thr, NULL));
+	ATF_REQUIRE_EQ(0, st.off_error);
+	ATF_CHECK_MSG(error == 0, "A_SETPMASK answered %d without waiting "
+	    "for the target's exec (%s)", st.error, strerror(error));
+
+	/* The new image's line: its exec has ended. */
+	len = 0;
+	while (len < (ssize_t)sizeof(buf) - 1 &&
+	    (n = read(out[0], buf + len, 1)) == 1)
+		if (buf[len++] == '\n')
+			break;
+	buf[len] = '\0';
+	ATF_REQUIRE_MSG(len > 0, "the image printed nothing");
+
+	memset(&api, 0, sizeof(api));
+	api.ap_pid = pid;
+	ATF_REQUIRE_MSG(auditon(A_GETPINFO, &api, sizeof(api)) == 0,
+	    "A_GETPINFO: %s", strerror(errno));
+	masked = api.ap_mask.am_success == SETPMASK_SUCCESS &&
+	    api.ap_mask.am_failure == SETPMASK_FAILURE;
+	if (interrupt) {
+		ATF_CHECK_MSG(st.error == EINTR, "interrupted A_SETPMASK: "
+		    "expected EINTR, got %d", st.error);
+		ATF_CHECK_MSG(!masked, "an interrupted A_SETPMASK set the mask");
+	} else {
+		ATF_CHECK_MSG(st.error == 0, "A_SETPMASK: %s",
+		    strerror(st.error));
+		ATF_CHECK_MSG(masked, "the target's exec dropped the mask "
+		    "(%#x/%#x)", api.ap_mask.am_success,
+		    api.ap_mask.am_failure);
+	}
+	close(in[1]);
+	close(out[0]);
+	parent_wait(pd);
+}
+
+ATF_TC(auditon_setpmask_during_exec);
+ATF_TC_HEAD(auditon_setpmask_during_exec, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "auditon(A_SETPMASK) of a process inside a set-user-ID execve(2) "
+	    "waits for the exec, and the new image keeps the mask");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(auditon_setpmask_during_exec, tc)
+{
+
+	setpmask_exec_case(tc, false);
+}
+
+ATF_TC(auditon_setpmask_during_exec_signal);
+ATF_TC_HEAD(auditon_setpmask_during_exec_signal, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "a signal ends auditon(A_SETPMASK)'s wait for the target's exec "
+	    "with EINTR, and the mask is not set");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(auditon_setpmask_during_exec_signal, tc)
+{
+
+	setpmask_exec_case(tc, true);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -947,5 +1100,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, noprivs_child_without_any_shield);
 	ATF_TP_ADD_TC(tp, noprivs_protect_during_exec);
 	ATF_TP_ADD_TC(tp, noprivs_protect_during_exec_signal);
+	ATF_TP_ADD_TC(tp, auditon_setpmask_during_exec);
+	ATF_TP_ADD_TC(tp, auditon_setpmask_during_exec_signal);
 	return (atf_no_error());
 }

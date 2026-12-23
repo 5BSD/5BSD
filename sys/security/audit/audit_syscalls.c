@@ -36,6 +36,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/imgact.h>
 #include <sys/mount.h>
 #include <sys/namei.h>
 #include <sys/priv.h>
@@ -189,6 +190,7 @@ sys_auditon(struct thread *td, struct auditon_args *uap)
 	int error;
 	union auditon_udata udata;
 	struct proc *tp;
+	int ngroups;
 
 	if (jailed(td->td_ucred))
 		return (ENOSYS);
@@ -510,14 +512,44 @@ sys_auditon(struct thread *td, struct auditon_args *uap)
 		if (udata.au_aupinfo.ap_pid < 1)
 			return (ESRCH);
 		newcred = crget();
-		if ((tp = pfind(udata.au_aupinfo.ap_pid)) == NULL) {
-			crfree(newcred);
-			return (ESRCH);
-		}
-		if ((error = p_cansee(td, tp)) != 0) {
-			PROC_UNLOCK(tp);
-			crfree(newcred);
-			return (error);
+		for (;;) {
+			if ((tp = pfind(udata.au_aupinfo.ap_pid)) == NULL) {
+				crfree(newcred);
+				return (ESRCH);
+			}
+			if ((error = p_cansee(td, tp)) != 0) {
+				PROC_UNLOCK(tp);
+				crfree(newcred);
+				return (error);
+			}
+			/*
+			 * crcopy() below runs under the process lock, so it
+			 * must find room for the groups: extend the new
+			 * credential first, without the lock, and look the
+			 * process up again.
+			 */
+			if (newcred->cr_agroups < tp->p_ucred->cr_ngroups) {
+				ngroups = tp->p_ucred->cr_ngroups;
+				PROC_UNLOCK(tp);
+				crextend(newcred, ngroups);
+				continue;
+			}
+			/*
+			 * An exec works from the credential it started with,
+			 * holds no reference on it and replaces the process's
+			 * at its end: a mask set meanwhile would be lost and
+			 * the credential freed under it.  Wait for the exec to
+			 * finish and look the process up again, for it is not
+			 * held meanwhile.  The exec may itself be waiting for
+			 * the caller (a dq(4) supervisor or exec guard), so a
+			 * signal ends the wait.
+			 */
+			if (execve_block_sig(td, tp, &error))
+				break;
+			if (error != 0) {
+				crfree(newcred);
+				return (error);
+			}
 		}
 		oldcred = tp->p_ucred;
 		crcopy(newcred, oldcred);
@@ -526,6 +558,7 @@ sys_auditon(struct thread *td, struct auditon_args *uap)
 		newcred->cr_audit.ai_mask.am_failure =
 		    udata.au_aupinfo.ap_mask.am_failure;
 		proc_set_cred(tp, newcred);
+		execve_unblock(td, tp);
 		PROC_UNLOCK(tp);
 		crfree(oldcred);
 		break;

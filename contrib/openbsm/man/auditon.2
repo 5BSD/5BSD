@@ -26,7 +26,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd April 7, 2016
+.Dd December 23, 2026
 .Dt AUDITON 2
 .Os
 .Sh NAME
@@ -244,6 +244,12 @@ must point to a
 structure which holds the preselection masks as described in the
 .Dv A_SETKMASK
 section above.
+If the process is executing a new image
+.Pq Xr execve 2 ,
+the call waits until the exec is finished, so that the new image has the
+masks; a signal ends the wait with
+.Er EINTR
+or restarts the call, as for other slow system calls.
 .It Dv A_SETFSIZE
 Set the maximum size of the audit log file.
 The
@@ -464,6 +470,11 @@ function will fail if:
 .Bl -tag -width Er
 .It Bq Er ENOSYS
 Returned by options not yet implemented.
+.It Bq Er EINTR
+A signal arrived while
+.Dv A_SETPMASK
+waited for the target process's
+.Xr execve 2 .
 .It Bq Er EFAULT
 A failure occurred while data transferred to or from
 the kernel failed.

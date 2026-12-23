@@ -26,6 +26,7 @@
  * SUCH DAMAGE.
  */
 
+#include "opt_capprotect.h"
 #include "opt_capsicum.h"
 #include "opt_hwpmc_hooks.h"
 #include "opt_hwt_hooks.h"
@@ -435,6 +436,15 @@ execve_nosetid(struct image_params *imgp)
 	}
 }
 
+#ifdef CAPPROTECT_TEST_ALLOW_TRACED
+/*
+ * Test kernel only: called with p locked when a caller is about to wait for
+ * p's exec, so that debug.capprotect.exec_park can tell a test that the wait
+ * began.
+ */
+void	(*execve_block_wait_hook)(struct proc *p);
+#endif
+
 static bool
 execve_block_pri(struct thread *td, struct proc *p, int pri, int *errorp)
 {
@@ -445,6 +455,10 @@ execve_block_pri(struct thread *td, struct proc *p, int pri, int *errorp)
 	MPASS(p != td->td_proc || (p->p_flag & P_INEXEC) == 0);
 
 	if (p != td->td_proc && (p->p_flag & P_INEXEC) != 0) {
+#ifdef CAPPROTECT_TEST_ALLOW_TRACED
+		if (execve_block_wait_hook != NULL)
+			execve_block_wait_hook(p);
+#endif
 		p->p_flag |= P_INEXEC_WAIT;
 		error = msleep(&p->p_execblock, &p->p_mtx, pri | PDROP,
 		    "inexec", 0);
