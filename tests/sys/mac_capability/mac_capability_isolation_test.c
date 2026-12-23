@@ -27,6 +27,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1849,6 +1850,179 @@ ATF_TC_BODY(net_short_sockaddr_netlink, tc)
 	check_net_short_netlink(tc, "bind", FI_NET_BIND);
 	check_net_short_netlink(tc, "connect", FI_NET_CONNECT);
 	check_net_short_netlink(tc, "sendto", FI_NET_CONNECT);
+}
+
+/*
+ * SCTP takes addresses on routes of its own.  A claim covers each of them as
+ * it covers bind(2), connect(2) and sendto(2).
+ *
+ * Each case claims one address and port in one direction.  The call must work
+ * before the claim, be refused under it, and work under it with another port.
+ * A claim on one port leaves socket(2) alone, so the refusal comes from the
+ * route under test.
+ */
+#define	SCTP_CLAIM_PORT		18470
+#define	SCTP_OTHER_PORT		18471
+
+static void
+require_sctp(void)
+{
+	int s;
+
+	s = socket(AF_INET6, SOCK_SEQPACKET, IPPROTO_SCTP);
+	if (s < 0 && errno == EPROTONOSUPPORT)
+		atf_tc_skip("DEFERRED_GUEST_SETUP: sctp.ko is not loaded; "
+		    "set sctp_load=\"YES\" in loader.conf");
+	ATF_REQUIRE_MSG(s >= 0, "SCTP socket: %s", strerror(errno));
+	close(s);
+}
+
+/*
+ * Run the helper's net-sctp command with one or two addresses, and return the
+ * errno of the call it makes.  addr2 is NULL for one address.
+ */
+static int
+run_net_sctp_helper(const atf_tc_t *tc, const char *route, const char *addr1,
+    int port1, const char *addr2, int port2)
+{
+	char port1_str[16], port2_str[16];
+	const char *path;
+	pid_t pid;
+	int status;
+
+	path = fi_helper_path(tc);
+	snprintf(port1_str, sizeof(port1_str), "%d", port1);
+	snprintf(port2_str, sizeof(port2_str), "%d", port2);
+
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		if (addr2 == NULL)
+			execl(path, path, "net-sctp", route, addr1, port1_str,
+			    NULL);
+		else
+			execl(path, path, "net-sctp", route, addr1, port1_str,
+			    addr2, port2_str, NULL);
+		_exit(255);
+	}
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_REQUIRE(WIFEXITED(status));
+	return (WEXITSTATUS(status));
+}
+
+/*
+ * Check one route.  addr1 has the claimed port in the refused call and
+ * SCTP_OTHER_PORT in the allowed one.  SCTP ignores the port of addr2: it is
+ * the other one of the two ports if other_port2 is set, and 0 if not.
+ */
+static void
+check_net_sctp(const atf_tc_t *tc, const char *route, int claim_domain,
+    const char *claim_addr, uint8_t direction, const char *addr1,
+    const char *addr2, bool other_port2)
+{
+	int rc, svc;
+
+	rc = run_net_sctp_helper(tc, route, addr1, SCTP_CLAIM_PORT, addr2,
+	    other_port2 ? SCTP_OTHER_PORT : 0);
+	ATF_REQUIRE_MSG(rc == 0, "%s without a claim: %d, expected success",
+	    route, rc);
+
+	svc = fi_connect();
+	ATF_REQUIRE(fi_net_call_addr(svc, FI_OP_CLAIM_NET, claim_domain, 0,
+	    htons(SCTP_CLAIM_PORT), direction, claim_addr, 0) == 0);
+
+	rc = run_net_sctp_helper(tc, route, addr1, SCTP_CLAIM_PORT, addr2,
+	    other_port2 ? SCTP_OTHER_PORT : 0);
+	ATF_CHECK_MSG(rc == EACCES, "%s under a claim: %d, expected EACCES",
+	    route, rc);
+
+	rc = run_net_sctp_helper(tc, route, addr1, SCTP_OTHER_PORT, addr2,
+	    other_port2 ? SCTP_CLAIM_PORT : 0);
+	ATF_CHECK_MSG(rc == 0, "%s outside the claim: %d, expected success",
+	    route, rc);
+	close(svc);
+}
+
+ATF_TC(net_sctp_generic_sendmsg);
+ATF_TC_HEAD(net_sctp_generic_sendmsg, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A connect claim covers sctp_generic_sendmsg(2) and _iov(2)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(net_sctp_generic_sendmsg, tc)
+{
+	require_isolation_enforced();
+	require_sctp();
+
+	check_net_sctp(tc, "sendmsg", AF_INET, "127.0.0.1", FI_NET_CONNECT,
+	    "127.0.0.1", NULL, false);
+	check_net_sctp(tc, "sendmsg-iov", AF_INET, "127.0.0.1",
+	    FI_NET_CONNECT, "127.0.0.1", NULL, false);
+}
+
+ATF_TC(net_sctp_connectx);
+ATF_TC_HEAD(net_sctp_connectx, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A connect claim covers every address of an SCTP connectx list");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(net_sctp_connectx, tc)
+{
+	require_isolation_enforced();
+	require_sctp();
+
+	/*
+	 * The claimed address comes second and names the other port.  SCTP
+	 * uses the port of the first address for both.
+	 */
+	check_net_sctp(tc, "connectx", AF_INET, "127.0.0.1", FI_NET_CONNECT,
+	    "::1", "127.0.0.1", true);
+	check_net_sctp(tc, "connectx-delayed", AF_INET, "127.0.0.1",
+	    FI_NET_CONNECT, "::1", "127.0.0.1", true);
+}
+
+ATF_TC(net_sctp_bindx);
+ATF_TC_HEAD(net_sctp_bindx, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A bind claim covers SCTP_BINDX_ADD_ADDR");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(net_sctp_bindx, tc)
+{
+	require_isolation_enforced();
+	require_sctp();
+
+	/* On an unbound socket this is the bind. */
+	check_net_sctp(tc, "bindx", AF_INET, "127.0.0.1", FI_NET_BIND,
+	    "127.0.0.1", NULL, false);
+	/*
+	 * On a bound one it adds an address with the socket's port, here with
+	 * port 0 in the call.
+	 */
+	check_net_sctp(tc, "bindx", AF_INET, "127.0.0.1", FI_NET_BIND,
+	    "::1", "127.0.0.1", false);
+}
+
+ATF_TC(net_sctp_dstaddr);
+ATF_TC_HEAD(net_sctp_dstaddr, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A connect claim covers SCTP_DSTADDRV4 and SCTP_DSTADDRV6");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(net_sctp_dstaddr, tc)
+{
+	require_isolation_enforced();
+	require_sctp();
+
+	/* The claim covers the address in the control message only. */
+	check_net_sctp(tc, "dstaddr", AF_INET, "127.0.0.1", FI_NET_CONNECT,
+	    "::1", "127.0.0.1", false);
+	check_net_sctp(tc, "dstaddr", AF_INET6, "::1", FI_NET_CONNECT,
+	    "::ffff:127.0.0.1", "::1", false);
 }
 
 ATF_TC(net_claim_invalid_request);
@@ -5749,6 +5923,10 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, net_short_sockaddr_connect);
 	ATF_TP_ADD_TC(tp, net_short_sockaddr_sendto);
 	ATF_TP_ADD_TC(tp, net_short_sockaddr_netlink);
+	ATF_TP_ADD_TC(tp, net_sctp_generic_sendmsg);
+	ATF_TP_ADD_TC(tp, net_sctp_connectx);
+	ATF_TP_ADD_TC(tp, net_sctp_bindx);
+	ATF_TP_ADD_TC(tp, net_sctp_dstaddr);
 	ATF_TP_ADD_TC(tp, net_claim_invalid_request);
 	ATF_TP_ADD_TC(tp, net_claim_rejects_bad_domain);
 	ATF_TP_ADD_TC(tp, net_claim_rejects_bad_protocol);
