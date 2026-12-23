@@ -325,6 +325,12 @@ VFS_TEST_HOOKS	opt_vfs.h
 # build it.
 IFDESC_TEST_HOOKS	opt_ifdesc.h
 
+# ZFSHANDLE_TEST_HOOKS makes a test kernel that is never published (TrustedZFS
+# handles, trustedzfs(3): park a handle verb between its dispatch checks and
+# the verb; a row of the test-kernel option ledger, sys/conf/test-options).
+# It is deliberately not in NOTES: LINT must not build it.
+ZFSHANDLE_TEST_HOOKS	opt_zfshandle.h
+
 # Enabling this option turns on support for Access Control Lists in UFS,
 # which can be used to support high security configurations.  Depends on
 # UFS_EXTATTR.
