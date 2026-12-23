@@ -160,7 +160,7 @@ unshielded.
 | `CP_SF_CORE` | `core` | `proc_check_core`: no dump |
 | `CP_SF_KTRACE` | `ktrace` | `proc_check_ktrace` |
 | `CP_SF_VISIBLE` | `visible` | accepted for wire compatibility; not enforced in the per-process model |
-| `CP_SF_NOPRIVS` | `noprivs` | `priv_check`: every privilege fails |
+| `CP_SF_NOPRIVS` | `noprivs` | `priv_check`: every privilege fails. Also a credential property (`CRED_FLAG_NOPRIVS`): children, executed images, sockets and opened files keep it, set-id is suppressed at exec, and no launch grant authority is given to an executed image (no roles, no bindings, no `auth_libdir(2)` directories). `CP_OP_PROTECT` with this flag waits for an `execve(2)` the target is inside to end, and fails with `EINTR` when a signal arrives first |
 | `CP_SF_NOFORK`, `CP_SF_NOEXEC`, `CP_SF_NOSOCK` | `nofork`, `noexec`, `nosock` | `proc_check_fork`, `vnode_check_exec`, `socket_check_create` |
 | `CP_SF_NOIPC` | `noipc` | SysV and POSIX shm, sem and msq hooks |
 | `CP_SF_NOFDRECV` | `nofdrecv` | `file_check_receive`: no ambient `SCM_RIGHTS`; attachments over a held channel and descriptors in a `MAC_CAPABILITY_CALL` reply are unaffected |

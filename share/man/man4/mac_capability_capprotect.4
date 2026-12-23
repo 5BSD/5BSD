@@ -3,7 +3,7 @@
 .\"
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\"
-.Dd December 15, 2026
+.Dd December 23, 2026
 .Dt MAC_CAPABILITY_CAPPROTECT 4
 .Os
 .Sh NAME
@@ -40,7 +40,11 @@ and across closing the capability fd that applied it, and is removed only
 when the protected process exits.
 Forked children of a shielded process do not inherit its shield; they must
 install their own protection, or their launcher must protect them.
-The one exception is the ptrace shield.
+There are two exceptions.
+.Dv CP_SF_NOPRIVS
+is also recorded in the process credential and is inherited with it; see
+below.
+The other is the ptrace shield.
 A child of a process whose shield includes
 .Dv CP_SF_PTRACE
 shares
@@ -78,7 +82,7 @@ or
 on such a child adds its own flags and makes the caller its protector; at
 exec the inherited ptrace shield drops and the child keeps exactly the flags
 it was given.
-Only ptrace is inherited.
+Only ptrace is inherited this way.
 A process that already shared the memory when the process shielded itself
 (an earlier
 .Dv RFMEM
@@ -236,6 +240,67 @@ every
 .Xr priv 9
 check fails with
 .Er EPERM .
+The flag is also set in the process credential
+.Pq Dv CRED_FLAG_NOPRIVS
+and is never cleared, so it applies to the process and to every process it
+later forks, to every image it executes, and to every credential it creates:
+a socket or file opened afterwards is without privilege whoever uses it, and
+so is a privilege check made for it in a kernel thread.
+Descriptors and credentials it held before keep working where they need no
+privilege check in its threads.
+A
+.Xr netlink 4
+request sent by such a process is refused privilege even on a socket created
+before the flag was set: the restriction is captured when the request is sent.
+A socket created by a process without the flag and passed to one that has
+none either keeps its creator's authority.
+Asynchronous I/O
+.Pq Xr aio 4
+on netlink sockets is refused
+.Pq Er EOPNOTSUPP ,
+since its requests run in a kernel process where the sender is not known.
+A netlink socket created before the flag was set, and subscribed to a group
+whose broadcasts need privilege (the kernel RPC upcall groups), keeps
+receiving them; one created afterwards does not.
+.Xr execve 2
+does not honor set-user-ID and set-group-ID bits for a process without
+privilege, as in capability mode, and a launch grant's set-ID is not applied
+either.
+Such a process gets no software authority at
+.Xr execve 2 :
+the image does not take a launch grant's roles, bindings or library
+directories
+.Pq Xr auth_libdir 2 .
+A program that starts in capability mode with its libraries reached through
+its grant therefore cannot load them if its launcher sets the flag before
+it executes.
+While a system gate is claimed, a process without privilege owns no claim and
+holds no authorization in the gate's hook
+.Pq Xr mac_capability_system 4 ,
+although it may share the claim owner's image id.
+.Xr procstat 1
+.Fl s
+shows the flag as
+.Sq N .
+For
+.Dv CP_OP_PROTECT
+of another process, the target's other threads take the flagged credential at
+their next system call; the shield refuses their checks meanwhile.
+If the target is executing a new image, the call first waits for that
+.Xr execve 2
+to end, as the new image's credential is already being prepared.
+A signal ends the wait with
+.Er EINTR
+and the target unchanged; the call is not restarted.
+A process that decides the target's
+.Xr execve 2
+itself, as a supervisor of
+.Xr dq 4
+can, must answer it before it makes this call.
+A target thread that is already in
+.Xr fork 2
+when the call is made can create a child without the flag and without a
+shield; protect a process before it runs, or before it creates threads.
 .It Dv CP_SF_NOFORK Pq 0x0400
 Block
 .Xr fork 2 ,
@@ -417,9 +482,15 @@ Self-restrictions are enforced on the shielded process itself by
 .Pq Dv CP_SF_NOFDRECV , Er EACCES ,
 and the SysV shm/sem/msq and POSIX shm/sem hooks
 .Pq Dv CP_SF_NOIPC , Er EACCES .
+.Fn mpo_priv_check
+also refuses any credential that carries
+.Dv CRED_FLAG_NOPRIVS ,
+whichever thread presents it.
 .Pp
 When no process on the system is shielded, every hook returns immediately
-without taking a lock.
+without taking a lock;
+.Fn mpo_priv_check
+first tests the credential flag, a single load.
 .Sh SYSCTL VARIABLES
 .Bl -tag -width indent
 .It Va kern.mac_capability_capprotect.max_auth
@@ -514,6 +585,15 @@ or
 .Dv CP_OP_PROTECT
 is traced by a debugger
 .Pq Xr ptrace 2 .
+.It Bq Er EINTR
+A signal arrived while
+.Dv CP_OP_PROTECT
+with
+.Dv CP_SF_NOPRIVS
+waited for the target's
+.Xr execve 2
+to end.
+The target is unchanged.
 .It Bq Er ESRCH
 The target of
 .Dv CP_OP_PROTECT
@@ -539,6 +619,8 @@ The capability fd lacks the required rights for the operation.
 .El
 .Sh SEE ALSO
 .Xr dtrace 1 ,
+.Xr auth_libdir 2 ,
+.Xr execve 2 ,
 .Xr pdfork 2 ,
 .Xr ptrace 2 ,
 .Xr mac 4 ,

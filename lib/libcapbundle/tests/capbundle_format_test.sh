@@ -138,7 +138,8 @@ protect_policy_body()
 	unit="$dir/Units/worker.unit/Unit.ucl"
 
 	# Individual flags: ptrace(0x1)|noprivs(0x200)|nofork(0x400) = 0x601.
-	printf '%s\n' 'activation { boot = true; }
+	# noprivs needs a unit that does not depend on its launch grant.
+	printf '%s\n' 'activation { boot = true; } ambient = true;
 protect = ["ptrace", "noprivs", "nofork"];' > "$unit"
 	atf_check -s exit:0 -o match:'protect: 0x601' \
 	    "$(atf_get_srcdir)/switchboardctl" verify "$dir"

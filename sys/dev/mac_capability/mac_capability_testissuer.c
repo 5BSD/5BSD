@@ -145,6 +145,31 @@ SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_issuers_wait_live,
     "live (no timeout; EINTR ends it, SA_RESTART resumes it)");
 
 /*
+ * Write one SYS_GATE_* bit: the write returns the errno that gate's hook
+ * (sys_check_gate()) gives the writer's credential, and nothing else
+ * happens.  CTLFLAG_ANYBODY, so a writer without privilege (capprotect
+ * CP_SF_NOPRIVS) reaches the gate decision instead of failing the sysctl
+ * write check (global-privileges GP2 pin GP2-8).
+ */
+static int
+mac_capability_test_issuer_gate_check_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	u_int gate;
+	int error;
+
+	gate = 0;
+	error = sysctl_handle_int(oidp, &gate, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	return (mac_capability_test_issuer_gate_check(req->td->td_ucred, gate));
+}
+SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_gate_check,
+    CTLTYPE_UINT | CTLFLAG_WR | CTLFLAG_ANYBODY | CTLFLAG_MPSAFE, NULL, 0,
+    mac_capability_test_issuer_gate_check_sysctl, "IU",
+    "Test kernel only: write a system gate bit to get its hook's decision "
+    "for the writer's credential");
+
+/*
  * A barrier for a single read of test_issuers_live.  First the reaper frees
  * the messages already handed to it, whose descriptors may hold the last
  * reference to a test issuer or to one of its authorities.  Then every task

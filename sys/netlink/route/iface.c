@@ -1290,7 +1290,7 @@ rtnl_handle_newlink(struct nlmsghdr *hdr, struct nlpcb *nlp, struct nl_pstate *n
 
 	/* XXX: temporary patch until the D39180 review lands */
 	cred = td->td_ucred;
-	td->td_ucred = nlp_get_cred(nlp);
+	td->td_ucred = npt_get_cred(npt);
 	if (hdr->nlmsg_flags & NLM_F_CREATE)
 		error = create_link(hdr, &attrs, &bm, nlp, npt);
 	else
@@ -1806,7 +1806,7 @@ handle_newaddr_inet(struct nlmsghdr *hdr, struct nl_parsed_ifa *attrs,
 	if (dst != NULL)
 		req.ifra_dstaddr = *dst;
 
-	return (in_control_ioctl(SIOCAIFADDR, &req, ifp, nlp_get_cred(nlp)));
+	return (in_control_ioctl(SIOCAIFADDR, &req, ifp, npt_get_cred(npt)));
 }
 
 static int
@@ -1825,7 +1825,7 @@ handle_deladdr_inet(struct nlmsghdr *hdr, struct nl_parsed_ifa *attrs,
 
 	struct ifreq req = { .ifr_addr = *addr };
 
-	return (in_control_ioctl(SIOCDIFADDR, &req, ifp, nlp_get_cred(nlp)));
+	return (in_control_ioctl(SIOCDIFADDR, &req, ifp, npt_get_cred(npt)));
 }
 #endif
 
@@ -1890,7 +1890,7 @@ handle_newaddr_inet6(struct nlmsghdr *hdr, struct nl_parsed_ifa *attrs,
 	if (dst != NULL)
 		req.ifra_dstaddr = *dst;
 
-	return (in6_control_ioctl(SIOCAIFADDR_IN6, &req, ifp, nlp_get_cred(nlp)));
+	return (in6_control_ioctl(SIOCAIFADDR_IN6, &req, ifp, npt_get_cred(npt)));
 }
 
 static int
@@ -1909,7 +1909,7 @@ handle_deladdr_inet6(struct nlmsghdr *hdr, struct nl_parsed_ifa *attrs,
 
 	struct in6_ifreq req = { .ifr_addr = *addr };
 
-	return (in6_control_ioctl(SIOCDIFADDR_IN6, &req, ifp, nlp_get_cred(nlp)));
+	return (in6_control_ioctl(SIOCDIFADDR_IN6, &req, ifp, npt_get_cred(npt)));
 }
 #endif
 

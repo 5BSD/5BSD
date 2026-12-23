@@ -333,6 +333,8 @@ void	mac_capability_test_issuer_fork_park(struct proc *parent);
 /* The release park: one pause in instance_rele(), two marks in the free. */
 void	mac_capability_test_issuer_rele_park(const void *obj);
 void	mac_capability_test_issuer_rele_mark(const void *obj, bool freed);
+/* sys_check_gate() for one hook-path gate (mac_capability_system.c). */
+int	mac_capability_test_issuer_gate_check(struct ucred *, uint32_t);
 #endif
 
 #endif /* _KERNEL */

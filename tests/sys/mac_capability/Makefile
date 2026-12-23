@@ -114,6 +114,14 @@ CFLAGS.capprotect_usdt_helper+=	-DWITH_DTRACE
 LIBADD.capprotect_usdt_helper+=	elf
 LIBADD.capprotect_usdt_helper+=	pthread
 .endif
+# CP_SF_NOPRIVS as a credential property (global-privileges GP2): binds
+# reserved ports and claims the reboot gate, global.
+ATF_TESTS_C+=	capprotect_noprivs_test
+TEST_METADATA.capprotect_noprivs_test+=	is_exclusive="true"
+LIBADD.capprotect_noprivs_test+=	pthread
+# GP2-10: set-user-ID root; prints the IDs it runs with.
+PROGS+=		capprotect_noprivs_ids
+BINMODE.capprotect_noprivs_ids=	4555
 # The ptrace shield and a shielded process's children, and shielding a
 # traced process (shield-hardening design).  The fixture shares or copies
 # its memory with children; capprotect_protector_helper is the agent.

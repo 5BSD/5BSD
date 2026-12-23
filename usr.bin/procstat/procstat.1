@@ -23,7 +23,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 17, 2026
+.Dd December 22, 2026
 .Dt PROCSTAT 1
 .Os
 .Sh NAME
@@ -713,16 +713,23 @@ saved group ID
 .It UMASK
 file creation mode mask
 .It FLAGS
-credential flags
+credential flags, two symbols
 .It GROUPS
 group set
 .El
 .Pp
-The following credential flags may be displayed:
+The credential flags are:
 .Pp
 .Bl -tag -width X -compact
 .It C
-capability mode
+if in capability mode; - otherwise.
+.It N
+if without privilege
+.Po
+.Xr mac_capability_capprotect 4
+.Dv CP_SF_NOPRIVS
+.Pc ;
+- otherwise.
 .El
 .Ss Thread Information
 Display per-thread information, including process ID, per-thread ID, name,
