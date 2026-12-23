@@ -265,14 +265,22 @@ vnet_alloc(void)
 	 */
 	vnet->vnet_data_base = (uintptr_t)vnet->vnet_data_mem - VNET_START;
 
-	/* Initialize / attach vnet module instances. */
+	/*
+	 * Initialize / attach vnet module instances.  The vnet goes on the
+	 * list before vnet_sysinit_sxlock is dropped, so a constructor
+	 * registered after vnet_sysinit() ran finds the vnet on the list and
+	 * vnet_register_sysinit() runs it there.  Listing the vnet after the
+	 * lock was dropped left it without that constructor but with its
+	 * destructor.
+	 */
 	CURVNET_SET_QUIET(vnet);
+	VNET_SYSINIT_RLOCK();
 	vnet_sysinit();
-	CURVNET_RESTORE();
-
 	VNET_LIST_WLOCK();
 	LIST_INSERT_HEAD(&vnet_head, vnet, vnet_le);
 	VNET_LIST_WUNLOCK();
+	VNET_SYSINIT_RUNLOCK();
+	CURVNET_RESTORE();
 
 	SDT_PROBE2(vnet, functions, vnet_alloc, return, __LINE__, vnet);
 	return (vnet);
@@ -298,7 +306,9 @@ vnet_destroy(struct vnet *vnet)
 
 	CURVNET_SET_QUIET(vnet);
 	sx_xlock(&ifnet_detach_sxlock);
+	VNET_SYSINIT_RLOCK();
 	vnet_sysuninit();
+	VNET_SYSINIT_RUNLOCK();
 	sx_xunlock(&ifnet_detach_sxlock);
 	CURVNET_RESTORE();
 
@@ -597,8 +607,15 @@ vnet_deregister_sysuninit(void *arg)
 
 	/*
 	 * Invoke the destructor on all the existing vnets when it is
-	 * deregistered.
+	 * deregistered.  Destructors detach interfaces under
+	 * ifnet_detach_sxlock.  Take it first, as vnet_destroy() does, so
+	 * both paths take ifnet_detach_sxlock -> vnet_sysinit_sxlock ->
+	 * vnet_sxlock: under vnet_sysinit_sxlock it deadlocks against a
+	 * vnet_destroy() that holds it and waits for vnet_sysinit_sxlock.
+	 * The lock is recursive; the destructor's own acquisition (for
+	 * example in if_clone_detach()) recurses on it.
 	 */
+	sx_xlock(&ifnet_detach_sxlock);
 	VNET_SYSINIT_WLOCK();
 	VNET_LIST_RLOCK();
 	VNET_FOREACH(vnet) {
@@ -609,8 +626,9 @@ vnet_deregister_sysuninit(void *arg)
 
 	/* Remove the destructor from the global list of vnet destructors. */
 	TAILQ_REMOVE(&vnet_destructors, vs, link);
-	VNET_SYSINIT_WUNLOCK();
 	VNET_LIST_RUNLOCK();
+	VNET_SYSINIT_WUNLOCK();
+	sx_xunlock(&ifnet_detach_sxlock);
 }
 
 /*
@@ -623,12 +641,11 @@ vnet_sysinit(void)
 {
 	struct vnet_sysinit *vs;
 
-	VNET_SYSINIT_RLOCK();
+	sx_assert(&vnet_sysinit_sxlock, SA_LOCKED);
 	TAILQ_FOREACH(vs, &vnet_constructors, link) {
 		curvnet->vnet_state = vs->subsystem;
 		vs->func(vs->arg);
 	}
-	VNET_SYSINIT_RUNLOCK();
 }
 
 /*
@@ -641,13 +658,12 @@ vnet_sysuninit(void)
 {
 	struct vnet_sysinit *vs;
 
-	VNET_SYSINIT_RLOCK();
+	sx_assert(&vnet_sysinit_sxlock, SA_LOCKED);
 	TAILQ_FOREACH_REVERSE(vs, &vnet_destructors, vnet_sysuninit_head,
 	    link) {
 		curvnet->vnet_state = vs->subsystem;
 		vs->func(vs->arg);
 	}
-	VNET_SYSINIT_RUNLOCK();
 }
 
 /*

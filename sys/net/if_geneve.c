@@ -3950,6 +3950,12 @@ geneve_module_deinit(void)
 	struct if_clone *clone;
 	VNET_ITERATOR_DECL(vnet_iter);
 
+	/*
+	 * ifnet_detach_sxlock before the vnet list lock, the order of
+	 * vnet_destroy() and vnet_deregister_sysuninit(); the cloner
+	 * detach below takes it again (it is recursive).
+	 */
+	sx_xlock(&ifnet_detach_sxlock);
 	VNET_LIST_RLOCK();
 	VNET_FOREACH(vnet_iter) {
 		clone = VNET_VNET(vnet_iter, geneve_cloner);
@@ -3959,6 +3965,7 @@ geneve_module_deinit(void)
 		}
 	}
 	VNET_LIST_RUNLOCK();
+	sx_xunlock(&ifnet_detach_sxlock);
 	NET_EPOCH_WAIT();
 	MPASS(LIST_EMPTY(&geneve_socket_list));
 	mtx_destroy(&geneve_list_mtx);
