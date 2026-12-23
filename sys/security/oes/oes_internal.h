@@ -731,7 +731,7 @@ int	oes_client_cache_add(struct oes_client *ec,
 int	oes_client_cache_remove(struct oes_client *ec,
 	    const oes_cache_key_t *key);
 void	oes_client_cache_clear(struct oes_client *ec);
-void	oes_cache_invalidate_token(const oes_file_token_t *token);
+bool	oes_cache_invalidate_token(const oes_file_token_t *token);
 void	oes_cache_invalidate_all(void);
 bool	oes_client_cache_lookup(struct oes_client *ec,
 	    const struct oes_pending *ep, oes_auth_result_t *result);

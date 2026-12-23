@@ -147,7 +147,9 @@ client's queue is full, means: `OES_DEADLINE_MISS_FAIL_OPEN` (allow) or
 `OES_DEADLINE_MISS_FAIL_CLOSED` (deny). The decision cache lets a client
 pre-answer repeats of an event whose security-relevant parameters are in
 the cache key; the kernel invalidates entries on content and metadata
-changes and clears every cache on namespace changes.
+changes. It clears every cache on namespace changes, and on a change to a file
+it cannot identify: one whose event finds no memory, or whose attributes
+cannot be read.
 
 ## The device and its ioctls
 

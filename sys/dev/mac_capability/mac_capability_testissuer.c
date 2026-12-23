@@ -383,6 +383,33 @@ SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_issuer_oes_trylock_fail,
     "process lock were contended (0: off)");
 
 /*
+ * OES test fail point: while set to a pid, no event record can be allocated
+ * for that process as the subject (oes_pending_alloc() fails as it does when
+ * its M_NOWAIT allocation finds no memory).  0 turns it off.
+ */
+volatile u_int mac_capability_test_issuer_oes_alloc_fail;
+
+static int
+mac_capability_test_issuer_oes_alloc_fail_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	value = atomic_load_int(&mac_capability_test_issuer_oes_alloc_fail);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (value < 0)
+		return (EINVAL);
+	atomic_store_int(&mac_capability_test_issuer_oes_alloc_fail, value);
+	return (0);
+}
+SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_issuer_oes_alloc_fail,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    mac_capability_test_issuer_oes_alloc_fail_sysctl, "I",
+    "Test kernel only: a pid for which no OES event record can be "
+    "allocated (0: off)");
+
+/*
  * Hold point for OES deferred delivery (oes_mac.c oes_defer_task_fn()).
  * Writes:
  *  1  arm a hold: the deferred task's next round parks before it takes an

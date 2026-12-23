@@ -41,6 +41,18 @@ oes_test_trylock_fail(struct proc *p)
 	pid = atomic_load_int(&mac_capability_test_issuer_oes_trylock_fail);
 	return (pid != 0 && (pid_t)pid == p->p_pid);
 }
+
+extern volatile u_int mac_capability_test_issuer_oes_alloc_fail;
+
+/* Is p the subject a test asked to allocate no record for? */
+static bool
+oes_test_alloc_fail(struct proc *p)
+{
+	u_int pid;
+
+	pid = atomic_load_int(&mac_capability_test_issuer_oes_alloc_fail);
+	return (pid != 0 && (pid_t)pid == p->p_pid);
+}
 #endif
 
 MALLOC_DECLARE(M_OES);
@@ -463,6 +475,12 @@ oes_pending_alloc(oes_event_type_t event, struct proc *p)
 	 */
 	alloc_size = offsetof(struct oes_pending, ep_msg) + OES_MSG_MAX_SIZE;
 	ep = malloc(alloc_size, M_OES, M_NOWAIT | M_ZERO);
+#ifdef MAC_CAPABILITY_TEST_PERMISSIVE
+	if (ep != NULL && oes_test_alloc_fail(p)) {
+		free(ep, M_OES);
+		ep = NULL;
+	}
+#endif
 	if (ep == NULL) {
 		/*
 		 * An excluded subject allocates only to invalidate cached

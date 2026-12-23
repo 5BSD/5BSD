@@ -317,6 +317,7 @@ extern volatile u_int mac_capability_test_issuer_fail_count;
 extern volatile u_int mac_capability_test_issuer_fail_skip;
 int	mac_capability_test_issuer_fail_take(void);
 extern volatile u_int mac_capability_test_issuer_oes_trylock_fail;
+extern volatile u_int mac_capability_test_issuer_oes_alloc_fail;
 /* The OES defer, gate and read hold points; also in oes_internal.h. */
 void	mac_capability_test_issuer_oes_defer_park(void);
 void	mac_capability_test_issuer_oes_gate_park(void);
