@@ -17,8 +17,8 @@
  *
  * With lending, L runs ahead of M at H's priority, releases the mutex, and H
  * gets it.  Without lending (PTHREAD_PRIO_NONE) L is starved by M and H
- * waits as long as M runs: the control.  The wait for H is a read of a pipe
- * with no deadline for the passing case; the control waits
+ * waits as long as M runs: the control.  The wait for H has a bounded
+ * deadline, so lost lending fails promptly; the control waits
  * CONTROL_WAIT_MS for an event that must NOT happen, and says how long it
  * waited.
  */
@@ -57,6 +57,7 @@ static int lcls, mcls, protocol;
  */
 #define	L_WORK_ITERATIONS	30000000ULL
 #define	CONTROL_WAIT_MS		2000
+#define	INHERIT_WAIT_MS		(CONTROL_WAIT_MS * 30)
 #define	LENT_SAMPLE_MS		5
 #define	LENT_SAMPLE_MAX		12000
 
@@ -131,8 +132,8 @@ h_body(int arg)
 
 /*
  * One round.  Returns 1 if H got the mutex, 0 if it did not within
- * wait_ms after being blocked (the control).  With wait_ms == 0 the wait is
- * for the event itself.
+ * wait_ms after being blocked (the control).  The passing inheritance round
+ * also has a deadline instead of waiting for the outer ATF timeout.
  */
 static int
 inversion_round(int l, int m, int proto, unsigned wait_ms, uint64_t *waited)
@@ -182,19 +183,15 @@ inversion_round(int l, int m, int proto, unsigned wait_ms, uint64_t *waited)
 	 */
 	ATF_REQUIRE_EQ(1, write(go_pipe[1], "g", 1));
 	t0 = now_ns();
-	if (wait_ms == 0) {
-		ATF_REQUIRE_EQ(1, read(done_pipe[0], &c, 1));
-		r = 1;
-	} else {
-		FD_ZERO(&rs);
-		FD_SET(done_pipe[0], &rs);
-		tv.tv_sec = wait_ms / 1000;
-		tv.tv_usec = (wait_ms % 1000) * 1000;
-		do {
-			r = select(done_pipe[0] + 1, &rs, NULL, NULL, &tv);
-		} while (r < 0 && errno == EINTR);
-		r = r > 0;
-	}
+	FD_ZERO(&rs);
+	FD_SET(done_pipe[0], &rs);
+	tv.tv_sec = wait_ms / 1000;
+	tv.tv_usec = (wait_ms % 1000) * 1000;
+	do {
+		r = select(done_pipe[0] + 1, &rs, NULL, NULL, &tv);
+	} while (r < 0 && errno == EINTR);
+	ATF_REQUIRE_MSG(r >= 0, "select(done pipe): %s", strerror(errno));
+	r = r > 0;
 	*waited = now_ns() - t0;
 	reap_all();
 	close(ready_pipe[0]);
@@ -255,12 +252,12 @@ ATF_TC_BODY(priority_inheritance_umtx, tc)
 		    "not set up, so the case cannot fail", cfg[i].name);
 
 		r = inversion_round(cfg[i].l, cfg[i].m, PTHREAD_PRIO_INHERIT,
-		    0, &waited);
+		    INHERIT_WAIT_MS, &waited);
 		printf("priority_inheritance_umtx: [%s] inheritance: waiter "
 		    "got the mutex after %ju ms\n", cfg[i].name,
 		    (uintmax_t)(waited / MS));
-		ATF_CHECK_MSG(r == 1, "[%s] the waiter did not get the mutex",
-		    cfg[i].name);
+		ATF_CHECK_MSG(r == 1, "[%s] the waiter did not get the mutex "
+		    "within %d ms", cfg[i].name, INHERIT_WAIT_MS);
 	}
 }
 
