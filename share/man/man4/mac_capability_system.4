@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 15, 2026
+.Dd December 23, 2026
 .Dt MAC_CAPABILITY_SYSTEM 4
 .Os
 .Sh NAME
@@ -403,6 +403,44 @@ Enforcing refuses firmware modules that drivers request after boot, so such
 firmware must then be preloaded from
 .Xr loader.conf 5 .
 .El
+.Sh AUDIT
+Each perform operation leaves an
+.Xr audit 4
+record of its own beside the
+.Dv AUE_IOCTL
+record of the
+.Dv MAC_CAPABILITY_CALL
+that carried it.
+The record has the event of the system call the operation stands in for:
+.Bl -column "SYS_OP_KLDUNLOAD" "AUE_SETTIMEOFDAY" -offset indent
+.It Dv SYS_OP_SETTIME Ta Dv AUE_SETTIMEOFDAY
+.It Dv SYS_OP_ADJTIME Ta Dv AUE_ADJTIME
+.It Dv SYS_OP_SYSCTL Ta Dv AUE_SYSCTL Pq writes only
+.It Dv SYS_OP_KLDLOAD Ta Dv AUE_MODLOAD
+.It Dv SYS_OP_KLDUNLOAD Ta Dv AUE_MODUNLOAD
+.It Dv SYS_OP_JAIL_SET Ta Dv AUE_JAIL_SET
+.El
+.Pp
+Its subject is the caller and its return token the operation's outcome,
+a refusal by the gate included.
+A text token reads
+.Dq Li system gate Ar gate Li owner Ar imageid ,
+followed by the operation's object:
+.Dq Li time Ar sec.nsec ,
+.Dq Li delta Ar sec usec ,
+.Dq Li oid Ar mib Li newlen Ar bytes
+with the OID by number,
+.Dq Li file Ar name Li fileid Ar id ,
+.Dq Li fileid Ar id Li flags Ar flags ,
+or
+.Dq Li flags Ar flags Li name Ar name Li jid Ar jid .
+.Ar imageid
+is the image id of the claim that admitted the caller, or 0 when the gate
+refused it.
+Sysctl reads,
+.Dv SYS_OP_JAIL_GET ,
+and requests the service refuses before it consults the gate have only the
+ioctl record.
 .Sh DTRACE PROBES
 The following DTrace probes are provided under the
 .Nm mac_capability_system
@@ -526,6 +564,7 @@ kernel primitive
 .Xr settimeofday 2 ,
 .Xr audit_token 3 ,
 .Xr sysctl 3 ,
+.Xr audit 4 ,
 .Xr mac_capability 4 ,
 .Xr BSDExtension 8 ,
 .Xr BSDNamespace 8 ,

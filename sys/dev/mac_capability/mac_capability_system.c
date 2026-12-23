@@ -33,6 +33,7 @@
 
 #include <sys/param.h>
 #include <bsm/audit.h>
+#include <bsm/audit_kevents.h>
 #include <sys/systm.h>
 #include <sys/cap_authority.h>
 #include <sys/kernel.h>
@@ -44,6 +45,7 @@
 #include <sys/priv.h>
 #include <sys/queue.h>
 #include <sys/sdt.h>
+#include <sys/stdarg.h>
 #include <sys/sysctl.h>
 #include <sys/syscallsubr.h>	/* kern_settime_gated, kern_jail_set_gated */
 #include <sys/time.h>		/* struct timeval, CLOCK_REALTIME */
@@ -53,6 +55,8 @@
 #include <sys/vnode.h>
 
 #include <net/vnet.h>
+
+#include <security/audit/audit.h>
 
 #include <security/mac/mac_policy.h>
 
@@ -499,15 +503,21 @@ sys_check_gate(struct ucred *cred, uint32_t gate, const char *name)
  * with EPERM — fail-closed, root included — exactly as
  * mac_capability_system_proto.h promises ("even root is denied unless holding
  * an authorized token").
+ *
+ * When ownerp is not NULL it gets the image id of the claim that admitted the
+ * caller, or 0 when none did; the perform ops' audit records name it.
  */
 static int
-sys_holds_gate(struct ucred *cred, uint32_t gate, const char *name)
+sys_holds_gate(struct ucred *cred, uint32_t gate, const char *name,
+    uint64_t *ownerp)
 {
 	struct mac_capability_authorization context;
 	struct sys_claim *sc;
 	struct sys_auth *sa;
 	uint64_t caller_imageid;
 
+	if (ownerp != NULL)
+		*ownerp = 0;
 	caller_imageid = cred->cr_imageid;
 	if (caller_imageid == 0) {
 		SDT_PROBE3(mac_capability_system, , , deny, name,
@@ -522,6 +532,8 @@ sys_holds_gate(struct ucred *cred, uint32_t gate, const char *name)
 			continue;
 		/* Same image — the caller owns a covering claim. */
 		if (sys_owns_claim(caller_imageid, sc->sc_imageid)) {
+			if (ownerp != NULL)
+				*ownerp = sc->sc_imageid;
 			mtx_unlock(&sys_lock);
 			SDT_PROBE3(mac_capability_system, , , allow, name,
 			    sc->sc_imageid, caller_imageid);
@@ -534,6 +546,8 @@ sys_holds_gate(struct ucred *cred, uint32_t gate, const char *name)
 			    sa->sa_inst, &context, caller_imageid) &&
 			    sa->sa_owner == sc->sc_imageid &&
 			    (sa->sa_gates & gate)) {
+				if (ownerp != NULL)
+					*ownerp = sc->sc_imageid;
 				mtx_unlock(&sys_lock);
 				SDT_PROBE3(mac_capability_system, , , allow,
 				    name, sc->sc_imageid, caller_imageid);
@@ -545,6 +559,67 @@ sys_holds_gate(struct ucred *cred, uint32_t gate, const char *name)
 	SDT_PROBE3(mac_capability_system, , , deny, name, (uint64_t)0,
 	    caller_imageid);
 	return (EPERM);
+}
+
+/*
+ * Every perform op leaves an audit record of its own (GP5), beside the
+ * ioctl(2) record of the MAC_CAPABILITY_CALL that carried it.  The event is
+ * the one of the system call the op stands in for (settimeofday(2),
+ * adjtime(2), sysctl(3), kldload(2), kldunload(2), jail_set(2)); the subject
+ * is the caller; the text token reads "system gate <gate> owner <image id>",
+ * then the op's object.  The image id is the one of the claim that admitted
+ * the caller, 0 when the gate refused it.  An op records its outcome from the
+ * gate check on, refusal included.  A request the service cannot parse is
+ * refused before the gate check and has only the ioctl(2) record.
+ */
+static void __printflike(5, 6)
+sys_audit_op(au_event_t event, const char *gate, uint64_t owner, int error,
+    const char *fmt, ...)
+{
+	va_list ap;
+	char *text;
+	int len;
+
+	if (!AUDIT_SYSCALL_ENABLED())
+		return;
+	text = malloc(MAXPATHLEN, M_TEMP, M_WAITOK);
+	len = snprintf(text, MAXPATHLEN, "system gate %s owner %ju", gate,
+	    (uintmax_t)owner);
+	if (len < MAXPATHLEN - 1) {
+		text[len++] = ' ';
+		va_start(ap, fmt);
+		vsnprintf(text + len, MAXPATHLEN - len, fmt, ap);
+		va_end(ap);
+	}
+	AUDIT_KERNEL_OP(curthread, event, text, error);
+	free(text, M_TEMP);
+}
+
+/*
+ * A sysctl write's record names the OID by number ("oid 1.10 newlen 5").
+ * Reads leave no record of their own.  The MIB goes into the text, not the
+ * record's ctlname: audit_commit() would rename AUE_SYSCTL by the MIB's first
+ * component (audit_ctlname_to_sysctlevent()), which reads it as a kern.*
+ * name.
+ */
+static void
+sys_audit_sysctl(uint64_t owner, int error, const int *mib, u_int depth,
+    uint32_t newlen)
+{
+	/* "-2147483648." per component. */
+	char oid[SYS_OID_MAXDEPTH * 12];
+	size_t len;
+	u_int i;
+
+	if (!AUDIT_SYSCALL_ENABLED())
+		return;
+	len = 0;
+	oid[0] = '\0';
+	for (i = 0; i < depth && len < sizeof(oid); i++)
+		len += snprintf(oid + len, sizeof(oid) - len, "%s%d",
+		    i == 0 ? "" : ".", mib[i]);
+	sys_audit_op(AUE_SYSCTL, "sysctl", owner, error, "oid %s newlen %u",
+	    oid, newlen);
 }
 
 #ifdef MAC_CAPABILITY_TEST_PERMISSIVE
@@ -752,6 +827,8 @@ sys_jail_uio_call(const void *req, size_t reqlen, void *reply,
 	struct ucred *saved;
 	const uint8_t *p, *pend;
 	uint64_t caller_imageid __sdt_used;
+	uint64_t owner;
+	const char *jname;
 	uint32_t i, nparams, buflen, jail_flags;
 	size_t resid;
 	int desc_iov, error;
@@ -782,6 +859,7 @@ sys_jail_uio_call(const void *req, size_t reqlen, void *reply,
 	p = (const uint8_t *)req + sizeof(struct sys_jail_request);
 	pend = p + buflen;
 	desc_iov = -1;
+	jname = NULL;
 	for (i = 0; i < nparams; i++) {
 		const struct sys_jail_param *pp;
 		uint32_t nlen, vlen;
@@ -815,11 +893,19 @@ sys_jail_uio_call(const void *req, size_t reqlen, void *reply,
 				return (EINVAL);
 			desc_iov = 2 * i + 1;
 		}
+		if (nlen == sizeof("name") && strcmp(name, "name") == 0 &&
+		    vlen > 0 && value[vlen - 1] == '\0')
+			jname = value;
 	}
 
 	caller_imageid = curthread->td_ucred->cr_imageid;
-	error = sys_holds_gate(curthread->td_ucred, SYS_GATE_JAIL, "jail");
+	error = sys_holds_gate(curthread->td_ucred, SYS_GATE_JAIL, "jail",
+	    &owner);
 	if (error != 0) {
+		if (is_set)
+			sys_audit_op(AUE_JAIL_SET, "jail", owner, error,
+			    "flags %#x name %s jid -1", jail_flags,
+			    jname != NULL ? jname : "-");
 		SDT_PROBE6(mac_capability_system, , , state,
 		    (uintptr_t)"jail-deny", caller_imageid, caller_imageid,
 		    SYS_GATE_JAIL, curthread->td_proc->p_pid, error);
@@ -841,6 +927,10 @@ sys_jail_uio_call(const void *req, size_t reqlen, void *reply,
 		saved = sys_capmode_suspend();	/* for the jail-root path namei */
 		error = kern_jail_set_gated(curthread, &auio, jail_flags);
 		sys_capmode_restore(saved);
+		sys_audit_op(AUE_JAIL_SET, "jail", owner, error,
+		    "flags %#x name %s jid %d", jail_flags,
+		    jname != NULL ? jname : "-",
+		    error == 0 ? (int)curthread->td_retval[0] : -1);
 	} else {
 		/* jail_get matches by name/jid; no path namei, no priv check. */
 		error = kern_jail_get(curthread, &auio, jail_flags);
@@ -1502,6 +1592,7 @@ sys_call(struct mac_capability_instance *s,
 	case SYS_OP_SETTIME: {
 		const struct sys_settime_request *str;
 		struct timeval tv;
+		uint64_t owner;
 		int error;
 
 		/*
@@ -1519,8 +1610,11 @@ sys_call(struct mac_capability_instance *s,
 		if (str->nsec < 0 || str->nsec >= 1000000000 || str->sec < 0)
 			return (EINVAL);
 		error = sys_holds_gate(curthread->td_ucred, SYS_GATE_SETTIME,
-		    "settime");
+		    "settime", &owner);
 		if (error != 0) {
+			sys_audit_op(AUE_SETTIMEOFDAY, "settime", owner, error,
+			    "time %jd.%09jd", (intmax_t)str->sec,
+			    (intmax_t)str->nsec);
 			SDT_PROBE6(mac_capability_system, , , state,
 			    (uintptr_t)"settime-deny", caller_imageid,
 			    caller_imageid, SYS_GATE_SETTIME,
@@ -1530,6 +1624,8 @@ sys_call(struct mac_capability_instance *s,
 		tv.tv_sec = (time_t)str->sec;
 		tv.tv_usec = (suseconds_t)(str->nsec / 1000);
 		error = kern_settime_gated(curthread, &tv);
+		sys_audit_op(AUE_SETTIMEOFDAY, "settime", owner, error,
+		    "time %jd.%09jd", (intmax_t)str->sec, (intmax_t)str->nsec);
 		SDT_PROBE6(mac_capability_system, , , state,
 		    (uintptr_t)"settime", caller_imageid, caller_imageid,
 		    SYS_GATE_SETTIME, curthread->td_proc->p_pid, error);
@@ -1540,6 +1636,7 @@ sys_call(struct mac_capability_instance *s,
 		const struct sys_adjtime_request *atr;
 		struct sys_adjtime_reply arep;
 		struct timeval delta, old;
+		uint64_t owner;
 		int error;
 
 		/* Clock slew; same SYS_GATE_SETTIME authority as SYS_OP_SETTIME. */
@@ -1552,8 +1649,11 @@ sys_call(struct mac_capability_instance *s,
 		if (atr->delta_usec < -999999 || atr->delta_usec > 999999)
 			return (EINVAL);
 		error = sys_holds_gate(curthread->td_ucred, SYS_GATE_SETTIME,
-		    "settime");
+		    "settime", &owner);
 		if (error != 0) {
+			sys_audit_op(AUE_ADJTIME, "settime", owner, error,
+			    "delta %jd %jd", (intmax_t)atr->delta_sec,
+			    (intmax_t)atr->delta_usec);
 			SDT_PROBE6(mac_capability_system, , , state,
 			    (uintptr_t)"adjtime-deny", caller_imageid,
 			    caller_imageid, SYS_GATE_SETTIME,
@@ -1564,6 +1664,9 @@ sys_call(struct mac_capability_instance *s,
 		delta.tv_usec = (suseconds_t)atr->delta_usec;
 		memset(&old, 0, sizeof(old));
 		error = kern_adjtime_gated(curthread, &delta, &old);
+		sys_audit_op(AUE_ADJTIME, "settime", owner, error,
+		    "delta %jd %jd", (intmax_t)atr->delta_sec,
+		    (intmax_t)atr->delta_usec);
 		if (error != 0)
 			return (error);
 		memset(&arep, 0, sizeof(arep));
@@ -1582,6 +1685,7 @@ sys_call(struct mac_capability_instance *s,
 		void *newp, *oldp;
 		size_t oldlen, retval;
 		u_int depth, i;
+		uint64_t owner;
 		int mib[SYS_OID_MAXDEPTH];
 		int error;
 
@@ -1631,8 +1735,11 @@ sys_call(struct mac_capability_instance *s,
 		 * config, not the claim.  The gate replaces PRIV_SYSCTL_WRITE.
 		 */
 		error = sys_holds_gate(curthread->td_ucred, SYS_GATE_SYSCTL,
-		    "sysctl");
+		    "sysctl", &owner);
 		if (error != 0) {
+			if (newp != NULL)
+				sys_audit_sysctl(owner, error, mib, depth,
+				    sysr->newlen);
 			SDT_PROBE6(mac_capability_system, , , state,
 			    (uintptr_t)"sysctl-deny", caller_imageid, caller_imageid,
 			    SYS_GATE_SYSCTL, curthread->td_proc->p_pid, error);
@@ -1652,6 +1759,8 @@ sys_call(struct mac_capability_instance *s,
 		    (oldp != NULL) ? &oldlen : NULL, newp, (size_t)sysr->newlen,
 		    &retval, SCTL_GATED);
 		CURVNET_RESTORE();
+		if (newp != NULL)
+			sys_audit_sysctl(owner, error, mib, depth, sysr->newlen);
 		if (error != 0)
 			return (error);
 		*replylenp = (oldp != NULL) ? retval : 0;
@@ -1665,6 +1774,7 @@ sys_call(struct mac_capability_instance *s,
 		const struct sys_kldload_request *klr;
 		const char *name;
 		struct sys_kldload_reply krep;
+		uint64_t owner;
 		int fileid, error;
 
 		/*
@@ -1689,8 +1799,10 @@ sys_call(struct mac_capability_instance *s,
 		if (name[klr->namelen - 1] != '\0')	/* must be NUL-terminated */
 			return (EINVAL);
 		error = sys_holds_gate(curthread->td_ucred, SYS_GATE_KLDLOAD,
-		    "kldload");
+		    "kldload", &owner);
 		if (error != 0) {
+			sys_audit_op(AUE_MODLOAD, "kldload", owner, error,
+			    "file %s fileid -1", name);
 			SDT_PROBE6(mac_capability_system, , , state,
 			    (uintptr_t)"kldload-deny", caller_imageid, caller_imageid,
 			    SYS_GATE_KLDLOAD, curthread->td_proc->p_pid, error);
@@ -1727,6 +1839,8 @@ sys_call(struct mac_capability_instance *s,
 				crfree(tmpcred);
 			}
 		}
+		sys_audit_op(AUE_MODLOAD, "kldload", owner, error,
+		    "file %s fileid %d", name, error == 0 ? fileid : -1);
 		if (error != 0)
 			return (error);
 		memset(&krep, 0, sizeof(krep));
@@ -1741,6 +1855,7 @@ sys_call(struct mac_capability_instance *s,
 
 	case SYS_OP_KLDUNLOAD: {
 		const struct sys_kldunload_request *kur;
+		uint64_t owner;
 		int error;
 
 		/* Unload for a holder of SYS_GATE_KLDUNLOAD (gate replaces priv). */
@@ -1748,8 +1863,10 @@ sys_call(struct mac_capability_instance *s,
 			return (EINVAL);
 		kur = (const struct sys_kldunload_request *)req;
 		error = sys_holds_gate(curthread->td_ucred, SYS_GATE_KLDUNLOAD,
-		    "kldunload");
+		    "kldunload", &owner);
 		if (error != 0) {
+			sys_audit_op(AUE_MODUNLOAD, "kldunload", owner, error,
+			    "fileid %d flags %d", kur->fileid, kur->flags);
 			SDT_PROBE6(mac_capability_system, , , state,
 			    (uintptr_t)"kldunload-deny", caller_imageid,
 			    caller_imageid, SYS_GATE_KLDUNLOAD,
@@ -1757,6 +1874,8 @@ sys_call(struct mac_capability_instance *s,
 			return (error);
 		}
 		error = kern_kldunload_gated(curthread, kur->fileid, kur->flags);
+		sys_audit_op(AUE_MODUNLOAD, "kldunload", owner, error,
+		    "fileid %d flags %d", kur->fileid, kur->flags);
 		SDT_PROBE6(mac_capability_system, , , state,
 		    (uintptr_t)"kldunload", caller_imageid, caller_imageid,
 		    SYS_GATE_KLDUNLOAD, curthread->td_proc->p_pid, error);
@@ -1858,7 +1977,7 @@ sys_mac_priv_grant(struct ucred *cred, int priv)
 
 	if (priv != PRIV_FIRMWARE_LOAD)
 		return (EPERM);
-	return (sys_holds_gate(cred, SYS_GATE_KLDLOAD, "firmware-load"));
+	return (sys_holds_gate(cred, SYS_GATE_KLDLOAD, "firmware-load", NULL));
 }
 
 /*
