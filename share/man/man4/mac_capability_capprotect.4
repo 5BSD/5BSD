@@ -3,7 +3,7 @@
 .\"
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\"
-.Dd December 23, 2026
+.Dd December 24, 2026
 .Dt MAC_CAPABILITY_CAPPROTECT 4
 .Os
 .Sh NAME
@@ -248,6 +248,11 @@ a socket or file opened afterwards is without privilege whoever uses it, and
 so is a privilege check made for it in a kernel thread.
 Descriptors and credentials it held before keep working where they need no
 privilege check in its threads.
+A network descriptor
+.Pq Xr ifnet_open 2 , Xr vnet_open 2
+minted by a process that has privilege also keeps the network privileges its
+rights were minted under, for its own requests only; see
+.Sx Network descriptors .
 A
 .Xr netlink 4
 request sent by such a process is refused privilege even on a socket created
@@ -493,6 +498,56 @@ When no process on the system is shielded, every hook returns immediately
 without taking a lock;
 .Fn mpo_priv_check
 first tests the credential flag, a single load.
+.Ss Network descriptors
+An interface descriptor
+.Pq Xr ifnet_open 2 , Xr ifnet_create 2
+or network stack descriptor
+.Pq Xr vnet_open 2 , Xr vnet_create 2
+runs its requests with the credential of the process that minted it.
+A process under
+.Dv CP_SF_NOPRIVS
+can therefore still use such a descriptor when another process, one that is
+not itself under
+.Dv CP_SF_NOPRIVS ,
+minted it.
+A privilege check in the holder's thread passes only when all of these hold:
+.Bl -enum -offset indent
+.It
+The privilege is one that the descriptor's own rights were checked for when
+it was minted, and it is a network interface privilege.
+Any other privilege is refused, whatever the driver behind the interface
+asks for.
+.It
+The check is made on the descriptor's credential, during a request on that
+descriptor.
+.It
+The minting process was not under
+.Dv CP_SF_NOPRIVS .
+A descriptor that a restricted process, or a process descended from one,
+mints for itself gives it nothing.
+.El
+.Pp
+A descriptor minted with
+.Dv IFNR_DRIVER ,
+and any descriptor derived from it, gives no privilege in such a process:
+every privileged request through it is refused, those of
+.Dv IFNR_HW
+included.
+Neither does anything that is not a request on one of these descriptors, such
+as an
+.Xr ioctl 2
+that names the interface on a socket, or a socket opened by a privileged
+process.
+A request that checks a second credential must pass that check without this
+exception:
+.Dv IFNIOC_VMOVE
+and
+.Dv IFNIOC_VRECLAIM
+also check the credential of the jail's descriptor and so fail with
+.Er EPERM .
+The requests of a network stack descriptor make no privilege check of their
+own (its rights are checked when it is minted), so the exception gives them
+nothing.
 .Sh SYSCTL VARIABLES
 .Bl -tag -width indent
 .It Va kern.mac_capability_capprotect.max_auth
@@ -523,6 +578,11 @@ Fires when a shield denies an operation from a foreign process, or a
 self-restriction denies the shielded process.
 .It Li "allow(reason, target_pid, accessor_pid)"
 Fires when a protected operation is allowed (protector or valid token).
+With the reason
+.Dq priv-descop
+the arguments are the calling process and the privilege that a request on a
+network descriptor used under
+.Dv CP_SF_NOPRIVS .
 .It Li "state(operation, target, caller, flags, pid, error)"
 Fires on a state change:
 .Dq shield , protect , token-mint , authorize , capmode ,
@@ -623,8 +683,10 @@ The capability fd lacks the required rights for the operation.
 .Xr dtrace 1 ,
 .Xr auth_libdir 2 ,
 .Xr execve 2 ,
+.Xr ifnet_open 2 ,
 .Xr pdfork 2 ,
 .Xr ptrace 2 ,
+.Xr vnet_open 2 ,
 .Xr channel 4 ,
 .Xr mac 4 ,
 .Xr mac_capability 4 ,

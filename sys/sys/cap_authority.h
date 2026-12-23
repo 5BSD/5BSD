@@ -275,6 +275,12 @@ bool cap_authority_runs_pinned_image(struct proc *);
  * is shielded.
  */
 bool capprotect_noprivs(struct thread *);
+/*
+ * The bit of priv in a thread's td_descop_privs (the privileges a network
+ * descriptor operation may use on its marked credential while the caller
+ * is without privilege), or 0 if capprotect never exempts priv.
+ */
+uint64_t capprotect_descmint_bit(int priv);
 struct cap_authority *cap_authority_hold_locked(struct proc *);
 void cap_authority_drop(struct cap_authority *);
 void cap_authority_retain(struct cap_authority *);

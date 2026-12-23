@@ -89,6 +89,7 @@ struct ifnet_info {
 
 #define	IFNI_F_LOANED	0x00000001	/* moved here from its home stack */
 #define	IFNI_F_OWNING	0x00000002	/* its last close destroys the interface */
+#define	IFNI_F_MARKED	0x00000004	/* minted credential (test kernels only) */
 
 /* Descriptor requests; any other 'O' request is ENOTTY. */
 #define	IFNIOC_GROUP	'O'
@@ -107,6 +108,15 @@ struct ifdesc_test_descmint {
 	int32_t		itd_marked;
 	int32_t		itd_copy_marked;
 };
+
+/*
+ * The ifdtest interface (options IFDESC_TEST_HOOKS, test kernels only):
+ * the privilege its driver checks, in ifr_media of SIOCSIFMEDIA or ifd_cmd
+ * of SIOCSDRVSPEC.  With IFDTEST_F_CAPTURED (SIOCSIFMEDIA), the check is
+ * made on the credential the interface captured when it came up.
+ */
+#define	IFDTEST_PRIV(p)		(p)
+#define	IFDTEST_F_CAPTURED	0x40000000
 
 #ifndef _KERNEL
 __BEGIN_DECLS

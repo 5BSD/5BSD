@@ -26,12 +26,14 @@
 #include <sys/eventhandler.h>
 #include <sys/file.h>
 #include <sys/imgact.h>
+#include <sys/jail.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
 #include <sys/module.h>
 #include <sys/mutex.h>
 #include <machine/atomic.h>
+#include <sys/priv.h>
 #include <sys/proc.h>
 #include <sys/procdesc.h>
 #include <sys/queue.h>
@@ -301,6 +303,13 @@ SYSCTL_PROC(_debug_capprotect, OID_AUTO, exec_park,
     "Test kernel only: a pid parks that process's next exec, -1 waits for "
     "it to park, -2 for a CP_OP_PROTECT to wait for it, 0 releases it "
     "(read: 0 off, 1 armed, 2 parked, 3 waited for)");
+
+static int capprotect_test_descmint_bound_sysctl(SYSCTL_HANDLER_ARGS);
+SYSCTL_PROC(_debug_capprotect, OID_AUTO, descmint_bound_check,
+    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, 0,
+    capprotect_test_descmint_bound_sysctl, "I",
+    "Test kernel only: first descriptor-mint privilege the reader's jail "
+    "refuses, or 0");
 #endif
 
 #define	CP_SHIELD_BUCKET(pid)	(&cp_shield_hash[(u_long)(pid) & cp_shield_hashmask])
@@ -1307,26 +1316,150 @@ cp_check_self_restrict(struct ucred *cred __unused, uint32_t flag,
  * a listener may receive a privileged group broadcast, in the broadcasting
  * thread) is judged on the checked credential only; the caller's own
  * restriction says nothing about the listener.
+ *
+ * One exemption (network-stacks-and-broker.md 13, CP1): a descriptor a
+ * process holds keeps working after the process gives up privilege, as an
+ * open file does.  The second and third ways (the caller's own restriction)
+ * do not refuse a check that meets all of:
+ *
+ * - C2: the thread is inside a network descriptor operation (TDP2_DESCOP)
+ *   and the checked credential is that operation's (td_descop_cred, the
+ *   file's f_cred).  A credential the operation leaves behind (a socket a
+ *   driver creates) is judged like any other once the operation is over,
+ *   and so is any other credential checked during it;
+ * - the credential was marked at its mint (CRED_FLAG_DESCMINT): a process
+ *   without privilege never mints a marked credential, crcopy() never
+ *   copies the mark, and a mint with a driver right is never marked;
+ * - C1: the privilege is one the descriptor's current rights were minted
+ *   under (td_descop_privs).  That set is a subset of cp_descmint_privs[],
+ *   which holds network-object privileges only, each of them one a vnet
+ *   jail's root may hold; a driver that checks anything else under the
+ *   descriptor's credential is refused.
+ *
+ * The first way is never relaxed: a credential that carries
+ * CRED_FLAG_NOPRIVS has no privilege, in an operation or out of it.
  */
+
+/*
+ * The static bound of the exemption, and the dense index of
+ * td_descop_privs: bit i stands for cp_descmint_privs[i].  The mint
+ * privileges PRIV_NET_IFCREATE and PRIV_NET_VNET are checked before the
+ * credential is marked and are not operation privileges; PRIV_DRIVER,
+ * PRIV_FIRMWARE_LOAD and the PRIV_KLD_* privileges are never here.  Every
+ * entry is in prison_priv_check()'s list for a jail with its own network
+ * stack (debug.capprotect.descmint_bound_check on a test kernel).
+ */
+static const int cp_descmint_privs[] = {
+	PRIV_NET_SETIFFLAGS,
+	PRIV_NET_SETIFMTU,
+	PRIV_NET_ADDIFADDR,
+	PRIV_NET_DELIFADDR,
+	PRIV_NETINET_ND6,
+	PRIV_NETINET_SCOPE6,
+	PRIV_NET_SETIFDESCR,
+	PRIV_NET_SETIFMETRIC,
+	PRIV_NET_SETIFCAP,
+	PRIV_NET_ADDMULTI,
+	PRIV_NET_DELMULTI,
+	PRIV_NET_ADDIFGROUP,
+	PRIV_NET_DELIFGROUP,
+	PRIV_NET_HWIOCTL,
+	PRIV_NET_SETIFPHYS,
+	PRIV_NET_SETLLADDR,
+	PRIV_NET_SETIFNAME,
+	PRIV_NET_SETIFMAC,
+	PRIV_NET_SETIFVNET,
+	PRIV_NET_IFDESTROY,
+	PRIV_NET_BRIDGE,
+	PRIV_NET_LAGG,
+};
+_Static_assert(nitems(cp_descmint_privs) < 64,
+    "td_descop_privs is one 64-bit word");
+#define	CP_DESCMINT_MASK	(((uint64_t)1 << nitems(cp_descmint_privs)) - 1)
+
+/*
+ * The td_descop_privs bit of a privilege, or 0 for a privilege outside
+ * the bound.  Descriptor code builds its per-right sets from this once, at
+ * boot; a privilege check calls it only for a restricted caller inside a
+ * descriptor operation.
+ */
+uint64_t
+capprotect_descmint_bit(int priv)
+{
+	size_t i;
+
+	for (i = 0; i < nitems(cp_descmint_privs); i++)
+		if (cp_descmint_privs[i] == priv)
+			return ((uint64_t)1 << i);
+	return (0);
+}
+
+static bool
+cp_descop_exempt(struct thread *td, struct ucred *cred, int priv)
+{
+
+	if ((td->td_pflags2 & TDP2_DESCOP) == 0 || cred != td->td_descop_cred)
+		return (false);
+	KASSERT((td->td_descop_privs & ~CP_DESCMINT_MASK) == 0,
+	    ("%s: td_descop_privs %#jx outside the bound", __func__,
+	    (uintmax_t)td->td_descop_privs));
+	if ((cred->cr_flags & CRED_FLAG_DESCMINT) == 0)
+		return (false);
+	return ((td->td_descop_privs & capprotect_descmint_bit(priv)) != 0);
+}
+
 static int
-cp_mac_priv_check(struct ucred *cred, int priv __unused)
+cp_mac_priv_check(struct ucred *cred, int priv)
 {
 	struct thread *td;
-	u_int flags;
 
 	td = curthread;
-	flags = cred->cr_flags;
-	if ((td->td_pflags2 & TDP2_FOREIGNCHK) == 0)
-		flags |= td->td_realucred->cr_flags;
-	if ((flags & CRED_FLAG_NOPRIVS) != 0) {
+	if ((cred->cr_flags & CRED_FLAG_NOPRIVS) != 0) {
 		SDT_PROBE3(mac_capability_capprotect, , , deny, "priv-cred",
 		    (uint64_t)td->td_proc->p_pid, (uint64_t)0);
 		return (EPERM);
 	}
 	if ((td->td_pflags2 & TDP2_FOREIGNCHK) != 0)
 		return (0);
+	if ((td->td_pflags2 & TDP2_DESCOP) != 0 &&
+	    cp_descop_exempt(td, cred, priv)) {
+		SDT_PROBE3(mac_capability_capprotect, , , allow, "priv-descop",
+		    (uint64_t)td->td_proc->p_pid, (uint64_t)priv);
+		return (0);
+	}
+	if ((td->td_realucred->cr_flags & CRED_FLAG_NOPRIVS) != 0) {
+		SDT_PROBE3(mac_capability_capprotect, , , deny, "priv-cred",
+		    (uint64_t)td->td_proc->p_pid, (uint64_t)0);
+		return (EPERM);
+	}
 	return (cp_check_self_restrict(cred, CP_SF_NOPRIVS, "priv", EPERM));
 }
+
+#ifdef CAPPROTECT_TEST_ALLOW_TRACED
+/*
+ * Test kernels only: run prison_priv_check() on every entry of the bound
+ * for the reader's credential and report the first privilege its jail
+ * refuses, or 0.  Read inside a jail with its own network stack it shows
+ * that the exemption can never hand such a jail's descriptors a privilege
+ * the jail's root lacks (CP1-G5).  Reads need no privilege.
+ */
+static int
+capprotect_test_descmint_bound_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	size_t i;
+	int value;
+
+	value = 0;
+	for (i = 0; i < nitems(cp_descmint_privs); i++) {
+		if (prison_priv_check(req->td->td_ucred,
+		    cp_descmint_privs[i]) != 0) {
+			value = cp_descmint_privs[i];
+			break;
+		}
+	}
+	return (sysctl_handle_int(oidp, &value, 0, req));
+}
+#endif
 
 bool
 capprotect_noprivs(struct thread *td)

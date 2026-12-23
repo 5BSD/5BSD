@@ -172,6 +172,12 @@ its securelevel and MAC policy context apply, and the caller's capability
 mode and
 .Dv PRIV_SYSCTL_WRITE
 are not consulted, so a descriptor minted in capability mode can write.
+So can a process that has given up all privileges with
+.Dv CP_SF_NOPRIVS
+.Pq see Xr mac_capability_capprotect 4 ,
+which cannot mint a descriptor with
+.Dv VNR_SYSCTL
+or another right that needs privilege.
 .Pp
 Removal of its prison causes poll to report
 .Dv POLLHUP
@@ -210,6 +216,7 @@ The kernel was built without VIMAGE.
 .Xr jail_socket 2 ,
 .Xr sysctl 3 ,
 .Xr capsicum 4 ,
+.Xr mac_capability_capprotect 4 ,
 .Xr mac_capability_coalition 4 ,
 .Xr jail 8
 .Sh HISTORY

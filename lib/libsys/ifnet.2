@@ -2,7 +2,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
 .\"
-.Dd December 20, 2026
+.Dd December 24, 2026
 .Dt IFNET 2
 .Os
 .Sh NAME
@@ -68,6 +68,15 @@ credential of the process that minted the descriptor (the
 .Em minter ) ,
 whoever holds it, including a process without privilege and a process in
 capability mode.
+A process that has given up all privileges with
+.Dv CP_SF_NOPRIVS
+.Pq see Xr mac_capability_capprotect 4
+keeps the use of the descriptors it was given, except for
+.Dv IFNR_VMOVE
+requests and for a descriptor minted with
+.Dv IFNR_DRIVER
+or derived from one, which gives it no privilege at all;
+a descriptor it mints itself carries no privilege.
 .Pp
 The
 .Fa flags
@@ -393,7 +402,14 @@ descriptor's rights,
 when the interface was moved into the minter's stack from its home stack,
 and
 .Dv IFNI_F_OWNING
-when the descriptor owns the interface.
+when the descriptor owns the interface;
+on a kernel built with
+.Cd options IFDESC_TEST_HOOKS ,
+.Dv IFNI_F_MARKED
+when the descriptor's credential is a marked mint credential
+.Pq see Xr mac_capability_capprotect 4 .
+Other kernels never set
+.Dv IFNI_F_MARKED .
 Needs
 .Dv IFNR_INFO .
 .It Dv IFNIOC_LIMIT Pq Vt uint64_t
@@ -717,6 +733,7 @@ No descriptor is available.
 .Xr jail 2 ,
 .Xr capsicum 4 ,
 .Xr epair 4 ,
+.Xr mac_capability_capprotect 4 ,
 .Xr netintro 4 ,
 .Xr rights 4 ,
 .Xr ifconfig 8 ,

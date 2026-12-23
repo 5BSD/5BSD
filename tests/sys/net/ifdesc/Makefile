@@ -25,7 +25,11 @@ ATF_TESTS_C+=	ifdesc_id2_test
 # ID3 also flips ID0-1 (ifdesc_pins_test) and adds the Q8 netlink case
 # (ifdesc_netlink_test).
 ATF_TESTS_C+=	ifdesc_id3_test
+ATF_TESTS_C+=	ifdesc_cp1_test
 
 LIBADD+=	jail pthread util
+
+# The capprotect service's request (mac_capability_capprotect_proto.h).
+CFLAGS.ifdesc_cp1_test+=	-I${SRCTOP}/sys/dev/mac_capability
 
 .include <bsd.test.mk>
