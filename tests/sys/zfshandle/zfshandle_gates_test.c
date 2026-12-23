@@ -275,14 +275,14 @@ ATF_TC_WITH_CLEANUP(fionbio_every_handle);
 ATF_TC_HEAD(fionbio_every_handle, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "FIONBIO and FIOASYNC succeed on pool, dataset and invalidated "
-	    "handles");
+	    "FIONBIO and FIOASYNC succeed on pool, dataset, spent and "
+	    "invalidated handles");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(fionbio_every_handle, tc)
 {
 	char ds[256];
-	int error, fd, zpd;
+	int error, fd, out, sfd, zpd;
 
 	zht_setup(tc, ds, sizeof(ds));
 
@@ -295,7 +295,21 @@ ATF_TC_BODY(fionbio_every_handle, tc)
 	error = do_file_flags(fd);
 	ATF_CHECK_MSG(error == 0, "dataset handle: %s", strerror(error));
 
-	ATF_REQUIRE_EQ(0, zht_systemf("zfs destroy %s", ds));
+	/* A completed send spends a send-once handle. */
+	ATF_REQUIRE_EQ(0, zht_systemf("zfs snapshot %s@s", ds));
+	sfd = tzfs_open(ds, ZH_SEND, ZHF_SEND_ONCE | ZHF_SEND_CONSUME);
+	ATF_REQUIRE_MSG(sfd >= 0, "tzfs_open: %s", strerror(errno));
+	out = open("/dev/null", O_WRONLY);
+	ATF_REQUIRE(out >= 0);
+	ATF_REQUIRE_MSG(tzfs_send(sfd, "s", NULL, out, 0) == 0,
+	    "tzfs_send: %s", strerror(errno));
+	ATF_REQUIRE_ERRNO(ENXIO, zfd_derive(sfd, 0) == -1);
+	error = do_file_flags(sfd);
+	ATF_CHECK_MSG(error == 0, "spent handle: %s", strerror(error));
+	close(out);
+	close(sfd);
+
+	ATF_REQUIRE_EQ(0, zht_systemf("zfs destroy -r %s", ds));
 	/* Invalidation is lazy; see that this handle really is invalid. */
 	ATF_REQUIRE_EQ(ENXIO, do_stat(fd));
 	ATF_REQUIRE_ERRNO(ENXIO, zfd_derive(fd, 0) == -1);

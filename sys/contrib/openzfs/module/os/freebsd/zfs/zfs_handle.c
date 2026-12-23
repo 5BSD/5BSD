@@ -3547,7 +3547,6 @@ zfshandle_ioctl(struct file *fp, u_long cmd, void *data,
 	zfd_opset_t op;
 	uint64_t right, waitgen;
 	boolean_t shared, wait;
-
 	int error;
 
 	/*

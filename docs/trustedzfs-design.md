@@ -648,8 +648,9 @@ busy-drain sleep.  Highlights beyond the plan above:
   so no kernel rebuild is required.  `ZFD_MOUNT` instantiates the mount
   (no covered vnode, on mountlist, invisible to namei), opens the root
   vnode as a dirfd via the fhopen tail, and anchors the mount on the
-  handle; `ZFD_UNMOUNT`/handle-close forcibly unmount (`dounmount`
-  consumes the kern_unmount-style reference the handle holds).
+  handle; `ZFD_UNMOUNT` and handle close drop the handle's anchor, and the
+  last anchor's drop forcibly unmounts (`dounmount` consumes the
+  kern_unmount-style reference that anchor holds).
 - **Phase 4 pool handles** share the DTYPE with an internal ZHF_POOL
   flag: `ZPD_STAT` (spa/metaslab/scan direct reads), `ZPD_GET_PROPS`/
   `ZPD_SET_PROP` and `ZPD_SCRUB` via the FKIOCTL bridge, and
