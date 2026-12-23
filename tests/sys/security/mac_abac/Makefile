@@ -5,6 +5,7 @@ ATF_TESTS_SH+=	smoke_test
 ATF_TESTS_C+=	parser_test
 ATF_TESTS_C+=	kernel_test
 ATF_TESTS_C+=	mprotect_test
+ATF_TESTS_C+=	compound_op_test
 ATF_TESTS_C+=	signal_context_test
 ATF_TESTS_C+=	idle_pin_test
 ATF_TESTS_C+=	idle_test
@@ -31,6 +32,12 @@ TEST_METADATA.kernel_test+=	is_exclusive="true"
 TEST_METADATA.mprotect_test+=	required_user="root"
 TEST_METADATA.mprotect_test+=	required_kmods="mac_abac"
 TEST_METADATA.mprotect_test+=	is_exclusive="true"
+
+# compound_op_test switches the mode to enforcing; its rules name a label only
+# its own forked child carries.
+TEST_METADATA.compound_op_test+=	required_user="root"
+TEST_METADATA.compound_op_test+=	required_kmods="mac_abac"
+TEST_METADATA.compound_op_test+=	is_exclusive="true"
 
 TEST_METADATA.signal_context_test+=	required_user="root"
 TEST_METADATA.signal_context_test+=	required_kmods="mac_abac"

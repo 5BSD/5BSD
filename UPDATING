@@ -28,6 +28,15 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
 20261223:
+	mac_abac(4) matches a request for more than one operation (a
+	read-write shmat(2) asks for read and write) against an allow rule
+	only when the rule names every operation asked for; a deny rule still
+	matches when it names any of them.  A rule allowing "read" alone no
+	longer admits a read-write attach: the attach reaches the next
+	matching rule or the default policy, and two rules allowing "read"
+	and "write" separately do not together admit it.  Name both "read"
+	and "write" in one rule.  See mac_abac(4), "Compound operations".
+
 	mac_abacd(8) and mac_abac_ctl(8) no longer lower-case the label keys of
 	a UCL policy.  A rule written with subject = { Type = "x"; } used to
 	match files labeled type=x; it now names the key "Type" and matches
