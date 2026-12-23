@@ -21,6 +21,7 @@
 #include <ucl.h>
 #include <unistd.h>
 
+#include "confine_changes.h"
 #include "bsdconfine.h"
 
 static int
@@ -302,7 +303,8 @@ cf_config_load(const char *path, struct cf_config *cfg, char *errbuf,
 		} else if (strcmp(k, "unix_allow_default") == 0)
 			error = cf_strings(e, k, cfg->unix_allow,
 			    &cfg->nunix_allow, errbuf, errlen);
-		else if (strcmp(k, "hidden") == 0 || strcmp(k, "flagged") == 0)
+		else if (strcmp(k, "hidden") == 0 || strcmp(k, "flagged") == 0 ||
+		    strcmp(k, "attention") == 0)
 			continue;	/* below, the classes */
 		else
 			error = cf_err(errbuf, errlen, EINVAL,
@@ -310,6 +312,17 @@ cf_config_load(const char *path, struct cf_config *cfg, char *errbuf,
 	}
 	if (error == 0 && root != NULL)
 		error = cf_classes(root, path, cfg, errbuf, errlen);
+	/*
+	 * The attention classes (5.8.2, CF2c): the review reads them at seal;
+	 * a malformed block refuses the request now, as the hidden classes do.
+	 */
+	if (error == 0) {
+		struct cf_review_rules *rr;
+
+		error = cf_review_rules_load(CF_REVIEW_DEFAULTS, path, &rr,
+		    errbuf, errlen);
+		cf_review_rules_free(rr);
+	}
 	/*
 	 * The home exception of host_secrets (a pattern matching the caller's
 	 * home is not applied to that caller) rests on caller_secrets hiding
