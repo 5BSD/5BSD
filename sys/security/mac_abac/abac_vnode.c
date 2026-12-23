@@ -212,6 +212,7 @@ abac_vnode_refresh_label(struct vnode *vp, struct label *vplabel)
 struct abac_label *
 abac_vnode_obj_label(struct vnode *vp, struct label *vplabel)
 {
+	struct abac_label *obj;
 
 	if (vplabel == NULL)
 		return (&abac_default_object);
@@ -220,25 +221,10 @@ abac_vnode_obj_label(struct vnode *vp, struct label *vplabel)
 		ASSERT_VOP_LOCKED(vp, __func__);
 		abac_vnode_lazy_load(vp, vplabel);
 	}
-	return (abac_vnode_obj_label_noload(vplabel));
-}
-
-/*
- * As abac_vnode_obj_label(), without reading the extended attribute: a
- * label not yet read counts as the default object label.  For the one hook
- * that must not issue a VOP of its own (setextattr of the label attribute).
- */
-struct abac_label *
-abac_vnode_obj_label_noload(struct label *vplabel)
-{
-	struct abac_label *vl;
-
-	if (vplabel == NULL)
+	obj = SLOT(vplabel);
+	if (obj == NULL || obj == ABAC_LABEL_NEEDS_LOAD)
 		return (&abac_default_object);
-	vl = SLOT(vplabel);
-	if (vl == NULL || vl == ABAC_LABEL_NEEDS_LOAD)
-		return (&abac_default_object);
-	return (vl);
+	return (obj);
 }
 
 /*
@@ -1230,7 +1216,8 @@ int
 abac_vnode_check_setextattr(struct ucred *cred, struct vnode *vp,
     struct label *vplabel, int attrnamespace, const char *name)
 {
-	struct abac_label *subj, *obj;
+	struct abac_label *subj, *obj, *stored;
+	bool isdefault;
 	int error;
 
 	ABAC_CHECK_ENABLED();
@@ -1243,11 +1230,6 @@ abac_vnode_check_setextattr(struct ucred *cred, struct vnode *vp,
 	 * allow setextattr for administrative processes. Example:
 	 *   allow setextattr type=admin -> *
 	 *   deny setextattr * -> *
-	 *
-	 * IMPORTANT: Do NOT call lazy_load here when setting our label.
-	 * On ZFS, lazy_load triggers VOP_GETEXTATTR inside VOP_SETEXTATTR,
-	 * causing a nested VOP that can fail with EPERM. Since we're about
-	 * to overwrite the label anyway, we don't need the current value.
 	 */
 	if (attrnamespace == ABAC_EXTATTR_NAMESPACE &&
 	    name != NULL && strcmp(name, abac_extattr_name) == 0) {
@@ -1258,13 +1240,8 @@ abac_vnode_check_setextattr(struct ucred *cred, struct vnode *vp,
 		if (subj == NULL)
 			subj = &abac_default_subject;
 
-		/*
-		 * Get object label from vnode, as stored: not read here (see
-		 * above), so a label not yet read counts as the default.
-		 */
 		if (vplabel == NULL)
 			return (EPERM);
-		obj = abac_vnode_obj_label_noload(vplabel);
 
 		/*
 		 * This hook cannot inspect the value being written, so a confined
@@ -1284,7 +1261,25 @@ abac_vnode_check_setextattr(struct ucred *cred, struct vnode *vp,
 		/* Rule-independent checks done; no rule names the operation. */
 		if (!ABAC_OPS_LIVE(ABAC_OP_SETEXTATTR))
 			return (0);
+
+		/*
+		 * The object is what the file is labelled now, whether or not
+		 * a hook has read that label before.  A label read here is
+		 * used for this check only and not stored in the vnode: the
+		 * caller is about to replace the attribute, and the next hook
+		 * must read the new one.  The callers run this check before
+		 * they enter VOP_SETEXTATTR(), so reading is not nested in
+		 * the write.
+		 */
+		stored = NULL;
+		if (SLOT(vplabel) == ABAC_LABEL_NEEDS_LOAD) {
+			ASSERT_VOP_LOCKED(vp, __func__);
+			stored = abac_vnode_read_extattr(vp, &isdefault);
+			obj = stored != NULL ? stored : &abac_default_object;
+		} else
+			obj = abac_vnode_obj_label(vp, vplabel);
 		error = abac_rules_check(cred, subj, obj, ABAC_OP_SETEXTATTR, NULL);
+		abac_label_free(stored);
 
 		/* In permissive mode, log but allow */
 		if (error != 0 && abac_mode == ABAC_MODE_PERMISSIVE)
