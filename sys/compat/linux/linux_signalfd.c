@@ -108,11 +108,14 @@ static eventhandler_tag linux_signalfd_tag;
  * it without the mutex and has nothing to do while it is zero.
  *
  * The hook only wakes threads already recorded on a signalfd's selinfo or
- * knote list; read, poll and a kqueue registration test the pending set
- * themselves before they wait.  A thread can be recorded only through
- * linux_signalfd_ops, which finit() publishes after the insert has counted
- * the signalfd.  A hook that read zero therefore ran before any signalfd
- * had a waiter, as a walk that found the list empty did.
+ * knote list, and a thread can be recorded only through linux_signalfd_ops,
+ * which finit() publishes after the insert has counted the signalfd.  A hook
+ * that read zero therefore ran before any signalfd had a waiter, as a walk
+ * that found the list empty did.
+ *
+ * The count does not order a waiter's own test of the pending set against
+ * the sender: poll records after its test, and the kqueue tests do not take
+ * the process lock.  Those windows are the same with and without the count.
  */
 static u_int linux_signalfd_count;
 
