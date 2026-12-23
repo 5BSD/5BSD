@@ -51,8 +51,9 @@
  */
 static bool publish_dirty;
 
-/* The errno last reported for a failed publication; 0 after a complete one. */
-static int publish_error;
+/* The errno last reported for each set; 0 after it was published in full. */
+static int live_error;
+static int groups_error;
 
 void
 svc_reclaim_mark_dirty(void)
@@ -74,14 +75,14 @@ svc_reclaim_publish_if_dirty(void)
  * met again on every dispatched event, so log it only when its errno changes.
  */
 static void
-publish_incomplete(const char *set, int error)
+publish_incomplete(const char *dir, int *last_error, int error)
 {
 	publish_dirty = true;
-	if (error == publish_error)
+	if (error == *last_error)
 		return;
-	publish_error = error;
-	syslog(LOG_WARNING, "reclaim: incomplete %s publication: %s", set,
-	    strerror(error));
+	*last_error = error;
+	syslog(LOG_WARNING, "reclaim: incomplete publication under %s/%s: %s",
+	    switchboard_run_dir, dir, strerror(error));
 }
 
 /* "<run>/live", under the (env-overridable) Run/ directory. */
@@ -171,16 +172,16 @@ svc_reclaim_publish_live(void)
 
 	publish_dirty = false;
 	if (svc_reclaim_live_prepare() == -1) {
-		publish_incomplete("live", errno);
+		publish_incomplete("live", &live_error, errno);
 		return;
 	}
 	if (live_dir(live_path, sizeof(live_path)) == NULL) {
-		publish_incomplete("live", ENAMETOOLONG);
+		publish_incomplete("live", &live_error, ENAMETOOLONG);
 		return;
 	}
 	dfd = open(live_path, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
 	if (dfd == -1) {
-		publish_incomplete("live", errno);
+		publish_incomplete("live", &live_error, errno);
 		return;
 	}
 
@@ -253,6 +254,7 @@ svc_reclaim_publish_live(void)
 			(void)unlinkat(dfd, de->d_name, 0);
 	}
 	(void)closedir(d);	/* also closes dfd */
+	live_error = 0;
 	SWITCHBOARD_PROBE_LIVE_PUBLISH((unsigned int)nlive);
 	free(live);
 	svc_reclaim_publish_groups();
@@ -260,7 +262,7 @@ svc_reclaim_publish_live(void)
 
 incomplete:
 	/* Never prune old ownership using a partially collected live set. */
-	publish_incomplete("live", errno);
+	publish_incomplete("live", &live_error, errno);
 	(void)close(dfd);
 	free(live);
 }
@@ -289,16 +291,16 @@ svc_reclaim_publish_groups(void)
 
 	if (snprintf(groups_path, sizeof(groups_path), "%s/groups",
 	    switchboard_run_dir) >= (int)sizeof(groups_path)) {
-		publish_incomplete("group", ENAMETOOLONG);
+		publish_incomplete("groups", &groups_error, ENAMETOOLONG);
 		return;
 	}
 	if (mkdir(groups_path, 0700) == -1 && errno != EEXIST) {
-		publish_incomplete("group", errno);
+		publish_incomplete("groups", &groups_error, errno);
 		return;
 	}
 	dfd = open(groups_path, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
 	if (dfd == -1) {
-		publish_incomplete("group", errno);
+		publish_incomplete("groups", &groups_error, errno);
 		return;
 	}
 	nb = bundle_registry_count();
@@ -361,10 +363,10 @@ svc_reclaim_publish_groups(void)
 	}
 	(void)closedir(d);	/* also closes dfd */
 	dfd = -1;
-	publish_error = 0;
+	groups_error = 0;
 out:
 	if (error != 0)
-		publish_incomplete("group", error);
+		publish_incomplete("groups", &groups_error, error);
 	if (dfd != -1)
 		(void)close(dfd);
 	free(claimed);
