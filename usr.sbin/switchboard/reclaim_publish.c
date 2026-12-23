@@ -45,8 +45,14 @@
  * exited, changes the running set asynchronously.  Those paths mark the set
  * dirty and the event loop republishes once per iteration, so a burst of
  * changes costs one rewrite.
+ *
+ * A publication that fails leaves the set dirty, so the next event the loop
+ * dispatches publishes it again.
  */
 static bool publish_dirty;
+
+/* The errno last reported for a failed publication; 0 after a complete one. */
+static int publish_error;
 
 void
 svc_reclaim_mark_dirty(void)
@@ -61,6 +67,21 @@ svc_reclaim_publish_if_dirty(void)
 		return;
 	publish_dirty = false;
 	svc_reclaim_publish_live();
+}
+
+/*
+ * Keep the set dirty after a failed publication.  A failure that persists is
+ * met again on every dispatched event, so log it only when its errno changes.
+ */
+static void
+publish_incomplete(const char *set, int error)
+{
+	publish_dirty = true;
+	if (error == publish_error)
+		return;
+	publish_error = error;
+	syslog(LOG_WARNING, "reclaim: incomplete %s publication: %s", set,
+	    strerror(error));
 }
 
 /* "<run>/live", under the (env-overridable) Run/ directory. */
@@ -114,6 +135,7 @@ bundle_present(char (*set)[BUNDLE_MAX], size_t n, const char *name)
  * to providers that reconcile against the running set; Run/ is ephemeral per
  * boot, so this runs every startup.  Non-fatal: a provider that cannot get the
  * descriptor simply treats the running set as empty (installed-only live set).
+ * svc_reclaim_publish_live() calls this again and reports the failure.
  */
 int
 svc_reclaim_live_prepare(void)
@@ -125,10 +147,8 @@ svc_reclaim_live_prepare(void)
 		return (-1);
 	if (live_dir(live, sizeof(live)) == NULL)
 		return (errno = ENAMETOOLONG, -1);
-	if (mkdir(live, 0700) == -1 && errno != EEXIST) {
-		syslog(LOG_WARNING, "reclaim: mkdir %s: %m", live);
+	if (mkdir(live, 0700) == -1 && errno != EEXIST)
 		return (-1);
-	}
 	/* EEXIST alone does not prove a directory, particularly after restart. */
 	fd = open(live, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 	if (fd == -1)
@@ -150,12 +170,17 @@ svc_reclaim_publish_live(void)
 	char live_path[PATH_MAX];
 
 	publish_dirty = false;
-	svc_reclaim_live_prepare();
-	if (live_dir(live_path, sizeof(live_path)) == NULL)
+	if (svc_reclaim_live_prepare() == -1) {
+		publish_incomplete("live", errno);
 		return;
+	}
+	if (live_dir(live_path, sizeof(live_path)) == NULL) {
+		publish_incomplete("live", ENAMETOOLONG);
+		return;
+	}
 	dfd = open(live_path, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
 	if (dfd == -1) {
-		syslog(LOG_WARNING, "reclaim: open %s: %m", live_path);
+		publish_incomplete("live", errno);
 		return;
 	}
 
@@ -199,7 +224,10 @@ svc_reclaim_publish_live(void)
 		int fd;
 		if (owner == (uid_t)-1 || b == NULL) continue;
 		if (!sb_personal_storage_key("bundle", owner, capbundle_id(b),
-		    key, sizeof(key))) goto incomplete;
+		    key, sizeof(key))) {
+			errno = ENAMETOOLONG;
+			goto incomplete;
+		}
 		if (bundle_present(live, nlive, key)) continue;
 		if (nlive == cap) {
 			size_t ncap = cap == 0 ? 16 : cap * 2;
@@ -215,18 +243,16 @@ svc_reclaim_publish_live(void)
 
 	/* 2. Remove markers absent from the running/installed-personal set. */
 	d = fdopendir(dfd);
-	if (d != NULL) {
-		while ((de = readdir(d)) != NULL) {
-			if (strcmp(de->d_name, ".") == 0 ||
-			    strcmp(de->d_name, "..") == 0)
-				continue;
-			if (!bundle_present(live, nlive, de->d_name))
-				(void)unlinkat(dfd, de->d_name, 0);
-		}
-		(void)closedir(d);	/* also closes dfd */
-	} else {
-		(void)close(dfd);
+	if (d == NULL)
+		goto incomplete;
+	while ((de = readdir(d)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 ||
+		    strcmp(de->d_name, "..") == 0)
+			continue;
+		if (!bundle_present(live, nlive, de->d_name))
+			(void)unlinkat(dfd, de->d_name, 0);
 	}
+	(void)closedir(d);	/* also closes dfd */
 	SWITCHBOARD_PROBE_LIVE_PUBLISH((unsigned int)nlive);
 	free(live);
 	svc_reclaim_publish_groups();
@@ -234,8 +260,7 @@ svc_reclaim_publish_live(void)
 
 incomplete:
 	/* Never prune old ownership using a partially collected live set. */
-	syslog(LOG_WARNING, "reclaim: incomplete live publication: %m");
-	publish_dirty = true;
+	publish_incomplete("live", errno);
 	(void)close(dfd);
 	free(live);
 }
@@ -247,6 +272,9 @@ incomplete:
  * Data/Shared/<group>/ against (docs/book/src/plane/containers-and-storage.md: a group
  * container is an orphan only when no installed bundle still claims it).
  * Installed, not running: membership is an install-time property.
+ *
+ * A marker that cannot be created does not stop the others, but the pass then
+ * prunes nothing and leaves the set dirty.
  */
 void
 svc_reclaim_publish_groups(void)
@@ -255,20 +283,24 @@ svc_reclaim_publish_groups(void)
 	char groups_path[PATH_MAX];
 	size_t nclaimed = 0, cap = 0;
 	unsigned bi, gi, nb;
-	int dfd;
+	int dfd, error = 0;
 	DIR *d;
 	struct dirent *de;
 
 	if (snprintf(groups_path, sizeof(groups_path), "%s/groups",
-	    switchboard_run_dir) >= (int)sizeof(groups_path))
+	    switchboard_run_dir) >= (int)sizeof(groups_path)) {
+		publish_incomplete("group", ENAMETOOLONG);
 		return;
+	}
 	if (mkdir(groups_path, 0700) == -1 && errno != EEXIST) {
-		syslog(LOG_WARNING, "reclaim: mkdir %s: %m", groups_path);
+		publish_incomplete("group", errno);
 		return;
 	}
 	dfd = open(groups_path, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
-	if (dfd == -1)
+	if (dfd == -1) {
+		publish_incomplete("group", errno);
 		return;
+	}
 	nb = bundle_registry_count();
 	for (bi = 0; bi < nb; bi++) {
 		struct capbundle *b = bundle_registry_get(bi);
@@ -280,7 +312,10 @@ svc_reclaim_publish_groups(void)
 			uid_t owner = bundle_registry_owner_uid(bi);
 			if (owner != (uid_t)-1) {
 				if (!sb_personal_storage_key("group", owner, g,
-				    personal, sizeof(personal))) goto out;
+				    personal, sizeof(personal))) {
+					error = ENAMETOOLONG;
+					continue;
+				}
 				g = personal;
 			}
 			int fd;
@@ -293,31 +328,43 @@ svc_reclaim_publish_groups(void)
 				void *p = reallocarray(claimed, ncap,
 				    sizeof(*claimed));
 
-				if (p == NULL)
+				if (p == NULL) {
+					error = errno;
 					goto out;
+				}
 				claimed = p;
 				cap = ncap;
 			}
 			(void)strlcpy(claimed[nclaimed++], g, BUNDLE_MAX);
 			fd = openat(dfd, g, O_CREAT | O_WRONLY | O_CLOEXEC, 0600);
-			if (fd != -1)
-				(void)close(fd);
+			if (fd == -1) {
+				error = errno;
+				continue;
+			}
+			(void)close(fd);
 		}
 	}
+	if (error != 0)
+		goto out;
 	/* Drop markers for groups no installed bundle claims any more. */
 	d = fdopendir(dfd);
-	if (d != NULL) {
-		while ((de = readdir(d)) != NULL) {
-			if (strcmp(de->d_name, ".") == 0 ||
-			    strcmp(de->d_name, "..") == 0)
-				continue;
-			if (!bundle_present(claimed, nclaimed, de->d_name))
-				(void)unlinkat(dfd, de->d_name, 0);
-		}
-		(void)closedir(d);	/* also closes dfd */
-		dfd = -1;
+	if (d == NULL) {
+		error = errno;
+		goto out;
 	}
+	while ((de = readdir(d)) != NULL) {
+		if (strcmp(de->d_name, ".") == 0 ||
+		    strcmp(de->d_name, "..") == 0)
+			continue;
+		if (!bundle_present(claimed, nclaimed, de->d_name))
+			(void)unlinkat(dfd, de->d_name, 0);
+	}
+	(void)closedir(d);	/* also closes dfd */
+	dfd = -1;
+	publish_error = 0;
 out:
+	if (error != 0)
+		publish_incomplete("group", error);
 	if (dfd != -1)
 		(void)close(dfd);
 	free(claimed);
