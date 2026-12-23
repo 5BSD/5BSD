@@ -3284,7 +3284,24 @@ sigprocess(struct thread *td, int sig)
 		 */
 		if (SIGISMEMBER(td->td_sigmask, sig)) {
 			ksi.ksi_flags |= KSI_HEAD;
-			sigqueue_add(&p->p_sigqueue, sig, &ksi);
+			if (sigqueue_add(&p->p_sigqueue, sig, &ksi) == 0) {
+				/*
+				 * The signal is pending again, now in the
+				 * process queue where every thread sees it,
+				 * and blocked.  Tell the handlers that
+				 * tdsendsignal() tells: a thread that tested
+				 * the pending set during the stop, when the
+				 * signal was out of it, may be waiting for it
+				 * (a Linux signalfd waiter).  They run with
+				 * the process lock and without ps_mtx, as
+				 * there; the caller rescans after
+				 * SIGSTATUS_HANDLED.
+				 */
+				mtx_unlock(&ps->ps_mtx);
+				EVENTHANDLER_DIRECT_INVOKE(process_signal, p,
+				    sig);
+				mtx_lock(&ps->ps_mtx);
+			}
 			return (SIGSTATUS_HANDLED);
 		}
 

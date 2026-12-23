@@ -4,6 +4,10 @@
 # The wake cases build linux_signalfd_wake.c and run one of its subtests.  No
 # case sets a timeout: no subtest waits on anything but its own events.
 #
+# The mask cases replace the mask of a signalfd so that it takes in a signal
+# already pending; ptrace_requeue has a native debugger (linux_signalfd_ptrace.c)
+# hand a signal back after the tracee blocked it.  Both must wake waiters.
+#
 # The order cases check, with DTrace, the two orders that the wakeups rest on:
 #
 # hook_order: the process_signal handler that wakes signalfd waiters runs with
@@ -50,6 +54,32 @@ wake_epoll_after_close_body() { signalfd_wake_run wake_epoll_after_close; }
 atf_test_case wake_poll
 wake_poll_head() { signalfd_wake_head "A signal wakes a thread asleep in poll on a Linux signalfd"; }
 wake_poll_body() { signalfd_wake_run wake_poll; }
+atf_test_case mask_epoll
+mask_epoll_head() { signalfd_wake_head "Replacing a Linux signalfd's mask to take in a pending signal activates its epoll registration"; }
+mask_epoll_body() { signalfd_wake_run mask_epoll; }
+atf_test_case mask_poll
+mask_poll_head() { signalfd_wake_head "Replacing a Linux signalfd's mask to take in a pending signal wakes a thread asleep in poll on it"; }
+mask_poll_body() { signalfd_wake_run mask_poll; }
+atf_test_case mask_read
+mask_read_head() { signalfd_wake_head "A blocked read of a Linux signalfd follows a replacement of its mask"; }
+mask_read_body() { signalfd_wake_run mask_read; }
+atf_test_case ptrace_requeue
+ptrace_requeue_head()
+{
+	signalfd_wake_head "A signal a debugger hands back after the tracee blocked it activates a Linux signalfd's epoll registration" cc
+	atf_set "require.user" "root"
+}
+ptrace_requeue_body()
+{
+	# linux_signalfd_ptrace.c is the native debugger; its comment has the
+	# steps.  Every wait in it ends on a stop, an exit or a byte.
+	signalfd_wake_build
+	atf_check -s exit:0 -o empty -e empty cc -O2 -Wall -Werror \
+	    -o signalfd_ptrace "$(atf_get_srcdir)/linux_signalfd_ptrace.c"
+	./signalfd_ptrace ./signalfd_wake 2>stderr.txt; rc=$?
+	cat stderr.txt >&2
+	[ $rc -eq 0 ] || atf_fail "ptrace_requeue: exit status $rc"
+}
 # signalfd_order_run SUBTEST LINE CLAUSES: run SUBTEST with the D CLAUSES
 # enabled; everything that they print must be LINE, at least once.
 signalfd_order_head()
@@ -171,6 +201,10 @@ atf_init_test_cases()
 	atf_add_test_case wake_epoll
 	atf_add_test_case wake_epoll_after_close
 	atf_add_test_case wake_poll
+	atf_add_test_case mask_epoll
+	atf_add_test_case mask_poll
+	atf_add_test_case mask_read
+	atf_add_test_case ptrace_requeue
 	atf_add_test_case hook_order
 	atf_add_test_case poll_record_order
 }
