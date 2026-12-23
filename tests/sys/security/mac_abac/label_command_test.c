@@ -190,10 +190,18 @@ command_waits_for_resume(bool set)
 	struct statfs sfs;
 	pid_t pid;
 	ssize_t n;
-	int done[2], error, fd, go[2], sfd, status;
+	int done[2], error, fd, go[2], rw, sfd, status;
 	char c;
 
-	fd = open_on_fresh_ufs("");
+	/*
+	 * UFSSUSPEND refuses a caller that has a file of the file system open
+	 * for writing (EDEADLK), and the label commands need only CAP_MAC_SET,
+	 * so this process and the child keep a read-only descriptor.
+	 */
+	rw = open_on_fresh_ufs("");
+	fd = open(LFILE, O_RDONLY);
+	ATF_REQUIRE_MSG(fd >= 0, "open: %s", strerror(errno));
+	close(rw);
 	if (!set)
 		ATF_REQUIRE_MSG(idle_setlabel_fd(fd, OBJ_LABEL) == 0,
 		    "SETLABEL: %s", strerror(errno));
