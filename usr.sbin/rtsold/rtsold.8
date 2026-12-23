@@ -378,7 +378,9 @@ and is only logged;
 .Nm
 keeps retrying.
 The same holds when the descriptor cannot be opened, for example in a jail
-without the privilege to change the interface.
+without the privilege to change the interface, and on a kernel without
+interface descriptors
+.Pq no Va kern.features.ifnet_desc .
 Restart
 .Nm
 to take up such an interface.

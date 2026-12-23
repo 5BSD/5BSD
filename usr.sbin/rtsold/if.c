@@ -106,6 +106,12 @@ interface_desc_open(struct ifinfo *ifi)
 	int fd;
 
 	ifi->ifdesc = -1;
+	/* An older kernel has no ifnet_open(2): its call would be SIGSYS. */
+	if (feature_present("ifnet_desc") == 0) {
+		warnmsg(LOG_INFO, __func__,
+		    "no interface descriptors (kern.features.ifnet_desc)");
+		return;
+	}
 	fd = ifnet_open(ifi->ifname, 0, IFNR_INFO | IFNR_FLAGS | IFNR_ND6,
 	    IFNET_F_CLOEXEC | IFNET_F_CLOFORK);
 	if (fd < 0) {
@@ -115,7 +121,7 @@ interface_desc_open(struct ifinfo *ifi)
 	}
 	if (caph_rights_limit(fd, cap_rights_init(&rights, CAP_IOCTL)) < 0 ||
 	    caph_ioctls_limit(fd, cmds, nitems(cmds)) < 0) {
-		warnmsg(LOG_ERR, __func__, "caph_rights_limit(%s): %s",
+		warnmsg(LOG_ERR, __func__, "limiting the descriptor of %s: %s",
 		    ifi->ifname, strerror(errno));
 		(void)close(fd);
 		return;
@@ -131,6 +137,12 @@ interface_desc_open(struct ifinfo *ifi)
  * Otherwise (the interface was renamed, or destroyed and another one took
  * its name, or it is in another stack) the request goes by name, as it
  * always did, and is refused in capability mode.
+ *
+ * The check and the change that follows are not atomic: an interface
+ * renamed in between is changed under its new name.  It is still the
+ * interface the descriptor was opened for, the one rtsold was configured
+ * for, so nothing else is changed; the check only keeps rtsold's by-name
+ * meaning, it does not guarantee it.
  */
 static int
 interface_desc(struct ifinfo *ifi)

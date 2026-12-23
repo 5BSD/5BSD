@@ -34,7 +34,10 @@
 # Each case runs rtsold -f -D in its own vnet jail and reads rtsold's log
 # (stderr, through a FIFO) line by line: every wait ends at a line rtsold
 # writes, or at end of file when rtsold exits.  rtsold retries a waiting
-# interface on its own timer (rtsol_timer_update()).
+# interface on its own timer (rtsol_timer_update()): every second for its
+# first DADRETRY (10) tries, then every PROBE_INTERVAL (60 s) (rtsold.c).
+# The longest wait, two retries after the back-off in renamed_not_followed,
+# is about 130 s, so the cases keep ATF's default timeout of 300 s.
 
 . $(atf_get_srcdir)/../../common/vnet.subr
 
@@ -241,8 +244,10 @@ departed_comes_back_body()
 
 	ifconfig ${epair}a -vnet ${RTS_JAIL}
 	rts_wait_glob "*interface ${epair}a removed"
-	ifconfig ${epair}a inet6 -ifdisabled accept_rtadv
-	# The move took it down (if_detach_internal()); rtsold cannot reach it
+	# The move took it down (if_detach_internal()) and freed its IPv6
+	# state: it comes back with the jail's defaults (IPv6 disabled, and
+	# accept_rtadv from net.inet6.ip6.accept_rtadv, set to 1 above), so
+	# nothing is set on it here.  rtsold cannot reach it
 	# while it is in this stack, so the check does not race rtsold.
 	rts_require_host_down ${epair}a
 	ifconfig ${epair}a vnet ${RTS_JAIL}
@@ -278,7 +283,8 @@ departed_comes_back_F_body()
 
 	ifconfig ${epair}a -vnet ${RTS_JAIL}
 	rts_wait_glob "*interface ${epair}a removed"
-	ifconfig ${epair}a inet6 ifdisabled -accept_rtadv
+	# It comes back with the jail's defaults: IPv6 disabled and, with
+	# net.inet6.ip6.accept_rtadv at its default 0, accept_rtadv cleared.
 	rts_require_host_down ${epair}a
 	ifconfig ${epair}a vnet ${RTS_JAIL}
 
@@ -320,7 +326,7 @@ renamed_not_followed_body()
 	ifconfig ${epair}a name ${newname} >/dev/null
 	rts_require_host_down ${newname}
 	ifconfig ${newname} vnet ${RTS_JAIL}
-	echo ${RTS_JAIL} ${newname} >> created_jails.lst
+	sed -i "" "/^${RTS_JAIL}/s/${epair}a/${newname}/" created_jails.lst
 	rts_mark "moved back"
 	rts_wait_glob "*ifdesc_rtsold_test: moved back"
 
