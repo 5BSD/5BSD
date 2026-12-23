@@ -11,6 +11,7 @@
 #include <sys/ioctl.h>
 #include <sys/procdesc.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
 
@@ -39,6 +40,12 @@
 #endif
 #ifndef RACCT_NPROC
 #define	RACCT_NPROC	6
+#endif
+#ifndef RACCT_NTHR
+#define	RACCT_NTHR	11
+#endif
+#ifndef RACCT_NSEMOP
+#define	RACCT_NSEMOP	16
 #endif
 #ifndef RACCT_MAX
 #define	RACCT_MAX	24
@@ -1269,10 +1276,11 @@ ATF_TC_BODY(acct_amount_int64_max_valid, tc)
 	pid = acct_paused_child(fd, &pd);
 
 	/*
-	 * The largest valid amount reaches racct(9) as before.  A deny rule
-	 * gives it a definite answer that changes no counter; granted, it
-	 * would overflow the counters of the child's user, jail and login
-	 * class.  The rule goes with the child.
+	 * The largest valid amount is answered with a status, not refused
+	 * like the larger ones.  The status is DENIED: the amount is above
+	 * the usage bound (acct_charge_int64_max_no_rule_denied).  The deny
+	 * rule gives the same status without that bound, so that this case
+	 * changes no counter on any kernel.  It goes with the child.
 	 */
 	before = racct_usage(pid, "memorylocked");
 	memset(&rreq, 0, sizeof(rreq));
@@ -1394,6 +1402,271 @@ ATF_TC_BODY(acct_release_uint64_max_clamped, tc)
 }
 
 /* ----------------------------------------------------------------
+ * Counter range
+ *
+ * A user, a jail and a login class are charged for the sum of what their
+ * processes use, in signed 64-bit counters.  The service leaves no process
+ * with more than ACCT_USAGE_MAX of a resource, so that the sum over every
+ * process that can exist stays in range; more is DENIED, with or without a
+ * rule.
+ *
+ * The cases use RACCT_NSEMOP where they compare the counters of a user: a
+ * child inherits it, and the kernel only compares it with a limit (semop(2))
+ * and never changes it, so nothing else in the test system moves the counter
+ * of root.
+ * ---------------------------------------------------------------- */
+
+/*
+ * The bound of the service (mac_capability_accounting.c, described in
+ * mac_capability_accounting(4)): PID_MAX is 99999.
+ */
+#define	ACCT_USAGE_MAX	(INT64_MAX / 2 / 100000)
+
+/* The status of a charge, release or set on the process of pd. */
+static uint32_t
+acct_amount_status(int fd, int pd, uint32_t op, uint32_t resource,
+    uint64_t amount)
+{
+	struct acct_charge_request req;
+	struct acct_reply reply;
+
+	memset(&req, 0, sizeof(req));
+	req.op = op;
+	req.resource = resource;
+	req.amount = amount;
+	memset(&reply, 0, sizeof(reply));
+	ATF_REQUIRE_MSG(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+	    &reply, sizeof(reply)) == 0, "operation %u, resource %u: %s",
+	    op, resource, strerror(errno));
+	return (reply.status);
+}
+
+/*
+ * A charge or set of INT64_MAX processes, without a rule, is DENIED and
+ * leaves the counters of the child and of its user.
+ *
+ * Without the bound the child's one process and the amount wrap to a negative
+ * count: an INVARIANTS kernel panics in racct_adjust_resource().  Another
+ * kernel answers OK to the charge and sets the counts to zero.  A set of
+ * INT64_MAX fits the child itself, but not its user, which has more than one
+ * process here (this case and its child).
+ */
+static void
+acct_int64_max_denied(uint32_t op)
+{
+	int fd, pd;
+	pid_t pid;
+
+	fd = acct_connect();
+	pid = acct_paused_child(fd, &pd);
+	ATF_REQUIRE_EQ(racct_usage(pid, "maxproc"), 1);
+	ATF_REQUIRE(racct_usage_filter("user:0", "maxproc") >= 2);
+
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, op, RACCT_NPROC, INT64_MAX),
+	    ACCT_STATUS_DENIED);
+	ATF_CHECK_EQ(racct_usage(pid, "maxproc"), 1);
+	ATF_CHECK(racct_usage_filter("user:0", "maxproc") >= 2);
+
+	acct_reap_child(pid, pd);
+	close(fd);
+}
+
+ATF_TC(acct_charge_int64_max_no_rule_denied);
+ATF_TC_HEAD(acct_charge_int64_max_no_rule_denied, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "Without a rule, ACCT_OP_CHARGE of INT64_MAX is DENIED and leaves "
+	    "the usage of the process and its user");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_charge_int64_max_no_rule_denied, tc)
+{
+
+	acct_int64_max_denied(ACCT_OP_CHARGE);
+}
+
+ATF_TC(acct_set_int64_max_no_rule_denied);
+ATF_TC_HEAD(acct_set_int64_max_no_rule_denied, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "Without a rule, ACCT_OP_SET to INT64_MAX is DENIED and leaves "
+	    "the usage of the process and its user");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_set_int64_max_no_rule_denied, tc)
+{
+
+	acct_int64_max_denied(ACCT_OP_SET);
+}
+
+/*
+ * A process at the bound can still fork, its child has the same usage, and
+ * the counter of the user follows both exactly.
+ *
+ * Without the bound the last step is what differs: the charge of one more
+ * unit answers OK.
+ */
+ATF_TC(acct_usage_bound_and_fork);
+ATF_TC_HEAD(acct_usage_bound_and_fork, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_SET and ACCT_OP_CHARGE reach the usage bound but do not "
+	    "pass it, and a process at the bound can fork");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_usage_bound_and_fork, tc)
+{
+	int64_t base;
+	int fd, pd, sv[2];
+	pid_t child, pid;
+	char c;
+
+	fd = acct_connect();
+	base = racct_usage_filter("user:0", "nsemop");
+	ATF_REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+
+	/*
+	 * On the first byte the child forks and reports the pid, or -1.  On
+	 * the second one it ends the grandchild and reports a byte.
+	 */
+	pid = pdfork(&pd, 0);
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(fd);
+		close(sv[0]);
+		if (read(sv[1], &c, 1) != 1)
+			_exit(1);
+		child = fork();
+		if (child == 0) {
+			close(sv[1]);
+			for (;;)
+				pause();
+		}
+		if (write(sv[1], &child, sizeof(child)) !=
+		    (ssize_t)sizeof(child) ||
+		    child == -1)
+			_exit(1);
+		(void)read(sv[1], &c, 1);
+		if (kill(child, SIGKILL) != 0 ||
+		    waitpid(child, NULL, 0) != child ||
+		    write(sv[1], &c, 1) != 1)
+			_exit(1);
+		for (;;)
+			pause();
+	}
+	close(sv[1]);
+
+	ATF_REQUIRE_EQ(racct_usage(pid, "nsemop"), 0);
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_SET, RACCT_NSEMOP,
+	    ACCT_USAGE_MAX - 1), ACCT_STATUS_OK);
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_CHARGE, RACCT_NSEMOP,
+	    1), ACCT_STATUS_OK);
+	ATF_CHECK_EQ(racct_usage(pid, "nsemop"), ACCT_USAGE_MAX);
+	ATF_CHECK_EQ(racct_usage_filter("user:0", "nsemop"),
+	    base + ACCT_USAGE_MAX);
+
+	c = 0;
+	ATF_REQUIRE_EQ(write(sv[0], &c, 1), 1);
+	ATF_REQUIRE_EQ(read(sv[0], &child, sizeof(child)),
+	    (ssize_t)sizeof(child));
+	ATF_REQUIRE_MSG(child != -1,
+	    "a process at the usage bound cannot fork");
+	ATF_CHECK_EQ(racct_usage(child, "nsemop"), ACCT_USAGE_MAX);
+	ATF_CHECK_EQ(racct_usage_filter("user:0", "nsemop"),
+	    base + 2 * ACCT_USAGE_MAX);
+
+	ATF_REQUIRE_EQ(write(sv[0], &c, 1), 1);
+	ATF_REQUIRE_EQ(read(sv[0], &c, 1), 1);
+	ATF_CHECK_EQ(racct_usage_filter("user:0", "nsemop"),
+	    base + ACCT_USAGE_MAX);
+
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_CHARGE, RACCT_NSEMOP,
+	    1), ACCT_STATUS_DENIED);
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_SET, RACCT_NSEMOP,
+	    ACCT_USAGE_MAX + 1), ACCT_STATUS_DENIED);
+	ATF_CHECK_EQ(racct_usage(pid, "nsemop"), ACCT_USAGE_MAX);
+
+	acct_reap_child(pid, pd);
+	ATF_CHECK_EQ(racct_usage_filter("user:0", "nsemop"), base);
+	close(sv[0]);
+	close(fd);
+}
+
+/*
+ * The kernel takes one process and one thread off the counters when the child
+ * exits, so the service does not lower them; raising them works, and the exit
+ * gives everything back.
+ *
+ * Without the refusal the release answers OK and the count is 0.  The later
+ * steps raise the count again before the case ends the child, because the exit
+ * would drive it below zero: an INVARIANTS kernel panics there.
+ */
+static void
+acct_kernel_count_kept(uint32_t resource, const char *name)
+{
+	int fd, pd;
+	pid_t pid;
+
+	fd = acct_connect();
+	pid = acct_paused_child(fd, &pd);
+	ATF_REQUIRE_EQ(racct_usage(pid, name), 1);
+
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_RELEASE, resource, 1),
+	    ACCT_STATUS_DENIED);
+	ATF_CHECK_EQ(racct_usage(pid, name), 1);
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_SET, resource, 0),
+	    ACCT_STATUS_DENIED);
+	ATF_CHECK_EQ(racct_usage(pid, name), 1);
+
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_CHARGE, resource, 2),
+	    ACCT_STATUS_OK);
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_SET, resource, 5),
+	    ACCT_STATUS_OK);
+	ATF_CHECK_EQ(racct_usage(pid, name), 5);
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_SET, resource, 4),
+	    ACCT_STATUS_DENIED);
+
+	acct_reap_child(pid, pd);
+	close(fd);
+}
+
+ATF_TC(acct_nproc_not_lowered);
+ATF_TC_HEAD(acct_nproc_not_lowered, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_RELEASE and ACCT_OP_SET do not lower RACCT_NPROC");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_nproc_not_lowered, tc)
+{
+
+	acct_kernel_count_kept(RACCT_NPROC, "maxproc");
+}
+
+ATF_TC(acct_nthr_not_lowered);
+ATF_TC_HEAD(acct_nthr_not_lowered, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_RELEASE and ACCT_OP_SET do not lower RACCT_NTHR");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_nthr_not_lowered, tc)
+{
+
+	acct_kernel_count_kept(RACCT_NTHR, "nthr");
+}
+
+/* ----------------------------------------------------------------
  * Connect authorization
  * ---------------------------------------------------------------- */
 
@@ -1488,6 +1761,13 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, acct_amount_int64_max_valid);
 	ATF_TP_ADD_TC(tp, acct_rule_int64_max_valid);
 	ATF_TP_ADD_TC(tp, acct_release_uint64_max_clamped);
+
+	/* Counter range */
+	ATF_TP_ADD_TC(tp, acct_charge_int64_max_no_rule_denied);
+	ATF_TP_ADD_TC(tp, acct_set_int64_max_no_rule_denied);
+	ATF_TP_ADD_TC(tp, acct_usage_bound_and_fork);
+	ATF_TP_ADD_TC(tp, acct_nproc_not_lowered);
+	ATF_TP_ADD_TC(tp, acct_nthr_not_lowered);
 
 	return (atf_no_error());
 }
