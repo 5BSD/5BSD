@@ -799,9 +799,17 @@ rdom_faultinj_vm_walk(struct rdom_test_vm *req)
 		}
 		mtx_unlock(&vm_object_list_mtx);
 		rdom_faultinj_vm_count(obj, &marked, &unmarked);
-		req->walk[0]++;
-		if (marked != obj->rdom_pages)
+		if (obj->type == OBJT_PHYS &&
+		    (obj->flags & OBJ_POSIXSHM) != 0) {
+			/* Largepage shm is charged in object-sized, unmarked runs. */
+			if (marked != 0 || unmarked != obj->rdom_pages)
+				req->walk[1]++;
+			marked = obj->rdom_pages;
+			unmarked = 0;
+		} else if (marked != obj->rdom_pages) {
 			req->walk[1]++;
+		}
+		req->walk[0]++;
 		req->walk[2] += unmarked;
 		req->walk[3] += marked;
 		id = rdom_id(obj->vm_rdom);

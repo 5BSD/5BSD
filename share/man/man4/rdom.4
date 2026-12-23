@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 14, 2026
+.Dd December 23, 2026
 .Dt RDOM 4
 .Os
 .Sh NAME
@@ -473,16 +473,37 @@ objects: the original, owned by the old domain
 .Pq a process in no domain pays nothing ,
 as long as the process runs, until it exits.
 .Pp
+The memory of a
+.Xr tmpfs 4
+regular file, of a POSIX shared memory object
+.Pq Xr shm_open 2 , including an anonymous one and Xr memfd_create 2 ,
+and of a System V shared memory segment
+.Pq Xr shmget 2
+is owned by the domain of the process that created the file, object or
+segment, whichever process writes or maps it later, and whichever domain that
+process moves to afterwards.
+A write of such a file or object that needs a page at the limit fails with
+.Er ENOSPC ;
+a fault in a mapping of it is refused as for anonymous memory
+.Pq Dv SIGBUS , Dv BUS_OOMERR .
+The charge is given back when the page leaves the object, when the file is
+truncated or removed and its last reference goes, and when the object dies; a
+mapping that outlives the descriptor keeps the charge until it is unmapped.
+A large-page POSIX shared memory object
+.Pq Dv SHM_LARGEPAGE
+is charged a whole large page before each large page is allocated by
+.Xr ftruncate 2 ,
+which fails with
+.Er ENOMEM
+when the domain has no room; the charge lasts as long as the object.
+.Pp
 A page is charged only for memory the kernel can make a process give up by
 failing the fault.
 Not charged, in this version: pages of files
 .Pq the page cache, including a file system served by Xr dq 4 ,
-the memory of
-.Xr tmpfs 4 ,
-POSIX and System V shared memory and
-.Xr memfd_create 2
-.Pq until they have owners, a later change ,
-large pages, the memory of
+System V shared memory while
+.Va kern.ipc.shm_use_phys
+is set, the memory of
 .Xr bhyve 8
 guests, of
 .Xr md 4

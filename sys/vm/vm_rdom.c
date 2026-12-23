@@ -62,6 +62,8 @@
 #include <sys/rdom_faultinj.h>
 #endif
 
+static int vm_rdom_add(struct rdom *owner, uint64_t n);
+
 /*
  * Layout (V0): the tally sits in the padding after resident_page_count, the
  * owner is the last field; a page is 88 bytes.  LP64 architectures only.
@@ -79,9 +81,11 @@ _Static_assert(PGA_RDOMCHG == 0x0400 && (PGA_RDOMCHG & (PGA_SWAP_SPACE |
     PGA_REFERENCED | PGA_PMAP_PRIV1)) == 0, "PGA_RDOMCHG collides");
 
 /*
- * Give an object created for anonymous memory its owner.  The object is
- * private to the caller; `owner` is borrowed (NULL or the root: no owner),
- * the object takes its own pin.
+ * Give a newly created swap or physical pager object its owner.  The object
+ * is private to the caller; `owner` is borrowed (NULL or the root: no owner),
+ * the object takes its own pin.  Physical objects are used by POSIX largepage
+ * and SysV shm; largepage charges are held in the object's rdom_pages tally
+ * without per-page marks.
  */
 void
 vm_object_set_rdom(vm_object_t object, struct rdom *owner)
@@ -89,11 +93,91 @@ vm_object_set_rdom(vm_object_t object, struct rdom *owner)
 
 	KASSERT(object->vm_rdom == NULL && object->rdom_pages == 0,
 	    ("%s: object %p already owned", __func__, object));
-	KASSERT((object->flags & (OBJ_SWAP | OBJ_POPULATE | OBJ_UNMANAGED |
-	    OBJ_FICTITIOUS)) == OBJ_SWAP,
+	KASSERT(((object->flags & (OBJ_SWAP | OBJ_POPULATE | OBJ_UNMANAGED |
+	    OBJ_FICTITIOUS)) == OBJ_SWAP) || (object->type == OBJT_PHYS &&
+	    (object->flags & OBJ_POSIXSHM) != 0),
 	    ("%s: object %p cannot be owned, flags %#x", __func__, object,
 	    object->flags));
 	object->vm_rdom = rdom_mem_pin(owner);
+}
+
+/*
+ * Give a new pager object to the domain of the process that creates it.
+ * Read and pin the membership while PROC_LOCK protects p_rdom; a concurrent
+ * join can therefore leave the object with the old (ancestor) owner, which
+ * is the same transition rule as vmspace ownership.
+ */
+void
+vm_object_set_rdom_current(vm_object_t object)
+{
+	struct proc *p;
+	struct rdom *owner;
+
+	p = curthread->td_proc;
+	if (p == NULL || (p->p_flag & P_SYSTEM) != 0) {
+		vm_object_set_rdom(object, NULL);
+		return;
+	}
+	PROC_LOCK(p);
+	owner = p->p_rdom;
+	vm_object_set_rdom(object, owner);
+	PROC_UNLOCK(p);
+}
+
+int
+vm_object_rdom_charge(vm_object_t object, uint64_t bytes)
+{
+
+	if (object->vm_rdom == NULL || bytes == 0)
+		return (0);
+	return (vm_rdom_add(object->vm_rdom, bytes));
+}
+
+void
+vm_object_rdom_uncharge(vm_object_t object, uint64_t bytes)
+{
+
+	if (object->vm_rdom != NULL && bytes != 0)
+		(void)rdom_mem_sub(object->vm_rdom, bytes);
+}
+
+void
+vm_object_rdom_phys_commit(vm_object_t object, uint64_t bytes)
+{
+	u_int pages;
+
+	KASSERT(object->type == OBJT_PHYS,
+	    ("%s: object %p is not a physical pager", __func__, object));
+	if (object->vm_rdom == NULL || bytes == 0)
+		return;
+	pages = atop(bytes);
+	KASSERT(pages <= UINT_MAX - object->rdom_pages,
+	    ("%s: object %p rdom page tally overflow", __func__, object));
+	atomic_add_int(&object->rdom_pages, pages);
+}
+
+void
+vm_object_rdom_phys_destroy(vm_object_t object)
+{
+	struct rdom *owner;
+	u_int pages;
+
+	VM_OBJECT_ASSERT_WLOCKED(object);
+	/* phys_pager_dealloc() changes the type before calling the dtor. */
+	KASSERT(object->type == OBJT_DEAD,
+	    ("%s: object %p is not being destroyed", __func__, object));
+	owner = object->vm_rdom;
+	pages = object->rdom_pages;
+	if (owner == NULL) {
+		KASSERT(pages == 0, ("%s: object %p has no owner and %u pages",
+		    __func__, object, pages));
+		return;
+	}
+	if (!RDOM_MUT_VM(RDOM_MUT_VM_SUB_SKIPPED) && pages != 0)
+		(void)rdom_mem_sub(owner, (uint64_t)pages * PAGE_SIZE);
+	object->rdom_pages = 0;
+	object->vm_rdom = NULL;
+	rdom_mem_unpin(owner);
 }
 
 /*

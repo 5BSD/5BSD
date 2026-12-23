@@ -795,6 +795,8 @@ shmget_allocate_segment(struct thread *td, key_t key, size_t size, int mode)
 #endif
 		return (ENOMEM);
 	}
+	if (!shm_use_phys)
+		vm_object_set_rdom_current(shm_object);
 
 	VM_OBJECT_WLOCK(shm_object);
 	vm_object_set_flag(shm_object, OBJ_SYSVSHM);

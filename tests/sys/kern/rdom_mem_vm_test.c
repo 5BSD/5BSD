@@ -5,10 +5,10 @@
  */
 
 /*
- * Memory limits of resource domains in the VM system, slice E4a-1a (rdom(4);
- * design rdom-e4-memory-vm-integration.md): the pages of anonymous memory are
- * charged to the domain that owns the object they are in, at the place they
- * are kept, and given back where they leave.  The knob that sets a limit from
+ * Memory limits of resource domains in the VM system, slices E4a-1a/1b
+ * (rdom(4); design rdom-e4-memory-vm-integration.md): pages are charged to
+ * the domain that owns their object, at the place they are kept, and given
+ * back where they leave.  The knob that sets a limit from
  * outside the kernel is not wired yet (E4a-1b and the flip), so the cases set
  * limits through the test driver of a test kernel (options
  * RDOM_FAULT_INJECTION) and skip with DEFERRED_TEST_KERNEL_TIER on any other.
@@ -29,12 +29,18 @@
 #include <sys/param.h>
 #include <sys/capsicum.h>
 #include <sys/ioctl.h>
+#include <sys/ipc.h>
+#include <sys/linker.h>
 #include <sys/mman.h>
+#include <sys/module.h>
+#include <sys/mount.h>
 #include <sys/procctl.h>
 #include <sys/rdom.h>
 #include <sys/rdom_faultinj.h>
+#include <sys/shm.h>
 #include <sys/sysctl.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
@@ -617,7 +623,7 @@ typedef void (*childfn)(int rd, int wr, void *arg);
 
 /* A child that joins domain `fd` (if >= 0), then runs fn. */
 static struct child
-spawn(int joinfd, childfn fn, void *arg)
+spawn_internal(int joinfd, childfn fn, void *arg, bool close_ctl)
 {
 	struct child c;
 	int p1[2], p2[2];
@@ -629,11 +635,14 @@ spawn(int joinfd, childfn fn, void *arg)
 	if (c.pid == 0) {
 		close(p1[1]);
 		close(p2[0]);
-		if (ctl >= 0)
+		if (close_ctl && ctl >= 0)
 			close(ctl);
 		catch_signals();
-		if (joinfd >= 0 && rjoin(joinfd) != 0)
+		if (joinfd >= 0 && rjoin(joinfd) != 0) {
+			(void)dprintf(STDERR_FILENO, "rdom child join failed: %s\n",
+			    strerror(errno));
 			_exit(91);
+		}
 		fn(p1[0], p2[1], arg);
 		_exit(0);
 	}
@@ -644,13 +653,31 @@ spawn(int joinfd, childfn fn, void *arg)
 	return (c);
 }
 
+static struct child
+spawn(int joinfd, childfn fn, void *arg)
+{
+
+	return (spawn_internal(joinfd, fn, arg, true));
+}
+
+static struct child
+spawn_with_ctl(int joinfd, childfn fn, void *arg)
+{
+
+	return (spawn_internal(joinfd, fn, arg, false));
+}
+
 static char
 child_hear(struct child *c)
 {
 	char ch;
+	int status;
 
-	ATF_REQUIRE_EQ_MSG(1, read(c->from, &ch, 1), "child %d died: %s",
-	    (int)c->pid, strerror(errno));
+	if (read(c->from, &ch, 1) != 1) {
+		(void)waitpid(c->pid, &status, 0);
+		ATF_REQUIRE_MSG(false, "child %d ended status %#x: %s",
+		    (int)c->pid, status, strerror(errno));
+	}
 	return (ch);
 }
 
@@ -2851,6 +2878,350 @@ ATF_TC_BODY(p22_madv_free_keeps_the_charge, tc)
 	child_wait(&c, 0);
 }
 
+/* V3 (1b): a tmpfs object's creator owns pages faulted into that object. */
+VM_TC(p23_tmpfs_creator_owns_pages);
+ATF_TC_BODY(p23_tmpfs_creator_owns_pages, tc)
+{
+	struct iovec iov[6];
+	char mountpoint[] = "/tmp/rdom-tmpfs.XXXXXX";
+	char path[PATH_MAX];
+	int rfd, d, other, statusp[2], gate[2], limit_error, status, fd;
+	ssize_t n;
+	int write_error;
+	pid_t pid;
+	char ch;
+	uint64_t base;
+	bool mounted;
+
+	need_driver();
+	base = 0;
+	limit_error = 0;
+	rfd = root_fd();
+	d = mkdom(rfd, "p23-tmpfs");
+	other = mkdom(rfd, "p23-other");
+	ATF_REQUIRE_MSG(mkdtemp(mountpoint) != NULL,
+	    "mkdtemp: %s", strerror(errno));
+	ATF_REQUIRE_MSG(modfind("tmpfs") >= 0 || kldload("tmpfs") >= 0,
+	    "load tmpfs module: %s", strerror(errno));
+	iov[0] = (struct iovec){ __DECONST(char *, "fstype"), sizeof("fstype") };
+	iov[1] = (struct iovec){ __DECONST(char *, "tmpfs"), sizeof("tmpfs") };
+	iov[2] = (struct iovec){ __DECONST(char *, "fspath"), sizeof("fspath") };
+	iov[3] = (struct iovec){ mountpoint, strlen(mountpoint) + 1 };
+	iov[4] = (struct iovec){ __DECONST(char *, "size"), sizeof("size") };
+	iov[5] = (struct iovec){ __DECONST(char *, "4m"), sizeof("4m") };
+	ATF_REQUIRE_MSG(nmount(iov, nitems(iov), 0) == 0,
+	    "mount tmpfs: %s", strerror(errno));
+	mounted = true;
+	ATF_REQUIRE_EQ(0, pipe2(statusp, O_CLOEXEC));
+	ATF_REQUIRE_EQ(0, pipe2(gate, O_CLOEXEC));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(statusp[0]);
+		close(gate[1]);
+		if (rjoin(d) != 0)
+			_exit(91);
+		ch = 'M';
+		if (write(statusp[1], &ch, 1) != 1)
+			_exit(93);
+		(void)snprintf(path, sizeof(path), "%s/file", mountpoint);
+		fd = open(path, O_CREAT | O_RDWR, 0600);
+		if (fd < 0)
+			_exit(94);
+		ch = 'R';
+		if (write(statusp[1], &ch, 1) != 1 || read(gate[0], &ch, 1) != 1 ||
+		    ch != 'G')
+			_exit(95);
+		if (pwrite(fd, "a", 1, 0) != 1)
+			_exit(96);
+		errno = 0;
+		if (pwrite(fd, "b", 1, pgsz) != -1 || errno != ENOSPC)
+			_exit(97);
+		close(fd);
+		_exit(0);
+	}
+	close(statusp[1]);
+	close(gate[0]);
+	mounted = true;
+	if (read(statusp[0], &ch, 1) == 1 && ch == 'M' &&
+	    read(statusp[0], &ch, 1) == 1 && ch == 'R') {
+		(void)snprintf(path, sizeof(path), "%s/file", mountpoint);
+		base = counted(d);
+		limit_error = set_limit(d, base);
+		ATF_CHECK_MSG(limit_error == 0, "set tmpfs creator limit: %s",
+		    strerror(limit_error));
+		ATF_CHECK_MSG(rjoin(other) == 0, "join other domain: %s",
+		    strerror(errno));
+		fd = open(path, O_RDWR);
+		if (fd < 0) {
+			ATF_CHECK_MSG(false, "open tmpfs from other domain: %s",
+			    strerror(errno));
+			limit_error = errno;
+		} else {
+			errno = 0;
+			n = pwrite(fd, "x", 1, 0);
+			write_error = errno;
+			ATF_CHECK_MSG(n == -1 && write_error == ENOSPC,
+			    "other-domain write returned %jd, errno %d; owner count %ju, "
+			    "other count %ju, base %ju", (intmax_t)n, write_error,
+			    (uintmax_t)counted(d), (uintmax_t)counted(other),
+			    (uintmax_t)base);
+			close(fd);
+			limit_error = set_limit(d, base + pgsz);
+		}
+		ATF_CHECK_MSG(rjoin(rfd) == 0, "return to root domain: %s",
+		    strerror(errno));
+		ch = limit_error == 0 ? 'G' : 'X';
+		ATF_CHECK_EQ(1, write(gate[1], &ch, 1));
+	}
+	close(statusp[0]);
+	close(gate[1]);
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_CHECK_MSG(base + pgsz == counted(d),
+	    "owner count after child write %ju, expected %ju",
+	    (uintmax_t)counted(d), (uintmax_t)(base + pgsz));
+	if (mounted)
+		ATF_CHECK_MSG(unmount(mountpoint, 0) == 0,
+		    "unmount tmpfs: %s", strerror(errno));
+	ATF_CHECK_MSG(limit_error == 0, "set tmpfs owner limit: %s",
+	    strerror(limit_error));
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "tmpfs child status %#x", status);
+	ATF_CHECK_EQ(0, rmdir(mountpoint));
+	ATF_CHECK_MSG(base == counted(d),
+	    "owner count after unmount cleanup %ju, expected %ju",
+	    (uintmax_t)counted(d), (uintmax_t)base);
+	walk_clean();
+}
+
+/* V3 (1b): shared-memory objects keep their creator's domain owner. */
+struct shm_owner_arg {
+	int fd;
+};
+
+static int
+shmfd_owner_case(int d, int fd, uint64_t base)
+{
+	char byte;
+	ssize_t n;
+	int error, write_error;
+
+	error = 0;
+	if (ftruncate(fd, 2 * pgsz) != 0) {
+		error = errno;
+		goto out;
+	}
+	byte = 'a';
+	if (pwrite(fd, &byte, 1, 0) != 1 || counted(d) != base + pgsz) {
+		error = EIO;
+		goto out;
+	}
+	errno = 0;
+	n = pwrite(fd, &byte, 1, pgsz);
+	write_error = errno;
+	if (n != -1 || write_error != ENOSPC) {
+		error = EFAULT;
+		goto out;
+	}
+	error = 0;
+out:
+	close(fd);
+	return (error != 0 ? error : counted(d) == base ? 0 : EBUSY);
+}
+
+static void
+child_shared_memory_owners(int rd, int wr, void *v)
+{
+	struct shm_owner_arg *a;
+	struct result r;
+	volatile char warm[8192];
+	void *addr;
+	uint64_t base;
+	int fd, i, shmid;
+
+	a = v;
+	memset(&r, 0, sizeof(r));
+	/* Settle the child's stack charge before the parent chooses the limit. */
+	for (i = 0; i < (int)sizeof(warm); i += pgsz)
+		warm[i] = 0;
+	base = counted(a->fd);
+	say(wr, 'R');
+	if (write(wr, &base, sizeof(base)) != sizeof(base))
+		_exit(93);
+	if (hear(rd) != 'G')
+		_exit(92);
+
+	fd = shm_open(SHM_ANON, O_CREAT | O_EXCL | O_RDWR, 0600);
+	if (fd < 0) {
+		r.err = errno;
+	} else if ((i = shmfd_owner_case(a->fd, fd, base)) != 0) {
+		r.err = i;
+	} else {
+		r.ok++;
+	}
+	fd = memfd_create("rdom-owner", 0);
+	if (fd < 0) {
+		r.err = r.err == 0 ? errno : r.err;
+	} else if ((i = shmfd_owner_case(a->fd, fd, base)) != 0) {
+		r.err = r.err == 0 ? i : r.err;
+	} else {
+		r.ok++;
+	}
+
+	shmid = shmget(IPC_PRIVATE, 2 * pgsz, IPC_CREAT | 0600);
+	if (shmid < 0) {
+		r.err = r.err == 0 ? errno : r.err;
+	} else {
+		addr = shmat(shmid, NULL, 0);
+		if (addr == (void *)-1) {
+			r.err = r.err == 0 ? errno : r.err;
+			(void)shmctl(shmid, IPC_RMID, NULL);
+		} else {
+			((volatile char *)addr)[0] = 'a';
+			if (counted(a->fd) != base + pgsz)
+				r.err = r.err == 0 ? EIO : r.err;
+			if (shmdt(addr) != 0 ||
+			    shmctl(shmid, IPC_RMID, NULL) != 0 ||
+			    counted(a->fd) != base)
+				r.err = r.err == 0 ? EBUSY : r.err;
+			else
+				r.ok++;
+		}
+	}
+	(void)set_limit(a->fd, UNLIM);
+	send_result(wr, &r);
+	(void)hear(rd);
+}
+
+VM_TC(p24_shared_memory_object_owners);
+ATF_TC_BODY(p24_shared_memory_object_owners, tc)
+{
+	struct shm_owner_arg a;
+	struct child c;
+	struct result r;
+	uint64_t base;
+	int rfd, d;
+
+	need_driver();
+	rfd = root_fd();
+	d = mkdom(rfd, "p24-shm");
+	a.fd = d;
+	c = spawn_with_ctl(d, child_shared_memory_owners, &a);
+	ATF_REQUIRE_EQ('R', child_hear(&c));
+	ATF_REQUIRE_EQ(sizeof(base), read(c.from, &base, sizeof(base)));
+	ATF_CHECK_EQ(base, counted(d));
+	set_limit_ok(d, base + pgsz);
+	child_say(&c, 'G');
+	r = child_result(&c);
+	ATF_CHECK_EQ_MSG(3, r.ok, "shared memory cases completed, error %d",
+	    r.err);
+	ATF_CHECK_EQ_MSG(0, r.err, "shared memory case error %d", r.err);
+	ATF_CHECK_EQ(base, counted(d));
+	child_say(&c, 'X');
+	child_wait(&c, 0);
+	walk_clean();
+}
+
+/* A largepage charge follows its VM object after the last shmfd closes. */
+static void
+child_largepage_lifetime(int rd, int wr, void *arg __unused)
+{
+	size_t sizes[MAXPAGESIZES];
+	void *map;
+	int n, fd;
+
+	n = getpagesizes(sizes, MAXPAGESIZES);
+	if (n < 2) {
+		say(wr, 'S');
+		return;
+	}
+	fd = shm_create_largepage(SHM_ANON, O_CREAT | O_RDWR, 1,
+	    SHM_LARGEPAGE_ALLOC_NOWAIT, 0);
+	if (fd < 0) {
+		say(wr, errno == ENOTTY ? 'S' : 'E');
+		return;
+	}
+	say(wr, 'R');
+	if (hear(rd) != 'G')
+		_exit(92);
+	if (ftruncate(fd, sizes[1]) != 0) {
+		int error;
+
+		error = errno;
+		close(fd);
+		say(wr, error == ENOMEM ? 'N' : 'E');
+		return;
+	}
+	map = mmap(NULL, sizes[1], PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (map == MAP_FAILED || close(fd) != 0) {
+		if (map != MAP_FAILED)
+			munmap(map, sizes[1]);
+		else
+			close(fd);
+		say(wr, 'E');
+		return;
+	}
+	say(wr, 'M');
+	if (hear(rd) != 'U')
+		_exit(93);
+	if (munmap(map, sizes[1]) != 0) {
+		say(wr, 'E');
+		return;
+	}
+	say(wr, 'D');
+	(void)hear(rd);
+}
+
+VM_TC(p25_largepage_charge_follows_mapping);
+ATF_TC_BODY(p25_largepage_charge_follows_mapping, tc)
+{
+	struct child c;
+	uint64_t base;
+	size_t sizes[MAXPAGESIZES];
+	int rfd, d, n;
+
+	need_driver();
+	n = getpagesizes(sizes, MAXPAGESIZES);
+	if (n < 2)
+		atf_tc_skip("largepage object unsupported");
+	rfd = root_fd();
+	d = mkdom(rfd, "p25-largepage");
+	c = spawn(d, child_largepage_lifetime, NULL);
+	switch (child_hear(&c)) {
+	case 'S':
+		atf_tc_skip("largepage object unsupported");
+	case 'E':
+		ATF_REQUIRE_MSG(false, "largepage setup failed before allocation");
+	case 'R':
+		break;
+	default:
+		ATF_REQUIRE_MSG(false, "largepage child did not become ready");
+	}
+	base = counted(d);
+	set_limit_ok(d, base + sizes[1]);
+	child_say(&c, 'G');
+	{
+		char status;
+
+		status = child_hear(&c);
+		if (status == 'N') {
+			(void)set_limit(d, UNLIM);
+			child_say(&c, 'X');
+			child_wait(&c, 0);
+			atf_tc_skip("largepage allocation unavailable");
+		}
+		ATF_REQUIRE_EQ('M', status);
+	}
+	ATF_CHECK_EQ(base + sizes[1], counted(d));
+	child_say(&c, 'U');
+	ATF_REQUIRE_EQ('D', child_hear(&c));
+	ATF_CHECK_EQ(base, counted(d));
+	(void)set_limit(d, UNLIM);
+	child_say(&c, 'X');
+	child_wait(&c, 0);
+	walk_clean();
+}
+
 /* ---- swap and limits exclude each other. */
 
 static bool
@@ -3130,6 +3501,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, p15b_coalesced_mapping_is_charged);
 	ATF_TP_ADD_TC(tp, rp15b_coalescing_across_owners);
 	ATF_TP_ADD_TC(tp, p22_madv_free_keeps_the_charge);
+	ATF_TP_ADD_TC(tp, p23_tmpfs_creator_owns_pages);
+	ATF_TP_ADD_TC(tp, p24_shared_memory_object_owners);
+	ATF_TP_ADD_TC(tp, p25_largepage_charge_follows_mapping);
 	ATF_TP_ADD_TC(tp, p19_upgrade_only_mprotect);
 	ATF_TP_ADD_TC(tp, s1_swap_and_limits_exclude);
 	ATF_TP_ADD_TC(tp, s2_swapon_first_then_setter);

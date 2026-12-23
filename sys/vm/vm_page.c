@@ -1558,7 +1558,8 @@ vm_page_insert_lookup(vm_page_t m, vm_object_t object, vm_pindex_t pindex,
 int
 vm_page_insert(vm_page_t m, vm_object_t object, vm_pindex_t pindex)
 {
-	KASSERT(object->vm_rdom == NULL,
+	KASSERT(object->vm_rdom == NULL || (object->type == OBJT_PHYS &&
+	    (object->flags & OBJ_POSIXSHM) != 0),
 	    ("%s: page %p inserted in owned object %p", __func__, m, object));
 	return (vm_page_insert_lookup(m, object, pindex, false, NULL));
 }
@@ -1576,7 +1577,8 @@ int
 vm_page_iter_insert(vm_page_t m, vm_object_t object, vm_pindex_t pindex,
     struct pctrie_iter *pages)
 {
-	KASSERT(object->vm_rdom == NULL,
+	KASSERT(object->vm_rdom == NULL || (object->type == OBJT_PHYS &&
+	    (object->flags & OBJ_POSIXSHM) != 0),
 	    ("%s: page %p inserted in owned object %p", __func__, m, object));
 	return (vm_page_insert_lookup(m, object, pindex, true, pages));
 }
@@ -2450,10 +2452,11 @@ vm_page_alloc_contig_domain(vm_object_t object, vm_pindex_t pindex, int domain,
 	KASSERT(npages > 0, ("vm_page_alloc_contig: npages is zero"));
 	/*
 	 * Contiguous allocations are made for OBJT_PHYS, device and kernel
-	 * objects, never for the anonymous swap objects that have owners; an
-	 * owner's SHM_LARGEPAGE (slice 1b) is charged by its shmfd instead.
+	 * objects, never for swap objects.  An owner's POSIX SHM_LARGEPAGE is
+	 * precharged and tallied by its physical object; it is not page-marked.
 	 */
-	KASSERT(object->vm_rdom == NULL,
+	KASSERT(object->vm_rdom == NULL || (object->type == OBJT_PHYS &&
+	    (object->flags & OBJ_POSIXSHM) != 0),
 	    ("vm_page_alloc_contig: owned object %p", object));
 
 	vm_page_iter_init(&pages, object);
