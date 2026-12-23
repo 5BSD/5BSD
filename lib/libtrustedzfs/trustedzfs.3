@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd December 21, 2026
+.Dd December 22, 2026
 .Dt TRUSTEDZFS 3
 .Os
 .Sh NAME
@@ -481,13 +481,20 @@ GUID, ioctl command, and a nonzero value for a shared acquisition.
 .Li op-entry
 fires after acquisition, with GUID, command, and handle rights;
 .Li op-return
-fires before unlock, with GUID, command, and error.
+fires before unlock, with GUID, command, and error;
+.Li op-unlocked
+fires after the unlock, with the same arguments.
 Pair the probes on the same thread and command to measure lock acquisition
 and the time spent inside the operation separately.
 Some operations release and reacquire the lock internally, so the second
 interval is not a continuous lock-hold measurement and the first interval
 does not cover later acquisitions.
+The interval from
 .Li op-return
+to
+.Li op-unlocked
+is the release of the lock.
+.Li op-unlocked
 also precedes the drop of a mount anchor that
 .Dv ZFD_MOUNT
 or
@@ -495,8 +502,8 @@ or
 gives up, which runs after the unlock: when it is the mount's last anchor
 and another unmount of the mount is in progress, the ioctl waits for that
 unmount after
-.Li op-return
-and the wait is in neither interval.
+.Li op-unlocked
+and the wait is in none of these intervals.
 A claim made by
 .Fn tzfs_mount_wait
 that meets a teardown also waits after the unlock;
@@ -504,6 +511,10 @@ that meets a teardown also waits after the unlock;
 fires when that wait ends, with the dataset GUID and 0, or the error that
 ended the sleep, and the ioctl then runs again from
 .Li op-lock-wait .
+.Dv FIONBIO
+and
+.Dv FIOASYNC
+take no namespace lock and fire none of these probes.
 These measurements include the overhead of enabled tracing.
 .Sh SEE ALSO
 .Xr cap_ioctls_limit 2 ,

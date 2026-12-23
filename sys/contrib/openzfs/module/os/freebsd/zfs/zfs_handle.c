@@ -93,6 +93,9 @@ SDT_PROBE_DEFINE3(trustedzfs, , , op__entry,
     "uint64_t", "int", "uint64_t");
 SDT_PROBE_DEFINE3(trustedzfs, , , op__return,
     "uint64_t", "int", "int");
+/* The verb has released the namespace lock (ds guid, command, error). */
+SDT_PROBE_DEFINE3(trustedzfs, , , op__unlocked,
+    "uint64_t", "int", "int");
 SDT_PROBE_DEFINE4(trustedzfs, , , denied,
     "uint64_t", "int", "uint64_t", "uint64_t");
 SDT_PROBE_DEFINE2(trustedzfs, , , invalidate,
@@ -3264,8 +3267,6 @@ static boolean_t
 zfshandle_cmd_is_read(u_long cmd)
 {
 	switch (cmd) {
-	case FIONBIO:
-	case FIOASYNC:
 	case ZFD_INFO:
 	case ZFD_STAT:
 	case ZFD_GET_PROPS:
@@ -3318,6 +3319,15 @@ zfshandle_ioctl(struct file *fp, u_long cmd, void *data,
 
 	int error;
 
+	/*
+	 * FIONBIO and FIOASYNC have nothing to do here: kern_ioctl() keeps the
+	 * file flags.  Both answer 0 on a pool or a dataset handle, valid or
+	 * not, so they are answered before the namespace gate and fire none of
+	 * the op probes.
+	 */
+	if (cmd == FIONBIO || cmd == FIOASYNC)
+		return (0);
+
 restart:
 	drop = NULL;
 	wait = B_FALSE;
@@ -3339,13 +3349,11 @@ restart:
 
 	/*
 	 * Pool and dataset handles share the descriptor type but not the
-	 * verb set; the generic verbs (INFO/DERIVE and fd plumbing) work
-	 * on both.
+	 * verb set; the generic verbs (INFO, DERIVE and LIMIT) work on
+	 * both.
 	 */
 	if ((zh->zh_flags & ZHF_POOL) != 0) {
 		switch (cmd) {
-		case FIONBIO:
-		case FIOASYNC:
 		case ZFD_INFO:
 		case ZFD_DERIVE:
 		case ZFD_LIMIT:
@@ -3372,8 +3380,7 @@ restart:
 			break;
 		}
 	}
-	if (cmd != ZFD_INFO && cmd != FIONBIO && cmd != FIOASYNC &&
-	    zfshandle_is_invalid(zh)) {
+	if (cmd != ZFD_INFO && zfshandle_is_invalid(zh)) {
 		error = SET_ERROR(ENXIO);
 		goto out;
 	}
@@ -3389,10 +3396,6 @@ restart:
 	}
 
 	switch (cmd) {
-	case FIONBIO:
-	case FIOASYNC:
-		error = 0;
-		break;
 	case ZFD_INFO:
 		error = zfshandle_op_info(zh, data);
 		break;
@@ -3559,10 +3562,11 @@ restart:
 out:
 	/*
 	 * op-return fires before the unlock, so op-entry to op-return is the
-	 * time under the namespace lock.  It also precedes the deferred anchor
-	 * drop below: a ZFD_MOUNT or ZFD_UNMOUNT whose drop is the last
-	 * anchor's may still wait there for a competing unmount, outside every
-	 * trustedzfs probe interval (vfs:anon::release fires at that drop).
+	 * time under the namespace lock; op-unlocked fires once the lock is
+	 * released.  Both precede the deferred anchor drop below: a ZFD_MOUNT
+	 * or ZFD_UNMOUNT whose drop is the last anchor's may still wait there
+	 * for a competing unmount, outside every trustedzfs probe interval
+	 * (vfs:anon::release fires at that drop).
 	 */
 	SDT_PROBE3(trustedzfs, , , op__return, zh->zh_ds_guid, (int)cmd,
 	    error);
@@ -3570,6 +3574,8 @@ out:
 		sx_sunlock(&zfshandle_namespace_sx);
 	else
 		sx_xunlock(&zfshandle_namespace_sx);
+	SDT_PROBE3(trustedzfs, , , op__unlocked, zh->zh_ds_guid, (int)cmd,
+	    error);
 	/*
 	 * An anchor dropped by ZFD_MOUNT or ZFD_UNMOUNT goes after the lock:
 	 * the last anchor's release may wait for a competing unmount by FSID
