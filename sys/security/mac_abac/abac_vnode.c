@@ -9,15 +9,20 @@
  * Handles vnode label lifecycle, extattr integration, and access checks.
  */
 
+#include "opt_abac.h"
+
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
+#include <sys/lock.h>
 #include <sys/malloc.h>
 #include <sys/mount.h>
+#include <sys/mutex.h>
 #include <sys/namei.h>
 #include <sys/priv.h>
 #include <sys/proc.h>
 #include <sys/sbuf.h>
+#include <sys/sysctl.h>
 #include <sys/syslog.h>
 #include <sys/ucred.h>
 #include <sys/vnode.h>
@@ -113,95 +118,82 @@ abac_vnode_copy_label(struct label *src, struct label *dest)
 }
 
 /*
- * Helper function to read label from extended attribute.
- * Used by both associate_extattr (UFS multilabel) and lazy_load (ZFS).
+ * Read the label stored in vp's extended attribute into a label of the
+ * caller's own.  Returns NULL if there is none, or none that can be used (a
+ * read or parse error): the default object label then applies.  *defaultp
+ * tells whether that is because no label is stored.
  *
- * This function allocates a label structure ONLY if the extattr exists
- * and contains a valid label. If no extattr exists, the slot is set to
- * NULL (meaning "use default"). This saves ~5KB per unlabeled vnode.
+ * The vnode's slot is neither read nor written here, so holders of the
+ * shared vnode lock may do this at the same time.  Sleeps.
  */
-static void
-abac_vnode_read_extattr(struct vnode *vp, struct label *vplabel)
+static struct abac_label *
+abac_vnode_read_extattr(struct vnode *vp, bool *defaultp)
 {
-	struct abac_label *old, *vl;
+	struct abac_label *vl;
 	char *buf;
 	int buflen, error;
 
-	/* Free any existing label to prevent leaks on refresh/re-read */
-	old = SLOT(vplabel);
-	if (old != NULL && old != ABAC_LABEL_NEEDS_LOAD) {
-		SLOT_SET(vplabel, NULL);
-		abac_label_free(old);
-	}
+	*defaultp = false;
 
-	/*
-	 * Allocate buffer on heap - ABAC_MAX_LABEL_LEN (4KB) is allocated
-	 * on the heap for consistency with other label operations and to
-	 * reduce kernel stack pressure.
-	 *
-	 * M_WAITOK guarantees success (kernel will sleep until memory
-	 * is available, or panic if impossible).
-	 */
+	/* On the heap: 4KB is too much for the kernel stack. */
 	buf = malloc(ABAC_MAX_LABEL_LEN, M_TEMP, M_WAITOK | M_ZERO);
-
-	/*
-	 * Read the label from the system:mac_abac extended attribute.
-	 */
 	buflen = ABAC_MAX_LABEL_LEN - 1;
-
 	error = vn_extattr_get(vp, IO_NODELOCKED, ABAC_EXTATTR_NAMESPACE,
 	    abac_extattr_name, &buflen, buf, curthread);
-
-	if (error == ENOATTR || error == EOPNOTSUPP) {
-		/*
-		 * No label on this vnode - leave slot as NULL.
-		 * Check paths will use abac_default_object.
-		 */
+	if (error != 0) {
+		*defaultp = error == ENOATTR || error == EOPNOTSUPP;
 		free(buf, M_TEMP);
-		SLOT_SET(vplabel, NULL);
-		/* DTrace: default label assigned */
-		SDT_PROBE1(abac, label, extattr, default, 0);
-		atomic_add_64(&abac_labels_default, 1);
-		return;
-	} else if (error != 0) {
-		/*
-		 * Error reading extattr - leave slot as NULL (use default).
-		 */
-		free(buf, M_TEMP);
-		SLOT_SET(vplabel, NULL);
-		return;
+		return (NULL);
 	}
 
 	/*
-	 * Extattr exists - allocate label structure and parse.
-	 * This is the only path that allocates memory.
+	 * Only a vnode with a stored label gets one allocated: this saves
+	 * ~5KB for every other vnode.
 	 */
 	vl = abac_label_alloc(M_WAITOK);
-	if (vl == NULL) {
-		/* Allocation failed - use default */
-		free(buf, M_TEMP);
-		SLOT_SET(vplabel, NULL);
-		return;
+	if (vl != NULL) {
+		buf[buflen] = '\0';
+		if (abac_label_parse(buf, buflen, vl) != 0) {
+			abac_label_free(vl);
+			vl = NULL;
+		}
 	}
-
-	buf[buflen] = '\0';
-	error = abac_label_parse(buf, buflen, vl);
-	if (error != 0) {
-		/* Parse failed - free label, use default */
-		free(buf, M_TEMP);
-		abac_label_free(vl);
-		SLOT_SET(vplabel, NULL);
-		return;
-	}
-
 	free(buf, M_TEMP);
+	return (vl);
+}
 
-	/* Success - store allocated label in slot */
+/* Count and trace the result of abac_vnode_read_extattr() now in a slot. */
+static void
+abac_vnode_label_stored(struct vnode *vp, struct abac_label *vl,
+    bool isdefault)
+{
+
+	if (vl != NULL) {
+		/* Pass the hash for efficiency. */
+		SDT_PROBE2(abac, label, extattr, read, vl->vl_hash, vp);
+		atomic_add_64(&abac_labels_read, 1);
+	} else if (isdefault) {
+		SDT_PROBE1(abac, label, extattr, default, 0);
+		atomic_add_64(&abac_labels_default, 1);
+	}
+}
+
+/*
+ * Replace whatever the slot holds by the stored label.  The exclusive vnode
+ * lock keeps out every hook that may be using the old one.
+ */
+static void
+abac_vnode_replace_label(struct vnode *vp, struct label *vplabel)
+{
+	struct abac_label *old, *vl;
+	bool isdefault;
+
+	ASSERT_VOP_ELOCKED(vp, __func__);
+	vl = abac_vnode_read_extattr(vp, &isdefault);
+	old = SLOT(vplabel);
 	SLOT_SET(vplabel, vl);
-
-	/* DTrace: label read from extattr (pass hash for efficiency) */
-	SDT_PROBE2(abac, label, extattr, read, vl->vl_hash, vp);
-	atomic_add_64(&abac_labels_read, 1);
+	abac_label_free(old);		/* takes NULL and the sentinel */
+	abac_vnode_label_stored(vp, vl, isdefault);
 }
 
 /*
@@ -212,8 +204,7 @@ void
 abac_vnode_refresh_label(struct vnode *vp, struct label *vplabel)
 {
 
-	/* read_extattr handles freeing any existing label */
-	abac_vnode_read_extattr(vp, vplabel);
+	abac_vnode_replace_label(vp, vplabel);
 }
 
 /*
@@ -226,33 +217,19 @@ abac_vnode_refresh_label(struct vnode *vp, struct label *vplabel)
 struct abac_label *
 abac_vnode_obj_label(struct vnode *vp, struct label *vplabel)
 {
+	struct abac_label *obj;
 
 	if (vplabel == NULL)
 		return (&abac_default_object);
 	if (vp != NULL) {
-		/* A loaded label is freed under the exclusive lock (SETLABEL). */
+		/* A loaded label is replaced and freed under the exclusive lock. */
 		ASSERT_VOP_LOCKED(vp, __func__);
 		abac_vnode_lazy_load(vp, vplabel);
 	}
-	return (abac_vnode_obj_label_noload(vplabel));
-}
-
-/*
- * As abac_vnode_obj_label(), without reading the extended attribute: a
- * label not yet read counts as the default object label.  For the one hook
- * that must not issue a VOP of its own (setextattr of the label attribute).
- */
-struct abac_label *
-abac_vnode_obj_label_noload(struct label *vplabel)
-{
-	struct abac_label *vl;
-
-	if (vplabel == NULL)
+	obj = SLOT(vplabel);
+	if (obj == NULL || obj == ABAC_LABEL_NEEDS_LOAD)
 		return (&abac_default_object);
-	vl = SLOT(vplabel);
-	if (vl == NULL || vl == ABAC_LABEL_NEEDS_LOAD)
-		return (&abac_default_object);
-	return (vl);
+	return (obj);
 }
 
 /*
@@ -263,7 +240,8 @@ abac_vnode_associate_extattr(struct mount *mp, struct label *mplabel,
     struct vnode *vp, struct label *vplabel)
 {
 
-	abac_vnode_read_extattr(vp, vplabel);
+	/* A new vnode, locked exclusively by the file system's vget. */
+	abac_vnode_replace_label(vp, vplabel);
 	return (0);
 }
 
@@ -290,6 +268,166 @@ abac_vnode_associate_singlelabel(struct mount *mp, struct label *mplabel,
 	SLOT_SET(vplabel, ABAC_LABEL_NEEDS_LOAD);
 }
 
+#ifdef ABAC_TEST_HOOKS
+/*
+ * Label load hold (options ABAC_TEST_HOOKS, a test kernel only: a row of the
+ * test-kernel option ledger, sys/conf/test-options, which names this marker
+ * and the abac_testhook_ symbol prefix).
+ *
+ * Writing a process ID to debug.abac.load_hold_pid arms the hold: the next
+ * lazy load of a vnode label by that process stops at the point
+ * debug.abac.load_hold_point names (1: the label was found unread, before
+ * the attribute is read; 2: the attribute was read, before the label is
+ * stored) until debug.abac.load_hold_release is written.  That load consumes
+ * the setting, so other threads of the process are not held; 0 disarms.  A
+ * write of debug.abac.load_hold_wait sleeps until a load is held, and fails
+ * with ENOENT once the setting is gone and no load is held.
+ *
+ * The held thread owns the vnode lock (shared, in the tests).  A signal ends
+ * its sleep and the load goes on, so the hold never outlives the process.
+ * The sleeps are mtx_sleep()/wakeup() on one mutex; an unarmed load reads
+ * one word at each point.
+ */
+static const char abac_testhook_marker[] __used =
+    "@(#)5BSD ABAC_TEST_HOOKS test kernel: not for publication";
+
+#define	ABAC_TESTHOOK_READ	1
+#define	ABAC_TESTHOOK_STORE	2
+
+static struct mtx abac_testhook_mtx;
+MTX_SYSINIT(abac_testhook, &abac_testhook_mtx, "abac test hold", MTX_DEF);
+static int abac_testhook_pid;		/* (atomic; mtx to write) 0: unarmed */
+static int abac_testhook_point = ABAC_TESTHOOK_STORE;	/* (mtx) */
+static bool abac_testhook_held;		/* (mtx) */
+
+static void
+abac_testhook_hold(int point)
+{
+	int error, pid;
+
+	pid = atomic_load_int(&abac_testhook_pid);
+	if (pid == 0 || pid != curproc->p_pid)
+		return;
+	mtx_lock(&abac_testhook_mtx);
+	if (abac_testhook_pid != pid || abac_testhook_point != point) {
+		mtx_unlock(&abac_testhook_mtx);
+		return;
+	}
+	atomic_store_int(&abac_testhook_pid, 0);
+	abac_testhook_held = true;
+	wakeup(&abac_testhook_pid);
+	error = 0;
+	while (abac_testhook_held && error == 0)
+		error = mtx_sleep(&abac_testhook_held, &abac_testhook_mtx,
+		    PCATCH, "abachold", 0);
+	abac_testhook_held = false;
+	mtx_unlock(&abac_testhook_mtx);
+}
+
+static SYSCTL_NODE(_debug, OID_AUTO, abac, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+    "Test kernel only: mac_abac test controls");
+
+static int
+abac_testhook_pid_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	value = atomic_load_int(&abac_testhook_pid);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (value < 0)
+		return (EINVAL);
+	mtx_lock(&abac_testhook_mtx);
+	if (value != 0 && abac_testhook_held)
+		error = EBUSY;
+	else {
+		atomic_store_int(&abac_testhook_pid, value);
+		wakeup(&abac_testhook_pid);
+	}
+	mtx_unlock(&abac_testhook_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_abac, OID_AUTO, load_hold_pid,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    abac_testhook_pid_sysctl, "I",
+    "Test kernel only: hold the next label load of this process (0: off)");
+
+static int
+abac_testhook_point_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	mtx_lock(&abac_testhook_mtx);
+	value = abac_testhook_point;
+	mtx_unlock(&abac_testhook_mtx);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (value != ABAC_TESTHOOK_READ && value != ABAC_TESTHOOK_STORE)
+		return (EINVAL);
+	mtx_lock(&abac_testhook_mtx);
+	abac_testhook_point = value;
+	mtx_unlock(&abac_testhook_mtx);
+	return (0);
+}
+SYSCTL_PROC(_debug_abac, OID_AUTO, load_hold_point,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    abac_testhook_point_sysctl, "I",
+    "Test kernel only: where a label load is held (1: before it reads the "
+    "attribute, 2: before it stores the label)");
+
+static int
+abac_testhook_wait_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	mtx_lock(&abac_testhook_mtx);
+	value = abac_testhook_held;
+	mtx_unlock(&abac_testhook_mtx);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&abac_testhook_mtx);
+	while (!abac_testhook_held && abac_testhook_pid != 0 && error == 0)
+		error = mtx_sleep(&abac_testhook_pid, &abac_testhook_mtx,
+		    PCATCH, "abacholdw", 0);
+	if (error == 0 && !abac_testhook_held)
+		error = ENOENT;
+	mtx_unlock(&abac_testhook_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_abac, OID_AUTO, load_hold_wait,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    abac_testhook_wait_sysctl, "I",
+    "Test kernel only: reads 1 while a label load is held; a write sleeps "
+    "until one is");
+
+static int
+abac_testhook_release_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	value = 0;
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (value != 1)
+		return (EINVAL);
+	mtx_lock(&abac_testhook_mtx);
+	if (!abac_testhook_held)
+		error = ENOENT;
+	abac_testhook_held = false;
+	wakeup(&abac_testhook_held);
+	mtx_unlock(&abac_testhook_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_abac, OID_AUTO, load_hold_release,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    abac_testhook_release_sysctl, "I",
+    "Test kernel only: write 1 to let the held label load go on");
+#endif /* ABAC_TEST_HOOKS */
+
 /*
  * Lazy load vnode label from extended attribute.
  *
@@ -301,30 +439,39 @@ abac_vnode_associate_singlelabel(struct mount *mp, struct label *mplabel,
  * to read the extattr. If extattr exists, a label is allocated and parsed.
  * If not, the slot is set to NULL (use default).
  *
- * Multiple threads may race here but that's harmless - worst case we do
- * redundant reads, and the last one wins (all should produce same result).
+ * The hooks hold the vnode lock shared, so several threads may load the same
+ * label at once.  Each reads its own copy; the first to finish stores it and
+ * the others free theirs.  The slot must change only once: whoever finds a
+ * label in it uses that label until it drops the vnode lock.  Sleeps, as
+ * every vnode hook may (the vnode lock is a sleepable lockmgr lock).
  */
 void
 abac_vnode_lazy_load(struct vnode *vp, struct label *vplabel)
 {
 	struct abac_label *vl;
+	bool isdefault;
 
 	if (vp == NULL || vplabel == NULL)
 		return;
 
-	vl = SLOT(vplabel);
-
 	/* Check if lazy load is needed (sentinel marker) */
-	if (vl != ABAC_LABEL_NEEDS_LOAD)
+	if (SLOT(vplabel) != ABAC_LABEL_NEEDS_LOAD)
 		return;
 	ASSERT_VOP_LOCKED(vp, __func__);
 
-	/*
-	 * Slot has sentinel marker - try to read extattr.
-	 * read_extattr will set slot to either a valid label pointer
-	 * (if extattr exists) or NULL (if no extattr, use default).
-	 */
-	abac_vnode_read_extattr(vp, vplabel);
+#ifdef ABAC_TEST_HOOKS
+	abac_testhook_hold(ABAC_TESTHOOK_READ);
+#endif
+	vl = abac_vnode_read_extattr(vp, &isdefault);
+#ifdef ABAC_TEST_HOOKS
+	abac_testhook_hold(ABAC_TESTHOOK_STORE);
+#endif
+	if (SLOT_CMPSET(vplabel, ABAC_LABEL_NEEDS_LOAD, vl) == 0) {
+		/* Another thread loaded it first; the caller uses that one. */
+		abac_label_free(vl);
+		return;
+	}
+	abac_vnode_label_stored(vp, vl, isdefault);
 }
 
 int
@@ -1240,7 +1387,8 @@ int
 abac_vnode_check_setextattr(struct ucred *cred, struct vnode *vp,
     struct label *vplabel, int attrnamespace, const char *name)
 {
-	struct abac_label *subj, *obj;
+	struct abac_label *subj, *obj, *stored;
+	bool isdefault;
 	int error;
 
 	ABAC_CHECK_ENABLED();
@@ -1253,11 +1401,6 @@ abac_vnode_check_setextattr(struct ucred *cred, struct vnode *vp,
 	 * allow setextattr for administrative processes. Example:
 	 *   allow setextattr type=admin -> *
 	 *   deny setextattr * -> *
-	 *
-	 * IMPORTANT: Do NOT call lazy_load here when setting our label.
-	 * On ZFS, lazy_load triggers VOP_GETEXTATTR inside VOP_SETEXTATTR,
-	 * causing a nested VOP that can fail with EPERM. Since we're about
-	 * to overwrite the label anyway, we don't need the current value.
 	 */
 	if (attrnamespace == ABAC_EXTATTR_NAMESPACE &&
 	    name != NULL && strcmp(name, abac_extattr_name) == 0) {
@@ -1268,13 +1411,8 @@ abac_vnode_check_setextattr(struct ucred *cred, struct vnode *vp,
 		if (subj == NULL)
 			subj = &abac_default_subject;
 
-		/*
-		 * Get object label from vnode, as stored: not read here (see
-		 * above), so a label not yet read counts as the default.
-		 */
 		if (vplabel == NULL)
 			return (EPERM);
-		obj = abac_vnode_obj_label_noload(vplabel);
 
 		/*
 		 * This hook cannot inspect the value being written, so a confined
@@ -1294,7 +1432,25 @@ abac_vnode_check_setextattr(struct ucred *cred, struct vnode *vp,
 		/* Rule-independent checks done; no rule names the operation. */
 		if (!ABAC_OPS_LIVE(ABAC_OP_SETEXTATTR))
 			return (0);
+
+		/*
+		 * The object is what the file is labelled now, whether or not
+		 * a hook has read that label before.  A label read here is
+		 * used for this check only and not stored in the vnode: the
+		 * caller is about to replace the attribute, and the next hook
+		 * must read the new one.  The callers run this check before
+		 * they enter VOP_SETEXTATTR(), so reading is not nested in
+		 * the write.
+		 */
+		stored = NULL;
+		if (SLOT(vplabel) == ABAC_LABEL_NEEDS_LOAD) {
+			ASSERT_VOP_LOCKED(vp, __func__);
+			stored = abac_vnode_read_extattr(vp, &isdefault);
+			obj = stored != NULL ? stored : &abac_default_object;
+		} else
+			obj = abac_vnode_obj_label(vp, vplabel);
 		error = abac_rules_check(cred, subj, obj, ABAC_OP_SETEXTATTR, NULL);
+		abac_label_free(stored);
 
 		/* In permissive mode, log but allow */
 		if (error != 0 && abac_mode == ABAC_MODE_PERMISSIVE)

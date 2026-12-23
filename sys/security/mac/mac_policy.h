@@ -1489,9 +1489,15 @@ u_int	mac_policy_fastpath_hooks(const struct mac_policy_conf *mpc,
  * Policy interface to map a struct label pointer to per-policy data.
  * Typically, policies wrap this in their own accessor macro that casts a
  * uintptr_t to a policy-specific data type.
+ *
+ * mac_label_set() is for a caller that has the slot to itself.  Threads that
+ * share the labeled object store with mac_label_cmpset(), which replaces the
+ * value only if it is still old and returns nonzero if it did.
  */
 intptr_t	mac_label_get(struct label *l, int slot);
 void		mac_label_set(struct label *l, int slot, intptr_t v);
+int		mac_label_cmpset(struct label *l, int slot, intptr_t old,
+		    intptr_t v);
 
 /*
  * Common MAC Framework's sysctl and jail parameters' sysctl nodes' declarations.

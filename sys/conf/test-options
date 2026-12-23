@@ -52,3 +52,6 @@ VFS_TEST_HOOKS|live|GENERIC-TEST|vfs_test_unmount_|@(#)5BSD VFS_TEST_HOOKS test 
 PF_TEST_HOOKS|live|GENERIC-TEST|pf_testhook_|@(#)5BSD PF_TEST_HOOKS test kernel: not for publication|debug.pf.test_pause_ifname,debug.pf.test_pause_point,debug.pf.test_pause_pid,debug.pf.test_pause_wait,debug.pf.test_pause_release
 GEOM_VCACHE_TEST|live|GENERIC-TEST|g_vcache_|@(#)5BSD GEOM_VCACHE_TEST test kernel: not for publication|-
 SDT_5BSD_OMIT|reserved|-|-|@(#)5BSD SDT_5BSD_OMIT measurement kernel: not for publication|-
+# ABAC_TEST_HOOKS: the held thread owns a shared vnode lock.  Its sleep is
+# interruptible, so a test that dies ends the hold (abac_vnode.c).
+ABAC_TEST_HOOKS|live|GENERIC-TEST|abac_testhook_|@(#)5BSD ABAC_TEST_HOOKS test kernel: not for publication|debug.abac.load_hold_pid,debug.abac.load_hold_point,debug.abac.load_hold_wait,debug.abac.load_hold_release
