@@ -842,6 +842,7 @@ SYSCTL_DECL(_security_oes);
 void	mac_capability_test_issuer_oes_defer_park(void);
 void	mac_capability_test_issuer_oes_gate_park(void);
 void	mac_capability_test_issuer_oes_gate_release(void);
+void	mac_capability_test_issuer_oes_read_park(void);
 #endif
 
 extern int oes_debug;

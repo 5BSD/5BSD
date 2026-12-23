@@ -792,6 +792,9 @@ oes_read(struct cdev *dev __unused, struct uio *uio, int ioflag)
 		TAILQ_INSERT_TAIL(&ec->ec_delivered, ep, ep_link);
 		EC_UNLOCK(ec);
 
+#ifdef MAC_CAPABILITY_TEST_PERMISSIVE
+		mac_capability_test_issuer_oes_read_park();
+#endif
 		error = uiomove(&ep->ep_msg, size, uio);
 		if (error != 0) {
 			EC_LOCK(ec);
