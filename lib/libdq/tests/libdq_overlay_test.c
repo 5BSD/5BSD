@@ -443,6 +443,12 @@ fx_serve_thread(void *arg)
  * mutation's locks would keep the next from reaching the point, and the
  * pause would wait for it for ever (E3-ZT).  The records stay in buf until
  * every thread is joined.
+ *
+ * If the array cannot be allocated, or a thread cannot be created, the
+ * record is served on the worker's own thread, the serial way.  That is the
+ * shape that can wait for ever at the pause: the case then ends at its ATF
+ * timeout instead of failing at once.  The fallback is there so that no
+ * record is dropped; it is not a working path for the early case.
  */
 static void
 fx_serve_apart(struct fx *f, const void *buf, size_t n)
