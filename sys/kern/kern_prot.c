@@ -2929,6 +2929,9 @@ crcowsync(void)
 	if (td->td_realucred == p->p_ucred)
 		return (NULL);
 
+	KASSERT((p->p_ucred->cr_flags & CRED_FLAG_DESCMINT) == 0,
+	    ("%s: descriptor mint credential %p for a thread", __func__,
+	    p->p_ucred));
 	crnew = crcowget(p->p_ucred);
 	crold = crunuse(td);
 	td->td_realucred = crnew;
@@ -3092,8 +3095,11 @@ crcopy(struct ucred *dest, struct ucred *src)
 	bcopy(&src->cr_startcopy, &dest->cr_startcopy,
 	    (unsigned)((caddr_t)&src->cr_endcopy -
 		(caddr_t)&src->cr_startcopy));
-	/* CRED_FLAG_NOPRIVS is inherited by every copy and never cleared. */
-	dest->cr_flags = src->cr_flags;
+	/*
+	 * CRED_FLAG_NOPRIVS is inherited by every copy and never cleared.  A
+	 * copy is never a descriptor's checked mint credential.
+	 */
+	dest->cr_flags = src->cr_flags & ~CRED_FLAG_DESCMINT;
 	crsetgroups(dest, src->cr_ngroups, src->cr_groups);
 	uihold(dest->cr_uidinfo);
 	uihold(dest->cr_ruidinfo);
@@ -3176,6 +3182,9 @@ _proc_set_cred(struct proc *p, struct ucred *newcred, bool enforce_proc_lim)
 	    (newcred->cr_flags & CRED_FLAG_NOPRIVS) != 0,
 	    ("%s: new credential %p of pid %d drops CRED_FLAG_NOPRIVS",
 	    __func__, newcred, p->p_pid));
+	KASSERT((newcred->cr_flags & CRED_FLAG_DESCMINT) == 0,
+	    ("%s: descriptor mint credential %p for a process", __func__,
+	    newcred));
 
 	if (newcred->cr_ruidinfo != oldcred->cr_ruidinfo) {
 		/*

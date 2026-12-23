@@ -1,0 +1,220 @@
+.\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+.\" SPDX-License-Identifier: BSD-2-Clause
+.Dd December 23, 2026
+.Dt VNET_CREATE 2
+.Os
+.Sh NAME
+.Nm vnet_create ,
+.Nm vnet_open
+.Nd create or derive a virtual network stack descriptor
+.Sh LIBRARY
+.Lb libc
+.Sh SYNOPSIS
+.In sys/types.h
+.In net/vnet_desc.h
+.Ft int
+.Fn vnet_create "int jfd" "uint64_t rights" "int flags"
+.Ft int
+.Fn vnet_open "int fd" "uint64_t rights" "int flags"
+.Sh DESCRIPTION
+The
+.Fn vnet_create
+system call creates a child network-only prison with a new virtual network
+stack and returns an owning descriptor for it.
+The descriptor removes the prison when its last reference is closed, unless
+the prison has already begun removal through an ancestor.
+No other descriptor can own the prison:
+.Xr jail_get 2
+with
+.Dv JAIL_OWN_DESC ,
+and enlisting a jail descriptor of it in a coalition
+.Pq see Xr mac_capability_coalition 4 ,
+fail with
+.Er EPERM .
+.Pp
+If
+.Fa jfd
+is -1, the child is created beneath the caller's prison.
+Otherwise,
+.Fa jfd
+must be a jail descriptor with
+.Dv CAP_JAIL_SET ;
+the caller must have
+.Dv PRIV_NET_VNET ,
+the descriptor credential must have
+.Dv PRIV_JAIL_SET ,
+and the named prison must be the caller's prison or one of its descendants.
+A network-only prison cannot be used as the parent.
+.Pp
+The
+.Fn vnet_open
+system call returns a non-owning descriptor for the virtual network stack
+named by
+.Fa fd .
+If
+.Fa fd
+is a jail descriptor, it must name a full VNET prison and have
+.Dv CAP_JAIL_VNET ,
+its credential must have
+.Dv PRIV_JAIL_ATTACH ,
+and the named prison must be the caller's prison or one of its descendants.
+Alternatively,
+.Fa fd
+may be a VNET descriptor with
+.Dv VNR_DERIVE ,
+including one naming a network-only prison.
+Derived rights must be a subset of the source descriptor's rights.
+.Pp
+When a source descriptor is supplied, its transfer, close-on-exec, and
+close-on-fork states are carried to the new descriptor.
+Derivation from another VNET descriptor also preserves its Capsicum rights,
+ioctl and fcntl limits, and transfer ceiling.
+A jail descriptor authorizes an object of a different type: its Capsicum
+rights are not copied, and a non-default transfer ceiling makes the returned
+VNET descriptor non-transferable.
+These properties come from the descriptor table entry named by the call.
+.Pp
+The
+.Fa rights
+argument is a bitwise OR of the
+.Dv VNR_*
+rights defined in
+.In net/vnet_desc.h .
+Rights may be narrowed with
+.Dv VNIOC_LIMIT
+but cannot be restored.
+The new descriptor's credential is the caller's (for
+.Fn vnet_create
+and a jail descriptor) or the source descriptor's (for a VNET descriptor),
+homed in the named prison; the privileges the requested rights need are
+checked on it when the descriptor is made:
+.Dv PRIV_NET_IFCREATE ,
+.Dv PRIV_NET_IFDESTROY ,
+.Dv PRIV_NET_SETIFFLAGS ,
+.Dv PRIV_NET_SETIFMTU
+and
+.Dv PRIV_NET_SETIFCAP
+for
+.Dv VNR_IFCREATE
+and
+.Dv VNR_IFCREATE_BASIC
+.Pq a creator may also destroy and configure what it creates ,
+.Dv PRIV_NET_SETIFVNET
+for
+.Dv VNR_IFMOVE ,
+and
+.Dv PRIV_NET_VNET
+for
+.Dv VNR_PF
+and
+.Dv VNR_SYSCTL .
+The
+.Fa flags
+argument accepts
+.Dv VNET_F_CLOEXEC
+and
+.Dv VNET_F_CLOFORK .
+.Pp
+The returned descriptor supports
+.Dv VNIOC_INFO ,
+.Dv VNIOC_LIMIT ,
+and
+.Dv VNIOC_SYSCTL
+subject to its rights.
+.Dv VNIOC_INFO
+requires
+.Dv VNR_INFO
+and returns the prison ID, the descriptor's rights, and independent flags:
+.Dv VNI_F_NETONLY
+for a network-only prison,
+.Dv VNI_F_OWNING
+for an owning descriptor, and
+.Dv VNI_F_DYING
+when removal has begun.
+.Dv VNIOC_LIMIT
+takes a subset of the current rights; attempting to restore a right fails with
+.Er EPERM .
+.Pp
+.Dv VNIOC_SYSCTL
+takes a
+.Vt struct vnet_sysctl
+holding a numeric MIB of at most
+.Dv CTL_MAXNAME
+components and the caller's old and new buffers, which it handles as
+.Xr sysctl 3
+handles its own:
+.Va vs_oldlen
+is the old buffer's size on entry and the length of the data on success,
+and a
+.Dv NULL
+.Va vs_old
+asks for the size.
+A buffer too small for the data receives what fits and the request fails with
+.Er ENOMEM ,
+leaving
+.Va vs_oldlen
+unchanged; ask for the size to learn how much is needed.
+Reading, and asking for the size alone, requires
+.Dv VNR_INFO ;
+writing requires
+.Dv VNR_SYSCTL .
+Only
+.Dv CTLFLAG_VNET
+leaves whose handler is one of the standard value handlers, or that carry
+.Dv CTLFLAG_VNETDESC ,
+are accepted; any other node is refused with
+.Er EPERM
+before its handler runs, for reads and writes alike
+.Pq for example Va net.bpf.stats .
+The handler runs in the descriptor's stack.
+A write is checked against the descriptor credential, not the caller's:
+its securelevel and MAC policy context apply, and the caller's capability
+mode and
+.Dv PRIV_SYSCTL_WRITE
+are not consulted, so a descriptor minted in capability mode can write.
+.Pp
+Removal of its prison causes poll to report
+.Dv POLLHUP
+and an
+.Dv EVFILT_READ
+kqueue event with
+.Dv EV_EOF .
+.Sh RETURN VALUES
+.Rv -std
+.Sh ERRORS
+.Bl -tag -width Er
+.It Bq Er EBADF
+The descriptor argument is not a valid open descriptor.
+.It Bq Er EINVAL
+The rights or flags are invalid, a network-only prison was selected as the
+parent, or a jail descriptor supplied to
+.Fn vnet_open
+names a network-only prison or a prison without its own VNET.
+Deriving from a VNET descriptor naming a network-only prison is permitted.
+.It Bq Er ENOTCAPABLE
+The descriptor lacks the required Capsicum or VNET right.
+.It Bq Er EPERM
+The caller or descriptor credential lacks a required privilege, or the
+requested prison is outside the caller's prison subtree.
+.It Bq Er ENOMEM
+The old buffer of a
+.Dv VNIOC_SYSCTL
+request is too small for the data.
+.It Bq Er ENOENT
+The target prison is dying or no longer exists.
+.It Bq Er EOPNOTSUPP
+The kernel was built without VIMAGE.
+.El
+.Sh SEE ALSO
+.Xr jail 2 ,
+.Xr jail_socket 2 ,
+.Xr sysctl 3 ,
+.Xr capsicum 4 ,
+.Xr mac_capability_coalition 4 ,
+.Xr jail 8
+.Sh HISTORY
+The
+.Fn vnet_create
+and
+.Fn vnet_open
+system calls first appeared in 5BSD.

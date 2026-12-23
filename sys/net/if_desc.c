@@ -88,6 +88,7 @@
 #include <sys/selinfo.h>
 #include <sys/sockio.h>
 #include <sys/stat.h>
+#include <sys/sdt.h>
 #include <sys/sx.h>
 #include <sys/sysctl.h>
 #include <sys/syslog.h>
@@ -117,10 +118,29 @@ struct ifnetdesc {
 	struct ifnet	*ifd_ifp;	/* if_ref held */
 	uint64_t	ifd_rights;	/* IFNR_*; only shrinks (atomic) */
 	bool		ifd_owning;	/* last close destroys (const) */
+	uint32_t	ifd_flags;	/* IFDF_* (const) */
 	bool		ifd_hup;	/* destroyed (ifdesc_mtx) */
 	LIST_ENTRY(ifnetdesc) ifd_link;	/* on ifp->if_descs (ifdesc_mtx) */
 	struct selinfo	ifd_sel;	/* hang-up; knotes under ifdesc_mtx */
 };
+
+/*
+ * ifd_flags.  IFDF_DRIVERMINT: the credential comes from a mint with
+ * IFNR_DRIVER, so it was never marked CRED_FLAG_DESCMINT
+ * (network-stacks-and-broker.md 2.2 rule 6).  A derived descriptor shares
+ * its source's credential and so this flag.  Nothing reads it yet: it is
+ * there for the assertion of the capability protection work (CP1, C3) that
+ * no operation runs on a marked credential of such a mint.
+ */
+#define	IFDF_DRIVERMINT	0x00000001
+
+/*
+ * ifdesc:mint:check fires where a mint makes its first privilege check:
+ * arg0 is the credential the checks run on (the mint copy), arg1 the
+ * calling thread's td_ucred (pin NS1-16: they differ).
+ */
+SDT_PROVIDER_DEFINE(ifdesc);
+SDT_PROBE_DEFINE2(ifdesc, , mint, check, "struct ucred *", "struct ucred *");
 
 static MALLOC_DEFINE(M_IFNETDESC, "ifnetdesc", "network interface descriptors");
 
@@ -468,7 +488,7 @@ ifdesc_link(struct ifnetdesc *ifd)
  * linked on ifp's list.
  */
 static struct ifnetdesc *
-ifdesc_alloc(struct ifnet *ifp, uint64_t rights, bool owning)
+ifdesc_alloc(struct ifnet *ifp, uint64_t rights, bool owning, uint32_t flags)
 {
 	struct ifnetdesc *ifd;
 
@@ -476,6 +496,7 @@ ifdesc_alloc(struct ifnet *ifp, uint64_t rights, bool owning)
 	ifd->ifd_ifp = ifp;
 	ifd->ifd_rights = rights;
 	ifd->ifd_owning = owning;
+	ifd->ifd_flags = flags;
 	knlist_init_mtx(&ifd->ifd_sel.si_note, &ifdesc_mtx);
 	ifdesc_link(ifd);
 	return (ifd);
@@ -958,12 +979,32 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
 }
 
 /*
+ * Mark a mint's private credential once every check of the mint passed
+ * (network-stacks-and-broker.md 2.2 rule 1), and return the ifd_flags the
+ * new descriptor records.  A mint with IFNR_DRIVER is never marked (rule
+ * 6): driver requests check device-wide privileges of the driver's choice,
+ * not network-object ones.  ifnet_derive(2) shares its source's credential
+ * and flags and marks nothing.  Which mints are marked is decided here alone.
+ */
+static uint32_t
+ifdesc_mark_mint(struct ucred *cred, uint64_t rights)
+{
+
+	if ((rights & IFNR_DRIVER) != 0)
+		return (IFDF_DRIVERMINT);
+	cred->cr_flags |= CRED_FLAG_DESCMINT;
+	return (0);
+}
+
+/*
  * Install a descriptor for ifp (its reference passed in) with the given
- * file credential; prop and the caps may be NULL (defaults).
+ * file credential and IFDF_* flags; prop and the caps may be NULL
+ * (defaults).
  */
 static int
 ifdesc_install(struct thread *td, struct ifnet *ifp, uint64_t rights,
-    bool owning, struct ucred *cred, int oflags, struct filecaps *caps,
+    bool owning, uint32_t ifdflags, struct ucred *cred, int oflags,
+    struct filecaps *caps,
     const struct fdinstall_prop *prop, struct filecaps *xcaps, int *fdp)
 {
 	struct ifnetdesc *ifd;
@@ -979,7 +1020,7 @@ ifdesc_install(struct thread *td, struct ifnet *ifp, uint64_t rights,
 		crfree(fp->f_cred);
 		fp->f_cred = crhold(cred);
 	}
-	ifd = ifdesc_alloc(ifp, rights, owning);
+	ifd = ifdesc_alloc(ifp, rights, owning, ifdflags);
 	finit(fp, FREAD | FWRITE, DTYPE_IFNET, ifd, &ifdesc_ops);
 	error = finstall_refed_gate_xcaps(td, fp, fdp, oflags, caps, prop,
 	    xcaps, NULL);
@@ -1012,6 +1053,8 @@ sys_ifnet_open(struct thread *td, struct ifnet_open_args *uap)
 	struct epoch_tracker et;
 	char name[IFNAMSIZ];
 	struct ifnet *ifp;
+	struct ucred *cred;
+	uint32_t ifdflags;
 	int error, fd;
 
 	AUDIT_ARG_CMD(uap->index);
@@ -1041,13 +1084,19 @@ sys_ifnet_open(struct thread *td, struct ifnet_open_args *uap)
 	if (ifp == NULL)
 		return (ENXIO);
 
-	error = ifdesc_mint_check(td->td_ucred, uap->rights);
+	/* The mint's own copy, marked once its checks pass (2.2). */
+	cred = crdup(td->td_ucred);
+	SDT_PROBE2(ifdesc, , mint, check, cred, td->td_ucred);
+	error = ifdesc_mint_check(cred, uap->rights);
 	if (error != 0) {
+		crfree(cred);
 		if_rele(ifp);
 		return (error);
 	}
-	error = ifdesc_install(td, ifp, uap->rights, false, td->td_ucred,
+	ifdflags = ifdesc_mark_mint(cred, uap->rights);
+	error = ifdesc_install(td, ifp, uap->rights, false, ifdflags, cred,
 	    ifdesc_oflags(uap->flags), NULL, NULL, NULL, &fd);
+	crfree(cred);
 	if (error == 0)
 		td->td_retval[0] = fd;
 	return (error);
@@ -1072,6 +1121,8 @@ sys_ifnet_create(struct thread *td, struct ifnet_create_args *uap)
 	char cloner[IFNAMSIZ];
 	struct ifc_data ifcd;
 	struct ifnet *ifp;
+	struct ucred *cred;
+	uint32_t ifdflags;
 	bool owning;
 	int error, fd;
 
@@ -1087,13 +1138,19 @@ sys_ifnet_create(struct thread *td, struct ifnet_create_args *uap)
 	if (error != 0)
 		return (error);
 	AUDIT_ARG_TEXT(cloner);
-	error = priv_check(td, PRIV_NET_IFCREATE);
+	/* The mint's own copy, marked once its checks pass (2.2). */
+	cred = crdup(td->td_ucred);
+	SDT_PROBE2(ifdesc, , mint, check, cred, td->td_ucred);
+	error = priv_check_cred(cred, PRIV_NET_IFCREATE);
 	if (error == 0 && owning)
-		error = priv_check(td, PRIV_NET_IFDESTROY);
+		error = priv_check_cred(cred, PRIV_NET_IFDESTROY);
 	if (error == 0)
-		error = ifdesc_mint_check(td->td_ucred, uap->rights);
-	if (error != 0)
+		error = ifdesc_mint_check(cred, uap->rights);
+	if (error != 0) {
+		crfree(cred);
 		return (error);
+	}
+	ifdflags = ifdesc_mark_mint(cred, uap->rights);
 
 	memset(&ifcd, 0, sizeof(ifcd));
 	ifcd.flags = IFC_F_RETREF;
@@ -1101,8 +1158,10 @@ sys_ifnet_create(struct thread *td, struct ifnet_create_args *uap)
 	CURVNET_SET(TD_TO_VNET(td));
 	error = ifc_create_ifp_cloner(cloner, &ifcd, &ifp);
 	CURVNET_RESTORE();
-	if (error != 0)
+	if (error != 0) {
+		crfree(cred);
 		return (error);
+	}
 
 	/*
 	 * A second reference outlives a failed install, to undo the create.
@@ -1112,8 +1171,9 @@ sys_ifnet_create(struct thread *td, struct ifnet_create_args *uap)
 	 * expected; if one does, the interface stays and is reported.
 	 */
 	if_ref(ifp);
-	error = ifdesc_install(td, ifp, uap->rights, owning, td->td_ucred,
+	error = ifdesc_install(td, ifp, uap->rights, owning, ifdflags, cred,
 	    ifdesc_oflags(uap->flags), NULL, NULL, NULL, &fd);
+	crfree(cred);
 	if (error == 0)
 		td->td_retval[0] = fd;
 	else {
@@ -1192,8 +1252,8 @@ sys_ifnet_derive(struct thread *td, struct ifnet_derive_args *uap)
 #endif
 	} else
 		if_ref(ifp);
-	error = ifdesc_install(td, ifp, uap->rights, false, srcfp->f_cred,
-	    ifdesc_oflags(uap->flags), &caps, &prop, &xcaps, &fd);
+	error = ifdesc_install(td, ifp, uap->rights, false, src->ifd_flags,
+	    srcfp->f_cred, ifdesc_oflags(uap->flags), &caps, &prop, &xcaps, &fd);
 	if (error == 0)
 		td->td_retval[0] = fd;
 out:
@@ -1210,7 +1270,7 @@ out:
  * marker and the ifdesc_test_ symbol prefix).
  *
  * Writing a pid to debug.ifdesc.test_park_create (test_park_peer,
- * test_park_vreclaim, test_park_destroy) arms
+ * test_park_vreclaim, test_park_destroy, test_park_vnet_create) arms
  * that point for that process, one point at a time (EBUSY while one is
  * armed or parked; ESRCH for no such process).  The next thread of the
  * process to reach the point parks there, holding no lock, until
@@ -1222,8 +1282,9 @@ out:
  * and before the descriptor is installed; IFDESC_TEST_PARK_VRECLAIM in
  * IFNIOC_VRECLAIM, after its jail is checked and held and before the move;
  * IFDESC_TEST_PARK_DESTROY in IFNIOC_DESTROY, after step 4 and before the
- * destroy re-checks the stack under ifnet_detach_sxlock.
- * A write of
+ * destroy re-checks the stack under ifnet_detach_sxlock;
+ * IFDESC_TEST_PARK_VNET_CREATE in vnet_create(2), after its parent is
+ * checked and held and before the prison is created.  A write of
  * debug.ifdesc.test_park_wait sleeps until a thread is parked; it fails
  * with ESRCH if nothing is armed or the armed process exits first (the
  * process_exit handler ends the wait).  Writing test_park_release with
@@ -1350,6 +1411,10 @@ SYSCTL_PROC(_debug_ifdesc, OID_AUTO, test_park_destroy,
     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
     IFDESC_TEST_PARK_DESTROY, ifdesc_test_arm_sysctl, "I",
     "Park the given process's next IFNIOC_DESTROY after its stack check");
+SYSCTL_PROC(_debug_ifdesc, OID_AUTO, test_park_vnet_create,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
+    IFDESC_TEST_PARK_VNET_CREATE, ifdesc_test_arm_sysctl, "I",
+    "Park the given process's next vnet_create(2) with its parent checked");
 
 static int
 ifdesc_test_wait_sysctl(SYSCTL_HANDLER_ARGS)
@@ -1402,4 +1467,40 @@ SYSCTL_PROC(_debug_ifdesc, OID_AUTO, test_park_release,
     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
     ifdesc_test_release_sysctl, "I",
     "Release the parked thread, or disarm");
+
+/*
+ * debug.ifdesc.test_fd_descmint: write a descriptor number of the calling
+ * process; read back struct ifdesc_test_descmint for that descriptor's file
+ * credential: whether it carries CRED_FLAG_DESCMINT, and whether a crdup()
+ * of it does (network-stacks-and-broker.md pin NS1-16).  Any descriptor
+ * type; EBADF for none.  The read must come with the write.
+ */
+static int
+ifdesc_test_descmint_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct ifdesc_test_descmint out;
+	struct file *fp;
+	struct ucred *copy;
+	int error, fd;
+
+	if (req->newptr == NULL || req->oldptr == NULL)
+		return (EINVAL);
+	error = SYSCTL_IN(req, &fd, sizeof(fd));
+	if (error != 0)
+		return (error);
+	error = fget(req->td, fd, &cap_no_rights, &fp);
+	if (error != 0)
+		return (error);
+	memset(&out, 0, sizeof(out));
+	out.itd_marked = (fp->f_cred->cr_flags & CRED_FLAG_DESCMINT) != 0;
+	copy = crdup(fp->f_cred);
+	out.itd_copy_marked = (copy->cr_flags & CRED_FLAG_DESCMINT) != 0;
+	crfree(copy);
+	fdrop(fp, req->td);
+	return (SYSCTL_OUT(req, &out, sizeof(out)));
+}
+SYSCTL_PROC(_debug_ifdesc, OID_AUTO, test_fd_descmint,
+    CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    ifdesc_test_descmint_sysctl, "S,ifdesc_test_descmint",
+    "Write a descriptor number, read whether its credential is a mint's");
 #endif /* IFDESC_TEST_HOOKS */

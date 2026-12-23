@@ -61,6 +61,19 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	with genl_cmd.cmd_priv or rtnl priv are already covered.  Netlink
 	sockets decline aio(4) (EOPNOTSUPP).
 
+20261222:
+	Network-stack descriptors (vnet_create(2), vnet_open(2)) add
+	kernel-only cred and vnet fields to struct sysctl_req.  This changes
+	the KBI: rebuild out-of-tree kernel modules against the matching
+	headers.  VNET sysctl handlers performing credential checks must use
+	req->cred for SCTL_VNETDESC requests; req->td remains the calling
+	thread.  See sysctl(9).
+
+	CAP_JAIL_VNET is included in CAP_ALL1.  Rebuild and stage the matching
+	kernel and libc together: an older libc's capability-rights validation
+	does not recognize the new bit.  Normal buildworld/buildkernel supplies
+	the matching components.
+
 20261221:
 	TrustedZFS ZFD_MOUNT can wait for a dataset's last-anchor teardown
 	(mapped-state slice G0).  struct zfd_mount_args gains zm_flags

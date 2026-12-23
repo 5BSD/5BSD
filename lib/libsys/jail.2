@@ -23,7 +23,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd September 15, 2025
+.Dd December 23, 2026
 .Dt JAIL 2
 .Os
 .Sh NAME
@@ -243,6 +243,10 @@ It will fetch the jail with the jid above and closest to the passed value.
 The first jail (usually but not always jid 1) can be found by passing a
 .Va lastjid
 of zero.
+Jails the caller may not get are passed over.
+With
+.Dv JAIL_OWN_DESC
+this includes network-only prisons, which cannot be owned.
 .Pp
 The
 .Fa flags
@@ -304,6 +308,9 @@ called
 descriptors
 .Pc
 will automatically remove the jail when the descriptor is closed.
+A network-only prison made by
+.Xr vnet_create 2
+cannot be given an owning jail descriptor.
 .Pp
 Jail descriptors can be passed back to
 .Fn jail_set
@@ -377,6 +384,8 @@ The
 system call
 will fail if:
 .Bl -tag -width Er
+.It Bq Er EPERM
+An update names a network-only prison.
 .It Bq Er EPERM
 This process is not allowed to create a jail, either because it is not
 the super-user, or because it would exceed the jail's
@@ -464,6 +473,14 @@ The
 system call
 will fail if:
 .Bl -tag -width Er
+.It Bq Er EPERM
+The
+.Dv JAIL_OWN_DESC
+flag is given for a network-only prison named by
+.Va jid ,
+.Va name
+or
+.Va desc .
 .It Bq Er ENOENT
 The jail referred to by a
 .Va jid
@@ -519,6 +536,10 @@ and
 system calls
 will fail if:
 .Bl -tag -width Er
+.It Bq Er EINVAL
+An attach operation names a network-only prison.
+.It Bq Er EPERM
+A removal operation names a network-only prison.
 .It Bq Er EPERM
 A user other than the super-user attempted to attach to or remove a jail.
 .It Bq Er EPERM
@@ -552,6 +573,10 @@ and
 system calls
 will fail if:
 .Bl -tag -width Er
+.It Bq Er EINVAL
+An attach operation names a network-only prison.
+.It Bq Er EPERM
+A removal operation names a network-only prison.
 .It Bq Er EINVAL
 The
 .Fa fd
@@ -620,6 +645,7 @@ when the supervisor's queue is full
 .Sh SEE ALSO
 .Xr chdir 2 ,
 .Xr chroot 2 ,
+.Xr vnet_create 2 ,
 .Xr jail 8
 .Sh HISTORY
 The

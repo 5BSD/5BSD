@@ -913,4 +913,8 @@ FBSDprivate_1.0 {
 	__sys_ifnet_derive;
 	_rdom_join;
 	__sys_rdom_join;
+	_vnet_create;
+	__sys_vnet_create;
+	_vnet_open;
+	__sys_vnet_open;
 };

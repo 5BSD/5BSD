@@ -7056,6 +7056,8 @@ file_type_to_name(short type)
 		return ("dq");
 	case DTYPE_RDOM:
 		return ("rdom");
+	case DTYPE_VNET:
+		return ("vnet");
 	default:
 		return ("unkn");
 	}

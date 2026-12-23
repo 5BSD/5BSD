@@ -26,6 +26,10 @@ include GENERIC
 
 ident		GENERIC-TEST
 
+# Test kernels only: lagg(4) for the network-stack pins (tests/sys/net/
+# netstack NS0-7, and the Linux unit-allocator regression case).
+device		lagg
+
 options 	DQ_TEST_OPEN		# dq(4) test access: never published
 options 	MAC_CAPABILITY_TEST_PERMISSIVE	# test issuers: never published
 options 	DQ_FAULT_INJECTION	# dq(4) fault knobs: never published
@@ -36,7 +40,7 @@ options 	CAPPROTECT_TEST_ALLOW_TRACED	# shield a traced process: never published
 options 	CAPABILITY_BROKER_TEST_PERMISSIVE	# exec guard switch: never published
 options 	GEOM_VCACHE_TEST	# g_vcache power-cut cache: never published
 options 	VFS_TEST_HOOKS		# dounmount() hold and failure: never published
-options 	IFDESC_TEST_HOOKS	# ifnet(2) create and peer parks: never published
+options 	IFDESC_TEST_HOOKS	# ifnet(2), vnet_create(2) parks: never published
 options 	PF_TEST_HOOKS		# pf_test() packet pause: never published
 options 	ABAC_TEST_HOOKS		# mac_abac(4) label load hold: never published
 options 	ZFSHANDLE_TEST_HOOKS	# TrustedZFS verb park: never published

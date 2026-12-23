@@ -55,6 +55,15 @@
  * process makes afterwards.
  */
 #define	CRED_FLAG_NOPRIVS	0x00000008
+/*
+ * Kernel-only: the credential of an interface or VNET descriptor whose mint
+ * checked every privilege its rights need, with the minter's restrictions
+ * in force (network-stacks-and-broker.md 2.2).  Set by the mints on their
+ * own copy after the checks; never on a process, thread or socket
+ * credential, never for a mint with IFNR_DRIVER, and crcopy() never copies
+ * it.  (0x00000008 is CRED_FLAG_NOPRIVS's, design rev 1.5.)
+ */
+#define	CRED_FLAG_DESCMINT	0x00000010
 
 /*
  * Number of groups inlined in 'struct ucred'.  It must stay reasonably low as
