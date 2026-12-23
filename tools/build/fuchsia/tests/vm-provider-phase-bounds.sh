@@ -336,7 +336,7 @@ wait "$mpid" || fail "vm-monitor exited $?"
 grep -q '^PROGRESS [0-9]* PHASE_STEP get1 begin$' "$work/progress.txt" || fail 'no PROGRESS line'
 grep -q '^PROGRESS [0-9]* BSDTIME_SESSIONS_PROGRESS=4 at=1$' "$work/progress.txt" || fail 'no session PROGRESS line'
 ! grep -q 'boot noise' "$work/progress.txt" || fail 'a non-progress line was recorded'
-[ "$(grep -c '^LOAD [0-9]* [0-9.]* [0-9.]* [0-9.]* ncpu=[0-9]* qemus=[0-9-]* slots=[0-9-]* heavy_build_lockf=[0-9-]*$' "$work/progress.txt")" -ge 4 ] ||
+[ "$(grep -c '^LOAD [0-9]* [0-9.]* [0-9.]* [0-9.]* ncpu=[0-9]* qemus=[0-9-]* vms=[0-9-]* slots=[0-9-]* heavy_build_lockf=[0-9-]*$' "$work/progress.txt")" -ge 4 ] ||
     fail 'host-load samples missing (start, two lines, end)'
 echo 'PASS monitor: progress lines and host-load samples at start, each progress line and the end'
 
