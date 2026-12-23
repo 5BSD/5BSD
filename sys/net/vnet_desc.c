@@ -47,6 +47,18 @@
 _Static_assert(VNET_SYSCTL_NAME_MAX == CTL_MAXNAME,
     "VNIOC_SYSCTL names are sysctl(2) names");
 
+/*
+ * Red kernel for the NS1 pins, never merged: debug.ns1_red, set in the
+ * loader, selects one reverted fix.  0 is the fixed kernel.
+ *
+ *   1	H1, 89fc8ff3cb8: vnet_create(2) looks jfd up again after its checks
+ *   2	M1, eb6e248eaad: vnet_create(2) and vnet_open(2) record no arguments
+ *   3	M2, 870dd4f3579: VNR_IFCREATE needs PRIV_NET_IFCREATE only
+ */
+static int ns1_red;
+SYSCTL_INT(_debug, OID_AUTO, ns1_red, CTLFLAG_RDTUN, &ns1_red, 0,
+    "The NS1 fix this red kernel reverts");
+
 static MALLOC_DEFINE(M_VNETDESC, "vnetdesc", "VNET descriptors");
 
 static fo_ioctl_t vnetdesc_ioctl;
@@ -152,7 +164,8 @@ vnetdesc_check_rights(struct ucred *cred, uint64_t rights)
 	int error;
 
 	if ((rights & (VNR_IFCREATE | VNR_IFCREATE_BASIC)) != 0) {
-		for (i = 0; i < nitems(ifcreate_privs); i++) {
+		for (i = 0; i < (ns1_red == 3 ? 1 : nitems(ifcreate_privs));
+		    i++) {
 			error = priv_check_cred(cred, ifcreate_privs[i]);
 			if (error != 0)
 				return (error);
@@ -217,9 +230,11 @@ sys_vnet_create(struct thread *td,
 	struct ucred *cred;
 	int childmax, error, fd, i, persist, vnet;
 
-	AUDIT_ARG_FD(uap->jfd);
-	AUDIT_ARG_VALUE((long)uap->rights);
-	AUDIT_ARG_FFLAGS(uap->flags);
+	if (ns1_red != 2) {
+		AUDIT_ARG_FD(uap->jfd);
+		AUDIT_ARG_VALUE((long)uap->rights);
+		AUDIT_ARG_FFLAGS(uap->flags);
+	}
 	if ((uap->rights & ~VNR_ALL) != 0 ||
 	    (uap->flags & ~(VNET_F_CLOEXEC | VNET_F_CLOFORK)) != 0)
 		return (EINVAL);
@@ -305,6 +320,19 @@ sys_vnet_create(struct thread *td,
 #ifdef IFDESC_TEST_HOOKS
 	ifdesc_test_park(IFDESC_TEST_PARK_VNET_CREATE);
 #endif
+	if (ns1_red == 1 && uap->jfd != -1) {
+		struct file *nfp;
+
+		error = fget(td, uap->jfd, &caprights, &nfp);
+		if (error != 0)
+			goto out_jfp;
+		error = jaildesc_get_prison(nfp, &pr);
+		fdrop(nfp, td);
+		if (error != 0)
+			goto out_jfp;
+		prison_free(parent);
+		parent = pr;
+	}
 	/*
 	 * The checks above were made on the held parent, not on uap->jfd,
 	 * which another thread may have replaced since.
@@ -326,7 +354,8 @@ sys_vnet_create(struct thread *td,
 		 * The new prison, which the arguments cannot name.  A failed
 		 * call leaves none, so its record names none.
 		 */
-		AUDIT_ARG_CMD(pr->pr_id);
+		if (ns1_red != 2)
+			AUDIT_ARG_CMD(pr->pr_id);
 		prison_free(pr);
 		td->td_retval[0] = fd;
 	}
@@ -354,9 +383,11 @@ sys_vnet_open(struct thread *td,
 	struct ucred *cred;
 	int error, fd;
 
-	AUDIT_ARG_FD(uap->fd);
-	AUDIT_ARG_VALUE((long)uap->rights);
-	AUDIT_ARG_FFLAGS(uap->flags);
+	if (ns1_red != 2) {
+		AUDIT_ARG_FD(uap->fd);
+		AUDIT_ARG_VALUE((long)uap->rights);
+		AUDIT_ARG_FFLAGS(uap->flags);
+	}
 	if ((uap->rights & ~VNR_ALL) != 0 ||
 	    (uap->flags & ~(VNET_F_CLOEXEC | VNET_F_CLOFORK)) != 0)
 		return (EINVAL);
