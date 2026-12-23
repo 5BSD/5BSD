@@ -6,14 +6,25 @@
  * constrains any process.
  */
 
+#include <sys/param.h>
+#include <sys/capsicum.h>
+#include <sys/ioctl.h>
 #include <sys/mac.h>
+#include <sys/mount.h>
+
+#include <ufs/ffs/fs.h>
+
+#include <paths.h>
 
 #include "idle_common.h"
+#include "sleep_watch.h"
 
 #define	MD_FILE		"md_unit"
 #define	LFILE		"mnt/file"
 
 #define	HOOKS_COUNTER	"security.mac.test_hooks.counter."
+
+#define	EXTATTR_NAME	"mac_abac"
 
 /* A file on a fresh UFS made with newfs(8) and these options. */
 static int
@@ -92,9 +103,178 @@ COMMAND_TC(set_other_policy_label, "mac_abac mac_test_hooks",
 	close(fd);
 }
 
+static int
+removelabel_fd(int fd)
+{
+
+	return (mac_syscall("mac_abac", ABAC_SYS_REMOVELABEL, &fd));
+}
+
+/* The label stored in the file is `want`, or there is none (NULL). */
+static void
+check_stored(int fd, const char *want)
+{
+	char buf[128];
+	ssize_t n;
+
+	n = extattr_get_fd(fd, EXTATTR_NAMESPACE_SYSTEM, EXTATTR_NAME, buf,
+	    sizeof(buf));
+	if (want == NULL) {
+		ATF_CHECK_MSG(n == -1 && errno == ENOATTR,
+		    "the file has a label");
+		return;
+	}
+	ATF_CHECK_MSG(n == (ssize_t)strlen(want) &&
+	    memcmp(buf, want, n) == 0, "the file does not have label %s",
+	    want);
+}
+
+/*
+ * A descriptor without CAP_MAC_SET does not set or remove a label, as with
+ * mac_set_fd(3).
+ */
+COMMAND_TC(command_rights, "mac_abac",
+    "SETLABEL and REMOVELABEL need CAP_MAC_SET on the descriptor")
+{
+	cap_rights_t rights;
+	int fd, ro, set;
+
+	fd = open_on_fresh_ufs("");
+	ATF_REQUIRE((ro = dup(fd)) >= 0);
+	ATF_REQUIRE((set = dup(fd)) >= 0);
+	cap_rights_init(&rights, CAP_READ, CAP_WRITE, CAP_FSTAT, CAP_MAC_GET);
+	ATF_REQUIRE_EQ(0, cap_rights_limit(ro, &rights));
+	cap_rights_init(&rights, CAP_MAC_SET);
+	ATF_REQUIRE_EQ(0, cap_rights_limit(set, &rights));
+
+	ATF_CHECK_ERRNO(ENOTCAPABLE, idle_setlabel_fd(ro, OBJ_LABEL) == -1);
+	check_stored(fd, NULL);
+
+	ATF_REQUIRE_MSG(idle_setlabel_fd(set, OBJ_LABEL) == 0,
+	    "SETLABEL with CAP_MAC_SET: %s", strerror(errno));
+	check_stored(fd, OBJ_LABEL);
+
+	ATF_CHECK_ERRNO(ENOTCAPABLE, removelabel_fd(ro) == -1);
+	check_stored(fd, OBJ_LABEL);
+
+	ATF_REQUIRE_MSG(removelabel_fd(set) == 0,
+	    "REMOVELABEL with CAP_MAC_SET: %s", strerror(errno));
+	check_stored(fd, NULL);
+	close(set);
+	close(ro);
+	close(fd);
+}
+
+/*
+ * A child changes the label of a file on a suspended file system.  It must
+ * sleep until the file system resumes ("suspfs", as every write there does)
+ * and then succeed.
+ *
+ * On a kernel where the command does not wait, UFS panics as soon as the
+ * write is started, so there these two cases take the guest down; they do
+ * not get as far as the assertion.
+ */
+static const char suspfs_script[] =
+    "BEGIN { printf(\"READY\\n\"); }\n"
+    "sched:::sleep /ppid == $1 &&\n"
+    "    stringof(curthread->td_wmesg) == \"suspfs\"/ {\n"
+    "	printf(\"S\\n\"); }\n";
+
+static void
+command_waits_for_resume(bool set)
+{
+	struct sleep_watch w;
+	struct pollfd pfd[2];
+	struct statfs sfs;
+	pid_t pid;
+	ssize_t n;
+	int done[2], error, fd, go[2], sfd, status;
+	char c;
+
+	fd = open_on_fresh_ufs("");
+	if (!set)
+		ATF_REQUIRE_MSG(idle_setlabel_fd(fd, OBJ_LABEL) == 0,
+		    "SETLABEL: %s", strerror(errno));
+	ATF_REQUIRE_EQ(0, statfs("mnt", &sfs));
+
+	ATF_REQUIRE_EQ(0, pipe(go));
+	ATF_REQUIRE_EQ(0, pipe(done));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(go[1]);
+		close(done[0]);
+		if (read(go[0], &c, 1) != 1)
+			_exit(1);
+		error = (set ? idle_setlabel_fd(fd, OBJ_LABEL) :
+		    removelabel_fd(fd)) == 0 ? 0 : errno;
+		_exit(write(done[1], &error, sizeof(error)) ==
+		    sizeof(error) ? 0 : 1);
+	}
+	close(go[0]);
+	close(done[1]);
+
+	sleep_watch_dtrace(&w, suspfs_script, NULL, NULL);
+
+	/*
+	 * Only this process has the suspension open: if it exits, for any
+	 * reason, the file system resumes.
+	 */
+	sfd = open(_PATH_UFSSUSPEND, O_RDWR);
+	ATF_REQUIRE_MSG(sfd >= 0, "%s: %s", _PATH_UFSSUSPEND, strerror(errno));
+	ATF_REQUIRE_MSG(ioctl(sfd, UFSSUSPEND, &sfs.f_fsid) == 0,
+	    "UFSSUSPEND: %s", strerror(errno));
+	ATF_REQUIRE_EQ(1, write(go[1], "g", 1));
+
+	/* The child sleeps, or its command returns. */
+	pfd[0].fd = fileno(w.out);
+	pfd[1].fd = done[0];
+	pfd[0].events = pfd[1].events = POLLIN;
+	do {
+		ATF_REQUIRE_MSG(poll(pfd, 2, INFTIM) > 0, "poll: %s",
+		    strerror(errno));
+		ATF_REQUIRE_MSG(pfd[1].revents == 0,
+		    "the command did not wait for the file system to resume");
+		n = read(pfd[0].fd, &c, 1);
+		ATF_REQUIRE_MSG(n == 1, "dtrace exited before the child slept");
+	} while (c != 'S');
+
+	ATF_REQUIRE_MSG(ioctl(sfd, UFSRESUME) == 0, "UFSRESUME: %s",
+	    strerror(errno));
+	close(sfd);
+	ATF_REQUIRE_EQ_MSG((ssize_t)sizeof(error),
+	    read(done[0], &error, sizeof(error)), "the child gave no result");
+	ATF_REQUIRE_MSG(error == 0, "after the resume: %s", strerror(error));
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	check_stored(fd, set ? OBJ_LABEL : NULL);
+
+	sleep_watch_stop(&w);
+	close(go[1]);
+	close(done[0]);
+	close(fd);
+}
+
+COMMAND_TC(setlabel_suspended, "mac_abac dtraceall",
+    "SETLABEL waits for a suspended file system")
+{
+
+	command_waits_for_resume(true);
+}
+
+COMMAND_TC(removelabel_suspended, "mac_abac dtraceall",
+    "REMOVELABEL waits for a suspended file system")
+{
+
+	command_waits_for_resume(false);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, set_other_policy_label);
+	ATF_TP_ADD_TC(tp, command_rights);
+	ATF_TP_ADD_TC(tp, setlabel_suspended);
+	ATF_TP_ADD_TC(tp, removelabel_suspended);
 	return (atf_no_error());
 }

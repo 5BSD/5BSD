@@ -57,5 +57,7 @@ TEST_METADATA.sentinel_pin_test+=	is_exclusive="true"
 TEST_METADATA.label_command_test+=	required_user="root"
 TEST_METADATA.label_command_test+=	required_kmods="mac_abac"
 TEST_METADATA.label_command_test+=	is_exclusive="true"
+# sleep_watch.h, whose dtrace(1) needs dtraceall.
+CFLAGS.label_command_test+=	-I${SRCTOP}/tests/sys/mac_capability
 
 .include <bsd.test.mk>

@@ -921,7 +921,9 @@ abac_syscall(struct thread *td, int call, void *arg)
 		 */
 		{
 			struct abac_setlabel_arg setlabel_arg;
+			cap_rights_t rights;
 			struct file *fp;
+			struct mount *mp;
 			struct vnode *vp;
 			struct abac_label *old, *parsed, *subj;
 			char *label_buf;
@@ -985,8 +987,12 @@ abac_syscall(struct thread *td, int call, void *arg)
 				break;
 			}
 
-			/* Get the vnode from the file descriptor */
-			error = fget(td, setlabel_arg.vsl_fd, &cap_no_rights, &fp);
+			/*
+			 * Get the vnode from the file descriptor, with the right
+			 * __mac_set_fd(2) needs to set a label through one.
+			 */
+			error = fget(td, setlabel_arg.vsl_fd,
+			    cap_rights_init_one(&rights, CAP_MAC_SET), &fp);
 			if (error) {
 				abac_label_free(parsed);
 				free(label_buf, M_TEMP);
@@ -1007,6 +1013,18 @@ abac_syscall(struct thread *td, int call, void *arg)
 				abac_label_free(parsed);
 				free(label_buf, M_TEMP);
 				error = EINVAL;
+				break;
+			}
+
+			/*
+			 * The label is written to the file, so wait for a
+			 * suspended file system, before locking the vnode.
+			 */
+			error = vn_start_write(vp, &mp, V_WAIT | V_PCATCH);
+			if (error != 0) {
+				fdrop(fp, td);
+				abac_label_free(parsed);
+				free(label_buf, M_TEMP);
 				break;
 			}
 
@@ -1032,6 +1050,7 @@ abac_syscall(struct thread *td, int call, void *arg)
 				    "(fd-based)", label_buf);
 
 			VOP_UNLOCK(vp);
+			vn_finished_write(mp);
 			fdrop(fp, td);
 			if (parsed != NULL)
 				abac_label_free(parsed);
@@ -1045,7 +1064,9 @@ abac_syscall(struct thread *td, int call, void *arg)
 			break;
 		{
 			struct abac_label *old, *subj;
+			cap_rights_t rights;
 			struct file *fp;
+			struct mount *mp;
 			struct vnode *vp;
 
 			/*
@@ -1061,7 +1082,8 @@ abac_syscall(struct thread *td, int call, void *arg)
 			if (error != 0)
 				break;
 
-			error = fget(td, val, &cap_no_rights, &fp);
+			error = fget(td, val,
+			    cap_rights_init_one(&rights, CAP_MAC_SET), &fp);
 			if (error)
 				break;
 			if (fp->f_type != DTYPE_VNODE || fp->f_vnode == NULL) {
@@ -1070,6 +1092,11 @@ abac_syscall(struct thread *td, int call, void *arg)
 				break;
 			}
 			vp = fp->f_vnode;
+			error = vn_start_write(vp, &mp, V_WAIT | V_PCATCH);
+			if (error != 0) {
+				fdrop(fp, td);
+				break;
+			}
 			vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
 			error = vn_extattr_rm(vp, IO_NODELOCKED,
 			    ABAC_EXTATTR_NAMESPACE, abac_extattr_name, td);
@@ -1082,6 +1109,7 @@ abac_syscall(struct thread *td, int call, void *arg)
 					abac_label_free(old);
 			}
 			VOP_UNLOCK(vp);
+			vn_finished_write(mp);
 			fdrop(fp, td);
 		}
 		break;
