@@ -311,6 +311,10 @@ Remove the ABAC extended attribute from
 .It Cm test Ar operation subject object
 Simulate an access check without performing it.
 Reports whether access would be allowed or denied, and which rule matched.
+It takes one operation; see
+.Xr mac_abac 4 ,
+.Dq Compound operations ,
+for requests that ask for more than one.
 .El
 .Sh LABEL FORMAT
 Labels are comma-separated key=value pairs:

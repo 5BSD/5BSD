@@ -105,7 +105,9 @@ policy_lookup(const ucl_object_t *obj, const char *name)
 }
 
 /*
- * Parse operation list (array of strings or single string)
+ * Parse operation list (array of strings or single string).  The key is
+ * required: a rule that names no operations is refused rather than read as
+ * "all" (write ["all"] for that).
  */
 static int
 parse_operations(const ucl_object_t *obj, uint32_t *operations)
@@ -116,10 +118,8 @@ parse_operations(const ucl_object_t *obj, uint32_t *operations)
 	const char *str;
 
 	*operations = 0;
-	if (obj == NULL) {
-		*operations = ABAC_OP_ALL;
-		return (0);
-	}
+	if (obj == NULL)
+		return (-1);
 
 	if (ucl_object_type(obj) == UCL_STRING) {
 		str = ucl_object_tostring(obj);
@@ -447,8 +447,13 @@ parse_rule(const ucl_object_t *obj, struct abac_rule_io *rule,
 		return (-1);
 	}
 
-	/* operations */
+	/* operations (required) */
 	val = policy_lookup(obj, "operations");
+	if (val == NULL) {
+		mac_abacd_log(LOG_ERR, "rule %u: missing 'operations' "
+		    "(write [\"all\"] for every operation)", rule->vr_id);
+		return (-1);
+	}
 	if (parse_operations(val, &rule->vr_operations) < 0) {
 		mac_abacd_log(LOG_ERR, "rule %u: invalid operations",
 		    rule->vr_id);
