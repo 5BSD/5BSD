@@ -2,7 +2,8 @@
  * SPDX-License-Identifier: BSD-2-Clause
  *
  * Commands that change a file's label, on file systems made for the case on
- * md(4).  No rule is loaded and no process is labelled, so nothing here
+ * md(4), and the command that lists rules.  No process is labelled, and the
+ * one rule loaded names a label no process carries, so nothing here
  * constrains any process.
  */
 
@@ -14,6 +15,7 @@
 
 #include <ufs/ffs/fs.h>
 
+#include <memstat.h>
 #include <paths.h>
 
 #include "idle_common.h"
@@ -269,6 +271,72 @@ COMMAND_TC(removelabel_suspended, "mac_abac dtraceall",
 	command_waits_for_resume(false);
 }
 
+/* Bytes ever allocated as M_TEMP. */
+static uint64_t
+temp_allocated(void)
+{
+	struct memory_type_list *mtl;
+	struct memory_type *mt;
+	uint64_t bytes;
+
+	mtl = memstat_mtl_alloc();
+	ATF_REQUIRE(mtl != NULL);
+	ATF_REQUIRE_MSG(memstat_sysctl_malloc(mtl, 0) == 0, "%s",
+	    memstat_strerror(memstat_mtl_geterror(mtl)));
+	mt = memstat_mtl_find(mtl, ALLOCATOR_MALLOC, "temp");
+	ATF_REQUIRE_MSG(mt != NULL, "no malloc type \"temp\"");
+	bytes = memstat_get_memalloced(mt);
+	memstat_mtl_free(mtl);
+	return (bytes);
+}
+
+/*
+ * The kernel's copy of the rule list is as large as a full table at most,
+ * whatever buffer size the caller claims.  The claim is far above that size
+ * (about 10 MB) and above what else M_TEMP serves during one call.
+ */
+#define	CLAIMED_BUFLEN	(256U * 1024 * 1024)
+
+ATF_TC_WITH_CLEANUP(list_buffer_bounded);
+ATF_TC_HEAD(list_buffer_bounded, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "RULE_LIST does not allocate the buffer size the caller claims");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_abac");
+	atf_tc_set_md_var(tc, "is.exclusive", "true");
+}
+ATF_TC_BODY(list_buffer_bounded, tc)
+{
+	struct abac_rule_list_arg list;
+	struct abac_rule_out out;
+	char buf[4096];
+	uint64_t before, grown;
+	uint32_t id;
+
+	idle_save_state();
+	id = idle_add_rule(ABAC_ACTION_ALLOW, ABAC_OP_READ);
+
+	memset(&list, 0, sizeof(list));
+	list.vrl_buf = buf;
+	list.vrl_buflen = CLAIMED_BUFLEN;
+	before = temp_allocated();
+	idle_call(ABAC_SYS_RULE_LIST, &list);
+	grown = temp_allocated() - before;
+
+	ATF_CHECK_EQ(1, list.vrl_total);
+	ATF_REQUIRE_EQ(1, list.vrl_count);
+	memcpy(&out, buf, sizeof(out));
+	ATF_CHECK_EQ(id, out.vr_id);
+	ATF_CHECK_MSG(grown < CLAIMED_BUFLEN,
+	    "the kernel allocated %ju bytes for one rule", (uintmax_t)grown);
+}
+ATF_TC_CLEANUP(list_buffer_bounded, tc)
+{
+
+	idle_cleanup();
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -276,5 +344,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, command_rights);
 	ATF_TP_ADD_TC(tp, setlabel_suspended);
 	ATF_TP_ADD_TC(tp, removelabel_suspended);
+	ATF_TP_ADD_TC(tp, list_buffer_bounded);
 	return (atf_no_error());
 }

@@ -519,7 +519,7 @@ abac_rules_list(struct abac_rule_list_arg *list_arg)
 	const struct abac_rule *rule;
 	uint32_t copied = 0;
 	uint32_t offset;
-	size_t buf_used = 0;
+	size_t buf_used = 0, buflen = 0;
 	char *kbuf = NULL, *subj_buf = NULL, *obj_buf = NULL;
 	int i, slot, error = 0;
 
@@ -529,7 +529,10 @@ abac_rules_list(struct abac_rule_list_arg *list_arg)
 	offset = list_arg->vrl_offset;
 
 	if (list_arg->vrl_buf != NULL && list_arg->vrl_buflen > 0) {
-		kbuf = malloc(list_arg->vrl_buflen, M_TEMP, M_WAITOK);
+		/* The caller chooses vrl_buflen; a full table needs no more. */
+		buflen = MIN(list_arg->vrl_buflen, (size_t)ABAC_MAX_RULES *
+		    (sizeof(struct abac_rule_out) + 2 * ABAC_PATTERN_MAX_LEN));
+		kbuf = malloc(buflen, M_TEMP, M_WAITOK);
 		subj_buf = malloc(ABAC_MAX_LABEL_LEN, M_TEMP, M_WAITOK);
 		obj_buf = malloc(ABAC_MAX_LABEL_LEN, M_TEMP, M_WAITOK);
 	}
@@ -553,11 +556,11 @@ abac_rules_list(struct abac_rule_list_arg *list_arg)
 
 		if (kbuf != NULL) {
 			size_t needed = abac_rule_out_size(rule);
-			if (buf_used + needed > list_arg->vrl_buflen)
+			if (buf_used + needed > buflen)
 				break;
 
 			size_t written = abac_rule_serialize(rule,
-			    kbuf + buf_used, list_arg->vrl_buflen - buf_used,
+			    kbuf + buf_used, buflen - buf_used,
 			    subj_buf, obj_buf);
 			if (written == 0)
 				break;
