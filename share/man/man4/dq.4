@@ -8264,7 +8264,15 @@ go:
 .Dv DQ_QF_EXECDECIDE
 between its activation reference and its queue lock),
 .Va debug.dq.owner_pwd_pause
-(a read of a queue owner's root from another thread) and
+(a read of a queue owner's root from another thread),
+.Va debug.dq.usable_pause
+(a
+.Xr read 2
+of a served file that passed its tests for
+.Er EIO
+and
+.Er EDEADLK ,
+before anything is posted, point 1) and
 .Va debug.dq.exec_hold_pause
 (an attached process's exec at its hold point, points 1 and 2, or after
 its decision's post returned and before the outcome is counted, point 3;

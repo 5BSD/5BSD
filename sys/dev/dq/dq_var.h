@@ -1196,7 +1196,10 @@ bool	dq_faultinj_standing_refuse_writes(void);
  *                          2 in responsibility_set(2)'s third-party
  *                          window, the target held and unlocked and
  *                          proctree_lock dropped; point 3 at an exec's
- *                          follow commit after its closing test.
+ *                          follow commit after its closing test;
+ *   DQ_FI_USABLE           a read(2) of a served file after its usable and
+ *                          EDEADLK tests and before anything is posted
+ *                          (point 1).
  * No lock is held at any point.
  */
 #define	DQ_FI_VM_HOLD		0
@@ -1213,7 +1216,8 @@ bool	dq_faultinj_standing_refuse_writes(void);
 #define	DQ_FI_FOLLOW		11
 #define	DQ_FI_DEST		12
 #define	DQ_FI_JAIL_SOCKET	13
-#define	DQ_FI_NHOLDS		14
+#define	DQ_FI_USABLE		14
+#define	DQ_FI_NHOLDS		15
 #define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */

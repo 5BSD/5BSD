@@ -635,6 +635,8 @@ static struct dq_faultinj_hold dq_faultinj_holds[DQ_FI_NHOLDS] = {
 					  .fh_maxpoint = 1 },
 	[DQ_FI_JAIL_SOCKET] =		{ .fh_wmesg = "dqfijs",
 					  .fh_maxpoint = 2 },
+	[DQ_FI_USABLE] =		{ .fh_wmesg = "dqfius",
+					  .fh_maxpoint = 1 },
 };
 
 void
@@ -797,6 +799,8 @@ DQ_FAULTINJ_HOLD_SYSCTLS(owner_pwd_pause, DQ_FI_OWNER_PWD,
     "read of a queue owner's root before PWDDESC_XLOCK");
 DQ_FAULTINJ_HOLD_SYSCTLS_N(exec_hold_pause, DQ_FI_EXEC_HOLD,
     "exec in its hold or its guard decision", "1 to 5");
+DQ_FAULTINJ_HOLD_SYSCTLS_N(usable_pause, DQ_FI_USABLE,
+    "read between its usable test and its post", "1");
 
 /*
  * Points 1 and 2: kern_execpolicy.c's exec_hold(), for an attached exec

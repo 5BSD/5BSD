@@ -1590,6 +1590,8 @@ dq_read(struct file *fp, struct uio *uio, struct ucred *active_cred __unused,
 	error = dq_deadlock_check(o, td);
 	if (error != 0)
 		return (error);
+	/* A test kernel parks a read that passed its tests, before its post. */
+	DQ_FI_PAUSE(DQ_FI_USABLE, 1);
 
 	foffset_lock_uio(fp, uio, flags);
 	start = uio->uio_offset;
