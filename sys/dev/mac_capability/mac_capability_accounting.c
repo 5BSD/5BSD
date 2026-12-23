@@ -259,23 +259,6 @@ rctl_action_to_acct(int rctl_action, uint32_t *signalp)
 }
 #endif /* RCTL */
 
-#ifdef RCTL
-static uint32_t
-acct_error_status(int error)
-{
-
-	switch (error) {
-	case 0:
-		return (ACCT_STATUS_OK);
-	case EPERM:
-	case EACCES:
-		return (ACCT_STATUS_EPERM);
-	default:
-		return (ACCT_STATUS_ERR);
-	}
-}
-#endif
-
 static int
 acct_op_rctl_rule(struct proc *p, const void *req, size_t reqlen,
     void *reply, size_t *replylenp, bool add)
@@ -344,7 +327,7 @@ acct_op_rctl_rule(struct proc *p, const void *req, size_t reqlen,
 
 		error = add ? rctl_rule_add(rule) : rctl_rule_remove(rule);
 		rctl_rule_release(rule);
-		rp->status = acct_error_status(error);
+		rp->status = (error == 0) ? ACCT_STATUS_OK : ACCT_STATUS_ERR;
 		SDT_PROBE6(mac_capability_acct, , , state,
 		    (uintptr_t)(add ? "rule-add" : "rule-remove"),
 		    rr->resource, rr->limit, rp->status, p->p_pid, error);
