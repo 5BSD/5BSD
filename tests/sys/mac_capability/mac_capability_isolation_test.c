@@ -24,6 +24,11 @@
 #include <netinet/in.h>
 #include <netlink/netlink.h>
 
+/* <netinet6/send.h> declares a kernel hook with these types. */
+struct ifnet;
+struct mbuf;
+#include <netinet6/send.h>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -1809,10 +1814,7 @@ ATF_TC_BODY(net_short_sockaddr_sendto, tc)
  * socket, and a claim for every AF_INET endpoint has to refuse it.
  *
  * SeND (IPPROTO_SEND) takes the same path in the policy: its own address says
- * AF_INET6 and is shorter than sockaddr_in6.  It has no case here.  A send
- * that passes the policy, which both the control and the failing side of such
- * a case need, trips NET_EPOCH_ASSERT() in ifnet_byindex() on a kernel with
- * INVARIANTS.
+ * AF_INET6 and is shorter than sockaddr_in6 (net_short_sockaddr_send).
  */
 static void
 check_net_short_netlink(const atf_tc_t *tc, const char *call,
@@ -1855,6 +1857,44 @@ ATF_TC_BODY(net_short_sockaddr_netlink, tc)
 	 */
 	check_net_short_netlink(tc, "connect", FI_NET_CONNECT, EISCONN);
 	check_net_short_netlink(tc, "sendto", FI_NET_CONNECT, 0);
+}
+
+/*
+ * SeND's sockaddr_send says AF_INET6 and is shorter than sockaddr_in6, and
+ * SeND takes it.  It names an interface, not an inet endpoint, so a claim for
+ * every AF_INET6 endpoint refuses it as a call without an address.
+ *
+ * The control needs a send that passes the policy.  Before the network epoch
+ * fix in send(4) that send panicked a kernel with INVARIANTS
+ * (NET_EPOCH_ASSERT() in ifnet_byindex()).
+ */
+ATF_TC(net_short_sockaddr_send);
+ATF_TC_HEAD(net_short_sockaddr_send, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A claim covers the short AF_INET6 address that SeND accepts");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods", "send");
+}
+ATF_TC_BODY(net_short_sockaddr_send, tc)
+{
+	int rc, svc;
+
+	require_isolation_enforced();
+
+	rc = run_net_short_helper(tc, "net-short-send", AF_INET6, "sendto",
+	    sizeof(struct sockaddr_send));
+	ATF_REQUIRE_MSG(rc == 0, "SeND send without a claim: %d, expected 0",
+	    rc);
+
+	svc = fi_connect();
+	ATF_REQUIRE(fi_net_call(svc, FI_OP_CLAIM_NET, AF_INET6, 0, 0,
+	    FI_NET_CONNECT) == 0);
+	rc = run_net_short_helper(tc, "net-short-send", AF_INET6, "sendto",
+	    sizeof(struct sockaddr_send));
+	ATF_CHECK_MSG(rc == EACCES,
+	    "SeND send under a claim: %d, expected EACCES", rc);
+	close(svc);
 }
 
 /*
@@ -5928,6 +5968,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, net_short_sockaddr_connect);
 	ATF_TP_ADD_TC(tp, net_short_sockaddr_sendto);
 	ATF_TP_ADD_TC(tp, net_short_sockaddr_netlink);
+	ATF_TP_ADD_TC(tp, net_short_sockaddr_send);
 	ATF_TP_ADD_TC(tp, net_sctp_generic_sendmsg);
 	ATF_TP_ADD_TC(tp, net_sctp_connectx);
 	ATF_TP_ADD_TC(tp, net_sctp_bindx);
