@@ -111,6 +111,10 @@ fsb_require()
 fsb_head()
 {
 	atf_set "require.user" "root"
+	# Every wait below ends on an event, so this bounds a hang only.  A
+	# case took 60 to 234 s at a host load of 15 to 24, and the default
+	# 300 s once ended one that was not stuck: 900 is three times that.
+	atf_set "timeout" "900"
 	require_capsule_stack_kmods
 }
 
@@ -182,18 +186,32 @@ fsb_started_pid()
 	    "$logfile" | tail -n 1
 }
 
+# Wait for the launch of <unit>: 0 once its process is started, 1 when
+# SwitchBoard reports the launch failed.
+fsb_wait_started()
+{
+	local line
+
+	line=$(fsb_wait "$logfile" "service $1: started pid" \
+	    "service $1: exec failed" "svc_exec $1: launch aborted") ||
+	    return 1
+	case "$line" in
+	*": started pid") return 0 ;;
+	esac
+	return 1
+}
+
 # Start parent<X> by its path trigger; set fsb_pid to its pid once it is
 # ready ("phase=waiting" in p<X>.out).
 fsb_launch()
 {
-	local u="$1" line
+	local u="$1"
 
 	echo go >> "$WORK/p$u.go"
-	fsb_wait "$logfile" "service org.test.fsb/parent$u: started pid" \
-	    "svc_exec org.test.fsb/parent$u" >/dev/null ||
-	    fsb_fail "parent$u: no launch outcome"
+	fsb_wait_started "org.test.fsb/parent$u" ||
+	    fsb_fail "parent$u was not launched"
 	fsb_pid=$(fsb_started_pid "org.test.fsb/parent$u")
-	[ -n "$fsb_pid" ] || fsb_fail "parent$u was not launched"
+	[ -n "$fsb_pid" ] || fsb_fail "parent$u: no pid in its launch line"
 	fsb_wait_result "$fsb_pid" "$WORK/p$u.out" "phase=waiting" ||
 	    fsb_fail "parent$u ($fsb_pid) did not become ready: $(cat "$WORK/p$u.out")"
 }
@@ -573,7 +591,7 @@ arguments = [\"idle-provider\", \"org.test.fsb3.svc\", \"3600\",
 	start_stack
 	fsb_guard_start "$fsb_parent_image" 1
 	echo go >> "$WORK/pa.go"
-	fsb_wait "$logfile" "service org.test.fsb/parenta: started pid" ||
+	fsb_wait_started "org.test.fsb/parenta" ||
 	    fsb_fail "parenta was not launched"
 	a=$(fsb_started_pid "org.test.fsb/parenta")
 	fsb_require_attach "$a"
@@ -749,7 +767,7 @@ sb5_management_refused_to_supervised_sender_head()
 }
 sb5_management_refused_to_supervised_sender_body()
 {
-	local cmd ctl dqpass rc running
+	local cmd ctl dqpass line rc running
 
 	use_private_control
 	fsb_require
@@ -769,9 +787,18 @@ arguments = [\"idle-provider\", \"org.test.fsb5.svc\", \"3600\",
     \"$(pwd)/fsb5\"];" \
 	    "$capd_service_fixture" >/dev/null
 	start_stack
-	fsb_wait "$logfile" "service org.test.fsb5.stopped/stopped: stopped" ||
-	    fsb_fail "the unit did not stop"
-	fsb_wait "$logfile" "service org.test.fsb5.svc/svc: started pid" ||
+	line=$(fsb_wait "$logfile" \
+	    "service org.test.fsb5.stopped/stopped: stopped" \
+	    "service org.test.fsb5.stopped/stopped: exec failed" \
+	    "svc_exec org.test.fsb5.stopped/stopped: launch aborted" \
+	    "service org.test.fsb5.stopped/stopped: cleanup failed" \
+	    "service org.test.fsb5.stopped/stopped: cleanup deadline reached") ||
+	    fsb_fail "no outcome of the unit that stops"
+	case "$line" in
+	*": stopped") ;;
+	*)	fsb_fail "the unit did not stop: $line" ;;
+	esac
+	fsb_wait_started "org.test.fsb5.svc/svc" ||
 	    fsb_fail "the provider did not start"
 	running=$(fsb_started_pid "org.test.fsb5.svc/svc")
 	for cmd in status services tree reload \
@@ -1054,9 +1081,13 @@ sb12_reexec_closes_the_end_body()
 	fsb_launch a
 	a=$fsb_pid
 	fsb_require_attach "$a"
-	# (+) its READY was admitted (by its launch token).
-	fsb_wait "$logfile" "service org.test.fsb/parenta: application reported ready" ||
-	    fsb_fail "parenta's READY was not admitted"
+	# (+) its READY was admitted (by its launch token).  The unit reports a
+	# refusal in its result; SwitchBoard logs an admission before it answers.
+	fsb_wait_result "$a" "$WORK/pa.out" "phase=waiting" ||
+	    fsb_fail "parenta's READY was not admitted: $(cat "$WORK/pa.out")"
+	atf_check -s exit:0 -o ignore grep \
+	    "service org.test.fsb/parenta: application reported ready" \
+	    "$logfile"
 	printf t > "$WORK/pa.trigger"
 	fsb_wait_result "$a" "$WORK/pa.out" "done=1" ||
 	    fsb_fail "parenta has no outcome: $(cat "$WORK/pa.out")"
@@ -1141,7 +1172,7 @@ sb19_self_jailed_unit_refused_body()
 	    "$(fsb_opener b)" "$(fsb_opener c)" 'ambient = true;'
 	start_stack
 	echo go >> "$WORK/pa.go"
-	fsb_wait "$logfile" "service org.test.fsb/parenta: started pid" ||
+	fsb_wait_started "org.test.fsb/parenta" ||
 	    fsb_fail "parenta was not launched"
 	fsb_wait_result "$(fsb_started_pid org.test.fsb/parenta)" \
 	    "$WORK/pa.out" "done=1" ||

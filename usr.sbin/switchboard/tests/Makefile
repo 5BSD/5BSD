@@ -417,7 +417,8 @@ SRCS.management_enforce_test=	management_enforce_test.c management.c
 # responsibility_test: the responsible-parent decision, with the kernel
 # coalition calls and the session accessors stubbed in the test, and the
 # responsible process (responsibility_set(2) and the request's stamp
-# stubbed; the token reads are real).
+# stubbed; the token reads are real).  procctl(2) is the real one except in
+# the verify_* cases, which choose the child's PROC_DQ_STATUS answer.
 SRCS.responsibility_test=	responsibility_test.c responsibility.c
 CFLAGS.responsibility_test+=	-I${SRCTOP}/lib/libchannel
 LIBADD.responsibility_test+=	bsm

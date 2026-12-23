@@ -375,8 +375,8 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 		env[envc++] = gate_fifo_env;
 	}
 
-	/* At most 17 of the entries above are set at once. */
-	_Static_assert(nitems(env) > 17, "switchboard environment");
+	/* At most 15 of the entries above are set at once. */
+	_Static_assert(nitems(env) > 15, "switchboard environment");
 	env[envc] = NULL;
 
 	/* Reset signal dispositions. */
