@@ -13,7 +13,16 @@
 #include <sys/types.h>
 #include <stdint.h>
 
+#include <security/mac_abac/mac_abac.h>
+
 #define ABAC_POLICY_NAME	"mac_abac"
+
+/*
+ * Room for the longest string ops_to_string() builds: every operation name with
+ * its comma, and the terminator.
+ */
+#define ABAC_OPS_NAME_SIZE(name, value)	+ sizeof(#name)
+#define ABAC_OPS_STRLEN	(1 ABAC_OPERATION_LIST(ABAC_OPS_NAME_SIZE))
 
 /*
  * Shared utility functions (mac_abac_ctl.c)

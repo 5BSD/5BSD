@@ -309,6 +309,59 @@ load_ucl_rules(const char *path, int set_override)
 }
 
 /*
+ * Print the context constraints of a rule in the names "rule add" accepts, or
+ * nothing if there are none.  A constraint this program does not know is shown
+ * by its flag bits, so that a rule never looks wider than it is.
+ */
+static void
+print_context(const char *name, const struct abac_context_arg *ctx)
+{
+	uint32_t flags, unknown;
+	const char *sep;
+
+	flags = ctx->vc_flags;
+	if (flags == 0)
+		return;
+
+	printf(" %s:", name);
+	sep = "";
+	if (flags & ABAC_CTX_CAP_SANDBOXED) {
+		printf("%ssandboxed=%s", sep,
+		    ctx->vc_cap_sandboxed ? "true" : "false");
+		sep = ",";
+	}
+	if (flags & ABAC_CTX_JAIL) {
+		if (ctx->vc_jail_check == 0)
+			printf("%sjail=host", sep);
+		else if (ctx->vc_jail_check == -1)
+			printf("%sjail=any", sep);
+		else
+			printf("%sjail=%d", sep, ctx->vc_jail_check);
+		sep = ",";
+	}
+	if (flags & ABAC_CTX_UID) {
+		printf("%suid=%u", sep, ctx->vc_uid);
+		sep = ",";
+	}
+	if (flags & ABAC_CTX_RUID) {
+		/* The real and effective uid constraints share vc_uid. */
+		printf("%sruid=%u", sep, ctx->vc_uid);
+		sep = ",";
+	}
+	if (flags & ABAC_CTX_GID) {
+		printf("%sgid=%u", sep, ctx->vc_gid);
+		sep = ",";
+	}
+	if (flags & ABAC_CTX_HAS_TTY) {
+		printf("%stty=%s", sep, ctx->vc_has_tty ? "true" : "false");
+		sep = ",";
+	}
+	unknown = flags & ~ABAC_CTX_ALL;
+	if (unknown != 0)
+		printf("%sunknown=0x%x", sep, unknown);
+}
+
+/*
  * rule add|remove|clear|list|load|append|validate
  */
 int
@@ -711,7 +764,7 @@ cmd_rule(int argc, char *argv[])
 		p = buf;
 		end = buf + list_arg.vrl_buflen;
 		for (i = 0; i < list_arg.vrl_count; i++) {
-			char opsbuf[128];
+			char opsbuf[ABAC_OPS_STRLEN];
 			const char *subject, *object;
 
 			if ((size_t)(end - p) < sizeof(out)) {
@@ -762,68 +815,8 @@ cmd_rule(int argc, char *argv[])
 			    (out.vr_object_flags & ABAC_MATCH_NEGATE) ? "!" : "",
 			    object[0] ? object : "*");
 
-			/* Print subject context constraints if any */
-			if (out.vr_subj_context.vc_flags != 0) {
-				printf(" subj_context:");
-				int first = 1;
-				if (out.vr_subj_context.vc_flags & ABAC_CTX_CAP_SANDBOXED) {
-					printf("%ssandboxed=%s", first ? "" : ",",
-					    out.vr_subj_context.vc_cap_sandboxed ? "true" : "false");
-					first = 0;
-				}
-				if (out.vr_subj_context.vc_flags & ABAC_CTX_JAIL) {
-					if (out.vr_subj_context.vc_jail_check == 0)
-						printf("%sjail=host", first ? "" : ",");
-					else if (out.vr_subj_context.vc_jail_check == -1)
-						printf("%sjail=any", first ? "" : ",");
-					else
-						printf("%sjail=%d", first ? "" : ",",
-						    out.vr_subj_context.vc_jail_check);
-					first = 0;
-				}
-				if (out.vr_subj_context.vc_flags & ABAC_CTX_UID) {
-					printf("%suid=%u", first ? "" : ",",
-					    out.vr_subj_context.vc_uid);
-					first = 0;
-				}
-				if (out.vr_subj_context.vc_flags & ABAC_CTX_GID) {
-					printf("%sgid=%u", first ? "" : ",",
-					    out.vr_subj_context.vc_gid);
-					first = 0;
-				}
-			}
-
-			/* Print object context constraints if any */
-			if (out.vr_obj_context.vc_flags != 0) {
-				printf(" obj_context:");
-				int first = 1;
-				if (out.vr_obj_context.vc_flags & ABAC_CTX_CAP_SANDBOXED) {
-					printf("%ssandboxed=%s", first ? "" : ",",
-					    out.vr_obj_context.vc_cap_sandboxed ? "true" : "false");
-					first = 0;
-				}
-				if (out.vr_obj_context.vc_flags & ABAC_CTX_JAIL) {
-					if (out.vr_obj_context.vc_jail_check == 0)
-						printf("%sjail=host", first ? "" : ",");
-					else if (out.vr_obj_context.vc_jail_check == -1)
-						printf("%sjail=any", first ? "" : ",");
-					else
-						printf("%sjail=%d", first ? "" : ",",
-						    out.vr_obj_context.vc_jail_check);
-					first = 0;
-				}
-				if (out.vr_obj_context.vc_flags & ABAC_CTX_UID) {
-					printf("%suid=%u", first ? "" : ",",
-					    out.vr_obj_context.vc_uid);
-					first = 0;
-				}
-				if (out.vr_obj_context.vc_flags & ABAC_CTX_GID) {
-					printf("%sgid=%u", first ? "" : ",",
-					    out.vr_obj_context.vc_gid);
-					first = 0;
-				}
-			}
-
+			print_context("subj_context", &out.vr_subj_context);
+			print_context("obj_context", &out.vr_obj_context);
 			printf("\n");
 
 			/* Advance to next rule */

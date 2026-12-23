@@ -270,7 +270,7 @@ usage(void)
 	    "      Options:\n"
 	    "        -v  Verbose (print each file)\n"
 	    "        -d  Directories only\n"
-	    "        -f  Files only\n"
+	    "        -f  Everything that is not a directory\n"
 	    "      Example: mac_abac_ctl label setrecursive /var/www \"type=web\" -v\n"
 	    "\n"
 	    "  test <operation> <subject-label> <object-label>\n"
@@ -602,6 +602,40 @@ cmd_log(int argc, char *argv[])
 }
 
 /*
+ * One line of help for each operation.  "limits" expands ABAC_OPERATION_LIST,
+ * so an operation added there does not compile here without a description.
+ */
+#define OPERATION_DESC_exec		"execute file"
+#define OPERATION_DESC_read		"read file contents"
+#define OPERATION_DESC_write		"write file contents"
+#define OPERATION_DESC_mmap		"memory map file"
+#define OPERATION_DESC_link		"create hard link"
+#define OPERATION_DESC_rename		"rename file"
+#define OPERATION_DESC_unlink		"unlink/delete file"
+#define OPERATION_DESC_chdir		"change directory"
+#define OPERATION_DESC_stat		"get file status"
+#define OPERATION_DESC_readdir		"read directory entries"
+#define OPERATION_DESC_create		"create file"
+#define OPERATION_DESC_setextattr	"set extended attr"
+#define OPERATION_DESC_getextattr	"get extended attr"
+#define OPERATION_DESC_lookup		"look up name in directory"
+#define OPERATION_DESC_open		"open file"
+#define OPERATION_DESC_access		"access() check"
+#define OPERATION_DESC_debug		"ptrace/procfs debug"
+#define OPERATION_DESC_signal		"send signal"
+#define OPERATION_DESC_sched		"scheduler control"
+#define OPERATION_DESC_connect		"socket connect"
+#define OPERATION_DESC_bind		"socket bind"
+#define OPERATION_DESC_listen		"socket listen"
+#define OPERATION_DESC_accept		"socket accept"
+#define OPERATION_DESC_send		"socket send"
+#define OPERATION_DESC_receive		"socket receive"
+#define OPERATION_DESC_wait		"wait on process"
+#define OPERATION_DESC_mprotect		"memory protection"
+#define OPERATION_DESC_audit		"audit operations"
+#define OPERATION_DESC_deliver		"packet delivery to socket"
+
+/*
  * limits - show kernel limits and supported operations
  */
 int
@@ -620,33 +654,11 @@ cmd_limits(int argc __unused, char *argv[] __unused)
 	printf("    Max rules:            %d\n", ABAC_MAX_RULES);
 	printf("\n");
 	printf("  Supported Operations:\n");
-	printf("    %-12s  0x%08x  %s\n", "exec",       ABAC_OP_EXEC,       "execute file");
-	printf("    %-12s  0x%08x  %s\n", "read",       ABAC_OP_READ,       "read file contents");
-	printf("    %-12s  0x%08x  %s\n", "write",      ABAC_OP_WRITE,      "write file contents");
-	printf("    %-12s  0x%08x  %s\n", "open",       ABAC_OP_OPEN,       "open file");
-	printf("    %-12s  0x%08x  %s\n", "mmap",       ABAC_OP_MMAP,       "memory map file");
-	printf("    %-12s  0x%08x  %s\n", "access",     ABAC_OP_ACCESS,     "access() check");
-	printf("    %-12s  0x%08x  %s\n", "setextattr", ABAC_OP_SETEXTATTR, "set extended attr");
-	printf("    %-12s  0x%08x  %s\n", "getextattr", ABAC_OP_GETEXTATTR, "get extended attr");
-	printf("    %-12s  0x%08x  %s\n", "debug",      ABAC_OP_DEBUG,      "ptrace/procfs debug");
-	printf("    %-12s  0x%08x  %s\n", "signal",     ABAC_OP_SIGNAL,     "send signal");
-	printf("    %-12s  0x%08x  %s\n", "sched",      ABAC_OP_SCHED,      "scheduler control");
-	printf("    %-12s  0x%08x  %s\n", "link",       ABAC_OP_LINK,       "create hard link");
-	printf("    %-12s  0x%08x  %s\n", "rename",     ABAC_OP_RENAME,     "rename file");
-	printf("    %-12s  0x%08x  %s\n", "unlink",     ABAC_OP_UNLINK,     "unlink/delete file");
-	printf("    %-12s  0x%08x  %s\n", "chdir",      ABAC_OP_CHDIR,      "change directory");
-	printf("    %-12s  0x%08x  %s\n", "connect",    ABAC_OP_CONNECT,    "socket connect");
-	printf("    %-12s  0x%08x  %s\n", "bind",       ABAC_OP_BIND,       "socket bind");
-	printf("    %-12s  0x%08x  %s\n", "listen",     ABAC_OP_LISTEN,     "socket listen");
-	printf("    %-12s  0x%08x  %s\n", "accept",     ABAC_OP_ACCEPT,     "socket accept");
-	printf("    %-12s  0x%08x  %s\n", "send",       ABAC_OP_SEND,       "socket send");
-	printf("    %-12s  0x%08x  %s\n", "receive",    ABAC_OP_RECEIVE,    "socket receive");
-	printf("    %-12s  0x%08x  %s\n", "deliver",    ABAC_OP_DELIVER,    "packet delivery to socket");
-	printf("    %-12s  0x%08x  %s\n", "stat",       ABAC_OP_STAT,       "get file status");
-	printf("    %-12s  0x%08x  %s\n", "wait",       ABAC_OP_WAIT,       "wait on process");
-	printf("    %-12s  0x%08x  %s\n", "mprotect",   ABAC_OP_MPROTECT,   "memory protection");
-	printf("    %-12s  0x%08x  %s\n", "audit",      ABAC_OP_AUDIT,      "audit operations");
-	printf("    %-12s  0x%08x  %s\n", "all",        ABAC_OP_ALL,        "all operations");
+#define PRINT_OPERATION(name, value) \
+	printf("    %-12s  0x%08x  %s\n", #name, (value), OPERATION_DESC_##name);
+	ABAC_OPERATION_LIST(PRINT_OPERATION)
+#undef PRINT_OPERATION
+	printf("    %-12s  0x%08x  %s\n", "all", ABAC_OP_ALL, "all operations");
 	printf("\n");
 	printf("  Rule Syntax:\n");
 	printf("    action operation subject -> object\n");
