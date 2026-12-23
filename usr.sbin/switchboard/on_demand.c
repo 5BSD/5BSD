@@ -23,7 +23,6 @@
 #include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <errno.h>
-#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <syslog.h>
@@ -462,17 +461,19 @@ would_deadlock(const char *name, struct svc_runtime *requester,
 }
 
 /*
- * Whether the provider's process has exited, so that its exit (NOTE_EXIT)
- * will judge the waiters it left.  The process descriptor keeps the exited
- * process as a zombie until SwitchBoard closes it, so its pid is not reused
- * meanwhile, and kill(2) does not find a zombie (ESRCH).
+ * Whether a send failure leaves the provider's waiters for its exit to judge:
+ * the send closed the provider's channel (svc_channel_send_event()).  No
+ * liveness test is made.  A dying process closes its descriptors
+ * (fdescfree()) before its process descriptor reports the exit
+ * (procdesc_exit()), and kill(2) finds the zombie the descriptor keeps, so
+ * neither tells a provider in that window from a live one.  A live process
+ * whose channel closed leaves its waiters to their activation bound.
  */
 static bool
-provider_process_gone(const struct svc_runtime *provider)
+provider_channel_gone(const struct svc_runtime *provider)
 {
 
-	return (provider->pid <= 0 ||
-	    (kill(provider->pid, 0) == -1 && errno == ESRCH));
+	return (provider->channel_fd < 0);
 }
 
 /*
@@ -565,12 +566,10 @@ on_demand_broker(struct pending_lookup *pl, struct svc_runtime *provider,
 	 * The provider died between its READY and this notify: the failed
 	 * send closed its channel and withdrew its names (or an earlier
 	 * waiter's did), so the lookup failed for a reason the provider's
-	 * exit has not been judged on yet.  Keep the request unanswered.  A
-	 * channel that closed under a live process is answered as before:
-	 * no exit will judge it.
+	 * exit has not been judged on yet.  Keep the request unanswered
+	 * (provider_channel_gone()).
 	 */
-	if (client_fd < 0 && looked_up && provider->channel_fd < 0 &&
-	    provider_process_gone(provider))
+	if (client_fd < 0 && looked_up && provider_channel_gone(provider))
 		return (OD_BROKER_PROVIDER_GONE);
 	if (client_fd >= 0) {
 		status = 0;
@@ -975,13 +974,24 @@ have_target:
 	strlcpy(pl->provider_label, target->manifest.label,
 	    sizeof(pl->provider_label));
 	pl->provider_dq_gid = target->dq_gid;
-	if (target->cleanup.pending) {
+	if (target->cleanup.pending && target->cleanup.error != 0) {
 		/*
-		 * The unit's process has exited and its coalition is being
-		 * cleaned up; pid and launch id still name the dead launch.
-		 * Wait for the next launch under the same rules as the
-		 * waiters that exit left (on_demand_provider_exited()): the
-		 * decision after the cleanup serves or answers this one too.
+		 * Its cleanup already failed or ran out its deadline: the
+		 * unit stays down until an operator starts it, and its
+		 * restart check has run.  Answer as that check would.
+		 */
+		error = ECONNRESET;
+		goto fail_timer;
+	}
+	if (target->cleanup.pending && !target->cleanup.was_stopping) {
+		/*
+		 * The unit's process exited (not a requested stop) and its
+		 * coalition is being cleaned up; pid and launch id still
+		 * name the dead launch.  Wait for the next launch under the
+		 * same rules as the waiters that exit left
+		 * (on_demand_provider_exited()): the decision after the
+		 * cleanup serves or answers this one too.  An idle or
+		 * operator stop's cleanup keeps the waiter pinned, as before.
 		 */
 		pl->provider_pid = 0;
 		pl->provider_launch_id = 0;
@@ -1081,7 +1091,7 @@ on_demand_check_ready(struct svc_runtime *svc, int kq)
 			 * in on_demand_name_ready().  A live channel that
 			 * refused the send fails them now.
 			 */
-			if (svc->channel_fd < 0 && provider_process_gone(svc)) {
+			if (provider_channel_gone(svc)) {
 				syslog(LOG_WARNING, "on_demand: provider '%s' "
 				    "went away before the activation of '%s'; "
 				    "its waiters follow its exit",
@@ -1119,7 +1129,7 @@ on_demand_name_activating(struct svc_runtime *svc, const char *name)
 void
 on_demand_name_ready(struct svc_runtime *svc, const char *name, int kq)
 {
-	struct pending_lookup **pp, *pl;
+	struct pending_lookup **pp, *pl, *ready;
 	struct kevent kev;
 	unsigned nwaiters;
 	int index;
@@ -1128,7 +1138,13 @@ on_demand_name_ready(struct svc_runtime *svc, const char *name, int kq)
 	if (index < 0)
 		return;
 	svc->name_state[index] = SVC_NAME_READY;
-	nwaiters = 0;
+	/*
+	 * Take the waiters off pending_list first, then serve them: a
+	 * deferred launch or a broker can reach code that walks or edits
+	 * pending_list (a failed launch removes its unit, whose restart check
+	 * answers kept waiters), which must not meet this walk's pointer.
+	 */
+	ready = NULL;
 	pp = &pending_list;
 	while ((pl = *pp) != NULL) {
 		if (strcmp(pl->name, name) != 0 ||
@@ -1136,6 +1152,14 @@ on_demand_name_ready(struct svc_runtime *svc, const char *name, int kq)
 			pp = &pl->next;
 			continue;
 		}
+		*pp = pl->next;
+		npending--;
+		pl->next = ready;
+		ready = pl;
+	}
+	nwaiters = 0;
+	while ((pl = ready) != NULL) {
+		ready = pl->next;
 		if (pl->request == NULL) {
 			struct svc_runtime *waiter;
 
@@ -1164,15 +1188,15 @@ on_demand_name_ready(struct svc_runtime *svc, const char *name, int kq)
 			    "away before endpoint '%s' reached its waiter; "
 			    "the waiter follows its exit", svc->manifest.label,
 			    name);
-			pp = &pl->next;
+			pl->next = pending_list;
+			pending_list = pl;
+			npending++;
 			continue;
 		}
 		EV_SET(&kev, pl->timeout_ident, EVFILT_TIMER,
 		    EV_DELETE, 0, 0, NULL);
 		(void)kevent(kq, &kev, 1, NULL, 0, NULL);
-		*pp = pl->next;
 		free(pl);
-		npending--;
 		nwaiters++;
 	}
 	if (nwaiters != 0)
