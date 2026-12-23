@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
 #
-# confine(1) and BSDConfine(8), slice CF2a (confine-and-learning-mode.md
-# rev 3.3, section 10 "CF2a").  Every case needs the plane on: confine
-# reaches BSDConfine through SwitchBoard, which starts it on demand.  Each
+# confine(1) and BSDConfine(8), slices CF2a, CF2b and CF2c
+# (confine-and-learning-mode.md section 10; CF2c rev 3.7 handoff).  Every
+# case needs the plane on: confine reaches BSDConfine through SwitchBoard,
+# which starts it on demand.  Each
 # case makes the staging root /var/db/confine a file system of its own
 # (a ZFS dataset on a ZFS root, an md(4) UFS otherwise) and removes it,
 # with every session, in its cleanup.
@@ -1889,6 +1890,311 @@ signaller_hardened_cleanup()
 	common_cleanup
 }
 
+# --- CF2c: seal and review (confine-and-learning-mode.md rev 3.7) ----------
+
+# Run "confine -- $@" as user $U (root when U is empty), saving its stderr
+# in err.$TAG; SID is the session id it printed.
+review_session()	# tag user command...
+{
+	local tag=$1 u=$2
+	shift 2
+	if [ -z "$u" ]; then
+		confine -- "$@" 2> err.$tag
+	else
+		su -m $u -c 'exec "$0" "$@"' confine -- "$@" 2> err.$tag
+	fi
+	SID=$(sid_of err.$tag)
+	[ -n "$SID" ] || atf_fail "no session id: $(cat err.$tag | tr '\n' ' ')"
+}
+
+atf_test_case review_created_home cleanup
+review_created_home_head()
+{
+	atf_set "descr" "Rev 1 CF2 row: a file a user's session writes in the home is listed as created; the host has none (5.8.1, C2, C4)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+review_created_home_body()
+{
+	local h
+	need_plane
+	staging_up
+	set_conf "max_sessions_uid = 1;"
+	user_up $CFU
+	# The view resolves links (/home is often /usr/home).
+	h=$(realpath /home/$CFU)
+	review_session 1 $CFU sh -c "echo hi > /home/$CFU/f"
+	[ -e /home/$CFU/f ] && atf_fail "the host has /home/$CFU/f"
+	[ -e $STAGING/$SID/meta/SEAL ] || atf_fail "no meta/SEAL"
+	atf_check -o match:"^confine: 1 created, 0 modified, 0 deleted" \
+	    -o match:"^  $h:$" -o match:"^    created +f$" \
+	    -o not-match:"NOT SEALED" \
+	    su -m $CFU -c 'exec "$0" "$@"' confine review $SID
+	atf_check -o match:"\"kind\":\"created\",\"path\":\"$h/f\"" \
+	    -o match:"\"sealed\":true" \
+	    su -m $CFU -c 'exec "$0" "$@"' confine review --json $SID
+	# The seal names the change set's hash (C2).
+	atf_check -o inline:"sealed $SID $(sha256 -q $STAGING/$SID/meta/changes)\n" \
+	    cat $STAGING/$SID/meta/SEAL
+}
+review_created_home_cleanup()
+{
+	common_cleanup
+	users_cleanup
+}
+
+atf_test_case review_hidden_secret cleanup
+review_hidden_secret_head()
+{
+	atf_set "descr" "A hidden secret the session reached for is a refusals item (5.8.2, CF2b notice, C3)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+review_hidden_secret_body()
+{
+	local h
+	need_plane
+	staging_up
+	set_conf "max_sessions_uid = 1;"
+	user_up $CFU
+	install -d -o $CFU -m 700 /home/$CFU/.ssh
+	echo cf2c-secret > /home/$CFU/.ssh/id_ed25519
+	chown $CFU /home/$CFU/.ssh/id_ed25519
+	h=$(realpath /home/$CFU)
+	review_session 1 $CFU sh -c "cat /home/$CFU/.ssh/id_ed25519; true"
+	atf_check -o match:"^  warn +refusals +hidden +$h/.ssh/id_ed25519$" \
+	    su -m $CFU -c 'exec "$0" "$@"' confine review $SID
+}
+review_hidden_secret_cleanup()
+{
+	common_cleanup
+	users_cleanup
+}
+
+atf_test_case review_setid cleanup
+review_setid_head()
+{
+	atf_set "descr" "Rev 1 CF2 row: chmod u+s in a root session is a critical setid item; the host file keeps its mode (5.8.2, C3)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+review_setid_body()
+{
+	need_plane
+	staging_up
+	install -d /usr/local/bin
+	install -m 0755 /usr/bin/true /usr/local/bin/cf2c_tool
+	echo /usr/local/bin/cf2c_tool >> files.made
+	review_session 1 "" chmod u+s /usr/local/bin/cf2c_tool
+	[ "$(stat -f %Lp /usr/local/bin/cf2c_tool)" = 755 ] ||
+	    atf_fail "the host file's mode changed"
+	atf_check -o match:"^  critical +setid +(modified|meta) +/usr/local/bin/cf2c_tool$" \
+	    confine review $SID
+}
+review_setid_cleanup()
+{
+	common_cleanup
+	[ -e files.made ] && xargs rm -f < files.made
+	return 0
+}
+
+atf_test_case review_escape_name cleanup
+review_escape_name_head()
+{
+	atf_set "descr" "A created name with ESC, newline and tab reaches neither meta/changes nor the review raw (C1, C4)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+review_escape_name_body()
+{
+	need_plane
+	staging_up
+	review_session 1 "" sh -c "mkdir -p /root/cf2c && touch \"\$(printf '/root/cf2c/a\\033[2Jb\\nc\\td')\""
+	confine review $SID > review.out 2>&1 || atf_fail "review: $(cat review.out)"
+	confine review --json $SID > review.json 2>&1 || atf_fail "review --json"
+	for f in review.out review.json $STAGING/$SID/meta/changes; do
+		[ "$(tr -d -c '\033\t' < $f | wc -c | tr -d ' ')" = 0 ] ||
+		    atf_fail "$f holds a raw ESC or tab"
+	done
+	# The name is one line, encoded (vis(3) C style).
+	atf_check -o match:'a\\033\[2Jb\\nc\\td' cat review.out
+	atf_check -o match:'"kind":"created","path":"/root/cf2c/a\\\\033\[2Jb\\\\nc\\\\td"' \
+	    cat review.json
+}
+review_escape_name_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case review_identical_dropped cleanup
+review_identical_dropped_head()
+{
+	atf_set "descr" "5.8.1: a lower file rewritten with its own bytes is no change (libdq TO7, end to end)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+review_identical_dropped_body()
+{
+	need_plane
+	staging_up
+	review_session 1 "" sh -c 'cp /etc/hosts /tmp/h && cat /tmp/h > /etc/hosts'
+	atf_check -o match:"^confine: 0 created, 0 modified, 0 deleted" \
+	    -o not-match:"hosts" confine review $SID
+}
+review_identical_dropped_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case review_ephemeral cleanup
+review_ephemeral_head()
+{
+	atf_set "descr" "5.8.1: names under the ephemeral paths are left out unless --all, and marked not applied"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+review_ephemeral_body()
+{
+	need_plane
+	staging_up
+	review_session 1 "" sh -c 'echo x > /tmp/cf2c_eph'
+	atf_check -o not-match:"cf2c_eph" confine review $SID
+	atf_check -o match:"^    created +cf2c_eph \(ephemeral: not applied\)$" \
+	    confine review --all $SID
+}
+review_ephemeral_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case review_users_groups cleanup
+review_users_groups_head()
+{
+	atf_set "descr" "Rev 1 5.8.2: pw useradd in a root session gives a critical users_groups item and a new-user line"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+review_users_groups_body()
+{
+	need_plane
+	staging_up
+	review_session 1 "" pw useradd cf2cnew -u 4242 -d /nonexistent -s /usr/sbin/nologin
+	atf_check -o match:"^  critical +users_groups +modified +/etc/master.passwd$" \
+	    -o match:"^  new user cf2cnew uid 4242 gid [0-9]+ home /nonexistent shell /usr/sbin/nologin$" \
+	    confine review $SID
+}
+review_users_groups_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case review_diff cleanup
+review_diff_head()
+{
+	atf_set "descr" "--diff: text as diff -u against the host's file, binary as sizes, hashes and file(1)'s type (5.8.3)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+review_diff_body()
+{
+	need_plane
+	staging_up
+	review_session 1 "" sh -c 'echo cf2c-added >> /etc/hosts && cp /bin/ls /root/cf2c_bin'
+	atf_check -o match:"^\\+cf2c-added$" -o match:"^--- modified /etc/hosts$" \
+	    confine review --diff /etc/hosts $SID
+	atf_check -o match:"^    staged: [0-9]+ bytes, sha256 $(sha256 -q /bin/ls), ELF" \
+	    confine review --diff /root/cf2c_bin $SID
+}
+review_diff_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case review_not_owner cleanup
+review_not_owner_head()
+{
+	atf_set "descr" "5.1: another user's session is not found (ENOENT, as reject), for review and for confine shell"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+review_not_owner_body()
+{
+	need_plane
+	staging_up
+	set_conf "max_sessions_uid = 1;"
+	user_up $CFU
+	user_up $CFV
+	review_session 1 $CFU true
+	atf_check -s exit:1 -e match:"No such file or directory" \
+	    su -m $CFV -c 'exec "$0" "$@"' confine review $SID
+	atf_check -s exit:125 -e match:"confine shell: the session does not exist" \
+	    su -m $CFV -c 'exec "$0" "$@"' confine shell $SID
+	atf_check -o match:"^confine: session $SID" confine review $SID
+}
+review_not_owner_cleanup()
+{
+	common_cleanup
+	users_cleanup
+}
+
+atf_test_case review_seal_snapshot cleanup
+review_seal_snapshot_head()
+{
+	atf_set "descr" "5.7 step 8 on ZFS staging: the session dataset has @seal, taken before meta/SEAL"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+review_seal_snapshot_body()
+{
+	local ds
+	need_plane
+	need_zfs_staging
+	staging_up
+	review_session 1 "" sh -c 'echo z > /root/cf2c_z'
+	read _ ds < staging.kind
+	atf_check -o inline:"$ds/$SID@seal\n" zfs list -H -o name -t snapshot $ds/$SID@seal
+	[ -e $STAGING/$SID/meta/SEAL ] || atf_fail "no meta/SEAL"
+	atf_check -o inline:"z\n" cat $STAGING/$SID/upper/.zfs/snapshot/seal/root/cf2c_z
+}
+review_seal_snapshot_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case shell_readonly cleanup
+shell_readonly_head()
+{
+	atf_set "descr" "5.8.3: confine shell shows the sealed view, refuses every change with EROFS, leaves the staged hash and records nothing"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+shell_readonly_body()
+{
+	local before n
+	need_plane
+	staging_up
+	review_session 1 "" sh -c 'echo staged > /root/cf2c_s'
+	before=$(sha256 -q $STAGING/$SID/meta/changes)
+	n=$(confine list | wc -l | tr -d ' ')
+	echo 'cat /root/cf2c_s; echo x >> /root/cf2c_s; echo w=$?; touch /root/cf2c_new; echo t=$?; cat /root/cf2c_s' > sh.in
+	SHELL=/bin/sh confine shell $SID < sh.in > sh.out 2> sh.err ||
+	    atf_fail "confine shell: $(cat sh.err | tr '\n' ' ')"
+	# A failed redirection is sh's status 2, touch's failure 1.
+	atf_check -o match:"^staged$" -o match:"^w=[1-9]$" -o match:"^t=1$" \
+	    -o not-match:"^x$" cat sh.out
+	atf_check -o match:"Read-only file system" cat sh.err
+	[ "$(sha256 -q $STAGING/$SID/meta/changes)" = "$before" ] ||
+	    atf_fail "the sealed change set changed"
+	atf_check -o match:"^    created +cf2c_s$" -o not-match:"cf2c_new" \
+	    confine review $SID
+	[ "$(confine list | wc -l | tr -d ' ')" = "$n" ] ||
+	    atf_fail "confine shell left a session: $(confine list | tr '\n' ' ')"
+}
+shell_readonly_cleanup()
+{
+	common_cleanup
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case root_session
@@ -1934,4 +2240,15 @@ atf_init_test_cases()
 	atf_add_test_case revoke_rules
 	atf_add_test_case socket_relink
 	atf_add_test_case signaller_hardened
+	atf_add_test_case review_created_home
+	atf_add_test_case review_hidden_secret
+	atf_add_test_case review_setid
+	atf_add_test_case review_escape_name
+	atf_add_test_case review_identical_dropped
+	atf_add_test_case review_ephemeral
+	atf_add_test_case review_users_groups
+	atf_add_test_case review_diff
+	atf_add_test_case review_not_owner
+	atf_add_test_case review_seal_snapshot
+	atf_add_test_case shell_readonly
 }
