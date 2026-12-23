@@ -1316,40 +1316,57 @@ cd /usr/tests
 suites=$(cat /root/kyua-planeon.suites)
 vars=; for v in $KYUA_VARS; do vars="$vars -v $v"; done
 # --- guest stall, guest (tests/vm-provider-guest-stall.sh runs this block)
-# A guest-wide stall (no vCPU of the guest gets host CPU, as under TCG on a
-# loaded host) makes a case slow for a reason outside it.  During the kyua
-# step one vmstat(8) wakes every GUEST_STALL_PERIOD seconds and prints a
-# line; an awk stamps each line with the guest clock (srand() returns the
-# seed it replaces: the time of the call before), and a second awk appends
-# "<end epoch> <gap seconds>" to $R/guest-stalls for each line that came
-# late.  Nothing is forked per tick.  The stamps are whole seconds, so a line
-# on time is P or P+1 seconds after the one before (it can cross one more
-# second boundary); a gap of P+2 or more cannot come from rounding and means
-# the wakeup was over a second late, which is the threshold.  vmstat's
-# interval is whole seconds, and 1 is its finest.
+# A guest-wide stall (the guest does not schedule anything for a while: no
+# vCPU getting host CPU under TCG on a loaded host, or the guest's own CPUs
+# saturated) makes a case slow for a reason outside it.  During the kyua
+# step one iostat(8) prints a CPU line every GUEST_STALL_PERIOD seconds; it
+# reads only counters (kern.cp_time, devstat), never a walk of the process
+# or VM object lists.  An awk stamps each line with the guest clock (srand()
+# returns the seed it replaces: the time of the call before) and a second
+# awk appends "<end epoch> <gap seconds> <idle %>" to $R/guest-stalls for
+# each data line that came late.  Nothing is forked per tick.  The stamps
+# are whole seconds, so a line on time is P or P+1 seconds after the one
+# before (it can cross one more second boundary); a gap of P+2 or more cannot
+# come from rounding and means the line was over a second late, which is the
+# threshold.  The idle column is the guest's own CPU split over that late
+# interval: high idle points at the host, idle 0 at the guest's own load.
+# The stamps are CLOCK_REALTIME (awk has no monotonic clock): a case that
+# steps the clock can invent or hide a gap, and the host's attribution then
+# names that case.  $R/guest-stalls.status says how the recording ended.
 GUEST_STALL_PERIOD=1
-guest_stall_gaps() {	# stdin: one epoch per line; stdout: "<end> <gap>"
+guest_stall_gaps() {	# stdin: "<epoch> <iostat line>"; stdout: the record
 	exec awk -v min=$((GUEST_STALL_PERIOD + 2)) '
-	    prev != "" && $1 - prev >= min { printf "%d %d\n", $1, $1 - prev; fflush() }
+	    $NF !~ /^[0-9]+$/ { next }
+	    prev != "" && $1 - prev >= min {
+		printf "%d %d %d\n", $1, $1 - prev, $NF; fflush() }
 	    { prev = $1 }'
 }
 guest_stall_start() {
 	guest_stall_pid=
-	if ! command -v vmstat > /dev/null 2>&1; then
-		echo "GUEST_STALL_UNAVAILABLE: no vmstat"
+	if ! command -v iostat > /dev/null 2>&1; then
+		echo "GUEST_STALL_UNAVAILABLE: no iostat"
 		return 0
 	fi
 	: > "$R/guest-stalls"
+	echo running > "$R/guest-stalls.status"
 	# guest_stall_gaps execs its awk, so $! is that awk: killing it ends
-	# the stamping awk and then vmstat with SIGPIPE at their next line.
-	vmstat -w "$GUEST_STALL_PERIOD" 2> /dev/null |
-	    awk '{ srand(); print srand(); fflush() }' |
+	# the stamping awk and then iostat with SIGPIPE at their next line.
+	iostat -C -n 0 -w "$GUEST_STALL_PERIOD" 2> /dev/null |
+	    awk '{ srand(); print srand(), $0; fflush() }' |
 	    guest_stall_gaps >> "$R/guest-stalls" &
 	guest_stall_pid=$!
 }
 guest_stall_stop() {
 	[ -n "$guest_stall_pid" ] || return 0
-	kill "$guest_stall_pid" 2> /dev/null || true
+	# A recorder that is no longer running (killed by a test, or an awk
+	# error) left a record that does not cover the whole step.
+	if kill -0 "$guest_stall_pid" 2> /dev/null; then
+		kill "$guest_stall_pid" 2> /dev/null || true
+		echo stopped > "$R/guest-stalls.status"
+	else
+		echo died > "$R/guest-stalls.status"
+		echo "GUEST_STALL_RECORDER_DIED"
+	fi
 	wait "$guest_stall_pid" 2> /dev/null || true
 	echo "GUEST_STALL_RECORDED=$(wc -l < "$R/guest-stalls" | tr -d ' ')"
 }
@@ -1856,23 +1873,39 @@ if [ -s "$work/progress.txt" ]; then
 fi
 # --- guest stall, host (tests/vm-provider-guest-stall.sh runs this block)
 # The guest's stall record (guest stall, guest), next to HOST_LOAD: one
-# GUEST_STALL line, then a GUEST_STALL_GAP line per stall naming the cases
-# that were running during it (from results.db when sqlite3 is here;
-# "between cases" when none was).  Evidence, not a verdict: a timeout under
-# host load is rerun at low load before it counts (process.md).
+# GUEST_STALL line, then a GUEST_STALL_GAP line per stall.  gap= is the
+# interval between the sampler's lines (the stall itself is about one period
+# shorter), idle= the guest's idle CPU over it, cases= the cases running
+# during it from results.db: "unattributed" without sqlite3 here or with no
+# committed result (kyua commits at its end, so an expired step has none),
+# "between cases" when none was running.  recorder= says how the recording
+# ended: stopped, died (the record stops early) or unfinished (the guest
+# never reached the stop, as after an expiry).  Evidence, not a verdict: a
+# timeout under host load is rerun at low load before it counts
+# (process.md).
 gs=$work/results/kyua-results/guest-stalls
 if [ -f "$gs" ]; then
+	gs_rec=$(cat "$gs.status" 2> /dev/null || true)
+	case $gs_rec in
+	stopped|died) ;;
+	*) gs_rec=unfinished ;;
+	esac
 	read -r gs_n gs_max gs_at <<-GS
 	$(awk 'NR == 1 || $2 > max { max = $2; at = $1 } END { print NR + 0, max + 0, at + 0 }' "$gs")
 	GS
 	if [ "$gs_n" -eq 0 ]; then
-		echo "GUEST_STALL count=0"
+		echo "GUEST_STALL count=0 recorder=$gs_rec"
 	else
-		echo "GUEST_STALL count=$gs_n max=${gs_max}s at=$(date -u -r "$gs_at" +%Y-%m-%dT%H:%M:%SZ)"
+		echo "GUEST_STALL count=$gs_n max=${gs_max}s at=$(date -u -r "$gs_at" +%Y-%m-%dT%H:%M:%SZ) recorder=$gs_rec"
 		db=$work/results/kyua-results/results.db
-		while read -r gs_end gs_gap; do
+		gs_attr=no
+		if [ -s "$db" ] && command -v sqlite3 > /dev/null 2>&1 &&
+		    [ "$(sqlite3 -readonly "$db" 'SELECT count(*) FROM test_results' 2> /dev/null)" -gt 0 ] 2> /dev/null; then
+			gs_attr=yes
+		fi
+		while read -r gs_end gs_gap gs_idle; do
 			gs_cases=unattributed
-			if [ -s "$db" ] && command -v sqlite3 > /dev/null 2>&1; then
+			if [ "$gs_attr" = yes ]; then
 				gs_cases=$(sqlite3 -readonly "$db" \
 				    "SELECT group_concat(p.relative_path || ':' || c.name, ',')
 				    FROM test_results r
@@ -1883,7 +1916,7 @@ if [ -f "$gs" ]; then
 				    gs_cases=unattributed
 				[ -n "$gs_cases" ] || gs_cases="between cases"
 			fi
-			echo "GUEST_STALL_GAP gap=${gs_gap}s end=$(date -u -r "$gs_end" +%Y-%m-%dT%H:%M:%SZ) cases=$gs_cases"
+			echo "GUEST_STALL_GAP gap=${gs_gap}s idle=${gs_idle:-?}% end=$(date -u -r "$gs_end" +%Y-%m-%dT%H:%M:%SZ) cases=$gs_cases"
 		done < "$gs"
 	fi
 fi
