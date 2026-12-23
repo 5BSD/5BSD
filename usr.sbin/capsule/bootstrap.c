@@ -152,6 +152,14 @@ struct bootstrap_delegate_fds {
 	const char	*skip_rc;
 	/* "1" drops CP_SF_SIGKILL from switchboard's shield (test-only). */
 	const char	*test_no_sigkill;
+	/*
+	 * SWITCHBOARD_TEST_LAUNCH_GATE_LABEL and _FIFO: switchboard's launch
+	 * gate test pause (execute.c).  Forwarded as given; switchboard reads
+	 * them through switchboard_test_getenv(), so the boot's switchboard
+	 * honours them on a test kernel only.
+	 */
+	const char	*test_gate_label;
+	const char	*test_gate_fifo;
 };
 
 static void __dead2
@@ -164,6 +172,7 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 	char bundle_sys_env[PATH_MAX + 32], bundle_usr_env[PATH_MAX + 32];
 	char skip_rc_env[32], no_sigkill_env[40];
 	char run_dir_env[PATH_MAX + 32], settle_env[64];
+	char gate_label_env[PATH_MAX + 48], gate_fifo_env[PATH_MAX + 48];
 	char *env[20];
 	char *argv[2];
 	int nullfd, fd, safe_base;
@@ -356,8 +365,18 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 		    "SWITCHBOARD_TEST_SHIELD_NO_SIGKILL=1");
 		env[envc++] = no_sigkill_env;
 	}
+	if (d->test_gate_label != NULL && d->test_gate_fifo != NULL) {
+		(void)snprintf(gate_label_env, sizeof(gate_label_env),
+		    "SWITCHBOARD_TEST_LAUNCH_GATE_LABEL=%s",
+		    d->test_gate_label);
+		env[envc++] = gate_label_env;
+		(void)snprintf(gate_fifo_env, sizeof(gate_fifo_env),
+		    "SWITCHBOARD_TEST_LAUNCH_GATE_FIFO=%s", d->test_gate_fifo);
+		env[envc++] = gate_fifo_env;
+	}
 
-
+	/* At most 17 of the entries above are set at once. */
+	_Static_assert(nitems(env) > 17, "switchboard environment");
 	env[envc] = NULL;
 
 	/* Reset signal dispositions. */
@@ -856,6 +875,8 @@ bootstrap_start(int kq)
 	dfds.test_no_sigkill = getenv("SWITCHBOARD_TEST_SHIELD_NO_SIGKILL");
 	if (dfds.test_no_sigkill == NULL && bootstrap_test_no_sigkill())
 		dfds.test_no_sigkill = "1";
+	dfds.test_gate_label = getenv("SWITCHBOARD_TEST_LAUNCH_GATE_LABEL");
+	dfds.test_gate_fifo = getenv("SWITCHBOARD_TEST_LAUNCH_GATE_FIFO");
 
 	/*
 	 * These descriptors cross exactly one fork edge into switchboard.  They
