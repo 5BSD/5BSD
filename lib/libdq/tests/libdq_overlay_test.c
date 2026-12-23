@@ -443,6 +443,12 @@ fx_serve_thread(void *arg)
  * mutation's locks would keep the next from reaching the point, and the
  * pause would wait for it for ever (E3-ZT).  The records stay in buf until
  * every thread is joined.
+ *
+ * The serial fallback (no memory for the table, or a thread that does not
+ * start) serves records one after another, as before this function: a
+ * case paused on a crash point can then wait as E3-ZT did until ATF's
+ * timeout ends it.  That is a fixture resource failure, not a finding
+ * about the overlay (CF2b evidence check, optional follow-up).
  */
 static void
 fx_serve_apart(struct fx *f, const void *buf, size_t n)
