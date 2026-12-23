@@ -383,6 +383,33 @@ SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_issuer_oes_trylock_fail,
     "process lock were contended (0: off)");
 
 /*
+ * OES test fail point: while set to a pid, no event record can be allocated
+ * for that process as the subject (oes_pending_alloc() fails as it does when
+ * its M_NOWAIT allocation finds no memory).  0 turns it off.
+ */
+volatile u_int mac_capability_test_issuer_oes_alloc_fail;
+
+static int
+mac_capability_test_issuer_oes_alloc_fail_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	value = atomic_load_int(&mac_capability_test_issuer_oes_alloc_fail);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (value < 0)
+		return (EINVAL);
+	atomic_store_int(&mac_capability_test_issuer_oes_alloc_fail, value);
+	return (0);
+}
+SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_issuer_oes_alloc_fail,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    mac_capability_test_issuer_oes_alloc_fail_sysctl, "I",
+    "Test kernel only: a pid for which no OES event record can be "
+    "allocated (0: off)");
+
+/*
  * Hold point for OES deferred delivery (oes_mac.c oes_defer_task_fn()).
  * Writes:
  *  1  arm a hold: the deferred task's next round parks before it takes an
@@ -616,6 +643,133 @@ SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_issuer_oes_gate_hold,
     mac_capability_test_issuer_oes_gate_hold_sysctl, "I",
     "Test kernel only: 1 parks the next OES cache first-use gate update "
     "before it publishes, 2 waits for it to park, 0 releases it "
+    "(read: 0 off, 1 armed, 2 parked)");
+
+/*
+ * Hold point for a read of an OES AUTH event (oes_dev.c oes_read()).  Write 1
+ * to arm: the next AUTH event a reader takes parks the read after the event
+ * is on ec_delivered and EC_LOCK is dropped, before it is copied out: where
+ * the copy itself can sleep on a fault.  Write 2 to wait until a read has
+ * parked.  Write 0 to release it.  Read: 0 off, 1 armed, 2 parked.
+ *
+ * The parked read holds no lock.  The hold ends with the process that armed
+ * it, and with a signal to the parked thread, as the gate hold above does.
+ */
+static struct mtx mac_capability_test_issuer_oes_read_mtx;
+MTX_SYSINIT(mac_capability_test_issuer_oes_read,
+    &mac_capability_test_issuer_oes_read_mtx, "oes read hold", MTX_DEF);
+static int mac_capability_test_issuer_oes_read_state;
+static pid_t mac_capability_test_issuer_oes_read_owner;	/* read_mtx */
+
+/* read_mtx held: back to off, and wake the parked read and any waiter. */
+static void
+mac_capability_test_issuer_oes_read_off(void)
+{
+
+	mtx_assert(&mac_capability_test_issuer_oes_read_mtx, MA_OWNED);
+	atomic_store_int(&mac_capability_test_issuer_oes_read_state, 0);
+	mac_capability_test_issuer_oes_read_owner = 0;
+	wakeup(&mac_capability_test_issuer_oes_read_state);
+}
+
+void
+mac_capability_test_issuer_oes_read_park(void)
+{
+	int error;
+
+	if (atomic_load_int(&mac_capability_test_issuer_oes_read_state) == 0)
+		return;
+	mtx_lock(&mac_capability_test_issuer_oes_read_mtx);
+	if (mac_capability_test_issuer_oes_read_state == 1) {
+		atomic_store_int(&mac_capability_test_issuer_oes_read_state, 2);
+		wakeup(&mac_capability_test_issuer_oes_read_state);
+		error = 0;
+		while (error == 0 &&
+		    mac_capability_test_issuer_oes_read_state == 2)
+			error = mtx_sleep(
+			    &mac_capability_test_issuer_oes_read_state,
+			    &mac_capability_test_issuer_oes_read_mtx, PCATCH,
+			    "oesrhold", 0);
+		/* Interrupted: release this hold, not one armed since. */
+		if (error != 0 &&
+		    mac_capability_test_issuer_oes_read_state == 2)
+			mac_capability_test_issuer_oes_read_off();
+	}
+	mtx_unlock(&mac_capability_test_issuer_oes_read_mtx);
+}
+
+static void
+mac_capability_test_issuer_oes_read_exit(void *arg __unused, struct proc *p)
+{
+
+	if (atomic_load_int(&mac_capability_test_issuer_oes_read_state) == 0)
+		return;
+	mtx_lock(&mac_capability_test_issuer_oes_read_mtx);
+	if (mac_capability_test_issuer_oes_read_state != 0 &&
+	    mac_capability_test_issuer_oes_read_owner == p->p_pid)
+		mac_capability_test_issuer_oes_read_off();
+	mtx_unlock(&mac_capability_test_issuer_oes_read_mtx);
+}
+
+static void
+mac_capability_test_issuer_oes_read_init(void *arg __unused)
+{
+
+	EVENTHANDLER_REGISTER(process_exit,
+	    mac_capability_test_issuer_oes_read_exit, NULL,
+	    EVENTHANDLER_PRI_ANY);
+}
+SYSINIT(mac_capability_test_issuer_oes_read, SI_SUB_DRIVERS, SI_ORDER_ANY,
+    mac_capability_test_issuer_oes_read_init, NULL);
+
+static int
+mac_capability_test_issuer_oes_read_hold_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	value = atomic_load_int(&mac_capability_test_issuer_oes_read_state);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	error = 0;
+	mtx_lock(&mac_capability_test_issuer_oes_read_mtx);
+	switch (value) {
+	case 0:
+		mac_capability_test_issuer_oes_read_off();
+		break;
+	case 1:
+		if (mac_capability_test_issuer_oes_read_state == 0) {
+			atomic_store_int(
+			    &mac_capability_test_issuer_oes_read_state, 1);
+			mac_capability_test_issuer_oes_read_owner =
+			    req->td->td_proc->p_pid;
+		} else
+			error = EBUSY;
+		break;
+	case 2:
+		/* Until a read parks, or the hold is released (0). */
+		while (error == 0 &&
+		    mac_capability_test_issuer_oes_read_state == 1)
+			error = mtx_sleep(
+			    &mac_capability_test_issuer_oes_read_state,
+			    &mac_capability_test_issuer_oes_read_mtx, PCATCH,
+			    "oesrwait", 0);
+		if (error == 0 &&
+		    mac_capability_test_issuer_oes_read_state != 2)
+			error = ENOENT;
+		break;
+	default:
+		error = EINVAL;
+		break;
+	}
+	mtx_unlock(&mac_capability_test_issuer_oes_read_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_issuer_oes_read_hold,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    mac_capability_test_issuer_oes_read_hold_sysctl, "I",
+    "Test kernel only: 1 parks the next read of an OES AUTH event before it "
+    "copies the event out, 2 waits for it to park, 0 releases it "
     "(read: 0 off, 1 armed, 2 parked)");
 
 /*

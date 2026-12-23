@@ -424,7 +424,10 @@ struct oes_pending {
 	oes_message_t		ep_msg;
 };
 
-/* Pending event flags */
+/*
+ * Pending event flags.  Once an event is queued, EXPIRED is set under ep_mtx
+ * and DELIVERED changes under the client's ec_mtx, so both use atomic(9).
+ */
 #define EP_FLAG_AUTH		0x0001	/* This is an AUTH event */
 #define EP_FLAG_DELIVERED	0x0002	/* Delivered to userspace */
 #define EP_FLAG_EXPIRED		0x0004	/* Deadline expired */
@@ -728,7 +731,7 @@ int	oes_client_cache_add(struct oes_client *ec,
 int	oes_client_cache_remove(struct oes_client *ec,
 	    const oes_cache_key_t *key);
 void	oes_client_cache_clear(struct oes_client *ec);
-void	oes_cache_invalidate_token(const oes_file_token_t *token);
+bool	oes_cache_invalidate_token(const oes_file_token_t *token);
 void	oes_cache_invalidate_all(void);
 bool	oes_client_cache_lookup(struct oes_client *ec,
 	    const struct oes_pending *ep, oes_auth_result_t *result);
@@ -812,6 +815,9 @@ uint32_t oes_strtab_add_buf(struct oes_strtab *st, void *msg_base,
  */
 void	oes_fill_process(oes_process_t *ep, struct proc *p,
 	    struct ucred *cred, struct oes_strtab *st, void *msg_base);
+void	oes_fill_process_cred(oes_process_t *ep, struct ucred *cred,
+	    struct oes_strtab *st, void *msg_base);
+void	oes_fill_process_abi(oes_process_t *ep, struct proc *p);
 void	oes_fill_file(oes_file_t *ef, struct vnode *vp, struct ucred *cred,
 	    struct oes_strtab *st, void *msg_base);
 /*
@@ -839,6 +845,7 @@ SYSCTL_DECL(_security_oes);
 void	mac_capability_test_issuer_oes_defer_park(void);
 void	mac_capability_test_issuer_oes_gate_park(void);
 void	mac_capability_test_issuer_oes_gate_release(void);
+void	mac_capability_test_issuer_oes_read_park(void);
 #endif
 
 extern int oes_debug;

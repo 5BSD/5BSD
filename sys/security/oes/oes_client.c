@@ -2627,6 +2627,91 @@ oes_client_is_gid_muted(struct oes_client *ec, gid_t gid)
 	return (false);
 }
 
+/*
+ * The credential fields of a process record: ids, groups, jail, capability
+ * mode, login class and audit information, the jail names going to the
+ * string table.  The caller keeps cred in place; nothing here needs the
+ * process lock.
+ */
+void
+oes_fill_process_cred(oes_process_t *ep, struct ucred *cred,
+    struct oes_strtab *st, void *msg_base)
+{
+	char jail_fullname[MAXHOSTNAMELEN];
+	int i, ngroups;
+
+	ep->ep_uid = cred->cr_uid;
+	ep->ep_ruid = cred->cr_ruid;
+	ep->ep_suid = cred->cr_svuid;
+	ep->ep_gid = cred->cr_gid;
+	ep->ep_rgid = cred->cr_rgid;
+	ep->ep_sgid = cred->cr_svgid;
+
+	ep->ep_ngroups = cred->cr_ngroups;
+	if (cred->cr_ngroups > 16)
+		ep->ep_meta_flags |= OES_PROC_META_GROUPS_TRUNCATED;
+	ngroups = MIN(cred->cr_ngroups, 16);
+	for (i = 0; i < ngroups; i++)
+		ep->ep_groups[i] = cred->cr_groups[i];
+
+	/* Jail info - names go to the string table */
+	if (jailed(cred)) {
+		ep->ep_jid = cred->cr_prison->pr_id;
+		ep->ep_flags |= EP_FLAG_JAILED;
+		if (st != NULL && msg_base != NULL) {
+			ep->ep_jailname_off = oes_strtab_add(st,
+			    msg_base,
+			    cred->cr_prison->pr_hostname);
+			/*
+			 * jail_set(2) can rename the jail while this
+			 * reads the name without the prison lock:
+			 * take a terminated copy first.
+			 */
+			strlcpy(jail_fullname, cred->cr_prison->pr_name,
+			    sizeof(jail_fullname));
+			ep->ep_jail_fullname_off = oes_strtab_add(st,
+			    msg_base, jail_fullname);
+			if (ep->ep_jail_fullname_off != 0)
+				ep->ep_meta_flags |=
+				    OES_PROC_META_JAIL_FULLNAME;
+		}
+	}
+
+	if (cred->cr_flags & CRED_FLAG_CAPMODE) {
+		ep->ep_flags |= EP_FLAG_CAPMODE;
+		ep->ep_cred_flags |= OES_CRED_FLAG_CAPMODE;
+	}
+	if (cred->cr_loginclass != NULL)
+		strlcpy(ep->ep_loginclass, cred->cr_loginclass->lc_name,
+		    sizeof(ep->ep_loginclass));
+
+	ep->ep_auid = cred->cr_audit.ai_auid;
+	ep->ep_asid = cred->cr_audit.ai_asid;
+	ep->ep_audit_mask_success = cred->cr_audit.ai_mask.am_success;
+	ep->ep_audit_mask_failure = cred->cr_audit.ai_mask.am_failure;
+	ep->ep_audit_term_port = cred->cr_audit.ai_termid.at_port;
+	ep->ep_audit_term_type = cred->cr_audit.ai_termid.at_type;
+	bcopy(cred->cr_audit.ai_termid.at_addr,
+	    ep->ep_audit_term_addr, sizeof(ep->ep_audit_term_addr));
+	ep->ep_audit_flags = cred->cr_audit.ai_flags;
+}
+
+/* The binary's ABI.  p_sysent is read as it is: exec replaces it whole. */
+void
+oes_fill_process_abi(oes_process_t *ep, struct proc *p)
+{
+	struct sysentvec *sv;
+
+	sv = p->p_sysent;
+	if (sv != NULL) {
+		ep->ep_abi = sv->sv_flags & SV_ABI_MASK;
+		if (ep->ep_abi == SV_ABI_LINUX)
+			ep->ep_flags |= EP_FLAG_LINUX;
+	} else {
+		ep->ep_abi = SV_ABI_UNDEF;
+	}
+}
+
 void
 oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
     struct oes_strtab *st, void *msg_base)
@@ -2634,14 +2719,12 @@ oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
 	oes_process_tokens_t *tokens;
 	oes_message_t *msg;
 	audit_token_t rtok;
-	char jail_fullname[MAXHOSTNAMELEN];
 	struct ucred *cred;
 	struct session *sess;
 	struct proc *pptr;
 	struct pgrp *pgrp;
 	const char *exec_path;
 	uint32_t exec_meta_flags;
-	int i, ngroups;
 
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 
@@ -2774,62 +2857,9 @@ oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
 
 	/* Credential information */
 	cred = (cred_override != NULL) ? cred_override : p->p_ucred;
-	if (cred != NULL) {
-		ep->ep_uid = cred->cr_uid;
-		ep->ep_ruid = cred->cr_ruid;
-		ep->ep_suid = cred->cr_svuid;
-		ep->ep_gid = cred->cr_gid;
-		ep->ep_rgid = cred->cr_rgid;
-		ep->ep_sgid = cred->cr_svgid;
-
-		ep->ep_ngroups = cred->cr_ngroups;
-		if (cred->cr_ngroups > 16)
-			ep->ep_meta_flags |= OES_PROC_META_GROUPS_TRUNCATED;
-		ngroups = MIN(cred->cr_ngroups, 16);
-		for (i = 0; i < ngroups; i++)
-			ep->ep_groups[i] = cred->cr_groups[i];
-
-		/* Jail info - names go to the string table */
-		if (jailed(cred)) {
-			ep->ep_jid = cred->cr_prison->pr_id;
-			ep->ep_flags |= EP_FLAG_JAILED;
-			if (st != NULL && msg_base != NULL) {
-				ep->ep_jailname_off = oes_strtab_add(st,
-				    msg_base,
-				    cred->cr_prison->pr_hostname);
-				/*
-				 * jail_set(2) can rename the jail while this
-				 * reads the name without the prison lock:
-				 * take a terminated copy first.
-				 */
-				strlcpy(jail_fullname, cred->cr_prison->pr_name,
-				    sizeof(jail_fullname));
-				ep->ep_jail_fullname_off = oes_strtab_add(st,
-				    msg_base, jail_fullname);
-				if (ep->ep_jail_fullname_off != 0)
-					ep->ep_meta_flags |=
-					    OES_PROC_META_JAIL_FULLNAME;
-			}
-		}
-
-		if (cred->cr_flags & CRED_FLAG_CAPMODE) {
-			ep->ep_flags |= EP_FLAG_CAPMODE;
-			ep->ep_cred_flags |= OES_CRED_FLAG_CAPMODE;
-		}
-		if (cred->cr_loginclass != NULL)
-			strlcpy(ep->ep_loginclass, cred->cr_loginclass->lc_name,
-			    sizeof(ep->ep_loginclass));
-
-		ep->ep_auid = cred->cr_audit.ai_auid;
-		ep->ep_asid = cred->cr_audit.ai_asid;
-		ep->ep_audit_mask_success = cred->cr_audit.ai_mask.am_success;
-		ep->ep_audit_mask_failure = cred->cr_audit.ai_mask.am_failure;
-		ep->ep_audit_term_port = cred->cr_audit.ai_termid.at_port;
-		ep->ep_audit_term_type = cred->cr_audit.ai_termid.at_type;
-		bcopy(cred->cr_audit.ai_termid.at_addr,
-		    ep->ep_audit_term_addr, sizeof(ep->ep_audit_term_addr));
-		ep->ep_audit_flags = cred->cr_audit.ai_flags;
-	} else
+	if (cred != NULL)
+		oes_fill_process_cred(ep, cred, st, msg_base);
+	else
 		ep->ep_meta_flags |= OES_PROC_META_CREDENTIALS_UNAVAILABLE;
 
 	/* Command name (inline - always populated, small) */
@@ -2858,13 +2888,7 @@ oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
 		ep->ep_flags |= EP_FLAG_EXEC;
 
 	/* ABI/Binary type */
-	if (p->p_sysent != NULL) {
-		ep->ep_abi = p->p_sysent->sv_flags & SV_ABI_MASK;
-		if (ep->ep_abi == SV_ABI_LINUX)
-			ep->ep_flags |= EP_FLAG_LINUX;
-	} else {
-		ep->ep_abi = SV_ABI_UNDEF;
-	}
+	oes_fill_process_abi(ep, p);
 }
 
 
