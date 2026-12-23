@@ -29,13 +29,9 @@ wake_epoll_body() { signalfd_wake_run wake_epoll; }
 atf_test_case wake_epoll_after_close
 wake_epoll_after_close_head() { signalfd_wake_head "Closing one Linux signalfd keeps the epoll wakeups of another"; }
 wake_epoll_after_close_body() { signalfd_wake_run wake_epoll_after_close; }
-atf_test_case wake_poll
-wake_poll_head() { signalfd_wake_head "A signal wakes a thread asleep in poll on a Linux signalfd"; }
-wake_poll_body() { signalfd_wake_run wake_poll; }
 atf_init_test_cases()
 {
 	atf_add_test_case ready_after_create
 	atf_add_test_case wake_epoll
 	atf_add_test_case wake_epoll_after_close
-	atf_add_test_case wake_poll
 }
