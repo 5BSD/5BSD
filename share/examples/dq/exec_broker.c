@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
  *
- * exec_broker: an example Capability Broker for the exec guard.  It opens
+ * exec_broker: an example Descriptor Broker for the exec guard.  It opens
  * its own dq(4) queue, mints an exec attach token, registers it with the
  * guard (libexecguard(3)) and then answers every lookup of the processes
  * the guard attaches to it with PASS, as dqpass does.
@@ -173,7 +173,7 @@ main(int argc, char **argv)
 			if (ev->de_op != DQ_OP_RESOLVE) {
 				/*
 				 * Anything else that waits for an answer (an
-				 * id) gets EIO at once, as dqpass(8) does,
+				 * id) gets EIO at once, as dqpass.c does,
 				 * instead of waiting for its deadline.
 				 */
 				if (ev->de_id != 0)

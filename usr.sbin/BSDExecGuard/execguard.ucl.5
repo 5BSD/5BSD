@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
-.Dd November 26, 2026
+.Dd December 23, 2026
 .Dt EXECGUARD.UCL 5
 .Os
 .Sh NAME
@@ -123,6 +123,15 @@ to
 .Xr bsdexecguard 8
 after a declared program was replaced, so a link to the new file matches
 too.
+.Sh FILES
+.Bl -tag -width "/usr/local/share/execguard/policy.d" -compact
+.It Pa /etc/execguard.ucl
+the configuration
+.It Pa /usr/share/execguard/policy.d
+the base system's program declarations
+.It Pa /usr/local/share/execguard/policy.d
+the packages' program declarations
+.El
 .Sh EXAMPLES
 .Bd -literal -offset indent
 consult = "never";
@@ -133,5 +142,17 @@ assign [
 	{ path_prefix = "/usr/local/libexec/tool"; broker = "org.example.broker"; }
 ]
 .Ed
+.Pp
+A package declares that its helper must run under its Broker, in
+.Pa /usr/local/share/execguard/policy.d/tool.ucl :
+.Bd -literal -offset indent
+program "/usr/local/libexec/tool-helper" {
+	broker = "required";
+	broker_label = "org.example.broker";
+}
+.Ed
 .Sh SEE ALSO
+.Xr libexecguard 3 ,
+.Xr dq 4 ,
+.Xr dq_supervision 7 ,
 .Xr bsdexecguard 8

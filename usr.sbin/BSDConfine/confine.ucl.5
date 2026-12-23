@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
-.Dd December 20, 2026
+.Dd December 23, 2026
 .Dt CONFINE.UCL 5
 .Os
 .Sh NAME
@@ -126,11 +126,44 @@ interpreters whose images a session refuses is its
 .Va linux_interpreters ,
 and otherwise the list built into
 .Xr libdq 3 .
+.Sh FILES
+.Bl -tag -width "/etc/defaults/confine-review.ucl" -compact
+.It Pa /etc/confine.ucl
+this file
+.It Pa /etc/defaults/confine-review.ucl
+the defaults of the hidden and flagged classes; required
+.It Pa /etc/defaults/devfs.rules
+the default session ruleset,
+.Dv devfsrules_confine
+.It Pa /var/db/confine
+the default staging root
+.El
 .Sh EXAMPLES
+Let members of the group
+.Dq staff
+run two sessions each, and no more than eight at once in all:
 .Bd -literal -offset indent
 max_sessions_uid = 2;
+max_sessions = 8;
 allow_groups = ["staff"];
+.Ed
+.Pp
+Also hide the caller's
+.Pa .config/rclone
+directory.
+The list replaces the default one, so it repeats the defaults it keeps,
+and must keep the key patterns of
+.Pa .ssh :
+.Bd -literal -offset indent
+hidden {
+	caller_secrets = [".ssh/id_*", ".ssh/*.key", ".gnupg", ".aws",
+	    ".netrc", ".config/rclone"];
+}
 .Ed
 .Sh SEE ALSO
 .Xr confine 1 ,
+.Xr fnmatch 3 ,
+.Xr devfs.rules 5 ,
+.Xr pw.conf 5 ,
+.Xr confine 7 ,
 .Xr BSDConfine 8

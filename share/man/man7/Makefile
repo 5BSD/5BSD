@@ -15,7 +15,9 @@ MAN=	arch.7 \
 	clocks.7 \
 	component.7 \
 	crypto.7 \
+	descriptor_servers.7 \
 	development.7 \
+	dq_supervision.7 \
 	environ.7 \
 	firewall.7 \
 	groups.7 \

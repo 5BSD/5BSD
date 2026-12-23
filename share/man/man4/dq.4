@@ -67,15 +67,22 @@ The interface is the installed header
 fixed width, native byte order, LP64 only and additive, and the
 .Xr libdq 3
 library wraps it.
-This page describes the device as built through stage 1c-iii (served
-files, directories and symlinks, attachment, served lookups, working
-directory and root), and names every answer that differs from a real
-file.
+This page is the reference for the device: served files, directories
+and symbolic links, attachment and served lookups, a served working
+directory and root, standing rules, served jails, the exec guard and
+exec decisions.
+It names every answer that differs from a real file.
+.Xr descriptor_servers 7
+and
+.Xr dq_supervision 7
+introduce the concepts, and
+.Xr libdq 3
+is the library a controller is written with.
 .Pp
 A controller that attaches programs
 .Pq Sx Attachment and resolution
 is their
-.Em Capability Broker :
+.Em Descriptor Broker :
 the kernel puts each capability an attached program is about to obtain
 to it first, at the
 .Em capability lifecycle hooks ,
@@ -87,9 +94,10 @@ substitute
 .Pq Dv DQ_RESOLVE_SWAP , Sx Descriptor substitution
 or proxy
 .Pq Dv DQ_RESOLVE_FD , Sx Served answers .
-A Capability Broker is not one of the brokered system services, the
+A Descriptor Broker is not one of the brokered system services, the
 providers that hand out capabilities on request.
-Code and this page keep the word controller.
+Code and this page keep the word controller; older text calls it the
+Capability Broker.
 .Ss Opening the device
 .Pa /dev/dq
 is created mode 0600, owner root, group wheel.
@@ -103,12 +111,13 @@ without that privilege, with
 .Er EACCES
 before that when the node's mode refuses the caller; a 32-bit process is
 refused with
-.Er EOPNOTSUPP .
-In stage 1 the device permission is the authority; delivery of a
-rights-limited queue descriptor through the capability plane arrives with
-the
-.Li BSDDescriptorQueue
-provider.
+.Er EOPNOTSUPP ,
+and an open made while the device is still being set up at boot, after
+.Pa /dev/dq
+exists and before the device is active, with
+.Er ENXIO .
+The device permission is the only authority: no capability provider
+hands out queue descriptors.
 .Pp
 One open is one queue.
 Opening
@@ -1664,7 +1673,7 @@ answer first, as a vnode's do from the file system.
 A
 .Vt struct dq_policy
 accompanies each object.
-Stage 1b accepts
+It accepts
 .Va dp_cache
 .Dv DQ_CACHE_NONE
 .Po
@@ -1952,9 +1961,8 @@ are
 .Er EINVAL ;
 an unknown object is
 .Er ESRCH .
-The structure is 40 bytes since stage 1b-ii, which changed the command
-word; the 24-byte stage 1b-i layout is still accepted under its own word
-for
+The structure is 40 bytes; an earlier 24-byte layout is still accepted
+under its own command word for
 .Dv DQ_PUSH_NOTIFY_VNODE .
 Attributes changed elsewhere travel with
 .Dv DQ_IOC_SETIDENT ,
@@ -2180,9 +2188,10 @@ while
 and a
 .Pa /dev/fd
 reopen share it.
-Until the resolution stage installs served descriptors in a requester, a
-requester receives one by inheritance: the controller opens its queue,
-mints, forks, and the child holds the object and never the queue.
+A requester receives a minted descriptor by inheritance (the controller
+opens its queue, mints, forks, and the child holds the object and never
+the queue) or as the answer to one of its lookups
+.Pq Sx Served answers .
 .Pp
 A process whose descriptor table holds the queue is refused every operation
 on the queue's objects that would post an event with
@@ -2334,7 +2343,7 @@ installs a metadata-only observer of a queue in the caller, rights-limited
 and locked exactly like an ioctl-minted one, and names it in a
 .Vt struct dqo_subscribe_reply
 (a framework reply descriptor would carry full rights).
-In stage 1 it admits a credential that may open the device.
+It admits a credential that may open the device.
 .Ss Writes
 A descriptor minted with
 .Dv DQ_MINT_F_WRITE
@@ -2762,8 +2771,8 @@ The body names
 .Pq Dv DQ_LOCK_POSIX , FLOCK , OFD ,
 .Va dl_type
 .Pq Dv F_RDLCK , F_WRLCK , F_UNLCK ,
-the range normalised as
-.Xr lockf 9
+the range normalised as the kernel's advisory lock code
+.Pq Xr VOP_ADVLOCK 9
 normalises it (from the start of the file;
 .Dv SEEK_END
 resolved from the presented size; a negative length folded; a length of 0
@@ -2790,8 +2799,8 @@ any other is
 to the controller
 .Pq Dv DQ_REASON_LOCK , Va ds2_abi_data .
 .Pp
-Owners are what
-.Xr lockf 9
+Owners are what the kernel's advisory lock code
+.Pq Xr VOP_ADVLOCK 9
 uses: for a POSIX lock the process leader, named by its pid in both
 .Va dl_owner
 and
@@ -3005,10 +3014,10 @@ of a directory,
 a rename raises
 .Dv NOTE_WRITE
 on each of its two starts, a link on its target's directory.
-.Xr funlinkat 2
-and
-.Xr frmdirat 2
-naming a served descriptor raise
+.Xr funlinkat 2 ,
+with or without
+.Dv AT_REMOVEDIR ,
+naming a served descriptor raises
 .Dv NOTE_DELETE
 on it.
 Nothing is raised for an error.
@@ -3056,8 +3065,8 @@ when the presented statfs flags carry
 .Dv MNT_NOEXEC ,
 and otherwise allowed: of the policy only
 .Dv MNT_NOEXEC
-applies to execute permission (no execution of a served file is possible
-before stage 3; declared), while
+applies to execute permission (a served file cannot be executed;
+declared), while
 .Dv CAP_MMAP_X ,
 .Dv FREAD
 and the MAC mmap check still apply.
@@ -3331,9 +3340,9 @@ before the lookup runs, and the controller decides: it answers
 .Dv DQ_RESOLVE_PASS
 and the lookup proceeds unchanged, or an errno and the system call fails
 with it.
-Stage 1c-i accepts only those two answers; served results (a minted
-object, attributes, a link) come in stage 1c-iii
-.Pq Sx Served answers , Sx Served directories and starts , Sx Served working directory and root .
+It may also answer with a served result (a minted object, attributes, a
+link), a real path or a substitute
+.Pq Sx Served answers , Sx Descriptor substitution , Sx Served directories and starts , Sx Served working directory and root .
 .Pp
 .Sy Attaching .
 .Dv DQ_IOC_ATTACH
@@ -3384,9 +3393,9 @@ the other preconditions and their errnos are unchanged.
 Attaching clears the target's exclusion, so an attached process is never
 excluded.
 An attached process may execute a Core image: it stays attached, runs
-without authority and is not excluded, and its Capability Broker decides
+without authority and is not excluded, and its Descriptor Broker decides
 that exec as any other.
-A Capability Broker is never consulted about an excluded process:
+A Descriptor Broker is never consulted about an excluded process:
 Capsule, switchboard and Core units are never attached, and their
 executions and descriptor passing are not posted to any queue.
 .Pp
@@ -3719,8 +3728,8 @@ call fails with
 rather than use bytes the controller never saw.
 An attached process's lookups never take the lockless fast path, so
 every lookup is consulted and resolves exactly as it would otherwise.
-The names the process passes are consulted, and from stage 1c-iii-b so
-is every symbolic link a passed user-origin lookup follows
+The names the process passes are consulted, and so is every symbolic
+link a passed user-origin lookup follows
 .Pq Sx Served directories and starts .
 The symbolic links still followed unconsulted are those met by paths
 consulted ahead or carried (the second path of
@@ -3761,7 +3770,7 @@ A
 .Dv DQ_RESOLVE_FD
 answer to a socket event is
 .Er EINVAL
-to the controller (served sockets come in stage 2).
+to the controller: there are no served sockets.
 An
 .Er EAGAIN
 answer to
@@ -3874,7 +3883,7 @@ vnode device, the
 block backend's file, loading a
 .Xr veriexec 8
 manifest, adding an
-.Xr imgact_binmisc 4
+.Xr binmiscctl 8
 interpreter, ZFS file vdevs and the ZFS cachefile, the
 .Xr netgraph 4
 .Dv AF_LOCAL
@@ -4021,8 +4030,7 @@ nodes
 and
 .Pa exe .
 .Ss Served answers
-From stage 1c-iii-a a consultation may be answered with a served result
-instead of
+A consultation may be answered with a served result instead of
 .Dv DQ_RESOLVE_PASS .
 The kernel publishes the kinds each event takes in
 .Va drs_accept ,
@@ -4157,8 +4165,7 @@ The reply and a
 .Vt struct dq_resolve_target
 holding an absolute, normalized real path, at most 1040 bytes: the name
 is that path, and the lookup continues there from the real root
-(stage 1c-iii-b,
-.Sx Served directories and starts ) .
+.Pq Sx Served directories and starts .
 .It Dv DQ_RESOLVE_REALP
 The reply, a
 .Vt struct dq_resolve_attr
@@ -4220,8 +4227,8 @@ and
 and
 .Dv O_VERIFY
 .Er ( EAUTH
-while
-.Xr mac_veriexec 4
+while Veriexec
+.Pq Xr veriexec 4
 enforces: a served file has no fingerprint; ignored otherwise).
 .Dv O_CREAT
 and
@@ -4259,8 +4266,7 @@ and
 .Dv O_CLOFORK
 only as asked, and cannot be passed in
 .Dv SCM_RIGHTS
-.Er ( ENOTCAPABLE ,
-until stage 1c-iv).
+.Pq Er ENOTCAPABLE .
 An
 .Dv O_PATH
 open of a served file answers as an
@@ -4412,7 +4418,7 @@ and
 apply the change to the object itself, so they succeed on a served
 descriptor opened
 .Dv O_PATH
-as on a real one (stage 1c-iii-b), while
+as on a real one, while
 .Xr fchmod 2
 and
 .Xr fchown 2
@@ -4434,7 +4440,7 @@ and takes
 .Dv DQ_RESOLVE_FD
 or an errno: the controller reopens it.
 .Ss Descriptor substitution
-Descriptor substitution is the substitute answer of a Capability Broker:
+Descriptor substitution is the substitute answer of a Descriptor Broker:
 it answers an open with a real open file of the
 controller's: the
 .Dv DQ_RESOLVE_SWAP
@@ -4720,7 +4726,7 @@ comes before this last test.
 The file keeps the credential of the controller's open
 .Pq Va f_cred
 and the rights of the controller's descriptor; see
-.Sx The substituted file and the restricted Capability Broker .
+.Sx The substituted file and the restricted Descriptor Broker .
 .Pp
 .Sy Duties of a swapping controller .
 .Bl -bullet -compact
@@ -4729,7 +4735,7 @@ Restrict yourself before you answer: open the queue, attach the program,
 then give up privilege
 .Pq and enter a jail or capability mode where that fits ,
 and only then open the files you hand over
-.Pq Sx The substituted file and the restricted Capability Broker .
+.Pq Sx The substituted file and the restricted Descriptor Broker .
 Hold no descriptor from before that you will hand over.
 .It
 Open the file afresh for each answer, with the request's access mode and
@@ -4783,7 +4789,7 @@ Attached processes are not killed when the queue dies: a requester that
 outlives its controller keeps every swapped descriptor, and is given no
 new one.
 .El
-.Ss The substituted file and the restricted Capability Broker
+.Ss The substituted file and the restricted Descriptor Broker
 A swap hands over the controller's open file exactly as it is.
 The requester's descriptor is the same open file, with the credential the
 controller's thread had when it opened the file
@@ -5201,8 +5207,8 @@ and sends them
 .Pq Fn dq_reply_resolve_pass_limits
 and its relatives.
 .Ss Served directories and starts
-Stage 1c-iii-b serves directories and symbolic links and lets a served
-directory start lookups.
+A controller can serve directories and symbolic links, and a served
+directory can start lookups.
 .Pp
 .Sy Kinds .
 A
@@ -5485,7 +5491,7 @@ takes only
 .Dv DQ_RESOLVE_PASS ,
 so its own lookup runs and reports in the usual order; behind a served
 first path those errors
-.Pq Er ENOENT , ECAPMODE , ENOTCAPABLE No for missing rights or a Xr cap_lookup_capmode 2 No descriptor, Er ENOTDIR
+.Pq Er ENOENT , ECAPMODE , ENOTCAPABLE No for missing rights or a Xr cap_lookup_capmode 2 No descriptor , Er ENOTDIR
 are returned before posting, ahead of the mixed-start
 .Er EXDEV
 .Pq Fn rename \(dqmissing\(dq badfd \(dqx\(dq No is Er ENOENT .
@@ -5503,7 +5509,7 @@ or
 ends in
 .Ql /
 (so
-.Ql file/.
+.Ql file/\&.
 stays
 .Er ENOTDIR ) .
 .Pp
@@ -5732,8 +5738,8 @@ object id
 a served descriptor answered records its id
 .Pq Ql dq_object .
 .Ss Served working directory and root
-From stage 1c-iii-c a served directory can be an attached process's
-working directory and root.
+A served directory can be an attached process's working directory and
+root.
 The process's real working directory and root
 .Pq the kernel's Vt struct pwd
 do not change: the served ones are held beside them, by reference to the
@@ -5775,7 +5781,7 @@ and by
 and
 .Va da_cwdfd :
 live served directories of the queue
-.Pq Er EINVAL No for another descriptor, Er ENOTDIR No for another kind, Er EIO No once revoked ,
+.Pq Er EINVAL No for another descriptor , Er ENOTDIR No for another kind , Er EIO No once revoked ,
 whose
 .Vt struct file
 the attachment shares with the controller's descriptor (its flags and
@@ -5916,7 +5922,7 @@ of a path,
 .Xr mount 2 Ns 's
 path options,
 .Xr quotactl 2 ,
-.Xr extattrctl 2 ,
+.Fn extattrctl ,
 .Xr auditctl 2 ,
 a jail's path, an unmarked user-space lookup
 .Pc
@@ -7012,7 +7018,7 @@ records lost on a full queue.
 .Ss The exec guard
 One queue on the host may be bound as the exec guard queue.
 Its owner, the exec guard, decides the execs of unattached processes and
-may hand a process, at its exec, to a Capability Broker's queue.
+may hand a process, at its exec, to a Descriptor Broker's queue.
 .Pp
 .Dv DQ_IOC_EXECGUARD_BIND ,
 .Vt struct dq_execguard_bind ,
@@ -7048,14 +7054,12 @@ and run the image of a launch grant
 .Pq Xr auth_grant 2
 with
 .Dv CAP_AUTH_ROLE_EXECGUARD ,
-and while
-.Xr mac_veriexec 4
+and while Veriexec
+.Pq Xr veriexec 4
 enforces, that image must have a checked fingerprint
 .Pq Er EPERM otherwise .
-Without an enforcing
-.Xr mac_veriexec 4 ,
-the fingerprint rule checks nothing: the authority's roles are then the
-only bar.
+Without an enforcing Veriexec, the fingerprint rule checks nothing: the
+authority's roles are then the only bar.
 On a test kernel root may bind instead
 .Pq Sx TEST KERNELS .
 An attached caller is refused
@@ -7115,7 +7119,7 @@ a jail that does not exist
 A removed jail leaves the list; a list whose jails are all gone watches
 none, not every jail.
 .Pp
-A Capability Broker gives the guard an exec attach token for its own
+A Descriptor Broker gives the guard an exec attach token for its own
 queue.
 .Dv DQ_IOC_EXEC_ATTACH_TOKEN ,
 .Vt struct dq_attach_token ,
@@ -7671,7 +7675,7 @@ which looks nothing up, checks this after its descriptor is validated.
 A descriptor minted without
 .Dv DQ_MINT_F_WRITE
 answers the mutating data operations as a read-only descriptor on a real
-file does, and the operations no stage serves yet answer a declared value.
+file does, and the operations that are not served answer a declared value.
 None posts an event.
 Every row is pinned by
 .Pa tests/sys/dq/dq_stage1a_test .
@@ -7712,7 +7716,7 @@ writable one; a shared writable one is
 .It Xr fexecve 2
 .Er EACCES ,
 as for a file the caller may not execute: a served file has no image to
-execute before stage 3 (declared).
+execute (declared).
 The generic answer for a descriptor without a vnode would be
 .Er EINVAL .
 .It Xr aio_read 2 , Xr aio_write 2 , Xr aio_fsync 2
@@ -7856,35 +7860,11 @@ served file, which carries no label of its own (see
 The controller's credential, see
 .Sx Delivery of a minted descriptor .
 .El
-.Sh STAGE 1B
-Stage 1b-i serves writes, attributes, sync, space, locks, ioctls and
-kqueue notes; stage 1b-ii serves pages: mappings,
-.Xr msync 2 ,
-.Xr sendfile 2 ,
-the data cache,
-.Dv DQ_PUSH_INVALIDATE
-and the
-.Dv DQ_OP_READ_ASYNC
-and
-.Dv DQ_OP_WRITE_ASYNC
-page operations, all described above.
-What they moved from stage 1a's pins: the write family on a writable
-object, the attribute calls on every object, locks (no longer
-.Er EBADF
-and
-.Er EOPNOTSUPP
-from a table without lock flags), event ioctls,
-.Xr fsync 2
-under
-.Dv DQ_EVENT ,
-.Xr mmap 2
-(no longer
-.Er ENODEV )
-and
-.Xr sendfile 2
-(no longer
-.Er EINVAL ) .
-Declared differences that remain:
+.Sh DECLARED DIFFERENCES
+.Ss Served files
+Besides the answers the subsections of
+.Sx DESCRIPTION
+name, a served file differs from a vnode in these ways:
 .Bl -bullet -offset indent
 .It
 No rollback across the chunks of a large write (see
@@ -7929,42 +7909,18 @@ The controller's word is the end of file of an append; the kernel applies
 .Dv RLIMIT_FSIZE
 to an append at the presented size.
 .El
-.Sh STAGE 1C-I
-Stage 1c-i adds attachment and consultation
-.Pq Sx Attachment and resolution :
-a controller sees, and may refuse, every name an attached process
-resolves, before any served object can stand in for a name.
-Consultations answer only
-.Dv DQ_RESOLVE_PASS
-or an errno; served results, served directories, a virtual working
-directory and root
-.Pq Va da_rootfd , da_cwdfd
-come in stage 1c-iii, the rules on passing served descriptors to
-unattached processes in 1c-iv.
-Stage 1c-ii adds
-.Xr socket 2
-and
-.Xr socketpair 2
-.Pq Dv DQ_ROP_SOCKET , DQ_ROP_SOCKETPAIR ,
-answered
-.Dv DQ_RESOLVE_PASS
-or an errno.
-Stage 1c-iii-a adds served answers from real starts
-.Pq Sx Served answers ;
-stage 1c-iii-b served directories and symbolic links, served directories
-as lookup starts,
-.Dv DQ_RESOLVE_REAL
-and the re-consultation at symbolic links
-.Pq Sx Served directories and starts ;
-stage 1c-iii-c a served working directory and root
-.Pq Sx Served working directory and root .
-Consequences of the attachment that differ from an unattached run, by
-design: set-id and authority transitions do not happen,
+.Ss Attached processes
+An attached process
+.Pq Sx Attachment and resolution
+differs from an unattached run by design: set-id and authority
+transitions do not happen,
 .Xr jail_attach 2 ,
 .Xr setcred 2
 and
 .Fn __mac_set_proc
-are refused, no core is dumped, and lookups skip the lockless fast path
+are refused (except where
+.Sx Served jails
+allows them), no core is dumped, and lookups skip the lockless fast path
 (the results are the same; the probes of that path do not fire).
 .Pa tests/sys/dq/dqpass.expected
 lists the test cases these consequences change.
@@ -8440,7 +8396,7 @@ errno or a short reply inside the size, 6 the object is closing or
 closed, 7 it was invalidated on every try.
 A fault of a dying process (3) is answered as one past the end of the
 file, which
-.Xr vm_fault 9
+.Fn vm_fault
 does not log: a killed program leaves no
 .Dq pager read error
 console line, as one on a disk leaves none.
@@ -8717,17 +8673,125 @@ hook, visible as the
 probe pair of
 .Xr mac 9 .
 .Sh FILES
-.Bl -tag -width "/dev/mac_capability" -compact
+.Bl -tag -width "/usr/share/examples/dq/dqserve.c" -compact
 .It Pa /dev/dq
 the device; one open is one queue
 .It Pa /dev/mac_capability
 the device the
 .Dq dq.observe
 service is reached through
+.It Pa /usr/include/dev/dq/dq.h
+the interface
 .It Pa /usr/share/examples/dq/dqserve.c
-a complete controller
+a controller that serves a file, read-only and redacted or writable
+.It Pa /usr/share/examples/dq/dqpass.c
+a controller that attaches a command and passes every lookup
+.It Pa /usr/share/examples/dq/dqswap.c
+a controller that answers opens with a pass, a served descriptor or a
+substitute
+.It Pa /usr/share/examples/dq/dqjail.c
+a controller that serves a jail
+.It Pa /usr/share/examples/dq/exec_broker.c
+a controller the exec guard hands processes to
 .El
+.Sh EXAMPLES
+Serve a redacted copy of a file to a child, which reads it as a regular
+file; the controller must run as root to open
+.Pa /dev/dq :
+.Bd -literal -offset indent
+# printf 'user=alice\enpassword=hunter2\en' > /tmp/creds
+# cc -o dqserve /usr/share/examples/dq/dqserve.c -ldq
+# ./dqserve /tmp/creds hunter2
+user=alice
+password=*******
+.Ed
+.Pp
+The child's
+.Xr fstat 2
+of its descriptor shows the identity of
+.Pa /tmp/creds ;
+its
+.Xr read 2
+calls are
+.Dv DQ_OP_READ
+events the controller answers from its redacted copy.
+.Pp
+Run a command attached to a queue that passes every lookup, and print the
+lookups it made by operation and class:
+.Bd -literal -offset indent
+# cc -o dqpass /usr/share/examples/dq/dqpass.c -ldq
+# ./dqpass ls /tmp
+.Ed
+.Pp
+More examples, with the
+.Xr libdq 3
+calls they use, are in
+.Xr descriptor_servers 7
+and
+.Xr dq_supervision 7 .
+.Sh ERRORS
+An
+.Xr open 2
+of
+.Pa /dev/dq
+fails with, in this order:
+.Bl -tag -width Er
+.It Bq Er EACCES
+The node's mode refuses the caller.
+.It Bq Er EOPNOTSUPP
+The caller is a 32-bit process.
+.It Bq Er EPERM
+The caller lacks
+.Dv PRIV_DRIVER .
+.It Bq Er ENXIO
+The device is still being set up at boot.
+.El
+.Pp
+Every
+.Xr read 2 ,
+.Xr ioctl 2
+and
+.Xr kqueue 2
+registration on a queue fails with:
+.Bl -tag -width Er
+.It Bq Er EPERM
+The caller is not the queue's owner
+.Pq Sx The queue descriptor and its owner .
+.It Bq Er ENXIO
+The queue is dead: its owner exited or executed, left a shared
+descriptor table or working-directory state, or its last descriptor was
+closed.
+.El
+.Pp
+Each ioctl's own errors are listed with it in
+.Sx DESCRIPTION .
+On a served descriptor, the system calls fail as on a regular file,
+with what the controller answered, and also with:
+.Bl -tag -width Er
+.It Bq Er EDEADLK
+The caller's descriptor table holds the descriptor's queue
+.Pq Sx Delivery of a minted descriptor .
+.It Bq Er EIO
+The object was revoked, its queue died, the controller missed the
+deadline, or the controller answered an errno the operation cannot
+return.
+.El
+.Pp
+A lookup of an attached process fails, besides the controller's own
+answer, with
+.Er EIO
+when its queue has died or the controller missed the deadline, and
+.Xr socket 2
+and
+.Xr socketpair 2
+with
+.Er EACCES
+on a dead queue
+.Pq Sx Attachment and resolution .
 .Sh SEE ALSO
+.Xr cap_cloexec_limit 2 ,
+.Xr cap_clofork_limit 2 ,
+.Xr cap_rights_limit 2 ,
 .Xr cap_xfer_limit 2 ,
 .Xr execve 2 ,
 .Xr fcntl 2 ,
@@ -8739,25 +8803,105 @@ a complete controller
 .Xr pdfork 2 ,
 .Xr posix_fallocate 2 ,
 .Xr procctl 2 ,
+.Xr responsibility_set 2 ,
 .Xr sendfile 2 ,
 .Xr libdq 3 ,
+.Xr libexecguard 3 ,
 .Xr aio 4 ,
+.Xr capsicum 4 ,
 .Xr fdescfs 4 ,
 .Xr mac_abac 4 ,
 .Xr mac_capability 4 ,
 .Xr oes 4 ,
+.Xr execguard.ucl 5 ,
 .Xr jail.conf 5 ,
+.Xr descriptor_servers 7 ,
+.Xr dq_supervision 7 ,
+.Xr launch_authority 7 ,
+.Xr bsdexecguard 8 ,
 .Xr dqjailctl 8 ,
 .Xr jail 8 ,
 .Xr fileops 9 ,
-.Xr lockf 9 ,
-.Xr mac 9
+.Xr mac 9 ,
+.Xr VOP_ADVLOCK 9
 .Pp
 .Pa docs/book/src/capability/descriptor-queue.md
-in the source tree is the design.
+in the source tree is the design record.
 .Sh HISTORY
 The
 .Nm
 device first appeared in 5BSD 16.0.
+It is to be renamed Descriptor Servers, with the prefix
+.Li dsrv .
 .Sh AUTHORS
 .An Kory Heard Aq Mt koryheard@icloud.com
+.Sh SECURITY CONSIDERATIONS
+Opening
+.Pa /dev/dq
+needs
+.Dv PRIV_DRIVER .
+A controller sees every byte a requester writes to a served object and
+the identity of every caller, and decides every byte read; an attached
+process cannot tell that its names are being decided.
+Trust a controller as much as the files it serves.
+.Pp
+An attachment decides the names a process resolves and the sockets it
+creates.
+It is not a sandbox.
+It does not consult:
+.Bl -bullet -compact
+.It
+descriptors the process held before it was attached, or receives over a
+socket
+.Pq Dv SCM_RIGHTS ,
+and the I/O made on them;
+.It
+the addresses an allowed socket connects, binds or sends to: only
+.Dv AF_UNIX
+names are consulted, so an
+.Dv AF_INET
+or
+.Dv AF_INET6
+socket, once created, reaches any address;
+.It
+sockets derived from a consulted one
+.Pq Xr accept 2 ;
+.It
+.Xr fexecve 2 ,
+unless the queue decides execs
+.Pq Dv DQ_QF_EXECDECIDE ;
+.It
+the file-handle calls that take no name, such as
+.Xr fhopen 2 ;
+.It
+signals to processes the ordinary rules let it signal, sysctls, and
+System V and POSIX named IPC outside a jail.
+.El
+Combine it with a jail and the shields of
+.Xr mac_capability 4
+where those matter.
+.Pp
+Served objects and attached processes fail closed when the controller
+dies:
+.Er EIO
+for every lookup and every operation that needs the controller.
+A substituted descriptor
+.Pq Sx Descriptor substitution
+is the controller's real open file: it keeps working when the queue dies,
+cannot be revoked, and carries the credential of the controller's open
+.Pq Sx The substituted file and the restricted Descriptor Broker .
+Answer with a served descriptor when revocation matters.
+.Pp
+A controller that does not answer holds each requester until the
+deadline; on a queue with
+.Dv DQ_QF_NODEADLINE ,
+a user-origin lookup waits until the answer, the queue's death,
+.Dv SIGKILL
+or, with
+.Dv DQ_QF_INTR ,
+a caught signal
+.Pq Sx Attachment and resolution .
+.Pp
+While no exec guard is bound, and while the bound guard is only prepared
+or is dying, every exec runs without a decision
+.Pq Sx Exec decisions .

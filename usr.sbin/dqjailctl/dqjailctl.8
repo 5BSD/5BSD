@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
 .\"
-.Dd December 4, 2026
+.Dd December 23, 2026
 .Dt DQJAILCTL 8
 .Os
 .Sh NAME
@@ -74,7 +74,34 @@ as it carries the jail's authority.
 .Pa /usr/share/examples/dq/dqjail.c
 is such a supervisor.
 .Sh EXIT STATUS
-.Ex -std
+.Nm
+exits with one of the values of
+.Xr sysexits 3 :
+.Bl -tag -width "EX_UNAVAILABLE (69)"
+.It 0
+The supervisor bound the jail.
+.It Dv EX_USAGE Pq 64
+A usage error, or a socket path too long for a
+.Vt sockaddr_un .
+.It Dv EX_NOINPUT Pq 66
+No jail has that name or jid.
+.It Dv EX_UNAVAILABLE Pq 69
+No supervisor listens at the socket, or the supervisor answered an
+error, which is reported.
+.It Dv EX_OSERR Pq 71
+.Xr jail_get 2 ,
+.Xr socket 2
+or
+.Xr getpeereid 3
+failed.
+.It Dv EX_IOERR Pq 74
+Sending the descriptor or receiving the answer failed.
+.It Dv EX_PROTOCOL Pq 76
+The supervisor closed the connection without a whole answer of version
+1.
+.It Dv EX_NOPERM Pq 77
+The supervisor does not run as root.
+.El
 .Sh EXAMPLES
 A jail started under its supervisor from
 .Xr jail.conf 5 :
@@ -102,8 +129,10 @@ fails and
 removes the jail: a supervised jail never runs unserved.
 .Sh SEE ALSO
 .Xr jail_get 2 ,
+.Xr libdq 3 ,
 .Xr dq 4 ,
 .Xr jail.conf 5 ,
+.Xr dq_supervision 7 ,
 .Xr jail 8
 .Sh HISTORY
 .Nm

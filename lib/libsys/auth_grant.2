@@ -209,7 +209,7 @@ nor for a process that is traced, ktraced or has
 .Dv PROC_NO_NEW_PRIVS_CTL
 set.
 A child shares its parent's grant; nothing derives another grant from it.
-A process that enters another jail, or is attached to a Capability Broker
+A process that enters another jail, or is attached to a Descriptor Broker
 queue
 .Pq Xr dq 4 ,
 keeps the grant named and invalid.
@@ -377,7 +377,7 @@ or a library directory
 .It Bq Er EPERM
 The issuer is revoked or belongs to another jail.
 .It Bq Er EACCES
-An image is a file served by a Capability Broker
+An image is a file served by a Descriptor Broker
 .Pq Xr dq 4 .
 .It Bq Er ETXTBSY
 An image is open for writing.
@@ -414,7 +414,7 @@ grant.
 lacks
 .Dv CAP_WRITE .
 .It Bq Er EPERM
-The process is traced or ktraced, or attached to a Capability Broker queue;
+The process is traced or ktraced, or attached to a Descriptor Broker queue;
 the grant or its issuer is revoked; or the process is not in the issuer's
 jail.
 .It Bq Er EALREADY

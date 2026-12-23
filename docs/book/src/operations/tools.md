@@ -38,6 +38,9 @@ access to protected services.
 
 | Tool | Purpose | Man page | Package | Example |
 |---|---|---|---|---|
+| `bsdexecguard` | The reference exec guard: decides unattached execs by execguard.ucl(5) and `policy.d` declarations and hands some to registered Brokers. Binds only on a test kernel in this version. | bsdexecguard(8) | `dq` | `bsdexecguard -f /etc/execguard.ucl` |
+| `confine` | Run an untrusted command, such as an installer, in a session: a jail whose root is a copy-on-write view of the host; changes are staged and the host does not change. `list`, `stop session`, `reject session`; `--expose path` shows a hidden subtree, `--wait-all` waits for every process. Non-root use needs `max_sessions_uid` in confine.ucl(5). See [confine](../capability/confine.md). | confine(1) | `confine` | `fetch -o - https://example.org/install.sh \| confine -- sh` |
+| `dqjailctl` | `bind-wait jail`: hand a served jail's descriptor to its Descriptor Broker and wait until the Broker has bound it, from jail.conf(5) `exec.created`. See [Supervision](../capability/supervision.md). | dqjailctl(8) | `jail` | `exec.created = "/usr/sbin/dqjailctl bind-wait web";` |
 | `mac_abac_ctl` | Manage mac_abac(4): `mode disabled|permissive|enforcing`, `default allow|deny`, `status`, `stats`, `limits`, and `rule add|remove|clear|list|load|append|validate` with atomically swapped rule sets (`-s set`). | mac_abac_ctl(8) | `mac-abac` | `mac_abac_ctl rule validate /etc/mac_abac.conf` |
 | `oeslogger` | Stream OpenEndpointSecurity NOTIFY events as newline-delimited JSON; `-l` lists event types, `-o file` writes to a file, `-m path` mutes a path prefix, `-d` scopes to the logger's descendants, `-j jail` / `-J jail` scope to one jail with / without the jails nested in it (`-i` adds signals sent into it), `-n` disables the default noise mutes, `-p` pretty-prints. AUTH (blocking) events are not exposed. | oeslogger(8) | `oes` | `oeslogger exec open \| jq .` |
 

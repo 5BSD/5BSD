@@ -1,0 +1,408 @@
+.\"
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard
+.\"
+.\" Redistribution and use in source and binary forms, with or without
+.\" modification, are permitted provided that the following conditions
+.\" are met:
+.\" 1. Redistributions of source code must retain the above copyright
+.\"    notice, this list of conditions and the following disclaimer.
+.\" 2. Redistributions in binary form must reproduce the above copyright
+.\"    notice, this list of conditions and the following disclaimer in the
+.\"    documentation and/or other materials provided with the distribution.
+.\"
+.\" THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+.\" ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+.\" IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+.\" ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+.\" FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+.\" DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+.\" OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+.\" HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+.\" LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+.\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+.\" SUCH DAMAGE.
+.\"
+.Dd December 23, 2026
+.Dt DQ_SUPERVISION 7
+.Os
+.Sh NAME
+.Nm dq_supervision
+.Nd supervising programs with a Descriptor Broker
+.Sh DESCRIPTION
+Supervision puts each capability a program is about to acquire to a user
+process, its
+.Em Descriptor Broker ,
+before the kernel acts on it.
+A supervised program is
+.Em attached
+to the Broker's queue: every name it resolves and every socket it creates
+is posted to the queue and waits for the Broker's answer, and so is every
+name its children resolve.
+The Broker answers each one with a pass, an error, a served descriptor,
+a substitute file or another real path
+.Pq Xr descriptor_servers 7 .
+.Pp
+The program sees Unix: the system calls, results and errors of an
+unsupervised run, except for the answers the Broker chooses and the few
+differences
+.Xr dq 4
+declares.
+The kernel mechanism is
+.Xr dq 4 ;
+this page is the map of its supervision features and the tools built on
+them.
+.Ss Attaching a program
+A Broker opens
+.Pa /dev/dq
+and attaches a process with
+.Dv DQ_IOC_ATTACH
+.Pq Fn dq_attach ,
+which takes a process descriptor.
+The target must be a process that has not executed an image since it
+was forked, that the Broker could debug, with its own descriptor table
+and working-directory state; in practice the Broker's own
+.Xr pdfork 2 Ns ed
+child that waits for a word from its parent before it calls
+.Xr execve 2 .
+There is no detach.
+Every child of an attached process is attached to the same queue,
+whichever call creates it.
+.Pp
+From then on each path-taking system call posts one
+.Dv DQ_OP_RESOLVE
+event: the process's own paths (open, stat, unlink, rename, exec,
+.Dv AF_UNIX
+bind and connect, and the others), paths it names for the kernel to use (mount
+points,
+.Xr ktrace 2
+and
+.Xr acct 2
+files), and the interpreter of a script or the run-time linker of an
+image, which the kernel looks up on its behalf.
+So are the symbolic links the process's own lookups follow.
+.Xr socket 2
+and
+.Xr socketpair 2
+post an event with no path.
+.Pp
+An attached process gains no privilege.
+Attaching sets no-new-privileges, visible through
+.Xr procctl 2
+.Dv PROC_NO_NEW_PRIVS_STATUS :
+a set-user-ID image runs with the unchanged credential,
+.Xr setcred 2
+and
+.Xr jail_attach 2
+are refused, and no core is dumped.
+The attach also takes any launch grant the process held out of use
+.Pq Xr launch_authority 7 .
+Processes the kernel excludes from supervision (process 1,
+.Xr switchboard 8
+and the Core units) are never attached.
+.Pp
+When the Broker's queue dies, because the Broker exited or executed,
+every lookup of its attached processes fails with
+.Er EIO ,
+and every
+.Xr socket 2
+with
+.Er EACCES :
+an attached process never reaches the real namespace unconsulted.
+The processes themselves are not killed; they keep what they hold.
+(A
+.Xr confine 1
+session is the exception: its controller's death removes the session's
+jail.)
+.Ss Standing rules
+A Broker answers in advance what it always answers the same way.
+A standing rule
+.Pq Dv DQ_IOC_STANDING_ADD , Fn dq_standing_add
+names a root directory, an absolute path under it, alone or with every
+name beneath it
+.Pq Dv DQ_STANDING_F_SUBTREE ,
+the operations it covers, and an answer:
+.Dv DQ_STANDING_PASS ,
+.Dv DQ_STANDING_ERRNO
+with an errno, or
+.Dv DQ_STANDING_ASK ,
+which posts the event after all and so makes an exception to a shorter
+rule.
+Among the rules that fit an event the longest path decides; an event no
+rule fits is posted.
+A name with a
+.Ql ..
+component is never matched, and a relative name is never passed.
+.Ss A served root and working directory
+An attach may give the process a served directory of the Broker as its
+root and its working directory
+.Pq Fn dq_attach_starts .
+Lookups from a served directory are always posted and never pass
+unchanged: the Broker answers each name with a served object, a real
+path or an error.
+This is how
+.Xr confine 1
+presents a copy-on-write view of the host
+.Pq Xr libdq 3 , Dq Overlays .
+.Ss Served jails
+A jail created with the parameter
+.Va dq.supervised Ns =1
+.Pq Xr jail 8
+admits nobody until a Broker binds it with
+.Dv DQ_IOC_JAIL_BIND
+.Pq Fn dq_jail_bind .
+Once bound, every process that comes to be in the jail, or in any jail
+created beneath it, is attached to that Broker's queue.
+A jail and the jails beneath it must be empty to be bound: processes
+already in a jail are never adopted.
+The read-only parameter
+.Va dq.state
+reports whether a jail is supervised, bound, or bound to a Broker that
+has gone.
+.Pp
+.Xr dqjailctl 8
+starts such a jail from
+.Xr jail.conf 5 :
+it hands the jail's descriptor to the Broker over a socket and waits
+until the Broker has bound it, so the jail's
+.Va exec.start
+runs only once it is supervised.
+.Ss Supervision follows responsibility
+A supervised program must not escape its Broker by having another
+program start work for it.
+When a launcher that is not supervised, such as
+.Xr switchboard 8 ,
+names an attached process as the responsible process of a new process
+.Pq Xr responsibility_set 2 ,
+before that process's first exec, the new process
+.Em follows
+the queue: it is attached at the commit of that exec.
+A follow cannot be dropped or moved to another queue.
+The exec of a process waiting to follow fails, and leaves it unchanged,
+when the queue is closing or the attach could not be made
+.Pq Xr dq 4 , Dq Supervision follows responsibility .
+.Ss Control of other processes
+An attached process may control only processes attached to the same
+queue, or about to follow it:
+.Xr ptrace 2 ,
+memory access, the
+.Xr procctl 2
+control requests, writes of another process's resource limits,
+.Xr pddupfd 2 ,
+the DTrace pid provider, a
+.Xr hwpmc 4
+attach and their Linux counterparts.
+Any other target is refused with
+.Er EPERM .
+Inspection
+.Po
+.Xr procstat 1 ,
+.Xr ktrace 2
+.Pc
+is not restricted.
+Signals follow the ordinary rules.
+.Ss The exec guard
+One queue on the host may be bound as the exec guard queue
+.Pq Dv DQ_IOC_EXECGUARD_BIND .
+Its owner decides the execs of the host's unattached processes: each
+exec it watches is held until the guard answers
+.Dv DQ_EXEC_PASS ,
+.Dv DQ_EXEC_DENY
+or
+.Dv DQ_EXEC_ATTACH ,
+which hands the process, at that exec, to a Broker that registered an
+exec attach token with the guard.
+The guard must be an unjailed process excluded from supervision that
+runs the image of a launch grant with the exec guard role
+.Pq Xr launch_authority 7 ,
+or root on a test kernel.
+Held execs are bounded in all, per user, per jail tree and for the host
+.Pq Va security.execguard.hold_max No and its siblings ,
+so that execs that are not held always find room.
+.Pp
+.Xr bsdexecguard 8
+is the reference guard, configured by
+.Xr execguard.ucl 5
+and by programs' declarations of whether they must, may or must never
+run under a Broker.
+A Broker registers with it through
+.Xr libexecguard 3 .
+.Ss Exec decisions of attached processes
+Without more, a Broker sees an attached process's exec only as the lookup
+of its path, and
+.Xr fexecve 2
+not at all.
+A queue with
+.Dv DQ_QF_EXECDECIDE
+.Pq Fn dq_queue_execdecide
+also decides the execs themselves, after the image has been found and
+read: each is a
+.Dv DQ_OP_EXEC_DECIDE
+event answered
+.Dv DQ_EXEC_PASS
+or
+.Dv DQ_EXEC_DENY .
+An exec whose deciding Broker has died fails closed.
+.Ss Tools
+.Bl -tag -width "bsdexecguard(8)"
+.It Xr confine 1
+runs a command in a reviewable, copy-on-write view of the host, under a
+Broker of its own.
+.It Xr dqjailctl 8
+starts a served jail from
+.Xr jail.conf 5 .
+.It Xr bsdexecguard 8
+the reference exec guard.
+.It Pa dqpass
+an example Broker that attaches a command and passes every lookup,
+counting them; an oracle for whether a program behaves the same
+supervised.
+.It Pa dqswap
+an example Broker that answers opens with a pass, a served descriptor or
+a substitute.
+.It Pa dqjail
+an example Broker for a served jail, the other end of
+.Xr dqjailctl 8 .
+.It Pa exec_broker
+an example Broker that registers with the exec guard.
+.El
+.Pp
+The examples are installed as sources in
+.Pa /usr/share/examples/dq ;
+each builds with
+.Fl ldq ,
+and
+.Pa dqswap
+and
+.Pa dqjail
+also with
+.Fl ljail ,
+.Pa exec_broker
+with
+.Fl lexecguard .
+.Sh FILES
+.Bl -tag -width "/usr/share/examples/dq/" -compact
+.It Pa /dev/dq
+the device
+.It Pa /usr/share/examples/dq/
+the example Brokers
+.It Pa /var/run/dqjail.sock
+where
+.Xr dqjailctl 8
+finds a jail's Broker by default
+.El
+.Sh EXAMPLES
+Run a command under a Broker that passes every lookup, and print how many
+lookups it made of each kind; the exit status is the command's, or 125
+when the command succeeded but a consultation was dropped or failed
+closed:
+.Bd -literal -offset indent
+# cc -o dqpass /usr/share/examples/dq/dqpass.c -ldq
+# ./dqpass sh -c 'ls /usr/bin | wc -l'
+.Ed
+.Pp
+The same, with the reads under
+.Pa /usr
+and
+.Pa /lib
+answered by standing rules, which post no event:
+.Bd -literal -offset indent
+# ./dqpass -r /usr -r /lib sh -c 'ls /usr/bin | wc -l'
+.Ed
+.Pp
+A served jail, started from
+.Xr jail.conf 5
+once its Broker is listening:
+.Bd -literal -offset indent
+# cc -o dqjail /usr/share/examples/dq/dqjail.c -ldq -ljail
+# ./dqjail -s /var/run/dqjail.sock &
+# cat /etc/jail.conf
+web {
+	path = /jails/web;
+	persist;
+	dq.supervised = 1;
+	exec.created = "/usr/sbin/dqjailctl bind-wait web";
+	exec.start = "sh /etc/rc";
+}
+# jail -c web
+.Ed
+.Pp
+If the Broker is absent or refuses,
+.Va exec.created
+fails and
+.Xr jail 8
+removes the jail before anything has run in it.
+.Sh SEE ALSO
+.Xr confine 1 ,
+.Xr pdfork 2 ,
+.Xr procctl 2 ,
+.Xr responsibility_set 2 ,
+.Xr libdq 3 ,
+.Xr libexecguard 3 ,
+.Xr dq 4 ,
+.Xr execguard.ucl 5 ,
+.Xr jail.conf 5 ,
+.Xr confine 7 ,
+.Xr descriptor_servers 7 ,
+.Xr launch_authority 7 ,
+.Xr bsdexecguard 8 ,
+.Xr dqjailctl 8 ,
+.Xr jail 8 ,
+.Xr switchboard 8
+.Pp
+.Pa docs/book/src/capability/supervision.md
+in the source tree, installed under
+.Pa /usr/share/doc/5bsd ,
+is the matching chapter of the 5BSD book.
+.Sh HISTORY
+Supervision first appeared, with the
+.Xr dq 4
+device, in 5BSD 16.0.
+The family is to be renamed Capslock, with its tools and identifiers.
+.Sh SECURITY CONSIDERATIONS
+Supervision decides names, sockets and execs.
+It is not a sandbox.
+Nothing is posted for:
+.Bl -bullet -compact
+.It
+descriptors the process held before it was attached, or receives over a
+socket, and the I/O made on them;
+.It
+the addresses an allowed socket connects, binds or sends to: only
+.Dv AF_UNIX
+names are consulted, so an
+.Dv AF_INET
+or
+.Dv AF_INET6
+socket, once the Broker has let it be created, reaches any address;
+.It
+sockets derived from a consulted one
+.Pq Xr accept 2 ;
+.It
+.Xr fexecve 2 ,
+unless the queue decides execs;
+.It
+the file-handle calls that take no name, such as
+.Xr fhopen 2 .
+.El
+.Pp
+An attached process also may signal the processes the ordinary rules let
+it signal, reads the sysctls it could read, and outside a jail shares
+System V and POSIX named IPC with the host.
+A process that must not reach the host is put in a jail as well; a
+served jail does both.
+.Pp
+An attach covers what the target does after the attach commits.
+A lookup or a fork already under way finishes unsupervised, which is why
+the child waits for its parent before it executes.
+.Pp
+Supervision fails closed for attached processes and for processes
+waiting to follow.
+The exec guard fails open: while no guard is bound, or the guard is only
+prepared or is dying, execs run without a decision.
+.Pp
+A Broker decides everything its processes resolve; it needs
+.Dv PRIV_DRIVER
+to open its queue, and a compromised Broker can give its processes
+anything it can reach itself.

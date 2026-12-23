@@ -1,4 +1,11 @@
-# DescriptorQueue (dq)
+# DescriptorQueue Design Record (dq)
+
+This chapter is the design record of dq(4): its principles, invariants,
+stages and every decision, kept as history. Line references, stage plans and
+"not built" notes are as of each decision and are not kept current. For the
+system as it is, read [Descriptor Servers](descriptor-servers.md),
+[Supervision](supervision.md) and [confine](confine.md), and dq(4) for the
+reference.
 
 Status: design, revision 4 (2026-11-06), with stage 0 landed on `dev`
 (section 6) and stage 1a built on `proxy/objects` (section 7.6, D85-D91,
@@ -200,7 +207,7 @@ Open questions are in section 21, item 21.
 | event / reply / push | kernel→controller operation with an id; the controller's answer; unsolicited controller→kernel message |
 | supervisor, userspace supervisor | the controller. The owner's term since 2026-11-08; sections written earlier say controller |
 | supervisor queue | the queue |
-| Capability Broker | the owner's name (2026-11-15) for a supervisor that attaches programs: it decides every capability they are about to obtain, at the capability lifecycle hooks, and answers allow (PASS), deny (an errno), substitute (SWAP) or proxy (FD). Not one of the brokered system services (BSDFilesystem's storage broker and the other providers), which hand out capabilities on request. Code and this chapter keep supervisor and controller |
+| Capability Broker | the owner's name (2026-11-15) for a supervisor that attaches programs: it decides every capability they are about to obtain, at the capability lifecycle hooks, and answers allow (PASS), deny (an errno), substitute (SWAP) or proxy (FD). Not one of the brokered system services (BSDFilesystem's storage broker and the other providers), which hand out capabilities on request. Code and this chapter keep supervisor and controller; renamed Descriptor Broker 2026-11-21 |
 | capability lifecycle hooks | the kernel points at which an attached program's acquisition is put to its Capability Broker first; today the naming hook (`DQ_OP_RESOLVE`) |
 | proxy descriptor | an object: a descriptor whose operations the supervisor answers. Identifiers keep `dq_` and `DTYPE_DQ` |
 | swap | the supervisor's answer to an acquisition with a descriptor it controls, which the kernel installs in the requester (D303). The descriptor is a real object or, later, a proxy object. The feature is named Descriptor Substitution, the substitute answer of a Capability Broker; code and ABI keep `SWAP` |
@@ -358,7 +365,7 @@ lists what stays in the syscall so "moved code" is auditable.
 | `fo_copy_file_range(infp, inoff, outfp, outoff, len, flags, td)` | `kern_copy_file_range` | `CAP_READ`/`CAP_WRITE`; mismatched pair → `EINVAL` as today |
 | `fo_acl(fp, op, type, aclp, td)` | `vacl_*` | `CAP_ACL_*` |
 | `fo_extattr(fp, op, ns, name, uio, td)` | `extattr_*_vp` | `CAP_EXTATTR_*` |
-| `fo_fcntl(fp, cmd, arg, td)` | `F_READAHEAD`/`F_RDAHEAD` (D72), `F_ISUNIONSTACK` (D64), Linux rw-hint cases as the kernel-private `FO_FCNTL_{GET,SET}_RW_HINT` | all generic `fcntl` handling; the `O_PATH` refusal of read-ahead; the rw-hint `copyin`/`copyout` and range check |
+| `fo_fcntl(fp, cmd, arg, td)` | `F_READAHEAD`/`F_RDAHEAD` by D72, `F_ISUNIONSTACK` by D64, Linux rw-hint cases as the kernel-private `FO_FCNTL_{GET,SET}_RW_HINT` | all generic `fcntl` handling; the `O_PATH` refusal of read-ahead; the rw-hint `copyin`/`copyout` and range check |
 
 `fo_chmod`/`fo_chown`: `mac_vnode_check_setmode/setowner` move into
 `vn_chmod`/`vn_chown` (vnode checks on a vnode operation); non-vnode
@@ -733,7 +740,7 @@ Everything below follows from that rule.
   reaching a `/dev/ptmx` master's device node; the table is the route.)
 - *`O_PATH` is the descriptor's flag.* An anonymous pipe reopened `O_PATH`
   through Linux `/proc/PID/fd/N` carries `pipeops`; the layer's refusals now
-  treat it as `O_PATH` (EBADF where it got the pipe's EINVAL), the Linux
+  treat it as `O_PATH`: EBADF where it got the pipe's EINVAL, the Linux
   answer. Upstream's five `path_fileops` identity tests (`F_SETFL`, `FEXEC`
   in `fget`, aio, Linux mmap, `getvnode()`) predate the layer and stay.
 - *MAC checks precede dispatch*, for every type, as `read`/`write` always
@@ -1745,7 +1752,7 @@ the uid drop gives the program the ordinary treatment (set-ID bits,
 reserved blocks and the quota exemption follow the opener's privilege;
 root in a jail loses only the quota exemption); a jail or capability mode
 bounds what the supervisor can reach.
-`dq(4)` "The substituted file and the restricted Capability Broker" gives the
+`dq(4)` "The substituted file and the restricted Descriptor Broker" gives the
 order and the rules; `tests/sys/dq/dq_restricted_test` and the `dqswap`
 example show them. A kernel check that a handed-over file's credential
 matches the program's is future work, opt-in per queue.

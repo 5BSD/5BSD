@@ -2,7 +2,7 @@ comment = "DescriptorQueue libraries and exec guard client"
 
 desc = <<EOD
 libdq provides the userland controller interface for the dq(4) DescriptorQueue
-device.  libexecguard implements the typed client used by a Capability Broker
+device.  libexecguard implements the typed client used by a Descriptor Broker
 to register with BSDExecGuard and receive guarded exec requests.  bsdexecguard
 is the reference exec-guard daemon; its execguard.ucl(5) policy format is
 installed with it.
