@@ -147,6 +147,11 @@ sysext_test_root_reset(void)
 #endif
 /* ------------------------------------------------------------ kernel seams */
 
+/*
+ * Loads and unloads go through the held system token and fail with ENOTCAPABLE
+ * without it.  The direct system calls serve only the unit tests, which hold no
+ * token and run outside capability mode.
+ */
 static int
 kld_load(const char *path, int *fileid)
 {
@@ -158,9 +163,13 @@ kld_load(const char *path, int *fileid)
 	if (sysext_kld_token >= 0)
 		return (service_system_kldload(sysext_kld_token, path,
 		    fileid) == 0 ? 0 : errno);
+#ifdef BSDEXTENSION_TESTING
 	if ((*fileid = kldload(path)) == -1)
 		return (errno);
 	return (0);
+#else
+	return (ENOTCAPABLE);
+#endif
 }
 
 static int
@@ -174,7 +183,11 @@ kld_unload(int fileid)
 	if (sysext_kld_token >= 0)
 		return (service_system_kldunload(sysext_kld_token, fileid,
 		    LINKER_UNLOAD_NORMAL) == 0 ? 0 : errno);
+#ifdef BSDEXTENSION_TESTING
 	return (kldunload(fileid) == 0 ? 0 : errno);
+#else
+	return (ENOTCAPABLE);
+#endif
 }
 
 int

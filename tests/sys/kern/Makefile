@@ -253,6 +253,10 @@ TEST_METADATA.rdom_mem_vm_test+=	is_exclusive="true"
 ATF_TESTS_C+=	rdom_cpu_test
 TEST_METADATA.rdom_cpu_test+=	is_exclusive="true"
 ATF_TESTS_C+=	kill_zombie
+# kldload(2)/kldunload(2)/kldunloadf(2) refused in capability mode (GP3); loads
+# and unloads the empty module kldcap.ko (sys/modules/kldcap_test), global.
+ATF_TESTS_C+=	kld_capmode_test
+TEST_METADATA.kld_capmode_test+=	is_exclusive="true"
 .if ${MK_OPENSSL} != "no"
 ATF_TESTS_C+=	ktls_test
 ATF_TESTS_C+=	ssl_sendfile

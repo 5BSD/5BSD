@@ -23,12 +23,13 @@
  * is opened, and no socket appears anywhere in the path.
  *
  * bsdextension is BORN IN CAPABILITY MODE as the unprivileged capability user.
- * kldload(2) is capmode-enabled but runs priv_check(PRIV_KLD_LOAD); rather than
- * hold ambient root, the daemon performs each load THROUGH the held
- * SYS_GATE_KLDLOAD token in kernel context (service_system_kldload), where the
- * held claim replaces PRIV_KLD_LOAD and the module-path lookup runs in kernel
- * context.  The raw kldload(2) stays refused inside the Capsicum cage, so the
- * sandbox is never loosened and even root is denied the load without the token.
+ * kldload(2) is refused in capability mode (ECAPMODE), and outside it would
+ * need priv_check(PRIV_KLD_LOAD); the daemon instead performs each load THROUGH
+ * the held SYS_GATE_KLDLOAD token in kernel context (service_system_kldload),
+ * where the held claim replaces PRIV_KLD_LOAD and the module-path lookup runs
+ * in kernel context.  The raw kldload(2) stays refused inside the Capsicum
+ * cage, so the sandbox is never loosened and even root is denied the load
+ * without the token.
  * For ENSURE, modfind(2)/kldstat(2) are avoided: a kldload whose module is
  * already present returns EEXIST, which bsdextension reports as success, so ENSURE
  * needs only the kldload gate.  The STAT operation, in contrast, must query
@@ -186,9 +187,10 @@ sysext_decision_next(uint64_t after, struct sysext_decision *out)
  * The held "system" gate token covering SYS_GATE_KLDLOAD (+ KLDUNLOAD),
  * dup'd in main() before entering capability mode.  A born-in-capmode broker
  * loads/unloads modules THROUGH this token (service_system_kldload/kldunload),
- * since the raw kldload(2) would fail priv_check(PRIV_KLD_LOAD) as the
- * unprivileged capability user.  -1 when no token is held (a unit test, or
- * fail-soft), in which case load/unload fall back to the direct syscalls.
+ * since the raw kldload(2) and kldunload(2) are refused in capability mode
+ * (ECAPMODE).  -1 when no token is held: every load and unload then fails with
+ * ENOTCAPABLE.  The direct system calls are compiled in only for the unit
+ * tests, which hold no token and run outside capability mode.
  */
 int sysext_kld_token = -1;
 #define	g_kld_token	sysext_kld_token
@@ -761,8 +763,8 @@ sysext_config_reload(struct sysext_config *cfg, const char *path)
 
 /*
  * Ensure the named kernel extension is loaded.  Returns 0 on success (including
- * "already loaded") or an errno.  kldload(2) is CAPENABLED; a name that is
- * already present returns EEXIST, which is success for an ensure.
+ * "already loaded") or an errno.  A name that is already present returns
+ * EEXIST, which is success for an ensure.
  */
 static int ensure_extension_locked(const char *, bool *);
 
@@ -785,11 +787,8 @@ ensure_extension_locked(const char *name, bool *loaded_now)
 
 	*loaded_now = false;
 	/*
-	 * Load THROUGH the held SYS_GATE_KLDLOAD token when born in capability
-	 * mode (the raw kldload(2) would fail priv_check as the unprivileged
-	 * capability user); fall back to a direct kldload(2) when no token is
-	 * held (a unit test).  Both resolve `name` the same way and treat an
-	 * already-loaded module (EEXIST) as success.
+	 * Load THROUGH the held SYS_GATE_KLDLOAD token; without it the load
+	 * fails.  An already-loaded module (EEXIST) is success.
 	 */
 #ifdef BSDEXTENSION_TESTING
 	if (sysext_test_kld_load != NULL) {
@@ -809,6 +808,7 @@ ensure_extension_locked(const char *name, bool *loaded_now)
 			return (0);
 		return (errno);
 	}
+#ifdef BSDEXTENSION_TESTING
 	if (kldload(name) != -1) {
 		*loaded_now = true;
 		return (0);
@@ -816,6 +816,9 @@ ensure_extension_locked(const char *name, bool *loaded_now)
 	if (errno == EEXIST)
 		return (0);
 	return (errno);
+#else
+	return (ENOTCAPABLE);
+#endif
 }
 
 /*
@@ -1903,8 +1906,9 @@ sysext_client_thread(void *arg)
  * authority drop) so it outlives into capability mode.
  *
  * bsdextension is BORN IN CAPABILITY MODE.  kldload(2)/kldunload(2) are
- * capmode-enabled but run priv_check(PRIV_KLD_LOAD/UNLOAD), which the
- * unprivileged capability user fails; the load/unload instead go THROUGH the
+ * refused there (ECAPMODE), and outside it they run
+ * priv_check(PRIV_KLD_LOAD/UNLOAD), which the unprivileged capability user
+ * fails; the load/unload instead go THROUGH the
  * held gate (service_system_kldload/kldunload -> kern_kldload_gated), whose
  * claim replaces that privilege.  The kernel performs the module-path lookup in
  * kernel context (a UIO_SYSSPACE namei, exempt from the capmode userspace-path
@@ -1967,12 +1971,13 @@ sysext_serve(void)
 		return (-1);
 	}
 	/*
-	 * Dup the delivered kldload/kldunload token before entering capmode;
-	 * fail-soft if none was delivered (loads then attempt the raw syscall).
+	 * Dup the delivered kldload/kldunload token before entering capmode.
+	 * If none was delivered the daemon still answers queries, and refuses
+	 * every load and unload with ENOTCAPABLE.
 	 */
 	if (service_system_token_dup(&sysext_kld_token) == -1) {
-		syslog(LOG_WARNING, "no kldload capability; module load/unload "
-		    "will attempt the raw syscall: %m");
+		syslog(LOG_WARNING, "no kldload token: %m; every module load "
+		    "and unload will be refused");
 		sysext_kld_token = -1;
 	}
 	if (service_provider_enter_capability_mode(provider) == -1 ||

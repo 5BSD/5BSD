@@ -7986,6 +7986,8 @@ OLD_FILES+=usr/lib/debug/usr/tests/sys/mac_capability/fixtures/mac_capability_te
 OLD_FILES+=usr/lib/debug/usr/tests/sys/mac_capability/fixtures/mac_capability_test_keystore.ko.debug
 OLD_DIRS+=usr/lib/debug/usr/tests/sys/mac_capability/fixtures
 OLD_DIRS+=usr/lib/debug/usr/tests/sys/mac_capability
+# kld_capmode_test's empty module (sys/modules/kldcap_test), as above.
+OLD_FILES+=usr/lib/debug/usr/tests/sys/kern/kldcap.ko.debug
 
 # Test suite.
 . if exists(${DESTDIR}${TESTSBASE})

@@ -1621,10 +1621,11 @@ sys_call(struct mac_capability_instance *s,
 
 		/*
 		 * Load a kernel module in kernel context for a holder of
-		 * SYS_GATE_KLDLOAD.  kldload(2) is capmode-enabled but runs
-		 * priv_check(PRIV_KLD_LOAD), which the unprivileged capability
-		 * user fails; kern_kldload_gated() lets the held gate stand in for
-		 * that privilege (securelevel still applies).
+		 * SYS_GATE_KLDLOAD.  kldload(2) is refused in capability mode
+		 * and elsewhere runs priv_check(PRIV_KLD_LOAD), which the
+		 * unprivileged capability user fails; kern_kldload_gated() lets
+		 * the held gate stand in for that privilege (securelevel still
+		 * applies).
 		 */
 		if (reqlen < sizeof(struct sys_kldload_request))
 			return (EINVAL);

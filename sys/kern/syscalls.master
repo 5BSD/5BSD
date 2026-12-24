@@ -1493,12 +1493,12 @@
 		    _In_z_ const char *name
 		);
 	}
-304	AUE_MODLOAD	STD|CAPENABLED {
+304	AUE_MODLOAD	STD {
 		int kldload(
 		    _In_z_ const char *file
 		);
 	}
-305	AUE_MODUNLOAD	STD|CAPENABLED {
+305	AUE_MODUNLOAD	STD {
 		int kldunload(
 		    int fileid
 		);
@@ -2226,7 +2226,7 @@
 		    long id
 		);
 	}
-444	AUE_MODUNLOAD	STD|CAPENABLED {
+444	AUE_MODUNLOAD	STD {
 		int kldunloadf(
 		    int fileid,
 		    int flags

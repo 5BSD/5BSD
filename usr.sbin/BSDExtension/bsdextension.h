@@ -259,8 +259,9 @@ int	sysext_decision_next(uint64_t after, struct sysext_decision *);
 
 /*
  * The held SYS_GATE_KLDLOAD/KLDUNLOAD "system" token (defined in
- * bsdextension.c), or -1.  bsdextension.c loads and reclaim.c unloads THROUGH
- * it when born in capability mode.
+ * bsdextension.c), or -1.  bsdextension.c and rootload.c load and reclaim.c
+ * unloads through it.  Without it they fail with ENOTCAPABLE; only the unit
+ * tests (BSDEXTENSION_TESTING) call kldload(2) and kldunload(2) directly.
  */
 extern int sysext_kld_token;
 
