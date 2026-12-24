@@ -456,6 +456,12 @@ eg_store_manifest(const struct eg_config *cfg, const char *be,
 	if (be == NULL)
 		be = eg_store_be();
 	SHA256_Init(&c);
+	/*
+	 * The tag is the compiler's version: bump it on any change to the
+	 * keys, the records or the compile's semantics that the inputs hashed
+	 * below do not show (the key encodings, the conf and runner record
+	 * layouts are covered only by it).
+	 */
 	SHA256_Update(&c, "execguard-manifest-3", 20);
 	eg_sha_str(&c, be);
 	/* The compiler's own inputs: the record layouts it writes. */
@@ -769,6 +775,14 @@ eg_store_sync_config(struct eg_store *st, const struct eg_config *cfg,
 	*whatp = EG_STORE_KEPT;
 	len = sizeof(have);
 	error = mapstate_source_get(st->ms, have, &len);
+	/*
+	 * ERANGE: a stored manifest longer than this layout's (another
+	 * guard's): changed, as one of another length is, so it compiles.
+	 */
+	if (error == ERANGE) {
+		error = 0;
+		len = 0;
+	}
 	if (error != 0 && error != ENOENT)
 		return (error);
 	same = error == 0 && len == EG_STORE_MANIFEST_LEN &&
