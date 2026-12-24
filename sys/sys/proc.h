@@ -334,6 +334,12 @@ struct thread {
 	long		td_ucredref;	/* (k) references on td_realucred */
 	struct kexterr	td_kexterr;
 	struct dq_intent *td_dqintent;	/* (k) lookup intent (sys/dqres.h) */
+	struct ucred	*td_descop_cred;/* (k) TDP2_DESCOP: the descriptor
+					   operation's credential, borrowed
+					   from its file (no reference) */
+	uint64_t	td_descop_privs;/* (k) TDP2_DESCOP: privileges the
+					   descriptor's rights were minted
+					   under (capprotect_descmint_bit()) */
 #define	td_endzero td_sigmask
 
 /* Copied during fork1(), thread_create(), or kthread_add(). */
@@ -614,6 +620,11 @@ enum {
 					      credential (netlink group
 					      delivery): capprotect judges
 					      only the checked credential */
+#define	TDP2_DESCOP	0x04000000 /* Inside an interface or vnet
+					      descriptor operation, which runs
+					      with td_descop_cred and may use
+					      the privileges td_descop_privs
+					      (curthread_descop_enter()) */
 #define	TDP2_DQ_ATTACH	0x40000000 /* Inside DQ_IOC_ATTACH's, or a self
 					      follow's (responsibility_set,
 					      R-D7 L2), p_candebug(): base
@@ -1543,6 +1554,55 @@ curthread_pflags2_restore(int save)
 {
 
 	curthread->td_pflags2 &= save;
+}
+
+/*
+ * A descriptor operation: the part of an interface or vnet descriptor
+ * request that runs with the descriptor's mint credential.  While it lasts
+ * the thread records that credential and the privileges the descriptor's
+ * current rights were minted under, so that a privilege check made on that
+ * very credential, for one of those privileges, can be told from every other
+ * use of the credential (mac_capability's capprotect, NOPRIVS).  The
+ * credential is borrowed: the caller holds the descriptor's file, whose
+ * f_cred it is, for the whole operation.
+ *
+ * Descriptor operations do not nest today; the assertion records that.  The
+ * previous state is saved and restored all the same, so that a kernel
+ * without INVARIANTS stays correct if a nested one ever appears: the inner
+ * operation's scope ends where it ends and the outer one's continues.
+ */
+struct descop_save {
+	struct ucred	*ds_cred;
+	uint64_t	 ds_privs;
+	int		 ds_pflags2;
+};
+
+static __inline void
+curthread_descop_enter(struct descop_save *ds, struct ucred *cred,
+    uint64_t privs)
+{
+	struct thread *td;
+
+	td = curthread;
+	KASSERT((td->td_pflags2 & TDP2_DESCOP) == 0,
+	    ("%s: thread %p is already inside a descriptor operation",
+	    __func__, td));
+	ds->ds_cred = td->td_descop_cred;
+	ds->ds_privs = td->td_descop_privs;
+	ds->ds_pflags2 = curthread_pflags2_set(TDP2_DESCOP);
+	td->td_descop_cred = cred;
+	td->td_descop_privs = privs;
+}
+
+static __inline void
+curthread_descop_exit(const struct descop_save *ds)
+{
+	struct thread *td;
+
+	td = curthread;
+	td->td_descop_cred = ds->ds_cred;
+	td->td_descop_privs = ds->ds_privs;
+	curthread_pflags2_restore(ds->ds_pflags2);
 }
 
 static __inline __pure2 struct td_sched *

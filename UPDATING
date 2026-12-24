@@ -38,6 +38,13 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	mac_vnode_prepare_mmap() takes the protection and returns the
 	maximum protection.  See mmap(2) and capsign(8).
 
+	An interface or network-stack descriptor minted by a process that
+	still has privilege keeps working in a process under capprotect
+	CP_SF_NOPRIVS, within the network privileges of the descriptor's
+	rights (mac_capability_capprotect(4), "Network descriptors").
+	struct thread gains td_descop_cred and td_descop_privs (KBI: 16
+	bytes on LP64, 12 on i386): rebuild kernel modules with the kernel.
+
 20261223:
 	mac_do(4) can be loaded only at boot (from loader.conf) and cannot be
 	unloaded: a late kldload fails with ENOEXEC and kldunload with EBUSY.

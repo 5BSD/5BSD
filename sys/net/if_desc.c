@@ -69,6 +69,7 @@
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/cap_authority.h>
 #include <sys/capsicum.h>
 #include <sys/eventhandler.h>
 #include <sys/event.h>
@@ -96,11 +97,22 @@
 #include <sys/ucred.h>
 #include <sys/user.h>
 
+#ifdef IFDESC_TEST_HOOKS
+#include <sys/mbuf.h>
+#include <sys/socket.h>
+#include <sys/socketvar.h>
+#endif
+
 #include <net/if.h>
 #include <net/if_var.h>
 #include <net/if_clone.h>
 #include <net/if_private.h>
 #include <net/if_desc.h>
+#ifdef IFDESC_TEST_HOOKS
+#include <net/bpf.h>
+#include <net/ethernet.h>
+#include <net/if_types.h>
+#endif
 #include <net/vnet.h>
 
 #include <netinet/in.h>
@@ -201,6 +213,13 @@ static const struct {
 	{ IFNR_VMOVE,	{ PRIV_NET_SETIFVNET } },
 	{ IFNR_DESTROY,	{ PRIV_NET_IFDESTROY } },
 };
+
+/*
+ * Each row's privileges as td_descop_privs bits, filled at boot from the
+ * same table the mint checks, so the set a request may use on its marked
+ * credential cannot drift from the set that was checked at mint.
+ */
+static uint64_t ifdesc_priv_bits[nitems(ifdesc_privs)];
 
 #define	IFNR_KNOWN	(IFNR_ALL | IFNR_DRIVER)
 
@@ -466,7 +485,20 @@ ifdesc_departure(void *arg __unused, struct ifnet *ifp)
 static void
 ifdesc_init(void *arg __unused)
 {
+	uint64_t bit;
+	u_int i, j;
 
+	for (i = 0; i < nitems(ifdesc_privs); i++) {
+		for (j = 0; j < nitems(ifdesc_privs[i].privs) &&
+		    ifdesc_privs[i].privs[j] != 0; j++) {
+			bit = capprotect_descmint_bit(ifdesc_privs[i].privs[j]);
+			KASSERT(bit != 0, ("%s: privilege %d of right %#jx is "
+			    "not a mint privilege", __func__,
+			    ifdesc_privs[i].privs[j],
+			    (uintmax_t)ifdesc_privs[i].right));
+			ifdesc_priv_bits[i] |= bit;
+		}
+	}
 	EVENTHANDLER_REGISTER(ifnet_departure_event, ifdesc_departure, NULL,
 	    EVENTHANDLER_PRI_ANY);
 }
@@ -678,8 +710,9 @@ ifdesc_limit(struct ifnetdesc *ifd, uint64_t rights)
 }
 
 static void
-ifdesc_info(struct ifnetdesc *ifd, struct ifnet *ifp, struct ifnet_info *ii)
+ifdesc_info(struct file *fp, struct ifnet *ifp, struct ifnet_info *ii)
 {
+	struct ifnetdesc *ifd = fp->f_data;
 
 	memset(ii, 0, sizeof(*ii));
 	IF_ADDR_WLOCK(ifp);
@@ -693,6 +726,10 @@ ifdesc_info(struct ifnetdesc *ifd, struct ifnet *ifp, struct ifnet_info *ii)
 #ifdef VIMAGE
 	if (ifp->if_home_vnet != ifp->if_vnet)
 		ii->ifni_flags |= IFNI_F_LOANED;
+#endif
+#ifdef IFDESC_TEST_HOOKS
+	if ((fp->f_cred->cr_flags & CRED_FLAG_DESCMINT) != 0)
+		ii->ifni_flags |= IFNI_F_MARKED;
 #endif
 }
 
@@ -805,6 +842,29 @@ ifdesc_vreclaim(struct thread *td, struct file *fp, struct ifnet *ifp,
 #endif /* VIMAGE */
 
 /*
+ * Enter the handler of a descriptor request (network-stacks-and-broker.md
+ * 13, CP1): until curthread_descop_exit(), a holder without privilege may
+ * still use, on the descriptor's own marked credential, the privileges that
+ * the rights the request was admitted with were minted under.
+ */
+static void
+ifdesc_descop_enter(struct descop_save *ds, struct file *fp, uint64_t rights)
+{
+	uint64_t privs;
+	u_int i;
+
+	KASSERT((fp->f_cred->cr_flags & CRED_FLAG_DESCMINT) == 0 ||
+	    (((struct ifnetdesc *)fp->f_data)->ifd_flags &
+	    IFDF_DRIVERMINT) == 0,
+	    ("%s: driver mint %p has a marked credential", __func__, fp));
+	privs = 0;
+	for (i = 0; i < nitems(ifdesc_privs); i++)
+		if ((rights & ifdesc_privs[i].right) != 0)
+			privs |= ifdesc_priv_bits[i];
+	curthread_descop_enter(ds, fp->f_cred, privs);
+}
+
+/*
  * ioctl(2) on an interface descriptor, in this order (2.4):
  * 1. Capsicum: CAP_IOCTL and cap_ioctls_limit, checked by kern_ioctl.
  * 2. Table and right: global or unknown commands ENOTTY, a missing right
@@ -823,6 +883,7 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
     struct ucred *active_cred __unused, struct thread *td)
 {
 	struct epoch_tracker et;
+	struct descop_save ds;
 	struct ifnetdesc *ifd = fp->f_data;
 	struct ifnet *ifp;
 	struct ucred *oldcred;
@@ -889,7 +950,9 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
 	if (route == IFDR_VRECLAIM) {
 		oldcred = td->td_ucred;
 		td->td_ucred = fp->f_cred;
+		ifdesc_descop_enter(&ds, fp, rights);
 		error = ifdesc_vreclaim(td, fp, ifd->ifd_ifp, *(int *)data);
+		curthread_descop_exit(&ds);
 		td->td_ucred = oldcred;
 		return (error);
 	}
@@ -923,6 +986,7 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
 	oif_flags = ifp->if_flags;
 	oldcred = td->td_ucred;
 	td->td_ucred = fp->f_cred;
+	ifdesc_descop_enter(&ds, fp, rights);
 	switch (route) {
 	case IFDR_HW:
 		error = ifhwioctl(cmd, ifp, data, td);
@@ -961,7 +1025,7 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
 		break;
 	default:
 		MPASS(route == IFDR_INFO);
-		ifdesc_info(ifd, ifp, data);
+		ifdesc_info(fp, ifp, data);
 		error = 0;
 		break;
 	}
@@ -974,6 +1038,7 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
 	    route == IFDR_DRIVER) && !(oif_flags & IFF_UP) &&
 	    (ifp->if_flags & IFF_UP))
 		if_up(ifp);
+	curthread_descop_exit(&ds);
 	td->td_ucred = oldcred;
 	if_rele(ifp);
 	CURVNET_RESTORE();
@@ -986,14 +1051,21 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
  * new descriptor records.  A mint with IFNR_DRIVER is never marked (rule
  * 6): driver requests check device-wide privileges of the driver's choice,
  * not network-object ones.  ifnet_derive(2) shares its source's credential
- * and flags and marks nothing.  Which mints are marked is decided here alone.
+ * and flags and marks nothing.  A process without privilege never mints a
+ * marked credential (rule 2): what it may mint needed none, and its
+ * descriptors give it nothing back.  "Without privilege" is
+ * capprotect_noprivs(): CRED_FLAG_NOPRIVS on the thread's real credential
+ * (td_ucred, which the mint copies, is that credential at a system call),
+ * or a NOPRIVS shield entry.  Which mints are marked is decided here alone.
  */
 static uint32_t
-ifdesc_mark_mint(struct ucred *cred, uint64_t rights)
+ifdesc_mark_mint(struct thread *td, struct ucred *cred, uint64_t rights)
 {
 
 	if ((rights & IFNR_DRIVER) != 0)
 		return (IFDF_DRIVERMINT);
+	if (capprotect_noprivs(td))
+		return (0);
 	cred->cr_flags |= CRED_FLAG_DESCMINT;
 	return (0);
 }
@@ -1095,7 +1167,7 @@ sys_ifnet_open(struct thread *td, struct ifnet_open_args *uap)
 		if_rele(ifp);
 		return (error);
 	}
-	ifdflags = ifdesc_mark_mint(cred, uap->rights);
+	ifdflags = ifdesc_mark_mint(td, cred, uap->rights);
 	error = ifdesc_install(td, ifp, uap->rights, false, ifdflags, cred,
 	    ifdesc_oflags(uap->flags), NULL, NULL, NULL, &fd);
 	crfree(cred);
@@ -1152,7 +1224,7 @@ sys_ifnet_create(struct thread *td, struct ifnet_create_args *uap)
 		crfree(cred);
 		return (error);
 	}
-	ifdflags = ifdesc_mark_mint(cred, uap->rights);
+	ifdflags = ifdesc_mark_mint(td, cred, uap->rights);
 
 	memset(&ifcd, 0, sizeof(ifcd));
 	ifcd.flags = IFC_F_RETREF;
@@ -1505,4 +1577,197 @@ SYSCTL_PROC(_debug_ifdesc, OID_AUTO, test_fd_descmint,
     CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
     ifdesc_test_descmint_sysctl, "S,ifdesc_test_descmint",
     "Write a descriptor number, read whether its credential is a mint's");
+
+/*
+ * ifdtest: a cloned interface whose driver checks the privilege it is asked
+ * to (pins CP1-G1 to G6, network-stacks-and-broker.md 13).
+ * - SIOCSIFMEDIA (a request of the IFNR_HW right) names it in ifr_media,
+ *   IFDTEST_PRIV(p); with IFDTEST_F_CAPTURED the check is made on the
+ *   captured credential below instead of the calling thread's.
+ * - SIOCSDRVSPEC (a request of the IFNR_DRIVER right) names it in ifd_cmd.
+ * - Coming up in the host's stack, it creates a UDP socket with the calling
+ *   thread's credential and keeps it until it is destroyed: a driver that
+ *   captures the credential of a request.  In a jail's stack it does not,
+ *   because that socket's credential would keep the jail, and so the
+ *   interface, for ever.
+ */
+struct ifdesc_test_softc {
+	struct ifnet	*its_ifp;
+	struct socket	*its_so;	/* (ifdesc_test_mtx) */
+	LIST_ENTRY(ifdesc_test_softc) its_link; /* (ifdesc_test_mtx) */
+};
+
+static const char ifdesc_test_ifname[] = "ifdtest";
+static MALLOC_DEFINE(M_IFDTEST, "ifdtest", "Interface descriptor test cloner");
+static LIST_HEAD(, ifdesc_test_softc) ifdesc_test_softcs =
+    LIST_HEAD_INITIALIZER(ifdesc_test_softcs);
+
+VNET_DEFINE_STATIC(struct if_clone *, ifdesc_test_cloner);
+#define	V_ifdesc_test_cloner	VNET(ifdesc_test_cloner)
+
+static int
+ifdesc_test_output(struct ifnet *ifp __unused, struct mbuf *m,
+    const struct sockaddr *dst __unused, struct route *ro __unused)
+{
+
+	m_freem(m);
+	return (0);
+}
+
+static void
+ifdesc_test_capture(struct ifdesc_test_softc *sc)
+{
+	struct socket *so;
+	struct thread *td;
+
+	td = curthread;
+	if (!IS_DEFAULT_VNET(curvnet))
+		return;
+	if (socreate(PF_INET, &so, SOCK_DGRAM, IPPROTO_UDP, td->td_ucred,
+	    td) != 0)
+		return;
+	mtx_lock(&ifdesc_test_mtx);
+	if (sc->its_so == NULL) {
+		sc->its_so = so;
+		so = NULL;
+	}
+	mtx_unlock(&ifdesc_test_mtx);
+	if (so != NULL)
+		soclose(so);
+}
+
+/* The captured credential of sc, or of the newest capture if sc is NULL. */
+static struct ucred *
+ifdesc_test_captured(struct ifdesc_test_softc *sc)
+{
+	struct ucred *cred;
+
+	cred = NULL;
+	mtx_lock(&ifdesc_test_mtx);
+	if (sc == NULL)
+		LIST_FOREACH(sc, &ifdesc_test_softcs, its_link)
+			if (sc->its_so != NULL)
+				break;
+	if (sc != NULL && sc->its_so != NULL)
+		cred = crhold(sc->its_so->so_cred);
+	mtx_unlock(&ifdesc_test_mtx);
+	return (cred);
+}
+
+static int
+ifdesc_test_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
+{
+	struct ifdesc_test_softc *sc = ifp->if_softc;
+	struct ifreq *ifr = (struct ifreq *)data;
+	struct ucred *cred;
+	int error;
+
+	switch (cmd) {
+	case SIOCSIFMEDIA:
+		if ((ifr->ifr_media & IFDTEST_F_CAPTURED) == 0)
+			return (priv_check(curthread, ifr->ifr_media));
+		cred = ifdesc_test_captured(sc);
+		if (cred == NULL)
+			return (ENXIO);
+		error = priv_check_cred(cred,
+		    ifr->ifr_media & ~IFDTEST_F_CAPTURED);
+		crfree(cred);
+		return (error);
+	case SIOCSDRVSPEC:
+		return (priv_check(curthread, ((struct ifdrv *)data)->ifd_cmd));
+	case SIOCSIFFLAGS:
+		if ((ifp->if_flags & IFF_UP) != 0)
+			ifdesc_test_capture(sc);
+		return (0);
+	case SIOCSIFMTU:
+		ifp->if_mtu = ifr->ifr_mtu;
+		return (0);
+	default:
+		return (EINVAL);
+	}
+}
+
+static int
+ifdesc_test_clone_create(struct if_clone *ifc __unused, int unit,
+    caddr_t params __unused)
+{
+	struct ifdesc_test_softc *sc;
+	struct ifnet *ifp;
+
+	sc = malloc(sizeof(*sc), M_IFDTEST, M_WAITOK | M_ZERO);
+	ifp = sc->its_ifp = if_alloc(IFT_OTHER);
+	ifp->if_softc = sc;
+	if_initname(ifp, ifdesc_test_ifname, unit);
+	ifp->if_mtu = ETHERMTU;
+	ifp->if_drv_flags = IFF_DRV_RUNNING;
+	ifp->if_ioctl = ifdesc_test_ioctl;
+	ifp->if_output = ifdesc_test_output;
+	mtx_lock(&ifdesc_test_mtx);
+	LIST_INSERT_HEAD(&ifdesc_test_softcs, sc, its_link);
+	mtx_unlock(&ifdesc_test_mtx);
+	if_attach(ifp);
+	bpfattach(ifp, DLT_NULL, sizeof(uint32_t));
+	return (0);
+}
+
+static void
+ifdesc_test_clone_destroy(struct ifnet *ifp)
+{
+	struct ifdesc_test_softc *sc = ifp->if_softc;
+
+	bpfdetach(ifp);
+	if_detach(ifp);
+	mtx_lock(&ifdesc_test_mtx);
+	LIST_REMOVE(sc, its_link);
+	mtx_unlock(&ifdesc_test_mtx);
+	if_free(ifp);
+	if (sc->its_so != NULL)
+		soclose(sc->its_so);
+	free(sc, M_IFDTEST);
+}
+
+static void
+ifdesc_test_vnet_init(const void *unused __unused)
+{
+
+	V_ifdesc_test_cloner = if_clone_simple(ifdesc_test_ifname,
+	    ifdesc_test_clone_create, ifdesc_test_clone_destroy, 0);
+}
+VNET_SYSINIT(ifdesc_test_vnet_init, SI_SUB_PSEUDO, SI_ORDER_ANY,
+    ifdesc_test_vnet_init, NULL);
+
+static void
+ifdesc_test_vnet_uninit(const void *unused __unused)
+{
+
+	if_clone_detach(V_ifdesc_test_cloner);
+}
+VNET_SYSUNINIT(ifdesc_test_vnet_uninit, SI_SUB_INIT_IF, SI_ORDER_ANY,
+    ifdesc_test_vnet_uninit, NULL);
+
+static SYSCTL_NODE(_debug, OID_AUTO, ifdtest, CTLFLAG_RD | CTLFLAG_MPSAFE, 0,
+    "The ifdtest interface (IFDESC_TEST_HOOKS)");
+
+/*
+ * What a check of PRIV_NET_SETIFMTU on the newest captured credential
+ * answers in the reading thread, outside any descriptor operation
+ * (CP1-G3); the read itself fails with ENXIO if nothing is captured.
+ */
+static int
+ifdesc_test_captured_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	struct ucred *cred;
+	int v;
+
+	cred = ifdesc_test_captured(NULL);
+	if (cred == NULL)
+		return (ENXIO);
+	v = priv_check_cred(cred, PRIV_NET_SETIFMTU);
+	crfree(cred);
+	return (sysctl_handle_int(oidp, &v, 0, req));
+}
+SYSCTL_PROC(_debug_ifdtest, OID_AUTO, captured_check,
+    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, 0,
+    ifdesc_test_captured_sysctl, "I",
+    "Errno of a privilege check on the credential ifdtest captured");
 #endif /* IFDESC_TEST_HOOKS */
