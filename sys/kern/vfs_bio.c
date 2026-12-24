@@ -3157,6 +3157,7 @@ vfs_vmio_extend(struct buf *bp, int desiredpages, int size)
 	vm_offset_t toff;
 	vm_offset_t tinc;
 	vm_page_t m;
+	int n __diagused;
 
 	/*
 	 * Step 1, bring in the VM pages from the object, allocating
@@ -3179,11 +3180,18 @@ vfs_vmio_extend(struct buf *bp, int desiredpages, int size)
 		 * deadlocks once allocbuf() is called after
 		 * pages are vfs_busy_pages().
 		 */
-		(void)vm_page_grab_pages_unlocked(obj,
+		n = vm_page_grab_pages_unlocked(obj,
 		    OFF_TO_IDX(bp->b_offset) + bp->b_npages,
 		    VM_ALLOC_SYSTEM | VM_ALLOC_IGN_SBUSY |
 		    VM_ALLOC_NOBUSY | VM_ALLOC_WIRED,
 		    &bp->b_pages[bp->b_npages], desiredpages - bp->b_npages);
+		/*
+		 * A vnode-pager object has no owner and its pager refuses no
+		 * page, so the grab cannot stop early (vm_page_grab_pages()).
+		 */
+		KASSERT(n == desiredpages - bp->b_npages,
+		    ("%s: grabbed %d of %d pages of object %p", __func__, n,
+		    desiredpages - bp->b_npages, obj));
 		bp->b_npages = desiredpages;
 	}
 

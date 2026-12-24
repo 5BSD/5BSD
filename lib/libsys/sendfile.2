@@ -362,7 +362,8 @@ that owns the file is at its memory limit
 .Pq Xr rdom 4 ,
 or the
 .Xr tmpfs 4
-file system that holds it is full.
+file system that holds it cannot have another page: it is at its size limit,
+or, mounted without one, the system is out of memory and swap.
 The data before the hole has been sent; if specified, the number of bytes
 sent is returned in
 .Fa *sbytes .

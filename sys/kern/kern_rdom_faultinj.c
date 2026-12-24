@@ -1093,9 +1093,17 @@ rdom_faultinj_vm_op(struct thread *td, struct rdom_test_vm *req)
 		else if (!vm_pager_has_page(o, req->pindex, NULL, NULL))
 			error = EIO;
 		else if ((m = vm_page_lookup(o, req->pindex)) != NULL) {
+			/*
+			 * As the page daemon frees a clean page: only if no
+			 * mapping or wiring appeared while the lock was
+			 * dropped.
+			 */
 			if (!vm_page_tryxbusy(m))
 				error = EBUSY;
-			else if (m->dirty != 0) {
+			else if (!vm_page_try_remove_all(m)) {
+				vm_page_xunbusy(m);
+				error = EBUSY;
+			} else if (m->dirty != 0) {
 				vm_page_xunbusy(m);
 				error = EAGAIN;
 			} else

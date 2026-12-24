@@ -5411,10 +5411,15 @@ vm_page_grab_valid_unlocked(vm_page_t *mp, vm_object_t object,
  *
  * If VM_ALLOC_NOWAIT is not specified, this routine may sleep.  Otherwise, it
  * may return a partial prefix of the requested range.  Whatever the flags, it
- * returns the prefix, without sleeping, at a page the object cannot have
+ * returns the prefix, without retrying, at a page the object cannot have
  * (vm_page_alloc_refused()): its pager refuses a new page (a tmpfs(4) at its
- * size limit) or the resource domain that owns the object has no room
- * (rdom(4)).  A caller on such an object must handle a short count.
+ * size limit or out of memory) or the resource domain that owns the object
+ * has no room (rdom(4)).  Before it sees the refusal it may wait once for free
+ * memory, under a global shortage.  Only tmpfs objects and objects owned by a
+ * resource domain (tmpfs, POSIX and System V shared memory) can be refused;
+ * a caller on any other object gets the whole range.  vfs_vmio_extend() and
+ * kern_kexec_load() rely on that and assert it; OpenZFS's caller (a vnode
+ * object) does too and is left as upstream has it.
  */
 int
 vm_page_grab_pages(vm_object_t object, vm_pindex_t pindex, int allocflags,
@@ -5465,8 +5470,8 @@ retrylookup:
 				/*
 				 * A shortage of free pages slept (WAITFAIL is
 				 * in pflags) and is retried.  A page the
-				 * object cannot have is refused at once,
-				 * without a sleep: retrying would spin until
+				 * object cannot have is refused without a
+				 * sleep of its own: retrying would spin until
 				 * someone else made room.  End the range
 				 * there, as vm_page_grab_valid_iter() answers
 				 * VM_PAGER_AGAIN.
