@@ -11,7 +11,7 @@
  * (AUE_SETTIMEOFDAY with its text token), kenv(2), mac_syscall(2),
  * rctl_add_rule(2) and a refused rctl_remove_rule(2).  The expected praudit
  * output beside it names the events from audit_event(5), so the
- * praudit_gate_ops case shows the new events have their names and classes.
+ * praudit_gate_ops case shows the new events have their names.
  * Not built with the tests: the trail is checked in.
  *
  *	cc -o mkgateops mkgateops.c -lbsm && ./mkgateops > input/gate_ops_trail

@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 23, 2026
+.Dd December 24, 2026
 .Dt MAC_CAPABILITY_SYSTEM 4
 .Os
 .Sh NAME
@@ -430,10 +430,12 @@ followed by the operation's object:
 .Dq Li delta Ar sec usec ,
 .Dq Li oid Ar mib Li newlen Ar bytes
 with the OID by number,
-.Dq Li file Ar name Li fileid Ar id ,
+.Dq Li fileid Ar id Li file Ar name ,
 .Dq Li fileid Ar id Li flags Ar flags ,
 or
-.Dq Li flags Ar flags Li name Ar name Li jid Ar jid .
+.Dq Li flags Ar flags Li jid Ar jid Li name Ar name .
+A module file or jail name the caller chose comes last, since it may contain
+spaces.
 .Ar imageid
 is the image id of the claim that admitted the caller, or 0 when the gate
 refused it.

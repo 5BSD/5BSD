@@ -22,6 +22,8 @@
  * own records up to the fence's.  One thread's records reach the pipe in the
  * order its calls finished, and a perform op's record is committed before
  * the ioctl(2) that carried it returns.
+ * The pipe keeps its maximum queue length; a record it drops when full
+ * fails the case (AUDITPIPE_GET_DROPS) rather than leaving it waiting.
  */
 
 #include <sys/param.h>
@@ -133,6 +135,18 @@ struct recs {
 
 static audit_token_t me;
 
+/* The pipe's drop count when the case began (AUDITPIPE_GET_DROPS). */
+static uint64_t drops0;
+
+static uint64_t
+pipe_drops(int fd)
+{
+	uint64_t drops;
+
+	ATF_REQUIRE(ioctl(fd, AUDITPIPE_GET_DROPS, &drops) == 0);
+	return (drops);
+}
+
 static void
 fence_and_read(FILE *pipestream, struct recs *out)
 {
@@ -141,6 +155,16 @@ fence_and_read(FILE *pipestream, struct recs *out)
 	ATF_REQUIRE_EQ(0, audit_token_check(&me, 0));
 	out->n = 0;
 	for (;;) {
+		/*
+		 * A record is dropped only while the pipe is full, so a read
+		 * that would block comes after any drop that lost a record
+		 * this loop waits for: checked before every read, a lost
+		 * fence fails here instead of blocking.
+		 */
+		if (pipe_drops(fileno(pipestream)) != drops0)
+			atf_tc_fail("the audit pipe dropped %ju records",
+			    (uintmax_t)(pipe_drops(fileno(pipestream)) -
+			    drops0));
 		read_rec(pipestream, &r);
 		if (r.subject != getpid())
 			continue;
@@ -210,6 +234,7 @@ setup_classes(struct pollfd fds[], const char *const *classes)
 	ATF_REQUIRE(ioctl(fds[0].fd, AUDITPIPE_SET_PRESELECT_NAFLAGS,
 	    &mask) == 0);
 	ATF_REQUIRE(ioctl(fds[0].fd, AUDITPIPE_FLUSH) == 0);
+	drops0 = pipe_drops(fds[0].fd);
 	return (pipestream);
 }
 
@@ -479,17 +504,17 @@ ATF_TC_BODY(perform_ops_audited, tc)
 	    "sysctl: %d records for one read and one write",
 	    count_gate_recs(&rs, AUE_SYSCTL));
 	snprintf(text, sizeof(text), GATE_PREFIX "kldload owner %ju "
-	    "file /nonexistent/gp5.ko fileid -1", (uintmax_t)img);
+	    "fileid -1 file /nonexistent/gp5.ko", (uintmax_t)img);
 	check_gate_rec(&rs, AUE_MODLOAD, "failed kldload", text, ENOENT);
 	snprintf(text, sizeof(text), GATE_PREFIX "kldload owner %ju "
-	    "file %s fileid %d", (uintmax_t)img, KLDCAP_PATH, fileid);
+	    "fileid %d file %s", (uintmax_t)img, fileid, KLDCAP_PATH);
 	check_gate_rec(&rs, AUE_MODLOAD, "kldload", text, 0);
 	snprintf(text, sizeof(text), GATE_PREFIX "kldunload owner %ju "
 	    "fileid %d flags 0", (uintmax_t)img, fileid);
 	check_gate_rec(&rs, AUE_MODUNLOAD, "kldunload", text, 0);
 	snprintf(text, sizeof(text), GATE_PREFIX "jail owner %ju "
-	    "flags %#x name %s jid %d", (uintmax_t)img,
-	    JAIL_CREATE | JAIL_OWN_DESC, name, jid);
+	    "flags %#x jid %d name %s", (uintmax_t)img,
+	    JAIL_CREATE | JAIL_OWN_DESC, jid, name);
 	check_gate_rec(&rs, AUE_JAIL_SET, "jail_set", text, 0);
 }
 ATF_TC_CLEANUP(perform_ops_audited, tc)

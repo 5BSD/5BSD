@@ -567,10 +567,12 @@ sys_holds_gate(struct ucred *cred, uint32_t gate, const char *name,
  * the one of the system call the op stands in for (settimeofday(2),
  * adjtime(2), sysctl(3), kldload(2), kldunload(2), jail_set(2)); the subject
  * is the caller; the text token reads "system gate <gate> owner <image id>",
- * then the op's object.  The image id is the one of the claim that admitted
- * the caller, 0 when the gate refused it.  An op records its outcome from the
- * gate check on, refusal included.  A request the service cannot parse is
- * refused before the gate check and has only the ioctl(2) record.
+ * then the op's object, with any name the caller chose (a module file, a
+ * jail name) last, since it may contain spaces.  The image id is the one of
+ * the claim that admitted the caller, 0 when the gate refused it.  An op
+ * records its outcome from the gate check on, refusal included.  A request
+ * the service cannot parse is refused before the gate check and has only
+ * the ioctl(2) record.
  */
 static void __printflike(5, 6)
 sys_audit_op(au_event_t event, const char *gate, uint64_t owner, int error,
@@ -904,7 +906,7 @@ sys_jail_uio_call(const void *req, size_t reqlen, void *reply,
 	if (error != 0) {
 		if (is_set)
 			sys_audit_op(AUE_JAIL_SET, "jail", owner, error,
-			    "flags %#x name %s jid -1", jail_flags,
+			    "flags %#x jid -1 name %s", jail_flags,
 			    jname != NULL ? jname : "-");
 		SDT_PROBE6(mac_capability_system, , , state,
 		    (uintptr_t)"jail-deny", caller_imageid, caller_imageid,
@@ -928,9 +930,9 @@ sys_jail_uio_call(const void *req, size_t reqlen, void *reply,
 		error = kern_jail_set_gated(curthread, &auio, jail_flags);
 		sys_capmode_restore(saved);
 		sys_audit_op(AUE_JAIL_SET, "jail", owner, error,
-		    "flags %#x name %s jid %d", jail_flags,
-		    jname != NULL ? jname : "-",
-		    error == 0 ? (int)curthread->td_retval[0] : -1);
+		    "flags %#x jid %d name %s", jail_flags,
+		    error == 0 ? (int)curthread->td_retval[0] : -1,
+		    jname != NULL ? jname : "-");
 	} else {
 		/* jail_get matches by name/jid; no path namei, no priv check. */
 		error = kern_jail_get(curthread, &auio, jail_flags);
@@ -1802,7 +1804,7 @@ sys_call(struct mac_capability_instance *s,
 		    "kldload", &owner);
 		if (error != 0) {
 			sys_audit_op(AUE_MODLOAD, "kldload", owner, error,
-			    "file %s fileid -1", name);
+			    "fileid -1 file %s", name);
 			SDT_PROBE6(mac_capability_system, , , state,
 			    (uintptr_t)"kldload-deny", caller_imageid, caller_imageid,
 			    SYS_GATE_KLDLOAD, curthread->td_proc->p_pid, error);
@@ -1840,7 +1842,7 @@ sys_call(struct mac_capability_instance *s,
 			}
 		}
 		sys_audit_op(AUE_MODLOAD, "kldload", owner, error,
-		    "file %s fileid %d", name, error == 0 ? fileid : -1);
+		    "fileid %d file %s", error == 0 ? fileid : -1, name);
 		if (error != 0)
 			return (error);
 		memset(&krep, 0, sizeof(krep));
