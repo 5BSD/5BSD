@@ -3671,3 +3671,21 @@ The
 library first appeared in 5BSD 16.0.
 .Sh AUTHORS
 .An Kory Heard Aq Mt koryheard@icloud.com
+.Sh BUGS
+.Fn dq_swap_names_resolve
+refuses
+.Xr mkdir 2 ,
+.Xr mkfifo 2 ,
+.Xr mknod 2 ,
+.Xr symlink 2
+and
+.Xr bind 2
+at a name it removed (a whiteout) with
+.Er EPERM ,
+where the system would create the object at the free name: the original
+file still occupies the real path, and the map names regular files only.
+.Er EPERM
+is in each call's errno set and reads as a refusal, as for an immutable
+parent; it never claims the name exists, which
+.Xr stat 2
+denies.
