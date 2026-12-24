@@ -293,11 +293,13 @@ vmx_nested_capabilities_build(
 			return (ENOTSUP);
 		candidate.ept_vpid |= VMX_VPID_CAP_ALLOWED;
 	}
+	/*
+	 * Report CR0_FIXED0 as the hardware does, PE and PG included.
+	 * "Unrestricted guest" relaxes only the guest-state check of a VMCS
+	 * that sets it (vmx_nested_guest.c), never VMXON or the host state.
+	 */
 	candidate.cr0_fixed0 = input->cr0_fixed0;
 	candidate.cr0_fixed1 = input->cr0_fixed1;
-	if ((secondary_allowed & VMX_SECONDARY_UNRESTRICTED_GUEST) != 0)
-		candidate.cr0_fixed0 &=
-		    ~((UINT64_C(1) << 0) | (UINT64_C(1) << 31));
 	candidate.cr4_fixed0 = input->cr4_fixed0;
 	candidate.cr4_fixed1 = input->cr4_fixed1;
 	if ((candidate.cr4_fixed0 & NVMX_CR4_UNREPRESENTED) != 0)

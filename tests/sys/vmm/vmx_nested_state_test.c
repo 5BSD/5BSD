@@ -656,6 +656,13 @@ ATF_TC_BODY(capability_policy_from_hardware, tc)
 	ATF_REQUIRE_EQ(vmx_nested_capabilities_build(&input,
 	    &capabilities), 0);
 	ATF_CHECK_EQ(vmx_nested_capabilities_validate(&capabilities), 0);
+	/*
+	 * IA32_VMX_CR0_FIXED0 is reported as the hardware has it, PE and PG
+	 * included, even with "unrestricted guest" allowed: that control
+	 * relaxes only the guest-state check of a VMCS that sets it (SDM
+	 * 26.3.1.1), never VMXON or the host-state check.
+	 */
+	ATF_CHECK_EQ(capabilities.cr0_fixed0, input.cr0_fixed0);
 	ATF_CHECK_EQ(capabilities.revision_id,
 	    NVMX_TEST_VIRTUAL_REVISION_ID);
 	ATF_CHECK_EQ(capabilities.vmcs_region_size, 4096);
