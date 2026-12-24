@@ -3222,14 +3222,16 @@ ATF_TC_CLEANUP(allproc_intr_entering_sleep_stops, tc)
 /*
  * allproc_deadline_moves (D-R2, review 1 L3): a received write with a
  * deadline (AD_DEADLINE_MS) is stopped where it waits for twice that, so
- * its deadline passes while it is stopped; it is answered after the
- * resume and returns the answer, not EIO: the time stopped does not count.
- * The hold is a sleep of the test's own, which only establishes that the
- * time elapsed (no state is polled).  On the red the deadline is not
- * moved: the wait ends EIO as soon as it sleeps again; should the answer
- * reach it first, the red passes this case (a false pass on the red only).
+ * its deadline passes while it is stopped.  After the resume the case
+ * waits for the write's next sleep for its answer (dtrace's sched:::sleep
+ * on "dqwait", started before the stop, which a stopped dtrace(1) reads
+ * after the resume), or for the child to finish, and only then answers:
+ * with the deadline moved, the wait sleeps and takes the answer; without
+ * (red/dq-transparency-2-reroot-dr2) it wakes EWOULDBLOCK at once and the
+ * write fails EIO, before any answer can reach it.  The hold is a sleep of
+ * the test's own, which only establishes that the time elapsed.
  */
-#define	AD_DEADLINE_MS	1000	/* short, so the hold outlasts it */
+#define	AD_DEADLINE_MS	3000	/* the hold, twice it, outlasts it */
 
 ATF_TC(allproc_deadline_moves);
 ATF_TC_HEAD(allproc_deadline_moves, tc)
@@ -3243,14 +3245,19 @@ ATF_TC_HEAD(allproc_deadline_moves, tc)
 }
 ATF_TC_BODY(allproc_deadline_moves, tc)
 {
+	struct dqt_sleepwatch w;
 	struct dqt_fixture f;
 	struct dqt_child ch;
 	struct intr_res r;
 	pthread_t thr;
 	int serr;
+	bool slept;
 
 	dqt_require_fault_knob(SAP_KNOB);
 	stopw_start(&f, 53, AD_DEADLINE_MS, 0, &ch);
+	/* The child is asleep already: only a later "dqwait" is reported. */
+	ATF_REQUIRE_EQ_MSG(0, dqt_sleepwatch_start(&w, DQT_WMESG_REPLY),
+	    "dtrace on sched:::sleep (dtraceall preloaded?)");
 	serr = -1;
 	ATF_REQUIRE_EQ(0, pthread_create(&thr, NULL, sap_stopper, &serr));
 	ATF_REQUIRE_MSG(dqt_hook_wait(SAP_KNOB, 1, DQT_WAIT_MS),
@@ -3259,9 +3266,14 @@ ATF_TC_BODY(allproc_deadline_moves, tc)
 	dqt_hook_release(SAP_KNOB);
 	ATF_REQUIRE_EQ(0, pthread_join(thr, NULL));
 	ATF_CHECK_EQ(0, serr);
-	stopw_answer(&f);
+	/* Its next sleep for the answer, or its end. */
+	slept = dqt_sleepwatch_next_before(&w, ch.pid, ch.pipefd);
+	dqt_sleepwatch_stop(&w);
+	if (slept)
+		stopw_answer(&f);
 	memset(&r, 0, sizeof(r));
 	dqt_collect(&ch, &r, sizeof(r));
+	ATF_CHECK_MSG(slept, "the write did not wait again after the resume");
 	stopw_check(&f, &r);
 	dqt_hold(&f.c, false);
 	dqt_fixture_fini(&f);
@@ -3277,7 +3289,10 @@ ATF_TC_BODY(allproc_deadline_moves, tc)
  * that caught it blocked makes it a short count, as dofilewrite() returns a
  * partial write interrupted by ERESTART; one that came first, the whole
  * count).  No event marks the moment the write blocks, and either order
- * gives a result of that form.
+ * gives a result of that form.  These pins cannot tell whether
+ * TDP2_ALLPROC_INPLACE leaked into tty's sleeps: a refused tty sleep would
+ * also end at the boundary with a short count; only that the bit is set
+ * and restored solely by dq_wait_mask_enter()/leave() rules it out.
  */
 #define	TTYW_LEN	(64 * 1024)	/* past any tty output queue */
 
@@ -3320,7 +3335,10 @@ ttyw_start(int *masterp, int *backp)
 	return (pid);
 }
 
-/* Read the master until the child reports, then check its count. */
+/*
+ * Read the master until the child reports, then check its count; the
+ * caller closes the master.
+ */
 static void
 ttyw_finish(pid_t pid, int m, int back)
 {
@@ -3344,9 +3362,7 @@ ttyw_finish(pid_t pid, int m, int back)
 	ATF_REQUIRE_EQ(sizeof(res), dqt_read_full(back, &res, sizeof(res)));
 	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
 	ATF_CHECK_MSG(res.n > 0 && res.n <= TTYW_LEN, "write returned %zd: %s",
-	    res.n,
-	    strerror(res.err));
-	close(m);
+	    res.n, strerror(res.err));
 	close(back);
 }
 
@@ -3370,6 +3386,7 @@ ATF_TC_BODY(sigstop_tty_write_restarts, tc)
 	ATF_CHECK(WIFSTOPPED(status));
 	ATF_REQUIRE_EQ(0, kill(pid, SIGCONT));
 	ttyw_finish(pid, m, back);
+	close(m);
 }
 
 ATF_TC(allproc_tty_write_restarts);
@@ -3381,22 +3398,53 @@ ATF_TC_HEAD(allproc_tty_write_restarts, tc)
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "timeout", "60");
 }
+/*
+ * The release path of the stop_all_proc() variant: a regressed tty
+ * ERESTART path leaves the write blocked inside the kernel, the stop
+ * waiting for it, and every other process of the guest stopped.  The
+ * master is then read until the slave goes away (read(2) returns 0 or
+ * fails), so the write completes, the stop with it, and the case fails
+ * instead of wedging the guest until the run deadline.
+ */
+static void *
+ttyw_drain(void *arg)
+{
+	char buf[4096];
+	int m = *(int *)arg;
+
+	while (read(m, buf, sizeof(buf)) > 0)
+		;
+	return (NULL);
+}
+
 ATF_TC_BODY(allproc_tty_write_restarts, tc)
 {
-	pthread_t thr;
+	pthread_t thr, drainer;
 	int back, m, serr;
 	pid_t pid;
+	bool stopped, draining;
 
 	dqt_require_fault_knob(SAP_KNOB);
 	pid = ttyw_start(&m, &back);
 	serr = -1;
 	ATF_REQUIRE_EQ(0, pthread_create(&thr, NULL, sap_stopper, &serr));
-	ATF_REQUIRE_MSG(dqt_hook_wait(SAP_KNOB, 1, DQT_WAIT_MS),
-	    "stop_all_proc did not complete");
+	stopped = dqt_hook_wait(SAP_KNOB, 1, DQT_WAIT_MS);
+	draining = false;
+	if (!stopped) {
+		ATF_REQUIRE_EQ(0, pthread_create(&drainer, NULL, ttyw_drain,
+		    &m));
+		draining = true;
+		ATF_REQUIRE_MSG(dqt_hook_wait(SAP_KNOB, 1, DQT_WAIT_MS),
+		    "stop_all_proc did not complete after the master read");
+	}
 	dqt_hook_release(SAP_KNOB);
 	ATF_REQUIRE_EQ(0, pthread_join(thr, NULL));
 	ATF_CHECK_EQ(0, serr);
 	ttyw_finish(pid, m, back);
+	if (draining)
+		ATF_REQUIRE_EQ(0, pthread_join(drainer, NULL));
+	close(m);
+	ATF_CHECK_MSG(stopped, "stop_all_proc waited for a blocked pty write");
 }
 
 /*
