@@ -90,6 +90,7 @@ vmx_nested_ept_root_create(void *arg,
 	const struct vmx_nested_ept_root_backend *backend;
 	struct vmx_nested_ept_root *root;
 	struct vmspace *vmspace;
+	int cpu;
 
 	backend = arg;
 	if (backend == NULL || key == NULL || result == NULL ||
@@ -110,6 +111,16 @@ vmx_nested_ept_root_create(void *arg,
 	root->vmspace = vmspace;
 	root->pmap = vmspace_pmap(vmspace);
 	root->eptp = eptp_without_ad(vtophys(root->pmap->pm_pmltop));
+	/*
+	 * Guest-physical and combined mappings are tagged by the EPTP and
+	 * outlive the structures they came from: this root's PML4 page may
+	 * have been the root of a destroyed EPT whose translations are still
+	 * cached.  pm_eptgen is never negative, so the first activation on
+	 * every CPU sees a mismatch and does a local INVEPT before the root
+	 * is used (vmx_nested_ept_root_activate).
+	 */
+	for (cpu = 0; cpu < MAXCPU; cpu++)
+		root->eptgen[cpu] = -1;
 	root->key = *key;
 	*result = root;
 	return (0);
