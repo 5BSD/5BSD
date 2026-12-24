@@ -569,11 +569,18 @@ rdom_defer_destroy(struct rdom *rd)
 }
 
 #ifdef RDOM_FAULT_INJECTION
-/* RDOM_TEST_MEM_DEAD_DRAIN: the destroys deferred so far have run. */
+/*
+ * RDOM_TEST_MEM_DEAD_DRAIN: the destroys deferred so far have run.  The task
+ * is started first, so a domain a mutation left on the list (r9b) is freed
+ * here too, not by whichever later destroy comes next; with that mutation
+ * still on, it is not started (the red twin must still see no destroy).
+ */
 void
 rdom_faultinj_dead_drain(void)
 {
 
+	if (!RDOM_MUT(RDOM_MUT_DEFER_NO_TASK))
+		taskqueue_enqueue(taskqueue_thread, &rdom_dead_task);
 	taskqueue_drain(taskqueue_thread, &rdom_dead_task);
 }
 

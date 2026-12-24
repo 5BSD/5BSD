@@ -2384,6 +2384,7 @@ chk_c9(int with_cpu)
 		CK(i == 0);
 	}
 	n0 = cpu_nosleep_count();
+	CK(dead_drain() == 0);		/* nothing queued from before */
 	d0 = cpu_destroyed_count();
 	CK(OWN_PIN(0, p) == 0);
 	for (i = 0; i < 16; i++)
@@ -2407,9 +2408,10 @@ chk_c9(int with_cpu)
 	CK(cpu_nosleep_count() == n0);
 	/*
 	 * E4-0 review 2 F2: the destroy did happen, later, on the task (a
-	 * thread that may sleep), not never.  The drain waits for the task;
-	 * no poll.  The case is exclusive, so nothing else destroys a group
-	 * meanwhile.
+	 * thread that may sleep), not never.  The drain starts and waits for
+	 * the task; no poll.  The case is exclusive, so nothing else destroys
+	 * a group meanwhile, and a drain before d0 empties the list of
+	 * anything an earlier case left.
 	 */
 	CK(dead_drain() == 0);
 	CK(cpu_destroyed_count() == d0 + (with_cpu ? 1 : 0));	/* destroyed */
@@ -2442,8 +2444,8 @@ ATF_TC_BODY(c9b_counted_unpin_frees_a_domain_with_a_cpu_group, tc)
 /*
  * The red twin of the positive proof: with the task never started, the unpin
  * still frees nothing under the lock (cpu_destroy_nosleep stays), and the
- * destroy count does not move.  The stranded domain is freed by the next
- * deferred destroy's task (repair_all turns the mutation off first).
+ * destroy count does not move.  The stranded domain is freed by a drain right
+ * after repair_all turns the mutation off.
  */
 MEM_TC(r9b_deferred_destroy_never_runs);
 ATF_TC_BODY(r9b_deferred_destroy_never_runs, tc)
@@ -2455,6 +2457,9 @@ ATF_TC_BODY(r9b_deferred_destroy_never_runs, tc)
 	ATF_REQUIRE_EQ(0, mutate_knob(RDOM_MUT_DEFER_NO_TASK));
 	r = chk_c9(1);
 	repair_all();
+	/* free the domain the mutation left queued, now, not at a later
+	 * case's destroy (which would then count two) */
+	ATF_REQUIRE_EQ(0, dead_drain());
 	if (r == -1)
 		atf_tc_skip("DEFERRED_SCHED_TIER: no CPU bandwidth policy "
 		    "without the ULE scheduler");
