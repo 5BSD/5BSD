@@ -339,10 +339,17 @@ SYSCTL_ULONG(_debug_rdom, OID_AUTO, cpu_destroy_nosleep, CTLFLAG_RD,
     &rdom_faultinj_cpu_destroy_nosleep, 0,
     "Test kernel only: CPU group destroys made where sleeping is not allowed");
 
+/* Every destroy of a CPU group (E4-0 review 2 F2: the positive proof). */
+static u_long rdom_faultinj_cpu_destroyed;
+SYSCTL_ULONG(_debug_rdom, OID_AUTO, cpu_destroyed, CTLFLAG_RD,
+    &rdom_faultinj_cpu_destroyed, 0,
+    "Test kernel only: CPU groups destroyed since boot");
+
 void
 rdom_faultinj_cpu_destroy(void)
 {
 
+	atomic_add_long(&rdom_faultinj_cpu_destroyed, 1);
 	if (curthread->td_no_sleeping != 0)
 		atomic_add_long(&rdom_faultinj_cpu_destroy_nosleep, 1);
 }
@@ -508,6 +515,10 @@ rdom_faultinj_mem_ioctl(struct thread *td, caddr_t data)
 		}
 		if ((req->flags & RDOM_TEST_F_NO_OWNERS) == 0)
 			rdom_faultinj_own_drain(true);
+		return (0);
+	}
+	if (req->op == RDOM_TEST_MEM_DEAD_DRAIN) {
+		rdom_faultinj_dead_drain();
 		return (0);
 	}
 	if (req->op >= RDOM_TEST_MEM_OWN_PIN &&

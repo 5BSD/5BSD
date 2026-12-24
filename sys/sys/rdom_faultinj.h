@@ -35,7 +35,9 @@
 #define	RDOM_MUT_COUNTED_NO_ANCESTORS	0x100	/* counted calls skip ancestors */
 #define	RDOM_MUT_FORCE_NOT_COUNTED	0x200	/* forced charge not counted over */
 #define	RDOM_MUT_SETLIMIT_ALWAYS	0x400	/* old rule: raising checks usage */
-#define	RDOM_MUT_ANY			0x7ff
+#define	RDOM_MUT_DEFER_NO_TASK		0x800	/* a deferred destroy is queued but
+						   its task is not started */
+#define	RDOM_MUT_ANY			0xfff
 
 /*
  * Mutation switches of the VM integration (debug.rdom.vm_mutate, slice E4a):
@@ -94,9 +96,12 @@
 #define	RDOM_TEST_MEM_OWN_SUB_ALL 15	/* slot: subtract all it holds */
 #define	RDOM_TEST_MEM_OWN_FORGET 16	/* slot: zero its tally only */
 #define	RDOM_TEST_MEM_OWN_ABANDON 17	/* unpin every owner, subtract nothing */
+#define	RDOM_TEST_MEM_DEAD_DRAIN 18	/* wait until the deferred destroy of
+					   domains with a CPU group has run */
 
 /*
- * flags, for the OWN_ operations: do the call with a sleepable rw lock held
+ * flags, for the OWN_ operations: do the call with an rw lock held (not a
+ * sleepable lock: rw locks never are, and the call may not sleep under it)
  * that WITNESS knows by the name of the VM object lock, so that a lock-order
  * reversal against rdom_lock would be reported (E4a asks for exactly this
  * order: object lock, then the counted calls and the last unpin).

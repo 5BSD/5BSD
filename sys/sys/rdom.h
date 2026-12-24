@@ -511,6 +511,7 @@ struct rdom *rdom_faultinj_commit_mismatch(struct rdom *cur);
 extern u_int rdom_faultinj_mutate;
 extern u_int rdom_faultinj_vmutate;	/* RDOM_MUT_VM_* */
 void	rdom_faultinj_mem_repair(struct rdom *rd);
+void	rdom_faultinj_dead_drain(void);
 bool	rdom_faultinj_vm_alloc_fail(void);	/* the next owned allocation fails */
 bool	rdom_faultinj_vm_defer_fail(void);	/* ... a deferred one: physical shortage */
 int	rdom_faultinj_vm_ioctl(struct thread *td, caddr_t data);

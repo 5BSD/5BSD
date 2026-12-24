@@ -557,8 +557,26 @@ rdom_defer_destroy(struct rdom *rd)
 	rd->free_next = rdom_dead;
 	rdom_dead = rd;
 	mtx_unlock(&rdom_dead_mtx);
+#ifdef RDOM_FAULT_INJECTION
+	/*
+	 * The c9b red twin: the domain stays on the list until the next
+	 * deferred destroy starts the task (a delay, not a leak).
+	 */
+	if (RDOM_MUT(RDOM_MUT_DEFER_NO_TASK))
+		return;
+#endif
 	taskqueue_enqueue(taskqueue_thread, &rdom_dead_task);
 }
+
+#ifdef RDOM_FAULT_INJECTION
+/* RDOM_TEST_MEM_DEAD_DRAIN: the destroys deferred so far have run. */
+void
+rdom_faultinj_dead_drain(void)
+{
+
+	taskqueue_drain(taskqueue_thread, &rdom_dead_task);
+}
+#endif
 
 static void
 rdom_free_list(struct rdom *list)
