@@ -925,10 +925,10 @@ sn_is(int dfd, const char *name, const struct stat *st, struct stat *now)
 
 /*
  * rename(2) with a mapped side: the source's checks, then the target's,
- * then renameat2 at the walked descriptors.  A file of the requester's
- * that lands at a substitute's place must be the file checked: otherwise
- * it is moved back and the call fails, so a requester racing its own
- * directory cannot place another file there.
+ * then renameat2 at the walked descriptors.  What lands at either end must
+ * be the file checked: otherwise it is moved back and the call fails, so
+ * a requester racing its own directory (or one that can write the
+ * substitute's) cannot place, or move, another file there.
  */
 static int
 sn_rename(struct dq_swap_names *sn, const struct dq_event *ev,
@@ -991,9 +991,15 @@ sn_rename(struct dq_swap_names *sn, const struct dq_event *ev,
 		sn_rele(w2);
 		return (sn_reply(sn, ev->de_id, rb, error));
 	}
-	/* What landed at a substitute's place is the file checked. */
-	bad = (w2 != NULL && !sn_is(d2, n2, &st1, &land2)) ||
-	    (w1 != NULL && exchange && !sn_is(d1, n1, &st2, &land1));
+	/*
+	 * What landed is the file checked, at either end (review 2 L4: also
+	 * when the substitute is the source, so whatever stood at its place
+	 * is never moved unchecked).  The requester's trailing slash is not
+	 * part of the name looked at.
+	 */
+	bad = !sn_is(d2, s2->sd_e != NULL ? n2 : s2->sd_base, &st1, &land2) ||
+	    (exchange && !sn_is(d1, s1->sd_e != NULL ? n1 : s1->sd_base, &st2,
+	    &land1));
 	if (bad) {
 		/*
 		 * Back where it came from.  Failing that, the places hold a
