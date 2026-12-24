@@ -3,7 +3,7 @@
 .\" Copyright (c) 2026 Kory Heard
 .\" All rights reserved.
 .\"
-.Dd March 9, 2026
+.Dd December 23, 2026
 .Dt ABAC.CONF 5
 .Os
 .Sh NAME
@@ -115,6 +115,11 @@ subject = "!type=untrusted";
 .Pp
 Within a pattern, all pairs must match (AND logic).
 Use multiple rules for OR logic.
+.Pp
+Label keys and values are case-sensitive.
+The keywords of the policy, including
+.Cm negate ,
+are not.
 .Ss Context Constraints
 Context objects can contain:
 .Bl -tag -width "sandboxed"

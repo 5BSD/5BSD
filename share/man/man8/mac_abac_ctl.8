@@ -3,7 +3,7 @@
 .\" Copyright (c) 2026 Kory Heard
 .\" All rights reserved.
 .\"
-.Dd November 15, 2026
+.Dd December 23, 2026
 .Dt ABACCTL 8
 .Os
 .Sh NAME
@@ -135,7 +135,8 @@ Only operations some loaded rule names are checked unless
 is set; see
 .Xr mac_abac 4 .
 .It Cm limits
-Display system limits (max rules, max pairs, max label length).
+Display system limits (max rules, max pairs, max label length) and every
+operation a rule can name.
 .El
 .Ss Rule Management
 .Bl -tag -width indent
@@ -172,7 +173,7 @@ Remove a rule by its numeric ID.
 .It Cm rule clear
 Remove all rules.
 .It Cm rule list
-List all loaded rules.
+List all loaded rules, each with all of its operations and context constraints.
 .It Cm rule load Ar file
 Atomically replace all rules with those in
 .Ar file .
@@ -282,13 +283,17 @@ This is the preferred method for ZFS filesystems.
 .It Cm label setrecursive Ar path Ar label Op Fl v Op Fl d | Fl f
 Recursively set labels on a directory tree.
 Uses atomic setlabel for each file.
+FIFOs, sockets and devices are labeled without being opened for I/O;
+symbolic links are skipped.
+An object that cannot be labeled is reported and the walk goes on, but the
+exit status is then not zero.
 .Bl -tag -width "-v" -compact
 .It Fl v
 Verbose mode; print each file as it is labeled.
 .It Fl d
 Label directories only.
 .It Fl f
-Label files only.
+Label everything that is not a directory.
 .El
 .It Cm label refresh Ar path
 Refresh the kernel's in-memory cached label for
