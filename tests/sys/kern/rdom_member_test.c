@@ -2579,6 +2579,63 @@ ATF_TC_BODY(x12_last_member_paused_before_lock, tc)
 	ATF_CHECK_EQ(count0, sysctl_uint("kern.rdom.count"));
 }
 
+/*
+ * The red twin of x12_last_member_paused_before_lock (design X12 variant):
+ * with RDOM_MMUT_RELEASE_UNLOCKED the last member's release decrements
+ * before rdom_lock and parks after the decrement; the retire and the last
+ * handle's close in the window free the domain, and the release then reads
+ * it.  Without memguard that read of freed memory is silent (INVARIANTS
+ * reports only writes, at the next allocation), so the case runs only on a
+ * kernel with options DEBUG_MEMGUARD booted with vm.memguard.desc="rdom",
+ * where the read faults, and only when asked (it ends the guest):
+ * KYUA_VARS=test_suites.FreeBSD.rdom_member_panic=1.  The verdict is the
+ * page fault in rdom_member_release_unlocked() / rdom_reap_locked() in the
+ * serial log.
+ */
+MEMBER_TC(x12r_release_unlocked_use_after_free);
+ATF_TC_BODY(x12r_release_unlocked_use_after_free, tc)
+{
+	struct dom d;
+	pthread_t th;
+	char desc[128];
+	size_t len;
+	pid_t pid;
+	int rfd, w, one = 1;
+
+	if (!atf_tc_has_config_var(tc, "rdom_member_panic"))
+		atf_tc_skip("DEFERRED_PANIC_RUN: ends the guest; run alone "
+		    "with KYUA_VARS=test_suites.FreeBSD.rdom_member_panic=1");
+	len = sizeof(desc);
+	if (sysctlbyname("vm.memguard.desc", desc, &len, NULL, 0) != 0 ||
+	    strcmp(desc, "rdom") != 0)
+		atf_tc_skip("DEFERRED_PANIC_RUN: needs a DEBUG_MEMGUARD kernel "
+		    "booted with vm.memguard.desc=\"rdom\"");
+	need_knobs();
+	need_mutate();
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	d = mkdom(rfd, "x12r");
+	pid = spawn_holder(&d, &w, true);
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate",
+	    RDOM_MMUT_RELEASE_UNLOCKED));
+	ATF_REQUIRE_EQ(0, sysctlbyname("debug.rdom.release_before_lock_pause",
+	    NULL, NULL, &one, sizeof(one)));
+	(void)close(w);
+	ATF_REQUIRE_EQ(0, pthread_create(&th, NULL, x12_reaper, &pid));
+	ATF_REQUIRE_EQ(0, sysctl_wait(
+	    "debug.rdom.release_before_lock_pause_wait", 1, 0));
+	ATF_REQUIRE_EQ(0, retire(d.fd, d.id));
+	ATF_REQUIRE_EQ(0, close(d.fd));
+	ATF_REQUIRE_EQ(0, sysctlbyname(
+	    "debug.rdom.release_before_lock_pause_release", NULL, NULL, &one,
+	    sizeof(one)));
+	ATF_REQUIRE_EQ(0, pthread_join(th, NULL));
+	(void)set_uint("debug.rdom.member_mutate", 0);
+	atf_tc_fail("the unlocked release read the freed domain without a "
+	    "fault (memguard does not guard rdom, or the window was missed)");
+}
+
 /* ----------------------------------------------------------------- X13 --- */
 
 struct x13 {
@@ -3276,6 +3333,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x11r_unserialized_moves_up);
 	ATF_TP_ADD_TC(tp, x12_last_reap_frees_retired);
 	ATF_TP_ADD_TC(tp, x12_last_member_paused_before_lock);
+	ATF_TP_ADD_TC(tp, x12r_release_unlocked_use_after_free);
 	ATF_TP_ADD_TC(tp, x13_stress);
 	ATF_TP_ADD_TC(tp, x14_kinfo_and_ps);
 	ATF_TP_ADD_TC(tp, x15_no_domain_baseline);

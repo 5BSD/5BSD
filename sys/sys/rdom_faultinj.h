@@ -32,7 +32,10 @@
 #define	RDOM_MMUT_ATTACH_NO_SINGLE	0x04	/* nor does a jail attach (X11) */
 #define	RDOM_MMUT_COMMIT_NO_CHECK	0x08	/* the commit publishes whatever
 						   the process is in (X11) */
-#define	RDOM_MMUT_ANY			0x0f
+#define	RDOM_MMUT_RELEASE_UNLOCKED	0x10	/* a member release decrements
+						   before rdom_lock (X12; a use
+						   after free) */
+#define	RDOM_MMUT_ANY			0x1f
 
 /*
  * Mutation switches (debug.rdom.mem_mutate): each turns off one check of the

@@ -1113,12 +1113,42 @@ rdom_pin_release(struct rdom *rd, u_int *cnt)
 	rdom_free_list(list);
 }
 
+#ifdef RDOM_FAULT_INJECTION
+/*
+ * The X12 red twin (RDOM_MMUT_RELEASE_UNLOCKED): the decrement that can reach
+ * zero is made before rdom_lock, and the pause point sits after it.  A
+ * retire and the last handle's close in that window reclaim and free the
+ * domain, and this thread then reads it: a use after free that memguard
+ * (vm.memguard.desc="rdom") turns into a fault here.
+ */
+static void
+rdom_member_release_unlocked(struct rdom *rd)
+{
+	struct rdom *list;
+
+	if (!refcount_release(&rd->members))
+		return;
+	rdom_faultinj_pause(RDOM_FI_RELEASE_BEFORE_LOCK);
+	list = NULL;
+	mtx_lock(&rdom_lock);
+	rdom_reap_locked(rd, &list);
+	mtx_unlock(&rdom_lock);
+	rdom_free_list(list);
+}
+#endif
+
 void
 rdom_member_release(struct rdom *rd)
 {
 
 	SDT_PROBE3(rdom, , , member__release, curproc->p_pid, rd->id,
 	    refcount_load(&rd->members) - 1);
+#ifdef RDOM_FAULT_INJECTION
+	if (RDOM_MUT_MEMBER(RDOM_MMUT_RELEASE_UNLOCKED)) {
+		rdom_member_release_unlocked(rd);
+		return;
+	}
+#endif
 	rdom_pin_release(rd, &rd->members);
 }
 
