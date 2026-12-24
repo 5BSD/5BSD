@@ -1888,7 +1888,8 @@ after the kernel's own checks), and ACLs FD too, of an object with no
 ACL events: they are
 .Er EOPNOTSUPP ,
 and statfs and pathconf present no ACL support (no served check would
-enforce an ACL).
+enforce an ACL; nor do the backing tree's ACLs govern the served
+extended attributes, which the kernel checks on the mode bits).
 Every other lookup is passed: names outside
 .Fa prefix ,
 directories and the other non-regular nodes, the kernel's own lookups,
@@ -2483,10 +2484,15 @@ the kernel checked the requester before posting
 and the backing file system answers the rest.
 It answers ACL events
 .Er EOPNOTSUPP :
-a controller that sets
+the kernel refuses a policy with
 .Dv DQ_EVENTS_ACL
-must enforce the ACLs it presents in its own answers, since the
-kernel's checks read the mode bits.
+for now
+.Pq Dv DQ_REASON_ACLEVENTS , Xr dq 4 ,
+since its checks read the mode bits and an ACL shown would not be
+enforced.
+The ACLs of a backing file do not govern access to the served object's
+extended attributes either: the kernel checks the presented mode bits,
+which the backing file's ACL may grant beyond or refuse within.
 .Pp
 .Fn dq_tree_create
 with

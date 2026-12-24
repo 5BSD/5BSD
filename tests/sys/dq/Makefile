@@ -189,6 +189,8 @@ TEST_METADATA.dq_legitimacy_test+=	is_exclusive="true"
 TEST_METADATA.dq_owner_test+=	is_exclusive="true"
 # Sets vfs.lookup_cap_dotdot: run alone.
 TEST_METADATA.dq_start_test+=	is_exclusive="true"
+# Sets debug.dq.admit_acl_events (the C20 ACL event pins): run alone.
+TEST_METADATA.dq_xattr_test+=	is_exclusive="true"
 # Creates jails: run alone.
 TEST_METADATA.dq_restricted_test+=	is_exclusive="true"
 # Creates a jail, sets compat.linux.emul_path: run alone.

@@ -532,7 +532,13 @@ objset FEXTATTR 74
 nfsrows FEXTATTR
 setattrs FEXTATTR
 vop FEXTATTR EINTEGRITY ufs/ffs/ffs_subr.c:294 "(inode check-hash)"
+# ZFS turns its xattr lookups' ENOENT into ENOATTR (zfs_getextattr,
+# zfs_vnops_os.c:6108-6116) before the call sees it; ENOENT reaches the
+# call through unionfs's copy-up of a set (re-check 1 R1-2); nfscl_maperr's
+# ENOENT is an NFS server's status (the nfs rule).
+XSKIP="ENOENT:contrib/openzfs ENOENT:nfscl_maperr"
 vopx FEXTATTR getextattr setextattr deleteextattr listextattr -- extattr_check_cred
+XSKIP=""
 echo
 objset FACL 75
 nfsrows FACL

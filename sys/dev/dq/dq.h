@@ -251,7 +251,9 @@ enum dq_answer {
 						   without it EOPNOTSUPP, and
 						   the presented statfs may not
 						   claim MNT_ACLS or
-						   MNT_NFS4ACLS (ux-9, C20) */
+						   MNT_NFS4ACLS (ux-9, C20);
+						   refused for now
+						   (DQ_REASON_ACLEVENTS) */
 
 struct dq_policy {
 	uint32_t	dp_cache;		/* enum dq_cache */
@@ -780,6 +782,10 @@ enum dq_reason {
 	DQ_REASON_ACLS,		/* the presented statfs claims MNT_ACLS or
 				   MNT_NFS4ACLS for an object whose policy
 				   lacks DQ_EVENTS_ACL (ux-9, C20) */
+	DQ_REASON_ACLEVENTS,	/* a policy with DQ_EVENTS_ACL: refused until
+				   the kernel can enforce presented ACLs (C20
+				   re-check 1 R1-1; a test kernel's
+				   debug.dq.admit_acl_events admits it) */
 };
 
 /*

@@ -1608,6 +1608,11 @@ for an object whose policy lacks
 .Dv DQ_EVENTS_ACL
 (MINT, the FD answer, SETIDENT, a GETATTR answer; see
 .Sx Extended attributes and ACLs ) .
+.It Dv DQ_REASON_ACLEVENTS
+a policy with
+.Dv DQ_EVENTS_ACL ,
+refused until the kernel can enforce an ACL a controller presents
+.Pq see Sx Extended attributes and ACLs .
 .El
 .Pp
 An ATTR answer to a lookup that follows its final symbolic link cannot be
@@ -1769,7 +1774,8 @@ at least
 .Dv DQ_DEADLINE_DEFAULT ;
 .Va dp_events
 a subset of
-.Dv DQ_EVENTS_GETATTR | DQ_EVENTS_CLOSE | DQ_EVENTS_EXTATTR | DQ_EVENTS_ACL ;
+.Dv DQ_EVENTS_GETATTR | DQ_EVENTS_CLOSE | DQ_EVENTS_EXTATTR
+.Po Dv DQ_EVENTS_ACL No is refused: Dv DQ_REASON_ACLEVENTS Pc ;
 .Va dp_flags
 .Pq formerly Va dp_pad0
 no bit but
@@ -3026,6 +3032,25 @@ and
 An object bound for a path form is the call's only and is installed
 nowhere.
 .Pp
+.Dv DQ_EVENTS_ACL
+is refused by policy validation
+.Pq Er EINVAL , Dv DQ_REASON_ACLEVENTS
+for now: every served access check, the kernel's below included, reads
+the presented mode bits, so an ACL a controller showed and let programs
+set would not be enforced.
+The ACL event, its checks and its reply validation stay for a design in
+which the kernel evaluates the ACL a controller presents.
+A test kernel
+.Pq options Dv DQ_FAULT_INJECTION
+admits the bit while
+.Va debug.dq.admit_acl_events
+is nonzero, for the tests of that machinery
+.Pq Pa tests/sys/dq/dq_xattr_test .
+So no served object presents ACLs, and the ACLs of a controller's
+backing file do not govern access to the served object's extended
+attributes either: the USER-namespace check reads the presented mode
+bits, which is exact for a file with no ACL.
+.Pp
 The kernel checks first, on the presented identity, what
 .Xr ffs 4
 and
@@ -3127,11 +3152,10 @@ The kernel's own permission checks of a served object (opening it,
 .Xr access 2 ,
 the checks above) use the presented mode bits, not an ACL: the kernel
 holds no ACL of a served object.
-A controller that sets
+This is why
 .Dv DQ_EVENTS_ACL
-must therefore refuse, in its own answers, everything its ACLs refuse,
-or an ACL it shows would not be enforced; without ACLs presented (the
-libdq controllers) the mode-bit checks are exact.
+is refused for now; without ACLs presented the mode-bit checks are
+exact.
 The reply errnos allowed are the descriptor forms' own sets
 .Pq Dv DQ_ES_FEXTATTR , DQ_ES_FACL :
 the path forms' sets without the lookup errnos (a missing attribute is
@@ -8606,6 +8630,13 @@ The next N
 .Dv DQ_RESOLVE_FD
 replies find the queue closing at their link step
 .Er ( ENXIO ) .
+.It Va debug.dq.admit_acl_events
+Nonzero: policy validation admits
+.Dv DQ_EVENTS_ACL
+(test kernels with
+.Dv DQ_FAULT_INJECTION
+only; see
+.Sx Extended attributes and ACLs ) .
 .El
 .Sh TEST KERNELS
 A kernel built with

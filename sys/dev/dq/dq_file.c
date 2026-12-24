@@ -525,6 +525,20 @@ dq_policy_validate(const struct dq_policy *pol, int *reason)
 	if ((pol->dp_events & ~(DQ_EVENTS_GETATTR | DQ_EVENTS_CLOSE |
 	    DQ_EVENTS_EXTATTR | DQ_EVENTS_ACL)) != 0)
 		return (EINVAL);
+	/*
+	 * ACL events wait for presented ACLs (C20 re-check 1 R1-1): every
+	 * served access check reads mode bits, so an ACL a controller showed
+	 * would not be enforced.  A test kernel's knob admits the bit for
+	 * the pins of the machinery.
+	 */
+	if ((pol->dp_events & DQ_EVENTS_ACL) != 0
+#ifdef DQ_FAULT_INJECTION
+	    && !dq_faultinj_admit_acl_events()
+#endif
+	    ) {
+		*reason = DQ_REASON_ACLEVENTS;
+		return (EINVAL);
+	}
 	if ((pol->dp_flags & ~DQ_PF_VALID) != 0)
 		return (EINVAL);
 	*reason = DQ_REASON_RIGHTS;

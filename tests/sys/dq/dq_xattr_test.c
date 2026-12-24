@@ -11,7 +11,10 @@
  * DQ_EVENTS_ACL (MINT and SETIDENT refuse it otherwise, DQ_REASON_ACLS).
  * A reply is checked against its event: a malformed one is EINVAL to the
  * controller and the event stays in flight.  The path forms through a
- * served root are the served-tree cases (tree_xattr_oracle).
+ * served root are the served-tree cases (tree_xattr_oracle).  DQ_EVENTS_ACL
+ * itself is refused (DQ_REASON_ACLEVENTS, acl_events_refused) until the
+ * kernel can enforce presented ACLs; the ACL cases admit it with a test
+ * kernel knob (ACL_KNOB below).
  */
 
 #define	_ACL_PRIVATE		/* struct acl for the hostile ACL replies */
@@ -20,6 +23,7 @@
 #include <sys/extattr.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 
 #include <atf-c.h>
 #include <errno.h>
@@ -45,6 +49,23 @@
 
 #define	NOBODY		65534
 #define	VALUE		"served-value"
+/*
+ * DQ_EVENTS_ACL is refused by policy validation until presented ACLs
+ * exist (C20 re-check 1 R1-1); the cases of the ACL event machinery run
+ * on a test kernel whose knob admits it (options DQ_FAULT_INJECTION), and
+ * restore it in their cleanup.
+ */
+#define	ACL_KNOB	"debug.dq.admit_acl_events"
+#define	DQ_TC_ACL(name)	ATF_TC_WITH_CLEANUP(name); DQ_TC_HEAD_BODY(name) \
+	ATF_TC_CLEANUP(name, tc) { (void)dqt_sysctl_restore(ACL_KNOB); }
+
+static void
+acl_admit(void)
+{
+
+	dqt_require_fault_knob(ACL_KNOB);
+	dqt_sysctl_save_set_int(ACL_KNOB, 1);
+}
 
 /* A backing file with one user attribute, served with these events. */
 static struct dqt_object *
@@ -449,11 +470,42 @@ ATF_TC_BODY(extattr_reply_validated, tc)
 }
 
 /*
+ * acl_events_refused (re-check 1 R1-1): a policy with DQ_EVENTS_ACL is
+ * EINVAL (DQ_REASON_ACLEVENTS) at MINT while the knob is off, the only
+ * state of a kernel without it; DQ_EVENTS_EXTATTR alone mints.  Red
+ * with the kernel of 3ed3cd11135, which admitted the bit.
+ */
+DQ_TC_ACL(acl_events_refused);
+ATF_TC_BODY(acl_events_refused, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_object *o;
+	struct dq_policy pol;
+	char path[DQT_PATH_MAX];
+	uint64_t oid;
+	size_t len;
+	int backing, fd, reason;
+
+	len = sizeof(int);
+	if (sysctlbyname(ACL_KNOB, NULL, &len, NULL, 0) == 0)
+		dqt_sysctl_save_set_int(ACL_KNOB, 0);
+	o = xa_fixture(&c, DQ_EVENTS_EXTATTR, path, &backing);
+	dqt_policy_write(&pol);
+	pol.dp_events |= DQ_EVENTS_ACL;
+	reason = DQ_REASON_NONE;
+	DQT_CHECK_ERRNO(EINVAL, DQT_ERRNO_OF(dq_mint_file_flags(c.q,
+	    &o->ident, &pol, 0, &oid, &fd, &reason)), "MINT with DQ_EVENTS_ACL");
+	ATF_CHECK_EQ(DQ_REASON_ACLEVENTS, reason);
+	dqt_fini(&c);
+	(void)close(backing);
+}
+
+/*
  * The consistency rule (D208): an identity that claims MNT_ACLS or
  * MNT_NFS4ACLS is refused at MINT and at SETIDENT unless the policy has
  * DQ_EVENTS_ACL.
  */
-DQ_TC(acl_flags_need_acl_events);
+DQ_TC_ACL(acl_flags_need_acl_events);
 ATF_TC_BODY(acl_flags_need_acl_events, tc)
 {
 	struct dqt_ctl c;
@@ -464,6 +516,7 @@ ATF_TC_BODY(acl_flags_need_acl_events, tc)
 	uint64_t oid;
 	int backing, fd, reason;
 
+	acl_admit();
 	o = xa_fixture(&c, 0, path, &backing);
 	id = o->ident;
 	ATF_REQUIRE_EQ(0, id.di_statfs.ds_flags & (MNT_ACLS | MNT_NFS4ACLS));
@@ -551,7 +604,7 @@ acl_set_fn(void *argp, void *out)
 	r->err[1] = DQT_ERRNO_OF(fstat(a->fd, &r->st));
 }
 
-DQ_TC(acl_get_served);
+DQ_TC_ACL(acl_get_served);
 ATF_TC_BODY(acl_get_served, tc)
 {
 	struct dqt_ctl c;
@@ -565,6 +618,7 @@ ATF_TC_BODY(acl_get_served, tc)
 	uint64_t eid;
 	int backing;
 
+	acl_admit();
 	o = xa_fixture(&c, DQ_EVENTS_ACL, path, &backing);
 	id = o->ident;
 	id.di_statfs.ds_flags |= MNT_NFS4ACLS;
@@ -854,7 +908,7 @@ acld_fn(void *argp, int *r)
 	r[0] = DQT_ERRNO_OF(__acl_get_fd(a->fd, ACL_TYPE_DEFAULT, &acl));
 }
 
-DQ_TC(acl_default_get_file);
+DQ_TC_ACL(acl_default_get_file);
 ATF_TC_BODY(acl_default_get_file, tc)
 {
 	struct dqt_ctl c;
@@ -864,6 +918,7 @@ ATF_TC_BODY(acl_default_get_file, tc)
 	char path[DQT_PATH_MAX];
 	int r[1], backing;
 
+	acl_admit();
 	o = xa_fixture(&c, DQ_EVENTS_ACL, path, &backing);
 	id = o->ident;
 	id.di_statfs.ds_flags |= MNT_ACLS;
@@ -920,6 +975,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, extattr_set_delete_served);
 	ATF_TP_ADD_TC(tp, extattr_kernel_checks);
 	ATF_TP_ADD_TC(tp, extattr_reply_validated);
+	ATF_TP_ADD_TC(tp, acl_events_refused);
 	ATF_TP_ADD_TC(tp, acl_flags_need_acl_events);
 	ATF_TP_ADD_TC(tp, acl_get_served);
 	ATF_TP_ADD_TC(tp, tree_xattr_oracle);

@@ -134,6 +134,17 @@ SYSCTL_UINT(_debug_dq, OID_AUTO, refuse_swap_reply, CTLFLAG_RW,
     "with EFTYPE before the take");
 
 /*
+ * C20 re-check 1 R1-1: DQ_EVENTS_ACL is refused by policy validation
+ * (DQ_REASON_ACLEVENTS) until presented ACLs exist, since no served check
+ * would enforce an ACL a controller showed.  The pins of the ACL event
+ * machinery (dq_xattr_test) admit the bit with this knob.
+ */
+static int dq_faultinj_acl_events;
+SYSCTL_INT(_debug_dq, OID_AUTO, admit_acl_events, CTLFLAG_RW,
+    &dq_faultinj_acl_events, 0,
+    "Test kernel only: policy validation admits DQ_EVENTS_ACL");
+
+/*
  * Wakeups a test drops to prove that its waiter has no other way out
  * (DQ_WAKE_* of dq_var.h, a mask): with the bit set, that wakeup is not
  * issued.  The dq waits are event-driven (no polling), so a dropped
@@ -408,6 +419,13 @@ dq_faultinj_swap_refuse(void)
 {
 
 	return (dq_faultinj_take(&dq_faultinj_swap_refusals));
+}
+
+bool
+dq_faultinj_admit_acl_events(void)
+{
+
+	return (atomic_load_int(&dq_faultinj_acl_events) != 0);
 }
 
 /*
