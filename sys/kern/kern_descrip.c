@@ -4133,10 +4133,17 @@ fget_cap(struct thread *td, int fd, const cap_rights_t *needrightsp,
 	return (0);
 
 get_locked:
+	/*
+	 * The entry may have changed since the lockless read: the file, its
+	 * capabilities and its flags (UF_RESOLVE_BENEATH, UF_LOOKUP_CAPMODE)
+	 * all come from this one locked read.
+	 */
 	FILEDESC_SLOCK(fdp);
 	error = fget_cap_noref(fdp, fd, needrightsp, fpp, havecapsp);
 	if (error == 0 && !fhold(*fpp))
 		error = EBADF;
+	if (error == 0 && flagsp != NULL)
+		*flagsp = fdeget_noref(fdp, fd)->fde_flags;
 	FILEDESC_SUNLOCK(fdp);
 	return (error);
 }
