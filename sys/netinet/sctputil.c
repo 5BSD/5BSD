@@ -6859,6 +6859,11 @@ sctp_bindx_add_address(struct socket *so, struct sctp_inpcb *inp,
 			return;
 		}
 #ifdef MAC
+		/*
+		 * sctp_ctloutput() is in the network epoch here, unlike
+		 * bind(2), so this hook must not sleep.  The same holds for the
+		 * check below.
+		 */
 		*error = mac_socket_check_bind(((struct thread *)p)->td_ucred,
 		    so, sa);
 		if (*error != 0) {

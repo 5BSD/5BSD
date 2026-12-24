@@ -229,6 +229,9 @@ and
 control messages of a send that can start an association.
 SCTP uses one port for all the addresses of an endpoint or association, and
 each address is matched with that port.
+See
+.Sx BUGS
+for IPv4 addresses given in their v4-mapped form.
 .Pp
 An
 .Dv AF_INET
@@ -596,3 +599,25 @@ struct fi_vsock_request {
 The
 .Nm
 service first appeared in 5BSD.
+.Sh BUGS
+An address is matched by the address family that the caller gave.
+An
+.Dv AF_INET6
+socket without
+.Dv IPV6_V6ONLY
+accepts a v4-mapped address such as
+.Li ::ffff:10.0.0.1
+and then uses the IPv4 address, but a claim whose domain is
+.Dv AF_INET
+does not match it.
+This applies to
+.Xr bind 2 ,
+.Xr connect 2 ,
+.Xr sendto 2 ,
+.Xr sctp_bindx 3
+and the
+.Dv SCTP_DSTADDRV6
+control message.
+A claim for any domain
+.Pq a domain of 0
+covers both forms.

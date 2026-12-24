@@ -1343,6 +1343,9 @@ sctp_max_size_addresses(struct sctp_inpcb *inp)
  * with each address, whatever port the caller gave there.  The check stops at
  * an address that is not well formed: sctp_connectx_helper_find() refuses the
  * list for it and none of its addresses are used.
+ *
+ * sctp_ctloutput() calls this in the network epoch, unlike connect(2), so the
+ * hook must not sleep here.
  */
 static int
 sctp_connectx_check_mac(struct socket *so, struct sockaddr *sa,
