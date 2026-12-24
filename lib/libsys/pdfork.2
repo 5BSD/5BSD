@@ -101,8 +101,11 @@ can accept the
 .Fa pdflags:
 .Bl -tag -width PD_PTRACE_CAP
 .It Dv PD_DAEMON
-Instead of the default terminate-on-close behaviour, allow the process to
-live until it is explicitly killed with
+The release of this descriptor's file does not terminate the process
+(see
+.Xr close 2
+below); without other non-daemon descriptors for it, the process lives
+until it is explicitly killed with
 .Xr kill 2 .
 .Pp
 This option is not permitted in
