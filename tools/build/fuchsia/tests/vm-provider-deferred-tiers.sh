@@ -33,6 +33,7 @@ usr.sbin/c:sixteen  ->  skipped: DEFERRED_GUEST_SETUP: requires the explicit dis
 sys/dq/d:seventeen  ->  skipped: DEFERRED_PLANEON_TIER: needs Capsule as PID 1; this boot has capability_plane=NO (PID 1 is init)  [0.1s]
 lib/libmapstate/m:eighteen  ->  skipped: DEFERRED_ZFS_ROOT_TIER: the working directory is not on ZFS  [0.1s]
 lib/libmapstate/s:nineteen  ->  skipped: DEFERRED_SOAK_TIER: a soak runs with soak=yes  [0.1s]
+usr.sbin/BSDConfine/confine_test:review_open_stale  ->  skipped: DEFERRED_UFS_ROOT_TIER: on ZFS the @seal snapshot cannot change  [0.1s]
 sys/kern/rdom_mem_test:m11  ->  skipped: DEFERRED_PRODUCTION_KERNEL_TIER: a test kernel  [0.1s]
 sys/kern/rdom_mem_test:m12  ->  skipped: DEFERRED_PANIC_RUN: ends the guest  [0.1s]
 sys/kern/channel_inject_test:pid1_system_route  ->  skipped: DEFERRED_CHAN_PID1_BOOT: run with PLANE_OFF=1 INIT_PATH=/usr/tests/sys/kern/channel_inject_init  [0.1s]
@@ -40,7 +41,7 @@ usr.sbin/switchboard/service_reachability_test:prebind_lookup_answered  ->  skip
 KYUA_SKIPPED_LIST_END
 EOS
 out=$(log=$log sh -c "verdict=VM_CLEAN; . '$work/summary.sh'; echo verdict=\$verdict")
-echo "$out" | grep -q '^skipped=24 '
+echo "$out" | grep -q '^skipped=25 '
 echo "$out" | grep -q '^DEFERRED_TO_ENFORCED_TIER=2 '
 echo "$out" | grep -q '^DEFERRED_TO_DEVICE_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_PLANEOFF_TIER=1 '
@@ -53,6 +54,7 @@ echo "$out" | grep -q '^DEFERRED_TO_SCREMOTE_RUN=1 '
 echo "$out" | grep -q '^DEFERRED_TO_TEST_KERNEL_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_RACCT_ZERO_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_ZFS_ROOT_TIER=1 '
+echo "$out" | grep -q '^DEFERRED_TO_UFS_ROOT_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_SOAK_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_PRODUCTION_KERNEL_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_PANIC_RUN=1 '

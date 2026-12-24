@@ -2363,6 +2363,8 @@ seal_waits_for_copy_jobs_body()
 	    < in.1 2> err.1; echo $? > st.1 ) &
 	exec 7> in.1
 	read what pid < $PAUSE/copyjob.at
+	# Disarmed: a second copy job passes instead of hanging (RC2).
+	rm -f $PAUSE/copyjob.at
 	echo end >&7
 	exec 7>&-
 	read what pid < $PAUSE/teardown.at
@@ -2431,7 +2433,7 @@ review_open_stale_body()
 	need_plane
 	staging_up
 	[ "$(df -T $STAGING | awk 'NR == 2 { print $2 }')" = zfs ] &&
-	    atf_skip "DEFERRED_UFS_STAGING_TIER: on ZFS the @seal snapshot cannot change"
+	    atf_skip "DEFERRED_UFS_ROOT_TIER: on ZFS staging the @seal snapshot cannot change"
 	review_session 1 "" sh -c 'echo s > /root/cf2c_st'
 	echo changed >> $STAGING/$SID/upper/root/cf2c_st
 	atf_check -o match:"staged file: Stale NFS file handle" \
