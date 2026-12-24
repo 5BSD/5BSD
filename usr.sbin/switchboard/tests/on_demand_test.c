@@ -371,8 +371,20 @@ ATF_TC_BODY(provider_incarnation, tc)
 	ATF_CHECK(!pending_provider_matches(&pending, &replacement));
 	replacement.launch_id = original.launch_id;
 	ATF_CHECK(pending_provider_matches(&pending, &replacement));
+	/*
+	 * Once the provider has a pid, its launch id alone names it: launch
+	 * ids are unique across all units (svc_launch_sequence), so a helper
+	 * re-keyed after its launch, or any other change of label, owner or
+	 * key, keeps the waiters that launch caused (FSB review 1 L4).
+	 */
 	strlcpy(replacement.manifest.label, "org.test.other",
 	    sizeof(replacement.manifest.label));
+	replacement.owner_uid = 1001;
+	replacement.dq_gid = 42;
+	ATF_CHECK(pending_provider_matches(&pending, &replacement));
+	/* A launch id of 0 is never a match for a launched provider. */
+	pending.provider_launch_id = 0;
+	replacement.launch_id = 0;
 	ATF_CHECK(!pending_provider_matches(&pending, &replacement));
 }
 
