@@ -445,6 +445,8 @@ static const char *const pause_points[] = {
 	"reap_before_release", NULL
 };
 
+static void x17_restore(void);
+
 static void
 cleanup_common(void)
 {
@@ -474,6 +476,8 @@ cleanup_common(void)
 	(void)set_uint("debug.rdom.fail_attach_hits", 0);
 	(void)set_uint("debug.rdom.commit_mismatch_hits", 0);
 	(void)set_uint("debug.rdom.member_mutate", 0);
+	/* the audit configuration x17 changed, if a case left it */
+	x17_restore();
 	/* the mac_test_hooks toggles, when that policy is loaded */
 	(void)set_uint("security.mac.test_hooks.deny.rdom_check_join", 0);
 	(void)set_uint("security.mac.test_hooks.deny.vnode_check_chroot", 0);
@@ -3367,8 +3371,13 @@ struct x17rec {
 	char	text[64];
 };
 
-/* Parse the 43992 records of buf into r[]; stop at the sentinel's. */
-static void
+/*
+ * Parse the whole 43992 records of buf[0..n) into r[]; stop at the
+ * sentinel's.  A record cut by the end of the buffer (the audit pipe returns
+ * partial records when the reader's buffer fills) is left for the next read:
+ * the bytes consumed are returned.
+ */
+static size_t
 x17_parse(u_char *buf, size_t n, struct x17rec *r, int *nr, pid_t sentinel,
     bool *done)
 {
@@ -3379,8 +3388,16 @@ x17_parse(u_char *buf, size_t n, struct x17rec *r, int *nr, pid_t sentinel,
 	bool ours;
 
 	for (off = 0; off < n && !*done;) {
+		/* the header's first five bytes hold the record's size */
+		if (n - off < 5)
+			return (off);
+		end = off + (((size_t)buf[off + 1] << 24) |
+		    ((size_t)buf[off + 2] << 16) | ((size_t)buf[off + 3] << 8) |
+		    buf[off + 4]);
+		if (end > n)
+			return (off);
 		if (au_fetch_tok(&tok, buf + off, n - off) != 0)
-			return;
+			return (n);	/* not a record: give up the bytes */
 		switch (tok.id) {
 		case AUT_HEADER32:
 			ev = tok.tt.hdr32.e_type;
@@ -3399,10 +3416,10 @@ x17_parse(u_char *buf, size_t n, struct x17rec *r, int *nr, pid_t sentinel,
 			end = off + tok.tt.hdr64_ex.size;
 			break;
 		default:
-			return;		/* not at a record boundary */
+			return (n);	/* not at a record boundary */
 		}
 		if (end > n || end <= off)
-			return;
+			return (n);
 		ours = ev == AUE_RDOM_JOIN;
 		memset(&cur, 0, sizeof(cur));
 		cur.err = -1;
@@ -3446,11 +3463,44 @@ x17_parse(u_char *buf, size_t n, struct x17rec *r, int *nr, pid_t sentinel,
 			continue;
 		if (cur.pid == sentinel) {
 			*done = true;
-			return;
+			return (off);
 		}
 		if (*nr < X17_MAX)
 			r[(*nr)++] = cur;
 	}
+	return (off);
+}
+
+/*
+ * What x17_collect changes in the audit configuration is saved in the work
+ * directory first, and put back at its end and by every case's cleanup, so a
+ * case that fails half way leaves neither auditing on nor the class mapping.
+ */
+#define	X17_SAVED	"x17.saved"
+
+struct x17saved {
+	int		cond;
+	au_class_t	class;
+};
+
+static void
+x17_restore(void)
+{
+	struct au_evclass_map ec;
+	struct x17saved sv;
+	int fd;
+
+	fd = open(X17_SAVED, O_RDONLY);
+	if (fd < 0)
+		return;
+	if (read(fd, &sv, sizeof(sv)) == (ssize_t)sizeof(sv)) {
+		ec.ec_number = AUE_RDOM_JOIN;
+		ec.ec_class = sv.class;
+		(void)auditon(A_SETCLASS, &ec, sizeof(ec));
+		(void)auditon(A_SETCOND, &sv.cond, sizeof(sv.cond));
+	}
+	(void)close(fd);
+	(void)unlink(X17_SAVED);
 }
 
 /*
@@ -3464,9 +3514,11 @@ x17_collect(struct dom *d, struct x17rec *r, int *nr, pid_t *direct,
 {
 	struct au_mask am = { 0x40000000, 0x40000000 };
 	struct au_evclass_map ec;
+	struct x17saved sv;
 	static u_char buf[65536];
 	u_int mode = AUDITPIPE_PRESELECT_MODE_LOCAL;
-	int ap, cond, oldcond, err, rc;
+	int ap, cond, err, rc, sfd;
+	size_t fill, used;
 	ssize_t n;
 	bool ok, done;
 
@@ -3474,9 +3526,18 @@ x17_collect(struct dom *d, struct x17rec *r, int *nr, pid_t *direct,
 	if (ap < 0)
 		atf_tc_skip("DEFERRED_GUEST_SETUP: /dev/auditpipe is absent");
 	/* no auditd in the guest: auditing is off until the trail is on, and
-	 * the event has no class until one is set (restored at the end) */
-	ATF_REQUIRE_MSG(auditon(A_GETCOND, &oldcond, sizeof(oldcond)) == 0,
+	 * the event has no class until one is set; both are saved first and
+	 * restored at the end and by the cleanup (x17_restore) */
+	ATF_REQUIRE_MSG(auditon(A_GETCOND, &sv.cond, sizeof(sv.cond)) == 0,
 	    "A_GETCOND: %s", strerror(errno));
+	ec.ec_number = AUE_RDOM_JOIN;
+	ATF_REQUIRE_MSG(auditon(A_GETCLASS, &ec, sizeof(ec)) == 0,
+	    "A_GETCLASS: %s", strerror(errno));
+	sv.class = ec.ec_class;
+	sfd = open(X17_SAVED, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	ATF_REQUIRE(sfd >= 0);
+	ATF_REQUIRE_EQ((ssize_t)sizeof(sv), write(sfd, &sv, sizeof(sv)));
+	ATF_REQUIRE_EQ(0, close(sfd));
 	cond = AUC_AUDITING;
 	ATF_REQUIRE_MSG(auditon(A_SETCOND, &cond, sizeof(cond)) == 0,
 	    "A_SETCOND: %s", strerror(errno));
@@ -3513,14 +3574,20 @@ x17_collect(struct dom *d, struct x17rec *r, int *nr, pid_t *direct,
 	ATF_REQUIRE(rdom_join(-1) == -1 && errno == EBADF);
 	*nr = 0;
 	done = false;
+	fill = 0;
 	while (!done) {
+		ATF_REQUIRE_MSG(fill < sizeof(buf), "an audit record larger "
+		    "than %zu bytes", sizeof(buf));
 		/* a blocking read: the case's timeout is the only bound */
-		n = read(ap, buf, sizeof(buf));
+		n = read(ap, buf + fill, sizeof(buf) - fill);
 		ATF_REQUIRE_MSG(n > 0, "audit pipe read: %s",
 		    n < 0 ? strerror(errno) : "eof");
-		x17_parse(buf, (size_t)n, r, nr, getpid(), &done);
+		fill += (size_t)n;
+		used = x17_parse(buf, fill, r, nr, getpid(), &done);
+		memmove(buf, buf + used, fill - used);
+		fill -= used;
 	}
-	(void)auditon(A_SETCOND, &oldcond, sizeof(oldcond));
+	x17_restore();
 	(void)close(ap);
 }
 
