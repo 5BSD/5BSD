@@ -19,6 +19,7 @@
 #include <sys/procdesc.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/un.h>
 #include <sys/user.h>
 #include <sys/wait.h>
@@ -818,13 +819,14 @@ sw_open(struct sw_res *r, int i, int dirfd, const char *name, int flags,
 }
 
 /*
- * tree_swap_regular: a read open and an append open of existing files,
- * an O_TRUNC open (the kernel truncates the real file after the
- * requester's own write check), all substituted; F_KINFO shows the path
- * inside the root (Q1 = (b)).
+ * tree_swap_root: a root controller and a root requester.  Read-class
+ * opens are substituted: O_RDONLY (the backing inode, its data, "/a" in
+ * F_KINFO, Q1 = (b)) and O_PATH.  Write-class and creating opens stay
+ * served (review 1 M1): equal euid 0 is not equal privilege, and a
+ * substituted file would write and create with the controller's.
  */
 static void
-sw_regular_fn(void *arg __unused, void *out)
+sw_root_fn(void *arg __unused, void *out)
 {
 	struct sw_res *r = out;
 	ssize_t n;
@@ -836,19 +838,22 @@ sw_regular_fn(void *arg __unused, void *out)
 		r->data[n > 0 ? n : 0] = '\0';
 		close(fd);
 	}
-	fd = sw_open(r, 1, AT_FDCWD, "/d/f", O_WRONLY | O_APPEND, 0);
+	fd = sw_open(r, 1, AT_FDCWD, "/a", O_PATH, 0);
+	if (fd >= 0)
+		close(fd);
+	fd = sw_open(r, 2, AT_FDCWD, "/d/f", O_WRONLY | O_APPEND, 0);
 	if (fd >= 0) {
 		if (write(fd, "x", 1) != 1)
-			r->err[1] = errno;
+			r->err[2] = errno;
 		close(fd);
 	}
-	fd = sw_open(r, 2, AT_FDCWD, "/t", O_WRONLY | O_TRUNC, 0);
+	fd = sw_open(r, 3, AT_FDCWD, "/new", O_CREAT | O_EXCL | O_RDWR, 0644);
 	if (fd >= 0)
 		close(fd);
 }
 
-DQT_TREE_TC(tree_swap_regular);
-ATF_TC_BODY(tree_swap_regular, tc)
+DQT_TREE_TC(tree_swap_root);
+ATF_TC_BODY(tree_swap_root, tc)
 {
 	struct dqt_tree s;
 	struct sw_res *r;
@@ -857,12 +862,11 @@ ATF_TC_BODY(tree_swap_regular, tc)
 	int fd;
 
 	dqt_tree_make("t");
-	dqt_tree_file("t", "t", "to be truncated\n");
 	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_WRITE |
 	    DQ_TREE_F_SWAP);
 	r = calloc(1, sizeof(*r));
 	ATF_REQUIRE(r != NULL);
-	dqt_require_exit0(dqt_tree_child(&s, s.sroot, s.sroot, sw_regular_fn,
+	dqt_require_exit0(dqt_tree_child(&s, s.sroot, s.sroot, sw_root_fn,
 	    NULL, r, sizeof(*r)), "child");
 	snprintf(p, sizeof(p), "%s/a", s.backing);
 	ATF_REQUIRE(stat(p, &st) == 0);
@@ -872,11 +876,12 @@ ATF_TC_BODY(tree_swap_regular, tc)
 	ATF_CHECK_EQ(st.st_ino, r->ino[0]);
 	ATF_CHECK_STREQ("tree\n", r->data);
 	ATF_CHECK_STREQ("/a", r->path[0]);
-	DQT_CHECK_ERRNO(0, r->err[1], "open /d/f O_APPEND, write");
-	ATF_CHECK_EQ_MSG(CAP_XFER_UNLIMITED, r->xfer[1], "/d/f not "
+	DQT_CHECK_ERRNO(0, r->err[1], "open /a O_PATH");
+	ATF_CHECK_EQ_MSG(CAP_XFER_UNLIMITED, r->xfer[1], "O_PATH /a not "
 	    "substituted (transfer state %d)", r->xfer[1]);
-	ATF_CHECK((r->flags[1] & O_APPEND) != 0);
-	ATF_CHECK_STREQ("/d/f", r->path[1]);
+	DQT_CHECK_ERRNO(0, r->err[2], "open /d/f O_APPEND as root, write");
+	ATF_CHECK_EQ_MSG(CAP_XFER_NONE, r->xfer[2], "a root write open was "
+	    "substituted (transfer state %d)", r->xfer[2]);
 	snprintf(p, sizeof(p), "%s/d/f", s.backing);
 	fd = open(p, O_RDONLY);
 	ATF_REQUIRE(fd >= 0);
@@ -884,66 +889,267 @@ ATF_TC_BODY(tree_swap_regular, tc)
 	ATF_CHECK_EQ(3, read(fd, p, sizeof(p)));
 	ATF_CHECK_STREQ("f\nx", p);
 	close(fd);
-	DQT_CHECK_ERRNO(0, r->err[2], "open /t O_TRUNC");
-	ATF_CHECK_EQ_MSG(CAP_XFER_UNLIMITED, r->xfer[2], "/t not substituted "
-	    "(transfer state %d)", r->xfer[2]);
-	ATF_CHECK_EQ(0, r->size[2]);
-	snprintf(p, sizeof(p), "%s/t", s.backing);
-	ATF_REQUIRE(stat(p, &st) == 0);
-	ATF_CHECK_EQ(0, st.st_size);
+	DQT_CHECK_ERRNO(0, r->err[3], "open /new O_CREAT|O_EXCL as root");
+	ATF_CHECK_EQ_MSG(CAP_XFER_NONE, r->xfer[3], "a root creating open was "
+	    "substituted (transfer state %d)", r->xfer[3]);
 	free(r);
 	dqt_tree_stop(&s);
 }
 
 /*
- * tree_swap_create_excl_lock: O_CREAT | O_EXCL | O_EXLOCK creates the
- * file and hands over the creating open, which holds the flock (base's
- * F_FIRSTOPEN), so the program's lock never waits and a second
- * O_SHLOCK | O_NONBLOCK open of the file finds it held (EWOULDBLOCK).
- * The created file has the requested mode.
+ * tree_swap_equal_uid: a controller and a requester that share a non-zero
+ * effective uid (the test process lowers its euid for its controller
+ * thread after the attach; the child sets its uid before it).  Write-class
+ * and creating opens are substituted: an append and an O_TRUNC open
+ * (the kernel truncates the real file after the requester's own check);
+ * O_CREAT | O_EXCL | O_EXLOCK hands over the creating open, which holds
+ * the flock (base's F_FIRSTOPEN), so a second O_SHLOCK | O_NONBLOCK open
+ * finds it held, and the file has the requested mode.  The mixed state
+ * (review 1 M2): a write open of "/d/m" is substituted while no served
+ * object of it is live; with a served one live (an O_RESOLVE_BENEATH open
+ * from the served "/d", which the kernel offers no SWAP), the next write
+ * open of it is served too.
  */
+#define	SW_NOBODY	65534
+
 static void
-sw_create_fn(void *arg __unused, void *out)
+sw_equal_fn(void *arg __unused, void *out)
 {
 	struct sw_res *r = out;
-	int fd, fd2;
+	int d, fd, fd2, fs;
 
-	fd = sw_open(r, 0, AT_FDCWD, "/new", O_CREAT | O_EXCL | O_RDWR |
+	fd = sw_open(r, 0, AT_FDCWD, "/d/f", O_WRONLY | O_APPEND, 0);
+	if (fd >= 0) {
+		if (write(fd, "x", 1) != 1)
+			r->err[0] = errno;
+		close(fd);
+	}
+	fd = sw_open(r, 1, AT_FDCWD, "/t", O_WRONLY | O_TRUNC, 0);
+	if (fd >= 0)
+		close(fd);
+	fd = sw_open(r, 2, AT_FDCWD, "/new", O_CREAT | O_EXCL | O_RDWR |
 	    O_EXLOCK, 0640);
-	fd2 = sw_open(r, 1, AT_FDCWD, "/new", O_RDONLY | O_SHLOCK |
+	fd2 = sw_open(r, 3, AT_FDCWD, "/new", O_RDONLY | O_SHLOCK |
 	    O_NONBLOCK, 0);
 	if (fd2 >= 0)
 		close(fd2);
 	if (fd >= 0)
 		close(fd);
+	/* M2: substituted while nothing of /d/m is served ... */
+	fd = sw_open(r, 4, AT_FDCWD, "/d/m", O_RDWR, 0);
+	d = sw_open(r, 5, AT_FDCWD, "/d", O_RDONLY | O_DIRECTORY, 0);
+	if (d < 0)
+		return;
+	/* ... a served object of it ... */
+	fs = sw_open(r, 6, d, "m", O_RDWR | O_RESOLVE_BENEATH, 0);
+	/* ... and the next write open is served too. */
+	fd2 = sw_open(r, 7, AT_FDCWD, "/d/m", O_RDWR, 0);
+	if (fd2 >= 0)
+		close(fd2);
+	if (fs >= 0)
+		close(fs);
+	if (fd >= 0)
+		close(fd);
+	close(d);
 }
 
-DQT_TREE_TC(tree_swap_create_excl_lock);
-ATF_TC_BODY(tree_swap_create_excl_lock, tc)
+/*
+ * Run fn in a pdfork child attached to s with uid SW_NOBODY, while this
+ * process (and so the tree's controller thread) has euid SW_NOBODY.  No
+ * ATF macro runs while the euid is lowered (the results file is root's):
+ * failures are counted and checked after seteuid(0).
+ */
+static int
+sw_pair_child(struct dqt_tree *s, dqt_tree_child_fn fn, struct sw_res *out,
+    int *seterrp)
+{
+	gid_t gid;
+	int ready[2], go[2], back[2], pd, status;
+	size_t got;
+	pid_t pid;
+	char c;
+
+	ATF_REQUIRE(pipe(ready) == 0 && pipe(go) == 0 && pipe(back) == 0);
+	pid = pdfork(&pd, 0);
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(s->q);
+		close(s->sroot);
+		close(s->bfd);
+		close(ready[0]);
+		close(go[1]);
+		close(back[0]);
+		gid = SW_NOBODY;
+		if (setgroups(1, &gid) != 0 || setgid(gid) != 0 ||
+		    setuid(SW_NOBODY) != 0)
+			_exit(1);
+		(void)umask(0);
+		(void)write(ready[1], "r", 1);
+		if (read(go[0], &c, 1) != 1)
+			_exit(1);
+		fn(NULL, out);
+		_exit(write(back[1], out, sizeof(*out)) ==
+		    (ssize_t)sizeof(*out) ? 0 : 3);
+	}
+	close(ready[1]);
+	close(go[0]);
+	close(back[1]);
+	ATF_REQUIRE_MSG(read(ready[0], &c, 1) == 1, "the child died before "
+	    "attaching");
+	ATF_REQUIRE_MSG(dq_attach_starts(s->q, pd, s->sroot, s->sroot) == 0,
+	    "attach: %s", strerror(errno));
+	*seterrp = seteuid(SW_NOBODY) == 0 ? 0 : errno;
+	if (*seterrp == 0)
+		(void)write(go[1], "g", 1);
+	close(go[1]);
+	got = dqt_read_full(back[0], out, sizeof(*out));
+	(void)waitpid(pid, &status, 0);
+	if (*seterrp == 0 && seteuid(0) != 0)
+		abort();	/* the test cannot report as anyone else */
+	if (got != sizeof(*out))
+		memset(out, 0, sizeof(*out));
+	close(ready[0]);
+	close(back[0]);
+	close(pd);
+	return (status);
+}
+
+/* A file under dir owned by SW_NOBODY. */
+static void
+sw_nobody_file(const char *dir, const char *name, const char *data)
+{
+	char p[PATH_MAX];
+
+	dqt_tree_file(dir, name, data);
+	snprintf(p, sizeof(p), "%s/%s", dir, name);
+	ATF_REQUIRE(chown(p, SW_NOBODY, SW_NOBODY) == 0);
+}
+
+DQT_TREE_TC(tree_swap_equal_uid);
+ATF_TC_BODY(tree_swap_equal_uid, tc)
 {
 	struct dqt_tree s;
 	struct sw_res *r;
 	struct stat st;
 	char p[PATH_MAX];
+	int fd, seterr, status;
 
-	dqt_tree_make("t");
+	ATF_REQUIRE(mkdir("t", 0755) == 0);
+	ATF_REQUIRE(chown("t", SW_NOBODY, SW_NOBODY) == 0);
+	dqt_tree_mkdir("t", "d");
+	ATF_REQUIRE(chown("t/d", SW_NOBODY, SW_NOBODY) == 0);
+	sw_nobody_file("t", "a", "tree\n");
+	sw_nobody_file("t", "d/f", "f\n");
+	sw_nobody_file("t", "d/m", "m\n");
+	sw_nobody_file("t", "t", "to be truncated\n");
+	/* The controller's creations take the requester's mode alone. */
+	(void)umask(0);
 	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_WRITE |
 	    DQ_TREE_F_SWAP);
 	r = calloc(1, sizeof(*r));
 	ATF_REQUIRE(r != NULL);
-	(void)umask(022);
-	dqt_require_exit0(dqt_tree_child(&s, s.sroot, s.sroot, sw_create_fn,
-	    NULL, r, sizeof(*r)), "child");
-	DQT_CHECK_ERRNO(0, r->err[0], "open /new O_CREAT|O_EXCL|O_EXLOCK");
-	ATF_CHECK_EQ_MSG(CAP_XFER_UNLIMITED, r->xfer[0], "/new not "
+	status = sw_pair_child(&s, sw_equal_fn, r, &seterr);
+	DQT_CHECK_ERRNO(0, seterr, "seteuid for the controller");
+	dqt_require_exit0(status, "child");
+	DQT_CHECK_ERRNO(0, r->err[0], "open /d/f O_APPEND, write");
+	ATF_CHECK_EQ_MSG(CAP_XFER_UNLIMITED, r->xfer[0], "/d/f not "
 	    "substituted (transfer state %d)", r->xfer[0]);
-	DQT_CHECK_ERRNO(EWOULDBLOCK, r->err[1], "second open, O_SHLOCK");
+	ATF_CHECK((r->flags[0] & O_APPEND) != 0);
+	ATF_CHECK_STREQ("/d/f", r->path[0]);
+	snprintf(p, sizeof(p), "%s/d/f", s.backing);
+	fd = open(p, O_RDONLY);
+	ATF_REQUIRE(fd >= 0);
+	memset(p, 0, sizeof(p));
+	ATF_CHECK_EQ(3, read(fd, p, sizeof(p)));
+	ATF_CHECK_STREQ("f\nx", p);
+	close(fd);
+	DQT_CHECK_ERRNO(0, r->err[1], "open /t O_TRUNC");
+	ATF_CHECK_EQ_MSG(CAP_XFER_UNLIMITED, r->xfer[1], "/t not substituted "
+	    "(transfer state %d)", r->xfer[1]);
+	ATF_CHECK_EQ(0, r->size[1]);
+	snprintf(p, sizeof(p), "%s/t", s.backing);
+	ATF_REQUIRE(stat(p, &st) == 0);
+	ATF_CHECK_EQ(0, st.st_size);
+	DQT_CHECK_ERRNO(0, r->err[2], "open /new O_CREAT|O_EXCL|O_EXLOCK");
+	ATF_CHECK_EQ_MSG(CAP_XFER_UNLIMITED, r->xfer[2], "/new not "
+	    "substituted (transfer state %d)", r->xfer[2]);
+	DQT_CHECK_ERRNO(EWOULDBLOCK, r->err[3], "second open, O_SHLOCK");
 	snprintf(p, sizeof(p), "%s/new", s.backing);
 	ATF_REQUIRE(stat(p, &st) == 0);
-	ATF_CHECK_EQ(0640, st.st_mode & ALLPERMS);
 	ATF_CHECK(S_ISREG(st.st_mode));
+	ATF_CHECK_EQ(0640, st.st_mode & ALLPERMS);
+	ATF_CHECK_EQ(SW_NOBODY, st.st_uid);
+	DQT_CHECK_ERRNO(0, r->err[4], "open /d/m O_RDWR, nothing served");
+	ATF_CHECK_EQ_MSG(CAP_XFER_UNLIMITED, r->xfer[4], "/d/m not "
+	    "substituted (transfer state %d)", r->xfer[4]);
+	DQT_CHECK_ERRNO(0, r->err[6], "openat d, m, O_RESOLVE_BENEATH");
+	ATF_CHECK_EQ(CAP_XFER_NONE, r->xfer[6]);
+	DQT_CHECK_ERRNO(0, r->err[7], "open /d/m O_RDWR, a served one live");
+	ATF_CHECK_EQ_MSG(CAP_XFER_NONE, r->xfer[7], "a write open beside a "
+	    "live served object was substituted (transfer state %d)",
+	    r->xfer[7]);
 	free(r);
 	dqt_tree_stop(&s);
+}
+
+/*
+ * tree_swap_refused_falls_back (T-knob): the kernel refuses the SWAP
+ * answer (debug.dq.refuse_swap_reply, EFTYPE before the take, the event
+ * left in flight); the tree closes its descriptor and answers the open
+ * served, so the program gets the file, CAP_XFER_NONE, with its data.
+ */
+#define	SW_REFUSE	"debug.dq.refuse_swap_reply"
+
+static void
+sw_refused_fn(void *arg __unused, void *out)
+{
+	struct sw_res *r = out;
+	ssize_t n;
+	int fd;
+
+	fd = sw_open(r, 0, AT_FDCWD, "/a", O_RDONLY, 0);
+	if (fd >= 0) {
+		n = read(fd, r->data, sizeof(r->data) - 1);
+		r->data[n > 0 ? n : 0] = '\0';
+		close(fd);
+	}
+}
+
+DQT_TREE_TC_CLEANUP(tree_swap_refused_falls_back);
+ATF_TC_BODY(tree_swap_refused_falls_back, tc)
+{
+	struct dqt_tree s;
+	struct sw_res *r;
+	size_t len;
+	u_int one, left;
+
+	dqt_require_fault_knob(SW_REFUSE);
+	dqt_tree_make("t");
+	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_SWAP);
+	r = calloc(1, sizeof(*r));
+	ATF_REQUIRE(r != NULL);
+	one = 1;
+	ATF_REQUIRE(sysctlbyname(SW_REFUSE, NULL, NULL, &one,
+	    sizeof(one)) == 0);
+	dqt_require_exit0(dqt_tree_child(&s, s.sroot, s.sroot, sw_refused_fn,
+	    NULL, r, sizeof(*r)), "child");
+	len = sizeof(left);
+	ATF_REQUIRE(sysctlbyname(SW_REFUSE, &left, &len, NULL, 0) == 0);
+	ATF_CHECK_EQ_MSG(0u, left, SW_REFUSE " was not consumed (%u left)",
+	    left);
+	DQT_CHECK_ERRNO(0, r->err[0], "open /a, SWAP refused");
+	ATF_CHECK_EQ_MSG(CAP_XFER_NONE, r->xfer[0], "not the served answer "
+	    "(transfer state %d)", r->xfer[0]);
+	ATF_CHECK_STREQ("tree\n", r->data);
+	free(r);
+	dqt_tree_stop(&s);
+}
+ATF_TC_CLEANUP(tree_swap_refused_falls_back, tc)
+{
+	u_int zero;
+
+	zero = 0;
+	(void)sysctlbyname(SW_REFUSE, NULL, NULL, &zero, sizeof(zero));
 }
 
 /*
@@ -954,7 +1160,6 @@ ATF_TC_BODY(tree_swap_create_excl_lock, tc)
  * make is its own EACCES (the kernel's open_swap_check, not the
  * controller's open).
  */
-#define	SW_NOBODY	65534
 
 static void
 sw_uid_fn(void *arg __unused, void *out)
@@ -1074,8 +1279,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, file_notes_unlink_rename_link);
 	ATF_TP_ADD_TC(tp, deep_path_controller_push);
 	ATF_TP_ADD_TC(tp, sibling_utimes_by_path);
-	ATF_TP_ADD_TC(tp, tree_swap_regular);
-	ATF_TP_ADD_TC(tp, tree_swap_create_excl_lock);
+	ATF_TP_ADD_TC(tp, tree_swap_root);
+	ATF_TP_ADD_TC(tp, tree_swap_equal_uid);
+	ATF_TP_ADD_TC(tp, tree_swap_refused_falls_back);
 	ATF_TP_ADD_TC(tp, tree_swap_requester_uid);
 	ATF_TP_ADD_TC(tp, tree_swap_keeps_served);
 	return (atf_no_error());

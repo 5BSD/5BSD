@@ -768,10 +768,13 @@ struct dq_tree;
  * program then works on the real file.  Directories, symbolic links and
  * every other answer stay as above, and so does an open the event offers
  * no SWAP (a restricted lookup from a served start), an O_DIRECTORY or
- * trailing-slash open, and a write-class or creating open by a requester
- * whose effective uid is not the controller's (the substituted file keeps
- * the controller's credential).  Without it every open is served: the
- * fully served mode, the oracle.
+ * trailing-slash open, a write-class or creating open by a requester
+ * whose effective uid is not the controller's or is 0 (the substituted
+ * file keeps the controller's credential), and a write-class open of a
+ * file with a live served object in the tree (coherence).  The creating
+ * open applies the controller's umask too: set umask(0) first.
+ * Without the flag every open is served: the fully served mode, the
+ * oracle.
  */
 #define	DQ_TREE_F_SWAP		0x00000020
 struct dq_tree *dq_tree_create(int q, int rootfd, const char *prefix,

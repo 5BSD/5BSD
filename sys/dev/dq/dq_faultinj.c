@@ -7,10 +7,11 @@
  *
  * Each knob acts the next N times its point is reached: most widen one
  * window a test must hit, by sleeping one second at a point where no lock
- * is held; refuse_postop_reply refuses a reply instead, and
- * debug.dqres.fail_fhold fails one process's next inheritance of its
- * served starts.  Everything the option adds is in this file, built only
- * with the option (sys/conf/files); the call sites are under the option.
+ * is held; refuse_postop_reply and refuse_swap_reply refuse a reply
+ * instead, and debug.dqres.fail_fhold fails one process's next inheritance
+ * of its served starts.  Everything the option adds is in this file, built
+ * only with the option (sys/conf/files); the call sites are under the
+ * option.
  *
  * A kernel built with the option is a test kernel and must never be
  * published.  release/scripts/check-test-kernel.sh refuses any kernel or
@@ -120,6 +121,17 @@ SYSCTL_UINT(_debug_dq, OID_AUTO, refuse_postop_reply, CTLFLAG_RW,
     &dq_faultinj_postop_refusals, 0,
     "Test kernel only: the next N replies that carry a post-operation "
     "block are refused with EINVAL");
+
+/*
+ * A SWAP answer the kernel refuses before the take (EFTYPE, the event left
+ * in flight, the supervisor's descriptor still its own), so a test can see
+ * a substituting controller fall back to its served answer (C6).
+ */
+static u_int dq_faultinj_swap_refusals;
+SYSCTL_UINT(_debug_dq, OID_AUTO, refuse_swap_reply, CTLFLAG_RW,
+    &dq_faultinj_swap_refusals, 0,
+    "Test kernel only: the next N SWAP answers to an open are refused "
+    "with EFTYPE before the take");
 
 /*
  * Wakeups a test drops to prove that its waiter has no other way out
@@ -389,6 +401,13 @@ dq_faultinj_postop_refuse(void)
 {
 
 	return (dq_faultinj_take(&dq_faultinj_postop_refusals));
+}
+
+bool
+dq_faultinj_swap_refuse(void)
+{
+
+	return (dq_faultinj_take(&dq_faultinj_swap_refusals));
 }
 
 /*

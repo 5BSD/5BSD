@@ -1621,6 +1621,13 @@ dq_resolve_swap_prepare(struct dq_queue *q, uint64_t id, struct dq_data *dd,
 		error = EINVAL;
 		goto refused;
 	}
+#ifdef DQ_FAULT_INJECTION
+	/* debug.dq.refuse_swap_reply: refused before the take (C6 pin). */
+	if (dq_faultinj_swap_refuse()) {
+		error = EFTYPE;
+		goto refused;
+	}
+#endif
 	/*
 	 * The entry must stand for the program's own open (FDSWAP_PLAIN)
 	 * and moves with the take (FDSWAP_CONSUME, Q6): from here the

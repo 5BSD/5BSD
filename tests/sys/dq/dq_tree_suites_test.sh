@@ -108,7 +108,9 @@ suites_body()
 }
 
 # The "real files first" mode (C6, owner Q5): dqtree -s hands regular
-# files over by substitution.  Its expected differences are
+# files over by substitution (dqtree runs as root, so for the suites' root
+# and unprivileged requesters alike only read-class opens are
+# substituted; C6 review 1 M1).  Its expected differences are
 # dqtree.expected's without the entries marked "[served-only]", the
 # differences only a served regular file makes.
 atf_test_case suites_swap cleanup

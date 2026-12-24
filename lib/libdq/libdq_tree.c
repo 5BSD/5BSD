@@ -85,7 +85,6 @@ struct dq_tree {
 	char			 t_prefix[PATH_MAX];
 	size_t			 t_prefixlen;
 	char			 t_realroot[PATH_MAX]; /* rootfd's real path */
-	uid_t			 t_euid;	/* the controller's, at create */
 	struct dq_serve_state	*t_state;
 	struct dq_tree_obj	**t_objs;
 	size_t			 t_nobjs, t_cap;
@@ -396,24 +395,40 @@ dq_tree_reply_fd(struct dq_tree *t, uint64_t evid,
  * O_DIRECTORY, no trailing slash: open_swap_admit would refuse the file
  * EFTYPE).
  *
- * The substituted file keeps the credential of this process's open
- * (dq(4)): VOP_WRITE runs with it, so a write through a file a
- * privileged controller opened keeps the set-id bits base clears
- * (ufs_write, PRIV_VFS_RETAINSUGID), and a file it creates is its own.
- * A write-class open (FWRITE or O_TRUNC) or a creating one is therefore
- * substituted only for a requester whose effective uid is the
- * controller's; the others stay served until the tree opens as the
- * requester (C14).  A read-class open (O_RDONLY without O_TRUNC, O_PATH,
- * O_EXEC) of an existing file is substituted for anyone: nothing checks
- * a credential after the open on that file, and the kernel checks the
- * requester's own MAC and DAC permission before it installs the file
- * (open_swap_check).
+ * The baseline is the fully served mode, where every data operation is
+ * already this process's and the kernel adds the requester-side rules
+ * (D195's set-id clear, C11's RLIMIT_FSIZE).  A substituted file keeps
+ * the credential of this process's open (dq(4)), and VOP_WRITE runs with
+ * it, so a write through it decides PRIV_VFS_RETAINSUGID (ufs_write) by
+ * this process, and a file the creating open makes is this process's.
+ * So:
+ * - a read-class open (O_RDONLY without O_TRUNC, O_PATH, O_EXEC) of an
+ *   existing file is substituted for any requester: nothing decides by
+ *   credential on that file after the open, and the kernel checks the
+ *   requester's own MAC and DAC permission before it installs the file
+ *   (open_swap_check);
+ * - a write-class (FWRITE or O_TRUNC) or creating open only for a
+ *   requester whose effective uid is this process's, read at the decision
+ *   (a controller that lowers its credential after creating the tree is
+ *   compared as it now is), and not 0: equal euid 0 is not equal
+ *   privilege (a NOPRIVS, MAC-restricted or jailed root would write and
+ *   create with this process's privilege; review 1 M1).  Root requesters'
+ *   and other uids' writes stay served, where D195 applies, until the
+ *   tree opens as the requester (C14);
+ * - and a write-class open of an existing file only while no served
+ *   object of the same file (dev, ino) is live in this tree: writes that
+ *   reach the backing file past this process would leave that object's
+ *   presented size, times and pages stale (review 1 M2).  A served open
+ *   made later beside a live substituted writer still sees only what this
+ *   process restates (libdq(3)).
  */
 static bool
 dq_tree_swap_ok(const struct dq_tree *t, const struct dq_event *ev,
-    const struct dq_resolve_body *rb, int flags, bool create)
+    const struct dq_resolve_body *rb, int flags, bool create,
+    const struct stat *st)
 {
-	bool readclass;
+	size_t i;
+	uid_t euid;
 
 	if ((t->t_flags & DQ_TREE_F_SWAP) == 0 ||
 	    !dq_resolve_accepts(rb, DQ_RESOLVE_SWAP))
@@ -421,9 +436,21 @@ dq_tree_swap_ok(const struct dq_tree *t, const struct dq_event *ev,
 	if ((flags & O_DIRECTORY) != 0 ||
 	    (rb->drs_rflags & DQ_RF_TRAILINGSLASH) != 0)
 		return (false);
-	readclass = !create && ((flags & O_PATH) != 0 ||
-	    ((flags & O_ACCMODE) == O_RDONLY && (flags & O_TRUNC) == 0));
-	return (readclass || ev->de_caller.dc_euid == (uint32_t)t->t_euid);
+	if (!create && ((flags & O_PATH) != 0 ||
+	    ((flags & O_ACCMODE) == O_RDONLY && (flags & O_TRUNC) == 0)))
+		return (true);
+	euid = geteuid();
+	if (euid == 0 || ev->de_caller.dc_euid != (uint32_t)euid)
+		return (false);
+	if (!create) {
+		for (i = 0; i < t->t_nobjs; i++) {
+			if (t->t_objs[i]->to_kind == DQ_KIND_FILE &&
+			    t->t_objs[i]->to_ident.di_dev == (uint64_t)st->st_dev &&
+			    t->t_objs[i]->to_ident.di_ino == (uint64_t)st->st_ino)
+				return (false);
+		}
+	}
+	return (true);
 }
 
 /*
@@ -431,7 +458,8 @@ dq_tree_swap_ok(const struct dq_tree *t, const struct dq_event *ev,
  * status flags open_swap_admit compares (FAPPEND, FNONBLOCK, FFSYNC,
  * FDSYNC, O_DIRECT, FASYNC), never O_TRUNC (the kernel truncates after
  * the requester's own write check), never a lock (the program takes its
- * own), with O_CLOFORK so that no child of this process shares the file.
+ * own), with O_CLOEXEC (DQ_TREE_O) and O_CLOFORK so that no image this
+ * process execs and no child it forks shares the file.
  * The creating open of an O_CREAT | O_EXCL request with O_SHLOCK or
  * O_EXLOCK takes the requested flock itself, as base's F_FIRSTOPEN does,
  * so the program's lock converts it without waiting.
@@ -444,8 +472,8 @@ dq_tree_swap_oflags(int flags, bool create)
 {
 	int o;
 
-	o = (flags & DQ_TREE_SWAP_OFLAGS) | O_NOFOLLOW | DQ_TREE_O |
-	    O_CLOFORK;
+	o = (flags & DQ_TREE_SWAP_OFLAGS) | O_NOFOLLOW | O_RESOLVE_BENEATH |
+	    O_CLOEXEC | O_CLOFORK;
 	if (create) {
 		o |= O_CREAT | O_EXCL;
 		if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL) &&
@@ -1082,7 +1110,8 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 			 * handed over, with the request's flags; served, it
 			 * only creates.
 			 */
-			swap = dq_tree_swap_ok(t, ev, rb, flags, true);
+			swap = dq_tree_swap_ok(t, ev, rb, flags, true,
+			    NULL);
 			fd = openat(t->t_rootfd, res->tr_rel, swap ?
 			    dq_tree_swap_oflags(flags, true) :
 			    O_CREAT | O_EXCL | O_WRONLY | DQ_TREE_O, rb->drs_cmode);
@@ -1149,7 +1178,8 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 		 * this process's own open fails or finds another object than
 		 * the walk did (a name replaced in between): then served.
 		 */
-		if (sfd < 0 && dq_tree_swap_ok(t, ev, rb, flags, false)) {
+		if (sfd < 0 && dq_tree_swap_ok(t, ev, rb, flags, false,
+		    &res->tr_st)) {
 			sfd = openat(t->t_rootfd, res->tr_rel,
 			    dq_tree_swap_oflags(flags, false));
 			if (sfd >= 0 && (fstat(sfd, &sst) != 0 ||
@@ -1279,7 +1309,6 @@ dq_tree_create(int q, int rootfd, const char *prefix, uint32_t flags)
 	t->t_q = q;
 	t->t_rootfd = rootfd;
 	t->t_flags = flags;
-	t->t_euid = geteuid();
 	t->t_state = dq_serve_state_create();
 	/* The backing tree's real path, for REAL answers (iii-b). */
 	kif.kf_structsize = sizeof(kif);

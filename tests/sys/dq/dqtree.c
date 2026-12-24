@@ -29,6 +29,7 @@
 
 #include <sys/types.h>
 #include <sys/procdesc.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #include <err.h>
@@ -245,6 +246,12 @@ main(int argc, char **argv)
 		_exit(errno == ENOENT ? 127 : 126);
 	}
 	(void)close(go[0]);
+	/*
+	 * The requests carry the requester's creation mode after its own
+	 * umask (drs_cmode): this process's must not mask it again (the
+	 * command, forked above, keeps the umask it was given).
+	 */
+	(void)umask(0);
 	if (dq_attach_starts(q, pd, sroot, sroot) == -1)
 		err(2, "DQ_IOC_ATTACH");
 	/* The attachment holds the root; the controller needs no fd. */
