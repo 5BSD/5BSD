@@ -399,9 +399,13 @@ plan_refusals_body()
             -e match:'defines WITHOUT_AUDIT: BSM audit is mandatory in 5BSD' \
             "$tool" plan $action --src-conf "$PWD/src.conf"
     done
+    # A commented-out WITHOUT_AUDIT is no refusal.  build plans packages
+    # too: the kernel-identity-only profile keeps the plan from needing a
+    # ports checkout, which the case does not declare.
     printf '# WITHOUT_AUDIT=yes\nWITH_FOO=yes\n' > commented.conf
     atf_check -s exit:0 -o ignore -e empty \
-        "$tool" plan build --src-conf "$PWD/commented.conf"
+        "$tool" plan build --src-conf "$PWD/commented.conf" \
+        --hardware-profile "$PWD/none" --ports /nonexistent/ports
 }
 
 atf_init_test_cases()

@@ -386,8 +386,10 @@ publish_recipe_body()
     atf_check -s not-exit:0 -o not-match:'checked' \
         -e match:'KERNCONF names no kernel' \
         ./recipe KERNCONF= OBJTOP=/lg2/objtop kernel-test-option-check
-    # system-packages runs it before packaging.
-    atf_check -s exit:0 -o inline:'malloc-production-check\nkernel-test-option-check\nkernel-mandatory-option-check\npackages\nhardware-packages\npublish-packages\n' \
+    # system-packages runs it before packaging (packaging runs under the
+    # lock system-packages holds) and checks the hardware inputs before the
+    # hardware step.
+    atf_check -s exit:0 -o inline:'malloc-production-check\nkernel-test-option-check\nkernel-mandatory-option-check\npackages SYSTEM_PACKAGES_LOCK_HELD=yes\nhardware-packages-check\nhardware-packages\npublish-packages\n' \
         sed -n '/^system-packages:/,$s/^	\${MAKE} -C \${.CURDIR} //p' \
         src/release/Makefile.hardware
 }
