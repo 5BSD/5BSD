@@ -11,7 +11,9 @@
  *   NS1-11  the prison's allow.* is the default set the parent allows at
  *           creation: raising a bit in the parent never reaches the stack,
  *           clearing one does, as for any child jail.  allow.raw_sockets is
- *           not in the default set, so no raw socket is made into a stack.
+ *           not in the default set, but it does not bind in a prison that
+ *           owns its vnet (design 9.3, H5; FreeBSD's VIMAGE branch of
+ *           prison_priv_check), so root's raw socket is still made.
  *   NS1-14  the stack has host information of its own, empty: the parent's
  *           hostname is not visible through it, and stays so when the
  *           parent's changes
@@ -170,12 +172,15 @@ ATF_TC_BODY(ns1_9_socket_keeps_caller_identity, tc)
 
 /*
  * A vnet jail that may have one child, with allow.raw_sockets and the
- * hostname host.  It lives as long as the returned descriptor.
+ * hostname host.  It lives as long as the returned descriptor: jail_set(2)
+ * refuses a JAIL_CREATE without persist or JAIL_ATTACH, so the jail is
+ * persistent, and closing the owning descriptor removes it (the cleanup
+ * removes it by name when the body stops before the close).
  */
 static int
 rh_parent(const char *what, const char *host, int *jidp)
 {
-	struct iovec iov[16];
+	struct iovec iov[18];
 	char errmsg[256], name[64];
 	int childmax, desc, n, vnet;
 
@@ -187,6 +192,7 @@ rh_parent(const char *what, const char *host, int *jidp)
 	errmsg[0] = '\0';
 	RH_ITEM("name", name, strlen(name) + 1);
 	RH_ITEM("path", "/", sizeof("/"));
+	RH_ITEM("persist", NULL, 0);
 	RH_ITEM("vnet", &vnet, sizeof(vnet));
 	RH_ITEM("children.max", &childmax, sizeof(childmax));
 	RH_ITEM("allow.raw_sockets", NULL, 0);
@@ -270,9 +276,16 @@ ATF_TC_BODY(ns1_11_allow_follows_only_reductions, tc)
 	/* The parent has raw sockets; the default set does not. */
 	ATF_CHECK_EQ(1, rh_getint(pjid, "allow.raw_sockets"));
 	ATF_CHECK_EQ(0, rh_getint(jid, "allow.raw_sockets"));
+	/*
+	 * The bit is not what decides a raw socket in a stack: the re-homed
+	 * credential's prison owns its vnet, and prison_priv_check_impl()
+	 * grants PRIV_NETINET_RAW to such a prison before any allow bit is
+	 * read.  Root's raw socket is made, as in any vnet jail.
+	 */
 	s = jail_socket(vfd, AF_INET, SOCK_RAW, IPPROTO_ICMP);
-	ATF_CHECK_MSG(s == -1 && errno == EPERM, "raw socket: %d, %s", s,
-	    strerror(errno));
+	ATF_CHECK_MSG(s >= 0, "raw socket: %s", strerror(errno));
+	if (s >= 0)
+		(void)close(s);
 	s = jail_socket(vfd, AF_INET, SOCK_DGRAM, 0);
 	ATF_CHECK_MSG(s >= 0, "datagram socket: %s", strerror(errno));
 	(void)close(s);
