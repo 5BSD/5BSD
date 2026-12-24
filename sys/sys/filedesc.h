@@ -140,9 +140,21 @@ struct pwddesc {
 	u_short		pd_cmask;	/* mask for file creation */
 	u_int		pd_procs;	/* processes using it (D124); not
 					   counting transient pdhold users */
+	u_int		pd_jailmoves;	/* jail attaches between their two
+					   halves (pwd_chroot_chdir) */
 	struct dqres	*pd_dqres;	/* DescriptorQueue attachment, or NULL
 					   (sys/dqres.h, D123) */
 };
+
+/*
+ * pd_jailmoves counts the jail_attach(2) calls of the processes using these
+ * directories that have switched them to the jail's root and not yet
+ * published the jail's credential: pwd_chroot_chdir() adds one and
+ * do_jail_attach() takes it away with the credential, under the process
+ * lock, so that dqres_attach() (PROC -> PWDDESC) sees either the whole move
+ * or none of it.  A count, not a flag: processes sharing the directories
+ * (rfork(2) without RFFDG, Linux CLONE_FS) can move at once.
+ */
 
 /*
  * This structure is used for the management of descriptors.  It may be

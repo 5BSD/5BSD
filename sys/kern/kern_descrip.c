@@ -6074,6 +6074,13 @@ pwd_chroot_chdir(struct thread *td, struct vnode *vp, struct dqres_entry *de)
 	MPASS(de->de_install ? pdp->pd_dqres != NULL && dr == NULL :
 	    pdp->pd_dqres == dr && (dr == NULL ||
 	    (dr->dr_cwd == NULL && dr->dr_root == NULL)));
+	/*
+	 * The process now has the jail's directories and its old credential
+	 * until do_jail_attach() publishes the new one (and counts it out):
+	 * dqres_attach() refuses it in between, so an attachment is decided
+	 * either above, by the entry rules, or after the move is complete.
+	 */
+	pdp->pd_jailmoves++;
 	PWDDESC_XUNLOCK(pdp);
 	if (proclock)
 		PROC_UNLOCK(p);

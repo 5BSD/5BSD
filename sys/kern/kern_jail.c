@@ -3452,6 +3452,8 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 	 * until bound).  Tested here, with the user reference above counted
 	 * by any bind, to avoid the OSD side effects; authoritative (atomic
 	 * with ATTACH) in pwd_chroot_chdir, whose refusal reverts OSD below.
+	 * From there until the credential is published below, ATTACH refuses
+	 * the process (pd_jailmoves), so no attachment slips in between.
 	 */
 	error = dqres_jail_entry_check(pr, td, &de);
 	if (error != 0) {
@@ -3527,6 +3529,15 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 	 */
 	proc_set_cred(p, newcred);
 	setsugid(p);
+	/*
+	 * The move is complete: the directories pwd_chroot_chdir() switched
+	 * and the credential go together for dqres_attach(), which checks
+	 * under this process lock (PROC -> PWDDESC, its order).
+	 */
+	PWDDESC_XLOCK(p->p_pd);
+	MPASS(p->p_pd->pd_jailmoves > 0);
+	p->p_pd->pd_jailmoves--;
+	PWDDESC_XUNLOCK(p->p_pd);
 	/*
 	 * Publish the domain whose count was taken above.  Nothing can race
 	 * this commit (the attach holds p_singlethread, so no join runs, and
