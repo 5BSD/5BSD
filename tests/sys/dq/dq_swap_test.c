@@ -67,6 +67,7 @@ struct sw {
 					   are not a RESOLVE */
 	unsigned	 after_resolve;	/* RESOLVE records after it */
 	char		 cwd[PATH_MAX];
+	struct dq_swap_names *names;	/* C16: names of the substitutes */
 };
 
 /* What the program reports: system call results and a few values. */
@@ -160,6 +161,8 @@ sw_handle(struct sw *x, const struct dq_event *ev)
 		x->answer2(x, ev, rb);
 		return;
 	}
+	if (x->names != NULL && dq_swap_names_resolve(x->names, ev) != 0)
+		return;
 	if (x->answered > 0)
 		x->after_resolve++;
 	if (dq_reply_resolve_pass(x->c.q, ev->de_id) != 0 && errno != ESRCH)
@@ -2968,10 +2971,287 @@ ATF_TC_BODY(swap_notify_open, tc)
 	dqt_fini(&x.c);
 }
 
+
+/* ------------------------------------------------- C16: dq_swap_names --- */
+
+/*
+ * The substitute's names (C16, T-S01 and T-S11): with dq_swap_names the
+ * swapped name's other calls reach the substitute too.  The open of
+ * "orig" is answered by dq_swap_answer(); every other RESOLVE goes to
+ * dq_swap_names_resolve() first (sw_handle), with "orig" mapped to
+ * "subst" before the program starts.  The program's result (struct sn_res)
+ * travels in the harness's struct sw_res buffer, which is larger.
+ */
+struct sn_res {
+	int	err[12];
+	ino_t	ino[4];		/* fstat(fd), stat, lstat, stat after rename */
+	long	pc[2];		/* pathconf of orig and of subst */
+};
+_Static_assert(sizeof(struct sn_res) <= sizeof(struct sw_res),
+    "struct sn_res travels in a struct sw_res buffer");
+
+static void
+a_names(struct sw *x, const struct dq_event *ev,
+    const struct dq_resolve_body *rb __unused)
+{
+	int fd;
+
+	fd = sw_open("subst", O_RDWR);
+	ATF_CHECK_EQ(0, dq_swap_answer(x->names, ev, fd, 0, NULL));
+}
+
+static void
+p_names(void *arg __unused, void *result)
+{
+	struct sn_res *r = result;
+	struct timeval tv[2];
+	struct stat st;
+	int fd;
+
+	memset(r, 0, sizeof(*r));
+	fd = open("orig", O_RDWR | O_CLOEXEC);
+	r->err[0] = fd < 0 ? errno : 0;
+	if (fd >= 0 && fstat(fd, &st) == 0)
+		r->ino[0] = st.st_ino;
+	r->err[1] = DQT_ERRNO_OF(stat("orig", &st));
+	r->ino[1] = st.st_ino;
+	r->err[2] = DQT_ERRNO_OF(lstat("orig", &st));
+	r->ino[2] = st.st_ino;
+	r->err[3] = DQT_ERRNO_OF(access("orig", W_OK));
+	r->err[4] = DQT_ERRNO_OF(chmod("orig", 0640));
+	tv[0].tv_sec = tv[1].tv_sec = 1000000000;
+	tv[0].tv_usec = tv[1].tv_usec = 0;
+	r->err[5] = DQT_ERRNO_OF(utimes("orig", tv));
+	r->pc[0] = pathconf("orig", _PC_LINK_MAX);
+	r->pc[1] = pathconf("subst", _PC_LINK_MAX);
+	r->err[6] = DQT_ERRNO_OF(chdir("orig"));
+	r->err[7] = DQT_ERRNO_OF(mkdir("orig", 0755));
+	r->err[8] = DQT_ERRNO_OF(rename("orig", "moved"));
+	/* Renamed away: the name leaves the map, the original is seen. */
+	r->err[9] = DQT_ERRNO_OF(stat("orig", &st));
+	r->ino[3] = st.st_ino;
+	if (fd >= 0)
+		close(fd);
+}
+
+/*
+ * swap_name_consistency (T-S01): stat, lstat and the descriptor agree
+ * (the substitute), access and pathconf answer for it, chmod and utimes
+ * change it, chdir is ENOTDIR and mkdir EEXIST as for a file, rename
+ * moves it; after the rename the name shows the original again (dq(4)).
+ * Before C16 every call but the open reached the original.
+ */
+ATF_TC_WITHOUT_HEAD(swap_name_consistency);
+ATF_TC_BODY(swap_name_consistency, tc)
+{
+	struct sw x;
+	union { struct sw_res sw; struct sn_res sn; } u;
+	struct stat so, ss, sm;
+	char p[PATH_MAX], s[PATH_MAX];
+
+	sw_write_file("orig", "ORIGINAL", 0644);
+	sw_write_file("subst", "SUBSTITUTE", 0644);
+	ATF_REQUIRE_EQ(0, stat("orig", &so));
+	ATF_REQUIRE_EQ(0, stat("subst", &ss));
+	sw_init(&x, "orig", a_names);
+	x.names = dq_swap_names_create(x.c.q);
+	ATF_REQUIRE(x.names != NULL);
+	snprintf(p, sizeof(p), "%s/orig", x.cwd);
+	snprintf(s, sizeof(s), "%s/subst", x.cwd);
+	ATF_REQUIRE_EQ(0, dq_swap_names_add(x.names, p, s));
+	sw_run(&x, p_names, NULL, &u.sw);
+	DQT_CHECK_ERRNO(0, u.sn.err[0], "open orig");
+	ATF_CHECK_EQ(ss.st_ino, u.sn.ino[0]);
+	DQT_CHECK_ERRNO(0, u.sn.err[1], "stat orig");
+	ATF_CHECK_EQ_MSG(ss.st_ino, u.sn.ino[1], "stat orig: ino %ju, the "
+	    "substitute's %ju", (uintmax_t)u.sn.ino[1], (uintmax_t)ss.st_ino);
+	DQT_CHECK_ERRNO(0, u.sn.err[2], "lstat orig");
+	ATF_CHECK_EQ(ss.st_ino, u.sn.ino[2]);
+	DQT_CHECK_ERRNO(0, u.sn.err[3], "access orig");
+	DQT_CHECK_ERRNO(0, u.sn.err[4], "chmod orig");
+	DQT_CHECK_ERRNO(0, u.sn.err[5], "utimes orig");
+	ATF_CHECK_EQ(u.sn.pc[1], u.sn.pc[0]);
+	DQT_CHECK_ERRNO(ENOTDIR, u.sn.err[6], "chdir orig");
+	DQT_CHECK_ERRNO(EEXIST, u.sn.err[7], "mkdir orig");
+	DQT_CHECK_ERRNO(0, u.sn.err[8], "rename orig moved");
+	DQT_CHECK_ERRNO(0, u.sn.err[9], "stat orig after the rename");
+	ATF_CHECK_EQ_MSG(so.st_ino, u.sn.ino[3], "after the rename orig is "
+	    "ino %ju, the original's %ju", (uintmax_t)u.sn.ino[3],
+	    (uintmax_t)so.st_ino);
+	/* chmod and utimes reached the substitute, now "moved". */
+	ATF_REQUIRE_EQ(0, stat("moved", &sm));
+	ATF_CHECK_EQ(ss.st_ino, sm.st_ino);
+	ATF_CHECK_EQ(0640, sm.st_mode & ALLPERMS);
+	ATF_CHECK_EQ(1000000000, sm.st_mtime);
+	ATF_REQUIRE_EQ(0, stat("orig", &so));
+	ATF_CHECK_EQ(0644, so.st_mode & ALLPERMS);
+	ATF_CHECK_ERRNO(ENOENT, stat("subst", &ss) == -1);
+	dq_swap_names_destroy(x.names);
+	dqt_fini(&x.c);
+}
+
+static void
+p_names_unlink(void *arg __unused, void *result)
+{
+	struct sn_res *r = result;
+	struct stat st;
+
+	memset(r, 0, sizeof(*r));
+	r->err[0] = DQT_ERRNO_OF(unlink("orig"));
+	r->err[1] = DQT_ERRNO_OF(stat("orig", &st));
+	r->ino[1] = st.st_ino;
+}
+
+/*
+ * swap_name_unlink: unlink of a mapped name removes the substitute and
+ * the mapping; the original is seen again under the name (dq(4)).
+ */
+ATF_TC_WITHOUT_HEAD(swap_name_unlink);
+ATF_TC_BODY(swap_name_unlink, tc)
+{
+	struct sw x;
+	union { struct sw_res sw; struct sn_res sn; } u;
+	struct stat so;
+	char p[PATH_MAX], s[PATH_MAX];
+
+	sw_write_file("orig", "ORIGINAL", 0644);
+	sw_write_file("subst", "SUBSTITUTE", 0644);
+	ATF_REQUIRE_EQ(0, stat("orig", &so));
+	sw_init(&x, "orig", a_names);
+	x.names = dq_swap_names_create(x.c.q);
+	ATF_REQUIRE(x.names != NULL);
+	snprintf(p, sizeof(p), "%s/orig", x.cwd);
+	snprintf(s, sizeof(s), "%s/subst", x.cwd);
+	ATF_REQUIRE_EQ(0, dq_swap_names_add(x.names, p, s));
+	sw_run(&x, p_names_unlink, NULL, &u.sw);
+	DQT_CHECK_ERRNO(0, u.sn.err[0], "unlink orig");
+	ATF_CHECK_ERRNO(ENOENT, access("subst", F_OK) == -1);
+	DQT_CHECK_ERRNO(0, u.sn.err[1], "stat orig after the unlink");
+	ATF_CHECK_EQ(so.st_ino, u.sn.ino[1]);
+	dq_swap_names_destroy(x.names);
+	dqt_fini(&x.c);
+}
+
+static void
+p_names_nohint(void *arg __unused, void *result)
+{
+	struct sn_res *r = result;
+	struct stat st;
+	int dfd;
+
+	memset(r, 0, sizeof(*r));
+	/* A start whose path the kernel cannot name: no hint. */
+	r->err[0] = DQT_ERRNO_OF(mkdir("gone", 0755));
+	dfd = open("gone", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	r->err[1] = dfd < 0 ? errno : DQT_ERRNO_OF(rmdir("gone"));
+	r->err[2] = dfd < 0 ? EBADF : DQT_ERRNO_OF(fstatat(dfd, "../orig",
+	    &st, 0));
+	r->ino[0] = st.st_ino;
+	if (dfd >= 0)
+		close(dfd);
+}
+
+/*
+ * swap_names_pass_without_hint: a lookup from a start without a hint
+ * (a removed directory) cannot be named and is left to the caller, which
+ * passes it: the real lookup ("../orig" from a removed directory) does
+ * what it does without a supervisor, ENOENT, and never reaches the
+ * substitute.
+ */
+ATF_TC_WITHOUT_HEAD(swap_names_pass_without_hint);
+ATF_TC_BODY(swap_names_pass_without_hint, tc)
+{
+	struct sw x;
+	union { struct sw_res sw; struct sn_res sn; } u;
+	char p[PATH_MAX], s[PATH_MAX];
+
+	sw_write_file("orig", "ORIGINAL", 0644);
+	sw_write_file("subst", "SUBSTITUTE", 0644);
+	sw_init(&x, "orig", a_names);
+	x.names = dq_swap_names_create(x.c.q);
+	ATF_REQUIRE(x.names != NULL);
+	snprintf(p, sizeof(p), "%s/orig", x.cwd);
+	snprintf(s, sizeof(s), "%s/subst", x.cwd);
+	ATF_REQUIRE_EQ(0, dq_swap_names_add(x.names, p, s));
+	sw_run(&x, p_names_nohint, NULL, &u.sw);
+	DQT_CHECK_ERRNO(0, u.sn.err[0], "mkdir gone");
+	DQT_CHECK_ERRNO(0, u.sn.err[1], "open and rmdir gone");
+	DQT_CHECK_ERRNO(ENOENT, u.sn.err[2], "../orig from a removed "
+	    "directory");
+	dq_swap_names_destroy(x.names);
+	dqt_fini(&x.c);
+}
+
+static void
+p_names_dac(void *arg __unused, void *result)
+{
+	struct sn_res *r = result;
+	struct stat st;
+	int fd;
+
+	memset(r, 0, sizeof(*r));
+	r->err[10] = DQT_ERRNO_OF(setgid(SW_UID));
+	r->err[11] = DQT_ERRNO_OF(setuid(SW_UID));
+	fd = open("priv/orig", O_RDONLY | O_CLOEXEC);
+	r->err[0] = fd < 0 ? errno : 0;
+	if (fd >= 0)
+		close(fd);
+	r->err[1] = DQT_ERRNO_OF(stat("priv/orig", &st));
+}
+
+static void
+a_names_dac(struct sw *x, const struct dq_event *ev,
+    const struct dq_resolve_body *rb __unused)
+{
+	int fd, rv;
+
+	fd = sw_open("subst", O_RDONLY);
+	rv = dq_swap_answer(x->names, ev, fd, 0, NULL);
+	ATF_CHECK_EQ_MSG(1, rv, "dq_swap_answer %d: the name check did not "
+	    "refuse", rv);
+	if (rv != 0)
+		(void)close(fd);
+}
+
+/*
+ * swap_names_requester_dac (T-S11): the name checks a substitution skips
+ * are made for the requester.  "priv" is 0700 root; nobody opening and
+ * stat'ing "priv/orig" (mapped) gets EACCES, as without a supervisor,
+ * though the substitute ("subst", 0644) is readable.  Before C16 the
+ * open was handed the substitute.
+ */
+ATF_TC_WITHOUT_HEAD(swap_names_requester_dac);
+ATF_TC_BODY(swap_names_requester_dac, tc)
+{
+	struct sw x;
+	union { struct sw_res sw; struct sn_res sn; } u;
+	char p[PATH_MAX], s[PATH_MAX];
+
+	ATF_REQUIRE_EQ(0, mkdir("priv", 0700));
+	sw_write_file("priv/orig", "ORIGINAL", 0644);
+	sw_write_file("subst", "SUBSTITUTE", 0644);
+	sw_init(&x, "orig", a_names_dac);
+	x.names = dq_swap_names_create(x.c.q);
+	ATF_REQUIRE(x.names != NULL);
+	snprintf(p, sizeof(p), "%s/priv/orig", x.cwd);
+	snprintf(s, sizeof(s), "%s/subst", x.cwd);
+	ATF_REQUIRE_EQ(0, dq_swap_names_add(x.names, p, s));
+	sw_run(&x, p_names_dac, NULL, &u.sw);
+	DQT_CHECK_ERRNO(0, u.sn.err[10], "setgid nobody");
+	DQT_CHECK_ERRNO(0, u.sn.err[11], "setuid nobody");
+	DQT_CHECK_ERRNO(EACCES, u.sn.err[0], "open priv/orig as nobody");
+	DQT_CHECK_ERRNO(EACCES, u.sn.err[1], "stat priv/orig as nobody");
+	dq_swap_names_destroy(x.names);
+	dqt_fini(&x.c);
+}
 ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, swap_regular);
+	ATF_TP_ADD_TC(tp, swap_name_consistency);
+	ATF_TP_ADD_TC(tp, swap_name_unlink);
+	ATF_TP_ADD_TC(tp, swap_names_pass_without_hint);
+	ATF_TP_ADD_TC(tp, swap_names_requester_dac);
 	ATF_TP_ADD_TC(tp, swap_refused_to_supervisor);
 	ATF_TP_ADD_TC(tp, swap_only_for_open);
 	ATF_TP_ADD_TC(tp, swap_exlock);

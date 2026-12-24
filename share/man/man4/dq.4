@@ -4569,6 +4569,22 @@ The descriptor is still the controller's, as listed below.
 The kernel resolves no name for a swap and creates nothing: which object
 the requester gets, and whether it exists, is the controller's own
 .Xr open 2 .
+Two consequences are the controller's too.
+The name checks the requester's walk would have made (search on the
+name's directories, write on its parent to create it) are not made.
+And only the open is substituted: every other call that names the same
+path
+.Pq Xr stat 2 , Xr chmod 2 , Xr unlink 2 , Xr rename 2 , No ...
+resolves it as before, to the original.
+.Fn dq_swap_names
+of
+.Xr libdq 3
+does both: it checks the requester's names with the credential a
+RESOLVE carries,
+and answers the name's later lookups from a real start with the
+substitute
+.Pq Dv DQ_RESOLVE_REAL ,
+performing an unlink, rename or link of it itself.
 .Pp
 The supplied open file must present as what the requester's open would
 have produced, and carry no state of its own that the requester's open

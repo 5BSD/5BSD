@@ -77,6 +77,11 @@
 .Nm dq_reply_resolve_pass_limits ,
 .Nm dq_reply_resolve_fd_limits ,
 .Nm dq_reply_resolve_swap_limits ,
+.Nm dq_swap_names_create ,
+.Nm dq_swap_names_destroy ,
+.Nm dq_swap_names_add ,
+.Nm dq_swap_answer ,
+.Nm dq_swap_names_resolve ,
 .Nm dq_reply_resolve_real_limits ,
 .Nm dq_reply_resolve_realp_limits ,
 .Nm dq_event_readdir ,
@@ -364,6 +369,23 @@ DescriptorQueue controller library
 .Fo dq_reply_resolve_swap_limits
 .Fa "int q" "uint64_t id" "int fd" "uint32_t flags"
 .Fa "const struct dq_limits *lim"
+.Fc
+.Ft "struct dq_swap_names *"
+.Fn dq_swap_names_create "int q"
+.Ft void
+.Fn dq_swap_names_destroy "struct dq_swap_names *sn"
+.Ft int
+.Fo dq_swap_names_add
+.Fa "struct dq_swap_names *sn" "const char *name" "const char *subst"
+.Fc
+.Ft int
+.Fo dq_swap_answer
+.Fa "struct dq_swap_names *sn" "const struct dq_event *ev" "int fd"
+.Fa "uint32_t flags" "const struct dq_limits *lim"
+.Fc
+.Ft int
+.Fo dq_swap_names_resolve
+.Fa "struct dq_swap_names *sn" "const struct dq_event *ev"
 .Fc
 .Ft int
 .Fo dq_reply_resolve_real_limits
@@ -2080,6 +2102,67 @@ dropped.
 .Er EBUSY
 (the open file has another reference, possibly a transient one taken by
 another thread) is retried once before it is returned.
+.Pp
+A swap substitutes the open only; the requester's other calls on the
+same name reach the original, and the name checks of its walk are not
+made
+.Pq Xr dq 4 , Sx Descriptor substitution .
+.Fn dq_swap_names_create
+makes a map of the names of the substitutes for queue
+.Fa q ;
+.Fn dq_swap_names_destroy
+frees it.
+.Fn dq_swap_names_add
+maps
+.Fa name ,
+an absolute path normalized lexically, to the regular file
+.Fa subst ,
+made canonical with
+.Xr realpath 3 ;
+the file's identity is kept, and a substitute later replaced ends its
+mapping.
+.Fn dq_swap_answer
+answers an open with
+.Fa fd
+as
+.Fn dq_reply_resolve_swap_limits
+does, after the requester's name checks that the swap skips: search on
+every directory of the name (made canonical), and write on its parent
+to create a name that does not exist, with
+.Fn dq_access
+and the event's credential.
+It returns 0 when the file was taken (and maps the name to it), 1 when
+the checks refused (the event was answered with their errno, and
+.Fa fd
+is still the caller's), and \-1 as
+.Fn dq_reply_resolve_swap
+does.
+.Fn dq_swap_names_resolve
+answers a RESOLVE of a mapped name: a single-path lookup other than an
+open with
+.Dv DQ_RESOLVE_REAL
+to the substitute, after the search checks of the name's directories (a
+trailing slash is
+.Er ENOTDIR ) ;
+an unlink, rename or link is performed here on the substitute, with the
+parent's write and the sticky rule checked, and answered
+.Dv DQ_RESOLVE_OK
+or the errno (a rename or link to a name that cannot be placed is
+.Er EXDEV ) .
+The name leaves the map on an unlink and on a rename away, and the
+original is then seen again under it: the map substitutes, it does not
+hide.
+It returns 1 when it answered, 0 when the event is not about a mapped
+name (the caller answers it), and \-1 when its reply failed.
+A name is the event's path made absolute with its start hint and
+compared as a string, so another name of the file (a link, a
+.Ql ..
+through a symbolic link) is another name; a lookup without a hint, from
+a served start or under a served root, of the kernel's own classes,
+restricted, or by a requester in a jail is not mapped.
+The substitute must be reachable by the requester's own walk for a
+.Dv DQ_RESOLVE_REAL
+answer, which the kernel follows with the requester's credential.
 .Pp
 The file is handed over as it is: it keeps the credential of the
 controller's

@@ -7,7 +7,8 @@
 PACKAGE=	dq
 LIB=		dq
 SHLIB_MAJOR=	1
-SRCS=		libdq.c libdq_serve.c libdq_tree.c libdq_walk.c \
+SRCS=		libdq.c libdq_serve.c libdq_swapnames.c libdq_tree.c \
+		libdq_walk.c \
 		libdq_overlay.c libdq_overlay_actor.c libdq_overlay_copy.c \
 		libdq_overlay_index.c
 SRCS+=		libdq_overlay_interp.h
@@ -116,6 +117,11 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_reply_resolve_pass_limits.3 \
 		libdq.3 dq_reply_resolve_fd_limits.3 \
 		libdq.3 dq_reply_resolve_swap_limits.3 \
+		libdq.3 dq_swap_names_create.3 \
+		libdq.3 dq_swap_names_destroy.3 \
+		libdq.3 dq_swap_names_add.3 \
+		libdq.3 dq_swap_answer.3 \
+		libdq.3 dq_swap_names_resolve.3 \
 		libdq.3 dq_reply_resolve_real_limits.3 \
 		libdq.3 dq_reply_resolve_realp_limits.3 \
 		libdq.3 dq_tree_create.3 \

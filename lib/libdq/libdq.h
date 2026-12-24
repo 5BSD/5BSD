@@ -542,6 +542,39 @@ int	dq_reply_readdir(int q, uint64_t id, uint64_t next, int eof,
 	    const void *records, size_t len);
 
 /*
+ * Names of substituted files (C16, T-S01 and T-S11).  A SWAP answer
+ * substitutes one open; dq_swap_names makes the other calls that name the
+ * same path reach the substitute too.  dq_swap_names_add() maps the
+ * absolute name (normalized lexically) to the regular file subst (made
+ * canonical; its identity is kept, and a substitute later replaced ends
+ * the mapping); dq_swap_answer() answers an open with fd as
+ * dq_reply_resolve_swap_limits() does, after the name checks the
+ * substitution skips (search on the name's directories, write on its
+ * parent to create it), and maps the name to fd's file once taken: 0
+ * taken, 1 refused by those checks (the event was answered with the
+ * errno; fd is still the caller's), -1 as dq_reply_resolve_swap.
+ * dq_swap_names_resolve() answers a RESOLVE of a mapped name from a real
+ * start: REAL to the substitute for a single-path lookup other than an
+ * open (with the requester's search checks on the name's directories),
+ * unlink, rename and link performed on the substitute and answered OK
+ * (with the parent and sticky checks; the name leaves the map on unlink
+ * and on rename away, and the original is seen again under it).  It
+ * returns 1 when it answered, 0 when the event is not about a mapped
+ * name (the caller answers it: an open, an unmapped name, a lookup that
+ * cannot be named: no start hint, a jailed requester, a served start or
+ * root, a restricted or kernel lookup), -1 when its reply failed.
+ */
+struct dq_swap_names;
+struct dq_swap_names *dq_swap_names_create(int q);
+void	dq_swap_names_destroy(struct dq_swap_names *sn);
+int	dq_swap_names_add(struct dq_swap_names *sn, const char *name,
+	    const char *subst);
+int	dq_swap_answer(struct dq_swap_names *sn, const struct dq_event *ev,
+	    int fd, uint32_t flags, const struct dq_limits *lim);
+int	dq_swap_names_resolve(struct dq_swap_names *sn,
+	    const struct dq_event *ev);
+
+/*
  * Standing rules (dq-standing-decisions, stage 1): answers the queue gives
  * without posting RESOLVE.  dq_standing_add() installs one for the root
  * rootfd (a directory descriptor with CAP_LOOKUP, or -1 for the caller's
