@@ -890,15 +890,16 @@ ATF_TC_BODY(x2_setid_exec, tc)
 	char path[128], cmd[256], c;
 	size_t len;
 	pid_t pid;
-	int in[2], out[2], rfd, mib[4];
+	ssize_t got;
+	int in[2], out[2], ex[2], rfd, mib[4], xerr;
 
 	ATF_REQUIRE(mkdtemp(dir) != NULL);
 	ATF_REQUIRE_EQ(0, chmod(dir, 0755));
 	ATF_REQUIRE_EQ(0, statfs(dir, &sf));
-	if ((sf.f_flags & MNT_NOSUID) != 0) {
+	if ((sf.f_flags & (MNT_NOSUID | MNT_NOEXEC)) != 0) {
 		(void)rmdir(dir);
-		atf_tc_skip("DEFERRED_GUEST_SETUP: /tmp is mounted nosuid, "
-		    "so no set-id exec can be made there");
+		atf_tc_skip("DEFERRED_GUEST_SETUP: /tmp is mounted nosuid or "
+		    "noexec, so no set-id exec can be made there");
 	}
 	snprintf(path, sizeof(path), "%s/cat", dir);
 	snprintf(cmd, sizeof(cmd), "cp /bin/cat %s", path);
@@ -911,10 +912,13 @@ ATF_TC_BODY(x2_setid_exec, tc)
 	x.d = mkdom(rfd, "x2s");
 	ATF_REQUIRE_EQ(0, pipe(in));
 	ATF_REQUIRE_EQ(0, pipe(out));
+	/* closed by a successful exec; carries execve's errno otherwise */
+	ATF_REQUIRE_EQ(0, pipe2(ex, O_CLOEXEC));
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
 		char *a[] = { path, NULL };
+		int e;
 
 		if (rdom_join(x.d.fd) != 0)
 			_exit(201);
@@ -928,10 +932,33 @@ ATF_TC_BODY(x2_setid_exec, tc)
 		if (setresgid(1, 1, 1) != 0 || setresuid(1, 1, 1) != 0)
 			_exit(203);
 		execve(path, a, environ);
+		e = errno;
+		(void)write(ex[1], &e, sizeof(e));
 		_exit(204);
 	}
 	(void)close(in[0]);
 	(void)close(out[1]);
+	(void)close(ex[1]);
+	/* end of file: the exec happened; an errno: it was refused */
+	got = read(ex[0], &xerr, sizeof(xerr));
+	(void)close(ex[0]);
+	if (got == (ssize_t)sizeof(xerr)) {
+		CHECK_EXIT(204, pid);
+		(void)unlink(path);
+		(void)rmdir(dir);
+		/*
+		 * Review 1 L8: an exec policy of the tier (veriexec capimage,
+		 * the exec guard) may refuse an unregistered set-id image;
+		 * that is the guest's setup, not the domain.  Anything else
+		 * is a failure.
+		 */
+		if (xerr == EPERM || xerr == EACCES)
+			atf_tc_skip("DEFERRED_GUEST_SETUP: the exec policy "
+			    "refused the unregistered set-id copy (%s)",
+			    strerror(xerr));
+		atf_tc_fail("execve of the set-id copy: %s", strerror(xerr));
+	}
+	ATF_REQUIRE_EQ(0, got);
 	ATF_REQUIRE_EQ(1, write(in[1], "x", 1));
 	read_full(out[0], &c, 1);
 	ATF_CHECK_EQ('x', c);
