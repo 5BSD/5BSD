@@ -1805,6 +1805,22 @@ ATF_TC_BODY(vmexit_routing, tc)
 	ATF_REQUIRE_EQ(vmx_nested_exit_route(&context, &action), 0);
 	ATF_CHECK_EQ(action, VMX_NESTED_EXIT_HANDLE_L0);
 
+	/*
+	 * A machine-check exception exit is a hardware #MC on this
+	 * processor: L0 runs the host handler even when L1 intercepts #MC,
+	 * while another intercepted exception still goes to L1.
+	 */
+	memset(&context, 0, sizeof(context));
+	context.reason = EXIT_REASON_EXCEPTION;
+	context.interruption_valid = true;
+	context.exception_bitmap = (UINT32_C(1) << 18) | (UINT32_C(1) << 6);
+	context.vector = 18;
+	ATF_REQUIRE_EQ(vmx_nested_exit_route(&context, &action), 0);
+	ATF_CHECK_EQ(action, VMX_NESTED_EXIT_HANDLE_L0);
+	context.vector = 6;
+	ATF_REQUIRE_EQ(vmx_nested_exit_route(&context, &action), 0);
+	ATF_CHECK_EQ(action, VMX_NESTED_EXIT_REFLECT_L1);
+
 	for (size_t i = 0; i < nitems(l0_only_routes); i++) {
 		memset(&context, 0, sizeof(context));
 		context.reason = l0_only_routes[i];

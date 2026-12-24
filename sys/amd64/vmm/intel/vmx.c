@@ -13271,6 +13271,13 @@ vmx_run_nested(struct vmx_vcpu *vcpu, register_t rip, pmap_t pmap,
 		    &report_input, &information);
 		if (error != 0)
 			goto fail_intr;
+		if (__predict_false(rc == VMX_GUEST_VMEXIT &&
+		    (information.exit_reason & 0xffff) ==
+		    EXIT_REASON_MCE_DURING_ENTRY)) {
+			/* Never reaches vmx_exit_process(): see there. */
+			VMX_CTR0(vcpu, "Handling MCE during nested VM-entry");
+			__asm __volatile("int $18");
+		}
 		if (report_input.report ==
 		    VMX_NESTED_HARDWARE_REPORT_VMEXIT)
 			SDT_PROBE5(vmm, vmx, nested, vmexit, vmx,

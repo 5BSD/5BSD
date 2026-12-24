@@ -890,6 +890,18 @@ vmx_nested_exit_route(const struct vmx_nested_exit_context *context,
 			candidate = VMX_NESTED_EXIT_HANDLE_L0;
 			goto done;
 		}
+		if (context->vector == 18) {
+			/*
+			 * A machine-check exception exit is a hardware #MC on
+			 * this processor.  L0 runs the host's handler and does
+			 * not reflect it, as for any guest; handing it to an L1
+			 * that intercepts #MC would leave it unlogged with
+			 * MCG_STATUS.MCIP set, and a second #MC would then shut
+			 * the processor down.
+			 */
+			candidate = VMX_NESTED_EXIT_HANDLE_L0;
+			goto done;
+		}
 		reflect = (context->exception_bitmap &
 		    (1U << context->vector)) != 0;
 		if (context->vector == 14 &&
