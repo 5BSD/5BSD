@@ -215,6 +215,26 @@ SYSCTL_UINT(_security_mac, OID_AUTO, max_slots, CTLFLAG_RD, &mac_max_slots,
     0, "");
 
 /*
+ * How many slots no policy has taken yet.  The mask is one word that only
+ * loses bits, one per registration, and registrations are serialized (by
+ * boot, then by the policy lock held exclusively), so a single read without
+ * the lock gives the count before or after a registration in progress.
+ */
+static int
+sysctl_mac_slots_free(SYSCTL_HANDLER_ARGS)
+{
+	unsigned int mask, nfree;
+
+	mask = atomic_load_int(&mac_slot_offsets_free);
+	nfree = bitcount32(mask);
+	return (sysctl_handle_int(oidp, &nfree, 0, req));
+}
+SYSCTL_PROC(_security_mac, OID_AUTO, slots_free,
+    CTLTYPE_UINT | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, 0,
+    sysctl_mac_slots_free, "IU",
+    "Label slots no policy has taken; a slot is not freed by an unload");
+
+/*
  * Has the kernel started generating labeled objects yet?  All read/write
  * access to this variable is serialized during the boot process.  Following
  * the end of serialization, we don't update this flag; no locking.
@@ -786,7 +806,7 @@ SYSCTL_PROC(_security_mac, OID_AUTO, fastpath,
 static int
 mac_policy_register(struct mac_policy_conf *mpc)
 {
-	struct mac_policy_list_head *mpc_list;
+	struct mac_policy_list_head *mpc_list, *other_list;
 	struct mac_policy_conf *last_mpc, *tmpc;
 	int error, slot, static_entry;
 
@@ -810,9 +830,23 @@ mac_policy_register(struct mac_policy_conf *mpc)
 
 	mpc_list = (static_entry) ? &mac_static_policy_list :
 	    &mac_policy_list;
+	other_list = (static_entry) ? &mac_policy_list :
+	    &mac_static_policy_list;
 	last_mpc = NULL;
 	LIST_FOREACH(tmpc, mpc_list, mpc_list) {
 		last_mpc = tmpc;
+		if (strcmp(tmpc->mpc_name, mpc->mpc_name) == 0) {
+			error = EEXIST;
+			goto out;
+		}
+	}
+
+	/*
+	 * Policy names are one namespace: mac_syscall(2) looks a name up in
+	 * the static list and then in the dynamic one, so a name may not
+	 * appear in both.
+	 */
+	LIST_FOREACH(tmpc, other_list, mpc_list) {
 		if (strcmp(tmpc->mpc_name, mpc->mpc_name) == 0) {
 			error = EEXIST;
 			goto out;
