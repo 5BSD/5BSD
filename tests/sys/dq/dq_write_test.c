@@ -25,6 +25,7 @@
 #include <atf-c.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -3074,9 +3075,19 @@ ATF_TC_BODY(ptrace_stop_waits, tc)
  * - allproc_intr_write_stops_in_place: DQ_PF_INTR, the same (the
  *   TDF_ALLPROCSUSP arm went to the boundary wait, which no stop could
  *   abort).
- * The deadline moved by the time stopped (D-R2) and the EINTR of a
- * catching sleep entered while the stop is pending (D-R4) have no pin:
- * the first needs a clock, the second a window no event marks.
+ * - allproc_entering_sleep_stops (review 1 M1): the stop is requested
+ *   while the requester is on its way into its sleep (parked at
+ *   debug.dq.wait_enter_pause, which the stop aborts): a sleep that
+ *   defers stops would sleep until the deadline, forever with deadline 0,
+ *   the controller being stopped too; with TDP2_ALLPROC_INPLACE it refuses
+ *   to start and the thread stops in place.
+ * The stop must complete within DQT_WAIT_MS: stop_all_proc() stops every
+ * process of the guest, looping with kern_yield(), and a loaded guest may
+ * take longer, a false failure only, rerun alone at low load before it
+ * counts (process.md, 2026-12-23; review 1 L4).
+ * - allproc_intr_entering_sleep_stops (D-R4): the same with DQ_PF_INTR: the
+ *   catching sleep gets EINTR from thread_suspend_check(1) with no signal,
+ *   which the wait takes for the stop.
  */
 #define	SAP_KNOB	"debug.dq.stop_all_proc"
 
@@ -3093,7 +3104,7 @@ sap_stopper(void *arg)
 }
 
 static void
-allproc_run(unsigned seed, uint32_t pflags)
+allproc_run(unsigned seed, uint32_t pflags, bool enter)
 {
 	struct dqt_fixture f;
 	struct dqt_child ch;
@@ -3103,7 +3114,16 @@ allproc_run(unsigned seed, uint32_t pflags)
 	bool stopped;
 
 	dqt_require_fault_knob(SAP_KNOB);
+	if (enter)
+		dqt_hook_arm(DQT_HOOK_WAIT_ENTER, 1);
 	stopw_start(&f, seed, 0, pflags, &ch);
+	/*
+	 * enter: the requester is parked after its post, before its first
+	 * sleep; the stop aborts the park, so the requester goes into its
+	 * sleep with the stop already in effect.
+	 */
+	if (enter)
+		ATF_REQUIRE(dqt_hook_wait(DQT_HOOK_WAIT_ENTER, 1, DQT_WAIT_MS));
 	serr = -1;
 	ATF_REQUIRE_EQ(0, pthread_create(&thr, NULL, sap_stopper, &serr));
 	/* With the write unanswered, the stop completes. */
@@ -3138,7 +3158,7 @@ ATF_TC_HEAD(allproc_write_stops_in_place, tc)
 ATF_TC_BODY(allproc_write_stops_in_place, tc)
 {
 
-	allproc_run(49, 0);
+	allproc_run(49, 0, false);
 }
 
 ATF_TC(allproc_intr_write_stops_in_place);
@@ -3154,7 +3174,229 @@ ATF_TC_HEAD(allproc_intr_write_stops_in_place, tc)
 ATF_TC_BODY(allproc_intr_write_stops_in_place, tc)
 {
 
-	allproc_run(50, DQ_PF_INTR);
+	allproc_run(50, DQ_PF_INTR, false);
+}
+
+ATF_TC_WITH_CLEANUP(allproc_entering_sleep_stops);
+ATF_TC_HEAD(allproc_entering_sleep_stops, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "stop_all_proc() requested while a "
+	    "received write (default policy, no deadline) enters its sleep: "
+	    "the stop completes, the write returns its answer once after the "
+	    "resume (R2-3 review 1 M1, T-knob)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(allproc_entering_sleep_stops, tc)
+{
+
+	allproc_run(51, 0, true);
+}
+ATF_TC_CLEANUP(allproc_entering_sleep_stops, tc)
+{
+
+	dqt_hooks_cleanup();
+}
+
+ATF_TC_WITH_CLEANUP(allproc_intr_entering_sleep_stops);
+ATF_TC_HEAD(allproc_intr_entering_sleep_stops, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "DQ_PF_INTR: stop_all_proc() requested "
+	    "while a received write enters its catching sleep: the EINTR no "
+	    "signal caused is taken for the stop; the write returns its "
+	    "answer once (R2-3 D-R4, T-knob)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(allproc_intr_entering_sleep_stops, tc)
+{
+
+	allproc_run(52, DQ_PF_INTR, true);
+}
+ATF_TC_CLEANUP(allproc_intr_entering_sleep_stops, tc)
+{
+
+	dqt_hooks_cleanup();
+}
+
+/*
+ * allproc_deadline_moves (D-R2, review 1 L3): a received write with a
+ * deadline (AD_DEADLINE_MS) is stopped where it waits for twice that, so
+ * its deadline passes while it is stopped; it is answered after the
+ * resume and returns the answer, not EIO: the time stopped does not count.
+ * The hold is a sleep of the test's own, which only establishes that the
+ * time elapsed (no state is polled).  On the red the deadline is not
+ * moved: the wait ends EIO as soon as it sleeps again; should the answer
+ * reach it first, the red passes this case (a false pass on the red only).
+ */
+#define	AD_DEADLINE_MS	1000	/* short, so the hold outlasts it */
+
+ATF_TC(allproc_deadline_moves);
+ATF_TC_HEAD(allproc_deadline_moves, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a received write stopped by "
+	    "stop_all_proc() for longer than its deadline returns its answer "
+	    "after the resume: the time stopped does not count (R2-3 D-R2, "
+	    "T-knob)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(allproc_deadline_moves, tc)
+{
+	struct dqt_fixture f;
+	struct dqt_child ch;
+	struct intr_res r;
+	pthread_t thr;
+	int serr;
+
+	dqt_require_fault_knob(SAP_KNOB);
+	stopw_start(&f, 53, AD_DEADLINE_MS, 0, &ch);
+	serr = -1;
+	ATF_REQUIRE_EQ(0, pthread_create(&thr, NULL, sap_stopper, &serr));
+	ATF_REQUIRE_MSG(dqt_hook_wait(SAP_KNOB, 1, DQT_WAIT_MS),
+	    "stop_all_proc did not complete");
+	dqt_msleep(2 * AD_DEADLINE_MS);
+	dqt_hook_release(SAP_KNOB);
+	ATF_REQUIRE_EQ(0, pthread_join(thr, NULL));
+	ATF_CHECK_EQ(0, serr);
+	stopw_answer(&f);
+	memset(&r, 0, sizeof(r));
+	dqt_collect(&ch, &r, sizeof(r));
+	stopw_check(&f, &r);
+	dqt_hold(&f.c, false);
+	dqt_fixture_fini(&f);
+}
+
+/*
+ * Regression pins of the other callers of thread_suspend_check()'s
+ * deferred-stop branch, which review 1 M1's opt-in must leave unchanged:
+ * tty(4)'s write defers stops with SIGDEFERSTOP_ERESTART.  A write to a
+ * pty slave whose master does not read blocks; a stop (SIGSTOP, or
+ * stop_all_proc() on a test kernel) ends it at the boundary, and once
+ * the master reads, the write returns a positive count, never -1 (a stop
+ * that caught it blocked makes it a short count, as dofilewrite() returns a
+ * partial write interrupted by ERESTART; one that came first, the whole
+ * count).  No event marks the moment the write blocks, and either order
+ * gives a result of that form.
+ */
+#define	TTYW_LEN	(64 * 1024)	/* past any tty output queue */
+
+struct ttyw_res {
+	ssize_t	n;
+	int	err;
+};
+
+static pid_t
+ttyw_start(int *masterp, int *backp)
+{
+	struct ttyw_res res;
+	char *buf;
+	int back[2], m, s;
+	pid_t pid;
+
+	m = posix_openpt(O_RDWR | O_NOCTTY);
+	ATF_REQUIRE(m >= 0);
+	ATF_REQUIRE(grantpt(m) == 0 && unlockpt(m) == 0);
+	s = open(ptsname(m), O_RDWR | O_NOCTTY);
+	ATF_REQUIRE(s >= 0);
+	ATF_REQUIRE(pipe(back) == 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(m);
+		close(back[0]);
+		buf = malloc(TTYW_LEN);
+		if (buf == NULL)
+			_exit(1);
+		memset(buf, 'x', TTYW_LEN);
+		res.n = write(s, buf, TTYW_LEN);
+		res.err = res.n < 0 ? errno : 0;
+		_exit(write(back[1], &res, sizeof(res)) == sizeof(res) ? 0 : 1);
+	}
+	close(s);
+	close(back[1]);
+	*masterp = m;
+	*backp = back[0];
+	return (pid);
+}
+
+/* Read the master until the child reports, then check its count. */
+static void
+ttyw_finish(pid_t pid, int m, int back)
+{
+	struct ttyw_res res;
+	struct pollfd pfd[2];
+	char buf[4096];
+	int status;
+
+	memset(&res, 0, sizeof(res));
+	for (;;) {
+		pfd[0].fd = m;
+		pfd[0].events = POLLIN;
+		pfd[1].fd = back;
+		pfd[1].events = POLLIN;
+		ATF_REQUIRE(poll(pfd, 2, -1) > 0);
+		if ((pfd[0].revents & POLLIN) != 0)
+			(void)read(m, buf, sizeof(buf));
+		if ((pfd[1].revents & (POLLIN | POLLHUP)) != 0)
+			break;
+	}
+	ATF_REQUIRE_EQ(sizeof(res), dqt_read_full(back, &res, sizeof(res)));
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_CHECK_MSG(res.n > 0 && res.n <= TTYW_LEN, "write returned %zd: %s",
+	    res.n,
+	    strerror(res.err));
+	close(m);
+	close(back);
+}
+
+ATF_TC(sigstop_tty_write_restarts);
+ATF_TC_HEAD(sigstop_tty_write_restarts, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a blocked pty write across SIGSTOP "
+	    "and SIGCONT returns a positive count, never -1 (deferred-stop "
+	    "regression pin, R2-3 review 1 M1)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(sigstop_tty_write_restarts, tc)
+{
+	int back, m, status;
+	pid_t pid;
+
+	pid = ttyw_start(&m, &back);
+	ATF_REQUIRE_EQ(0, kill(pid, SIGSTOP));
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, WUNTRACED));
+	ATF_CHECK(WIFSTOPPED(status));
+	ATF_REQUIRE_EQ(0, kill(pid, SIGCONT));
+	ttyw_finish(pid, m, back);
+}
+
+ATF_TC(allproc_tty_write_restarts);
+ATF_TC_HEAD(allproc_tty_write_restarts, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a blocked pty write across "
+	    "stop_all_proc() returns a positive count, never -1 (deferred-stop "
+	    "regression pin, R2-3 review 1 M1, T-knob)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(allproc_tty_write_restarts, tc)
+{
+	pthread_t thr;
+	int back, m, serr;
+	pid_t pid;
+
+	dqt_require_fault_knob(SAP_KNOB);
+	pid = ttyw_start(&m, &back);
+	serr = -1;
+	ATF_REQUIRE_EQ(0, pthread_create(&thr, NULL, sap_stopper, &serr));
+	ATF_REQUIRE_MSG(dqt_hook_wait(SAP_KNOB, 1, DQT_WAIT_MS),
+	    "stop_all_proc did not complete");
+	dqt_hook_release(SAP_KNOB);
+	ATF_REQUIRE_EQ(0, pthread_join(thr, NULL));
+	ATF_CHECK_EQ(0, serr);
+	ttyw_finish(pid, m, back);
 }
 
 /*
@@ -3240,6 +3482,11 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, allproc_write_stops_in_place);
 	ATF_TP_ADD_TC(tp, allproc_intr_write_stops_in_place);
 	ATF_TP_ADD_TC(tp, allproc_pipe_sleeper_restarts);
+	ATF_TP_ADD_TC(tp, allproc_entering_sleep_stops);
+	ATF_TP_ADD_TC(tp, allproc_intr_entering_sleep_stops);
+	ATF_TP_ADD_TC(tp, allproc_deadline_moves);
+	ATF_TP_ADD_TC(tp, sigstop_tty_write_restarts);
+	ATF_TP_ADD_TC(tp, allproc_tty_write_restarts);
 	ATF_TP_ADD_TC(tp, intr_pending_write_restarts);
 	ATF_TP_ADD_TC(tp, short_count_default);
 	ATF_TP_ADD_TC(tp, rlimit_fsize);

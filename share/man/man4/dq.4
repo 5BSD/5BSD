@@ -1237,9 +1237,15 @@ own lookups keep their
 bounded wait (the page deadline,
 .Va kern.dq.kernel_deadline_ms ) ,
 which the stop waits out.
-A stop requested while an uninterruptible wait is on its way into its
-sleep is taken at that sleep's next wake, as for any wait that defers
-stops.
+A stop requested while a wait that holds no lock is on its way into its
+sleep stops it there too.
+A received operation that waits for its answer at another thread's
+single-threading to the user boundary is never reached by the stop:
+.Fn stop_all_proc
+waits for the single-threading, which waits for that operation, whose
+controller the stop has stopped, so the stop lasts until the object's
+deadline, and with a deadline of 0 it does not end; a deadline-0 object
+cannot be relied on across a suspend while its process single-threads.
 .Xr dtrace 1
 probe
 .Li dq:::wait-allproc

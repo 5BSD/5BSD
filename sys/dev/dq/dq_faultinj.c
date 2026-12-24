@@ -639,10 +639,21 @@ static struct dq_faultinj_hold dq_faultinj_holds[DQ_FI_NHOLDS] = {
 					  .fh_maxpoint = 2 },
 	[DQ_FI_USABLE] =		{ .fh_wmesg = "dqfius",
 					  .fh_maxpoint = 1 },
+	[DQ_FI_WAIT_ENTER] =		{ .fh_wmesg = "dqfiwe",
+					  .fh_maxpoint = 1 },
 	[DQ_FI_OBSERVER_COPY] =		{ .fh_wmesg = "dqfiob",
 					  .fh_maxpoint = 1,
 					  .fh_sleepok = true },
 };
+
+/* Whether knob is armed at point: a caller that unlocks to park asks first. */
+bool
+dq_faultinj_armed(u_int knob, u_int point)
+{
+
+	KASSERT(knob < DQ_FI_NHOLDS, ("dq_faultinj_armed: knob %u", knob));
+	return (atomic_load_int(&dq_faultinj_holds[knob].fh_point) == point);
+}
 
 void
 dq_faultinj_pause_at(u_int knob, u_int point)
@@ -807,6 +818,8 @@ DQ_FAULTINJ_HOLD_SYSCTLS_N(exec_hold_pause, DQ_FI_EXEC_HOLD,
     "exec in its hold or its guard decision", "1 to 5");
 DQ_FAULTINJ_HOLD_SYSCTLS_N(usable_pause, DQ_FI_USABLE,
     "read between its usable test and its post", "1");
+DQ_FAULTINJ_HOLD_SYSCTLS_N(wait_enter_pause, DQ_FI_WAIT_ENTER,
+    "waited post before its first sleep for the answer", "1");
 DQ_FAULTINJ_HOLD_SYSCTLS_N(observer_copy_pause, DQ_FI_OBSERVER_COPY,
     "observer read between taking a record and copying it", "1");
 

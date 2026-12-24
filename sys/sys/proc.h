@@ -620,6 +620,13 @@ enum {
 					      exclusion defers to the attach
 					      rule, and dqres_control_check()
 					      (p_cancontrol) is skipped */
+#define	TDP2_ALLPROC_INPLACE 0x04000000 /* A stop-deferring sleep that a
+					      stop_all_proc() must not
+					      wait for: the sleep refuses to
+					      start (ERESTART) while one is
+					      in effect, and the caller stops
+					      in place (thread_suspend_
+					      allproc_inplace(), dq R2-3) */
 
 /*
  * Reasons that the current thread can not be run yet.

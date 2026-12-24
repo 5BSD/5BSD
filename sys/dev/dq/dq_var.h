@@ -1208,6 +1208,11 @@ bool	dq_faultinj_standing_refuse_writes(void);
  *                          (point 1).
  *   DQ_FI_OBSERVER_COPY    an observer's read(2) between taking a record
  *                          off its queue and copying it out (point 1).
+ *   DQ_FI_WAIT_ENTER       a waited post's first look at its answer, after
+ *                          the post and before its first sleep, q_mtx
+ *                          dropped (point 1): a stop_all_proc() that
+ *                          aborts the park leaves the thread entering its
+ *                          sleep with the stop pending (R2-3 review 1 M1).
  * No lock is held at any point, except the observer's reader lock (an
  * sx(9), which only another read of that observer waits for) at
  * DQ_FI_OBSERVER_COPY.
@@ -1228,7 +1233,8 @@ bool	dq_faultinj_standing_refuse_writes(void);
 #define	DQ_FI_JAIL_SOCKET	13
 #define	DQ_FI_USABLE		14
 #define	DQ_FI_OBSERVER_COPY	15
-#define	DQ_FI_NHOLDS		16
+#define	DQ_FI_WAIT_ENTER	16
+#define	DQ_FI_NHOLDS		17
 #define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */
@@ -1247,6 +1253,7 @@ bool	dq_faultinj_standing_refuse_writes(void);
 #define	DQ_FI_NGAUGES		2
 #ifdef DQ_FAULT_INJECTION
 void	dq_faultinj_pause_at(u_int knob, u_int point);
+bool	dq_faultinj_armed(u_int knob, u_int point);
 void	dq_faultinj_count(u_int counter);
 void	dq_faultinj_gauge(u_int gauge, int delta);
 #define	DQ_FI_PAUSE(knob, point)	dq_faultinj_pause_at((knob), (point))

@@ -1663,10 +1663,12 @@ struct dq_wait_mask {
 	sigset_t	wm_old;
 	int		wm_stops;
 	bool		wm_on;
+	int		wm_inplace;	/* curthread_pflags2_set() save */
 };
 
 static void
-dq_wait_mask_enter(struct thread *td, int mode, struct dq_wait_mask *wm)
+dq_wait_mask_enter(struct thread *td, int mode, bool inplace,
+    struct dq_wait_mask *wm)
 {
 	sigset_t all;
 
@@ -1676,6 +1678,15 @@ dq_wait_mask_enter(struct thread *td, int mode, struct dq_wait_mask *wm)
 	wm->wm_stops = sigdeferstop(SIGDEFERSTOP_SILENT);
 	SIGFILLSET(all);	/* SIGKILL and SIGSTOP cannot be blocked */
 	(void)kern_sigprocmask(td, SIG_BLOCK, &all, &wm->wm_old, 0);
+	/*
+	 * R2-3: a wait that may stop in place has its stop-deferring sleeps
+	 * refuse to start while a stop_all_proc() is in effect
+	 * (TDP2_ALLPROC_INPLACE), so a stop requested as it enters a sleep
+	 * is not deferred to a wake that, with the controller stopped too,
+	 * only the deadline would bring (review 1 M1).
+	 */
+	wm->wm_inplace = inplace ? curthread_pflags2_set(TDP2_ALLPROC_INPLACE) :
+	    ~0;
 }
 
 static void
@@ -1685,6 +1696,7 @@ dq_wait_mask_leave(struct thread *td, struct dq_wait_mask *wm)
 	if (!wm->wm_on)
 		return;
 	(void)kern_sigprocmask(td, SIG_SETMASK, &wm->wm_old, NULL, 0);
+	curthread_pflags2_restore(wm->wm_inplace);
 	sigallowstop(wm->wm_stops);
 }
 
@@ -1918,12 +1930,13 @@ dq_wait_delivered(struct dq_queue *q, struct dq_event_k *ev,
 }
 
 /*
- * A wake of a wait for room or for the answer by stop_all_proc() (reboot
- * -r, suspend; R2-3, owner Q9 (a)).  Its supervisor is stopped too, so the
- * answer cannot come while the system is stopped: the thread is stopped
- * where it waits (thread_suspend_allproc_inplace) and, when resumed,
- * waits again for the same answer, so a delivered mutation is neither
- * given up nor restarted (D404, D405) and the stop does not wait for it.
+ * A wake of a wait for room or for the answer by stop_all_proc() (ACPI
+ * suspend, Xen migration; R2-3, owner Q9 (a)).  Its supervisor is
+ * stopped too, so the answer cannot come while the system is stopped:
+ * the thread is stopped where it waits (thread_suspend_allproc_inplace)
+ * and, when resumed, waits again for the same answer, so a delivered
+ * mutation is neither given up nor restarted (D404, D405) and the stop
+ * does not wait for it.
  * - Only a wait that holds no lock (ev_inplace, D-R1): a fault (busy
  *   pages, the map) or a lookup made under a vnode lock keeps today's
  *   bounded wait (the page deadline, kern.dq.kernel_deadline_ms), which
@@ -1936,11 +1949,15 @@ dq_wait_delivered(struct dq_queue *q, struct dq_event_k *ev,
  *   helper decides by the process's own state, so a signal is not taken
  *   for a stop, and a stop with a signal pending stops first and then
  *   sees the signal on its next sleep.
- * A stop requested between this look and the wait's next sleep finds the
- * thread running; under SIGDEFERSTOP_SILENT (the waits that catch no
- * signal) that sleep is not aborted at its start, and the stop waits for
- * the next wake, as for any deferred-stop sleep.  q_mtx is held and kept
- * (dropped across).  Returns true when the thread was stopped.
+ * - A stop requested while the wait is on its way into a sleep, which
+ *   weed_inhib() finds running: a catching sleep gets EINTR (D-R4); a
+ *   stop-deferring one (SIGDEFERSTOP_SILENT, the waits that catch no
+ *   signal) refuses to start with ERESTART, since the wait set
+ *   TDP2_ALLPROC_INPLACE (dq_wait_mask_enter; review 1 M1), where it
+ *   would otherwise sleep until the deadline, or forever with deadline 0,
+ *   the controller being stopped by the same stop.
+ * q_mtx is held and kept (dropped across).  Returns true when the thread
+ * was stopped.
  */
 static bool
 dq_wait_allproc(struct dq_queue *q, struct dq_event_k *ev, struct thread *td)
@@ -2196,6 +2213,14 @@ dq_wait_event(struct dq_queue *q, struct dq_event_k *ev, struct thread *td,
 
 	DQ_LOCK_ASSERT(q);
 	KASSERT(td == curthread, ("dq: waiting for another thread"));
+#ifdef DQ_FAULT_INJECTION
+	/* debug.dq.wait_enter_pause: parked before the first sleep. */
+	if (dq_faultinj_armed(DQ_FI_WAIT_ENTER, 1)) {
+		DQ_UNLOCK(q);
+		dq_faultinj_pause_at(DQ_FI_WAIT_ENTER, 1);
+		DQ_LOCK(q);
+	}
+#endif
 	error = 0;
 	while (ev->ev_state == DQ_EV_PENDING ||
 	    ev->ev_state == DQ_EV_DELIVERED) {
@@ -2360,7 +2385,7 @@ dq_event_post_wait_ev(struct dq_queue *q, struct dq_object *o,
 	newrq = lock ? NULL : malloc(sizeof(*newrq), M_DQ, M_WAITOK | M_ZERO);
 	rq = NULL;
 
-	dq_wait_mask_enter(td, mode, &wm);
+	dq_wait_mask_enter(td, mode, ev->ev_inplace, &wm);
 	DQ_LOCK(q);
 	for (;;) {
 		if ((q->q_flags & DQ_Q_CLOSING) != 0) {
@@ -2567,6 +2592,9 @@ dq_event_post_wait_agen(struct dq_object *o, uint32_t op, const void *body,
 	 * The data, attribute and lock waits of a served descriptor hold no
 	 * lock (its fileops take none for the wait); a fault holds busy pages
 	 * and the map, and keeps its bounded page deadline (R2-3, D-R1).
+	 * Invariant: no lock may be held across this post by any caller
+	 * but a fault; one that held one would be suspended holding it
+	 * across a system stop, and only WITNESS reports that (review 1 L2).
 	 */
 	ev->ev_inplace = !fault;
 
@@ -2720,6 +2748,11 @@ dq_event_post_wait_q(struct dq_queue *q, uint32_t op, const void *body,
 		return (EDEADLK);
 	ev = dq_event_alloc(NULL, op, body, bodylen, td);
 	ev->ev_mutates = dq_op_mutates(op, body, bodylen);
+	/*
+	 * Invariant: inplace only when the requester holds no lock across
+	 * this post (review 1 L2); the caller derives it from what its
+	 * intent expects (dq_resolve.c), and only WITNESS checks it.
+	 */
 	ev->ev_inplace = inplace;
 	ev->ev_hdr.de_caller.dc_flags |= DQ_CALLER_F_ATTACHED;
 	error = dq_event_post_wait_ev(q, NULL, ev, td,
