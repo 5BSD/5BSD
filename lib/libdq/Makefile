@@ -122,6 +122,7 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_swap_names_add.3 \
 		libdq.3 dq_swap_answer.3 \
 		libdq.3 dq_swap_names_resolve.3 \
+		libdq.3 dq_swap_names_set_hook.3 \
 		libdq.3 dq_reply_resolve_real_limits.3 \
 		libdq.3 dq_reply_resolve_realp_limits.3 \
 		libdq.3 dq_tree_create.3 \

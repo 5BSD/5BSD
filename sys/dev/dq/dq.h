@@ -1172,6 +1172,16 @@ struct dq_resolve_body {
 						   uid and gid (dc_uid, dc_gid):
 						   access(2), faccessat(2)
 						   without AT_EACCESS (C14) */
+#define	DQ_RF_OTHERROOT		0x00400000	/* a user-class lookup whose
+						   names are not the queue
+						   owner's: the requester's
+						   root (or Linux ABI root)
+						   is not the owner's root,
+						   or it is in a jail the
+						   owner cannot see (dc_jid
+						   0); its absolute names and
+						   start hints are relative
+						   to that root (C16) */
 
 /* Start kinds (drs_start_kind). */
 #define	DQ_START_SERVED		1	/* drs_start names it (1c-iii) */

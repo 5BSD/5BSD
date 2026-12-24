@@ -453,6 +453,19 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 	    (td->td_dqintent->di_flags & DQI_EACCESS) == 0))
 		rb->drs_rflags |= DQ_RF_REALIDS;
 	dq_resolve_cred(td, rq, rb, groupoff, ngroups);
+	/*
+	 * C16 review 1 (H2): a user lookup whose absolute names and start
+	 * hints are relative to another root than the owner's, or that
+	 * comes from a jail the owner cannot see, says so; a controller
+	 * must not read its names in its own namespace.  Only the
+	 * requester's own class with no lock held is evaluated (the
+	 * kernel's classes are never named against the owner's namespace),
+	 * and a lookup without a path (sockets) is not.
+	 */
+	if (rq->rq_class == DQ_RCLASS_USER && rq->rq_expected_locks == 0 &&
+	    rq->rq_start_kind != DQ_START_NONE &&
+	    dq_queue_names_foreign(q, td))
+		rb->drs_rflags |= DQ_RF_OTHERROOT;
 	rb->drs_start_kind = rq->rq_start_kind;
 	rb->drs_start = rq->rq_start;
 	rb->drs_start2_kind = rq->rq_start2_kind;

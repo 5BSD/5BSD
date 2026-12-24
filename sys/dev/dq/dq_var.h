@@ -757,6 +757,7 @@ void	dq_queue_die(struct dq_queue *q);
 void	dq_queue_close(struct dq_queue *q);
 void	dq_queue_owner_gone(struct proc *p);
 int	dq_queue_owner_pwd(struct dq_queue *q, struct pwd **pwdp);
+bool	dq_queue_names_foreign(struct dq_queue *q, struct thread *td);
 int	dq_queue_enter(struct dq_queue *q, struct thread *td);
 int	dq_queue_read(struct dq_queue *q, struct uio *uio, int ioflag);
 int	dq_queue_poll(struct dq_queue *q, int events, struct thread *td);

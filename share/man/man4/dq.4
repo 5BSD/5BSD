@@ -3576,6 +3576,18 @@ descriptor opened before
 or the working directory
 .Xr chroot 2
 leaves behind, has no hint: its flag is clear and its string empty.
+The process's root is its own:
+.Dv DQ_RF_OTHERROOT
+says a lookup of the requester's own class has names that are not the
+queue owner's, because the requester's root (or Linux ABI root) is not
+the owner's root, or because the requester is in a jail the owner cannot
+see (whose
+.Va dc_jid
+reads 0, as prison0's does).
+Its absolute paths, absolute symbolic link targets and start hints are
+relative to that other root, and a controller must not resolve them in
+its own namespace.
+The kernel's own classes never carry the flag.
 For a rename or link the second path's own start is described by
 .Va drs_start2_kind
 .Po
@@ -4579,12 +4591,21 @@ resolves it as before, to the original.
 .Fn dq_swap_names
 of
 .Xr libdq 3
-does both: it checks the requester's names with the credential a
-RESOLVE carries,
+does both: it walks the requester's names as the kernel would, checking
+the credential a RESOLVE carries on every directory searched,
 and answers the name's later lookups from a real start with the
 substitute
 .Pq Dv DQ_RESOLVE_REAL ,
-performing an unlink, rename or link of it itself.
+performing an unlink, rename or link of it itself at the directory
+descriptors it walked, never on a path resolved again with the
+controller's credential.
+A name it removes stays removed
+.Pq Er ENOENT ,
+so the original is not seen again under it.
+A controller that acts on a requester's names itself must do the same:
+check and act on the same directory descriptors, and leave to the kernel
+(a PASS, which runs with the requester's credential) every name it does
+not substitute.
 .Pp
 The supplied open file must present as what the requester's open would
 have produced, and carry no state of its own that the requester's open

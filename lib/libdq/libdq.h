@@ -544,27 +544,38 @@ int	dq_reply_readdir(int q, uint64_t id, uint64_t next, int eof,
 /*
  * Names of substituted files (C16, T-S01 and T-S11).  A SWAP answer
  * substitutes one open; dq_swap_names makes the other calls that name the
- * same path reach the substitute too.  dq_swap_names_add() maps the
- * absolute name (normalized lexically) to the regular file subst (made
- * canonical; its identity is kept, and a substitute later replaced ends
- * the mapping); dq_swap_answer() answers an open with fd as
+ * same path reach the substitute too.  A name is a directory (held open,
+ * by identity) and a last component; an event's name is found by walking
+ * the requester's path as namei does, with the requester's search checks
+ * on every directory searched, and every action is made at the walked
+ * directory descriptors, never on a path resolved again.
+ * dq_swap_names_add() maps the absolute name (walked by this process) to
+ * the regular file subst (made canonical; its identity is kept, and a
+ * substitute later replaced by someone else ends the mapping).
+ * dq_swap_answer() answers an open with fd as
  * dq_reply_resolve_swap_limits() does, after the name checks the
- * substitution skips (search on the name's directories, write on its
- * parent to create it), and maps the name to fd's file once taken: 0
- * taken, 1 refused by those checks (the event was answered with the
- * errno; fd is still the caller's), -1 as dq_reply_resolve_swap.
- * dq_swap_names_resolve() answers a RESOLVE of a mapped name from a real
- * start: REAL to the substitute for a single-path lookup other than an
- * open (with the requester's search checks on the name's directories),
- * unlink, rename and link performed on the substitute and answered OK
- * (with the parent and sticky checks; the name leaves the map on unlink
- * and on rename away, and the original is seen again under it).  It
- * returns 1 when it answered, 0 when the event is not about a mapped
- * name (the caller answers it: an open, an unmapped name, a lookup that
- * cannot be named: no start hint, a jailed requester, a served start or
- * root, a restricted or kernel lookup), -1 when its reply failed.
+ * substitution skips (search on the name's directories, ENOENT for a
+ * removed name without O_CREAT, EEXIST for a substituted one under
+ * O_CREAT | O_EXCL, write on the parent to create), and maps the name to
+ * fd's file once taken: 0 taken, 1 refused by those checks (the event was
+ * answered with the errno; fd is still the caller's), -1 as
+ * dq_reply_resolve_swap.  dq_swap_names_resolve() answers a RESOLVE of a
+ * mapped name: REAL to the substitute for a single-path lookup other than
+ * an open; unlink, rename and link performed at the substitute's place
+ * and answered OK, after the requester's checks in the kernel's order; a
+ * removed name (unlink, rename away) stays removed as a whiteout (ENOENT;
+ * an O_CREAT open is the caller's to answer with a new file, never PASS).
+ * It returns 1 when it answered, 0 when the event is not about a mapped
+ * name (the caller answers it: an open of a live name, an unmapped name,
+ * a walk that failed, a lookup that cannot be named: no start hint,
+ * DQ_RF_OTHERROOT, a jailed requester, a served start or root, a
+ * restricted or kernel lookup), -1 when its reply failed.
+ * dq_swap_names_set_hook() (tests) calls hook at DQ_SWAP_CP_CHECKED: the
+ * requester's checks of an unlink, rename or link are made and nothing is
+ * done yet.
  */
 struct dq_swap_names;
+#define	DQ_SWAP_CP_CHECKED	1
 struct dq_swap_names *dq_swap_names_create(int q);
 void	dq_swap_names_destroy(struct dq_swap_names *sn);
 int	dq_swap_names_add(struct dq_swap_names *sn, const char *name,
@@ -573,6 +584,8 @@ int	dq_swap_answer(struct dq_swap_names *sn, const struct dq_event *ev,
 	    int fd, uint32_t flags, const struct dq_limits *lim);
 int	dq_swap_names_resolve(struct dq_swap_names *sn,
 	    const struct dq_event *ev);
+int	dq_swap_names_set_hook(struct dq_swap_names *sn,
+	    void (*hook)(void *, int), void *arg);
 
 /*
  * Standing rules (dq-standing-decisions, stage 1): answers the queue gives

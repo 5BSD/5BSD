@@ -49,10 +49,11 @@
  * to open(2).  The swapped name's other calls (stat, chmod, utimes,
  * unlink, rename...) reach the substitute too, through libdq(3)'s
  * dq_swap_names: the name is made absolute with the command's working
- * directory, which is this program's, and the requester's name checks
- * (search on the name's directories) are made before an answer.  A
- * jailed command (-j) names its files relative to the jail, so only its
- * open is substituted.  Every other path call PASSes.
+ * directory, which is this program's, its directory is held, and the
+ * requester's name checks (search on every directory its walk searches)
+ * are made before an answer.  An unlinked or renamed-away name stays
+ * removed.  A jailed command (-j) names its files relative to the jail,
+ * so only its open is substituted.  Every other path call PASSes.
  */
 
 #include <sys/param.h>
@@ -113,21 +114,18 @@ answer_swap(int q, const struct dq_event *ev, const struct dq_resolve_body *rb,
 
 	/*
 	 * Opened afresh for this answer, with the command's own access mode
-	 * and status flags (the kernel wants them equal) and never O_TRUNC
-	 * or O_CREAT: the kernel truncates for the command once it has
-	 * checked the command's own permission, and this example hands over
-	 * an existing file.  O_CLOFORK: no child of ours may share it.
+	 * and status flags (the kernel wants them equal) and never O_TRUNC:
+	 * the kernel truncates for the command once it has checked the
+	 * command's own permission.  O_CLOFORK: no child of ours may share
+	 * it.
 	 *
-	 * O_EXCL is ours to honour: the kernel resolves no name for a swap,
-	 * and the name the command asked to create exclusively is answered
-	 * with a file that exists.
+	 * O_CREAT and O_EXCL are ours to honour, since the kernel resolves
+	 * no name for a swap: they are passed on, with the command's mode,
+	 * so the substitute exists (EEXIST under O_EXCL) or is made anew
+	 * after the command removed the name (dq_swap_names keeps a removed
+	 * name removed; this program runs as the -u user by then, so the
+	 * new file is the user's).
 	 */
-	if (((int)rb->drs_mode & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) {
-		fprintf(out, "dqswap: #%lu RESOLVE open \"%s\" %s -> errno "
-		    "%d (O_EXCL)\n", nrec, path, who(ev), EEXIST);
-		(void)dq_reply_resolve_errno(q, ev->de_id, EEXIST);
-		return;
-	}
 	/*
 	 * -r: the block gives read rights only, and a block must cover what
 	 * the open's flags need, so a write open is refused here.
@@ -141,7 +139,8 @@ answer_swap(int q, const struct dq_event *ev, const struct dq_resolve_body *rb,
 	}
 	fd = open(swap_subst, ((int)rb->drs_mode & (O_ACCMODE | O_EXEC |
 	    O_PATH | O_DIRECTORY | O_APPEND | O_NONBLOCK | O_SYNC | O_DSYNC |
-	    O_DIRECT | O_ASYNC)) | O_CLOEXEC | O_CLOFORK);
+	    O_DIRECT | O_ASYNC | O_CREAT | O_EXCL)) | O_CLOEXEC | O_CLOFORK,
+	    (mode_t)(rb->drs_cmode & ALLPERMS));
 	if (fd == -1) {
 		error = errno;
 		fprintf(out, "dqswap: #%lu RESOLVE open \"%s\" %s -> errno "

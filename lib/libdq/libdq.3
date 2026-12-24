@@ -82,6 +82,7 @@
 .Nm dq_swap_names_add ,
 .Nm dq_swap_answer ,
 .Nm dq_swap_names_resolve ,
+.Nm dq_swap_names_set_hook ,
 .Nm dq_reply_resolve_real_limits ,
 .Nm dq_reply_resolve_realp_limits ,
 .Nm dq_event_readdir ,
@@ -386,6 +387,10 @@ DescriptorQueue controller library
 .Ft int
 .Fo dq_swap_names_resolve
 .Fa "struct dq_swap_names *sn" "const struct dq_event *ev"
+.Fc
+.Ft int
+.Fo dq_swap_names_set_hook
+.Fa "struct dq_swap_names *sn" "void (*hook)(void *, int)" "void *arg"
 .Fc
 .Ft int
 .Fo dq_reply_resolve_real_limits
@@ -2112,25 +2117,60 @@ makes a map of the names of the substitutes for queue
 .Fa q ;
 .Fn dq_swap_names_destroy
 frees it.
+A name is a directory and a last component in it.
+The map holds the directory open
+.Pq Dv O_PATH ,
+so its identity is not reused while the name is mapped, and finds an
+event's name by walking the requester's path as
+.Xr namei 9
+does: component by component from
+.Ql /
+or the start hint, with the requester's search permission checked
+.Pq Fn dq_access
+on every directory before a component is looked up in it
+.Po
+.Ql \&.
+and
+.Ql ..
+included
+.Pc ,
+symbolic links of every component but the last followed (the link's own
+directory is searched, then its target),
+.Ql ..
+the physical parent.
+So a symbolic link to the name's directory, or a
+.Ql ..
+through one, reaches the name as the kernel's own walk would; a hard
+link to the file under another name is another name.
+A walk that fails leaves the event to the caller, whose
+.Dv DQ_RESOLVE_PASS
+makes the kernel fail the same way, with the requester's credential and
+in its order.
 .Fn dq_swap_names_add
 maps
 .Fa name ,
-an absolute path normalized lexically, to the regular file
+an absolute path walked by this process, to the regular file
 .Fa subst ,
 made canonical with
 .Xr realpath 3 ;
-the file's identity is kept, and a substitute later replaced ends its
-mapping.
+the file's identity is kept, and a substitute removed or replaced by
+anyone but the map ends its mapping.
 .Fn dq_swap_answer
 answers an open with
 .Fa fd
 as
 .Fn dq_reply_resolve_swap_limits
-does, after the requester's name checks that the swap skips: search on
-every directory of the name (made canonical), and write on its parent
-to create a name that does not exist, with
-.Fn dq_access
-and the event's credential.
+does, after the requester's name checks that the swap skips: the walk's
+search checks;
+.Er ENOENT
+for a removed name without
+.Dv O_CREAT ;
+.Er EEXIST
+for a mapped name under
+.Dv O_CREAT | O_EXCL ;
+and write on the parent to create a name that does not exist.
+Whether a name the map does not hold exists is the caller's own open,
+as for any swap.
 It returns 0 when the file was taken (and maps the name to it), 1 when
 the checks refused (the event was answered with their errno, and
 .Fa fd
@@ -2141,28 +2181,93 @@ does.
 answers a RESOLVE of a mapped name: a single-path lookup other than an
 open with
 .Dv DQ_RESOLVE_REAL
-to the substitute, after the search checks of the name's directories (a
-trailing slash is
+to the substitute (a trailing slash is
 .Er ENOTDIR ) ;
-an unlink, rename or link is performed here on the substitute, with the
-parent's write and the sticky rule checked, and answered
+an unlink, rename or link is performed here, at the substitute's place,
+and answered
 .Dv DQ_RESOLVE_OK
-or the errno (a rename or link to a name that cannot be placed is
-.Er EXDEV ) .
-The name leaves the map on an unlink and on a rename away, and the
-original is then seen again under it: the map substitutes, it does not
-hide.
-It returns 1 when it answered, 0 when the event is not about a mapped
-name (the caller answers it), and \-1 when its reply failed.
-A name is the event's path made absolute with its start hint and
-compared as a string, so another name of the file (a link, a
-.Ql ..
-through a symbolic link) is another name; a lookup without a hint, from
-a served start or under a served root, of the kernel's own classes,
-restricted, or by a requester in a jail is not mapped.
-The substitute must be reachable by the requester's own walk for a
+or the errno.
+Its checks are the requester's, in the order of
+.Fn kern_renameat
+and
+.Fn kern_linkat :
+the source's walk, its existence
+.Pq Er ENOENT ,
+for a link a directory
+.Pq Er EPERM ,
+for a rename its directory's write and the sticky rule; then the
+target's walk, for a link
+.Er EEXIST
+when it exists, its directory's write and, for a rename over an existing
+file, the sticky rule.
+A side that cannot be placed (see below) is
+.Er EXDEV ,
+as is a file other than a regular one renamed or linked onto a mapped
+name.
+Every action is made at the directory descriptors the walks returned and
+at the substitute's own directory descriptor, never on a path resolved
+again, so a component replaced after the checks changes nothing; a file
+of the requester's that lands at a substitute's place must be the file
+checked, or it is moved back and the call fails with
+.Er EIO .
+An event that names no substitute on either side is always left to the
+caller, so the controller never acts with its own credential on a name
+the requester chose.
+.Pp
+A removed name stays removed.
+An unlink, or a rename away, keeps the name as a whiteout: every lookup
+of it is
+.Er ENOENT ,
+an open of it with
+.Dv O_CREAT
+is the caller's to answer with a new file (never with
+.Dv DQ_RESOLVE_PASS ,
+which reaches the original), and a rename or link onto it places the file
+at the removed substitute's place.
+Creating another kind of file at a removed name
+.Pq Xr mkdir 2 , Xr mkfifo 2 , Xr mknod 2 , Xr symlink 2 , Xr bind 2
+is refused with
+.Er EPERM :
+the map names regular files only.
+The original file under the name is not reached again through the map.
+.Pp
+.Fn dq_swap_names_resolve
+returns 1 when it answered, 0 when the event is not about a mapped name
+(the caller answers it), and \-1 when its reply failed.
+A lookup that cannot be named in the controller's namespace is not
+mapped: one without a start hint, marked
+.Dv DQ_RF_OTHERROOT
+(the requester's root is not the queue owner's, or it is in a jail the
+owner cannot see), by a requester in a jail, from a served start or under
+a served root, of the kernel's own classes, or restricted (capability
+mode,
+.Dv O_RESOLVE_BENEATH ,
+RESOLVE_IN_ROOT, RESOLVE_NO_XDEV).
+.Pp
+A
 .Dv DQ_RESOLVE_REAL
-answer, which the kernel follows with the requester's credential.
+answer is walked by the kernel with the requester's credential, so the
+substitute must be reachable by the requester: a substitute in a
+directory the requester cannot search makes
+.Xr stat 2
+of the name
+.Er EACCES
+while its open, which the controller makes, succeeds.
+Keep substitutes where the requester can reach them, or answer the
+stat-like operations with
+.Dv DQ_RESOLVE_ATTR
+instead.
+The substitutes' directories must not be writable by the requester: the
+map acts in them at the substitute's name.
+.Fn dq_swap_names_set_hook
+(tests) has
+.Fa hook
+called with
+.Fa arg
+and
+.Dv DQ_SWAP_CP_CHECKED
+once the requester's checks of an unlink, rename or link are made and
+before anything is done.
 .Pp
 The file is handed over as it is: it keeps the credential of the
 controller's

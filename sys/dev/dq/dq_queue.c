@@ -42,6 +42,7 @@
 #include <sys/sdt.h>
 #include <sys/selinfo.h>
 #include <sys/signalvar.h>
+#include <sys/smr.h>
 #include <sys/stat.h>
 #include <sys/syscallsubr.h>
 #include <sys/sx.h>
@@ -51,6 +52,7 @@
 #include <sys/tree.h>
 #include <sys/ucred.h>
 #include <sys/uio.h>
+#include <sys/vnode.h>
 
 #include <vm/vm.h>
 #include <vm/vm_param.h>
@@ -60,6 +62,8 @@
 
 #include <dev/dq/dq.h>
 #include <dev/dq/dq_var.h>
+
+VFS_SMR_DECLARE;
 
 int
 dq_event_cmp(const struct dq_event_k *a, const struct dq_event_k *b)
@@ -443,6 +447,52 @@ dq_queue_owner_pwd(struct dq_queue *q, struct pwd **pwdp)
 	    q));
 	*pwdp = pwd;
 	return (0);
+}
+
+/*
+ * Whether td's names are not the queue owner's (C16 review 1, H2;
+ * DQ_RF_OTHERROOT): td is in a jail the owner cannot see (dc_jid would be
+ * 0, as for prison0), or td's root or Linux ABI root is not the owner's
+ * root.  A closing queue answers true: nothing is named against an owner
+ * that is going.  The jail is compared under q_mtx, where q_owner_pr is
+ * read; the roots in a vfs SMR section without references (td holds its
+ * own pwd's vnodes; the owner's pwd is SMR-protected and only its root
+ * pointer is compared).  The pwddesc reference is taken under q_mtx and
+ * dropped after the section, as in dq_queue_owner_pwd(); no lock is held
+ * across another, and none is taken inside the SMR section.
+ */
+bool
+dq_queue_names_foreign(struct dq_queue *q, struct thread *td)
+{
+	struct pwddesc *pdp;
+	struct pwd *pwd, *opwd;
+	struct prison *pr;
+	bool foreign;
+
+	pr = td->td_ucred->cr_prison;
+	DQ_LOCK(q);
+	if ((q->q_flags & DQ_Q_CLOSING) != 0) {
+		DQ_UNLOCK(q);
+		return (true);
+	}
+	if (pr != &prison0 && pr != q->q_owner_pr &&
+	    !prison_ischild(q->q_owner_pr, pr)) {
+		DQ_UNLOCK(q);
+		return (true);
+	}
+	pdp = q->q_owner_pd;
+	pdref(pdp);
+	DQ_UNLOCK(q);
+	DQ_FI_GAUGE(DQ_FI_OWNER_PWD_REFS, 1);
+	vfs_smr_enter();
+	pwd = vfs_smr_entered_load(&td->td_proc->p_pd->pd_pwd);
+	opwd = vfs_smr_entered_load(&pdp->pd_pwd);
+	foreign = pwd->pwd_rdir != opwd->pwd_rdir ||
+	    (pwd->pwd_adir != NULL && pwd->pwd_adir != opwd->pwd_rdir);
+	vfs_smr_exit();
+	pddrop(pdp);
+	DQ_FI_GAUGE(DQ_FI_OWNER_PWD_REFS, -1);
+	return (foreign);
 }
 
 /*
