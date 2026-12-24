@@ -2179,10 +2179,10 @@ only what the controller restates.
 This is the limit of
 .Xr dq 4 Ns 's
 duty for a swapping controller (restrict yourself before you open what
-you hand over): a privileged controller that keeps its privilege, as
-the oracle tool
-.Sy dqtree
-does, has only read-class opens substituted for root requesters.
+you hand over): a root controller, such as the oracle tool
+.Sy dqtree ,
+substitutes only read-class opens, for every requester (write-class
+substitution needs the controller's effective uid, and not 0).
 .Pp
 The creating open applies the controller's
 .Xr umask 2

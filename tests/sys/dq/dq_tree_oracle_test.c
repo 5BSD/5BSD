@@ -823,7 +823,10 @@ sw_open(struct sw_res *r, int i, int dirfd, const char *name, int flags,
  * opens are substituted: O_RDONLY (the backing inode, its data, "/a" in
  * F_KINFO, Q1 = (b)) and O_PATH.  Write-class and creating opens stay
  * served (review 1 M1): equal euid 0 is not equal privilege, and a
- * substituted file would write and create with the controller's.
+ * substituted file would write and create with the controller's.  The
+ * rule covers every euid-0 requester, so plain root pins it; rows for a
+ * restricted root (NOPRIVS, jailed, MAC-restricted) are needed only if
+ * the euid-0 rule is ever relaxed.
  */
 static void
 sw_root_fn(void *arg __unused, void *out)
