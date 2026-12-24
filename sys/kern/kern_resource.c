@@ -1052,7 +1052,7 @@ rufetchtd(struct thread *td, struct rusage *ru)
 	calcru1(p, &td->td_rux, &ru->ru_utime, &ru->ru_stime);
 }
 
-static uint64_t
+uint64_t
 mul64_by_fraction(uint64_t a, uint64_t b, uint64_t c)
 {
 	uint64_t acc, bh, bl;

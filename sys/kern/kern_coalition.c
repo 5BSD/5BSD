@@ -348,8 +348,8 @@ coalition_rux_times(const struct coalition_core *cc, uint64_t *up,
 		tt = 1;
 	}
 	tu = cputick2usec(cc->cc_runtime);
-	*up = (uint64_t)(((unsigned __int128)tu * ut) / tt);
-	*sp = (uint64_t)(((unsigned __int128)tu * st) / tt);
+	*up = mul64_by_fraction(tu, ut, tt);
+	*sp = mul64_by_fraction(tu, st, tt);
 }
 
 struct coalition_snap {
