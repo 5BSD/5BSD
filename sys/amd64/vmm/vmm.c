@@ -3252,7 +3252,7 @@ int
 vm_get_cpuid(struct vcpu *vcpu, uint32_t flags, uint32_t *eax, uint32_t *ebx,
     uint32_t *ecx, uint32_t *edx)
 {
-	uint64_t rax, rbx, rcx, rdx;
+	uint64_t cr4, rax, rbx, rcx, rdx;
 	int error;
 
 	if ((flags & ~VM_CPUID_F_VALID) != 0 || eax == NULL || ebx == NULL ||
@@ -3265,8 +3265,19 @@ vm_get_cpuid(struct vcpu *vcpu, uint32_t flags, uint32_t *eax, uint32_t *ebx,
 	if ((flags & VM_CPUID_F_BASELINE) != 0)
 		error = x86_emulate_cpuid_baseline(vcpu, &rax, &rbx, &rcx,
 		    &rdx);
-	else
-		error = x86_emulate_cpuid(vcpu, &rax, &rbx, &rcx, &rdx);
+	else {
+		/*
+		 * Unlike a CPUID exit, this request can find the vCPU in a
+		 * state whose %cr4 cannot be read (a nested-VMX vCPU whose
+		 * cold L2 state is inconsistent): report that instead of
+		 * letting the emulation's own read panic.
+		 */
+		error = vm_get_register(vcpu, VM_REG_GUEST_CR4, &cr4);
+		if (error != 0)
+			return (error);
+		error = x86_emulate_cpuid_with_cr4(vcpu, cr4, &rax, &rbx,
+		    &rcx, &rdx);
+	}
 	if (error == 0)
 		return (EOPNOTSUPP);
 	*eax = (uint32_t)rax;

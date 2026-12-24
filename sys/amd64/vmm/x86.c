@@ -997,6 +997,19 @@ x86_emulate_cpuid_nested_svm_l2(struct vcpu *vcpu, uint64_t guest_cr4,
 	    &guest_cr4, true));
 }
 
+/*
+ * CPUID for a caller that has read the guest's %cr4 itself and handled a
+ * failure to read it; the emulation then reads no guest register.
+ */
+int
+x86_emulate_cpuid_with_cr4(struct vcpu *vcpu, uint64_t guest_cr4,
+    uint64_t *rax, uint64_t *rbx, uint64_t *rcx, uint64_t *rdx)
+{
+
+	return (x86_emulate_cpuid_impl(vcpu, rax, rbx, rcx, rdx, false,
+	    &guest_cr4, false));
+}
+
 int
 x86_emulate_cpuid_baseline(struct vcpu *vcpu, uint64_t *rax, uint64_t *rbx,
     uint64_t *rcx, uint64_t *rdx)
