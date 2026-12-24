@@ -2003,6 +2003,14 @@ rdom_move_commit(struct proc *p, struct rdom_move *rm, struct rdom **oldp)
 	if (rm->rm_acq == NULL)
 		return (0);
 	old = p->p_rdom;
+#ifdef RDOM_FAULT_INJECTION
+	/*
+	 * The X11 red twin: no check that the process is still where the
+	 * decision was made; the domain it is in now is the one released.
+	 */
+	if (RDOM_MUT_MEMBER(RDOM_MMUT_COMMIT_NO_CHECK))
+		rm->rm_cur = old;
+#endif
 	if (old != rm->rm_cur)
 		return (EAGAIN);
 	atomic_store_rel_ptr((volatile uintptr_t *)&p->p_rdom,
@@ -2108,7 +2116,8 @@ sys_rdom_join(struct thread *td, struct rdom_join_args *uap)
 			return (EBUSY);
 		}
 		PROC_UNLOCK(p);
-	} else if ((atomic_load_int(&p->p_flag) & P_HADTHREADS) != 0) {
+	} else if ((atomic_load_int(&p->p_flag) & P_HADTHREADS) != 0 &&
+	    !RDOM_MUT_MEMBER(RDOM_MMUT_JOIN_NO_SINGLE)) {	/* X11 red twin */
 		PROC_LOCK(p);
 		if (thread_single(p, SINGLE_BOUNDARY)) {
 			PROC_UNLOCK(p);

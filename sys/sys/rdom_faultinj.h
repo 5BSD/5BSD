@@ -27,7 +27,12 @@
  */
 #define	RDOM_MMUT_ATTACH_NO_ABORT	0x01	/* a failed attach keeps the
 						   member count it took (X8) */
-#define	RDOM_MMUT_ANY			0x01
+#define	RDOM_MMUT_JOIN_NO_SINGLE	0x02	/* rdom_join(2) does not single-
+						   thread the process (X11) */
+#define	RDOM_MMUT_ATTACH_NO_SINGLE	0x04	/* nor does a jail attach (X11) */
+#define	RDOM_MMUT_COMMIT_NO_CHECK	0x08	/* the commit publishes whatever
+						   the process is in (X11) */
+#define	RDOM_MMUT_ANY			0x0f
 
 /*
  * Mutation switches (debug.rdom.mem_mutate): each turns off one check of the

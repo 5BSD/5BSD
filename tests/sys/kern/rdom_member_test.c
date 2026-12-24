@@ -2106,6 +2106,261 @@ ATF_TC_BODY(x11_commit_mismatch_eagain, tc)
 }
 
 
+/*
+ * X11, join against attach in one process (design 9.2): a child in a has
+ * two threads; A attaches to rm_a (bound to b), B (the main thread) joins
+ * jfd.  The parent orders them with the pause points.  On the real kernel
+ * the attach and the join each single-thread the process, so the other
+ * thread is suspended at its boundary until the first is done: the outcome
+ * is that of the two calls in order, the process is in one domain, and the
+ * counts equal the live holders.  The red twin removes the single-threading
+ * on both sides and the commit's check, and constructs the interleaving the
+ * real kernel forbids.
+ */
+enum x11_order { X11_ATTACH_FIRST, X11_JOIN_FIRST, X11_BOTH_DECIDED };
+
+struct x11 {
+	int		pa[2], pb[2];	/* go: to A, to B */
+	int		ra[2], rb[2];	/* results: from A, from B */
+	int		jid;
+	int		jfd;
+};
+
+static void *
+x11_attacher(void *arg)
+{
+	struct x11 *x = arg;
+	char c;
+	int err;
+
+	CKX(read(x->pa[0], &c, 1) == 1);
+	err = jail_attach(x->jid) == 0 ? 0 : errno;
+	CKX(write(x->ra[1], &err, sizeof(err)) == sizeof(err));
+	return (NULL);
+}
+
+static pid_t
+x11_child(struct att *t, struct x11 *x, int jfd)
+{
+	pid_t pid;
+
+	ATF_REQUIRE_EQ(0, pipe(x->pa));
+	ATF_REQUIRE_EQ(0, pipe(x->pb));
+	ATF_REQUIRE_EQ(0, pipe(x->ra));
+	ATF_REQUIRE_EQ(0, pipe(x->rb));
+	x->jid = t->jid_b;
+	x->jfd = jfd;
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		pthread_t th;
+		char c;
+		int err;
+
+		CKX(no_dir_fds() == 0);
+		CKX(rdom_join(t->a.fd) == 0);
+		CKX(pthread_create(&th, NULL, x11_attacher, x) == 0);
+		CKX(read(x->pb[0], &c, 1) == 1);
+		err = rdom_join(x->jfd) == 0 ? 0 : errno;
+		CKX(write(x->rb[1], &err, sizeof(err)) == sizeof(err));
+		CKX(pthread_join(th, NULL) == 0);
+		_exit(0);
+	}
+	return (pid);
+}
+
+static int
+x11_result(int fd)
+{
+	int err;
+
+	read_full(fd, &err, sizeof(err));
+	return (err);
+}
+
+static void
+x11_pause(const char *point, int what)
+{
+	char name[96];
+
+	snprintf(name, sizeof(name), "debug.rdom.%s_pause%s", point,
+	    what == 0 ? "" : "_release");
+	ATF_REQUIRE_EQ(0, set_uint(name, 1));
+}
+
+static void
+x11_wait(const char *point)
+{
+	char name[96];
+
+	snprintf(name, sizeof(name), "debug.rdom.%s_pause_wait", point);
+	ATF_REQUIRE_EQ(0, sysctl_wait(name, 1, 0));
+}
+
+/* Run one order; the two errnos come back, the child is left a zombie. */
+static pid_t
+x11_run(struct att *t, int jfd, enum x11_order order, int *aerr, int *jerr)
+{
+	struct x11 x;
+	pid_t pid;
+
+	pid = x11_child(t, &x, jfd);
+	switch (order) {
+	case X11_ATTACH_FIRST:
+		/* A parks after its count; B is told to go while it holds
+		 * the process single-threaded, and runs after it */
+		x11_pause("attach_after_acquire", 0);
+		ATF_REQUIRE_EQ(1, write(x.pa[1], "x", 1));
+		x11_wait("attach_after_acquire");
+		ATF_REQUIRE_EQ(1, write(x.pb[1], "x", 1));
+		x11_pause("attach_after_acquire", 1);
+		*aerr = x11_result(x.ra[0]);
+		*jerr = x11_result(x.rb[0]);
+		break;
+	case X11_JOIN_FIRST:
+		x11_pause("join_after_acquire", 0);
+		ATF_REQUIRE_EQ(1, write(x.pb[1], "x", 1));
+		x11_wait("join_after_acquire");
+		ATF_REQUIRE_EQ(1, write(x.pa[1], "x", 1));
+		x11_pause("join_after_acquire", 1);
+		*jerr = x11_result(x.rb[0]);
+		*aerr = x11_result(x.ra[0]);
+		break;
+	case X11_BOTH_DECIDED:
+		/*
+		 * Only without the single-threading: both decide against a
+		 * and take their counts; the join commits first, the attach
+		 * after it.  On the real kernel the second wait never ends.
+		 */
+		x11_pause("attach_after_acquire", 0);
+		x11_pause("join_after_acquire", 0);
+		ATF_REQUIRE_EQ(1, write(x.pa[1], "x", 1));
+		x11_wait("attach_after_acquire");
+		ATF_REQUIRE_EQ(1, write(x.pb[1], "x", 1));
+		x11_wait("join_after_acquire");
+		x11_pause("join_after_acquire", 1);
+		*jerr = x11_result(x.rb[0]);
+		x11_pause("attach_after_acquire", 1);
+		*aerr = x11_result(x.ra[0]);
+		break;
+	}
+	wait_zombie(pid);
+	(void)close(x.pa[1]);
+	(void)close(x.pb[1]);
+	(void)close(x.pa[0]);
+	(void)close(x.pb[0]);
+	(void)close(x.ra[0]);
+	(void)close(x.ra[1]);
+	(void)close(x.rb[0]);
+	(void)close(x.rb[1]);
+	return (pid);
+}
+
+/* The process is in one domain, and the counts are its one membership. */
+static void
+x11_counts(struct att *t, pid_t pid, uint64_t want)
+{
+	long ma, mb, mc, ms;
+
+	ATF_CHECK_EQ_MSG(want, ki_rdom_of(pid), "domain %ju, wanted %ju",
+	    (uintmax_t)ki_rdom_of(pid), (uintmax_t)want);
+	ma = members(t->a.fd);
+	mb = members(t->b.fd);
+	mc = members(t->c.fd);
+	ms = members(t->s.fd);
+	ATF_CHECK_EQ_MSG(1, ma + mb + mc + ms, "members a %ld b %ld c %ld "
+	    "s %ld: not one membership", ma, mb, mc, ms);
+	ATF_CHECK_EQ(want == t->b.id ? 1 : 0, mb);
+	ATF_CHECK_EQ(want == t->c.id ? 1 : 0, mc);
+	ATF_CHECK_EQ(want == t->s.id ? 1 : 0, ms);
+	ATF_CHECK_EQ(t->jid_b, jid_of(pid));
+}
+
+MEMBER_TC(x11_attach_then_join);
+ATF_TC_BODY(x11_attach_then_join, tc)
+{
+	struct att t;
+	pid_t pid;
+	int aerr, jerr;
+
+	need_knobs();
+	mk_att(&t);
+	/* attach to b, then the join deepens to c */
+	pid = x11_run(&t, t.c.fd, X11_ATTACH_FIRST, &aerr, &jerr);
+	ATF_CHECK_EQ_MSG(0, aerr, "attach: %s", strerror(aerr));
+	ATF_CHECK_EQ_MSG(0, jerr, "join: %s", strerror(jerr));
+	x11_counts(&t, pid, t.c.id);
+	CHECK_EXIT(0, pid);
+	/* attach to b, then a join of s (not below b) is refused */
+	pid = x11_run(&t, t.s.fd, X11_ATTACH_FIRST, &aerr, &jerr);
+	ATF_CHECK_EQ_MSG(0, aerr, "attach: %s", strerror(aerr));
+	ATF_CHECK_EQ_MSG(EPERM, jerr, "join of s: %s", strerror(jerr));
+	x11_counts(&t, pid, t.b.id);
+	CHECK_EXIT(0, pid);
+}
+
+MEMBER_TC(x11_join_then_attach);
+ATF_TC_BODY(x11_join_then_attach, tc)
+{
+	struct att t;
+	pid_t pid;
+	int aerr, jerr;
+
+	need_knobs();
+	mk_att(&t);
+	/* join c, then the attach to b (an ancestor) changes no domain */
+	pid = x11_run(&t, t.c.fd, X11_JOIN_FIRST, &aerr, &jerr);
+	ATF_CHECK_EQ_MSG(0, jerr, "join: %s", strerror(jerr));
+	ATF_CHECK_EQ_MSG(0, aerr, "attach: %s", strerror(aerr));
+	x11_counts(&t, pid, t.c.id);
+	CHECK_EXIT(0, pid);
+	/* join s, then the attach to b (incomparable) is refused */
+	pid = x11_run(&t, t.s.fd, X11_JOIN_FIRST, &aerr, &jerr);
+	ATF_CHECK_EQ_MSG(0, jerr, "join of s: %s", strerror(jerr));
+	ATF_CHECK_EQ_MSG(EPERM, aerr, "attach: %s", strerror(aerr));
+	ATF_CHECK_EQ_MSG(t.s.id, ki_rdom_of(pid), "domain");
+	ATF_CHECK_EQ(0, jid_of(pid));
+	ATF_CHECK_EQ(1, members(t.s.fd));
+	ATF_CHECK_EQ(0, members(t.b.fd));
+	CHECK_EXIT(0, pid);
+}
+
+/*
+ * The red twin (design X11 variant, three edits together): without the
+ * single-threading on both sides and the commit's check, both threads decide
+ * against a, the join commits c, and the attach then publishes b over it:
+ * a process that joined c with success ends in b, its ancestor, which the
+ * deepen-only rule forbids and x11_counts (domain c) would catch.  The
+ * commit releases what it replaced, so no count leaks; what breaks is the
+ * order, not the counting (the design expected a leak; with the commit
+ * releasing the domain it found, there is none).
+ */
+MEMBER_TC(x11r_unserialized_moves_up);
+ATF_TC_BODY(x11r_unserialized_moves_up, tc)
+{
+	struct att t;
+	pid_t pid;
+	int aerr, jerr;
+
+	need_knobs();
+	need_mutate();
+	mk_att(&t);
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate",
+	    RDOM_MMUT_JOIN_NO_SINGLE | RDOM_MMUT_ATTACH_NO_SINGLE |
+	    RDOM_MMUT_COMMIT_NO_CHECK));
+	pid = x11_run(&t, t.c.fd, X11_BOTH_DECIDED, &aerr, &jerr);
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate", 0));
+	ATF_CHECK_EQ_MSG(0, jerr, "join: %s", strerror(jerr));
+	ATF_CHECK_EQ_MSG(0, aerr, "attach: %s", strerror(aerr));
+	/* the green check would want c; the forbidden interleaving gives b */
+	ATF_CHECK_EQ_MSG(t.b.id, ki_rdom_of(pid), "domain %ju: the red twin "
+	    "did not move the process up", (uintmax_t)ki_rdom_of(pid));
+	ATF_CHECK_EQ(1, members(t.b.fd));
+	ATF_CHECK_EQ(0, members(t.c.fd));
+	ATF_CHECK_EQ(0, members(t.a.fd));
+	CHECK_EXIT(0, pid);
+}
+
 /* ------------------------------------------------------------------ X6 --- */
 
 /*
@@ -3016,6 +3271,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x9_entry_paths);
 	ATF_TP_ADD_TC(tp, x10_attach_pause_bind_and_retire);
 	ATF_TP_ADD_TC(tp, x11_commit_mismatch_eagain);
+	ATF_TP_ADD_TC(tp, x11_attach_then_join);
+	ATF_TP_ADD_TC(tp, x11_join_then_attach);
+	ATF_TP_ADD_TC(tp, x11r_unserialized_moves_up);
 	ATF_TP_ADD_TC(tp, x12_last_reap_frees_retired);
 	ATF_TP_ADD_TC(tp, x12_last_member_paused_before_lock);
 	ATF_TP_ADD_TC(tp, x13_stress);
