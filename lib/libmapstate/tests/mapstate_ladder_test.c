@@ -597,6 +597,70 @@ ATF_TC_BODY(prev_snapshot_after_damaged_latest, tc)
 	MT_OK(mapstate_close(ms));
 }
 
+/* The opt-in policy still admits clean and verified-latest stores. */
+ATF_TC_WITHOUT_HEAD(latest_snapshot_healthy);
+ATF_TC_BODY(latest_snapshot_healthy, tc)
+{
+	struct mapstate *ms;
+
+	ladder_schema = mt_schema(0);
+	ms = ladder_open(&ladder_schema, MAPSTATE_O_CREATE |
+	    MAPSTATE_O_NO_PREVSNAPSHOT, 0);
+	mt_put(ms, T_KV, "a", "clean");
+	MT_OK(mapstate_close(ms));
+	ms = ladder_open(&ladder_schema, MAPSTATE_O_NO_PREVSNAPSHOT, 0);
+	ATF_REQUIRE_EQ(0, shim.verify_calls);
+	mt_expect(ms, T_KV, "a", "clean");
+	MT_OK(mapstate_close(ms));
+	crash("two");
+	ms = ladder_open(&ladder_schema, MAPSTATE_O_NO_PREVSNAPSHOT, 0);
+	ATF_REQUIRE_EQ(1, shim.verify_calls);
+	ATF_REQUIRE_EQ(1, shim.verify_ok);
+	mt_expect(ms, T_KV, "a", "two");
+	mt_expect(ms, T_KV, "b", "two");
+	MT_OK(mapstate_close(ms));
+}
+
+/* Opt-in journal policy: refusal is repeatable and changes neither file. */
+ATF_TC_WITHOUT_HEAD(refuse_previous_snapshot);
+ATF_TC_BODY(refuse_previous_snapshot, tc)
+{
+	struct mapstate_schema primary;
+	struct mapstate *ms;
+	uint8_t epoch_before[EPT_SIZE], epoch_after[EPT_SIZE];
+	uint8_t *data_before, *data_after;
+	size_t before_len, after_len;
+	int attempt;
+
+	ladder_schema = mt_schema(0);
+	crash("one");
+	mt_damage_latest_root();
+	mt_epoch_read(epoch_before);
+	file_bytes(MT_DATA, &data_before, &before_len);
+	primary = mt_schema(MAPSTATE_S_PRIMARY);
+	for (attempt = 0; attempt < 2; attempt++) {
+		ms = ladder_open(&primary, MAPSTATE_O_NO_PREVSNAPSHOT |
+		    MAPSTATE_O_WEAK_DURABILITY, EINTEGRITY);
+		ATF_REQUIRE(ms == NULL);
+		ATF_REQUIRE_EQ(1, shim.verify_calls);
+		ATF_REQUIRE_EQ(0, shim.verify_ok);
+		ATF_REQUIRE(!shim.openat_done);
+		mt_epoch_read(epoch_after);
+		ATF_REQUIRE(memcmp(epoch_before, epoch_after, EPT_SIZE) == 0);
+		file_bytes(MT_DATA, &data_after, &after_len);
+		ATF_REQUIRE_EQ(before_len, after_len);
+		ATF_REQUIRE(memcmp(data_before, data_after, before_len) == 0);
+		free(data_after);
+	}
+	free(data_before);
+	/* The original fallback remains the default without the new flag. */
+	ms = ladder_open(&primary, MAPSTATE_O_WEAK_DURABILITY, 0);
+	ATF_REQUIRE_EQ(2, shim.verify_calls);
+	mt_expect(ms, T_KV, "a", "one");
+	mt_expect(ms, T_KV, "b", NULL);
+	MT_OK(mapstate_close(ms));
+}
+
 ATF_TC_WITHOUT_HEAD(frozen_digest_mismatch_absent);
 ATF_TC_BODY(frozen_digest_mismatch_absent, tc)
 {
@@ -1040,6 +1104,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, other_boot_unordered_primary_verifies);
 	ATF_TP_ADD_TC(tp, other_boot_ordered_verifies);
 	ATF_TP_ADD_TC(tp, prev_snapshot_after_damaged_latest);
+	ATF_TP_ADD_TC(tp, refuse_previous_snapshot);
+	ATF_TP_ADD_TC(tp, latest_snapshot_healthy);
 	ATF_TP_ADD_TC(tp, frozen_digest_mismatch_absent);
 	ATF_TP_ADD_TC(tp, frozen_digest_mismatch_primary_fails);
 	ATF_TP_ADD_TC(tp, frozen_absent_then_error_counts);

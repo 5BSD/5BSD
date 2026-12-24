@@ -1014,7 +1014,8 @@ ms_open(int dirfd, const struct mapstate_schema *s, uint32_t oflags,
 		return (error);
 	if ((oflags & ~(MAPSTATE_O_CREATE | MAPSTATE_O_RDONLY |
 	    MAPSTATE_O_WEAK_DURABILITY | MAPSTATE_O_ACTIVATE |
-	    MAPSTATE_O_SYNC_CHECKED | MAPSTATE_O_NOWAIT)) != 0 ||
+	    MAPSTATE_O_SYNC_CHECKED | MAPSTATE_O_NOWAIT |
+	    MAPSTATE_O_NO_PREVSNAPSHOT)) != 0 ||
 	    ((oflags & MAPSTATE_O_RDONLY) != 0 &&
 	    (oflags & (MAPSTATE_O_CREATE | MAPSTATE_O_ACTIVATE)) != 0)) {
 		ms_detail("bad open flags %#x", oflags);
@@ -1297,6 +1298,14 @@ verify:
 		}
 		rc = mdb_env_verify_fd(datafd, 0, MDB_VERIFY_META_LATEST, &rep);
 		if (rc == MDB_CORRUPTED) {
+			/* A journal consumer may not forget an acknowledged commit. */
+			if ((oflags & MAPSTATE_O_NO_PREVSNAPSHOT) != 0) {
+				ms_detail("store %s: latest snapshot failed verification; "
+				    "previous snapshot fallback refused", ms->name);
+				error = EINTEGRITY;
+				refused = true;
+				goto fail;
+			}
 			rc = mdb_env_verify_fd(datafd, 0, MDB_VERIFY_META_PREV,
 			    &rep);
 			if (rc == 0) {
@@ -1472,6 +1481,7 @@ fail:
 	 * made (review 2 N4): a PRIMARY or read-only store that is
 	 * incompatible (EFTYPE) or would need a rebuild (EINTEGRITY), a
 	 * PRIMARY store whose frozen image does not match its digest
+	 * (EINTEGRITY), an opt-in refusal of previous-snapshot fallback
 	 * (EINTEGRITY), and a previous instance still exiting that holds
 	 * lock.mdb (EBUSY, L-B).  Any other failure counts as a start, as a
 	 * crash does, whatever its errno, so a store whose open fails the same

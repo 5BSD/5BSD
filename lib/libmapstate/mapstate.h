@@ -64,6 +64,7 @@ struct mapstate_schema {
 #define	MAPSTATE_O_ACTIVATE		0x0008	/* may set ro_compat/incompat */
 #define	MAPSTATE_O_SYNC_CHECKED		0x0010	/* DURABLE on ZFS: sync checked */
 #define	MAPSTATE_O_NOWAIT		0x0020	/* EWOULDBLOCK if the lock is held */
+#define	MAPSTATE_O_NO_PREVSNAPSHOT	0x0040	/* refuse verifier fallback */
 
 /* Positive result of mapstate_open(): a DERIVED store was recreated. */
 #define	MAPSTATE_REBUILD	1
