@@ -16,6 +16,7 @@
 #include <sys/vsock.h>
 #include <sys/wait.h>
 #include <netinet/in.h>
+#include <netlink/netlink.h>
 
 #include <arpa/inet.h>
 
@@ -23,6 +24,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <jail.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -459,6 +461,75 @@ main(int argc, char **argv)
 		close(s);
 		return (error == EINVAL ? 0 :
 		    (error == EACCES || error == EPERM ? 1 : 2));
+	}
+
+	/*
+	 * net-short <domain> <bind|connect|sendto> <len>
+	 * net-short-netlink <domain> <bind|connect|sendto> <len>
+	 *
+	 * Pass the first <len> bytes of a loopback address to the call on a
+	 * UDP socket of that domain, or, for net-short-netlink, on a netlink
+	 * socket.  There the port and address are left 0, so that the bytes
+	 * read as port id 0 and no groups.
+	 * Returns the errno of the call, 0 if it succeeded, or 255 if the
+	 * call could not be made.
+	 */
+	if (argc == 5 && (strcmp(argv[1], "net-short") == 0 ||
+	    strcmp(argv[1], "net-short-netlink") == 0)) {
+		struct sockaddr_storage ss;
+		struct nlmsghdr nlh;
+		unsigned long len;
+		ssize_t error;
+		int s;
+		bool netlink;
+
+		netlink = strcmp(argv[1], "net-short-netlink") == 0;
+
+		domain = (int)strtol(argv[2], &end, 10);
+		if (*end != '\0')
+			return (255);
+		len = strtoul(argv[4], &end, 10);
+		if (*end != '\0' || len > sizeof(ss))
+			return (255);
+
+		memset(&ss, 0, sizeof(ss));
+		ss.ss_family = domain;
+		if (netlink) {
+			/* Only the family is set. */
+		} else if (domain == AF_INET) {
+			struct sockaddr_in *sin = (struct sockaddr_in *)&ss;
+
+			sin->sin_port = htons(18450);
+			sin->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		} else if (domain == AF_INET6) {
+			struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)&ss;
+
+			sin6->sin6_port = htons(18450);
+			sin6->sin6_addr = in6addr_loopback;
+		} else
+			return (255);
+
+		/* A message that netlink takes and does not act on. */
+		memset(&nlh, 0, sizeof(nlh));
+		nlh.nlmsg_len = sizeof(nlh);
+		nlh.nlmsg_type = NLMSG_NOOP;
+
+		if (netlink)
+			s = socket(PF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+		else
+			s = socket(domain, SOCK_DGRAM, IPPROTO_UDP);
+		if (s < 0)
+			return (255);
+		if (strcmp(argv[3], "bind") == 0)
+			error = bind(s, (struct sockaddr *)&ss, len);
+		else if (strcmp(argv[3], "connect") == 0)
+			error = connect(s, (struct sockaddr *)&ss, len);
+		else if (strcmp(argv[3], "sendto") == 0)
+			error = sendto(s, &nlh, sizeof(nlh), 0,
+			    (struct sockaddr *)&ss, len);
+		else
+			return (255);
+		return (error < 0 ? errno : 0);
 	}
 
 	if (argc == 3 && strcmp(argv[1], "vsock-provider-attach") == 0) {

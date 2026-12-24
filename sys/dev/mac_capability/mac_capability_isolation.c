@@ -48,6 +48,7 @@
 #include <sys/imgact.h>
 #include <sys/socket.h>
 #include <sys/socketvar.h>
+#include <sys/domain.h>
 #include <sys/protosw.h>
 #include <netinet/in.h>
 #include <sys/vsock.h>
@@ -1356,28 +1357,89 @@ fi_net_addr_match(const struct fi_net_claim *nc, struct sockaddr *sa)
 }
 
 /*
- * Check whether (domain, protocol, addr, port, direction) matches
- * a network claim.  Fields set to 0 in the claim are wildcards.
+ * Whether an address is shorter than the sockaddr of the inet family it names.
+ */
+static bool
+fi_net_addr_short(const struct sockaddr *sa)
+{
+
+	switch (sa->sa_family) {
+	case AF_INET:
+		return (sa->sa_len < sizeof(struct sockaddr_in));
+	case AF_INET6:
+		return (sa->sa_len < sizeof(struct sockaddr_in6));
+	default:
+		return (false);
+	}
+}
+
+/*
+ * Whether the protocol of the socket refuses every address for which
+ * fi_net_addr_short() is true.  The protocols of the inet domains do, except
+ * SeND: its sockaddr_send says AF_INET6 and is shorter than sockaddr_in6.
+ * Protocols of other domains need not look at the family at all; netlink and
+ * netgraph do not, and take such an address as one of their own.
+ */
+static bool
+fi_net_refuses_short(const struct socket *so)
+{
+
+	switch (so->so_proto->pr_domain->dom_family) {
+	case PF_INET:
+	case PF_INET6:
+		return (so->so_proto->pr_protocol != IPPROTO_SEND);
+	default:
+		return (false);
+	}
+}
+
+/*
+ * Check whether the socket's protocol, the address and the direction match
+ * a network claim.  Fields set to 0 in the claim are wildcards.  The domain
+ * is the family that the address names.
  */
 static int
-fi_net_check(struct ucred *cred, int domain, int protocol,
-    struct sockaddr *sa, uint8_t direction)
+fi_net_check(struct ucred *cred, struct socket *so, struct sockaddr *sa,
+    uint8_t direction)
 {
 	struct mac_capability_authorization context;
 	struct fi_net_claim *nc;
 	uint64_t caller_imageid;
 	uint16_t port = 0;
+	int domain, protocol;
 
 	if (atomic_load_acq_int(&fi_net_claim_count) == 0)
 		return (0);
 
-	/* Extract port from sockaddr */
+	domain = sa->sa_family;
+	protocol = so->so_proto->pr_protocol;
+
+	/*
+	 * The MAC hook sees the caller-controlled sockaddr before the
+	 * protocol does, and may read only sa_len bytes of it.  Leave the
+	 * answer to a protocol that refuses a short inet address: it reaches
+	 * no endpoint that a claim covers.  Any other protocol may accept it
+	 * and give the bytes a meaning of its own, so it has no inet address
+	 * or port to compare; match it as a call without an address, which
+	 * only a claim for any address, and for a port range that includes 0,
+	 * covers.  fi_net_addr_match() and fi_auth_net_matches() rely on this
+	 * check.
+	 */
+	if (fi_net_addr_short(sa)) {
+		if (fi_net_refuses_short(so))
+			return (0);
+		sa = NULL;
+	}
+
+	/* Extract port from sockaddr. */
 	if (sa != NULL) {
 		if (sa->sa_family == AF_INET) {
 			struct sockaddr_in *sin = (struct sockaddr_in *)sa;
+
 			port = ntohs(sin->sin_port);
 		} else if (sa->sa_family == AF_INET6) {
 			struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)sa;
+
 			port = ntohs(sin6->sin6_port);
 		} else if (sa->sa_family == AF_BLUETOOTH) {
 			switch (protocol) {
@@ -1656,28 +1718,24 @@ static int
 fi_check_socket_bind(struct ucred *cred, struct socket *so,
     struct label *solabel __unused, struct sockaddr *sa)
 {
-	int proto;
 
 	if (sa == NULL)
 		return (0);
 	if (sa->sa_family == AF_VSOCK)
 		return (fi_vsock_check(cred, sa, FI_NET_BIND));
-	proto = so->so_proto->pr_protocol;
-	return (fi_net_check(cred, sa->sa_family, proto, sa, FI_NET_BIND));
+	return (fi_net_check(cred, so, sa, FI_NET_BIND));
 }
 
 static int
 fi_check_socket_connect(struct ucred *cred, struct socket *so,
     struct label *solabel __unused, struct sockaddr *sa)
 {
-	int proto;
 
 	if (sa == NULL)
 		return (0);
 	if (sa->sa_family == AF_VSOCK)
 		return (fi_vsock_check(cred, sa, FI_NET_CONNECT));
-	proto = so->so_proto->pr_protocol;
-	return (fi_net_check(cred, sa->sa_family, proto, sa, FI_NET_CONNECT));
+	return (fi_net_check(cred, so, sa, FI_NET_CONNECT));
 }
 
 /* listen and accept not hooked — bind is the enforcement point */
