@@ -34,6 +34,7 @@
 #include <sys/procdesc.h>
 #include <sys/ptrace.h>
 #include <sys/rdom.h>
+#include <sys/rdom_faultinj.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -470,6 +471,7 @@ cleanup_common(void)
 	(void)set_uint("debug.rdom.fail_attach_at", 0);
 	(void)set_uint("debug.rdom.fail_attach_hits", 0);
 	(void)set_uint("debug.rdom.commit_mismatch_hits", 0);
+	(void)set_uint("debug.rdom.member_mutate", 0);
 	/* the mac_test_hooks toggles, when that policy is loaded */
 	(void)set_uint("security.mac.test_hooks.deny.rdom_check_join", 0);
 	(void)set_uint("security.mac.test_hooks.deny.vnode_check_chroot", 0);
@@ -502,6 +504,34 @@ need_knobs(void)
 			    "GENERIC-TEST): run with KERNEL_TIER=test");
 		atf_tc_fail("debug.rdom.fail_attach_at: %s", strerror(errno));
 	}
+}
+
+/* Skip unless the test kernel has the membership mutations (red twins). */
+static void
+need_mutate(void)
+{
+	u_int v;
+	size_t len = sizeof(v);
+
+	if (sysctlbyname("debug.rdom.member_mutate", &v, &len, NULL, 0) != 0) {
+		if (errno == ENOENT)
+			atf_tc_skip("DEFERRED_TEST_KERNEL_TIER: the kernel has "
+			    "no debug.rdom.member_mutate (a GENERIC-TEST built "
+			    "from this tree): run with KERNEL_TIER=test");
+		atf_tc_fail("debug.rdom.member_mutate: %s", strerror(errno));
+	}
+}
+
+/* Give back one member count a mutation leaked; 0 or the errno. */
+static int
+member_drop(int fd)
+{
+	struct rdom_test_mem r;
+
+	memset(&r, 0, sizeof(r));
+	r.op = RDOM_TEST_MEM_MEMBER_DROP;
+	r.fd = fd;
+	return (ioctl(ctl, RDOM_TEST_MEM, &r) == 0 ? 0 : errno);
 }
 
 /*
@@ -1639,19 +1669,27 @@ ATF_TC_BODY(x7_attach_retired_estale, tc)
 /*
  * Every exit of do_jail_attach after the decision unwinds the count it took:
  * the three injection points, the MAC chroot check and the open directory.
+ * x8_run makes the failing attach and records the bound domain's counts and
+ * the dq jail gauge before and after; x8_exit checks they are unchanged,
+ * x8_red that the attach leaked exactly one member count (the red twin).
  */
-static void
-x8_exit(struct att *t, int knob_at, int expect_errno, bool dirfd)
-{
-	struct dstate b0, b1;
-	pid_t pid;
-	u_int dq0 = 0, dq1 = 0;
-	size_t len;
-	bool have_dq;
+struct x8res {
+	struct dstate	b0, b1;
+	u_int		dq0, dq1;
+	bool		have_dq;
+};
 
-	len = sizeof(dq0);
-	have_dq = sysctlbyname("kern.dq.jail.records", &dq0, &len, NULL, 0) == 0;
-	dstate_take(t->b.fd, &b0);
+static void
+x8_run(struct att *t, int knob_at, int expect_errno, bool dirfd,
+    struct x8res *r)
+{
+	pid_t pid;
+	size_t len;
+
+	len = sizeof(r->dq0);
+	r->have_dq = sysctlbyname("kern.dq.jail.records", &r->dq0, &len, NULL,
+	    0) == 0;
+	dstate_take(t->b.fd, &r->b0);
 	if (knob_at != 0) {
 		ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_at", knob_at));
 		ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_hits", 1));
@@ -1661,11 +1699,9 @@ x8_exit(struct att *t, int knob_at, int expect_errno, bool dirfd)
 	if (pid == 0) {
 		int fd = -1;
 
-		if (!dirfd && no_dir_fds() != 0)
+		if (no_dir_fds() != 0)
 			_exit(200);
 		if (dirfd) {
-			if (no_dir_fds() != 0)
-				_exit(200);
 			fd = open(".", O_RDONLY);
 			if (fd < 3)
 				_exit(203);
@@ -1683,18 +1719,55 @@ x8_exit(struct att *t, int knob_at, int expect_errno, bool dirfd)
 		ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_at", 0));
 		ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_hits", 0));
 	}
-	dstate_take(t->b.fd, &b1);
-	ATF_CHECK_MSG(DSTATE_SAME(b0, b1), "counts changed: members %ju->%ju "
-	    "prisons %ju->%ju handles %ju->%ju", (uintmax_t)b0.members,
-	    (uintmax_t)b1.members, (uintmax_t)b0.prisons,
-	    (uintmax_t)b1.prisons, (uintmax_t)b0.handles,
-	    (uintmax_t)b1.handles);
-	if (have_dq) {
-		len = sizeof(dq1);
-		ATF_REQUIRE_EQ(0, sysctlbyname("kern.dq.jail.records", &dq1,
+	dstate_take(t->b.fd, &r->b1);
+	if (r->have_dq) {
+		len = sizeof(r->dq1);
+		ATF_REQUIRE_EQ(0, sysctlbyname("kern.dq.jail.records", &r->dq1,
 		    &len, NULL, 0));
-		ATF_CHECK_EQ(dq0, dq1);
 	}
+}
+
+static void
+x8_exit(struct att *t, int knob_at, int expect_errno, bool dirfd)
+{
+	struct x8res r;
+
+	x8_run(t, knob_at, expect_errno, dirfd, &r);
+	ATF_CHECK_MSG(DSTATE_SAME(r.b0, r.b1), "counts changed: members "
+	    "%ju->%ju prisons %ju->%ju handles %ju->%ju",
+	    (uintmax_t)r.b0.members, (uintmax_t)r.b1.members,
+	    (uintmax_t)r.b0.prisons, (uintmax_t)r.b1.prisons,
+	    (uintmax_t)r.b0.handles, (uintmax_t)r.b1.handles);
+	if (r.have_dq)
+		ATF_CHECK_EQ(r.dq0, r.dq1);
+}
+
+/*
+ * The red twin (design X8 variant): with RDOM_MMUT_ATTACH_NO_ABORT the
+ * unwinding at e_revert_osd, which all five exits reach, does not return the
+ * count.  The same members check x8_exit makes must see one more member and
+ * nothing else changed; the leaked count is then given back, so the domain
+ * is left as it was.
+ */
+static void
+x8_red(struct att *t, int knob_at, int expect_errno, bool dirfd)
+{
+	struct x8res r;
+	int err;
+
+	need_mutate();
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate",
+	    RDOM_MMUT_ATTACH_NO_ABORT));
+	x8_run(t, knob_at, expect_errno, dirfd, &r);
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate", 0));
+	err = r.b1.members == r.b0.members + 1 ? member_drop(t->b.fd) : 0;
+	ATF_CHECK_EQ_MSG(r.b0.members + 1, r.b1.members, "members %ju->%ju: "
+	    "the leak is not seen by the members check",
+	    (uintmax_t)r.b0.members, (uintmax_t)r.b1.members);
+	ATF_CHECK_EQ_MSG(0, err, "member_drop: %s", strerror(err));
+	ATF_CHECK_EQ(r.b0.prisons, r.b1.prisons);
+	ATF_CHECK_EQ(r.b0.handles, r.b1.handles);
+	ATF_CHECK_EQ((long)r.b0.members, members(t->b.fd));
 }
 
 MEMBER_TC(x8_fail_osd);
@@ -1755,6 +1828,69 @@ ATF_TC_BODY(x8_mac_chroot_denied, tc)
 	    "security.mac.test_hooks.deny.vnode_check_chroot", NULL, NULL, &v,
 	    sizeof(v)));
 	x8_exit(&t, 0, EPERM, false);
+	v = 0;
+	ATF_REQUIRE_EQ(0, sysctlbyname(
+	    "security.mac.test_hooks.deny.vnode_check_chroot", NULL, NULL, &v,
+	    sizeof(v)));
+}
+
+/* The red twins: the same five exits with the abort removed. */
+MEMBER_TC(x8r_fail_osd_leaks);
+ATF_TC_BODY(x8r_fail_osd_leaks, tc)
+{
+	struct att t;
+
+	need_knobs();
+	mk_att(&t);
+	x8_red(&t, 1, EIO, false);
+}
+
+MEMBER_TC(x8r_fail_cpuset_leaks);
+ATF_TC_BODY(x8r_fail_cpuset_leaks, tc)
+{
+	struct att t;
+
+	need_knobs();
+	mk_att(&t);
+	x8_red(&t, 2, EIO, false);
+}
+
+MEMBER_TC(x8r_fail_change_dir_leaks);
+ATF_TC_BODY(x8r_fail_change_dir_leaks, tc)
+{
+	struct att t;
+
+	need_knobs();
+	mk_att(&t);
+	x8_red(&t, 3, EIO, false);
+}
+
+MEMBER_TC(x8r_open_directory_descriptor_leaks);
+ATF_TC_BODY(x8r_open_directory_descriptor_leaks, tc)
+{
+	struct att t;
+
+	mk_att(&t);
+	x8_red(&t, 0, EPERM, true);
+}
+
+MEMBER_TC(x8r_mac_chroot_denied_leaks);
+ATF_TC_BODY(x8r_mac_chroot_denied_leaks, tc)
+{
+	struct att t;
+	int v;
+
+	mk_att(&t);
+	v = 0;
+	if (sysctlbyname("security.mac.test_hooks.deny.vnode_check_chroot", NULL,
+	    NULL, &v, sizeof(v)) != 0)
+		atf_tc_skip("KMOD_SKIPPED: mac_test_hooks is not loaded "
+		    "(LOADER_EXTRA='mac_test_hooks_load=\"YES\"')");
+	v = EPERM;
+	ATF_REQUIRE_EQ(0, sysctlbyname(
+	    "security.mac.test_hooks.deny.vnode_check_chroot", NULL, NULL, &v,
+	    sizeof(v)));
+	x8_red(&t, 0, EPERM, false);
 	v = 0;
 	ATF_REQUIRE_EQ(0, sysctlbyname(
 	    "security.mac.test_hooks.deny.vnode_check_chroot", NULL, NULL, &v,
@@ -2872,6 +3008,11 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x8_fail_change_dir);
 	ATF_TP_ADD_TC(tp, x8_open_directory_descriptor);
 	ATF_TP_ADD_TC(tp, x8_mac_chroot_denied);
+	ATF_TP_ADD_TC(tp, x8r_fail_osd_leaks);
+	ATF_TP_ADD_TC(tp, x8r_fail_cpuset_leaks);
+	ATF_TP_ADD_TC(tp, x8r_fail_change_dir_leaks);
+	ATF_TP_ADD_TC(tp, x8r_open_directory_descriptor_leaks);
+	ATF_TP_ADD_TC(tp, x8r_mac_chroot_denied_leaks);
 	ATF_TP_ADD_TC(tp, x9_entry_paths);
 	ATF_TP_ADD_TC(tp, x10_attach_pause_bind_and_retire);
 	ATF_TP_ADD_TC(tp, x11_commit_mismatch_eagain);

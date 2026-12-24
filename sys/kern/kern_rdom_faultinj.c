@@ -279,6 +279,15 @@ SYSCTL_UINT(_debug_rdom, OID_AUTO, commit_mismatch_hits, CTLFLAG_RW,
 
 static char rdom_faultinj_bogus;
 
+/*
+ * Membership mutations (RDOM_MMUT_*): the red twins of the E0b X cases.
+ * A test that sets one clears it again and repairs what it broke.
+ */
+u_int rdom_faultinj_mmutate;
+SYSCTL_UINT(_debug_rdom, OID_AUTO, member_mutate, CTLFLAG_RW,
+    &rdom_faultinj_mmutate, 0,
+    "Test kernel only: remove membership steps (RDOM_MMUT_*), to prove tests");
+
 struct rdom *
 rdom_faultinj_commit_mismatch(struct rdom *cur)
 {
@@ -520,6 +529,22 @@ rdom_faultinj_mem_ioctl(struct thread *td, caddr_t data)
 	if (req->op == RDOM_TEST_MEM_DEAD_DRAIN) {
 		rdom_faultinj_dead_drain();
 		return (0);
+	}
+	if (req->op == RDOM_TEST_MEM_MEMBER_DROP) {
+		error = rdom_faultinj_fget(td, req->fd, &fp, &rd);
+		if (error != 0)
+			return (error);
+		/*
+		 * Only after a mutation leaked the count: dropping a count a
+		 * live process holds would underflow at its exit.  The test
+		 * that leaked it knows it is there.
+		 */
+		if (rdom_faultinj_member_count(rd) == 0)
+			error = EINVAL;
+		else
+			rdom_member_release(rd);
+		fdrop(fp, td);
+		return (error);
 	}
 	if (req->op >= RDOM_TEST_MEM_OWN_PIN &&
 	    req->op <= RDOM_TEST_MEM_OWN_ABANDON)

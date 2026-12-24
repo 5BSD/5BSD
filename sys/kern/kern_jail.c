@@ -3600,6 +3600,11 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 	prison_deref(pr, drflags);
 	/* With no lock held now (review 1 Low 4). */
 	dqres_jail_entry_release(&de);
+#ifdef RDOM_FAULT_INJECTION
+	/* The X8 red twin: forget the count prepare took (a leak). */
+	if (RDOM_MUT_MEMBER(RDOM_MMUT_ATTACH_NO_ABORT))
+		rm.rm_acq = NULL;
+#endif
 	rdom_move_abort(&rm);
 	return (error);
 }

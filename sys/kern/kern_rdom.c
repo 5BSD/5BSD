@@ -576,6 +576,14 @@ rdom_faultinj_dead_drain(void)
 
 	taskqueue_drain(taskqueue_thread, &rdom_dead_task);
 }
+
+/* The member count of a domain the caller pins (RDOM_TEST_MEM_MEMBER_DROP). */
+u_int
+rdom_faultinj_member_count(struct rdom *rd)
+{
+
+	return (refcount_load(&rd->members));
+}
 #endif
 
 static void

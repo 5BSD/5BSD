@@ -20,6 +20,16 @@
 #define	RDOM_TEST_SLOTS		1024
 
 /*
+ * Mutation switches of process membership (debug.rdom.member_mutate, slice
+ * E0b): each removes one step of the join, attach or release paths so that
+ * the red twin of an X case shows the case tests that step.  A kernel
+ * without the option has none of them.
+ */
+#define	RDOM_MMUT_ATTACH_NO_ABORT	0x01	/* a failed attach keeps the
+						   member count it took (X8) */
+#define	RDOM_MMUT_ANY			0x01
+
+/*
  * Mutation switches (debug.rdom.mem_mutate): each turns off one check of the
  * counter so the suite can show that the check is what its case tests.  A
  * kernel without the option has none of them.
@@ -98,6 +108,9 @@
 #define	RDOM_TEST_MEM_OWN_ABANDON 17	/* unpin every owner, subtract nothing */
 #define	RDOM_TEST_MEM_DEAD_DRAIN 18	/* wait until the deferred destroy of
 					   domains with a CPU group has run */
+#define	RDOM_TEST_MEM_MEMBER_DROP 19	/* fd: drop one member count of the
+					   domain, which a mutation leaked
+					   (EINVAL if it has none) */
 
 /*
  * flags, for the OWN_ operations: do the call with an rw lock held (not a
