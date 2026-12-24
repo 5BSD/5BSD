@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 23, 2026
+.Dd December 24, 2026
 .Dt DQ 4
 .Os
 .Sh NAME
@@ -6012,14 +6012,21 @@ and the
 and
 .Xr linprocfs 4
 links (owner question Q1, answer (b)).
-Any other path, and every path while the root is dead, is not shown:
+Any other path is not shown, and neither is any path while the root is
+dead:
 .Xr getcwd 3
 and
 .Xr realpath 3
 are
 .Er ENOENT
-(a buffer too short is
-.Er ERANGE ) ,
+outside the root and
+.Er EIO
+while the root is dead (the controller's death, as for a served
+working directory), before any size test;
+.Xr getcwd 3
+measures only the presented path against the buffer
+.Pq Er ERANGE ,
+never the real one;
 .Va kf_path
 and
 .Va kve_path
@@ -6047,12 +6054,36 @@ as when
 fails.
 The real path is the one
 .Fn vn_fullpath
-finds from the reader's real root, so the rule holds when
+finds from the reader's real root, compared with
 .Va di_path
-names the served root in that namespace, as
-.Fn dq_serve_tree Ns 's
-does; a controller that presents the root elsewhere hides every real
-path.
+as given: the kernel trusts
+.Va di_path ,
+since a served root has no real vnode to check it against, and keeping
+the rule inside the program's view is the controller's, as for
+.Dv DQ_RESOLVE_REALP .
+A
+.Va di_path
+in the reader's namespace shows exactly the objects under the root.
+.Fn dq_serve_tree
+makes it from the backing tree's path in the controller's own
+namespace, which is the reader's when the two share a root; a tree
+created inside a jail names the root relative to that jail, and serves
+readers of the same jail.
+The overlays of
+.Xr libdq 3
+present their root as
+.Dq /
+to programs whose real root is the session's root, so a real object they
+answer, which lies under that root, shows its path there.
+A
+.Va di_path
+in another namespace does not only hide paths: it can show an unrelated
+object (a reader in a jail that has a directory of that name sees it
+under the root), and a
+.Va di_path
+of
+.Dq /
+shows every real object's path.
 Every other reader sees the vnode's path as before, and an unattached
 reader pays one test of its own process for it.
 With a real root,

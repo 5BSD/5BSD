@@ -696,7 +696,6 @@ int	dqres_present_file(struct thread *viewer, struct file *fp, char *out,
 int	dqres_present_real(struct thread *viewer, char *path, size_t size);
 bool	dqres_present_mntonname(struct thread *td, uint64_t qgid, char *name,
 	    size_t size);
-bool	dqres_served_root(struct thread *td);
 int	dqres_getcwd(struct thread *td, char *buf, size_t *buflenp);
 int	dqres_proc_dirpath(struct thread *viewer, struct proc *p, bool root,
 	    char *buf, size_t len);

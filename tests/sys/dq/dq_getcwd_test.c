@@ -4,8 +4,9 @@
  *
  * DescriptorQueue stage 1c-iii-c: the presented-path contract (D174).
  * A process's own getcwd, realpath, kinfo and linprocfs paths under a
- * served root are relative to it (ENOENT when not underneath, and for
- * real objects); another process's are presented against the viewer: a
+ * served root are relative to it (ENOENT when not underneath; real objects
+ * too, as in a chroot, owner Q1 = (b); EIO when the root is dead);
+ * another process's are presented against the viewer: a
  * viewer attached to the same queue with a served root sees them against
  * its own root, any other viewer sees the raw di_path.  A revoked root
  * keeps its frozen path.
@@ -886,11 +887,227 @@ ATF_TC_CLEANUP(real_object_paths_served_root, tc)
 	dqt_umount_fdesc();
 }
 
+/*
+ * The one rule's bounds (Q1 review 1 M1, L3).
+ * - getcwd of a real cwd inside the root measures only the presented
+ *   path: a 3-byte buffer holds "/d" although the backing path is longer
+ *   (before the fix the real path had to fit the caller's buffer:
+ *   ENOMEM, ERANGE in libc).  Outside the root it is ENOENT whatever the
+ *   size, never ENOMEM.
+ * - The root's bound is a whole component: "t2", beside the backing "t",
+ *   is outside (getcwd and realpath ENOENT, an empty kinfo row).
+ * - Another process's real descriptors (a forked child of the reader,
+ *   attached with the same served root) are presented against the
+ *   reader: inside "/d/f", outside empty.
+ */
+#define	BD_N	10
+
+struct bounds_arg {
+	int	insidefd;	/* the backing "d" */
+	int	siblingfd;	/* "t2", beside the backing "t" */
+};
+
+struct bounds_res {
+	int	err[BD_N];
+	char	path[BD_N][PATH_MAX];
+};
+
+static void
+bounds_fn(void *arg, void *out)
+{
+	struct bounds_arg *a = arg;
+	struct bounds_res *r = out;
+	char root[PATH_MAX], fdp[PATH_MAX], cwd[PATH_MAX];
+	int e, fin, fout, p[2], vt;
+	pid_t g;
+	char c;
+
+	/* Inside: a buffer that holds only the presented path. */
+	r->err[0] = DQT_ERRNO_OF(fchdir(a->insidefd));
+	if (__getcwd(r->path[1], 3) != 0) {
+		r->err[1] = errno;
+		r->path[1][0] = '\0';
+	}
+	fin = openat(a->insidefd, "f", O_RDONLY | O_CLOEXEC);
+	r->err[2] = fin < 0 ? errno : 0;
+	/* "t2": outside, whatever the buffer. */
+	r->err[3] = DQT_ERRNO_OF(fchdir(a->siblingfd));
+	cwd_into(r->path[4], &r->err[4]);
+	if (__getcwd(r->path[5], 2) != 0) {
+		r->err[5] = errno;
+		r->path[5][0] = '\0';
+	}
+	realpath_into("x", r->path[6], &r->err[6]);
+	kinfo_rows(getpid(), -1, r->path[7], root, fdp, &vt, &e);
+	r->err[7] = e;
+	fout = openat(a->siblingfd, "x", O_RDONLY | O_CLOEXEC);
+	if (fout < 0)
+		r->err[7] = errno;
+	/* Another process's descriptors, read while it waits. */
+	if (fin < 0 || fout < 0 || pipe(p) != 0) {
+		r->err[8] = EIO;
+		return;
+	}
+	g = fork();
+	if (g == 0) {
+		close(p[1]);
+		(void)read(p[0], &c, 1);	/* EOF when the reader is done */
+		_exit(0);
+	}
+	close(p[0]);
+	if (g < 0) {
+		r->err[8] = errno;
+		close(p[1]);
+		return;
+	}
+	kinfo_rows(g, fin, cwd, root, r->path[8], &vt, &r->err[8]);
+	kinfo_rows(g, fout, cwd, root, r->path[9], &vt, &r->err[9]);
+	close(p[1]);
+	(void)waitpid(g, NULL, 0);
+	close(fin);
+	close(fout);
+}
+
+DQT_TREE_TC(real_paths_bounds);
+ATF_TC_BODY(real_paths_bounds, tc)
+{
+	struct dqt_tree s;
+	struct bounds_res *r;
+	struct bounds_arg a;
+	char p[PATH_MAX];
+	int status;
+
+	dqt_tree_make("t");
+	ATF_REQUIRE(mkdir("t2", 0755) == 0);
+	dqt_tree_file("t2", "x", "x\n");
+	/* The real objects are PASSed: the kernel's presentation is tested. */
+	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_OUTSIDE_PASS);
+	/* The backing "d" must not fit the 3 bytes "/d" needs. */
+	ATF_REQUIRE(strlen(s.backing) + strlen("/d") + 1 > 3);
+	snprintf(p, sizeof(p), "%s/d", s.backing);
+	a.insidefd = open(p, O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(a.insidefd >= 0);
+	a.siblingfd = open("t2", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(a.siblingfd >= 0);
+	r = calloc(1, sizeof(*r));
+	ATF_REQUIRE(r != NULL);
+	status = dqt_tree_child(&s, s.sroot, s.sroot, bounds_fn, &a, r,
+	    sizeof(*r));
+	dqt_require_exit0(status, "child");
+	DQT_CHECK_ERRNO(0, r->err[0], "fchdir, inside");
+	DQT_CHECK_ERRNO(0, r->err[1], "getcwd(3 bytes), real cwd inside");
+	ATF_CHECK_STREQ("/d", r->path[1]);
+	DQT_CHECK_ERRNO(0, r->err[2], "open d/f");
+	DQT_CHECK_ERRNO(0, r->err[3], "fchdir t2");
+	DQT_CHECK_ERRNO(ENOENT, r->err[4], "getcwd, real cwd in t2");
+	DQT_CHECK_ERRNO(ENOENT, r->err[5], "getcwd(2 bytes), real cwd in t2");
+	DQT_CHECK_ERRNO(ENOENT, r->err[6], "realpath of t2/x");
+	DQT_CHECK_ERRNO(0, r->err[7], "kinfo and open, t2");
+	ATF_CHECK_STREQ("", r->path[7]);
+	DQT_CHECK_ERRNO(0, r->err[8], "kinfo of the child's d/f");
+	ATF_CHECK_STREQ("/d/f", r->path[8]);
+	DQT_CHECK_ERRNO(0, r->err[9], "kinfo of the child's t2/x");
+	ATF_CHECK_STREQ("", r->path[9]);
+	free(r);
+	close(a.insidefd);
+	close(a.siblingfd);
+	dqt_tree_stop(&s);
+}
+
+/*
+ * A dead served root with a real cwd inside it (Q1 review 1 L1, T-knob):
+ * debug.dqres.fail_fhold makes a fork's inheritance fail its hold of the
+ * root, so the child's root is dead.  getcwd(3) and realpath(3) of a real
+ * object are EIO (the controller's death, as for a served cwd), and the
+ * kinfo CWD row is empty.  Before the fix realpath was ENOENT when the
+ * lookup reached the presentation.
+ */
+#define	FAIL_FHOLD	"debug.dqres.fail_fhold"
+
+struct deadroot_res {
+	int	knob_err;
+	int	err[3];
+	char	path[3][PATH_MAX];
+};
+
+static void
+deadroot_fn(void *arg, void *out)
+{
+	struct bounds_arg *a = arg;
+	struct deadroot_res *r = out;
+	char root[PATH_MAX], fdp[PATH_MAX];
+	int p[2], me, vt, e;
+	pid_t g;
+
+	if (fchdir(a->insidefd) != 0 || pipe(p) != 0) {
+		r->knob_err = errno;
+		return;
+	}
+	me = getpid();
+	r->knob_err = DQT_ERRNO_OF(sysctlbyname(FAIL_FHOLD, NULL, NULL, &me,
+	    sizeof(me)));
+	if (r->knob_err != 0)
+		return;
+	g = fork();
+	if (g == 0) {
+		close(p[0]);
+		cwd_into(r->path[0], &r->err[0]);
+		realpath_into("f", r->path[1], &r->err[1]);
+		kinfo_rows(getpid(), -1, r->path[2], root, fdp, &vt, &e);
+		r->err[2] = e;
+		_exit(write(p[1], r, sizeof(*r)) == (ssize_t)sizeof(*r) ? 0 :
+		    1);
+	}
+	close(p[1]);
+	if (g < 0 || dqt_read_full(p[0], r, sizeof(*r)) != sizeof(*r))
+		r->knob_err = EIO;
+	close(p[0]);
+	if (g > 0)
+		(void)waitpid(g, NULL, 0);
+}
+
+DQT_TREE_TC(real_dead_root_eio);
+ATF_TC_BODY(real_dead_root_eio, tc)
+{
+	struct dqt_tree s;
+	struct deadroot_res *r;
+	struct bounds_arg a;
+	char p[PATH_MAX];
+	size_t len;
+	int knob, status;
+
+	dqt_require_fault_knob(FAIL_FHOLD);
+	dqt_tree_make("t");
+	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_OUTSIDE_PASS);
+	snprintf(p, sizeof(p), "%s/d", s.backing);
+	a.insidefd = open(p, O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(a.insidefd >= 0);
+	a.siblingfd = -1;
+	r = calloc(1, sizeof(*r));
+	ATF_REQUIRE(r != NULL);
+	status = dqt_tree_child(&s, s.sroot, s.sroot, deadroot_fn, &a, r,
+	    sizeof(*r));
+	len = sizeof(knob);
+	ATF_REQUIRE(sysctlbyname(FAIL_FHOLD, &knob, &len, NULL, 0) == 0);
+	dqt_require_exit0(status, "child");
+	DQT_CHECK_ERRNO(0, r->knob_err, "arm " FAIL_FHOLD " and fork");
+	ATF_CHECK_EQ_MSG(0, knob, FAIL_FHOLD " was not consumed (%d)", knob);
+	DQT_CHECK_ERRNO(EIO, r->err[0], "getcwd, dead root");
+	DQT_CHECK_ERRNO(EIO, r->err[1], "realpath of a real object, dead root");
+	DQT_CHECK_ERRNO(0, r->err[2], "kinfo, dead root");
+	ATF_CHECK_STREQ("", r->path[2]);
+	free(r);
+	close(a.insidefd);
+	dqt_tree_stop(&s);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, own_presented);
 	ATF_TP_ADD_TC(tp, real_under_served_root);
+	ATF_TP_ADD_TC(tp, real_paths_bounds);
+	ATF_TP_ADD_TC(tp, real_dead_root_eio);
 	ATF_TP_ADD_TC(tp, viewer_rule);
 	ATF_TP_ADD_TC(tp, revoked_frozen);
 	ATF_TP_ADD_TC(tp, real_object_paths_served_root);

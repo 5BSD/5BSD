@@ -2913,15 +2913,26 @@ out:
  * di_path (component-bounded, D174) is shown relative to the root, as a
  * served object's is; any other path, or any path while the root is dead
  * or its identity cannot be read, is emptied, since the program has no
- * name for it.  vn_fullpath's answer is relative to the viewer's real
- * root (pwd_rdir), so the rule holds when the controller's di_path names
- * the root in that namespace (as dq_serve_tree's does); a root the
- * controller presents elsewhere matches nothing and empties every real
- * path.  An empty path is what kinfo shows when vn_fullpath fails;
- * fdescfs turns it into ENOENT.  A viewer without a served root sees
- * vn_fullpath's answer unchanged.  Returns 0 (unchanged, or rewritten in
- * place), or ENOENT with path emptied; getcwd(3) and realpath(3) return
- * that errno.
+ * name for it.
+ *
+ * The kernel trusts di_path: a served root has no real vnode to check it
+ * against, so, as with REALP, keeping the rule inside the program's view
+ * is the controller's.  vn_fullpath's answer is relative to the viewer's
+ * real root (pwd_rdir), and di_path is compared with it as given.  A
+ * di_path in that namespace (dq_serve_tree's, made from the backing
+ * tree's path in the controller's namespace, which is the reader's when
+ * both share a root) shows exactly the objects under the root.  One in
+ * another namespace does not only hide paths: it can show an unrelated
+ * object (a jailed reader whose jail has a directory of that name), and
+ * a di_path of "/" shows every real object's full path.
+ *
+ * An empty path is what kinfo shows when vn_fullpath fails; fdescfs turns
+ * it into ENOENT.  A viewer without a served root sees vn_fullpath's
+ * answer unchanged.  Returns 0 (unchanged, or rewritten in place); EIO
+ * with path emptied when the root is dead (the controller's death, as
+ * getcwd(3) of a served cwd and realpath(3) of a served object answer
+ * it); ENOENT with path emptied otherwise.  getcwd(3) and realpath(3)
+ * return that errno.
  */
 int
 dqres_present_real(struct thread *viewer, char *path, size_t size)
@@ -2953,7 +2964,7 @@ dqres_present_real(struct thread *viewer, char *path, size_t size)
 	}
 	if (error != 0) {
 		path[0] = '\0';
-		error = ENOENT;
+		error = (snap.dsn_flags & DR_ROOT_DEAD) != 0 ? EIO : ENOENT;
 	}
 	SDT_PROBE3(dqres, , , present, viewer->td_proc->p_pid,
 	    DQRES_PRESENT_REAL, error);
@@ -3043,22 +3054,6 @@ out:
 	dqres_snap_release(&snap);
 	free(root, M_TEMP);
 	return (presented);
-}
-
-/* Does the process have a served (or dead) root? */
-bool
-dqres_served_root(struct thread *td)
-{
-	struct dqres_snap snap;
-	bool served;
-
-	if (dqres_ops == NULL || !dqres_proc_attached(td->td_proc))
-		return (false);
-	pwd_dqres_proc(td->td_proc, &snap);
-	served = snap.dsn_root != NULL ||
-	    (snap.dsn_flags & DR_ROOT_DEAD) != 0;
-	dqres_snap_release(&snap);
-	return (served);
 }
 
 /*

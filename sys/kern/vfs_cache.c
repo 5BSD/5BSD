@@ -3253,6 +3253,53 @@ sys___getcwd(struct thread *td, struct __getcwd_args *uap)
 	return (error);
 }
 
+/*
+ * getcwd of a real cwd under a served root (D174, owner Q1 = (b)): the
+ * path as a chroot of the root shows it.  The real path is found in a
+ * buffer of its own, MAXPATHLEN bytes whatever the caller's size, and
+ * only the presented path is measured against *buflen (ENOMEM): the
+ * caller's size never limits the real path, so a short buffer that holds
+ * the presented path succeeds, and no size probe tells the length of the
+ * root's real location (review 1 M1).  A cwd outside the root is ENOENT,
+ * a dead root EIO, before any size test.
+ *
+ * The real path comes from one pwd hold and is presented against a later
+ * dqres snapshot of the same process: a concurrent fchroot(2) by another
+ * thread may fall between the two, the same window FreeBSD's getcwd(3)
+ * has against chroot(2) (it reads cwd and root once, from one pwd, and the
+ * answer may be stale by return).
+ */
+static int
+vn_getcwd_present(char *buf, char **retbuf, size_t *buflen)
+{
+	struct pwd *pwd;
+	char *fbuf, *fret;
+	size_t flen;
+	int error;
+
+	fbuf = uma_zalloc(namei_zone, M_WAITOK);
+	flen = MAXPATHLEN;
+	pwd = pwd_hold(curthread);
+	error = vn_fullpath_any(pwd->pwd_cdir, pwd->pwd_rdir, fbuf, &fret,
+	    &flen, false);
+	pwd_drop(pwd);
+	/* In place: the presented path is a suffix of fret. */
+	if (error == 0)
+		error = dqres_present_real(curthread, fret, flen);
+	if (error == 0) {
+		flen = strlen(fret) + 1;
+		if (flen > *buflen)
+			error = ENOMEM;
+		else {
+			memcpy(buf, fret, flen);
+			*retbuf = buf;
+			*buflen = flen;
+		}
+	}
+	uma_zfree(namei_zone, fbuf);
+	return (error);
+}
+
 int
 vn_getcwd(char *buf, char **retbuf, size_t *buflen)
 {
@@ -3273,6 +3320,10 @@ vn_getcwd(char *buf, char **retbuf, size_t *buflen)
 			goto out;
 		present = true;
 	}
+	if (present) {
+		error = vn_getcwd_present(buf, retbuf, buflen);
+		goto out;
+	}
 	vfs_smr_enter();
 	pwd = pwd_get_smr();
 	error = vn_fullpath_any_smr(pwd->pwd_cdir, pwd->pwd_rdir, buf, retbuf,
@@ -3283,13 +3334,6 @@ vn_getcwd(char *buf, char **retbuf, size_t *buflen)
 		error = vn_fullpath_any(pwd->pwd_cdir, pwd->pwd_rdir, buf,
 		    retbuf, buflen, false);
 		pwd_drop(pwd);
-	}
-
-	if (error == 0 && present) {
-		/* In place: the presented path is a suffix of *retbuf. */
-		error = dqres_present_real(curthread, *retbuf, *buflen);
-		if (error == 0)
-			*buflen = strlen(*retbuf) + 1;
 	}
 out:
 #ifdef KTRACE
@@ -3359,14 +3403,15 @@ kern___realpathat_dqimpl(struct thread *td, int fd, const char *path, char *buf,
 		/*
 		 * A real object (PASS from a real start, or REAL) under a
 		 * served root shows its path relative to the root, as in a
-		 * chroot, ENOENT when outside it (D174, owner Q1 = (b)); in
-		 * place, the presented path being a suffix of retbuf.
+		 * chroot: ENOENT when outside it, EIO when the root is dead
+		 * (D174, owner Q1 = (b)).  Rewritten in place: the presented
+		 * path is a suffix of retbuf.
 		 */
 		if (DQRES_ATTACHED_TD(td) &&
 		    (error = dqres_present_real(td, retbuf, len)) == 0)
 			len = strlen(retbuf) + 1;
 		if (error != 0)
-			;	/* ENOENT: not under the served root */
+			;	/* ENOENT outside the root, EIO a dead root */
 		else if (size < len)
 			error = ENAMETOOLONG;
 		else if (pathseg == UIO_USERSPACE)
