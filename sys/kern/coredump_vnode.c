@@ -204,10 +204,26 @@ core_vn_extend(const struct coredump_writer *cdw, off_t newsz,
  * To do this we iterate over 0..ncores to find a
  * non-existing core file name to use. If all core files are
  * already used we choose the oldest one.
+ *
+ * 5BSD: for an attached process each name is consulted (C18) and may be
+ * answered REAL; chosen (MAXPATHLEN, or NULL) gets the name of the file
+ * chosen, the REAL path of the iteration that chose it, so that the
+ * devctl note and the audit record name that file and not the last name
+ * consulted (C18 review 1 L2).
  */
+static void
+corefile_chosen(const struct dq_intent *dqi, const char *name, char *chosen)
+{
+
+	if (chosen != NULL)
+		strlcpy(chosen, dqi != NULL && dqi->di_slot[0].ds_real != NULL ?
+		    dqi->di_slot[0].ds_real : name, MAXPATHLEN);
+}
+
 static int
 corefile_open_last(struct thread *td, char *name, int indexpos,
-    int indexlen, int ncores, struct vnode **vpp)
+    int indexlen, int ncores, const struct dq_intent *dqi, char *chosen,
+    struct vnode **vpp)
 {
 	struct vnode *oldvp, *nextvp, *vp;
 	struct vattr vattr;
@@ -240,6 +256,7 @@ corefile_open_last(struct thread *td, char *name, int indexpos,
 		NDFREE_PNBUF(&nd);
 		if ((flags & O_CREAT) == O_CREAT) {
 			nextvp = vp;
+			corefile_chosen(dqi, name, chosen);
 			break;
 		}
 
@@ -258,6 +275,7 @@ corefile_open_last(struct thread *td, char *name, int indexpos,
 			oldvp = vp;
 			VOP_UNLOCK(oldvp);
 			lasttime = vattr.va_mtime;
+			corefile_chosen(dqi, name, chosen);
 		} else {
 			vnode_close_locked(td, vp);
 		}
@@ -312,9 +330,11 @@ corefile_open(const char *comm, uid_t uid, pid_t pid, struct thread *td,
 	struct nameidata nd;
 	const char *format;
 	char *hostname, *name;
+	char *chosen;
 	int cmode, error, flags, i, indexpos, indexlen, oflags, ncores;
 	bool dq;
 
+	chosen = NULL;
 	hostname = NULL;
 	format = corefilename;
 	name = malloc(MAXPATHLEN, M_TEMP, M_WAITOK | M_ZERO);
@@ -409,8 +429,10 @@ corefile_open(const char *comm, uid_t uid, pid_t pid, struct thread *td,
 		dq_intent_slot(&dqi, 0, name, UIO_SYSSPACE, AT_FDCWD);
 	}
 	if (indexpos != -1) {
+		if (dq)
+			chosen = malloc(MAXPATHLEN, M_TEMP, M_WAITOK | M_ZERO);
 		error = corefile_open_last(td, name, indexpos, indexlen, ncores,
-		    vpp);
+		    dq ? &dqi : NULL, chosen, vpp);
 		if (error != 0) {
 			log(LOG_ERR,
 			    "pid %d (%s), uid (%u):  Path `%s' failed "
@@ -436,13 +458,17 @@ corefile_open(const char *comm, uid_t uid, pid_t pid, struct thread *td,
 
 	/*
 	 * After a REAL answer the core is at the controller's absolute
-	 * path: the devctl note and the audit record name that file.
+	 * path: the devctl note and the audit record name that file (for
+	 * %I, the file chosen, not the last name consulted).
 	 */
 	if (dq) {
-		if (error == 0 && dqi.di_slot[0].ds_real != NULL)
+		if (error == 0 && chosen != NULL)
+			strlcpy(name, chosen, MAXPATHLEN);
+		else if (error == 0 && dqi.di_slot[0].ds_real != NULL)
 			strlcpy(name, dqi.di_slot[0].ds_real, MAXPATHLEN);
 		dq_intent_leave(td, &dqi);
 	}
+	free(chosen, M_TEMP);
 	if (error != 0) {
 #ifdef AUDIT
 		audit_proc_coredump(td, name, error);
