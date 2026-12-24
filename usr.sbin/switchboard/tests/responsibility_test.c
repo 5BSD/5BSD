@@ -11,6 +11,7 @@
  */
 
 #include <sys/types.h>
+#include <sys/procctl.h>
 #include <sys/stat.h>
 
 #include <bsm/audit.h>
@@ -85,6 +86,60 @@ mac_cap_create_coalition(void)
 
 	errno = ENODEV;
 	return (-1);
+}
+
+/* FSB: the re-key (execute.c), reached only by the helper verify. */
+static int rekey_calls;
+
+void
+svc_rekey(struct svc_runtime *svc, uint64_t dq_gid)
+{
+
+	rekey_calls++;
+	svc->dq_gid = dq_gid;
+}
+
+/* FSB: the role rule (unit_token.c), reached only by the helper verify. */
+static bool role_carrying;
+
+bool
+svc_helper_role_carrying(const struct svc_runtime *svc)
+{
+
+	(void)svc;
+	return (role_carrying);
+}
+
+/*
+ * FSB: the child's supervision as the helper verify reads it
+ * (PROC_DQ_STATUS).  While dq_armed, the answer is dq_errno, or dq_flags and
+ * dq_qgid; every other call, and every case that does not arm it, reaches
+ * the kernel.
+ */
+int	__sys_procctl(idtype_t, id_t, int, void *);
+
+static bool dq_armed;
+static int dq_calls, dq_errno;
+static pid_t dq_pid;
+static uint32_t dq_flags;
+static uint64_t dq_qgid;
+
+int
+procctl(idtype_t idtype, id_t id, int cmd, void *data)
+{
+	struct procctl_dq_status *st = data;
+
+	if (!dq_armed || cmd != PROC_DQ_STATUS)
+		return (__sys_procctl(idtype, id, cmd, data));
+	dq_calls++;
+	dq_pid = (pid_t)id;
+	if (dq_errno != 0) {
+		errno = dq_errno;
+		return (-1);
+	}
+	st->flags = dq_flags;
+	st->qgid = dq_qgid;
+	return (0);
 }
 
 /*
@@ -852,6 +907,137 @@ ATF_TC_BODY(attribute_fails_closed, tc)
 	ATF_CHECK_EQ(EBUSY, errno);
 }
 
+/*
+ * svc_responsibility_verify(): the last check of a helper before its launch
+ * gate opens.  The unit is one launched for its requester; the child is
+ * pid 77, with the supervision the case chooses.
+ */
+#define	VERIFY_PID	77
+#define	VERIFY_QUEUE	42
+
+static void
+verify_init(struct svc_runtime *svc, uint64_t key, bool requester_supervised,
+    uint32_t child_flags, uint64_t child_qgid)
+{
+
+	unit_init(svc, "org.test/parent/helper", SVC_MGMT_SYSTEM,
+	    (uid_t)-1);
+	svc->responsible.proc = SVC_PRESP_REQUESTER;
+	svc->responsible.requester_supervised = requester_supervised;
+	svc->dq_gid = key;
+	strlcpy(svc->run_container, "created-under-this-name",
+	    sizeof(svc->run_container));
+	role_carrying = false;
+	rekey_calls = 0;
+	dq_armed = true;
+	dq_calls = 0;
+	dq_errno = 0;
+	dq_flags = child_flags;
+	dq_qgid = child_qgid;
+	errno = 0;
+}
+
+/* The child's own status was read, once. */
+static void
+verify_read_once(void)
+{
+
+	ATF_CHECK_EQ(1, dq_calls);
+	ATF_CHECK_EQ(VERIFY_PID, dq_pid);
+}
+
+/*
+ * The child follows a queue the slot is not keyed to: the slot takes the
+ * queue as its key, and keeps the container it was created with.
+ */
+ATF_TC_WITHOUT_HEAD(verify_follow_rekeys);
+ATF_TC_BODY(verify_follow_rekeys, tc)
+{
+	struct svc_runtime helper;
+
+	verify_init(&helper, 0, false, PROC_DQ_ATTACHED | PROC_DQ_FOLLOW,
+	    VERIFY_QUEUE);
+	ATF_CHECK_EQ(0, svc_responsibility_verify(&helper, VERIFY_PID));
+	verify_read_once();
+	ATF_CHECK_EQ(1, rekey_calls);
+	ATF_CHECK_EQ(VERIFY_QUEUE, helper.dq_gid);
+	ATF_CHECK_STREQ("created-under-this-name", helper.run_container);
+}
+
+/* The child follows the queue the slot is keyed to: nothing changes. */
+ATF_TC_WITHOUT_HEAD(verify_follow_same_key);
+ATF_TC_BODY(verify_follow_same_key, tc)
+{
+	struct svc_runtime helper;
+
+	verify_init(&helper, VERIFY_QUEUE, true,
+	    PROC_DQ_ATTACHED | PROC_DQ_FOLLOW, VERIFY_QUEUE);
+	ATF_CHECK_EQ(0, svc_responsibility_verify(&helper, VERIFY_PID));
+	verify_read_once();
+	ATF_CHECK_EQ(0, rekey_calls);
+	ATF_CHECK_EQ(VERIFY_QUEUE, helper.dq_gid);
+}
+
+/* A supervised requester's helper that follows nothing is not launched. */
+ATF_TC_WITHOUT_HEAD(verify_unfollowed_supervised_fails);
+ATF_TC_BODY(verify_unfollowed_supervised_fails, tc)
+{
+	struct svc_runtime helper;
+
+	verify_init(&helper, VERIFY_QUEUE, true, 0, 0);
+	ATF_CHECK_EQ(-1, svc_responsibility_verify(&helper, VERIFY_PID));
+	ATF_CHECK_EQ(EPERM, errno);
+	verify_read_once();
+	ATF_CHECK_EQ(0, rekey_calls);
+	ATF_CHECK_EQ(VERIFY_QUEUE, helper.dq_gid);
+}
+
+/* An unsupervised requester's helper follows nothing, and launches. */
+ATF_TC_WITHOUT_HEAD(verify_unfollowed_unsupervised);
+ATF_TC_BODY(verify_unfollowed_unsupervised, tc)
+{
+	struct svc_runtime helper;
+
+	verify_init(&helper, 0, false, 0, 0);
+	ATF_CHECK_EQ(0, svc_responsibility_verify(&helper, VERIFY_PID));
+	verify_read_once();
+	ATF_CHECK_EQ(0, rekey_calls);
+	ATF_CHECK_EQ(0, helper.dq_gid);
+}
+
+/*
+ * A role-carrying helper created unkeyed whose child follows a queue would
+ * run without its roles: it is not launched, and the slot stays unkeyed.
+ */
+ATF_TC_WITHOUT_HEAD(verify_role_carrying_fails);
+ATF_TC_BODY(verify_role_carrying_fails, tc)
+{
+	struct svc_runtime helper;
+
+	verify_init(&helper, 0, false, PROC_DQ_ATTACHED | PROC_DQ_FOLLOW,
+	    VERIFY_QUEUE);
+	role_carrying = true;
+	ATF_CHECK_EQ(-1, svc_responsibility_verify(&helper, VERIFY_PID));
+	ATF_CHECK_EQ(EPERM, errno);
+	verify_read_once();
+	ATF_CHECK_EQ(0, rekey_calls);
+	ATF_CHECK_EQ(0, helper.dq_gid);
+}
+
+/* A child whose supervision cannot be read is not launched. */
+ATF_TC_WITHOUT_HEAD(verify_unreadable_status_fails);
+ATF_TC_BODY(verify_unreadable_status_fails, tc)
+{
+	struct svc_runtime helper;
+
+	verify_init(&helper, 0, false, 0, 0);
+	dq_errno = ESRCH;
+	ATF_CHECK_EQ(-1, svc_responsibility_verify(&helper, VERIFY_PID));
+	ATF_CHECK_EQ(ESRCH, errno);
+	verify_read_once();
+	ATF_CHECK_EQ(0, rekey_calls);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -879,5 +1065,11 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, attribute_fails_closed);
 	ATF_TP_ADD_TC(tp, attribute_gone_requester_restart_fails);
 	ATF_TP_ADD_TC(tp, attribute_rereads_supervision);
+	ATF_TP_ADD_TC(tp, verify_follow_rekeys);
+	ATF_TP_ADD_TC(tp, verify_follow_same_key);
+	ATF_TP_ADD_TC(tp, verify_unfollowed_supervised_fails);
+	ATF_TP_ADD_TC(tp, verify_unfollowed_unsupervised);
+	ATF_TP_ADD_TC(tp, verify_role_carrying_fails);
+	ATF_TP_ADD_TC(tp, verify_unreadable_status_fails);
 	return (atf_no_error());
 }

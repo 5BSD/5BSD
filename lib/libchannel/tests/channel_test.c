@@ -3646,6 +3646,82 @@ native_channels(struct channel **client, struct channel **provider)
 	    0, "provider: %s", strerror(errno));
 }
 
+/*
+ * channel_message_audit_token() (dq-supervision-follows-responsibility.md
+ * F-1.2, SB-18): a message on a channel(4) end carries the sender's audit
+ * token exactly as audit_token_get(2) reports it for the sender; a message
+ * on a legacy (mac_capability) pair has none (ENOENT).
+ */
+struct token_state {
+	audit_token_t token;
+	int rc;
+	int error;
+	bool seen;
+};
+
+static void
+token_event_handler(struct channel *channel, struct channel_message *message,
+    void *cookie)
+{
+	struct token_state *state = cookie;
+
+	(void)channel;
+	errno = 0;
+	state->rc = channel_message_audit_token(message, &state->token);
+	state->error = errno;
+	state->seen = true;
+	channel_message_free(message);
+}
+
+ATF_TC_WITHOUT_HEAD(message_audit_token);
+ATF_TC_BODY(message_audit_token, tc)
+{
+	struct channel_options client_options =
+	    CHANNEL_OPTIONS_INITIALIZER(CHANNEL_ROLE_CLIENT);
+	struct channel_options provider_options =
+	    CHANNEL_OPTIONS_INITIALIZER(CHANNEL_ROLE_PROVIDER);
+	struct token_state state;
+	struct channel *client, *provider;
+	audit_token_t self;
+	int first, second;
+
+	(void)tc;
+	ATF_REQUIRE_MSG(audit_token_get(-1, 0, 0, &self) == 0,
+	    "audit_token_get: %s", strerror(errno));
+
+	/* A channel(4) end: the stamp's token is the sender's. */
+	memset(&state, 0, sizeof(state));
+	native_channels(&client, &provider);
+	ATF_REQUIRE(channel_set_event_handler(provider, token_event_handler,
+	    &state) == 0);
+	ATF_REQUIRE(channel_send_event(client, OUT("who", 3)) == 0);
+	ATF_REQUIRE(dispatch_wait(provider) >= 0);
+	ATF_REQUIRE(state.seen);
+	ATF_REQUIRE_MSG(state.rc == 0, "native: errno %d", state.error);
+	ATF_CHECK(memcmp(&state.token, &self, sizeof(self)) == 0);
+	channel_destroy(client);
+	channel_destroy(provider);
+
+	/* A legacy pair: no channel(4) stamp, no token. */
+	memset(&state, 0, sizeof(state));
+	capability_channel_pair(&first, &second);
+	ATF_REQUIRE(channel_create(first, &client_options, &client) == 0);
+	ATF_REQUIRE(channel_create(second, &provider_options, &provider) == 0);
+	ATF_REQUIRE(channel_set_event_handler(provider, token_event_handler,
+	    &state) == 0);
+	ATF_REQUIRE(channel_send_event(client, OUT("who", 3)) == 0);
+	ATF_REQUIRE(dispatch_wait(provider) >= 0);
+	ATF_REQUIRE(state.seen);
+	ATF_CHECK_EQ(-1, state.rc);
+	ATF_CHECK_EQ(ENOENT, state.error);
+	channel_destroy(client);
+	channel_destroy(provider);
+
+	/* NULL arguments. */
+	errno = 0;
+	ATF_CHECK_ERRNO(EINVAL, channel_message_audit_token(NULL, &self) == -1);
+}
+
 ATF_TC_WITHOUT_HEAD(native_request_reply_event);
 ATF_TC_BODY(native_request_reply_event, tc)
 {
@@ -4122,6 +4198,7 @@ ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, channel_wait_interrupted_deadline);
 	ATF_TP_ADD_TC(tp, native_request_reply_event);
+	ATF_TP_ADD_TC(tp, message_audit_token);
 	ATF_TP_ADD_TC(tp, native_sender_from_audit_token);
 	ATF_TP_ADD_TC(tp, native_split_send_reply_before_token);
 	ATF_TP_ADD_TC(tp, native_cancel_ends_kernel_record);

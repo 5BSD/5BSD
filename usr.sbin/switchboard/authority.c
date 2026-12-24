@@ -757,7 +757,18 @@ svc_authority_resolve(const struct channel_message *request,
 	    stamp->generation == 0)
 		return (errno = EACCES, -1);
 	if (!r->application) {
-		owner = r->boot_owner != NULL ? r->boot_owner : svc_by_label_scoped(r->label, r->owner_uid);
+		/*
+		 * The record's own launch, found by its id (unique,
+		 * svc_launch_sequence): a private helper may have several
+		 * instances of one label and owner
+		 * (dq-supervision-follows-responsibility.md G-4).
+		 */
+		if (r->boot_owner != NULL)
+			owner = r->boot_owner;
+		else if ((owner = svc_by_launch_id(r->launch_id)) != NULL &&
+		    (owner->owner_uid != r->owner_uid ||
+		    strcmp(owner->manifest.label, r->label) != 0))
+			owner = NULL;
 		if (owner == NULL || owner->launch_id != r->launch_id)
 			return (errno = EACCES, -1);
 	}

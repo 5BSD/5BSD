@@ -184,6 +184,8 @@ struct channel_message {
 	struct channel_message	*orphan_next;	/* channel->orphans */
 	struct channel_process_identity process;
 	struct cap_authority_stamp authority;
+	audit_token_t		 audit_token;	/* the sender, as stamped */
+	bool			 has_audit_token; /* a channel(4) stamp */
 	struct channel		*channel;
 	pid_t			 owner;
 	enum channel_message_kind kind;
@@ -1939,6 +1941,8 @@ channel_message_stamped(struct channel_message *message,
 	message->process.responsible_pid =
 	    audit_token_to_pid(stamp->cs_responsible);
 	message->authority = stamp->cs_authority;
+	message->audit_token = stamp->cs_token;
+	message->has_audit_token = true;
 	message->has_fd_info = true;
 }
 
@@ -2166,6 +2170,9 @@ retry:
 	    (receive.flags & MAC_CAPABILITY_RECV_F_EMPTY);
 	message->process = process;
 	message->authority = authority;
+	/* A legacy mac_capability stamp carries no audit token. */
+	memset(&message->audit_token, 0, sizeof(message->audit_token));
+	message->has_audit_token = false;
 	message->channel = channel;
 	message->owner = channel_self_pid();
 	message->kind = 0;
@@ -2639,6 +2646,28 @@ channel_message_authority(const struct channel_message *message)
 	    message->authority.issuer == 0 || message->authority.identity == 0)
 		return (NULL);
 	return (&message->authority);
+}
+
+/*
+ * The sender's audit token as the kernel stamped it at the send
+ * (chan_stamp.cs_token).  Read from the stamp, never later by pid, so an
+ * exec of the sender after the send does not change it.
+ */
+int
+channel_message_audit_token(const struct channel_message *message,
+    audit_token_t *tokenp)
+{
+
+	if (message == NULL || tokenp == NULL) {
+		errno = EINVAL;
+		return (-1);
+	}
+	if (!message->has_audit_token) {
+		errno = ENOENT;
+		return (-1);
+	}
+	*tokenp = message->audit_token;
+	return (0);
 }
 
 size_t
@@ -3280,6 +3309,9 @@ channel_call_complete(struct channel *channel, struct channel_request *request,
 		message->process.responsible_pid =
 		    args->v3.process.responsible_pid;
 		message->authority = args->v3.authority;
+		memset(&message->audit_token, 0,
+		    sizeof(message->audit_token));
+		message->has_audit_token = false;
 		memset(&message->sender, 0, sizeof(message->sender));
 		message->sender.badge = receive->badge;
 		message->sender.uid = receive->trailer.uid;

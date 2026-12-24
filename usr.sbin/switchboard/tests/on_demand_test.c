@@ -499,7 +499,7 @@ ATF_TC_BODY(ambient_unlive_channel_answered, tc)
 	/* The broker, once the provider is up. */
 	pending.request = NULL;
 	answered_count = 0;
-	(void)on_demand_broker(&pending, -1);
+	(void)on_demand_broker(&pending, 0, -1);
 	ATF_CHECK_EQ(1, answered_count);
 	ATF_CHECK_EQ(ECONNRESET, answered_status);
 }
@@ -940,13 +940,19 @@ ATF_TC_BODY(idle_timer_fire_stops_provider, tc)
 /* Exercise actual removal without replacing other fixtures' leaf stubs. */
 struct svc_runtime *reload_test_by_label(const char *);
 struct svc_runtime *reload_test_by_label_scoped(const char *, uid_t);
+struct svc_runtime *reload_test_by_label_keyed(const char *, uid_t, uint64_t);
+struct svc_runtime *reload_test_by_launch_id(uint64_t);
 void reload_test_remove(struct svc_runtime *);
 #define svc_by_label reload_test_by_label
 #define svc_by_label_scoped reload_test_by_label_scoped
+#define svc_by_label_keyed reload_test_by_label_keyed
+#define svc_by_launch_id reload_test_by_launch_id
 #define svc_remove reload_test_remove
 #include "../reload.c"
 #undef svc_by_label
 #undef svc_by_label_scoped
+#undef svc_by_label_keyed
+#undef svc_by_launch_id
 #undef svc_remove
 
 void
@@ -2078,6 +2084,69 @@ svc_by_label_scoped(const char *name, uid_t owner)
 {
  struct svc_runtime *svc=svc_by_label(name);
  return svc != NULL && svc->owner_uid == owner ? svc : NULL;
+}
+/* Instance keys (FSB F-3.3): only key 0 exists in these fixtures. */
+struct svc_runtime *
+svc_by_label_keyed(const char *name, uid_t owner, uint64_t dq_gid)
+{
+ return (dq_gid == 0 ? svc_by_label_scoped(name, owner) : NULL);
+}
+struct svc_runtime *
+svc_by_launch_id(uint64_t launch_id)
+{
+ (void)launch_id;
+ return (NULL);
+}
+/* The launch token (FSB G-1): these fixtures' requests are never unstamped. */
+int
+svc_launch_token_image(struct svc_runtime *svc, const audit_token_t *t)
+{
+ (void)svc; (void)t;
+ return (0);
+}
+int
+svc_launch_token_supervised(struct svc_runtime *svc)
+{
+ (void)svc;
+ return (EACCES);
+}
+void
+svc_domain_unattested(const struct svc_runtime *svc, const audit_token_t *t,
+    struct svc_domain *out)
+{
+ (void)svc; (void)t;
+ memset(out, 0, sizeof(*out));
+}
+void
+svc_domain_anonymous(const audit_token_t *t, struct svc_domain *out)
+{
+ (void)t;
+ memset(out, 0, sizeof(*out));
+}
+int
+svc_requester_dq_status(pid_t pid, uint64_t uniqueid, uint64_t *qgidp)
+{
+ (void)pid; (void)uniqueid;
+ *qgidp = 0;
+ return (0);
+}
+bool
+svc_helper_role_carrying(const struct svc_runtime *svc)
+{
+ (void)svc;
+ return (false);
+}
+/* Re-key and the run container (execute.c, not linked). */
+void
+svc_rekey(struct svc_runtime *svc, uint64_t dq_gid)
+{
+ svc->dq_gid = dq_gid;
+}
+void
+svc_run_container_release(struct svc_runtime *svc)
+{
+ runtime_removals++;
+ svc->run_container[0] = '\0';
 }
 bool
 svc_responsible_allowed_scoped(const struct svc_manifest *m, uid_t owner,
