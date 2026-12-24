@@ -26,7 +26,8 @@ for s in "sys/mac_capability/authority_issuer_probe_test" \
     "sys/mac_capability/authority_test_issuer_anchor_test:anchor" \
     "sys/mac_capability/mac_capability_channel_test" "lib/libservice" \
     "lib/libservice/service_ambient_test:full_route_signal_eintr" \
-    "lib/libservice/session_wait_test"; do
+    "lib/libservice/session_wait_test" "sys/security/mac_abac" \
+    "sys/security/mac_abac/label_command_test:setlabel_suspended"; do
 	[ "$(loader "$s")" = 'dtraceall_load="YES"' ] ||
 	    { echo "FAIL: no dtraceall alone for \"$s\""; exit 1; }
 done
@@ -47,6 +48,7 @@ filemon_load="YES"'
 for s in "sys/file" "lib/libdq" "sys/dq_regress" "usr.sbin/BSDTime" \
     "lib/libservice/runtime_test" \
     "sys/mac_capability/mac_capability_test" "sys/vfs" \
+    "sys/security/mac_abac/label_pin_test" \
     "sys/vfs/ufs_suspend_atime"; do
 	[ -z "$(loader "$s")" ] ||
 	    { echo "FAIL: dq modules for \"$s\""; exit 1; }

@@ -243,6 +243,14 @@ For UFS, ensure
 is set in
 .Xr tunefs 8 .
 ZFS supports extended attributes natively.
+.Pp
+The commands of
+.Xr mac_abac_ctl 8
+that set or remove a label write to the file: they need
+.Dv CAP_MAC_SET
+on the file's descriptor, as
+.Xr mac_set_fd 3
+does, and they wait while the file system is suspended.
 .Ss DTrace Probes
 The module provides SDT probes for tracing.
 The provider name is
