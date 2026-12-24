@@ -6152,6 +6152,21 @@ forked children find it, at the name a
 of the backing tree would give, as a launcher that locates its
 installation from its own path needs.
 Every other reader sees the real path, as before.
+The image's path is the real path its
+.Dv DQ_RESOLVE_REAL
+answer named, so a controller whose
+.Dv DQ_RESOLVE_REAL
+answers lie outside its root's
+.Va di_path
+(a
+.Fn dq_serve_tree
+prefix that is not the backing tree's real path) shows its programs no
+image path:
+.Er ENOENT
+from
+.Va kern.proc.pathname ,
+and the lexical name described below in
+.Dv AT_EXECPATH .
 .Pp
 The image's
 .Dv AT_EXECPATH

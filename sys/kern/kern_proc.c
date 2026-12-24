@@ -2128,6 +2128,12 @@ proc_get_binpath(struct proc *p, char *binname, char **retbuf,
 		 * A non-vnode image reports the path its source presented
 		 * at exec.  Copy it out under the lock; the caller frees
 		 * binname before it reads retbuf, so hand it back as freebuf.
+		 * No image source sets pi_path today (only PI_KIND_VNODE
+		 * exists), so this is unreached.  A non-vnode source (an FD
+		 * answer to a dq(4) EXEC, fexecve(2) of a served descriptor)
+		 * must store a presented name with its queue and present it
+		 * per viewer here, as dqres_present_viewer does for served
+		 * objects, before it may set pi_path (C13, rev 8 D197).
 		 */
 		if (p->p_image.pi_path != NULL) {
 			strlcpy(binname, p->p_image.pi_path, MAXPATHLEN);

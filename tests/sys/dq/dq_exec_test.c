@@ -55,27 +55,41 @@ copy_into(const char *dir, const char *src, const char *dst, mode_t mode)
 	close(out);
 }
 
+/*
+ * Copy prog's shared libraries from the system's /lib and /usr/lib into
+ * dir at the same names (ldd(1)); a library found elsewhere (a run path)
+ * is the caller's to place.
+ */
+static void
+copy_libs(const char *dir, const char *prog)
+{
+	char cmd[PATH_MAX + 64], line[PATH_MAX];
+	FILE *f;
+
+	snprintf(cmd, sizeof(cmd), "ldd -f '%%p\\n' %s", prog);
+	f = popen(cmd, "r");
+	ATF_REQUIRE(f != NULL);
+	while (fgets(line, sizeof(line), f) != NULL) {
+		line[strcspn(line, "\n")] = '\0';
+		if (strncmp(line, "/lib/", 5) == 0 ||
+		    strncmp(line, "/usr/lib/", 9) == 0)
+			copy_into(dir, line, line, 0444);
+	}
+	pclose(f);
+}
+
 /* The tree: /bin/helper, its libraries, /libexec/ld-elf.so.1, scripts. */
 static void
 make_exec_tree(const atf_tc_t *tc, const char *dir)
 {
-	char helper[PATH_MAX], cmd[PATH_MAX + 64], line[PATH_MAX];
-	FILE *f;
+	char helper[PATH_MAX];
 
 	ATF_REQUIRE(mkdir(dir, 0755) == 0);
 	snprintf(helper, sizeof(helper), "%s/%s",
 	    atf_tc_get_config_var(tc, "srcdir"), HELPER);
 	copy_into(dir, helper, "/bin/helper", 0755);
 	copy_into(dir, "/libexec/ld-elf.so.1", "/libexec/ld-elf.so.1", 0555);
-	snprintf(cmd, sizeof(cmd), "ldd -f '%%p\\n' %s", helper);
-	f = popen(cmd, "r");
-	ATF_REQUIRE(f != NULL);
-	while (fgets(line, sizeof(line), f) != NULL) {
-		line[strcspn(line, "\n")] = '\0';
-		if (line[0] == '/')
-			copy_into(dir, line, line, 0444);
-	}
-	pclose(f);
+	copy_libs(dir, helper);
 	dqt_tree_symlink(dir, "lnk", "bin");
 	dqt_tree_file(dir, "s.sh", "#!/bin/helper\n");
 	dqt_tree_file(dir, "rel.sh", "#!bin/helper\n");
@@ -468,6 +482,150 @@ ATF_TC_BODY(jdk_launcher_selfpath, tc)
 	jdk_row(&s, NULL, "/jdk/bin/fakejava");
 	jdk_row(&s, "/jdk", "./bin/fakejava");
 	jdk_row(&s, NULL, "/usr/bin/fakejava");
+	dqt_tree_stop(&s);
+}
+
+/*
+ * One exec form served and under the chroot(8) oracle: the exit status
+ * and every "key=" line of keys (NULL-terminated) agree, and each key
+ * whose want is not NULL has that value served.
+ */
+static void
+oracle_row(struct dqt_tree *s, const char *cwd, const char *path,
+    const char *arg1, const char *const *keys, const char *const *wants)
+{
+	struct xrun x, o;
+	char got[PATH_MAX];
+	int i;
+
+	xrun(s, cwd, path, arg1, NULL, NULL, &x);
+	crun(s->backing, cwd, path, arg1, &o);
+	ATF_CHECK_MSG(x.status == o.status, "%s from %s: status %#x, chroot "
+	    "%#x", path, cwd != NULL ? cwd : "/", x.status, o.status);
+	for (i = 0; keys[i] != NULL; i++) {
+		check_oracle(&x, &o, keys[i]);
+		if (wants[i] == NULL)
+			continue;
+		line_of(x.out, keys[i], got, sizeof(got));
+		ATF_CHECK_MSG(strcmp(got, wants[i]) == 0, "%s from %s: %s\"%s\", "
+		    "want \"%s\"", path, cwd != NULL ? cwd : "/", keys[i], got,
+		    wants[i]);
+	}
+}
+
+/*
+ * origin_dlopen (rev 8 4; C13 review 1 M1): rtld finds a program's
+ * $ORIGIN/../lib library from AT_EXECPATH made canonical, so a program
+ * that ships its libraries beside it (the JDK's lib/) starts under a
+ * served root only if AT_EXECPATH names it in the program's namespace.
+ * origin_helper and libdqorigin.so.0 (libexec/rtld-elf/tests, whose
+ * origin_test is the unattached oracle) are placed at /opt/o/bin and
+ * /opt/o/lib; exec forms: absolute, relative from /opt/o, an absolute
+ * symbolic link /usr/bin/origin to the program, and a name through a
+ * symbolically linked directory.  Each equals chroot(8) of the tree.
+ */
+#define	ORIGIN_DIR	"/../../libexec/rtld-elf/origin"
+
+DQT_TREE_TC(origin_dlopen);
+ATF_TC_BODY(origin_dlopen, tc)
+{
+	static const char *const keys[] = { "libreal=", "mainreal=",
+	    "execreal=", NULL };
+	static const char *const wants[] = { "/opt/o/lib/libdqorigin.so.0",
+	    "/opt/o/bin/origin_helper", "/opt/o/bin/origin_helper", NULL };
+	struct dqt_tree s;
+	char src[PATH_MAX], lib[PATH_MAX];
+
+	snprintf(src, sizeof(src), "%s" ORIGIN_DIR "/bin/origin_helper",
+	    atf_tc_get_config_var(tc, "srcdir"));
+	snprintf(lib, sizeof(lib), "%s" ORIGIN_DIR "/lib/libdqorigin.so.0",
+	    atf_tc_get_config_var(tc, "srcdir"));
+	if (access(src, X_OK) != 0 || access(lib, R_OK) != 0)
+		atf_tc_skip("%s or its library is not installed", src);
+	make_exec_tree(tc, "t");
+	copy_into("t", src, "/opt/o/bin/origin_helper", 0755);
+	copy_into("t", lib, "/opt/o/lib/libdqorigin.so.0", 0444);
+	copy_libs("t", src);
+	(void)mkdir("t/usr", 0755);
+	(void)mkdir("t/usr/bin", 0755);
+	dqt_tree_symlink("t", "usr/bin/origin", "/opt/o/bin/origin_helper");
+	dqt_tree_symlink("t", "olnk", "opt/o/bin");
+	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_EXEC_REAL);
+	oracle_row(&s, NULL, "/opt/o/bin/origin_helper", NULL, keys, wants);
+	oracle_row(&s, "/opt/o", "./bin/origin_helper", NULL, keys, wants);
+	oracle_row(&s, NULL, "/usr/bin/origin", NULL, keys, wants);
+	oracle_row(&s, "/", "olnk/origin_helper", NULL, keys, wants);
+	dqt_tree_stop(&s);
+}
+
+/*
+ * flua_shebang (rev 8 4): a "#!/usr/libexec/flua" script that prints
+ * arg[0] and reads a file beside itself through arg[0]'s directory, run
+ * by an absolute and a relative name; the interpreter and its libraries
+ * come from the tree.  Equal to chroot(8) of the tree.
+ */
+#define	FLUA	"/usr/libexec/flua"
+
+DQT_TREE_TC(flua_shebang);
+ATF_TC_BODY(flua_shebang, tc)
+{
+	static const char *const keys[] = { "arg0=", "data=", NULL };
+	static const char *const wabs[] = { "/s/f.lua", "beside", NULL };
+	static const char *const wrel[] = { "./f.lua", "beside", NULL };
+	struct dqt_tree s;
+
+	if (access(FLUA, X_OK) != 0)
+		atf_tc_skip(FLUA " is not installed");
+	make_exec_tree(tc, "t");
+	copy_into("t", FLUA, FLUA, 0555);
+	copy_libs("t", FLUA);
+	dqt_tree_mkdir("t", "s");
+	dqt_tree_file("t", "s/f.lua", "#!" FLUA "\n"
+	    "print(\"arg0=\" .. arg[0])\n"
+	    "local d = arg[0]:match(\"^(.*/)\") or \"./\"\n"
+	    "local f = io.open(d .. \"data.txt\")\n"
+	    "print(\"data=\" .. (f and f:read(\"l\") or \"none\"))\n");
+	dqt_tree_file("t", "s/data.txt", "beside\n");
+	ATF_REQUIRE(chmod("t/s/f.lua", 0755) == 0);
+	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_EXEC_REAL);
+	oracle_row(&s, NULL, "/s/f.lua", NULL, keys, wabs);
+	oracle_row(&s, "/s", "./f.lua", NULL, keys, wrel);
+	dqt_tree_stop(&s);
+}
+
+/*
+ * shebang_chain (rev 8 4, exec part): a script whose interpreter is a
+ * script.  FreeBSD refuses the nested interpreter (imgact_shell.c: a
+ * shell script cannot be the shell of a shell script), so script1 ->
+ * #!/c/interp2 -> #!/c/interp1 fails ENOEXEC, served as in chroot(8)
+ * (rev 8's "interp1 /t/interp2 script1" layout is Linux's, not
+ * FreeBSD's).  One level, interp2 run directly, runs interp1 with the
+ * script as its argument, and AT_EXECPATH and kern.proc.pathname name the
+ * interpreter.
+ */
+DQT_TREE_TC(shebang_chain);
+ATF_TC_BODY(shebang_chain, tc)
+{
+	static const char *const keys[] = { "argv0=", "argv1=", "execpath=",
+	    "pathname=", NULL };
+	static const char *const wants[] = { "/c/interp1", "/c/interp2",
+	    "/c/interp1", "/c/interp1", NULL };
+	static const char *const kfail[] = { "execve ", NULL };
+	static const char *const wfail[] = { "8", NULL };
+	struct dqt_tree s;
+	char helper[PATH_MAX];
+
+	make_exec_tree(tc, "t");
+	snprintf(helper, sizeof(helper), "%s/%s",
+	    atf_tc_get_config_var(tc, "srcdir"), HELPER);
+	copy_into("t", helper, "/c/interp1", 0755);
+	dqt_tree_file("t", "c/interp2", "#!/c/interp1\n");
+	dqt_tree_file("t", "script1", "#!/c/interp2\n");
+	ATF_REQUIRE(chmod("t/c/interp2", 0755) == 0);
+	ATF_REQUIRE(chmod("t/script1", 0755) == 0);
+	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_EXEC_REAL);
+	oracle_row(&s, NULL, "/c/interp2", NULL, keys, wants);
+	oracle_row(&s, NULL, "/script1", NULL, kfail, wfail);
 	dqt_tree_stop(&s);
 }
 
@@ -1012,6 +1170,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, exec_real_execpath);
 	ATF_TP_ADD_TC(tp, binpath_under_served_root);
 	ATF_TP_ADD_TC(tp, jdk_launcher_selfpath);
+	ATF_TP_ADD_TC(tp, origin_dlopen);
+	ATF_TP_ADD_TC(tp, flua_shebang);
+	ATF_TP_ADD_TC(tp, shebang_chain);
 	ATF_TP_ADD_TC(tp, interp_from_tree);
 	ATF_TP_ADD_TC(tp, shell_interp);
 	ATF_TP_ADD_TC(tp, interp_errno_kills);
