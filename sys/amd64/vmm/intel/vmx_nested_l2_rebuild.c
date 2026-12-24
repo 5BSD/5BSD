@@ -16,6 +16,7 @@
 #endif
 
 #include "vmx_nested_entry_environment.h"
+#include "vmx_nested_entry_event.h"
 #include "vmx_nested_l2_portable.h"
 #include "vmx_nested_l2_rebuild.h"
 #include "vmx_nested_link.h"
@@ -121,8 +122,14 @@ vmx_nested_l2_rebuild_plan(
 	 */
 	candidate.image.vmcs12_control = snapshot->guest_control;
 	candidate.image.vmcs12_arch = snapshot->guest_arch;
-	candidate.image.vmcs12_entry_intr_info =
-	    snapshot->controls.entry_intr_info;
+	/*
+	 * A rebuilt L2 has been entered before, so VMCS12's injection was
+	 * delivered then (SDM 27.2 clears VALID at the next exit).  Rebuild
+	 * the entry-event baseline every re-entry plans against: the VMCS12
+	 * values with VALID clear.  A pending event is replanned from the
+	 * vCPU's saved interruption state, never from these fields.
+	 */
+	vmx_nested_entry_event_consumed(&snapshot->controls, &candidate);
 	*plan = candidate;
 	return (0);
 }

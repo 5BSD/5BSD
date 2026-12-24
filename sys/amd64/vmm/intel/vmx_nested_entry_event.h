@@ -11,6 +11,7 @@
 
 #include "vmx_nested_event.h"
 
+struct vmx_nested_entry_controls;
 struct vmx_nested_vmcs02_plan;
 
 enum vmx_nested_entry_event_action {
@@ -62,6 +63,13 @@ int	vmx_nested_entry_event_plan(
 int	vmx_nested_entry_event_apply(
 	    const struct vmx_nested_entry_event_plan *,
 	    const struct vmx_nested_vmcs02_plan *,
+	    struct vmx_nested_vmcs02_plan *);
+/*
+ * Return the plan's entry-event fields to the baseline that every re-entry
+ * of an already entered L2 plans against: the VMCS12 values, VALID clear.
+ */
+void	vmx_nested_entry_event_consumed(
+	    const struct vmx_nested_entry_controls *,
 	    struct vmx_nested_vmcs02_plan *);
 
 #endif /* _VMM_INTEL_VMX_NESTED_ENTRY_EVENT_H_ */

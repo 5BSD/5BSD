@@ -12588,6 +12588,53 @@ ATF_TC_BODY(nested_entry_event_transaction, tc)
 	ATF_CHECK_EQ(vmx_nested_entry_event_plan(&input, NULL), EINVAL);
 }
 
+/*
+ * After an entry (or a thaw, which recomposes the plan from VMCS12 and leaves
+ * the last L0 event in it) the baseline is VMCS12 with VALID clear: a re-entry
+ * without a new event plans and applies nothing.
+ */
+ATF_TC_WITHOUT_HEAD(vmx_nested_entry_event_consumed);
+ATF_TC_BODY(vmx_nested_entry_event_consumed, tc)
+{
+	struct vmx_nested_entry_event_input input;
+	struct vmx_nested_entry_event_plan plan;
+	struct vmx_nested_entry_controls controls;
+	struct vmx_nested_vmcs02_plan current, next;
+
+	(void)tc;
+	memset(&controls, 0, sizeof(controls));
+	controls.entry_intr_info = UINT32_C(0x80000b0d);
+	controls.entry_exception_error = 9;
+	memset(&current, 0, sizeof(current));
+	current.id.state_generation = 1;
+	current.id.execution_epoch = 2;
+	current.id.vmcs12_gpa = 0x3000;
+	current.image.id = current.id;
+	current.vmentry.disposition = VMX_NESTED_VMENTRY_READY;
+	current.image.vmcs12_entry_intr_info = controls.entry_intr_info;
+	current.image.entry_intr_info = UINT32_C(0x30);
+
+	/* Without it VMCS12's event is chosen again and does not apply. */
+	memset(&input, 0, sizeof(input));
+	input.vmcs12_event_validated = true;
+	input.vmcs12_intr_info = current.image.vmcs12_entry_intr_info;
+	input.vmcs12_exception_error = controls.entry_exception_error;
+	ATF_REQUIRE_EQ(vmx_nested_entry_event_plan(&input, &plan), 0);
+	ATF_CHECK_EQ(plan.action, VMX_NESTED_ENTRY_EVENT_VMCS12);
+	ATF_CHECK_EQ(vmx_nested_entry_event_apply(&plan, &current, &next),
+	    EINVAL);
+
+	vmx_nested_entry_event_consumed(&controls, &current);
+	input.vmcs12_intr_info = current.image.vmcs12_entry_intr_info;
+	input.vmcs12_exception_error = current.image.entry_exception_error;
+	ATF_REQUIRE_EQ(vmx_nested_entry_event_plan(&input, &plan), 0);
+	ATF_CHECK_EQ(plan.action, VMX_NESTED_ENTRY_EVENT_NONE);
+	ATF_REQUIRE_EQ(vmx_nested_entry_event_apply(&plan, &current, &next),
+	    0);
+	ATF_CHECK_EQ(next.image.entry_intr_info, UINT32_C(0xb0d));
+	ATF_CHECK_EQ(next.image.entry_exception_error, 9);
+}
+
 ATF_TC_WITHOUT_HEAD(nested_event_priority);
 ATF_TC_BODY(nested_event_priority, tc)
 {
@@ -24689,6 +24736,22 @@ ATF_TC_BODY(nested_l2_restore_plan_rebuild, tc)
 	ATF_CHECK(rebuilt.image.vpid.flush_effective_context);
 	ATF_CHECK_EQ(rebuilt.id.execution_epoch, snapshot.launch_epoch);
 
+	/*
+	 * A rebuilt plan re-enters an L2 that was entered before: VMCS12's
+	 * injection (here an external interrupt, vector 0x21) was delivered
+	 * then, so the entry-event baseline carries it with VALID clear.
+	 */
+	stale_snapshot = snapshot;
+	stale_snapshot.controls.entry_intr_info = UINT32_C(0x80000021);
+	stale_snapshot.controls.entry_exception_error = 0;
+	stale_snapshot.controls.entry_instruction_length = 0;
+	ATF_REQUIRE_EQ(vmx_nested_l2_rebuild_plan(&stale_snapshot,
+	    &environment, &portable, false, &rebuilt), 0);
+	ATF_CHECK_EQ(rebuilt.image.vmcs12_entry_intr_info, UINT32_C(0x21));
+	ATF_CHECK_EQ(rebuilt.image.entry_intr_info, UINT32_C(0x21));
+	ATF_CHECK_EQ(rebuilt.image.entry_exception_error, 0);
+	ATF_CHECK_EQ(rebuilt.image.entry_instruction_length, 0);
+
 	/* A plain link needs no independently restored execution image. */
 	snapshot.link_pointer = UINT64_C(0x8000);
 	ATF_REQUIRE_EQ(vmx_nested_l2_rebuild_plan(&snapshot, &environment,
@@ -27434,6 +27497,7 @@ ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, architectural_value_validators);
+	ATF_TP_ADD_TC(tp, vmx_nested_entry_event_consumed);
 	ATF_TP_ADD_TC(tp, vmcs02_identity_is_fieldwise);
 	ATF_TP_ADD_TC(tp, nested_semantic_equality_ignores_padding);
 	ATF_TP_ADD_TC(tp, nested_state_range_overlap);

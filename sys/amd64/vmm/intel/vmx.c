@@ -9124,7 +9124,12 @@ vmx_nested_commit_captured_exit_apply(void *arg,
 	input.vmcs12_arch = &image->vmcs12_arch;
 	input.vmexit = image->vmcs12_vmexit;
 	input.vmcs12_vmentry = image->vmcs12_vmentry;
-	input.vmcs12_entry_intr_info = image->vmcs12_entry_intr_info;
+	/*
+	 * The VMCS12 field as L1 wrote it: the region still holds VALID until
+	 * this exit clears it, while the plan's copy was consumed at entry.
+	 */
+	input.vmcs12_entry_intr_info =
+	    vcpu->nested_vmcs12_snapshot.controls.entry_intr_info;
 	input.save_guest_lma = image->save_guest_lma;
 	error = vmx_nested_vmexit_state_prepare(&input, &base_plan);
 	if (error != 0)
@@ -11144,6 +11149,13 @@ vmx_nested_l0_thaw_commit_hot_intel(struct vmx_vcpu *vcpu)
 	vcpu->nested_entry_environment = environment;
 	vcpu->nested_vmcs02_resources = vcpu->nested_thaw_resources;
 	vcpu->nested_vmcs02_plan = plan;
+	/*
+	 * The thaw recomposed the plan from VMCS12, whose injection an earlier
+	 * entry delivered, and took the entry fields from the captured VMCS02.
+	 */
+	vmx_nested_entry_event_consumed(
+	    &vcpu->nested_vmcs12_snapshot.controls,
+	    &vcpu->nested_vmcs02_plan);
 	vcpu->nested_l2_software_msrs =
 	    vcpu->nested_l2_portable.software_msrs;
 	memset(&vcpu->nested_thaw_environment, 0,
@@ -12226,6 +12238,9 @@ vmx_nested_entry_event_intel_commit_entered(
 	if (error != 0)
 		panic("%s: entered L2 with stale asynchronous event: %d",
 		    __func__, error);
+	vmx_nested_entry_event_consumed(
+	    &event->vcpu->nested_vmcs12_snapshot.controls,
+	    &event->vcpu->nested_vmcs02_plan);
 	memset(event, 0, sizeof(*event));
 }
 

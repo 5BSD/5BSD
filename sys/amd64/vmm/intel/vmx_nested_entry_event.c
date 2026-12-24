@@ -294,3 +294,24 @@ vmx_nested_entry_event_apply(
 	*next = candidate;
 	return (0);
 }
+
+/*
+ * A VM entry delivers what it injects, and the next VM exit clears VALID in
+ * the VM-entry interruption-information field (SDM Vol. 3C, "Recording
+ * VM-Exit Information and Updating VM-entry Control Fields"), so VMCS12's
+ * injection belongs to exactly one entry.
+ */
+void
+vmx_nested_entry_event_consumed(
+    const struct vmx_nested_entry_controls *vmcs12,
+    struct vmx_nested_vmcs02_plan *plan)
+{
+	struct vmx_nested_vmcs02_image *image;
+
+	image = &plan->image;
+	image->vmcs12_entry_intr_info =
+	    vmcs12->entry_intr_info & ~NVMX_ENTRY_VALID;
+	image->entry_intr_info = image->vmcs12_entry_intr_info;
+	image->entry_exception_error = vmcs12->entry_exception_error;
+	image->entry_instruction_length = vmcs12->entry_instruction_length;
+}
