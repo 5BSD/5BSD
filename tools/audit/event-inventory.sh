@@ -26,10 +26,16 @@
 # - the events audit_bsm_klib.c derives from a system call's arguments
 #   before conversion (audit_commit(): open flags, sysctl names, auditon
 #   commands), comments stripped;
-# - not the targets of remaps done inside kaudit_to_bsm() itself
-#   ("ar->ar_event = helper(...)", today msgctl and semctl): the record is
-#   built under the case that matched (AUE_MSGCTL, AUE_SEMCTL) and closed
-#   under the new event, so those targets need no case of their own.
+# - the targets of remaps done inside kaudit_to_bsm() itself
+#   ("ar->ar_event = helper(...)", today msgctl and semctl) get the name
+#   check (the record is closed under their number) but not the convert
+#   check: the record is built under the case that matched (AUE_MSGCTL,
+#   AUE_SEMCTL).  A helper also called before conversion in audit.c
+#   exits 2 for a human look.  A remap in another form (through a local
+#   variable, split lines) is not seen: its targets are then reported as
+#   convert gaps, never hidden.
+#   The name check also requires the audit_event line's own name to
+#   resolve to the same number.
 # Events defined as AUE_NULL (0) are never recorded and are skipped.
 #
 # Limits: kernel events made outside system calls (audit_new() call sites
@@ -52,8 +58,9 @@ BSM=$SRCTOP/sys/security/audit/audit_bsm.c
 KLIB=$SRCTOP/sys/security/audit/audit_bsm_klib.c
 KEVENTS=$SRCTOP/sys/bsm/audit_kevents.h
 EVENTFILE=$SRCTOP/contrib/openbsm/etc/audit_event
+AUDITC=$SRCTOP/sys/security/audit/audit.c
 
-for f in "$BSM" "$KLIB" "$KEVENTS" "$EVENTFILE" "$KNOWN" \
+for f in "$BSM" "$AUDITC" "$KLIB" "$KEVENTS" "$EVENTFILE" "$KNOWN" \
     "$SRCTOP/sys/kern/syscalls.master"; do
 	if [ ! -r "$f" ]; then
 		echo "event-inventory: cannot read $f" >&2
@@ -118,6 +125,21 @@ awk 'NR == FNR { fn[$1] = 1; next }
 		$0 = substr($0, RSTART + RLENGTH) } }' \
     "$tmp/remapfn" "$tmp/klib" | sort -u > "$tmp/remapped"
 
+# A helper audit_commit() already runs before conversion must not also be
+# a converter remap: its targets would then need cases, and subtracting
+# them would hide real gaps.  Such a tree needs a human look.
+nocomment "$AUDITC" | awk '{ while (match($0,
+	    /ar_event[ \t]*=[ \t]*[a-z_][a-z0-9_]*[ \t]*\(/)) {
+		s = substr($0, RSTART, RLENGTH); $0 = substr($0, RSTART + RLENGTH)
+		sub(/^ar_event[ \t]*=[ \t]*/, "", s); sub(/[ \t]*\($/, "", s)
+		print s } }' | sort -u > "$tmp/prefn"
+if [ -n "$(comm -12 "$tmp/remapfn" "$tmp/prefn")" ]; then
+	echo "event-inventory: called both before conversion ($AUDITC) and" \
+	    "as a converter remap:" >&2
+	comm -12 "$tmp/remapfn" "$tmp/prefn" >&2
+	exit 2
+fi
+
 # Every event a system call entry or the pre-conversion mapping can record.
 {
 	for m in "$SRCTOP"/sys/kern/syscalls.master \
@@ -126,8 +148,7 @@ awk 'NR == FNR { fn[$1] = 1; next }
 		awk '$1 ~ /^[0-9]+$/ && $2 ~ /^AUE_/ { print $2 }' "$m"
 	done
 } | sort -u > "$tmp/sysev"
-grep -o 'AUE_[A-Z0-9_]*' "$tmp/klib" | sort -u |
-    comm -23 - "$tmp/remapped" | cat - "$tmp/sysev" | sort -u |
+grep -o 'AUE_[A-Z0-9_]*' "$tmp/klib" | cat - "$tmp/sysev" | sort -u |
     grep -v '^AUE_NULL$' | resolve > "$tmp/events"
 if grep -q ' ?$' "$tmp/events"; then
 	echo "event-inventory: names with no number in $KEVENTS:" >&2
@@ -135,6 +156,12 @@ if grep -q ' ?$' "$tmp/events"; then
 	exit 2
 fi
 awk '$2 != 0' "$tmp/events" | sort > "$tmp/ev"
+# The convert check leaves out names produced only by a converter remap
+# (they are recorded under the case that matched); the name check keeps
+# them, since the record is closed under their number.
+comm -23 "$tmp/remapped" "$tmp/sysev" > "$tmp/remaponly"
+awk 'NR == FNR { r[$1] = 1; next } !($1 in r)' "$tmp/remaponly" "$tmp/ev" \
+    > "$tmp/evconv"
 
 # Converter case numbers inside kaudit_to_bsm().
 nocomment "$BSM" | awk '/^kaudit_to_bsm\(/ { inf = 1 } inf && /^}/ { inf = 0 }
@@ -147,12 +174,16 @@ if [ ! -s "$tmp/cases" ]; then
 	exit 2
 fi
 
-# Numbers in the userland event table (number:name:description:classes).
-awk -F: '!/^#/ && $1 ~ /^[0-9]+$/ { print $1 }' "$EVENTFILE" |
-    sort -u > "$tmp/names"
+# Numbers in the userland event table (number:name:description:classes)
+# whose name resolves to the same number through audit_kevents.h, so a
+# number given to another event's line does not pass.
+awk -F: '!/^#/ && $1 ~ /^[0-9]+$/ { print $2 " " $1 }' "$EVENTFILE" > "$tmp/evlines"
+awk 'NR == FNR { if ($1 == "#define" && $2 ~ /^AUE_/) v[$2] = $3; next }
+	{ n = $1; for (i = 0; i < 16 && (n in v); i++) n = v[n]
+	  if (n == $2) print $2 }' "$KEVENTS" "$tmp/evlines" | sort -u > "$tmp/names"
 
 awk 'NR == FNR { c[$1] = 1; next } !($2 in c) { print $1 " convert" }' \
-    "$tmp/cases" "$tmp/ev" > "$tmp/gaps"
+    "$tmp/cases" "$tmp/evconv" > "$tmp/gaps"
 awk 'NR == FNR { c[$1] = 1; next } !($2 in c) { print $1 " name" }' \
     "$tmp/names" "$tmp/ev" >> "$tmp/gaps"
 sort -o "$tmp/gaps" "$tmp/gaps"
@@ -179,8 +210,9 @@ if [ -s "$tmp/stale" ]; then
 	sed 's/^/  /' "$tmp/stale"
 	status=1
 fi
-printf 'events %d, remapped in the converter %d, converter cases %d, known gaps %d, unlisted %d, stale %d\n' \
-    "$(wc -l < "$tmp/ev")" "$(wc -l < "$tmp/remapped")" \
+printf 'events %d (name check), %d (convert check), remapped in the converter %d, converter cases %d, known gaps %d, unlisted %d, stale %d\n' \
+    "$(wc -l < "$tmp/ev")" "$(wc -l < "$tmp/evconv")" \
+    "$(wc -l < "$tmp/remapped")" \
     "$(wc -l < "$tmp/cases")" "$(wc -l < "$tmp/known")" \
     "$(wc -l < "$tmp/new")" "$(wc -l < "$tmp/stale")"
 exit $status
