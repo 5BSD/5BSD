@@ -603,6 +603,8 @@ SUBDIR+=	mac_capability_test_kernelstore
 SUBDIR+=	mac_capability_test_keystore
 # Test-only empty module for tests/sys/kern/kld_capmode_test.
 SUBDIR+=	kldcap_test
+# Test-only LinuxKPI firmware requester for tests/sys/kern/lkpi_firmware_test.
+SUBDIR+=	lkpifw_test
 SUBDIR+=	tests
 .endif
 

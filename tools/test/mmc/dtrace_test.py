@@ -70,12 +70,13 @@ if __name__ == '__main__':
     # The callback frees its firmware before callback-done. ASan detects any
     # instrumentation that accidentally reads the released allocation.
     run_test('firmware_test.c', [
-        ('sys/compat/linuxkpi/common/src/linux_firmware.c', result, name)
-        for result, name in [('static int', 'lkpi_fw_module_hold'),
-                             ('static void', 'lkpi_fw_module_put'),
-                             ('static int', '_linuxkpi_request_firmware'),
-                             ('static void', 'lkpi_fw_task'),
-                             ('int', 'linuxkpi_request_firmware_nowait')]
+        ('sys/compat/linuxkpi/common/src/linux_firmware.c', *entry)
+        for entry in [('void', 'linuxkpi_release_firmware'),
+                      ('static int', 'lkpi_fw_module_hold', True),
+                      ('static void', 'lkpi_fw_module_put', True),
+                      ('static int', '_linuxkpi_request_firmware'),
+                      ('static void', 'lkpi_fw_task'),
+                      ('int', 'linuxkpi_request_firmware_nowait')]
     ], ['-fsanitize=address', '-fno-omit-frame-pointer'])
 
     run_test('dtrace_scan_test.c', [

@@ -29,13 +29,17 @@ def run_test(fixture, functions, flags=()):
     with tempfile.TemporaryDirectory(prefix="mmc-power-test-") as directory:
         build = Path(directory)
         bodies = []
-        for path, result, name in functions:
+        # An entry may carry a fourth item, True, for a function that only
+        # some source versions have: it is extracted when present.
+        for path, result, name, *optional in functions:
             source = (ROOT / path).read_text()
             start = source.find(f"{result}\n{name}(")
             if start < 0:  # Imported Linux functions put the type on the same line.
                 start = source.find(f"{result} {name}(")
             if start < 0 and result.endswith('*'):
                 start = source.find(f"{result}{name}(")
+            if start < 0 and optional and optional[0]:
+                continue
             if start < 0:
                 raise ValueError(f"Function {name} not found in {path}")
             end = source.index("\n}\n", start) + 3

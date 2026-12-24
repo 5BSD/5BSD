@@ -30,21 +30,20 @@
  */
 
 #include <sys/param.h>
-#include <sys/queue.h>
-#include <sys/sdt.h>
 #include <sys/kernel.h>
-#include <sys/linker.h>
 #include <sys/types.h>
 #include <sys/malloc.h>
 #include <sys/firmware.h>
+#include <sys/queue.h>
+#include <sys/sdt.h>
 #include <sys/taskqueue.h>
 
 #include <linux/types.h>
 #include <linux/device.h>
 #include <linux/sched.h>
+#include <linux/string.h>
 
 #include <linux/firmware.h>
-
 #undef firmware
 
 SDT_PROVIDER_DEFINE(linuxkpi_fw);
@@ -63,32 +62,12 @@ struct lkpi_fw_task {
 	/* Task and arguments for the "nowait" callback. */
 	struct task		fw_task;
 	gfp_t			gfp;
-	char			*fw_name;
+	const char		*fw_name;
 	struct device		*dev;
-	linker_file_t		module;
+	bool			dev_held;
 	void			*drv;
 	void(*cont)(const struct linuxkpi_firmware *, void *);
 };
-
-/* THIS_MODULE is the native linker_file, including for multi-module KLDs. */
-static int
-lkpi_fw_module_hold(linker_file_t file, void *arg)
-{
-
-	if (file != arg)
-		return (0);
-	/* linker_file_foreach() holds the linker lock. */
-	file->refs++;
-	return (1);
-}
-
-static void
-lkpi_fw_module_put(linker_file_t file)
-{
-
-	if (file != NULL)
-		(void)linker_release_module(NULL, NULL, file);
-}
 
 static int
 _linuxkpi_request_firmware(const char *fw_name, const struct linuxkpi_firmware **fw,
@@ -188,7 +167,6 @@ lkpi_fw_task(void *ctx, int pending)
 {
 	struct lkpi_fw_task *lfwt;
 	const struct linuxkpi_firmware *fw;
-	linker_file_t module;
 
 	KASSERT(ctx != NULL && pending == 1, ("%s: lfwt %p, pending %d\n",
 	    __func__, ctx, pending));
@@ -214,33 +192,44 @@ lkpi_fw_task(void *ctx, int pending)
 
 out:
 	/* Unbind requested by the callback is safe only after it returns. */
-	if (lfwt->dev->bsd_async_put != NULL)
+	if (lfwt->dev_held) {
 		lfwt->dev->bsd_async_put(lfwt->dev);
-	module = lfwt->module;
-	put_device(lfwt->dev);
-	free(lfwt->fw_name, M_LKPI_FW);
+		put_device(lfwt->dev);
+	}
+	if (lfwt->fw_name != NULL)
+		kfree_const(lfwt->fw_name);
 	free(lfwt, M_LKPI_FW);
-	lkpi_fw_module_put(module);
 }
 
 int
-linuxkpi_request_firmware_nowait(struct module *mod, bool _t __unused,
+linuxkpi_request_firmware_nowait(struct module *mod __unused, bool _t __unused,
     const char *fw_name, struct device *dev, gfp_t gfp, void *drv,
     void(*cont)(const struct linuxkpi_firmware *, void *))
 {
 	struct lkpi_fw_task *lfwt;
 	int error;
 
-	if (fw_name == NULL || dev == NULL || cont == NULL)
+	if (fw_name == NULL || dev == NULL)
 		return (-EINVAL);
-	if (mod != NULL && linker_file_foreach(lkpi_fw_module_hold, mod) == 0)
-		return (-ENODEV);
 	lfwt = malloc(sizeof(*lfwt), M_LKPI_FW, M_WAITOK | M_ZERO);
-	lfwt->module = (linker_file_t)mod;
+	lfwt->fw_name = kstrdup_const(fw_name, gfp);
+	if (lfwt->fw_name == NULL) {
+		free(lfwt, M_LKPI_FW);
+		return (-ENOMEM);
+	}
 	lfwt->gfp = gfp;
-	lfwt->fw_name = strdup(fw_name, M_LKPI_FW);
-	lfwt->dev = get_device(dev);
+	lfwt->dev = dev;
+	/*
+	 * A bus with deferred unbind (SDIO) keeps the device until the task
+	 * has run.  Other buses take no device reference, as FreeBSD main:
+	 * LinuxKPI PCI detach fails with EBUSY while another reference
+	 * remains, which the driver's remove() cannot wait out.
+	 */
 	if (dev->bsd_async_get != NULL) {
+		KASSERT(dev->bsd_async_put != NULL,
+		    ("%s: bsd_async_get without bsd_async_put", __func__));
+		get_device(dev);
+		lfwt->dev_held = true;
 		error = dev->bsd_async_get(dev);
 		if (error != 0)
 			goto fail;
@@ -252,14 +241,14 @@ linuxkpi_request_firmware_nowait(struct module *mod, bool _t __unused,
 
 	if (error == 0)
 		return (0);
-	if (dev->bsd_async_put != NULL)
+	if (lfwt->dev_held)
 		dev->bsd_async_put(dev);
 	error = -error;
 fail:
-	put_device(lfwt->dev);
-	free(lfwt->fw_name, M_LKPI_FW);
+	if (lfwt->dev_held)
+		put_device(dev);
+	kfree_const(lfwt->fw_name);
 	free(lfwt, M_LKPI_FW);
-	lkpi_fw_module_put((linker_file_t)mod);
 	return (error);
 }
 

@@ -7988,6 +7988,8 @@ OLD_DIRS+=usr/lib/debug/usr/tests/sys/mac_capability/fixtures
 OLD_DIRS+=usr/lib/debug/usr/tests/sys/mac_capability
 # kld_capmode_test's empty module (sys/modules/kldcap_test), as above.
 OLD_FILES+=usr/lib/debug/usr/tests/sys/kern/kldcap.ko.debug
+# lkpi_firmware_test's LinuxKPI module (sys/modules/lkpifw_test), as above.
+OLD_FILES+=usr/lib/debug/usr/tests/sys/kern/lkpifw.ko.debug
 
 # Test suite.
 . if exists(${DESTDIR}${TESTSBASE})
