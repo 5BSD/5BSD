@@ -924,6 +924,30 @@ sn_is(int dfd, const char *name, const struct stat *st, struct stat *now)
 }
 
 /*
+ * After an undo that failed (review 2 L5): the name at (dfd, name), at a
+ * substitute's place, holds a file other than the one checked.  It is
+ * removed by its own identity (funlinkat with a descriptor opened on it),
+ * so a later dq_swap_names_add() of that substitute path cannot serve it;
+ * the file checked, if it is there after all, is kept.  When even that
+ * fails the name stays removed in the map (a whiteout) and the stray file
+ * stays in the controller's directory.
+ */
+static void
+sn_drop_unchecked(int dfd, const char *name, const struct stat *checked)
+{
+	struct stat st;
+	int fd;
+
+	fd = openat(dfd, name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+	if (fd == -1)
+		return;
+	if (fstat(fd, &st) == 0 && (st.st_dev != checked->st_dev ||
+	    st.st_ino != checked->st_ino))
+		(void)funlinkat(dfd, name, fd, 0);
+	(void)close(fd);
+}
+
+/*
  * rename(2) with a mapped side: the source's checks, then the target's,
  * then renameat2 at the walked descriptors.  What lands at either end must
  * be the file checked: otherwise it is moved back and the call fails, so
@@ -1002,14 +1026,19 @@ sn_rename(struct dq_swap_names *sn, const struct dq_event *ev,
 	    &land1));
 	if (bad) {
 		/*
-		 * Back where it came from.  Failing that, the places hold a
-		 * file nobody checked: their names stay removed.
+		 * Back where it came from.  Failing that, a substitute's
+		 * place holding a file nobody checked has it removed by
+		 * identity, and its name stays removed.
 		 */
 		if (renameat2(d2, n2, d1, n1, exchange ? AT_RENAME_EXCHANGE :
 		    AT_RENAME_NOREPLACE) == 0) {
 			sn_rele(w1);
 			sn_rele(w2);
 		} else {
+			if (w2 != NULL)
+				sn_drop_unchecked(d2, n2, &st1);
+			if (w1 != NULL && exchange)
+				sn_drop_unchecked(d1, n1, &st2);
 			if (w1 != NULL)
 				(void)sn_install(sn, w1);
 			if (w2 != NULL)
@@ -1055,7 +1084,7 @@ sn_link(struct dq_swap_names *sn, const struct dq_event *ev,
 	char n1[NAME_MAX + 2], n2[NAME_MAX + 2];
 	struct stat st1, st2, sst;
 	struct sn_ent *w2;
-	int d1, d2, error, sfd;
+	int d1, d2, error;
 	bool ex1, ex2;
 
 	error = sn_side_file(s1, &st1, &ex1);
@@ -1087,12 +1116,7 @@ sn_link(struct dq_swap_names *sn, const struct dq_event *ev,
 		error = errno;
 	else if (!sn_is(d2, n2, &st1, &sst)) {
 		/* Not the file checked: take the new name away again. */
-		sfd = openat(d2, n2, O_PATH | O_NOFOLLOW | O_CLOEXEC);
-		if (sfd != -1 && fstat(sfd, &sst) == 0 &&
-		    (sst.st_dev != st1.st_dev || sst.st_ino != st1.st_ino))
-			(void)funlinkat(d2, n2, sfd, 0);
-		if (sfd != -1)
-			(void)close(sfd);
+		sn_drop_unchecked(d2, n2, &st1);
 		error = EIO;
 	}
 	if (w2 != NULL && error == 0) {
