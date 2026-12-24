@@ -165,6 +165,8 @@ static struct taskqueue *mac_capability_reap_tq;
  * and a message whose free runs a close that blocks stays in freeing.
  * A free that publishes more messages counts them in queued meanwhile.
  * Each gauge is one atomic word; a reading of several is not a snapshot.
+ * Only reap_done is pinned (keystore_reaper_closes_last_reference); that
+ * the others stay at or above zero rests on this ordering.
  */
 static u_long mac_capability_reap_queued;	/* (atomic) */
 static u_long mac_capability_reap_freeing;	/* (atomic) */
@@ -214,6 +216,11 @@ mac_capability_reap(void *arg __unused, int pending __unused)
 	u_long fds;
 	int n;
 
+	/*
+	 * The clock is read on every pass, traced or not: the reaper runs only
+	 * for messages that hold a last descriptor reference, and reap-done
+	 * reports each pass's count with its duration.
+	 */
 	start = getsbinuptime();
 	/* Set before the list is taken, so a waiter sees one or the other. */
 	atomic_store_rel_int(&mac_capability_reap_running, 1);

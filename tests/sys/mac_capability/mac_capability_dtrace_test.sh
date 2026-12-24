@@ -10,9 +10,12 @@
 # measured from the call's own start.  dtrace -c starts the helper after the
 # probes are enabled, so each of its calls begins traced.
 #
-# A duration measured from 0 would be the uptime; one measured from the
-# call's start is shorter than the uptime at which tracing began (BEGIN),
-# whole seconds compared, since the helper runs after BEGIN.
+# A duration measured from 0 is getsbinuptime() at call-done, so in whole
+# seconds it is at least the kernel's time_uptime read at BEGIN, which the
+# helper's calls follow.  One measured from the call's own start is a few
+# microseconds, under that whenever the system has been up a second, which
+# every booted test system has.  (DTrace's timestamp counts from CPU reset,
+# not from the kernel's timecounter start, so it cannot be the bound.)
 
 atf_test_case call_probes_bound_and_duration
 call_probes_bound_and_duration_head()
@@ -29,11 +32,11 @@ call_probes_bound_and_duration_body()
 	dtrace -l -n 'mac_capability:::call' >/dev/null 2>dtrace.err ||
 	    atf_fail "mac_capability DTrace provider unavailable: $(head -1 dtrace.err)"
 	atf_check -o save:fired -e ignore dtrace -q -n '
-	    BEGIN { t0 = timestamp / 1000000000; }
+	    BEGIN { up = `time_uptime; }
 	    mac_capability:::call /pid == $target/
 	    { printf("CALL %d\n", arg3); }
 	    mac_capability:::call-done /pid == $target/
-	    { printf("DONE %d %d\n", arg4, (arg5 >> 32) < t0 ? 1 : 0); }' \
+	    { printf("DONE %d %d\n", arg4, (arg5 >> 32) < up ? 1 : 0); }' \
 	    -c "$(atf_get_srcdir)/mac_capability_exec_helper call_unknown $n"
 	# EOPNOTSUPP is 45.
 	calls=$(grep -c '^CALL 0$' fired)
