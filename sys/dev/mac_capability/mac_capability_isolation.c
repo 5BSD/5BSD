@@ -2353,6 +2353,7 @@ fi_do_release(struct file *fp, uint64_t imageid)
 {
 	struct vnode *vp;
 	struct fi_claim *c;
+	uint64_t owner_imageid __sdt_used;
 
 	vp = fp->f_vnode;
 	if (vp == NULL)
@@ -2365,9 +2366,11 @@ fi_do_release(struct file *fp, uint64_t imageid)
 		return (ENOENT);
 	}
 	if (c->fi_imageid != imageid) {
+		/* The claim stays published: its owner may free it now. */
+		owner_imageid = c->fi_imageid;
 		rw_wunlock(&fi_lock);
 		SDT_PROBE3(mac_capability_isolation, , , deny,
-		    "release-wrong-image", imageid, c->fi_imageid);
+		    "release-wrong-image", imageid, owner_imageid);
 		return (EACCES);
 	}
 	LIST_REMOVE(c, fi_hashlink);
@@ -2427,6 +2430,7 @@ fi_do_claim_net(struct mac_capability_instance *s, struct fi_priv *priv,
 {
 	struct fi_net_claim *nc, *existing;
 	u_long bucket;
+	uint64_t owner_imageid __sdt_used, claim_id __sdt_used;
 	uint16_t port_min, port_max;
 
 	port_min = ntohs(nr->port_min);
@@ -2504,11 +2508,12 @@ fi_do_claim_net(struct mac_capability_instance *s, struct fi_priv *priv,
 				/* Overlapping claim exists */
 				if (existing->fn_imageid != imageid) {
 					/* Foreign image — conflict */
+					owner_imageid = existing->fn_imageid;
 					rw_wunlock(&fi_net_lock);
 					free(nc, M_FILE_ISOLATION);
 					SDT_PROBE3(mac_capability_isolation, , , deny,
 					    "net-claim-conflict", imageid,
-					    existing->fn_imageid);
+					    owner_imageid);
 					return (EBUSY);
 				}
 				/*
@@ -2541,10 +2546,11 @@ fi_do_claim_net(struct mac_capability_instance *s, struct fi_priv *priv,
 		LIST_INSERT_HEAD(&priv->fip_net_claims, existing,
 		    fn_instlink);
 		existing->fn_inst = s;
+		claim_id = existing->fn_id;
 		rw_wunlock(&fi_net_lock);
 		free(nc, M_FILE_ISOLATION);
 		SDT_PROBE6(mac_capability_isolation, , , state, (uintptr_t)"net-claim-move",
-		    imageid, imageid, existing->fn_id, FI_OP_CLAIM_NET, 0);
+		    imageid, imageid, claim_id, FI_OP_CLAIM_NET, 0);
 		return (0);
 	}
 
@@ -2563,10 +2569,12 @@ fi_do_claim_net(struct mac_capability_instance *s, struct fi_priv *priv,
 	LIST_INSERT_HEAD(&fi_net_hash[bucket], nc, fn_hashlink);
 	LIST_INSERT_HEAD(&priv->fip_net_claims, nc, fn_instlink);
 	atomic_add_int(&fi_net_claim_count, 1);
+	/* Once published, a same-image release may free the claim. */
+	claim_id = nc->fn_id;
 	rw_wunlock(&fi_net_lock);
 
 	SDT_PROBE6(mac_capability_isolation, , , state, (uintptr_t)"net-claim",
-	    imageid, imageid, nc->fn_id, FI_OP_CLAIM_NET, 0);
+	    imageid, imageid, claim_id, FI_OP_CLAIM_NET, 0);
 	return (0);
 }
 
@@ -2734,6 +2742,7 @@ fi_do_claim_jail(struct mac_capability_instance *s, struct fi_priv *priv,
     const struct fi_jail_request *jr, uint64_t imageid)
 {
 	struct fi_jail_claim *jc, *existing;
+	uint64_t owner_imageid __sdt_used, claim_id __sdt_used;
 
 	jc = malloc(sizeof(*jc), M_FILE_ISOLATION, M_WAITOK | M_ZERO);
 	jc->fj_jid = jr->jid;
@@ -2748,11 +2757,11 @@ fi_do_claim_jail(struct mac_capability_instance *s, struct fi_priv *priv,
 		if (!fi_jail_claims_overlap(existing, jr))
 			continue;
 		if (existing->fj_imageid != imageid) {
+			owner_imageid = existing->fj_imageid;
 			rw_wunlock(&fi_jail_lock);
 			free(jc, M_FILE_ISOLATION);
 			SDT_PROBE3(mac_capability_isolation, , , deny,
-			    "jail-claim-conflict", imageid,
-			    existing->fj_imageid);
+			    "jail-claim-conflict", imageid, owner_imageid);
 			return (EBUSY);
 		}
 		if (existing->fj_jid == jc->fj_jid &&
@@ -2774,9 +2783,11 @@ fi_do_claim_jail(struct mac_capability_instance *s, struct fi_priv *priv,
 	LIST_INSERT_HEAD(&fi_jail_claims, jc, fj_link);
 	LIST_INSERT_HEAD(&priv->fip_jail_claims, jc, fj_instlink);
 	atomic_add_int(&fi_jail_claim_count, 1);
+	/* Once published, a same-image release may free the claim. */
+	claim_id = jc->fj_id;
 	rw_wunlock(&fi_jail_lock);
 	SDT_PROBE6(mac_capability_isolation, , , state, "jail-claim",
-	    imageid, imageid, jc->fj_id, FI_OP_CLAIM_JAIL, 0);
+	    imageid, imageid, claim_id, FI_OP_CLAIM_JAIL, 0);
 	return (0);
 }
 
@@ -2784,6 +2795,7 @@ static int
 fi_do_release_jail(const struct fi_jail_request *jr, uint64_t imageid)
 {
 	struct fi_jail_claim *jc;
+	uint64_t claim_id __sdt_used;
 	uint32_t release_actions;
 
 	release_actions = jr->actions != 0 ? jr->actions : FI_JAIL_ALL;
@@ -2808,10 +2820,12 @@ fi_do_release_jail(const struct fi_jail_request *jr, uint64_t imageid)
 			    FI_OP_RELEASE_JAIL, 0);
 			free(jc, M_FILE_ISOLATION);
 		} else {
+			/* The claim stays published: do not use it unlocked. */
+			claim_id = jc->fj_id;
 			rw_wunlock(&fi_jail_lock);
 			SDT_PROBE6(mac_capability_isolation, , , state,
 			    "jail-release-partial", imageid, imageid,
-			    jc->fj_id, FI_OP_RELEASE_JAIL, 0);
+			    claim_id, FI_OP_RELEASE_JAIL, 0);
 		}
 		return (0);
 	}
