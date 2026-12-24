@@ -1,21 +1,39 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # Copyright (c) 2026 Kory Heard
 #
-# Each case builds linux_signalfd_wake.c and runs one of its subtests.  No
+# The wake cases build linux_signalfd_wake.c and run one of its subtests.  No
 # case sets a timeout: no subtest waits on anything but its own events.
+#
+# The order cases check, with DTrace, the two orders that the wakeups rest on:
+#
+# hook_order: the process_signal handler that wakes signalfd waiters runs with
+#   the signal in the pending set.  A kqueue registration tests that set
+#   without the process lock, so a handler that ran earlier could activate it,
+#   have it test the old set and be deactivated with the signal unreported.
+# poll_record_order: linux_signalfd_poll() records the poller under the
+#   process lock it tested the pending set with.  A signal sent between a test
+#   and a record made without it would find nobody to wake.
+#
+# Losing a wakeup takes a race; a wrong order shows on every run.
+#
+# signalfd_wake_head DESCR [PROG]: kyua refuses a property that is set twice.
 signalfd_wake_head()
 {
 	atf_set "descr" "$1"
 	atf_set "require.arch" "amd64"
-	atf_set "require.progs" "clang ld.lld"
+	atf_set "require.progs" "clang ld.lld${2:+ $2}"
 	atf_set "require.kmods" "linux64"
 }
-signalfd_wake_run()
+signalfd_wake_build()
 {
 	atf_check -s exit:0 -o empty -e empty clang --target=x86_64-linux-gnu \
 	    -fuse-ld=lld -nostdlib -static -fno-stack-protector -fno-builtin \
 	    -O2 -Wall -Wextra -Werror -o signalfd_wake \
 	    "$(atf_get_srcdir)/linux_signalfd_wake.c"
+}
+signalfd_wake_run()
+{
+	signalfd_wake_build
 	./signalfd_wake "$1" 2>stderr.txt; rc=$?
 	cat stderr.txt >&2
 	[ $rc -eq 0 ] || atf_fail "$1: exit status $rc"
@@ -29,9 +47,109 @@ wake_epoll_body() { signalfd_wake_run wake_epoll; }
 atf_test_case wake_epoll_after_close
 wake_epoll_after_close_head() { signalfd_wake_head "Closing one Linux signalfd keeps the epoll wakeups of another"; }
 wake_epoll_after_close_body() { signalfd_wake_run wake_epoll_after_close; }
+atf_test_case wake_poll
+wake_poll_head() { signalfd_wake_head "A signal wakes a thread asleep in poll on a Linux signalfd"; }
+wake_poll_body() { signalfd_wake_run wake_poll; }
+# signalfd_order_run SUBTEST LINE CLAUSES: run SUBTEST with the D CLAUSES
+# enabled; everything that they print must be LINE, at least once.
+signalfd_order_head()
+{
+	signalfd_wake_head "$1" dtrace
+	atf_set "require.user" "root"
+}
+signalfd_order_run()
+{
+	for m in dtrace fbt sdt; do
+		kldstat -q -m $m || atf_skip "DEFERRED_GUEST_SETUP: the $m" \
+		    "module is not loaded; boot with dtraceall_load=YES"
+	done
+	signalfd_wake_build
+	mkfifo go.fifo || atf_fail "mkfifo"
+	exec 3<>go.fifo
+	# The program starts once BEGIN has run, so with every probe enabled.
+	# DTrace ends with this shell, whatever the program did.
+	{
+		read go <&3
+		[ "$go" = enabled ] || exit 0
+		./signalfd_wake "$1" 2>stderr.txt
+		echo $? >status
+	} &
+	runner=$!
+	cat >order.d <<EOF2
+#pragma D option destructive
+#pragma D option quiet
+
+BEGIN
+{
+	system("echo enabled >go.fifo");
+}
+
+$3
+
+proc:::exit
+/pid == \$1/
+{
+	exit(0);
+}
+EOF2
+	dtrace -s order.d $runner >order.out 2>dtrace.err; rc=$?
+	# Ends the runner if dtrace failed before BEGIN.
+	echo failed >&3
+	wait $runner
+	cat dtrace.err >&2
+	[ $rc -eq 0 ] || atf_fail "dtrace: exit status $rc"
+	cat stderr.txt >&2
+	atf_check -o inline:"0\n" cat status
+	# dtrace ends its output with an empty line even when quiet.
+	sed '/^$/d' order.out | sort -u >order.lines
+	atf_check -o inline:"$2\n" cat order.lines
+}
+atf_test_case hook_order
+hook_order_head() { signalfd_order_head "The signalfd wakeup hook runs with the signal queued"; }
+hook_order_body()
+{
+	signalfd_order_run wake_epoll "hook: signal queued" '
+fbt:linux64:linux_signalfd_signal:entry
+/execname == "signalfd_wake" && (int)arg2 == SIGUSR1/
+{
+	this->set = ((struct proc *)arg1)->p_sigqueue.sq_signals.__bits[0];
+	printf("hook: signal %s\n",
+	    (this->set & (1 << (SIGUSR1 - 1))) != 0 ? "queued" : "not queued");
+}'
+}
+atf_test_case poll_record_order
+poll_record_order_head() { signalfd_order_head "poll on a Linux signalfd records the poller under the process lock"; }
+poll_record_order_body()
+{
+	# ready_after_create polls once with nothing pending.  The low three
+	# bits of mtx_lock are flags (MTX_FLAGMASK).
+	signalfd_order_run ready_after_create "record: process lock held" '
+fbt:linux64:linux_signalfd_poll:entry
+/execname == "signalfd_wake"/
+{
+	self->inpoll = 1;
+}
+
+fbt:kernel:selrecord:entry
+/self->inpoll/
+{
+	this->owner = curthread->td_proc->p_mtx.mtx_lock & ~0x7UL;
+	printf("record: process lock %s\n",
+	    this->owner == (uintptr_t)curthread ? "held" : "not held");
+}
+
+fbt:linux64:linux_signalfd_poll:return
+/self->inpoll/
+{
+	self->inpoll = 0;
+}'
+}
 atf_init_test_cases()
 {
 	atf_add_test_case ready_after_create
 	atf_add_test_case wake_epoll
 	atf_add_test_case wake_epoll_after_close
+	atf_add_test_case wake_poll
+	atf_add_test_case hook_order
+	atf_add_test_case poll_record_order
 }

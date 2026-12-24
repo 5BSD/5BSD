@@ -14,9 +14,19 @@
  *   activation that did not happen is an empty answer at that check.
  * wake_epoll_after_close: the same, after another signalfd was created and
  *   closed: closing one signalfd must not stop the wakeups of the rest.
+ * wake_poll: a child sleeps in poll(2) on the signalfd and on a pipe.  The
+ *   parent sends the signal and then writes one byte to the pipe.  A woken
+ *   poller reports the signalfd; one the signal did not wake is woken by the
+ *   byte and reports the pipe only, which fails the check.  No outcome of
+ *   the race between the two fails on a kernel that keeps the wakeup, but
+ *   no event says that the child is asleep in poll, so a kernel that loses
+ *   it fails only when the signal arrives after the child's first scan.
+ *   The wrapper's poll_record_order case checks the order behind it on every
+ *   run.
  *
- * Every wait ends on an event of the case itself: the sender thread's exit or
- * the child's exit status.  Exit status = failed check number.
+ * Every wait ends on an event of the case itself: the sender thread's exit,
+ * the parent's byte or its end of the pipe closing, the child's exit status.
+ * Exit status = failed check number.
  */
 #include "linux_test.h"
 
@@ -86,9 +96,14 @@ ready_after_create_child(void *arg)
 	sfd = signalfd4(-1, M(SIGUSR1), 8, SFD_NONBLOCK);
 	if (sfd < 0)
 		return (2);
+	pf.fd = (int)sfd; pf.events = POLLIN; pf.revents = 0;
+	if (sys3(SYS_poll, &pf, 1, 0) != 0) {
+		msg("ready_after_create: poll reports a signal not sent\n");
+		return (9);
+	}
 	if (sys2(SYS_kill, sys0(SYS_getpid), SIGUSR1) != 0)
 		return (3);
-	pf.fd = (int)sfd; pf.events = POLLIN; pf.revents = 0;
+	pf.revents = 0;
 	if (sys3(SYS_poll, &pf, 1, 0) != 1 || (pf.revents & POLLIN) == 0) {
 		msg("ready_after_create: poll does not report the signal\n");
 		return (4);
@@ -206,10 +221,104 @@ wake_epoll_after_close(void)
 	return (child_verdict(run_child(wake_epoll_child, &close_other)));
 }
 
+static int
+wake_poll_child(int readyfd, int verdictfd)
+{
+	struct pollfd pf[2];
+	long sfd, n;
+	char c;
+
+	if (blocked(M(SIGUSR1)) != 0)
+		return (10);
+	sfd = signalfd4(-1, M(SIGUSR1), 8, SFD_NONBLOCK);
+	if (sfd < 0)
+		return (11);
+	c = 'r';
+	if (sys3(SYS_write, readyfd, &c, 1) != 1)
+		return (12);
+	pf[0].fd = verdictfd; pf[0].events = POLLIN; pf[0].revents = 0;
+	pf[1].fd = (int)sfd; pf[1].events = POLLIN; pf[1].revents = 0;
+	/*
+	 * Ends with the signal's wakeup, with the parent's byte, or with the
+	 * parent's end of the pipe closing.  The pipe comes first: poll looks
+	 * at the descriptors in order, and the byte is written after the
+	 * signal, so a poll that sees the byte also tests the signalfd after
+	 * the signal.
+	 */
+	n = sys3(SYS_poll, pf, 2, -1);
+	if (n < 1) {
+		msgnum("wake_poll: poll returned ", n);
+		return (13);
+	}
+	if ((pf[1].revents & POLLIN) == 0) {
+		msg("wake_poll: the signal did not wake the poller\n");
+		return (14);
+	}
+	if (one_record(sfd) != 0) {
+		msg("wake_poll: read does not return the record\n");
+		return (15);
+	}
+	return (0);
+}
+
+static int
+wake_poll(void)
+{
+	int ready[2], verdict[2], status;
+	long pid, kr, wr;
+	char c;
+
+	if (sys2(SYS_pipe2, ready, 0) != 0 || sys2(SYS_pipe2, verdict, 0) != 0)
+		return (1);
+	pid = fork_process();
+	if (pid < 0)
+		return (2);
+	if (pid == 0) {
+		(void)sys1(SYS_close, ready[0]);
+		(void)sys1(SYS_close, verdict[1]);
+		(void)sys1(SYS_exit_group,
+		    wake_poll_child(ready[1], verdict[0]));
+	}
+	(void)sys1(SYS_close, ready[1]);
+	(void)sys1(SYS_close, verdict[0]);
+	/* A child that left early is reported by its status, not by SIGPIPE. */
+	if (blocked(M(SIGPIPE)) != 0)
+		return (3);
+	kr = 0;
+	wr = 1;
+	/* One byte once the child has its signalfd; end of file if it died. */
+	if (sys3(SYS_read, ready[0], &c, 1) == 1) {
+		kr = sys2(SYS_kill, pid, SIGUSR1);
+		/* The signal is queued; this byte ends a sleep it did not. */
+		wr = sys3(SYS_write, verdict[1], &c, 1);
+	}
+	(void)sys1(SYS_close, ready[0]);
+	(void)sys1(SYS_close, verdict[1]);
+	status = 0;
+	if (sys4(SYS_wait4, pid, &status, 0, 0) != pid)
+		return (4);
+	if (kr != 0) {
+		msgnum("wake_poll: kill returned ", kr);
+		return (5);
+	}
+	if ((status & 0x7f) != 0) {
+		msgnum("wake_poll: child killed by signal ", status & 0x7f);
+		return (6);
+	}
+	if (((status >> 8) & 0xff) != 0)
+		return ((status >> 8) & 0xff);
+	if (wr != 1) {
+		msgnum("wake_poll: verdict write returned ", wr);
+		return (7);
+	}
+	return (0);
+}
+
 static const struct subtest tests[] = {
 	{ "ready_after_create", ready_after_create },
 	{ "wake_epoll", wake_epoll },
 	{ "wake_epoll_after_close", wake_epoll_after_close },
+	{ "wake_poll", wake_poll },
 };
 
 static int

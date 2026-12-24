@@ -3,13 +3,20 @@
 /*
  * signalfd(2)/signalfd4(2): creation and flag validation, reading pending
  * signals with full siginfo (kill, sigqueue value, SIGCHLD status, timer),
- * short buffers, non-blocking EAGAIN, blocking reads woken by a thread and
- * by a child, several records per read, RT ordering, mask replacement,
+ * short buffers, non-blocking EAGAIN, blocking reads woken by a thread,
+ * several records per read, RT ordering, mask replacement,
  * poll/epoll (level-triggered) readiness, signals outside the mask staying
  * pending, unblocked signals going to handlers instead, fork inheritance
  * (the child reads its own signals), close-on-exec, a storm of 5000 queued
- * signals, 200 simultaneous descriptors, and closing under a blocked
- * reader.  Exit status = failed check number.
+ * signals, 200 simultaneous descriptors, and closing under a
+ * poller.  Exit status = failed check number.
+ *
+ * No wait has a guessed bound.  A check asks without waiting once the event
+ * that it needs has happened: kill(2) returned, or waitid(2) saw the child
+ * exit.  A wait that has no such event before it is untimed; each one is
+ * ended by an event of its own, and by the case's timeout if a signal that it
+ * waits for is lost.  Nothing tells a thread that another one is asleep in
+ * read or poll, so the wakers may also act just before that sleep.
  */
 #include "linux_test.h"
 
@@ -35,6 +42,7 @@
 #define	F_GETFD			1
 #define	SIGEV_SIGNAL		0
 #define	CLOCK_MONOTONIC		1
+#define	SYS_pause		34
 
 struct signalfd_siginfo {
 	u32 signo; int err, code; u32 pid, uid; int fd; u32 tid, band, overrun,
@@ -73,14 +81,39 @@ sigqueue_val(long pid, int sig, int val)
 	return (sys3(SYS_rt_sigqueueinfo, pid, sig, &si));
 }
 
-static int wake_sfd;
+/* Wait until the child has exited, and so sent SIGCHLD, without reaping it. */
+static long
+await_exit(long child)
+{
+
+	return (sys5(SYS_waitid, P_PID, child, 0, WEXITED | WNOWAIT, 0));
+}
+
+static int wake_sfd, go_pipe[2], closed_pipe[2];
 static long wake_tid;
+
+/* Let the waker or the closer go. */
+static long
+go(void)
+{
+
+	return (sys3(SYS_write, go_pipe[1], "g", 1));
+}
+
+static void
+await_go(void)
+{
+	char c;
+
+	(void)sys3(SYS_read, go_pipe[0], &c, 1);
+}
+
 static int
 waker(void *arg)
 {
 
 	(void)arg;
-	sleep_ms(100);
+	await_go();
 	(void)sys3(SYS_tgkill, sys0(SYS_getpid), wake_tid, SIGUSR2);
 	return (0);
 }
@@ -90,8 +123,9 @@ closer(void *arg)
 {
 
 	(void)arg;
-	sleep_ms(100);
+	await_go();
 	(void)sys1(SYS_close, wake_sfd);
+	(void)sys3(SYS_write, closed_pipe[1], "c", 1);
 	return (0);
 }
 
@@ -108,7 +142,7 @@ test(int argc, char **argv, char **envp)
 {
 	struct signalfd_siginfo si[8];
 	struct siginfo_l qi;
-	struct pollfd pf;
+	struct pollfd pf, pf2[2];
 	struct epoll_event ev;
 	struct thread th;
 	struct sigevent_l sev;
@@ -213,17 +247,21 @@ test(int argc, char **argv, char **envp)
 	r = sys0(SYS_fork);
 	if (r == 0)
 		(void)sys1(SYS_exit_group, 9);
+	if (r < 0 || await_exit(r) != 0) return (19);
 	pf.revents = 0;
-	if (sys3(SYS_poll, &pf, 1, 5000) != 1) return (19);
+	if (sys3(SYS_poll, &pf, 1, 0) != 1) return (19);
 	if (sys3(SYS_read, sfd, si, sizeof(si[0])) != (long)sizeof(si[0])) return (19);
 	if (si[0].signo != SIGCHLD || si[0].code != CLD_EXITED || si[0].pid != r ||
 	    si[0].status != 9) return (20);
 	(void)sys4(SYS_wait4, r, &status, 0, 0);
 	/* killed child: CLD_KILLED, status = signal */
 	r = sys0(SYS_fork);
-	if (r == 0) { sleep_ms(5000); (void)sys1(SYS_exit_group, 0); }
-	(void)sys2(SYS_kill, r, SIGKILL);
-	if (sys3(SYS_poll, &pf, 1, 5000) != 1) return (20);
+	if (r == 0)
+		for (;;)
+			(void)sys0(SYS_pause);
+	if (r < 0 || sys2(SYS_kill, r, SIGKILL) != 0) return (20);
+	if (await_exit(r) != 0) return (20);
+	if (sys3(SYS_poll, &pf, 1, 0) != 1) return (20);
 	if (sys3(SYS_read, sfd, si, sizeof(si[0])) != (long)sizeof(si[0])) return (20);
 	if (si[0].code != CLD_KILLED || si[0].status != SIGKILL) return (20);
 	(void)sys4(SYS_wait4, r, &status, 0, 0);
@@ -233,8 +271,9 @@ test(int argc, char **argv, char **envp)
 	if (sys3(SYS_timer_create, CLOCK_MONOTONIC, &sev, &timerid) == 0) {
 		xmemset(&its, 0, sizeof(its));
 		its.it_value.tv_nsec = 10000000;
-		(void)sys4(SYS_timer_settime, timerid, 0, &its, 0);
-		if (sys3(SYS_poll, &pf, 1, 2000) != 1) return (21);
+		if (sys4(SYS_timer_settime, timerid, 0, &its, 0) != 0)
+			return (21);
+		if (sys3(SYS_poll, &pf, 1, -1) != 1) return (21);
 		if (sys3(SYS_read, sfd, si, sizeof(si[0])) != (long)sizeof(si[0])) return (21);
 		if (si[0].signo != SIGUSR2 || si[0].code != SI_TIMER || si[0].sint != 4242)
 			return (21);
@@ -245,20 +284,27 @@ test(int argc, char **argv, char **envp)
 	sfd2 = signalfd4(-1, M(SIGUSR2), 8, 0);
 	if (sfd2 < 0) return (22);
 	wake_tid = tid;
+	if (sys2(SYS_pipe2, go_pipe, 0) != 0) return (22);
 	if (thread_create(&th, waker, 0) != 0) return (22);
+	if (go() != 1) return (22);
 	r = sys3(SYS_read, sfd2, si, sizeof(si[0]));
 	if (r != (long)sizeof(si[0]) || si[0].signo != SIGUSR2) return (23);
 	if (thread_join(&th) != 0) return (23);
 	/* the signal was consumed by the reader only: not pending for the waker */
 	if (sys2(SYS_rt_sigpending, &pend, 8) != 0 || (pend & M(SIGUSR2)) != 0)
 		return (23);
-	/* 24: closing the descriptor under a blocked reader: read returns EBADF/EINTR, no hang. */
+	/*
+	 * 24: closing the descriptor under a poller.  The close need not end
+	 * the poll (it doesn't on Linux); the byte that follows it does.
+	 */
 	wake_sfd = sfd2;
+	if (sys2(SYS_pipe2, closed_pipe, 0) != 0) return (24);
 	if (thread_create(&th, closer, 0) != 0) return (24);
-	pf.fd = sfd2; pf.events = POLLIN; pf.revents = 0;
-	r = sys3(SYS_poll, &pf, 1, 3000);
-	/* poll on an fd closed underneath: POLLNVAL, or the timeout (0) - not a hang */
-	if (r < 0) return (24);
+	pf2[0].fd = sfd2; pf2[0].events = POLLIN; pf2[0].revents = 0;
+	pf2[1].fd = closed_pipe[0]; pf2[1].events = POLLIN; pf2[1].revents = 0;
+	if (go() != 1) return (24);
+	if (sys3(SYS_poll, pf2, 2, -1) < 1) return (24);
+	if ((pf2[0].revents & POLLIN) != 0) return (24);
 	if (thread_join(&th) != 0) return (24);
 	if (sys3(SYS_read, sfd2, si, sizeof(si[0])) != -EBADF) return (24);
 
@@ -268,7 +314,7 @@ test(int argc, char **argv, char **envp)
 	if (sys4(SYS_epoll_ctl, ep, EPOLL_CTL_ADD, sfd, &ev) != 0) return (25);
 	if (sys4(SYS_epoll_wait, ep, &ev, 1, 0) != 0) return (25);
 	(void)sys2(SYS_kill, pid, SIGUSR2);
-	if (sys4(SYS_epoll_wait, ep, &ev, 1, 1000) != 1) return (26);
+	if (sys4(SYS_epoll_wait, ep, &ev, 1, 0) != 1) return (26);
 	if (sys4(SYS_epoll_wait, ep, &ev, 1, 0) != 1) return (26);	/* LT */
 	if (sys3(SYS_read, sfd, si, sizeof(si[0])) != (long)sizeof(si[0])) return (26);
 	if (sys4(SYS_epoll_wait, ep, &ev, 1, 0) != 0) return (26);
@@ -277,11 +323,11 @@ test(int argc, char **argv, char **envp)
 		msgnum("ET mod ", r); return (27);
 	}
 	(void)sys2(SYS_kill, pid, SIGUSR2);
-	if ((r = sys4(SYS_epoll_wait, ep, &ev, 1, 1000)) != 1) {
+	if ((r = sys4(SYS_epoll_wait, ep, &ev, 1, 0)) != 1) {
 		msgnum("ET first wait ", r); return (27);
 	}
 	/* Other processes' signals must not re-arm this edge. */
-	if ((r = sys4(SYS_epoll_wait, ep, &ev, 1, 50)) != 0) {
+	if ((r = sys4(SYS_epoll_wait, ep, &ev, 1, 0)) != 0) {
 		msgnum("ET second wait ", r); return (27);
 	}
 	(void)sys3(SYS_read, sfd, si, sizeof(si[0]));
@@ -306,8 +352,9 @@ test(int argc, char **argv, char **envp)
 	 * Linux leaves it pending - both orders are valid for a real program
 	 * that reads then waits, which is what signalfd users do).
 	 */
+	if (r < 0 || await_exit(r) != 0) return (29);
 	pf.fd = sfd; pf.events = POLLIN; pf.revents = 0;
-	if (sys3(SYS_poll, &pf, 1, 5000) != 1) return (29);
+	if (sys3(SYS_poll, &pf, 1, 0) != 1) return (29);
 	if (sys3(SYS_read, sfd, si, sizeof(si[0])) != (long)sizeof(si[0]) ||
 	    si[0].signo != SIGCHLD || si[0].pid != r) return (29);
 	if (sys4(SYS_wait4, r, &status, 0, 0) != r) return (28);
