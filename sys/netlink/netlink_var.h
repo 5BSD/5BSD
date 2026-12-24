@@ -48,8 +48,16 @@ struct nl_buf {
 	u_int			buflen;
 	u_int			datalen;
 	u_int			offset;
+	u_int			flags;		/* NLBF_* */
 	char			data[];
 };
+
+/*
+ * nl_buf flags.  NLBF_NOPRIVS: a request queued by a sender whose credential
+ * carries CRED_FLAG_NOPRIVS (mac_capability_capprotect(4)) on a socket whose
+ * own credential does not; it is processed under nl_cred_noprivs.
+ */
+#define	NLBF_NOPRIVS		0x01
 
 #define	NLP_MAX_GROUPS		128
 
@@ -71,6 +79,16 @@ struct nlpcb {
 	struct task		nl_task;
 	uint64_t		nl_dropped_bytes;
 	uint64_t		nl_dropped_messages;
+	/*
+	 * The socket credential with CRED_FLAG_NOPRIVS: a request sent by a
+	 * sender without privilege (NLBF_NOPRIVS) is processed under it
+	 * (struct nl_pstate cred), so every privilege check on it fails
+	 * though it runs in the socket's taskqueue thread.  Made by the first
+	 * such sender (nl_sosend(), under the socket's I/O send lock, before
+	 * the buffer is queued under the send buffer lock) and freed in
+	 * nl_close() after the taskqueue is gone.
+	 */
+	struct ucred		*nl_cred_noprivs;
         CK_LIST_ENTRY(nlpcb)    nl_next;
         CK_LIST_ENTRY(nlpcb)    nl_port_next;
 	volatile u_int		nl_refcount;

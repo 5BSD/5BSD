@@ -27,6 +27,31 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	world, or to merely disable the most expensive debugging functionality
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
+20261222:
+	capprotect CP_SF_NOPRIVS is also a credential property,
+	CRED_FLAG_NOPRIVS (global-privileges slice GP2): a process without
+	privilege passes the restriction to every process it forks, to every
+	image it executes (set-id is suppressed at exec, as in capability
+	mode) and to the sockets and files it opens; procstat -s shows it as
+	"N" (KI_CRF_NOPRIVS).  A service that must give a child privilege
+	forks it before applying SERVICE_PROTECT_NOPRIVS.
+	An image executed under the restriction gets no authority from a
+	launch grant: no roles, no bindings, no auth_libdir(2) directories.
+	CP_OP_PROTECT with CP_SF_NOPRIVS waits for an execve(2) of its target
+	to end and can fail with EINTR.
+	A unit manifest whose "protect" list holds noprivs (also through
+	restrict or all) no longer parses for a unit that needs its grant:
+	one without "ambient = true", a Core unit, or one with roles,
+	attributes or system capabilities.
+	netlink(4) KPI: a request's privilege decisions use the credential in
+	its struct nl_pstate (npt_get_cred(), npt_has_priv()), which carries
+	the sender's CRED_FLAG_NOPRIVS; nlp_get_cred() and nlp_has_priv() keep
+	answering for the socket's credential (dumps, notification
+	filtering).  An out-of-tree netlink family that decides privilege in
+	its handler with nlp_has_priv() should use npt_has_priv(); commands
+	with genl_cmd.cmd_priv or rtnl priv are already covered.  Netlink
+	sockets decline aio(4) (EOPNOTSUPP).
+
 20261221:
 	TrustedZFS ZFD_MOUNT can wait for a dataset's last-anchor teardown
 	(mapped-state slice G0).  struct zfd_mount_args gains zm_flags

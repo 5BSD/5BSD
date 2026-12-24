@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd December 20, 2026
+.Dd December 22, 2026
 .Dt LIBSERVICE 3
 .Os
 .Sh NAME
@@ -352,6 +352,29 @@ It does not clear attached kernel software authority, change UNIX credentials,
 or close application-owned descriptors.
 Callers must not use this function alone as a privilege drop before executing
 untrusted code.
+.Pp
+.Dv SERVICE_PROTECT_NOPRIVS ,
+given to
+.Fn service_provider_protect
+or
+.Fn service_worker_protect ,
+applies to the process, to every process it later forks and to every image
+it executes: the restriction is recorded in the process credential
+.Po
+.Dv CP_SF_NOPRIVS ,
+.Xr mac_capability_capprotect 4
+.Pc
+and is never removed.
+.Xr execve 2
+then does not honor set-user-ID or set-group-ID bits, and gives
+the image no authority from a launch grant
+.Pq Xr auth_grant 2 .
+A provider that must give a child privilege forks it before protecting
+itself.
+A
+.Xr netlink 4
+request the process sends afterwards is refused privilege even on a socket
+created earlier.
 .Sh MANAGED SESSIONS
 .Fn service_session_create
 consumes

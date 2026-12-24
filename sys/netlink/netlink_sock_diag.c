@@ -525,7 +525,7 @@ sock_diag_unix(struct nlmsghdr *hdr, struct nl_pstate *npt)
 	dump = (hdr->nlmsg_flags & NLM_F_DUMP) == NLM_F_DUMP;
 	if (!dump && req.inode == 0)
 		return (EINVAL);
-	error = unp_diag_snapshot(nlp_get_cred(npt->nlp), (req.show & 2) != 0,
+	error = unp_diag_snapshot(npt_get_cred(npt), (req.show & 2) != 0,
 	    (req.show & 8) != 0, &rows, &count, &icons);
 	if (error != 0)
 		return (error);
@@ -655,7 +655,7 @@ sock_diag_handle(struct nlmsghdr *hdr, struct nl_pstate *npt)
 		memcpy(req.id.src, req.id.dst, sizeof(addr));
 		memcpy(req.id.dst, addr, sizeof(addr));
 	}
-	error = sock_diag_snapshot(&req, nlp_get_cred(npt->nlp), dump, &filter, &rows, &count);
+	error = sock_diag_snapshot(&req, npt_get_cred(npt), dump, &filter, &rows, &count);
 	if (error != 0)
 		return (error);
 	if (!dump && count == 0) {

@@ -76,6 +76,7 @@ nl_buf_alloc(size_t len, int mflag)
 	if (__predict_true(nb != NULL)) {
 		nb->buflen = len;
 		nb->datalen = nb->offset = 0;
+		nb->flags = 0;
 	}
 
 	return (nb);
@@ -357,12 +358,20 @@ nl_process_nbuf(struct nl_buf *nb, struct nlpcb *nlp)
 
 	nlmsg_ignore_limit(&nw);
 
+	MPASS((nb->flags & NLBF_NOPRIVS) == 0 || nlp->nl_cred_noprivs != NULL);
 	struct nl_pstate npt = {
 		.nlp = nlp,
 		.lb.base = &nb->data[roundup2(nb->datalen, 8)],
 		.lb.size = nb->buflen - roundup2(nb->datalen, 8),
 		.nw = &nw,
 		.strict = nlp->nl_flags & NLF_STRICT,
+		/*
+		 * A request sent by a sender without privilege on an older
+		 * socket runs under the socket credential's flagged copy
+		 * (nl_sosend()); every other request under the socket's.
+		 */
+		.cred = (nb->flags & NLBF_NOPRIVS) != 0 ?
+		    nlp->nl_cred_noprivs : nlp->nl_socket->so_cred,
 	};
 
 	for (; nb->offset + sizeof(struct nlmsghdr) <= nb->datalen;) {

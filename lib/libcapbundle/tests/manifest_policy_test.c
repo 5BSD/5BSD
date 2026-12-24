@@ -10,6 +10,7 @@
  * capability kernel required.
  */
 
+#include <sys/param.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
 
@@ -692,9 +693,57 @@ ATF_TC_BODY(roles_policy, tc)
 	ATF_CHECK(strstr(err, "private helper") != NULL);
 }
 
+/*
+ * noprivs costs a unit its launch grant (mac_capability_capprotect(4)), so a
+ * unit that needs the grant may not ask for it, by name or through a group.
+ */
+ATF_TC_WITHOUT_HEAD(protect_noprivs_needs_no_grant);
+ATF_TC_BODY(protect_noprivs_needs_no_grant, tc)
+{
+	static const struct {
+		const char *unit;
+		const char *need;	/* NULL: accepted */
+	} cases[] = {
+		{ "ambient = true; protect = [\"noprivs\"];", NULL },
+		{ "ambient = true; protect = [\"restrict\"];", NULL },
+		{ "ambient = true; protect = [\"all\"];", NULL },
+		{ "protect = [\"protect\", \"nofork\"];", NULL },
+		{ "protect = [\"noprivs\"];", "starts in capability mode" },
+		{ "protect = [\"restrict\"];", "starts in capability mode" },
+		{ "protect = [\"all\"];", "starts in capability mode" },
+		{ "ambient = true; control = \"core\"; "
+		    "protect = [\"noprivs\"];", "a Core unit" },
+		{ "ambient = true; roles = [\"responsibility\"]; "
+		    "protect = [\"noprivs\"];", "a unit with roles" },
+		{ "ambient = true; attributes = [\"org.test.one\"]; "
+		    "protect = [\"noprivs\"];", "software attributes" },
+		{ "ambient = true; capabilities { system = [\"reboot\"]; } "
+		    "protect = [\"noprivs\"];", "system capabilities" },
+	};
+	struct capbundle_service svc;
+	char err[256], unit[256];
+	size_t i;
+	int error;
+
+	for (i = 0; i < nitems(cases); i++) {
+		snprintf(unit, sizeof(unit), "activation { boot = true; } %s",
+		    cases[i].unit);
+		err[0] = '\0';
+		error = parse_unit(unit, &svc, err, sizeof(err));
+		if (cases[i].need == NULL) {
+			ATF_CHECK_MSG(error == 0, "%s: %s", unit, err);
+			continue;
+		}
+		ATF_CHECK_MSG(error == -1, "%s: accepted", unit);
+		ATF_CHECK_MSG(strstr(err, "removes the launch grant") != NULL &&
+		    strstr(err, cases[i].need) != NULL, "%s: %s", unit, err);
+	}
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, roles_policy);
+	ATF_TP_ADD_TC(tp, protect_noprivs_needs_no_grant);
 	ATF_TP_ADD_TC(tp, helper_unit_parses);
 	ATF_TP_ADD_TC(tp, helper_with_ipc_rejected);
 	ATF_TP_ADD_TC(tp, non_helper_defaults_false);

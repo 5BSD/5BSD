@@ -29,6 +29,8 @@
 
 
 
+#include "opt_mac_capability.h"
+
 #include <sys/param.h>
 #include <bsm/audit.h>
 #include <sys/systm.h>
@@ -57,6 +59,10 @@
 #include "mac_capability.h"
 #include "mac_capability_label.h"
 #include "mac_capability_system_proto.h"
+#ifdef MAC_CAPABILITY_TEST_PERMISSIVE
+#include <sys/filedesc.h>		/* struct filecaps, for the header below */
+#include "mac_capability_internal.h"
+#endif
 
 MALLOC_DEFINE(M_MAC_CAPABILITY_SYS, "mac_capability_sys", "mac_capability system gates");
 
@@ -384,6 +390,18 @@ sys_check_gate(struct ucred *cred, uint32_t gate, const char *name)
 		return (0);
 
 	caller_imageid = cred->cr_imageid;
+	/*
+	 * A caller without privilege (capprotect CP_SF_NOPRIVS: its process
+	 * is shielded so, or its real credential carries CRED_FLAG_NOPRIVS;
+	 * capprotect_noprivs()) owns no claim and holds no authorization,
+	 * though it may share the image id of the claim owner it was forked
+	 * from: it is matched as an image id 0 caller, so a claimed gate
+	 * refuses it, and capability mode refuses it as ever.  The perform
+	 * ops' sys_holds_gate() keeps the image id until presented tokens
+	 * (GP4-OC).
+	 */
+	if (capprotect_noprivs(curthread))
+		caller_imageid = 0;
 	if (sys_no_claims()) {
 		SDT_PROBE3(mac_capability_system, , , deny, name,
 		    (uint64_t)0, caller_imageid);
@@ -529,6 +547,24 @@ sys_holds_gate(struct ucred *cred, uint32_t gate, const char *name)
 	return (EPERM);
 }
 
+#ifdef MAC_CAPABILITY_TEST_PERMISSIVE
+/*
+ * Test kernels only (GENERIC-TEST; debug.mac_capability.test_gate_check in
+ * mac_capability_testissuer.c): the decision the hook of one gate makes for
+ * cred, without the operation the hook guards and without any other MAC
+ * policy (an OES client would otherwise see a reboot event).
+ */
+int
+mac_capability_test_issuer_gate_check(struct ucred *cred, uint32_t gate)
+{
+
+	if (gate == 0 || (gate & (gate - 1)) != 0 ||
+	    (gate & ~SYS_GATE_ALL) != 0)
+		return (EINVAL);
+	return (sys_check_gate(cred, gate, "test-gate-check"));
+}
+#endif
+
 /*
  * Does this claim isolate the accessed sysctl OID (mib,depth)?
  *
@@ -586,6 +622,9 @@ sys_check_sysctl(struct ucred *cred, const int *mib, u_int depth,
 		return (0);
 
 	caller_imageid = cred->cr_imageid;
+	/* As in sys_check_gate(): no claim or authorization without privilege. */
+	if (capprotect_noprivs(curthread))
+		caller_imageid = 0;
 	if (sys_no_claims()) {
 		SDT_PROBE3(mac_capability_system, , , deny, name,
 		    (uint64_t)0, caller_imageid);

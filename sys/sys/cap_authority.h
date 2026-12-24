@@ -268,6 +268,13 @@ void cap_authority_cred_changed(struct proc *, const struct ucred *,
     const struct ucred *);
 /* Running an image pinned in its valid grant; takes the PROC lock. */
 bool cap_authority_runs_pinned_image(struct proc *);
+/*
+ * mac_capability_capprotect(4): whether td is without privilege, because its
+ * process is shielded with CP_SF_NOPRIVS or its real credential carries
+ * CRED_FLAG_NOPRIVS.  Takes capprotect's table mutex only while some process
+ * is shielded.
+ */
+bool capprotect_noprivs(struct thread *);
 struct cap_authority *cap_authority_hold_locked(struct proc *);
 void cap_authority_drop(struct cap_authority *);
 void cap_authority_retain(struct cap_authority *);

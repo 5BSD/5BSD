@@ -2222,6 +2222,38 @@ parse_protect_flags(const ucl_object_t *obj, uint32_t *out,
 }
 
 /*
+ * A process with CP_SF_NOPRIVS gets no authority from its launch grant when
+ * it executes its program (mac_capability_capprotect(4)).  Refuse a unit that
+ * needs the grant here, so that it fails at install and not at launch.  A
+ * unit that is not ambient starts in capability mode, where rtld(1) reaches
+ * the shared libraries through the grant (auth_libdir(2)).
+ */
+static int
+check_protect_grant(const struct capbundle_service *svc, char *errbuf,
+    size_t errlen)
+{
+	const char *need;
+
+	if ((svc->protect_flags & CP_SF_NOPRIVS) == 0)
+		return (0);
+	if (svc->management == SVC_MGMT_CORE)
+		need = "a Core unit";
+	else if (svc->roles != 0)
+		need = "a unit with roles";
+	else if (svc->nanointments != 0)
+		need = "a unit with software attributes";
+	else if (svc->cap_system != 0)
+		need = "a unit with system capabilities";
+	else if (!svc->ambient)
+		need = "a unit that starts in capability mode";
+	else
+		return (0);
+	snprintf(errbuf, errlen, "protect flag noprivs (also in restrict and "
+	    "all) removes the launch grant, which %s needs", need);
+	return (-1);
+}
+
+/*
  * Parse the sole bundle-level manifest.  No unit metadata is accepted here,
  * and the exact inventory is retained in declaration order.
  */
@@ -2770,7 +2802,8 @@ capbundle_parse_unit_ucl(const char *path, const char *unit_path,
 	parse_cap_sysctl_isolate(root, svc);
 
 	/* Launcher-applied protection policy */
-	if (parse_protect_flags(root, &svc->protect_flags, errbuf, errlen) != 0) {
+	if (parse_protect_flags(root, &svc->protect_flags, errbuf, errlen) != 0 ||
+	    check_protect_grant(svc, errbuf, errlen) != 0) {
 		ucl_object_unref(root);
 		return (-1);
 	}

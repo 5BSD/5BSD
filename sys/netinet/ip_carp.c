@@ -2606,7 +2606,7 @@ carp_nl_get(struct nlmsghdr *hdr, struct nl_pstate *npt)
 	}
 
 	hdr->nlmsg_flags |= NLM_F_MULTI;
-	privileged = (priv_check_cred(nlp_get_cred(npt->nlp),
+	privileged = (priv_check_cred(npt_get_cred(npt),
 	    PRIV_NETINET_CARP) == 0);
 
 	sx_xlock(&carp_sx);

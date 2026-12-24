@@ -31,6 +31,7 @@
 #ifdef _KERNEL
 
 #include <sys/bitset.h>
+#include <sys/priv.h>
 
 /*
  * It is not meant to be included directly
@@ -73,7 +74,27 @@ struct nl_pstate {
 	char			*err_msg; /* Description of last error */
 	struct nlattr		*cookie; /* NLA to return to the userspace */
 	bool			strict;	/* Strict parsing required */
+	struct ucred		*cred;	/* Credential the request runs under */
 };
+
+/*
+ * The credential a request is processed under, for every privilege decision
+ * about it: the socket creator's, or, for a request sent by a process
+ * without privilege (capprotect CRED_FLAG_NOPRIVS) on a socket made before
+ * that, a copy of it carrying the flag (nl_sosend()).  nlp_get_cred() stays
+ * the socket's credential, for dumps and notification filtering.
+ */
+static inline struct ucred *
+npt_get_cred(const struct nl_pstate *npt)
+{
+	return (npt->cred);
+}
+
+static inline bool
+npt_has_priv(const struct nl_pstate *npt, int priv)
+{
+	return (priv_check_cred(npt->cred, priv) == 0);
+}
 
 static inline void *
 npt_alloc(struct nl_pstate *npt, int len)
