@@ -53,6 +53,7 @@
 #include <fcntl.h>
 #include <jail.h>
 #include <pthread.h>
+#include <pthread_np.h>
 #include <sched.h>
 #include <signal.h>
 #include <poll.h>
@@ -2462,6 +2463,31 @@ x6_spinner(void *arg __unused)
 	return (NULL);
 }
 
+/*
+ * Whether the caller's process is still single-threaded, read at once from
+ * its own kinfo (no wait): after a join returns, it must not be, or the
+ * siblings stay suspended for good and the checks below would hang instead
+ * of failing.
+ */
+#define	X6_STILL_SINGLE	250	/* exit status: a join left it single */
+
+static bool
+x6_single_now(void)
+{
+	struct kinfo_proc kp;
+	size_t len;
+	int mib[4];
+
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PID;
+	mib[3] = getpid();
+	len = sizeof(kp);
+	if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0)
+		return (true);
+	return ((kp.ki_flag & (P_STOPPED_SINGLE | P_SINGLE_BOUNDARY)) != 0);
+}
+
 static int
 x6_live_body(void *arg __unused)
 {
@@ -2472,6 +2498,11 @@ x6_live_body(void *arg __unused)
 	CK(pthread_create(&rd, NULL, x6_reader, NULL) == 0);
 	CK(pthread_create(&sp, NULL, x6_spinner, NULL) == 0);
 	CK(rdom_join(x6.d.fd) == 0);
+	if (x6_single_now()) {
+		dprintf(STDERR_FILENO, "FAIL: the join left the process "
+		    "single-threaded\n");
+		return (X6_STILL_SINGLE);
+	}
 	CK(ki_rdom_of(getpid()) == x6.d.id);
 	/* the siblings run again: the spinner makes progress... */
 	before = atomic_load(&x6.spins);
@@ -2497,6 +2528,36 @@ ATF_TC_BODY(x6_join_with_live_siblings, tc)
 	ATF_REQUIRE(rfd >= 0);
 	x6.d = mkdom(rfd, "x6l");
 	run_child(x6_live_body, NULL);
+	ATF_CHECK_EQ(0, members(x6.d.fd));
+}
+
+/*
+ * The red twin of the single-threading's end (design X16 table, "drop
+ * thread_single_end on the non-injected path"): with
+ * RDOM_MMUT_JOIN_NO_SINGLE_END the join returns with the siblings still
+ * suspended, and x6_live_body must stop at its check (exit 250) instead of
+ * hanging in the progress wait.  The child's exit ends the single-threading
+ * (the exit's own single-threading is made by the same thread).
+ */
+MEMBER_TC(x6r_join_leaves_process_single);
+ATF_TC_BODY(x6r_join_leaves_process_single, tc)
+{
+	pid_t pid;
+	int rfd;
+
+	need_mutate();
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	x6.d = mkdom(rfd, "x6r");
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate",
+	    RDOM_MMUT_JOIN_NO_SINGLE_END));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0)
+		_exit(x6_live_body(NULL));
+	CHECK_EXIT(X6_STILL_SINGLE, pid);
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate", 0));
 	ATF_CHECK_EQ(0, members(x6.d.fd));
 }
 
@@ -2793,14 +2854,51 @@ x16_yield(void *arg __unused)
 }
 
 static int x16_pipe[2];
+static int x16_start[2];
 
 static void *
 x16_block(void *arg __unused)
 {
 	char c;
 
+	/* announce, then sleep in the read until the process ends */
+	(void)write(x16_start[1], "s", 1);
 	(void)read(x16_pipe[0], &c, 1);
 	return (NULL);
+}
+
+/*
+ * How many threads of pid are asleep in read(2) of a pipe (wmesg "piperd"),
+ * read once from the kernel; -1 on error.
+ */
+static int
+x16_pipe_sleepers(pid_t pid)
+{
+	struct kinfo_proc *kp;
+	size_t i, len;
+	int mib[4], n;
+
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PID | KERN_PROC_INC_THREAD;
+	mib[3] = pid;
+	len = 0;
+	if (sysctl(mib, 4, NULL, &len, NULL, 0) != 0)
+		return (-1);
+	len += 8 * sizeof(*kp);
+	kp = malloc(len);
+	if (kp == NULL)
+		return (-1);
+	if (sysctl(mib, 4, kp, &len, NULL, 0) != 0) {
+		free(kp);
+		return (-1);
+	}
+	n = 0;
+	for (i = 0; i < len / sizeof(*kp); i++)
+		if (strcmp(kp[i].ki_wmesg, "piperd") == 0)
+			n++;
+	free(kp);
+	return (n);
 }
 
 /*
@@ -2810,21 +2908,36 @@ x16_block(void *arg __unused)
  * thread (the thread that reports the stop is the one PT_SC_REMOTE needs).
  * The tracer makes it call sysno(arg); fn checks the tracee while it is
  * stopped.  The tracee holds no directory descriptor.
+ *
+ * Before the call the tracer proves the state the case claims (design X16,
+ * review 4 N7): PT_LWPINFO names the main thread as the reporter, and the
+ * siblings are asleep in the pipe read (asleep) or none is (boundary).  A
+ * sibling that announced itself but had not yet slept when the main thread
+ * stopped would be parked at the boundary instead: the tracer then lets the
+ * tracee go and it stops itself again (each round waits for a stop, no
+ * timer); the siblings have nothing left to do but sleep, so a round finds
+ * them asleep.
  */
 static int
 remote_call(int nthreads, bool asleep, int sysno, long arg, bool *callok,
     int *err, void (*fn)(pid_t, void *), void *fnarg)
 {
 	struct ptrace_sc_remote pscr;
+	struct ptrace_lwpinfo pl;
 	syscallarg_t a;
+	lwpid_t tid;
 	pid_t pid;
-	int st, i;
+	int st, i, n, idp[2], verdict[2];
 
 	ATF_REQUIRE_EQ(0, pipe(x16_pipe));
+	ATF_REQUIRE_EQ(0, pipe(x16_start));
+	ATF_REQUIRE_EQ(0, pipe(idp));
+	ATF_REQUIRE_EQ(0, pipe(verdict));
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
 		pthread_t th;
+		char c;
 
 		if (no_dir_fds() != 0)
 			_exit(200);
@@ -2832,13 +2945,45 @@ remote_call(int nthreads, bool asleep, int sysno, long arg, bool *callok,
 			if (pthread_create(&th, NULL,
 			    asleep ? x16_block : x16_yield, NULL) != 0)
 				_exit(201);
+		/* the sleepers' announcements: they are about to read */
+		for (i = 0; asleep && i < nthreads; i++)
+			if (read(x16_start[0], &c, 1) != 1)
+				_exit(203);
+		tid = pthread_getthreadid_np();
+		if (write(idp[1], &tid, sizeof(tid)) != sizeof(tid))
+			_exit(204);
 		if (ptrace(PT_TRACE_ME, 0, NULL, 0) != 0)
 			_exit(202);
-		raise(SIGSTOP);
+		/* stop until the tracer says the state held ('d', done) */
+		do {
+			raise(SIGSTOP);
+			if (read(verdict[0], &c, 1) != 1)
+				_exit(205);
+		} while (c == 'r');
 		_exit(0);
 	}
-	ATF_REQUIRE_EQ(pid, waitpid(pid, &st, 0));
-	ATF_REQUIRE(WIFSTOPPED(st) && WSTOPSIG(st) == SIGSTOP);
+	read_full(idp[0], &tid, sizeof(tid));
+	for (;;) {
+		ATF_REQUIRE_EQ(pid, waitpid(pid, &st, 0));
+		ATF_REQUIRE(WIFSTOPPED(st) && WSTOPSIG(st) == SIGSTOP);
+		memset(&pl, 0, sizeof(pl));
+		ATF_REQUIRE_EQ(0, ptrace(PT_LWPINFO, pid, (caddr_t)&pl,
+		    sizeof(pl)));
+		ATF_REQUIRE_EQ_MSG(tid, pl.pl_lwpid, "the stop was reported by "
+		    "lwp %d, not the main thread %d", pl.pl_lwpid, tid);
+		n = x16_pipe_sleepers(pid);
+		ATF_REQUIRE(n >= 0);
+		if (!asleep) {
+			ATF_REQUIRE_EQ_MSG(0, n, "%d siblings asleep in a pipe "
+			    "read in the boundary case", n);
+			break;
+		}
+		if (n == nthreads)
+			break;
+		/* one has not slept yet: let it, and stop again */
+		ATF_REQUIRE_EQ(1, write(verdict[1], "r", 1));
+		ATF_REQUIRE_EQ(0, ptrace(PT_CONTINUE, pid, (caddr_t)1, 0));
+	}
 	a = arg;
 	memset(&pscr, 0, sizeof(pscr));
 	pscr.pscr_syscall = sysno;
@@ -2852,9 +2997,16 @@ remote_call(int nthreads, bool asleep, int sysno, long arg, bool *callok,
 		if (fn != NULL)
 			fn(pid, fnarg);
 	}
+	ATF_REQUIRE_EQ(1, write(verdict[1], "d", 1));
 	ATF_REQUIRE_EQ(0, ptrace(PT_DETACH, pid, (caddr_t)1, 0));
 	(void)close(x16_pipe[1]);
 	(void)close(x16_pipe[0]);
+	(void)close(x16_start[0]);
+	(void)close(x16_start[1]);
+	(void)close(idp[0]);
+	(void)close(idp[1]);
+	(void)close(verdict[0]);
+	(void)close(verdict[1]);
 	return (waitexit(pid));
 }
 
@@ -3306,6 +3458,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x4_join_matrix);
 	ATF_TP_ADD_TC(tp, x6_join_with_forking_siblings);
 	ATF_TP_ADD_TC(tp, x6_join_with_live_siblings);
+	ATF_TP_ADD_TC(tp, x6r_join_leaves_process_single);
 	ATF_TP_ADD_TC(tp, x4_retired_estale);
 	ATF_TP_ADD_TC(tp, x4_retired_noop_succeeds);
 	ATF_TP_ADD_TC(tp, x5_errno_order);

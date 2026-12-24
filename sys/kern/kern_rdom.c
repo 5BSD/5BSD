@@ -2132,7 +2132,8 @@ sys_rdom_join(struct thread *td, struct rdom_join_args *uap)
 		return (error);
 	tgt = fp->f_data;
 	single = false;
-	if ((td->td_dbgflags & TDB_SCREMOTEREQ) != 0) {
+	if ((td->td_dbgflags & TDB_SCREMOTEREQ) != 0 &&
+	    !RDOM_MUT_MEMBER(RDOM_MMUT_JOIN_SINGLE_INJECTED)) { /* X16 twin */
 		/*
 		 * A debugger's PT_SC_REMOTE: its trace stop holds every other
 		 * thread, and thread_single() would suspend this one against
@@ -2194,6 +2195,9 @@ sys_rdom_join(struct thread *td, struct rdom_join_args *uap)
 	snprintf(text, sizeof(text), "rdom=%ju", (uintmax_t)rdom_id_of(tgt));
 	AUDIT_ARG_TEXT(text);
 out:
+	/* The X6 red twin: the siblings stay suspended after the join. */
+	if (error == 0 && RDOM_MUT_MEMBER(RDOM_MMUT_JOIN_NO_SINGLE_END))
+		single = false;
 	if (single) {
 		PROC_LOCK(p);
 		thread_single_end(p, SINGLE_BOUNDARY);

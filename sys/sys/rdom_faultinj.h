@@ -35,7 +35,13 @@
 #define	RDOM_MMUT_RELEASE_UNLOCKED	0x10	/* a member release decrements
 						   before rdom_lock (X12; a use
 						   after free) */
-#define	RDOM_MMUT_ANY			0x1f
+#define	RDOM_MMUT_JOIN_SINGLE_INJECTED	0x20	/* an injected (PT_SC_REMOTE)
+						   join single-threads (X16;
+						   a hang by design) */
+#define	RDOM_MMUT_JOIN_NO_SINGLE_END	0x40	/* a successful join leaves the
+						   process single-threaded
+						   (X6/X16) */
+#define	RDOM_MMUT_ANY			0x7f
 
 /*
  * Mutation switches (debug.rdom.mem_mutate): each turns off one check of the

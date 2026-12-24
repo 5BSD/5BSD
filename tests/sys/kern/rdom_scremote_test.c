@@ -30,13 +30,27 @@
  * every other run kyua skips it, and vm-provider.sh counts the skip as
  * DEFERRED_TO_SCREMOTE_RUN, not as a pass.
  *
- * WARNING: RUN THIS ONLY IN A DISPOSABLE VM GUEST, NEVER ON A HOST.  The case
- * is meant to wedge a debugger and its tracee until the guest is stopped.
+ * x16r_injected_join_single_threads is the red twin of
+ * rdom_member_test:x16_remote_join_siblings_asleep (design X16 variant, "call
+ * thread_single on the injected path"): on a test kernel with
+ * debug.rdom.member_mutate = RDOM_MMUT_JOIN_SINGLE_INJECTED, an injected
+ * rdom_join(2) into a tracee whose siblings are asleep in a pipe read
+ * single-threads and suspends itself against the debugger's wait, the same
+ * self-suspension (review 2 N3).  EXPECTED TO HANG, with the same evidence as
+ * above; the green case passes in the default run.  Run it alone
+ * (sys/kern/rdom_scremote_test:x16r_injected_join_single_threads), since
+ * the first hanging case ends the run.
+ *
+ * WARNING: RUN THIS ONLY IN A DISPOSABLE VM GUEST, NEVER ON A HOST.  The cases
+ * are meant to wedge a debugger and its tracee until the guest is stopped.
  */
 
 #include <sys/param.h>
 #include <sys/jail.h>
+#include <sys/ioctl.h>
 #include <sys/ptrace.h>
+#include <sys/rdom.h>
+#include <sys/rdom_faultinj.h>
 #include <sys/syscall.h>
 #include <sys/sysctl.h>
 #include <sys/user.h>
@@ -210,9 +224,152 @@ ATF_TC_CLEANUP(jail_attach_siblings_asleep, tc)
 		(void)jail_remove(jid);
 }
 
+/* ------------------------------------------------- X16 red twin (hang) --- */
+
+static int x16r_sleep[2], x16r_start[2];
+
+static void *
+x16r_block(void *arg __unused)
+{
+	char c;
+
+	(void)write(x16r_start[1], "s", 1);
+	(void)read(x16r_sleep[0], &c, 1);
+	return (NULL);
+}
+
+/* A new domain below the root; its descriptor. */
+static int
+x16r_domain(void)
+{
+	struct rdom_root r;
+	struct rdom_open o;
+	int ctl;
+
+	ctl = open("/dev/rdom", O_RDWR | O_CLOEXEC);
+	ATF_REQUIRE_MSG(ctl >= 0, "/dev/rdom: %s", strerror(errno));
+	memset(&r, 0, sizeof(r));
+	r.version = RDOM_VERSION;
+	r.size = sizeof(r);
+	ATF_REQUIRE_EQ(0, ioctl(ctl, RDOM_ROOT, &r));
+	memset(&o, 0, sizeof(o));
+	o.version = RDOM_VERSION;
+	o.size = sizeof(o);
+	o.parent_fd = r.fd;
+	o.flags = RDOM_CREATE;
+	o.key_len = strlen("x16r");
+	memcpy(o.boot, r.boot, sizeof(o.boot));
+	memcpy(o.key, "x16r", o.key_len);
+	ATF_REQUIRE_MSG(ioctl(ctl, RDOM_OPEN, &o) == 0, "RDOM_OPEN: %s",
+	    strerror(errno));
+	return (o.fd);
+}
+
+ATF_TC_WITH_CLEANUP(x16r_injected_join_single_threads);
+ATF_TC_HEAD(x16r_injected_join_single_threads, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "X16 red twin: an injected "
+	    "rdom_join that single-threads a tracee whose siblings sleep in a "
+	    "pipe read; EXPECTED TO HANG (see the file comment)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.config", "rdom_scremote_hang");
+	atf_tc_set_md_var(tc, "timeout", "120");
+}
+ATF_TC_BODY(x16r_injected_join_single_threads, tc)
+{
+	struct ptrace_sc_remote pscr;
+	struct ptrace_lwpinfo pl;
+	syscallarg_t arg;
+	lwpid_t tid;
+	pid_t pid;
+	u_int mut;
+	int dfd, idp[2], verdict[2], st, n;
+
+	dfd = x16r_domain();
+	ATF_REQUIRE_EQ(0, pipe(x16r_sleep));
+	ATF_REQUIRE_EQ(0, pipe(x16r_start));
+	ATF_REQUIRE_EQ(0, pipe(idp));
+	ATF_REQUIRE_EQ(0, pipe(verdict));
+	pid = fork();
+	ATF_REQUIRE(pid != -1);
+	if (pid == 0) {
+		pthread_t th;
+		char c;
+		int i;
+
+		for (i = 0; i < 2; i++)
+			if (pthread_create(&th, NULL, x16r_block, NULL) != 0)
+				_exit(3);
+		for (i = 0; i < 2; i++)
+			if (read(x16r_start[0], &c, 1) != 1)
+				_exit(6);
+		tid = pthread_getthreadid_np();
+		(void)write(idp[1], &tid, sizeof(tid));
+		if (ptrace(PT_TRACE_ME, 0, NULL, 0) != 0)
+			_exit(4);
+		do {
+			raise(SIGSTOP);
+			if (read(verdict[0], &c, 1) != 1)
+				_exit(7);
+		} while (c == 'r');
+		_exit(0);
+	}
+	ATF_REQUIRE_EQ((ssize_t)sizeof(tid), read(idp[0], &tid, sizeof(tid)));
+	/*
+	 * The state the case needs: the main thread reported the stop and both
+	 * siblings sleep in the pipe read.  A sibling not yet asleep is let go
+	 * and the tracee stops itself again (each round waits for a stop).
+	 */
+	for (;;) {
+		ATF_REQUIRE_EQ(pid, waitpid(pid, &st, 0));
+		ATF_REQUIRE(WIFSTOPPED(st) && WSTOPSIG(st) == SIGSTOP);
+		memset(&pl, 0, sizeof(pl));
+		ATF_REQUIRE_EQ(0, ptrace(PT_LWPINFO, pid, (caddr_t)&pl,
+		    sizeof(pl)));
+		ATF_REQUIRE_EQ((lwpid_t)tid, pl.pl_lwpid);
+		n = count_pipe_sleepers(pid);
+		ATF_REQUIRE(n >= 0);
+		if (n >= 2)
+			break;
+		ATF_REQUIRE_EQ(1, write(verdict[1], "r", 1));
+		ATF_REQUIRE_EQ(0, ptrace(PT_CONTINUE, pid, (caddr_t)1, 0));
+	}
+	{
+		char cmd[64];
+
+		snprintf(cmd, sizeof(cmd), "procstat -kk %d 1>&2", pid);
+		(void)system(cmd);
+	}
+	mut = RDOM_MMUT_JOIN_SINGLE_INJECTED;
+	ATF_REQUIRE_MSG(sysctlbyname("debug.rdom.member_mutate", NULL, NULL,
+	    &mut, sizeof(mut)) == 0, "debug.rdom.member_mutate: %s (a "
+	    "GENERIC-TEST built from this tree is needed)", strerror(errno));
+	arg = dfd;
+	memset(&pscr, 0, sizeof(pscr));
+	pscr.pscr_syscall = SYS_rdom_join;
+	pscr.pscr_nargs = 1;
+	pscr.pscr_args = &arg;
+	/* EXPECTED TO HANG HERE with the mutation. */
+	(void)ptrace(PT_SC_REMOTE, pid, (caddr_t)&pscr, sizeof(pscr));
+	mut = 0;
+	(void)sysctlbyname("debug.rdom.member_mutate", NULL, NULL, &mut,
+	    sizeof(mut));
+	atf_tc_fail("the injected join returned (error %d): with the "
+	    "single-threading on the injected path it should hang",
+	    pscr.pscr_ret.sr_error);
+}
+ATF_TC_CLEANUP(x16r_injected_join_single_threads, tc)
+{
+	u_int mut = 0;
+
+	(void)sysctlbyname("debug.rdom.member_mutate", NULL, NULL, &mut,
+	    sizeof(mut));
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, jail_attach_siblings_asleep);
+	ATF_TP_ADD_TC(tp, x16r_injected_join_single_threads);
 	return (atf_no_error());
 }
