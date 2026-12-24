@@ -39,7 +39,9 @@ static int go_pipe[2];
 static int lcls, mcls, protocol;
 
 /*
- * The bounds of this file, none of them a time the scheduler is held to:
+ * The bounds of this file.  Only INHERIT_WAIT_MS is a time the scheduler is
+ * held to, and only as a failure path far above what it has been seen to
+ * need:
  *
  * L_WORK_ITERATIONS    the holder's work between taking and releasing the
  *                      mutex, a count of loop iterations (long enough to
@@ -49,11 +51,21 @@ static int lcls, mcls, protocol;
  *                      must not happen; it only has to be long enough to
  *                      outlast the holder's work if it were running, and the
  *                      case fails only if the waiter does get the mutex;
+ * INHERIT_WAIT_MS      how long the PRIO_INHERIT round waits for the event
+ *                      that must happen (the waiter writes done_pipe when it
+ *                      gets the mutex).  Without lending the spinner starves
+ *                      the holder forever, so the bound is the failure path
+ *                      only: 30 control intervals, 60 s, against 47-494 ms
+ *                      measured over 139 passing rounds of the s0 and s0r2
+ *                      guest runs (TCG, host load 20-50), about 120 times
+ *                      the slowest.  Two configurations of 2 s + 60 s at
+ *                      worst sit inside priority_inheritance_umtx's ATF
+ *                      timeout (600 s);
  * LENT_SAMPLE_MS, LENT_SAMPLE_MAX
  *                      the sampling of the holder's priority (no event says
  *                      the waiter has blocked): the product, 60 s, is the
- *                      failure path only and sits well inside the ATF
- *                      timeout of the case (300 s).
+ *                      failure path only and sits well inside
+ *                      lent_priority_visible's ATF timeout (300 s).
  */
 #define	L_WORK_ITERATIONS	30000000ULL
 #define	CONTROL_WAIT_MS		2000
