@@ -702,6 +702,7 @@ tmpfs_alloc_node(struct mount *mp, struct tmpfs_mount *tmp, __enum_uint8(vtype) 
 		    vm_pager_allocate(tmpfs_pager_type, NULL, 0,
 		    VM_PROT_DEFAULT, 0,
 		    NULL /* XXXKIB - tmpfs needs swap reservation */);
+		vm_object_set_rdom_current(nnode->tn_reg.tn_aobj);
 		nnode->tn_reg.tn_aobj->un_pager.swp.swp_priv = nnode;
 		vm_object_set_flag(nnode->tn_reg.tn_aobj, OBJ_TMPFS);
 		nnode->tn_reg.tn_tmp = tmp;

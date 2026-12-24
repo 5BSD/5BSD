@@ -168,6 +168,7 @@ kern_kexec_load(struct thread *td, u_long entry, u_long nseg,
 	uint8_t *buf;
 	int err = 0;
 	int i;
+	int n __diagused;
 	const size_t segsize = nseg * sizeof(struct kexec_segment);
 	vm_page_t *page_list = 0;
 	vm_size_t image_count, md_pages, page_count, tmpsize;
@@ -224,9 +225,12 @@ kern_kexec_load(struct thread *td, u_long entry, u_long nseg,
 		 *     to that index is in the object.  If so, swap the pages.
 		 *   - At the end of this the list will be "best" sorted.
 		 */
-		vm_page_grab_pages_unlocked(new_segments, 0,
+		n = vm_page_grab_pages_unlocked(new_segments, 0,
 		    VM_ALLOC_NORMAL | VM_ALLOC_WAITOK | VM_ALLOC_WIRED | VM_ALLOC_NOBUSY | VM_ALLOC_ZERO,
 		    page_list, page_count);
+		/* An unowned OBJT_PHYS object: the grab cannot stop early. */
+		KASSERT((vm_size_t)n == page_count, ("%s: grabbed %d of %d pages",
+		    __func__, n, (int)page_count));
 
 		/* Sort the pages to best match the PA */
 		VM_OBJECT_WLOCK(new_segments);

@@ -11,7 +11,7 @@
 #            must charge ahead (pre-flight), defer the charge, or force it
 #   library  the page functions themselves
 #   unowned  it works on objects that no domain owns (a device, the kernel,
-#            a vnode, tmpfs and shared memory until their owners come)
+#            a vnode; tmpfs, POSIX and SysV shared memory have owners)
 #
 # usage: vmsites.sh [-s SRC] list|check [TABLE]
 #   list    print "file function" for every caller, one per line, sorted
@@ -61,6 +61,7 @@ check)
 	scan > $tmp/calls
 	awk '{ print $1, $2 }' $tmp/calls | sort -u > $tmp/pairs
 	grep -v '^[[:space:]]*#' "$TABLE" | awk 'NF >= 3 { print $1, $2, $3 }' > $tmp/rows
+	grep -v '^[[:space:]]*#' "$TABLE" | awk 'NF >= 3 { print }' > $tmp/fullrows
 	fail=0
 	# a caller with no row
 	while read f fn; do
@@ -78,14 +79,33 @@ check)
 	while read f fn cl; do
 		case $cl in exits|loops|library|unowned) ;; *) echo "bad class '$cl': $f $fn"; fail=1;; esac
 	done < $tmp/rows
+	# A row that still says "unowned" while deferring to 1b is stale once
+	# 1b assigns owners to tmpfs and shared-memory objects.  Do not let the
+	# static inventory pass until those call paths have a real classification.
+	while read f fn cl decision; do
+		if [ "$cl" = unowned ] && echo "$decision" | grep -q '1b:'; then
+			echo "stale 1b unowned row: $f $fn"
+			fail=1
+		fi
+	done < $tmp/fullrows
 	# an "exits" row whose grab loops
 	while read f fn call text; do
 		case $call in grab*|vm_page_grab*) ;; *) continue;; esac
 		cl=$(awk -v F="$f" -v N="$fn" '$1 == F && $2 == N { print $3; exit } $1 == F && $2 == "*" { w = $3 } END { if (w != "") print w }' $tmp/rows | head -1)
 		if [ "$cl" = exits ]; then
 			case "$text" in
-			*NOWAIT*|*WAITFAIL*) ;;
-			*) echo "exits row loops: $f $fn calls vm_page_$call without NOWAIT or WAITFAIL"; fail=1;;
+			*NOWAIT*|*WAITFAIL*|*NOCREAT*) ;;
+			# Helpers whose own contract ends on a refusal, whatever
+			# the call passes: the valid grabs add WAITFAIL and answer
+			# VM_PAGER_AGAIN after the room test; grab_pages ends the
+			# range at a page the object cannot have
+			# (vm_page_alloc_refused()).  vm_page_grab_zero_partial is
+			# not one: it loops (forced charge, swap interlock).
+			*) case "$call" in
+				grab_valid|grab_valid_iter|grab_valid_unlocked|\
+				grab_pages|grab_pages_unlocked) ;;
+				*) echo "exits row loops: $f $fn calls vm_page_$call without NOWAIT or WAITFAIL"; fail=1;;
+			   esac ;;
 			esac
 		fi
 	done < $tmp/calls

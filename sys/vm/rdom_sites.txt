@@ -15,13 +15,13 @@
 #   loops    the function retries: a refusal must not reach it (pre-flight,
 #            deferred or forced charge, or no limit can exist there)
 #   library  the page functions themselves
-#   unowned  the objects it works on have no owner in 1a: nothing is charged
-#            (a device, the kernel, a vnode; tmpfs, POSIX and SysV shared
-#            memory and memfd until slice E4a-1b gives them owners)
+#   unowned  the objects it works on have no owner: nothing is charged (a
+#            device, the kernel, a vnode, a System V segment made while
+#            kern.ipc.shm_use_phys is set)
 #
-# Objects made by vm_object_allocate(OBJT_SWAP) or vm_pager_allocate() (bhyve
-# guest memory, md(4) swap disks, cuse, SysV shm until 1b, linuxkpi shmem)
-# are not made by a map and have no owner (rdom(4): not charged).
+# Most objects made outside a vmspace have no owner.  E4a-1b assigns an owner
+# at creation to tmpfs regular files, POSIX/memfd shared memory and SysV shm;
+# SHM_LARGEPAGE is charged in its OBJT_PHYS object's lifetime tally.
 #
 # file				function		class	decision
 amd64/amd64/efirt_machdep.c	efi_1t1_page		unowned	EFI 1:1 map object
@@ -44,20 +44,21 @@ dev/spibus/spigen.c		spigen_mmap_single	unowned	spigen object
 dev/xen/gntdev/gntdev.c		*			unowned	xen device object
 dev/xen/privcmd/privcmd.c	privcmd_pg_fault	unowned	device pager object
 fs/fuse/fuse_internal.c		fuse_internal_store	unowned	vnode object
-fs/tmpfs/tmpfs_subr.c		tmpfs_partial_page_invalidate	unowned	tmpfs object; 1b: exits
-kern/kern_exec.c		exec_map_first_page	unowned	vnode or tmpfs object; 1b: exits (a hole)
+fs/tmpfs/tmpfs_subr.c		tmpfs_partial_page_invalidate	loops	vm_page_grab_zero_partial allocates only for a swapped page and forces its charge (VM_ALLOC_RDOM_FORCE); swap configured means no limit can exist (swap interlock)
+kern/kern_exec.c		exec_map_first_page	exits	tmpfs image object: grab_valid_unlocked answers VM_PAGER_AGAIN on refusal (WAITFAIL, then the room test); exec fails with EIO
 kern/kern_kcov.c		kcov_alloc		unowned	kcov object
 kern/kern_kexec.c		kern_kexec_load		unowned	kernel object
 kern/kern_rdom_faultinj.c	rdom_faultinj_vm_op	exits	test driver (options RDOM_FAULT_INJECTION): owned objects on purpose
-kern/kern_sendfile.c		sendfile_swapin		unowned	vnode or tmpfs object; 1b: exits (a hole)
+kern/kern_rdom_faultinj.c	rdom_faultinj_vm_zero_partial	loops	test driver: vm_page_grab_zero_partial of a swapped page, charge forced (swap interlock)
+kern/kern_sendfile.c		sendfile_swapin		exits	tmpfs/shm object: grab_pages ends the range at a refused page (vm_page_alloc_refused); sendfile returns SENDFILE_NOPAGE_ERROR (ENOSPC) with the prefix sent
 kern/kern_sharedpage.c		shared_page_init	unowned	shared page object
-kern/uipc_shm.c			shm_dotruncate_largepage	unowned	SHM_LARGEPAGE (OBJT_PHYS), held by its shmfd in 1b
-kern/uipc_shm.c			shm_largepage_phys_populate	unowned	SHM_LARGEPAGE (OBJT_PHYS), held by its shmfd in 1b
-kern/uipc_shm.c			shm_partial_page_invalidate	unowned	POSIX shm object; 1b: loops, only for a swapped page: FORCE
-kern/uipc_shm.c			uiomove_object_page	unowned	POSIX shm object; 1b: exits (ENOSPC via vm_object_rdom_room)
-kern/vfs_bio.c			vfs_bio_getpages	unowned	vnode object; 1b: exits
-kern/vfs_bio.c			vfs_vmio_extend		unowned	vnode object; 1b: exits
-kern/vfs_vnops.c		vn_read_from_obj	unowned	vnode object; 1b: exits (a hole)
+kern/uipc_shm.c			shm_dotruncate_largepage	exits	charge before each contiguous run; refusal or physical failure returns ENOMEM
+kern/uipc_shm.c			shm_largepage_phys_populate	exits	NOCREAT lookup of an already charged largepage run
+kern/uipc_shm.c			shm_partial_page_invalidate	loops	POSIX shm object; vm_page_grab_zero_partial forces the charge of a swapped page; swap configured means no limit can exist (swap interlock)
+kern/uipc_shm.c			uiomove_object_page	exits	POSIX/memfd object owner fixed at creation; ENOSPC via vm_object_rdom_room
+kern/vfs_bio.c			vfs_bio_getpages	unowned	standard vnode-pager object; tmpfs uses its own pager object
+kern/vfs_bio.c			vfs_vmio_extend		unowned	standard vnode-pager object; tmpfs uses its own pager object
+kern/vfs_vnops.c		vn_read_from_obj	unowned	standard vnode object; tmpfs reads its own owned object directly
 vm/device_pager.c		old_dev_pager_fault	unowned	device pager object
 vm/phys_pager.c			default_phys_pager_populate	unowned	phys pager object
 vm/sg_pager.c			sg_pager_getpages	unowned	sg pager object
@@ -65,7 +66,7 @@ vm/swap_pager.c			swap_pager_swapoff_object	loops	charged by the allocation; no 
 vm/vm_fault.c			vm_fault_allocate	exits	the placeholder of the first object is deferred (charged where it is kept); a refusal in another owned object is FAULT_RDOM_REFUSED
 vm/vm_fault.c			vm_fault_copy_entry	loops	pre-flight: the pages are charged before the copy starts (vm_rdom_credit_*)
 vm/vm_fault.c			vm_fault_cow		exits	the rename moves the charge (same owner) or charges the new owner first; a refusal takes the copy branch, which refuses the fault
-vm/vm_glue.c			vm_imgact_hold_page	unowned	kernel object
+vm/vm_glue.c			vm_imgact_hold_page	exits	image object (an owned tmpfs object for an executable on tmpfs): grab_valid_unlocked answers VM_PAGER_AGAIN on refusal, the page is NULL, the activator fails (EIO or EINVAL)
 vm/vm_glue.c			vm_thread_stack_back	unowned	kernel object
 vm/vm_kern.c			*			unowned	kernel object
 vm/vm_object.c			vm_object_collapse_scan	exits	renames only between objects of one owner (collapse refuses otherwise)

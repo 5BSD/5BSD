@@ -483,6 +483,7 @@ restart:
 		    ("largepage phys obj %p not initialized bit size %#jx > 0",
 		    object, (uintmax_t)object->size));
 	}
+	vm_object_rdom_phys_destroy(object);
 }
 
 static const struct phys_pager_ops shm_largepage_phys_ops = {
@@ -978,9 +979,14 @@ shm_dotruncate_largepage(struct shmfd *shmfd, off_t length, void *rl_cookie)
 	if ((shmfd->shm_seals & F_SEAL_GROW) != 0)
 		return (EPERM);
 
+	/*
+	 * The allocation never sleeps: each run is charged to the owner of the
+	 * object first (rdom(4)), and a sleep under that charge would refuse
+	 * the other members of the domain for as long.  The wait that the
+	 * NOWAIT policy took inside the allocation (VM_ALLOC_WAITFAIL) is taken
+	 * below, after the charge is given back.
+	 */
 	aflags = VM_ALLOC_NORMAL | VM_ALLOC_ZERO | VM_ALLOC_WIRED;
-	if (shmfd->shm_lp_alloc_policy == SHM_LARGEPAGE_ALLOC_NOWAIT)
-		aflags |= VM_ALLOC_WAITFAIL;
 	try = 0;
 
 	/*
@@ -992,11 +998,15 @@ shm_dotruncate_largepage(struct shmfd *shmfd, off_t length, void *rl_cookie)
 		error = sig_intr();
 		if (error != 0)
 			return (error);
+		error = vm_object_rdom_charge(object, pagesizes[psind]);
+		if (error != 0)
+			return (ENOMEM);
 		m = vm_page_alloc_contig(object, object->size, aflags,
 		    pagesizes[psind] / PAGE_SIZE, 0, ~0,
 		    pagesizes[psind], 0,
 		    VM_MEMATTR_DEFAULT);
 		if (m == NULL) {
+			vm_object_rdom_uncharge(object, pagesizes[psind]);
 			if (!cold)
 				DTRACE_PROBE4(shmfd__largepage__pressure,
 				    void *, (shmfd), int, (psind), int, (try),
@@ -1008,10 +1018,15 @@ shm_dotruncate_largepage(struct shmfd *shmfd, off_t length, void *rl_cookie)
 				return (error);
 			}
 			if (shmfd->shm_lp_alloc_policy ==
-			    SHM_LARGEPAGE_ALLOC_NOWAIT ||
-			    (shmfd->shm_lp_alloc_policy ==
+			    SHM_LARGEPAGE_ALLOC_NOWAIT) {
+				/* The VM_ALLOC_WAITFAIL wait, without the charge. */
+				vm_wait(object);
+				VM_OBJECT_WLOCK(object);
+				return (ENOMEM);
+			}
+			if (shmfd->shm_lp_alloc_policy ==
 			    SHM_LARGEPAGE_ALLOC_DEFAULT &&
-			    try >= largepage_reclaim_tries)) {
+			    try >= largepage_reclaim_tries) {
 				VM_OBJECT_WLOCK(object);
 				return (ENOMEM);
 			}
@@ -1039,6 +1054,7 @@ shm_dotruncate_largepage(struct shmfd *shmfd, off_t length, void *rl_cookie)
 			continue;
 		}
 		try = 0;
+		vm_object_rdom_phys_commit(object, pagesizes[psind]);
 		for (i = 0; i < pagesizes[psind] / PAGE_SIZE; i++) {
 			if ((m[i].flags & PG_ZERO) == 0)
 				pmap_zero_page(&m[i]);
@@ -1102,7 +1118,6 @@ shm_alloc(struct ucred *ucred, mode_t mode, bool largepage)
 		 */
 		return (NULL);
 	}
-
 	shmfd = malloc(sizeof(*shmfd), M_SHMFD, M_WAITOK | M_ZERO);
 	shmfd->shm_uid = ucred->cr_uid;
 	shmfd->shm_gid = ucred->cr_gid;
@@ -1117,6 +1132,7 @@ shm_alloc(struct ucred *ucred, mode_t mode, bool largepage)
 	VM_OBJECT_WLOCK(obj);
 	vm_object_set_flag(obj, OBJ_POSIXSHM);
 	VM_OBJECT_WUNLOCK(obj);
+	vm_object_set_rdom_current(obj);
 	shmfd->shm_object = obj;
 	vfs_timestamp(&shmfd->shm_birthtime);
 	shmfd->shm_atime = shmfd->shm_mtime = shmfd->shm_ctime =

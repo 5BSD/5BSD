@@ -199,6 +199,11 @@ struct rdom_test_cpu {
 				   its address space, [1] of its domain (0: none) */
 #define	RDOM_TEST_VM_WITHIN	16	/* fd: out[0]: the calling process is in
 				   the domain or below (the foreign test) */
+#define	RDOM_TEST_VM_SWAPOUT	18	/* slot, pindex: write the page to swap
+				   synchronously and free it; ENOSPC without
+				   swap */
+#define	RDOM_TEST_VM_ZERO_PARTIAL 19	/* slot, pindex: zero the first half of
+				   the page with vm_page_grab_zero_partial() */
 
 /* STATE: out[0] rdom_pages, [1] resident, [2] marked, [3] unmarked, [4] has a
    backing object, [5] owner id (0: none). */

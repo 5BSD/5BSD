@@ -435,6 +435,11 @@ bool vm_object_is_active(vm_object_t obj);
 
 /* Resource domains (vm_rdom.c): the owner of the charged pages of an object. */
 void vm_object_set_rdom(vm_object_t object, struct rdom *owner);
+void vm_object_set_rdom_current(vm_object_t object);
+int vm_object_rdom_charge(vm_object_t object, uint64_t bytes);
+void vm_object_rdom_uncharge(vm_object_t object, uint64_t bytes);
+void vm_object_rdom_phys_commit(vm_object_t object, uint64_t bytes);
+void vm_object_rdom_phys_destroy(vm_object_t object);
 void vm_object_rdom_destroy(vm_object_t object);
 bool vm_object_rdom_room(vm_object_t object);
 int vm_object_rdom_add(vm_object_t object);
