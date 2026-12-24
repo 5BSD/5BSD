@@ -45,6 +45,7 @@
 #include <sys/wait.h>
 
 #include <bsm/audit.h>
+#include <bsm/libbsm.h>
 #include <bsm/audit_kevents.h>
 #include <security/audit/audit_ioctl.h>
 
@@ -2855,6 +2856,7 @@ x16_yield(void *arg __unused)
 
 static int x16_pipe[2];
 static int x16_start[2];
+static pid_t x16_last_pid;	/* the last tracee of remote_call() */
 
 static void *
 x16_block(void *arg __unused)
@@ -2962,6 +2964,7 @@ remote_call(int nthreads, bool asleep, int sysno, long arg, bool *callok,
 		} while (c == 'r');
 		_exit(0);
 	}
+	x16_last_pid = pid;
 	read_full(idp[0], &tid, sizeof(tid));
 	for (;;) {
 		ATF_REQUIRE_EQ(pid, waitpid(pid, &st, 0));
@@ -3344,101 +3347,269 @@ ATF_TC_BODY(x19_mac_hook, tc)
 
 /* ----------------------------------------------------------------- X17 --- */
 
+/*
+ * X17 (design 8, 9.2): every rdom_join(2) leaves a BSM record (AUE 43992)
+ * with its descriptor argument, its errno, and on success the text
+ * "rdom=<id>"; an injected PT_SC_REMOTE join is audited on the tracee's
+ * thread, so its record carries the tracee's pid, not the debugger's
+ * (review 3 F13).  The records come from the audit worker in commit order:
+ * the case ends its read at a sentinel, a failed join of its own made after
+ * the others, so a missing record fails the case instead of hanging it.
+ */
+#define	X17_MAX	16
+
+struct x17rec {
+	pid_t	pid;		/* subject */
+	int	err;		/* errno from the return token, -1 none */
+	bool	has_fd;
+	u_int	fd;
+	bool	has_text;
+	char	text[64];
+};
+
+/* Parse the 43992 records of buf into r[]; stop at the sentinel's. */
+static void
+x17_parse(u_char *buf, size_t n, struct x17rec *r, int *nr, pid_t sentinel,
+    bool *done)
+{
+	tokenstr_t tok;
+	struct x17rec cur;
+	size_t off, end;
+	int ev;
+	bool ours;
+
+	for (off = 0; off < n && !*done;) {
+		if (au_fetch_tok(&tok, buf + off, n - off) != 0)
+			return;
+		switch (tok.id) {
+		case AUT_HEADER32:
+			ev = tok.tt.hdr32.e_type;
+			end = off + tok.tt.hdr32.size;
+			break;
+		case AUT_HEADER32_EX:
+			ev = tok.tt.hdr32_ex.e_type;
+			end = off + tok.tt.hdr32_ex.size;
+			break;
+		case AUT_HEADER64:
+			ev = tok.tt.hdr64.e_type;
+			end = off + tok.tt.hdr64.size;
+			break;
+		case AUT_HEADER64_EX:
+			ev = tok.tt.hdr64_ex.e_type;
+			end = off + tok.tt.hdr64_ex.size;
+			break;
+		default:
+			return;		/* not at a record boundary */
+		}
+		if (end > n || end <= off)
+			return;
+		ours = ev == AUE_RDOM_JOIN;
+		memset(&cur, 0, sizeof(cur));
+		cur.err = -1;
+		for (off += tok.len; ours && off < end; off += tok.len) {
+			if (au_fetch_tok(&tok, buf + off, end - off) != 0)
+				break;
+			switch (tok.id) {
+			case AUT_SUBJECT32:
+				cur.pid = tok.tt.subj32.pid;
+				break;
+			case AUT_SUBJECT64:
+				cur.pid = tok.tt.subj64.pid;
+				break;
+			case AUT_SUBJECT32_EX:
+				cur.pid = tok.tt.subj32_ex.pid;
+				break;
+			case AUT_SUBJECT64_EX:
+				cur.pid = tok.tt.subj64_ex.pid;
+				break;
+			case AUT_ARG32:
+				if (tok.tt.arg32.no == 1) {
+					cur.has_fd = true;
+					cur.fd = tok.tt.arg32.val;
+				}
+				break;
+			case AUT_TEXT:
+				cur.has_text = true;
+				strlcpy(cur.text, tok.tt.text.text,
+				    MIN(sizeof(cur.text),
+				    (size_t)tok.tt.text.len + 1));
+				break;
+			case AUT_RETURN32:
+				if (au_bsm_to_errno(tok.tt.ret32.status,
+				    &cur.err) != 0)
+					cur.err = -2;
+				break;
+			}
+		}
+		off = end;
+		if (!ours)
+			continue;
+		if (cur.pid == sentinel) {
+			*done = true;
+			return;
+		}
+		if (*nr < X17_MAX)
+			r[(*nr)++] = cur;
+	}
+}
+
+/*
+ * Arm the audit pipe for AUE 43992 only, make the direct and the injected
+ * joins, then the sentinel, and collect the records.  The direct child's pid
+ * and the tracee's come back.
+ */
+static void
+x17_collect(struct dom *d, struct x17rec *r, int *nr, pid_t *direct,
+    pid_t *tracee)
+{
+	struct au_mask am = { 0x40000000, 0x40000000 };
+	struct au_evclass_map ec;
+	static u_char buf[65536];
+	u_int mode = AUDITPIPE_PRESELECT_MODE_LOCAL;
+	int ap, cond, oldcond, err, rc;
+	ssize_t n;
+	bool ok, done;
+
+	ap = open("/dev/auditpipe", O_RDONLY);
+	if (ap < 0)
+		atf_tc_skip("DEFERRED_GUEST_SETUP: /dev/auditpipe is absent");
+	/* no auditd in the guest: auditing is off until the trail is on, and
+	 * the event has no class until one is set (restored at the end) */
+	ATF_REQUIRE_MSG(auditon(A_GETCOND, &oldcond, sizeof(oldcond)) == 0,
+	    "A_GETCOND: %s", strerror(errno));
+	cond = AUC_AUDITING;
+	ATF_REQUIRE_MSG(auditon(A_SETCOND, &cond, sizeof(cond)) == 0,
+	    "A_SETCOND: %s", strerror(errno));
+	ec.ec_number = AUE_RDOM_JOIN;
+	ec.ec_class = 0x40000000;	/* a class nothing else has */
+	ATF_REQUIRE_MSG(auditon(A_SETCLASS, &ec, sizeof(ec)) == 0,
+	    "A_SETCLASS: %s", strerror(errno));
+	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_MODE, &mode));
+	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_FLAGS, &am));
+	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_NAFLAGS, &am));
+	/* direct: a descriptor that is not a domain (EINVAL), then success */
+	*direct = fork();
+	ATF_REQUIRE(*direct >= 0);
+	if (*direct == 0) {
+		if (rdom_join(open("/dev/null", O_RDWR)) != -1 ||
+		    errno != EINVAL)
+			_exit(1);
+		if (rdom_join(d->fd) != 0)
+			_exit(2);
+		_exit(0);
+	}
+	CHECK_EXIT(0, *direct);
+	/* injected: success, then a descriptor the tracee does not hold */
+	rc = remote_call(0, false, SYS_rdom_join, d->fd, &ok, &err, NULL, NULL);
+	ATF_CHECK(ok);
+	ATF_CHECK_EQ_MSG(0, err, "remote join: %s", strerror(err));
+	ATF_CHECK_EQ(0, rc);
+	*tracee = x16_last_pid;
+	rc = remote_call(0, false, SYS_rdom_join, 900, &ok, &err, NULL, NULL);
+	ATF_CHECK(ok);
+	ATF_CHECK_EQ(EBADF, err);
+	ATF_CHECK_EQ(0, rc);
+	/* the sentinel: committed after every record above */
+	ATF_REQUIRE(rdom_join(-1) == -1 && errno == EBADF);
+	*nr = 0;
+	done = false;
+	while (!done) {
+		/* a blocking read: the case's timeout is the only bound */
+		n = read(ap, buf, sizeof(buf));
+		ATF_REQUIRE_MSG(n > 0, "audit pipe read: %s",
+		    n < 0 ? strerror(errno) : "eof");
+		x17_parse(buf, (size_t)n, r, nr, getpid(), &done);
+	}
+	(void)auditon(A_SETCOND, &oldcond, sizeof(oldcond));
+	(void)close(ap);
+}
+
+/* The record of pid with errno err; NULL if none. */
+static struct x17rec *
+x17_find(struct x17rec *r, int nr, pid_t pid, int err)
+{
+	int i;
+
+	for (i = 0; i < nr; i++)
+		if (r[i].pid == pid && r[i].err == err)
+			return (&r[i]);
+	return (NULL);
+}
+
+static void
+x17_check_one(struct x17rec *r, int nr, pid_t pid, int err, int fd,
+    const char *want, const char *what)
+{
+	struct x17rec *x;
+
+	x = x17_find(r, nr, pid, err);
+	ATF_REQUIRE_MSG(x != NULL, "%s: no record for pid %d with errno %d",
+	    what, pid, err);
+	ATF_CHECK_MSG(x->has_fd, "%s: no fd argument", what);
+	if (x->has_fd && fd >= 0)
+		ATF_CHECK_EQ_MSG((u_int)fd, x->fd, "%s: fd argument", what);
+	if (want != NULL)
+		ATF_CHECK_MSG(x->has_text && strcmp(x->text, want) == 0,
+		    "%s: text '%s', wanted '%s'", what,
+		    x->has_text ? x->text : "(none)", want);
+}
+
 MEMBER_TC(x17_audit_record);
 ATF_TC_BODY(x17_audit_record, tc)
 {
+	struct x17rec r[X17_MAX];
 	struct dom d;
-	struct au_mask am = { 0x40000000, 0x40000000 };
-	char want[64], buf[65536];
-	u_int mode = AUDITPIPE_PRESELECT_MODE_LOCAL;
-	int ap, rfd;
-	pid_t pid;
-	ssize_t n;
-	bool found, fail_found;
+	char want[64];
+	pid_t direct, tracee;
+	int rfd, nr;
 
 	ctl_open();
 	rfd = root_fd();
 	ATF_REQUIRE(rfd >= 0);
 	d = mkdom(rfd, "x17");
-	ap = open("/dev/auditpipe", O_RDONLY);
-	if (ap < 0)
-		atf_tc_skip("DEFERRED_GUEST_SETUP: /dev/auditpipe is absent");
-	/* no auditd in the guest: system call auditing is off until the trail
-	 * is enabled, and the event has no class until one is set */
-	{
-		int cond = AUC_AUDITING;
-
-		ATF_REQUIRE_MSG(auditon(A_SETCOND, &cond, sizeof(cond)) == 0,
-		    "A_SETCOND: %s", strerror(errno));
-	}
-	{
-		struct au_evclass_map ec;
-
-		ec.ec_number = 43992;
-		ec.ec_class = 0x40000000;	/* a class nothing else has */
-		ATF_REQUIRE_MSG(auditon(A_SETCLASS, &ec, sizeof(ec)) == 0,
-		    "A_SETCLASS: %s", strerror(errno));
-	}
-	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_MODE, &mode));
-	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_FLAGS, &am));
-	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_NAFLAGS, &am));
-	pid = fork();
-	ATF_REQUIRE(pid >= 0);
-	if (pid == 0) {
-		/* a failing join (EBADF) and a successful one */
-		/* a failing join: a descriptor that is not a domain (EINVAL) */
-		if (rdom_join(open("/dev/null", O_RDWR)) != -1 ||
-		    errno != EINVAL)
-			_exit(1);
-		if (rdom_join(d.fd) != 0)
-			_exit(2);
-		_exit(0);
-	}
-	CHECK_EXIT(0, pid);
+	x17_collect(&d, r, &nr, &direct, &tracee);
 	snprintf(want, sizeof(want), "rdom=%ju", (uintmax_t)d.id);
-	found = fail_found = false;
-	/* the records are queued: read until both are seen, no more than the
-	 * pipe's queue length */
-	/* the records arrive from the audit worker: wait, bounded */
-	for (;;) {
-		struct pollfd pfd = { .fd = ap, .events = POLLIN };
-		size_t off;
+	x17_check_one(r, nr, direct, 0, d.fd, want, "direct join");
+	x17_check_one(r, nr, direct, EINVAL, -1, NULL, "failed direct join");
+	x17_check_one(r, nr, tracee, 0, d.fd, want, "injected join");
+	x17_check_one(r, nr, tracee, EBADF, 900, NULL, "failed injected join");
+}
 
-		if (found && fail_found)
-			break;
-		/* the case's own timeout is the bound */
-		if (poll(&pfd, 1, INFTIM) <= 0)
-			break;
-		n = read(ap, buf, sizeof(buf));
-		if (n <= 0)
-			break;
-		/* a read can return several records: walk them by their size */
-		for (off = 0; off + 8 <= (size_t)n;) {
-			unsigned char *r = (unsigned char *)buf + off;
-			size_t len = ((size_t)r[1] << 24) | (r[2] << 16) |
-			    (r[3] << 8) | r[4];
-			int ev = (r[6] << 8) | r[7];
+/*
+ * The red twin ("missing conversion"): RDOM_MMUT_JOIN_NO_AUDIT_ARGS drops the
+ * descriptor and the text from every join's record.  The records still
+ * arrive (and the sentinel ends the read), but the green checks' fd
+ * argument and text are gone from all four.  The pid half (records under the
+ * tracee's pid) has no red here: it is ptrace_syscallreq()'s audit on the
+ * tracee's thread, upstream code outside the rdom files.
+ */
+MEMBER_TC(x17r_join_records_lack_arguments);
+ATF_TC_BODY(x17r_join_records_lack_arguments, tc)
+{
+	struct x17rec r[X17_MAX];
+	struct dom d;
+	pid_t direct, tracee;
+	int rfd, nr, i, found;
 
-			if (len < 8 || off + len > (size_t)n)
-				break;
-			/* the event number 43992 is 0xABD8 in the header */
-			if (ev == 0xABD8) {
-				if (memmem(r, len, want, strlen(want)) != NULL)
-					found = true;
-				else
-					fail_found = true;
-			}
-			off += len;
-		}
+	need_mutate();
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	d = mkdom(rfd, "x17r");
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate",
+	    RDOM_MMUT_JOIN_NO_AUDIT_ARGS));
+	x17_collect(&d, r, &nr, &direct, &tracee);
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate", 0));
+	found = 0;
+	for (i = 0; i < nr; i++) {
+		if (r[i].pid != direct && r[i].pid != tracee)
+			continue;
+		found++;
+		ATF_CHECK_MSG(!r[i].has_fd && !r[i].has_text, "pid %d errno "
+		    "%d: the record still carries its arguments", r[i].pid,
+		    r[i].err);
 	}
-	ATF_CHECK_MSG(found, "no record of the successful join with text %s",
-	    want);
-	ATF_CHECK_MSG(fail_found, "no record of the failed join");
-	{
-		int cond = AUC_NOAUDIT;
-
-		(void)auditon(A_SETCOND, &cond, sizeof(cond));
-	}
+	ATF_CHECK_EQ_MSG(4, found, "%d records of the four joins", found);
 }
 
 /* ----------------------------------------------------------------- list --- */
@@ -3494,6 +3665,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x16_remote_join_siblings_boundary);
 	ATF_TP_ADD_TC(tp, x16_remote_join_siblings_asleep);
 	ATF_TP_ADD_TC(tp, x17_audit_record);
+	ATF_TP_ADD_TC(tp, x17r_join_records_lack_arguments);
 	ATF_TP_ADD_TC(tp, x18_rdomexec);
 	ATF_TP_ADD_TC(tp, x18_rdomexec_jailed);
 	ATF_TP_ADD_TC(tp, x19_mac_hook);

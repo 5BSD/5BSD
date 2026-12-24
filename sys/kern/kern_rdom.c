@@ -2126,7 +2126,9 @@ sys_rdom_join(struct thread *td, struct rdom_join_args *uap)
 	int error;
 
 	p = td->td_proc;
-	AUDIT_ARG_FD(uap->fd);
+	if (!RDOM_MUT_MEMBER(RDOM_MMUT_JOIN_NO_AUDIT_ARGS)) {	/* X17 twin */
+		AUDIT_ARG_FD(uap->fd);
+	}
 	error = rdom_fget(td, uap->fd, &cap_rdom_attach_rights, &fp);
 	if (error != 0)
 		return (error);
@@ -2193,7 +2195,9 @@ sys_rdom_join(struct thread *td, struct rdom_join_args *uap)
 	    refcount_load(&tgt->members));
 	rdom_move_done(old);
 	snprintf(text, sizeof(text), "rdom=%ju", (uintmax_t)rdom_id_of(tgt));
-	AUDIT_ARG_TEXT(text);
+	if (!RDOM_MUT_MEMBER(RDOM_MMUT_JOIN_NO_AUDIT_ARGS)) {
+		AUDIT_ARG_TEXT(text);
+	}
 out:
 	/* The X6 red twin: the siblings stay suspended after the join. */
 	if (error == 0 && RDOM_MUT_MEMBER(RDOM_MMUT_JOIN_NO_SINGLE_END))

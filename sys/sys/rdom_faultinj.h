@@ -41,7 +41,10 @@
 #define	RDOM_MMUT_JOIN_NO_SINGLE_END	0x40	/* a successful join leaves the
 						   process single-threaded
 						   (X6/X16) */
-#define	RDOM_MMUT_ANY			0x7f
+#define	RDOM_MMUT_JOIN_NO_AUDIT_ARGS	0x80	/* a join records neither its
+						   descriptor nor its text
+						   (X17) */
+#define	RDOM_MMUT_ANY			0xff
 
 /*
  * Mutation switches (debug.rdom.mem_mutate): each turns off one check of the
