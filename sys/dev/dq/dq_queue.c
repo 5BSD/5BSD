@@ -1918,6 +1918,52 @@ dq_wait_delivered(struct dq_queue *q, struct dq_event_k *ev,
 }
 
 /*
+ * A wake of a wait for room or for the answer by stop_all_proc() (reboot
+ * -r, suspend; R2-3, owner Q9 (a)).  Its supervisor is stopped too, so the
+ * answer cannot come while the system is stopped: the thread is stopped
+ * where it waits (thread_suspend_allproc_inplace) and, when resumed,
+ * waits again for the same answer, so a delivered mutation is neither
+ * given up nor restarted (D404, D405) and the stop does not wait for it.
+ * - Only a wait that holds no lock (ev_inplace, D-R1): a fault (busy
+ *   pages, the map) or a lookup made under a vnode lock keeps today's
+ *   bounded wait (the page deadline, kern.dq.kernel_deadline_ms), which
+ *   the stop then waits out.
+ * - The time stopped does not count against the deadline (D-R2): the
+ *   deadline moves by it (ev_deadline, which the caller reads again).
+ * - Any wake counts (D-R4): weed_inhib()'s abort (ERESTART, with
+ *   TDF_ALLPROCSUSP), and the EINTR a catching sleep entered while the
+ *   stop was already pending gets from thread_suspend_check(1); the
+ *   helper decides by the process's own state, so a signal is not taken
+ *   for a stop, and a stop with a signal pending stops first and then
+ *   sees the signal on its next sleep.
+ * A stop requested between this look and the wait's next sleep finds the
+ * thread running; under SIGDEFERSTOP_SILENT (the waits that catch no
+ * signal) that sleep is not aborted at its start, and the stop waits for
+ * the next wake, as for any deferred-stop sleep.  q_mtx is held and kept
+ * (dropped across).  Returns true when the thread was stopped.
+ */
+static bool
+dq_wait_allproc(struct dq_queue *q, struct dq_event_k *ev, struct thread *td)
+{
+	sbintime_t t0;
+	bool stopped;
+
+	DQ_LOCK_ASSERT(q);
+	if (!ev->ev_inplace)
+		return (false);
+	DQ_UNLOCK(q);
+	t0 = sbinuptime();
+	stopped = thread_suspend_allproc_inplace(td);
+	DQ_LOCK(q);
+	if (stopped) {
+		if (ev->ev_deadline != 0)
+			ev->ev_deadline += sbinuptime() - t0;
+		SDT_PROBE2(dq, , , wait__allproc, q, ev);
+	}
+	return (stopped);
+}
+
+/*
  * After a wake of a wait that catches no signal: EINTR (dq:::wait-abandon)
  * when the process is being taken down, ERESTART when it is single-
  * threaded to the user boundary, else 0.  q_mtx is held and kept.
@@ -1977,6 +2023,12 @@ dq_wait_room(struct dq_queue *q, struct dq_event_k *ev, void *chan,
 	error = dq_room_sleep(q, ev, chan, wmesg, PCATCH, deadline);
 	if (error == EWOULDBLOCK)
 		return (EIO);
+	/*
+	 * R2-3: stopped where it waits by stop_all_proc(); the caller
+	 * looks again, with the deadline moved (ev_deadline).
+	 */
+	if (error != 0 && dq_wait_allproc(q, ev, td))
+		return (0);
 	if (mode == DQ_WAIT_CATCH)
 		return (error);
 	error = dq_wait_woken(q, ev, td);
@@ -2159,6 +2211,12 @@ dq_wait_event(struct dq_queue *q, struct dq_event_k *ev, struct thread *td,
 		}
 		if (error == EWOULDBLOCK)
 			break;
+		/* R2-3: stopped where it waits by stop_all_proc(), then again. */
+		if (error != 0 && dq_wait_allproc(q, ev, td)) {
+			deadline = ev->ev_deadline;
+			error = 0;
+			continue;
+		}
 		if (mode == DQ_WAIT_CATCH) {
 			if (error == 0)
 				continue;
@@ -2176,9 +2234,10 @@ dq_wait_event(struct dq_queue *q, struct dq_event_k *ev, struct thread *td,
 			 * the other modes do; a signal pending as well is
 			 * delivered when the call returns with its answer.
 			 * Otherwise the signal ends the wait with EINTR.
-			 * The stop_all_proc() arm (TDF_ALLPROCSUSP) is from
-			 * source reading and has no test: only a reroot
-			 * reaches it.
+			 * The stop_all_proc() arm (TDF_ALLPROCSUSP) reaches
+			 * this point only for a wait that holds a lock (a
+			 * lookup under a vnode lock: not ev_inplace, R2-3
+			 * D-R1), which waits for its bounded answer.
 			 */
 			if (dq_wait_woken(q, ev, td) == ERESTART ||
 			    (td->td_flags & TDF_ALLPROCSUSP) != 0)
@@ -2272,7 +2331,9 @@ dq_event_withdraw_locked(struct dq_queue *q, struct dq_event_k *ev, int error,
  * fails it).  ev is the caller's: allocated, filled, and its reference
  * kept.  The wait for room before the post (the quotas, a full queue) and
  * the wait for the answer after it are both in mode and bounded by the
- * one deadline (0: none).  Returns 0 with the answer in *pa; otherwise ev
+ * one deadline (0: none), ev_deadline, which a stop_all_proc() that stops
+ * the wait moves by the time stopped (R2-3).  Returns 0 with the answer
+ * in *pa; otherwise ev
  * was never posted, failed, or was withdrawn, and *pa is empty but for
  * pa_deadline.
  */
@@ -2343,7 +2404,7 @@ dq_event_post_wait_ev(struct dq_queue *q, struct dq_object *o,
 		if (o != NULL && !lock &&
 		    o->o_inflight >= dq_max_inflight_per_object) {
 			error = dq_post_quota_sleep(q, ev, &o->o_inflight,
-			    "dqinfl", td, mode, deadline, &pw);
+			    "dqinfl", td, mode, ev->ev_deadline, &pw);
 			if (error != 0)
 				goto out_locked;
 			continue;
@@ -2351,14 +2412,14 @@ dq_event_post_wait_ev(struct dq_queue *q, struct dq_object *o,
 		rq = lock ? NULL : dq_requester_find_locked(q, ev->ev_requester);
 		if (rq != NULL && rq->rq_inflight >= dq_max_inflight_per_requester) {
 			error = dq_post_quota_sleep(q, ev, &q->q_requesters,
-			    "dqreq", td, mode, deadline, &pw);
+			    "dqreq", td, mode, ev->ev_deadline, &pw);
 			if (error != 0)
 				goto out_locked;
 			continue;
 		}
 		if (q->q_count >= q->q_depth) {
-			error = dq_post_space_sleep(q, ev, td, mode, deadline,
-			    &pw);
+			error = dq_post_space_sleep(q, ev, td, mode,
+			    ev->ev_deadline, &pw);
 			if (error != 0)
 				goto out_locked;
 			continue;
@@ -2389,7 +2450,7 @@ dq_event_post_wait_ev(struct dq_queue *q, struct dq_object *o,
 	if (o == NULL)
 		SDT_PROBE2(dq, , , resolve__post, q, ev);
 
-	error = dq_wait_event(q, ev, td, mode, deadline);
+	error = dq_wait_event(q, ev, td, mode, ev->ev_deadline);
 
 	/*
 	 * The state decides first: a reply or a failure that landed just
@@ -2502,6 +2563,12 @@ dq_event_post_wait_agen(struct dq_object *o, uint32_t op, const void *body,
 	ev->ev_agenrec = ar;
 	ev->ev_pagein = fault && op == DQ_OP_READ;
 	ev->ev_mutates = dq_op_mutates(op, body, bodylen);
+	/*
+	 * The data, attribute and lock waits of a served descriptor hold no
+	 * lock (its fileops take none for the wait); a fault holds busy pages
+	 * and the map, and keeps its bounded page deadline (R2-3, D-R1).
+	 */
+	ev->ev_inplace = !fault;
 
 	/*
 	 * The wait's mode (D192): a fault never catches a signal; a lock
@@ -2638,8 +2705,8 @@ dq_event_post_record(struct dq_queue *q, uint32_t op, const void *body,
 int
 dq_event_post_wait_q(struct dq_queue *q, uint32_t op, const void *body,
     size_t bodylen, struct thread *td, sbintime_t deadline, bool catching,
-    struct dq_data **replyp, int *errnop, struct dq_object **robjp,
-    struct fdswap *rswapp)
+    bool inplace, struct dq_data **replyp, int *errnop,
+    struct dq_object **robjp, struct fdswap *rswapp)
 {
 	struct dq_event_k *ev;
 	struct dq_post_answer pa;
@@ -2653,6 +2720,7 @@ dq_event_post_wait_q(struct dq_queue *q, uint32_t op, const void *body,
 		return (EDEADLK);
 	ev = dq_event_alloc(NULL, op, body, bodylen, td);
 	ev->ev_mutates = dq_op_mutates(op, body, bodylen);
+	ev->ev_inplace = inplace;
 	ev->ev_hdr.de_caller.dc_flags |= DQ_CALLER_F_ATTACHED;
 	error = dq_event_post_wait_ev(q, NULL, ev, td,
 	    catching ? DQ_WAIT_CATCH : DQ_WAIT_UNINTR, deadline, &pa);

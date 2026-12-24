@@ -1531,6 +1531,68 @@ thread_suspend_check(int return_instead)
 }
 
 /*
+ * Stop the calling thread where it is for a stop_all_proc() (SINGLE_ALLPROC,
+ * P_TOTAL_STOP), and return when resume_all_proc() ends it.  For a kernel
+ * wait whose state must survive the stop and that the stop must not wait
+ * for: dq(4)'s wait for a supervisor's answer (dq-transparency round 2
+ * R2-3, owner Q9 (a)), whose supervisor is stopped too.  weed_inhib()
+ * aborted the wait's interruptible sleep with ERESTART and set
+ * TDF_ALLPROCSUSP; a thread returning to the user boundary would be
+ * suspended there by thread_suspend_check(0), which this caller cannot
+ * reach without giving its wait up.  Instead the thread is suspended here,
+ * counted as weed_inhib() and thread_suspend_check() count it (p_suspcount,
+ * the stopper woken when it was the last), but not at the boundary
+ * (TDF_BOUNDARY stays clear: an ALLPROC stop counts suspended threads, not
+ * boundary ones).  TDF_ALLPROCSUSP is set so that another pass of the
+ * stopper does not resume it; thread_single_end() clears it.
+ *
+ * Any other stop or single-threading is not this function's: a
+ * SINGLE_EXIT, SINGLE_BOUNDARY or SINGLE_NO_EXIT stopper is a thread of
+ * this process that waits for this thread's exit or boundary, and a
+ * signal or debugger stop (P_STOPPED_SIG, P_STOPPED_TRACE) is taken at the
+ * boundary as before.  Then, and when no stop is pending, it returns false
+ * at once.  The caller holds no lock (under WITNESS a held one is reported
+ * and the thread is not stopped) and nothing a stopped system needs.
+ * Returns true after the thread was suspended and resumed.
+ */
+bool
+thread_suspend_allproc_inplace(struct thread *td)
+{
+	struct proc *p;
+
+	KASSERT(td == curthread, ("%s: not curthread", __func__));
+	/* A held lock is a caller's bug: not stopped, reported (WITNESS). */
+	if (WITNESS_WARN(0, NULL, "%s", __func__) != 0)
+		return (false);
+	mtx_assert(&Giant, MA_NOTOWNED);
+	p = td->td_proc;
+	PROC_LOCK(p);
+	if ((p->p_flag & (P_TOTAL_STOP | P_STOPPED_SINGLE)) !=
+	    (P_TOTAL_STOP | P_STOPPED_SINGLE) ||
+	    P_SHOULDSTOP(p) != P_STOPPED_SINGLE ||
+	    (p->p_flag & (P_SINGLE_EXIT | P_SINGLE_BOUNDARY)) != 0 ||
+	    (p->p_flag2 & P2_WEXIT) != 0) {
+		PROC_UNLOCK(p);
+		return (false);
+	}
+	KASSERT(p->p_singlethread != NULL && p->p_singlethread->td_proc != p,
+	    ("%s: ALLPROC stop of %p by its own thread", __func__, p));
+	PROC_SLOCK(p);
+	/* As thread_suspend_check(): the last one to stop wakes the stopper. */
+	if (p->p_numthreads == p->p_suspcount + 1) {
+		thread_lock(p->p_singlethread);
+		thread_unsuspend_one(p->p_singlethread, p, false);
+	}
+	PROC_UNLOCK(p);
+	thread_lock(td);
+	thread_suspend_one(td);
+	td->td_flags |= TDF_ALLPROCSUSP;
+	PROC_SUNLOCK(p);
+	mi_switch(SW_INVOL | SWT_SUSPEND);
+	return (true);
+}
+
+/*
  * Check for possible stops and suspensions while executing a
  * casueword or similar transiently failing operation.
  *

@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 23, 2026
+.Dd December 24, 2026
 .Dt DQ 4
 .Os
 .Sh NAME
@@ -1203,9 +1203,9 @@ without catching signals, for the answer, the deadline or the process
 starting to die.
 A signal that arrives during that wait is delivered when the call
 returns with its answer.
-The kernel's stop of every process for a reroot
-.Pq Xr reboot 8 Fl r
-is treated as such a single-threading.
+The kernel's stop of every process
+.Pq Fn stop_all_proc
+is described after this list.
 A lock wait
 .Pq Dv DQ_OP_LOCK
 is always interruptible, as
@@ -1218,6 +1218,32 @@ deadline; it ends as an uninterruptible wait does, and with
 at the deadline
 .Pq see Sx Pages .
 .El
+.Pp
+The kernel's stop of every process,
+.Fn stop_all_proc
+(ACPI suspend, Xen migration;
+.Xr reboot 8
+.Fl r
+does not stop processes, its sweep kills them), stops the controller
+too, so no answer can come while it lasts.
+A wait for room or for an answer whose thread holds no lock (a served
+descriptor's data, attribute and lock waits, and a lookup that expects
+no kernel lock) is stopped where it waits, in every mode, and the stop
+does not wait for it; when resumed it waits again for the same answer,
+so an operation the controller read is neither given up nor restarted,
+and the deadline is moved by the time stopped.
+A page fault's wait, a lookup made under a kernel lock and the kernel's
+own lookups keep their
+bounded wait (the page deadline,
+.Va kern.dq.kernel_deadline_ms ) ,
+which the stop waits out.
+A stop requested while an uninterruptible wait is on its way into its
+sleep is taken at that sleep's next wake, as for any wait that defers
+stops.
+.Xr dtrace 1
+probe
+.Li dq:::wait-allproc
+fires after each such stop.
 .Pp
 However it ends, an unanswered event is abandoned (design 8.2): one the
 controller has not yet read is withdrawn silently; one already delivered
@@ -8423,6 +8449,13 @@ the overhead of enabled tracing.
 .Va errno
 as for
 .Li quota-wait )
+.It dq:::wait-allproc
+.Fa "struct dq_queue *" ,
+.Fa "struct dq_event_k *"
+(a wait for room or for an answer that holds no lock was stopped where it
+waits by
+.Fn stop_all_proc
+and resumed; it fires after the resume)
 .It dq:::wait-abandon
 .Fa "struct dq_queue *" ,
 .Fa "struct dq_event_k *"
