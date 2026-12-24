@@ -38,9 +38,12 @@
 #include <sys/rdom.h>
 #include <sys/rdom_faultinj.h>
 #include <sys/shm.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
+#include <sys/umtx.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
@@ -59,6 +62,19 @@
 #include <unistd.h>
 
 #define	UNLIM	RDOM_MEM_UNLIMITED
+
+/* The ATF timeout of every case (VM_TC). */
+#define	VM_TC_TIMEOUT_S		300
+/*
+ * The bound on a call that a regression would make spin in the kernel (a
+ * refused page retried without end): a quarter of the case timeout, so the
+ * case can lift the cause, let the call finish and fail before ATF kills it.
+ * A working kernel answers at once; the answer, or the child's exit, ends the
+ * wait, not this bound.
+ */
+#define	SPIN_BOUND_MS		(VM_TC_TIMEOUT_S * 1000 / 4)
+/* The tmpfs mount of the 1b cases, at a fixed name the cleanup unmounts. */
+#define	TMPFS_MNT		"/tmp/rdom-mem-vm-tmpfs"
 
 /* Mutation switches (rdom_faultinj.h), local names. */
 #define	M_NO_LIMIT_CHECK	RDOM_MUT_VM_NO_LIMIT_CHECK
@@ -338,6 +354,9 @@ cleanup_common(bool twin)
 	(void)set_uint("debug.rdom.vm_mutate", 0);
 	(void)set_uint("debug.rdom.vm_alloc_fail_hits", 0);
 	(void)set_uint("debug.rdom.vm_defer_fail_hits", 0);
+	(void)set_uint("debug.rdom.vm_contig_fail_hits", 0);
+	(void)unmount(TMPFS_MNT, MNT_FORCE);
+	(void)rmdir(TMPFS_MNT);
 	(void)set_uint("vm.pfault_oom_wait", 10);
 	/* A failed swap case leaves its md swap device on: take it off. */
 	(void)system("swapoff -a >/dev/null 2>&1; "
@@ -383,7 +402,8 @@ cleanup_common(bool twin)
 	ATF_TC_HEAD(n, tc)						\
 	{								\
 		atf_tc_set_md_var(tc, "require.user", "root");		\
-		atf_tc_set_md_var(tc, "timeout", "300");		\
+		atf_tc_set_md_var(tc, "timeout",			\
+		    __XSTRING(VM_TC_TIMEOUT_S));			\
 	}								\
 	ATF_TC_CLEANUP(n, tc)						\
 	{								\
@@ -2878,172 +2898,300 @@ ATF_TC_BODY(p22_madv_free_keeps_the_charge, tc)
 	child_wait(&c, 0);
 }
 
-/* V3 (1b): a tmpfs object's creator owns pages faulted into that object. */
+/* ------------------------------------------------- slice E4a-1b cases --- */
+
+static bool md_swap_up(char *dev, size_t len);
+static void md_swap_down(const char *dev);
+static int swap_on(const char *dev);
+static int swap_off(const char *dev);
+
+/* Mount the tmpfs of the 1b cases at TMPFS_MNT; size NULL: no size limit. */
+static void
+tmpfs_mount(const char *size)
+{
+	struct iovec iov[6];
+	u_int n;
+
+	(void)unmount(TMPFS_MNT, MNT_FORCE);
+	ATF_REQUIRE_MSG(mkdir(TMPFS_MNT, 0755) == 0 || errno == EEXIST,
+	    "mkdir %s: %s", TMPFS_MNT, strerror(errno));
+	ATF_REQUIRE_MSG(modfind("tmpfs") >= 0 || kldload("tmpfs") >= 0,
+	    "load tmpfs module: %s", strerror(errno));
+	n = 0;
+	iov[n++] = (struct iovec){ __DECONST(char *, "fstype"),
+	    sizeof("fstype") };
+	iov[n++] = (struct iovec){ __DECONST(char *, "tmpfs"),
+	    sizeof("tmpfs") };
+	iov[n++] = (struct iovec){ __DECONST(char *, "fspath"),
+	    sizeof("fspath") };
+	iov[n++] = (struct iovec){ __DECONST(char *, TMPFS_MNT),
+	    sizeof(TMPFS_MNT) };
+	if (size != NULL) {
+		iov[n++] = (struct iovec){ __DECONST(char *, "size"),
+		    sizeof("size") };
+		iov[n++] = (struct iovec){ __DECONST(char *, size),
+		    strlen(size) + 1 };
+	}
+	ATF_REQUIRE_MSG(nmount(iov, n, 0) == 0, "mount tmpfs: %s",
+	    strerror(errno));
+}
+
+static uint64_t
+failcnt(int fd)
+{
+
+	return (st_of(fd).mem_failcnt);
+}
+
+/*
+ * Wait for the child's next byte, for a call that a regression would make
+ * spin in the kernel.  The child's answer or its exit ends the wait;
+ * SPIN_BOUND_MS only bounds the regression.  False at the bound, after the
+ * child's kernel stack is printed.
+ */
+static bool
+child_answers(struct child *c)
+{
+	struct pollfd pfd;
+	char cmd[64];
+	int n;
+
+	pfd.fd = c->from;
+	pfd.events = POLLIN;
+	do
+		n = poll(&pfd, 1, SPIN_BOUND_MS);
+	while (n < 0 && errno == EINTR);
+	ATF_REQUIRE_MSG(n >= 0, "poll: %s", strerror(errno));
+	if (n == 0) {
+		snprintf(cmd, sizeof(cmd), "procstat -kk %d >&2", (int)c->pid);
+		(void)system(cmd);
+	}
+	return (n > 0);
+}
+
+/* A per-object result of a child: `why` is empty when the object passed. */
+struct objres {
+	char	what[24];
+	char	why[104];
+};
+
+static void
+objres_send(int wr, const char *what, const char *why)
+{
+	struct objres o;
+
+	memset(&o, 0, sizeof(o));
+	strlcpy(o.what, what, sizeof(o.what));
+	strlcpy(o.why, why, sizeof(o.why));
+	(void)write(wr, &o, sizeof(o));
+}
+
+static void
+objres_check(struct child *c)
+{
+	struct objres o;
+
+	ATF_REQUIRE_EQ_MSG((ssize_t)sizeof(o), read(c->from, &o, sizeof(o)),
+	    "child %d sent no per-object result", (int)c->pid);
+	o.what[sizeof(o.what) - 1] = '\0';
+	o.why[sizeof(o.why) - 1] = '\0';
+	ATF_CHECK_MSG(o.why[0] == '\0', "%s: %s", o.what, o.why);
+}
+
+/* Settle a child's stack charge before the parent reads the count. */
+static void
+warm_stack(void)
+{
+	volatile char warm[8192];
+	size_t i;
+
+	for (i = 0; i < sizeof(warm); i += pgsz)
+		warm[i] = 0;
+}
+
+/*
+ * A child that writes one byte of TMPFS_MNT/file at the offsets the parent
+ * sends ('w' and an off_t), and reports the result and, when it has the
+ * descriptor of its own domain, how many pages that domain was charged by
+ * the write.
+ */
+struct pw_arg {
+	int	create;
+	int	ctlfd;		/* the child's domain, -1: not measured */
+};
+
+static void
+child_pwriter(int rd, int wr, void *argv)
+{
+	struct pw_arg *a = argv;
+	struct result r;
+	uint64_t before;
+	off_t off;
+	int fd;
+
+	warm_stack();
+	fd = open(TMPFS_MNT "/file", a->create ? O_CREAT | O_EXCL | O_RDWR :
+	    O_RDWR, 0666);
+	if (fd < 0) {
+		say(wr, 'E');
+		return;
+	}
+	say(wr, 'R');
+	while (hear(rd) == 'w') {
+		if (read(rd, &off, sizeof(off)) != sizeof(off))
+			_exit(93);
+		memset(&r, 0, sizeof(r));
+		before = a->ctlfd >= 0 ? counted(a->ctlfd) : 0;
+		errno = 0;
+		r.ok = pwrite(fd, "x", 1, off) == 1;
+		r.err = r.ok ? 0 : errno;
+		if (a->ctlfd >= 0)
+			r.extra[0] = (int)((int64_t)(counted(a->ctlfd) - before) /
+			    pgsz);
+		send_result(wr, &r);
+	}
+	close(fd);
+}
+
+static struct result
+pw_write(struct child *c, off_t off)
+{
+
+	child_say(c, 'w');
+	ATF_REQUIRE_EQ((ssize_t)sizeof(off), write(c->to, &off, sizeof(off)));
+	return (child_result(c));
+}
+
+/*
+ * V3 (1b): a tmpfs file's creator owns its pages.  A write from another
+ * domain with room charges the creator and not the writer (review 1 L7); at
+ * the creator's limit that write is refused with ENOSPC; the creator's own
+ * write is refused there too; removing the file returns every page.
+ */
 VM_TC(p23_tmpfs_creator_owns_pages);
 ATF_TC_BODY(p23_tmpfs_creator_owns_pages, tc)
 {
-	struct iovec iov[6];
-	char mountpoint[] = "/tmp/rdom-tmpfs.XXXXXX";
-	char path[PATH_MAX];
-	int rfd, d, other, statusp[2], gate[2], limit_error, status, fd;
-	ssize_t n;
-	int write_error;
-	pid_t pid;
-	char ch;
+	struct pw_arg ca = { 1, -1 }, wa = { 0, -1 };
+	struct child c, w;
+	struct result r;
 	uint64_t base;
-	bool mounted;
+	int rfd, d, other;
 
 	need_driver();
-	base = 0;
-	limit_error = 0;
 	rfd = root_fd();
 	d = mkdom(rfd, "p23-tmpfs");
 	other = mkdom(rfd, "p23-other");
-	ATF_REQUIRE_MSG(mkdtemp(mountpoint) != NULL,
-	    "mkdtemp: %s", strerror(errno));
-	ATF_REQUIRE_MSG(modfind("tmpfs") >= 0 || kldload("tmpfs") >= 0,
-	    "load tmpfs module: %s", strerror(errno));
-	iov[0] = (struct iovec){ __DECONST(char *, "fstype"), sizeof("fstype") };
-	iov[1] = (struct iovec){ __DECONST(char *, "tmpfs"), sizeof("tmpfs") };
-	iov[2] = (struct iovec){ __DECONST(char *, "fspath"), sizeof("fspath") };
-	iov[3] = (struct iovec){ mountpoint, strlen(mountpoint) + 1 };
-	iov[4] = (struct iovec){ __DECONST(char *, "size"), sizeof("size") };
-	iov[5] = (struct iovec){ __DECONST(char *, "4m"), sizeof("4m") };
-	ATF_REQUIRE_MSG(nmount(iov, nitems(iov), 0) == 0,
-	    "mount tmpfs: %s", strerror(errno));
-	mounted = true;
-	ATF_REQUIRE_EQ(0, pipe2(statusp, O_CLOEXEC));
-	ATF_REQUIRE_EQ(0, pipe2(gate, O_CLOEXEC));
-	pid = fork();
-	ATF_REQUIRE(pid >= 0);
-	if (pid == 0) {
-		close(statusp[0]);
-		close(gate[1]);
-		if (rjoin(d) != 0)
-			_exit(91);
-		ch = 'M';
-		if (write(statusp[1], &ch, 1) != 1)
-			_exit(93);
-		(void)snprintf(path, sizeof(path), "%s/file", mountpoint);
-		fd = open(path, O_CREAT | O_RDWR, 0600);
-		if (fd < 0)
-			_exit(94);
-		ch = 'R';
-		if (write(statusp[1], &ch, 1) != 1 || read(gate[0], &ch, 1) != 1 ||
-		    ch != 'G')
-			_exit(95);
-		if (pwrite(fd, "a", 1, 0) != 1)
-			_exit(96);
-		errno = 0;
-		if (pwrite(fd, "b", 1, pgsz) != -1 || errno != ENOSPC)
-			_exit(97);
-		close(fd);
-		_exit(0);
-	}
-	close(statusp[1]);
-	close(gate[0]);
-	mounted = true;
-	if (read(statusp[0], &ch, 1) == 1 && ch == 'M' &&
-	    read(statusp[0], &ch, 1) == 1 && ch == 'R') {
-		(void)snprintf(path, sizeof(path), "%s/file", mountpoint);
-		base = counted(d);
-		limit_error = set_limit(d, base);
-		ATF_CHECK_MSG(limit_error == 0, "set tmpfs creator limit: %s",
-		    strerror(limit_error));
-		ATF_CHECK_MSG(rjoin(other) == 0, "join other domain: %s",
-		    strerror(errno));
-		fd = open(path, O_RDWR);
-		if (fd < 0) {
-			ATF_CHECK_MSG(false, "open tmpfs from other domain: %s",
-			    strerror(errno));
-			limit_error = errno;
-		} else {
-			errno = 0;
-			n = pwrite(fd, "x", 1, 0);
-			write_error = errno;
-			ATF_CHECK_MSG(n == -1 && write_error == ENOSPC,
-			    "other-domain write returned %jd, errno %d; owner count %ju, "
-			    "other count %ju, base %ju", (intmax_t)n, write_error,
-			    (uintmax_t)counted(d), (uintmax_t)counted(other),
-			    (uintmax_t)base);
-			close(fd);
-			limit_error = set_limit(d, base + pgsz);
-		}
-		ATF_CHECK_MSG(rjoin(rfd) == 0, "return to root domain: %s",
-		    strerror(errno));
-		ch = limit_error == 0 ? 'G' : 'X';
-		ATF_CHECK_EQ(1, write(gate[1], &ch, 1));
-	}
-	close(statusp[0]);
-	close(gate[1]);
-	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
-	ATF_CHECK_MSG(base + pgsz == counted(d),
-	    "owner count after child write %ju, expected %ju",
-	    (uintmax_t)counted(d), (uintmax_t)(base + pgsz));
-	if (mounted)
-		ATF_CHECK_MSG(unmount(mountpoint, 0) == 0,
-		    "unmount tmpfs: %s", strerror(errno));
-	ATF_CHECK_MSG(limit_error == 0, "set tmpfs owner limit: %s",
-	    strerror(limit_error));
-	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-	    "tmpfs child status %#x", status);
-	ATF_CHECK_EQ(0, rmdir(mountpoint));
-	ATF_CHECK_MSG(base == counted(d),
-	    "owner count after unmount cleanup %ju, expected %ju",
-	    (uintmax_t)counted(d), (uintmax_t)base);
+	tmpfs_mount(NULL);
+	c = spawn(d, child_pwriter, &ca);
+	ATF_REQUIRE_EQ('R', child_hear(&c));
+	wa.ctlfd = other;
+	w = spawn_with_ctl(other, child_pwriter, &wa);
+	ATF_REQUIRE_EQ('R', child_hear(&w));
+	base = counted(d);
+
+	r = pw_write(&w, 0);
+	ATF_CHECK_MSG(r.ok == 1, "other-domain write with room: %s",
+	    strerror(r.err));
+	ATF_CHECK_EQ_MSG(0, r.extra[0], "the writer's domain was charged %d "
+	    "page(s) for the creator's file", r.extra[0]);
+	ATF_CHECK_EQ_MSG(base + pgsz, counted(d), "creator count %ju, "
+	    "expected %ju", (uintmax_t)counted(d), (uintmax_t)(base + pgsz));
+
+	set_limit_ok(d, base + pgsz);
+	r = pw_write(&w, pgsz);
+	ATF_CHECK_MSG(r.ok == 0 && r.err == ENOSPC, "other-domain write at the "
+	    "creator's limit: ok %d, %s", r.ok, strerror(r.err));
+
+	set_limit_ok(d, base + 2 * pgsz);
+	r = pw_write(&c, pgsz);
+	ATF_CHECK_MSG(r.ok == 1, "creator write with room: %s",
+	    strerror(r.err));
+	r = pw_write(&c, 2 * pgsz);
+	ATF_CHECK_MSG(r.ok == 0 && r.err == ENOSPC, "creator write at its "
+	    "limit: ok %d, %s", r.ok, strerror(r.err));
+	ATF_CHECK_EQ_MSG(base + 2 * pgsz, counted(d), "creator count %ju, "
+	    "expected %ju", (uintmax_t)counted(d),
+	    (uintmax_t)(base + 2 * pgsz));
+	set_limit_ok(d, UNLIM);
+	child_say(&w, 'X');
+	child_wait(&w, 0);
+	child_say(&c, 'X');
+	child_wait(&c, 0);
+	ATF_CHECK_MSG(unlink(TMPFS_MNT "/file") == 0, "unlink: %s",
+	    strerror(errno));
+	ATF_CHECK_EQ_MSG(base, counted(d), "creator count after removal %ju, "
+	    "expected %ju", (uintmax_t)counted(d), (uintmax_t)base);
 	walk_clean();
 }
 
-/* V3 (1b): shared-memory objects keep their creator's domain owner. */
+/*
+ * One shared-memory object of the creator's (p24): a written page is charged
+ * to the creator; when `grow`, a page past the limit is refused with ENOSPC;
+ * the end of the object returns the charge.  `ukey`: an UMTX_SHM_CREAT key,
+ * whose registration is destroyed before the close.
+ */
+static void
+shmfd_owner_case(int d, int fd, uint64_t base, bool grow, void *ukey,
+    char *why, size_t len)
+{
+	ssize_t n;
+
+	why[0] = '\0';
+	if (grow && ftruncate(fd, 2 * pgsz) != 0) {
+		snprintf(why, len, "ftruncate: %s", strerror(errno));
+		goto out;
+	}
+	if (pwrite(fd, "a", 1, 0) != 1) {
+		snprintf(why, len, "write of the first page: %s",
+		    strerror(errno));
+		goto out;
+	}
+	if (counted(d) != base + pgsz) {
+		snprintf(why, len, "first page: count %ju, expected %ju",
+		    (uintmax_t)counted(d), (uintmax_t)(base + pgsz));
+		goto out;
+	}
+	if (grow) {
+		errno = 0;
+		n = pwrite(fd, "a", 1, pgsz);
+		if (n != -1 || errno != ENOSPC) {
+			snprintf(why, len, "page past the limit: returned %zd, "
+			    "%s", n, strerror(errno));
+			goto out;
+		}
+	}
+out:
+	if (ukey != NULL &&
+	    _umtx_op(NULL, UMTX_OP_SHM, UMTX_SHM_DESTROY, ukey, NULL) != 0 &&
+	    why[0] == '\0')
+		snprintf(why, len, "UMTX_SHM_DESTROY: %s", strerror(errno));
+	close(fd);
+	if (why[0] == '\0' && counted(d) != base)
+		snprintf(why, len, "after the end of the object: count %ju, "
+		    "expected %ju", (uintmax_t)counted(d), (uintmax_t)base);
+}
+
 struct shm_owner_arg {
 	int fd;
 };
-
-static int
-shmfd_owner_case(int d, int fd, uint64_t base)
-{
-	char byte;
-	ssize_t n;
-	int error, write_error;
-
-	error = 0;
-	if (ftruncate(fd, 2 * pgsz) != 0) {
-		error = errno;
-		goto out;
-	}
-	byte = 'a';
-	if (pwrite(fd, &byte, 1, 0) != 1 || counted(d) != base + pgsz) {
-		error = EIO;
-		goto out;
-	}
-	errno = 0;
-	n = pwrite(fd, &byte, 1, pgsz);
-	write_error = errno;
-	if (n != -1 || write_error != ENOSPC) {
-		error = EFAULT;
-		goto out;
-	}
-	error = 0;
-out:
-	close(fd);
-	return (error != 0 ? error : counted(d) == base ? 0 : EBUSY);
-}
 
 static void
 child_shared_memory_owners(int rd, int wr, void *v)
 {
 	struct shm_owner_arg *a;
-	struct result r;
-	volatile char warm[8192];
+	char why[104];
 	void *addr;
 	uint64_t base;
-	int fd, i, shmid;
+	size_t len;
+	int fd, phys, shmid;
+	u_long ukey;
 
 	a = v;
-	memset(&r, 0, sizeof(r));
-	/* Settle the child's stack charge before the parent chooses the limit. */
-	for (i = 0; i < (int)sizeof(warm); i += pgsz)
-		warm[i] = 0;
+	ukey = 0;
+	warm_stack();
+	len = sizeof(phys);
+	if (sysctlbyname("kern.ipc.shm_use_phys", &phys, &len, NULL, 0) != 0)
+		phys = -1;
 	base = counted(a->fd);
 	say(wr, 'R');
 	if (write(wr, &base, sizeof(base)) != sizeof(base))
@@ -3052,55 +3200,78 @@ child_shared_memory_owners(int rd, int wr, void *v)
 		_exit(92);
 
 	fd = shm_open(SHM_ANON, O_CREAT | O_EXCL | O_RDWR, 0600);
-	if (fd < 0) {
-		r.err = errno;
-	} else if ((i = shmfd_owner_case(a->fd, fd, base)) != 0) {
-		r.err = i;
-	} else {
-		r.ok++;
-	}
-	fd = memfd_create("rdom-owner", 0);
-	if (fd < 0) {
-		r.err = r.err == 0 ? errno : r.err;
-	} else if ((i = shmfd_owner_case(a->fd, fd, base)) != 0) {
-		r.err = r.err == 0 ? i : r.err;
-	} else {
-		r.ok++;
-	}
+	if (fd < 0)
+		snprintf(why, sizeof(why), "shm_open: %s", strerror(errno));
+	else
+		shmfd_owner_case(a->fd, fd, base, true, NULL, why, sizeof(why));
+	objres_send(wr, "shm_open(SHM_ANON)", why);
 
+	fd = memfd_create("rdom-owner", 0);
+	if (fd < 0)
+		snprintf(why, sizeof(why), "memfd_create: %s", strerror(errno));
+	else
+		shmfd_owner_case(a->fd, fd, base, true, NULL, why, sizeof(why));
+	objres_send(wr, "memfd_create", why);
+
+	/* An UMTX_SHM_CREAT object is one page; it does not grow here. */
+	fd = _umtx_op(NULL, UMTX_OP_SHM, UMTX_SHM_CREAT,
+	    &ukey, NULL);
+	if (fd < 0)
+		snprintf(why, sizeof(why), "UMTX_SHM_CREAT: %s",
+		    strerror(errno));
+	else
+		shmfd_owner_case(a->fd, fd, base, false,
+		    &ukey, why, sizeof(why));
+	objres_send(wr, "UMTX_SHM_CREAT", why);
+
+	/*
+	 * A System V segment: owned, unless it is created while
+	 * kern.ipc.shm_use_phys is set, which makes it physical and uncharged
+	 * (rdom(4)).
+	 */
+	why[0] = '\0';
 	shmid = shmget(IPC_PRIVATE, 2 * pgsz, IPC_CREAT | 0600);
 	if (shmid < 0) {
-		r.err = r.err == 0 ? errno : r.err;
+		snprintf(why, sizeof(why), "shmget: %s", strerror(errno));
+	} else if ((addr = shmat(shmid, NULL, 0)) == (void *)-1) {
+		snprintf(why, sizeof(why), "shmat: %s", strerror(errno));
+		(void)shmctl(shmid, IPC_RMID, NULL);
 	} else {
-		addr = shmat(shmid, NULL, 0);
-		if (addr == (void *)-1) {
-			r.err = r.err == 0 ? errno : r.err;
-			(void)shmctl(shmid, IPC_RMID, NULL);
-		} else {
-			((volatile char *)addr)[0] = 'a';
-			if (counted(a->fd) != base + pgsz)
-				r.err = r.err == 0 ? EIO : r.err;
-			if (shmdt(addr) != 0 ||
-			    shmctl(shmid, IPC_RMID, NULL) != 0 ||
-			    counted(a->fd) != base)
-				r.err = r.err == 0 ? EBUSY : r.err;
-			else
-				r.ok++;
-		}
+		((volatile char *)addr)[0] = 'a';
+		if (phys < 0)
+			snprintf(why, sizeof(why), "kern.ipc.shm_use_phys "
+			    "unreadable");
+		else if (counted(a->fd) != base + (phys ? 0 : pgsz))
+			snprintf(why, sizeof(why), "touched page (shm_use_phys "
+			    "%d): count %ju, expected %ju", phys,
+			    (uintmax_t)counted(a->fd),
+			    (uintmax_t)(base + (phys ? 0 : pgsz)));
+		if (shmdt(addr) != 0 || shmctl(shmid, IPC_RMID, NULL) != 0) {
+			if (why[0] == '\0')
+				snprintf(why, sizeof(why), "shmdt/IPC_RMID: %s",
+				    strerror(errno));
+		} else if (why[0] == '\0' && counted(a->fd) != base)
+			snprintf(why, sizeof(why), "after IPC_RMID: count %ju, "
+			    "expected %ju", (uintmax_t)counted(a->fd),
+			    (uintmax_t)base);
 	}
+	objres_send(wr, "shmget", why);
 	(void)set_limit(a->fd, UNLIM);
-	send_result(wr, &r);
 	(void)hear(rd);
 }
 
+/*
+ * V3 (1b): every shared-memory object kind is owned by its creator's domain:
+ * POSIX anonymous, memfd, UMTX_SHM_CREAT and System V.  One result per
+ * object (review 1 L5).
+ */
 VM_TC(p24_shared_memory_object_owners);
 ATF_TC_BODY(p24_shared_memory_object_owners, tc)
 {
 	struct shm_owner_arg a;
 	struct child c;
-	struct result r;
 	uint64_t base;
-	int rfd, d;
+	int rfd, d, i;
 
 	need_driver();
 	rfd = root_fd();
@@ -3108,14 +3279,13 @@ ATF_TC_BODY(p24_shared_memory_object_owners, tc)
 	a.fd = d;
 	c = spawn_with_ctl(d, child_shared_memory_owners, &a);
 	ATF_REQUIRE_EQ('R', child_hear(&c));
-	ATF_REQUIRE_EQ(sizeof(base), read(c.from, &base, sizeof(base)));
+	ATF_REQUIRE_EQ((ssize_t)sizeof(base), read(c.from, &base,
+	    sizeof(base)));
 	ATF_CHECK_EQ(base, counted(d));
 	set_limit_ok(d, base + pgsz);
 	child_say(&c, 'G');
-	r = child_result(&c);
-	ATF_CHECK_EQ_MSG(3, r.ok, "shared memory cases completed, error %d",
-	    r.err);
-	ATF_CHECK_EQ_MSG(0, r.err, "shared memory case error %d", r.err);
+	for (i = 0; i < 4; i++)
+		objres_check(&c);
 	ATF_CHECK_EQ(base, counted(d));
 	child_say(&c, 'X');
 	child_wait(&c, 0);
@@ -3128,17 +3298,16 @@ child_largepage_lifetime(int rd, int wr, void *arg __unused)
 {
 	size_t sizes[MAXPAGESIZES];
 	void *map;
-	int n, fd;
+	int fd;
 
-	n = getpagesizes(sizes, MAXPAGESIZES);
-	if (n < 2) {
+	if (getpagesizes(sizes, MAXPAGESIZES) < 2) {
 		say(wr, 'S');
 		return;
 	}
 	fd = shm_create_largepage(SHM_ANON, O_CREAT | O_RDWR, 1,
 	    SHM_LARGEPAGE_ALLOC_NOWAIT, 0);
 	if (fd < 0) {
-		say(wr, errno == ENOTTY ? 'S' : 'E');
+		say(wr, 'E');
 		return;
 	}
 	say(wr, 'R');
@@ -3172,47 +3341,71 @@ child_largepage_lifetime(int rd, int wr, void *arg __unused)
 	(void)hear(rd);
 }
 
+/*
+ * The second page size, which amd64, arm64 and riscv64 always have: a
+ * missing one is a failure, not a tier (review 1 M3).
+ */
+static size_t
+large_page_size(void)
+{
+	size_t sizes[MAXPAGESIZES];
+	int n;
+
+	n = getpagesizes(sizes, MAXPAGESIZES);
+	if (n < 2)
+		atf_tc_fail("getpagesizes reports %d size(s); amd64, arm64 and "
+		    "riscv64 have large pages", n);
+	return (sizes[1]);
+}
+
+/*
+ * An ENOMEM from a largepage growth at a limit with room for it: a refusal
+ * (the domain's mem_failcnt moved) is an over-charge and fails the case;
+ * otherwise the guest had no free contiguous run, a setup gap
+ * (DEFERRED_GUEST_SETUP), never a pass.
+ */
+static void
+largepage_enomem(int d, uint64_t fc0)
+{
+
+	if (failcnt(d) != fc0)
+		atf_tc_fail("largepage growth refused at a limit with room for "
+		    "it: mem_failcnt %ju, was %ju", (uintmax_t)failcnt(d),
+		    (uintmax_t)fc0);
+	atf_tc_skip("DEFERRED_GUEST_SETUP: the guest has no free contiguous "
+	    "run of one large page (SHM_LARGEPAGE_ALLOC_NOWAIT)");
+}
+
 VM_TC(p25_largepage_charge_follows_mapping);
 ATF_TC_BODY(p25_largepage_charge_follows_mapping, tc)
 {
 	struct child c;
-	uint64_t base;
-	size_t sizes[MAXPAGESIZES];
-	int rfd, d, n;
+	uint64_t base, fc0;
+	size_t lp;
+	char status;
+	int rfd, d;
 
 	need_driver();
-	n = getpagesizes(sizes, MAXPAGESIZES);
-	if (n < 2)
-		atf_tc_skip("largepage object unsupported");
+	lp = large_page_size();
 	rfd = root_fd();
 	d = mkdom(rfd, "p25-largepage");
 	c = spawn(d, child_largepage_lifetime, NULL);
-	switch (child_hear(&c)) {
-	case 'S':
-		atf_tc_skip("largepage object unsupported");
-	case 'E':
-		ATF_REQUIRE_MSG(false, "largepage setup failed before allocation");
-	case 'R':
-		break;
-	default:
-		ATF_REQUIRE_MSG(false, "largepage child did not become ready");
-	}
+	status = child_hear(&c);
+	ATF_REQUIRE_MSG(status == 'R', "largepage child setup: '%c' (S: no "
+	    "large page size, E: shm_create_largepage failed)", status);
 	base = counted(d);
-	set_limit_ok(d, base + sizes[1]);
+	fc0 = failcnt(d);
+	set_limit_ok(d, base + lp);
 	child_say(&c, 'G');
-	{
-		char status;
-
-		status = child_hear(&c);
-		if (status == 'N') {
-			(void)set_limit(d, UNLIM);
-			child_say(&c, 'X');
-			child_wait(&c, 0);
-			atf_tc_skip("largepage allocation unavailable");
-		}
-		ATF_REQUIRE_EQ('M', status);
+	status = child_hear(&c);
+	if (status == 'N') {
+		(void)set_limit(d, UNLIM);
+		child_say(&c, 'X');
+		child_wait(&c, 0);
+		largepage_enomem(d, fc0);
 	}
-	ATF_CHECK_EQ(base + sizes[1], counted(d));
+	ATF_REQUIRE_EQ_MSG('M', status, "largepage child: '%c'", status);
+	ATF_CHECK_EQ(base + lp, counted(d));
 	child_say(&c, 'U');
 	ATF_REQUIRE_EQ('D', child_hear(&c));
 	ATF_CHECK_EQ(base, counted(d));
@@ -3220,6 +3413,594 @@ ATF_TC_BODY(p25_largepage_charge_follows_mapping, tc)
 	child_say(&c, 'X');
 	child_wait(&c, 0);
 	walk_clean();
+}
+
+/* Grow a largepage object by one large page on 'G'; report the errno. */
+static void
+child_largepage_grow(int rd, int wr, void *arg __unused)
+{
+	struct result r;
+	size_t sizes[MAXPAGESIZES];
+	int fd;
+
+	memset(&r, 0, sizeof(r));
+	warm_stack();
+	if (getpagesizes(sizes, MAXPAGESIZES) < 2) {
+		say(wr, 'S');
+		return;
+	}
+	fd = shm_create_largepage(SHM_ANON, O_CREAT | O_RDWR, 1,
+	    SHM_LARGEPAGE_ALLOC_NOWAIT, 0);
+	if (fd < 0) {
+		say(wr, 'E');
+		return;
+	}
+	say(wr, 'R');
+	if (hear(rd) != 'G')
+		_exit(92);
+	r.err = ftruncate(fd, sizes[1]) == 0 ? 0 : errno;
+	send_result(wr, &r);
+	(void)hear(rd);
+	close(fd);
+}
+
+static struct child
+largepage_grow_child(int d)
+{
+	struct child c;
+	char status;
+
+	c = spawn(d, child_largepage_grow, NULL);
+	status = child_hear(&c);
+	ATF_REQUIRE_MSG(status == 'R', "largepage child setup: '%c'", status);
+	return (c);
+}
+
+/*
+ * The largepage refusal (C7, review 1 M2): a growth at a limit below one
+ * large page fails with ENOMEM, charges nothing and counts one refusal.
+ */
+VM_TC(p25b_largepage_refused_at_limit);
+ATF_TC_BODY(p25b_largepage_refused_at_limit, tc)
+{
+	struct child c;
+	struct result r;
+	uint64_t base, fc0;
+	size_t lp;
+	int rfd, d;
+
+	need_driver();
+	lp = large_page_size();
+	rfd = root_fd();
+	d = mkdom(rfd, "p25b");
+	c = largepage_grow_child(d);
+	base = counted(d);
+	fc0 = failcnt(d);
+	set_limit_ok(d, base + lp - pgsz);
+	child_say(&c, 'G');
+	r = child_result(&c);
+	ATF_CHECK_MSG(r.err == ENOMEM, "growth below one large page of room: "
+	    "%s", r.err == 0 ? "succeeded" : strerror(r.err));
+	ATF_CHECK_EQ_MSG(base, counted(d), "count %ju, expected %ju",
+	    (uintmax_t)counted(d), (uintmax_t)base);
+	ATF_CHECK_EQ_MSG(fc0 + 1, failcnt(d), "mem_failcnt %ju, expected %ju",
+	    (uintmax_t)failcnt(d), (uintmax_t)(fc0 + 1));
+	(void)set_limit(d, UNLIM);
+	child_say(&c, 'X');
+	child_wait(&c, 0);
+	walk_clean();
+}
+
+/*
+ * A physical failure after the charge (debug.rdom.vm_contig_fail_hits): the
+ * growth fails with ENOMEM, the charge is given back, and it is not a
+ * refusal.  The twin (rp25c, NO_UNWIND) keeps the charge.
+ */
+static void
+largepage_physfail(const char *key, bool twin)
+{
+	struct child c;
+	struct result r;
+	uint64_t base, fc0;
+	size_t lp;
+	int rfd, d;
+
+	need_driver();
+	if (twin)
+		(void)set_uint("debug.rdom.mem_misuse_survive", 1);
+	lp = large_page_size();
+	rfd = root_fd();
+	d = mkdom(rfd, key);
+	c = largepage_grow_child(d);
+	base = counted(d);
+	fc0 = failcnt(d);
+	if (twin)
+		mutate(M_NO_UNWIND);
+	ATF_REQUIRE_EQ_MSG(0, set_uint("debug.rdom.vm_contig_fail_hits", 1),
+	    "debug.rdom.vm_contig_fail_hits: %s", strerror(errno));
+	child_say(&c, 'G');
+	r = child_result(&c);
+	mutate(0);
+	ATF_CHECK_EQ_MSG(0U, get_uint("debug.rdom.vm_contig_fail_hits"),
+	    "the injected failure was not reached");
+	ATF_CHECK_MSG(r.err == ENOMEM, "growth with a failed allocation: %s",
+	    r.err == 0 ? "succeeded" : strerror(r.err));
+	ATF_CHECK_EQ_MSG(fc0, failcnt(d), "a physical failure counted as a "
+	    "refusal: mem_failcnt %ju, was %ju", (uintmax_t)failcnt(d),
+	    (uintmax_t)fc0);
+	if (twin)
+		ATF_CHECK_EQ_MSG(base + lp, counted(d), "the twin gave the "
+		    "charge back: count %ju", (uintmax_t)counted(d));
+	else
+		ATF_CHECK_EQ_MSG(base, counted(d), "the charge stayed after the "
+		    "failed allocation: count %ju, expected %ju",
+		    (uintmax_t)counted(d), (uintmax_t)base);
+	child_say(&c, 'X');
+	child_wait(&c, 0);
+	if (!twin)
+		walk_clean();
+}
+
+VM_TC(p25c_largepage_physical_failure_undoes_charge);
+ATF_TC_BODY(p25c_largepage_physical_failure_undoes_charge, tc)
+{
+
+	largepage_physfail("p25c", false);
+}
+
+VM_TC(rp25c_largepage_failure_keeps_charge);
+ATF_TC_BODY(rp25c_largepage_failure_keeps_charge, tc)
+{
+
+	largepage_physfail("rp25c", true);
+}
+
+/* A unix stream pair with room for the whole of a test's sendfile. */
+static void
+sendfile_pair(int sv[2])
+{
+	int sz;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+		_exit(95);
+	sz = 16 * pgsz;
+	(void)setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &sz, sizeof(sz));
+	(void)setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF, &sz, sizeof(sz));
+	if (fcntl(sv[1], F_SETFL, O_NONBLOCK) != 0)
+		_exit(96);
+}
+
+static void
+sendfile_drain(int s)
+{
+	char buf[4096];
+
+	while (read(s, buf, sizeof(buf)) > 0)
+		;
+}
+
+struct sfres {
+	int	ret;
+	int	err;
+	off_t	sbytes;
+};
+
+static struct sfres
+sendfile_one(int src, int sv[2], size_t len, int flags)
+{
+	struct sfres s;
+
+	s.sbytes = 0;
+	errno = 0;
+	s.ret = sendfile(src, sv[0], 0, len, NULL, &s.sbytes, flags);
+	s.err = s.ret == 0 ? 0 : errno;
+	sendfile_drain(sv[1]);
+	return (s);
+}
+
+static void
+sendfile_check(const char *what, struct sfres s, off_t sbytes)
+{
+
+	ATF_CHECK_MSG(s.ret == -1 && s.err == ENOSPC && s.sbytes == sbytes,
+	    "%s: returned %d (%s), sbytes %jd, expected -1 ENOSPC sbytes %jd",
+	    what, s.ret, strerror(s.err), (intmax_t)s.sbytes,
+	    (intmax_t)sbytes);
+}
+
+/*
+ * The sendfile(2) sources of p26: a POSIX shm object and a tmpfs file of
+ * the child's, each two pages long with the first page written and the
+ * second a hole.  At the limit the hole's page is refused: sendfile sends
+ * the first page and answers ENOSPC (SENDFILE_NOPAGE_ERROR).
+ */
+static void
+child_sendfile_holes(int rd, int wr, void *arg __unused)
+{
+	struct sfres res[3];
+	int shm, tf, sv[2];
+
+	warm_stack();
+	shm = shm_open(SHM_ANON, O_CREAT | O_RDWR, 0600);
+	tf = open(TMPFS_MNT "/hole", O_CREAT | O_RDWR, 0600);
+	if (shm < 0 || tf < 0 || ftruncate(shm, 2 * pgsz) != 0 ||
+	    ftruncate(tf, 2 * pgsz) != 0 || pwrite(shm, "a", 1, 0) != 1 ||
+	    pwrite(tf, "a", 1, 0) != 1) {
+		say(wr, 'E');
+		return;
+	}
+	sendfile_pair(sv);
+	say(wr, 'R');
+	if (hear(rd) != 'G')
+		_exit(92);
+	res[0] = sendfile_one(shm, sv, 2 * pgsz, 0);
+	res[1] = sendfile_one(shm, sv, 2 * pgsz, SF_NODISKIO);
+	res[2] = sendfile_one(tf, sv, 2 * pgsz, 0);
+	say(wr, 'S');
+	(void)write(wr, res, sizeof(res));
+	if (hear(rd) != 'U')
+		_exit(93);
+	res[0] = sendfile_one(shm, sv, 2 * pgsz, 0);
+	(void)write(wr, res, sizeof(res[0]));
+	(void)hear(rd);
+}
+
+/*
+ * X-sendfile (C7, review 1 H1): a sendfile of a hole of an owned object at
+ * the limit returns ENOSPC after the first page, in bounded time, and
+ * charges nothing.  Before the fix vm_page_grab_pages() retried the refused
+ * page without end; the case then lifts the limit, which ends the spin, and
+ * fails.
+ */
+VM_TC(p26_sendfile_hole_at_limit);
+ATF_TC_BODY(p26_sendfile_hole_at_limit, tc)
+{
+	struct sfres res[3];
+	struct child c;
+	uint64_t base, fc0;
+	int rfd, d;
+
+	need_driver();
+	rfd = root_fd();
+	d = mkdom(rfd, "p26");
+	tmpfs_mount(NULL);
+	c = spawn(d, child_sendfile_holes, NULL);
+	ATF_REQUIRE_EQ_MSG('R', child_hear(&c), "sendfile child setup failed");
+	base = counted(d);
+	fc0 = failcnt(d);
+	set_limit_ok(d, base);
+	child_say(&c, 'G');
+	if (!child_answers(&c)) {
+		(void)set_limit(d, UNLIM);
+		(void)kill(c.pid, SIGKILL);
+		atf_tc_fail("sendfile of a refused hole did not return in %d ms",
+		    SPIN_BOUND_MS);
+	}
+	ATF_REQUIRE_EQ('S', child_hear(&c));
+	ATF_REQUIRE_EQ((ssize_t)sizeof(res), read(c.from, res, sizeof(res)));
+	sendfile_check("shm", res[0], pgsz);
+	sendfile_check("shm SF_NODISKIO", res[1], pgsz);
+	sendfile_check("tmpfs", res[2], pgsz);
+	ATF_CHECK_EQ_MSG(base, counted(d), "count %ju after the refused "
+	    "holes, expected %ju", (uintmax_t)counted(d), (uintmax_t)base);
+	ATF_CHECK_MSG(failcnt(d) >= fc0 + 3, "mem_failcnt %ju, expected at "
+	    "least %ju", (uintmax_t)failcnt(d), (uintmax_t)(fc0 + 3));
+	set_limit_ok(d, UNLIM);
+	child_say(&c, 'U');
+	ATF_REQUIRE_EQ((ssize_t)sizeof(res[0]), read(c.from, res,
+	    sizeof(res[0])));
+	ATF_CHECK_MSG(res[0].ret == 0 && res[0].sbytes == 2 * pgsz,
+	    "sendfile with room: returned %d (%s), sbytes %jd", res[0].ret,
+	    strerror(res[0].err), (intmax_t)res[0].sbytes);
+	child_say(&c, 'X');
+	child_wait(&c, 0);
+	walk_clean();
+}
+
+/* p27's child: a one-page hole of a full tmpfs, with and without NODISKIO. */
+static void
+child_sendfile_full(int rd, int wr, void *arg __unused)
+{
+	struct sfres res[2];
+	int fd, sv[2];
+
+	fd = open(TMPFS_MNT "/hole", O_RDWR);
+	if (fd < 0) {
+		say(wr, 'E');
+		return;
+	}
+	sendfile_pair(sv);
+	say(wr, 'R');
+	if (hear(rd) != 'G')
+		_exit(92);
+	res[0] = sendfile_one(fd, sv, pgsz, 0);
+	res[1] = sendfile_one(fd, sv, pgsz, SF_NODISKIO);
+	say(wr, 'S');
+	(void)write(wr, res, sizeof(res));
+	(void)hear(rd);
+}
+
+/*
+ * The same exit without resource domains: a hole of a tmpfs(4) at its size
+ * limit cannot have a page (tmpfs_can_alloc_page()), which is refused at once
+ * as well.  FreeBSD's vm_page_grab_pages() retried it without end, so a
+ * sendfile of such a hole spun until another file was removed; it answers
+ * ENOSPC now.  Needs no test driver.
+ */
+VM_TC(p27_sendfile_hole_of_full_tmpfs);
+ATF_TC_BODY(p27_sendfile_hole_of_full_tmpfs, tc)
+{
+	struct sfres res[2];
+	struct child c;
+	ssize_t n;
+	long i, max;
+	int fd, hole;
+	char *page;
+
+	pgsz = getpagesize();
+	tmpfs_mount("1m");
+	hole = open(TMPFS_MNT "/hole", O_CREAT | O_RDWR, 0600);
+	ATF_REQUIRE_MSG(hole >= 0 && ftruncate(hole, pgsz) == 0,
+	    "the hole file: %s", strerror(errno));
+	close(hole);
+	fd = open(TMPFS_MNT "/filler", O_CREAT | O_RDWR, 0600);
+	ATF_REQUIRE_MSG(fd >= 0, "the filler: %s", strerror(errno));
+	page = calloc(1, pgsz);
+	ATF_REQUIRE(page != NULL);
+	/* The mount's page count bounds the fill (size=1m). */
+	max = 1024 * 1024 / pgsz + 1;
+	for (i = 0, n = pgsz; i < max && n == pgsz; i++)
+		n = write(fd, page, pgsz);
+	ATF_REQUIRE_MSG(n == -1 && errno == ENOSPC, "the filler did not fill "
+	    "the mount: write returned %zd after %ld pages (%s)", n, i,
+	    strerror(errno));
+	close(fd);
+	free(page);
+	c = spawn(-1, child_sendfile_full, NULL);
+	ATF_REQUIRE_EQ_MSG('R', child_hear(&c), "sendfile child setup failed");
+	child_say(&c, 'G');
+	if (!child_answers(&c)) {
+		(void)unlink(TMPFS_MNT "/filler");
+		(void)kill(c.pid, SIGKILL);
+		atf_tc_fail("sendfile of a hole of a full tmpfs did not return "
+		    "in %d ms", SPIN_BOUND_MS);
+	}
+	ATF_REQUIRE_EQ('S', child_hear(&c));
+	ATF_REQUIRE_EQ((ssize_t)sizeof(res), read(c.from, res, sizeof(res)));
+	sendfile_check("full tmpfs", res[0], 0);
+	sendfile_check("full tmpfs SF_NODISKIO", res[1], 0);
+	child_say(&c, 'X');
+	child_wait(&c, 0);
+}
+
+/*
+ * p28's child: an exec of a hole-only tmpfs file, first as a probe with room
+ * (the first page is allocated, zero, not an image: ENOEXEC), then of a
+ * second such file at the limit (EIO), then again with room (ENOEXEC).
+ */
+extern char **environ;
+
+static int
+exec_errno(const char *path)
+{
+	char *argv[2];
+
+	argv[0] = __DECONST(char *, path);
+	argv[1] = NULL;
+	(void)execve(path, argv, environ);
+	return (errno);
+}
+
+static void
+child_exec_hole(int rd, int wr, void *arg __unused)
+{
+	struct result r;
+	int fd0, fd1;
+
+	memset(&r, 0, sizeof(r));
+	warm_stack();
+	fd0 = open(TMPFS_MNT "/exe0", O_CREAT | O_RDWR, 0700);
+	fd1 = open(TMPFS_MNT "/exe1", O_CREAT | O_RDWR, 0700);
+	if (fd0 < 0 || fd1 < 0 || ftruncate(fd0, pgsz) != 0 ||
+	    ftruncate(fd1, pgsz) != 0) {
+		say(wr, 'E');
+		return;
+	}
+	close(fd0);
+	close(fd1);
+	r.extra[0] = exec_errno(TMPFS_MNT "/exe0");
+	say(wr, 'R');
+	if (hear(rd) != 'G')
+		_exit(92);
+	r.err = exec_errno(TMPFS_MNT "/exe1");
+	say(wr, 'L');
+	if (hear(rd) != 'U')
+		_exit(93);
+	r.extra[1] = exec_errno(TMPFS_MNT "/exe1");
+	send_result(wr, &r);
+	(void)hear(rd);
+}
+
+/*
+ * X-exec (C7): an exec of a sparse tmpfs file whose first page is a hole at
+ * the limit fails with EIO (exec_map_first_page(): VM_PAGER_AGAIN), and with
+ * room reaches the image activators.
+ */
+VM_TC(p28_exec_hole_at_limit);
+ATF_TC_BODY(p28_exec_hole_at_limit, tc)
+{
+	struct child c;
+	struct result r;
+	uint64_t base, fc0;
+	int rfd, d;
+
+	need_driver();
+	rfd = root_fd();
+	d = mkdom(rfd, "p28");
+	tmpfs_mount(NULL);
+	c = spawn(d, child_exec_hole, NULL);
+	ATF_REQUIRE_EQ_MSG('R', child_hear(&c), "exec child setup failed");
+	base = counted(d);
+	fc0 = failcnt(d);
+	set_limit_ok(d, base);
+	child_say(&c, 'G');
+	ATF_REQUIRE_EQ('L', child_hear(&c));
+	ATF_CHECK_EQ_MSG(base, counted(d), "count %ju after the refused exec, "
+	    "expected %ju", (uintmax_t)counted(d), (uintmax_t)base);
+	set_limit_ok(d, UNLIM);
+	child_say(&c, 'U');
+	r = child_result(&c);
+	child_say(&c, 'X');
+	child_wait(&c, 0);
+	if (r.extra[0] != ENOEXEC)
+		atf_tc_skip("DEFERRED_GUEST_SETUP: an exec of a hole-only tmpfs "
+		    "file stops before its first page in this guest (%s)",
+		    strerror(r.extra[0]));
+	ATF_CHECK_MSG(r.err == EIO, "exec of a hole at the limit: %s, "
+	    "expected EIO", strerror(r.err));
+	ATF_CHECK_MSG(r.extra[1] == ENOEXEC, "exec of the same file with "
+	    "room: %s, expected ENOEXEC", strerror(r.extra[1]));
+	ATF_CHECK_MSG(failcnt(d) > fc0, "no refusal counted: mem_failcnt %ju",
+	    (uintmax_t)failcnt(d));
+}
+
+/*
+ * p29's child: a named POSIX shm object, mapped, closed and unlinked; the
+ * mapping keeps the object and its owner.
+ */
+static void
+child_named_shm_lifetime(int rd, int wr, void *arg __unused)
+{
+	struct result r;
+	char name[64];
+	char *p;
+	int fd;
+
+	memset(&r, 0, sizeof(r));
+	warm_stack();
+	say(wr, 'R');
+	if (hear(rd) != 'G')
+		_exit(92);
+	snprintf(name, sizeof(name), "/rdom-p29-%d", (int)getpid());
+	fd = shm_open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+	if (fd < 0 || ftruncate(fd, 4 * pgsz) != 0) {
+		say(wr, 'E');
+		return;
+	}
+	p = mmap(NULL, 4 * pgsz, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (p == MAP_FAILED) {
+		say(wr, 'E');
+		return;
+	}
+	p[0] = 1;
+	p[pgsz] = 1;
+	if (close(fd) != 0 || shm_unlink(name) != 0) {
+		say(wr, 'E');
+		return;
+	}
+	say(wr, 'C');
+	if (hear(rd) != 'T')
+		_exit(93);
+	touch(p, 2, 2, &r);
+	send_result(wr, &r);
+	if (hear(rd) != 'U')
+		_exit(94);
+	say(wr, munmap(p, 4 * pgsz) == 0 ? 'D' : 'E');
+	(void)hear(rd);
+}
+
+/*
+ * C7 "owner survives shmfd close until mapping release", with a named
+ * shm_open(2) object (the route that takes PROC_LOCK under shm_dict_lock):
+ * after close and unlink the mapping keeps the object charged to its creator,
+ * a page past the limit is refused with SIGBUS BUS_OOMERR, and the munmap
+ * returns every page.
+ */
+VM_TC(p29_named_shm_outlives_close_and_unlink);
+ATF_TC_BODY(p29_named_shm_outlives_close_and_unlink, tc)
+{
+	struct child c;
+	struct result r;
+	uint64_t base;
+	int rfd, d;
+
+	need_driver();
+	rfd = root_fd();
+	d = mkdom(rfd, "p29");
+	c = spawn(d, child_named_shm_lifetime, NULL);
+	ATF_REQUIRE_EQ('R', child_hear(&c));
+	base = counted(d);
+	child_say(&c, 'G');
+	ATF_REQUIRE_EQ_MSG('C', child_hear(&c), "named shm setup failed");
+	ATF_CHECK_EQ_MSG(base + 2 * pgsz, counted(d), "after close and unlink: "
+	    "count %ju, expected %ju", (uintmax_t)counted(d),
+	    (uintmax_t)(base + 2 * pgsz));
+	set_limit_ok(d, base + 3 * pgsz);
+	child_say(&c, 'T');
+	r = child_result(&c);
+	ATF_CHECK_EQ_MSG(1, r.ok, "pages touched after the unlink: %d", r.ok);
+	ATF_CHECK_EQ(SIGBUS, r.sig);
+	ATF_CHECK_EQ(BUS_OOMERR, r.code);
+	ATF_CHECK_EQ(base + 3 * pgsz, counted(d));
+	set_limit_ok(d, UNLIM);
+	child_say(&c, 'U');
+	ATF_REQUIRE_EQ('D', child_hear(&c));
+	ATF_CHECK_EQ_MSG(base, counted(d), "after munmap: count %ju, expected "
+	    "%ju", (uintmax_t)counted(d), (uintmax_t)base);
+	child_say(&c, 'X');
+	child_wait(&c, 0);
+	walk_clean();
+}
+
+/*
+ * V6 1b (review 1 H2): vm_page_grab_zero_partial() of a swapped page of an
+ * owned object (the truncation of tmpfs and POSIX shm inside a page) charges
+ * it by force under the swap interlock, not through the unclassified valve,
+ * which panics an INVARIANTS kernel and counts kern.rdom.mem_unclassified on
+ * the others.
+ */
+VM_TC(p30_zero_partial_of_swapped_page);
+ATF_TC_BODY(p30_zero_partial_of_swapped_page, tc)
+{
+	struct vmstate s;
+	char dev[64];
+	u_long unc0, over0;
+	int rfd, d, e;
+
+	need_driver();
+	if (!md_swap_up(dev, sizeof(dev)))
+		atf_tc_skip("DEFERRED_GUEST_SETUP: no swap-backed md(4) device");
+	rfd = root_fd();
+	d = mkdom(rfd, "p30");
+	e = swap_on(dev);
+	ATF_REQUIRE_EQ_MSG(0, e, "swapon: %s", strerror(e));
+	vm_create(0, d, 4);
+	VM_OK(RDOM_TEST_VM_ALLOC, 0, 0, 0, 0, 0, -1);
+	ATF_CHECK_EQ(pgsz, (long)counted(d));
+	unc0 = get_ulong("kern.rdom.mem_unclassified");
+	over0 = get_ulong("kern.rdom.mem_overcommit");
+	e = vm(RDOM_TEST_VM_SWAPOUT, 0, 0, 0, 0, 0, -1);
+	ATF_REQUIRE_EQ_MSG(0, e, "swap the page out: %s", strerror(e));
+	ATF_CHECK_EQ(0U, vm_state(0).resident);
+	ATF_CHECK_EQ_MSG(0U, counted(d), "count %ju after the pageout",
+	    (uintmax_t)counted(d));
+	e = vm(RDOM_TEST_VM_ZERO_PARTIAL, 0, 0, 0, 0, 0, -1);
+	ATF_REQUIRE_EQ_MSG(0, e, "zero partial: %s", strerror(e));
+	s = vm_state(0);
+	ATF_CHECK_EQ(1U, s.resident);
+	ATF_CHECK_EQ(1U, s.marked);
+	ATF_CHECK_EQ(1U, s.tally);
+	ATF_CHECK_EQ(pgsz, (long)counted(d));
+	ATF_CHECK_EQ_MSG(unc0, get_ulong("kern.rdom.mem_unclassified"),
+	    "the swapped page went through the unclassified valve");
+	ATF_CHECK_EQ_MSG(over0, get_ulong("kern.rdom.mem_overcommit"),
+	    "the forced charge passed a limit");
+	walk_clean();
+	VM_OK(RDOM_TEST_VM_DESTROY, 0, 0, 0, 0, 0, -1);
+	ATF_CHECK_EQ(0U, counted(d));
+	e = swap_off(dev);
+	ATF_CHECK_EQ_MSG(0, e, "swapoff: %s", strerror(e));
+	md_swap_down(dev);
 }
 
 /* ---- swap and limits exclude each other. */
@@ -3504,6 +4285,14 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, p23_tmpfs_creator_owns_pages);
 	ATF_TP_ADD_TC(tp, p24_shared_memory_object_owners);
 	ATF_TP_ADD_TC(tp, p25_largepage_charge_follows_mapping);
+	ATF_TP_ADD_TC(tp, p25b_largepage_refused_at_limit);
+	ATF_TP_ADD_TC(tp, p25c_largepage_physical_failure_undoes_charge);
+	ATF_TP_ADD_TC(tp, rp25c_largepage_failure_keeps_charge);
+	ATF_TP_ADD_TC(tp, p26_sendfile_hole_at_limit);
+	ATF_TP_ADD_TC(tp, p27_sendfile_hole_of_full_tmpfs);
+	ATF_TP_ADD_TC(tp, p28_exec_hole_at_limit);
+	ATF_TP_ADD_TC(tp, p29_named_shm_outlives_close_and_unlink);
+	ATF_TP_ADD_TC(tp, p30_zero_partial_of_swapped_page);
 	ATF_TP_ADD_TC(tp, p19_upgrade_only_mprotect);
 	ATF_TP_ADD_TC(tp, s1_swap_and_limits_exclude);
 	ATF_TP_ADD_TC(tp, s2_swapon_first_then_setter);
