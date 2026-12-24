@@ -704,7 +704,8 @@ int	dqres_fchdir_file(struct thread *td, int fd,
 int	dqres_dir_check(struct thread *td, struct file *fp);
 int	dqres_take_dir(struct thread *td, struct dq_intent *di,
 	    struct file **fpp);
-int	dqres_execpath(struct thread *td, const char *fname, char **pathp);
+int	dqres_execpath(struct thread *td, struct image_params *imgp,
+	    const char *fname, char **execpathp, char **freepathp);
 /*
  * funlinkat/frmdirat's descriptor (D170), before namei: a served one is
  * returned held (0) and names the event's drs_object; ENOTTY for any

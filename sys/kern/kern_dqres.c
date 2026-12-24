@@ -3205,38 +3205,70 @@ dqres_take_dir(struct thread *td, struct dq_intent *di, struct file **fpp)
 }
 
 /*
- * execpath of an exec under a served cwd or root (D167, 0s): a relative
- * name joined lexically to the served cwd's presented path (leading "./"
- * dropped), which can differ from IS_PATH's resolution through symlinked
- * directories (documented).  An absolute name is used verbatim by
- * do_execve itself.  0 with *pathp (M_TEMP); EJUSTRETURN: use the name as
- * given (a real cwd under a served root has no presented path);
- * ENOTTY: neither is served, IS_PATH applies.
+ * AT_EXECPATH of a relative exec name under a served cwd or root (D167,
+ * C13).  An absolute name is used verbatim by do_execve itself.
+ *
+ * Under a live served root the name is FreeBSD's (IS_PATH, the image's
+ * canonical path) presented by the one rule (owner Q1 = (b)), as
+ * kern.proc.pathname shows it to the process: what a chroot gives.  When
+ * that has no presented form (IS_PATH gave nothing, or the image lies
+ * outside the root's di_path), and under a real or dead root, the name in
+ * the served namespace: a relative name joined lexically to the served
+ * cwd's presented path (leading "./" dropped), which keeps a symbolic
+ * link's name; with no presented cwd, the name as given (FreeBSD's own
+ * fallback).
+ *
+ * ENOTTY: neither the cwd nor the root is served, IS_PATH applies as for
+ * any process.  Otherwise 0 with *execpathp set and *freepathp the M_TEMP
+ * buffer to free (NULL when *execpathp is fname).  Called where do_execve
+ * calls IS_PATH, with the image locked (IS_PATH unlocks it around its
+ * walk); dqres_present_real and dqres_present_file read the served
+ * root's and cwd's identities as they did here before.
  */
 int
-dqres_execpath(struct thread *td, const char *fname, char **pathp)
+dqres_execpath(struct thread *td, struct image_params *imgp,
+    const char *fname, char **execpathp, char **freepathp)
 {
 	struct dqres_snap snap;
-	char *buf;
+	char *buf, *retbuf, *freebuf;
 	size_t len, n;
 	int error;
-	bool served;
+	bool liveroot, served;
 
-	*pathp = NULL;
+	*execpathp = NULL;
+	*freepathp = NULL;
 	if (dqres_ops == NULL || !dqres_proc_attached(td->td_proc))
 		return (ENOTTY);
 	pwd_dqres_proc(td->td_proc, &snap);
+	served = dqres_snap_served(&snap);
+	liveroot = snap.dsn_root != NULL &&
+	    (snap.dsn_flags & DR_ROOT_DEAD) == 0;
+	dqres_snap_release(&snap);
+	if (!served)
+		return (ENOTTY);
+	if (liveroot) {
+		retbuf = NULL;
+		freebuf = NULL;
+		if (IS_PATH(imgp, &retbuf, &freebuf) == 0 && retbuf != NULL &&
+		    dqres_present_real(td, retbuf, strlen(retbuf) + 1) == 0) {
+			*execpathp = retbuf;
+			*freepathp = freebuf;
+			return (0);
+		}
+		free(freebuf, M_TEMP);
+	}
+	*execpathp = __DECONST(char *, fname);
+	pwd_dqres_proc(td->td_proc, &snap);
 	if (snap.dsn_cwd == NULL) {
-		served = dqres_snap_served(&snap);
 		dqres_snap_release(&snap);
-		return (served ? EJUSTRETURN : ENOTTY);
+		return (0);
 	}
 	buf = malloc(MAXPATHLEN, M_TEMP, M_WAITOK);
 	error = dqres_present_file(td, snap.dsn_cwd, buf, MAXPATHLEN);
 	dqres_snap_release(&snap);
 	if (error != 0) {
 		free(buf, M_TEMP);
-		return (EJUSTRETURN);
+		return (0);
 	}
 	while (fname[0] == '.' && fname[1] == '/') {
 		fname += 2;
@@ -3247,12 +3279,13 @@ dqres_execpath(struct thread *td, const char *fname, char **pathp)
 	n = strlen(fname);
 	if (len + 1 + n + 1 > MAXPATHLEN) {
 		free(buf, M_TEMP);
-		return (EJUSTRETURN);
+		return (0);
 	}
 	if (len > 0 && buf[len - 1] != '/')
 		buf[len++] = '/';
 	memcpy(buf + len, fname, n + 1);
-	*pathp = buf;
+	*execpathp = buf;
+	*freepathp = buf;
 	return (0);
 }
 

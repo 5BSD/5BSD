@@ -2177,6 +2177,24 @@ proc_get_binpath(struct proc *p, char *binname, char **retbuf,
 		*freebuf = NULL;
 		error = vn_fullpath(vp, retbuf, freebuf);
 	}
+	/*
+	 * A viewer under a served root sees the image as every other real
+	 * object (owner Q1 = (b), C13): its path relative to the root when it
+	 * lies under the root's di_path, else nothing (ENOENT), and EIO while
+	 * the root is dead, as getcwd(3) and realpath(3) answer.  The path
+	 * is computed from the viewer's real root as above and presented
+	 * against the viewer, so kern.proc.pathname, procstat -b and
+	 * linprocfs exe agree with the image's F_KINFO and vmmap rows.
+	 * Unattached viewers and viewers with a real root are unchanged.
+	 */
+	if (error == 0 && DQRES_ATTACHED_TD(curthread)) {
+		error = dqres_present_real(curthread, *retbuf,
+		    strlen(*retbuf) + 1);
+		if (error != 0) {
+			free(*freebuf, M_TEMP);
+			*freebuf = NULL;
+		}
+	}
 	vrele(vp);
 	if (dvp != NULL)
 		vrele(dvp);

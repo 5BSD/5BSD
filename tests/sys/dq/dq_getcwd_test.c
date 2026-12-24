@@ -1101,6 +1101,81 @@ ATF_TC_BODY(real_dead_root_eio, tc)
 	dqt_tree_stop(&s);
 }
 
+/*
+ * kern.proc.pathname under a dead served root (C13, T-knob): a child whose
+ * inherited root is dead (debug.dqres.fail_fhold, as above) reads its own
+ * image's path: EIO, as getcwd(3) and realpath(3) answer.  Before C13 the
+ * real path.
+ */
+struct deadbin_res {
+	int	knob_err;
+	int	err;
+	char	path[PATH_MAX];
+};
+
+static void
+deadbin_fn(void *arg __unused, void *out)
+{
+	struct deadbin_res *r = out;
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1 };
+	size_t len;
+	int p[2], me;
+	pid_t g;
+
+	if (pipe(p) != 0) {
+		r->knob_err = errno;
+		return;
+	}
+	me = getpid();
+	r->knob_err = DQT_ERRNO_OF(sysctlbyname(FAIL_FHOLD, NULL, NULL, &me,
+	    sizeof(me)));
+	if (r->knob_err != 0)
+		return;
+	g = fork();
+	if (g == 0) {
+		close(p[0]);
+		len = sizeof(r->path);
+		r->err = DQT_ERRNO_OF(sysctl(mib, nitems(mib), r->path, &len,
+		    NULL, 0));
+		if (r->err != 0)
+			r->path[0] = '\0';
+		_exit(write(p[1], r, sizeof(*r)) == (ssize_t)sizeof(*r) ? 0 :
+		    1);
+	}
+	close(p[1]);
+	if (g < 0 || dqt_read_full(p[0], r, sizeof(*r)) != sizeof(*r))
+		r->knob_err = EIO;
+	close(p[0]);
+	if (g > 0)
+		(void)waitpid(g, NULL, 0);
+}
+
+DQT_TREE_TC(binpath_dead_root_eio);
+ATF_TC_BODY(binpath_dead_root_eio, tc)
+{
+	struct dqt_tree s;
+	struct deadbin_res *r;
+	size_t len;
+	int knob, status;
+
+	dqt_require_fault_knob(FAIL_FHOLD);
+	dqt_tree_make("t");
+	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_OUTSIDE_PASS);
+	r = calloc(1, sizeof(*r));
+	ATF_REQUIRE(r != NULL);
+	status = dqt_tree_child(&s, s.sroot, s.sroot, deadbin_fn, NULL, r,
+	    sizeof(*r));
+	len = sizeof(knob);
+	ATF_REQUIRE(sysctlbyname(FAIL_FHOLD, &knob, &len, NULL, 0) == 0);
+	dqt_require_exit0(status, "child");
+	DQT_CHECK_ERRNO(0, r->knob_err, "arm " FAIL_FHOLD " and fork");
+	ATF_CHECK_EQ_MSG(0, knob, FAIL_FHOLD " was not consumed (%d)", knob);
+	DQT_CHECK_ERRNO(EIO, r->err, "kern.proc.pathname, dead root");
+	ATF_CHECK_STREQ("", r->path);
+	free(r);
+	dqt_tree_stop(&s);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -1108,6 +1183,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, real_under_served_root);
 	ATF_TP_ADD_TC(tp, real_paths_bounds);
 	ATF_TP_ADD_TC(tp, real_dead_root_eio);
+	ATF_TP_ADD_TC(tp, binpath_dead_root_eio);
 	ATF_TP_ADD_TC(tp, viewer_rule);
 	ATF_TP_ADD_TC(tp, revoked_frozen);
 	ATF_TP_ADD_TC(tp, real_object_paths_served_root);

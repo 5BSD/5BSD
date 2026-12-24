@@ -8,8 +8,13 @@
  * consulted at the served root and answered REAL of the tree's copy (the
  * test finds that copy among the process's mappings); #! interpreters
  * likewise.  AT_EXECPATH is the name in the served namespace: an absolute
- * name verbatim, a relative one joined lexically to the served cwd's
- * presented path.  An errno for the interpreter kills the new image.
+ * name verbatim, a relative one FreeBSD's resolved name presented by the
+ * one rule (C13; the lexical join with the served cwd's presented path
+ * only when that has no presented form).  kern.proc.pathname follows the
+ * one rule for an attached viewer with a served root (owner Q1 = (b),
+ * C13): the image's path relative to the root, ENOENT outside it; every
+ * other viewer sees the real path.  An errno for the interpreter kills the
+ * new image.
  */
 
 #include <sys/param.h>
@@ -91,13 +96,13 @@ struct xrun {
 };
 
 /*
- * Exec path in a child attached with the served root and cwd, after
- * chdir(cwd) when cwd is not NULL; the image's standard output comes
- * back.  With waitfn, it is called with the child's pid while the image
- * waits on its standard input.
+ * Exec path (argument arg1, or none) in a child attached with the served
+ * root and cwd, after chdir(cwd) when cwd is not NULL; the image's
+ * standard output comes back.  With waitfn (arg1 "wait"), it is called
+ * with the child's pid while the image waits on its standard input.
  */
 static void
-xrun(struct dqt_tree *s, const char *cwd, const char *path, bool wait,
+xrun(struct dqt_tree *s, const char *cwd, const char *path, const char *arg1,
     void (*waitfn)(struct dqt_tree *, pid_t, void *), void *arg, struct xrun *x)
 {
 	char *argv[3];
@@ -131,7 +136,7 @@ xrun(struct dqt_tree *s, const char *cwd, const char *path, bool wait,
 		close(inp[1]);
 		close(outp[0]);
 		argv[0] = __DECONST(char *, path);
-		argv[1] = __DECONST(char *, wait ? "wait" : NULL);
+		argv[1] = __DECONST(char *, arg1);
 		argv[2] = NULL;
 		execve(path, argv, NULL);
 		dprintf(outp[1], "execve %d\n", errno);
@@ -181,36 +186,288 @@ ATF_TC_BODY(exec_default_eacces, tc)
 
 	make_exec_tree(tc, "t");
 	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT);
-	xrun(&s, NULL, "/bin/helper", false, NULL, NULL, &x);
+	xrun(&s, NULL, "/bin/helper", NULL, NULL, NULL, &x);
 	check_line(&x, "execve 13\n");
 	dqt_tree_stop(&s);
 }
 
+/*
+ * The chroot(8) oracle: path run unattached with its root at the backing
+ * tree (dir) and its cwd at cwd (NULL: the root), as a chroot gives
+ * FreeBSD's answers.  The image's standard output comes back.
+ */
+static void
+crun(const char *dir, const char *cwd, const char *path, const char *arg1,
+    struct xrun *x)
+{
+	char *argv[3];
+	int outp[2];
+	ssize_t n;
+	size_t len;
+	pid_t pid;
+
+	memset(x, 0, sizeof(*x));
+	ATF_REQUIRE(pipe(outp) == 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(outp[0]);
+		if (chroot(dir) != 0 || chdir(cwd != NULL ? cwd : "/") != 0) {
+			dprintf(outp[1], "chroot %d\n", errno);
+			_exit(126);
+		}
+		dup2(outp[1], STDOUT_FILENO);
+		argv[0] = __DECONST(char *, path);
+		argv[1] = __DECONST(char *, arg1);
+		argv[2] = NULL;
+		execve(path, argv, NULL);
+		dprintf(outp[1], "execve %d\n", errno);
+		_exit(127);
+	}
+	close(outp[1]);
+	len = 0;
+	while (len < sizeof(x->out) - 1 &&
+	    (n = read(outp[0], x->out + len, sizeof(x->out) - 1 - len)) > 0)
+		len += n;
+	x->out[len] = '\0';
+	ATF_REQUIRE(waitpid(pid, &x->status, 0) == pid);
+	close(outp[0]);
+	x->pid = pid;
+}
+
+/* The value of the "key=" line of out, "<none>" without one. */
+static void
+line_of(const char *out, const char *key, char *val, size_t len)
+{
+	const char *p;
+	size_t klen, n;
+
+	klen = strlen(key);
+	for (p = out; p != NULL && *p != '\0'; p = strchr(p, '\n'),
+	    p = p != NULL ? p + 1 : NULL) {
+		if (strncmp(p, key, klen) != 0)
+			continue;
+		n = strcspn(p + klen, "\n");
+		snprintf(val, len, "%.*s", (int)n, p + klen);
+		return;
+	}
+	strlcpy(val, "<none>", len);
+}
+
+/* The served run's "key=" line equals the chroot(8) oracle's. */
+static void
+check_oracle(const struct xrun *x, const struct xrun *o, const char *key)
+{
+	char a[PATH_MAX], b[PATH_MAX];
+
+	line_of(x->out, key, a, sizeof(a));
+	line_of(o->out, key, b, sizeof(b));
+	ATF_CHECK_MSG(strcmp(a, b) == 0, "%s: served \"%s\", chroot \"%s\"",
+	    key, a, b);
+}
+
+/*
+ * One exec form, served and under the chroot(8) oracle: the image's
+ * AT_EXECPATH and kern.proc.pathname as the program sees them.
+ */
+static void
+execpath_row(struct dqt_tree *s, const char *cwd, const char *path,
+    const char *execpath, const char *pathname)
+{
+	struct xrun x, o;
+	char want[PATH_MAX + 16];
+
+	xrun(s, cwd, path, NULL, NULL, NULL, &x);
+	ATF_CHECK_MSG(WIFEXITED(x.status) && WEXITSTATUS(x.status) == 0,
+	    "%s from %s: status %#x", path, cwd != NULL ? cwd : "/",
+	    x.status);
+	snprintf(want, sizeof(want), "execpath=%s\n", execpath);
+	check_line(&x, want);
+	snprintf(want, sizeof(want), "pathname=%s\n", pathname);
+	check_line(&x, want);
+	crun(s->backing, cwd, path, NULL, &o);
+	ATF_CHECK_MSG(WIFEXITED(o.status) && WEXITSTATUS(o.status) == 0,
+	    "oracle %s from %s: status %#x", path, cwd != NULL ? cwd : "/",
+	    o.status);
+	check_oracle(&x, &o, "execpath=");
+	check_oracle(&x, &o, "pathname=");
+}
+
+/*
+ * AT_EXECPATH and the program's own kern.proc.pathname under a served
+ * root (C13): FreeBSD's rules seen from the root, compared with chroot(8)
+ * of the backing tree.  An absolute name is AT_EXECPATH verbatim; a
+ * relative one is the resolved name (before C13 the lexical join with
+ * the served cwd: "/bin/../bin/helper", "/lnk/helper"); kern.proc.pathname
+ * is the resolved name relative to the root (before C13 the backing
+ * path).
+ */
 DQT_TREE_TC(exec_real_execpath);
 ATF_TC_BODY(exec_real_execpath, tc)
 {
 	struct dqt_tree s;
-	struct xrun x;
 
 	make_exec_tree(tc, "t");
 	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_EXEC_REAL);
-	/* An absolute name: verbatim. */
-	xrun(&s, NULL, "/bin/helper", false, NULL, NULL, &x);
+	execpath_row(&s, NULL, "/bin/helper", "/bin/helper", "/bin/helper");
+	execpath_row(&s, "/bin", "./helper", "/bin/helper", "/bin/helper");
+	execpath_row(&s, "/bin", "../bin/helper", "/bin/helper",
+	    "/bin/helper");
+	/* Through a symbolic link to a directory: the resolved name. */
+	execpath_row(&s, "/", "lnk/helper", "/bin/helper", "/bin/helper");
+	execpath_row(&s, NULL, "/lnk/helper", "/lnk/helper", "/bin/helper");
+	dqt_tree_stop(&s);
+}
+
+/*
+ * The viewers of an image under a served root (C13, D197 as revised by
+ * Q1 = (b)): the unattached test sees the real (backing) path, as before;
+ * a viewer attached to the same queue with the same served root sees it
+ * relative to the root, and its own image (the test program, outside the
+ * root) and the unattached test's as ENOENT.  A forked child of the image
+ * sees what its parent sees, and the image can run itself again by that
+ * path (self_reexec).
+ */
+#define	BV_N	3
+
+struct bv_res {
+	int	err[BV_N];
+	char	path[BV_N][PATH_MAX];
+};
+
+struct bv_arg {
+	pid_t	image;
+	int	rawerr;
+	char	raw[PATH_MAX];
+	int	status;
+	struct bv_res r;
+};
+
+static int
+pathname_of(pid_t pid, char *buf, size_t len)
+{
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, pid };
+
+	if (sysctl(mib, nitems(mib), buf, &len, NULL, 0) != 0) {
+		buf[0] = '\0';
+		return (errno);
+	}
+	return (0);
+}
+
+static void
+bv_viewer(void *arg, void *out)
+{
+	struct bv_arg *a = arg;
+	struct bv_res *r = out;
+
+	r->err[0] = pathname_of(a->image, r->path[0], PATH_MAX);
+	r->err[1] = pathname_of(-1, r->path[1], PATH_MAX);
+	r->err[2] = pathname_of(getppid(), r->path[2], PATH_MAX);
+}
+
+static void
+bv_view(struct dqt_tree *s, pid_t pid, void *arg)
+{
+	struct bv_arg *a = arg;
+
+	a->image = pid;
+	a->rawerr = pathname_of(pid, a->raw, sizeof(a->raw));
+	a->status = dqt_tree_child(s, s->sroot, s->sroot, bv_viewer, a, &a->r,
+	    sizeof(a->r));
+}
+
+DQT_TREE_TC(binpath_under_served_root);
+ATF_TC_BODY(binpath_under_served_root, tc)
+{
+	struct dqt_tree s;
+	struct xrun x;
+	struct bv_arg *a;
+	char want[PATH_MAX];
+
+	make_exec_tree(tc, "t");
+	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_EXEC_REAL);
+	xrun(&s, NULL, "/bin/helper", "fork", NULL, NULL, &x);
 	ATF_CHECK(WIFEXITED(x.status) && WEXITSTATUS(x.status) == 0);
-	check_line(&x, "execpath=/bin/helper\n");
-	check_line(&x, "cwd=/\n");
-	/* A relative name: joined to the served cwd. */
-	xrun(&s, "/bin", "./helper", false, NULL, NULL, &x);
+	check_line(&x, "pathname=/bin/helper\n");
+	check_line(&x, "childpath=/bin/helper\n");
+	/* Re-running its own path runs it again (only then is argv1 gone). */
+	xrun(&s, NULL, "/bin/helper", "reexec", NULL, NULL, &x);
 	ATF_CHECK(WIFEXITED(x.status) && WEXITSTATUS(x.status) == 0);
-	check_line(&x, "execpath=/bin/helper\n");
-	check_line(&x, "cwd=/bin\n");
-	/*
-	 * Through a symlinked served directory: the lexical join keeps the
-	 * link (documented; IS_PATH would give the resolved name).
-	 */
-	xrun(&s, "/", "lnk/helper", false, NULL, NULL, &x);
+	ATF_CHECK_MSG(strstr(x.out, "reexec=") == NULL &&
+	    strstr(x.out, "argv1=") == NULL, "re-exec of its own path "
+	    "failed: reexec=%s", (line_of(x.out, "reexec=", want,
+	    sizeof(want)), want));
+	check_line(&x, "argv0=/bin/helper\n");
+	a = calloc(1, sizeof(*a));
+	ATF_REQUIRE(a != NULL);
+	xrun(&s, NULL, "/bin/helper", "wait", bv_view, a, &x);
 	ATF_CHECK(WIFEXITED(x.status) && WEXITSTATUS(x.status) == 0);
-	check_line(&x, "execpath=/lnk/helper\n");
+	snprintf(want, sizeof(want), "%s/bin/helper", s.backing);
+	DQT_CHECK_ERRNO(0, a->rawerr, "unattached viewer");
+	ATF_CHECK_STREQ(want, a->raw);
+	dqt_require_exit0(a->status, "attached viewer");
+	DQT_CHECK_ERRNO(0, a->r.err[0], "attached viewer, the image");
+	ATF_CHECK_STREQ("/bin/helper", a->r.path[0]);
+	DQT_CHECK_ERRNO(ENOENT, a->r.err[1], "attached viewer, its own image");
+	DQT_CHECK_ERRNO(ENOENT, a->r.err[2], "attached viewer, the test");
+	free(a);
+	dqt_tree_stop(&s);
+}
+
+/*
+ * ux-3's acceptance test (rev 8 §4, jdk_launcher_selfpath): a launcher
+ * that finds its home from kern.proc.pathname, as the OpenJDK 21 launcher
+ * does (SetExecname, GetApplicationHome), then opens
+ * <home>/lib/server/libfakejvm.so.  Under a served root the home must be
+ * the one in the program's namespace (before C13 it was the backing path,
+ * which does not exist there: the open failed).  Exec forms: absolute,
+ * relative from <home>, and through /usr/bin/fakejava -> /jdk/bin/fakejava
+ * (the /usr/local/bin/java layout), where kern.proc.pathname is the
+ * link's target.  Each form equals the chroot(8) oracle.  The library is a
+ * plain file opened with open(2): the lookup under test is the same one
+ * dlopen(3) makes, without needing a test shared object.
+ */
+static void
+jdk_row(struct dqt_tree *s, const char *cwd, const char *path)
+{
+	struct xrun x, o;
+
+	xrun(s, cwd, path, "jdk", NULL, NULL, &x);
+	ATF_CHECK_MSG(WIFEXITED(x.status) && WEXITSTATUS(x.status) == 0,
+	    "%s: status %#x", path, x.status);
+	check_line(&x, "pathname=/jdk/bin/fakejava\n");
+	check_line(&x, "jvm=ok\n");
+	check_line(&x, "jvmreal=/jdk/lib/server/libfakejvm.so\n");
+	check_line(&x, "execreal=/jdk/bin/fakejava\n");
+	crun(s->backing, cwd, path, "jdk", &o);
+	check_oracle(&x, &o, "pathname=");
+	check_oracle(&x, &o, "jvm=");
+	check_oracle(&x, &o, "jvmreal=");
+	check_oracle(&x, &o, "execreal=");
+	check_oracle(&x, &o, "execpath=");
+}
+
+DQT_TREE_TC(jdk_launcher_selfpath);
+ATF_TC_BODY(jdk_launcher_selfpath, tc)
+{
+	struct dqt_tree s;
+	char helper[PATH_MAX];
+
+	make_exec_tree(tc, "t");
+	snprintf(helper, sizeof(helper), "%s/%s",
+	    atf_tc_get_config_var(tc, "srcdir"), HELPER);
+	copy_into("t", helper, "/jdk/bin/fakejava", 0755);
+	dqt_tree_mkdir("t", "jdk/lib");
+	dqt_tree_mkdir("t", "jdk/lib/server");
+	dqt_tree_file("t", "jdk/lib/server/libfakejvm.so", "fakejvm\n");
+	(void)mkdir("t/usr", 0755);
+	(void)mkdir("t/usr/bin", 0755);
+	dqt_tree_symlink("t", "usr/bin/fakejava", "/jdk/bin/fakejava");
+	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_EXEC_REAL);
+	jdk_row(&s, NULL, "/jdk/bin/fakejava");
+	jdk_row(&s, "/jdk", "./bin/fakejava");
+	jdk_row(&s, NULL, "/usr/bin/fakejava");
 	dqt_tree_stop(&s);
 }
 
@@ -248,7 +505,7 @@ ATF_TC_BODY(interp_from_tree, tc)
 	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_EXEC_REAL);
 	memset(&a, 0, sizeof(a));
 	snprintf(a.want, sizeof(a.want), "%s/libexec/ld-elf.so.1", s.backing);
-	xrun(&s, NULL, "/bin/helper", true, find_interp, &a, &x);
+	xrun(&s, NULL, "/bin/helper", "wait", find_interp, &a, &x);
 	ATF_CHECK(WIFEXITED(x.status) && WEXITSTATUS(x.status) == 0);
 	ATF_CHECK_MSG(a.found, "%s is not mapped: the interpreter did not "
 	    "come from the tree", a.want);
@@ -279,13 +536,13 @@ ATF_TC_BODY(shell_interp, tc)
 	make_exec_tree(tc, "t");
 	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_EXEC_REAL);
 	/* #! from the tree: the interpreter runs with the script. */
-	xrun(&s, NULL, "/s.sh", false, NULL, NULL, &x);
+	xrun(&s, NULL, "/s.sh", NULL, NULL, NULL, &x);
 	ATF_CHECK(WIFEXITED(x.status) && WEXITSTATUS(x.status) == 0);
 	check_line(&x, "argv0=/bin/helper\n");
 	check_line(&x, "argv1=/s.sh\n");
 	check_line(&x, "execpath=/bin/helper\n");
 	/* A relative #! interpreter under a served cwd: EXDEV (D175). */
-	xrun(&s, NULL, "/rel.sh", false, NULL, NULL, &x);
+	xrun(&s, NULL, "/rel.sh", NULL, NULL, NULL, &x);
 	check_line(&x, "execve 18\n");
 	dqt_tree_stop(&s);
 }
@@ -314,7 +571,7 @@ ATF_TC_BODY(interp_errno_kills, tc)
 	make_exec_tree(tc, "t");
 	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_EXEC_REAL);
 	s.hook = interp_enoent;
-	xrun(&s, NULL, "/bin/helper", false, NULL, NULL, &x);
+	xrun(&s, NULL, "/bin/helper", NULL, NULL, NULL, &x);
 	ATF_CHECK_MSG(WIFSIGNALED(x.status), "status %#x, output:\n%s",
 	    x.status, x.out);
 	ATF_CHECK(strstr(x.out, "execve") == NULL);
@@ -753,6 +1010,8 @@ ATF_TP_ADD_TCS(tp)
 
 	ATF_TP_ADD_TC(tp, exec_default_eacces);
 	ATF_TP_ADD_TC(tp, exec_real_execpath);
+	ATF_TP_ADD_TC(tp, binpath_under_served_root);
+	ATF_TP_ADD_TC(tp, jdk_launcher_selfpath);
 	ATF_TP_ADD_TC(tp, interp_from_tree);
 	ATF_TP_ADD_TC(tp, shell_interp);
 	ATF_TP_ADD_TC(tp, interp_errno_kills);

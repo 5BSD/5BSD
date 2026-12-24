@@ -6128,19 +6128,47 @@ place: the rows come as for any process, working directory, root, jail.
 Real objects' rows keep the real vnode's path.
 .Pp
 .Sy Exec .
-Under a served working directory or root the image's
-.Dv AT_EXECPATH
-is the name in the served namespace: an absolute name as given, a
-relative one joined to the served working directory's presented path
-(a leading
-.Ql ./
-dropped).
-The join is lexical: through a symbolic link to a directory it keeps the
-link's name, where an unattached process gets the resolved path.
+The image is a real object, and its path follows the rule above.
+.Va kern.proc.pathname ,
+and with it
 .Xr procstat 1 Fl b
+and the Linux
+.Pa /proc/ Ns Ar pid Ns Pa /exe
+link, is computed as for any process (the name the image was run by,
+else the vnode's path) and then, for a reader attached with a served
+root, presented against that reader's root: the path relative to the
+root when the image lies under it,
+.Er ENOENT
+when it does not, and
+.Er EIO
+while the root is dead, as
+.Xr getcwd 3
 and
+.Xr realpath 3
+answer.
+A program running in a served root therefore finds itself, and its
+forked children find it, at the name a
+.Xr chroot 2
+of the backing tree would give, as a launcher that locates its
+installation from its own path needs.
+Every other reader sees the real path, as before.
+.Pp
+The image's
+.Dv AT_EXECPATH
+under a served working directory or root: an absolute name as given; a
+relative one, under a live served root, the resolved name an unattached
+process gets
+.Pq the image's path
+presented against the process's own root, as
 .Va kern.proc.pathname
-show the real image.
+shows it.
+When that has no presented form (the image lies outside the root), and
+under a real or dead root, a relative name is joined to the served
+working directory's presented path (a leading
+.Ql ./
+dropped); the join is lexical, and through a symbolic link to a
+directory it keeps the link's name.
+With no presented working directory the name is kept as given.
 .Ss Standing rules
 A controller can answer in advance the lookups it always answers the same
 way.
