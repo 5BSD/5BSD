@@ -230,7 +230,7 @@ struct virtqueue { struct vtfs_request *request; };
 struct sglist { int sg_nseg; };
 struct vtfs_softc {
  int vtfs_mtx;
- bool vtfs_stopping, vtfs_worker_stop, vtfs_submit_waiting;
+ bool vtfs_stopping, vtfs_submit_waiting;
  unsigned vtfs_inflight;
  struct sglist *vtfs_sg;
 };
@@ -266,7 +266,7 @@ static int virtqueue_enqueue(struct virtqueue *q, struct vtfs_request *r,
   /* The session dies between the full ring and the sleep. */
   data.dead=true;return ENOSPC;
  }
- if (scenario == 1 || scenario == 3 || scenario == 4 ||
+ if (scenario == 1 || scenario == 3 ||
      (scenario == 2 && waits == 0) || (scenario == 5 && waits < 2))
   return ENOSPC;
  q->request=r;return 0;
@@ -282,7 +282,6 @@ static int msleep(void *chan, int *mtx, int pri, const char *wmesg, int timo) {
  assert(!locked && timo == 0 && current->vtfs_submit_waiting);
  waits++;assert(waits <= 3);
  if (scenario == 1) data.dead=true;
- if (scenario == 4) current->vtfs_worker_stop=true;
  return 0;
 }
 """
@@ -334,9 +333,6 @@ class Submission(unittest.TestCase):
 
     def test_already_dead(self):
         self.run_schedule(3)
-
-    def test_worker_stop_while_full(self):
-        self.run_schedule(4)
 
     def test_live_wakeups_until_room(self):
         self.run_schedule(5)

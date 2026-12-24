@@ -86,15 +86,20 @@ entry invalidation, inode invalidation and STORE messages on that queue.
 A separate worker processes notifications so cache flushes can wait for
 ordinary FUSE replies.
 The advertised receive buffer must be between a FUSE response header and
-64 KiB; at most eight buffers are posted, subject to queue capacity.
+64 KiB, or the device does not attach; at most eight buffers are posted,
+subject to queue capacity, and a queue too small for one buffer ends every
+session at its start (logged as
+.Dq cannot post notification buffers ) .
 Notifications are handled as described in the CACHE NOTIFICATIONS section of
 .Xr fusefs 4 ;
 one that the file system refuses with
 .Er ENOENT
 (a STORE without a cached target, or one met by an unmount in progress) is
 dropped.
-Malformed or unsupported notifications, and any other refusal, terminate the
-FUSE session.
+A notification that arrives while the session is ending is dropped.
+Malformed or unsupported notifications, a notification that arrives before
+the file system is mounted, and any other refusal terminate the FUSE
+session.
 .Sh FILES
 .Bl -tag -width ".Pa /dev/virtiofs Ns Ar N" -compact
 .It Pa /dev/virtiofs Ns Ar N

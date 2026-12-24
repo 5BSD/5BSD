@@ -176,7 +176,6 @@ struct vtfs_softc {
 
 	bool			 vtfs_busy;	/* a session is open */
 	bool			 vtfs_stopping;	/* queues quiescing */
-	bool			 vtfs_worker_stop;
 	bool			 vtfs_worker_exited;
 	bool			 vtfs_need_reinit; /* device was stopped */
 	bool			 vtfs_resetting; /* do not rearm completion interrupts */
@@ -800,7 +799,7 @@ retry:
 	mtx_lock(&tick->tk_data->ms_mtx);
 	dead = fdata_get_dead(tick->tk_data);
 	mtx_unlock(&tick->tk_data->ms_mtx);
-	if (dead || sc->vtfs_stopping || sc->vtfs_worker_stop) {
+	if (dead || sc->vtfs_stopping) {
 		VTFS_UNLOCK(sc);
 		vtfs_abort_request(sc, req, true);
 		return;
@@ -846,7 +845,10 @@ retry:
 		 * timeout is needed to notice either.  The session mutex is
 		 * taken before the softc lock is dropped, so a completion in
 		 * between waits for the sleep (lock order: softc, then
-		 * session, as at retry).
+		 * session, as at retry).  A message push (wakeup_one() in
+		 * fuse_insert_message()) also ends the sleep, which costs a
+		 * retry; the worker must stay the only sleeper on this channel
+		 * for fdata_set_dead()'s wakeup_one() to reach it.
 		 */
 		data = tick->tk_data;
 		sc->vtfs_submit_waiting = true;
@@ -881,13 +883,18 @@ vtfs_worker(void *arg)
 	struct vtfs_softc *sc = arg;
 	struct fuse_data *data = sc->vtfs_data;
 	struct fuse_ticket *tick;
+	int error;
 
-	if (vtfs_notify_start(sc) != 0)
+	error = vtfs_notify_start(sc);
+	if (error != 0) {
+		device_printf(sc->vtfs_dev,
+		    "cannot post notification buffers: %d\n", error);
 		fdata_set_dead(data);
+	}
 	for (;;) {
 		mtx_lock(&data->ms_mtx);
 		for (;;) {
-			if (fdata_get_dead(data) || sc->vtfs_worker_stop) {
+			if (fdata_get_dead(data)) {
 				tick = NULL;
 				break;
 			}
@@ -1270,9 +1277,16 @@ vtfs_notify_task(void *arg, int pending __unused)
 		 * ENOENT is harmless: a STORE whose target has no vnode, or a
 		 * notification met by an unmount in progress (fdata_notify()
 		 * defers an invalidation then and answers 0, so only a lost
-		 * cache fill or a mount that is going is refused).  Anything
-		 * else is a malformed message or a session that is gone.
+		 * cache fill or a mount that is going is refused).  ENODEV
+		 * from a session already marked dead is its end racing this
+		 * task: drop the message quietly.  Anything else, ENODEV
+		 * before the mount included, is a malformed or unexpected
+		 * message and ends the session.
 		 */
+		if (error == ENODEV && fdata_get_dead(data)) {
+			vtfs_notify_free(note);
+			continue;
+		}
 		if (error != 0 && error != ENOENT) {
 			device_printf(sc->vtfs_dev, "notification failed: %d\n", error);
 			fdata_set_dead(data);
@@ -1349,7 +1363,6 @@ vtfs_dev_open(struct cdev *dev, int oflags __unused, int devtype __unused,
 	VTFS_LOCK(sc);
 	sc->vtfs_data = data;
 	sc->vtfs_stopping = false;
-	sc->vtfs_worker_stop = false;
 	sc->vtfs_worker_exited = false;
 	VTFS_UNLOCK(sc);
 

@@ -83,7 +83,7 @@ struct vtfs_softc {
  struct vtfs_vq *vtfs_vqs;
 };
 static struct vtfs_softc *current;
-static int locked, scenario, live_allocations, frees, dispatched_calls, kicks, attempts;
+static int locked, scenario, live_allocations, frees, dispatched_calls, kicks, attempts, kills;
 static void *alloc(size_t n) { void *p=calloc(1,n);assert(p);live_allocations++;return p; }
 static void release(void *p) { assert(p);live_allocations--;free(p); }
 #define malloc(n,t,f) alloc(n)
@@ -105,7 +105,8 @@ static int virtqueue_enqueue(struct virtqueue *q, struct vtfs_notification *n,
  assert(q->count<8);q->posted[q->count++]=n;return 0;
 }
 static void virtqueue_notify(struct virtqueue *q) { (void)q;assert(locked);kicks++; }
-static void fdata_set_dead(struct fuse_data *data) { assert(!locked);data->dead=true; }
+static void fdata_set_dead(struct fuse_data *data) { assert(!locked);data->dead=true;kills++; }
+static bool fdata_get_dead(struct fuse_data *data) { return data->dead; }
 static int fdata_notify(struct fuse_data *data, int code, struct uio *u) {
  assert(!locked && data==current->vtfs_data);
  assert(code==(scenario==13?FUSE_NOTIFY_INVAL_ENTRY:
@@ -117,6 +118,8 @@ static int fdata_notify(struct fuse_data *data, int code, struct uio *u) {
  dispatched_calls++;
  if (scenario==9 || scenario==23) current->vtfs_stopping=true;
  if (scenario==3 || scenario==4) return ENOENT;
+ /* 24: the session is ending (already dead); 25: not mounted yet. */
+ if (scenario==24 || scenario==25) return ENODEV;
  if (scenario==11) return EINVAL;
  return 0;
 }
@@ -202,7 +205,7 @@ int main(int argc, char **argv) {
  if(scenario==7) header->error=FUSE_NOTIFY_POLL;
  if(scenario==8) sc.vtfs_stopping=true;
  if(scenario==12) header->len--;
- if(scenario>=20) {
+ if(scenario>=20 && scenario<24) {
   sc.vtfs_vqs=&vq;sc.vtfs_nvqs=1;sc.vtfs_notify_tq=&sc.vtfs_notify_task;
   if(scenario==21) queue.posted[queue.count++]=note;
   else { queue.ready=note;vtfs_notify_intr(&vq); }
@@ -223,13 +226,16 @@ int main(int argc, char **argv) {
   for(i=0;i<queue.count;i++) vtfs_notify_free(queue.posted[i]);
   assert(live_allocations==0 && frees==9);return 0;
  }
+ if(scenario==24) data.dead=true;
  STAILQ_INSERT_TAIL(&sc.vtfs_notify_done,note,vn_link);
  vtfs_notify_task(&sc,0);
  assert(!locked && STAILQ_EMPTY(&sc.vtfs_notify_done));
  /* ENOENT (a missing target, or an unmount in progress: 3, 4) is harmless. */
  assert(data.dead==(scenario!=1 && scenario!=3 && scenario!=4 && scenario!=8 && scenario!=9 && scenario!=13 && scenario!=14));
+ /* ENODEV from a session already dead is dropped without a second kill. */
+ assert(kills==(scenario==24?0:data.dead?1:0));
  assert(queue.count==((scenario==1 || scenario==3 || scenario==4 || scenario==13 || scenario==14)?1:0));
- assert(dispatched_calls==((scenario==1 || scenario==3 || scenario==4 ||
+ assert(dispatched_calls==((scenario==1 || scenario==3 || scenario==4 || scenario==24 || scenario==25 ||
   scenario==9 || scenario==10 || scenario==11 || scenario==13 || scenario==14)?1:0));
  for(i=0;i<queue.count;i++) vtfs_notify_free(queue.posted[i]);
  assert(live_allocations==0 && frees==1);return 0;
@@ -274,6 +280,7 @@ CASES = {
     'feature_off': 19,
     'interrupt_before_stop': 20, 'interrupt_during_reset': 21,
     'recycled_buffer_stop': 22, 'dispatch_races_stop': 23,
+    'enodev_while_ending': 24, 'enodev_before_mount': 25,
 }
 for name, case in CASES.items():
     setattr(Notifications, 'test_' + name, lambda self, c=case: self.run_case(c))
@@ -429,7 +436,8 @@ WORKER_PRELUDE = r'''
 #define __unused __attribute__((unused))
 #endif
 #define FSESS_LINUX_ABI 1
-#define device_printf(...) ((void)0)
+static int printed;
+#define device_printf(...) ((void)printed++)
 struct vtfs_softc;
 struct cdev { struct vtfs_softc *si_drv1; };
 struct thread { void *td_ucred; };
@@ -437,7 +445,7 @@ struct fuse_data { int ref, dataflags, ms_mtx; bool dead; void *mp; struct cdev 
 struct fuse_ticket { int unused; };
 struct vtfs_softc {
  struct fuse_data *vtfs_data;
- bool vtfs_busy, vtfs_detaching, vtfs_stopping, vtfs_worker_stop, vtfs_worker_exited;
+ bool vtfs_busy, vtfs_detaching, vtfs_stopping, vtfs_worker_exited;
  void *vtfs_worker_td, *vtfs_dev;
 };
 static struct fuse_data session;
@@ -535,6 +543,8 @@ int main(int argc,char **argv) {
   vtfs_dev_dtor(&session);
  }
  assert(session.ref==0 && destroyed==1 && !captured && buffers==0 && tickets==0);
+ /* A failed vtfs_notify_start() is reported once. */
+ assert(printed==(scenario==2));
  return 0;
 }
 '''
