@@ -3939,6 +3939,13 @@ from a real start (the core is written there),
 (an absolute path: the core is written where the controller says, created
 or truncated with the process's credential, not followed), or an errno
 (no core).
+A controller is trusted with where the core goes, as for
+.Dv DQ_RESOLVE_REALP :
+the open runs with the process's credential and keeps the upstream checks
+on an existing core file (one link, owned by the process's user), so a
+.Dv DQ_RESOLVE_REAL
+answer can place the core in any directory the process may write, and
+can overwrite with it any single-linked file the process owns.
 .Va kern.coredump ,
 .Va kern.sugid_coredump ,
 trace-disabled processes and
@@ -3952,7 +3959,10 @@ ends the wait.
 A coredumper module unloaded while a consultation is held waits for it
 .Pq Fn coredumper_unregister Ns 's Dq dumpwait .
 The devctl coredump notice and the audit record name the path the core
-was written to.
+was written to
+(with
+.Ql \&%I ,
+the file chosen, which may be an older one than the last name consulted).
 .Pp
 .Sy What an attached process cannot do
 (I5): an attached process gains no privilege.
