@@ -43,7 +43,12 @@ static SYSCTL_NODE(_security_mac, OID_AUTO, ntpd,
 
 static int ntpd_enabled = 1;
 static int ntpd_uid = 123;
-static bool ntpd_active;
+static u_int ntpd_active;
+/*
+ * Makes a change of the settings above and its publication one transaction.
+ * Taken before the System service's claim lock.  ntpd_priv_grant() reads the
+ * settings without it.
+ */
 static struct mtx ntpd_lock;
 MTX_SYSINIT(mac_ntpd_lock, &ntpd_lock, "mac_ntpd", MTX_DEF);
 
@@ -58,15 +63,15 @@ static void
 ntpd_publish(void)
 {
 
-	mtx_lock(&ntpd_lock);
+	mtx_assert(&ntpd_lock, MA_OWNED);
 	mac_capability_clock_delegate(ntpd_active && ntpd_enabled ?
 	    ntpd_uid : -1);
-	mtx_unlock(&ntpd_lock);
 }
 
 static int
 ntpd_sysctl_int(SYSCTL_HANDLER_ARGS)
 {
+	u_int old;
 	int error, value;
 
 	value = *(int *)arg1;
@@ -76,21 +81,44 @@ ntpd_sysctl_int(SYSCTL_HANDLER_ARGS)
 	/*
 	 * A loader tunable reaches this handler when the sysctl registers,
 	 * before the lock exists and before mpo_init; mpo_init publishes the
-	 * value then.  Once active, while the capability plane's clock claim
-	 * is held, the delegate may only narrow: the uid is fixed and the
-	 * policy may be disabled but not re-enabled.  The check is not atomic
-	 * with the claim: a write that races BSDTime's claim takes effect as
-	 * though it came just before it, which is allowed then.  ntpd_publish()
-	 * reads both values under ntpd_lock, so the delegate is always the
-	 * last value stored.
+	 * value then.  During a late load a write can also arrive here just
+	 * before mpo_init runs and store its value after it.  Such a write
+	 * counts as made before the load, so it is not judged against the
+	 * claim, but it must not undo a write made since, and it has to publish
+	 * the value itself.  The fence pairs with the one in ntpd_init():
+	 * either mpo_init sees the value, or this thread sees the policy active.
 	 */
-	if (ntpd_active && mac_capability_clock_claimed() &&
-	    value != *(int *)arg1 &&
-	    (arg1 == &ntpd_uid || value != 0))
+	for (;;) {
+		old = atomic_load_acq_int(arg1);
+		if (atomic_load_acq_int(&ntpd_active) != 0)
+			break;
+		if (atomic_cmpset_int(arg1, old, value) == 0)
+			continue;
+		atomic_thread_fence_seq_cst();
+		if (atomic_load_acq_int(&ntpd_active) != 0) {
+			mtx_lock(&ntpd_lock);
+			ntpd_publish();
+			mtx_unlock(&ntpd_lock);
+		}
+		return (0);
+	}
+	/*
+	 * Once active, while the capability plane's clock claim is held, the
+	 * delegate may only narrow: the uid is fixed and the policy may be
+	 * disabled but not re-enabled.  Concurrent writes are serialized, so
+	 * each is judged against the value it replaces.  The check is not
+	 * atomic with the claim: a write that races BSDTime's claim takes
+	 * effect as though it came just before it, which is allowed then.
+	 */
+	mtx_lock(&ntpd_lock);
+	if (mac_capability_clock_claimed() && value != *(int *)arg1 &&
+	    (arg1 == &ntpd_uid || value != 0)) {
+		mtx_unlock(&ntpd_lock);
 		return (EPERM);
+	}
 	*(int *)arg1 = value;
-	if (ntpd_active)
-		ntpd_publish();
+	ntpd_publish();
+	mtx_unlock(&ntpd_lock);
 	return (0);
 }
 
@@ -125,16 +153,22 @@ static void
 ntpd_init(struct mac_policy_conf *mpc __unused)
 {
 
-	ntpd_active = true;
+	mtx_lock(&ntpd_lock);
+	atomic_store_rel_int(&ntpd_active, 1);
+	/* See ntpd_sysctl_int(): a write that found the policy inactive. */
+	atomic_thread_fence_seq_cst();
 	ntpd_publish();
+	mtx_unlock(&ntpd_lock);
 }
 
 static void
 ntpd_destroy(struct mac_policy_conf *mpc __unused)
 {
 
-	ntpd_active = false;
+	mtx_lock(&ntpd_lock);
+	atomic_store_rel_int(&ntpd_active, 0);
 	ntpd_publish();
+	mtx_unlock(&ntpd_lock);
 }
 
 static struct mac_policy_ops ntpd_ops =
