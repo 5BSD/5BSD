@@ -3554,7 +3554,9 @@ ATF_TC_BODY(swap_names_symlink_search, tc)
  */
 struct sn_race {
 	int		 n;		/* hook calls */
-	const char	*dir[2];	/* the directory to swap, per call */
+	int		 nd;		/* entries in dir */
+	const char	*dir[3];	/* the directory to swap per call, or
+					   NULL for none */
 	char		 cwd[PATH_MAX];
 };
 
@@ -3565,7 +3567,7 @@ sn_race_hook(void *arg, int point)
 	char old[PATH_MAX], d[PATH_MAX], s[PATH_MAX];
 
 	ATF_CHECK_EQ(DQ_SWAP_CP_CHECKED, point);
-	if (rc->n >= 2) {
+	if (rc->n >= rc->nd || rc->dir[rc->n] == NULL) {
 		rc->n++;
 		return;
 	}
@@ -3634,6 +3636,7 @@ ATF_TC_BODY(swap_names_rename_race, tc)
 	sn_add(&x, "pub/orig", "store/subst");
 	sn_add(&x, "pub/orig2", "store/subst2");
 	memset(&rc, 0, sizeof(rc));
+	rc.nd = 2;
 	rc.dir[0] = "own";
 	rc.dir[1] = "own2";
 	strlcpy(rc.cwd, x.cwd, sizeof(rc.cwd));
@@ -3656,6 +3659,84 @@ ATF_TC_BODY(swap_names_rename_race, tc)
 	ATF_CHECK_STREQ("ORIGINAL", buf);
 	sw_read_file("pub/orig2", buf, sizeof(buf));
 	ATF_CHECK_STREQ("ORIGINAL2", buf);
+	dq_swap_names_destroy(x.names);
+	dqt_fini(&x.c);
+}
+
+static void
+p_names_link_race(void *arg __unused, void *result)
+{
+	struct sn_res *r = result;
+
+	memset(r, 0, sizeof(*r));
+	sn_become_nobody(r);
+	/* Remove "orig2" first, so a link may be made onto it. */
+	r->err[0] = DQT_ERRNO_OF(unlink("pub/orig2"));
+	/* Source side: the requester's "own2/a" linked onto "orig2". */
+	r->err[1] = DQT_ERRNO_OF(link("own2/a", "pub/orig2"));
+	/* Target side: the substitute linked into the requester's "own". */
+	r->err[2] = DQT_ERRNO_OF(link("pub/orig", "own/x"));
+}
+
+/*
+ * swap_names_link_race (review 2 L7): the link is made at the directories
+ * the requester's checks walked, as the rename is.  As nobody, with the
+ * layout of swap_names_rename_race: "pub/orig2" is unlinked (no swap: the
+ * hook skips that call), then the hook replaces "own2" with a link to
+ * "secret" before "own2/a" is linked onto the removed "orig2", and "own"
+ * before the substitute of "pub/orig" is linked to "own/x".  The new
+ * name of "orig2" is the requester's "own2.old/a", never root's
+ * "secret/a"; "x" is made in "own.old", never in "secret".
+ */
+ATF_TC_WITHOUT_HEAD(swap_names_link_race);
+ATF_TC_BODY(swap_names_link_race, tc)
+{
+	struct sw x;
+	struct sn_race rc;
+	union { struct sw_res sw; struct sn_res sn; } u;
+	struct stat st;
+	ino_t is, ia;
+
+	ATF_REQUIRE_EQ(0, mkdir("pub", 0755));
+	ATF_REQUIRE_EQ(0, mkdir("own", 0755));
+	ATF_REQUIRE_EQ(0, mkdir("own2", 0755));
+	ATF_REQUIRE_EQ(0, mkdir("secret", 0755));
+	ATF_REQUIRE_EQ(0, mkdir("store", 0755));
+	sw_write_file("pub/orig", "ORIGINAL", 0644);
+	sw_write_file("pub/orig2", "ORIGINAL2", 0644);
+	sw_write_file("store/subst", "SUBSTITUTE", 0644);
+	sw_write_file("store/subst2", "SUBSTITUTE2", 0644);
+	sw_write_file("own2/a", "MINE", 0644);
+	sw_write_file("secret/a", "SECRET", 0644);
+	ATF_REQUIRE_EQ(0, chown("pub", SW_UID, SW_UID));
+	ATF_REQUIRE_EQ(0, chown("own", SW_UID, SW_UID));
+	ATF_REQUIRE_EQ(0, chown("own2", SW_UID, SW_UID));
+	ATF_REQUIRE_EQ(0, chown("own2/a", SW_UID, SW_UID));
+	is = sn_ino("store/subst");
+	ia = sn_ino("own2/a");
+	sw_init(&x, "no-open-in-this-case", a_names);
+	sn_add(&x, "pub/orig", "store/subst");
+	sn_add(&x, "pub/orig2", "store/subst2");
+	memset(&rc, 0, sizeof(rc));
+	rc.nd = 3;
+	rc.dir[0] = NULL;
+	rc.dir[1] = "own2";
+	rc.dir[2] = "own";
+	strlcpy(rc.cwd, x.cwd, sizeof(rc.cwd));
+	ATF_REQUIRE_EQ(0, dq_swap_names_set_hook(x.names, sn_race_hook, &rc));
+	sw_run(&x, p_names_link_race, NULL, &u.sw);
+	SN_CHECK_NOBODY(u);
+	ATF_CHECK_EQ_MSG(3, rc.n, "the hook ran %d times", rc.n);
+	DQT_CHECK_ERRNO(0, u.sn.err[0], "unlink pub/orig2");
+	DQT_CHECK_ERRNO(0, u.sn.err[1], "link own2/a pub/orig2");
+	DQT_CHECK_ERRNO(0, u.sn.err[2], "link pub/orig own/x");
+	/* "orig2"'s place holds the requester's file, not root's. */
+	ATF_CHECK_EQ(ia, sn_ino("store/subst2"));
+	ATF_REQUIRE_EQ(0, stat("secret/a", &st));
+	ATF_CHECK_EQ_MSG(1, st.st_nlink, "secret/a has %ju links",
+	    (uintmax_t)st.st_nlink);
+	ATF_CHECK_ERRNO(ENOENT, access("secret/x", F_OK) == -1);
+	ATF_CHECK_EQ(is, sn_ino("own.old/x"));
 	dq_swap_names_destroy(x.names);
 	dqt_fini(&x.c);
 }
@@ -3740,6 +3821,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, swap_names_errno_order);
 	ATF_TP_ADD_TC(tp, swap_names_symlink_search);
 	ATF_TP_ADD_TC(tp, swap_names_rename_race);
+	ATF_TP_ADD_TC(tp, swap_names_link_race);
 	ATF_TP_ADD_TC(tp, swap_names_chroot);
 	ATF_TP_ADD_TC(tp, swap_refused_to_supervisor);
 	ATF_TP_ADD_TC(tp, swap_only_for_open);
