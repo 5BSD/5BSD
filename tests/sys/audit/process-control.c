@@ -1671,6 +1671,66 @@ ATF_TC_CLEANUP(pdkill_failure, tc)
 	cleanup();
 }
 
+/*
+ * pdptrace(2) records (FreeBSD 318895df272): the request, the process
+ * descriptor and the data as arguments 1, 2 and 5, then the target's
+ * process token; the event name comes from audit_event (951dcca4b40).
+ * Without the converter the call leaves no record at all.
+ */
+ATF_TC_WITH_CLEANUP(pdptrace_success);
+ATF_TC_HEAD(pdptrace_success, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "Tests the audit of a successful "
+					"pdptrace(2) call");
+}
+
+ATF_TC_BODY(pdptrace_success, tc)
+{
+	int pd;
+
+	pid = pd_child(&pd);
+	snprintf(pdregex, sizeof(pdregex), "pdptrace\\(2\\),([^,]*,){3}"
+	    "argument,1,0x%x,request,argument,2,0x%x,fd,argument,5,0x0,data,"
+	    "process_ex,([^,]*,){5}%d,.*return,success,0",
+	    PT_ATTACH, pd, pid);
+
+	FILE *pipefd = setup(fds, auclass);
+	ATF_REQUIRE_EQ(0, pdptrace(PT_ATTACH, pd, -1, NULL, 0));
+	check_audit(fds, pdregex, pipefd);
+	/* Closing the only process descriptor kills the stopped child. */
+	close(pd);
+}
+
+ATF_TC_CLEANUP(pdptrace_success, tc)
+{
+	cleanup();
+}
+
+
+ATF_TC_WITH_CLEANUP(pdptrace_failure);
+ATF_TC_HEAD(pdptrace_failure, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "Tests the audit of an unsuccessful "
+					"pdptrace(2) call");
+}
+
+ATF_TC_BODY(pdptrace_failure, tc)
+{
+	snprintf(pdregex, sizeof(pdregex), "pdptrace\\(2\\),([^,]*,){3}"
+	    "argument,1,0x%x,request,argument,2,0xffffffff,fd,"
+	    "argument,5,0x0,data,subject,.*return,failure : Bad file "
+	    "descriptor", PT_ATTACH);
+
+	FILE *pipefd = setup(fds, auclass);
+	ATF_REQUIRE_EQ(-1, pdptrace(PT_ATTACH, -1, -1, NULL, 0));
+	check_audit(fds, pdregex, pipefd);
+}
+
+ATF_TC_CLEANUP(pdptrace_failure, tc)
+{
+	cleanup();
+}
+
 
 ATF_TC_WITH_CLEANUP(pdwait_success);
 ATF_TC_HEAD(pdwait_success, tc)
@@ -1804,6 +1864,8 @@ ATF_TP_ADD_TCS(tp)
 
 	ATF_TP_ADD_TC(tp, pdkill_success);
 	ATF_TP_ADD_TC(tp, pdkill_failure);
+	ATF_TP_ADD_TC(tp, pdptrace_success);
+	ATF_TP_ADD_TC(tp, pdptrace_failure);
 	ATF_TP_ADD_TC(tp, pdwait_success);
 	ATF_TP_ADD_TC(tp, pdwait_failure);
 
