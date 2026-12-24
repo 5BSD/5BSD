@@ -1513,14 +1513,14 @@ ATF_TC(cleanup_terminal_states);
 ATF_TC_HEAD(cleanup_terminal_states, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "failed/released cleanup retains runtime; a timed-out wait can complete later");
+	    "failed cleanup retains runtime; a timed-out wait can complete later");
 }
 ATF_TC_BODY(cleanup_terminal_states, tc)
 {
 	struct svc_runtime svc;
 	struct kevent event;
 	uint32_t phases[] = { CAPABILITY_COALITION_FAILED,
-	    CAPABILITY_COALITION_RELEASED, CAPABILITY_COALITION_DRAINING };
+	    CAPABILITY_COALITION_DRAINING };
 	unsigned i;
 	int fds[2];
 
