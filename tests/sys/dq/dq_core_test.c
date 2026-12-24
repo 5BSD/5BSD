@@ -128,6 +128,7 @@ p_abort(void *arg, void *result)
 #define	A_ERRNO		3
 #define	A_HOLD		4	/* never answered */
 #define	A_RELATIVE	5	/* a relative REAL, refused, then PASS */
+#define	A_REAL_MAP	6	/* REAL: the name with "/c." made "/r." (%I) */
 
 struct sv {
 	struct dqt_ctl	 c;
@@ -175,6 +176,17 @@ sv_event(const struct dq_event *ev, void *arg)
 		ATF_CHECK_EQ_MSG(0, dq_reply_resolve_real(x->c.q, ev->de_id,
 		    x->real), "REAL %s: %s", x->real, strerror(errno));
 		break;
+	case A_REAL_MAP: {
+		char mapped[PATH_MAX], *c;
+
+		strlcpy(mapped, path, sizeof(mapped));
+		c = strstr(mapped, "/c.");
+		if (c != NULL)
+			c[1] = 'r';
+		ATF_CHECK_EQ_MSG(0, dq_reply_resolve_real(x->c.q, ev->de_id,
+		    mapped), "REAL %s: %s", mapped, strerror(errno));
+		break;
+	}
 	case A_ERRNO:
 		(void)dq_reply_resolve_errno(x->c.q, ev->de_id, EACCES);
 		break;
@@ -242,6 +254,7 @@ corefile_in(const char *name, char *out, size_t len)
 	{								\
 		core_restore();						\
 		(void)dqt_sysctl_restore(KDEADLINE);			\
+		(void)dqt_sysctl_restore("debug.ncores");		\
 	}
 
 /*
@@ -471,6 +484,159 @@ ATF_TC_BODY(core_served_root, tc)
 	dqt_tree_stop(&s);
 }
 
+/* A file with text and an mtime, as root. */
+static void
+core_file(const char *path, const char *text, time_t mtime)
+{
+	struct timeval tv[2];
+	int fd;
+
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	ATF_REQUIRE_MSG(fd != -1, "%s: %s", path, strerror(errno));
+	ATF_REQUIRE_EQ((ssize_t)strlen(text), write(fd, text, strlen(text)));
+	ATF_REQUIRE_EQ(0, close(fd));
+	tv[0].tv_sec = tv[1].tv_sec = mtime;
+	tv[0].tv_usec = tv[1].tv_usec = 0;
+	ATF_REQUIRE_EQ(0, utimes(path, tv));
+}
+
+/* Whether path now holds an ELF core (its first bytes). */
+static bool
+core_is_elf(const char *path)
+{
+	char b[4];
+	int fd;
+	bool elf;
+
+	fd = open(path, O_RDONLY);
+	if (fd == -1)
+		return (false);
+	elf = read(fd, b, sizeof(b)) == 4 && memcmp(b, "\177ELF", 4) == 0;
+	(void)close(fd);
+	return (elf);
+}
+
+/*
+ * core_index_real (C18 review 1 L5): with %I every index name is
+ * consulted, and REAL answers each with its own file.  debug.ncores is 2;
+ * the controller maps cores/c.N.core to cores/r.N.core, both of which
+ * exist, r.0 the older.  The core goes over r.0 (upstream's oldest-file
+ * rule, applied to the files the answers named); r.1 and the asked names
+ * are untouched.  The devctl note and audit record naming r.0 (L2) are
+ * not observed here.
+ */
+CORE_TC(core_index_real);
+ATF_TC_BODY(core_index_real, tc)
+{
+	struct sv x;
+	struct stat st;
+	char name[PATH_MAX], cwd[PATH_MAX], r0[PATH_MAX], r1[PATH_MAX];
+	char buf[8];
+	int fd, status;
+	ssize_t n;
+
+	sv_init(&x, A_REAL_MAP);
+	dqt_sysctl_save_set_int("debug.ncores", 2);
+	ATF_REQUIRE(getcwd(cwd, sizeof(cwd)) != NULL);
+	snprintf(r0, sizeof(r0), "%s/cores/r.0.core", cwd);
+	snprintf(r1, sizeof(r1), "%s/cores/r.1.core", cwd);
+	core_file(r0, "R0", 1000000000);
+	core_file(r1, "R1", 2000000000);
+	corefile_in("c.%I.core", name, sizeof(name));
+	status = sv_run(&x, 0);
+	(void)dqt_sysctl_restore("debug.ncores");
+	ATF_CHECK_MSG(WIFSIGNALED(status) && WCOREDUMP(status), "status %#x",
+	    status);
+	ATF_CHECK_EQ_MSG(2, x.ncore, "%d COREDUMP events for two %%I names",
+	    x.ncore);
+	ATF_CHECK_MSG(core_is_elf(r0), "%s holds no core", r0);
+	fd = open(r1, O_RDONLY);
+	ATF_REQUIRE(fd != -1);
+	n = read(fd, buf, sizeof(buf) - 1);
+	(void)close(fd);
+	ATF_REQUIRE(n >= 0);
+	buf[n] = '\0';
+	ATF_CHECK_STREQ("R1", buf);
+	snprintf(name, sizeof(name), "%s/cores/c.0.core", cwd);
+	ATF_CHECK_ERRNO(ENOENT, stat(name, &st) == -1);
+	snprintf(name, sizeof(name), "%s/cores/c.1.core", cwd);
+	ATF_CHECK_ERRNO(ENOENT, stat(name, &st) == -1);
+	dqt_fini(&x.c);
+}
+
+/*
+ * core_real_existing_* (C18 review 1 L1, L5): a REAL answer naming an
+ * existing file keeps upstream's checks on it after the rewrite: a
+ * single-linked file the process owns is overwritten with the core
+ * (_own); a file with two links (_linked) or owned by another user
+ * (_other) gets no core and is untouched (EFAULT inside the dumper).
+ */
+#define	EX_OWN		0
+#define	EX_LINKED	1
+#define	EX_OTHER	2
+
+static void
+core_real_existing(int how)
+{
+	struct sv x;
+	char name[PATH_MAX], cwd[PATH_MAX], real[PATH_MAX], link2[PATH_MAX];
+	char buf[16];
+	int fd, status;
+	ssize_t n;
+
+	sv_init(&x, A_REAL);
+	ATF_REQUIRE(getcwd(cwd, sizeof(cwd)) != NULL);
+	snprintf(real, sizeof(real), "%s/cores/existing.core", cwd);
+	core_file(real, "EXISTING", 1000000000);
+	if (how == EX_LINKED) {
+		snprintf(link2, sizeof(link2), "%s/cores/existing.link", cwd);
+		ATF_REQUIRE_EQ(0, link(real, link2));
+	}
+	if (how == EX_OTHER)
+		ATF_REQUIRE_EQ(0, chown(real, NOBODY, NOBODY));
+	x.real = real;
+	corefile_in("asked.core", name, sizeof(name));
+	status = sv_run(&x, 0);
+	ATF_CHECK_EQ_MSG(1, x.ncore, "%d COREDUMP events", x.ncore);
+	if (how == EX_OWN) {
+		ATF_CHECK_MSG(WIFSIGNALED(status) && WCOREDUMP(status),
+		    "status %#x", status);
+		ATF_CHECK_MSG(core_is_elf(real), "%s holds no core", real);
+	} else {
+		ATF_CHECK_MSG(WIFSIGNALED(status) && !WCOREDUMP(status),
+		    "status %#x", status);
+		fd = open(real, O_RDONLY);
+		ATF_REQUIRE(fd != -1);
+		n = read(fd, buf, sizeof(buf) - 1);
+		(void)close(fd);
+		ATF_REQUIRE(n >= 0);
+		buf[n] = '\0';
+		ATF_CHECK_STREQ_MSG("EXISTING", buf, "%s was written", real);
+	}
+	dqt_fini(&x.c);
+}
+
+CORE_TC(core_real_existing_own);
+ATF_TC_BODY(core_real_existing_own, tc)
+{
+
+	core_real_existing(EX_OWN);
+}
+
+CORE_TC(core_real_existing_linked);
+ATF_TC_BODY(core_real_existing_linked, tc)
+{
+
+	core_real_existing(EX_LINKED);
+}
+
+CORE_TC(core_real_existing_other);
+ATF_TC_BODY(core_real_existing_other, tc)
+{
+
+	core_real_existing(EX_OTHER);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -483,5 +649,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, core_hostile_relative_real);
 	ATF_TP_ADD_TC(tp, core_kill_during_consult);
 	ATF_TP_ADD_TC(tp, core_served_root);
+	ATF_TP_ADD_TC(tp, core_index_real);
+	ATF_TP_ADD_TC(tp, core_real_existing_own);
+	ATF_TP_ADD_TC(tp, core_real_existing_linked);
+	ATF_TP_ADD_TC(tp, core_real_existing_other);
 	return (atf_no_error());
 }
