@@ -919,22 +919,22 @@ audit_pipe_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int flag,
 		break;
 
 	case AUDITPIPE_GET_INSERTS:
-		*(u_int *)data = ap->ap_inserts;
+		*(u_int64_t *)data = ap->ap_inserts;
 		error = 0;
 		break;
 
 	case AUDITPIPE_GET_READS:
-		*(u_int *)data = ap->ap_reads;
+		*(u_int64_t *)data = ap->ap_reads;
 		error = 0;
 		break;
 
 	case AUDITPIPE_GET_DROPS:
-		*(u_int *)data = ap->ap_drops;
+		*(u_int64_t *)data = ap->ap_drops;
 		error = 0;
 		break;
 
 	case AUDITPIPE_GET_TRUNCATES:
-		*(u_int *)data = 0;
+		*(u_int64_t *)data = 0;
 		error = 0;
 		break;
 

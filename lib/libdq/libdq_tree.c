@@ -63,6 +63,7 @@
 #include <unistd.h>
 
 #include "libdq.h"
+#include "libdq_walk.h"
 
 struct dq_tree_obj {
 	uint64_t		 to_id;
@@ -82,99 +83,6 @@ struct dq_tree {
 	struct dq_tree_obj	**t_objs;
 	size_t			 t_nobjs, t_cap;
 };
-
-/* What a resolution found. */
-struct dq_tree_res {
-	char	 tr_rel[PATH_MAX];	/* backing path, "." for the root */
-	char	 tr_name[PATH_MAX];	/* real-namespace name presented */
-	bool	 tr_exists;
-	struct stat tr_st;		/* lstat of tr_rel when it exists */
-};
-
-
-
-/* Lexical normalization of an absolute path: no ".", "..", "//". */
-static int
-dq_tree_normalize(const char *in, char *out, size_t outlen)
-{
-	char buf[PATH_MAX], *comp, *next;
-	size_t len;
-
-	if (in[0] != '/' || strlcpy(buf, in, sizeof(buf)) >= sizeof(buf))
-		return (ENAMETOOLONG);
-	len = 0;
-	out[0] = '\0';
-	for (comp = buf; comp != NULL; comp = next) {
-		while (*comp == '/')
-			comp++;
-		next = strchr(comp, '/');
-		if (next != NULL)
-			*next++ = '\0';
-		if (*comp == '\0' || strcmp(comp, ".") == 0)
-			continue;
-		if (strcmp(comp, "..") == 0) {
-			while (len > 0 && out[len - 1] != '/')
-				len--;
-			if (len > 0)
-				len--;
-			out[len] = '\0';
-			continue;
-		}
-		if (len + 1 + strlen(comp) + 1 > outlen)
-			return (ENAMETOOLONG);
-		out[len++] = '/';
-		strcpy(out + len, comp);
-		len += strlen(comp);
-	}
-	if (len == 0)
-		strlcpy(out, "/", outlen);
-	return (0);
-}
-
-/* The backing path below the prefix of an absolute normalized name. */
-static const char *
-dq_tree_below(const struct dq_tree *t, const char *norm)
-{
-
-	if (t->t_prefixlen == 1)
-		return (norm + 1);
-	if (strncmp(norm, t->t_prefix, t->t_prefixlen) != 0)
-		return (NULL);
-	if (norm[t->t_prefixlen] == '\0')
-		return ("");
-	if (norm[t->t_prefixlen] != '/')
-		return (NULL);
-	return (norm + t->t_prefixlen + 1);
-}
-
-/*
- * An absolute normalized name under the prefix as a tree-relative
- * absolute name ("/" for the prefix itself; it points into norm or is a
- * literal), or NULL when it is not under the prefix.
- */
-static const char *
-dq_tree_vname(const struct dq_tree *t, const char *norm)
-{
-	const char *below;
-
-	if (norm[0] != '/' || (below = dq_tree_below(t, norm)) == NULL)
-		return (NULL);
-	/* A non-empty below follows the '/' that ends the prefix. */
-	return (below[0] == '\0' ? "/" : below - 1);
-}
-
-/* Drop the last component of an absolute normalized name ("/" stays). */
-static void
-dq_tree_pop(char *name)
-{
-	char *s;
-
-	s = strrchr(name, '/');
-	if (s == NULL || s == name)
-		strcpy(name, "/");
-	else
-		*s = '\0';
-}
 
 /* The backing tree, confined: every *at below rootfd resolves beneath it. */
 #define	DQ_TREE_AT	AT_RESOLVE_BENEATH
@@ -226,388 +134,68 @@ dq_tree_parent(struct dq_tree *t, const char *rel, int *dfdp,
 	return (*dfdp < 0 ? errno : 0);
 }
 
-/* vfs.lookup_cap_dotdot{,_nonlocal}, as namei reads them. */
-static bool
-dq_tree_sysctl_on(const char *name)
+/* The tree as a view of the walker (libdq_walk.h): its backing directory. */
+static int
+dq_tree_wlstat(void *arg, const char *rel, struct stat *st)
 {
-	size_t len;
-	int v;
+	struct dq_tree *t = arg;
 
-	len = sizeof(v);
-	if (sysctlbyname(name, &v, &len, NULL, 0) != 0)
-		return (true);
-	return (v != 0);
+	if (rel[0] == '\0')
+		return (fstat(t->t_rootfd, st));
+	return (fstatat(t->t_rootfd, rel, st, AT_SYMLINK_NOFOLLOW |
+	    DQ_TREE_AT));
 }
 
-static bool
-dq_tree_cap_dotdot(void)
+static ssize_t
+dq_tree_wreadlink(void *arg, const char *rel, char *buf, size_t len)
 {
 
-	return (dq_tree_sysctl_on("vfs.lookup_cap_dotdot"));
+	return (dq_tree_readlink(arg, rel, buf, len));
 }
 
 /*
- * Is the directory a ".." leaves on a local file system?  Inside the
- * prefix the backing directory reached (confined), outside the real one
- * (nameicap_check_dotdot's MNT_LOCAL test, round 4).
+ * Is the backing directory a ".." leaves on a local file system
+ * (nameicap_check_dotdot's MNT_LOCAL test, round 4)?
  */
 static bool
-dq_tree_dir_local(struct dq_tree *t, bool inside, const char *rel,
-    const char *cur)
+dq_tree_wdir_local(void *arg, const char *rel)
 {
+	struct dq_tree *t = arg;
 	struct statfs sfs;
 	int fd, rv;
 
-	if (inside) {
-		fd = openat(t->t_rootfd, rel[0] != '\0' ? rel : ".",
-		    O_PATH | O_DIRECTORY | DQ_TREE_O);
-		if (fd < 0)
-			return (true);	/* the lookup itself will fail */
-		rv = fstatfs(fd, &sfs);
-		close(fd);
-	} else
-		rv = statfs(cur, &sfs);
+	fd = openat(t->t_rootfd, rel[0] != '\0' ? rel : ".",
+	    O_PATH | O_DIRECTORY | DQ_TREE_O);
+	if (fd < 0)
+		return (true);	/* the lookup itself will fail */
+	rv = fstatfs(fd, &sfs);
+	close(fd);
 	return (rv != 0 || (sfs.f_flags & MNT_LOCAL) != 0);
 }
 
-/*
- * Resolve a path of an event as namei would (1c-iii-b, review rounds 2
- * and 3): from the event's start (its hint) or the root, component by
- * component.  Inside the prefix through the backing tree (lstat per
- * component, confined beneath rootfd, symbolic links spliced in, at most
- * MAXSYMLINKS, ".." the parent of the directory actually reached, ".." at
- * the tree's root leaving it).  Outside the prefix the names are real:
- * before a ".." the directory reached is made canonical with realpath(3),
- * and so is the parent of the final name, so names after an absolute
- * symbolic link match the real file system.
- *
- * rf restricts the lookup as the kernel restricts it (DQ_RF_STRICTREL,
- * DQ_RF_BENEATH, DQ_RF_RINROOT of this path): below the start, a ".."
- * that would leave it, an absolute path or symbolic link target, and
- * under STRICTREL any ".." while vfs.lookup_cap_dotdot is 0, are
- * ENOTCAPABLE; under RINROOT an absolute name restarts at the start and
- * ".." stays there.
- *
- * *minep says the result is inside; res->tr_name is the resolved
- * real-namespace name either way (empty without a hint), and inside
- * res->tr_rel is the backing path.  In iii-a mode a backing symbolic link
- * leading out of the prefix is EACCES.
- */
+static const struct dq_walk_ops dq_tree_wops = {
+	.wo_lstat = dq_tree_wlstat,
+	.wo_readlink = dq_tree_wreadlink,
+	.wo_dir_local = dq_tree_wdir_local,
+};
+
+/* dq_walk_lookup() over the backing tree (libdq_walk.c says how). */
 static int
 dq_tree_lookup(struct dq_tree *t, const char *path, const char *start,
     bool startvalid, bool follow, uint32_t rf, const char *rootv,
-    struct dq_tree_res *res, bool *minep)
+    struct dq_walk_res *res, bool *minep)
 {
-	char *work, *tmp, cur[PATH_MAX], rel[PATH_MAX], tgt[PATH_MAX];
-	char cur0[PATH_MAX], rel0[PATH_MAX], canon[PATH_MAX];
-	const char *p, *q, *r;
-	struct stat st;
-	ssize_t n;
-	size_t clen;
-	int error, loops, depth, phase;
-	bool inside, inside0, last, trailing, viasym, restricted, rinroot;
-	bool strict, capdotdot, nonlocal, vroot, dotlast;
-	const char *rootrel;
+	struct dq_walk w;
 
-	*minep = false;
-	res->tr_exists = false;
-	res->tr_name[0] = '\0';
-	res->tr_rel[0] = '\0';
-	restricted = (rf & (DQ_RF_STRICTREL | DQ_RF_BENEATH |
-	    DQ_RF_RINROOT)) != 0;
-	rinroot = (rf & DQ_RF_RINROOT) != 0;
-	strict = (rf & DQ_RF_STRICTREL) != 0;
-	capdotdot = !strict || dq_tree_cap_dotdot();
-	/*
-	 * namei folds O_RESOLVE_BENEATH into STRICTREL with CAP_DOTDOT, so
-	 * nameicap_check_dotdot's non-local refusal applies to BENEATH too;
-	 * the lookup_cap_dotdot refusal applies only under STRICTREL proper.
-	 */
-	nonlocal = (rf & (DQ_RF_STRICTREL | DQ_RF_BENEATH)) == 0 ||
-	    dq_tree_sysctl_on("vfs.lookup_cap_dotdot_nonlocal");
-	work = malloc(PATH_MAX * 2);
-	tmp = malloc(PATH_MAX * 2);
-	if (work == NULL || tmp == NULL) {
-		free(work);
-		free(tmp);
-		return (ENOMEM);
-	}
-	error = 0;
-	loops = 0;
-	viasym = false;
-	dotlast = false;
-	depth = 0;
-	inside0 = false;
-	cur0[0] = rel0[0] = '\0';
-	/*
-	 * Under a served root inside the tree (iii-c), names are walked in
-	 * the tree as chroot(2) walks them: from the tree's root, with the
-	 * process's root rootv ("/" or "/d", relative to the tree) the place
-	 * absolute names and absolute link targets start and ".." stops.
-	 * The start hint (a served directory's real-namespace name, checked
-	 * by the caller to be the start's own) becomes tree-relative; a
-	 * start outside the tree is never walked from the real "/" (EIO).
-	 */
-	vroot = rootv != NULL;
-	rootrel = vroot ? rootv + 1 : "";
-	if (vroot) {
-		if (!startvalid || start == NULL ||
-		    (start = dq_tree_vname(t, start)) == NULL) {
-			error = EIO;
-			goto done;
-		}
-	}
-	if (restricted) {
-		/* Phase 0 walks the start, phase 1 the path from it. */
-		if (!startvalid || start == NULL || start[0] != '/')
-			goto done;
-		if (path[0] == '/' && !rinroot) {
-			error = ENOTCAPABLE;
-			goto done;
-		}
-		strlcpy(work, start, PATH_MAX * 2);
-	} else if (path[0] == '/' && vroot)
-		/* An absolute name starts at the process's root. */
-		snprintf(work, PATH_MAX * 2, "%s/%s", rootv, path);
-	else if (path[0] == '/')
-		strlcpy(work, path, PATH_MAX * 2);
-	else if (startvalid && start != NULL && start[0] == '/')
-		snprintf(work, PATH_MAX * 2, "%s/%s", start, path);
-	else
-		goto done;		/* no hint: not this tree's */
-	phase = restricted ? 0 : 1;
-restart:
-	if (vroot) {
-		/* The tree's root is "/": cur keeps real-namespace names. */
-		strlcpy(cur, t->t_prefix, sizeof(cur));
-		inside = true;
-	} else {
-		strlcpy(cur, "/", sizeof(cur));
-		inside = t->t_prefixlen == 1;
-	}
-	rel[0] = '\0';
-	p = work;
-	for (;;) {
-		while (*p == '/')
-			p++;
-		if (*p == '\0') {
-			if (phase == 0) {
-				/* The start reached: the path from here. */
-				phase = 1;
-				depth = 0;
-				strlcpy(cur0, cur, sizeof(cur0));
-				strlcpy(rel0, rel, sizeof(rel0));
-				inside0 = inside;
-				strlcpy(work, path, PATH_MAX * 2);
-				p = work;
-				continue;
-			}
-			break;
-		}
-		for (q = p; *q != '\0' && *q != '/'; q++)
-			;
-		clen = (size_t)(q - p);
-		for (r = q; *r == '/'; r++)
-			;
-		last = *r == '\0' && phase == 1;
-		trailing = last && *q == '/';
-		/*
-		 * A "." or ".." names the directory reached, which no named
-		 * component's lstat describes: stat it after the walk.
-		 */
-		dotlast = (clen == 1 && p[0] == '.') ||
-		    (clen == 2 && p[0] == '.' && p[1] == '.');
-		if (clen == 1 && p[0] == '.') {
-			p = q;
-			continue;
-		}
-		if (clen == 2 && p[0] == '.' && p[1] == '.') {
-			if (phase == 1 && restricted) {
-				if (!capdotdot || (!nonlocal &&
-				    !dq_tree_dir_local(t, inside, rel, cur))) {
-					error = ENOTCAPABLE;
-					goto done;
-				}
-				if (depth == 0) {
-					if (rinroot) {
-						p = q;	/* clamped */
-						continue;
-					}
-					error = ENOTCAPABLE;
-					goto done;
-				}
-				depth--;
-			}
-			if (vroot && inside && (rel[0] == '\0' ||
-			    strcmp(rel, rootrel) == 0)) {
-				/* ".." at the root stays, as chroot(2). */
-				p = q;
-				continue;
-			}
-			if (inside && rel[0] != '\0') {
-				/* The parent of the backing directory reached. */
-				if (strchr(rel, '/') != NULL)
-					*strrchr(rel, '/') = '\0';
-				else
-					rel[0] = '\0';
-				dq_tree_pop(cur);
-			} else if (inside && t->t_prefixlen > 1) {
-				/* Out of the tree's root, into the real parent. */
-				inside = false;
-				dq_tree_pop(cur);
-			} else if (!inside) {
-				/* A real directory: its canonical parent. */
-				if (realpath(cur, canon) != NULL)
-					strlcpy(cur, canon, sizeof(cur));
-				dq_tree_pop(cur);
-			}
-			p = q;
-			continue;
-		}
-		if (clen >= NAME_MAX + 1 ||
-		    strlen(cur) + 1 + clen + 1 > sizeof(cur)) {
-			error = ENAMETOOLONG;
-			goto done;
-		}
-		if (strcmp(cur, "/") != 0)
-			strlcat(cur, "/", sizeof(cur));
-		strncat(cur, p, clen);
-		if (phase == 1 && restricted)
-			depth++;
-		if (!inside) {
-			/* Down a real directory; entering the prefix. */
-			if (strcmp(cur, t->t_prefix) == 0)
-				inside = true;
-			p = q;
-			continue;
-		}
-		if (rel[0] != '\0')
-			strlcat(rel, "/", sizeof(rel));
-		strncat(rel, p, clen);
-		if (fstatat(t->t_rootfd, rel, &st, AT_SYMLINK_NOFOLLOW |
-		    DQ_TREE_AT) != 0) {
-			error = errno;
-			if (error == ENOENT && last) {
-				error = 0;
-				break;		/* found: does not exist */
-			}
-			goto done;
-		}
-		if (S_ISLNK(st.st_mode) && (!last || follow || trailing)) {
-			if (++loops > MAXSYMLINKS) {
-				error = ELOOP;
-				goto done;
-			}
-			n = dq_tree_readlink(t, rel, tgt, sizeof(tgt) - 1);
-			if (n <= 0) {
-				error = n < 0 ? errno : ENOENT;
-				goto done;
-			}
-			tgt[n] = '\0';
-			viasym = true;
-			if ((size_t)n + strlen(q) + 1 > MAXPATHLEN) {
-				error = ENAMETOOLONG;
-				goto done;
-			}
-			/* An absolute target starts at the process's root. */
-			snprintf(tmp, PATH_MAX * 2, "%s%s%s",
-			    vroot && tgt[0] == '/' ? rootv : "", tgt, q);
-			strlcpy(work, tmp, PATH_MAX * 2);
-			if (tgt[0] == '/') {
-				if (phase == 1 && restricted) {
-					if (!rinroot) {
-						error = ENOTCAPABLE;
-						goto done;
-					}
-					/* RINROOT: from the start again. */
-					strlcpy(cur, cur0, sizeof(cur));
-					strlcpy(rel, rel0, sizeof(rel));
-					inside = inside0;
-					depth = 0;
-					p = work;
-					continue;
-				}
-				goto restart;
-			}
-			/* Relative: from the link's directory. */
-			if (phase == 1 && restricted)
-				depth--;
-			dq_tree_pop(cur);
-			if (strchr(rel, '/') != NULL)
-				*strrchr(rel, '/') = '\0';
-			else
-				rel[0] = '\0';
-			p = work;
-			continue;
-		}
-		if (!last && !S_ISDIR(st.st_mode)) {
-			error = ENOTDIR;
-			goto done;
-		}
-		if (last) {
-			if (trailing && !S_ISDIR(st.st_mode)) {
-				error = ENOTDIR;
-				goto done;
-			}
-			res->tr_exists = true;
-			res->tr_st = st;
-		}
-		p = q;
-	}
-	if (!inside) {
-		/* A backing symlink out of the prefix: iii-a cannot follow. */
-		if (viasym && (t->t_flags & DQ_TREE_F_SERVED) == 0) {
-			error = EACCES;
-			goto done;
-		}
-		/* The real parent, canonical; the last name as given. */
-		strlcpy(tmp, cur, PATH_MAX * 2);
-		if (strcmp(cur, "/") != 0) {
-			dq_tree_pop(tmp);
-			if (realpath(tmp, canon) != NULL) {
-				snprintf(tmp, PATH_MAX * 2, "%s%s%s", canon,
-				    strcmp(canon, "/") == 0 ? "" : "/",
-				    strrchr(cur, '/') + 1);
-				strlcpy(cur, tmp, sizeof(cur));
-			}
-		}
-		strlcpy(res->tr_name, cur, sizeof(res->tr_name));
-		goto done;
-	}
-	strlcpy(res->tr_name, cur, sizeof(res->tr_name));
-	if (rel[0] == '\0') {
-		if (fstat(t->t_rootfd, &res->tr_st) != 0) {
-			error = errno;
-			goto done;
-		}
-		res->tr_exists = true;
-	} else if (dotlast) {
-		/* "d/." or "d/e/..": the directory reached exists. */
-		if (fstatat(t->t_rootfd, rel, &res->tr_st, AT_SYMLINK_NOFOLLOW |
-		    DQ_TREE_AT) != 0) {
-			error = errno;
-			goto done;
-		}
-		res->tr_exists = true;
-	}
-	strlcpy(res->tr_rel, rel[0] != '\0' ? rel : ".", sizeof(res->tr_rel));
-	*minep = true;
-done:
-	free(work);
-	free(tmp);
-	return (error);
+	w.w_ops = &dq_tree_wops;
+	w.w_arg = t;
+	w.w_prefix = t->t_prefix;
+	w.w_prefixlen = t->t_prefixlen;
+	w.w_follow_out = (t->t_flags & DQ_TREE_F_SERVED) != 0;
+	return (dq_walk_lookup(&w, path, start, startvalid, follow, rf, rootv,
+	    res, minep));
 }
 
-/*
- * The presented mount point of a backing node whose real mount point is
- * mnt, rewritten in place (D201): ds_mntonname must be a component-bounded
- * prefix of the node's presented name, and the kernel presents it to each
- * reader.  A mount inside the backing tree is named in the presented
- * namespace (the prefix joined with its part below the tree's real path);
- * one at or above the tree keeps its real name when the prefix is the
- * tree's real path, as every presented name then is a real one; anything
- * else, and a name that does not fit, is "/", a prefix of every name.
- */
 static void
 dq_tree_mntonname(const struct dq_tree *t, char *mnt, size_t size)
 {
@@ -638,7 +226,7 @@ dq_tree_mntonname(const struct dq_tree *t, char *mnt, size_t size)
 
 /* The identity of a backing node, presented under its resolved name. */
 static int
-dq_tree_ident(struct dq_tree *t, const struct dq_tree_res *res,
+dq_tree_ident(struct dq_tree *t, const struct dq_walk_res *res,
     struct dq_ident_file *ident)
 {
 	struct statfs sfs;
@@ -713,8 +301,8 @@ dq_tree_find(struct dq_tree *t, uint64_t id, size_t *ip)
  * the answer carries its target.
  */
 static int
-dq_tree_reply_fd(struct dq_tree *t, uint64_t evid, const struct dq_tree_res *res,
-    bool write, uint32_t mflags)
+dq_tree_reply_fd(struct dq_tree *t, uint64_t evid,
+    const struct dq_walk_res *res, bool write, uint32_t mflags)
 {
 	struct dq_ident_file *ident;
 	struct dq_policy pol;
@@ -804,13 +392,13 @@ dq_tree_realpath(const struct dq_tree *t, const char *norm, char *out,
 	const char *below;
 	char tmp[PATH_MAX * 2];
 
-	below = dq_tree_below(t, norm);
+	below = dq_walk_below(t->t_prefix, t->t_prefixlen, norm);
 	if (below == NULL)
 		return (strlcpy(out, norm, outlen) >= outlen ? ENAMETOOLONG : 0);
 	if (t->t_realroot[0] == '\0')
 		return (EIO);
 	snprintf(tmp, sizeof(tmp), "%s/%s", t->t_realroot, below);
-	return (dq_tree_normalize(tmp, out, outlen));
+	return (dq_walk_normalize(tmp, out, outlen));
 }
 
 /*
@@ -944,7 +532,7 @@ dq_tree_note(struct dq_tree *t, const struct stat *st, uint32_t note)
  */
 static void
 dq_tree_notes(struct dq_tree *t, const struct dq_resolve_body *rb,
-    const struct dq_tree_res *res, const struct dq_tree_res *res2,
+    const struct dq_walk_res *res, const struct dq_walk_res *res2,
     int dfd, int dfd2)
 {
 	struct stat d, d2;
@@ -1024,7 +612,7 @@ dq_tree_notes(struct dq_tree *t, const struct dq_resolve_body *rb,
  */
 static int
 dq_tree_mutate(struct dq_tree *t, const struct dq_resolve_body *rb,
-    const struct dq_tree_res *res, const struct dq_tree_res *res2,
+    const struct dq_walk_res *res, const struct dq_walk_res *res2,
     const char *path2)
 {
 	const char *name, *name2;
@@ -1116,7 +704,7 @@ dq_tree_rootv(struct dq_tree *t, const struct dq_event *ev,
 	    dq_event_resolve_root(ev, &rb, &root, &rp) != 0 || root == 0)
 		return (ENOENT);
 	if (dq_tree_find(t, root, NULL) == NULL ||
-	    (v = dq_tree_vname(t, rp)) == NULL)
+	    (v = dq_walk_vname(t->t_prefix, t->t_prefixlen, rp)) == NULL)
 		return (EIO);
 	strlcpy(rootv, v, len);
 	return (0);
@@ -1160,7 +748,7 @@ dq_tree_interp(struct dq_tree *t, uint64_t evid,
     const struct dq_resolve_body *rb, const char *path, const char *sp,
     bool spvalid, const char *rootv)
 {
-	struct dq_tree_res *res;
+	struct dq_walk_res *res;
 	bool mine;
 	int error, ret;
 
@@ -1186,7 +774,7 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 	const struct dq_setattr_body *sb;
 	const char *path, *path2, *sp, *sp2;
 	const char *norm;
-	struct dq_tree_res *res, *res2;
+	struct dq_walk_res *res, *res2;
 	struct dq_ident_file *ident;
 	char tgt[PATH_MAX];
 	uint32_t want, mflags, rf2;
@@ -1534,7 +1122,7 @@ dq_tree_create(int q, int rootfd, const char *prefix, uint32_t flags)
 	t = calloc(1, sizeof(*t));
 	if (t == NULL)
 		return (NULL);
-	if (dq_tree_normalize(prefix, t->t_prefix, sizeof(t->t_prefix)) != 0) {
+	if (dq_walk_normalize(prefix, t->t_prefix, sizeof(t->t_prefix)) != 0) {
 		free(t);
 		errno = ENAMETOOLONG;
 		return (NULL);
@@ -1547,7 +1135,7 @@ dq_tree_create(int q, int rootfd, const char *prefix, uint32_t flags)
 	/* The backing tree's real path, for REAL answers (iii-b). */
 	kif.kf_structsize = sizeof(kif);
 	if (fcntl(rootfd, F_KINFO, &kif) == 0 && kif.kf_path[0] == '/' &&
-	    dq_tree_normalize(kif.kf_path, t->t_realroot,
+	    dq_walk_normalize(kif.kf_path, t->t_realroot,
 	    sizeof(t->t_realroot)) != 0)
 		t->t_realroot[0] = '\0';
 	return (t);

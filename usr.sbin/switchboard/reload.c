@@ -29,16 +29,56 @@
 #include "switchboard_probes.h"
 #include "switchboard_svc_proto.h"
 
+/*
+ * The instance of a unit with that label, owner and instance key
+ * (dq-supervision-follows-responsibility.md F-3.3): key 0 is the one
+ * unsupervised instance every unit has; only a private helper ever has a
+ * keyed one.  With several instances of one nonzero key (G-3's existing-key
+ * rule) the most recently launched is chosen.
+ */
+struct svc_runtime *
+svc_by_label_keyed(const char *label, uid_t owner_uid, uint64_t dq_gid)
+{
+	struct svc_runtime *best, *svc;
+	unsigned i;
+
+	best = NULL;
+	for (i = 0; i < sd.nservices; i++) {
+		svc = sd.services[i];
+		if (svc->owner_uid != owner_uid || svc->dq_gid != dq_gid ||
+		    strcmp(svc->manifest.label, label) != 0)
+			continue;
+		/* Key 0 has one instance per label: the first, as before. */
+		if (dq_gid == 0)
+			return (svc);
+		if (best == NULL || svc->launch_id > best->launch_id)
+			best = svc;
+	}
+	return (best);
+}
+
+/* Key 0: for the callers that never reach a keyed helper instance (G-4). */
 struct svc_runtime *
 svc_by_label_scoped(const char *label, uid_t owner_uid)
 {
+
+	return (svc_by_label_keyed(label, owner_uid, 0));
+}
+
+/*
+ * The unit whose current launch has this id (unique, svc_launch_sequence),
+ * or NULL.  0 names no launch: an idle stop clears launch_id (H-4).
+ */
+struct svc_runtime *
+svc_by_launch_id(uint64_t launch_id)
+{
 	unsigned i;
 
-	for (i = 0; i < sd.nservices; i++) {
-		if (sd.services[i]->owner_uid == owner_uid &&
-		    strcmp(sd.services[i]->manifest.label, label) == 0)
+	if (launch_id == 0)
+		return (NULL);
+	for (i = 0; i < sd.nservices; i++)
+		if (sd.services[i]->launch_id == launch_id)
 			return (sd.services[i]);
-	}
 	return (NULL);
 }
 
@@ -82,6 +122,8 @@ svc_remove(struct svc_runtime *svc)
 	supervisor_disarm_timers(svc, switchboard_kq);
 	naming_remove_owner(svc);
 	svc_channel_close(svc);
+	/* The route goes with the unit; a holder left gets ECONNRESET. */
+	domain_unit_route_close(svc);
 	/* A stopped unit holds no process; close what a caller left behind. */
 	if (svc->pd_fd >= 0)
 		(void)close(svc->pd_fd);
@@ -233,13 +275,25 @@ supervisor_reload(int kq, char *summary, size_t sumlen)
 			continue;
 		for (unsigned si = 0; si < capbundle_nservices(b); si++) {
 			struct capbundle_service *asvc = capbundle_service(b, si);
-			struct svc_runtime *svc;
-			if (asvc == NULL || (svc = svc_by_label_scoped(capbundle_svc_label(asvc),
-			    bundle_registry_owner_uid(bi))) == NULL ||
-			    svc->kind == SVC_KIND_RC)
+
+			if (asvc == NULL)
 				continue;
-			svc->bundle_idx = bi;
-			svc->bundle_svc_idx = si;
+			/*
+			 * Every instance of the label and owner: a private
+			 * helper may have keyed instances beside its key-0
+			 * slot (dq-supervision-follows-responsibility.md F-3.3).
+			 */
+			for (i = 0; i < sd.nservices; i++) {
+				struct svc_runtime *svc = sd.services[i];
+
+				if (svc->kind == SVC_KIND_RC ||
+				    svc->owner_uid != bundle_registry_owner_uid(bi) ||
+				    strcmp(svc->manifest.label,
+				    capbundle_svc_label(asvc)) != 0)
+					continue;
+				svc->bundle_idx = bi;
+				svc->bundle_svc_idx = si;
+			}
 		}
 	}
 

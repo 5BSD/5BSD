@@ -1,20 +1,117 @@
 # SPDX-License-Identifier: BSD-2-Clause
 load("//tools/build/bazel:bsd_artifacts.bzl", "bsd_script_wrapper")
 load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_kyuafile")
+load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
+_TEST_PROGRAMS = ["snapshot_write_test", "meta_writer_test", "hwt_status_test", "snapshot_range_test", "callchain_runtime_test", "tsc_concurrency_test", "target_row_concurrency_test", "thread_runtime_test", "capture_dispatch_test", "cpu_filter_api_test", "sample_fixture", "lbr_runtime_test", "ibs_runtime_test", "sample_lifecycle_test", "sample_gap_test", "pmclog_runtime_test", "amd_legacy_intr_test", "mapping_snapshot_test"]
 bsd_script_wrapper(name = "bsdtrace_test", body = "bsdtrace_test.sh", interpreter = "/usr/libexec/atf-sh",
     cat = "@bsd_sdk//toolchain:cat", cat_runtime = ["@bsd_sdk//toolchain:cat_runtime"], redirect = "@bsd_sdk//toolchain:stdout_redirect")
-bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = ["bsdtrace_test"], interfaces = {"bsdtrace_test": "atf"})
+bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = ["bsdtrace_test", "sample_test"], interfaces = {"bsdtrace_test": "atf", "sample_test": "atf"})
 [bsd_install_file(name = "install_" + name, src = ":" + source, destination = "/usr/tests/usr.sbin/bsdtrace/" + dest,
     owner = "root", group = "wheel", mode = mode, install_tags = ["package=bsdtrace-tests"])
  for name, source, dest, mode in [("script", "bsdtrace_test", "bsdtrace_test", "0555"), ("kyuafile", "kyuafile", "Kyuafile", "0444")]]
-bsd_install_manifest(name = "install_manifest", entries = [":install_script", ":install_kyuafile"], visibility = ["//usr.sbin/bsdtrace:__pkg__"])
+bsd_install_manifest(name = "install_manifest", entries = [":install_script", ":install_kyuafile", ":install_sample_test"],
+    manifests = [":install_" + name for name in _TEST_PROGRAMS], visibility = ["//usr.sbin/bsdtrace:__pkg__"])
 load("//tools/build/bazel:bsd_atf.bzl", "bsd_atf_test")
-# Install all thirteen cases unchanged. Two installed-path cases need a guest:
+# Two installed-path cases need a guest:
 # ptwrite_header_compiles and meta_unparsable_warns (/boot/kernel/kernel).
-_NATIVE_CASES = ["usage_surface", "list_runs", "decode_missing_files", "decode_empty_trace", "decode_corrupt_meta", "decode_truncated_pt", "exec_requires_command", "trace_requires_pid", "option_validation", "decode_capture_env", "decode_extended_meta"]
-_TOOLS = ["//usr.sbin/bsdtrace:bsdtrace", "//bin/sh:sh", "//libexec/atf/atf-sh:atf-sh", "//libexec/atf/atf-check:atf-check", "//bin/cat:cat", "//bin/dd:dd", "//usr.bin/tr:tr", "//usr.bin/grep:grep", "//usr.bin/dirname:dirname", "//usr.bin/basename:basename", "//usr.bin/sed:sed", "//bin/rm:rm", "//bin/test:test", "//usr.bin/true:true"]
-_LIBS = ["//lib/libipt:ipt_shared", "//lib/libelf:elf_shared", "//lib/libdwarf:dwarf_shared", "//lib/libz:z_shared", "//lib/msun:m_shared", "//lib/libthr:thr_shared", "//lib/libutil:util_shared", "//lib/libxo/libxo:xo_shared", "//lib/libregex:regex_shared", "//lib/libedit:edit_shared", "//lib/ncurses/tinfo:tinfo_shared", "//lib/atf/libatf-c:atf_c_shared", "//lib/atf/libatf-c++:atf_cxx_shared", "//lib/libc++:cxx_shared", "//lib/libcxxrt:cxxrt_shared", "//lib/libc:c_shared", "//lib/libsys:sys_shared", "@bsd_sdk//toolchain:sysroot/lib/libgcc_s.so.1"]
+_NATIVE_CASES = ["snapshot_write", "meta_writer", "hwt_status", "usage_surface", "list_runs", "decode_missing_files", "decode_empty_trace", "decode_corrupt_meta", "decode_truncated_pt", "exec_requires_command", "trace_requires_pid", "option_validation", "decode_capture_env", "decode_extended_meta"]
+_TOOLS = [":snapshot_write_test", ":meta_writer_test", ":hwt_status_test", ":snapshot_range_test", "//usr.sbin/bsdtrace:bsdtrace", "//bin/sh:sh", "//libexec/atf/atf-sh:atf-sh", "//libexec/atf/atf-check:atf-check", "//bin/cat:cat", "//bin/dd:dd", "//usr.bin/tr:tr", "//usr.bin/grep:grep", "//usr.bin/dirname:dirname", "//usr.bin/basename:basename", "//usr.bin/sed:sed", "//bin/rm:rm", "//bin/test:test", "//usr.bin/true:true"]
+_LIBS = ["//lib/libpmc:pmc_shared","//lib/libipt:ipt_shared", "//lib/libelf:elf_shared", "//lib/libdwarf:dwarf_shared", "//lib/libz:z_shared", "//lib/msun:m_shared", "//lib/libthr:thr_shared", "//lib/libutil:util_shared", "//lib/libxo/libxo:xo_shared", "//lib/libregex:regex_shared", "//lib/libedit:edit_shared", "//lib/ncurses/tinfo:tinfo_shared", "//lib/atf/libatf-c:atf_c_shared", "//lib/atf/libatf-c++:atf_cxx_shared", "//lib/libc++:cxx_shared", "//lib/libcxxrt:cxxrt_shared", "//lib/libc:c_shared", "//lib/libsys:sys_shared", "@bsd_sdk//toolchain:sysroot/lib/libgcc_s.so.1"]
 [bsd_atf_test(name = "native_" + case, body = "bsdtrace_test.sh", case_name = case,
     subr = "//libexec/atf/atf-sh:shell_library", runner = "//tools/build/bazel:atf_runner", runtime_bin = _TOOLS, runtime_lib = _LIBS,
     size = "small", visibility = ["//visibility:public"]) for case in _NATIVE_CASES]
-test_suite(name = "tests", tests = [":native_" + case for case in _NATIVE_CASES], visibility = ["//visibility:public"])
+_AMD_CASES = ["amd_decode", "amd_malformed", "amd_loss", "amd_cli", "amd_options", "amd_dry_run", "amd_filter_policy", "amd_runtime", "amd_memory_decode", "amd_capabilities", "amd_memory_source", "amd_lifecycle"]
+test_suite(name = "tests", tests = [":native_" + case for case in _NATIVE_CASES] + [":native_" + case for case in _AMD_CASES], visibility = ["//visibility:public"])
+
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+_TEST_COPTS = ["-Isys", "-std=gnu17", "-fPIE", "-DPIC"]
+cc_binary(name = "sample_fixture", srcs = ["sample_fixture.c"],
+    deps = ["//sys/dev/hwpmc:cpu_filter_headers", "//usr.sbin/bsdtrace:sample_options", "//sys/sys:pmc_user_headers", "//sys/dev/hwpmc:pmc_user_headers", "//lib/libthr:thr"],
+    dynamic_deps = ["//lib/libthr:thr_shared"],
+    copts = _TEST_COPTS, linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+bsd_script_wrapper(name = "sample_test", body = "sample_test.sh", interpreter = "/usr/libexec/atf-sh",
+    cat = "@bsd_sdk//toolchain:cat", cat_runtime = ["@bsd_sdk//toolchain:cat_runtime"], redirect = "@bsd_sdk//toolchain:stdout_redirect")
+bsd_install_file(name = "install_sample_test", src = ":sample_test",
+    destination = "/usr/tests/usr.sbin/bsdtrace/sample_test",
+    owner = "root", group = "wheel", mode = "0555", install_tags = ["package=bsdtrace-tests"])
+[utility_installation(name = "install_" + name, program = name, manual = None,
+    package = "bsdtrace-tests", bindir = "/usr/tests/usr.sbin/bsdtrace")
+ for name in _TEST_PROGRAMS]
+
+[bsd_atf_test(name = "native_" + case, body = "sample_test.sh", case_name = case,
+    subr = "//libexec/atf/atf-sh:shell_library", runner = "//tools/build/bazel:atf_runner",
+    runtime_bin = _TOOLS + [":callchain_runtime_test", ":tsc_concurrency_test", ":target_row_concurrency_test", ":thread_runtime_test", ":capture_dispatch_test", ":cpu_filter_api_test", ":sample_fixture", ":lbr_runtime_test", ":ibs_runtime_test", ":sample_lifecycle_test", ":sample_gap_test", ":pmclog_runtime_test", ":amd_legacy_intr_test", ":mapping_snapshot_test"], runtime_lib = _LIBS,
+    size = "small", visibility = ["//visibility:public"]) for case in _AMD_CASES]
+
+cc_binary(name = "ibs_runtime_test", srcs = ["ibs_runtime_test.c"],
+    deps = ["//sys/sys:pmc_user_headers", "//sys/dev/hwpmc:pmc_user_headers", "//sys/dev/hwpmc:ibs_runtime_headers"],
+    copts = _TEST_COPTS, linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "mapping_snapshot_test", srcs = ["mapping_snapshot_test.c"],
+    deps = ["//sys/dev/hwpmc:mapping_snapshot_headers"],
+    copts = _TEST_COPTS, linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "amd_legacy_intr_test", srcs = ["amd_legacy_intr_test.c"],
+    deps = ["//sys/dev/hwpmc:amd_legacy_runtime_headers"],
+    copts = _TEST_COPTS, linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "sample_gap_test", srcs = ["sample_gap_test.c"],
+    deps = ["//usr.sbin/bsdtrace:sample_runtime_test_headers", "//sys/sys:pmc_user_headers"],
+    copts = _TEST_COPTS, linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "sample_lifecycle_test", srcs = ["sample_lifecycle_test.c"],
+    deps = ["//usr.sbin/bsdtrace:sample_runtime_test_headers", "//usr.sbin/bsdtrace:sample_options",
+        "//sys/sys:pmc_user_headers", "//sys/dev/hwpmc:pmc_user_headers"],
+    copts = _TEST_COPTS, linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "pmclog_runtime_test", srcs = ["pmclog_runtime_test.c"],
+    deps = ["//sys/dev/hwpmc:logging_runtime_headers", "//sys/sys:pmc_user_headers"],
+    copts = _TEST_COPTS, linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "lbr_runtime_test", srcs = ["lbr_runtime_test.c"],
+    deps = ["//sys/sys:pmc_user_headers", "//sys/dev/hwpmc:pmc_user_headers", "//sys/dev/hwpmc:lbr_runtime_headers"],
+    copts = _TEST_COPTS, linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "cpu_filter_api_test", srcs = ["cpu_filter_api_test.c"],
+    deps = ["//lib/libpmc:pmc", "//lib/libpmc:public_headers", "//sys/dev/hwpmc:pmc_user_headers"],
+    dynamic_deps = ["//lib/libpmc:pmc_shared"],
+    linkopts = ["-pie", "-Wl,--export-dynamic-symbol=syscall", "-Wl,--export-dynamic-symbol=modfind", "-Wl,--export-dynamic-symbol=modstat"],
+    copts = _TEST_COPTS, target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "capture_dispatch_test", srcs = ["capture_dispatch_test.c"],
+    deps = ["//usr.sbin/bsdtrace:capture_runtime_headers", "//usr.sbin/bsdtrace:sample_options"],
+    copts = _TEST_COPTS, linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "thread_runtime_test", srcs = ["thread_runtime_test.c"],
+    deps = ["//sys/dev/hwpmc:thread_runtime_headers", "//sys/x86/x86:tsc_frequency_headers"],
+    copts = _TEST_COPTS, linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "target_row_concurrency_test", srcs = ["target_row_concurrency_test.c"],
+    deps = ["//sys/dev/hwpmc:thread_runtime_headers", "//lib/libthr:thr"],
+    dynamic_deps = ["//lib/libthr:thr_shared"],
+    copts = _TEST_COPTS, linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "tsc_concurrency_test", srcs = ["tsc_concurrency_test.c"],
+    deps = ["//sys/x86/x86:tsc_frequency_headers", "//lib/libthr:thr"],
+    dynamic_deps = ["//lib/libthr:thr_shared"],
+    copts = _TEST_COPTS, linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "callchain_runtime_test", srcs = ["callchain_runtime_test.c"],
+    deps = ["//sys/dev/hwpmc:callchain_runtime_headers"],
+    copts = _TEST_COPTS, linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "hwt_status_test", srcs = ["hwt_status_test.c"],
+    deps = ["//usr.sbin/bsdtrace:hwt_status_test_headers"], copts = _TEST_COPTS,
+    linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "snapshot_range_test", srcs = ["snapshot_range_test.c"],
+    deps = ["//usr.sbin/bsdtrace:headers"], copts = _TEST_COPTS,
+    linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "meta_writer_test", srcs = ["meta_writer_test.c"],
+    deps = ["//usr.sbin/bsdtrace:meta_writer_test_headers"], copts = _TEST_COPTS,
+    linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])
+
+cc_binary(name = "snapshot_write_test", srcs = ["snapshot_write_test.c"],
+    deps = ["//usr.sbin/bsdtrace:snapshot_write_test_headers"], copts = _TEST_COPTS,
+    linkopts = ["-pie"], target_compatible_with = ["@platforms//os:freebsd"])

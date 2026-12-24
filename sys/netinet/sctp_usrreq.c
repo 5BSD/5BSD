@@ -51,6 +51,9 @@
 #include <netinet/sctp_bsd_addr.h>
 #include <netinet/udp.h>
 #include <sys/eventhandler.h>
+#ifdef MAC
+#include <security/mac/mac_framework.h>
+#endif
 
 extern const struct sctp_cc_functions sctp_cc_functions[];
 extern const struct sctp_ss_functions sctp_ss_functions[];
@@ -1331,6 +1334,81 @@ sctp_max_size_addresses(struct sctp_inpcb *inp)
 	return (size);
 }
 
+#ifdef MAC
+/*
+ * Check every address of a packed connectx list as connect(2) checks its one
+ * address.  The list is the kernel copy of the option, so the addresses
+ * checked here are the addresses used.  The association takes its port from
+ * the first address and uses it for all of them, so that is the port to check
+ * with each address, whatever port the caller gave there.  The check stops at
+ * an address that is not well formed: sctp_connectx_helper_find() refuses the
+ * list for it and none of its addresses are used.
+ *
+ * sctp_ctloutput() calls this in the network epoch, unlike connect(2), so the
+ * hook must not sleep here.
+ */
+static int
+sctp_connectx_check_mac(struct socket *so, struct sockaddr *sa,
+    unsigned int totaddr, size_t limit, struct thread *td)
+{
+	union sctp_sockstore store;
+	size_t incr;
+	unsigned int i;
+	uint16_t port;
+	int error;
+
+	port = 0;
+	for (i = 0; i < totaddr; i++) {
+		if (limit < sizeof(struct sockaddr)) {
+			return (0);
+		}
+		switch (sa->sa_family) {
+#ifdef INET
+		case AF_INET:
+			incr = sizeof(struct sockaddr_in);
+			break;
+#endif
+#ifdef INET6
+		case AF_INET6:
+			incr = sizeof(struct sockaddr_in6);
+			break;
+#endif
+		default:
+			return (0);
+		}
+		if (sa->sa_len != incr || limit < incr) {
+			return (0);
+		}
+		memcpy(&store, sa, incr);
+		switch (store.sa.sa_family) {
+#ifdef INET
+		case AF_INET:
+			if (i == 0) {
+				port = store.sin.sin_port;
+			}
+			store.sin.sin_port = port;
+			break;
+#endif
+#ifdef INET6
+		case AF_INET6:
+			if (i == 0) {
+				port = store.sin6.sin6_port;
+			}
+			store.sin6.sin6_port = port;
+			break;
+#endif
+		}
+		error = mac_socket_check_connect(td->td_ucred, so, &store.sa);
+		if (error != 0) {
+			return (error);
+		}
+		limit -= incr;
+		sa = (struct sockaddr *)((caddr_t)sa + incr);
+	}
+	return (0);
+}
+#endif				/* MAC */
+
 static int
 sctp_do_connect_x(struct socket *so, struct sctp_inpcb *inp, void *optval,
     size_t optsize, void *p, int delay)
@@ -1367,6 +1445,19 @@ sctp_do_connect_x(struct socket *so, struct sctp_inpcb *inp, void *optval,
 		SCTP_LTRACE_ERR_RET(inp, stcb, NULL, SCTP_FROM_SCTP_USRREQ, EALREADY);
 		return (EALREADY);
 	}
+	totaddrp = (unsigned int *)optval;
+	totaddr = *totaddrp;
+	sa = (struct sockaddr *)(totaddrp + 1);
+#ifdef MAC
+	if (p != NULL) {
+		error = sctp_connectx_check_mac(so, sa, totaddr,
+		    optsize - sizeof(int), p);
+		if (error != 0) {
+			SCTP_LTRACE_ERR_RET(inp, stcb, NULL, SCTP_FROM_SCTP_USRREQ, error);
+			return (error);
+		}
+	}
+#endif
 	SCTP_INP_INCR_REF(inp);
 	SCTP_ASOC_CREATE_LOCK(inp);
 	creat_lock_on = 1;
@@ -1376,9 +1467,6 @@ sctp_do_connect_x(struct socket *so, struct sctp_inpcb *inp, void *optval,
 		error = EFAULT;
 		goto out_now;
 	}
-	totaddrp = (unsigned int *)optval;
-	totaddr = *totaddrp;
-	sa = (struct sockaddr *)(totaddrp + 1);
 	error = sctp_connectx_helper_find(inp, sa, totaddr, &num_v4, &num_v6, (unsigned int)(optsize - sizeof(int)));
 	if (error != 0) {
 		/* Already have or am bring up an association */

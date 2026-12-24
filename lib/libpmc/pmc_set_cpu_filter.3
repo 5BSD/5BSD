@@ -1,0 +1,54 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.Dd December 16, 2026
+.Dt PMC_SET_CPU_FILTER 3
+.Os
+.Sh NAME
+.Nm pmc_set_cpu_filter
+.Nd restrict process sampling to selected CPUs
+.Sh LIBRARY
+.Lb libpmc
+.Sh SYNOPSIS
+.In pmc.h
+.Ft int
+.Fn pmc_set_cpu_filter "pmc_id_t pmc" "const int *cpus" "unsigned ncpus"
+.Sh DESCRIPTION
+The
+.Fn pmc_set_cpu_filter
+function restricts a newly allocated process-sampling counter to the CPU IDs
+in the
+.Fa cpus
+array, which has
+.Fa ncpus
+entries.
+Duplicates are accepted.
+Call this function before attaching or starting the counter.
+The filter is immutable after attachment or startup and is shared by all
+target threads and descendants attached to that counter.
+It does not change target scheduling affinity.
+The counter is placed on hardware only when a target runs on a selected CPU;
+its period counts events observed during those eligible scheduling intervals.
+.Pp
+An unfiltered counter samples on any CPU.
+The filter must be nonempty, contain at most 4096 IDs,
+and name only active CPUs.
+CPU hotplug does not add IDs to an existing filter.
+A new allocation is needed to change the filter after attachment or startup.
+.Sh RETURN VALUES
+.Rv -std
+.Sh ERRORS
+.Bl -tag -width Er
+.It Bq Er EINVAL
+The array is empty or invalid, a CPU ID is out of range,
+or the PMC ID is invalid.
+.It Bq Er ENXIO
+A selected CPU is inactive.
+.It Bq Er EOPNOTSUPP
+The counter is not in process-sampling mode.
+.It Bq Er EBUSY
+The counter has been attached or is no longer newly allocated.
+.El
+.Sh SEE ALSO
+.Xr pmc_allocate 3 ,
+.Xr pmc_attach 3 ,
+.Xr pmc_start 3 ,
+.Xr hwpmc 4

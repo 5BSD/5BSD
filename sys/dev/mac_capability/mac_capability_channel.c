@@ -7,7 +7,7 @@
  *
  * Creates a connected channel of capability descriptors for
  * peer-to-peer messaging.  Messages forwarded between endpoints
- * preserve the original sender's credentials (badge, nonce, uid).
+ * preserve the original sender's credentials (badge, image id, uid).
  * Closing either end revokes the other (ECONNRESET).
  *
  * Protocol:
@@ -24,6 +24,8 @@
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/cap_process.h>
+#include <sys/channelvar.h>
 #include <sys/file.h>
 #include <sys/filedesc.h>
 #include <sys/kernel.h>
@@ -39,13 +41,15 @@
 #include <sys/sysent.h>
 #include <sys/sysctl.h>
 #include <sys/ucred.h>
+#include <sys/jail.h>
 
 #include <bsm/audit_kevents.h>
 
 /* From sys/syscallsubr.h — declared directly to avoid dragging vnode.h. */
 int	kern_close(struct thread *td, int fd);
 
-#include "mac_capability.h"
+#include "mac_capability_internal.h"
+#include "mac_capability_label.h"
 #include "mac_capability_channel_proto.h"
 
 MALLOC_DEFINE(M_MAC_CAPABILITY_CHANNEL, "mac_capability_channel", "mac_capability capability channel");
@@ -313,52 +317,14 @@ static const struct mac_capability_ops channel_ops = {
 };
 
 /*
- * Create a fresh, self-owned pair of two connected channel endpoints with
- * NO service connection.  Both endpoints are bearer "channel" instances
- * whose private data is pre-linked (channel_pair_link), so the unconnected
- * CHANNEL_OP_CREATE path in channel_handler is unreachable: they can only
- * forward messages to each other.  Grants no authority — this is the
- * socketpair(2)-equivalent primitive.
- *
- * On success the caller owns one reference on *fpa and *fpb and must
- * finstall()+fdrop() (or fdrop()) each.
- */
-static int
-mac_capability_channel_pair(struct thread *td, struct file **fpa,
-    struct file **fpb)
-{
-	struct file *fa, *fb;
-	uint64_t badge_a, badge_b;
-	int error;
-
-	badge_a = atomic_fetchadd_64(&channel_next_badge, 1);
-	error = mac_capability_mint_fp(channel_svc, badge_a, &fa);
-	if (error != 0)
-		return (error);
-
-	badge_b = atomic_fetchadd_64(&channel_next_badge, 1);
-	error = mac_capability_mint_fp(channel_svc, badge_b, &fb);
-	if (error != 0) {
-		/*
-		 * fa is a minted channel instance with no cp yet.  Dropping
-		 * the only reference closes it; channel_revoke sees priv ==
-		 * NULL and returns without touching a cp — no leak.
-		 */
-		fdrop(fa, td);
-		return (error);
-	}
-
-	(void)channel_pair_link(fa->f_data, fb->f_data);
-
-	*fpa = fa;
-	*fpb = fb;
-	return (0);
-}
-
-/*
  * SYF_CAPENABLED syscall: create a self-owned connected channel pair and
  * return both fds via fds[2].  Ungated — like socketpair(2).  Works inside
  * cap_enter(): no path lookups, no ambient fd assumptions.
+ *
+ * From S2 (channel-ipc-promotion.md 13) the pair is a channel(4) pair,
+ * chan_pair(2) charged as dev never refused one: its ends answer this
+ * device's channel ioctls through the transition shim
+ * (sys/kern/sys_channel_compat.c) until the libraries use the native calls.
  */
 struct mac_capability_channel_create_args {
 	int	*fds;
@@ -368,34 +334,15 @@ static int
 mac_capability_channel_create(struct thread *td, void *uap_)
 {
 	struct mac_capability_channel_create_args *uap = uap_;
-	struct file *fa, *fb;
 	int fds[2];
 	int error;
 
 	if (channel_svc == NULL)
 		return (ENOSYS);
 
-	error = mac_capability_channel_pair(td, &fa, &fb);
+	error = kern_chan_pair_compat(td, fds);
 	if (error != 0)
 		return (error);
-
-	error = finstall(td, fa, &fds[0], 0, NULL);
-	if (error != 0) {
-		/* Nothing installed; drop both mint references. */
-		fdrop(fa, td);
-		fdrop(fb, td);
-		return (error);
-	}
-	error = finstall(td, fb, &fds[1], 0, NULL);
-	/* finstall took its own table references; drop the mint references. */
-	fdrop(fa, td);
-	fdrop(fb, td);
-	if (error != 0) {
-		/* fds[0] is installed in the table; unwind it. */
-		(void)kern_close(td, fds[0]);
-		return (error);
-	}
-
 	error = copyout(fds, uap->fds, sizeof(fds));
 	if (error != 0) {
 		(void)kern_close(td, fds[0]);
@@ -405,6 +352,59 @@ mac_capability_channel_create(struct thread *td, void *uap_)
 	td->td_retval[0] = 0;
 	return (0);
 }
+
+/*
+ * The transition shim's view of this service (S2-S5): what dev's receive
+ * reports of a sender that the audit token does not hold; MINT_INSTANCE
+ * on a channel(4) end, which mints an unconnected instance of this
+ * service as on dev; whether a file is an instance of it (a channel to the
+ * shim's descriptor types); and its depth.
+ */
+static void
+channel_compat_stamp(struct thread *td, struct chan_compat_stamp *ccs)
+{
+	struct ucred *cred = td->td_ucred;
+
+	ccs->ccs_pid = td->td_proc->p_pid;
+	ccs->ccs_uid = cred->cr_uid;
+	ccs->ccs_gid = cred->cr_gid;
+	ccs->ccs_prison_id = cred->cr_prison->pr_id;
+}
+
+static int
+channel_compat_mint(struct thread *td, int *fdp)
+{
+	uint64_t badge;
+	int error;
+
+	error = mac_capability_service_enter(channel_svc);
+	if (error != 0)
+		return (error);
+	error = channel_connect(td->td_ucred, NULL, &badge);
+	if (error == 0)
+		error = mac_capability_instance_create(channel_svc, td, badge,
+		    fdp);
+	mac_capability_service_exit(channel_svc);
+	return (error);
+}
+
+static bool
+channel_compat_is_channel(struct file *fp)
+{
+	struct mac_capability_instance *s;
+
+	if (fp->f_type != DTYPE_MAC_CAPABILITY ||
+	    fp->f_ops != &mac_capability_instance_ops)
+		return (false);
+	s = fp->f_data;
+	return (s != NULL && s->ci_service == channel_svc);
+}
+
+static struct chan_compat_ops channel_compat_ops = {
+	.cco_stamp = channel_compat_stamp,
+	.cco_mint = channel_compat_mint,
+	.cco_is_channel = channel_compat_is_channel,
+};
 
 static struct sysent mac_capability_channel_create_sysent = {
 	.sy_narg =	1,
@@ -444,6 +444,11 @@ mac_capability_channel_modevent(module_t mod __unused, int type, void *unused __
 			printf("mac_capability_channel: failed: %d\n", error);
 			return (error);
 		}
+		/* The transition shim's depth is this service's (13.3). */
+		channel_compat_ops.cco_queue_depth =
+		    channel_svc->csvc_queue_depth;
+		channel_compat_ops.cco_tx_limit = channel_svc->csvc_tx_limit;
+		chan_compat_register(&channel_compat_ops);
 		if (bootverbose)
 			printf("mac_capability_channel: loaded\n");
 		return (0);

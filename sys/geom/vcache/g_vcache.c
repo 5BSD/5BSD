@@ -30,10 +30,15 @@
  * still carries out verbs), so that a test can queue one: the provider's
  * G_VCACHE_IOC_WAITQ ioctl sleeps until that many are queued.  When the
  * geom is destroyed, the requests still queued and any that arrive later
- * fail with ENXIO, as at power off.  The
- * class is built only into a test kernel (options GEOM_VCACHE_TEST, a row
- * of the test-kernel option ledger, sys/conf/test-options) and has no
- * module.
+ * fail with ENXIO, as at power off, and so does every verb but destroy.
+ * A destroyed geom stays listed until the last access to its provider
+ * goes (g_dev drops a destroyed device's access from a later event).
+ * G_VCACHE_IOC_PARK keeps a thread in the provider's ioctl, and so keeps
+ * devfs from finishing the device's destruction, so that a test can send
+ * a verb in that window (G_VCACHE_IOC_WAITPARK sleeps until the thread is
+ * there).  The class is built only into a test kernel (options
+ * GEOM_VCACHE_TEST, a row of the test-kernel option ledger,
+ * sys/conf/test-options) and has no module.
  */
 
 #include <sys/param.h>
@@ -91,11 +96,12 @@ struct g_vcache_softc {
 	struct mtx		 sc_mtx;
 	struct bio_queue_head	 sc_queue;	/* (m) */
 	uint64_t		 sc_nqueued;	/* (m) requests in sc_queue */
+	uint64_t		 sc_nparked;	/* (m) threads in IOC_PARK */
 	bool			 sc_hold;	/* (m) take no requests */
 	enum g_vcache_cmd	 sc_cmd;	/* (m) pending verb */
 	uint64_t		 sc_seed;	/* (m) for CUT_REORDER */
 	int			 sc_cmd_error;	/* (m) the verb's result */
-	bool			 sc_stop;	/* (m) */
+	bool			 sc_stop;	/* (m, t) set with both held */
 	bool			 sc_stopped;	/* (m) the worker has exited */
 	/*
 	 * The worker's own state.  dumpconf reads the counters below without
@@ -413,6 +419,7 @@ g_vcache_worker(void *arg)
 		mtx_lock(&sc->sc_mtx);
 	}
 	wakeup(&sc->sc_nqueued);
+	wakeup(&sc->sc_nparked);
 	g_vcache_drop_all(sc);
 	sc->sc_stopped = true;
 	wakeup(&sc->sc_stopped);
@@ -463,30 +470,61 @@ g_vcache_start(struct bio *bp)
 }
 
 /*
+ * G_VCACHE_IOC_PARK: stay in the provider's ioctl until a signal, whether
+ * or not the geom stops.  devfs finishes destroying a device only once no
+ * thread is in its methods, and g_dev keeps its access to the provider
+ * until then, so a geom destroyed while a thread is parked stays listed.
+ * The softc stays too: it is freed when the provider goes, after that.
+ * EINTR, never a restart (which would park again).
+ */
+static int
+g_vcache_park(struct g_vcache_softc *sc)
+{
+	int error;
+
+	mtx_lock(&sc->sc_mtx);
+	sc->sc_nparked++;
+	wakeup(&sc->sc_nparked);
+	do
+		error = msleep(&sc->sc_nparked, &sc->sc_mtx, PRIBIO | PCATCH,
+		    "vcache:p", 0);
+	while (error == 0);
+	sc->sc_nparked--;
+	mtx_unlock(&sc->sc_mtx);
+	return (EINTR);
+}
+
+/*
  * G_VCACHE_IOC_WAITQ: sleep until at least that many requests are queued
- * (a test's event that its request is held), or the geom stops.  The
- * sleep is the caller's, and a signal ends it.
+ * (a test's event that its request is held), or the geom stops.
+ * G_VCACHE_IOC_WAITPARK: the same for threads parked.  The sleep is the
+ * caller's, and a signal ends it.
  */
 static int
 g_vcache_ioctl(struct g_provider *pp, u_long cmd, void *data,
     int fflag __unused, struct thread *td __unused)
 {
 	struct g_vcache_softc *sc = pp->geom->softc;
+	uint64_t *count;
 	int error, n;
 
-	if (cmd != G_VCACHE_IOC_WAITQ)
+	if (cmd != G_VCACHE_IOC_WAITQ && cmd != G_VCACHE_IOC_PARK &&
+	    cmd != G_VCACHE_IOC_WAITPARK)
 		return (ENOIOCTL);
 	if (sc == NULL)
 		return (ENXIO);
+	if (cmd == G_VCACHE_IOC_PARK)
+		return (g_vcache_park(sc));
 	n = *(int *)data;
 	if (n < 1)
 		return (EINVAL);
+	count = cmd == G_VCACHE_IOC_WAITQ ? &sc->sc_nqueued : &sc->sc_nparked;
 	error = 0;
 	mtx_lock(&sc->sc_mtx);
-	while (error == 0 && sc->sc_nqueued < (uint64_t)n && !sc->sc_stop)
-		error = msleep(&sc->sc_nqueued, &sc->sc_mtx, PRIBIO | PCATCH,
-		    "vcache:q", 0);
-	if (error == 0 && sc->sc_nqueued < (uint64_t)n)
+	while (error == 0 && *count < (uint64_t)n && !sc->sc_stop)
+		error = msleep(count, &sc->sc_mtx, PRIBIO | PCATCH,
+		    cmd == G_VCACHE_IOC_WAITQ ? "vcache:q" : "vcache:P", 0);
+	if (error == 0 && *count < (uint64_t)n)
 		error = ENXIO;
 	mtx_unlock(&sc->sc_mtx);
 	return (error);
@@ -504,6 +542,21 @@ g_vcache_access(struct g_provider *pp, int dr, int dw, int de)
  * topology lock).  A verb may write below (a seeded cut, passthrough on)
  * while no one has the provider open, so the consumer holds write access
  * for its duration.
+ *
+ * A geom destroyed with "force" stays listed while its provider is open,
+ * or until g_dev drops a destroyed device's access from a later event,
+ * but its worker is gone: nothing would take the verb, and the g_event
+ * thread waiting here would stop all of GEOM.  The verb fails with ENXIO,
+ * as an I/O request does, power being off.
+ *
+ * A verb and g_vcache_stop() never overlap: both run as GEOM events (a
+ * verb and a destroy are ctl requests, an orphan comes from the event
+ * loop), so the g_event thread runs one at a time, and stop waits for the
+ * worker to exit before it returns.  Holding the topology lock is not what
+ * orders them: g_access() below may drop it in g_topology_sleep().
+ * g_is_geom_thread() also accepts g_up and g_down, but neither takes the
+ * topology lock, so the two assertions below together pin the event thread.
+ * sc_stop is written with the topology lock and sc_mtx held.
  */
 static int
 g_vcache_cmd(struct g_geom *gp, enum g_vcache_cmd cmd, uint64_t seed)
@@ -513,6 +566,10 @@ g_vcache_cmd(struct g_geom *gp, enum g_vcache_cmd cmd, uint64_t seed)
 	int error;
 
 	g_topology_assert();
+	KASSERT(g_is_geom_thread(curthread),
+	    ("g_vcache: verb %d off a GEOM thread", cmd));
+	if (sc->sc_stop)
+		return (ENXIO);
 	if ((error = g_access(cp, 0, 1, 0)) != 0)
 		return (error);
 	mtx_lock(&sc->sc_mtx);
@@ -529,11 +586,22 @@ g_vcache_cmd(struct g_geom *gp, enum g_vcache_cmd cmd, uint64_t seed)
 	return (error);
 }
 
+/*
+ * Stop the worker, on the g_event thread: from a ctl destroy or an orphan.
+ * (destroy_geom is reached only from g_unload_class() at a module unload,
+ * and the class is compiled in with no module.)  On that thread stop
+ * cannot begin while a verb is pending; see g_vcache_cmd().
+ */
 static void
 g_vcache_stop(struct g_vcache_softc *sc)
 {
 
+	g_topology_assert();
+	KASSERT(g_is_geom_thread(curthread),
+	    ("g_vcache: stop off a GEOM thread"));
 	mtx_lock(&sc->sc_mtx);
+	KASSERT(sc->sc_cmd == G_VCACHE_CMD_NONE,
+	    ("g_vcache: stop with verb %d pending", sc->sc_cmd));
 	sc->sc_stop = true;
 	wakeup(sc);
 	while (!sc->sc_stopped)

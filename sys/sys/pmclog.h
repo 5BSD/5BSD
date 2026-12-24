@@ -71,7 +71,12 @@ enum pmclog_type {
 	 */
 	PMCLOG_TYPE_THR_CREATE = 18,
 	PMCLOG_TYPE_THR_EXIT = 19,
-	PMCLOG_TYPE_PROC_CREATE = 20
+	PMCLOG_TYPE_PROC_CREATE = 20,
+	/* Opt-in executable user mapping with exact range and file offset. */
+	PMCLOG_TYPE_MAP_IN_EXT = 21,
+	PMCLOG_TYPE_SAMPLE_STATS = 22, /* opt-in final per-PMC summary */
+	PMCLOG_TYPE_SAMPLE_GAP = 23, /* opt-in unknown-coverage interval */
+	PMCLOG_TYPE_MAP_PROTECT = 24 /* opt-in executable protection change */
 };
 
 /*
@@ -110,6 +115,27 @@ struct pmclog_header {
  * of 4 byte quantities.
  */
 
+/* Sampling was not continuously active; duration and missed count are unknown. */
+#define PMCLOG_GAP_THREAD_STATE 0x00000001U
+#define PMCLOG_GAP_IBS_STOP     0x00000002U
+#define PMCLOG_GAP_IBS_UNATTRIBUTED 0x00000004U
+#define PMCLOG_GAP_SYSTEM_LOSS  0x00000008U
+#define PMCLOG_GAP_KNOWN (PMCLOG_GAP_THREAD_STATE | PMCLOG_GAP_IBS_STOP | \
+    PMCLOG_GAP_IBS_UNATTRIBUTED | PMCLOG_GAP_SYSTEM_LOSS)
+
+struct pmclog_sample_gap {
+	PMCLOG_ENTRY_HEADER
+	uint32_t pl_pmcid;
+	uint32_t pl_reasons;
+} __packed;
+
+struct pmclog_sample_stats {
+	PMCLOG_ENTRY_HEADER
+	uint32_t pl_pmcid;
+	uint32_t pl_reserved;
+	uint64_t pl_rate_throttles;
+} __packed;
+
 struct pmclog_callchain {
 	PMCLOG_ENTRY_HEADER
 	uint32_t		pl_pid;
@@ -138,6 +164,10 @@ struct pmclog_callchain {
 #define	PMC_CC_MULTIPART_CALLCHAIN	1
 #define	PMC_CC_MULTIPART_IBS_FETCH	2
 #define	PMC_CC_MULTIPART_IBS_OP		3
+/* AMD raw FROM/TO pairs, newest first; flags retained in high bits. */
+#define	PMC_CC_MULTIPART_AMD_LBR		4
+/* Event period associated with the AMD LBR snapshot. */
+#define	PMC_CC_MULTIPART_AMD_LBR_PERIOD	5
 
 struct pmclog_closelog {
 	PMCLOG_ENTRY_HEADER
@@ -168,6 +198,26 @@ struct pmclog_map_in {
 	};
 	uintfptr_t		pl_start;	/* 8 byte aligned */
 	char			pl_pathname[PATH_MAX];
+} __packed;
+
+struct pmclog_map_in_ext {
+	PMCLOG_ENTRY_HEADER
+	uint32_t		pl_pid;
+	uint32_t		pl_pageshift;
+	uint64_t		pl_start;
+	uint64_t		pl_end;      /* exclusive */
+	uint64_t		pl_offset;   /* byte offset at pl_start */
+	char			pl_pathname[PATH_MAX];
+} __packed;
+
+struct pmclog_map_protect {
+	PMCLOG_ENTRY_HEADER
+	uint32_t pl_pid;
+	uint32_t pl_oldprot;
+	uint32_t pl_newprot;
+	uint32_t pl_reserved;
+	uint64_t pl_start;
+	uint64_t pl_end;
 } __packed;
 
 struct pmclog_map_out {
@@ -282,7 +332,9 @@ union pmclog_entry {		/* only used to size scratch areas */
 	struct pmclog_dropnotify	pl_dn;
 	struct pmclog_initialize	pl_i;
 	struct pmclog_map_in		pl_mi;
+	struct pmclog_map_in_ext		pl_mix;
 	struct pmclog_map_out		pl_mo;
+	struct pmclog_map_protect	pl_mp;
 	struct pmclog_pmcallocate	pl_a;
 	struct pmclog_pmcallocatedyn	pl_ad;
 	struct pmclog_pmcattach		pl_t;
@@ -296,9 +348,12 @@ union pmclog_entry {		/* only used to size scratch areas */
 	struct pmclog_threadcreate	pl_tc;
 	struct pmclog_threadexit	pl_te;
 	struct pmclog_userdata		pl_u;
+	struct pmclog_sample_stats	pl_stats;
+	struct pmclog_sample_gap	pl_gap;
 };
 
 #define	PMCLOG_HEADER_MAGIC					0xEEU
+#define	PMCLOG_HEADER_UNCOMMITTED(H)	((H) & 0x00FFFFFFU)
 
 #define	PMCLOG_HEADER_TO_LENGTH(H)				\
 	((H) & 0x0000FFFF)
@@ -315,8 +370,8 @@ union pmclog_entry {		/* only used to size scratch areas */
  * Prototypes
  */
 int	pmclog_configure_log(struct pmc_mdep *_md, struct pmc_owner *_po,
-    int _logfd);
-int	pmclog_deconfigure_log(struct pmc_owner *_po);
+    int _logfd, int _flags);
+int	pmclog_deconfigure_log(struct pmc_owner *_po, bool _drain);
 int	pmclog_flush(struct pmc_owner *_po, int force);
 int	pmclog_close(struct pmc_owner *_po);
 void	pmclog_initialize(void);
@@ -325,8 +380,15 @@ void	pmclog_proc_ignite(void *handle, struct pmc_owner *po);
 void	pmclog_process_callchain(struct pmc *_pm, struct pmc_sample *_ps);
 void	pmclog_process_closelog(struct pmc_owner *po);
 void	pmclog_process_dropnotify(struct pmc_owner *po);
+void	pmclog_process_sample_gap(struct pmc_owner *po, uint32_t pmcid,
+	    uint32_t reasons);
+void	pmclog_process_sample_stats(struct pmc *pm, uint64_t throttles);
+void	pmclog_process_map_in_ext(struct pmc_owner *po, pid_t pid,
+    uintfptr_t start, uintfptr_t end, uint64_t offset, const char *path);
 void	pmclog_process_map_in(struct pmc_owner *po, pid_t pid,
     uintfptr_t start, const char *path);
+void	pmclog_process_map_protect(struct pmc_owner *po, pid_t pid,
+    uint64_t start, uint64_t end, uint32_t oldprot, uint32_t newprot);
 void	pmclog_process_map_out(struct pmc_owner *po, pid_t pid,
     uintfptr_t start, uintfptr_t end);
 void	pmclog_process_pmcallocate(struct pmc *_pm);

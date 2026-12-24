@@ -10,6 +10,7 @@
 
 #include <sys/types.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/envfd.h>
 #include <sys/cryptodesc.h>
 #include <sys/param.h>
@@ -45,7 +46,7 @@
 
 #include <sys/zfshandle.h>
 
-#include <trustedzfs.h>	/* tzfs_mount() for service_storage_open() */
+#include <trustedzfs.h>	/* no TrustedZFS call is left here (removal: Makefile, BUILD.bazel) */
 #include <storage_namespace.h>
 
 #include "libservice.h"
@@ -195,7 +196,7 @@ service_capability_name_valid(const char *name)
 	if (name == NULL)
 		return (false);
 	if (strcmp(name, "mount") == 0 || strcmp(name, "node") == 0 ||
-	    strcmp(name, "accounting") == 0 || strcmp(name, "identity") == 0 ||
+	    strcmp(name, "accounting") == 0 ||
 	    strcmp(name, "container") == 0 || strcmp(name, "bundle") == 0)
 		return (true);
 	/*
@@ -256,6 +257,24 @@ service_socket_name_valid(const char *name)
 		    *p == '-'))
 			return (false);
 	return (true);
+}
+
+/*
+ * A channel end: a channel(4) end (chan_ctl(2) CHAN_CTL_INFO says
+ * CHAN_END), or a mac_capability "channel" instance (GETINFO names the
+ * service).
+ */
+static bool
+service_channel_descriptor_valid(int fd)
+{
+	struct capability_info info;
+	struct chan_info ci;
+
+	if (chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0)
+		return (ci.ci_kind == CHAN_END);
+	memset(&info, 0, sizeof(info));
+	return (capability_get_info(fd, &info) == 0 &&
+	    strcmp(info.name, "channel") == 0);
 }
 
 /*
@@ -466,10 +485,8 @@ parse_service_bootstrap(void)
 	    !cap_rights_contains(&expected_rights, &actual_rights))
 		goto invalid_descriptor;
 
-	memset(&info, 0, sizeof(info));
 	if (fcntl(bootstrap->channel_fd, F_GETFD) == -1 ||
-	    capability_get_info(bootstrap->channel_fd, &info) == -1 ||
-	    strcmp(info.name, "channel") != 0)
+	    !service_channel_descriptor_valid(bootstrap->channel_fd))
 		goto invalid_descriptor;
 	if ((bootstrap->flags & SERVICE_BOOTSTRAP_F_CAPPROTECT) != 0) {
 		memset(&info, 0, sizeof(info));
@@ -2231,7 +2248,7 @@ consume:
 	 * Activation handles are bootstrap authority, not runtime service
 	 * descriptors.  Consume the complete validated list.  Successful private
 	 * references are close-on-exec, so a later program image cannot inherit
-	 * them and reactivate under another program nonce.
+	 * them and reactivate under another image.
 	 */
 	for (i = 0; i < nfds; i++) {
 		(void)close(fds[i]);
@@ -3092,10 +3109,10 @@ service_listener_accept_fd(struct service_listener *listener,
 		    sizeof(identity->installation));
 		/*
 		 * Identity: the label above is the persistent identity,
-		 * the nonce the running instance, the ABI informational.
+		 * the image id the running instance, the ABI informational.
 		 */
 		identity->storage_client_id = connection.msg.storage_client_id;
-		identity->client_nonce = connection.msg.client_nonce;
+		identity->client_imageid = connection.msg.client_imageid;
 		identity->client_abi = connection.msg.client_abi;
 		/*
 		 * Container-model identity: the installed bundle this client

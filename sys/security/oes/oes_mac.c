@@ -66,14 +66,10 @@ SDT_PROBE_DECLARE(oes, , , auth__deny);
 MALLOC_DECLARE(M_OES);
 
 /*
- * Per-credential label: stores execution identity and immutable path metadata.
- *
- * The exec_id is a 64-bit random value that:
- * - Stays the same across fork() (inherited by child via cred_copy_label)
- * - Changes on exec() (new random value in vnode_execve_relabel)
- *
- * This allows tracking process lineage and detecting when
- * the actual executable code changes.
+ * Per-credential label: the image's path, recorded at exec, and the
+ * descendants scopes the credential carries.  The execution identity is
+ * the credential's own image id (cr_imageid, audit_token(3)): shared by
+ * fork, new at every exec.
  */
 struct oes_exec_meta {
 	u_int		eem_refcount;
@@ -97,7 +93,6 @@ struct oes_scope_meta {
  */
 struct oes_cred_label {
 	u_int		ecl_refs;	/* Credentials sharing this label */
-	uint64_t	ecl_exec_id;	/* Execution ID */
 	struct oes_exec_meta *ecl_exec_meta; /* Shared across credential copies */
 	struct oes_scope_meta *ecl_scope_meta; /* Immutable inherited scopes */
 };
@@ -224,7 +219,7 @@ static u_int oes_rename_cache_populated;
 	X(FILE_CHECK_LOCK,	OA(FILE_LOCK), ON(FILE_LOCK), 0, 0, ONOFP) \
 	X(FILE_CHECK_IOCTL,	OA(FILE_IOCTL), ON(FILE_IOCTL), 0, 0,	\
 	    OFP(file_check_ioctl))					\
-	X(FILE_CHECK_MMAP,	OA(FILE_MMAP), ON(FILE_MMAP), 0, 0,	\
+	X(FILE_CHECK_MMAP,	OA(FILE_MMAP), ON(FILE_MMAP), 0, OINV,	\
 	    OFP(file_check_mmap))					\
 	X(VNODE_CHECK_CREATE,	OA(CREATE), ON(CREATE), 0, OINV, ONOFP)	\
 	X(VNODE_CHECK_UNLINK,	OA(UNLINK), ON(UNLINK), 0, OINV, ONOFP)	\
@@ -653,15 +648,7 @@ SYSCTL_U64(_security_oes_gate, OID_AUTO, reconciles, CTLFLAG_RD,
 /* Forward declarations for socket helpers */
 static void oes_fill_sockaddr(oes_sockaddr_t *esa, const struct sockaddr *sa);
 static void oes_fill_socket_info(oes_socket_t *es, struct socket *so);
-
-static __inline uint64_t
-oes_generate_exec_id(void)
-{
-	uint64_t id;
-
-	arc4random_buf(&id, sizeof(id));
-	return (id);
-}
+static int oes_socket_jid(struct ucred *target);
 
 static struct oes_exec_meta *
 oes_exec_meta_alloc(const char *path)
@@ -764,42 +751,6 @@ oes_pipe_id(struct pipepair *pp, struct label *pplabel)
 	return (id);
 }
 
-/*
- * The execution identity recorded in a credential's OES label (0 without
- * one).  A thread's own td_ucred is stable for the thread, so this needs no
- * process lock; exec gives the new image a credential with a new id, and
- * credential copies keep it.
- */
-uint64_t
-oes_cred_get_exec_id(struct ucred *cred)
-{
-	struct oes_cred_label *ecl;
-
-	if (cred == NULL || cred->cr_label == NULL)
-		return (0);
-	ecl = SLOT(cred->cr_label);
-	return (ecl != NULL ? ecl->ecl_exec_id : 0);
-}
-
-uint64_t
-oes_proc_get_exec_id(struct proc *p)
-{
-	struct ucred *cred;
-	struct oes_cred_label *ecl;
-
-	PROC_LOCK_ASSERT(p, MA_OWNED);
-
-	cred = p->p_ucred;
-	if (cred == NULL || cred->cr_label == NULL)
-		return (0);
-
-	ecl = SLOT(cred->cr_label);
-	if (ecl == NULL)
-		return (0);
-
-	return (ecl->ecl_exec_id);
-}
-
 const char *
 oes_proc_get_exec_path(struct proc *p, uint32_t *meta_flags)
 {
@@ -823,17 +774,15 @@ oes_proc_get_exec_path(struct proc *p, uint32_t *meta_flags)
 	return (meta->eem_path);
 }
 
-/* A new label of one reference with a fresh exec id, or NULL. */
+/* A new label of one reference, or NULL. */
 static struct oes_cred_label *
 oes_cred_label_alloc(int flags)
 {
 	struct oes_cred_label *ecl;
 
 	ecl = malloc(sizeof(*ecl), M_OES, flags | M_ZERO);
-	if (ecl != NULL) {
+	if (ecl != NULL)
 		refcount_init(&ecl->ecl_refs, 1);
-		ecl->ecl_exec_id = oes_generate_exec_id();
-	}
 	return (ecl);
 }
 
@@ -935,7 +884,6 @@ oes_scope_mark_current(pid_t owner_pid, uint64_t *markerp)
 		    sizeof(meta->esm_markers));
 	}
 	meta->esm_markers[meta->esm_count++] = marker;
-	newecl->ecl_exec_id = ecl->ecl_exec_id;
 	oes_exec_meta_hold(ecl->ecl_exec_meta);
 	newecl->ecl_exec_meta = ecl->ecl_exec_meta;
 	newecl->ecl_scope_meta = meta;
@@ -1005,10 +953,10 @@ oes_mac_vnode_execve_relabel(struct ucred *old, struct ucred *new,
 
 	/*
 	 * The new credential still shares the old one's label (crcopy).  Give
-	 * it its own, with a fresh exec id and path and the inherited scopes.
+	 * it its own, with the new image's path and the inherited scopes.
 	 * Under the process lock: no sleeping.  If the allocation fails the
-	 * credential keeps sharing the old label: the exec id and path stay
-	 * those of the previous image, but the scope markers stay too, so the
+	 * credential keeps sharing the old label: the path stays that of the
+	 * previous image, but the scope markers stay too, so the
 	 * process does not leave a descendants scope at the moment it execs.
 	 */
 	old_ecl = SLOT(label);
@@ -1027,8 +975,6 @@ oes_mac_vnode_execve_relabel(struct ucred *old, struct ucred *new,
 	if (ecl != NULL) {
 		ecl->ecl_exec_meta = oes_exec_meta_alloc(imgp != NULL ?
 		    imgp->execpath : NULL);
-		OES_DEBUG("exec: new exec_id %llu for pid %d",
-		    (unsigned long long)ecl->ecl_exec_id, curproc->p_pid);
 	}
 }
 
@@ -2471,8 +2417,13 @@ oes_deliver_notify_locked(struct oes_pending *ep)
 			EC_UNLOCK(ec);
 			continue;
 		}
-		if (oes_client_is_uid_muted(ec, ep->ep_msg.em_process.ep_uid) ||
-		    oes_client_is_gid_muted(ec, ep->ep_msg.em_process.ep_gid)) {
+		/* Ids nothing filled are zero and must not match a root mute. */
+		if ((ep->ep_msg.em_process.ep_meta_flags &
+		    OES_PROC_META_CREDENTIALS_UNAVAILABLE) == 0 &&
+		    (oes_client_is_uid_muted(ec,
+		    ep->ep_msg.em_process.ep_uid) ||
+		    oes_client_is_gid_muted(ec,
+		    ep->ep_msg.em_process.ep_gid))) {
 			EC_UNLOCK(ec);
 			continue;
 		}
@@ -2887,10 +2838,9 @@ oes_proc_event_exit(void *arg __unused, struct proc *p)
 		return;
 
 	/*
-	 * Filled under the process lock: without it the credential fields
-	 * stay zero (uid 0, jail 0) and a uid or gid mute does not match.
-	 * The parent reaping in wait(2) holds the lock often enough for that
-	 * to be seen.
+	 * Filled under the process lock: without it the record leaves out
+	 * the parent, the session and the executable path.  The parent
+	 * reaping in wait(2) holds the lock often enough for that to be seen.
 	 */
 	ep = oes_pending_alloc_exit(p, &xexit);
 	if (ep == NULL)
@@ -3718,6 +3668,47 @@ oes_event_unobserved(bool is_auth, bool invalidates, struct proc *target)
 }
 
 /*
+ * Can this event make a cached decision wrong?  A namespace change always
+ * can.  Anything else has to change a file: an mprotect of an anonymous
+ * mapping names none and changes none.
+ */
+static bool
+oes_event_invalidates(oes_event_type_t event,
+    const struct oes_vnode_event_info *info)
+{
+
+	if (oes_event_invalidates_namespace(event))
+		return (true);
+	if (info->vp == NULL && info->fp == NULL)
+		return (false);
+	switch (event) {
+	case OES_EVENT_AUTH_MMAP:
+	case OES_EVENT_AUTH_MPROTECT:
+	case OES_EVENT_AUTH_FILE_MMAP:	/* served; see FILE_WRITE above */
+		return ((info->prot & PROT_WRITE) != 0);
+	default:
+		return (oes_event_invalidates_file(event));
+	}
+}
+
+/*
+ * Drop the cached decisions of an event oes_event_invalidates() accepted:
+ * those on the changed file when the record identifies it, all of them for a
+ * namespace change and when the file is not known (no record could be
+ * allocated, ep is NULL, or the file's attributes could not be read).
+ */
+static void
+oes_event_invalidate(oes_event_type_t event, const struct oes_pending *ep)
+{
+	const oes_file_t *file = NULL;
+
+	if (ep != NULL && !oes_event_invalidates_namespace(event))
+		file = oes_event_primary_file(ep);
+	if (file == NULL || !oes_cache_invalidate_token(&file->ef_token))
+		oes_cache_invalidate_all();
+}
+
+/*
  * Helper: Generate an event and optionally wait for AUTH response.
  * NOSLEEP hooks (info.nosleep=true) use cache-only authorization.
  */
@@ -3778,10 +3769,7 @@ oes_generate_vnode_event(oes_event_type_t event,
 	    oes_default_deadline_miss_mode != OES_DEADLINE_MISS_FAIL_CLOSED)))
 		return (0);
 
-	invalidates = oes_event_invalidates_namespace(event) ||
-	    oes_event_invalidates_file(event) ||
-	    ((event == OES_EVENT_AUTH_MMAP ||
-	    event == OES_EVENT_AUTH_MPROTECT) && (prot & PROT_WRITE) != 0);
+	invalidates = oes_event_invalidates(event, info);
 
 	/*
 	 * Base exclusion: an excluded subject (Capsule, SwitchBoard, a Core
@@ -3810,8 +3798,16 @@ oes_generate_vnode_event(oes_event_type_t event,
 	ep = oes_pending_alloc(event, p);
 	if (ep == NULL) {
 		atomic_add_64(&oes_softc.sc_alloc_failures, 1);
-		if (excluded)
+		/*
+		 * The change goes ahead without its event, so the decisions
+		 * cached before it still have to go.
+		 */
+		if (invalidates)
+			oes_event_invalidate(event, NULL);
+		if (excluded) {
+			counter_u64_add(oes_softc.sc_excluded_invalidations, 1);
 			return (0);		/* never EACCES */
+		}
 		if (OES_EVENT_IS_AUTH(event))
 			return (oes_require_auth_clients || oes_auth_fail_closed ||
 			    oes_default_deadline_miss_mode ==
@@ -4026,6 +4022,8 @@ oes_generate_vnode_event(oes_event_type_t event,
 			    info->socket_type;
 			ep->ep_msg.em_event_data.socket_create.protocol =
 			    info->socket_protocol;
+			ep->ep_msg.em_event_data.socket_create.jid =
+			    oes_socket_jid(cred);
 			break;
 		case OES_EVENT_NOTIFY_SOCKET_ACCEPT:
 			oes_fill_socket_info(
@@ -4081,13 +4079,14 @@ oes_generate_vnode_event(oes_event_type_t event,
 					 * NOSLEEP context: fill minimal info
 					 * without PROC_LOCK. The scheduler holds
 					 * a reference so pid/comm are stable.
-					 * Cannot safely access p_stats for genid.
+					 * p_uniqueid is constant from fork on.
 					 */
 					oes_process_t *tp =
 					    &ep->ep_msg.em_event_data.proc_sched.target;
 					tp->ep_pid = info->target_proc->p_pid;
 					tp->ep_token.ept_id = info->target_proc->p_pid;
-					tp->ep_token.ept_genid = 0;
+					tp->ep_token.ept_uniqueid =
+					    info->target_proc->p_uniqueid;
 					strlcpy(tp->ep_comm,
 					    info->target_proc->p_comm,
 					    sizeof(tp->ep_comm));
@@ -4180,7 +4179,7 @@ oes_generate_vnode_event(oes_event_type_t event,
 			if (info->fp != NULL)
 				(void)oes_fill_file_presented(&pr->file, info->fp,
 				    &st, &ep->ep_msg, &pr->object,
-				    &pr->controller_nonce);
+				    &pr->controller_imageid);
 			pr->op = info->dq_op;
 			pr->error = info->dq_error;
 			pr->count = info->dq_count;
@@ -4261,18 +4260,8 @@ oes_generate_vnode_event(oes_event_type_t event,
 	 * conservative global operation for those.  Content/metadata mutations
 	 * invalidate every client entry that references the affected file.
 	 */
-	if (oes_event_invalidates_namespace(event)) {
-		oes_cache_invalidate_all();
-	} else if (oes_event_invalidates_file(event) ||
-	    (event == OES_EVENT_AUTH_MMAP &&
-	    (ep->ep_msg.em_event_data.mmap.prot & PROT_WRITE) != 0) ||
-	    (event == OES_EVENT_AUTH_MPROTECT &&
-	    (ep->ep_msg.em_event_data.mprotect.prot & PROT_WRITE) != 0)) {
-		const oes_file_t *file = oes_event_primary_file(ep);
-
-		if (file != NULL)
-			oes_cache_invalidate_token(&file->ef_token);
-	}
+	if (invalidates)
+		oes_event_invalidate(event, ep);
 
 	/* Excluded: the invalidation was the only work; no event. */
 	if (excluded) {
@@ -4918,11 +4907,10 @@ oes_mac_vnode_check_truncate(struct ucred *cred, struct vnode *vp,
 	if (VOP_GETATTR(vp, &va, cred) == 0) {
 		token.eft_id = va.va_fileid;
 		token.eft_dev = va.va_fsid;
-		oes_cache_invalidate_token(&token);
-	} else {
-		/* An unresolved mutation must not leave stale allow decisions. */
-		oes_cache_invalidate_all();
 	}
+	/* An unresolved mutation must not leave stale allow decisions. */
+	if (!oes_cache_invalidate_token(&token))
+		oes_cache_invalidate_all();
 	return (0);
 }
 
@@ -5189,7 +5177,9 @@ oes_mac_proc_check_mprotect(struct ucred *cred, vm_offset_t addr,
 	/*
 	 * Decide that nobody can observe this before the map lookup and the
 	 * vnode lock below, which can sleep; the generator's own test comes
-	 * too late for that.  The arguments match the ones it uses.
+	 * too late for that.  The arguments match the ones it uses, but for
+	 * an anonymous mapping, which only the lookup can tell and which it
+	 * does not count as an invalidation.
 	 */
 	if (oes_softc.sc_active &&
 	    oes_event_unobserved(true, (prot & PROT_WRITE) != 0, NULL))
@@ -5628,13 +5618,29 @@ oes_fill_sockaddr(oes_sockaddr_t *esa, const struct sockaddr *sa)
 	}
 }
 
+/* A hidden jail must not be exposed through a passed socket's credential. */
+static int
+oes_socket_jid(struct ucred *target)
+{
+	struct ucred *subject;
+
+	subject = curthread->td_ucred;
+	if (subject == NULL || target == NULL || prison_check(subject, target) != 0)
+		return (OES_SOCKET_JID_HIDDEN);
+	if (subject->cr_prison == target->cr_prison)
+		return (0);
+	return (target->cr_prison->pr_id);
+}
+
 static void
 oes_fill_socket_info(oes_socket_t *es, struct socket *so)
 {
 	memset(es, 0, sizeof(*es));
+	es->es_jid = OES_SOCKET_JID_HIDDEN;
 
 	if (so == NULL)
 		return;
+	es->es_jid = oes_socket_jid(so->so_cred);
 
 	/*
 	 * Sockets should always have so_proto set, but check defensively

@@ -54,6 +54,15 @@ automatically restarted by
 Function
 .Fn pmc_set
 should be called on PMC in a quiescent state.
+.Pp
+For IBS counters, the new count must satisfy the backend's interval limits
+and alignment after the kernel minimum-count policy is applied.
+A successful update replaces the hardware reload configuration and discards
+saved partial thread intervals; subsequent sampling starts a full new interval.
+A stopped process counter may still be draining from a CPU.
+The update waits for that activity before changing the interval.
+This synchronization occurs during the control operation, not each context
+switch.
 .Sh RETURN VALUES
 .Rv -std pmc_set
 .Sh ERRORS
@@ -63,6 +72,8 @@ may fail with the following errors:
 .Bl -tag -width Er
 .It Bq Er EINVAL
 The current process did not own a PMC with the specified handle.
+For IBS, the effective count is outside the supported range or is not a
+multiple of 16.
 .It Bq Er EBUSY
 The specified PMC was already running.
 .El

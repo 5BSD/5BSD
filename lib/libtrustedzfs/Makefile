@@ -36,6 +36,7 @@ MLINKS+=	trustedzfs.3 tzfs_open.3 \
 		trustedzfs.3 tzfs_recv.3 \
 		trustedzfs.3 tzfs_blkopen.3 \
 		trustedzfs.3 tzfs_mount.3 \
+		trustedzfs.3 tzfs_mount_wait.3 \
 		trustedzfs.3 tzfs_unmount.3 \
 		trustedzfs.3 tzfs_pool_open.3 \
 		trustedzfs.3 tzfs_pool_stat.3 \

@@ -35,30 +35,37 @@ static uint32_t jm_maxbufsize_soft = 4096;
 static int
 jm_sysctl_meta_maxbufsize(SYSCTL_HANDLER_ARGS)
 {
-	int error;
-	uint32_t newmax = 0;
+	int error, inerror;
+	uint32_t curmax, newmax = 0;
 
-	/* Reading only. */
+	/* Reading only: copy out after unlocking, the copyout may fault. */
 
 	if (req->newptr == NULL) {
 		sx_slock(&allprison_lock);
-		error = SYSCTL_OUT(req, &jm_maxbufsize_hard,
-		    sizeof(jm_maxbufsize_hard));
+		curmax = jm_maxbufsize_hard;
 		sx_sunlock(&allprison_lock);
 
-		return (error);
+		return (SYSCTL_OUT(req, &curmax, sizeof(curmax)));
 	}
 
-	/* Reading and writing. */
+	/*
+	 * Reading and writing: the old value goes out and the new one comes
+	 * in under the exclusive lock, so neither copy may fault there.  Wire
+	 * the old buffer and copy the new value in first; an error of the
+	 * old buffer still takes precedence over one of the new.
+	 */
+
+	error = sysctl_wire_old_buffer(req, sizeof(jm_maxbufsize_hard));
+	if (error != 0)
+		return (error);
+	inerror = SYSCTL_IN(req, &newmax, sizeof(newmax));
 
 	sx_xlock(&allprison_lock);
 
 	error = SYSCTL_OUT(req, &jm_maxbufsize_hard,
 	    sizeof(jm_maxbufsize_hard));
-	if (error != 0)
-		goto end;
-
-	error = SYSCTL_IN(req, &newmax, sizeof(newmax));
+	if (error == 0)
+		error = inerror;
 	if (error != 0)
 		goto end;
 

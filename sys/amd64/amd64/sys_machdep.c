@@ -214,7 +214,6 @@ sysarch(struct thread *td, struct sysarch_args *uap)
 	struct amd64_set_pkru a64pkru;
 	int error, val;
 
-#ifdef CAPABILITY_MODE
 	/*
 	 * When adding new operations, add a new case statement here to
 	 * explicitly indicate whether or not the operation is safe to
@@ -253,7 +252,6 @@ sysarch(struct thread *td, struct sysarch_args *uap)
 			return (ECAPMODE);
 		break;
 	}
-#endif
 
 	if (uap->op == I386_GET_LDT || uap->op == I386_SET_LDT)
 		return (sysarch_ldt(td, uap, UIO_USERSPACE));

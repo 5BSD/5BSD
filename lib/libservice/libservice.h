@@ -19,6 +19,7 @@
 
 #include <sys/types.h>
 
+#include <bsm/audit.h>	/* audit_token_t */
 #include <limits.h>	/* PATH_MAX for struct service_namespace_info */
 #include <stdbool.h>
 #include <stdint.h>
@@ -145,7 +146,8 @@ struct service_identity {
 	char	resource_owner[64];
 	uint8_t installation[16];
 	service_rights_t rights;		/* rights granted to this session */
-	uint64_t client_nonce;			/* running instance: kernel per-exec nonce */
+	uint64_t client_imageid;		/* running instance: its image id
+					 * (audit_token(3)), 0 if unknown */
 	uint8_t	client_abi;			/* SERVICE_CLIENT_ABI_* */
 	uint8_t	reserved8[7];
 	char	container[64];			/* installed bundle for per-bundle
@@ -170,7 +172,7 @@ struct service_message_metadata {
 	size_t		size;
 	size_t		payload_length;
 	uint64_t	sender_badge;
-	uint64_t	sender_nonce;
+	uint64_t	sender_imageid;	/* audit_token(3) image id */
 	uint32_t	sender_uid;
 	uint32_t	sender_gid;
 	int32_t		sender_prison;
@@ -473,6 +475,21 @@ int	service_helper_open(struct service_context *, const char *name,
  */
 int	service_connect_ambient(const char *name, int *session_fd);
 int	service_open(const char *name, int *session_fd);
+
+/*
+ * Whether the process a request's audit token names exactly (uniqueid and
+ * execgen) is supervised by a dq(4) queue: attached to one, or following one
+ * from its next exec (dq-supervision-follows-responsibility.md G-5).  1
+ * supervised (*qgidp, if not NULL, the queue's id), 0 not (*qgidp 0), -1
+ * with errno: EINVAL token is NULL; ECAPMODE the caller is in capability
+ * mode; ESRCH no visible process matches the token (gone, exec'd since, or
+ * invisible to the caller); EPERM visible but its status is not readable by
+ * the caller (procctl(2) PROC_DQ_STATUS).  Treat -1 as supervised unless
+ * errno is ESRCH.  The token comes from the request's stamp
+ * (channel_message_audit_token(3)).
+ */
+int	service_requester_supervised(const audit_token_t *token,
+	    uint64_t *qgidp);
 
 #define	SERVICE_CLIENT_TIMEOUT_INFINITE	UINT32_MAX
 

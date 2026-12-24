@@ -9,6 +9,8 @@ ATF_TESTS_SH+=	capsule_daemon_lifecycle_test
 ATF_TESTS_SH+=	capsule_bootstrap_test
 ATF_TESTS_SH+=	capd_test_guardian_test
 ATF_TESTS_SH+=	capsule_boot_test
+# Installed DTrace scripts naming Capsule probes (plane-on, dtrace loaded).
+ATF_TESTS_SH+=	capsule_dtrace_scripts_test
 
 # A test-local Capsule claims /dev/mac_capability through
 # mac_capability_isolation, which hides the node from every other process,

@@ -458,6 +458,8 @@ build_bin_ranges(const struct pt_image_info *sections, int nsections,
 				ranges[nranges].hi = phdr.p_vaddr + slide +
 				    phdr.p_filesz;
 				ranges[nranges].base = load_addr;
+				ranges[nranges].is_executable =
+				    sections[i].type == HWT_RECORD_EXECUTABLE;
 				nranges++;
 			}
 		}
@@ -535,6 +537,7 @@ build_bin_ranges(const struct pt_image_info *sections, int nsections,
 									    phdr.p_filesz;
 									ranges[nranges].base =
 									    sections[i].base_addr;
+									ranges[nranges].is_executable = false;
 									nranges++;
 								}
 							}

@@ -4,8 +4,8 @@
  * Copyright (c) 2026 Kory Heard
  *
  * Exec helper for mac_capability tests.  Being exec'd rotates the process
- * nonce, which is the whole point — callers fork+exec this binary
- * so the child runs under a different nonce.
+ * image id, which is the whole point — callers fork+exec this binary
+ * so the child runs under a different image id.
  *
  * Modes:
  *   <fd>        Check that fd was closed by FD_CLOEXEC.
@@ -18,22 +18,24 @@
  *               Returns 0 if denied (revoked), 1 if allowed.
  *   claim_hold <gate_hex> <readyfd> <gofd>
  *               Connect to "system" and claim <gate_hex> under this
- *               (exec-rotated) nonce, notify readyfd, then block on gofd
+ *               (new, exec-assigned) image id, notify readyfd, then block on gofd
  *               so the claim stays live for the parent's test.  Used to
  *               plant a second owner's claim ahead of the parent's in the
  *               claim list (SYS_OP_CLAIM inserts at the head).
  *               Returns 3 on connect/claim failure, 0 once released.
- *   kenv_set     Try kenv(KENV_SET) under this nonce with no claim/auth.
+ *   kenv_set     Try kenv(KENV_SET) under this image id with no claim/auth.
  *               Returns 1 if allowed, 0 if denied (EPERM).
  *   sysctl_named <name>
  *               Read the named integer sysctl then write it back to its own
- *               value, under this (foreign) nonce.  Returns 5 if resolution/
+ *               value, under this (foreign) image id.  Returns 5 if resolution/
  *               read failed (name lookup wrongly gated), 1 if the write was
  *               allowed, 0 if the write was denied.  Used to probe per-OID
  *               SYSCTL isolation.
  */
 
 #include <sys/types.h>
+#include <sys/sysctl.h>
+#include <sys/user.h>
 #include <sys/capsicum.h>
 #include <sys/ioctl.h>
 #include <sys/kenv.h>
@@ -49,7 +51,6 @@
 #include <unistd.h>
 
 #include "mac_capability_ioctl.h"
-#include "mac_capability_identity_proto.h"
 #include "mac_capability_system_proto.h"
 
 /* A short, reversible kenv variable used only to probe the KENV gate. */
@@ -124,61 +125,21 @@ sys_call_authorize(int token_fd)
 }
 
 /*
- * Connect to an arbitrary named service (plain open; this is a PROG and
- * cannot use the atf-based helper header).  Returns the instance fd or -1.
+ * The image id of process pid (kinfo_proc ki_imageid, the audit token's,
+ * audit_token(3)), or 0 when it cannot be read.  The capability stamps,
+ * claims and gates compare this value.
  */
-static int
-connect_named(const char *name)
+static inline uint64_t
+imageid_of(pid_t pid)
 {
-	struct mac_capability_connect_args ca;
-	int ctl;
+	struct kinfo_proc kp;
+	size_t len = sizeof(kp);
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid };
 
-	ctl = open("/dev/mac_capability", O_RDWR);
-	if (ctl < 0)
-		return (-1);
-	memset(&ca, 0, sizeof(ca));
-	strlcpy(ca.name, name, sizeof(ca.name));
-	if (ioctl(ctl, MAC_CAPABILITY_CONNECT, &ca) != 0) {
-		close(ctl);
-		return (-1);
-	}
-	close(ctl);
-	return (ca.fd);
-}
-
-/*
- * Read this process's own program nonce via the identity service
- * (IDENTITY_OP_SELF).  Returns 0 and stores the nonce on success, -1 if the
- * identity service is unavailable or the call fails.
- */
-static int
-read_self_nonce(uint64_t *out)
-{
-	struct mac_capability_call_args ca;
-	struct identity_request req;
-	struct identity_reply reply;
-	int fd;
-
-	fd = connect_named("identity");
-	if (fd < 0)
-		return (-1);
-	memset(&req, 0, sizeof(req));
-	req.op = IDENTITY_OP_SELF;
-	memset(&reply, 0, sizeof(reply));
-	memset(&ca, 0, sizeof(ca));
-	ca.req = &req;
-	ca.req_len = sizeof(req);
-	ca.reply = &reply;
-	ca.reply_len = sizeof(reply);
-	if (ioctl(fd, MAC_CAPABILITY_CALL, &ca) != 0) {
-		(void)close(fd);
-		return (-1);
-	}
-	(void)close(fd);
-	if (reply.status != IDENTITY_STATUS_OK)
-		return (-1);
-	*out = reply.nonce;
-	return (0);
+	if (sysctl(mib, nitems(mib), &kp, &len, NULL, 0) != 0 ||
+	    len != sizeof(kp))
+		return (0);
+	return (kp.ki_imageid);
 }
 
 /*
@@ -251,14 +212,15 @@ main(int argc, char **argv)
 		return (0);
 	}
 
-	if (argc == 3 && strcmp(argv[1], "self_nonce") == 0) {
+	if (argc == 3 && strcmp(argv[1], "self_imageid") == 0) {
 		int writefd;
-		uint64_t nonce;
+		uint64_t imageid;
 
 		writefd = (int)strtol(argv[2], NULL, 10);
-		if (read_self_nonce(&nonce) != 0)
-			return (3);	/* identity service unavailable */
-		if (write(writefd, &nonce, sizeof(nonce)) != (ssize_t)sizeof(nonce))
+		if ((imageid = imageid_of(getpid())) == 0)
+			return (3);
+		if (write(writefd, &imageid, sizeof(imageid)) !=
+		    (ssize_t)sizeof(imageid))
 			return (4);
 		return (0);
 	}
@@ -268,7 +230,7 @@ main(int argc, char **argv)
 		size_t sz = sizeof(val);
 
 		/*
-		 * Per-OID isolation probe under a fresh (foreign) nonce.  Read
+		 * Per-OID isolation probe under a fresh (foreign) image id.  Read
 		 * the named integer OID (also exercises name resolution, which
 		 * must never be gated) then write it back to its own value.
 		 * Exit 5 if resolution/read failed (a bug: name lookup gated),
@@ -287,7 +249,7 @@ main(int argc, char **argv)
 		int val;
 
 		/*
-		 * Foreign-nonce probe of the SYSCTL gate (NOT capmode: a capmode
+		 * Foreign image probe of the SYSCTL gate (NOT capmode: a capmode
 		 * sysctl write is separately blocked by capsicum unless the OID is
 		 * CTLFLAG_CAPWR, which would confound the gate result).  First a
 		 * read BY NAME — sysctlbyname(3) resolves the name via the

@@ -32,6 +32,8 @@ ATF_TESTS_C+=	cap_exclusion_oes_test
 ATF_TESTS_C+=	self_events_test
 # A cache add racing the first one waits for the gate (test kernels only).
 ATF_TESTS_C+=	cache_gate_test
+# A read of an AUTH event against its answer and deadline (test kernels only).
+ATF_TESTS_C+=	auth_read_lifetime_test
 # The deferred queue's byte bound, per-uid share and lost marker (hold).
 ATF_TESTS_C+=	defer_bound_test
 # T0a pins (kernel-identity-and-coalitions.md 2.4): the execution id over
@@ -78,6 +80,7 @@ PLAIN_TESTS_C=	\
 	test_kldunload_event \
 	test_signal_events \
 	test_socket_events \
+	test_jail_socket_events \
 	test_extattr_acl_events \
 	test_mmap_mprotect_events \
 	test_chdir_chroot_events \

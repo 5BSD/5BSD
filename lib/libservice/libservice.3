@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd November 23, 2026
+.Dd December 22, 2026
 .Dt LIBSERVICE 3
 .Os
 .Sh NAME
@@ -30,6 +30,8 @@ Service lifecycle library
 .Fn service_connect "struct service_context *context" "const char *name" "int *session_fd"
 .Ft int
 .Fn service_helper_open "struct service_context *context" "const char *name" "int *session_fd"
+.Ft int
+.Fn service_requester_supervised "const audit_token_t *token" "uint64_t *qgidp"
 .Ft int
 .Fn service_capability_open "struct service_context *context" "const char *name" "const char *type" "int *fd"
 .Ft int
@@ -309,7 +311,11 @@ independently verifies the process-descriptor capability-mode event.
 .Fn service_listener_accept
 returns zero separately from the owned session descriptor.
 The identity structure contains authenticated destination-name and client
-label information supplied by the supervisor.
+label information supplied by the supervisor, and the image id of the
+client's running instance
+.Pq Va client_imageid ,
+taken from the kernel stamp on its lookup request; 0 when no stamp was
+available.
 .Fn service_listener_close
 withdraws the claim, wakes blocked accepts, closes queued sessions, and
 consumes the listener.
@@ -346,6 +352,29 @@ It does not clear attached kernel software authority, change UNIX credentials,
 or close application-owned descriptors.
 Callers must not use this function alone as a privilege drop before executing
 untrusted code.
+.Pp
+.Dv SERVICE_PROTECT_NOPRIVS ,
+given to
+.Fn service_provider_protect
+or
+.Fn service_worker_protect ,
+applies to the process, to every process it later forks and to every image
+it executes: the restriction is recorded in the process credential
+.Po
+.Dv CP_SF_NOPRIVS ,
+.Xr mac_capability_capprotect 4
+.Pc
+and is never removed.
+.Xr execve 2
+then does not honor set-user-ID or set-group-ID bits, and gives
+the image no authority from a launch grant
+.Pq Xr auth_grant 2 .
+A provider that must give a child privilege forks it before protecting
+itself.
+A
+.Xr netlink 4
+request the process sends afterwards is refused privilege even on a socket
+created earlier.
 .Sh MANAGED SESSIONS
 .Fn service_session_create
 consumes
@@ -360,7 +389,11 @@ It does not duplicate the transport's framing or correlation token.
 contains a versioned payload and borrowed descriptor array.
 .Vt struct service_reply
 separates buffer and descriptor capacities from returned lengths and includes
-authenticated sender metadata.
+authenticated sender metadata
+.Pq Vt struct service_message_metadata :
+badge, uid, gid, prison, ABI and the sender's image id
+.Va sender_imageid
+.Pq see Xr audit_token 3 .
 .Vt struct service_call_options
 sets a bounded timeout.
 Finite waits use one monotonic deadline for the whole call: the wait for
@@ -392,7 +425,16 @@ value.
 The first terminal error wins, concurrent waiters are awakened, and every
 later call returns that error without sending another message.
 It also ends the session's channel
-.Pq Dv MAC_CAPABILITY_TERMINATE ,
+.Po
+.Dv CHAN_CTL_SHUTDOWN
+on a
+.Xr channel 4
+end,
+.Dv MAC_CAPABILITY_TERMINATE
+on a
+.Xr mac_capability 4
+instance
+.Pc ,
 which wakes a thread asleep in the kernel on it; the provider sees the
 session close.
 This lets typed protocol code fail closed without racing session destruction;
@@ -413,7 +455,11 @@ does, to wake a thread asleep in the kernel on it.
 .Fn service_session_create
 refuses
 .Pq Er ENOTCAPABLE
-a descriptor whose ioctl rights exclude
+a descriptor that could not end it: a
+.Xr channel 4
+end without
+.Dv CAP_SHUTDOWN ,
+or an instance whose ioctl rights exclude
 .Dv MAC_CAPABILITY_TERMINATE .
 .Sh PROCESS CONTEXT AND ATTRIBUTION
 UNIX login providers establish UNIX credentials without issuing software
@@ -436,13 +482,23 @@ Closing descriptors or clearing the environment does not remove it.
 A child may replace its own reference without changing its parent or siblings.
 .Pp
 .Fn service_ambient_lookup_fd
-returns an owned, close-on-exec private lookup endpoint.
+returns an owned descriptor for the process's own line to switchboard
+.Pq Xr cap_process 2 Dv MAC_CAP_PROCESS_GET :
+close-on-exec and close-on-fork, both locked, and not transferable, so a
+child or a new image connects its own.
 The caller must close it.
-Separate handles have separate reply queues so concurrent sessions cannot
-consume one another's replies.
+Replies are matched to their calls by the kernel
+.Pq Xr chan_call 2 ,
+so concurrent lookups cannot consume one another's replies.
 .Fn service_install_ambient_lookup
-retains a reference to an existing channel and leaves ownership of the
-supplied descriptor with the caller.
+installs a
+.Xr channel 4
+connector as the route
+.Pq Dv MAC_CAP_PROCESS_SET ;
+any other descriptor is
+.Er EINVAL .
+The kernel retains a reference and ownership of the supplied descriptor
+stays with the caller.
 Discovery installation does not mint authority. An authenticator-issued route
 retains its separately bounded session rights; ordinary routes carry none.
 SwitchBoard resolves the actual sender's software authority from kernel-stamped
@@ -458,24 +514,66 @@ unrelated image does not preserve the previous image's privileges.
 Fork preserves the permitted context.
 The discovery route remains independent of these authority checks.
 .Fn service_clear_ambient_lookup
-clears the caller's discovery reference and affects future inheritance.
+leaves the caller with no discovery route
+.Pq Xr cap_process 2 Dv MAC_CAP_PROCESS_SET_NONE ,
+which its children inherit; it does not restore the default route.
 It does not revoke previously issued descriptors or authority.
 Stale environment variables cannot restore a cleared reference.
 .Pp
-An application may fork, install a channel it possesses in the child,
+An application may fork, install a connector it possesses in the child,
 and exec the child program.
 The child's descendants inherit that selection.
 Enforced descriptor fork/exec restrictions cannot be bypassed by installation.
-Returned context handles retain Capsicum rights and cannot be transferred.
+Returned lines cannot be transferred.
 .Pp
 .Fn service_process_info
-reports the process lifetime identity and independent responsible identity.
-.Fn service_origin_export
-returns an owned attribution token for the caller;
-.Fn service_origin_set
-associates the caller with the token's origin within the same prison.
-Attribution is not authorization, and token possession does not grant service,
-process-management, signal, or tracing rights.
+reports the process's uniqueid and that of its responsible process,
+which its launcher sets with
+.Xr responsibility_set 2
+before the process executes.
+Attribution is not authorization: it grants no service, process-management,
+signal, or tracing rights.
+.Ss Supervised requesters
+.Fn service_requester_supervised
+reports whether the process the audit token
+.Fa token
+names exactly
+.Pq its uniqueid and its exec generation, Xr audit_token 3
+is supervised by a
+.Xr dq 4
+queue: attached to one, or following one from its next exec
+.Pq Xr responsibility_set 2 .
+It returns 1 when it is, and stores the queue's id in
+.Fa *qgidp
+when
+.Fa qgidp
+is not
+.Dv NULL ;
+0 when it is not
+.Pq Fa *qgidp No is 0 ;
+and -1 with
+.Va errno
+set otherwise.
+A service takes the token from the request's kernel stamp
+.Pq Xr libchannel 3 Fn channel_message_audit_token .
+.Pp
+A service that runs code its requester names (a launcher) asks immediately
+before it launches, and either refuses or makes its launch follow the
+requester with
+.Xr responsibility_set 2 .
+The answer describes the moment of the call: a process may be attached after
+it.
+Callers treat -1 as supervised unless
+.Va errno
+is
+.Er ESRCH ,
+where the requester is gone or invisible and its request should not be acted
+on.
+The function opens no process descriptor and signals nothing.
+It is thread safe and keeps no state.
+It does not work in capability mode
+.Pq Er ECAPMODE ,
+so a service born in capability mode cannot use it.
 .Sh DESCRIPTOR OWNERSHIP
 .Bl -bullet
 .It
@@ -543,6 +641,9 @@ See
 for status and adaptation requirements.
 .Sh SEE ALSO
 .Xr kqueue 2 ,
+.Xr procctl 2 ,
+.Xr responsibility_set 2 ,
+.Xr audit_token 3 ,
 .Xr libchannel 3 ,
 .Xr libextensioncmp 3 ,
 .Xr libfilesystemcmp 3 ,

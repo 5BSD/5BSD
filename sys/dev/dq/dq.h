@@ -286,8 +286,10 @@ struct dq_caller {
 	uint32_t	dc_euid;
 	uint32_t	dc_gid;
 	uint32_t	dc_egid;
-	uint32_t	dc_jid;
-	uint64_t	dc_nonce;		/* mac_capability identity nonce, 0 if none */
+	uint32_t	dc_jid;			/* as the queue owner's jail sees it:
+						   0 for a jail it cannot see */
+	uint64_t	dc_imageid;		/* image id (audit_token(3)), 0 for a
+						   kernel credential */
 	uint32_t	dc_flags;		/* DQ_CALLER_F_* */
 	uint32_t	dc_pad0;
 };
@@ -750,7 +752,7 @@ struct dq_stats {
  * program built against another size fails cleanly.
  */
 #define	DQ_STATS2_WORDS		50	/* the size in words: 400 bytes */
-#define	DQ_STATS2_USED		44	/* the words before ds2_reserved */
+#define	DQ_STATS2_USED		45	/* the words before ds2_reserved */
 #define	DQ_STATS2_RESERVED	(DQ_STATS2_WORDS - DQ_STATS2_USED)
 struct dq_stats2 {
 	uint32_t	ds2_size;		/* sizeof(struct dq_stats2) */
@@ -827,6 +829,10 @@ struct dq_stats2 {
 						   a write or chown (D195) was
 						   refused or expired: the bits
 						   stayed */
+	uint64_t	ds2_holder_scans;	/* EDEADLK tests of this queue that
+						   scanned the caller's descriptor
+						   table: one that has held a
+						   pinned file */
 	uint64_t	ds2_reserved[DQ_STATS2_RESERVED];	/* 0 */
 };
 
@@ -1561,8 +1567,8 @@ struct dq_attach_token_info {
 	uint64_t	dti_owner_coalition;	/* 0: none known */
 	uint64_t	dti_token_id;
 	uint64_t	dti_owner_token;
-	uint64_t	dti_owner_nonce;	/* the owner's per-exec identity
-						   nonce at the mint (0: none) */
+	uint64_t	dti_owner_imageid;	/* the owner's image id at the
+						   mint (audit_token(3)) */
 };
 
 /* EXEC_FD: a read-only descriptor of a pending event's image. */
@@ -1726,7 +1732,7 @@ struct dq_exec_event {
 	char		dxe_login[40];
 	int32_t		dxe_pid, dxe_ppid, dxe_oppid;
 	int32_t		dxe_pgid, dxe_sid, dxe_jid;
-	int32_t		dxe_responsible_pid;
+	int32_t		dxe_responsible_pid;	/* responsibility_set(2) */
 	uint32_t	dxe_pad1;
 	uint64_t	dxe_tty;		/* NODEV if none */
 	uint64_t	dxe_coalition;		/* 0: none known */
@@ -1910,7 +1916,8 @@ _Static_assert(__offsetof(struct dq_stats2, ds2_full_waits) == 304 &&
     __offsetof(struct dq_stats2, ds2_standing_pass) == 312 &&
     __offsetof(struct dq_stats2, ds2_quota_waiters) == 336 &&
     __offsetof(struct dq_stats2, ds2_implied_failed) == 344 &&
-    __offsetof(struct dq_stats2, ds2_reserved) == 352,
+    __offsetof(struct dq_stats2, ds2_holder_scans) == 352 &&
+    __offsetof(struct dq_stats2, ds2_reserved) == 360,
     "dq_stats2: the counters, then the reserved words");
 _Static_assert(sizeof(struct dq_readdir_body) == 16, "dq_readdir_body");
 _Static_assert(sizeof(struct dq_execguard_bind) == 16, "dq_execguard_bind");

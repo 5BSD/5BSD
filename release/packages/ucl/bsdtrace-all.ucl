@@ -1,14 +1,14 @@
-comment = "Hardware-assisted execution tracing (Intel PT, Intel CPUs only)"
+comment = "Intel PT execution tracing and AMD IBS/LBR sampling"
 
 desc = <<EOD
-bsdtrace captures every branch a program takes using Intel Processor
-Trace via the hwt(4) framework, then decodes the trace into
-symbolized control-flow events (calls, returns, jumps, syscalls)
-with per-function profiles, call trees, and flame-graph output.
-Traces are saved for offline analysis.
+bsdtrace captures Intel Processor Trace via hwt(4), decoding it into
+symbolized control-flow events, profiles, call trees, and flame graphs.
+On AMD processors, its sample command uses hwpmc(4) for IBS Fetch,
+IBS Op, or process-scoped LBR v2 branch snapshots. The sample-decode
+command prints raw addresses and hardware fields from saved logs.
+AMD samples are discontinuous and do not reconstruct a full execution path.
 
-Intel Processor Trace is an Intel-only CPU feature: this package
-requires an amd64 system with an Intel CPU and does not work on AMD
-processors. The underlying hwt(4) framework itself is cross-platform
-(ARM SPE is supported on arm64).
+AMD capture requires a matching kernel with the bounded multipart sample
+transport; LBR also requires LBR v2 with PMI freeze. Live capture requires
+root. Offline decoding requires neither root nor tracing hardware.
 EOD

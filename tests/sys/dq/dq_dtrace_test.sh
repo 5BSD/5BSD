@@ -64,7 +64,8 @@ dq_probes_present_body()
 	for probe in queue-open queue-close mint revoke object-close \
 	    event-post event-deliver event-reply event-drop event-interrupt \
 	    event-deadline reply-late attach resolve-post resolve-reply \
-	    fop-local quota-wait postop-attr wait-full wait-abandon \
+	    fop-local quota-wait room-sleep-start room-sleep-done \
+	    postop-attr wait-full wait-abandon \
 	    standing-match standing-miss standing-change pager-error; do
 		atf_check -o ignore dtrace -l -n "dq:::${probe}"
 	done
@@ -237,6 +238,47 @@ quota_wait_fires_body()
 	    quota_requester_bounded
 	# The requester's quota (2), EIO (5).
 	atf_check -o ignore grep -qx '2 5' fired
+}
+
+atf_test_case room_sleep_pairs
+room_sleep_pairs_head()
+{
+	atf_set "descr" "admission sleep probes pair on the requester and " \
+	    "identify a requester-quota wait"
+	atf_set "require.user" "root"
+}
+room_sleep_pairs_body()
+{
+	require_dtrace
+	mkdir work
+	printf 'cd work\n%s -r ../result quota_requester_bounded\n' \
+	    "$(atf_get_srcdir)/dq_deadline_test" > run.sh
+	printf '%s -r ../cleanup quota_requester_bounded:cleanup\n' \
+	    "$(atf_get_srcdir)/dq_deadline_test" >> run.sh
+	atf_check -o save:fired -e ignore dtrace -q -n '
+	    dq:::room-sleep-start /progenyof($target)/ {
+	        self->room_event = arg1;
+	        self->room_reason = arg2 + 1;
+	        self->room_time = timestamp;
+	    }
+	    dq:::room-sleep-done /progenyof($target)/ {
+	        printf("%d %d %d\n", arg2,
+	            self->room_event == arg1 && self->room_reason == arg2 + 1,
+	            self->room_time != 0 && timestamp >= self->room_time);
+	        self->room_event = 0;
+	        self->room_reason = 0;
+	        self->room_time = 0;
+	    }' -c "/bin/sh run.sh"
+	case $(cat result) in
+	skipped:*DEFERRED_*)
+		atf_skip "$(sed 's/^skipped: //' result)" ;;
+	esac
+	grep -q '^passed' result || atf_fail "quota fixture: $(cat result)"
+	atf_check -o ignore grep -qx '2 1 1' fired
+	# DTrace may leave blank output lines around the probe records.
+	if ! awk 'NF && $0 !~ /^[012] 1 1$/ { exit 1 }' fired; then
+		atf_fail "unpaired or misidentified admission sleep (hex): $(od -An -tx1 fired)"
+	fi
 }
 
 atf_test_case subst_fires
@@ -454,6 +496,7 @@ atf_init_test_cases()
 	atf_add_test_case fop_local_fires
 	atf_add_test_case namei_served_fires
 	atf_add_test_case quota_wait_fires
+	atf_add_test_case room_sleep_pairs
 	atf_add_test_case subst_fires
 	atf_add_test_case control_refuse_fires
 	atf_add_test_case present_fires

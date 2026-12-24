@@ -49,6 +49,11 @@ examplesPACKAGE= capsule
 # embeds it (sbin/init/Makefile).
 SRCS+=		reroot_seed.embed.s
 REROOT_SEED=	${.OBJDIR}/reroot_seed/reroot_seed
+# During a NO_ROOT install, LIBC is rewritten under DESTDIR.  The seed is a
+# build input and must track the libc from this object's world, not the
+# partially populated staging tree (where a parallel stageworld can make it
+# appear missing and trigger an install-time rebuild).
+REROOT_SEED_LIBC=	${OBJTOP}/lib/libc/libc.a
 ACFLAGS.reroot_seed.embed.s+= -I${.OBJDIR}/reroot_seed
 
 HAS_TESTS=
@@ -60,6 +65,7 @@ SUBDIR.${MK_TESTS}+= tests
 CFLAGS.${_source}+= -I${SRCTOP}/sys
 .endfor
 CFLAGS+= -I${SRCTOP}/lib/libcapability
+CFLAGS+= -I${SRCTOP}/lib/libchannel
 CFLAGS+= -I${SRCTOP}/lib/libcapsulert
 CFLAGS+= -I${SRCTOP}/lib/libcapbundle
 CFLAGS+= -I${SRCTOP}/lib/libservice
@@ -72,7 +78,7 @@ CFLAGS.protected_storage.c+= -DIN_BASE -DNEED_SOLARIS_BOOLEAN \
 	-include ${SRCTOP}/sys/contrib/openzfs/include/os/freebsd/spl/sys/ccompile.h \
 	-include ${SRCTOP}/sys/modules/zfs/zfs_config.h
 CFLAGS+= -I${SRCTOP}/lib/libtrustedzfs
-LIBADD= md capability crypt capsulert ucl util service trustedzfs zfs zutil nvpair spl pthread
+LIBADD= md bsm capability channel crypt capsulert ucl util service trustedzfs zfs zutil nvpair spl pthread
 
 .if ${MK_DTRACE} != "no"
 SRCS+= capsule_provider.d
@@ -85,7 +91,7 @@ CFLAGS+= -I${.OBJDIR} -DWITH_DTRACE
 # before the object that embeds it, and again when its source or the static
 # libc it links changes (its own Makefile relinks on either, but only when
 # this rule runs it).
-${REROOT_SEED}: ${SRCTOP}/sbin/reroot_seed/reroot_seed.c ${LIBC}
+${REROOT_SEED}: ${SRCTOP}/sbin/reroot_seed/reroot_seed.c ${REROOT_SEED_LIBC}
 	${_+_}cd ${.CURDIR}/reroot_seed && \
 	    ${MAKE} all DIRPRFX=${DIRPRFX}reroot_seed/
 reroot_seed.embed.${OBJ_EXT}: ${REROOT_SEED}

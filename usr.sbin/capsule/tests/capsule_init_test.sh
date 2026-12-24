@@ -86,14 +86,14 @@ isolation_mac_capability_module_loaded_cleanup()
 atf_test_case isolation_mac_capability_open_denied cleanup
 isolation_mac_capability_open_denied_head()
 {
-	atf_set "descr" "/dev/mac_capability cannot be opened by foreign nonce"
+	atf_set "descr" "/dev/mac_capability cannot be opened by foreign image"
 	atf_set "require.user" "root"
 	capd_require_stack_kmods
 }
 isolation_mac_capability_open_denied_body()
 {
 	require_pidfile
-	# A new process has a different nonce from capsule.
+	# A new process has a different image id from capsule.
 	# The isolation MACF hook must deny the open.
 	atf_check -s not-exit:0 -e match:"Permission denied" \
 	    sh -c 'cat /dev/mac_capability'
@@ -106,7 +106,7 @@ isolation_mac_capability_open_denied_cleanup()
 atf_test_case isolation_mac_capability_stat_denied cleanup
 isolation_mac_capability_stat_denied_head()
 {
-	atf_set "descr" "/dev/mac_capability cannot be stat'd by foreign nonce"
+	atf_set "descr" "/dev/mac_capability cannot be stat'd by foreign image"
 	atf_set "require.user" "root"
 	capd_require_stack_kmods
 }
@@ -206,7 +206,7 @@ capprotect_sched_denied_body()
 {
 	require_pidfile
 	pid=$(cat "$capsule_pidfile")
-	# Attempt to renice capsule from a foreign nonce.
+	# Attempt to renice capsule from a foreign image.
 	atf_check -s not-exit:0 -e ignore renice 10 -p "$pid"
 }
 capprotect_sched_denied_cleanup()
@@ -1317,14 +1317,15 @@ control_socket_lookup_route_body()
 {
 	require_pidfile
 	capd_find_lookup_exec
-	# Capsule keeps the boot discovery route and SwitchBoard serves it, even
-	# though a fixture skips /etc/rc.
-	atf_check -s exit:0 -o ignore \
+	# This SwitchBoard is not the boot's, so it cannot bind the system
+	# route: it hands its system listener's connector to Capsule before it
+	# reports READY (channel S4b; Capsule creates no route of its own).
+	atf_check -s exit:1 \
 	    grep "bootstrap: boot discovery channel created" "$CAPD_LOG"
 	atf_check -s exit:0 -o ignore \
-	    grep "domain: serving Capsule's system-domain lookup channel" "$CAPD_LOG"
+	    grep "startup: system connector handed to capsule" "$CAPD_LOG"
 	# The reply carries one descriptor that the kernel accepts as a
-	# discovery route (a non-channel is refused with EINVAL).
+	# discovery route (anything but a connector is refused with EINVAL).
 	atf_check -s exit:0 -o empty -e empty \
 	    "$capd_lookup_exec_bin" -s "$capsule_sock" /usr/bin/true
 	# Existing operations are unchanged.

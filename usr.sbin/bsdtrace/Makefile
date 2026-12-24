@@ -3,6 +3,11 @@
 PACKAGE=	bsdtrace
 PROG=		bsdtrace
 SRCS=		bsdtrace.c \
+		capture.c \
+		sample.c \
+		sample_gap.c \
+		sample_options.c \
+		sample_decode.c \
 		cmd_decode.c \
 		cmd_exec.c \
 		cmd_list.c \
@@ -12,6 +17,8 @@ SRCS=		bsdtrace.c \
 		elf.c \
 		format.c \
 		hwt.c \
+		hwt_snapshot.c \
+		hwt_status.c \
 		meta.c \
 		resolve.c \
 		symbols.c \
@@ -33,7 +40,8 @@ CFLAGS+=	-I${SRCTOP}/sys
 INCS=		bsdtrace_ptwrite.h
 INCSDIR=	${INCLUDEDIR}
 
-LIBADD=		ipt elf dwarf z m
+LIBADD=		ipt elf dwarf z m pmc
+CFLAGS+=	-I${SRCTOP}/lib/libpmc
 
 HAS_TESTS=
 SUBDIR.${MK_TESTS}+=	tests

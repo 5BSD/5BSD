@@ -22,6 +22,46 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Build against older installed headers, but require kernel support at run time. */
+#ifndef HWT_IOC_STATUS
+#define HWT_STATUS_VERSION 1
+struct hwt_status {
+	uint32_t version;
+	int32_t error;
+	int32_t thread_id;
+	uint32_t reserved;
+};
+#define HWT_IOC_STATUS _IOR(HWT_MAGIC, 0x08, struct hwt_status)
+#endif
+
+/* The v2 tail was reserved in early headers; keep our ABI copy stable. */
+struct bsdtrace_hwt_record_user_entry_v2 {
+	struct hwt_record_user_entry record;
+	uint64_t pause_token;
+	int32_t pause_thread_id;
+	uint32_t reserved;
+} __aligned(16);
+struct bsdtrace_hwt_record_get_v2 {
+	struct bsdtrace_hwt_record_user_entry_v2 *records;
+	int *nentries;
+	int wait;
+} __aligned(16);
+#ifndef HWT_IOC_RECORD_GET_V2
+#define HWT_IOC_RECORD_GET_V2 _IOW(HWT_MAGIC, 0x09, struct bsdtrace_hwt_record_get_v2)
+#endif
+#ifndef HWT_IOC_PAUSE_PRECISE
+#define HWT_PAUSE_MODE_VERSION 1
+#define HWT_PAUSE_MODE_READY 0x48575041U
+struct hwt_pause_mode { uint32_t version, reserved; };
+struct hwt_pause_ack { uint64_t token; int32_t thread_id; uint32_t reserved; };
+#define HWT_IOC_PAUSE_PRECISE _IOWR(HWT_MAGIC, 0x0a, struct hwt_pause_mode)
+#define HWT_IOC_PAUSE_ACK _IOW(HWT_MAGIC, 0x0b, struct hwt_pause_ack)
+#endif
+
+int cmd_capture(int, char **, bool);
+bool sample_is_amd(void);
+const char *sample_default_backend(unsigned, const char *, bool, bool, bool);
+
 /*
  * PT backend per-CPU configuration.
  *
@@ -29,10 +69,6 @@
  * header.  This struct is passed to the kernel via HWT_IOC_SET_CONFIG;
  * the kernel stores it in ctx->config and later casts it back to
  * (struct pt_cpu_config *) in pt_backend_configure().
- *
- * If ctx->config is NULL when the traced thread is scheduled in,
- * the kernel will page-fault (NULL deref) — this was the cause of
- * the vmcore.4 panic.
  *
  * Guard: if someone compiles with -I/usr/src/sys and the real
  * pt.h gets included first, its include guard skips our copy.
@@ -77,6 +113,8 @@ _Static_assert(offsetof(struct pt_cpu_config, psb_freq) == 80,
 
 _Static_assert(sizeof(struct hwt_alloc) == 64 && _Alignof(struct hwt_alloc) == 16,
     "hwt_alloc ABI mismatch");
+_Static_assert(sizeof(struct hwt_status) == 16 &&
+    offsetof(struct hwt_status, thread_id) == 8, "hwt_status ABI mismatch");
 _Static_assert(sizeof(struct hwt_start) == 16 && _Alignof(struct hwt_start) == 16,
     "hwt_start ABI mismatch");
 _Static_assert(sizeof(struct hwt_stop) == 16 && _Alignof(struct hwt_stop) == 16,
@@ -84,6 +122,13 @@ _Static_assert(sizeof(struct hwt_stop) == 16 && _Alignof(struct hwt_stop) == 16,
 _Static_assert(sizeof(struct hwt_record_get) == 32 &&
     _Alignof(struct hwt_record_get) == 16,
     "hwt_record_get ABI mismatch");
+_Static_assert(offsetof(struct bsdtrace_hwt_record_user_entry_v2,
+    pause_token) == sizeof(struct hwt_record_user_entry) &&
+    sizeof(struct bsdtrace_hwt_record_user_entry_v2) ==
+    sizeof(struct hwt_record_user_entry) + 16,
+    "hwt_record_user_entry_v2 ABI mismatch");
+_Static_assert(sizeof(struct bsdtrace_hwt_record_get_v2) ==
+    sizeof(struct hwt_record_get), "hwt_record_get_v2 ABI mismatch");
 _Static_assert(sizeof(struct hwt_set_config) == 32 &&
     _Alignof(struct hwt_set_config) == 16,
     "hwt_set_config ABI mismatch");
@@ -154,6 +199,8 @@ struct bsdtrace_record {
 	int			curpage;
 	vm_offset_t		offset;
 	int			thread_id;
+	uint64_t		pause_token;
+	int			pause_thread_id;
 };
 
 /*
@@ -225,6 +272,9 @@ struct hwt_ctx {
 	bool		ptwrite;	/* true if -W (PTWRITE enabled)   */
 	bool		os_trace;	/* true if -K (OS/kernel trace)   */
 	bool		all_threads;	/* true if -T all                 */
+	bool		capture_failed;
+	bool		status_warned;
+	bool		precise_pause;
 	int		requested_tids[MAX_THREADS]; /* -T 0,1,3 list      */
 	int		nrequested;	/* count of requested tids        */
 	struct hwt_thread_ctx threads[MAX_THREADS];
@@ -248,17 +298,23 @@ int	 hwt_ctx_alloc(struct hwt_ctx *ctx, int mode, pid_t pid,
 int	 hwt_ctx_set_config(struct hwt_ctx *ctx, bool pause_on_mmap);
 int	 hwt_ctx_start(struct hwt_ctx *ctx);
 int	 hwt_ctx_stop(struct hwt_ctx *ctx);
+int	 hwt_ctx_check_status(struct hwt_ctx *ctx);
+int	 hwt_ctx_enable_precise_pause(struct hwt_ctx *ctx);
 int	 hwt_ctx_poll_records(struct hwt_ctx *ctx,
 	    struct bsdtrace_record *records, int maxrecords,
 	    bool wait, int *nout);
 int	 hwt_ctx_wakeup(struct hwt_ctx *ctx);
+int	 hwt_ctx_ack_record(struct hwt_ctx *ctx,
+	    const struct bsdtrace_record *record);
 void	*hwt_ctx_map_buffer(struct hwt_ctx *ctx);
 int	 hwt_ctx_bufptr_get(struct hwt_ctx *ctx, int *page_out,
 	    vm_offset_t *offset_out);
+ssize_t	 hwt_write_pt_file(const char *path, const uint8_t *buf, size_t len);
 ssize_t	 hwt_ctx_snapshot_buffer(struct hwt_ctx *ctx, const char *path,
 	    int last_page, vm_offset_t last_offset);
 int	 hwt_ctx_open_thread(struct hwt_ctx *ctx, int thread_id,
 	    bool pause_on_mmap);
+void	 hwt_ctx_validate_threads(struct hwt_ctx *ctx);
 void	 hwt_ctx_close(struct hwt_ctx *ctx);
 
 /* ------------------------------------------------------------------ */
@@ -304,7 +360,19 @@ struct bin_range {
 	uint64_t	lo;		/* lowest runtime text address */
 	uint64_t	hi;		/* highest runtime text address */
 	uint64_t	base;		/* load base (slide origin) */
+	bool		is_executable;	/* main executable, not interpreter */
 };
+
+static inline bool
+bin_range_is_executable(const struct bin_range *ranges, int nranges, uint64_t ip)
+{
+	int i;
+
+	for (i = 0; i < nranges; i++)
+		if (ip >= ranges[i].lo && ip < ranges[i].hi)
+			return (ranges[i].is_executable);
+	return (false);
+}
 
 /*
  * Per-trace accumulator — tracks image sections, buffer state, and
@@ -328,6 +396,7 @@ struct trace_state {
 	vm_offset_t		last_buf_offset;
 	bool			buf_wrapped;
 	int			overflow_count;
+	bool			state_failed;
 	struct trace_buf_state	*tbufs;
 	int			ntbufs;
 	int			tbufs_cap;
@@ -474,7 +543,7 @@ void	 meta_writer_record(struct meta_writer *mw,
 	    const struct bsdtrace_record *rec);
 void	 meta_writer_sections(struct meta_writer *mw,
 	    const struct pt_image_info *sections, int nsections);
-void	 meta_writer_close(struct meta_writer *mw);
+int	 meta_writer_close(struct meta_writer *mw);
 int	 meta_read_tid(const char *path);
 int	 meta_read_mtc_freq(const char *path);
 int	 meta_read_cyc_thresh(const char *path);
@@ -505,8 +574,9 @@ void	 emit_and_process(const struct bsdtrace_record *rec, pid_t pid,
 const char *resolve_backend(const char *explicit_name, char **detected_out,
 	    bool dryrun);
 int	 check_hwt_hooks(bool dryrun);
-void	 derive_meta_path(const char *pt_output, char *meta_path,
+int	 derive_meta_path(const char *pt_output, char *meta_path,
 	    size_t meta_pathsz);
+int	 validate_pt_output_path(const char *path, bool multiple_threads);
 int	 trace_finalize(struct hwt_ctx *ctx, struct trace_state *ts,
 	    struct meta_writer *meta, const char *pt_output, pid_t pid,
 	    enum bsdtrace_fmt fmt, int totalrecords,
@@ -528,5 +598,13 @@ int	 cmd_decode(int argc, char **argv);
 size_t	 parse_size(const char *s);
 const char *elf_strptr_safe(Elf *elf, size_t link, size_t off);
 const char *process_name(pid_t pid, char *buf, size_t bufsz);
+
+void sample_list(bool json);
+int cmd_sample(int argc, char **argv);
+int sample_mark_system_gap(int fd, uint32_t reason);
+int sample_publish_log(int fd);
+int cmd_sample_capture(int argc, char **argv, int *log_fd);
+int cmd_sample_decode(int argc, char **argv);
+int sample_decode_fd(int fd, bool metadata, bool json);
 
 #endif /* !BSDTRACE_H */

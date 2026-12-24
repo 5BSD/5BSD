@@ -6,8 +6,8 @@
  * Service-side channel protocol.
  *
  * Messages exchanged between a launched service and switchboard over
- * the service's inherited channel fd (fd 3).  Uses MAC_CAPABILITY_SENDMSG/
- * MAC_CAPABILITY_RECVMSG with reply_token correlation.
+ * the service's inherited channel fd (fd 3), a channel(4) end: requests
+ * and replies (the kernel matches them by token) and events.
  *
  * Services use this protocol to:
  *   - Check in each manifest-authorized listener (NAME_CLAIM)
@@ -67,10 +67,10 @@
 #define	SVC_OP_WORKER_CHANNEL	7	/* private provider/worker channel */
 #define	SVC_OP_IDLE		8	/* provider requests idle-timeout shutdown */
 #define	SVC_OP_MINT_DOMAIN	9	/* retired: always rejected; do not reuse */
-#define	SVC_OP_AMBIENT_HELLO	10	/* behavioral probe: is this THE lookup channel? */
+#define	SVC_OP_AMBIENT_HELLO	10	/* retired (channel S4b): ENOTSUP; do not reuse */
 #define	SVC_OP_HELPER_OPEN	11	/* launch + connect a bundle-local private helper */
 #define	SVC_OP_HEARTBEAT	12	/* provider liveness ping (watchdog reset) */
-#define	SVC_OP_REGISTER_LOOKUP	13	/* adopt a caller-created private lookup channel */
+#define	SVC_OP_REGISTER_LOOKUP	13	/* retired (channel S4b): ENOTSUP; do not reuse */
 #define SVC_OP_ISSUE_AUTHORITY 15 /* retired: always rejected; do not reuse */
 /* Opcodes 16 through 25 were BIP session/storage grants; retired, do not reuse. */
 /* Opcode 14 was SESSION_COALITION; reserved, no longer supported. */
@@ -145,76 +145,14 @@ struct svc_heartbeat_req {
 };
 
 /*
- * SVC_OP_AMBIENT_HELLO
- *   req:  svc_ambient_hello_req  { .op = SVC_OP_AMBIENT_HELLO }
- *   reply: svc_ambient_hello_reply { .status = 0, .magic = SVC_AMBIENT_HELLO_MAGIC }
- *
- * A behavioral handshake that lets an inheriting process confirm the fd it
- * probes really is a switchboard ambient LOOKUP channel and not some other
- * mac_capability channel that happens to answer MAC_CAPABILITY_GETINFO — a unit control channel has the same generic
- * per-instance channel identity, so name/badge cannot discriminate it.
- *
- * Only a lookup-channel handler (domain.c) answers this op with status 0 and
- * the magic ack.  A unit control channel's dispatcher (svc_proto.c) does NOT
- * list SVC_OP_AMBIENT_HELLO and returns ENOTSUP from its default case — exactly
- * the discriminator.  The probe is best-effort and strictly bounded: a timeout,
- * an error, a wrong/short reply, or an ENOTSUP all mean "not the lookup
- * channel", and the caller degrades to holding no ambient channel.  It must
- * never block a login or an su.
+ * SVC_OP_AMBIENT_HELLO and SVC_OP_REGISTER_LOOKUP are retired in place
+ * (channel-ipc-promotion.md S4b).  They let a process tell the shared
+ * discovery route from another channel and trade it for a private one.
+ * Since S4b every process has its own line to SwitchBoard, connected by the
+ * kernel at its first cap_process(2) GET, so there is neither a shared route
+ * nor anything to register: SwitchBoard answers both with ENOTSUP, and their
+ * numbers are not reused.
  */
-#define	SVC_AMBIENT_HELLO_MAGIC	0x414d4248U	/* "AMBH" */
-
-struct svc_ambient_hello_req {
-	uint32_t	op;		/* SVC_OP_AMBIENT_HELLO */
-};
-
-struct svc_ambient_hello_reply {
-	int32_t		status;		/* 0 on a genuine lookup channel */
-	uint32_t	magic;		/* SVC_AMBIENT_HELLO_MAGIC when status == 0 */
-};
-
-/*
- * SVC_OP_REGISTER_LOOKUP  (docs/book/src/plane/discovery-and-lookup.md, P2)
- *   req:  svc_register_lookup_req { .op = SVC_OP_REGISTER_LOOKUP, .flags = 0 }
- *         + EXACTLY ONE descriptor: one endpoint of a self-owned
- *           mac_capability channel pair the caller created with
- *           mac_capability_channel_create(2).
- *   NO reply on the arriving (shared) channel.
- *   ACK: svc_register_lookup_ack, pushed as an EVENT on the ADOPTED channel
- *        (the private endpoint the caller kept), never on the shared channel.
- *
- * The Darwin model of unsharing the ambient discovery channel: instead of
- * every process sharing switchboard's one SYSTEM ambient lookup endpoint (whose
- * single receive queue races — a sibling can pump and discard another's reply),
- * a process creates its OWN connected pair (a, b), sends `b` to switchboard ONCE
- * over the inherited shared channel with this op, and thereafter does every
- * lookup on `a`.  Replies land only in this process's private queue, so the
- * reply-discard race cannot occur.
- *
- * The send is one-way on the shared channel: the caller awaits NO reply there,
- * so it never receives on the shared queue and cannot hit the race.  switchboard
- * adopts `b` as a fresh per-client svc_lookup_channel scoped to the ARRIVING
- * channel's domain — derived from the channel the request came in on, NEVER a
- * wire argument, so a client can never register a wider (SYSTEM) scope than the
- * channel it already holds.  switchboard validates the attached descriptor is a
- * mac_capability channel (GETINFO) and that exactly one is attached; any other
- * shape is rejected and the descriptor closed (no adoption).  On success
- * switchboard pushes the ACK on the adopted channel; the caller reads it on `a`
- * and switches its lookups to `a`.  Registration is strictly best-effort: a
- * caller that gets no ACK falls back to the shared channel exactly as before.
- */
-#define	SVC_REGISTER_LOOKUP_MAGIC	0x524c4b41U	/* "RLKA" */
-
-struct svc_register_lookup_req {
-	uint32_t	op;		/* SVC_OP_REGISTER_LOOKUP */
-	uint32_t	flags;		/* reserved, must be 0 */
-};
-
-struct svc_register_lookup_ack {
-	uint32_t	op;		/* SVC_OP_REGISTER_LOOKUP */
-	int32_t		status;		/* 0 on successful adoption */
-	uint32_t	magic;		/* SVC_REGISTER_LOOKUP_MAGIC when status == 0 */
-};
 
 /*
  * Common request header — for ops with no extra params (READY).
@@ -381,12 +319,12 @@ struct svc_new_client_msg {
 	uint8_t		generation[16];
 	/*
 	 * Identity (docs/book/src/plane/attributes.md "Switchboard").  The
-	 * label above is the persistent identity; the nonce is the running
-	 * instance — the kernel's per-exec program nonce taken from the stamp
-	 * on the lookup request.  client_abi is SVC_CLIENT_ABI_* from the same
+	 * label above is the persistent identity; the image id is the running
+	 * instance — the sender's image id (audit_token(3)) taken from the
+	 * stamp on the lookup request.  client_abi is SVC_CLIENT_ABI_* from the same
 	 * stamp: information for the provider, never a gate.
 	 */
-	uint64_t	client_nonce;
+	uint64_t	client_imageid;
 	uint8_t		client_abi;
 	uint8_t		reserved8[7];	/* must be 0 */
 	/*

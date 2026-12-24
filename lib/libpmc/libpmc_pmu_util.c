@@ -316,11 +316,17 @@ const char *
 pmc_pmu_event_get_by_idx(const char *cpuid, int idx)
 {
 	const struct pmu_events_map *pme;
+	const struct pmu_event *pe;
+	int i;
 
-	if ((pme = pmu_events_map_get(cpuid)) == NULL)
+	if (idx < 0 || (pme = pmu_events_map_get(cpuid)) == NULL)
 		return (NULL);
-	assert(pme->table[idx].name);
-	return (pme->table[idx].name);
+	for (i = 0, pe = pme->table; pe->name || pe->desc || pe->event;
+	    i++, pe++) {
+		if (i == idx)
+			return (pe->name);
+	}
+	return (NULL);
 }
 
 static int

@@ -3,16 +3,19 @@
  *
  * Copyright (c) 2026 Kory Heard
  *
- * Process-held discovery helpers. The kernel holds the inherited channel;
- * working descriptors and private per-handle reply queues are temporary.
- * Approved software has separate protected authority, not another route.
- * Registration failure never falls back to a shared receive queue.
+ * Process-held discovery helpers.  The kernel holds the inherited route (a
+ * channel(4) connector, or the system route) and the process's own line to
+ * the service manager, connected at its first MAC_CAP_PROCESS_GET
+ * (cap_process(2), channel-ipc-promotion.md 5.6.1); a lookup is one
+ * chan_call(2) on that line.  Approved software has separate protected
+ * authority, not another route.
  */
 
 #include <sys/types.h>
 #include <sys/cap_process.h>
 #include <sys/cap_authority.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <sys/sysctl.h>
@@ -111,18 +114,6 @@ service_process_info(struct mac_cap_process_info *info)
 	return (process_context(MAC_CAP_PROCESS_INFO, -1, 0, info));
 }
 
-int
-service_origin_export(void)
-{
-	return (process_context(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0, NULL));
-}
-
-int
-service_origin_set(int token_fd)
-{
-	return (process_context(MAC_CAP_PROCESS_ORIGIN_SET, token_fd, 0, NULL));
-}
-
 /* An OWNED close-on-exec descriptor; caller must close it. */
 static int
 process_lookup_fd(void)
@@ -136,22 +127,35 @@ service_get_ambient_lookup(void)
 	return (process_lookup_fd());
 }
 
+/*
+ * No discovery route: the explicit "no route" (MAC_CAP_PROCESS_SET_NONE),
+ * which children inherit.  Since channel S4a, MAC_CAP_PROCESS_CLEAR resets
+ * the route to the default, the system route, so it no longer means "none"
+ * (channel-ipc-promotion.md 5.6.1).
+ */
 int
 service_clear_ambient_lookup(void)
 {
-	return (process_context(MAC_CAP_PROCESS_CLEAR, -1, 0, NULL));
+	return (process_context(MAC_CAP_PROCESS_SET_NONE, -1, 0, NULL));
 }
 
+/*
+ * Install a channel(4) connector as the route (cap_process(2) SET; any other
+ * descriptor is EINVAL).  The kernel slot, not this descriptor, is inherited
+ * on exec, so the descriptor is made close-on-exec; its other flags
+ * (FD_CLOFORK) are kept.
+ */
 int
 service_install_ambient_lookup(int fd)
 {
+	int flags;
+
 	if (fd < 0) {
 		errno = EBADF;
 		return (-1);
 	}
-	/* The kernel slot, not this temporary descriptor, is inherited on exec.
-	 */
-	if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0)
+	if ((flags = fcntl(fd, F_GETFD)) < 0 ||
+	    fcntl(fd, F_SETFD, flags | FD_CLOEXEC) < 0)
 		return (-1);
 	/* Discovery is a route; the separate authority context identifies software. */
 	return (process_context(MAC_CAP_PROCESS_SET, fd, 0, NULL));
@@ -174,245 +178,85 @@ service_session_join_fd(int fd)
 }
 
 /*
- * Each owned lookup handle has its own reply queue. The kernel-held channel
- * is used only for one-way registration, never to receive lookup replies.
- * Failed registration is retryable and never falls back to a shared queue.
- *
- * No step is bounded by a clock: a lookup ends with switchboard's answer,
- * with ECONNRESET when the switchboard holding the private channel exits, or
- * with EINTR when a signal whose handler was not installed with SA_RESTART
- * arrives (service_runtime(3)).
+ * No step of a lookup is bounded by a clock: it ends with the service
+ * manager's answer, with ECONNRESET when the line ends (the service manager
+ * closed it or exited), or with EINTR when a signal whose handler was not
+ * installed with SA_RESTART arrives (service_runtime(3)).
  */
 
 /*
- * Reply-token stamped on the one-way REGISTER send.  Must be non-zero so the
- * kernel/libchannel dispatch routes it to switchboard's lookup-channel REQUEST
- * handler; a zero token is delivered as an unsolicited EVENT and discarded.
+ * Whether fd is a channel(4) end of its own, driven by the native calls,
+ * rather than a mac_capability(4) instance or an end of a transition pair
+ * (which answer the device's commands): libchannel's own rule, so both
+ * libraries drive a descriptor the same way.
  */
-#define AMBIENT_REG_TOKEN 1ULL
-
-static void
-close_owned_fd(void *arg)
+__hidden bool
+service_fd_native(int fd)
 {
-	int *fd = arg;
 
-	if (*fd >= 0) {
-		(void)close(*fd);
-		*fd = -1;
-	}
+	return (channel_fd_native(fd, NULL) == 1);
 }
 
 /*
- * Send one message on a channel, waiting with no time limit for room in its
- * peer's queue (MAC_CAPABILITY_SEND_F_WAIT).  The kernel sleeps
- * interruptibly: a handler installed with SA_RESTART restarts the send, any
- * other gives EINTR, as write(2) on a full pipe does; like write(2) it is a
- * cancellation point.  A peer that is gone gives ECONNRESET (the kernel says
- * EPIPE for a send), the error the lookup's receive gives for the same
- * event.  A raw ioctl: the caller's descriptor flags are left alone.
+ * A wait in the kernel that libthr does not treat as a cancellation point
+ * is made one, as read(2) is: a request pending on entry is acted on before
+ * the call, and one that arrives during the sleep interrupts it (SIGCANCEL
+ * has no SA_RESTART) and is acted on here rather than reported as EINTR.
+ * One window remains, as for any wait that is not a libthr cancellation
+ * point: a request that arrives after the check and before the sleep starts
+ * is seen only at the next cancellation point.
+ */
+static int
+service_wait_done(int rv)
+{
+
+	if (rv == -1 && errno == EINTR)
+		pthread_testcancel();
+	return (rv);
+}
+
+/*
+ * chan_call(2) on a channel(4) end, waiting with no time limit for room and
+ * for the reply (the end is blocking), a cancellation point as above.  A
+ * signal whose handler has SA_RESTART resumes the call in the kernel without
+ * sending again; any other gives EINTR.  A reply that cannot be delivered
+ * (EMFILE, a receive policy; EMSGSIZE, larger than the caller's buffers,
+ * which is not an answer of the protocol: EBADMSG) ends the call.  The
+ * peer's close gives ECONNRESET.
  */
 __hidden int
-service_channel_send_wait(int fd, struct mac_capability_sendmsg_args *send)
+service_wait_call(int fd, struct chan_msg *request, struct chan_msg *reply)
 {
+	int error;
 
-	send->flags = MAC_CAPABILITY_SEND_F_WAIT;
 	pthread_testcancel();
-	if (ioctl(fd, MAC_CAPABILITY_SENDMSG, send) == -1) {
-		/* A cancellation request interrupts the sleep (see below). */
-		if (errno == EINTR)
-			pthread_testcancel();
-		if (errno == EPIPE)
-			errno = ECONNRESET;
-		return (-1);
-	}
-	return (0);
+	if (service_wait_done(chan_call(fd, request, reply, 0, NULL)) == 0)
+		return (0);
+	error = errno;
+	/* Parked with its reply, which nothing will fetch: end it. */
+	if (error != EINTR && (request->cm_flags & CHAN_RF_REQUEST) != 0)
+		(void)chan_ctl(fd, CHAN_CTL_CANCEL, &request->cm_token);
+	errno = error == EMSGSIZE ? EBADMSG : error;
+	return (-1);
 }
 
 /*
- * Receive one message on a channel, waiting for it with no time limit
- * (MAC_CAPABILITY_RECV_F_WAIT).  The kernel sleeps interruptibly: a signal
- * whose handler was installed with SA_RESTART restarts the receive, any
- * other gives EINTR, as read(2) on a pipe does.  Like read(2) it is a
- * cancellation point: a request pending on entry is acted on before the
- * call, and one that arrives during the sleep interrupts it (SIGCANCEL has
- * no SA_RESTART).  One window remains, as it would for any wait that is not
- * a libthr cancellation point: a request that arrives after the check and
- * before the sleep starts is seen only at the next cancellation point.  A
- * peer that closed gives ECONNRESET.
+ * The process's own line (cap_process(2) GET): another descriptor for it on
+ * every call, close-on-exec and close-on-fork, both locked, and not
+ * transferable, so a child or a new image makes its own.  Replies are
+ * matched to their calls by the kernel (chan_call(2)), so independent
+ * lookups by several threads on the one line cannot take each other's
+ * answers.
  */
-__hidden int
-service_channel_recv_wait(int fd, struct mac_capability_recvmsg_args *recv)
-{
-
-	recv->flags = MAC_CAPABILITY_RECV_F_WAIT;
-	recv->_reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
-	pthread_testcancel();
-	if (ioctl(fd, MAC_CAPABILITY_RECVMSG, recv) == -1) {
-		/*
-		 * A cancellation request interrupts the sleep (SIGCANCEL has
-		 * no SA_RESTART): act on it here, as read(2) would, rather
-		 * than report EINTR.
-		 */
-		if (errno == EINTR)
-			pthread_testcancel();
-		return (-1);
-	}
-	if (recv->payload_len == 0 && recv->nfds == 0) {
-		errno = ECONNRESET;
-		return (-1);
-	}
-	return (0);
-}
-
-/*
- * Send SVC_OP_REGISTER_LOOKUP carrying `peer_fd` over the inherited shared
- * lookup channel, one-way: only the OUTBOUND side is driven, and the ACK is
- * awaited on the PRIVATE endpoint (ambient_reg_recv_ack), never on the shared
- * channel, so the shared receive-queue race is never touched.
- *
- * A raw ioctl leaves the status flags of the shared file description alone.
- * A full queue (switchboard restarting, or a burst of registrations) is
- * waited out.
- */
-static bool
-ambient_reg_send(int shared_fd, int peer_fd)
-{
-	struct svc_register_lookup_req reqmsg;
-	struct mac_capability_sendmsg_args send;
-
-	memset(&reqmsg, 0, sizeof(reqmsg));
-	reqmsg.op = SVC_OP_REGISTER_LOOKUP;
-	reqmsg.flags = 0;
-	memset(&send, 0, sizeof(send));
-	send.payload = &reqmsg;
-	send.payload_len = sizeof(reqmsg);
-	send.fds = &peer_fd;
-	send.nfds = 1;
-	/*
-	 * A NON-ZERO token routes this as a REQUEST to switchboard's
-	 * lookup-channel request handler; token 0 would be delivered to the
-	 * (absent) event handler and silently discarded.  switchboard never
-	 * replies on the shared channel for a register (it ACKs on the adopted
-	 * private endpoint), so the token is never echoed and any non-zero
-	 * value serves — it only selects the request dispatch path.
-	 */
-	send.reply_token = AMBIENT_REG_TOKEN;
-
-	return (service_channel_send_wait(shared_fd, &send) == 0);
-}
-
-/*
- * Receive and validate switchboard's ACK on the private endpoint.  switchboard
- * pushes it as an unsolicited event on the channel it adopted, so only this
- * process (the sole holder of `private_fd`) can read it — no shared queue, no
- * race.  A raw MAC_CAPABILITY_RECVMSG, for the same fd-hygiene reason as
- * ambient_reg_send.  It waits with no limit: a refused registration closes the
- * other end (ECONNRESET), and so does the exit of the switchboard that adopted
- * it.  private_fd is borrowed.
- */
-static bool
-ambient_reg_recv_ack(int private_fd)
-{
-	struct svc_register_lookup_ack ack;
-	struct mac_capability_recvmsg_args recv;
-
-	memset(&recv, 0, sizeof(recv));
-	recv.payload = &ack;
-	recv.payload_len = sizeof(ack);
-	if (service_channel_recv_wait(private_fd, &recv) == -1)
-		return (false);
-	if (recv.payload_len != sizeof(ack) || recv.nfds != 0 ||
-	    ack.op != SVC_OP_REGISTER_LOOKUP) {
-		errno = EBADMSG;
-		return (false);
-	}
-	/* A refused registration carries switchboard's errno. */
-	if (ack.status != 0) {
-		errno = ack.status > 0 && ack.status <= ELAST ?
-		    (int)ack.status : EBADMSG;
-		return (false);
-	}
-	if (ack.magic != SVC_REGISTER_LOOKUP_MAGIC) {
-		errno = EBADMSG;
-		return (false);
-	}
-	return (true);
-}
-
-/*
- * Each owned handle gets a separate reply queue. Sharing a cached endpoint
- * between independent service_session objects also races within one process:
- * one session may consume and discard another session's reply token.
- * The kernel context is the only persistent reference; no hidden descriptors
- * or atfork cache state need to survive closefrom(), exec, or uid changes.
- */
-struct ambient_reg_owned {
-	int	shared, pair[2];
-};
-
-static void
-ambient_reg_cleanup(void *arg)
-{
-	struct ambient_reg_owned *owned = arg;
-
-	close_owned_fd(&owned->shared);
-	close_owned_fd(&owned->pair[0]);
-	close_owned_fd(&owned->pair[1]);
-}
-
 int
 service_ambient_lookup_channel(void)
 {
-	struct ambient_reg_owned owned;
-	int error, private_fd;
-	bool sent, acknowledged;
+	int error, fd;
 
-	owned.shared = process_lookup_fd();
-	if (owned.shared == -1)
-		return (-1);
-	if (mac_capability_channel_create(owned.pair) == -1) {
-		error = errno;
-		(void)close(owned.shared);
-		errno = error;
-		return (-1);
-	}
-	/* The waits below are cancellation points. */
-	pthread_cleanup_push(ambient_reg_cleanup, &owned);
-	/*
-	 * Only the queued registration may hold the other end once it is
-	 * sent: a child forked meanwhile must not keep it open, or a refusal
-	 * or a switchboard exit would never close the peer.
-	 */
-	if (fcntl(owned.pair[0], F_SETFD, FD_CLOEXEC) == -1 ||
-	    fcntl(owned.pair[1], F_SETFD, FD_CLOEXEC | FD_CLOFORK) == -1)
-		sent = false;
-	else
-		sent = ambient_reg_send(owned.shared, owned.pair[1]);
-	pthread_cleanup_pop(0);
-	/*
-	 * The queued registration holds its own reference: drop ours now, so a
-	 * refusal or a switchboard exit closes the other end and ends the wait
-	 * for the ACK.
-	 */
-	error = errno;
-	close_owned_fd(&owned.pair[1]);
-	close_owned_fd(&owned.shared);
-	if (sent) {
-		pthread_cleanup_push(close_owned_fd, &owned.pair[0]);
-		acknowledged = ambient_reg_recv_ack(owned.pair[0]);
-		pthread_cleanup_pop(0);
-		error = errno;
-	} else
-		acknowledged = false;
-	private_fd = owned.pair[0];
-	SERVICE_AMBIENT_PROBE_REG_RESULT(acknowledged ? 1 : 0, 0, sent ? 1 : 0,
-	    acknowledged ? 1 : 0);
-	if (!acknowledged) {
-		(void)close(private_fd);
-		errno = error != 0 ? error : EIO;
-		return (-1);
-	}
-	return (private_fd);
+	fd = process_lookup_fd();
+	error = fd == -1 ? errno : 0;
+	SERVICE_AMBIENT_PROBE_LINE(error);
+	return (fd);
 }
 
 int

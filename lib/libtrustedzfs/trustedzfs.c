@@ -697,17 +697,30 @@ tzfs_blkopen(int zfd, bool writable)
 	return (args.zb_fd);
 }
 
-int
-tzfs_mount(int zfd, bool rdonly)
+static int
+tzfs_mount_flags(int zfd, bool rdonly, uint32_t flags)
 {
 	struct zfd_mount_args args;
 
 	memset(&args, 0, sizeof(args));
 	args.zm_rdonly = rdonly ? 1 : 0;
+	args.zm_flags = flags;
 	args.zm_fd = -1;
 	if (ioctl(zfd, ZFD_MOUNT, &args) == -1)
 		return (-1);
 	return (args.zm_fd);
+}
+
+int
+tzfs_mount(int zfd, bool rdonly)
+{
+	return (tzfs_mount_flags(zfd, rdonly, 0));
+}
+
+int
+tzfs_mount_wait(int zfd, bool rdonly)
+{
+	return (tzfs_mount_flags(zfd, rdonly, ZFD_MOUNT_F_WAIT));
 }
 
 int

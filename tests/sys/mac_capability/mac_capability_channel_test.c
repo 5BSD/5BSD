@@ -9,7 +9,7 @@
  *
  * These build unconditionally but only RUN under a harness where the
  * capability plane is inactive (CAPLANE_OFF) and the mac_capability +
- * mac_capability_channel + mac_capability_identity modules are loaded.
+ * mac_capability_channel and mac_capability_node modules are loaded.
  */
 
 #include <sys/param.h>
@@ -44,7 +44,7 @@
 
 #include "mac_capability_ioctl.h"
 #include "mac_capability_test_helpers.h"
-#include "mac_capability_identity_proto.h"
+#include "mac_capability_node_proto.h"
 #include "mac_capability_channel_proto.h"
 #include "mac_capability_coalition_proto.h"
 #include "sleep_watch.h"
@@ -136,29 +136,6 @@ chan_recv(int fd, void *buf, size_t len, uint32_t *outlen,
 	return (r);
 }
 
-/* Authoritative caller nonce via the identity service. */
-static uint64_t
-self_nonce(void)
-{
-	struct identity_request req;
-	struct identity_reply reply;
-	struct mac_capability_call_args ca;
-	int fd;
-
-	fd = mac_capability_connect("identity");
-	ATF_REQUIRE_MSG(fd >= 0, "connect identity: %s", strerror(errno));
-	memset(&req, 0, sizeof(req));
-	req.op = IDENTITY_OP_SELF;
-	memset(&ca, 0, sizeof(ca));
-	ca.req = &req;
-	ca.req_len = sizeof(req);
-	ca.reply = &reply;
-	ca.reply_len = sizeof(reply);
-	ATF_REQUIRE(ioctl(fd, MAC_CAPABILITY_CALL, &ca) == 0);
-	ATF_REQUIRE_EQ(reply.status, IDENTITY_STATUS_OK);
-	close(fd);
-	return (reply.nonce);
-}
 
 /* Nonblocking recv: returns 0, or -1 with errno (EAGAIN when empty). */
 static int
@@ -255,54 +232,54 @@ ATF_TC_BODY(bidirectional, tc)
 	close(fds[1]);
 }
 
-ATF_TC(carries_nonce);
-ATF_TC_HEAD(carries_nonce, tc)
+ATF_TC(carries_imageid);
+ATF_TC_HEAD(carries_imageid, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "A message received on the pair carries the caller's cred nonce");
+	    "A message received on the pair carries the caller's image id");
 	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel mac_capability_identity");
+	    "mac_capability mac_capability_channel");
 }
-ATF_TC_BODY(carries_nonce, tc)
+ATF_TC_BODY(carries_imageid, tc)
 {
 	struct mac_capability_cred_trailer tr;
 	uint64_t mine;
 	int fds[2];
 	char rxbuf[32];
-	static const char msg[] = "nonce-check";
+	static const char msg[] = "imageid-check";
 
 	require_chan_sysno();
 
-	mine = self_nonce();
+	mine = imageid_of(getpid());
 	ATF_REQUIRE(mine != 0);
 
 	ATF_REQUIRE(chan_create(fds) == 0);
 
-	/* A -> B: B sees the sender's (our) nonce. */
+	/* A -> B: B sees the sender's (our) image id. */
 	ATF_REQUIRE(chan_send(fds[0], msg, sizeof(msg)) == 0);
 	memset(&tr, 0, sizeof(tr));
 	ATF_REQUIRE(chan_recv(fds[1], rxbuf, sizeof(rxbuf), NULL, &tr) == 0);
-	ATF_CHECK_EQ(mine, tr.nonce);
+	ATF_CHECK_EQ(mine, tr.imageid);
 
-	/* B -> A: same nonce (same process holds both ends). */
+	/* B -> A: the same image id (one process holds both ends). */
 	ATF_REQUIRE(chan_send(fds[1], msg, sizeof(msg)) == 0);
 	memset(&tr, 0, sizeof(tr));
 	ATF_REQUIRE(chan_recv(fds[0], rxbuf, sizeof(rxbuf), NULL, &tr) == 0);
-	ATF_CHECK_EQ(mine, tr.nonce);
+	ATF_CHECK_EQ(mine, tr.imageid);
 
 	close(fds[0]);
 	close(fds[1]);
 }
 
-ATF_TC(child_exec_fresh_nonce);
-ATF_TC_HEAD(child_exec_fresh_nonce, tc)
+ATF_TC(child_exec_fresh_imageid);
+ATF_TC_HEAD(child_exec_fresh_imageid, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "A fork+exec'd child (fresh nonce) can create and use a pair");
+	    "A fork+exec'd child (fresh image id) can create and use a pair");
 	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel mac_capability_identity");
+	    "mac_capability mac_capability_channel");
 }
-ATF_TC_BODY(child_exec_fresh_nonce, tc)
+ATF_TC_BODY(child_exec_fresh_imageid, tc)
 {
 	char helper[PATH_MAX];
 	int status;
@@ -818,7 +795,7 @@ ATF_TC_BODY(fd_passing, tc)
 }
 
 /*
- * Full capability-mode use: a fork+exec'd child (fresh nonce) enters cap
+ * Full capability-mode use: a fork+exec'd child (fresh image id) enters cap
  * mode, then creates AND exercises a pair bidirectionally — all inside the
  * sandbox.  Helper-backed because it needs a fresh exec'd process.
  */
@@ -828,7 +805,7 @@ ATF_TC_HEAD(capmode_full_roundtrip, tc)
 	atf_tc_set_md_var(tc, "descr",
 	    "Create plus bidirectional send/recv all succeed after cap_enter()");
 	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel mac_capability_identity");
+	    "mac_capability mac_capability_channel");
 }
 ATF_TC_BODY(capmode_full_roundtrip, tc)
 {
@@ -2032,7 +2009,7 @@ ATF_TC_HEAD(channel_send_xfer_none, tc)
 ATF_TC_BODY(channel_send_xfer_none, tc)
 {
 	struct coalition_req_hdr hdr;
-	struct identity_request ireq;
+	struct node_request ireq;
 	struct xn_res ctl, lim;
 	int P[2], cfd, file_ctl, file_lim, ifd, rfds[MAC_CAPABILITY_MAX_FDS];
 	struct mac_capability_recvmsg_args ra;
@@ -2065,27 +2042,27 @@ ATF_TC_BODY(channel_send_xfer_none, tc)
 		close(rfds[0]);
 	ATF_CHECK(chan_recv_nb(P[1], rx, sizeof(rx), NULL, NULL) == -1);
 
-	/* (b) An ordinary service, CALL: identity. */
-	ifd = mac_capability_connect("identity");
-	ATF_REQUIRE_MSG(ifd >= 0, "connect identity: %s", strerror(errno));
+	/* (b) An ordinary service, CALL: node. */
+	ifd = mac_capability_connect("node");
+	ATF_REQUIRE_MSG(ifd >= 0, "connect node: %s", strerror(errno));
 	memset(&ireq, 0, sizeof(ireq));
-	ireq.op = IDENTITY_OP_SELF;
+	ireq.op = NODE_OP_CRED;
 	lim = xn_call(ifd, &ireq, sizeof(ireq), file_lim);
 	ctl = xn_call(ifd, &ireq, sizeof(ireq), file_ctl);
-	XN_REFUSED("identity CALL", lim, ctl);
+	XN_REFUSED("node CALL", lim, ctl);
 	lim = xn_sendmsg(ifd, &ireq, sizeof(ireq), file_lim);
 	ctl = xn_sendmsg(ifd, &ireq, sizeof(ireq), file_ctl);
 	/*
-	 * identity has no message op: SENDMSG is EOPNOTSUPP before the
+	 * node has no message op: SENDMSG is EOPNOTSUPP before the
 	 * transfer state is looked at, with or without the limit.
 	 */
-	XN_SHOW("identity SENDMSG (CAP_XFER_NONE)", lim);
-	XN_SHOW("identity SENDMSG (unlimited)", ctl);
+	XN_SHOW("node SENDMSG (CAP_XFER_NONE)", lim);
+	XN_SHOW("node SENDMSG (unlimited)", ctl);
 	ATF_CHECK_MSG(lim.rv == -1 && lim.err == EOPNOTSUPP,
-	    "identity SENDMSG (CAP_XFER_NONE): rv %d errno %d, expected "
+	    "node SENDMSG (CAP_XFER_NONE): rv %d errno %d, expected "
 	    "EOPNOTSUPP", lim.rv, lim.err);
 	ATF_CHECK_MSG(ctl.rv == -1 && ctl.err == EOPNOTSUPP,
-	    "identity SENDMSG (unlimited): rv %d errno %d, expected "
+	    "node SENDMSG (unlimited): rv %d errno %d, expected "
 	    "EOPNOTSUPP", ctl.rv, ctl.err);
 
 	/* (a) The coalition service: both send sites exempt it. */
@@ -2138,7 +2115,7 @@ ATF_TC_HEAD(channel_send_pinned, tc)
 ATF_TC_BODY(channel_send_pinned, tc)
 {
 	struct coalition_req_hdr hdr;
-	struct identity_request ireq;
+	struct node_request ireq;
 	struct xn_res r;
 	int P[2], cfd, ifd, q;
 	char rx[16];
@@ -2155,12 +2132,12 @@ ATF_TC_BODY(channel_send_pinned, tc)
 	/* Nothing was queued for the peer. */
 	ATF_CHECK(chan_recv_nb(P[1], rx, sizeof(rx), NULL, NULL) == -1);
 
-	ifd = mac_capability_connect("identity");
-	ATF_REQUIRE_MSG(ifd >= 0, "connect identity: %s", strerror(errno));
+	ifd = mac_capability_connect("node");
+	ATF_REQUIRE_MSG(ifd >= 0, "connect node: %s", strerror(errno));
 	memset(&ireq, 0, sizeof(ireq));
-	ireq.op = IDENTITY_OP_SELF;
+	ireq.op = NODE_OP_CRED;
 	r = xn_call(ifd, &ireq, sizeof(ireq), q);
-	XN_PINNED("identity CALL", r);
+	XN_PINNED("node CALL", r);
 
 	cfd = mac_capability_connect("coalition");
 	ATF_REQUIRE_MSG(cfd >= 0, "connect coalition: %s", strerror(errno));
@@ -2691,6 +2668,41 @@ txq_len(int fd)
 }
 
 /*
+ * A connected pair of device "channel" instances: CONNECT, then
+ * CHANNEL_OP_CREATE, whose reply carries the peer.  From S2
+ * mac_capability_channel_create() makes channel(4) ends instead, so the
+ * device's own pairs come from the service (channel-ipc-promotion.md 13):
+ * the cases that pin the device instance's internals (its RX and TX
+ * queues, direct delivery, the forward and its refusal, revocation and the
+ * reaper) use these, as they did through the syscall before S2.
+ */
+static void
+device_pair(int fds[2])
+{
+	struct mac_capability_sendmsg_args sa;
+	struct mac_capability_recvmsg_args ra;
+	uint32_t op;
+
+	fds[0] = mac_capability_connect("channel");
+	ATF_REQUIRE_MSG(fds[0] >= 0, "connect channel: %s", strerror(errno));
+	op = CHANNEL_OP_CREATE;
+	memset(&sa, 0, sizeof(sa));
+	sa.payload = &op;
+	sa.payload_len = sizeof(op);
+	ATF_REQUIRE_MSG(ioctl(fds[0], MAC_CAPABILITY_SENDMSG, &sa) == 0,
+	    "CHANNEL_OP_CREATE: %s", strerror(errno));
+	fds[1] = -1;
+	memset(&ra, 0, sizeof(ra));
+	ra.fds = &fds[1];
+	ra.nfds = 1;
+	ra.flags = MAC_CAPABILITY_RECV_F_WAIT;
+	ra._reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
+	ATF_REQUIRE_MSG(ioctl(fds[0], MAC_CAPABILITY_RECVMSG, &ra) == 0,
+	    "CHANNEL_OP_CREATE reply: %s", strerror(errno));
+	ATF_REQUIRE(ra.nfds == 1 && fds[1] >= 0);
+}
+
+/*
  * The channel's TX queue limit.  With direct delivery a send from an idle
  * endpoint lands on its peer's TX queue before the send returns, as long
  * as that queue is below its limit; the first send that does not is the
@@ -2703,7 +2715,7 @@ chan_tx_limit(void)
 	uint32_t seq;
 	int C[2], saved;
 
-	ATF_REQUIRE(chan_create_required(C) == 0);
+	device_pair(C);
 	saved = set_direct(1);
 	ATF_REQUIRE_MSG(saved >= 0, "kern.mac_capability.direct_delivery: %s",
 	    strerror(errno));
@@ -2826,8 +2838,9 @@ ATF_TC_BODY(revoke_frees_queued_endpoint, tc)
 	char rx[32];
 	int P[2], Q[2];
 
-	ATF_REQUIRE(chan_create_required(P) == 0);
-	ATF_REQUIRE(chan_create(Q) == 0);
+	device_pair(P);
+	/* A device endpoint: a channel(4) end never enters a device queue. */
+	device_pair(Q);
 	queue_carried_fd(P, Q[0]);
 	revoke_and_check_witness(P[0]);
 
@@ -2858,7 +2871,7 @@ ATF_TC_BODY(revoke_frees_queued_socket, tc)
 {
 	int P[2], sv[2];
 
-	ATF_REQUIRE(chan_create_required(P) == 0);
+	device_pair(P);
 	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
 	queue_carried_fd(P, sv[0]);
 	revoke_and_check_witness(P[0]);
@@ -2984,7 +2997,7 @@ ATF_TC_BODY(refused_forward_frees_outside_mutex, tc)
 		atf_tc_skip("DEFERRED_DEBUG_KERNEL_TIER: checks only through "
 		    "WITNESS_WARN; the kernel has no WITNESS or its checking "
 		    "is off");
-	ATF_REQUIRE(chan_create_required(P) == 0);
+	device_pair(P);
 	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
 	fill_peer_tx(P, chan_tx_limit());
 	/* The forward of the carrier ends refused (EAGAIN): its copy is freed. */
@@ -3045,7 +3058,7 @@ ATF_TC_BODY(peer_close_frees_endpoint_carrying_itself, tc)
 	pid_t child;
 	char c;
 
-	ATF_REQUIRE(chan_create_required(P) == 0);
+	device_pair(P);
 	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
 	/*
 	 * P[0]'s RX queue holds the only references to P[0] and to sv[0], in
@@ -3126,7 +3139,7 @@ ATF_TC_BODY(handler_revoke_frees_endpoint_carrying_itself, tc)
 		atf_tc_skip("DEFERRED_TEST_KERNEL_TIER: needs the handler park of "
 		    "the test kernel (GENERIC-TEST, debug.mac_capability."
 		    "test_park_len)");
-	ATF_REQUIRE(chan_create_required(P) == 0);
+	device_pair(P);
 	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
 	/*
 	 * Through P[0]'s handler, not straight to P[1]'s queue: the handler
@@ -3181,6 +3194,145 @@ ATF_TC_CLEANUP(handler_revoke_frees_endpoint_carrying_itself, tc)
 	    NULL, &value, sizeof(value));
 }
 
+/*
+ * The release park of the test kernel.  A write of 1 to debug.mac_capability.
+ * test_rele_state arms it for the writing thread, whose next release of an
+ * instance reference that is not the last stops inside the release, with the
+ * reference already dropped.  A write of debug.mac_capability.test_rele_wait
+ * returns once that thread is parked (ENOENT if the park was disarmed
+ * first).  The free of that instance ends the park and leaves a mark to
+ * read: 3 if it found the releaser and waited for it, 4 if it freed the
+ * instance with the releaser still inside.  A write of 0 disarms and
+ * releases.
+ */
+#define	RELE_PARK_ARMED		1
+#define	RELE_PARK_DRAINED	3
+
+static int
+rele_park_state(void)
+{
+	size_t len;
+	int value;
+
+	len = sizeof(value);
+	if (sysctlbyname("debug.mac_capability.test_rele_state", &value, &len,
+	    NULL, 0) != 0)
+		return (-1);
+	return (value);
+}
+
+static int
+rele_park_set(int value)
+{
+
+	return (sysctlbyname("debug.mac_capability.test_rele_state", NULL,
+	    NULL, &value, sizeof(value)));
+}
+
+struct rele_park_sender {
+	sem_t	armed;
+	int	fd;
+	int	arm_errno;
+	int	send_result;
+	int	send_errno;
+};
+
+static void *
+rele_park_send(void *arg)
+{
+	struct rele_park_sender *sender = arg;
+	unsigned char byte = 0;
+
+	if (rele_park_set(RELE_PARK_ARMED) != 0)
+		sender->arm_errno = errno;
+	(void)sem_post(&sender->armed);
+	if (sender->arm_errno != 0)
+		return (NULL);
+	sender->send_result = chan_send(sender->fd, &byte, sizeof(byte));
+	sender->send_errno = errno;
+	/* A send that never parked answers the waiter instead of leaving it. */
+	if (rele_park_state() == RELE_PARK_ARMED)
+		(void)rele_park_set(0);
+	return (NULL);
+}
+
+ATF_TC_WITH_CLEANUP(close_waits_for_releaser_in_rele);
+ATF_TC_HEAD(close_waits_for_releaser_in_rele, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "the free of an endpoint waits for a thread that has dropped its "
+	    "reference and is still inside the release");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_channel");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(close_waits_for_releaser_in_rele, tc)
+{
+	struct rele_park_sender sender;
+	pthread_t td;
+	int P[2], error, saved, state, value, waited;
+
+	if (rele_park_state() < 0)
+		atf_tc_skip("DEFERRED_TEST_KERNEL_TIER: needs the release park "
+		    "of the test kernel (GENERIC-TEST, debug.mac_capability."
+		    "test_rele_state)");
+	device_pair(P);
+	memset(&sender, 0, sizeof(sender));
+	ATF_REQUIRE(sem_init(&sender.armed, 0, 0) == 0);
+	/*
+	 * The sender is P[1], which has never had a message of its own to
+	 * handle, so it is idle and its send goes straight to P[0]: the
+	 * sending thread itself holds P[0] across the delivery and releases
+	 * it, and parks there.  (P[0] carried the request that made the pair,
+	 * and its task may still be finishing.)
+	 */
+	sender.fd = P[1];
+	saved = set_direct(1);
+	ATF_REQUIRE_MSG(saved >= 0, "kern.mac_capability.direct_delivery: %s",
+	    strerror(errno));
+	ATF_REQUIRE_EQ(0, pthread_create(&td, NULL, rele_park_send, &sender));
+	/* Armed before the wait: an idle park answers the wait with ENOENT. */
+	while (sem_wait(&sender.armed) != 0)
+		ATF_REQUIRE_MSG(errno == EINTR, "sem_wait: %s",
+		    strerror(errno));
+	value = 1;
+	waited = sender.arm_errno != 0 ? 0 :
+	    sysctlbyname("debug.mac_capability.test_rele_wait", NULL, NULL,
+	    &value, sizeof(value));
+	error = errno;
+	(void)set_direct(saved);
+	ATF_REQUIRE_MSG(sender.arm_errno == 0, "arming the release park: %s",
+	    strerror(sender.arm_errno));
+	ATF_REQUIRE_MSG(waited == 0,
+	    "the send did not stop at its release of the peer: %s",
+	    strerror(error));
+	/*
+	 * P[0] has one reference left, its descriptor's.  The close drops it
+	 * and frees the endpoint; the sender is still inside its release of
+	 * that endpoint.  Either mark ends the park, so the close returns and
+	 * the sender goes on, on a kernel that waits and on one that does not.
+	 */
+	ATF_REQUIRE_EQ(0, close(P[0]));
+	state = rele_park_state();
+	/* Whatever was read, nothing stays parked for the join. */
+	(void)rele_park_set(0);
+	ATF_REQUIRE_EQ(0, pthread_join(td, NULL));
+	ATF_CHECK_EQ_MSG(RELE_PARK_DRAINED, state,
+	    "release park state %d after the close: 4 means the endpoint was "
+	    "freed with a releaser still inside the release", state);
+	ATF_CHECK_MSG(sender.send_result == 0, "send: %s",
+	    strerror(sender.send_errno));
+	close(P[1]);
+}
+ATF_TC_CLEANUP(close_waits_for_releaser_in_rele, tc)
+{
+
+	(void)tc;
+	/* Disarm, and let a thread still parked go on. */
+	if (rele_park_state() >= 0)
+		(void)rele_park_set(0);
+}
+
 ATF_TC(revoke_drops_shared_descriptors_inline);
 ATF_TC_HEAD(revoke_drops_shared_descriptors_inline, tc)
 {
@@ -3200,7 +3352,7 @@ ATF_TC_BODY(revoke_drops_shared_descriptors_inline, tc)
 	uint32_t seq;
 	int P[2], sv[2];
 
-	ATF_REQUIRE(chan_create_required(P) == 0);
+	device_pair(P);
 	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
 	/*
 	 * A carrier behind a retried message on a full peer, holding a
@@ -3349,6 +3501,7 @@ ATF_TC_BODY(close_frees_chained_endpoints, tc)
  * channel 5.8b step 9: a native channel(4) end never enters a device
  * queue (no collector counts what the device holds): SENDMSG refuses it
  * with EOPNOTSUPP; a unix socket in the same position is still carried.
+ * The carrier is a device pair (device_pair()).
  */
 ATF_TC(sendmsg_native_channel_refused);
 ATF_TC_HEAD(sendmsg_native_channel_refused, tc)
@@ -3364,7 +3517,7 @@ ATF_TC_BODY(sendmsg_native_channel_refused, tc)
 	struct mac_capability_fd_info info[MAC_CAPABILITY_MAX_FDS];
 	uint32_t nfds;
 
-	ATF_REQUIRE(chan_create_required(P) == 0);
+	device_pair(P);
 	ATF_REQUIRE_MSG(syscall(SYS_chan_pair, N, 0, -1) == 0,
 	    "chan_pair: %s", strerror(errno));
 	ATF_REQUIRE(send_v2(P[0], N, 1, NULL, 0) == -1);
@@ -3387,8 +3540,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, sendmsg_native_channel_refused);
 	ATF_TP_ADD_TC(tp, create_pair);
 	ATF_TP_ADD_TC(tp, bidirectional);
-	ATF_TP_ADD_TC(tp, carries_nonce);
-	ATF_TP_ADD_TC(tp, child_exec_fresh_nonce);
+	ATF_TP_ADD_TC(tp, carries_imageid);
+	ATF_TP_ADD_TC(tp, child_exec_fresh_imageid);
 	ATF_TP_ADD_TC(tp, create_in_capmode);
 	ATF_TP_ADD_TC(tp, create_efault);
 	ATF_TP_ADD_TC(tp, endpoint_grants_no_authority);
@@ -3419,6 +3572,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, refused_forward_frees_outside_mutex);
 	ATF_TP_ADD_TC(tp, peer_close_frees_endpoint_carrying_itself);
 	ATF_TP_ADD_TC(tp, handler_revoke_frees_endpoint_carrying_itself);
+	ATF_TP_ADD_TC(tp, close_waits_for_releaser_in_rele);
 	ATF_TP_ADD_TC(tp, revoke_drops_shared_descriptors_inline);
 	ATF_TP_ADD_TC(tp, close_frees_chained_endpoints);
 	ATF_TP_ADD_TC(tp, send_wait_drained);

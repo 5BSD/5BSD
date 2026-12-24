@@ -6,28 +6,30 @@
  * mac_capability_system — gate privileged system operations.
  *
  * Sync-only MAC_CAPABILITY service.  Calling SYS_OP_CLAIM with a gates
- * bitmask prevents foreign nonces from performing the listed
- * operations via MACF hooks.  Same-nonce processes always pass.
+ * bitmask prevents foreign images from performing the listed
+ * operations via MACF hooks.  Same-image processes always pass.
  *
  * Token minting (SYS_OP_MINT + SYS_OP_AUTHORIZE) grants foreign
- * nonces selective access.  Closing the token fd revokes access.
+ * image ids selective access.  Closing the token fd revokes access.
  *
  * Unconfined compatibility callers retain the historical allow-by-default
  * behavior when no operation is claimed.  Capability-mode callers fail
- * closed: a matching claim owned by their nonce, or an authorization minted
+ * closed: a matching claim owned by their image id, or an authorization minted
  * by that owner, is required for every capability-enabled system gate.
  *
  * Module enumeration (kldstat/kldfind/modfind) is intentionally NOT
  * enforced: it is read-only and required by libdtrace/observability
  * tooling (dtrace(1) walks the kld syscalls to load kernel CTF), so
  * gating it would silently break the observability plane for every
- * foreign nonce, including root.  Only the mutating module operations
+ * foreign image, including root.  Only the mutating module operations
  * (KLDLOAD/KLDUNLOAD) are hooked.  The former enumeration gate bit
  * (0x0004) is retired: it is excluded from SYS_GATE_ALL, so a claim
  * carrying it is rejected as unknown.
  */
 
 
+
+#include "opt_mac_capability.h"
 
 #include <sys/param.h>
 #include <bsm/audit.h>
@@ -57,6 +59,10 @@
 #include "mac_capability.h"
 #include "mac_capability_label.h"
 #include "mac_capability_system_proto.h"
+#ifdef MAC_CAPABILITY_TEST_PERMISSIVE
+#include <sys/filedesc.h>		/* struct filecaps, for the header below */
+#include "mac_capability_internal.h"
+#endif
 
 MALLOC_DEFINE(M_MAC_CAPABILITY_SYS, "mac_capability_sys", "mac_capability system gates");
 
@@ -73,19 +79,19 @@ SDT_PROBE_DEFINE6(mac_capability_system, , , state,
  */
 struct sys_priv {
 	uint32_t	sp_gates;	/* claimed gates (claim instances) */
-	uint64_t	sp_owner;	/* claimer nonce */
+	uint64_t	sp_owner;	/* claimer image id */
 	bool		sp_is_token;
 	bool		sp_active;
 	bool		sp_sysctl_scoped; /* mode of this connection's claim */
 };
 
 /*
- * Global claim table — one entry per claiming nonce, refcounted per gate.
+ * Global claim table — one entry per claiming image id, refcounted per gate.
  * Protected by sys_lock.
  */
 struct sys_claim {
 	LIST_ENTRY(sys_claim)	sc_link;
-	uint64_t		sc_nonce;
+	uint64_t		sc_imageid;
 	uint32_t		sc_gates;
 	u_int			sc_gate_refs[32];
 	u_int			sc_sysctl_coarse_refs;
@@ -129,7 +135,7 @@ SYSCTL_NODE(_kern, OID_AUTO, mac_capability_system,
     CTLFLAG_RW | CTLFLAG_MPSAFE, 0, "mac_capability system gates");
 SYSCTL_UINT(_kern_mac_capability_system, OID_AUTO, max_auth, CTLFLAG_RW,
     &sys_max_auth, 0,
-    "Maximum total authorization entries across all nonces (0 = unlimited)");
+    "Maximum total authorization entries across all image ids (0 = unlimited)");
 SYSCTL_UINT(_kern_mac_capability_system, OID_AUTO, auth_count, CTLFLAG_RD,
     __DEVOLATILE(u_int *, &sys_auth_count), 0,
     "Current number of authorization entries");
@@ -224,12 +230,12 @@ sys_no_claims(void)
 	return (atomic_load_int(&sys_active_claims) == 0);
 }
 
-/* A forked bootstrap child shares its nonce, but not PID 1's authority. */
+/* A forked bootstrap child shares its image id, but not PID 1's authority. */
 static bool
-sys_owns_claim(uint64_t nonce, uint64_t owner)
+sys_owns_claim(uint64_t imageid, uint64_t owner)
 {
 
-	return (nonce != 0 && nonce == owner);
+	return (imageid != 0 && imageid == owner);
 }
 
 /* Exact MIB equality of two isolated-OID descriptors. */
@@ -376,17 +382,29 @@ sys_check_gate(struct ucred *cred, uint32_t gate, const char *name)
 	struct mac_capability_authorization context;
 	struct sys_claim *sc;
 	struct sys_auth *sa;
-	uint64_t caller_nonce;
+	uint64_t caller_imageid;
 	bool capmode;
 
 	capmode = (cred->cr_flags & CRED_FLAG_CAPMODE) != 0;
 	if (sys_no_claims() && !capmode)
 		return (0);
 
-	caller_nonce = mac_capability_proc_nonce(cred);
+	caller_imageid = cred->cr_imageid;
+	/*
+	 * A caller without privilege (capprotect CP_SF_NOPRIVS: its process
+	 * is shielded so, or its real credential carries CRED_FLAG_NOPRIVS;
+	 * capprotect_noprivs()) owns no claim and holds no authorization,
+	 * though it may share the image id of the claim owner it was forked
+	 * from: it is matched as an image id 0 caller, so a claimed gate
+	 * refuses it, and capability mode refuses it as ever.  The perform
+	 * ops' sys_holds_gate() keeps the image id until presented tokens
+	 * (GP4-OC).
+	 */
+	if (capprotect_noprivs(curthread))
+		caller_imageid = 0;
 	if (sys_no_claims()) {
 		SDT_PROBE3(mac_capability_system, , , deny, name,
-		    (uint64_t)0, caller_nonce);
+		    (uint64_t)0, caller_imageid);
 		return (EPERM);
 	}
 
@@ -396,7 +414,7 @@ sys_check_gate(struct ucred *cred, uint32_t gate, const char *name)
 	/*
 	 * Scan ALL claims covering this gate before deciding — never make a
 	 * terminal allow/deny on the first match.  A single gate may be claimed
-	 * by more than one nonce; the caller is allowed if it owns ANY covering
+	 * by more than one image id; the caller is allowed if it owns ANY covering
 	 * claim, or holds an authorization from the owner of ANY covering claim.
 	 * Deciding on the first-enumerated claim alone (as this once did) would
 	 * spuriously DENY a caller that owns, or is authorized against, a
@@ -408,32 +426,32 @@ sys_check_gate(struct ucred *cred, uint32_t gate, const char *name)
 		if (!(sc->sc_gates & gate))
 			continue;
 		gate_claimed = true;
-		/* Same nonce — the caller owns a covering claim. */
-		if (sys_owns_claim(caller_nonce, sc->sc_nonce)) {
+		/* Same image — the caller owns a covering claim. */
+		if (sys_owns_claim(caller_imageid, sc->sc_imageid)) {
 			mtx_unlock(&sys_lock);
 			SDT_PROBE3(mac_capability_system, , , allow, name,
-			    sc->sc_nonce, caller_nonce);
+			    sc->sc_imageid, caller_imageid);
 			return (0);
 		}
 		/*
-		 * Foreign nonce — an authorization from THIS owner for the gate
+		 * Foreign image — an authorization from THIS owner for the gate
 		 * suffices.  A labeled caller may still own or be authorized
 		 * against a later claim, so keep scanning on no match here; an
-		 * unlabeled (nonce 0) caller has no identity to match or
+		 * kernel-credential (image id 0) caller has no identity to match or
 		 * authorize and can only be denied, but that denial waits until
 		 * the whole list confirms no covering claim admits it.
 		 */
-		if (caller_nonce != 0) {
+		if (caller_imageid != 0) {
 			LIST_FOREACH(sa, &sys_auths, sa_link) {
-				if (sa->sa_accessor == caller_nonce &&
+				if (sa->sa_accessor == caller_imageid &&
 				    mac_capability_instance_authorization_allows(
-				    sa->sa_inst, &context, caller_nonce) &&
-				    sa->sa_owner == sc->sc_nonce &&
+				    sa->sa_inst, &context, caller_imageid) &&
+				    sa->sa_owner == sc->sc_imageid &&
 				    (sa->sa_gates & gate)) {
 					mtx_unlock(&sys_lock);
 					SDT_PROBE3(mac_capability_system, , ,
-					    allow, name, sc->sc_nonce,
-					    caller_nonce);
+					    allow, name, sc->sc_imageid,
+					    caller_imageid);
 					return (0);
 				}
 			}
@@ -448,14 +466,14 @@ sys_check_gate(struct ucred *cred, uint32_t gate, const char *name)
 		 */
 		mtx_unlock(&sys_lock);
 		SDT_PROBE3(mac_capability_system, , , deny, name,
-		    (uint64_t)0, caller_nonce);
+		    (uint64_t)0, caller_imageid);
 		return (EPERM);
 	}
 
 	mtx_unlock(&sys_lock);
 	if (capmode) {
 		SDT_PROBE3(mac_capability_system, , , deny, name,
-		    (uint64_t)0, caller_nonce);
+		    (uint64_t)0, caller_imageid);
 		return (EPERM);
 	}
 	return (0);
@@ -468,7 +486,7 @@ sys_check_gate(struct ucred *cred, uint32_t gate, const char *name)
  * sys_check_gate() implements MACF-HOOK semantics: it ALLOWS an ambient
  * (non-capmode) caller when the gate is unclaimed, because the ambient syscall
  * it guards (settimeofday(2), kldload(2), ...) still runs its own priv_check(9)
- * — the hook only ADDS nonce isolation on top.  A perform op is different: it
+ * — the hook only ADDS image id isolation on top.  A perform op is different: it
  * executes the privileged primitive (kern_settime_gated/kern_adjtime_gated)
  * with NO priv_check behind it, so the claim IS the sole authority.  Reusing
  * sys_check_gate here would let ANY ambient process that can reach the "system"
@@ -477,7 +495,7 @@ sys_check_gate(struct ucred *cred, uint32_t gate, const char *name)
  *
  * So this returns 0 ONLY when the caller owns, or is authorized (via a minted +
  * authorized token) against, a claim covering `gate`.  An unclaimed gate, an
- * unlabeled (nonce-0) caller, and a labeled caller lacking the claim ALL deny
+ * kernel-credential (image id 0) caller, and a caller lacking the claim ALL deny
  * with EPERM — fail-closed, root included — exactly as
  * mac_capability_system_proto.h promises ("even root is denied unless holding
  * an authorized token").
@@ -488,10 +506,10 @@ sys_holds_gate(struct ucred *cred, uint32_t gate, const char *name)
 	struct mac_capability_authorization context;
 	struct sys_claim *sc;
 	struct sys_auth *sa;
-	uint64_t caller_nonce;
+	uint64_t caller_imageid;
 
-	caller_nonce = mac_capability_proc_nonce(cred);
-	if (caller_nonce == 0) {
+	caller_imageid = cred->cr_imageid;
+	if (caller_imageid == 0) {
 		SDT_PROBE3(mac_capability_system, , , deny, name,
 		    (uint64_t)0, (uint64_t)0);
 		return (EPERM);
@@ -502,32 +520,50 @@ sys_holds_gate(struct ucred *cred, uint32_t gate, const char *name)
 	LIST_FOREACH(sc, &sys_claims, sc_link) {
 		if (!(sc->sc_gates & gate))
 			continue;
-		/* Same nonce — the caller owns a covering claim. */
-		if (sys_owns_claim(caller_nonce, sc->sc_nonce)) {
+		/* Same image — the caller owns a covering claim. */
+		if (sys_owns_claim(caller_imageid, sc->sc_imageid)) {
 			mtx_unlock(&sys_lock);
 			SDT_PROBE3(mac_capability_system, , , allow, name,
-			    sc->sc_nonce, caller_nonce);
+			    sc->sc_imageid, caller_imageid);
 			return (0);
 		}
-		/* Foreign nonce — an authorization from THIS owner suffices. */
+		/* Foreign image — an authorization from THIS owner suffices. */
 		LIST_FOREACH(sa, &sys_auths, sa_link) {
-			if (sa->sa_accessor == caller_nonce &&
+			if (sa->sa_accessor == caller_imageid &&
 			    mac_capability_instance_authorization_allows(
-			    sa->sa_inst, &context, caller_nonce) &&
-			    sa->sa_owner == sc->sc_nonce &&
+			    sa->sa_inst, &context, caller_imageid) &&
+			    sa->sa_owner == sc->sc_imageid &&
 			    (sa->sa_gates & gate)) {
 				mtx_unlock(&sys_lock);
 				SDT_PROBE3(mac_capability_system, , , allow,
-				    name, sc->sc_nonce, caller_nonce);
+				    name, sc->sc_imageid, caller_imageid);
 				return (0);
 			}
 		}
 	}
 	mtx_unlock(&sys_lock);
 	SDT_PROBE3(mac_capability_system, , , deny, name, (uint64_t)0,
-	    caller_nonce);
+	    caller_imageid);
 	return (EPERM);
 }
+
+#ifdef MAC_CAPABILITY_TEST_PERMISSIVE
+/*
+ * Test kernels only (GENERIC-TEST; debug.mac_capability.test_gate_check in
+ * mac_capability_testissuer.c): the decision the hook of one gate makes for
+ * cred, without the operation the hook guards and without any other MAC
+ * policy (an OES client would otherwise see a reboot event).
+ */
+int
+mac_capability_test_issuer_gate_check(struct ucred *cred, uint32_t gate)
+{
+
+	if (gate == 0 || (gate & (gate - 1)) != 0 ||
+	    (gate & ~SYS_GATE_ALL) != 0)
+		return (EINVAL);
+	return (sys_check_gate(cred, gate, "test-gate-check"));
+}
+#endif
 
 /*
  * Does this claim isolate the accessed sysctl OID (mib,depth)?
@@ -563,7 +599,7 @@ sys_claim_isolates_oid(const struct sys_claim *sc, const int *mib, u_int depth)
  * sys_check_gate's structure with a single substitution: the per-claim
  * "covering" test is sys_claim_isolates_oid(sc, mib, depth) instead of
  * (sc->sc_gates & gate).  Everything else — the sys_no_claims()/!capmode fast
- * path, nonce-0 handling, same-nonce allow, foreign-authorization allow (the
+ * path, image-id-0 handling, same-image allow, foreign-authorization allow (the
  * auth must carry SYS_GATE_SYSCTL), the "claimed but not admitted => EPERM",
  * the capmode fail-closed tail, and the allow/deny SDT probes — is identical.
  *
@@ -578,17 +614,20 @@ sys_check_sysctl(struct ucred *cred, const int *mib, u_int depth,
 	struct mac_capability_authorization context;
 	struct sys_claim *sc;
 	struct sys_auth *sa;
-	uint64_t caller_nonce;
+	uint64_t caller_imageid;
 	bool capmode;
 
 	capmode = (cred->cr_flags & CRED_FLAG_CAPMODE) != 0;
 	if (sys_no_claims() && !capmode)
 		return (0);
 
-	caller_nonce = mac_capability_proc_nonce(cred);
+	caller_imageid = cred->cr_imageid;
+	/* As in sys_check_gate(): no claim or authorization without privilege. */
+	if (capprotect_noprivs(curthread))
+		caller_imageid = 0;
 	if (sys_no_claims()) {
 		SDT_PROBE3(mac_capability_system, , , deny, name,
-		    (uint64_t)0, caller_nonce);
+		    (uint64_t)0, caller_imageid);
 		return (EPERM);
 	}
 
@@ -606,25 +645,25 @@ sys_check_sysctl(struct ucred *cred, const int *mib, u_int depth,
 		if (!sys_claim_isolates_oid(sc, mib, depth))
 			continue;
 		gate_claimed = true;
-		/* Same nonce — the caller owns a covering claim. */
-		if (sys_owns_claim(caller_nonce, sc->sc_nonce)) {
+		/* Same image — the caller owns a covering claim. */
+		if (sys_owns_claim(caller_imageid, sc->sc_imageid)) {
 			mtx_unlock(&sys_lock);
 			SDT_PROBE3(mac_capability_system, , , allow, name,
-			    sc->sc_nonce, caller_nonce);
+			    sc->sc_imageid, caller_imageid);
 			return (0);
 		}
-		/* Foreign nonce — an authorization from THIS owner suffices. */
-		if (caller_nonce != 0) {
+		/* Foreign image — an authorization from THIS owner suffices. */
+		if (caller_imageid != 0) {
 			LIST_FOREACH(sa, &sys_auths, sa_link) {
-				if (sa->sa_accessor == caller_nonce &&
+				if (sa->sa_accessor == caller_imageid &&
 				    mac_capability_instance_authorization_allows(
-				    sa->sa_inst, &context, caller_nonce) &&
-				    sa->sa_owner == sc->sc_nonce &&
+				    sa->sa_inst, &context, caller_imageid) &&
+				    sa->sa_owner == sc->sc_imageid &&
 				    (sa->sa_gates & SYS_GATE_SYSCTL)) {
 					mtx_unlock(&sys_lock);
 					SDT_PROBE3(mac_capability_system, , ,
-					    allow, name, sc->sc_nonce,
-					    caller_nonce);
+					    allow, name, sc->sc_imageid,
+					    caller_imageid);
 					return (0);
 				}
 			}
@@ -634,14 +673,14 @@ sys_check_sysctl(struct ucred *cred, const int *mib, u_int depth,
 	if (gate_claimed) {
 		mtx_unlock(&sys_lock);
 		SDT_PROBE3(mac_capability_system, , , deny, name,
-		    (uint64_t)0, caller_nonce);
+		    (uint64_t)0, caller_imageid);
 		return (EPERM);
 	}
 
 	mtx_unlock(&sys_lock);
 	if (capmode) {
 		SDT_PROBE3(mac_capability_system, , , deny, name,
-		    (uint64_t)0, caller_nonce);
+		    (uint64_t)0, caller_imageid);
 		return (EPERM);
 	}
 	return (0);
@@ -704,7 +743,7 @@ sys_jail_uio_call(const void *req, size_t reqlen, void *reply,
 	struct sys_jail_reply jrep;
 	struct ucred *saved;
 	const uint8_t *p, *pend;
-	uint64_t caller_nonce __sdt_used;
+	uint64_t caller_imageid __sdt_used;
 	uint32_t i, nparams, buflen, jail_flags;
 	size_t resid;
 	int desc_iov, error;
@@ -770,11 +809,11 @@ sys_jail_uio_call(const void *req, size_t reqlen, void *reply,
 		}
 	}
 
-	caller_nonce = mac_capability_proc_nonce(curthread->td_ucred);
+	caller_imageid = curthread->td_ucred->cr_imageid;
 	error = sys_holds_gate(curthread->td_ucred, SYS_GATE_JAIL, "jail");
 	if (error != 0) {
 		SDT_PROBE6(mac_capability_system, , , state,
-		    (uintptr_t)"jail-deny", caller_nonce, caller_nonce,
+		    (uintptr_t)"jail-deny", caller_imageid, caller_imageid,
 		    SYS_GATE_JAIL, curthread->td_proc->p_pid, error);
 		return (error);
 	}
@@ -837,7 +876,7 @@ sys_jail_uio_call(const void *req, size_t reqlen, void *reply,
 		*replylenp = sizeof(jrep) + buflen;
 	}
 	SDT_PROBE6(mac_capability_system, , , state, (uintptr_t)"jail",
-	    caller_nonce, caller_nonce, SYS_GATE_JAIL,
+	    caller_imageid, caller_imageid, SYS_GATE_JAIL,
 	    curthread->td_proc->p_pid, 0);
 	return (0);
 }
@@ -915,7 +954,7 @@ sys_mac_system_check_sysctl(struct ucred *cred,
 	 *    OIDDESCR/OIDLABEL) are CTLFLAG_ANYBODY and pass their query input via
 	 *    the "new" buffer, so sysctlbyname(3)/sysctlnametomib(3) name lookups
 	 *    look like writes but change no state -- gating them would break
-	 *    sysctl name resolution for every foreign nonce whenever the SYSCTL
+	 *    sysctl name resolution for every foreign image whenever the SYSCTL
 	 *    gate is claimed;
 	 *  - kern.proc.args (setproctitle(3)) is CTLFLAG_ANYBODY and self-scoped
 	 *    by its handler (PGET_ISCURRENT), so a born-in-capability-mode daemon
@@ -1046,7 +1085,7 @@ sys_call(struct mac_capability_instance *s,
 {
 	const struct sys_request *sr;
 	struct sys_priv *priv;
-	uint64_t caller_nonce;
+	uint64_t caller_imageid;
 	size_t reply_cap;
 
 	if (reqlen < sizeof(struct sys_request))
@@ -1057,9 +1096,9 @@ sys_call(struct mac_capability_instance *s,
 	if (priv == NULL)
 		return (EINVAL);
 
-	caller_nonce = mac_capability_proc_nonce(curthread->td_ucred);
-	if (caller_nonce == 0) {
-		SDT_PROBE3(mac_capability_system, , , deny, (uintptr_t)"nonce",
+	caller_imageid = curthread->td_ucred->cr_imageid;
+	if (caller_imageid == 0) {
+		SDT_PROBE3(mac_capability_system, , , deny, (uintptr_t)"imageid",
 		    (uint64_t)0, (uint64_t)0);
 		return (ENXIO);
 	}
@@ -1084,7 +1123,7 @@ sys_call(struct mac_capability_instance *s,
 
 			if (sr->gates == 0 || (sr->gates & ~SYS_GATE_ALL) != 0) {
 				SDT_PROBE6(mac_capability_system, , , state, (uintptr_t)"claim-error",
-				    caller_nonce, caller_nonce, sr->gates,
+				    caller_imageid, caller_imageid, sr->gates,
 				    curthread->td_proc->p_pid, EINVAL);
 				return (EINVAL);
 			}
@@ -1100,8 +1139,8 @@ sys_call(struct mac_capability_instance *s,
 			error = sys_parse_oidset(req, reqlen, &incoming, &nincoming);
 			if (error != 0) {
 				SDT_PROBE6(mac_capability_system, , , state,
-				    (uintptr_t)"claim-error", caller_nonce,
-				    caller_nonce, sr->gates,
+				    (uintptr_t)"claim-error", caller_imageid,
+				    caller_imageid, sr->gates,
 				    curthread->td_proc->p_pid, error);
 				return (error);
 			}
@@ -1112,7 +1151,7 @@ sys_call(struct mac_capability_instance *s,
 
 			sc = malloc(sizeof(*sc), M_MAC_CAPABILITY_SYS,
 			    M_WAITOK | M_ZERO);
-			sc->sc_nonce = caller_nonce;
+			sc->sc_imageid = caller_imageid;
 			/*
 			 * Fixed-cap backing storage for a scoped set, allocated
 			 * up front (before the lock) so the union can run under
@@ -1150,10 +1189,10 @@ sys_call(struct mac_capability_instance *s,
 			free(storage, M_MAC_CAPABILITY_SYS);
 			return (0);
 		}
-		/* Find any existing claim from this nonce. */
+		/* Find any existing claim from this image id. */
 		target = NULL;
 			LIST_FOREACH(existing, &sys_claims, sc_link) {
-				if (existing->sc_nonce == caller_nonce) {
+				if (existing->sc_imageid == caller_imageid) {
 					target = existing;
 					break;
 				}
@@ -1196,7 +1235,7 @@ sys_call(struct mac_capability_instance *s,
 			if (!priv->sp_active) {
 				sys_claim_ref_gates(target, sr->gates);
 				priv->sp_gates = sr->gates;
-				priv->sp_owner = caller_nonce;
+				priv->sp_owner = caller_imageid;
 				priv->sp_active = true;
 			} else {
 				uint32_t added = sr->gates & ~priv->sp_gates;
@@ -1211,7 +1250,7 @@ sys_call(struct mac_capability_instance *s,
 			free(storage, M_MAC_CAPABILITY_SYS);
 			free(incoming, M_MAC_CAPABILITY_SYS);
 			SDT_PROBE6(mac_capability_system, , , state,
-			    "claim-ref", caller_nonce, caller_nonce,
+			    "claim-ref", caller_imageid, caller_imageid,
 			    sr->gates, curthread->td_proc->p_pid, 0);
 			return (0);
 		}
@@ -1236,12 +1275,12 @@ sys_call(struct mac_capability_instance *s,
 		LIST_INSERT_HEAD(&sys_claims, sc, sc_link);
 		atomic_add_int(&sys_active_claims, 1);
 		priv->sp_gates = sr->gates;
-		priv->sp_owner = caller_nonce;
+		priv->sp_owner = caller_imageid;
 		priv->sp_active = true;
 		mtx_unlock(&sys_lock);
 		free(incoming, M_MAC_CAPABILITY_SYS);
 		SDT_PROBE6(mac_capability_system, , , state, (uintptr_t)"claim",
-		    caller_nonce, caller_nonce, sr->gates,
+		    caller_imageid, caller_imageid, sr->gates,
 		    curthread->td_proc->p_pid, 0);
 		return (0);
 	}
@@ -1279,7 +1318,7 @@ sys_call(struct mac_capability_instance *s,
 			 * isolates nothing, but stays scoped, i.e. not coarse).
 			 */
 			LIST_FOREACH(sc, &sys_claims, sc_link) {
-				if (sc->sc_nonce == priv->sp_owner) {
+				if (sc->sc_imageid == priv->sp_owner) {
 					if (sc->sc_sysctl_scoped)
 						sys_oidset_subtract(sc, rm, nrm);
 					break;
@@ -1289,7 +1328,7 @@ sys_call(struct mac_capability_instance *s,
 			free(rm, M_MAC_CAPABILITY_SYS);
 			SDT_PROBE6(mac_capability_system, , , state,
 			    (uintptr_t)"release-oids", priv->sp_owner,
-			    caller_nonce, sr->gates,
+			    caller_imageid, sr->gates,
 			    curthread->td_proc->p_pid, 0);
 			return (0);
 		}
@@ -1302,7 +1341,7 @@ sys_call(struct mac_capability_instance *s,
 			return (EINVAL);
 		}
 			LIST_FOREACH(sc, &sys_claims, sc_link) {
-				if (sc->sc_nonce == priv->sp_owner) {
+				if (sc->sc_imageid == priv->sp_owner) {
 					sys_claim_unref_sysctl(sc, priv, released);
 					sys_claim_unref_gates(sc, released);
 					if (sc->sc_gates == 0) {
@@ -1320,7 +1359,7 @@ sys_call(struct mac_capability_instance *s,
 		priv->sp_active = priv->sp_gates != 0;
 		mtx_unlock(&sys_lock);
 		SDT_PROBE6(mac_capability_system, , , state, (uintptr_t)"release",
-		    priv->sp_owner, caller_nonce, released,
+		    priv->sp_owner, caller_imageid, released,
 		    curthread->td_proc->p_pid, 0);
 		return (0);
 	}
@@ -1370,7 +1409,7 @@ sys_call(struct mac_capability_instance *s,
 		reply_fds[0] = token_fp;
 		*reply_nfdsp = 1;
 		SDT_PROBE6(mac_capability_system, , , state, (uintptr_t)"token-mint",
-		    mint_owner, caller_nonce, mint_gates,
+		    mint_owner, caller_imageid, mint_gates,
 		    curthread->td_proc->p_pid, 0);
 		return (0);
 	}
@@ -1387,10 +1426,10 @@ sys_call(struct mac_capability_instance *s,
 			return (EINVAL);
 		}
 		if (priv->sp_active) {
-			/* Activation is idempotent only for its original nonce. */
+			/* Activation is idempotent only for its original image id. */
 			LIST_FOREACH(existing, &sys_auths, sa_link) {
 				if (existing->sa_inst == s &&
-				    existing->sa_accessor == caller_nonce) {
+				    existing->sa_accessor == caller_imageid) {
 					mtx_unlock(&sys_lock);
 					free(sa, M_MAC_CAPABILITY_SYS);
 					return (0);
@@ -1403,7 +1442,7 @@ sys_call(struct mac_capability_instance *s,
 
 		/* Dedup: check for existing entry with same key. */
 		LIST_FOREACH(existing, &sys_auths, sa_link) {
-			if (existing->sa_accessor == caller_nonce &&
+			if (existing->sa_accessor == caller_imageid &&
 			    existing->sa_owner == priv->sp_owner &&
 			    existing->sa_inst == s) {
 				existing->sa_gates |= priv->sp_gates;
@@ -1412,7 +1451,7 @@ sys_call(struct mac_capability_instance *s,
 				free(sa, M_MAC_CAPABILITY_SYS);
 				SDT_PROBE6(mac_capability_system, , , state,
 				    (uintptr_t)"authorize-dedup", priv->sp_owner,
-				    caller_nonce, priv->sp_gates,
+				    caller_imageid, priv->sp_gates,
 				    curthread->td_proc->p_pid, 0);
 				return (0);
 			}
@@ -1420,8 +1459,8 @@ sys_call(struct mac_capability_instance *s,
 		/*
 		 * Global limit: bound the TOTAL number of authorization entries,
 		 * not merely this accessor's.  A per-accessor cap is defeated by an
-		 * attacker that fork+execs to rotate its nonce cheaply and authorizes
-		 * under many distinct nonces, growing sys_auths (and the per-gate
+		 * attacker that fork+execs to get a new image id cheaply and authorizes
+		 * under many distinct image ids, growing sys_auths (and the per-gate
 		 * scan in sys_check_gate) without bound.  The global cap bounds both
 		 * kernel memory and that scan.  O(1) via the sys_auth_count maintained
 		 * under sys_lock at every insert/remove (0 = unlimited).
@@ -1432,12 +1471,12 @@ sys_call(struct mac_capability_instance *s,
 			free(sa, M_MAC_CAPABILITY_SYS);
 			SDT_PROBE6(mac_capability_system, , , state,
 			    (uintptr_t)"authorize-nospc", priv->sp_owner,
-			    caller_nonce, priv->sp_gates,
+			    caller_imageid, priv->sp_gates,
 			    curthread->td_proc->p_pid, ENOSPC);
 			return (ENOSPC);
 		}
 
-		sa->sa_accessor = caller_nonce;
+		sa->sa_accessor = caller_imageid;
 		sa->sa_owner = priv->sp_owner;
 		sa->sa_gates = priv->sp_gates;
 		sa->sa_inst = s;
@@ -1446,7 +1485,7 @@ sys_call(struct mac_capability_instance *s,
 		priv->sp_active = true;
 		mtx_unlock(&sys_lock);
 		SDT_PROBE6(mac_capability_system, , , state, (uintptr_t)"authorize",
-		    priv->sp_owner, caller_nonce, priv->sp_gates,
+		    priv->sp_owner, caller_imageid, priv->sp_gates,
 		    curthread->td_proc->p_pid, 0);
 		return (0);
 	}
@@ -1474,8 +1513,8 @@ sys_call(struct mac_capability_instance *s,
 		    "settime");
 		if (error != 0) {
 			SDT_PROBE6(mac_capability_system, , , state,
-			    (uintptr_t)"settime-deny", caller_nonce,
-			    caller_nonce, SYS_GATE_SETTIME,
+			    (uintptr_t)"settime-deny", caller_imageid,
+			    caller_imageid, SYS_GATE_SETTIME,
 			    curthread->td_proc->p_pid, error);
 			return (error);
 		}
@@ -1483,7 +1522,7 @@ sys_call(struct mac_capability_instance *s,
 		tv.tv_usec = (suseconds_t)(str->nsec / 1000);
 		error = kern_settime_gated(curthread, &tv);
 		SDT_PROBE6(mac_capability_system, , , state,
-		    (uintptr_t)"settime", caller_nonce, caller_nonce,
+		    (uintptr_t)"settime", caller_imageid, caller_imageid,
 		    SYS_GATE_SETTIME, curthread->td_proc->p_pid, error);
 		return (error);
 	}
@@ -1507,8 +1546,8 @@ sys_call(struct mac_capability_instance *s,
 		    "settime");
 		if (error != 0) {
 			SDT_PROBE6(mac_capability_system, , , state,
-			    (uintptr_t)"adjtime-deny", caller_nonce,
-			    caller_nonce, SYS_GATE_SETTIME,
+			    (uintptr_t)"adjtime-deny", caller_imageid,
+			    caller_imageid, SYS_GATE_SETTIME,
 			    curthread->td_proc->p_pid, error);
 			return (error);
 		}
@@ -1524,7 +1563,7 @@ sys_call(struct mac_capability_instance *s,
 		memcpy(reply, &arep, sizeof(arep));
 		*replylenp = sizeof(arep);
 		SDT_PROBE6(mac_capability_system, , , state,
-		    (uintptr_t)"adjtime", caller_nonce, caller_nonce,
+		    (uintptr_t)"adjtime", caller_imageid, caller_imageid,
 		    SYS_GATE_SETTIME, curthread->td_proc->p_pid, 0);
 		return (0);
 	}
@@ -1578,7 +1617,7 @@ sys_call(struct mac_capability_instance *s,
 		 * gate in SCOPED form (a bare coarse claim would make the MACF hook
 		 * isolate every sysctl write system-wide), yet a born-in-capmode
 		 * broker must perform on arbitrary OIDs.  The isolate set governs
-		 * only which OIDs are protected from OTHER nonces (sys_check_sysctl);
+		 * only which OIDs are protected from OTHER image ids (sys_check_sysctl);
 		 * which OIDs THIS broker may touch is bounded by its per-label
 		 * config, not the claim.  The gate replaces PRIV_SYSCTL_WRITE.
 		 */
@@ -1586,7 +1625,7 @@ sys_call(struct mac_capability_instance *s,
 		    "sysctl");
 		if (error != 0) {
 			SDT_PROBE6(mac_capability_system, , , state,
-			    (uintptr_t)"sysctl-deny", caller_nonce, caller_nonce,
+			    (uintptr_t)"sysctl-deny", caller_imageid, caller_imageid,
 			    SYS_GATE_SYSCTL, curthread->td_proc->p_pid, error);
 			return (error);
 		}
@@ -1608,7 +1647,7 @@ sys_call(struct mac_capability_instance *s,
 			return (error);
 		*replylenp = (oldp != NULL) ? retval : 0;
 		SDT_PROBE6(mac_capability_system, , , state,
-		    (uintptr_t)"sysctl", caller_nonce, caller_nonce,
+		    (uintptr_t)"sysctl", caller_imageid, caller_imageid,
 		    SYS_GATE_SYSCTL, curthread->td_proc->p_pid, 0);
 		return (0);
 	}
@@ -1621,10 +1660,11 @@ sys_call(struct mac_capability_instance *s,
 
 		/*
 		 * Load a kernel module in kernel context for a holder of
-		 * SYS_GATE_KLDLOAD.  kldload(2) is capmode-enabled but runs
-		 * priv_check(PRIV_KLD_LOAD), which the unprivileged capability
-		 * user fails; kern_kldload_gated() lets the held gate stand in for
-		 * that privilege (securelevel still applies).
+		 * SYS_GATE_KLDLOAD.  kldload(2) is refused in capability mode
+		 * and elsewhere runs priv_check(PRIV_KLD_LOAD), which the
+		 * unprivileged capability user fails; kern_kldload_gated() lets
+		 * the held gate stand in for that privilege (securelevel still
+		 * applies).
 		 */
 		if (reqlen < sizeof(struct sys_kldload_request))
 			return (EINVAL);
@@ -1643,7 +1683,7 @@ sys_call(struct mac_capability_instance *s,
 		    "kldload");
 		if (error != 0) {
 			SDT_PROBE6(mac_capability_system, , , state,
-			    (uintptr_t)"kldload-deny", caller_nonce, caller_nonce,
+			    (uintptr_t)"kldload-deny", caller_imageid, caller_imageid,
 			    SYS_GATE_KLDLOAD, curthread->td_proc->p_pid, error);
 			return (error);
 		}
@@ -1685,7 +1725,7 @@ sys_call(struct mac_capability_instance *s,
 		memcpy(reply, &krep, sizeof(krep));
 		*replylenp = sizeof(krep);
 		SDT_PROBE6(mac_capability_system, , , state,
-		    (uintptr_t)"kldload", caller_nonce, caller_nonce,
+		    (uintptr_t)"kldload", caller_imageid, caller_imageid,
 		    SYS_GATE_KLDLOAD, curthread->td_proc->p_pid, 0);
 		return (0);
 	}
@@ -1702,14 +1742,14 @@ sys_call(struct mac_capability_instance *s,
 		    "kldunload");
 		if (error != 0) {
 			SDT_PROBE6(mac_capability_system, , , state,
-			    (uintptr_t)"kldunload-deny", caller_nonce,
-			    caller_nonce, SYS_GATE_KLDUNLOAD,
+			    (uintptr_t)"kldunload-deny", caller_imageid,
+			    caller_imageid, SYS_GATE_KLDUNLOAD,
 			    curthread->td_proc->p_pid, error);
 			return (error);
 		}
 		error = kern_kldunload_gated(curthread, kur->fileid, kur->flags);
 		SDT_PROBE6(mac_capability_system, , , state,
-		    (uintptr_t)"kldunload", caller_nonce, caller_nonce,
+		    (uintptr_t)"kldunload", caller_imageid, caller_imageid,
 		    SYS_GATE_KLDUNLOAD, curthread->td_proc->p_pid, error);
 		return (error);
 	}
@@ -1765,7 +1805,7 @@ sys_revoke(struct mac_capability_instance *s, uint64_t badge __unused,
 		    curthread->td_proc->p_pid, 0);
 		/* Release claim. */
 			LIST_FOREACH(sc, &sys_claims, sc_link) {
-				if (sc->sc_nonce == priv->sp_owner) {
+				if (sc->sc_imageid == priv->sp_owner) {
 					sys_claim_unref_sysctl(sc, priv, priv->sp_gates);
 					sys_claim_unref_gates(sc, priv->sp_gates);
 					if (sc->sc_gates == 0) {
@@ -1891,7 +1931,7 @@ sys_mac_priv_check(struct ucred *cred, int priv)
 		if (sys_clock_delegated(cred)) {
 			SDT_PROBE3(mac_capability_system, , , allow,
 			    "clock-delegate", (uint64_t)0,
-			    mac_capability_proc_nonce(cred));
+			    cred->cr_imageid);
 			return (0);
 		}
 		/* FALLTHROUGH */

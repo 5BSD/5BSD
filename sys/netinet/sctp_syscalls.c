@@ -252,6 +252,11 @@ sys_sctp_generic_sendmsg(struct thread *td, struct sctp_generic_sendmsg_args *ua
 		goto sctp_bad;
 	}
 #ifdef MAC
+	if (to != NULL) {
+		error = mac_socket_check_connect(td->td_ucred, so, to);
+		if (error != 0)
+			goto sctp_bad;
+	}
 	error = mac_socket_check_send(td->td_ucred, so);
 	if (error != 0)
 		goto sctp_bad;
@@ -353,6 +358,11 @@ sys_sctp_generic_sendmsg_iov(struct thread *td, struct sctp_generic_sendmsg_iov_
 		goto sctp_bad;
 	}
 #ifdef MAC
+	if (to != NULL) {
+		error = mac_socket_check_connect(td->td_ucred, so, to);
+		if (error != 0)
+			goto sctp_bad;
+	}
 	error = mac_socket_check_send(td->td_ucred, so);
 	if (error != 0)
 		goto sctp_bad;

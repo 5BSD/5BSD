@@ -217,6 +217,7 @@ int jail_attach(int);
 int jail_attach_jd(int);
 int jail_remove(int);
 int jail_remove_jd(int);
+int jail_socket(int, int, int, int);
 __END_DECLS
 
 #else /* _KERNEL */

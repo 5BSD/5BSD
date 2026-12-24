@@ -37,7 +37,7 @@ sysctls force a denial so the hook can be exercised.
 | mount snapshot (3) | `mount_check_snapshot_create`, `_delete`, `_revert` | filesystem snapshot lifecycle | none shipped; `mac_test_hooks` |
 | vnode notify (13) | `vnode_notify_create`, `_open`, `_rename`, `_unlink`, `_link`, `_truncate`, `_setmode`, `_setowner`, `_setflags`, `_setextattr`, `_deleteextattr`, `_setacl`, `_setutimes` | observation only: a policy sees the completed change and cannot deny it | none shipped; `mac_test_hooks` |
 | vnode check (4) | `vnode_check_close`, `_truncate`, `_uipc_bind`, `_uipc_connect` | close (observe only), truncation, binding and connecting AF_UNIX sockets by path | OES (close, truncate); isolation (truncate, uipc_connect) |
-| execve relabel (2) | `vnode_execve_will_relabel`, `vnode_execve_relabel` | whether exec is an identity change and what the new credential label is | mac_capability label (nonce rotation); OES (exec path capture) |
+| execve relabel (2) | `vnode_execve_will_relabel`, `vnode_execve_relabel` | whether exec refreshes per-exec credential label state (exec itself assigns the new image id, audit_token(3)) | OES (exec path capture) |
 | proc (9) | `proc_check_fork`, `_core`, `_ktrace`, `_mmap_anon`, `_mprotect`, `_suspend`, `_syscall`; `proc_notify_exec_complete`, `_exit` | forking, core dumps, ktrace attach, anonymous mappings, protection changes, suspension, syscall entry; exec and exit notifications | capprotect (fork, core, ktrace, suspend) |
 | file (6) | `file_check_dup`, `_inherit`, `_ioctl`, `_mmap`, `_receive`; `file_notify_close` | descriptor duplication, inheritance across exec, ioctl, mapping, `SCM_RIGHTS` receipt, and (I6) capability-channel attachments and `MAC_CAPABILITY_CALL` replies | capprotect (receive: `CP_SF_NOFDRECV`, which exempts channel attachments and CALL replies) |
 | rctl (2) | `rctl_check_add_rule`, `_remove_rule` | changing resource-control rules; live because GENERIC enables RACCT | none shipped |
@@ -97,7 +97,7 @@ shielded process may do itself.
 | `sched` | priority and cpuset changes by foreign processes | same | set on every base provider |
 | `core` | core dumps of the protected process | same | set on every base provider |
 | `ktrace` | ktrace attach | same | set on every base provider |
-| `noprivs`, `nofork`, `noipc`, `nofdrecv`, `noexec`, `nosock` | self-restrictions: every priv(9) check, forking, SysV/POSIX IPC, `SCM_RIGHTS` receipt, exec, socket creation | manifest `protect` | unset |
+| `noprivs`, `nofork`, `noipc`, `nofdrecv`, `noexec`, `nosock` | self-restrictions: every priv(9) check, forking, SysV/POSIX IPC, `SCM_RIGHTS` receipt, exec, socket creation. `noprivs` is inherited by children and executed images, and an image executed under it is given no launch grant authority (see [Bundles and Manifests](../plane/bundles-and-manifests.md)) | manifest `protect` | unset |
 | `visible` | accepted for compatibility; has no effect in the per-process model | any | ignored |
 
 The aliases `protect`, `restrict` and `all` expand to their flag sets. A

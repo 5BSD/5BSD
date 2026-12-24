@@ -56,6 +56,7 @@ MAN+=	pmc_init.3
 MAN+=	pmc_name_of_capability.3
 MAN+=	pmc_read.3
 MAN+=	pmc_set.3
+MAN+=	pmc_set_cpu_filter.3
 MAN+=	pmc_start.3
 MAN+=	pmclog.3
 MAN+=	pmc.soft.3
@@ -89,12 +90,14 @@ MAN+=	pmc.westmereuc.3
 
 MLINKS+= \
 	pmc_allocate.3 pmc_release.3 \
+	pmc_allocate.3 pmc_release_with_stats.3 \
 	pmc_attach.3 pmc_detach.3 \
 	pmc_capabilities.3 pmc_ncpu.3 \
 	pmc_capabilities.3 pmc_npmc.3 \
 	pmc_capabilities.3 pmc_pmcinfo.3 \
 	pmc_capabilities.3 pmc_cpuinfo.3 \
 	pmc_capabilities.3 pmc_width.3 \
+	pmc_configure_logfile.3 pmc_configure_logfile_flags.3 \
 	pmc_configure_logfile.3 pmc_flush_logfile.3 \
 	pmc_configure_logfile.3 pmc_writelog.3 \
 	pmc_disable.3 pmc_enable.3 \

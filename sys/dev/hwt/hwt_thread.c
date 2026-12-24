@@ -109,15 +109,48 @@ hwt_thread_lookup(struct hwt_context *ctx, struct thread *td)
 	return (NULL);
 }
 
+/* The caller holds the context alive through a device operation. */
 int
-hwt_thread_alloc(struct hwt_thread **thr0, char *path, size_t bufsize,
+hwt_thread_pause_ack(struct hwt_context *ctx, int thread_id, uint64_t token)
+{
+	struct hwt_thread *thr;
+	int error;
+
+	if (token == 0)
+		return (EINVAL);
+	HWT_CTX_LOCK(ctx);
+	TAILQ_FOREACH(thr, &ctx->threads, next) {
+		if (thr->thread_id == thread_id) {
+			refcount_acquire(&thr->refcnt);
+			break;
+		}
+	}
+	HWT_CTX_UNLOCK(ctx);
+	if (thr == NULL)
+		return (ESTALE);
+	HWT_THR_LOCK(thr);
+	if (!thr->pause_pending || thr->pause_token != token)
+		error = ESTALE;
+	else {
+		thr->pause_pending = false;
+		wakeup(thr);
+		error = 0;
+	}
+	HWT_THR_UNLOCK(thr);
+	if (refcount_release(&thr->refcnt))
+		hwt_thread_free(thr);
+	return (error);
+}
+
+int
+hwt_thread_alloc(struct hwt_thread **thr0, size_t bufsize,
     int kva_req)
 {
 	struct hwt_thread *thr;
 	struct hwt_vm *vm;
 	int error;
 
-	error = hwt_vm_alloc(bufsize, kva_req, path, &vm);
+	error = hwt_vm_alloc(bufsize, kva_req, &vm);
 	if (error)
 		return (error);
 
@@ -144,6 +177,9 @@ hwt_thread_free(struct hwt_thread *thr)
 	/* Free private backend data, if any. */
 	if (thr->private != NULL)
 		hwt_backend_thread_free(thr);
+	if (thr->backend != NULL)
+		hwt_backend_put(thr->backend);
+	mtx_destroy(&thr->mtx);
 	free(thr, M_HWT_THREAD);
 }
 

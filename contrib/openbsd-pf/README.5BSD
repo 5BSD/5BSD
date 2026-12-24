@@ -195,7 +195,14 @@ to a re-import.
                  pfi_kif_match_ifp() and pf_pdesc.ifp match groups and
                  flags on the packet's own interface; pf_routable_ifp()
                  and PF_MISMATCHAW_IFP() (pf.c, pfvar.h) judge urpf-failed
-                 by it too)
+                 by it too); "5BSD: kif epoch" (pf_test() reads the
+                 packet's kif without PF_LOCK, in the net epoch, where
+                 OpenBSD holds the net lock its interface detach takes: a
+                 kif taken off pfi_ifs is freed after the net epoch,
+                 NET_EPOCH_CALL, its epoch context after struct pfi_kif in
+                 the allocation; pf_state_insert() (pf.c) refuses such a
+                 kif; a stale packet kif may have a NULL pfik_ifp, which
+                 pf_routable_ifp() allows)
   pf_ioctl.c     p_pid; pfioctl_rw is sleepable; overload table PR_NOWAIT
                  under PF_LOCK; DTrace probe hooks; DIOCADDSTATE rejects
                  (EINVAL) the states pfsync input rejects: timeout, peer
@@ -203,6 +210,25 @@ to a re-import.
                  pf_hash_rule() adds the 5BSD jail and dummynet fields
                  only for rules that use them, so other rulesets have
                  OpenBSD's checksum (pfsync rule matching with OpenBSD)
+  rule epoch (marked "5BSD: rule epoch"): pf_test() uses the rule, anchor
+                 rule and ruleset it matched after PF_UNLOCK(), where
+                 OpenBSD relies on NET_LOCK (which 5BSD's packet path does
+                 not take) to keep DIOCXCOMMIT and the other rule removals
+                 away: pf_rule_pl and pf_anchor_pl are initialised with
+                 PR_EPOCH and pf_rm_rule() and rs_pool_put_anchor()
+                 (pf_ioctl.c, pf_ruleset.c) free with pool_put_epoch(),
+                 after the net epoch (openbsd_compat.[ch]); what a removed
+                 rule holds is released at once, so pfr_update_stats()
+                 (pf_table.c) allows the NULL table pointer
+                 pf_tbladdr_remove() leaves in a stale rule (stored and
+                 loaded atomically, pf.c); comment in
+                 pf_test() (pf.c); pool counts (pfctl -sm) and any pf
+                 limit release an item at pool_put_epoch(), so memory may
+                 exceed them by the frees pending in one net epoch
+  test kernels (marked "5BSD: test kernels"): the packet pause points of
+                 options PF_TEST_HOOKS (GENERIC-TEST only) in pf_test()
+                 (pf.c) and their names (pfvar_priv.h); the pause is in
+                 sys/netpfil/openbsd-pf/pf_freebsd.c
   pf_norm.c      refragmented packets leave through if_output_obsd()
   pf_lb.c, pf_table.c, pf_syncookies.c   DTrace probe hooks
   if_pflog.[ch], if_pflow.[ch], if_pfsync.c

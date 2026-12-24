@@ -12,9 +12,9 @@
  * The worker learns the client's jail from the kernel-stamped sender of its
  * request; for a jailed client it binds the still-unused descriptor to that
  * jail's vnet (DIOCBINDJAIL, which the kernel allows only for a descendant
- * of the opener's and the caller's jail and only before any other ioctl),
- * then drops the bind right, so the client reads its own vnet's states.  A
- * client in a jail without its own vnet shares its parent's.
+ * of the opener's and the caller's jail that owns its vnet, and only before
+ * any other ioctl), then drops the bind right, so the client reads its own
+ * vnet's states.  A jail without its own vnet cannot be bound.
  *
  * The session speaks bsd.network.v1 NetworkPf (generated C server bindings):
  * GetProtocolInfo first, then one OpenStates.  A second OpenStates fails

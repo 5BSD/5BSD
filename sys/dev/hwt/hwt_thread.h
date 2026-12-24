@@ -38,8 +38,13 @@ struct hwt_thread {
 	struct thread			*td;
 	TAILQ_ENTRY(hwt_thread)		next;
 	int				thread_id;
+	/* Written by this thread's switch and exit hooks. */
+	uint64_t			enabled_generation;
+	int				enabled_cpu;
 	int				state;
 #define	HWT_THREAD_STATE_EXITED		(1 << 0)
+	uint64_t			pause_token; /* protected by mtx */
+	bool				pause_pending; /* protected by mtx */
 	struct mtx			mtx;
 	u_int				refcnt;
 	int				cpu_id; /* last cpu_id */
@@ -47,9 +52,11 @@ struct hwt_thread {
 };
 
 /* Thread allocation. */
-int hwt_thread_alloc(struct hwt_thread **thr0, char *path, size_t bufsize,
+int hwt_thread_alloc(struct hwt_thread **thr0, size_t bufsize,
     int kva_req);
 void hwt_thread_free(struct hwt_thread *thr);
+int hwt_thread_pause_ack(struct hwt_context *ctx, int thread_id,
+    uint64_t token);
 
 /* Thread list mgt. */
 void hwt_thread_insert(struct hwt_context *ctx, struct hwt_thread *thr, struct hwt_record_entry *entry);

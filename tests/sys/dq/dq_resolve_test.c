@@ -1657,6 +1657,47 @@ ATF_TC_BODY(mount_anon_attached_refused, tc)
 }
 
 /*
+ * AM-6b (anonymous-mounts-tmpfs-nullfs.md 2.1): a nullfs lowerfd must have
+ * a vnode, so a served object (DTYPE_DQ, no vnode) is EINVAL, as a socket
+ * is, and mounts nothing.  The served descriptor has every right, so the
+ * refusal is its type's.
+ */
+ATF_TC(mount_anon_nullfs_served_lowerfd);
+ATF_TC_HEAD(mount_anon_nullfs_served_lowerfd, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "AM-6b: mount_anon(2) nullfs with a "
+	    "served (DTYPE_DQ) lowerfd is EINVAL");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(mount_anon_nullfs_served_lowerfd, tc)
+{
+	static const char data[] = "served";
+	struct dqt_ctl c;
+	struct dqt_object *o;
+	char oracle_path[PATH_MAX];
+	u_int before, after;
+	int err, fd, gerr, oracle;
+
+	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	dqt_init(&c);
+	o = dqt_mint(&c, oracle, oracle_path, data, sizeof(data), NULL);
+	gerr = 0;
+	before = anon_mounts_gauge(&gerr);
+	fd = mount_anon("nullfs", NULL, 0, o->fd, 0);
+	err = fd >= 0 ? 0 : errno;
+	if (fd >= 0)
+		(void)close(fd);
+	after = anon_mounts_gauge(&gerr);
+	ATF_CHECK_EQ_MSG(0, gerr, "vfs.anon_mounts: %s", strerror(gerr));
+	ATF_CHECK_EQ_MSG(EINVAL, err, "served lowerfd: %s", strerror(err));
+	ATF_CHECK_EQ_MSG(before, after, "vfs.anon_mounts %u -> %u", before,
+	    after);
+	dqt_fini(&c);
+	(void)close(oracle);
+}
+
+/*
  * kernel_consumer_quotaon: the quota file named to quotactl(Q_QUOTAON) is
  * opened by the file system (ufs_quota.c quotaon), a class-2 consumer.
  * It needs a kernel with options QUOTA, as GENERIC has; a kernel without it
@@ -2250,7 +2291,7 @@ ATF_TC_BODY(stats2_reserved_zero, tc)
 
 	ATF_REQUIRE_EQ(400, sizeof(struct dq_stats2));
 	ATF_REQUIRE_EQ(DQ_STATS2_RESERVED, nitems(st.ds2_reserved));
-	ATF_REQUIRE_EQ(6, DQ_STATS2_RESERVED);	/* 50 words, 44 used */
+	ATF_REQUIRE_EQ(5, DQ_STATS2_RESERVED);	/* 50 words, 45 used */
 	dqt_init(&c);
 	dqt_stats2(&c, &st);
 	ATF_CHECK_EQ(sizeof(st), st.ds2_size);
@@ -3007,6 +3048,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, slot_revalidation);
 	ATF_TP_ADD_TC(tp, kernel_consumer_rows);
 	ATF_TP_ADD_TC(tp, mount_anon_attached_refused);
+	ATF_TP_ADD_TC(tp, mount_anon_nullfs_served_lowerfd);
 	ATF_TP_ADD_TC(tp, kernel_consumer_quotaon);
 	ATF_TP_ADD_TC(tp, attached_kernel_paths);
 	ATF_TP_ADD_TC(tp, swapon_consult_ahead);

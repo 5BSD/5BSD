@@ -260,7 +260,7 @@ go on at engine start. Once the mac_capability device is up, and before
 (`capsule_assert_signal_shield()`, `apply_signal_shield()` in
 `usr.sbin/capsule/mac_capability_claims.c`), and asserts it again after
 convergence. A userland
-`kill(1, SIG*)` from any foreign nonce is denied by the kernel. Because the MAC
+`kill(1, SIG*)` from any other process is denied by the kernel. Because the MAC
 signal shield cannot bind root the same way, the legacy transition signals
 (`SIGHUP`, `SIGINT`, `SIGEMT`, `SIGTERM`, `SIGTSTP`, `SIGUSR1`, `SIGUSR2`,
 `SIGWINCH`) are also caught by a handler (`transition_handler()`) that
@@ -330,16 +330,18 @@ claims survive. Because each unit's coalition descriptor is held by the
 switchboard instance that launched it, those descriptors close as switchboard
 dies and the units are terminated with it. The replacement switchboard rescans
 the registry and relaunches boot units, and every provider begins with all of
-its names unclaimed. Existing login sessions and rc daemons keep running and
-keep their discovery route: Capsule creates the system discovery channel once
-and holds it, installs its client end in each getty child's and each
-switchboard's kernel process context, and passes its server end to every
-switchboard as `SWITCHBOARD_DISCOVERY_FD`. Sessions opened through the old
-switchboard (connections to it or to its units) end with it; clients open new
-ones through the same route. Ordinary fork, exec, descriptor cleanup and
-environment replacement preserve the route without a reserved discovery
-descriptor. While Capsule owns the channel it refuses a switchboard's own
-route (`CAPSULE_OP_SET_AMBIENT_LOOKUP` answers `EEXIST`).
+its names unclaimed. Since channel S4b Capsule holds no discovery route for
+the boot: getty, login sessions and rc daemons use the kernel's system route,
+which the boot's switchboard binds before it starts any unit, so nobody
+installs it. A switchboard that is not the boot's (a test or daemon-personality
+Capsule's) cannot bind it and hands Capsule its system listener's connector
+(`CAPSULE_OP_SET_SYSTEM_CONNECTOR`), which Capsule gives to a root control
+client (`CTL_OP_LOOKUP`); a PID 1 Capsule refuses that hand-over (`ENOTSUP`)
+and, since channel S7, holds nothing for switchboard: no discovery descriptor
+and no channel factory (switchboard makes its channel pairs with
+`chan_pair(2)`). The single-user shell, and the scripts Capsule runs after a
+failed boot, run with no route (`SET_NONE`): the route Capsule's issuer armed
+may be unbound then.
 See [Discovery and the Lookup Channel](discovery-and-lookup.md).
 
 As PID 1, Capsule never restarts switchboard: before convergence its loss is

@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd August 21, 2026
+.Dd December 22, 2026
 .Dt TRUSTEDZFS 3
 .Os
 .Sh NAME
@@ -36,6 +36,7 @@
 .Nm tzfs_recv ,
 .Nm tzfs_blkopen ,
 .Nm tzfs_mount ,
+.Nm tzfs_mount_wait ,
 .Nm tzfs_unmount ,
 .Nm tzfs_pool_open ,
 .Nm tzfs_pool_stat ,
@@ -115,6 +116,8 @@
 .Fn tzfs_blkopen "int zfd" "bool writable"
 .Ft int
 .Fn tzfs_mount "int zfd" "bool rdonly"
+.Ft int
+.Fn tzfs_mount_wait "int zfd" "bool rdonly"
 .Ft int
 .Fn tzfs_unmount "int zfd"
 .Ft int
@@ -329,6 +332,48 @@ and therefore fails with
 in capability mode; open before
 .Xr cap_enter 2 .
 .Pp
+.Fn tzfs_mount
+mounts the handle's filesystem outside the global namespace and returns a
+directory descriptor of its root, the only way in; the handle needs
+.Dv ZH_MOUNT .
+A dataset is mounted once and shared: a later
+.Fn tzfs_mount
+of any handle to the same dataset joins the mount and returns its own root
+descriptor.
+Every handle that mounted or joined, and every root descriptor, is an
+anchor.
+.Fn tzfs_unmount
+or closing the handle drops the handle's anchor, closing a root descriptor
+drops that one, and the last anchor's drop unmounts the filesystem
+forcibly.
+A join whose
+.Fa rdonly
+differs from the mount's fails with
+.Er EROFS
+.Pq a read-write claim of a read-only mount
+or
+.Er EEXIST
+.Pq the reverse .
+A claim made while the dataset's mount is being torn down by its last
+anchor's drop fails with
+.Er EBUSY .
+.Fn tzfs_mount_wait
+is
+.Fn tzfs_mount
+except that such a claim sleeps until the teardown has ended and then
+mounts the dataset afresh.
+The sleep has no timeout; a signal ends it with
+.Er EINTR ,
+or restarts the call when the handler was installed with
+.Dv SA_RESTART .
+A mount being unmounted by another route (an unmount by file system ID, or
+the shutdown's unmount of every filesystem) fails with
+.Er EBUSY
+at once from both calls: the end of that unmount does not end the claim's
+wait, because the dataset's mount state goes only with its last anchor.
+So does a claim through a handle that already has a mount or a claim in
+progress (one anchor per handle).
+.Pp
 .Fn tzfs_pool_open
 mints a pool handle.
 .Fn tzfs_pool_get_props
@@ -426,6 +471,51 @@ Every descriptor returned by this interface has
 .Dv FD_CLOEXEC
 set.
 TrustedZFS is available only to 64-bit kernels and 64-bit user ABIs.
+.Sh DTRACE
+The kernel's
+.Dq trustedzfs
+provider includes probes for handle ioctls.
+.Li op-lock-wait
+fires immediately before the namespace lock is acquired, with dataset
+GUID, ioctl command, and a nonzero value for a shared acquisition.
+.Li op-entry
+fires after acquisition, with GUID, command, and handle rights;
+.Li op-return
+fires before unlock, with GUID, command, and error;
+.Li op-unlocked
+fires after the unlock, with the same arguments.
+Pair the probes on the same thread and command to measure lock acquisition
+and the time spent inside the operation separately.
+Some operations release and reacquire the lock internally, so the second
+interval is not a continuous lock-hold measurement and the first interval
+does not cover later acquisitions.
+The interval from
+.Li op-return
+to
+.Li op-unlocked
+is the release of the lock.
+.Li op-unlocked
+also precedes the drop of a mount anchor that
+.Dv ZFD_MOUNT
+or
+.Dv ZFD_UNMOUNT
+gives up, which runs after the unlock: when it is the mount's last anchor
+and another unmount of the mount is in progress, the ioctl waits for that
+unmount after
+.Li op-unlocked
+and the wait is in none of these intervals.
+A claim made by
+.Fn tzfs_mount_wait
+that meets a teardown also waits after the unlock;
+.Li anon-mount-wait
+fires when that wait ends, with the dataset GUID and 0, or the error that
+ended the sleep, and the ioctl then runs again from
+.Li op-lock-wait .
+.Dv FIONBIO
+and
+.Dv FIOASYNC
+take no namespace lock and fire none of these probes.
+These measurements include the overhead of enabled tracing.
 .Sh SEE ALSO
 .Xr cap_ioctls_limit 2 ,
 .Xr cap_rights_limit 2 ,

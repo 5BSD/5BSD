@@ -31,6 +31,7 @@
 
 #include <sys/cdefs.h>
 #include "opt_capsicum.h"
+#include "opt_dq.h"
 #include "opt_inet.h"
 #include "opt_inet6.h"
 #include "opt_ktrace.h"
@@ -45,6 +46,9 @@
 #include <sys/sysproto.h>
 #include <sys/malloc.h>
 #include <sys/filedesc.h>
+#include <sys/jaildesc.h>
+#include <sys/priv.h>
+#include <sys/sdt.h>
 #include <sys/proc.h>
 #include <sys/filio.h>
 #include <sys/jail.h>
@@ -67,10 +71,17 @@
 
 #include <dev/dq/dq.h>
 
+#include <net/route.h>
 #include <net/vnet.h>
+#include <netlink/netlink.h>
 
 #include <security/audit/audit.h>
 #include <security/mac/mac_framework.h>
+
+SDT_PROVIDER_DECLARE(jaildesc);
+SDT_PROBE_DEFINE4(jaildesc, , , socket__start, "pid_t", "int", "int", "int");
+SDT_PROBE_DEFINE3(jaildesc, , , socket__reserved, "pid_t", "int", "int");
+SDT_PROBE_DEFINE6(jaildesc, , , socket__done, "pid_t", "int", "int", "int", "int", "int");
 
 static int sendit(struct thread *td, int s, struct msghdr *mp, int flags);
 static int recvit(struct thread *td, int s, struct msghdr *mp, void *namelenp);
@@ -277,6 +288,197 @@ kern_socket(struct thread *td, int domain, int type, int protocol)
 	return (error);
 }
 
+/* Check binding policy with a stable jail tree.  A short user reference
+ * reserves an admitted creation against an empty-jail dq bind; it is held
+ * only after any dq consultation and is released after installation. */
+static int
+jail_socket_check_jail(struct prison *pr, struct thread *td, bool reserve)
+{
+	int error;
+
+	sx_slock(&allprison_lock);
+	if (!prison_isalive(pr))
+		error = ENOENT;
+	else if ((pr->pr_flags & PR_VNET) == 0)
+		error = EINVAL;
+	else if (pr != td->td_ucred->cr_prison &&
+	    !prison_ischild(td->td_ucred->cr_prison, pr))
+		error = EPERM;
+	else
+		error = dqres_jail_socket_check(pr, td);
+	if (error == 0 && reserve)
+		prison_proc_hold(pr);
+	sx_sunlock(&allprison_lock);
+	return (error);
+}
+
+/*
+ * Draft: create a socket in a jail descriptor's owned VNET.  The held jail
+ * file supplies both the prison and the minter credential; the identity-
+ * checked snapshot supplies the entry's Boundary state and transfer ceiling.
+ */
+int
+kern_jail_socket(struct thread *td, int jfd, int domain, int type,
+    int protocol)
+{
+	struct fdinstall_prop prop = { 0 };
+	struct filecaps caps = { 0 }, xcaps = { 0 };
+	struct file *jfp, *fp;
+	struct prison *pr, *oldpr;
+	struct protosw *prp, *nprp;
+	struct socket *so;
+	struct ucred *cred, *oldcred;
+	cap_rights_t rights;
+	uint8_t fdflags;
+	int fd, error, oflag, fflag, posted;
+	int jid __sdt_used;
+	bool dq, reserved;
+
+	jfp = fp = NULL;
+	pr = NULL;
+	cred = NULL;
+	reserved = false;
+	jid = 0;
+	fd = -1;
+	AUDIT_ARG_FD(jfd);
+	AUDIT_ARG_SOCKET(domain, type, protocol);
+	SDT_PROBE4(jaildesc, , , socket__start, td->td_proc->p_pid,
+	    jfd, domain, type);
+	oflag = fflag = 0;
+	if ((type & SOCK_CLOEXEC) != 0) {
+		type &= ~SOCK_CLOEXEC;
+		oflag |= O_CLOEXEC;
+	}
+	if ((type & SOCK_CLOFORK) != 0) {
+		type &= ~SOCK_CLOFORK;
+		oflag |= O_CLOFORK;
+	}
+	if ((type & SOCK_NONBLOCK) != 0) {
+		type &= ~SOCK_NONBLOCK;
+		fflag |= FNONBLOCK;
+	}
+	cap_rights_init(&rights, CAP_JAIL_SOCKET);
+	error = fget(td, jfd, &rights, &jfp);
+	if (error != 0)
+		goto out;
+	error = jaildesc_get_prison(jfp, &pr);
+	if (error != 0)
+		goto out;
+	jid = pr->pr_id;
+	error = fdprop_reopen_snapshot(td->td_proc->p_fd, jfd, jfp, &rights,
+	    &prop, &caps, &xcaps, &fdflags);
+	if (error != 0)
+		goto out;
+	if (!filecaps_full(&xcaps))
+		prop.fip_xfer_state = CAP_XFER_NONE;
+	error = priv_check_cred(jfp->f_cred, PRIV_JAIL_ATTACH);
+#ifdef MAC
+	if (error == 0)
+		error = mac_prison_check_attach(td->td_ucred, pr);
+#endif
+	if (error != 0)
+		goto out;
+	error = jail_socket_check_jail(pr, td, false);
+	if (error != 0)
+		goto out;
+	if (domain != AF_INET && domain != AF_INET6 && domain != AF_NETLINK) {
+		error = EAFNOSUPPORT;
+		goto out;
+	}
+	cred = crdup(td->td_ucred);
+	oldpr = cred->cr_prison;
+	prison_hold(pr);
+	cred->cr_prison = pr;
+	prison_free(oldpr);
+#ifdef MAC
+	error = mac_socket_check_create(cred, domain, type, protocol);
+	if (error != 0)
+		goto out;
+#endif
+	error = socreate_find_flags(domain, type, protocol, td,
+	    SOCREATE_F_NOCAPMODE, &prp);
+	if (error != 0)
+		goto out;
+	if (prison_check_af(cred, prp->pr_domain->dom_family) != 0) {
+		error = EPROTONOSUPPORT;
+		goto out;
+	}
+	error = fdroom(td, 1);
+	if (error != 0)
+		goto out;
+	dq = DQRES_ATTACHED_TD(td);
+	if (dq) {
+		posted = SOCKET_DQ_PROTOCOL(prp, protocol);
+		error = dqres_consult_socket(td, DQ_ROP_SOCKET, domain, type,
+		    posted);
+		if (error != 0)
+			goto out;
+		nprp = pffindproto(domain, type, protocol);
+		if (nprp != prp || nprp->pr_type != type ||
+		    SOCKET_DQ_PROTOCOL(nprp, protocol) != posted ||
+		    prison_check_af(cred, nprp->pr_domain->dom_family) != 0) {
+			error = EPROTONOSUPPORT;
+			goto out;
+		}
+	}
+#if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
+	dq_faultinj_jail_socket_park(1);
+#endif
+	error = jail_socket_check_jail(pr, td, true);
+	if (error != 0)
+		goto out;
+	reserved = true;
+	SDT_PROBE3(jaildesc, , , socket__reserved, td->td_proc->p_pid,
+	    jfd, jid);
+#if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
+	dq_faultinj_jail_socket_park(2);
+#endif
+	error = falloc_noinstall(td, &fp);
+	if (error != 0)
+		goto out;
+	oldcred = td->td_ucred;
+	td->td_ucred = cred;
+	error = socreate_proto_fib(prp, domain, &so, type, protocol, cred, td,
+	    RT_DEFAULT_FIB, 0);
+	td->td_ucred = oldcred;
+	if (error != 0)
+		goto out;
+	crfree(fp->f_cred);
+	fp->f_cred = crhold(cred);
+	finit(fp, FREAD | FWRITE | fflag, DTYPE_SOCKET, so, &socketops);
+	if ((fflag & FNONBLOCK) != 0)
+		(void)fo_ioctl(fp, FIONBIO, &fflag, cred, td);
+	error = finstall_refed_prop(td, fp, &fd, oflag, NULL, &prop);
+	if (error == 0) {
+		fp = NULL;
+		td->td_retval[0] = fd;
+	}
+out:
+	if (fp != NULL)
+		fdrop(fp, td);
+	if (reserved)
+		prison_proc_free(pr);
+	if (cred != NULL)
+		crfree(cred);
+	if (pr != NULL)
+		prison_free(pr);
+	if (jfp != NULL)
+		fdrop(jfp, td);
+	filecaps_free(&caps);
+	filecaps_free(&xcaps);
+	SDT_PROBE6(jaildesc, , , socket__done, td->td_proc->p_pid,
+	    jfd, jid, domain, error == 0 ? fd : -1, error);
+	return (error);
+}
+
+int
+sys_jail_socket(struct thread *td, struct jail_socket_args *uap)
+{
+
+	return (kern_jail_socket(td, uap->jfd, uap->domain, uap->type,
+	    uap->protocol));
+}
+
 int
 sys_bind(struct thread *td, struct bind_args *uap)
 {
@@ -300,14 +502,12 @@ kern_bindat(struct thread *td, int dirfd, int fd, struct sockaddr *sa)
 	int error;
 	bool dq;
 
-#ifdef CAPABILITY_MODE
 	if (dirfd == AT_FDCWD) {
 		if (CAP_TRACING(td))
 			ktrcapfail(CAPFAIL_NAMEI, "AT_FDCWD");
 		if (IN_CAPABILITY_MODE(td))
 			return (ECAPMODE);
 	}
-#endif
 
 	AUDIT_ARG_FD(fd);
 	AUDIT_ARG_SOCKADDR(td, dirfd, sa);
@@ -586,14 +786,12 @@ kern_connectat(struct thread *td, int dirfd, int fd, struct sockaddr *sa)
 	int error;
 	bool dq;
 
-#ifdef CAPABILITY_MODE
 	if (dirfd == AT_FDCWD) {
 		if (CAP_TRACING(td))
 			ktrcapfail(CAPFAIL_NAMEI, "AT_FDCWD");
 		if (IN_CAPABILITY_MODE(td))
 			return (ECAPMODE);
 	}
-#endif
 
 	AUDIT_ARG_FD(fd);
 	AUDIT_ARG_SOCKADDR(td, dirfd, sa);
@@ -828,14 +1026,12 @@ sendit(struct thread *td, int s, struct msghdr *mp, int flags)
 			goto bad;
 		}
 		mp->msg_name = to;
-#ifdef CAPABILITY_MODE
 		if (CAP_TRACING(td))
 			ktrcapfail(CAPFAIL_SOCKADDR, mp->msg_name);
 		if (IN_CAPABILITY_MODE(td)) {
 			error = ECAPMODE;
 			goto bad;
 		}
-#endif
 	} else {
 		to = NULL;
 	}

@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd October 15, 2026
+.Dd December 17, 2026
 .Dt DTRACE_PF 4
 .Os
 .Sh NAME
@@ -61,6 +61,8 @@
 .Li pf:queue:packet:delay
 .Pp
 .Li pf:ioctl:ioctl:entry,return
+.br
+.Li pf:ioctl:bindjail:start,done
 .br
 .Li pf:ioctl:xact:begin,commit,rollback
 .Pp
@@ -383,6 +385,17 @@ command,
 per-open unit and, on return,
 .Fa arg2
 the error.
+.It Li pf:ioctl:bindjail:start,done
+A
+.Dv DIOCBINDJAIL
+request reaches the PF driver:
+.Fa arg0
+is the per-open unit and
+.Fa arg1
+is the requested jail ID; the completion probe also reports the error in
+.Fa arg2 .
+The unit and jail ID can be reused after their objects are released.
+These probes do not include requests rejected before the driver is called.
 .It Li pf:ioctl:xact:begin,commit,rollback
 A ruleset transaction step for the named anchor.
 .El

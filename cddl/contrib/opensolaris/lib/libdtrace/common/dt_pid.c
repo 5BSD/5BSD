@@ -602,6 +602,65 @@ dt_pid_usdt_etype(const prmap_t *pmp, GElf_Half *e_type)
 	return (ret);
 }
 
+#ifdef __FreeBSD__
+/*
+ * A stripped object can retain its allocated DOF section without retaining
+ * the local __SUNW_dof symbol or a separate debug file.  Locate that section
+ * in the mapped file.  The helper ioctl independently validates the address,
+ * the read-only mapping, and the DOF before registering it.
+ */
+static int
+dt_pid_usdt_section(const prmap_t *pmp, GElf_Half *e_type,
+    GElf_Addr *address)
+{
+	GElf_Ehdr ehdr;
+	GElf_Shdr shdr;
+	Elf *elf;
+	Elf_Scn *scn;
+	const char *name;
+	GElf_Addr base;
+	size_t shstr;
+	int fd, ret;
+
+	if ((fd = open(pmp->pr_mapname, O_RDONLY | O_CLOEXEC)) < 0)
+		return (-1);
+	ret = -1;
+	elf = elf_begin(fd, ELF_C_READ, NULL);
+	if (elf == NULL)
+		goto out;
+	if (gelf_getehdr(elf, &ehdr) == NULL ||
+	    elf_getshdrstrndx(elf, &shstr) != 0 ||
+	    (ehdr.e_type != ET_EXEC && ehdr.e_type != ET_DYN))
+		goto out;
+	base = 0;
+	if (ehdr.e_type == ET_DYN) {
+		if (pmp->pr_vaddr < pmp->pr_offset)
+			goto out;
+		base = pmp->pr_vaddr - pmp->pr_offset;
+	}
+	scn = NULL;
+	while ((scn = elf_nextscn(elf, scn)) != NULL) {
+		if (gelf_getshdr(scn, &shdr) == NULL ||
+		    shdr.sh_type != SHT_SUNW_dof ||
+		    (shdr.sh_flags & SHF_ALLOC) == 0 || shdr.sh_size == 0)
+			continue;
+		name = elf_strptr(elf, shstr, shdr.sh_name);
+		if (name == NULL || strcmp(name, ".SUNW_dof") != 0 ||
+		    shdr.sh_addr > UINTPTR_MAX - base)
+			continue;
+		*e_type = ehdr.e_type;
+		*address = base + shdr.sh_addr;
+		ret = 0;
+		break;
+	}
+out:
+	if (elf != NULL)
+		(void) elf_end(elf);
+	(void) close(fd);
+	return (ret);
+}
+#endif
+
 static int dt_pid_usdt_anymatch(dtrace_hdl_t *, const dtrace_probedesc_t *);
 
 static int
@@ -618,6 +677,9 @@ dt_pid_usdt_mapping(void *data, const prmap_t *pmp, const char *oname)
 	const char *mname;
 	const char *syms[] = { "___SUNW_dof", "__SUNW_dof" };
 	int i, fd = -1;
+#ifdef __FreeBSD__
+	int found_symbol = 0;
+#endif
 
 	/*
 	 * The symbol ___SUNW_dof is for lazy-loaded DOF sections, and
@@ -625,10 +687,25 @@ dt_pid_usdt_mapping(void *data, const prmap_t *pmp, const char *oname)
 	 * in both types of DOF section since the process may not yet have
 	 * run the code to instantiate these providers.
 	 */
-	for (i = 0; i < 2; i++) {
-		if (Pxlookup_by_name(P, PR_LMID_EVERY, oname, syms[i], &sym,
-		    &sip) != 0) {
+	for (i = 0; i < 3; i++) {
+		if (i < 2) {
+			if (Pxlookup_by_name(P, PR_LMID_EVERY, oname, syms[i],
+			    &sym, &sip) != 0)
+				continue;
+#ifdef __FreeBSD__
+			found_symbol = 1;
+#endif
+			if (dt_pid_usdt_etype(pmp, &e_type) != 0)
+				continue;
+		} else {
+#ifdef __FreeBSD__
+			if (found_symbol || dt_pid_usdt_section(pmp, &e_type,
+			    &sym.st_value) != 0)
+				continue;
+			bzero(&sip, sizeof (sip));
+#else
 			continue;
+#endif
 		}
 
 		if ((mname = strrchr(oname, '/')) == NULL)
@@ -636,16 +713,15 @@ dt_pid_usdt_mapping(void *data, const prmap_t *pmp, const char *oname)
 		else
 			mname++;
 
-		dt_dprintf("lookup of %s succeeded for %s\n", syms[i], mname);
-
-		if (dt_pid_usdt_etype(pmp, &e_type) != 0) {
-			dt_dprintf("read of ELF header of %s failed\n",
-			    pmp->pr_mapname);
-			continue;
-		}
+		dt_dprintf("lookup of %s succeeded for %s\n",
+		    i < 2 ? syms[i] : ".SUNW_dof", mname);
 
 		dh.dofhp_dof = sym.st_value;
 		dh.dofhp_addr = (e_type == ET_EXEC) ? 0 : pmp->pr_vaddr;
+#ifdef __FreeBSD__
+		if (i == 2 && e_type == ET_DYN)
+			dh.dofhp_addr -= pmp->pr_offset;
+#endif
 
 		dt_pid_objname(dh.dofhp_mod, sizeof (dh.dofhp_mod),
 		    sip.prs_lmid, mname);

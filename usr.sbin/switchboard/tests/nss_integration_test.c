@@ -139,15 +139,28 @@ ATF_TC_HEAD(inherited_discovery, tc)
 ATF_TC_BODY(inherited_discovery, tc)
 {
 	struct mac_cap_process_info info, after;
+	int fd;
+
 	require_kernel();
 	ATF_REQUIRE(syscall(SYS_cap_process, MAC_CAP_PROCESS_INFO, -1, 0, &info) == 0);
-	if (info.present == 0)
-		atf_tc_skip("requires a supervisor-launched test with inherited discovery context");
+	/*
+	 * A route to keep: an installed one (present), or since channel S4b
+	 * the kernel's system route, which a plane-on session uses with
+	 * nothing installed (GET connects its line).
+	 */
+	fd = (int)syscall(SYS_cap_process, MAC_CAP_PROCESS_GET, -1, 0, NULL);
+	if (fd < 0)
+		atf_tc_skip("requires a test with a discovery route (GET: %s)",
+		    strerror(errno));
+	(void)close(fd);
 	probe(tc);
 	ATF_REQUIRE(syscall(SYS_cap_process, MAC_CAP_PROCESS_INFO, -1, 0, &after) == 0);
-	ATF_REQUIRE_EQ(after.present, 1);
+	ATF_REQUIRE_EQ(after.present, info.present);
 	ATF_REQUIRE_EQ(after.generation, info.generation);
-	ATF_REQUIRE_EQ(after.identity, info.identity);
+	ATF_REQUIRE_EQ(after.uniqueid, info.uniqueid);
+	fd = (int)syscall(SYS_cap_process, MAC_CAP_PROCESS_GET, -1, 0, NULL);
+	ATF_REQUIRE_MSG(fd >= 0, "the route was lost: GET: %s", strerror(errno));
+	(void)close(fd);
 }
 /*
  * After READY switchboard runs in /var/crash and keeps the directory it

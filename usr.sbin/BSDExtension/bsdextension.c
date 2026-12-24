@@ -15,20 +15,21 @@
  * bsdextension holds no /dev/mac_capability handle of its own — PID 1 owns that
  * device.  It declares the kldload system-capability gate in its
  * manifest; switchboard mints the matching system token (capsule claims the
- * gate under its nonce) and delivers it as a bootstrap capability.
+ * gate under its image id) and delivers it as a bootstrap capability.
  * service_provider_authorize_capabilities() authorizes that token, adding
- * bsdextension's process nonce to the gate's authorized set.  Because the
+ * bsdextension's image id to the gate's authorized set.  Because the
  * client-serving threads share the daemon's process — and thus its held gate
  * token — each thread's load passes the gate; no token is minted here, no device
  * is opened, and no socket appears anywhere in the path.
  *
  * bsdextension is BORN IN CAPABILITY MODE as the unprivileged capability user.
- * kldload(2) is capmode-enabled but runs priv_check(PRIV_KLD_LOAD); rather than
- * hold ambient root, the daemon performs each load THROUGH the held
- * SYS_GATE_KLDLOAD token in kernel context (service_system_kldload), where the
- * held claim replaces PRIV_KLD_LOAD and the module-path lookup runs in kernel
- * context.  The raw kldload(2) stays refused inside the Capsicum cage, so the
- * sandbox is never loosened and even root is denied the load without the token.
+ * kldload(2) is refused in capability mode (ECAPMODE), and outside it would
+ * need priv_check(PRIV_KLD_LOAD); the daemon instead performs each load THROUGH
+ * the held SYS_GATE_KLDLOAD token in kernel context (service_system_kldload),
+ * where the held claim replaces PRIV_KLD_LOAD and the module-path lookup runs
+ * in kernel context.  The raw kldload(2) stays refused inside the Capsicum
+ * cage, so the sandbox is never loosened and even root is denied the load
+ * without the token.
  * For ENSURE, modfind(2)/kldstat(2) are avoided: a kldload whose module is
  * already present returns EEXIST, which bsdextension reports as success, so ENSURE
  * needs only the kldload gate.  The STAT operation, in contrast, must query
@@ -117,7 +118,7 @@ struct sysext_client {
 	 * request from such a session.
 	 */
 	bool root_load;
-	uint64_t nonce;		/* the requester's per-exec program nonce */
+	uint64_t imageid;		/* the requester's image id (audit_token(3)) */
 };
 
 /* Which endpoint a session arrived on (the listener that accepted it). */
@@ -186,9 +187,10 @@ sysext_decision_next(uint64_t after, struct sysext_decision *out)
  * The held "system" gate token covering SYS_GATE_KLDLOAD (+ KLDUNLOAD),
  * dup'd in main() before entering capability mode.  A born-in-capmode broker
  * loads/unloads modules THROUGH this token (service_system_kldload/kldunload),
- * since the raw kldload(2) would fail priv_check(PRIV_KLD_LOAD) as the
- * unprivileged capability user.  -1 when no token is held (a unit test, or
- * fail-soft), in which case load/unload fall back to the direct syscalls.
+ * since the raw kldload(2) and kldunload(2) are refused in capability mode
+ * (ECAPMODE).  -1 when no token is held: every load and unload then fails with
+ * ENOTCAPABLE.  The direct system calls are compiled in only for the unit
+ * tests, which hold no token and run outside capability mode.
  */
 int sysext_kld_token = -1;
 #define	g_kld_token	sysext_kld_token
@@ -761,8 +763,8 @@ sysext_config_reload(struct sysext_config *cfg, const char *path)
 
 /*
  * Ensure the named kernel extension is loaded.  Returns 0 on success (including
- * "already loaded") or an errno.  kldload(2) is CAPENABLED; a name that is
- * already present returns EEXIST, which is success for an ensure.
+ * "already loaded") or an errno.  A name that is already present returns
+ * EEXIST, which is success for an ensure.
  */
 static int ensure_extension_locked(const char *, bool *);
 
@@ -785,11 +787,8 @@ ensure_extension_locked(const char *name, bool *loaded_now)
 
 	*loaded_now = false;
 	/*
-	 * Load THROUGH the held SYS_GATE_KLDLOAD token when born in capability
-	 * mode (the raw kldload(2) would fail priv_check as the unprivileged
-	 * capability user); fall back to a direct kldload(2) when no token is
-	 * held (a unit test).  Both resolve `name` the same way and treat an
-	 * already-loaded module (EEXIST) as success.
+	 * Load THROUGH the held SYS_GATE_KLDLOAD token; without it the load
+	 * fails.  An already-loaded module (EEXIST) is success.
 	 */
 #ifdef BSDEXTENSION_TESTING
 	if (sysext_test_kld_load != NULL) {
@@ -809,6 +808,7 @@ ensure_extension_locked(const char *name, bool *loaded_now)
 			return (0);
 		return (errno);
 	}
+#ifdef BSDEXTENSION_TESTING
 	if (kldload(name) != -1) {
 		*loaded_now = true;
 		return (0);
@@ -816,6 +816,9 @@ ensure_extension_locked(const char *name, bool *loaded_now)
 	if (errno == EEXIST)
 		return (0);
 	return (errno);
+#else
+	return (ENOTCAPABLE);
+#endif
 }
 
 /*
@@ -1516,7 +1519,7 @@ st_next_decision(void *argument, struct fidl_bsd_connection *connection,
  * dependency it would bring in (package, checksum, administrator deny,
  * protected modules), all before anything is loaded.  Every
  * request is recorded in the decision ring and logged with the switchboard
- * label and the requester's program nonce.
+ * label and the requester's image id.
  */
 static const char *
 decision_word(uint32_t result)
@@ -1602,9 +1605,9 @@ root_decide(const struct sysext_client *identity, uint32_t op,
 	syslog(result == SYSEXT_DECISION_LOADED ||
 	    result == SYSEXT_DECISION_PRESENT ||
 	    result == SYSEXT_DECISION_UNLOADED ? LOG_NOTICE : LOG_WARNING,
-	    "ROOT %s %s (uid 0 session, client %s, program nonce %#jx) -> "
+	    "ROOT %s %s (uid 0 session, client %s, image id %#jx) -> "
 	    "%s%s%s%s%s", op == SYSEXT_OP_ROOT_LOAD ? "LOAD" : "UNLOAD",
-	    rq.name, identity->label, (uintmax_t)identity->nonce,
+	    rq.name, identity->label, (uintmax_t)identity->imageid,
 	    decision_word(result), error != 0 ? ": " : "",
 	    error != 0 ? strerror(error) : "", detail[0] != '\0' ? "; " : "",
 	    detail);
@@ -1666,7 +1669,7 @@ RL_METHOD(rl_unload, Unload, SYSEXT_OP_ROOT_UNLOAD)
  */
 static int
 sysext_worker(int fd, const char *client, const char *container,
-    service_rights_t rights, enum sysext_endpoint kind, uint64_t nonce)
+    service_rights_t rights, enum sysext_endpoint kind, uint64_t imageid)
 {
 	static const struct bsd_extension_v1_SystemExtensionRootLoad_server
 	    rootload_handlers = {
@@ -1700,7 +1703,7 @@ sysext_worker(int fd, const char *client, const char *container,
 	char label[SYSEXT_NAME_MAX], bundle[64] = "";
 	struct sysext_client identity = { .label = label, .bundle = bundle,
 	    .rights = rights, .read_only = kind == SYSEXT_ENDPOINT_STATUS,
-	    .root_load = kind == SYSEXT_ENDPOINT_ROOTLOAD, .nonce = nonce };
+	    .root_load = kind == SYSEXT_ENDPOINT_ROOTLOAD, .imageid = imageid };
 	struct sysext_session session = { .identity = &identity };
 	int bound;
 
@@ -1857,7 +1860,7 @@ struct sysext_conn {
 	char			label[64];	/* service_identity.client_label */
 	char			container[64];	/* service_identity.container */
 	enum sysext_endpoint	kind;		/* the listener that accepted it */
-	uint64_t		nonce;		/* service_identity.client_nonce */
+	uint64_t		imageid;		/* service_identity.client_imageid */
 };
 
 /*
@@ -1886,7 +1889,7 @@ sysext_client_thread(void *arg)
 	/* sysext_worker() owns c->fd (its connection takes it, or it closes it
 	 * on failure) -- do NOT close it again here (double-close race). */
 	(void)sysext_worker(c->fd, c->label, c->container, c->rights,
-	    c->kind, c->nonce);
+	    c->kind, c->imageid);
 	free(c);
 	(void)atomic_fetch_sub_explicit(&sysext_nthreads, 1,
 	    memory_order_relaxed);
@@ -1903,8 +1906,9 @@ sysext_client_thread(void *arg)
  * authority drop) so it outlives into capability mode.
  *
  * bsdextension is BORN IN CAPABILITY MODE.  kldload(2)/kldunload(2) are
- * capmode-enabled but run priv_check(PRIV_KLD_LOAD/UNLOAD), which the
- * unprivileged capability user fails; the load/unload instead go THROUGH the
+ * refused there (ECAPMODE), and outside it they run
+ * priv_check(PRIV_KLD_LOAD/UNLOAD), which the unprivileged capability user
+ * fails; the load/unload instead go THROUGH the
  * held gate (service_system_kldload/kldunload -> kern_kldload_gated), whose
  * claim replaces that privilege.  The kernel performs the module-path lookup in
  * kernel context (a UIO_SYSSPACE namei, exempt from the capmode userspace-path
@@ -1967,12 +1971,13 @@ sysext_serve(void)
 		return (-1);
 	}
 	/*
-	 * Dup the delivered kldload/kldunload token before entering capmode;
-	 * fail-soft if none was delivered (loads then attempt the raw syscall).
+	 * Dup the delivered kldload/kldunload token before entering capmode.
+	 * If none was delivered the daemon still answers queries, and refuses
+	 * every load and unload with ENOTCAPABLE.
 	 */
 	if (service_system_token_dup(&sysext_kld_token) == -1) {
-		syslog(LOG_WARNING, "no kldload capability; module load/unload "
-		    "will attempt the raw syscall: %m");
+		syslog(LOG_WARNING, "no kldload token: %m; every module load "
+		    "and unload will be refused");
 		sysext_kld_token = -1;
 	}
 	if (service_provider_enter_capability_mode(provider) == -1 ||
@@ -2065,7 +2070,7 @@ sysext_serve(void)
 		(void)strlcpy(c->container, id.container, sizeof(c->container));
 		c->rights = id.rights;
 		c->kind = (enum sysext_endpoint)which;
-		c->nonce = id.client_nonce;
+		c->imageid = id.client_imageid;
 		/*
 		 * Count the thread before creating it, so a burst of accepts cannot
 		 * race past the cap; undo on failure.  The accept loop is the only

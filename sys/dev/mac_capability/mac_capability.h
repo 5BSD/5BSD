@@ -285,8 +285,8 @@ void	mac_capability_instance_set_priv(struct mac_capability_instance *s, void *p
  * not implement in-flight I/O drain. Never fill this from a request payload. */
 struct mac_capability_authorization {
 	struct cap_authority_stamp authority;
-	uint64_t process_identity;
-	uint64_t execution_nonce;
+	uint64_t process_uniqueid;
+	uint64_t process_imageid;
 };
 void mac_capability_authorization_snapshot_cred(struct ucred *,
     struct mac_capability_authorization *);
@@ -296,9 +296,9 @@ void mac_capability_authorization_snapshot(struct thread *,
  * acquires it. A service table lock can stabilize a weak instance pointer only
  * if revoke removes the table entry before instance destruction, and the core
  * invokes that service's revoke callback without ci_mtx held. Capture the
- * operation context before table locks. Nonce/action checks remain required. */
+ * operation context before table locks. Image id/action checks remain required. */
 bool mac_capability_instance_authorization_allows(struct mac_capability_instance *,
-    const struct mac_capability_authorization *, uint64_t accessor_nonce);
+    const struct mac_capability_authorization *, uint64_t accessor_imageid);
 void   *mac_capability_instance_get_priv(struct mac_capability_instance *s);
 uint64_t mac_capability_instance_get_badge(struct mac_capability_instance *s);
 

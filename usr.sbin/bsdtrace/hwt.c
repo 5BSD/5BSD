@@ -21,9 +21,7 @@
  *   - hwt_set_config.config is a userspace pointer to the backend
  *     config struct.  The kernel copyin()s config_size bytes.
  *
- *   - HWT_IOC_SET_CONFIG MUST be called before HWT_IOC_START.
- *     The PT backend dereferences ctx->config on the first
- *     hwt_switch_in — if it's NULL, the kernel page-faults.
+ *   - Configure the PT backend before starting a tracing context.
  */
 
 #include <sys/types.h>
@@ -355,15 +353,6 @@ hwt_ctx_set_config_on_fd(struct hwt_ctx *ctx, int fd, bool pause_on_mmap)
 	/*
 	 * Build the PT backend configuration.
 	 *
-	 * The kernel's pt_backend_configure() (pt.c) casts ctx->config
-	 * to (struct pt_cpu_config *) and immediately dereferences it:
-	 *
-	 *   cfg = (struct pt_cpu_config *)ctx->config;
-	 *   cfg->rtit_ctl &= PT_SUPPORTED_FLAGS;
-	 *
-	 * If ctx->config is NULL (SET_CONFIG never called, or failed),
-	 * this is a kernel page fault.  This was the vmcore.4 crash.
-	 *
 	 * Minimum viable config: user-mode branch tracing.
 	 *   RTIT_CTL_USER    (bit 3)  — trace user-mode only
 	 *   RTIT_CTL_BRANCHEN (bit 13) — enable branch tracing
@@ -438,9 +427,12 @@ hwt_ctx_set_config(struct hwt_ctx *ctx, bool pause_on_mmap)
 		return (-1);
 	}
 
-	if (strcmp(ctx->backend_name, "pt") == 0)
+	if (strcmp(ctx->backend_name, "pt") == 0) {
+		if (pause_on_mmap && hwt_ctx_enable_precise_pause(ctx) != 0)
+			return (-1);
 		return (hwt_ctx_set_config_on_fd(ctx, ctx->ctx_fd,
 		    pause_on_mmap));
+	}
 
 	warnx("unsupported HWT backend '%s': refusing to send Intel PT config "
 	    "bytes to a non-PT backend", ctx->backend_name);
@@ -457,6 +449,8 @@ hwt_ctx_start(struct hwt_ctx *ctx)
 {
 	struct hwt_start hs;
 
+	if (hwt_ctx_check_status(ctx) != 0)
+		return (-1);
 	memset(&hs, 0, sizeof(hs));
 	if (ioctl(ctx->ctx_fd, HWT_IOC_START, &hs) != 0) {
 		warn("failed to start tracing");
@@ -491,9 +485,14 @@ hwt_ctx_poll_records(struct hwt_ctx *ctx,
     bool wait, int *nout)
 {
 	struct hwt_record_user_entry *entries;
+	struct bsdtrace_hwt_record_user_entry_v2 *entries_v2;
 	struct hwt_record_get rg;
+	struct bsdtrace_hwt_record_get_v2 rg_v2;
 	int nentries;
 	int i;
+
+	/* Drain queued records even after a failure, so paused threads wake. */
+	(void)hwt_ctx_check_status(ctx);
 
 	/*
 	 * The kernel limits nentries to 1024 (hwt_record.c:258).
@@ -502,9 +501,15 @@ hwt_ctx_poll_records(struct hwt_ctx *ctx,
 	if (maxrecords > 1024)
 		maxrecords = 1024;
 
-	entries = calloc(maxrecords, sizeof(*entries));
-	if (entries == NULL) {
+	entries = NULL;
+	entries_v2 = NULL;
+	if (ctx->precise_pause)
+		entries_v2 = calloc(maxrecords, sizeof(*entries_v2));
+	else
+		entries = calloc(maxrecords, sizeof(*entries));
+	if (entries == NULL && entries_v2 == NULL) {
 		warn("calloc");
+		ctx->capture_failed = true;
 		return (-1);
 	}
 
@@ -522,9 +527,17 @@ hwt_ctx_poll_records(struct hwt_ctx *ctx,
 	rg.nentries = &nentries;
 	rg.wait = wait ? 1 : 0;
 
-	if (ioctl(ctx->ctx_fd, HWT_IOC_RECORD_GET, &rg) != 0) {
+	memset(&rg_v2, 0, sizeof(rg_v2));
+	rg_v2.records = entries_v2;
+	rg_v2.nentries = &nentries;
+	rg_v2.wait = wait ? 1 : 0;
+	if (ioctl(ctx->ctx_fd, ctx->precise_pause ? HWT_IOC_RECORD_GET_V2 :
+	    HWT_IOC_RECORD_GET, ctx->precise_pause ? (void *)&rg_v2 :
+	    (void *)&rg) != 0) {
 		warn("failed to read trace records");
+		ctx->capture_failed = true;
 		free(entries);
+		free(entries_v2);
 		return (-1);
 	}
 
@@ -540,11 +553,16 @@ hwt_ctx_poll_records(struct hwt_ctx *ctx,
 	 * only the fields relevant to each record_type.
 	 */
 	for (i = 0; i < nentries; i++) {
-		struct hwt_record_user_entry *e = &entries[i];
+		struct hwt_record_user_entry *e = ctx->precise_pause ?
+		    &entries_v2[i].record : &entries[i];
 		struct bsdtrace_record *r = &records[i];
 
 		memset(r, 0, sizeof(*r));
 		r->type = e->record_type;
+		if (ctx->precise_pause) {
+			r->pause_token = entries_v2[i].pause_token;
+			r->pause_thread_id = entries_v2[i].pause_thread_id;
+		}
 
 		switch (e->record_type) {
 		case HWT_RECORD_MMAP:
@@ -576,6 +594,7 @@ hwt_ctx_poll_records(struct hwt_ctx *ctx,
 	}
 
 	free(entries);
+	free(entries_v2);
 	*nout = nentries;
 	return (0);
 }
@@ -611,6 +630,7 @@ hwt_ctx_wakeup(struct hwt_ctx *ctx)
 	}
 	return (error);
 }
+
 
 /* ------------------------------------------------------------------ */
 /* Buffer mmap                                                         */
@@ -685,19 +705,14 @@ hwt_ctx_snapshot_buffer(struct hwt_ctx *ctx, const char *path,
 {
 	const uint8_t *buf;
 	size_t total;
-	ssize_t nw;
-	size_t off;
-	int fd;
 
 	if (last_page < 0) {
 		warnx("no BUFFER records seen — nothing to snapshot");
 		return (0);
 	}
-
 	buf = hwt_ctx_map_buffer(ctx);
 	if (buf == NULL)
 		return (-1);
-
 	total = (size_t)last_page * PAGE_SIZE + last_offset;
 	if (total > ctx->bufsize)
 		total = ctx->bufsize;
@@ -705,26 +720,7 @@ hwt_ctx_snapshot_buffer(struct hwt_ctx *ctx, const char *path,
 		warnx("PT buffer is empty (0 bytes)");
 		return (0);
 	}
-
-	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd < 0) {
-		warn("open %s", path);
-		return (-1);
-	}
-
-	off = 0;
-	while (off < total) {
-		nw = write(fd, buf + off, total - off);
-		if (nw < 0) {
-			warn("write %s", path);
-			close(fd);
-			return (-1);
-		}
-		off += nw;
-	}
-
-	close(fd);
-	return ((ssize_t)total);
+	return (hwt_write_pt_file(path, buf, total));
 }
 
 /* ------------------------------------------------------------------ */
@@ -734,8 +730,7 @@ hwt_ctx_snapshot_buffer(struct hwt_ctx *ctx, const char *path,
 /*
  * Open an additional thread's device node and set PT config.
  * Called when a THREAD_CREATE record arrives and all_threads mode
- * is active.  Returns 0 on success, -1 on failure (the thread may
- * have already exited — that's normal, warn and continue).
+ * is active.  A missing device means its trace cannot be saved.
  */
 int
 hwt_ctx_open_thread(struct hwt_ctx *ctx, int thread_id, bool pause_on_mmap)
@@ -743,23 +738,24 @@ hwt_ctx_open_thread(struct hwt_ctx *ctx, int thread_id, bool pause_on_mmap)
 	char devpath[64];
 	int fd, i;
 
-	if (ctx->nthreads >= MAX_THREADS) {
-		warnx("too many threads (%d max), ignoring thread %d",
-		    MAX_THREADS, thread_id);
-		return (-1);
-	}
-
-	/* Skip if this thread_id is already open. */
+	/* Skip if this thread_id is already open, even at the limit. */
 	for (i = 0; i < ctx->nthreads; i++) {
 		if (ctx->threads[i].thread_id == thread_id)
 			return (0);
+	}
+	if (ctx->nthreads >= MAX_THREADS) {
+		warnx("too many thread buffers (%d max), cannot save thread %d",
+		    MAX_THREADS, thread_id);
+		ctx->capture_failed = true;
+		return (-1);
 	}
 
 	snprintf(devpath, sizeof(devpath), "/dev/hwt_%d_%d",
 	    ctx->ident, thread_id);
 	fd = open(devpath, O_RDWR);
 	if (fd < 0) {
-		warn("open %s (thread may have already exited)", devpath);
+		warn("cannot open trace buffer %s", devpath);
+		ctx->capture_failed = true;
 		return (-1);
 	}
 
@@ -777,6 +773,25 @@ hwt_ctx_open_thread(struct hwt_ctx *ctx, int thread_id, bool pause_on_mmap)
 	 */
 	fprintf(stderr, "opened thread %d device %s\n", thread_id, devpath);
 	return (0);
+}
+
+/* Check explicit thread IDs after the final record drains. */
+void
+hwt_ctx_validate_threads(struct hwt_ctx *ctx)
+{
+	int i, j;
+	bool found;
+
+	for (i = 0; i < ctx->nrequested; i++) {
+		found = ctx->requested_tids[i] == ctx->tid;
+		for (j = 0; !found && j < ctx->nthreads; j++)
+			found = ctx->threads[j].thread_id == ctx->requested_tids[i];
+		if (!found) {
+			warnx("requested thread %d was not captured",
+			    ctx->requested_tids[i]);
+			ctx->capture_failed = true;
+		}
+	}
 }
 
 /* ------------------------------------------------------------------ */

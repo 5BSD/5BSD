@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 14, 2026
+.Dd December 23, 2026
 .Dt DQ 4
 .Os
 .Sh NAME
@@ -357,8 +357,22 @@ the reply token (0 for a record that takes no reply),
 the queue's sequence number,
 .Va de_caller
 the requesting process (pid, parent, thread, credential, jail and
-.Xr mac_capability 4
-nonce;
+image id,
+.Va dc_imageid ,
+see
+.Xr audit_token 3 ;
+its jail id,
+.Va dc_jid ,
+is the id as
+.Xr ps 1
+shows it in the jail the queue's owner is in when the record is posted
+(for an attached or followed process's exec decision, when its record is
+built: see
+.Sx Exec decisions of attached processes ) ,
+which follows the owner's
+.Xr jail_attach 2
+after the open: the caller's jail's own id when that is the owner's jail
+or one beneath it, 0 for any other jail;
 .Dv DQ_CALLER_F_KERNEL
 with pid 0 when a kernel process such as an aio daemon posted it);
 .Dv DQ_CALLER_F_ATTACHED
@@ -2082,6 +2096,16 @@ is a gauge: the waited posts that wait now for an in-flight quota
 .Va kern.dq.max_inflight_per_requester
 .Pc ,
 not yet posted.
+.Va ds2_holder_scans
+counts the tests for
+.Er EDEADLK
+.Pq the caller holds the queue
+of calls on this queue's objects that scanned the caller's descriptor
+table.
+Only a table that has held a
+.Nm
+queue is scanned: the controller's own, and one shared with it.
+The calls of every other program leave the counter as it is.
 The struct ends in
 .Dv DQ_STATS2_RESERVED
 reserved words that read 0.
@@ -2250,6 +2274,10 @@ flag, and
 The bytes are shared with the waiter rather than copied (a reference to
 the event or to the reply buffer), so a data observer costs no copy under
 the queue lock.
+A record's header is the one the queue's reader gets, so its
+.Va dc_jid
+is named for the queue owner's jail, whatever jail the observer's holder
+is in.
 The descriptor answers
 .Xr read 2
 with the queue's batching rules,
@@ -2279,6 +2307,15 @@ it is installed
 both locked, and cannot be sent.
 Copies are best effort: one that cannot be allocated or that would exceed
 the depth is a counted drop with a sequence gap.
+A record that a
+.Xr read 2
+could not copy out stays first in the observer, and
+.Xr poll 2
+and
+.Xr kqueue 2
+waiters are told of it again.
+The records that arrive during that read are kept too, so the observer may
+then hold one more than the depth.
 Once the queue is gone the observer drains what it holds and reads end of
 file.
 .Pp
@@ -3364,6 +3401,22 @@ fail with
 .Er EPERM ,
 and neither the target, its children nor an image it executes acts with
 the authority again.
+One thing of the stripped authority stays in use: its library
+directories, which
+.Xr auth_libdir 2
+keeps answering for the target and its children, and across their execs of
+an image the authority pins (any image when it pins none), so that a
+capability-mode program attached at its exec still loads the libraries its
+launch named
+.Pq Xr rtld 1 .
+They are the directory descriptors alone, with the rights the issuer
+gave them, and answer only while the process has
+.Dv P2_NO_NEW_PRIVS .
+They end when the authority or its issuer is revoked, the process changes
+jail, installs or clears a grant, executes an image the authority does not
+pin, or an exec installs a new grant.
+Descriptors already returned stay open after a revoke; a revoke stops new
+answers only.
 A target with no authority, or one already invalid, is unchanged, and so
 is the caller.
 Until the target executes an image the stripped authority still decides
@@ -3587,7 +3640,18 @@ and
 the socket ignores it and
 .Dv SO_PROTOCOL
 reports 0.
-The event is posted after the MAC check, the protocol lookup, the
+.Xr jail_socket 2
+posts a
+.Dv DQ_ROP_SOCKET
+event for an attached caller after the jail descriptor, jail-entry policy,
+MAC, protocol and target-jail address-family checks.
+Its event contains domain, type and protocol, but not the target jail ID.
+The jail-entry check separately enforces the binding policy.
+.Pp
+.Xr socket 2
+and
+.Xr socketpair 2
+post their events after the MAC check, the protocol lookup, the
 capability-mode test and the jail's address-family test, which fail with
 no event, and before any descriptor is allocated: a refused socket
 leaves nothing behind.
@@ -6923,6 +6987,15 @@ or launched
 .Pq Dv PROC_DQ_FOLLOW ,
 and the queue's
 .Va ds2_queue_id .
+A service that runs code its requester names asks the same with
+.Fn service_requester_supervised
+.Pq Xr libservice 3
+before it launches.
+.Xr switchboard 8
+gives a supervised requester's private helpers an instance of their own
+per queue, attributed to the requester so that it follows the queue, and
+refuses a helper that would lose its roles or attributes by following
+.Pq Er EPERM .
 .Pp
 Under
 .Va kern.dq.follow :
@@ -7077,7 +7150,9 @@ on the guard queue, also while prepared, reports the token named by
 or
 .Dv DQ_TOKEN_DEAD ,
 and its owner's pid, jail, coalition, token id, owner token and the
-owner's identity nonce, all as minted
+owner's image id
+.Pq Va dti_owner_imageid ,
+all as minted
 .Pq Er EBADF for a descriptor that is not a token .
 A guard reads it before it trusts a token a Broker presents.
 .Ss Exec decisions
@@ -7227,6 +7302,10 @@ clock;
 .Va dxe_parent_owner_token
 is the owner token of the queue owner that forked the process, so the
 guard knows a Broker's own helpers.
+.Va dxe_responsible_pid
+is the pid of the process's responsible process
+.Pq Xr responsibility_set 2 ,
+the process's own when it is responsible for itself; it is never 0.
 The flags
 .Dv DQ_EXEC_F_TRANSITION ,
 .Dv DQ_EXEC_F_QUEUE_OWNER
@@ -7473,7 +7552,8 @@ Its global names, of the image, the named file, the working directory and
 the root, are their names under the queue owner's root: a file outside
 that root, or whose name cannot be found, has an empty name and
 .Dv DQ_EXEC_F_NAME_UNKNOWN .
-The jail's name is relative to the jail the owner is in now, which
+The jail's name is relative to the jail the owner is in when the record is
+built, which
 follows the owner's
 .Xr jail_attach 2
 after the open: the process's jail as the owner's jail sees it
@@ -7482,10 +7562,12 @@ or empty when the process is not in it or beneath it.
 .Va dxe_jid
 is the process's jail id, as
 .Xr ps 1
-shows it in the owner's jail, and 0 when the name is empty.
-The event header's
-.Va dc_jid
-is the caller's jail id as in every event.
+shows it in that jail, and 0 when the name is empty, as is the
+event header's
+.Va dc_jid ,
+which this record names against the same jail even when the owner's
+.Xr jail_attach 2
+lands between the build and the post.
 .Dv DQ_EXEC_F_UNREADABLE
 is judged against the queue's credential.
 .Pp
@@ -7920,7 +8002,7 @@ and the depth of observers.
 .It Va max_inflight_per_object
 Unanswered events per object before requesters wait for a slot (64).
 .It Va max_inflight_per_requester
-Unanswered events per requester, keyed by nonce or pid (256).
+Unanswered events per requester, keyed by image id or pid (256).
 .It Va limits_applied , limits_clipped
 Read-only: descriptors installed under an answer block, and the blocks
 that asked for more than the kernel installs
@@ -8200,12 +8282,22 @@ go:
 .Dv DQ_QF_EXECDECIDE
 between its activation reference and its queue lock),
 .Va debug.dq.owner_pwd_pause
-(a read of a queue owner's root from another thread) and
+(a read of a queue owner's root from another thread),
+.Va debug.dq.usable_pause
+(a
+.Xr read 2
+of a served file that passed its tests for
+.Er EIO
+and
+.Er EDEADLK ,
+before anything is posted, point 1) and
 .Va debug.dq.exec_hold_pause
 (an attached process's exec at its hold point, points 1 and 2, or after
 its decision's post returned and before the outcome is counted, point 3;
 an exec the guard decides, after its post ended without an answer and
-before the outcome is counted, point 4).
+before the outcome is counted, point 4;
+a supervised exec, attached or followed, after its decision's record was
+built and before it is posted, point 5).
 The gauge
 .Va debug.dq.owner_pwd_refs
 reads the references
@@ -8297,6 +8389,22 @@ stale, left the identity index until its next identity)
 .Fa "int errno"
 (the set-id clearing SETATTR after a write was refused or expired, see
 .Sx Attributes )
+.It dq:::room-sleep-start , dq:::room-sleep-done
+.Fa "struct dq_queue *" ,
+.Fa "struct dq_event_k *" ,
+.Fa "int reason"
+(start and return of each admission sleep: reason 0 is queue depth,
+1 object quota, 2 requester quota).
+The done probe has a fourth argument,
+.Fa "int error" ,
+the raw sleep result, including
+.Er EWOULDBLOCK
+at a deadline; it precedes the conversion to the post's result.
+A deadline already expired before a sleep produces no pair.
+The same event may sleep several times; pair probes by thread and event
+and sum their durations to measure sleep time without counting work
+between retries; the interval includes reacquiring the queue mutex and
+the overhead of enabled tracing.
 .It dq:::quota-wait
 .Fa "struct dq_queue *" ,
 .Fa "struct dq_event_k *" ,

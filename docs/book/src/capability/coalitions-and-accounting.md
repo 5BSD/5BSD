@@ -174,6 +174,32 @@ kernel keeps it per process (`responsibility_set(2)`), `ps -o rpid` and
 EndpointSecurity's responsible audit token. rc-adopted and oneshot units have no coalition
 today, so they show no identity.
 
+switchboard sets the responsible process of every unit it starts, after
+`pdfork(2)` and before the child executes, from the same decision as the
+coalition edge (kernel identity slice R2):
+
+| Launched how | Responsible process |
+|---|---|
+| a private helper opened by a unit | the process that sent the request (its audit token from the channel stamp) |
+| a per-user unit requested by a unit with the same owner | itself |
+| a shared `system`/`core` provider, or any unit started from a login session | itself |
+| boot, an operator `start`, an rc or oneshot unit | switchboard |
+
+A requester that is gone when its helper starts cannot be verified, so the
+kernel refuses it (`ESRCH`); on the first launch for that request
+switchboard then attributes the helper to itself and names the requester in
+its launch audit record, unless the requester was last seen supervised by a
+dq(4) queue (or never seen): that launch fails, as does a restart of the
+helper. Capsule makes each getty responsible for itself before it executes,
+so a login and everything it starts answer to that login. Capsule puts
+`CAP_AUTH_ROLE_RESPONSIBILITY` into switchboard's launch grant; the right it
+gives the image at exec, which attributing to a third process needs, stays
+after switchboard drops the grant at start-up. A unit gets the role only when its
+manifest asks for it (`roles = ["responsibility"]`) and it
+belongs to a root-owned System bundle, as BSDConfine does for its
+sessions. The `cap_process(2)` origin calls that once carried a separate
+attribution are gone.
+
 The kernel watchdog is not what the manifest `watchdog { interval }` key
 uses. That feature is implemented by switchboard over the unit's service
 channel with `service_heartbeat(3)`; no shipped component calls
@@ -192,11 +218,19 @@ is attached.
 
 | Operation | Kernel primitive | Notes |
 |---|---|---|
-| `ACCT_OP_CHARGE` | `racct_add()` | any `RACCT_*` resource up to `RACCT_MAX`; `ACCT_STATUS_DENIED` when a limit would be exceeded |
-| `ACCT_OP_RELEASE` | `racct_sub()` | refused for resources that are not droppable (`RACCT_CAN_DROP`); the amount is clamped to current usage so a delegated holder cannot drive the counter negative |
-| `ACCT_OP_SET` | `racct_set()` | absolute value |
-| `ACCT_OP_ADD_RULE`, `ACCT_OP_REMOVE_RULE` | `rctl_rule_add()` / `_remove()` | actions `ACCT_RULE_DENY`, `LOG`, `THROTTLE`, `SIGNAL` (with a signal number), on a `RACCT_*` resource and a threshold |
+| `ACCT_OP_CHARGE` | `racct_add()` | any `RACCT_*` resource up to `RACCT_MAX`; `ACCT_STATUS_DENIED` when a limit would be exceeded, or when the process would hold more than about 4.6e13, the bound that keeps the sums of a user, jail and login class from overflowing; an amount above `INT64_MAX` is `EINVAL` |
+| `ACCT_OP_RELEASE` | `racct_sub()` | refused for resources that are not droppable (`RACCT_CAN_DROP`), and for `RACCT_NPROC` and `RACCT_NTHR`, which the kernel releases itself; the amount is clamped to current usage so a delegated holder cannot drive the counter negative |
+| `ACCT_OP_SET` | `racct_set()` | absolute value, with the same bound as a charge; it cannot lower `RACCT_NPROC` or `RACCT_NTHR`; a value above `INT64_MAX` is `EINVAL` |
+| `ACCT_OP_ADD_RULE`, `ACCT_OP_REMOVE_RULE` | `rctl_rule_add()` / `_remove()` | actions `ACCT_RULE_DENY`, `LOG`, `THROTTLE`, `SIGNAL` (with a signal number), on a `RACCT_*` resource and a threshold; a threshold above `INT64_MAX` answers `ACCT_STATUS_ERR` |
 | `ACCT_OP_GET_RULES` | rule walk | up to `ACCT_MAX_RULES` (16) entries |
+
+The bound covers what callers of the service charge. The kernel's own
+charges are refused only where a counter must stay exact and could not hold
+the sum. Virtual memory is not refused: it counts address space, so an
+ordinary user could otherwise fill the host's counter with guard mappings and
+make every `mmap(2)` and `fork(2)` fail. Its counters stop at `INT64_MAX`
+instead, and can undercount until the use they count has dropped to zero. For
+a container that is never empty, such as the host, that can be the next boot.
 
 The resources it charges are therefore whatever racct(4) counts: CPU
 time, RSS, swap, memory locked, file descriptors, processes, and the rest

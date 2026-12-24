@@ -77,6 +77,7 @@ void __read_mostly (*hwt_hook)(struct thread *td, int func, void *arg) = NULL;
 int __read_mostly (*hwt_intr)(struct trapframe *tf) = NULL;
 
 DPCPU_DEFINE(uint8_t, pmc_sampled);
+DPCPU_DEFINE(uint8_t, pmc_system_switch_active);
 
 /*
  * A global count of SS mode PMCs.  When non-zero, this means that

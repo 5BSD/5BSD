@@ -151,16 +151,33 @@ option_validation_head()
 }
 option_validation_body()
 {
+	long_meta=$(printf '%02048d' 0)
+	atf_check -s not-exit:0 -e match:"metadata path too long" \
+	    bsdtrace decode -m "$long_meta" missing.pt
+	atf_check -s not-exit:0 -e match:"output or derived metadata path is too long" \
+	    bsdtrace exec -b pt -o "$long_meta" -- true
+	atf_check -s not-exit:0 -e match:"output or derived metadata path is too long" \
+	    bsdtrace trace -b pt -o "$long_meta" 123
 	atf_check -s not-exit:0 -e match:"invalid -s size" \
-	    bsdtrace exec -s garbage -- true
+	    bsdtrace exec -b pt -s garbage -- true
 	atf_check -s not-exit:0 -e match:"invalid duration" \
-	    bsdtrace exec -d abc -- true
+	    bsdtrace exec -b pt -d abc -- true
 	atf_check -s not-exit:0 -e match:"invalid thread id" \
-	    bsdtrace exec -T lol -- true
+	    bsdtrace exec -b pt -T lol -- true
+	threads=0
+	i=1
+	while [ "$i" -le 64 ]; do
+		threads="$threads,$i"
+		i=$((i + 1))
+	done
+	atf_check -s not-exit:0 -e match:"-T accepts at most 64" \
+	    bsdtrace exec -b pt -T "$threads" -- true
+	atf_check -s not-exit:0 -e match:"-T accepts at most 64" \
+	    bsdtrace trace -b pt -T "$threads" 123
 	atf_check -s not-exit:0 -e match:"invalid record count" \
-	    bsdtrace trace -m -5 123
+	    bsdtrace trace -b pt -m -5 123
 	atf_check -s not-exit:0 -e match:"must be greater than" \
-	    bsdtrace exec -r 0x2000:0x1000 -- true
+	    bsdtrace exec -b pt -r 0x2000:0x1000 -- true
 }
 
 atf_test_case decode_capture_env
@@ -191,6 +208,11 @@ decode_extended_meta_head()
 }
 decode_extended_meta_body()
 {
+	if [ -x "$(atf_get_srcdir)/snapshot_range_test" ]; then
+		atf_check "$(atf_get_srcdir)/snapshot_range_test"
+	else
+		atf_check snapshot_range_test
+	fi
 	printf 'notptdata' > t.pt
 	cat > t.meta <<'EOF2'
 {"type":"mmap","path":"/nonexistent/lib.so","addr":"0x800000","base":"0x0","pgoff":"0x3000","len":"0x2000"}
@@ -202,6 +224,17 @@ EOF2
 	if [ $rc -ge 128 ]; then
 		atf_fail "decode crashed on extended meta (signal $((rc - 128)))"
 	fi
+
+	# Escaped quotes and backslashes are path bytes, not JSON delimiters.
+	cat > t.meta <<'EOF2'
+{"type":"mmap","path":"/tmp/a\"b","addr":"0x1000","base":"0x0"}
+{"type":"mmap","path":"/tmp/a\\b","addr":"0x2000","base":"0x0","pgoff":"0x10","len":"0x20"}
+{"type":"mmap","path":"/tmp/bad\u0000tail","addr":"0x3000","base":"0x0"}
+{"type":"mmap","path":"/tmp/bad\u12","addr":"0x4000","base":"0x0"}
+EOF2
+	bsdtrace decode t.pt > out.txt 2> err.txt || true
+	atf_check grep -q "2 binaries from t.meta" err.txt
+	atf_check -o inline:'2\n' grep -c "malformed escape in path" err.txt
 }
 
 
@@ -224,8 +257,53 @@ EOF2
 	atf_check grep -q "1 binaries" err.txt
 }
 
+atf_test_case snapshot_write
+snapshot_write_head()
+{
+	atf_set descr "PT snapshot writes handle partial output and errors"
+}
+snapshot_write_body()
+{
+	if [ -x "$(atf_get_srcdir)/snapshot_write_test" ]; then
+		atf_check -e ignore "$(atf_get_srcdir)/snapshot_write_test"
+	else
+		atf_check -e ignore snapshot_write_test
+	fi
+}
+
+atf_test_case meta_writer
+meta_writer_head()
+{
+	atf_set descr "Metadata writer reports failed output"
+}
+meta_writer_body()
+{
+	if [ -x "$(atf_get_srcdir)/meta_writer_test" ]; then
+		atf_check -e ignore "$(atf_get_srcdir)/meta_writer_test"
+	else
+		atf_check -e ignore meta_writer_test
+	fi
+}
+
+atf_test_case hwt_status
+hwt_status_head()
+{
+	atf_set descr "HWT status rejects old kernels and reports capture failures"
+}
+hwt_status_body()
+{
+	if [ -x "$(atf_get_srcdir)/hwt_status_test" ]; then
+		atf_check -e ignore "$(atf_get_srcdir)/hwt_status_test"
+	else
+		atf_check -e ignore hwt_status_test
+	fi
+}
+
 atf_init_test_cases()
 {
+	atf_add_test_case snapshot_write
+	atf_add_test_case meta_writer
+	atf_add_test_case hwt_status
 	atf_add_test_case usage_surface
 	atf_add_test_case list_runs
 	atf_add_test_case decode_missing_files

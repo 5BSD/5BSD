@@ -82,8 +82,8 @@ capimage_check(struct ucred *cred, struct vnode *vp, off_t size,
 	struct capimage_header header;
 	SHA256_CTX ctx, raw_ctx, policy_ctx;
 	uint8_t digest[SHA256_DIGEST_LENGTH], *buffer;
-	uint64_t offset, hashed_bytes = 0;
-	bool recognized = false;
+	uint64_t offset, hashed_bytes __sdt_used = 0;
+	bool recognized __sdt_used = false;
 	off_t pos, zero, first, last;
 	size_t take;
 	int error, close_error, probe;

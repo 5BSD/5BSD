@@ -521,62 +521,6 @@ insn_class_str(enum pt_insn_class iclass)
 	}
 }
 
-static const char *
-path_basename(const char *path)
-{
-	const char *slash;
-
-	slash = strrchr(path, '/');
-	if (slash != NULL && slash[1] != '\0')
-		return (slash + 1);
-	return (path);
-}
-
-static int
-collect_exec_binaries(const struct pt_image_info *sections, int nsections,
-    char exec_bins[][64], int maxbins)
-{
-	const char *bn;
-	int i, j, nbins;
-
-	nbins = 0;
-	for (i = 0; i < nsections && nbins < maxbins; i++) {
-		if (sections[i].type != HWT_RECORD_EXECUTABLE)
-			continue;
-		if (sections[i].path[0] == '\0')
-			continue;
-
-		bn = path_basename(sections[i].path);
-		for (j = 0; j < nbins; j++) {
-			if (strcmp(exec_bins[j], bn) == 0)
-				break;
-		}
-		if (j != nbins)
-			continue;
-
-		strlcpy(exec_bins[nbins], bn, sizeof(exec_bins[nbins]));
-		nbins++;
-	}
-
-	return (nbins);
-}
-
-static bool
-is_exec_binary(const char *binary, char exec_bins[][64], int nbins)
-{
-	int i;
-
-	if (binary == NULL || binary[0] == '\0')
-		return (false);
-
-	for (i = 0; i < nbins; i++) {
-		if (strcmp(exec_bins[i], binary) == 0)
-			return (true);
-	}
-
-	return (false);
-}
-
 /*
  * Apply the capture-machine environment (from the .meta sidecar) to
  * a libipt configuration.  Falls back to the local CPU only when no
@@ -658,11 +602,8 @@ decode_pt_probe(const void *buf, size_t len,
 	struct bin_range ranges[MAX_BIN_RANGES];
 	struct pt_insn insn;
 	struct decode_probe_result probe;
-	char exec_bins[16][64];
-	const struct sym_entry *sym;
-	const char *bn;
-	uint64_t boff, last_sync;
-	int nbins, nranges, status;
+	uint64_t last_sync;
+	int nranges, status;
 
 	if (result == NULL)
 		return (-1);
@@ -681,8 +622,6 @@ decode_pt_probe(const void *buf, size_t len,
 		return (-1);
 	}
 
-	nbins = collect_exec_binaries(sections, nsections, exec_bins,
-	    nitems(exec_bins));
 	nranges = build_bin_ranges(sections, nsections, ranges,
 	    MAX_BIN_RANGES);
 
@@ -735,15 +674,7 @@ decode_pt_probe(const void *buf, size_t len,
 		}
 
 		probe.total++;
-		sym = sym_table_lookup(&st, insn.ip);
-		bn = NULL;
-		boff = 0;
-		if (sym == NULL)
-			bn = find_binary_for_ip(ranges, nranges, insn.ip,
-			    &boff);
-
-		if ((sym != NULL && is_exec_binary(sym->binary, exec_bins, nbins)) ||
-		    (bn != NULL && is_exec_binary(bn, exec_bins, nbins)))
+		if (bin_range_is_executable(ranges, nranges, insn.ip))
 			probe.exec_hits++;
 	}
 

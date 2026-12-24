@@ -1,0 +1,13 @@
+comment = "confine(1) and BSDConfine(8) tests"
+
+desc = <<EOD
+Integration tests for confine(1) and BSDConfine(8): admission of the
+caller, the session's credential and its order, the session's devices,
+mounts and jails, stdio and the session pty, stopping a session, and the
+daemon's recovery.  They run as root in a guest with the capability plane
+on.
+EOD
+
+annotations = {
+	set = "tests"
+}

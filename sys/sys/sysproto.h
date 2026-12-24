@@ -2106,6 +2106,30 @@ struct mount_anon_args {
 	char lowerfd_l_[PADL_(int)]; int lowerfd; char lowerfd_r_[PADR_(int)];
 	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
 };
+struct ifnet_open_args {
+	char name_l_[PADL_(const char *)]; const char * name; char name_r_[PADR_(const char *)];
+	char index_l_[PADL_(u_int)]; u_int index; char index_r_[PADR_(u_int)];
+	char rights_l_[PADL_(uint64_t)]; uint64_t rights; char rights_r_[PADR_(uint64_t)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+};
+struct ifnet_create_args {
+	char cloner_l_[PADL_(const char *)]; const char * cloner; char cloner_r_[PADR_(const char *)];
+	char params_l_[PADL_(const void *)]; const void * params; char params_r_[PADR_(const void *)];
+	char len_l_[PADL_(size_t)]; size_t len; char len_r_[PADR_(size_t)];
+	char rights_l_[PADL_(uint64_t)]; uint64_t rights; char rights_r_[PADR_(uint64_t)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+};
+struct jail_socket_args {
+	char jfd_l_[PADL_(int)]; int jfd; char jfd_r_[PADR_(int)];
+	char domain_l_[PADL_(int)]; int domain; char domain_r_[PADR_(int)];
+	char type_l_[PADL_(int)]; int type; char type_r_[PADR_(int)];
+	char protocol_l_[PADL_(int)]; int protocol; char protocol_r_[PADR_(int)];
+};
+struct ifnet_derive_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+	char rights_l_[PADL_(uint64_t)]; uint64_t rights; char rights_r_[PADR_(uint64_t)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+};
 struct rdom_join_args {
 	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
 };
@@ -2558,6 +2582,10 @@ int	sys_cap_xfer_get(struct thread *, struct cap_xfer_get_args *);
 int	sys_cap_cloexec_get(struct thread *, struct cap_cloexec_get_args *);
 int	sys_cap_clofork_get(struct thread *, struct cap_clofork_get_args *);
 int	sys_mount_anon(struct thread *, struct mount_anon_args *);
+int	sys_ifnet_open(struct thread *, struct ifnet_open_args *);
+int	sys_ifnet_create(struct thread *, struct ifnet_create_args *);
+int	sys_jail_socket(struct thread *, struct jail_socket_args *);
+int	sys_ifnet_derive(struct thread *, struct ifnet_derive_args *);
 int	sys_rdom_join(struct thread *, struct rdom_join_args *);
 
 #ifdef COMPAT_43
@@ -3426,6 +3454,10 @@ int	freebsd14_setgroups(struct thread *, struct freebsd14_setgroups_args *);
 #define	SYS_AUE_cap_cloexec_get	AUE_CAP_CLOEXEC_GET
 #define	SYS_AUE_cap_clofork_get	AUE_CAP_CLOFORK_GET
 #define	SYS_AUE_mount_anon	AUE_MOUNT_ANON
+#define	SYS_AUE_ifnet_open	AUE_IFNET_OPEN
+#define	SYS_AUE_ifnet_create	AUE_IFNET_CREATE
+#define	SYS_AUE_jail_socket	AUE_JAIL_SOCKET
+#define	SYS_AUE_ifnet_derive	AUE_IFNET_DERIVE
 #define	SYS_AUE_rdom_join	AUE_RDOM_JOIN
 
 #undef PAD_

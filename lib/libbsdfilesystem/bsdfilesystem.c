@@ -327,9 +327,14 @@ bsdfilesystem_destroy(struct bsdfilesystem_client *c, const char *dataset, uint3
 	return (0);
 }
 
+/*
+ * A consumer relaunched right after its previous instance let go of the store
+ * meets the mount's last-anchor teardown: wait for it in the kernel
+ * (tzfs_mount_wait(3)) instead of failing EBUSY.
+ */
 int
 bsdfilesystem_mount_dir(int handle_fd, int rdonly)
 {
 
-	return (tzfs_mount(handle_fd, rdonly != 0));
+	return (tzfs_mount_wait(handle_fd, rdonly != 0));
 }

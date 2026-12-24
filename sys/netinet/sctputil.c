@@ -58,6 +58,9 @@
 #ifdef INET6
 #include <netinet/icmp6.h>
 #endif
+#ifdef MAC
+#include <security/mac/mac_framework.h>
+#endif
 
 #ifndef KTR_SCTP
 #define KTR_SCTP KTR_SUBSYS
@@ -6767,6 +6770,9 @@ sctp_bindx_add_address(struct socket *so, struct sctp_inpcb *inp,
     struct sockaddr *sa, uint32_t vrf_id, int *error,
     void *p)
 {
+#ifdef MAC
+	union sctp_sockstore store;
+#endif
 #if defined(INET) && defined(INET6)
 	struct sockaddr_in sin;
 #endif
@@ -6852,6 +6858,19 @@ sctp_bindx_add_address(struct socket *so, struct sctp_inpcb *inp,
 			*error = EINVAL;
 			return;
 		}
+#ifdef MAC
+		/*
+		 * sctp_ctloutput() is in the network epoch here, unlike
+		 * bind(2), so this hook must not sleep.  The same holds for the
+		 * check below.
+		 */
+		*error = mac_socket_check_bind(((struct thread *)p)->td_ucred,
+		    so, sa);
+		if (*error != 0) {
+			SCTP_LTRACE_ERR_RET(inp, NULL, NULL, SCTP_FROM_SCTPUTIL, *error);
+			return;
+		}
+#endif
 		*error = sctp_inpcb_bind(so, addr_to_use, NULL, p);
 		return;
 	}
@@ -6861,6 +6880,31 @@ sctp_bindx_add_address(struct socket *so, struct sctp_inpcb *inp,
 		*error = EINVAL;
 		return;
 	}
+#ifdef MAC
+	if (p != NULL) {
+		/*
+		 * The address is added with the endpoint's port, whatever port
+		 * the caller gave, so that is the port to check.  A bind sets
+		 * the port and clears the unbound flag under the lock, so the
+		 * port read here is the one that goes with the cleared flag.
+		 */
+		memcpy(&store, sa, sa->sa_len);
+		SCTP_INP_RLOCK(inp);
+		port = inp->sctp_lport;
+		SCTP_INP_RUNLOCK(inp);
+		if (store.sa.sa_family == AF_INET) {
+			store.sin.sin_port = port;
+		} else {
+			store.sin6.sin6_port = port;
+		}
+		*error = mac_socket_check_bind(((struct thread *)p)->td_ucred,
+		    so, &store.sa);
+		if (*error != 0) {
+			SCTP_LTRACE_ERR_RET(inp, NULL, NULL, SCTP_FROM_SCTPUTIL, *error);
+			return;
+		}
+	}
+#endif
 	lep = sctp_pcb_findep(addr_to_use, 1, 0, vrf_id);
 	if (lep == NULL) {
 		/* add the address */

@@ -83,6 +83,8 @@ const cap_rights_t cap_inotify_rm_rights =
 const cap_rights_t cap_ioctl_rights = CAP_RIGHTS_INITIALIZER(CAP_IOCTL);
 const cap_rights_t cap_jail_attach_rights =
     CAP_RIGHTS_INITIALIZER(CAP_JAIL_ATTACH);
+const cap_rights_t cap_jail_ifmove_rights =
+    CAP_RIGHTS_INITIALIZER(CAP_JAIL_IFMOVE);
 const cap_rights_t cap_jail_remove_rights =
     CAP_RIGHTS_INITIALIZER(CAP_JAIL_REMOVE);
 const cap_rights_t cap_jail_set_rights =

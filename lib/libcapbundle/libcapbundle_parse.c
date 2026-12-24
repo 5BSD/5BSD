@@ -164,6 +164,58 @@ valid_unit_name(const char *name)
  *	bundle		any unit of this unit's own bundle
  *	<id>/<unit>	one named unit
  */
+/*
+ * roles = [...]: a string or an array of unique role names (SVC_ROLE_*, in
+ * switchboard_manifest.h); *rolesp, when not NULL, gets their bits.
+ */
+static int
+unit_roles(const ucl_object_t *v, uint32_t *rolesp, char *errbuf,
+    size_t errlen)
+{
+	static const struct {
+		const char	*name;
+		uint32_t	 bit;
+	} names[] = {
+		{ "responsibility", SVC_ROLE_RESPONSIBILITY },
+	};
+	const ucl_object_t *e;
+	ucl_object_iter_t it = NULL;
+	uint32_t roles, bit;
+	unsigned i;
+
+	if (v->next != NULL || (ucl_object_type(v) != UCL_STRING &&
+	    ucl_object_type(v) != UCL_ARRAY)) {
+		snprintf(errbuf, errlen,
+		    "roles must be one string or array of strings");
+		return (-1);
+	}
+	roles = 0;
+	while ((e = ucl_iterate_object(v, &it, true)) != NULL) {
+		if (ucl_object_type(e) != UCL_STRING) {
+			snprintf(errbuf, errlen, "roles entries must be strings");
+			return (-1);
+		}
+		bit = 0;
+		for (i = 0; i < nitems(names); i++)
+			if (strcmp(ucl_object_tostring(e), names[i].name) == 0)
+				bit = names[i].bit;
+		if (bit == 0) {
+			snprintf(errbuf, errlen, "roles: unknown role '%s'",
+			    ucl_object_tostring(e));
+			return (-1);
+		}
+		if ((roles & bit) != 0) {
+			snprintf(errbuf, errlen, "roles contains duplicate '%s'",
+			    ucl_object_tostring(e));
+			return (-1);
+		}
+		roles |= bit;
+	}
+	if (rolesp != NULL)
+		*rolesp = roles;
+	return (0);
+}
+
 static bool
 valid_responsible_token(const char *s)
 {
@@ -1109,7 +1161,7 @@ validate_unit_schema(const ucl_object_t *root, char *errbuf, size_t errlen)
 	    "stop_timeout", "max_failures", "arguments", "environment",
 	    "protect", "limits", "umask", "level", "ambient", "oom_protect",
 	    "watchdog", "visible", "domain", "directories", "attributes", "holds", "launch",
-	    "throttle", "nice", "protocol" };
+	    "throttle", "nice", "protocol", "roles" };
 	static const char *const watchdogkeys[] = { "interval" };
 	static const char *const launchkeys[] = { "responsible" };
 	static const char *const activationkeys[] = { "exec", "boot", "ipc", "timer",
@@ -1147,6 +1199,27 @@ validate_unit_schema(const ucl_object_t *root, char *errbuf, size_t errlen)
 	if (v != NULL && (v->next != NULL || ucl_object_type(v) != UCL_BOOLEAN)) {
 		snprintf(errbuf, errlen, "oom_protect must be one boolean");
 		return (-1);
+	}
+	v = ucl_object_lookup(root, "roles");
+	if (v != NULL && unit_roles(v, NULL, errbuf, errlen) != 0)
+		return (-1);
+	/*
+	 * A private helper cannot carry roles: launched for a supervised
+	 * requester it would follow that requester's queue and run without
+	 * them (dq-supervision-follows-responsibility.md R-D11, L8; FSB
+	 * refuses such a launch instead).
+	 */
+	if (v != NULL) {
+		const ucl_object_t *act = ucl_object_lookup(root, "activation");
+		const ucl_object_t *h = act != NULL ?
+		    ucl_object_lookup(act, "helper") : NULL;
+
+		if (h != NULL && ucl_object_type(h) == UCL_BOOLEAN &&
+		    ucl_object_toboolean(h)) {
+			snprintf(errbuf, errlen, "roles cannot be declared by "
+			    "a private helper (activation.helper)");
+			return (-1);
+		}
 	}
 	v = ucl_object_lookup(root, "protocol");
 	if (v != NULL) {
@@ -2149,6 +2222,38 @@ parse_protect_flags(const ucl_object_t *obj, uint32_t *out,
 }
 
 /*
+ * A process with CP_SF_NOPRIVS gets no authority from its launch grant when
+ * it executes its program (mac_capability_capprotect(4)).  Refuse a unit that
+ * needs the grant here, so that it fails at install and not at launch.  A
+ * unit that is not ambient starts in capability mode, where rtld(1) reaches
+ * the shared libraries through the grant (auth_libdir(2)).
+ */
+static int
+check_protect_grant(const struct capbundle_service *svc, char *errbuf,
+    size_t errlen)
+{
+	const char *need;
+
+	if ((svc->protect_flags & CP_SF_NOPRIVS) == 0)
+		return (0);
+	if (svc->management == SVC_MGMT_CORE)
+		need = "a Core unit";
+	else if (svc->roles != 0)
+		need = "a unit with roles";
+	else if (svc->nanointments != 0)
+		need = "a unit with software attributes";
+	else if (svc->cap_system != 0)
+		need = "a unit with system capabilities";
+	else if (!svc->ambient)
+		need = "a unit that starts in capability mode";
+	else
+		return (0);
+	snprintf(errbuf, errlen, "protect flag noprivs (also in restrict and "
+	    "all) removes the launch grant, which %s needs", need);
+	return (-1);
+}
+
+/*
  * Parse the sole bundle-level manifest.  No unit metadata is accepted here,
  * and the exact inventory is retained in declaration order.
  */
@@ -2590,6 +2695,13 @@ capbundle_parse_unit_ucl(const char *path, const char *unit_path,
 		const ucl_object_t *op = ucl_object_lookup(root, "oom_protect");
 		svc->oom_protect = op != NULL && ucl_object_toboolean(op);
 	}
+	/* Launch roles; validate_unit_schema() accepted them above. */
+	{
+		const ucl_object_t *rv = ucl_object_lookup(root, "roles");
+
+		if (rv != NULL)
+			(void)unit_roles(rv, &svc->roles, NULL, 0);
+	}
 
 	{
 		const ucl_object_t *pv = ucl_object_lookup(root, "protocol");
@@ -2690,7 +2802,8 @@ capbundle_parse_unit_ucl(const char *path, const char *unit_path,
 	parse_cap_sysctl_isolate(root, svc);
 
 	/* Launcher-applied protection policy */
-	if (parse_protect_flags(root, &svc->protect_flags, errbuf, errlen) != 0) {
+	if (parse_protect_flags(root, &svc->protect_flags, errbuf, errlen) != 0 ||
+	    check_protect_grant(svc, errbuf, errlen) != 0) {
 		ucl_object_unref(root);
 		return (-1);
 	}

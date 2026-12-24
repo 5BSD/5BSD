@@ -304,7 +304,9 @@ labels such a run `stack-tier=yes`; `STACK_TIER=1` requires it, so a run that
 asks for the stack tier and misses a condition fails (`STACK_TIER_FAIL`)
 instead of counting every stack case as deferred.  It passes `stack_tier=1` to the suites so a
 missing issuer fails instead of skipping, and fails the run when stack
-suites ran and no test issuer was created.  The harness checks the kernel's
+suites (switchboard, capsule, libservice) ran and no test issuer was
+created; a stack-tier run of other suites alone (`sys/dq`) creates none
+and can still be clean (`required=no` on its `STACK_TIER:` line).  The harness checks the kernel's
 TEST MODE line for each stack it starts, prints the issuer's identity, and
 fails a case whose stack leaves a test issuer alive.
 `sys/mac_capability/authority_test_issuer_anchor_test` anchors the boot, so
@@ -407,7 +409,9 @@ another ident.  Cases that need a guest setup no tier provides yet
 (`devctl_device_test` with devd and auditd stopped,
 `bsd_build_test:generation_reconciliation`'s ACL subtest, which needs root,
 md(4) and a kernel with `options UFS_ACL`, as GENERIC has, or else the zfs
-module), and `disk_import_and_binding` run without its disk, skip with
+module), `disk_import_and_binding` run without its disk, and
+`mac_capability_isolation_test:net_sctp_*` without `sctp_load="YES"` in
+`LOADER_EXTRA`, skip with
 `DEFERRED_GUEST_SETUP` and are counted as `DEFERRED_GUEST_SETUP=N`, not as
 passes.  Destructive cases
 that need an opt-in and a guest of their own (`disposable_vm=yes`,
@@ -431,7 +435,8 @@ and skip, naming each subtest, when any subtest skipped: a bare
 `mac_capability_accounting_racct_test` needs a boot with the ignored
 `kern.racct.enable=0` tunable: run it with `RACCT_TUNABLE_ZERO=1`; elsewhere
 its cases skip with `DEFERRED_RACCT_ZERO_TIER`.  Cases that need the test
-kernel's handler park (`debug.mac_capability.test_park_*`, GENERIC-TEST)
+kernel's handler park (`debug.mac_capability.test_park_*`, GENERIC-TEST) or its
+TrustedZFS verb park (`debug.zfshandle.test_park_*`, `zfshandle_gates_test`)
 skip elsewhere with `DEFERRED_TEST_KERNEL_TIER`; run them with
 `KERNEL_TIER=test`.  Cases that check a ZFS behaviour of their working
 directory (`lib/libmapstate`'s ordered-boot ladder and its ZFS durability
@@ -769,8 +774,8 @@ differs (the Bluetooth fuzz count is the Makefile's).
 | Daemon suites (BSD*) | `usr.sbin/BSD*/tests` | provider policy, sessions, bundles | in-session unprivileged; full = VM plane-on | 15 dirs / ~600 cases |
 | Capsule + switchboard | `usr.sbin/{capsule,switchboard}/tests` | boot, lifecycle, management, rc adoption | VM plane-on (`run_capsule_switchboard_capability_tests.sh`) | 36 programs / ~370 cases |
 | mac_capability | `tests/sys/mac_capability` | kernel capability services | VM plane-on (`vm-provider.sh`) plus the enforced plane-off tier (`PLANE_OFF=1`, enforce=1); the cases load their fixtures | 10 programs / ~506 cases |
-| Anonymous mounts | `tests/sys/vfs/anon`, `tests/sys/dq/dq_resolve_test:mount_anon_attached_refused` | `mount_anon(2)` tmpfs anchors, TrustedZFS anchor pins, no stacking, events | VM plane-on with `LOADER_EXTRA` holding `dtraceall_load="YES"` and `unionfs_load="YES"` (AP-Z3 and the unionfs cases declare `require.kmods`); the dq case on the knob tier | 2 programs / ~24 cases |
-| zfshandle / tzfs | `tests/sys/{zfshandle,tzfs}` | TrustedZFS handles, config | VM plane-off / trustedzfs-qemu | 11 programs / ~66 cases |
+| Anonymous mounts | `tests/sys/vfs/anon`, `tests/sys/dq/dq_resolve_test:mount_anon_*` | `mount_anon(2)` tmpfs anchors and nullfs views (derived-descriptor rule, forced read-only), TrustedZFS anchors on the anchor record (no unmount waits for an anchor), no stacking, events; the last anchor's release beside a competing unmount and orphans (`anon_release_test`, on the unmount hold of `options VFS_TEST_HOOKS`); the shutdown case holds anchors across a `reboot(2)` without the world stop; `tests/sys/audit/mount_anon` the AUE_MOUNT_ANON records | VM plane-on with `LOADER_EXTRA` holding `dtraceall_load="YES"` and `unionfs_load="YES"` (AP-Z3, the release races and the unionfs cases declare `require.kmods`) and `SHUTDOWN_SCRIPT=tests/sys/vfs/anon/anon_shutdown.sh`, on UFS and ZFS roots; `anon_release_test` and the dq case on the knob tier (GENERIC-TEST; elsewhere `DEFERRED_TEST_KERNEL_TIER`) | 4 programs / 48 cases, and 2 audit cases |
+| zfshandle / tzfs | `tests/sys/{zfshandle,tzfs}` | TrustedZFS handles, config | VM plane-off / trustedzfs-qemu | 12 programs / ~69 cases |
 | Capsicum/descriptor rights | `tests/sys/kern`, `tests/sys/capsicum` | new rights + envfd + capmode exec | in-session (root); envfd exclusive | ~10 programs / ~340 cases |
 | Linuxulator | `tests/sys/kern/linux_*` + `tools/test/linuxulator` | Linux ABI, ptrace, rseq | QEMU gate (ZFS-root guest) | 58 sh programs; 1,146 option runs |
 | OES / mac_abac | `tests/sys/security` | endpoint security, ABAC | QEMU gate (`tools/test/*-qemu`) or VM root | 48 + 3 programs |

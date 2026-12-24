@@ -66,6 +66,8 @@ file has a one-line edit with a marker comment:
 | `5BSD: ether` | layer-2 `ether` rules (FreeBSD pf feature) |
 | `5BSD: rename` | FreeBSD interfaces can be renamed; `pfi_rename_ifnet()` moves the interface to the kif of its new name (glue listens to `ifnet_rename_event`), holding the old kif until then so that arriving packets always find one |
 | `5BSD: names` | FreeBSD can give two interfaces one name (a VNET jail's interface returning next to a renamed one); they share the kif of the name, as in FreeBSD pf, counted in `pfik_nifp`; groups, flags and `urpf-failed` are judged on the packet's own interface (`pf_pdesc.ifp`) |
+| `5BSD: kif epoch` | the packet path takes no OpenBSD `NET_LOCK` and reads its interface's kif without `PF_LOCK`, inside the net epoch: a kif taken off pf's table is freed after the net epoch (`NET_EPOCH_CALL`), no state may refer to it, and a stale kif's `pfik_ifp` may be NULL |
+| `5BSD: rule epoch` | `pf_test()` keeps using the rule, anchor rule and ruleset it matched after `PF_UNLOCK()` (OpenBSD relies on `NET_LOCK`): removed rules and anchors are freed after the net epoch (`pool_put_epoch()`, pools initialised with `PR_EPOCH`), while what a removed rule held is released at once, so a stale rule's table pointer may be NULL |
 | `5BSD` | other small adaptations, listed in `README.5BSD` |
 
 `grep -rn '5BSD' contrib/openbsd-pf/sys contrib/openbsd-pf/sbin` lists every
@@ -112,6 +114,15 @@ goes in its own file in `sys/netpfil/openbsd-pf` (`pf_dummynet.c`,
 | A new interface group starts zeroed: pf reads its `ifg_pf_kif` before `group_attach_event` sets it (OpenBSD attaches the group's kif before the group is visible) | `sys/net/if.c` (`if_addgroup_internal()`) |
 | A packet reused as a reply drops pf's state key, as OpenBSD's `m_resethdr()` does: ICMP reflection and TCP resets (`tcp_respond()`) | `sys/netinet/ip_icmp.c`, `sys/netinet6/icmp6.c`, `sys/netinet/tcp_subr.c` (`M_PF_UNLINK`) |
 | tcpdump is OpenBSD's (OpenBSD pflog output) | `contrib/openbsd-pf/usr.sbin/tcpdump` |
+
+## 5BSD extensions to the FreeBSD stack
+
+| Feature | Where | Notes |
+|---|---|---|
+| Network interface descriptors, `ifnet_open(2)`, `ifnet_create(2)`, `ifnet_derive(2)` (`ifnet.2`) | `sys/net/if_desc.c`, `sys/net/if_desc.h`; `if_descs` in `struct ifnet`; `IFC_F_RETREF`, `ifc_set_peer()`, `if_clone_destroy_ifp()` and `if_clone_peer_ifp()` in `sys/net/if_clone.c`; `if_vmove_ifp()` in `sys/net/if.c`; the epair peer method | slice ID1 of the interface-descriptor design: an interface named by reference, `IFNR_*` rights checked against the minter's privilege at mint, the existing `SIOC*` requests with an empty name routed by a literal table into `ifhwioctl`, `in_control_ioctl` and `in6_control_ioctl` (stack-wide requests, `SIOCSIFFIB` and `SIOCSIFRDOMAIN` are never served; driver-private requests only with the opt-in `IFNR_DRIVER`); a descriptor works only while its interface is in its minter's VNET; derived descriptors follow the derived-descriptor rule (`fdprop_reopen_snapshot()`); hang-up on destroy from the `ifnet_departure_event` handler. Slice ID2: `ifnet_create(2)` clones by cloner name and holds the new interface by reference from before the cloner links it (`IFC_F_RETREF`); an owning descriptor's last close destroys the interface wherever it is; `IFNIOC_DESTROY`, and `IFNIOC_VMOVE`/`IFNIOC_VRECLAIM` into and out of a descendant vnet jail named by a jail descriptor with `CAP_JAIL_IFMOVE` whose minter holds `PRIV_NET_SETIFVNET`; `IFNET_DERIVE_PEER` through the cloner's peer method (epair). Slice ID3: the capability-mode refusal of name requests, next row |
+| Capability mode limits interface requests by name to reads: `ifioctl` answers `ECAPMODE`, before the stack, lookup and privilege checks, for every request not on its read allowlist (creates, destroys, moves, every change, driver-private requests including reads such as `SIOCG80211`, unknown requests); the allowlist is in capsicum(4). A deliberate difference from FreeBSD, where a capability-mode root can change any interface of its stack by name | `sys/net/if.c` (`ifioctl_capmode_allowed()`, top of `ifioctl()`) | slice ID3 (owner Q4, Q6). FreeBSD added an unconditional refusal in 274579831b6 and reverted it in 8e8f1cc9bb9 because rtsold and dhcpcd configure interfaces in capability mode; the allowlist keeps their reads, and dhclient's (pinned); rtsold's capability-mode changes (`SIOCSIFFLAGS` to bring a down interface up, `SIOCSIFINFO_IN6` with `-F`) are refused. A netlink route socket passed into capability mode keeps its creator's privilege (owner Q8; capsicum(4), ifnet(2)). Requests outside the `'i'` group (`SIOCAADDRCTL_POLICY` is `'u'`) are not covered |
+| epair(4) refuses (`EBUSY`) to destroy a b half whose pair is still being created: the b half is on the cloner's list, the a half not yet. FreeBSD tears the pair down and then panics when the a half cannot be unlinked (`if_clone_destroyif() for our 2nd iface failed`) | `sys/net/if_epair.c` (`epair_clone_destroy()` unlinks the peer first, as the cloner did the half being destroyed) | found for slice ID2, which creates pairs by descriptor |
+| netlink(4) and capprotect `CP_SF_NOPRIVS` (`CRED_FLAG_NOPRIVS`): `nl_sosend()` captures a sender without privilege and its requests run under a flagged copy of the socket credential (`NLBF_NOPRIVS`, `nl_cred_noprivs`), carried per message in `struct nl_pstate` (`npt_get_cred()`, `npt_has_priv()`); a privileged group broadcast is judged on the listener's credential only (`TDP2_FOREIGNCHK`); netlink declines aio(4) (`EOPNOTSUPP`). A deliberate difference from FreeBSD, whose netlink decides every request on the socket creator's credential | `sys/netlink/netlink_domain.c`, `netlink_io.c`, `netlink_message_parser.h`, `netlink_var.h`; privilege call sites in `netlink_generic.c`, `netlink_route.c`, `netlink_sock_diag.c`, `route/iface.c`, `route/iface_drivers.c`, `sys/netinet/ip_carp.c`; test knobs `netlink_test_hooks.c` (`NETLINK_TEST_HOOKS`, GENERIC-TEST) | global-privileges slice GP2 (owner Q-A, Q-B). `nlp_get_cred()`/`nlp_has_priv()` keep the socket credential (dumps, notification filtering); a FreeBSD sync that adds a privilege decision under `sys/netlink` must use the pstate forms. Q8 delegation is unchanged: a sender without the flag keeps the creator's authority |
 
 ## Deliberate differences from OpenBSD
 
@@ -160,6 +171,16 @@ cannot collide:
 - pf ioctls: `DIOCADDETHRULE` through `DIOCGETETHRULESET` are `'D'` 230–234;
   `DIOCBINDJAIL` is `'D'` 235.
 - pfsync: `SIOCSETPFSYNC6`/`SIOCGETPFSYNC6` are `'i'` 242/243.
+- Interface descriptors: system calls `ifnet_open` 1036, `ifnet_create`
+  1037 and `ifnet_derive` 1039, audit events `AUE_IFNET_OPEN` 43988,
+  `AUE_IFNET_CREATE` 43989 and `AUE_IFNET_DERIVE` 43991, `DTYPE_IFNET` 139,
+  `KF_TYPE_IFNET` 135 (the design's 134 went to `KF_TYPE_RDOM`), procstat
+  type `I`, descriptor requests in the `'O'` ioctl group (`IFNIOC_INFO` 1,
+  `IFNIOC_LIMIT` 2, `IFNIOC_VMOVE` 3, `IFNIOC_VRECLAIM` 4, `IFNIOC_DESTROY`
+  5; any other `'O'` request on a descriptor is `ENOTTY`), the Capsicum
+  right `CAP_JAIL_IFMOVE` (`CAPRIGHT(1, 0x0000100000000000)`, the former
+  `CAP_UNUSED1_45`) and the kernel-only `ifc_data` creation flag
+  `IFC_F_RETREF` 0x40000000.
 - Address family 44 (formerly AF_DIVERT, now removed) is reserved and not reused.
 - Address families from 64, `NET_RT_TABLE` 1024, and the other ranges
   recorded in the FreeBSD sync notes.

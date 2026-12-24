@@ -56,6 +56,8 @@ struct hwt_backend {
 	struct hwt_backend_ops		*ops;
 	/* buffers require kernel virtual addresses */
 	bool				kva_req;
+	/* stop drains already-admitted scheduler hooks on all CPUs */
+	bool				stop_quiesces_switches;
 };
 
 int hwt_backend_init(struct hwt_context *ctx);
@@ -63,7 +65,7 @@ void hwt_backend_deinit(struct hwt_context *ctx);
 int hwt_backend_configure(struct hwt_context *ctx, int cpu_id, int thread_id);
 void hwt_backend_enable(struct hwt_context *ctx, int cpu_id);
 void hwt_backend_disable(struct hwt_context *ctx, int cpu_id);
-void hwt_backend_enable_smp(struct hwt_context *ctx);
+int hwt_backend_enable_smp(struct hwt_context *ctx);
 void hwt_backend_disable_smp(struct hwt_context *ctx);
 void hwt_backend_dump(struct hwt_context *ctx, int cpu_id);
 int hwt_backend_read(struct hwt_context *ctx, struct hwt_vm *vm, int *ident,
@@ -74,6 +76,8 @@ void hwt_backend_stop(struct hwt_context *);
 int hwt_backend_svc_buf(struct hwt_context *ctx, void *data, size_t data_size,
     int data_version);
 struct hwt_backend * hwt_backend_lookup(const char *name);
+void hwt_backend_hold(struct hwt_backend *backend);
+void hwt_backend_put(struct hwt_backend *backend);
 int hwt_backend_thread_alloc(struct hwt_context *ctx, struct hwt_thread *);
 void hwt_backend_thread_free(struct hwt_thread *);
 

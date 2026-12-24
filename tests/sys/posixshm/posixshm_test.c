@@ -2277,8 +2277,103 @@ ATF_TC_BODY(largepage_truncate, tc)
 	    "close failed; errno=%d", errno);
 }
 
+/*
+ * An O_CLOFORK request must be installed before another thread can fork.
+ * An independently opened descriptor without it is the inheritance control.
+ */
+ATF_TC_WITHOUT_HEAD(anon_clofork);
+ATF_TC_BODY(anon_clofork, tc)
+{
+	pid_t child;
+	int dropfd, fdflags, keepfd, status;
+
+	(void)tc;
+	dropfd = shm_open(SHM_ANON, O_RDWR | O_CLOFORK, 0600);
+	ATF_REQUIRE_MSG(dropfd >= 0, "shm_open dropfd: %s", strerror(errno));
+	keepfd = shm_open(SHM_ANON, O_RDWR, 0600);
+	ATF_REQUIRE_MSG(keepfd >= 0, "shm_open keepfd: %s", strerror(errno));
+	fdflags = fcntl(dropfd, F_GETFD);
+	ATF_REQUIRE(fdflags != -1);
+	ATF_REQUIRE((fdflags & (FD_CLOEXEC | FD_CLOFORK)) ==
+	    (FD_CLOEXEC | FD_CLOFORK));
+	fdflags = fcntl(keepfd, F_GETFD);
+	ATF_REQUIRE(fdflags != -1);
+	ATF_REQUIRE((fdflags & (FD_CLOEXEC | FD_CLOFORK)) == FD_CLOEXEC);
+
+	child = fork();
+	ATF_REQUIRE_MSG(child >= 0, "fork: %s", strerror(errno));
+	if (child == 0) {
+		if (fcntl(dropfd, F_GETFD) != -1 || errno != EBADF)
+			_exit(1);
+		if (fcntl(keepfd, F_GETFD) == -1)
+			_exit(2);
+		_exit(0);
+	}
+	ATF_REQUIRE_MSG(waitpid(child, &status, 0) == child, "waitpid: %s",
+	    strerror(errno));
+	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+	ATF_REQUIRE(fcntl(dropfd, F_GETFD) != -1);
+	ATF_REQUIRE(close(keepfd) == 0);
+	ATF_REQUIRE(close(dropfd) == 0);
+}
+
+/*
+ * The raw interface does not force CLOEXEC: test both creation bits
+ * independently and together.
+ */
+ATF_TC_WITHOUT_HEAD(anon_shm_open2_flags);
+ATF_TC_BODY(anon_shm_open2_flags, tc)
+{
+	static const int flags[] = {
+		0, O_CLOEXEC, O_CLOFORK, O_CLOEXEC | O_CLOFORK
+	};
+	static const int want[] = {
+		0, FD_CLOEXEC, FD_CLOFORK, FD_CLOEXEC | FD_CLOFORK
+	};
+	pid_t child;
+	int fd[nitems(flags)], fdflags, status;
+	size_t i;
+
+	(void)tc;
+	for (i = 0; i < nitems(flags); i++) {
+		fd[i] = __sys_shm_open2(SHM_ANON, O_RDWR | flags[i],
+		    0600, 0, NULL);
+		ATF_REQUIRE_MSG(fd[i] >= 0, "shm_open2 case %zu: %s", i,
+		    strerror(errno));
+		fdflags = fcntl(fd[i], F_GETFD);
+		ATF_REQUIRE(fdflags != -1);
+		ATF_REQUIRE_EQ(want[i],
+		    fdflags & (FD_CLOEXEC | FD_CLOFORK));
+	}
+	child = fork();
+	ATF_REQUIRE_MSG(child >= 0, "fork: %s", strerror(errno));
+	if (child == 0) {
+		for (i = 0; i < nitems(flags); i++) {
+			fdflags = fcntl(fd[i], F_GETFD);
+			if ((want[i] & FD_CLOFORK) != 0) {
+				if (fdflags != -1 || errno != EBADF)
+					_exit(10 + (int)i);
+			} else if (fdflags == -1) {
+				_exit(20 + (int)i);
+			}
+		}
+		_exit(0);
+	}
+	ATF_REQUIRE_MSG(waitpid(child, &status, 0) == child, "waitpid: %s",
+	    strerror(errno));
+	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+	for (i = 0; i < nitems(flags); i++) {
+		ATF_REQUIRE(fcntl(fd[i], F_GETFD) != -1);
+		ATF_REQUIRE(close(fd[i]) == 0);
+	}
+}
+
 ATF_TP_ADD_TCS(tp)
 {
+	ATF_TP_ADD_TC(tp, anon_shm_open2_flags);
+	ATF_TP_ADD_TC(tp, anon_clofork);
 	ATF_TP_ADD_TC(tp, remap_object);
 	ATF_TP_ADD_TC(tp, rename_from_anon);
 	ATF_TP_ADD_TC(tp, rename_bad_path_pointer);

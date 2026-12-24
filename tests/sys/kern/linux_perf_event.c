@@ -563,6 +563,173 @@ fork_inheritance(void)
 	return (0);
 }
 
+/* The decimal digits of a descriptor, in buf (at least 24 bytes). */
+static char *
+fd_string(char *buf, unsigned long size, long fd)
+{
+	unsigned long i = size - 1;
+
+	buf[i] = '\0';
+	do {
+		buf[--i] = '0' + fd % 10;
+		fd /= 10;
+	} while (fd != 0);
+	return (&buf[i]);
+}
+
+static long
+string_fd(const char *s)
+{
+	long fd = 0;
+
+	while (*s >= '0' && *s <= '9')
+		fd = fd * 10 + (*s++ - '0');
+	return (fd);
+}
+
+static int
+expect_ioctl(const char *what, long fd, unsigned long cmd, void *arg,
+    long expected)
+{
+	long rc;
+
+	rc = sys3(SYS_ioctl, fd, cmd, arg);
+	if (rc == expected)
+		return (0);
+	msg(what);
+	msgnum(": expected ", expected);
+	msgnum("  returned ", rc);
+	return (1);
+}
+
+/*
+ * "ioctl_limit_probe fd": the descriptor is limited to RESET and ID, by
+ * the numbers this program passes.  Every other command is refused with
+ * ENOTCAPABLE, which Linux programs see as EPERM, before the command and
+ * its argument are looked at.
+ */
+static int
+ioctl_limit_probe(long fd)
+{
+	u64 id = 0, period = 1;
+
+	if (expect_ioctl("ENABLE outside the allowlist", fd,
+	    PERF_EVENT_IOC_ENABLE, 0, -EPERM) != 0)
+		return (1);
+	if (expect_ioctl("DISABLE outside the allowlist", fd,
+	    PERF_EVENT_IOC_DISABLE, 0, -EPERM) != 0)
+		return (2);
+	if (expect_ioctl("unsupported PERIOD outside the allowlist", fd,
+	    PERF_EVENT_IOC_PERIOD, &period, -EPERM) != 0)
+		return (3);
+	if (expect_ioctl("ENABLE with a bad flag outside the allowlist", fd,
+	    PERF_EVENT_IOC_ENABLE, (void *)2, -EPERM) != 0)
+		return (4);
+	if (expect_ioctl("allowed RESET", fd, PERF_EVENT_IOC_RESET, 0,
+	    0) != 0)
+		return (5);
+	if (expect_ioctl("allowed RESET with a bad flag", fd,
+	    PERF_EVENT_IOC_RESET, (void *)2, -EINVAL) != 0)
+		return (6);
+	if (expect_ioctl("allowed ID", fd, PERF_EVENT_IOC_ID, &id, 0) != 0)
+		return (7);
+	if (id == 0) {
+		msg("allowed ID: returned no id\n");
+		return (8);
+	}
+	return (0);
+}
+
+/*
+ * "ioctl_limit limiter self": a child limits its own copy of the
+ * descriptor of this thread's disabled event and probes it.  The event
+ * must stay disabled, and this process's own descriptor, which nobody
+ * limited, must still enable it.
+ */
+static int
+ioctl_limit(char *limiter, char *self, char **envp)
+{
+	struct perf_attr a;
+	char buf[24], *argv[5];
+	u64 v;
+	long fd, pid;
+	int status = 0;
+
+	attr_init(&a, PERF_COUNT_SW_TASK_CLOCK);
+	a.bits = PERF_ATTR_DISABLED;
+	fd = perf_open(&a, 0, -1, -1, 0);
+	if (fd < 0) {
+		msgnum("perf_event_open: ", fd);
+		return (1);
+	}
+	pid = fork_process();
+	if (pid < 0) {
+		msgnum("fork: ", pid);
+		return (2);
+	}
+	if (pid == 0) {
+		argv[0] = limiter;
+		argv[1] = fd_string(buf, sizeof(buf), fd);
+		argv[2] = self;
+		argv[3] = (char *)"ioctl_limit_probe";
+		argv[4] = 0;
+		msgnum("exec of the limiter: ",
+		    sys3(SYS_execve, limiter, argv, envp));
+		sys1(SYS_exit_group, 100);
+	}
+	if (sys4(SYS_wait4, pid, &status, 0, 0) != pid || status != 0) {
+		msgnum("limited child: wait status ", status);
+		return (3);
+	}
+	burn(1000000);
+	if (sys3(SYS_read, fd, &v, 8) != 8 || v != 0) {
+		msg("the limited child enabled the event\n");
+		return (4);
+	}
+	if (expect_ioctl("ENABLE by the unlimited descriptor", fd,
+	    PERF_EVENT_IOC_ENABLE, 0, 0) != 0)
+		return (5);
+	burn(3000000);
+	if (sys3(SYS_read, fd, &v, 8) != 8 || v == 0) {
+		msg("the unlimited descriptor did not enable the event\n");
+		return (6);
+	}
+	sys1(SYS_close, fd);
+	return (0);
+}
+
+/*
+ * "ioctl_policy_denied" and "ioctl_policy_allowed": ENABLE while a MAC
+ * policy refuses ioctl(2) with EACCES, and the control.
+ */
+static int
+ioctl_policy(int denied)
+{
+	struct perf_attr a;
+	u64 v;
+	long fd;
+
+	attr_init(&a, PERF_COUNT_SW_TASK_CLOCK);
+	a.bits = PERF_ATTR_DISABLED;
+	fd = perf_open(&a, 0, -1, -1, 0);
+	if (fd < 0) {
+		msgnum("perf_event_open: ", fd);
+		return (1);
+	}
+	if (expect_ioctl(denied ? "ENABLE refused by the policy" :
+	    "ENABLE allowed by the policy", fd, PERF_EVENT_IOC_ENABLE, 0,
+	    denied ? -EACCES : 0) != 0)
+		return (2);
+	burn(3000000);
+	if (sys3(SYS_read, fd, &v, 8) != 8 || (v == 0) != (denied != 0)) {
+		msg(denied ? "the refused ENABLE enabled the event\n" :
+		    "the allowed ENABLE did not enable the event\n");
+		return (3);
+	}
+	sys1(SYS_close, fd);
+	return (0);
+}
+
 static const struct subtest tests[] = {
 	{"basic_task_clock", basic_task_clock},
 	{"disabled_transitions", disabled_transitions},
@@ -608,5 +775,13 @@ test(int argc, char **argv, char **envp)
 		(void)sys3(SYS_execve, argv[2], native_argv, envp);
 		return (121);
 	}
+	if (argc == 4 && xstreq(argv[1], "ioctl_limit"))
+		return (ioctl_limit(argv[2], argv[3], envp));
+	if (argc == 3 && xstreq(argv[1], "ioctl_limit_probe"))
+		return (ioctl_limit_probe(string_fd(argv[2])));
+	if (argc == 2 && xstreq(argv[1], "ioctl_policy_denied"))
+		return (ioctl_policy(1));
+	if (argc == 2 && xstreq(argv[1], "ioctl_policy_allowed"))
+		return (ioctl_policy(0));
 	return (run_subtests(argc, argv, tests, sizeof(tests) / sizeof(tests[0])));
 }

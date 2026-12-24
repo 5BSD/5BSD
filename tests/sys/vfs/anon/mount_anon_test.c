@@ -31,21 +31,6 @@
 
 #define	ANON_SIZE	"4m"
 
-static u_int
-gauge(const char *name)
-{
-	size_t len;
-	u_int v;
-
-	len = sizeof(v);
-	ATF_REQUIRE_MSG(sysctlbyname(name, &v, &len, NULL, 0) == 0,
-	    "%s: %s", name, strerror(errno));
-	return (v);
-}
-
-#define	ANON_MOUNTS()	gauge("vfs.anon_mounts")
-#define	ANON_ORPHANS()	gauge("vfs.anon_orphans")
-
 /* mount_anon("tmpfs") with size and the extra name/value pairs given. */
 static int
 anon_tmpfs(int flags, ...)
@@ -285,14 +270,18 @@ ATF_TC_BODY(am3_open_file_doomed, tc)
 static void
 refused(int want, const char *what, int fd)
 {
+	char got[NL_TEXTMAX];
+	int error = errno;
 
 	if (fd >= 0) {
 		close(fd);
 		ATF_CHECK_MSG(false, "%s: mounted", what);
 		return;
 	}
-	ATF_CHECK_EQ_MSG(want, errno, "%s: %s (want %s)", what,
-	    strerror(errno), strerror(want));
+	/* strerror() returns one static buffer: keep the first text. */
+	strlcpy(got, strerror(error), sizeof(got));
+	ATF_CHECK_EQ_MSG(want, error, "%s: %s (want %s)", what, got,
+	    strerror(want));
 }
 
 /* AM-4: options, flags, the type, and an install failure. */

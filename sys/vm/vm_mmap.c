@@ -448,7 +448,6 @@ kern_mmap(struct thread *td, const struct mmap_req *mrp)
 		    &fp);
 		if (error != 0)
 			goto done;
-#ifdef CAPABILITY_MODE
 		if ((fde_flags & UF_MMAP_CAPMODE) != 0 &&
 		    !IN_CAPABILITY_MODE(td)) {
 			SDT_PROBE6(capsicum, , , mmap__capmode__deny,
@@ -457,7 +456,6 @@ kern_mmap(struct thread *td, const struct mmap_req *mrp)
 			error = ENOTCAPABLE;
 			goto done;
 		}
-#endif
 		if ((flags & (MAP_SHARED | MAP_PRIVATE)) == 0 &&
 		    p->p_osrel >= P_OSREL_MAP_FSTRICT) {
 			EXTERROR(EINVAL, "neither SHARED nor PRIVATE req");

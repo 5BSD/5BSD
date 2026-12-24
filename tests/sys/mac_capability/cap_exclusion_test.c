@@ -40,6 +40,8 @@
 #include <sys/wait.h>
 
 #include <dev/dq/dq.h>
+#include <dev/mac_capability/mac_capability_capprotect_proto.h>
+#include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <atf-c.h>
 #include <libdq.h>
@@ -1123,6 +1125,81 @@ ATF_TC_BODY(x4_core_exec_sets, tc)
 		expect_report(&r, 0, true, 1);
 		ATF_CHECK_EQ(counter("security.cap_exclusion.granted"),
 		    granted + 1);
+		close(token);
+	}
+	xcase_fini(&x);
+}
+
+/* Shield the calling process with CP_SF_NOPRIVS: 0 or the errno. */
+static int
+shield_noprivs(void)
+{
+	struct mac_capability_connect_args conn;
+	struct mac_capability_call_args call;
+	struct cp_request req;
+	int ctl, error;
+
+	ctl = open("/dev/mac_capability", O_RDWR | O_CLOEXEC);
+	if (ctl < 0)
+		return (errno);
+	memset(&conn, 0, sizeof(conn));
+	strlcpy(conn.name, "capprotect", sizeof(conn.name));
+	error = ioctl(ctl, MAC_CAPABILITY_CONNECT, &conn) == 0 ? 0 : errno;
+	close(ctl);
+	if (error != 0)
+		return (error);
+	memset(&req, 0, sizeof(req));
+	req.op = CP_OP_SHIELD;
+	req.flags = CP_SF_NOPRIVS;
+	memset(&call, 0, sizeof(call));
+	call.req = &req;
+	call.req_len = sizeof(req);
+	error = ioctl(conn.fd, MAC_CAPABILITY_CALL, &call) == 0 ? 0 : errno;
+	/* CP_SF_NOPRIVS stays in the credential without the instance. */
+	close(conn.fd);
+	return (error);
+}
+
+static int
+exclude_self_noprivs(void *arg)
+{
+	int error;
+
+	/* The exclusion knob needs privilege: before the shield. */
+	error = exclude_self(arg);
+	return (error != 0 ? error : shield_noprivs());
+}
+
+ATF_TC(x4_noprivs_core_exec_no_authority);
+ATF_TC_HEAD(x4_noprivs_core_exec_no_authority, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "GP2-19: a process with CP_SF_NOPRIVS that executes the image its "
+	    "installed Core authority pins gets no authority and no "
+	    "exclusion (global-privileges)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(x4_noprivs_core_exec_no_authority, tc)
+{
+	/* CAP_AUTH_ROLE_CORE, alone and with CAP_AUTH_ROLE_RESPONSIBILITY. */
+	static const uint32_t flags[] = { 0x40, 0x440 };
+	struct xcase x;
+	struct run r;
+	char *argv[] = { __DECONST(char *, HELPER),
+	    __DECONST(char *, "report"), NULL };
+	uint64_t granted;
+	int token;
+
+	xcase_init(tc, &x);
+	for (size_t i = 0; i < nitems(flags); i++) {
+		token = core_token(&x, flags[i]);
+		granted = counter("security.cap_exclusion.granted");
+		/* A kernel that selects it panics or reports it excluded. */
+		run_child(token, exclude_self_noprivs, NULL, x.helper, -1,
+		    argv, &r);
+		expect_report(&r, 0, false, 0);
+		ATF_CHECK_EQ(counter("security.cap_exclusion.granted"),
+		    granted);
 		close(token);
 	}
 	xcase_fini(&x);
@@ -2599,6 +2676,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x2_x9_fork_and_trace);
 	ATF_TP_ADD_TC(tp, x3_exec_without_authority_clears);
 	ATF_TP_ADD_TC(tp, x4_core_exec_sets);
+	ATF_TP_ADD_TC(tp, x4_noprivs_core_exec_no_authority);
 	ATF_TP_ADD_TC(tp, x5_x7_other_image_clears);
 	ATF_TP_ADD_TC(tp, x6_not_excluded_never_acquires);
 	ATF_TP_ADD_TC(tp, x8_pinned_image_text_busy);

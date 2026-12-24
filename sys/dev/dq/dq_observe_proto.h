@@ -34,7 +34,8 @@ struct dqo_queue_info {
 	uint64_t	qi_id;		/* kernel-wide queue id */
 	int32_t		qi_pid;		/* controller pid at open */
 	uint32_t	qi_uid;		/* controller real uid */
-	uint64_t	qi_nonce;	/* controller identity nonce */
+	uint64_t	qi_imageid;	/* the controller's image id at open
+					   (audit_token(3)) */
 	uint64_t	qi_objects;	/* live */
 	uint64_t	qi_pending;	/* unread events */
 	uint64_t	qi_inflight;	/* delivered, awaiting reply */

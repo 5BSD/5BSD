@@ -299,6 +299,14 @@ pmcview::process(struct pmclog_ev &p)
 	case PMCLOG_TYPE_MAP_OUT:
 		process(p.pl_u.pl_mo);
 		return;
+	case PMCLOG_TYPE_MAP_IN_EXT:
+		/* This viewer does not support file-offset mappings. */
+		errx(EX_DATAERR, "extended mapping records are not supported by this viewer");
+		return;
+	case PMCLOG_TYPE_MAP_PROTECT:
+		/* Nor protection changes (as libpmcstat's resolver). */
+		errx(EX_DATAERR, "protection change records are not supported by this viewer");
+		return;
 	case PMCLOG_TYPE_THR_CREATE:
 		process(p.pl_u.pl_tc);
 		return;
@@ -313,7 +321,10 @@ pmcview::process(struct pmclog_ev &p)
 	case PMCLOG_TYPE_USERDATA:
 	case PMCLOG_TYPE_PROCCSW:
 	case PMCLOG_TYPE_DROPNOTIFY:
+	case PMCLOG_TYPE_SAMPLE_STATS:
 		return;
+	case PMCLOG_TYPE_SAMPLE_GAP:
+		errx(EX_DATAERR, "sample coverage gaps are not supported by this viewer");
 	};
 }
 

@@ -25,7 +25,7 @@
 .\" IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 .\" POSSIBILITY OF SUCH DAMAGE.
 .\"
-.Dd February 20, 2020
+.Dd December 23, 2026
 .Dt AUDITREDUCE 1
 .Os
 .Sh NAME
@@ -152,6 +152,32 @@ Select records from the given zone(s).
 .Ar zone
 is a glob for zones to match.
 .El
+.Sh EXIT STATUS
+The
+.Nm
+utility exits 0 on success.
+.Pp
+A record holding a token that cannot be parsed is malformed.
+It is skipped and is never selected, also not with
+.Fl v ;
+the records before and after it are processed as usual.
+A record cut short by the end of the file, or data that starts no record,
+ends the reading of that
+.Ar file :
+the records before it are processed as usual and the rest of the
+.Ar file
+is not read.
+In each case
+.Nm
+prints a message, processes any later
+.Ar file ,
+and then exits with status 65
+.Pq Dv EX_DATAERR .
+.Pp
+Any other error, such as a
+.Ar file
+that cannot be read or a reader of the output that exits early, ends the run
+at once with another status greater than 0.
 .Sh EXAMPLES
 To select all records associated with effective user ID root from the audit
 log

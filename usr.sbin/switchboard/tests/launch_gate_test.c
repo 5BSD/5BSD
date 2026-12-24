@@ -14,7 +14,7 @@
 #include <unistd.h>
 #include <atf-c.h>
 
-static int fault, registrations, releases, revoked, channels_closed, cleanup;
+static int fault, registrations, releases, revoked, cleanup;
 static int
 fault_kevent(int kq, const struct kevent *changes, int nc,
     struct kevent *events, int ne, const struct timespec *timeout)
@@ -50,10 +50,33 @@ svc_authority_revoke_unit(const struct svc_runtime *svc __unused)
 {
 	revoked++;
 }
-void
-domain_unit_channels_close(const struct svc_runtime *svc __unused)
+/*
+ * Routes (domain.c): a command's route is the system route, which this
+ * fixture has not bound; a unit's route is not made here.  Since channel
+ * S4b a failed launch leaves the unit's route alone (it goes with the
+ * unit, domain_unit_route_close()), so nothing here counts its closing.
+ */
+bool
+domain_system_is_bound(void)
 {
-	channels_closed++;
+	return (false);
+}
+int
+domain_system_connector(void)
+{
+	return (errno = ENOENT, -1);
+}
+int
+domain_child_route(int connector __unused)
+{
+	return (0);
+}
+int
+domain_unit_route(struct svc_runtime *svc __unused, uid_t uid __unused,
+    int *connectorp, int kq __unused)
+{
+	*connectorp = -1;
+	return (errno = ENOSYS, -1);
 }
 int
 capsule_release_manifest(int fd __unused, const struct svc_manifest *m __unused)
@@ -130,6 +153,35 @@ int
 service_install_ambient_lookup(int fd __unused)
 {
 	return (0);
+}
+/*
+ * responsibility.c is not linked: the attribution the command child waits
+ * for at its launch gate (kernel identity R2) is counted and succeeds.
+ */
+static int attribute_calls;
+int
+svc_responsibility_attribute(struct svc_runtime *svc __unused,
+    int pd_fd __unused)
+{
+	attribute_calls++;
+	return (0);
+}
+/* FSB: the launch token, the helper follow check and the gate pause. */
+int
+svc_launch_token_record(struct svc_runtime *svc __unused, int pd_fd __unused)
+{
+	return (0);
+}
+int
+svc_responsibility_verify(struct svc_runtime *svc __unused,
+    pid_t pid __unused)
+{
+	return (0);
+}
+const char *
+switchboard_test_getenv(const char *name __unused)
+{
+	return (NULL);
 }
 
 /*
@@ -212,7 +264,9 @@ ATF_TC_BODY(command_environment_and_class, tc)
 	    sizeof(svc.manifest.label));
 	kq = kqueue();
 	ATF_REQUIRE(kq >= 0);
+	attribute_calls = 0;
 	ATF_REQUIRE_EQ(0, svc_exec_command(&svc, kq, argv, false));
+	ATF_CHECK_EQ(1, attribute_calls);
 	ATF_REQUIRE_EQ(1, kevent(kq, NULL, 0, &event, 1, NULL));
 	ATF_REQUIRE_EQ(EVFILT_PROCDESC, event.filter);
 	ATF_REQUIRE((event.fflags & NOTE_EXIT) != 0);
@@ -290,7 +344,9 @@ ATF_TC_BODY(command_start_directory, tc)
 	strlcpy(svc.manifest.label, "org.test.cwd", sizeof(svc.manifest.label));
 	kq = kqueue();
 	ATF_REQUIRE(kq >= 0);
+	attribute_calls = 0;
 	ATF_REQUIRE_EQ(0, svc_exec_command(&svc, kq, argv, false));
+	ATF_CHECK_EQ(1, attribute_calls);
 	ATF_REQUIRE_EQ(1, kevent(kq, NULL, 0, &event, 1, NULL));
 	ATF_REQUIRE_EQ(EVFILT_PROCDESC, event.filter);
 	ATF_REQUIRE((event.fflags & NOTE_EXIT) != 0);
@@ -326,7 +382,7 @@ ATF_TC_BODY(launch_gate_failures, tc)
 
 	for (fault = 0; fault <= 3; fault++) {
 		memset(&svc, 0, sizeof(svc));
-		registrations = releases = revoked = channels_closed = cleanup = 0;
+		registrations = releases = revoked = cleanup = 0;
 		svc.manifest.unix_protocol = true;
 		strlcpy(svc.manifest.label, "org.test.launch", sizeof(svc.manifest.label));
 		ATF_REQUIRE_EQ(0, pipe(gate));
@@ -365,7 +421,6 @@ ATF_TC_BODY(launch_gate_failures, tc)
 			ATF_REQUIRE_EQ(-1, result);
 			ATF_CHECK_EQ(0, read(proof[0], &byte, 1));
 			ATF_CHECK_EQ(1, revoked);
-			ATF_CHECK_EQ(1, channels_closed);
 			ATF_CHECK_EQ(1, cleanup);
 			ATF_CHECK_ERRNO(EBADF, fcntl(lease, F_GETFD) == -1);
 		}
@@ -413,6 +468,13 @@ ATF_TC_BODY(launch_abort_containers, tc)
 		container = svc_run_container_open(svc.manifest.label,
 		    svc.owner_uid, getuid(), getgid());
 		ATF_REQUIRE(container >= 0);
+		/*
+		 * As svc_exec() does after creating the container
+		 * (execute.c): the abort releases the container by the name
+		 * recorded here, never by the current key (FSB review 1 H1).
+		 */
+		(void)strlcpy(svc.run_container, svc.manifest.label,
+		    sizeof(svc.run_container));
 		svc.launch = calloc(1, sizeof(*svc.launch));
 		ATF_REQUIRE(svc.launch != NULL);
 		svc.launch->capsule_end = svc.launch->child_end = -1;

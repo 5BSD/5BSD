@@ -8,13 +8,17 @@
  * Each case states what holds today; the ones the design changes say in
  * which slice they flip.
  *
- * AP-H3s (shutdown with a live anchor sleeps in "mntref" until the anchor
- * closes) is described in the design and not run: it would hang the guest.
+ * AP-H3s (shutdown with a live anchor slept in "mntref" until the anchor
+ * closed) was described only: it would hang the guest.  Since AM3 no
+ * unmount waits for any anchor, and the guest shutdown case that replaces it
+ * (AM-Z) holds anchors with anon_hold across a reboot(2) from the run's
+ * shutdown script (vm-provider SHUTDOWN_SCRIPT).
  */
 
 #include <sys/param.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/user.h>
 
 #include <dirent.h>
 #include <trustedzfs.h>
@@ -125,6 +129,111 @@ ATF_TC_BODY(apz1_join_keeps_mount, tc)
 	ATF_REQUIRE(close(zfd2) == 0);
 	ATF_REQUIRE(close(dirfd2) == 0);
 	ATF_CHECK(!anon_listed(&fsid, NULL));
+}
+
+/*
+ * AM-Z (AM3).  The root descriptor ZFD_MOUNT returns is an anchor of the VFS
+ * anchor record: kinfo_file marks it (procstat's "anon_anchor") and only it,
+ * it is close-on-exec, and the mount is counted in vfs.anon_mounts and goes
+ * with its anchors.
+ */
+ANON_ZFS_CASE(amz_zfs_anchor_record,
+    "AM-Z: the TrustedZFS root descriptor is an anchor of the VFS record");
+ATF_TC_BODY(amz_zfs_anchor_record, tc)
+{
+	struct kinfo_file kif;
+	char ds[256];
+	fsid_t fsid;
+	u_int base;
+	int dirfd, sub, zfd;
+
+	anon_zfs_setup(tc, ds, sizeof(ds));
+	base = ANON_MOUNTS();
+	dirfd = anon_zfs_claim(ds, &zfd);
+	anon_fsid_of(dirfd, &fsid);
+	ATF_CHECK_EQ(base + 1, ANON_MOUNTS());
+	ATF_CHECK((fcntl(dirfd, F_GETFD) & FD_CLOEXEC) != 0);
+	memset(&kif, 0, sizeof(kif));
+	kif.kf_structsize = sizeof(kif);
+	ATF_REQUIRE(fcntl(dirfd, F_KINFO, &kif) == 0);
+	ATF_CHECK_EQ(KF_TYPE_VNODE, kif.kf_type);
+	ATF_CHECK_MSG((kif.kf_flags & KF_FLAG_ANON_ANCHOR) != 0,
+	    "the ZFS root descriptor is not marked as an anchor");
+	ATF_REQUIRE(mkdirat(dirfd, "d", 0755) == 0);
+	sub = openat(dirfd, "d", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(sub >= 0);
+	memset(&kif, 0, sizeof(kif));
+	kif.kf_structsize = sizeof(kif);
+	ATF_REQUIRE(fcntl(sub, F_KINFO, &kif) == 0);
+	ATF_CHECK((kif.kf_flags & KF_FLAG_ANON_ANCHOR) == 0);
+	close(sub);
+
+	ATF_REQUIRE(close(dirfd) == 0);
+	ATF_CHECK_MSG(anon_listed(&fsid, NULL),
+	    "the root descriptor's close unmounted while the handle anchors");
+	ATF_REQUIRE(close(zfd) == 0);
+	ATF_CHECK(!anon_listed(&fsid, NULL));
+	ATF_CHECK_EQ(base, ANON_MOUNTS());
+	ATF_CHECK_EQ(0, ANON_ORPHANS());
+}
+
+/*
+ * AM-Z (AM3 review 1 L4).  A read-only claim mounts the dataset read-only
+ * (MNT_RDONLY before VFS_MOUNT, as a path "mount -r" does): fstatfs shows
+ * it and writes through the root fail EROFS.  A read-write join of it fails
+ * EROFS, a read-only join shares it; and the reverse, a read-only join of a
+ * read-write mount, fails EEXIST.  A refused join leaves the mount alone.
+ */
+ANON_ZFS_CASE(amz_zfs_rdonly_claim,
+    "AM-Z: a read-only TrustedZFS claim, and joins of the other mode");
+ATF_TC_BODY(amz_zfs_rdonly_claim, tc)
+{
+	char ds[256];
+	struct statfs sfs;
+	fsid_t fsid, fsid2;
+	int dirfd, dirfd2, zfd, zfd2;
+
+	anon_zfs_setup(tc, ds, sizeof(ds));
+	zfd = tzfs_open(ds, ZH_MOUNT, 0);
+	ATF_REQUIRE_MSG(zfd >= 0, "tzfs_open %s: %s", ds, strerror(errno));
+	dirfd = tzfs_mount(zfd, true);
+	ATF_REQUIRE_MSG(dirfd >= 0, "read-only tzfs_mount: %s",
+	    strerror(errno));
+	ATF_REQUIRE(fstatfs(dirfd, &sfs) == 0);
+	fsid = sfs.f_fsid;
+	ATF_CHECK_MSG((sfs.f_flags & MNT_RDONLY) != 0,
+	    "a read-only claim is mounted read-write");
+	ATF_CHECK_ERRNO(EROFS, openat(dirfd, "x", O_CREAT | O_WRONLY,
+	    0644) == -1);
+	ATF_CHECK_ERRNO(EROFS, mkdirat(dirfd, "d", 0755) == -1);
+
+	zfd2 = tzfs_open(ds, ZH_MOUNT, 0);
+	ATF_REQUIRE(zfd2 >= 0);
+	ATF_CHECK_ERRNO(EROFS, tzfs_mount(zfd2, false) == -1);
+	ATF_CHECK(anon_listed(&fsid, NULL));
+	dirfd2 = tzfs_mount(zfd2, true);
+	ATF_REQUIRE_MSG(dirfd2 >= 0, "read-only join: %s", strerror(errno));
+	anon_fsid_of(dirfd2, &fsid2);
+	ATF_CHECK_MSG(memcmp(&fsid, &fsid2, sizeof(fsid)) == 0,
+	    "the read-only join made a second mount");
+	ATF_REQUIRE(close(dirfd2) == 0);
+	ATF_REQUIRE(close(zfd2) == 0);
+	ATF_REQUIRE(close(dirfd) == 0);
+	ATF_REQUIRE(close(zfd) == 0);
+	ATF_CHECK(!anon_listed(&fsid, NULL));
+
+	dirfd = anon_zfs_claim(ds, &zfd);
+	anon_fsid_of(dirfd, &fsid);
+	zfd2 = tzfs_open(ds, ZH_MOUNT, 0);
+	ATF_REQUIRE(zfd2 >= 0);
+	ATF_CHECK_ERRNO(EEXIST, tzfs_mount(zfd2, true) == -1);
+	ATF_CHECK(anon_listed(&fsid, NULL));
+	anon_write_file(dirfd, "rw", "still");
+	ATF_REQUIRE(close(zfd2) == 0);
+	ATF_REQUIRE(close(dirfd) == 0);
+	ATF_REQUIRE(close(zfd) == 0);
+	ATF_CHECK(!anon_listed(&fsid, NULL));
+	ATF_CHECK_EQ(0, ANON_ORPHANS());
 }
 
 /* Is fd the directory (dev, ino) of want? */
@@ -286,6 +395,22 @@ apz3_collect(FILE *out, pid_t dtrace, bool *mntref, bool *exited)
 	    "dtrace: status %#x", status);
 }
 
+/* Does dirfd/name hold exactly data? */
+static bool
+apz3_file_is(int dirfd, const char *name, const char *data)
+{
+	char buf[64];
+	ssize_t n;
+	int fd;
+
+	fd = openat(dirfd, name, O_RDONLY);
+	if (fd < 0)
+		return (false);
+	n = read(fd, buf, sizeof(buf));
+	close(fd);
+	return (n == (ssize_t)strlen(data) && memcmp(buf, data, n) == 0);
+}
+
 #define	APZ3_HEAD(tc)							\
 	atf_tc_set_md_var(tc, "require.user", "root");			\
 	/* The plane refuses a late kldload: preload it (Makefile). */	\
@@ -294,65 +419,98 @@ apz3_collect(FILE *out, pid_t dtrace, bool *mntref, bool *exited)
 	atf_tc_set_md_var(tc, "timeout", "300")
 
 /*
- * AP-Z3 (flips in AM3, or to EPERM if mapped-state K1 lands first).  An
- * unmount by FSID of an anchored anonymous ZFS mount completes its
- * VFS_UNMOUNT and then sleeps in "mntref" until the anchor closes, because
- * the anchor holds a mount reference.  The sleep is the observer's event,
- * and it comes before the unmounter can exit; a kernel without the sleep
- * makes the observer report the exit only after the anchors close, so the
- * case waits for the anchors' close it never makes and ends at its ATF
- * timeout, never with a wrong verdict.  apz3_control is the same observer on
- * an unmount that has nothing to wait for: it must see the exit and no
- * sleep, which shows the pin can tell the two apart.
+ * AP-Z3 (flipped in AM3; EPERM once mapped-state K1 lands).  An unmount by
+ * FSID of an anchored anonymous ZFS mount completes while the anchors are
+ * still open: they hold the anchor record, never a mount reference, so
+ * vfs_mount_destroy() has nothing of theirs to wait for in "mntref".  The
+ * observer's first event must be the unmounter's exit; a kernel that still
+ * waits reports the "mntref" sleep first and fails here, and the case then
+ * closes the anchors so that the unmount can finish.  The anchors then
+ * answer as any directory of a forcibly unmounted file system; a new claim
+ * of the dataset, with the old anchors still open, mounts it afresh; and the
+ * old anchors' last close leaves that new mount alone.  apz3_control is the
+ * same observer on an unmount that never had anything to wait for.
  */
-ATF_TC_WITH_CLEANUP(apz3_fsid_unmount_waits_mntref);
-ATF_TC_HEAD(apz3_fsid_unmount_waits_mntref, tc)
+ATF_TC_WITH_CLEANUP(apz3_fsid_unmount_no_anchor_wait);
+ATF_TC_HEAD(apz3_fsid_unmount_no_anchor_wait, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "AP-Z3: FSID unmount of an anchored anonymous ZFS mount sleeps "
-	    "in mntref until the anchor closes");
+	    "AP-Z3: FSID unmount of an anchored anonymous ZFS mount completes "
+	    "without waiting for its anchors");
 	atf_tc_set_md_var(tc, "require.progs", "zpool zfs dtrace");
 	APZ3_HEAD(tc);
 }
-ATF_TC_CLEANUP(apz3_fsid_unmount_waits_mntref, tc)
+ATF_TC_CLEANUP(apz3_fsid_unmount_no_anchor_wait, tc)
 {
+
+	(void)unmount("z3ctl", MNT_FORCE);
 	zht_pool_cleanup(tc);
 }
-ATF_TC_BODY(apz3_fsid_unmount_waits_mntref, tc)
+ATF_TC_BODY(apz3_fsid_unmount_no_anchor_wait, tc)
 {
-	char ds[256], fsidname[64], line[128];
-	fsid_t fsid;
+	char ctl[PATH_MAX], ds[256], fsidname[64], line[128];
+	fsid_t fsid, fsid2;
 	FILE *out;
 	pid_t dtrace, unmounter;
-	int dirfd, go, status, zfd;
+	u_int base;
+	int dirfd, dirfd2, go, status, zfd, zfd2;
 	bool exited, mntref;
 
 	anon_zfs_setup(tc, ds, sizeof(ds));
+	base = ANON_MOUNTS();
 	dirfd = anon_zfs_claim(ds, &zfd);
+	anon_write_file(dirfd, "kept", "on disk");
 	anon_fsid_of(dirfd, &fsid);
+	ATF_CHECK_EQ(base + 1, ANON_MOUNTS());
 	anon_fsid_name(&fsid, fsidname, sizeof(fsidname));
 	unmounter = apz3_unmounter(fsidname, &go);
 	out = apz3_observer(unmounter, &dtrace);
 
-	/* Release the unmounter; its first event must be the mntref sleep. */
+	/* Release the unmounter; its first event must be its exit. */
 	ATF_REQUIRE(write(go, "g", 1) == 1);
 	ATF_REQUIRE_MSG(fgets(line, sizeof(line), out) != NULL,
 	    "dtrace exited with no event");
-	ATF_REQUIRE_MSG(strcmp(line, "mntref\n") == 0,
-	    "first event \"%.*s\", not the mntref sleep",
-	    (int)strcspn(line, "\n"), line);
+	if (strcmp(line, "exited\n") != 0) {
+		/* Let the waiting unmount finish before failing. */
+		close(zfd);
+		close(dirfd);
+		(void)anon_wait_exit(unmounter);
+		atf_tc_fail("first event \"%.*s\": the FSID unmount waited "
+		    "for the anchors", (int)strcspn(line, "\n"), line);
+	}
 	apz3_collect(out, dtrace, &mntref, &exited);
-	/* The mount is already off the list; only the destroy waits. */
-	ATF_CHECK(!anon_listed(&fsid, NULL));
-	ATF_CHECK_EQ(0, waitpid(unmounter, &status, WNOHANG));
-
-	/* The anchor's close lets the unmount finish. */
-	close(zfd);
-	close(dirfd);
 	status = anon_wait_exit(unmounter);
 	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
 	    "FSID unmount: status %#x", status);
+	ATF_CHECK_MSG(!mntref, "the unmounter slept in mntref");
 	close(go);
+
+	/* Anchors still open, the mount gone and not orphaned. */
+	ATF_CHECK(!anon_listed(&fsid, NULL));
+	ATF_CHECK_EQ(base, ANON_MOUNTS());
+	ATF_CHECK_EQ(0, ANON_ORPHANS());
+	anon_workpath("z3ctl", ctl, sizeof(ctl));
+	anon_check_dead(dirfd, ctl);
+
+	/* The dataset mounts afresh while the dead anchors are open. */
+	dirfd2 = anon_zfs_claim(ds, &zfd2);
+	anon_fsid_of(dirfd2, &fsid2);
+	ATF_CHECK(anon_listed(&fsid2, NULL));
+	ATF_CHECK_EQ(base + 1, ANON_MOUNTS());
+	ATF_CHECK_MSG(apz3_file_is(dirfd2, "kept", "on disk"),
+	    "the new mount lost the data the old one wrote");
+
+	/* The dead anchors' last close is not the new mount's. */
+	ATF_REQUIRE(close(zfd) == 0);
+	ATF_REQUIRE(close(dirfd) == 0);
+	ATF_CHECK_MSG(anon_listed(&fsid2, NULL),
+	    "closing the old anchors unmounted the new mount");
+	anon_write_file(dirfd2, "after", "the old anchors");
+	ATF_REQUIRE(close(zfd2) == 0);
+	ATF_REQUIRE(close(dirfd2) == 0);
+	ATF_CHECK(!anon_listed(&fsid2, NULL));
+	ATF_CHECK_EQ(base, ANON_MOUNTS());
+	ATF_CHECK_EQ(0, ANON_ORPHANS());
 }
 
 ATF_TC_WITH_CLEANUP(apz3_control);
@@ -605,6 +763,43 @@ ATF_TC_BODY(am13_unionfs_over_zfs_anon, tc)
 	ATF_CHECK(!anon_listed(&fsid, NULL));
 }
 
+/*
+ * AM-13, anonymous form, over a TrustedZFS anonymous mount (AM2): an
+ * anonymous nullfs whose lower is the root or a directory of an anonymous
+ * ZFS mount is ENOENT, and the root descriptor's close still unmounts.
+ */
+ANON_ZFS_CASE(am13_anon_nullfs_over_zfs_anon,
+    "AM-13: mount_anon(nullfs) over an anonymous ZFS mount is ENOENT");
+ATF_TC_BODY(am13_anon_nullfs_over_zfs_anon, tc)
+{
+	char ds[256];
+	fsid_t fsid;
+	int d, dirfd, error, fd, zfd;
+
+	anon_zfs_setup(tc, ds, sizeof(ds));
+	dirfd = anon_zfs_claim(ds, &zfd);
+	anon_fsid_of(dirfd, &fsid);
+	ATF_REQUIRE(mkdirat(dirfd, "d", 0755) == 0);
+	d = openat(dirfd, "d", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(d >= 0);
+	fd = mount_anon("nullfs", NULL, 0, d, 0);
+	error = fd >= 0 ? 0 : errno;
+	if (fd >= 0)
+		close(fd);
+	ATF_CHECK_EQ_MSG(ENOENT, error, "nullfs over a directory of the "
+	    "anonymous ZFS mount: %s", strerror(error));
+	fd = mount_anon("nullfs", NULL, 0, dirfd, 0);
+	error = fd >= 0 ? 0 : errno;
+	if (fd >= 0)
+		close(fd);
+	ATF_CHECK_EQ_MSG(ENOENT, error, "nullfs over the anonymous ZFS root: "
+	    "%s", strerror(error));
+	close(d);
+	close(zfd);
+	close(dirfd);
+	ATF_CHECK(!anon_listed(&fsid, NULL));
+}
+
 /* AP-H1b (stays).  No path mount on a directory in an anonymous mount. */
 ANON_ZFS_CASE(aph1b_nmount_inside_anon,
     "AP-H1b: nmount on a directory inside an anonymous mount is ENOENT");
@@ -748,33 +943,66 @@ apm1_by_name(int *dirfdp, int *zfdp, const fsid_t *fsid, bool *gone)
  * AP-M1 (flipped in AM1).  unmount(2) by name never finds an anonymous
  * mount: "[anon]" is a label, not a name, so the call is EINVAL as for any
  * non-mount point and the mount stays.  On dev it found the last "[anon]"
- * mount listed and a forced unmount took it.
+ * mount listed and a forced unmount took it.  Other anonymous mounts the
+ * guest has (a TrustedZFS store started at boot) are a baseline: the case
+ * needs only that its own mount is the last "[anon]" listed, the one the
+ * dev search takes, and that the others are still there at its end
+ * (review 2 of AM1, N2).
  */
+static bool
+anon_last_listed(const fsid_t *fsid)
+{
+	struct statfs *sfs;
+	int i, last, n;
+	bool mine;
+
+	n = getfsstat(NULL, 0, MNT_NOWAIT);
+	ATF_REQUIRE(n > 0);
+	sfs = calloc(n + 16, sizeof(*sfs));
+	ATF_REQUIRE(sfs != NULL);
+	n = getfsstat(sfs, (long)(n + 16) * sizeof(*sfs), MNT_NOWAIT);
+	ATF_REQUIRE(n > 0);
+	for (last = -1, i = 0; i < n; i++)
+		if (strcmp(sfs[i].f_mntonname, ANON_FSPATH) == 0)
+			last = i;
+	mine = last != -1 &&
+	    memcmp(&sfs[last].f_fsid, fsid, sizeof(*fsid)) == 0;
+	free(sfs);
+	return (mine);
+}
+
 ANON_ZFS_CASE(apm1_unmount_by_name,
     "AP-M1: unmount(\"[anon]\") is EINVAL and leaves the anonymous mount");
 ATF_TC_BODY(apm1_unmount_by_name, tc)
 {
 	char ds[256];
 	fsid_t fsid;
-	int dirfd, error, zfd;
+	int base, dirfd, error, zfd;
 	bool gone;
 
+	base = anon_count();
 	anon_zfs_setup(tc, ds, sizeof(ds));
 	dirfd = anon_zfs_claim(ds, &zfd);
 	anon_fsid_of(dirfd, &fsid);
-	ATF_REQUIRE_EQ_MSG(1, anon_count(),
-	    "the pin needs the guest's only anonymous mount");
+	ATF_REQUIRE_EQ_MSG(base + 1, anon_count(),
+	    "another anonymous mount came or went during the claim");
+	ATF_REQUIRE_MSG(anon_last_listed(&fsid),
+	    "the case's mount is not the last anonymous mount listed");
 	error = apm1_by_name(&dirfd, &zfd, &fsid, &gone);
 	ATF_CHECK_MSG(!gone, "unmount by name took the anonymous mount");
 	ATF_CHECK_EQ_MSG(EINVAL, error, "unmount(\"[anon]\"): %s",
 	    strerror(error));
-	if (!gone)
+	if (!gone) {
 		ATF_CHECK(anon_listed(&fsid, NULL));
+		ATF_CHECK_EQ(base + 1, anon_count());
+	}
 	if (zfd != -1)
 		close(zfd);
 	if (dirfd != -1)
 		close(dirfd);
 	ATF_CHECK(!anon_listed(&fsid, NULL));
+	ATF_CHECK_EQ_MSG(base, anon_count(),
+	    "the guest's other anonymous mounts changed");
 }
 
 /*
@@ -935,13 +1163,16 @@ ATF_TP_ADD_TCS(tp)
 
 	ATF_TP_ADD_TC(tp, apz1_root_close_unmounts);
 	ATF_TP_ADD_TC(tp, apz1_join_keeps_mount);
+	ATF_TP_ADD_TC(tp, amz_zfs_anchor_record);
+	ATF_TP_ADD_TC(tp, amz_zfs_rdonly_claim);
 	ATF_TP_ADD_TC(tp, apz2_dotdot_stays);
-	ATF_TP_ADD_TC(tp, apz3_fsid_unmount_waits_mntref);
+	ATF_TP_ADD_TC(tp, apz3_fsid_unmount_no_anchor_wait);
 	ATF_TP_ADD_TC(tp, apz3_control);
 	ATF_TP_ADD_TC(tp, apz4_nullfs_lower_unmount);
 	ATF_TP_ADD_TC(tp, apn1_path_mounts);
 	ATF_TP_ADD_TC(tp, aph1a_nullfs_over_anon);
 	ATF_TP_ADD_TC(tp, am13_unionfs_over_zfs_anon);
+	ATF_TP_ADD_TC(tp, am13_anon_nullfs_over_zfs_anon);
 	ATF_TP_ADD_TC(tp, aph1b_nmount_inside_anon);
 	ATF_TP_ADD_TC(tp, aph1c_update_reaches_anon);
 	ATF_TP_ADD_TC(tp, apm1_unmount_by_name);

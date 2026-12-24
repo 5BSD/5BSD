@@ -8,6 +8,11 @@ ATF_TESTS_C+=	test_snl test_snl_generic
 ATF_TESTS_C+=	test_rtnl_gre
 ATF_TESTS_C+=	test_rtnl_gif
 ATF_TESTS_C+=	test_rtnl_route
+# Requests of a process without privilege (capprotect CP_SF_NOPRIVS; GP2).
+ATF_TESTS_C+=	test_rtnl_noprivs
+CFLAGS.test_rtnl_noprivs+=	-I${SRCTOP}/sys/dev/mac_capability
+LIBADD.test_rtnl_noprivs+=	jail
+TEST_METADATA.test_rtnl_noprivs+=	is_exclusive="true"
 ATF_TESTS_PYTEST +=	test_nl_core.py
 ATF_TESTS_PYTEST +=	test_rtnl_iface.py
 ATF_TESTS_PYTEST +=	test_rtnl_ifaddr.py

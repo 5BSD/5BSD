@@ -89,15 +89,6 @@
 static uint64_t svc_launch_sequence;
 
 /*
- * switchboard's retained client end of the SYSTEM ambient lookup channel (§21).
- * -1 until startup.c installs it before running /etc/rc.  Every rc/oneshot
- * child inherits it across pdfork (it is CAP_CLOFORK_UNLOCKED) and svc_exec_command
- * spares it from the child's closefrom(2), so rc and everything it launches —
- * getty, login, su — carries system service discovery.
- */
-int switchboard_ambient_lookup_fd = -1;
-
-/*
  * RC and oneshot commands (svc_exec_command) start from an empty environment
  * and take the login class init(8) gives /etc/rc (RESOURCE_RC in init.c).
  */
@@ -280,6 +271,61 @@ svc_run_container_remove(const char *label, uid_t owner)
 	(void)close(base);
 }
 
+/*
+ * Remove the run container this unit's launch created, by the instance name
+ * it was created under (svc->run_container), and forget it.  Never derived
+ * again from the current key, which a re-key changes (svc_rekey();
+ * FSB review 1 H1).
+ */
+void
+svc_run_container_release(struct svc_runtime *svc)
+{
+
+	if (svc->run_container[0] == '\0')
+		return;
+	svc_run_container_remove(svc->run_container, svc->owner_uid);
+	svc->run_container[0] = '\0';
+}
+
+/*
+ * Re-key a launched private helper instance to dq_gid
+ * (dq-supervision-follows-responsibility.md G-3, F-3.5).  Its run container
+ * keeps the name it was created under: a helper's container name is unique
+ * to its launch (svc_run_container_name()), so a new instance of either key
+ * never collides with it, and it is removed by that name.
+ */
+void
+svc_rekey(struct svc_runtime *svc, uint64_t dq_gid)
+{
+	char before[SVC_INSTANCE_NAME_MAX];
+
+	(void)svc_instance_name(svc, before, sizeof(before));
+	svc->dq_gid = dq_gid;
+	syslog(LOG_NOTICE, "responsibility: re-keyed %s to @q%ju", before,
+	    (uintmax_t)dq_gid);
+}
+
+/*
+ * The name a launch's run container is created under: the instance name,
+ * and for a private helper also a sequence number of switchboard's own,
+ * because a helper may have several instances of one name at once (a key-0
+ * instance re-keyed while it runs, G-3's existing-key rule) and must never
+ * share or collide with another's container (FSB review 1 H1).
+ */
+static void
+svc_run_container_name(const struct svc_runtime *svc, char *buf, size_t len)
+{
+	static uint64_t helper_seq;
+	char iname[SVC_INSTANCE_NAME_MAX];
+
+	(void)svc_instance_name(svc, iname, sizeof(iname));
+	if (!svc->manifest.is_helper)
+		(void)strlcpy(buf, iname, len);
+	else
+		(void)snprintf(buf, len, "%s#%ju", iname,
+		    (uintmax_t)++helper_seq);
+}
+
 /* Build the immutable descriptor bootstrap consumed by libservice. */
 static int
 create_service_bootstrap(const struct svc_manifest *m, unsigned ntokens,
@@ -395,7 +441,7 @@ manifest_has_env(const struct svc_manifest *m, const char *name)
  */
 static void __dead2
 child_exec(struct svc_manifest *m, int child_channel_fd,
-    int capprotect_fd, int bootstrap_fd, int discovery_fd, int authority_fd,
+    int capprotect_fd, int bootstrap_fd, int route_fd, int authority_fd,
     int *token_fds, unsigned ntokens,
     int *service_fds, unsigned nservices, unsigned container_index,
     uid_t uid, gid_t gid, bool have_creds, const char *homedir,
@@ -421,11 +467,14 @@ child_exec(struct svc_manifest *m, int child_channel_fd,
 		_exit(126);
 	close(authority_fd);
 
-	/* Descendants inherit this route independently of manifest authority. */
-	if (service_clear_ambient_lookup() == -1 ||
-	    service_install_ambient_lookup(discovery_fd) == -1)
+	/*
+	 * The unit's route, its listener's connector (domain_unit_route()):
+	 * its processes connect their own lines through it, and descendants
+	 * inherit it independently of manifest authority.
+	 */
+	if (service_install_ambient_lookup(route_fd) == -1)
 		_exit(126);
-	close(discovery_fd);
+	close(route_fd);
 	tgtfd = -1;
 
 	/*
@@ -1019,7 +1068,7 @@ svc_exec_command(struct svc_runtime *svc, int kq, char *argv[], bool for_stop)
 	int ngroups = 0;
 	bool have_creds = false;
 	pid_t pid;
-	int pd_fd, authority_fd = -1;
+	int pd_fd, authority_fd = -1, connector = -1, gate[2];
 
 	/*
 	 * A start launch requires the unit be stopped/done.  A stop launch
@@ -1070,19 +1119,49 @@ svc_exec_command(struct svc_runtime *svc, int kq, char *argv[], bool for_stop)
 		syslog(LOG_WARNING, "unit %s: starting without its service "
 		    "authority: %m", m->label);
 	}
+	/*
+	 * The child waits on this gate until its responsible process is set
+	 * (responsibility_set(2) answers EBUSY once it has executed).
+	 */
+	if (pipe2(gate, O_CLOEXEC) == -1) {
+		syslog(LOG_ERR, "unit %s: launch gate: %m", m->label);
+		SWITCHBOARD_PROBE_SVC_EXEC_FAIL(m->label, errno);
+		if (authority_fd >= 0) close(authority_fd);
+		svc_authority_revoke_unit(svc);
+		return (-1);
+	}
+	/*
+	 * The command's route (domain_child_route()): the system route where
+	 * this SwitchBoard bound it, else its system listener's connector,
+	 * duplicated here for the child to install.
+	 */
+	connector = domain_system_is_bound() ? -1 : domain_system_connector();
 	pid = pdfork(&pd_fd, PD_CLOEXEC | PD_NOWAITPID);
 	if (pid == -1) {
 		syslog(LOG_ERR, "unit %s: pdfork: %m", m->label);
 		SWITCHBOARD_PROBE_SVC_EXEC_FAIL(m->label, errno);
+		if (connector >= 0) close(connector);
+		close(gate[0]);
+		close(gate[1]);
 		if (authority_fd >= 0) close(authority_fd);
 		svc_authority_revoke_unit(svc);
 		return (-1);
 	}
 	if (pid == 0) {
 		sigset_t mask;
-		int nullfd, lookup_fd;
+		ssize_t nread;
+		char go;
+		int nullfd;
 
 		if (service_authority_clear() == -1)
+			_exit(126);
+		/* A closed gate without 'R' is a launch switchboard gave up. */
+		close(gate[1]);
+		do {
+			nread = read(gate[0], &go, sizeof(go));
+		} while (nread == -1 && errno == EINTR);
+		close(gate[0]);
+		if (nread != 1 || go != 'R')
 			_exit(126);
 		if (authority_fd >= 0) {
 			if (service_authority_install(authority_fd) == -1)
@@ -1128,10 +1207,7 @@ svc_exec_command(struct svc_runtime *svc, int kq, char *argv[], bool for_stop)
 		 * The route grants no authority: admission uses the kernel-stamped
 		 * context installed above (or anonymous admission when absent).
 		 */
-		lookup_fd = switchboard_ambient_lookup_fd;
-		if (service_clear_ambient_lookup() == -1 && errno != ENOSYS)
-			_exit(126);
-		if (lookup_fd >= 0 && service_install_ambient_lookup(lookup_fd) == -1)
+		if (domain_child_route(connector) == -1)
 			_exit(126);
 		closefrom(STDERR_FILENO + 1);
 
@@ -1187,7 +1263,36 @@ svc_exec_command(struct svc_runtime *svc, int kq, char *argv[], bool for_stop)
 		_exit(127);
 	}
 
+	close(gate[0]);
+	if (svc_responsibility_attribute(svc, pd_fd) == -1) {
+		int error = errno;
+
+		/* The child ends at the closed gate; closing pd_fd reaps it. */
+		close(gate[1]);
+		close(pd_fd);
+		if (connector >= 0) close(connector);
+		if (authority_fd >= 0) close(authority_fd);
+		svc_authority_revoke_unit(svc);
+		SWITCHBOARD_PROBE_SVC_EXEC_FAIL(m->label, error);
+		errno = error;
+		return (-1);
+	}
+	if (write(gate[1], "R", 1) != 1) {
+		int error = errno;
+
+		syslog(LOG_ERR, "unit %s: launch gate: %m", m->label);
+		close(gate[1]);
+		close(pd_fd);
+		if (connector >= 0) close(connector);
+		if (authority_fd >= 0) close(authority_fd);
+		svc_authority_revoke_unit(svc);
+		SWITCHBOARD_PROBE_SVC_EXEC_FAIL(m->label, error);
+		errno = error;
+		return (-1);
+	}
+	close(gate[1]);
 	if (authority_fd >= 0) close(authority_fd);
+	if (connector >= 0) close(connector);
 	svc->pid = pid;
 	svc->pd_fd = pd_fd;
 	/*
@@ -1436,6 +1541,7 @@ svc_exec_native(struct svc_runtime *svc, int kq)
 	struct svc_launch *L;		/* heap snapshot handed to the async path */
 	struct timespec exec_start;
 	char homedir[PATH_MAX];
+	char iname[SVC_INSTANCE_NAME_MAX];
 	int capsule_end, child_end, coalition_fd, capprotect_fd;
 	int token_fds[SVC_MAX_TOKENS];
 	int service_fds[SERVICE_BOOTSTRAP_CAPABILITY_MAX];
@@ -1763,8 +1869,11 @@ svc_exec_native(struct svc_runtime *svc, int kq)
 		errno = EOVERFLOW;
 		goto fail_tokens;
 	} else {
-		int cfd = svc_run_container_open(m->label, svc->owner_uid, have_creds ? uid : 0,
-		    have_creds ? gid : 0);
+		int cfd;
+
+		svc_run_container_name(svc, iname, sizeof(iname));
+		cfd = svc_run_container_open(iname, svc->owner_uid,
+		    have_creds ? uid : 0, have_creds ? gid : 0);
 
 		if (cfd == -1) {
 			syslog(LOG_ERR, "svc_exec %s: runtime container: %m",
@@ -1776,6 +1885,9 @@ svc_exec_native(struct svc_runtime *svc, int kq)
 		strlcpy(service_types[nservices], "directory",
 		    sizeof(service_types[nservices]));
 		container_created = true;
+		/* Removed by this name, whatever the key is then (H1). */
+		(void)strlcpy(svc->run_container, iname,
+		    sizeof(svc->run_container));
 		container_index = nservices;
 		service_fds[nservices++] = cfd;
 	}
@@ -1880,7 +1992,7 @@ fail_tokens:
 	for (i = 0; i < nservices; i++)
 		close(service_fds[i]);
 	if (container_created)
-		svc_run_container_remove(m->label, svc->owner_uid);
+		svc_run_container_release(svc);
 	return (-1);
 }
 
@@ -1895,7 +2007,6 @@ svc_launch_abort(struct svc_runtime *svc, int error, int kq __unused)
 	struct svc_launch *L = svc->launch;
 	unsigned i;
 
-	domain_unit_channels_close(svc);
 	if (L == NULL)
 		return;
 	syslog(LOG_ERR, "svc_exec %s: launch aborted: %s",
@@ -1918,7 +2029,7 @@ svc_launch_abort(struct svc_runtime *svc, int error, int kq __unused)
 			close(L->service_fds[i]);
 	/* Post-fork cleanup waits for the coalition completion gate. */
 	if (!L->forked)
-		svc_run_container_remove(svc->manifest.label, svc->owner_uid);
+		svc_run_container_release(svc);
 	free(L);
 	svc->launch = NULL;
 	svc->pid = 0;
@@ -1945,7 +2056,6 @@ svc_launch_release(struct svc_runtime *svc, int kq, int gate_fd)
 		syslog(LOG_ERR, "svc_exec %s: launch gate or event registration: %m", m->label);
 		close(gate_fd);
 		svc_authority_revoke_unit(svc);
-		domain_unit_channels_close(svc);
 		pdkill(svc->pd_fd, SIGKILL);
 		capsule_release_manifest(sd.capsule_channel_fd, &L->minted);
 		if (L->capprotect_fd >= 0)
@@ -1962,6 +2072,56 @@ svc_launch_release(struct svc_runtime *svc, int kq, int gate_fd)
 }
 
 /*
+ * A test pause point (dq-supervision-follows-responsibility.md F-6), honoured
+ * only where switchboard_test_getenv() lets a test switch through (a test
+ * kernel, or switchboard off PID 1).  For a launch of the unit
+ * SWITCHBOARD_TEST_LAUNCH_GATE_LABEL names, after the child joined its
+ * coalition and before its responsibility is decided and set, write one byte
+ * to "<fifo>.reached" and then read one byte from <fifo>
+ * (SWITCHBOARD_TEST_LAUNCH_GATE_FIFO).  It blocks switchboard's event loop by
+ * design: the test does what it needs to the requester or its queue while the
+ * child still waits at its launch gate, and then releases it.
+ */
+static void
+svc_launch_gate_test_pause(const char *label)
+{
+	const char *want, *fifo;
+	char path[PATH_MAX], byte;
+	ssize_t n;
+	int fd;
+
+	want = switchboard_test_getenv("SWITCHBOARD_TEST_LAUNCH_GATE_LABEL");
+	fifo = switchboard_test_getenv("SWITCHBOARD_TEST_LAUNCH_GATE_FIFO");
+	if (want == NULL || fifo == NULL || strcmp(want, label) != 0)
+		return;
+	if (snprintf(path, sizeof(path), "%s.reached", fifo) >=
+	    (int)sizeof(path)) {
+		syslog(LOG_ERR, "launch gate test pause: path too long");
+		return;
+	}
+	syslog(LOG_NOTICE, "launch gate test pause: %s waits at its gate",
+	    label);
+	fd = open(path, O_WRONLY | O_CLOEXEC);
+	if (fd == -1 || write(fd, "r", 1) != 1) {
+		syslog(LOG_ERR, "launch gate test pause: %s: %m", path);
+		if (fd != -1)
+			(void)close(fd);
+		return;
+	}
+	(void)close(fd);
+	fd = open(fifo, O_RDONLY | O_CLOEXEC);
+	if (fd == -1) {
+		syslog(LOG_ERR, "launch gate test pause: %s: %m", fifo);
+		return;
+	}
+	do {
+		n = read(fd, &byte, 1);
+	} while (n == -1 && errno == EINTR);
+	(void)close(fd);
+	syslog(LOG_NOTICE, "launch gate test pause: %s released", label);
+}
+
+/*
  * Finalize storage delivery, confine child descriptors, and fork/exec.  The
  * tail of the native launch, operating on the launch context.  switchboard builds
  * no jail here — a jailed unit self-confines via bsdnamespace(8) (see below).
@@ -1973,7 +2133,7 @@ svc_launch_finish(struct svc_runtime *svc, int kq)
 	struct svc_manifest *m = &svc->manifest;
 	struct kevent kev[3];
 	int bootstrap_fd = -1;
-	int discovery_fd = -1;
+	int route_fd = -1;
 	int authority_fd = -1;
 	int launch_gate[2] = { -1, -1 };
 	int pd_fd = -1;
@@ -2025,8 +2185,8 @@ svc_launch_finish(struct svc_runtime *svc, int kq)
 	svc->launch_id = ++svc_launch_sequence;
 	if (svc->launch_id == 0)
 		svc->launch_id = ++svc_launch_sequence;
-	if (domain_mint_unit_channel(svc, L->have_creds ? L->uid : getuid(),
-	    &discovery_fd, kq) == -1)
+	if (domain_unit_route(svc, L->have_creds ? L->uid : getuid(),
+	    &route_fd, kq) == -1)
 		goto fail_prefork;
 	if (svc_authority_issue_application(&svc->domain, svc,
 	    &authority_fd) == -1) {
@@ -2071,7 +2231,7 @@ svc_launch_finish(struct svc_runtime *svc, int kq)
 			    m->label);
 			_exit(126);
 		}
-		child_exec(m, L->child_end, L->capprotect_fd, bootstrap_fd, discovery_fd, authority_fd,
+		child_exec(m, L->child_end, L->capprotect_fd, bootstrap_fd, route_fd, authority_fd,
 		    L->token_fds, L->ntokens, L->service_fds, L->nservices,
 		    L->container_index,
 		    L->uid, L->gid, L->have_creds,
@@ -2086,8 +2246,8 @@ svc_launch_finish(struct svc_runtime *svc, int kq)
 	/* Parent: the child owns its copies now. */
 	close(authority_fd);
 	authority_fd = -1;
-	close(discovery_fd);
-	discovery_fd = -1;
+	close(route_fd);
+	route_fd = -1;
 	close(L->child_end);
 	L->child_end = -1;
 	close(bootstrap_fd);
@@ -2138,6 +2298,19 @@ svc_launch_finish(struct svc_runtime *svc, int kq)
 		close(L->service_fds[i]);
 	L->nservices = 0;
 
+	/*
+	 * The launch token (dq-supervision-follows-responsibility.md G-1):
+	 * the child's audit token, read through our own process descriptor
+	 * while the launch gate still holds it, before it runs anything of
+	 * its own.  A launch whose token cannot be read fails: once
+	 * supervised, its process could not be told from anybody.
+	 */
+	if (svc_launch_token_record(svc, pd_fd) == -1) {
+		saved_errno = errno;
+		syslog(LOG_ERR, "svc_exec %s: launch token: %m", m->label);
+		goto fail_postfork;
+	}
+
 	if (mac_cap_coalition_enlist(L->coalition_fd, pd_fd) != 0) {
 		saved_errno = errno;
 		syslog(LOG_ERR, "svc_exec %s: coalition enlist: %m", m->label);
@@ -2157,8 +2330,26 @@ svc_launch_finish(struct svc_runtime *svc, int kq)
 	if (mac_cap_coalition_set_leader(L->coalition_fd, pd_fd) != 0)
 		syslog(LOG_WARNING, "svc_exec %s: coalition set_leader "
 		    "(non-fatal, descendant cleanup degraded): %m", m->label);
+	svc_launch_gate_test_pause(m->label);
 	/* Who this unit exists on behalf of; attribution, never fatal. */
 	svc_responsibility_apply(svc, L->coalition_fd);
+	/*
+	 * Its responsible process, from the same decision, while the launch
+	 * gate still holds the child before its exec (responsibility_set(2)
+	 * answers EBUSY after it).  Fatal: see svc_responsibility_attribute().
+	 */
+	if (svc_responsibility_attribute(svc, pd_fd) == -1) {
+		saved_errno = errno;
+		goto fail_postfork;
+	}
+	/*
+	 * A helper launched for its requester follows what the requester's
+	 * supervision says, or does not run (F-3.5, G-3).
+	 */
+	if (svc_responsibility_verify(svc, pid) == -1) {
+		saved_errno = errno;
+		goto fail_postfork;
+	}
 	{
 		cap_rights_t rights;
 
@@ -2220,27 +2411,35 @@ svc_launch_finish(struct svc_runtime *svc, int kq)
 	launch_gate[1] = -1;
 	svc_channel_sync_events(svc, kq);
 
-	syslog(LOG_INFO, "service %s: started pid %jd uid %ju gid %ju",
-	    m->label, (intmax_t)pid, (uintmax_t)L->uid, (uintmax_t)L->gid);
-	SWITCHBOARD_PROBE_SVC_START(m->label, pid);
 	{
-		char rbuf[64] __unused;
+		char rbuf[64] __unused, pbuf[96] __unused;
+		char iname[SVC_INSTANCE_NAME_MAX];
+
+		(void)svc_instance_name(svc, iname, sizeof(iname));
+		syslog(LOG_INFO, "service %s: started pid %jd uid %ju gid %ju",
+		    iname, (intmax_t)pid, (uintmax_t)L->uid,
+		    (uintmax_t)L->gid);
+		SWITCHBOARD_PROBE_SVC_START(m->label, pid);
 
 		/*
 		 * The responsibility token: this unit's coalition id, the id
-		 * of the coalition it answers to, and who that is.  Together
-		 * with the kernel's kinfo export this is what lets an audit
-		 * reader walk from a pid to the session or system that caused
-		 * it.
+		 * of the coalition it answers to, and who that is, and its
+		 * responsible process (with a gone requester it replaced).
+		 * Together with the kernel's kinfo export this is what lets an
+		 * audit reader walk from a pid to the session or system that
+		 * caused it.
 		 */
 		switchboard_audit(AUE_SWITCHBOARD_SVC_EXEC, getuid(), 0,
 		    "svc=%s pid=%jd uid=%u gid=%u creds_changed=%d "
-		    "coalition=%ju responsible=%ju:%s", m->label,
-		    (intmax_t)pid, (unsigned)L->uid, (unsigned)L->gid,
-		    L->have_creds ? 1 : 0, (uintmax_t)svc->coalition_id,
+		    "coalition=%ju responsible=%ju:%s process_responsible=%s",
+		    iname, (intmax_t)pid, (unsigned)L->uid,
+		    (unsigned)L->gid, L->have_creds ? 1 : 0,
+		    (uintmax_t)svc->coalition_id,
 		    (uintmax_t)svc->responsible.parent_id,
 		    svc_responsibility_name(&svc->responsible, rbuf,
-		    sizeof(rbuf)));
+		    sizeof(rbuf)),
+		    svc_responsibility_process_name(&svc->responsible, pbuf,
+		    sizeof(pbuf)));
 	}
 
 	{
@@ -2293,8 +2492,8 @@ fail_prefork:
 	if (authority_fd >= 0)
 		close(authority_fd);
 	svc_authority_revoke_unit(svc);
-	if (discovery_fd >= 0)
-		close(discovery_fd);
+	if (route_fd >= 0)
+		close(route_fd);
 	syslog(LOG_ERR, "svc_exec %s: launch setup: %s",
 	    m->label, strerror(saved_errno));
 	if (bootstrap_fd >= 0)

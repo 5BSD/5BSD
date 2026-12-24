@@ -25,7 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd August 16, 2026
+.Dd December 19, 2026
 .Dt EPAIR 4
 .Os
 .Sh NAME
@@ -153,7 +153,51 @@ end has VLAN_HWTAGGING disabled, this capability is synchronized between the
 .Nm
 interface pair (i.e., enabling/disabling the capability on one end
 enables/disables it on the other end).
+.Pp
+Destroying either end destroys both.
+While a pair is being created, its
+.Pa b
+end can be found by name before the
+.Pa a
+end is linked to the cloner; destroying the
+.Pa b
+end then fails with
+.Er EBUSY ,
+and the creation completes.
+An interface descriptor
+.Pq Xr ifnet 2
+for one end gives a descriptor for the other with
+.Fn ifnet_derive
+and
+.Dv IFNET_DERIVE_PEER .
+.Sh DTRACE PROBES
+The
+.Nm epair
+provider exposes
+.Dq pair-setup
+when both ends have been configured, with the primary and peer interface
+indexes as arguments.
+At this point the primary end has not yet been linked into the cloner's
+list, so this probe does not guarantee that the create operation succeeded.
+The
+.Dq pair-destroy-start
+and
+.Dq pair-destroy-done
+probes bracket a pair's teardown; their arguments are the indexes of the
+end being destroyed and its peer, in that order.
+.Pp
+The provider also exposes
+.Dq enqueue-interfaces
+after a packet is queued or an enqueue fails.
+Its arguments are the sending interface index, receiving interface index,
+queue number, packet length, resulting queue depth, and error code.
+Interface indexes identify the interfaces at the time of the event and may
+be reused after an interface is destroyed.
+The existing
+.Dq enqueue
+probe exposes the last four of these arguments.
 .Sh SEE ALSO
+.Xr ifnet 2 ,
 .Xr ioctl 2 ,
 .Xr bpf 4 ,
 .Xr if_bridge 4 ,

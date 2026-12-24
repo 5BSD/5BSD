@@ -42,7 +42,8 @@
 #   dtraceall are preloaded for them; with sys/mac_capability or its
 #   issuer-decision probe programs, mac_capability_channel_test,
 #   channel_contract_test, lib/libservice
-#   or its service_ambient_test, dtraceall; with sys/mac_capability or
+#   or its service_ambient_test, sys/security/mac_abac or its
+#   label_command_test, dtraceall; with sys/mac_capability or
 #   its cap_exclusion_test, also filemon (all of sys gets all three); with
 #   sys/kern or sys/kern/ptrace_sleep_test, fusefs (its presleep cases serve
 #   one); with a kernel that does not compile them in (MINIMAL), ufs and
@@ -65,6 +66,15 @@
 #   them), built from /usr/obj/5BSD-ports.  They are part of the guest test
 #   stage only, never of base or a base package set; a run without every
 #   pinned package refuses to start (TEST_PACKAGES_MISSING).
+#   INIT_PATH (a guest path): the program the kernel starts as PID 1 (loader
+#   init_path) in place of stock init (PLANE_OFF=1) or Capsule (plane on).
+#   It must exec that program (/sbin/init or /sbin/capsule) with its
+#   arguments once done, so the boot goes on as usual: a PID 1 fixture,
+#   such as channel_inject_test's channel_inject_init (PLANE_OFF=1), whose
+#   case pid1_system_route skips with DEFERRED_CHAN_PID1_BOOT in any other
+#   boot, or service_reachability_test's prebind_init (plane on), whose case
+#   prebind_lookup_answered skips with DEFERRED_SB_PREBIND_BOOT; run that
+#   case alone in the fixture's boot (the program's other cases skip there).
 #   ISOLATION_ENFORCE=1 retains production device isolation for deployment
 #   checks; the default 0 permits raw-device provider test fixtures.
 #   With PLANE_OFF=1 the default is 1 (the enforced tier, below), and the
@@ -96,6 +106,9 @@
 #   main is GENERIC, or any kernel without a test-kernel option; test is
 #   GENERIC-TEST, and must be asked for: a stage whose kernel carries a
 #   test-kernel option is refused unless KERNEL_TIER=test.
+#   STAGE_SRC (default: this runner's tree): the source tree the stage was
+#   built from; its sys/conf/test-options is the knob ledger the test-kernel
+#   proof checks, so a dev control run by a branch's runner reads its own.
 #
 # Mandatory options.  Before any tier, release/scripts/check-mandatory-kernel.sh
 # reads every kernel under the stage's boot directory and the run is refused
@@ -166,6 +179,14 @@ kyua_vars=${KYUA_VARS:-}
 # the guest clock must agree with the host and the measured reserve can vary.
 # EXTRA_DIR: a host directory whose regular files are installed executable in
 # the guest under /root/vm-extra.d (for example legacy latency benches).
+# SHUTDOWN_SCRIPT: a host shell script run as root in the guest after the
+#   results are exported, in place of the standard poweroff, for tests of a
+#   shutdown path (a reboot(2) without the world stop, for example).  It is
+#   the shutdown, not a step: no deadline but the run's own.  It must print
+#   a line SHUTDOWN_SCRIPT_PASS once its own checks pass and then power the
+#   guest off itself; if it returns, the standard poweroff follows and the
+#   run is not clean.  A kernel that hangs in the shutdown ends at the run
+#   deadline, not clean.
 # REROOT=1 (with PLANE_OFF=1, KERNEL_TIER=test and EXTRA_SCRIPT): the reroot
 #   stage.  The extra script runs twice, with VM_REROOT=before on the plane-off
 #   boot and, once it exits 0, the guest reroots into Capsule as PID 1 with
@@ -201,6 +222,8 @@ extra_script=${EXTRA_SCRIPT:-}
 [ -z "$extra_script" ] || [ -f "$extra_script" ] || die "no such EXTRA_SCRIPT: $extra_script"
 extra_dir=${EXTRA_DIR:-}
 [ -z "$extra_dir" ] || [ -d "$extra_dir" ] || die "no such EXTRA_DIR: $extra_dir"
+shutdown_script=${SHUTDOWN_SCRIPT:-}
+[ -z "$shutdown_script" ] || [ -f "$shutdown_script" ] || die "no such SHUTDOWN_SCRIPT: $shutdown_script"
 # --- reroot request (tests/vm-provider-reroot.sh runs this block)
 reroot=${REROOT:-0}
 case $reroot in 0|1) ;; *) die "REROOT must be 0 or 1";; esac
@@ -261,8 +284,8 @@ esac
 # dq_dtrace_test and dq_socket_test's probes, and for the issuer-decision
 # probe in authority_issuer_probe_test and authority_test_issuer_anchor_test,
 # and for the sched:::sleep waits of mac_capability_channel_test's and
-# service_ambient_test's signal cases, and channel_contract_test's sleep
-# waits and probe counts.
+# service_ambient_test's signal cases, channel_contract_test's sleep
+# waits and probe counts, and mac_abac label_command_test's sleep waits.
 # LOADER_EXTRA still carries
 # the Linux modules, mac_test_hooks and the rest of the recipe (DQ chapter
 # of the book, section 17); a module named twice is loaded once.
@@ -287,7 +310,9 @@ case " $suites " in
 *" sys/mac_capability/mac_capability_channel_test"*|\
 *" sys/mac_capability/channel_contract_test"*|\
 *" lib/libservice "*|*" lib/libservice/service_ambient_test"*|\
-*" lib/libservice/session_wait_test"*)
+*" lib/libservice/session_wait_test"*|\
+*" sys/security "*|*" sys/security/mac_abac "*|\
+*" sys/security/mac_abac/label_command_test"*)
 	dq_loader_add 'dtraceall_load="YES"' ;;
 esac
 case " $suites " in
@@ -447,9 +472,13 @@ case $stack_tier_request in 0|1) ;; *) die "STACK_TIER must be 0 or 1";; esac
 case $kernel_tier in main|test) ;; *) die "KERNEL_TIER must be main or test";; esac
 src_root=$(cd "$(dirname "$0")/../../.." && pwd)
 tk_check=$src_root/release/scripts/check-test-kernel.sh
-tk_ledger=$src_root/sys/conf/test-options
+# STAGE_SRC: the source tree the stage was built from, when it is not this
+# runner's (a dev control run by a branch's runner): its ledger names the
+# knobs that stage's test kernel has, so a branch's new knobs do not make a
+# control's test-kernel proof inconsistent.
+tk_ledger=${STAGE_SRC:-$src_root}/sys/conf/test-options
 [ -f "$tk_check" ] && [ -f "$tk_ledger" ] ||
-    die "no release/scripts/check-test-kernel.sh or sys/conf/test-options in $src_root"
+    die "no release/scripts/check-test-kernel.sh in $src_root or sys/conf/test-options in ${STAGE_SRC:-$src_root}"
 # tk_run mode path name: sets tk_found (yes or no) and tk_option.
 tk_run() {
 	tk_status=0
@@ -537,7 +566,7 @@ EOF
 # loader.conf.local is read after loader.conf.d/capsule.conf: no init
 # fallback, so a Capsule that cannot start fails the run instead of silently
 # booting stock init (plane off) and turning every provider test into a skip.
-printf 'init_path="/sbin/capsule"\n' > "$x/loader.conf.local"
+printf 'init_path="%s"\n' "${INIT_PATH:-/sbin/capsule}" > "$x/loader.conf.local"
 if [ "$plane_off" = 1 ]; then
 	# No Capsule claims the device with the plane off; the isolation
 	# setting chosen above (enforcing by default) is written as is.
@@ -547,6 +576,9 @@ if [ "$plane_off" = 1 ]; then
 	    >> "$x/loader.conf"
 	printf 'capability_plane="NO"\n' >> "$x/loader.conf"
 	: > "$x/loader.conf.local"
+	# Read last, after loader.conf.d/capsule.conf's init_path.
+	[ -z "${INIT_PATH:-}" ] ||
+	    printf 'init_path="%s"\n' "$INIT_PATH" > "$x/loader.conf.local"
 fi
 # LOADER_EXTRA: more loader.conf lines, e.g. if_vxlan_load="YES".
 if [ "$root_fs" = zfs ]; then
@@ -561,6 +593,7 @@ case ${RACCT_TUNABLE_ZERO:-0} in
 esac
 [ -z "${LOADER_EXTRA:-}" ] || printf '%s\n' "$LOADER_EXTRA" >> "$x/loader.conf"
 if [ -n "$extra_script" ]; then cp "$extra_script" "$x/extra.sh"; else : > "$x/extra.sh"; fi
+if [ -n "$shutdown_script" ]; then cp "$shutdown_script" "$x/shutdown.sh"; else : > "$x/shutdown.sh"; fi
 cat > "$x/fstab" <<'EOF'
 /dev/vtbd0p2	/	ufs	rw	1	1
 tmpfs		/tmp	tmpfs	rw,mode=1777	0	0
@@ -1083,11 +1116,16 @@ phase_say "PHASE_STEP gate-convergence end elapsed=$(( $(date +%s) - gate_begin 
 cat "$R/switchboard-status.txt"
 if [ -n "$missing" ]; then echo "PLANEON_GATE: not running:$missing"; gate=FAIL; fi
 # --- lookup probe (tests/vm-provider-phase-bounds.sh runs this block)
-# Capsule hands the ambient lookup channel only to gettys forked after
-# switchboard provides it.  If the console cannot reach even the user-visible
-# system.Log, log out once so the respawned getty's login gets the channel.
-# (Login sessions use a USER-domain channel: providers without
-# visible = ["user"] are ENOENT there by design.)
+# Until channel S7 Capsule installed a discovery route only in gettys forked
+# after switchboard handed it one, so a console login started earlier had
+# none and the relogin below fetched one.  Since S7 (and S4b) every login
+# reaches switchboard through the kernel's system route, whenever its getty
+# started: a lookup made before the bind waits and is answered after it.  The
+# relogin is therefore only a single retry of the probe in a fresh login
+# session; it no longer obtains a route.  The marker name
+# PLANEON_RELOGIN_FOR_AMBIENT_LOOKUP is kept for the tools that read it.
+# (Login sessions are USER-domain: providers without visible = ["user"] are
+# ENOENT there by design.)
 # The probe is an ambient lookup, which has no client timeout: a step.
 probe=0
 [ "$gate" != PASS ] ||
@@ -1292,12 +1330,14 @@ echo "KYUA_TEST_STATUS=$(cat "$R/kyua-test.status")"
 # A ZFS pool a test left suspended (the g_vcache cases leave one when it
 # cannot resume after a cut) stays for the cases after it, which share the
 # kernel: it is listed, and the run is not clean.
+# --- suspended pools, guest (tests/vm-provider-suspended-pools.sh runs this block)
 if command -v zpool > /dev/null 2>&1; then
 	zpool list -H -o name,health 2> /dev/null |
 	    awk '$2 == "SUSPENDED" { print $1 }' > "$R/suspended-pools"
 	[ ! -s "$R/suspended-pools" ] ||
 	    echo "SUSPENDED_POOLS: $(tr '\n' ' ' < "$R/suspended-pools")"
 fi
+# --- end of the suspended pools, guest
 # After an expiry only the reserve is left, and it was spent on the expiry
 # export: the reports (over a results.db kyua did not finish) are skipped,
 # and so is the export below, so that it cannot be cut short over the
@@ -1341,13 +1381,37 @@ if [ "$stack_tier" = yes ]; then
 	    echo "NOTE: debug.mac_capability.test_issuers_settle is absent or did not finish; the live count is read without the barrier"
 	after=$(sysctl -n kern.mac_capability.test_issuers)
 	live=$(sysctl -n kern.mac_capability.test_issuers_live)
-	echo "STACK_TIER: test issuers created=$((after - stack_issuers_before)) live=$live state=$(sysctl -n kern.mac_capability.test_issuer_state)" |
+	# Only the Capsule stack suites must create issuers; a run of other
+	# suites on the tier (sys/dq alone) creates none and can still be clean.
+	# A suite needs them when it is a stack suite, a program or case under
+	# one, or a directory above one (usr.sbin, lib, ".": kyua runs the stack
+	# suites beneath it).
+# --- stack suites (tests/vm-provider-stack-tier-verdict.sh runs this block)
+	stack_suites_required() {
+		for _s in $1; do
+			_s=${_s%%:*}
+			_s=${_s%/}
+			for _p in usr.sbin/switchboard usr.sbin/capsule lib/libservice; do
+				case $_s in
+				.|"$_p"|"$_p"/*) return 0 ;;
+				esac
+				case $_p in
+				"$_s"/*) return 0 ;;
+				esac
+			done
+		done
+		return 1
+	}
+# --- end of the stack suites
+	if stack_suites_required "$(cat /root/kyua-planeon.suites)"; then
+		required=yes
+	else
+		required=no
+	fi
+	echo "STACK_TIER: test issuers created=$((after - stack_issuers_before)) live=$live state=$(sysctl -n kern.mac_capability.test_issuer_state) required=$required" |
 	    tee -a "$R/tier.txt"
-	case " $(cat /root/kyua-planeon.suites) " in
-	*" usr.sbin/switchboard"*|*" usr.sbin/capsule"*|*" lib/libservice"*)
-		[ "$after" -gt "$stack_issuers_before" ] ||
-		    echo "STACK_TIER_FAIL: stack suites ran and no test issuer was created" ;;
-	esac
+	[ $required = no ] || [ "$after" -gt "$stack_issuers_before" ] ||
+	    echo "STACK_TIER_FAIL: stack suites ran and no test issuer was created"
 	[ "$live" -eq 0 ] || echo "NOTE: $live test issuers still alive after the suites"
 fi
 if phase_expired; then
@@ -1357,6 +1421,13 @@ else
 fi
 sync
 echo KYUA_VM_DONE
+# --- shutdown script (tests/vm-provider-shutdown-script.sh runs this block)
+if [ -s /root/vm-shutdown.sh ]; then
+	echo SHUTDOWN_SCRIPT_BEGIN
+	sh /root/vm-shutdown.sh 2>&1
+	echo "SHUTDOWN_SCRIPT_RETURNED=$?"
+fi
+# --- end of the shutdown script
 if [ "$PLANE_OFF" = 1 ] && [ "$rerooted" = no ]; then shutdown -p now; else
 /usr/sbin/capsulectl poweroff || { echo PLANEON_CAPSULECTL_POWEROFF_FAILED; shutdown -p now; }
 fi
@@ -1381,7 +1452,7 @@ bad=$(cd "$x/testpkgs" && find usr -type l -print | while IFS= read -r l; do
 	t=$(readlink "$l"); case $t in *[!A-Za-z0-9_./+@,=-]*) echo "$l -> $t";; esac; done)
 [ -z "$bad" ] || die "test-stage package symlink target with unexpected characters: $(echo "$bad" | head -n 3)"
 # --------------------------------------------------------------- manifest ---
-over='boot/loader.conf boot/loader.conf.local etc/fstab etc/rc.conf etc/rc.local etc/ttys etc/gettytab root/.profile root/.zprofile root/kyua-planeon.sh root/kyua-planeon.suites root/vm-extra.sh'
+over='boot/loader.conf boot/loader.conf.local etc/fstab etc/rc.conf etc/rc.local etc/ttys etc/gettytab root/.profile root/.zprofile root/kyua-planeon.sh root/kyua-planeon.suites root/vm-extra.sh root/vm-shutdown.sh'
 [ -z "$sysctl_write" ] || over="$over $sysctl_conf"
 re=$(for p in $over; do printf '%s|' "$p"; done | sed -e 's/|$//' -e 's/\./\\./g')
 {
@@ -1400,6 +1471,7 @@ re=$(for p in $over; do printf '%s|' "$p"; done | sed -e 's/|$//' -e 's/\./\\./g
 	m root/kyua-planeon.sh 0555 kyua-planeon.sh
 	m root/kyua-planeon.suites 0444 suites
 	m root/vm-extra.sh 0555 extra.sh
+	m root/vm-shutdown.sh 0555 shutdown.sh
 	[ -z "$sysctl_write" ] || m "$sysctl_conf" 0644 sysctl.conf
 	# A stage has /usr/src and /usr/obj but no ports mount point.
 	[ -z "$ports_image" ] || echo "./usr/obj/5BSD-ports type=dir uname=root gname=wheel mode=0755"
@@ -1627,15 +1699,17 @@ ev=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 sys.exit(0 if any(e.get("event")=="SHUTDOWN" and e.get("data",{}).get("guest") is True and e["data"].get("reason")=="guest-shutdown" for e in ev) else 1)' "$work/qmp-events.jsonl" 2>/dev/null && guest_off=1
 # --- stack-tier verdict (tests/vm-provider-stack-tier-verdict.sh runs this block)
 # STACK_TIER=1 also needs the results disk's tier.txt, which tar writes whole,
-# to show the tier met and its test issuers created and all freed: a kernel
-# message landing mid-line on the console can hide a STACK_TIER_FAIL line.
+# to show the tier met and its test issuers created (when its suites need
+# them: required=no says they do not; a line without the field needs them)
+# and all freed: a kernel message landing mid-line on the console can hide a
+# STACK_TIER_FAIL line.
 stack_tier_met() {
 	[ "$stack_tier_request" = 1 ] || return 0
 	t=$work/results/kyua-results/tier.txt
 	[ -f "$t" ] && grep -qx 'stack-tier=yes' "$t" &&
 	    awk '$1 == "STACK_TIER:" && $4 ~ /^created=[0-9]+$/ && $5 ~ /^live=[0-9]+$/ {
 		split($4, c, "="); split($5, l, "=")
-		ok = (c[2] + 0 > 0 && l[2] + 0 == 0)
+		ok = (($7 == "required=no" || c[2] + 0 > 0) && l[2] + 0 == 0)
 	    } END { exit !ok }' "$t"
 }
 # --- end of the stack-tier verdict
@@ -1648,6 +1722,14 @@ single_user_passed() {
 	grep -qx CONSOLE_ANSWERED "$work/monitor.out" 2>/dev/null &&
 	    LC_ALL=C tr -d '\r' < "$log" | grep -aqx 'SINGLE_USER_SHELL_PASS'
 }
+# --- shutdown-script verdict (tests/vm-provider-shutdown-script.sh runs this block)
+# SHUTDOWN_SCRIPT: its own checks passed, and it powered the guest off
+# itself (it never returned to the standard poweroff).
+shutdown_script_passed() {
+	LC_ALL=C tr -d '\r' < "$log" | grep -aqx 'SHUTDOWN_SCRIPT_PASS' &&
+	    ! LC_ALL=C tr -d '\r' < "$log" | grep -aq '^SHUTDOWN_SCRIPT_RETURNED'
+}
+# --- end of the shutdown-script verdict
 verdict=VM_NOT_CLEAN
 if [ $forced = 0 ] && [ $lor_unknown = 0 ] && [ $rc = 0 ] && [ $guest_off = 1 ] && stack_tier_met &&
     [ "$(cat "$work/results/kyua-results/kyua-test.status" 2>/dev/null)" = 0 ] &&
@@ -1660,11 +1742,43 @@ if [ $forced = 0 ] && [ $lor_unknown = 0 ] && [ $rc = 0 ] && [ $guest_off = 1 ] 
         LC_ALL=C tr -d '\r' < "$log" | grep -aqx 'BSDTIME_LIFECYCLE_PASS'; }; } &&
     { [ -z "$extra_script" ] ||
       [ "$(cat "$work/results/kyua-results/extra.exit" 2>/dev/null)" = 0 ]; } &&
+    { [ -z "$shutdown_script" ] || shutdown_script_passed; } &&
     { [ "$reroot" = 0 ] || { LC_ALL=C tr -d '\r' < "$log" | grep -aq '^REROOT_AFTER: pid1=capsule ' &&
       ! LC_ALL=C tr -d '\r' < "$log" | grep -aq '^REROOT_FAIL'; }; } &&
     { [ -z "${SINGLE_USER_SHELL:-}" ] || single_user_passed; } &&
     grep -aq 'Powering system off' "$log" && ! grep -aqE "$fatal" "$log"; then
 	verdict=VM_CLEAN
+fi
+# The conditions above, read again one by one when the run is not clean, so
+# that it always says why (VM_NOT_CLEAN_REASON; the conjunction stays the
+# verdict).
+if [ "$verdict" = VM_NOT_CLEAN ]; then
+	ncr() { echo "VM_NOT_CLEAN_REASON: $*"; }
+	logq() { LC_ALL=C tr -d '\r' < "$log" | grep -aq "$@"; }
+	[ $forced = 0 ] || ncr "forced: the guest was stopped, it did not power off by itself"
+	[ $lor_unknown = 0 ] || ncr "an unknown lock order reversal"
+	[ $rc = 0 ] || ncr "qemu_exit=$rc"
+	[ $guest_off = 1 ] || ncr "the guest did not power off"
+	stack_tier_met || ncr "the stack tier was asked for and not met"
+	[ "$(cat "$work/results/kyua-results/kyua-test.status" 2>/dev/null)" = 0 ] ||
+	    ncr "kyua test status $(cat "$work/results/kyua-results/kyua-test.status" 2>/dev/null || echo missing)"
+	logq -x 'KYUA_VM_DONE' || ncr "no KYUA_VM_DONE"
+	! logq '^STACK_TIER_FAIL' || ncr "STACK_TIER_FAIL"
+	[ "$(LC_ALL=C tr -d '\r' < "$log" | grep -ac -x 'TEST_KERNEL_PROOF_PASS')" = 1 ] ||
+	    ncr "TEST_KERNEL_PROOF_PASS not seen exactly once"
+	! logq '^TEST_KERNEL_PROOF_FAIL' || ncr "TEST_KERNEL_PROOF_FAIL"
+	{ [ "$plane_off" = 1 ] && logq -x 'PLANEOFF_READY' ||
+	  { logq -x 'PLANEON_GATE_PASS' && logq -x 'BSDTIME_LIFECYCLE_PASS'; }; } ||
+	    ncr "the tier gate did not pass (PLANEOFF_READY, or PLANEON_GATE_PASS and BSDTIME_LIFECYCLE_PASS)"
+	[ -z "$extra_script" ] ||
+	    [ "$(cat "$work/results/kyua-results/extra.exit" 2>/dev/null)" = 0 ] ||
+	    ncr "EXTRA_SCRIPT exit $(cat "$work/results/kyua-results/extra.exit" 2>/dev/null || echo missing)"
+	[ -z "$shutdown_script" ] || shutdown_script_passed || ncr "SHUTDOWN_SCRIPT did not pass"
+	[ "$reroot" = 0 ] || { logq '^REROOT_AFTER: pid1=capsule ' && ! logq '^REROOT_FAIL'; } ||
+	    ncr "the reroot into Capsule did not complete"
+	[ -z "${SINGLE_USER_SHELL:-}" ] || single_user_passed || ncr "the single-user shell did not pass"
+	grep -aq 'Powering system off' "$log" || ncr "no 'Powering system off' on the console"
+	! grep -aqE "$fatal" "$log" || ncr "a fatal console pattern matched"
 fi
 # --- phase verdict (tests/vm-provider-phase-bounds.sh runs this block)
 # A step that ran out the run deadline, or a lifecycle dependency that was
@@ -1681,10 +1795,12 @@ if LC_ALL=C tr -d '\r' < "$log" | grep -aqE '(PHASE_STEP_EXPIRED step=|^PHASE_DE
 	verdict=VM_NOT_CLEAN
 fi
 # --- end of the phase verdict
+# --- suspended pools, host (tests/vm-provider-suspended-pools.sh runs this block)
 if [ -s "$work/results/kyua-results/suspended-pools" ]; then
 	echo "SUSPENDED_POOLS: $(tr '\n' ' ' < "$work/results/kyua-results/suspended-pools")"
 	verdict=VM_NOT_CLEAN
 fi
+# --- end of the suspended pools, host
 echo "qemu_exit=$rc forced=$forced guest_poweroff=$guest_off"
 LC_ALL=C tr -d '\r' < "$log" | grep -aE '^(TIER_INFO: (KERNEL_TIER|TEST_KERNEL|stack-tier)=|STACK_TIER|REROOT_|TEST_KERNEL_PROOF|PLANEON_GATE|PLANEOFF|KYUA_SUMMARY|PLANEON_PID1|PLANEON_ISOLATION|BSDTIME|PHASE_RESERVE|PHASE_STEP_EXPIRED|PHASE_DEPENDENCY_STOPPED|PHASE_DEPENDENCY_UNKNOWN|PHASE_EXPIRY|PHASE_STEP_LEFTOVER|KYUA_REPORTS_SKIPPED|KYUA_RESULTS_DISK)' || true
 # Host load over the run and the guest's last progress line (vm-monitor).
@@ -1708,7 +1824,8 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
     DEFERRED_GUEST_SETUP DEFERRED_DISPOSABLE_GUEST DEFERRED_TEST_KERNEL_TIER \
     DEFERRED_RACCT_ZERO_TIER DEFERRED_QUOTA_KERNEL_TIER \
     DEFERRED_DEBUG_KERNEL_TIER DEFERRED_ZFS_ROOT_TIER DEFERRED_SOAK_TIER \
-    DEFERRED_PRODUCTION_KERNEL_TIER DEFERRED_PANIC_RUN \
+    DEFERRED_PRODUCTION_KERNEL_TIER DEFERRED_PANIC_RUN DEFERRED_CHAN_PID1_BOOT \
+    DEFERRED_SB_PREBIND_BOOT \
     "configuration property 'authority_anchor'" \
     "configuration property 'rdom_scremote_hang'"; do
 	case $token in DEFERRED_*) deferred_known="$deferred_known $token";; esac
@@ -1742,6 +1859,10 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
 		echo "DEFERRED_TO_ZFS_ROOT_TIER=$ndefer (they check a ZFS behaviour: run with ROOT_FS=zfs and the same stage and suites; not a pass)";;
 	DEFERRED_PRODUCTION_KERNEL_TIER)
 		echo "DEFERRED_TO_PRODUCTION_KERNEL_TIER=$ndefer (they check a kernel without a test option: run with a stage whose kernel is GENERIC or GENERIC-NODEBUG; not a pass)";;
+	DEFERRED_CHAN_PID1_BOOT)
+		echo "DEFERRED_TO_CHAN_PID1_BOOT=$ndefer (they read what the PID 1 fixture recorded at boot: run sys/kern/channel_inject_test:pid1_system_route alone with PLANE_OFF=1 INIT_PATH=/usr/tests/sys/kern/channel_inject_init; not a pass)";;
+	DEFERRED_SB_PREBIND_BOOT)
+		echo "DEFERRED_TO_SB_PREBIND_BOOT=$ndefer (they read what the PID 1 fixture recorded at boot: run usr.sbin/switchboard/service_reachability_test:prebind_lookup_answered alone, plane on, with INIT_PATH=/usr/tests/usr.sbin/switchboard/prebind_init; not a pass)";;
 	DEFERRED_PANIC_RUN)
 		echo "DEFERRED_TO_PANIC_RUN=$ndefer (a case that ends the guest by design: run alone with its KYUA_VARS opt-in; the verdict is the panic text in the serial log; not a pass)";;
 	DEFERRED_SOAK_TIER)

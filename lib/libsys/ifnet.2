@@ -1,0 +1,758 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+.\"
+.Dd December 20, 2026
+.Dt IFNET 2
+.Os
+.Sh NAME
+.Nm ifnet_open ,
+.Nm ifnet_create ,
+.Nm ifnet_derive
+.Nd network interface descriptors
+.Sh LIBRARY
+.Lb libc
+.Sh SYNOPSIS
+.In sys/types.h
+.In net/if_desc.h
+.Ft int
+.Fn ifnet_open "const char *name" "u_int index" "uint64_t rights" "int flags"
+.Ft int
+.Fo ifnet_create
+.Fa "const char *cloner"
+.Fa "const void *params"
+.Fa "size_t len"
+.Fa "uint64_t rights"
+.Fa "int flags"
+.Fc
+.Ft int
+.Fn ifnet_derive "int fd" "uint64_t rights" "int flags"
+.Sh DESCRIPTION
+An interface descriptor names one network interface by reference rather
+than by name.
+It follows the interface through renames, carries a set of rights that
+can only shrink, and works only while the interface is in the network
+stack it was minted in.
+Requests are the existing
+.Dv SIOC*
+interface requests of
+.Xr netintro 4 ,
+issued with
+.Xr ioctl 2
+on the descriptor with an empty name field.
+.Pp
+The
+.Fn ifnet_open
+system call mints a descriptor for an interface of the calling thread's
+network stack, named either by
+.Fa name
+(with
+.Fa index
+0) or by
+.Fa index
+(with
+.Fa name
+.Dv NULL ) .
+.Fa rights
+is the set of rights the descriptor carries.
+.Pp
+.Sy Privilege is checked once, at mint ,
+for each requested right: the caller must hold every privilege that the
+right's requests check when they are issued by name (see
+.Sx Rights ) ,
+in its own jail, so the root of a jail with its own network stack mints
+descriptors for its own interfaces.
+If any is missing the whole mint fails.
+After that, holding the right is enough: the requests run with the
+credential of the process that minted the descriptor (the
+.Em minter ) ,
+whoever holds it, including a process without privilege and a process in
+capability mode.
+.Pp
+The
+.Fa flags
+argument may include
+.Dv IFNET_F_CLOEXEC
+and
+.Dv IFNET_F_CLOFORK ,
+which set close-on-exec and close-on-fork on the new descriptor.
+.Fn ifnet_open
+is not available in capability mode
+.Pq Xr capsicum 4 :
+naming an interface is the one step that uses a global name.
+In capability mode the same requests issued by name on a socket are
+limited to reads, and changes, creates, destroys and moves by name fail
+with
+.Er ECAPMODE
+(see
+.Xr capsicum 4
+for the reads permitted); a sandbox changes an interface through a
+descriptor it holds, or through a delegated route socket (see
+.Sx CAVEATS ) .
+.Ss Creating interfaces
+The
+.Fn ifnet_create
+system call creates a new interface in the calling thread's network
+stack, as
+.Dv SIOCIFCREATE2
+would, and returns a descriptor for it with
+.Fa rights .
+.Fa cloner
+is the name of an interface cloner
+.Pq Dv SIOCIFGCLONERS ,
+such as
+.Ql epair
+or
+.Ql lo ;
+the cloner chooses the unit.
+.Fa params
+and
+.Fa len
+are the cloner's
+.Dv SIOCIFCREATE2
+parameters
+.Pq Va ifr_data ,
+or
+.Dv NULL
+and 0 for none.
+The cloner reads its own parameter structure from
+.Fa params ,
+as it does from
+.Va ifr_data ;
+.Fa len
+is only checked against
+.Fa params .
+For an
+.Xr epair 4
+the descriptor is for the
+.Ql a
+half;
+.Fn ifnet_derive
+with
+.Dv IFNET_DERIVE_PEER
+gives the
+.Ql b
+half.
+.Pp
+Creating needs
+.Dv PRIV_NET_IFCREATE ,
+as by name, and every requested right needs its privileges as for
+.Fn ifnet_open .
+With
+.Dv IFNET_F_OWNING
+in
+.Fa flags
+the descriptor
+.Em owns
+the interface, which also needs
+.Dv PRIV_NET_IFDESTROY :
+when the open descriptor is closed for the last time (every descriptor
+number sharing it closed, including by the exit of the process holding
+it), the interface is destroyed wherever it is then, in the minter's
+stack or moved into a jail.
+The destroy is the kernel's: it does not depend on the privilege of the
+process that closes.
+If the interface was destroyed already, the close does nothing more; if
+its cloner refuses the destroy,
+.Xr close 2
+returns the cloner's error and the interface stays.
+A descriptor made by
+.Fn ifnet_derive
+never owns.
+.Fn ifnet_create
+is not available in capability mode: a cloner's parameters may name
+other interfaces.
+.Ss Rights
+.Bl -tag -width IFNR_CONFIG
+.It Dv IFNR_INFO
+Reads:
+.Dv SIOCGIFINDEX ,
+.Dv SIOCGIFFLAGS ,
+.Dv SIOCGIFCAP ,
+.Dv SIOCGIFCAPNV ,
+.Dv SIOCGIFDATA ,
+.Dv SIOCGIFMETRIC ,
+.Dv SIOCGIFMTU ,
+.Dv SIOCGIFPHYS ,
+.Dv SIOCGIFDESCR ,
+.Dv SIOCGIFFIB ,
+.Dv SIOCGIFRDOMAIN ,
+.Dv SIOCGHWADDR ,
+.Dv SIOCGIFGROUP ,
+.Dv SIOCGIFMAC ,
+.Dv SIOCGIFSTATUS ,
+.Dv SIOCGIFPSRCADDR ,
+.Dv SIOCGIFPDSTADDR ,
+.Dv SIOCGIFMEDIA ,
+.Dv SIOCGIFXMEDIA ,
+.Dv SIOCGIFRSSKEY ,
+.Dv SIOCGIFRSSHASH ,
+.Dv SIOCGIFDOWNREASON ,
+the IPv4 address reads
+.Dv SIOCGIFADDR ,
+.Dv SIOCGIFBRDADDR ,
+.Dv SIOCGIFDSTADDR ,
+.Dv SIOCGIFNETMASK ,
+.Dv SIOCGIFALIAS ,
+the IPv6 reads
+.Dv SIOCGIFADDR_IN6 ,
+.Dv SIOCGIFDSTADDR_IN6 ,
+.Dv SIOCGIFNETMASK_IN6 ,
+.Dv SIOCGIFAFLAG_IN6 ,
+.Dv SIOCGIFALIFETIME_IN6 ,
+.Dv SIOCGIFSTAT_IN6 ,
+.Dv SIOCGIFSTAT_ICMP6 ,
+.Dv SIOCGIFPSRCADDR_IN6 ,
+.Dv SIOCGIFPDSTADDR_IN6 ,
+.Dv SIOCGIFINFO_IN6 ,
+.Dv SIOCGNBRINFO_IN6 ,
+.Dv SIOCGSCOPE6 ,
+.Dv SIOCGSCOPE6DEF
+(which reads the stack's default zones, not the interface's),
+and
+.Dv IFNIOC_INFO .
+No privilege.
+Like every request, the reads run with the minter's credential: a label
+.Pq Dv SIOCGIFMAC
+or a tunnel endpoint
+.Pq Dv SIOCGIFPSRCADDR , Dv SIOCGIFPSRCADDR_IN6
+is shown as the minter may see it, whatever jail the holder is in.
+.It Dv IFNR_FLAGS
+.Dv SIOCSIFFLAGS ;
+.Dv PRIV_NET_SETIFFLAGS .
+.It Dv IFNR_MTU
+.Dv SIOCSIFMTU ;
+.Dv PRIV_NET_SETIFMTU .
+.It Dv IFNR_ADDR
+.Dv SIOCAIFADDR ,
+.Dv SIOCDIFADDR ,
+.Dv SIOCSIFADDR ,
+.Dv SIOCSIFBRDADDR ,
+.Dv SIOCSIFNETMASK ,
+.Dv SIOCSIFDSTADDR ,
+.Dv SIOCAIFADDR_IN6 ,
+.Dv SIOCDIFADDR_IN6 ,
+.Dv SIOCSIFADDR_IN6 ,
+.Dv SIOCSIFDSTADDR_IN6 ,
+.Dv SIOCSIFNETMASK_IN6
+(each answers as it does by name);
+.Dv PRIV_NET_ADDIFADDR
+and
+.Dv PRIV_NET_DELIFADDR .
+.It Dv IFNR_ND6
+.Dv SIOCSIFINFO_FLAGS ,
+.Dv SIOCSIFINFO_IN6 ;
+.Dv PRIV_NETINET_ND6 .
+.It Dv IFNR_CONFIG
+.Dv SIOCSIFDESCR ,
+.Dv SIOCSIFMETRIC ,
+.Dv SIOCSIFCAP ,
+.Dv SIOCSIFCAPNV ,
+.Dv SIOCADDMULTI ,
+.Dv SIOCDELMULTI ,
+.Dv SIOCSSCOPE6 ;
+.Dv PRIV_NETINET_SCOPE6 ,
+.Dv PRIV_NET_SETIFDESCR ,
+.Dv PRIV_NET_SETIFMETRIC ,
+.Dv PRIV_NET_SETIFCAP ,
+.Dv PRIV_NET_ADDMULTI
+and
+.Dv PRIV_NET_DELMULTI .
+.It Dv IFNR_GROUP
+.Dv SIOCAIFGROUP ,
+.Dv SIOCDIFGROUP ;
+.Dv PRIV_NET_ADDIFGROUP
+and
+.Dv PRIV_NET_DELIFGROUP .
+Group membership is its own right because a group is a stack-wide name
+that packet filter rules select interfaces by.
+.It Dv IFNR_HW
+.Dv SIOCSIFMEDIA ,
+.Dv SIOCSIFPHYADDR ,
+.Dv SIOCDIFPHYADDR ,
+.Dv SIOCSIFPHYADDR_IN6 ,
+.Dv SIOCSIFPHYS ,
+.Dv SIOCSIFLLADDR ;
+.Dv PRIV_NET_HWIOCTL ,
+.Dv PRIV_NET_SETIFPHYS
+and
+.Dv PRIV_NET_SETLLADDR .
+.It Dv IFNR_NAME
+.Dv SIOCSIFNAME ;
+.Dv PRIV_NET_SETIFNAME .
+.It Dv IFNR_LABEL
+.Dv SIOCSIFMAC ;
+.Dv PRIV_NET_SETIFMAC .
+.It Dv IFNR_DERIVE
+.Fn ifnet_derive .
+No privilege.
+.It Dv IFNR_VMOVE
+.Dv IFNIOC_VMOVE ,
+.Dv IFNIOC_VRECLAIM ;
+.Dv PRIV_NET_SETIFVNET .
+.It Dv IFNR_DESTROY
+.Dv IFNIOC_DESTROY ;
+.Dv PRIV_NET_IFDESTROY .
+.It Dv IFNR_DRIVER
+Driver requests: the driver-private
+.Dv SIOCSIFGENERIC
+and
+.Dv SIOCGIFGENERIC ,
+and any other interface request not listed here, passed to the driver.
+Minting it needs
+.Dv PRIV_DRIVER
+and every privilege above, which a jail is never granted.
+It is never part of
+.Dv IFNR_ALL
+and is refused in capability mode; see
+.Sx CAVEATS .
+.El
+.Pp
+.Dv IFNR_ALL
+is every right but
+.Dv IFNR_DRIVER .
+.Pp
+The requests that act on the whole network stack rather than on one
+interface are never served by a descriptor, with or without
+.Dv IFNR_DRIVER :
+.Dv SIOCGIFCONF ,
+.Dv SIOCIFGCLONERS ,
+.Dv SIOCGIFGMEMB ,
+.Dv SIOCIFCREATE ,
+.Dv SIOCIFCREATE2 ,
+.Dv SIOCIFDESTROY ,
+.Dv SIOCSIFVNET ,
+.Dv SIOCSIFRVNET ,
+.Dv SIOCSIFFIB
+and
+.Dv SIOCSIFRDOMAIN
+(which move the interface into another routing domain and may create
+one),
+.Dv SIOCAADDRCTL_POLICY ,
+.Dv SIOCDADDRCTL_POLICY ,
+.Dv SIOCSDEFIFACE_IN6 ,
+.Dv SIOCGDEFIFACE_IN6 ,
+.Dv SIOCSNDFLUSH_IN6 ,
+.Dv SIOCSPFXFLUSH_IN6 ,
+.Dv SIOCSRTRFLUSH_IN6
+and the IPv6 prefix requests.
+.Ss Requests
+A request on a descriptor is checked in this order:
+.Bl -enum
+.It
+Capsicum: the descriptor's
+.Dv CAP_IOCTL
+right and
+.Xr cap_ioctls_limit 2
+list, as for any descriptor.
+.It
+The request and the right: a stack-wide or unknown request is
+.Er ENOTTY ;
+a request whose right the descriptor lacks is
+.Er ENOTCAPABLE ;
+an
+.Dv IFNR_DRIVER
+request in capability mode is
+.Er ECAPMODE .
+.It
+The name field: the first
+.Dv IFNAMSIZ
+bytes of the request structure
+.Po
+.Va ifr_name ,
+.Va ifra_name ,
+.Va ifm_name ,
+.Va ifgr_name
+and the like
+.Pc
+must be zero, or the request is
+.Er EINVAL .
+A request on a descriptor never names an interface.
+.It
+The stack: the interface must be in the minter's network stack and not
+being destroyed, or the request is
+.Er ENXIO ,
+as a request by name from that stack would be.
+(It would be
+.Er EBUSY
+if that stack were shutting down, which cannot happen: the descriptor's
+credential keeps the minter's jail, and so its stack.)
+.It
+The request itself, with the errors it has when issued by name, under
+the minter's credential on every route (the drivers the address
+requests reach included).
+.El
+.Pp
+Five requests of the descriptor's own have no name field and take no
+step 3:
+.Bl -tag -width IFNIOC_VRECLAIM
+.It Dv IFNIOC_INFO Pq Vt "struct ifnet_info"
+The interface's current name, index and index generation, the
+descriptor's rights,
+.Dv IFNI_F_LOANED
+when the interface was moved into the minter's stack from its home stack,
+and
+.Dv IFNI_F_OWNING
+when the descriptor owns the interface.
+Needs
+.Dv IFNR_INFO .
+.It Dv IFNIOC_LIMIT Pq Vt uint64_t
+Narrows the rights of the open descriptor (every descriptor number
+sharing it) to the given set, which must be a subset of the current
+rights, or the request is
+.Er ENOTCAPABLE .
+Needs no right and takes steps 1 and 2 only, so it works whatever stack
+the interface is in, and after it is destroyed.
+Because the rights belong to the open descriptor, a process that
+receives it can narrow the sender's own: pass a descriptor made by
+.Fn ifnet_derive
+when the sender keeps using its own.
+.It Dv IFNIOC_DESTROY
+Destroys the interface, as
+.Dv SIOCIFDESTROY
+by name would; for an
+.Xr epair 4
+both halves.
+Needs
+.Dv IFNR_DESTROY
+and takes step 4, so an interface moved out of the minter's stack is
+.Er ENXIO
+and stays.
+Only interfaces made by a cloner can be destroyed
+.Pq Er EINVAL
+and the cloner may refuse with its own error.
+An owning descriptor stays owning; its last close then does nothing more.
+.It Dv IFNIOC_VMOVE Pq Vt int
+Moves the interface from the minter's stack into the stack of the jail
+named by the jail descriptor
+.Xr ( jail 2 )
+given as the argument, as
+.Dv SIOCSIFVNET
+would.
+Needs
+.Dv IFNR_VMOVE
+and takes step 4.
+The jail descriptor needs
+.Dv CAP_JAIL_IFMOVE
+.Pq Xr rights 4
+and must have been made by a process holding
+.Dv PRIV_NET_SETIFVNET ;
+the jail must be a descendant of the minter's jail (not the minter's jail
+itself), have its own network stack, and be alive.
+The descriptor then answers
+.Er ENXIO
+until the interface is back in the minter's stack.
+.It Dv IFNIOC_VRECLAIM Pq Vt int
+Moves the interface from the stack of the jail named by the jail
+descriptor back into the minter's stack, as
+.Dv SIOCSIFRVNET
+would; the same rules for the jail and its descriptor.
+Needs
+.Dv IFNR_VMOVE ;
+it acts on an interface outside the minter's stack, so instead of step 4
+the interface must be in the named jail's stack and not being destroyed
+.Pq Er ENXIO .
+.El
+.Pp
+The moves check, in order: the jail descriptor
+.Po
+.Er EBADF ,
+.Er ENOTCAPABLE
+without
+.Dv CAP_JAIL_IFMOVE ,
+.Er EINVAL
+for another kind of descriptor,
+.Er ENOENT
+for a jail gone
+.Pc ,
+its maker's
+.Dv PRIV_NET_SETIFVNET
+.Pq Er EPERM ,
+the jail's place below the minter's jail
+.Pq Er EPERM ,
+its own stack
+.Pq Er EINVAL ,
+that it is alive
+.Pq Er ENOENT ;
+then, for
+.Dv IFNIOC_VMOVE ,
+a name the interface's already taken in the jail's stack
+.Pq Er EEXIST ;
+then the interface's state
+.Pq Er ENXIO
+and the move's own refusals
+.Po
+.Er EOPNOTSUPP
+for an interface whose driver keeps per-stack state,
+.Er EBUSY
+for a routing domain's loopback
+.Pc .
+.Ss Stack
+A descriptor operates only in the network stack its minter was in: while
+the interface is in another stack (moved into a jail with
+.Dv IFNIOC_VMOVE
+or
+.Dv SIOCSIFVNET ,
+or reclaimed out of the minter's jail) every request is
+.Er ENXIO ;
+when the interface comes back the descriptor works again.
+Once the interface is destroyed, every request is
+.Er ENXIO
+for good.
+.Pp
+The descriptor holds its minter's credential, which holds the minter's
+jail.
+A descriptor minted in a jail with its own network stack and passed out
+keeps that jail, after it is removed, dying with its stack and the
+interfaces loaned into it until the last such descriptor is closed.
+.Ss Derived descriptors
+The
+.Fn ifnet_derive
+system call returns a new descriptor for the interface of
+.Fa fd
+with
+.Fa rights ,
+which must be a subset of
+.Fa fd Ns 's
+rights.
+.Fa fd
+needs
+.Dv CAP_IOCTL
+and
+.Dv IFNR_DERIVE .
+It may be called in capability mode.
+The new descriptor is no looser than the descriptor number
+.Fa fd
+names: it gets that entry's Capsicum rights and ioctl and fcntl limits,
+its transfer state and transfer ceiling, and its close-on-exec and
+close-on-fork states
+.Po
+.Xr cap_xfer_limit 2 ,
+.Xr cap_cloexec_limit 2 ,
+.Xr cap_clofork_limit 2
+.Pc ,
+read together from that entry.
+It also keeps the source's minter credential, so it works in the
+minter's stack with the minter's mint-time privilege whoever derives it.
+.Pp
+Since
+.Dv CAP_IOCTL
+is the gate, a descriptor whose
+.Xr cap_ioctls_limit 2
+list is empty can still derive; the derived descriptor gets the same
+empty list and a subset of the rights, so it can do no more than its
+source.
+.Pp
+.Fa flags
+may include
+.Dv IFNET_F_CLOEXEC
+and
+.Dv IFNET_F_CLOFORK ,
+and
+.Dv IFNET_DERIVE_PEER ,
+which asks for a descriptor for the other interface of a pair: for an
+.Xr epair 4
+half, the other half.
+The peer is found and referenced at once, so a concurrent destroy cannot
+free it before the new descriptor is installed (the descriptor then
+reports the hang-up).
+It may be in another stack, where the new descriptor, which keeps the
+source's minter credential, answers
+.Er ENXIO
+until it is back in the minter's stack.
+The peer descriptor never owns, has
+.Fa rights ,
+a subset of the source's, and follows the same derived-descriptor rule.
+A cloner without pairs gives
+.Er EOPNOTSUPP .
+.Ss Hang-up and status
+When the interface is destroyed,
+.Xr poll 2
+reports
+.Dv POLLHUP
+and an
+.Dv EVFILT_READ
+.Xr kevent 2
+filter fires with
+.Dv EV_EOF .
+A move to another stack is not a hang-up.
+.Xr fstat 2
+reports the interface index in
+.Va st_ino
+and its generation in
+.Va st_gen ;
+both are hints, since an index and generation can be reused.
+.Xr procstat 1
+shows the descriptor as type
+.Ql I
+with the interface's current name.
+Nothing on a descriptor blocks:
+.Dv O_NONBLOCK
+.Pq Xr fcntl 2 , Dv FIONBIO
+is accepted and changes nothing, and
+.Dv O_ASYNC
+.Pq Dv FIOASYNC
+is
+.Er ENOTTY ,
+since no
+.Dv SIGIO
+is ever sent.
+.Sh RETURN VALUES
+.Fn ifnet_open ,
+.Fn ifnet_create
+and
+.Fn ifnet_derive
+return a new descriptor; otherwise \-1 is returned and
+.Va errno
+is set.
+.Sh ERRORS
+.Fn ifnet_open
+fails if:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+Both or neither of
+.Fa name
+and
+.Fa index
+were given, or
+.Fa rights
+or
+.Fa flags
+has an unknown bit.
+.It Bq Er ENAMETOOLONG
+.Fa name
+is longer than
+.Dv IFNAMSIZ
+\- 1.
+.It Bq Er EFAULT
+.Fa name
+is outside the address space.
+.It Bq Er ENXIO
+No interface of that name or index is in the caller's network stack, or
+it is being destroyed.
+.It Bq Er EPERM
+The caller lacks a privilege of a requested right.
+.It Bq Er ECAPMODE
+The caller is in capability mode.
+.It Bq Er EMFILE , ENFILE
+No descriptor is available.
+.El
+.Pp
+.Fn ifnet_create
+fails if:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Fa rights
+or
+.Fa flags
+has an unknown bit, exactly one of
+.Fa params
+and
+.Fa len
+is zero, no cloner is named
+.Fa cloner
+(an interface name with a unit is not a cloner's name), or the cloner
+refused its parameters.
+.It Bq Er ENAMETOOLONG
+.Fa cloner
+is longer than
+.Dv IFNAMSIZ
+\- 1.
+.It Bq Er EFAULT
+.Fa cloner
+or
+.Fa params
+is outside the address space.
+.It Bq Er EPERM
+The caller lacks
+.Dv PRIV_NET_IFCREATE ,
+or
+.Dv PRIV_NET_IFDESTROY
+for
+.Dv IFNET_F_OWNING ,
+or a privilege of a requested right.
+These are checked before the cloner is looked up.
+.It Bq Er ECAPMODE
+The caller is in capability mode.
+.It Bq Er EMFILE , ENFILE
+No descriptor is available; the interface just created is destroyed.
+.El
+.Pp
+The cloner may fail with its own errors, as for
+.Dv SIOCIFCREATE2 .
+.Pp
+.Fn ifnet_derive
+fails if:
+.Bl -tag -width Er
+.It Bq Er EBADF
+.Fa fd
+is not open, or was closed or replaced during the call.
+.It Bq Er ENOTCAPABLE
+.Fa fd
+lacks
+.Dv CAP_IOCTL
+or
+.Dv IFNR_DERIVE ,
+or
+.Fa rights
+is not a subset of its rights.
+.It Bq Er EINVAL
+.Fa fd
+is not an interface descriptor, or
+.Fa flags
+has an unknown bit.
+.It Bq Er EOPNOTSUPP
+.Dv IFNET_DERIVE_PEER
+was given and the interface's cloner has no pairs.
+.It Bq Er ENXIO
+.Dv IFNET_DERIVE_PEER
+was given and the interface is being destroyed.
+.It Bq Er EMFILE , ENFILE
+No descriptor is available.
+.El
+.Sh SEE ALSO
+.Xr cap_ioctls_limit 2 ,
+.Xr cap_xfer_limit 2 ,
+.Xr ioctl 2 ,
+.Xr jail 2 ,
+.Xr capsicum 4 ,
+.Xr epair 4 ,
+.Xr netintro 4 ,
+.Xr rights 4 ,
+.Xr ifconfig 8 ,
+.Xr ifnet 9
+.Sh HISTORY
+The
+.Fn ifnet_open ,
+.Fn ifnet_create
+and
+.Fn ifnet_derive
+system calls first appeared in 5BSD.
+.Sh CAVEATS
+.Dv IFNR_DRIVER
+reaches the driver's own request handler, which may act on other
+interfaces of the minter's stack, by a name inside the request (a VLAN's
+parent, a bridge's or lagg's members), with the minter's privilege.
+It is therefore never granted unless asked for, minting it needs
+.Dv PRIV_DRIVER
+(in practice the host's root), and it is refused in capability mode.
+Interfaces that manage others (bridge, lagg, vlan) may also change their
+members when their own settings, such as the MTU or capabilities, change,
+as they do when the same request is issued by name.
+.Pp
+A
+.Xr netlink 4
+route socket made by a privileged process outside capability mode and
+passed into a process in capability mode creates, destroys and
+changes interfaces of the socket's stack there
+.Pq Dv RTM_NEWLINK , RTM_DELLINK , RTM_NEWADDR , RTM_DELADDR ,
+by name or index, with its creator's privilege.
+It is the creator's stack-wide authority, delegated as an object; a
+sandbox that should change one interface is given an interface
+descriptor instead.
+.Sh BUGS
+While an interface cloner is being detached (its driver unloading), an
+.Dv IFNET_DERIVE_PEER
+request on one of its interfaces may fail with
+.Er EOPNOTSUPP
+just before the detach destroys the pair.

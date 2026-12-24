@@ -421,6 +421,10 @@ FBSD_1.9 {
 	chan_pair;
 	chan_recv;
 	chan_send;
+	ifnet_create;
+	ifnet_derive;
+	ifnet_open;
+	jail_socket;
 	kexec_load;
 	mount_anon;
 	pdcmp;

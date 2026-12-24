@@ -3,7 +3,7 @@
 .\"
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\"
-.Dd July 24, 2026
+.Dd December 23, 2026
 .Dt MAC_CAPABILITY_ISOLATION 4
 .Os
 .Sh NAME
@@ -17,12 +17,19 @@
 .Sh DESCRIPTION
 The
 .Nm
-service provides file, network, vsock, and jail isolation by program nonce.
+service provides file, network, vsock, and jail isolation by image id:
+the image id of the caller's credential, as its audit token reports it
+.Pq see Xr audit_token 3 ,
+shared by
+.Xr fork 2 ,
+new at every
+.Xr execve 2 ,
+and 0 for a kernel credential, which matches no claim.
 A process claims a resource (vnode, network endpoint, vsock endpoint, or jail)
 via its
 .Xr mac_capability 4
-instance fd; the caller's nonce becomes the owner.
-Processes with a foreign nonce are denied access to claimed resources
+instance fd; the caller's image id becomes the owner.
+Processes running a foreign image are denied access to claimed resources
 unless they hold an authorized token with an appropriate action mask.
 .Pp
 Claims are bound to the
@@ -99,15 +106,15 @@ File operations:
 Claim isolation over a vnode.
 The target is identified by passing an open fd in the request
 .Pq Fa cm_nfds Ns = Ns 1 .
-The caller's nonce becomes the owner.
+The caller's image id becomes the owner.
 Fails with
 .Er EBUSY
-if already claimed by a different nonce.
-Re-claiming the same vnode from the same nonce transfers ownership
+if already claimed by a different image id.
+Re-claiming the same vnode from the same image id transfers ownership
 to the calling instance.
 .It Dv FI_OP_RELEASE No (2)
 Release a previously claimed vnode.
-Only the owning nonce may release.
+Only the owning image id may release.
 Pass any fd referring to the same vnode.
 .It Dv FI_OP_QUERY No (3)
 Query whether a vnode is currently claimed.
@@ -119,9 +126,9 @@ The reply
 field contains:
 .Bl -tag -width FI_QF_AUTHORIZED -compact
 .It Dv FI_QF_CLAIMED No (0x01)
-Vnode is claimed by some nonce.
+Vnode is claimed by some image id.
 .It Dv FI_QF_MINE No (0x02)
-Vnode is claimed by the caller's nonce.
+Vnode is claimed by the caller's image id.
 .It Dv FI_QF_AUTHORIZED No (0x04)
 Caller is authorized via token.
 .El
@@ -134,7 +141,7 @@ The token is returned as a reply fd.
 .It Dv FI_OP_AUTHORIZE No (11)
 Activate a token.
 Called by the recipient on the token fd.
-Adds the caller's nonce to the claim's authorized set.
+Adds the caller's image id to the claim's authorized set.
 Authorization persists while the token fd is open; closing the fd
 revokes authorization.
 .El
@@ -179,7 +186,7 @@ A full range of 0..65535 means any port.
 Domain, protocol, and an all-zero address are wildcards.
 Fails with
 .Er EBUSY
-if the endpoint overlaps an existing claim from a different nonce.
+if the endpoint overlaps an existing claim from a different image id.
 .It Dv FI_OP_RELEASE_NET No (5)
 Release a network claim.
 .It Dv FI_OP_QUERY_NET No (6)
@@ -204,6 +211,50 @@ the narrowed endpoint is still enforced by
 and
 .Xr connect 2 .
 .Pp
+The addresses that
+.Xr sctp 4
+takes from a caller by calls of its own are gated in the same way.
+A bind claim covers the addresses given to
+.Xr sctp_bindx 3 .
+A connect claim covers the destination of
+.Xr sctp_generic_sendmsg 2
+and
+.Xr sctp_generic_sendmsg_iov 2 ,
+every address given to
+.Xr sctp_connectx 3 ,
+and the
+.Dv SCTP_DSTADDRV4
+and
+.Dv SCTP_DSTADDRV6
+control messages of a send that can start an association.
+SCTP uses one port for all the addresses of an endpoint or association, and
+each address is matched with that port.
+See
+.Sx BUGS
+for IPv4 addresses given in their v4-mapped form.
+.Pp
+An
+.Dv AF_INET
+or
+.Dv AF_INET6
+address shorter than its family's
+.Vt sockaddr
+matches no claim when the protocol itself refuses it, as the protocols of the
+.Dv PF_INET
+and
+.Dv PF_INET6
+domains do, and the caller gets the protocol's error.
+The exception in those domains is
+.Xr send 4 ,
+whose address says
+.Dv AF_INET6
+and is shorter.
+For
+.Xr send 4
+and for sockets of other domains, such an address is matched as a call without
+an address: only a claim for any address and for a port range that includes 0
+covers it.
+.Pp
 IPv4 addresses are stored as v4-mapped IPv6.
 CIDR prefix lengths for
 .Dv AF_INET
@@ -218,7 +269,7 @@ and
 .Xr connect 2
 for
 .Dv AF_VSOCK .
-Claims are owned by the caller's program nonce and are keyed by a VM context
+Claims are owned by the caller's image id and are keyed by a VM context
 identifier (CID), an inclusive 32-bit port range, and a bind/connect direction.
 They apply to both stream and sequenced-packet sockets; socket type is
 intentionally not part of the key, so claiming an endpoint reserves it across
@@ -241,9 +292,9 @@ Claim a CID, port range, and direction tuple described by
 .Vt struct fi_vsock_request .
 Fails with
 .Er EBUSY
-when it overlaps a claim owned by another nonce.
+when it overlaps a claim owned by another image id.
 .It Dv FI_OP_RELEASE_VSOCK No (15)
-Release an exactly matching claim owned by the caller's nonce.
+Release an exactly matching claim owned by the caller's image id.
 .It Dv FI_OP_QUERY_VSOCK No (16)
 Query claim ownership and token authorization.
 .It Dv FI_OP_MINT_VSOCK No (17)
@@ -354,7 +405,7 @@ For each hook, the enforcement logic is:
 .It
 If no claim exists for the resource, allow (default-open).
 .It
-If the caller's nonce matches the claim owner, allow.
+If the caller's image id matches the claim owner, allow.
 .It
 If the caller holds an authorized token with a matching action mask,
 allow.
@@ -370,31 +421,31 @@ The following DTrace probes are available under the
 .Nm mac_capability_isolation
 provider:
 .Bl -tag -width "token-narrow"
-.It Li "deny(name, owner_nonce, caller_nonce)"
-A vnode operation was denied because no claim matched the caller's nonce.
-.It Li "deny-action(name, owner_nonce, caller_nonce, claim_id, actions)"
+.It Li "deny(name, owner_imageid, caller_imageid)"
+A vnode operation was denied because no claim matched the caller's image id.
+.It Li "deny-action(name, owner_imageid, caller_imageid, claim_id, actions)"
 A vnode operation was denied; includes the claim ID and requested action mask.
-.It Li "deny-net(owner_nonce, caller_nonce, claim_id, domain, proto|dir, port)"
+.It Li "deny-net(owner_imageid, caller_imageid, claim_id, domain, proto|dir, port)"
 A network operation was denied.
-.It Li "deny-vsock(owner_nonce, caller_nonce, claim_id, cid, port, direction)"
+.It Li "deny-vsock(owner_imageid, caller_imageid, claim_id, cid, port, direction)"
 A vsock socket creation, bind, or connect operation was denied.
-.It Li "deny-jail(owner_nonce, caller_nonce, claim_id, jid, name, actions)"
+.It Li "deny-jail(owner_imageid, caller_imageid, claim_id, jid, name, actions)"
 A jail operation was denied.
-.It Li "allow-action(name, owner_nonce, caller_nonce, claim_id, actions)"
-A vnode operation was allowed (nonce match or valid token).
-.It Li "allow-net(owner_nonce, caller_nonce, claim_id, domain, proto|dir, port)"
+.It Li "allow-action(name, owner_imageid, caller_imageid, claim_id, actions)"
+A vnode operation was allowed (image id match or valid token).
+.It Li "allow-net(owner_imageid, caller_imageid, claim_id, domain, proto|dir, port)"
 A network operation was allowed.
-.It Li "allow-vsock(owner_nonce, caller_nonce, claim_id, cid, port, direction)"
+.It Li "allow-vsock(owner_imageid, caller_imageid, claim_id, cid, port, direction)"
 A vsock operation was allowed by ownership or a matching token.
-.It Li "allow-jail(owner_nonce, caller_nonce, claim_id, jid, name, actions)"
+.It Li "allow-jail(owner_imageid, caller_imageid, claim_id, jid, name, actions)"
 A jail operation was allowed.
-.It Li "token-narrow(type, owner_nonce, claim_id, actions, 0)"
+.It Li "token-narrow(type, owner_imageid, claim_id, actions, 0)"
 A token was minted with a narrowed action mask.
-.It Li "query(type, caller_nonce, 0, 0, reply_flags)"
+.It Li "query(type, caller_imageid, 0, 0, reply_flags)"
 A query was performed; reply_flags contains
 .Dv FI_QF_*
 result.
-.It Li "state(name, nonce, nonce, claim_id, op, errno)"
+.It Li "state(name, imageid, imageid, claim_id, op, errno)"
 A state change occurred (claim, release, authorize).
 .El
 .Sh EXAMPLES
@@ -484,12 +535,12 @@ or invalid request structure.
 .Dv FI_OP_CLAIM_VSOCK ,
 or
 .Dv FI_OP_CLAIM_JAIL
-attempted on a resource already claimed by a different nonce.
+attempted on a resource already claimed by a different image id.
 .It Bq Er EACCES
-A MACF hook denied access because the caller's nonce does not match
+A MACF hook denied access because the caller's image id does not match
 the claim owner and no authorized token covers the requested action.
 .It Bq Er EPERM
-Release or mint attempted by a nonce that does not own the claim.
+Release or mint attempted by an image id that does not own the claim.
 .It Bq Er ENOENT
 Release, query, or mint attempted on a resource that is not claimed.
 .El
@@ -537,12 +588,36 @@ struct fi_vsock_request {
 } __packed;
 .Ed
 .Sh SEE ALSO
+.Xr audit_token 3 ,
 .Xr mac 4 ,
 .Xr mac_capability 4 ,
 .Xr mac_capability_capprotect 4 ,
 .Xr mac_capability_system 4 ,
+.Xr sctp 4 ,
 .Xr capsule 8
 .Sh HISTORY
 The
 .Nm
 service first appeared in 5BSD.
+.Sh BUGS
+An address is matched by the address family that the caller gave.
+An
+.Dv AF_INET6
+socket without
+.Dv IPV6_V6ONLY
+accepts a v4-mapped address such as
+.Li ::ffff:10.0.0.1
+and then uses the IPv4 address, but a claim whose domain is
+.Dv AF_INET
+does not match it.
+This applies to
+.Xr bind 2 ,
+.Xr connect 2 ,
+.Xr sendto 2 ,
+.Xr sctp_bindx 3
+and the
+.Dv SCTP_DSTADDRV6
+control message.
+A claim for any domain
+.Pq a domain of 0
+covers both forms.

@@ -27,7 +27,7 @@ SDT_PROBE_DECLARE(oes, , , cache__miss);
 static __inline bool
 oes_cache_proc_equal(const oes_proc_token_t *a, const oes_proc_token_t *b)
 {
-	return (a->ept_id == b->ept_id && a->ept_genid == b->ept_genid);
+	return (a->ept_id == b->ept_id && a->ept_uniqueid == b->ept_uniqueid);
 }
 
 static __inline bool
@@ -45,7 +45,7 @@ oes_cache_file_valid(const oes_file_token_t *tok)
 static __inline bool
 oes_cache_proc_valid(const oes_proc_token_t *tok)
 {
-	return (tok->ept_id != 0 && tok->ept_genid != 0);
+	return (tok->ept_id != 0 && tok->ept_uniqueid != 0);
 }
 
 static bool
@@ -126,7 +126,7 @@ oes_cache_key_equal(const oes_cache_key_t *a, const oes_cache_key_t *b)
 	    !oes_cache_proc_equal(&a->eck_process, &b->eck_process))
 		return (false);
 	if ((a->eck_flags & OES_CACHE_KEY_PROCESS) &&
-	    a->eck_exec_id != b->eck_exec_id)
+	    a->eck_imageid != b->eck_imageid)
 		return (false);
 	if ((a->eck_flags & OES_CACHE_KEY_FILE) &&
 	    !oes_cache_file_equal(&a->eck_file, &b->eck_file))
@@ -150,8 +150,8 @@ oes_cache_key_match_remove(const oes_cache_key_t *entry,
 		if (!oes_cache_proc_equal(&entry->eck_process,
 		    &remove->eck_process))
 			return (false);
-		if (remove->eck_exec_id != 0 &&
-		    entry->eck_exec_id != remove->eck_exec_id)
+		if (remove->eck_imageid != 0 &&
+		    entry->eck_imageid != remove->eck_imageid)
 			return (false);
 	}
 	if ((remove->eck_flags & OES_CACHE_KEY_FILE) != 0) {
@@ -188,10 +188,10 @@ oes_cache_key_from_pending(const struct oes_pending *ep,
 	key->eck_event = msg->em_event;
 	key->eck_flags = OES_CACHE_KEY_PROCESS;
 	key->eck_process = msg->em_process.ep_token;
-	key->eck_exec_id = msg->em_process.ep_exec_id;
+	key->eck_imageid = msg->em_process.ep_imageid;
 	if (!oes_cache_proc_valid(&key->eck_process))
 		return (false);
-	if (key->eck_exec_id == 0)
+	if (key->eck_imageid == 0)
 		return (false);
 
 	switch (msg->em_event) {
@@ -414,7 +414,7 @@ oes_client_cache_add(struct oes_client *ec, const oes_cache_entry_t *entry)
 		return (EINVAL);
 	if (!oes_cache_proc_valid(&entry->ece_key.eck_process))
 		return (EINVAL);
-	if (entry->ece_key.eck_exec_id == 0)
+	if (entry->ece_key.eck_imageid == 0)
 		return (EINVAL);
 	if ((entry->ece_key.eck_flags & OES_CACHE_KEY_FILE) == 0 ||
 	    !oes_cache_file_valid(&entry->ece_key.eck_file))
@@ -545,15 +545,20 @@ oes_client_cache_clear(struct oes_client *ec)
 	EC_UNLOCK(ec);
 }
 
-void
+/*
+ * Drop every client's entries that name the file.  False, with nothing
+ * dropped, when the token names no file: the caller changed a file it could
+ * not identify and has to drop everything.
+ */
+bool
 oes_cache_invalidate_token(const oes_file_token_t *token)
 {
 	struct oes_cache_entry *entry, *tmp;
 	struct oes_client *ec;
 	uint32_t idx;
 
-	if (token == NULL || !oes_cache_file_valid(token))
-		return;
+	if (!oes_cache_file_valid(token))
+		return (false);
 
 	OES_LOCK();
 	LIST_FOREACH(ec, &oes_softc.sc_clients, ec_link) {
@@ -574,6 +579,7 @@ oes_cache_invalidate_token(const oes_file_token_t *token)
 		EC_UNLOCK(ec);
 	}
 	OES_UNLOCK();
+	return (true);
 }
 
 void

@@ -270,7 +270,8 @@ pkg upgrade -r 5BSD-base
 reboot
 ```
 
-`make packages` creates the base catalogue and updates `latest-built`.
+`make packages` creates the base catalogue and updates `latest-built`
+(`candidate-built` when `PUBLISH_ADVANCE_LATEST=no`).
 Before upgrading, build matching hardware and publish a complete generation
 with `release/scripts/hardware-packages.py publish`; see
 [Upgrading](../operations/upgrading.md). Only publication advances `latest`. The repository

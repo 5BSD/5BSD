@@ -157,8 +157,10 @@ def raw_gpu_firmware(pkg, output, package, meta):
         # Preserve source-declared directory metadata, including license
         # parents. Moving firmware files does not authorize dropping it.
         converted.pop('flatsize', None)
+        sbom_path = '/usr/local/share/sbom/pc/' + meta['name'] + '.pc'
         for name, attrs in meta['files'].items():
-            if name.startswith('/usr/local/share/licenses/'):
+            if (name.startswith('/usr/local/share/licenses/') or
+                    name == sbom_path):
                 converted['files'][name] = attrs
                 continue
             if not re.fullmatch(r'/boot/modules/[a-zA-Z0-9_]+\.ko', name):
@@ -631,7 +633,7 @@ def publish(args):
     output = args.output.absolute()
     parent = output.parent.resolve(strict=True)
     output = parent / output.name
-    if output.name in ('latest', 'latest-built') or output.exists() or output.is_symlink():
+    if output.name in ('latest', 'latest-built', 'candidate-built') or output.exists() or output.is_symlink():
         raise ValueError('publication requires a new generation directory')
     # Serialize publishers, including their final latest exchange. Building a
     # base generation never writes this pointer.

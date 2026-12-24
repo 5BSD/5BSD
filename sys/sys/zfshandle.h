@@ -367,11 +367,21 @@ struct zfd_blkopen_args {
  * closing a root dirfd drops that one; the last anchor unmounts (forcibly,
  * so any remaining derived descriptors fail).  ".." at the root stays put.
  * One anchor per handle.
+ *
+ * A claim that finds the dataset's mount in its last anchor's teardown
+ * fails EBUSY, or with ZFD_MOUNT_F_WAIT sleeps (interruptibly, with no
+ * timeout) until the teardown has ended, then claims afresh.  A mount being
+ * unmounted by another route (an unmount by fsid, shutdown) fails EBUSY at
+ * once either way: that unmount's end does not end the dataset's entry.
  */
 struct zfd_mount_args {
 	uint32_t	zm_rdonly;		/* in: 0 = read-write */
 	int32_t		zm_fd;			/* out: root directory fd */
+	uint32_t	zm_flags;		/* in: ZFD_MOUNT_F_* */
 };
+
+#define	ZFD_MOUNT_F_WAIT	0x00000001u	/* wait out a teardown */
+#define	ZFD_MOUNT_F_ALL		ZFD_MOUNT_F_WAIT
 
 #define	ZFD_INFO	_IOR('z', 0x01, struct zfd_info_args)
 #define	ZFD_DERIVE	_IOWR('z', 0x02, struct zfd_derive_args)

@@ -36,6 +36,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/boottrace.h>
+#include <sys/capsicum.h>
 #include <sys/eventhandler.h>
 #include <sys/exterrvar.h>
 #include <sys/fcntl.h>
@@ -1363,12 +1364,27 @@ kern_kldload_gated(struct thread *td, const char *file, int *fileid)
 	return (kldload_common(td, file, fileid, false));
 }
 
+/*
+ * kldload(2), kldunload(2) and kldunloadf(2) are not CAPENABLED
+ * (syscalls.master): syscallenter() refuses them with ECAPMODE in capability
+ * mode, as upstream does, so these entry points never run in capability
+ * mode.  A program in capability mode loads and unloads modules only through
+ * the mac_capability system service (kern_kldload_gated() and
+ * kern_kldunload_gated()), which needs a held SYS_GATE_KLDLOAD or
+ * SYS_GATE_KLDUNLOAD claim or authorization.
+ */
+#define	KLD_SYSCALL_NOT_CAPMODE(td)					\
+	KASSERT(!IN_CAPABILITY_MODE(td),				\
+	    ("%s: capability mode is refused at the syscall boundary",	\
+	    __func__))
+
 int
 sys_kldload(struct thread *td, struct kldload_args *uap)
 {
 	char *pathname = NULL;
 	int error, fileid;
 
+	KLD_SYSCALL_NOT_CAPMODE(td);
 	td->td_retval[0] = -1;
 
 	pathname = malloc(MAXPATHLEN, M_TEMP, M_WAITOK);
@@ -1451,12 +1467,16 @@ int
 sys_kldunload(struct thread *td, struct kldunload_args *uap)
 {
 
+	KLD_SYSCALL_NOT_CAPMODE(td);
+
 	return (kern_kldunload(td, uap->fileid, LINKER_UNLOAD_NORMAL));
 }
 
 int
 sys_kldunloadf(struct thread *td, struct kldunloadf_args *uap)
 {
+
+	KLD_SYSCALL_NOT_CAPMODE(td);
 
 	if (uap->flags != LINKER_UNLOAD_NORMAL &&
 	    uap->flags != LINKER_UNLOAD_FORCE)
@@ -2329,29 +2349,39 @@ linker_basename(const char *path)
 /*
  * Inform hwpmc about the set of kernel modules currently loaded.
  */
-void *
-linker_hwpmc_list_objects(void)
+static void *
+linker_hwpmc_list_objects_locked(void)
 {
 	linker_file_t lf;
 	struct pmckern_map_in *kobase;
-	int i, nmappings;
+	char *paths;
+	size_t array_size, len, nmappings, path_size, total_size, i;
 
-	nmappings = 0;
-	sx_slock(&kld_sx);
-	TAILQ_FOREACH(lf, &linker_files, link)
-		nmappings++;
+	sx_assert(&kld_sx, SA_SLOCKED);
+	nmappings = path_size = 0;
+	TAILQ_FOREACH(lf, &linker_files, link) {
+		len = strlen(lf->pathname) + 1;
+		if (__builtin_add_overflow(path_size, len, &path_size) ||
+		    __builtin_add_overflow(nmappings, 1, &nmappings))
+			panic("linker_hwpmc_list_objects: snapshot overflow");
+	}
 
-	/* Allocate nmappings + 1 entries. */
-	kobase = malloc((nmappings + 1) * sizeof(struct pmckern_map_in),
-	    M_LINKER, M_WAITOK | M_ZERO);
+	/* The sentinel and the copied names share one caller-owned allocation. */
+	if (__builtin_add_overflow(nmappings, 1, &array_size) ||
+	    __builtin_mul_overflow(array_size, sizeof(*kobase), &array_size) ||
+	    __builtin_add_overflow(array_size, path_size, &total_size))
+		panic("linker_hwpmc_list_objects: snapshot overflow");
+	kobase = malloc(total_size, M_LINKER, M_WAITOK | M_ZERO);
+	paths = (char *)kobase + array_size;
 	i = 0;
 	TAILQ_FOREACH(lf, &linker_files, link) {
-		/* Save the info for this linker file. */
-		kobase[i].pm_file = lf->pathname;
+		len = strlen(lf->pathname) + 1;
+		memcpy(paths, lf->pathname, len);
+		kobase[i].pm_file = paths;
 		kobase[i].pm_address = (uintptr_t)lf->address;
+		paths += len;
 		i++;
 	}
-	sx_sunlock(&kld_sx);
 
 	KASSERT(i > 0, ("linker_hpwmc_list_objects: no kernel objects?"));
 
@@ -2360,6 +2390,30 @@ linker_hwpmc_list_objects(void)
 	    ("linker_hwpmc_list_objects: last object not NULL"));
 
 	return ((void *)kobase);
+}
+
+void *
+linker_hwpmc_list_objects(void)
+{
+	void *snapshot;
+
+	sx_slock(&kld_sx);
+	snapshot = linker_hwpmc_list_objects_locked();
+	sx_sunlock(&kld_sx);
+	return (snapshot);
+}
+
+/* Never wait for the linker while a caller holds its own subsystem lock. */
+void *
+linker_hwpmc_try_list_objects(void)
+{
+	void *snapshot;
+
+	if (!sx_try_slock(&kld_sx))
+		return (NULL);
+	snapshot = linker_hwpmc_list_objects_locked();
+	sx_sunlock(&kld_sx);
+	return (snapshot);
 }
 #endif
 

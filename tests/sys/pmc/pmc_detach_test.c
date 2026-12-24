@@ -47,10 +47,15 @@
  */
 
 #include <sys/types.h>
+#include <sys/param.h>
+#include <sys/cpuset.h>
+#include <sys/wait.h>
 
 #include <errno.h>
 #include <pmc.h>
 #include <pthread.h>
+#include <signal.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -169,10 +174,252 @@ ATF_TC_BODY(detach_live_multithread, tc)
 		pthread_join(th[i], NULL);
 }
 
+/* Each child bounds itself even if the test process fails unexpectedly. */
+static pid_t
+spawn_busy_child(int cpu)
+{
+	cpuset_t set;
+	pid_t pid;
+	ssize_t n;
+	int fds[2], error, status;
+
+	if (pipe(fds) != 0)
+		return (-1);
+	pid = fork();
+	if (pid == 0) {
+		(void)close(fds[0]);
+		alarm(15);
+		CPU_ZERO(&set);
+		CPU_SET(cpu, &set);
+		error = cpuset_setaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID,
+		    -1, sizeof(set), &set) == 0 ? 0 : errno;
+		if (write(fds[1], &error, sizeof(error)) != sizeof(error) ||
+		    error != 0)
+			_exit(1);
+		(void)close(fds[1]);
+		for (;;)
+			burn_cpu();
+	}
+	(void)close(fds[1]);
+	if (pid < 0) {
+		error = errno;
+		(void)close(fds[0]);
+		errno = error;
+		return (-1);
+	}
+	do {
+		n = read(fds[0], &error, sizeof(error));
+	} while (n < 0 && errno == EINTR);
+	(void)close(fds[0]);
+	if (n != sizeof(error) || error != 0) {
+		if (n != sizeof(error))
+			error = EIO;
+		(void)kill(pid, SIGTERM);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+			;
+		errno = error;
+		return (-1);
+	}
+	return (pid);
+}
+
+static void
+stop_busy_child(pid_t pid)
+{
+	int status;
+
+	if (pid <= 0)
+		return;
+	(void)kill(pid, SIGTERM);
+	while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+		;
+}
+
+static void
+require_disposable_guest(const atf_tc_t *tc)
+{
+	if (strcmp(atf_tc_get_config_var_wd(tc, "disposable_vm", "no"),
+	    "yes") != 0)
+		atf_tc_skip("DEFERRED_DISPOSABLE_GUEST: the detach race may "
+		    "wedge an unfixed kernel; set disposable_vm=yes");
+}
+
+static void
+allowed_cpus(int cpus[2])
+{
+	cpuset_t allowed;
+	int cpu, found;
+
+	if (cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1,
+	    sizeof(allowed), &allowed) != 0)
+		atf_tc_skip("cannot query CPU affinity: %s", strerror(errno));
+	found = 0;
+	for (cpu = 0; cpu < CPU_SETSIZE && found < 2; cpu++)
+		if (CPU_ISSET(cpu, &allowed))
+			cpus[found++] = cpu;
+	if (found < 2)
+		atf_tc_skip("requires at least two CPUs in the allowed affinity");
+}
+
+/* Hardware where available; SOFT still exercises the MI virtual lifecycle. */
+static pmc_id_t
+alloc_remote_counting_pmc(void)
+{
+	const char **names;
+	char spec[128];
+	pmc_id_t id;
+	int i, nnames;
+
+	if (pmc_init() != 0)
+		atf_tc_skip("hwpmc(4) is not available: %s", strerror(errno));
+	for (i = 0; counting_events[i] != NULL; i++) {
+		if (pmc_allocate(counting_events[i], PMC_MODE_TC, 0,
+		    PMC_CPU_ANY, &id, 0) == 0) {
+			printf("remote test event: %s class=%u\n", counting_events[i],
+			    (unsigned)PMC_ID_TO_CLASS(id));
+			return (id);
+		}
+	}
+	if (pmc_event_names_of_class(PMC_CLASS_SOFT, &names, &nnames) == 0) {
+		for (i = 0; i < nnames; i++) {
+			(void)snprintf(spec, sizeof(spec), "SOFT-%s", names[i]);
+			if (pmc_allocate(spec, PMC_MODE_TC, 0, PMC_CPU_ANY,
+			    &id, 0) == 0) {
+				printf("remote test event: %s class=%u\n", spec,
+				    (unsigned)PMC_ID_TO_CLASS(id));
+				return (id);
+			}
+		}
+	}
+	atf_tc_skip("no process-mode hardware or soft counting PMC");
+	return (PMC_ID_INVALID);
+}
+
+ATF_TC(detach_remote_multitarget);
+ATF_TC_HEAD(detach_remote_multitarget, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "Detaching one busy target of a shared PMC and releasing it "
+	    "does not strand a remote running reference");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(detach_remote_multitarget, tc)
+{
+	pid_t a, b;
+	pmc_id_t id;
+	int cpus[2], error, iteration;
+	const char *failed;
+
+	require_disposable_guest(tc);
+	allowed_cpus(cpus);
+	id = alloc_remote_counting_pmc();
+	ATF_REQUIRE(pmc_release(id) == 0);
+
+	for (iteration = 0; iteration < 4; iteration++) {
+		id = alloc_remote_counting_pmc();
+		a = spawn_busy_child(cpus[0]);
+		b = a > 0 ? spawn_busy_child(cpus[1]) : -1;
+		failed = NULL;
+		if (a <= 0 || b <= 0)
+			failed = "start or pin child";
+		else if (pmc_attach(id, a) != 0)
+			failed = "first attach";
+		else if (pmc_attach(id, b) != 0)
+			failed = "second attach";
+		else if (pmc_start(id) != 0)
+			failed = "start";
+		else {
+			/* Let both runnable targets acquire the virtual PMC. */
+			usleep(200 * 1000);
+			if (pmc_detach(id, a) != 0)
+				failed = "detach first target";
+			else if (pmc_detach(id, b) != 0)
+				failed = "detach second target";
+		}
+		error = errno;
+		stop_busy_child(a);
+		stop_busy_child(b);
+		if (pmc_release(id) != 0 && failed == NULL) {
+			failed = "release";
+			error = errno;
+		}
+		ATF_REQUIRE_MSG(failed == NULL, "%s: %s", failed,
+		    strerror(error));
+	}
+}
+
+ATF_TC(release_remote_multitarget);
+ATF_TC_HEAD(release_remote_multitarget, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "Releasing a PMC with two busy remote targets completes while "
+	    "both targets remain alive");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(release_remote_multitarget, tc)
+{
+	pid_t a, b, result;
+	pmc_id_t id;
+	int cpus[2], error, iteration, status;
+	const char *failed;
+
+	require_disposable_guest(tc);
+	allowed_cpus(cpus);
+	id = alloc_remote_counting_pmc();
+	ATF_REQUIRE(pmc_release(id) == 0);
+	for (iteration = 0; iteration < 2; iteration++) {
+		id = alloc_remote_counting_pmc();
+		a = spawn_busy_child(cpus[0]);
+		b = a > 0 ? spawn_busy_child(cpus[1]) : -1;
+		failed = NULL;
+		if (a <= 0 || b <= 0)
+			failed = "start or pin child";
+		else if (pmc_attach(id, a) != 0)
+			failed = "first attach";
+		else if (pmc_attach(id, b) != 0)
+			failed = "second attach";
+		else if (pmc_start(id) != 0)
+			failed = "start";
+		if (failed == NULL) {
+			usleep(200 * 1000);
+			if (pmc_release(id) != 0)
+				failed = "release";
+			else
+				id = PMC_ID_INVALID;
+		}
+		error = errno;
+		if (failed == NULL) {
+			result = waitpid(a, &status, WNOHANG);
+			if (result != 0) {
+				if (result == a)
+					a = -1;
+				failed = "first child exited before release";
+			}
+			result = waitpid(b, &status, WNOHANG);
+			if (result != 0) {
+				if (result == b)
+					b = -1;
+				if (failed == NULL)
+					failed = "second child exited before release";
+			}
+		}
+		stop_busy_child(a);
+		stop_busy_child(b);
+		if (id != PMC_ID_INVALID)
+			(void)pmc_release(id);
+		ATF_REQUIRE_MSG(failed == NULL, "%s (errno %d)", failed,
+		    error);
+	}
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, detach_live_self);
 	ATF_TP_ADD_TC(tp, detach_live_multithread);
+	ATF_TP_ADD_TC(tp, detach_remote_multitarget);
+	ATF_TP_ADD_TC(tp, release_remote_multitarget);
 
 	return (atf_no_error());
 }

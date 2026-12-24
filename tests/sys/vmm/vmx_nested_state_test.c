@@ -7698,6 +7698,42 @@ ATF_TC_BODY(vmx_instruction_operand_decode, tc)
 	    segments, true, false, 8, 48, &address, &address_failure), 0);
 	ATF_CHECK_EQ(address, 0x1140);
 
+	/* Reject malformed by-value operands before indexing or shifting. */
+	before = operand;
+	address = UINT64_C(0xa5a5a5a5a5a5a5a5);
+	operand.base_register = 16;
+	ATF_CHECK_EQ(vmx_nested_operand_address(&operand, 0x20, registers,
+	    segments, true, false, 8, 48, &address, &address_failure), EINVAL);
+	ATF_CHECK_EQ(address_failure, VMX_NESTED_ADDRESS_FORM);
+	ATF_CHECK_EQ(address, UINT64_C(0xa5a5a5a5a5a5a5a5));
+	operand = before;
+	operand.index_register = 16;
+	ATF_CHECK_EQ(vmx_nested_operand_address(&operand, 0x20, registers,
+	    segments, true, false, 8, 48, &address, &address_failure), EINVAL);
+	ATF_CHECK_EQ(address_failure, VMX_NESTED_ADDRESS_FORM);
+	ATF_CHECK_EQ(address, UINT64_C(0xa5a5a5a5a5a5a5a5));
+	operand = before;
+	operand.scale = 64;
+	ATF_CHECK_EQ(vmx_nested_operand_address(&operand, 0x20, registers,
+	    segments, true, false, 8, 48, &address, &address_failure), EINVAL);
+	ATF_CHECK_EQ(address_failure, VMX_NESTED_ADDRESS_FORM);
+	ATF_CHECK_EQ(address, UINT64_C(0xa5a5a5a5a5a5a5a5));
+	operand = before;
+	operand.scale = 4;
+	ATF_CHECK_EQ(vmx_nested_operand_address(&operand, 0x20, registers,
+	    segments, true, false, 8, 48, &address, &address_failure), EINVAL);
+	ATF_CHECK_EQ(address_failure, VMX_NESTED_ADDRESS_FORM);
+	ATF_CHECK_EQ(address, UINT64_C(0xa5a5a5a5a5a5a5a5));
+	operand.base_valid = false;
+	operand.base_register = UINT8_MAX;
+	operand.index_valid = false;
+	operand.index_register = UINT8_MAX;
+	operand.scale = UINT8_MAX;
+	ATF_REQUIRE_EQ(vmx_nested_operand_address(&operand, 0x20, registers,
+	    segments, true, false, 8, 48, &address, &address_failure), 0);
+	ATF_CHECK_EQ(address, 0x1020);
+	operand = before;
+
 	/* VMREAD/VMWRITE register form: Reg1=RBP, Reg2=RSI. */
 	information = (5U << 3) | (1U << 10) | (6U << 28);
 	ATF_REQUIRE_EQ(vmx_nested_operand_decode(information, false, true,
@@ -11687,6 +11723,22 @@ ATF_TC_BODY(preemption_timer_math, tc)
 	ATF_REQUIRE_EQ(vmx_nested_timer_remaining(5, 0,
 	    state.deadline_ticks, &state), 0);
 	ATF_CHECK(state.expired);
+
+	/* The shifted TSC wraps at a narrower width for nonzero rates. */
+	const uint8_t wrap_rates[] = { 1, 5, 31 };
+	for (size_t i = 0; i < nitems(wrap_rates); i++) {
+		uint8_t rate = wrap_rates[i];
+
+		ATF_REQUIRE_EQ(vmx_nested_timer_start(UINT64_MAX, rate, 4,
+		    &state), 0);
+		ATF_REQUIRE_EQ(vmx_nested_timer_remaining(0, rate,
+		    state.deadline_ticks, &state), 0);
+		ATF_CHECK_EQ(state.remaining, 3);
+		ATF_CHECK(!state.expired);
+		ATF_REQUIRE_EQ(vmx_nested_timer_remaining(UINT64_C(3) << rate,
+		    rate, state.deadline_ticks, &state), 0);
+		ATF_CHECK(state.expired);
+	}
 
 	/*
 	 * Intel SDM 30.3.4: save the decremented value only when requested.

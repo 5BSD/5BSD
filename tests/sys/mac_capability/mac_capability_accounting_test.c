@@ -6,18 +6,23 @@
  * Tests for the mac_capability accounting service (resource ledger and enforcement).
  */
 
-#include <sys/types.h>
+#include <sys/param.h>
 #include <sys/capsicum.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/procctl.h>
 #include <sys/procdesc.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +43,12 @@
 #endif
 #ifndef RACCT_NPROC
 #define	RACCT_NPROC	6
+#endif
+#ifndef RACCT_NTHR
+#define	RACCT_NTHR	11
+#endif
+#ifndef RACCT_NSEMOP
+#define	RACCT_NSEMOP	16
 #endif
 #ifndef RACCT_MAX
 #define	RACCT_MAX	24
@@ -928,6 +939,964 @@ ATF_TC_BODY(acct_remove_nonexistent_rule, tc)
 }
 
 /* ----------------------------------------------------------------
+ * Numeric domain
+ *
+ * racct(9) counters and rctl rule amounts are signed 64-bit values.  The
+ * service refuses a charge or set amount, and a rule limit, above INT64_MAX
+ * before it changes a counter or a rule; INT64_MAX itself stays valid, and
+ * a release stays clamped to the current usage.  Every case targets a child
+ * that only waits in pause(2), so the counters and rules read back are the
+ * ones the service made.  The child goes with its process descriptor.
+ * ---------------------------------------------------------------- */
+
+/* 2^63: the smallest value that is negative as an int64_t. */
+#define	ACCT_SIGN_BIT	((uint64_t)INT64_MAX + 1)
+
+static pid_t
+acct_paused_child(int fd, int *pdp)
+{
+	pid_t pid;
+
+	pid = pdfork(pdp, 0);
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(fd);
+		for (;;)
+			pause();
+	}
+	return (pid);
+}
+
+static void
+acct_reap_child(pid_t pid, int pd)
+{
+	int status;
+
+	ATF_REQUIRE_EQ(pdkill(pd, SIGKILL), 0);
+	ATF_REQUIRE_EQ(waitpid(pid, &status, 0), pid);
+	close(pd);
+}
+
+static void
+acct_get_rules(int fd, int pd, struct acct_rules_reply *rules)
+{
+	struct acct_get_rules_request greq;
+
+	memset(&greq, 0, sizeof(greq));
+	greq.op = ACCT_OP_GET_RULES;
+	memset(rules, 0, sizeof(*rules));
+	ATF_REQUIRE(acct_call_raw(fd, &greq, sizeof(greq), &pd, 1,
+	    rules, sizeof(*rules)) == 0);
+	ATF_REQUIRE_EQ(rules->status, ACCT_STATUS_OK);
+}
+
+/*
+ * A charge or set of "amount" on a child that holds 4096 of the resource
+ * fails with EINVAL and leaves the child's usage as it was.
+ *
+ * Without the bound the amount is used as an int64_t.  UINT64_MAX is then
+ * -1: a charge answers OK and takes one unit off the child, its user, jail
+ * and login class (which is why the child holds something first: every one
+ * of those counters stays non-negative, and the case fails on its checks).
+ * 2^63 as a charge, and either value as a set, drive the child's counter
+ * below zero, which racct_adjust_resource() asserts against for a resource
+ * that is not sloppy: an INVARIANTS kernel panics there, another kernel
+ * answers OK and zeroes the counters.
+ */
+static void
+acct_amount_refused(uint32_t op, uint64_t amount)
+{
+	struct acct_charge_request req;
+	struct acct_reply reply;
+	int64_t held;
+	int fd, pd;
+	pid_t pid;
+
+	fd = acct_connect();
+	pid = acct_paused_child(fd, &pd);
+
+	memset(&req, 0, sizeof(req));
+	req.op = ACCT_OP_CHARGE;
+	req.resource = RACCT_MEMLOCK;
+	req.amount = 4096;
+	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_REQUIRE_EQ(reply.status, ACCT_STATUS_OK);
+	held = racct_usage(pid, "memorylocked");
+	ATF_REQUIRE_MSG(held >= 4096, "memorylocked is %jd after a 4096 charge",
+	    (intmax_t)held);
+
+	req.op = op;
+	req.amount = amount;
+	ATF_CHECK_ERRNO(EINVAL,
+	    acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+	    &reply, sizeof(reply)) == -1);
+	ATF_CHECK_EQ(racct_usage(pid, "memorylocked"), held);
+
+	acct_reap_child(pid, pd);
+	close(fd);
+}
+
+ATF_TC(acct_charge_uint64_max_refused);
+ATF_TC_HEAD(acct_charge_uint64_max_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_CHARGE of UINT64_MAX fails with EINVAL and takes nothing "
+	    "off the usage");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_charge_uint64_max_refused, tc)
+{
+
+	acct_amount_refused(ACCT_OP_CHARGE, UINT64_MAX);
+}
+
+ATF_TC(acct_charge_sign_bit_refused);
+ATF_TC_HEAD(acct_charge_sign_bit_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_CHARGE of 2^63 fails with EINVAL and leaves the usage");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_charge_sign_bit_refused, tc)
+{
+
+	acct_amount_refused(ACCT_OP_CHARGE, ACCT_SIGN_BIT);
+}
+
+ATF_TC(acct_set_uint64_max_refused);
+ATF_TC_HEAD(acct_set_uint64_max_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_SET to UINT64_MAX fails with EINVAL and leaves the usage");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_set_uint64_max_refused, tc)
+{
+
+	acct_amount_refused(ACCT_OP_SET, UINT64_MAX);
+}
+
+ATF_TC(acct_set_sign_bit_refused);
+ATF_TC_HEAD(acct_set_sign_bit_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_SET to 2^63 fails with EINVAL and leaves the usage");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_set_sign_bit_refused, tc)
+{
+
+	acct_amount_refused(ACCT_OP_SET, ACCT_SIGN_BIT);
+}
+
+/*
+ * ACCT_OP_ADD_RULE with "limit" is answered ERR and the child's rule list
+ * stays as it was.
+ *
+ * Without the bound the limit becomes the rule's signed amount.  2^63 is a
+ * negative amount that rctl accepts: the rule is installed and listed.
+ * UINT64_MAX is -1, RCTL_AMOUNT_UNDEFINED, which rctl_rule_add() asserts a
+ * rule does not carry: an INVARIANTS kernel panics there, another kernel
+ * installs the rule.
+ */
+static void
+acct_rule_add_refused(uint64_t limit)
+{
+	struct acct_rule_request rreq;
+	struct acct_reply reply;
+	struct acct_rules_reply rules;
+	uint32_t nrules;
+	int fd, pd;
+	pid_t pid;
+
+	fd = acct_connect();
+	pid = acct_paused_child(fd, &pd);
+
+	acct_get_rules(fd, pd, &rules);
+	nrules = rules.nrules;
+
+	memset(&rreq, 0, sizeof(rreq));
+	rreq.op = ACCT_OP_ADD_RULE;
+	rreq.resource = RACCT_NOFILE;
+	rreq.action = ACCT_RULE_LOG;
+	rreq.limit = limit;
+	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_CHECK_EQ(reply.status, ACCT_STATUS_ERR);
+
+	acct_get_rules(fd, pd, &rules);
+	ATF_CHECK_EQ(rules.nrules, nrules);
+	ATF_CHECK(!acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_LOG, 0,
+	    limit));
+
+	acct_reap_child(pid, pd);
+	close(fd);
+}
+
+ATF_TC(acct_rule_add_uint64_max_refused);
+ATF_TC_HEAD(acct_rule_add_uint64_max_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_ADD_RULE with limit UINT64_MAX answers ERR and adds "
+	    "no rule");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_rule_add_uint64_max_refused, tc)
+{
+
+	acct_rule_add_refused(UINT64_MAX);
+}
+
+ATF_TC(acct_rule_add_sign_bit_refused);
+ATF_TC_HEAD(acct_rule_add_sign_bit_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_ADD_RULE with limit 2^63 answers ERR and adds no rule");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_rule_add_sign_bit_refused, tc)
+{
+
+	acct_rule_add_refused(ACCT_SIGN_BIT);
+}
+
+/*
+ * ACCT_OP_REMOVE_RULE with "limit" is answered ERR and leaves a rule of the
+ * same resource and action, with limit 1000, in place.
+ *
+ * Without the bound, UINT64_MAX is the amount -1, which rctl_rule_remove()
+ * takes as "any amount": the request answers OK and the rule is gone.  2^63
+ * matches no rule there either (ESRCH, answered ERR), so that value shows
+ * no difference on a kernel without the bound; its case pins the answer
+ * and that the rule stays.
+ */
+static void
+acct_rule_remove_refused(uint64_t limit)
+{
+	struct acct_rule_request rreq;
+	struct acct_reply reply;
+	struct acct_rules_reply rules;
+	uint32_t nrules;
+	int fd, pd;
+	pid_t pid;
+
+	fd = acct_connect();
+	pid = acct_paused_child(fd, &pd);
+
+	memset(&rreq, 0, sizeof(rreq));
+	rreq.op = ACCT_OP_ADD_RULE;
+	rreq.resource = RACCT_NOFILE;
+	rreq.action = ACCT_RULE_LOG;
+	rreq.limit = 1000;
+	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_REQUIRE_EQ(reply.status, ACCT_STATUS_OK);
+	acct_get_rules(fd, pd, &rules);
+	ATF_REQUIRE(acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_LOG, 0,
+	    1000));
+	nrules = rules.nrules;
+
+	rreq.op = ACCT_OP_REMOVE_RULE;
+	rreq.limit = limit;
+	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_CHECK_EQ(reply.status, ACCT_STATUS_ERR);
+
+	acct_get_rules(fd, pd, &rules);
+	ATF_CHECK_EQ(rules.nrules, nrules);
+	ATF_CHECK(acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_LOG, 0,
+	    1000));
+
+	acct_reap_child(pid, pd);
+	close(fd);
+}
+
+ATF_TC(acct_rule_remove_uint64_max_refused);
+ATF_TC_HEAD(acct_rule_remove_uint64_max_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_REMOVE_RULE with limit UINT64_MAX answers ERR and is "
+	    "not a wildcard");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_rule_remove_uint64_max_refused, tc)
+{
+
+	acct_rule_remove_refused(UINT64_MAX);
+}
+
+ATF_TC(acct_rule_remove_sign_bit_refused);
+ATF_TC_HEAD(acct_rule_remove_sign_bit_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_REMOVE_RULE with limit 2^63 answers ERR and removes "
+	    "no rule");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_rule_remove_sign_bit_refused, tc)
+{
+
+	acct_rule_remove_refused(ACCT_SIGN_BIT);
+}
+
+ATF_TC(acct_amount_int64_max_valid);
+ATF_TC_HEAD(acct_amount_int64_max_valid, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_CHARGE and ACCT_OP_SET of INT64_MAX are valid requests: "
+	    "a deny rule answers them DENIED, not EINVAL");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_amount_int64_max_valid, tc)
+{
+	struct acct_charge_request req;
+	struct acct_rule_request rreq;
+	struct acct_reply reply;
+	int64_t before;
+	int fd, pd;
+	pid_t pid;
+
+	fd = acct_connect();
+	pid = acct_paused_child(fd, &pd);
+
+	/*
+	 * The largest valid amount is answered with a status, not refused
+	 * like the larger ones.  The status is DENIED: the amount is above
+	 * the usage bound (acct_charge_int64_max_no_rule_denied).  The deny
+	 * rule gives the same status without that bound, so that this case
+	 * changes no counter on any kernel.  It goes with the child.
+	 */
+	before = racct_usage(pid, "memorylocked");
+	memset(&rreq, 0, sizeof(rreq));
+	rreq.op = ACCT_OP_ADD_RULE;
+	rreq.resource = RACCT_MEMLOCK;
+	rreq.action = ACCT_RULE_DENY;
+	rreq.limit = (uint64_t)before + 4096;
+	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_REQUIRE_EQ(reply.status, ACCT_STATUS_OK);
+
+	memset(&req, 0, sizeof(req));
+	req.op = ACCT_OP_CHARGE;
+	req.resource = RACCT_MEMLOCK;
+	req.amount = INT64_MAX;
+	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_CHECK_EQ(reply.status, ACCT_STATUS_DENIED);
+	ATF_CHECK_EQ(racct_usage(pid, "memorylocked"), before);
+
+	req.op = ACCT_OP_SET;
+	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_CHECK_EQ(reply.status, ACCT_STATUS_DENIED);
+	ATF_CHECK_EQ(racct_usage(pid, "memorylocked"), before);
+
+	acct_reap_child(pid, pd);
+	close(fd);
+}
+
+ATF_TC(acct_rule_int64_max_valid);
+ATF_TC_HEAD(acct_rule_int64_max_valid, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A rule with limit INT64_MAX is added, listed and removed");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_rule_int64_max_valid, tc)
+{
+	struct acct_rule_request rreq;
+	struct acct_reply reply;
+	struct acct_rules_reply rules;
+	uint32_t nrules;
+	int fd, pd;
+	pid_t pid;
+
+	fd = acct_connect();
+	pid = acct_paused_child(fd, &pd);
+
+	acct_get_rules(fd, pd, &rules);
+	nrules = rules.nrules;
+
+	memset(&rreq, 0, sizeof(rreq));
+	rreq.op = ACCT_OP_ADD_RULE;
+	rreq.resource = RACCT_NOFILE;
+	rreq.action = ACCT_RULE_LOG;
+	rreq.limit = INT64_MAX;
+	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+	acct_get_rules(fd, pd, &rules);
+	ATF_CHECK_EQ(rules.nrules, nrules + 1);
+	ATF_CHECK(acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_LOG, 0,
+	    INT64_MAX));
+
+	rreq.op = ACCT_OP_REMOVE_RULE;
+	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+	acct_get_rules(fd, pd, &rules);
+	ATF_CHECK_EQ(rules.nrules, nrules);
+	ATF_CHECK(!acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_LOG, 0,
+	    INT64_MAX));
+
+	acct_reap_child(pid, pd);
+	close(fd);
+}
+
+ATF_TC(acct_release_uint64_max_clamped);
+ATF_TC_HEAD(acct_release_uint64_max_clamped, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_RELEASE of UINT64_MAX is not refused: it releases the "
+	    "current usage");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_release_uint64_max_clamped, tc)
+{
+	struct acct_charge_request req;
+	struct acct_reply reply;
+	int fd, pd;
+	pid_t pid;
+
+	fd = acct_connect();
+	pid = acct_paused_child(fd, &pd);
+
+	memset(&req, 0, sizeof(req));
+	req.op = ACCT_OP_CHARGE;
+	req.resource = RACCT_MEMLOCK;
+	req.amount = 4096;
+	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_REQUIRE_EQ(reply.status, ACCT_STATUS_OK);
+	ATF_REQUIRE(racct_usage(pid, "memorylocked") >= 4096);
+
+	req.op = ACCT_OP_RELEASE;
+	req.amount = UINT64_MAX;
+	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+	    &reply, sizeof(reply)) == 0);
+	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+	ATF_CHECK_EQ(racct_usage(pid, "memorylocked"), 0);
+
+	acct_reap_child(pid, pd);
+	close(fd);
+}
+
+/* ----------------------------------------------------------------
+ * Counter range
+ *
+ * A user, a jail and a login class are charged for the sum of what their
+ * processes use, in signed 64-bit counters.  The service leaves no process
+ * with more than ACCT_USAGE_MAX of a resource, so that the sum over every
+ * process that can exist stays in range; more is DENIED, with or without a
+ * rule.
+ *
+ * The cases use RACCT_NSEMOP where they compare the counters of a user: a
+ * child inherits it, and the kernel only compares it with a limit (semop(2))
+ * and never changes it, so nothing else in the test system moves the counter
+ * of root.
+ * ---------------------------------------------------------------- */
+
+/*
+ * The bound of the service (mac_capability_accounting.c, described in
+ * mac_capability_accounting(4)): PID_MAX is 99999.
+ */
+#define	ACCT_USAGE_MAX	(INT64_MAX / 2 / 100000)
+
+/* The status of a charge, release or set on the process of pd. */
+static uint32_t
+acct_amount_status(int fd, int pd, uint32_t op, uint32_t resource,
+    uint64_t amount)
+{
+	struct acct_charge_request req;
+	struct acct_reply reply;
+
+	memset(&req, 0, sizeof(req));
+	req.op = op;
+	req.resource = resource;
+	req.amount = amount;
+	memset(&reply, 0, sizeof(reply));
+	ATF_REQUIRE_MSG(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+	    &reply, sizeof(reply)) == 0, "operation %u, resource %u: %s",
+	    op, resource, strerror(errno));
+	return (reply.status);
+}
+
+/*
+ * A charge or set of INT64_MAX processes, without a rule, is DENIED and
+ * leaves the counters of the child and of its user.
+ *
+ * Without the bound the child's one process and the amount wrap to a negative
+ * count: an INVARIANTS kernel panics in racct_adjust_resource().  Another
+ * kernel answers OK to the charge and sets the counts to zero.  A set of
+ * INT64_MAX fits the child itself, but not its user, which has more than one
+ * process here (this case and its child).
+ */
+static void
+acct_int64_max_denied(uint32_t op)
+{
+	int fd, pd;
+	pid_t pid;
+
+	fd = acct_connect();
+	pid = acct_paused_child(fd, &pd);
+	ATF_REQUIRE_EQ(racct_usage(pid, "maxproc"), 1);
+	ATF_REQUIRE(racct_usage_filter("user:0", "maxproc") >= 2);
+
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, op, RACCT_NPROC, INT64_MAX),
+	    ACCT_STATUS_DENIED);
+	ATF_CHECK_EQ(racct_usage(pid, "maxproc"), 1);
+	ATF_CHECK(racct_usage_filter("user:0", "maxproc") >= 2);
+
+	acct_reap_child(pid, pd);
+	close(fd);
+}
+
+ATF_TC(acct_charge_int64_max_no_rule_denied);
+ATF_TC_HEAD(acct_charge_int64_max_no_rule_denied, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "Without a rule, ACCT_OP_CHARGE of INT64_MAX is DENIED and leaves "
+	    "the usage of the process and its user");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_charge_int64_max_no_rule_denied, tc)
+{
+
+	acct_int64_max_denied(ACCT_OP_CHARGE);
+}
+
+ATF_TC(acct_set_int64_max_no_rule_denied);
+ATF_TC_HEAD(acct_set_int64_max_no_rule_denied, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "Without a rule, ACCT_OP_SET to INT64_MAX is DENIED and leaves "
+	    "the usage of the process and its user");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_set_int64_max_no_rule_denied, tc)
+{
+
+	acct_int64_max_denied(ACCT_OP_SET);
+}
+
+/*
+ * A process at the bound can still fork, its child has the same usage, and
+ * the counter of the user follows both exactly.
+ *
+ * Without the bound the last step is what differs: the charge of one more
+ * unit answers OK.
+ */
+ATF_TC(acct_usage_bound_and_fork);
+ATF_TC_HEAD(acct_usage_bound_and_fork, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_SET and ACCT_OP_CHARGE reach the usage bound but do not "
+	    "pass it, and a process at the bound can fork");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_usage_bound_and_fork, tc)
+{
+	int64_t base;
+	int fd, pd, sv[2];
+	pid_t child, pid;
+	char c;
+
+	fd = acct_connect();
+	base = racct_usage_filter("user:0", "nsemop");
+	ATF_REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+
+	/*
+	 * On the first byte the child forks and reports the pid, or -1.  On
+	 * the second one it ends the grandchild and reports a byte.
+	 */
+	pid = pdfork(&pd, 0);
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(fd);
+		close(sv[0]);
+		if (read(sv[1], &c, 1) != 1)
+			_exit(1);
+		child = fork();
+		if (child == 0) {
+			close(sv[1]);
+			for (;;)
+				pause();
+		}
+		if (write(sv[1], &child, sizeof(child)) !=
+		    (ssize_t)sizeof(child) ||
+		    child == -1)
+			_exit(1);
+		(void)read(sv[1], &c, 1);
+		if (kill(child, SIGKILL) != 0 ||
+		    waitpid(child, NULL, 0) != child ||
+		    write(sv[1], &c, 1) != 1)
+			_exit(1);
+		for (;;)
+			pause();
+	}
+	close(sv[1]);
+
+	ATF_REQUIRE_EQ(racct_usage(pid, "nsemop"), 0);
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_SET, RACCT_NSEMOP,
+	    ACCT_USAGE_MAX - 1), ACCT_STATUS_OK);
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_CHARGE, RACCT_NSEMOP,
+	    1), ACCT_STATUS_OK);
+	ATF_CHECK_EQ(racct_usage(pid, "nsemop"), ACCT_USAGE_MAX);
+	ATF_CHECK_EQ(racct_usage_filter("user:0", "nsemop"),
+	    base + ACCT_USAGE_MAX);
+
+	c = 0;
+	ATF_REQUIRE_EQ(write(sv[0], &c, 1), 1);
+	ATF_REQUIRE_EQ(read(sv[0], &child, sizeof(child)),
+	    (ssize_t)sizeof(child));
+	ATF_REQUIRE_MSG(child != -1,
+	    "a process at the usage bound cannot fork");
+	ATF_CHECK_EQ(racct_usage(child, "nsemop"), ACCT_USAGE_MAX);
+	ATF_CHECK_EQ(racct_usage_filter("user:0", "nsemop"),
+	    base + 2 * ACCT_USAGE_MAX);
+
+	ATF_REQUIRE_EQ(write(sv[0], &c, 1), 1);
+	ATF_REQUIRE_EQ(read(sv[0], &c, 1), 1);
+	ATF_CHECK_EQ(racct_usage_filter("user:0", "nsemop"),
+	    base + ACCT_USAGE_MAX);
+
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_CHARGE, RACCT_NSEMOP,
+	    1), ACCT_STATUS_DENIED);
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_SET, RACCT_NSEMOP,
+	    ACCT_USAGE_MAX + 1), ACCT_STATUS_DENIED);
+	ATF_CHECK_EQ(racct_usage(pid, "nsemop"), ACCT_USAGE_MAX);
+
+	acct_reap_child(pid, pd);
+	ATF_CHECK_EQ(racct_usage_filter("user:0", "nsemop"), base);
+	close(sv[0]);
+	close(fd);
+}
+
+/*
+ * The kernel takes one process and one thread off the counters when the child
+ * exits, so the service does not lower them; raising them works, and the exit
+ * gives everything back.
+ *
+ * Without the refusal the release answers OK and the count is 0.  The later
+ * steps raise the count again before the case ends the child, because the exit
+ * would drive it below zero: an INVARIANTS kernel panics there.
+ */
+static void
+acct_kernel_count_kept(uint32_t resource, const char *name)
+{
+	int fd, pd;
+	pid_t pid;
+
+	fd = acct_connect();
+	pid = acct_paused_child(fd, &pd);
+	ATF_REQUIRE_EQ(racct_usage(pid, name), 1);
+
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_RELEASE, resource, 1),
+	    ACCT_STATUS_DENIED);
+	ATF_CHECK_EQ(racct_usage(pid, name), 1);
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_SET, resource, 0),
+	    ACCT_STATUS_DENIED);
+	ATF_CHECK_EQ(racct_usage(pid, name), 1);
+
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_CHARGE, resource, 2),
+	    ACCT_STATUS_OK);
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_SET, resource, 5),
+	    ACCT_STATUS_OK);
+	ATF_CHECK_EQ(racct_usage(pid, name), 5);
+	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_SET, resource, 4),
+	    ACCT_STATUS_DENIED);
+
+	acct_reap_child(pid, pd);
+	close(fd);
+}
+
+ATF_TC(acct_nproc_not_lowered);
+ATF_TC_HEAD(acct_nproc_not_lowered, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_RELEASE and ACCT_OP_SET do not lower RACCT_NPROC");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_nproc_not_lowered, tc)
+{
+
+	acct_kernel_count_kept(RACCT_NPROC, "maxproc");
+}
+
+ATF_TC(acct_nthr_not_lowered);
+ATF_TC_HEAD(acct_nthr_not_lowered, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "ACCT_OP_RELEASE and ACCT_OP_SET do not lower RACCT_NTHR");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_accounting");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_nthr_not_lowered, tc)
+{
+
+	acct_kernel_count_kept(RACCT_NTHR, "nthr");
+}
+
+/*
+ * One user can charge more virtual memory than a counter holds, and nobody
+ * else is refused for it.
+ *
+ * The user (65534) has a program with 57-bit addresses map 2^54 bytes of
+ * guards, which cost nothing, and fork until 2^63 bytes are charged.  Every
+ * child inherits the charge.  It then fills what is left of the range, in
+ * case a fork was refused.
+ *
+ * On a kernel that refuses the sum (red/acct-numeric-domains-vmem) the fork
+ * that would pass INT64_MAX fails with EAGAIN, and with the range filled to
+ * the last page mmap(2) and fork(2) of this process, which belongs to root,
+ * fail: the case reports the mmap(2) first.
+ *
+ * The counters of the user, the login class and the host are below the true
+ * sums from then on.  The exits of the 512 processes and a change of login
+ * class afterwards take more off them than they show, which an INVARIANTS
+ * kernel must accept.
+ */
+#ifdef __amd64__
+#define	ACCT_LA57_MAP	((size_t)1 << 54)
+#define	ACCT_LA57_FORKS	((int)(INT64_MAX / ACCT_LA57_MAP))
+#define	ACCT_LA57_PROBE	((size_t)64 << 20)
+#define	ACCT_LA57_UID	65534
+#define	ACCT_LA57_USER	"user:65534"
+
+struct acct_la57_report {
+	const char	*failed;	/* the parent has the same strings */
+	int		error;		/* errno of the failed step or fork */
+	int		forked;		/* children made */
+};
+
+/*
+ * Return in a process that has 57-bit user addresses and a fixed layout,
+ * which leaves the upper part of the address space in one piece.  Both take
+ * effect at an exec, so the first call executes the program again with the
+ * same arguments, and the case starts over.
+ */
+static void
+acct_require_la57(void)
+{
+	char path[PATH_MAX], *args, **argv, *cp;
+	size_t len;
+	int argc, i, mib[4], val;
+
+	ATF_REQUIRE_MSG(procctl(P_PID, getpid(), PROC_LA_STATUS, &val) == 0,
+	    "PROC_LA_STATUS: %s", strerror(errno));
+	if ((val & PROC_LA_STATUS_LA57) != 0)
+		return;
+	ATF_REQUIRE_MSG((val & ~PROC_LA_STATUS_LA48) !=
+	    PROC_LA_CTL_LA57_ON_EXEC, "exec did not give 57-bit addresses");
+	val = PROC_LA_CTL_LA57_ON_EXEC;
+	if (procctl(P_PID, getpid(), PROC_LA_CTL, &val) != 0) {
+		if (errno == ENOTSUP)
+			atf_tc_skip("the machine has no 57-bit addresses");
+		atf_tc_fail("PROC_LA_CTL: %s", strerror(errno));
+	}
+	val = PROC_ASLR_FORCE_DISABLE;
+	ATF_REQUIRE_MSG(procctl(P_PID, getpid(), PROC_ASLR_CTL, &val) == 0,
+	    "PROC_ASLR_CTL: %s", strerror(errno));
+
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PATHNAME;
+	mib[3] = -1;
+	len = sizeof(path);
+	ATF_REQUIRE_MSG(sysctl(mib, nitems(mib), path, &len, NULL, 0) == 0,
+	    "KERN_PROC_PATHNAME: %s", strerror(errno));
+	mib[2] = KERN_PROC_ARGS;
+	mib[3] = getpid();
+	len = 0;
+	ATF_REQUIRE_MSG(sysctl(mib, nitems(mib), NULL, &len, NULL, 0) == 0,
+	    "KERN_PROC_ARGS: %s", strerror(errno));
+	args = malloc(len);
+	ATF_REQUIRE(args != NULL);
+	ATF_REQUIRE_MSG(sysctl(mib, nitems(mib), args, &len, NULL, 0) == 0,
+	    "KERN_PROC_ARGS: %s", strerror(errno));
+	argc = 0;
+	for (cp = args; cp < args + len; cp += strlen(cp) + 1)
+		argc++;
+	argv = calloc(argc + 1, sizeof(*argv));
+	ATF_REQUIRE(argv != NULL);
+	for (cp = args, i = 0; i < argc; cp += strlen(cp) + 1, i++)
+		argv[i] = cp;
+	execv(path, argv);
+	atf_tc_fail("exec %s: %s", path, strerror(errno));
+}
+
+static bool
+acct_la57_guard(size_t size)
+{
+
+	return (mmap(NULL, size, PROT_NONE, MAP_GUARD, -1, 0) != MAP_FAILED);
+}
+
+/*
+ * The user's first process: charge the memory, report on "report", and stay,
+ * like all its children, until "release" is at its end.
+ */
+static void __dead2
+acct_la57_user(int report, int release)
+{
+	struct acct_la57_report r;
+	size_t size;
+	pid_t pid;
+	int status;
+	char c;
+
+	memset(&r, 0, sizeof(r));
+	if (setgid(ACCT_LA57_UID) != 0 || setuid(ACCT_LA57_UID) != 0) {
+		r.failed = "setuid";
+		r.error = errno;
+	} else if (!acct_la57_guard(ACCT_LA57_MAP)) {
+		r.failed = "mmap of the guard";
+		r.error = errno;
+	}
+	while (r.failed == NULL && r.forked < ACCT_LA57_FORKS) {
+		pid = fork();
+		if (pid == 0) {
+			close(report);
+			(void)read(release, &c, 1);
+			_exit(0);
+		}
+		if (pid == -1) {
+			r.error = errno;
+			break;
+		}
+		r.forked++;
+	}
+	if (r.failed == NULL) {
+		for (size = ACCT_LA57_MAP / 2; size >= (size_t)getpagesize();
+		    size /= 2)
+			(void)acct_la57_guard(size);
+	}
+	if (write(report, &r, sizeof(r)) != (ssize_t)sizeof(r))
+		_exit(1);
+	(void)read(release, &c, 1);
+	while ((pid = wait(&status)) > 0) {
+		if (status != 0)
+			_exit(2);
+	}
+	_exit(0);
+}
+#endif
+
+ATF_TC(acct_vmem_overflow_refuses_nobody);
+ATF_TC_HEAD(acct_vmem_overflow_refuses_nobody, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A user who charges 2^63 bytes of address space does not make "
+	    "mmap(2) and fork(2) fail for others");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(acct_vmem_overflow_refuses_nobody, tc)
+{
+#ifdef __amd64__
+	struct acct_la57_report r;
+	int64_t before;
+	void *p;
+	pid_t child, user;
+	int fork_error, mmap_error, release[2], report[2], status;
+
+	acct_require_la57();
+	require_racct(true);
+	before = racct_usage_filter(ACCT_LA57_USER, "vmemoryuse");
+
+	ATF_REQUIRE_EQ(pipe(report), 0);
+	ATF_REQUIRE_EQ(pipe(release), 0);
+	user = fork();
+	ATF_REQUIRE_MSG(user != -1, "fork: %s", strerror(errno));
+	if (user == 0) {
+		close(report[0]);
+		close(release[1]);
+		acct_la57_user(report[1], release[0]);
+	}
+	close(report[1]);
+	close(release[0]);
+	/* A user process that dies leaves the pipe at its end. */
+	ATF_REQUIRE_EQ_MSG(read(report[0], &r, sizeof(r)),
+	    (ssize_t)sizeof(r), "the user's process died");
+	ATF_REQUIRE_MSG(r.failed == NULL, "%s: %s", r.failed,
+	    strerror(r.error));
+
+	/* What another user's process gets now; judged after the cleanup. */
+	mmap_error = fork_error = 0;
+	p = mmap(NULL, ACCT_LA57_PROBE, PROT_READ | PROT_WRITE,
+	    MAP_ANON | MAP_PRIVATE, -1, 0);
+	if (p == MAP_FAILED)
+		mmap_error = errno;
+	child = fork();
+	if (child == 0)
+		_exit(0);
+	if (child == -1)
+		fork_error = errno;
+
+	close(release[1]);
+	if (child != -1)
+		ATF_REQUIRE_EQ(waitpid(child, &status, 0), child);
+	ATF_REQUIRE_EQ(waitpid(user, &status, 0), user);
+	ATF_CHECK_EQ_MSG(status, 0, "the user's process ended with %#x",
+	    status);
+
+	ATF_CHECK_MSG(mmap_error == 0, "mmap of root failed: %s",
+	    strerror(mmap_error));
+	ATF_CHECK_MSG(fork_error == 0, "fork of root failed: %s",
+	    strerror(fork_error));
+	ATF_CHECK_MSG(r.forked == ACCT_LA57_FORKS,
+	    "fork %d of %d of the user failed: %s", r.forked + 1,
+	    ACCT_LA57_FORKS, strerror(r.error));
+
+	/* Move this memory off the login class that now shows less than it. */
+	child = fork();
+	ATF_REQUIRE_MSG(child != -1, "fork: %s", strerror(errno));
+	if (child == 0)
+		_exit(setloginclass("acct_la57") == 0 ? 0 : errno);
+	ATF_REQUIRE_EQ(waitpid(child, &status, 0), child);
+	ATF_REQUIRE(WIFEXITED(status));
+	ATF_CHECK_MSG(WEXITSTATUS(status) == 0, "setloginclass: %s",
+	    strerror(WEXITSTATUS(status)));
+
+	ATF_CHECK_MSG(racct_usage_filter(ACCT_LA57_USER, "vmemoryuse") <=
+	    before, "memory stays charged to the user");
+#else
+	atf_tc_skip("needs the 57-bit addresses of amd64");
+#endif
+}
+
+/* ----------------------------------------------------------------
  * Connect authorization
  * ---------------------------------------------------------------- */
 
@@ -1009,6 +1978,27 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, acct_charge_zero);
 	ATF_TP_ADD_TC(tp, acct_set_then_get_rules);
 	ATF_TP_ADD_TC(tp, acct_remove_nonexistent_rule);
+
+	/* Numeric domain */
+	ATF_TP_ADD_TC(tp, acct_charge_uint64_max_refused);
+	ATF_TP_ADD_TC(tp, acct_charge_sign_bit_refused);
+	ATF_TP_ADD_TC(tp, acct_set_uint64_max_refused);
+	ATF_TP_ADD_TC(tp, acct_set_sign_bit_refused);
+	ATF_TP_ADD_TC(tp, acct_rule_add_uint64_max_refused);
+	ATF_TP_ADD_TC(tp, acct_rule_add_sign_bit_refused);
+	ATF_TP_ADD_TC(tp, acct_rule_remove_uint64_max_refused);
+	ATF_TP_ADD_TC(tp, acct_rule_remove_sign_bit_refused);
+	ATF_TP_ADD_TC(tp, acct_amount_int64_max_valid);
+	ATF_TP_ADD_TC(tp, acct_rule_int64_max_valid);
+	ATF_TP_ADD_TC(tp, acct_release_uint64_max_clamped);
+
+	/* Counter range */
+	ATF_TP_ADD_TC(tp, acct_charge_int64_max_no_rule_denied);
+	ATF_TP_ADD_TC(tp, acct_set_int64_max_no_rule_denied);
+	ATF_TP_ADD_TC(tp, acct_usage_bound_and_fork);
+	ATF_TP_ADD_TC(tp, acct_nproc_not_lowered);
+	ATF_TP_ADD_TC(tp, acct_nthr_not_lowered);
+	ATF_TP_ADD_TC(tp, acct_vmem_overflow_refuses_nobody);
 
 	return (atf_no_error());
 }

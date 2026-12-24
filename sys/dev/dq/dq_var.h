@@ -146,6 +146,8 @@ SDT_PROBE_DECLARE(dq, , , resolve__retire);
 SDT_PROBE_DECLARE(dq, , , resolve__real);
 SDT_PROBE_DECLARE(dq, , , resolve__symlink);
 SDT_PROBE_DECLARE(dq, , , fop__local);
+SDT_PROBE_DECLARE(dq, , , room__sleep__start);
+SDT_PROBE_DECLARE(dq, , , room__sleep__done);
 SDT_PROBE_DECLARE(dq, , , quota__wait);
 SDT_PROBE_DECLARE(dq, , , wait__full);
 SDT_PROBE_DECLARE(dq, , , wait__abandon);
@@ -326,6 +328,17 @@ struct dq_event_k {
 	uint64_t		 ev_requester;	/* per-requester quota key */
 	struct dq_exec_hold	*ev_xhold;	/* EXEC_DECIDE (dq_exec.c): the
 						   held exec, a reference */
+	struct prison		*ev_caller_pr;	/* held: the caller's jail, which
+						   names dc_jid relative to the
+						   queue owner's at the enqueue;
+						   NULL for the host (id 0) */
+	struct prison		*ev_owner_pr;	/* held: a supervised
+						   EXEC_DECIDE's owner jail, the
+						   one its body's jail name and
+						   dxe_jid were named against;
+						   the enqueue names dc_jid
+						   against it too.  NULL: the
+						   queue's q_owner_pr then */
 	size_t			 ev_size;
 	struct dq_event		 ev_hdr;	/* body follows */
 };
@@ -333,7 +346,7 @@ struct dq_event_k {
 RB_HEAD(dq_inflight_tree, dq_event_k);
 RB_PROTOTYPE(dq_inflight_tree, dq_event_k, ev_tree, dq_event_cmp);
 
-/* Per-requester in-flight accounting (D60), keyed by nonce or pid. */
+/* Per-requester in-flight accounting (D60), keyed by image id or pid. */
 struct dq_requester {
 	LIST_ENTRY(dq_requester) rq_link;
 	uint64_t		 rq_key;
@@ -418,7 +431,12 @@ struct dq_object {
 	u_int			 o_refs;
 	uint64_t		 o_id;
 	u_int			 o_kind;
-	enum dq_object_state	 o_state;
+	u_int			 o_state;	/* enum dq_object_state; o_mtx.
+						   LIVE to REVOKED once, by a
+						   release store: the usable
+						   test (dq_object_usable)
+						   loads it with acquire and
+						   no lock */
 	u_int			 o_inflight;	/* posted, not yet answered;
 						   LOCK events excepted (B6) */
 	u_int			 o_locks;	/* LOCK events posted, unanswered */
@@ -614,7 +632,10 @@ struct dq_queue {
 	struct mtx		 q_mtx;
 	struct sx		 q_rdsx;	/* serializes read(2) */
 	u_int			 q_refs;
-	u_int			 q_flags;
+	u_int			 q_flags;	/* q_mtx; bits are only ever
+						   set, each by a release
+						   store: lock-free readers
+						   load it with acquire */
 #define	DQ_Q_CLOSING		0x1	/* the controller is gone: fail */
 #define	DQ_Q_DEAD		0x2	/* the die began: no owner, no entry */
 #define	DQ_Q_DIED		0x4	/* the die's teardown is finished */
@@ -848,11 +869,14 @@ int	dq_event_post_wait_q(struct dq_queue *q, uint32_t op, const void *body,
  * ATTACHED, a launched one's FOLLOW.  *deadlinep is true when an EIO was
  * the deadline (unanswered, or a full queue at it), false when the queue
  * closed or died: the cause, not the clock read afterwards.
+ * opr, when not NULL, is the owner jail the body was named against
+ * (dq_exec_body); the event holds it and the enqueue names dc_jid
+ * against it, so the header and the body agree.
  */
 int	dq_event_post_wait_exec(struct dq_queue *q, const void *body,
 	    size_t bodylen, struct thread *td, sbintime_t deadline,
-	    struct dq_exec_hold *xh, uint32_t cflags, struct dq_data **replyp,
-	    uint64_t *idp, bool *deadlinep);
+	    struct dq_exec_hold *xh, struct prison *opr, uint32_t cflags,
+	    struct dq_data **replyp, uint64_t *idp, bool *deadlinep);
 /* Does p own a queue that has not died? */
 bool	dq_proc_owns_queue(struct proc *p);
 /* n slots of the queue were freed: wake that many waiters for one. */
@@ -1079,7 +1103,7 @@ void	dq_object_sync_vmsize(struct dq_object *o);
 void	dq_object_close_begin(struct dq_object *o);
 void	dq_object_close_deferred(struct dq_object *o, struct thread *td,
 	    struct ucred *fcred);
-void	dq_caller_set_ids(struct dq_caller *dc, struct ucred *cred);
+void	dq_event_set_caller_ids(struct dq_event_k *ev, struct ucred *cred);
 void	dq_object_flush_request_locked(struct dq_object *o);
 void	dq_object_destroy_init(struct dq_object *o);
 void	dq_async_cut_locked(struct dq_queue *q, struct dq_object *o,
@@ -1161,7 +1185,10 @@ bool	dq_faultinj_standing_refuse_writes(void);
  *                          supervised decision after its post returned,
  *                          before its outcome is classified (L5); point
  *                          4 in a guard decision whose post ended EIO,
- *                          before its outcome is classified;
+ *                          before its outcome is classified; point 5 in
+ *                          a supervised decision after its body was
+ *                          built (its jail named) and before its post
+ *                          (followups-r1 L1);
  *   DQ_FI_FOLLOW           supervision follows responsibility
  *   DQ_FI_DEST             a rename's or link's destination named by
  *                          dqres_dest_settle, before the redo (SR-W)
@@ -1169,8 +1196,15 @@ bool	dq_faultinj_standing_refuse_writes(void);
  *                          2 in responsibility_set(2)'s third-party
  *                          window, the target held and unlocked and
  *                          proctree_lock dropped; point 3 at an exec's
- *                          follow commit after its closing test.
- * No lock is held at any point.
+ *                          follow commit after its closing test;
+ *   DQ_FI_USABLE           a read(2) of a served file after its usable and
+ *                          EDEADLK tests and before anything is posted
+ *                          (point 1).
+ *   DQ_FI_OBSERVER_COPY    an observer's read(2) between taking a record
+ *                          off its queue and copying it out (point 1).
+ * No lock is held at any point, except the observer's reader lock (an
+ * sx(9), which only another read of that observer waits for) at
+ * DQ_FI_OBSERVER_COPY.
  */
 #define	DQ_FI_VM_HOLD		0
 #define	DQ_FI_DESTROY_PASS	1
@@ -1185,7 +1219,10 @@ bool	dq_faultinj_standing_refuse_writes(void);
 #define	DQ_FI_EXEC_HOLD		10
 #define	DQ_FI_FOLLOW		11
 #define	DQ_FI_DEST		12
-#define	DQ_FI_NHOLDS		13
+#define	DQ_FI_JAIL_SOCKET	13
+#define	DQ_FI_USABLE		14
+#define	DQ_FI_OBSERVER_COPY	15
+#define	DQ_FI_NHOLDS		16
 #define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */

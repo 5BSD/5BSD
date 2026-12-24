@@ -7,8 +7,8 @@
 # fail with EPERM while reads, table address changes and statistics still
 # work (pfioctl() in contrib/openbsd-pf/sys/net/pf_ioctl.c; ether rules in
 # sys/netpfil/openbsd-pf/pf_ether.c).  5BSD takes the securelevel of the
-# calling process's prison (openbsd_compat.h obsd_securelevel()), so the
-# host's securelevel, which cannot be lowered again, is never touched:
+# calling process's prison and, for a bound descriptor, the target jail.
+# The host's securelevel, which cannot be lowered again, is never touched:
 # each test raises the securelevel of a VNET jail with its own pf.
 
 . $(atf_get_srcdir)/integration.subr
@@ -126,6 +126,51 @@ per_prison_cleanup()
 	integ_cleanup
 }
 
+atf_test_case "bound_target" "cleanup"
+bound_target_head()
+{
+	atf_set descr 'A PF descriptor bound to a VNET observes its jail securelevel'
+	atf_set require.user root
+	atf_set is.exclusive true
+}
+bound_target_body()
+{
+	pft_init
+	[ "$(sysctl -n kern.securelevel)" -le 1 ] || atf_skip "host securelevel exceeds 1"
+	sl_jail sl
+	sl_jail other
+	jid=$(jls -j sl jid)
+	otherjid=$(jls -j other jid)
+	# The direct ioctl reaches its ticket check while the target is open.
+	atf_check -s exit:0 -o not-match:'=EPERM' ${PFIO} -j "$jid" ethadd
+	atf_check -s exit:0 -o not-match:'=EPERM' ${PFIO} -J "$jid" ethadd
+	atf_check -s exit:0 -o inline:'DIOCSETLIMIT=ok\n' ${PFIO} -j "$jid" setlimit
+	mkfifo watch.in watch.out
+	${PFIO} -j "$jid" watch <watch.in >watch.out &
+	watchpid=$!
+	exec 3>watch.in 4<watch.out
+	read -r ready <&4
+	[ "$ready" = READY ] || atf_fail "bound watcher did not start"
+	atf_check -s exit:0 jail -m name=sl securelevel=2
+	printf '\n' >&3
+	read -r result <&4
+	[ "$result" = DIOCSTART=EPERM ] || atf_fail "bound watcher: $result"
+	exec 3>&- 4<&-
+	wait "$watchpid" || atf_fail "bound watcher failed"
+	atf_check -s exit:0 -o inline:'DIOCADDETHRULE=EPERM\n' ${PFIO} -j "$jid" ethadd
+	atf_check -s exit:0 -o inline:'DIOCSTART=EPERM\n' ${PFIO} -j "$jid" start
+	atf_check -s exit:0 -o inline:'DIOCSTART=EPERM\n' ${PFIO} -J "$jid" start
+	atf_check -s exit:0 -o inline:'DIOCSETLIMIT=EPERM\n' ${PFIO} -j "$jid" setlimit
+	atf_check -s exit:0 -o inline:'DIOCGETSTATUS=ok running=1\n' ${PFIO} -j "$jid" getstatus
+	# Raising one target does not affect another target or the caller.
+	atf_check -s exit:0 -o not-match:'=EPERM' ${PFIO} -j "$otherjid" ethadd
+	atf_check -s exit:0 -o inline:'DIOCSETLIMIT=ok\n' ${PFIO} -j "$otherjid" setlimit
+}
+bound_target_cleanup()
+{
+	integ_cleanup
+}
+
 atf_test_case "created_locked" "cleanup"
 created_locked_head()
 {
@@ -156,5 +201,6 @@ atf_init_test_cases()
 {
 	atf_add_test_case "locked"
 	atf_add_test_case "per_prison"
+	atf_add_test_case "bound_target"
 	atf_add_test_case "created_locked"
 }

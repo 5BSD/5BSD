@@ -6,7 +6,8 @@
  * service_probe <service-name> -- integration-test helper.
  *
  * Resolves a named capability service the way an ordinary CLI does: over the
- * ambient lookup channel a login session inherits (process context), via
+ * process's own line to SwitchBoard, which the kernel connects through the
+ * route a login session has (the system route, cap_process(2)), via
  * service_open().  This is the exact path a shell-run tool (networkcmpctl,
  * notifyctl, ...) takes, so a successful probe proves the service is
  * registered and reachable/activatable from a login session -- including the
@@ -17,10 +18,9 @@
  *   1  "FAIL <name> errno=<e> <s>" not reachable (ENOENT/EBADF/ETIMEDOUT/...)
  *   2  usage / no ambient channel in this environment (test should skip)
  *
- * Only an empty process slot is "no ambient channel".  A route that is held
- * but whose private handle cannot be registered (refused, or the SwitchBoard
- * that received the registration died: ECONNRESET) is a FAIL with its errno,
- * never a skip.
+ * Only "no route" (GET's ENOENT) is "no ambient channel".  A route whose
+ * line cannot be had (its SwitchBoard closed it or exited: ECONNRESET; a
+ * route of another prison: EPERM) is a FAIL with its errno, never a skip.
  */
 
 #include <err.h>
@@ -49,19 +49,16 @@ main(int argc, char **argv)
 	 * (e.g. run on the host, off the plane): the caller should skip rather
 	 * than fail.  Exit 2 is the distinct "not applicable here" signal.
 	 */
-	lookup = service_get_ambient_lookup();
-	if (lookup < 0) {
-		printf("SKIP %s no-ambient-channel\n", argv[1]);
-		return (2);
-	}
-	(void)close(lookup);
 	lookup = service_ambient_lookup_fd();
 	if (lookup < 0) {
+		if (errno == ENOENT) {
+			printf("SKIP %s no-ambient-channel\n", argv[1]);
+			return (2);
+		}
 		printf("FAIL %s errno=%d %s\n", argv[1], errno,
 		    strerror(errno));
 		return (1);
 	}
-
 	(void)close(lookup);
 	fd = -1;
 	rv = service_open(argv[1], &fd);

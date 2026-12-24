@@ -87,15 +87,15 @@ struct cap_authority_bind {
 };
 
 /* Bind a fresh capability to one observed invocation as well as its launch
- * grant. process_identity and execution_nonce come from kernel-stamped
- * receive metadata, never from a request payload. Zero identities are invalid.
+ * grant. process_uniqueid and process_imageid (audit_token(3)) come from
+ * kernel-stamped receive metadata, never from a request payload. Zero identities are invalid.
  * Fork, successful exec and grant revocation make this handle unusable.
  * This does not authenticate a person or assign roles. */
 struct cap_authority_bind_invocation {
 	int32_t token_fd;	/* the launch grant */
 	int32_t capability_fd;
-	uint64_t process_identity;
-	uint64_t execution_nonce;
+	uint64_t process_uniqueid;
+	uint64_t process_imageid;
 	uint32_t flags; /* Reserved; must be zero. */
 	uint32_t reserved;
 };
@@ -186,7 +186,9 @@ struct cap_authority_stamp {
 /*
  * CAP_AUTH_ROLE_RESPONSIBILITY: the process may attribute a process it
  * launches (before that process executes) to any process an audit token
- * names, not only to itself (responsibility_set(2)).  Grants nothing else.
+ * names, not only to itself (responsibility_set(2)).  An exec that selects
+ * a grant with the role also gives the image that right (p_respset), which
+ * auth_clear(2) does not take away.  Grants nothing else.
  */
 #define CAP_AUTH_ROLE_RESPONSIBILITY	0x00000400
 
@@ -222,6 +224,7 @@ enum cap_auth_issuer_reason {
 #ifdef _KERNEL
 struct mac_capability_instance;
 struct proc;
+struct file;
 struct thread;
 struct ucred;
 struct vnode;
@@ -236,8 +239,8 @@ struct cap_authority;
  */
 struct cap_authority_binding {
 	struct cap_authority *authority;
-	uint64_t process_identity;
-	uint64_t execution_nonce;
+	uint64_t process_uniqueid;
+	uint64_t process_imageid;
 };
 int cap_authority_binding_acquire(struct thread *, int, int, uint64_t, uint64_t,
     struct cap_authority_binding *);
@@ -250,6 +253,12 @@ bool cap_authority_binding_matches(const struct cap_authority_binding *,
 /* cap_process(2) CAP_AUTH_BIND and CAP_AUTH_BIND_INVOCATION (until LA3). */
 int cap_authority_bind_call(struct thread *, int, int, void *);
 int cap_authority_debug_check(struct proc *, struct proc *);
+/*
+ * Whether fp is an issuer that may bind the system route of channel(4)
+ * (CHAN_CTL_BIND_SYSTEM): an issuer descriptor, in td's prison, not
+ * revoked, created by PID 1 (not a test issuer).  Existing state only.
+ */
+bool cap_authority_issuer_binds_system(struct thread *, struct file *);
 struct cap_authority *cap_authority_exec_prepare(struct proc *, struct vnode *);
 void cap_authority_exec(struct proc *, struct vnode *, struct cap_authority *);
 void cap_authority_fork(struct proc *, struct proc *);
@@ -259,6 +268,13 @@ void cap_authority_cred_changed(struct proc *, const struct ucred *,
     const struct ucred *);
 /* Running an image pinned in its valid grant; takes the PROC lock. */
 bool cap_authority_runs_pinned_image(struct proc *);
+/*
+ * mac_capability_capprotect(4): whether td is without privilege, because its
+ * process is shielded with CP_SF_NOPRIVS or its real credential carries
+ * CRED_FLAG_NOPRIVS.  Takes capprotect's table mutex only while some process
+ * is shielded.
+ */
+bool capprotect_noprivs(struct thread *);
 struct cap_authority *cap_authority_hold_locked(struct proc *);
 void cap_authority_drop(struct cap_authority *);
 void cap_authority_retain(struct cap_authority *);

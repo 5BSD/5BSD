@@ -46,6 +46,8 @@ enum hwt_record_type {
 struct hwt_record_entry {
 	TAILQ_ENTRY(hwt_record_entry)	next;
 	enum hwt_record_type record_type;
+	uint64_t pause_token;
+	int pause_thread_id;
 	union {
 		/*
 		 * Used for MMAP, EXECUTABLE, INTERP,

@@ -5,7 +5,7 @@
  *
  * T0a pins (kernel-identity-and-coalitions.md, section 2.4): what the
  * capability plane's identities mean, asserted only through what a program
- * can observe, so the same cases pass on dev (the capability credential
+ * can observe, so the same cases pass before T1 (the capability credential
  * nonce, p_cap_identity, p_cap_execution) and after T1 (cr_imageid,
  * p_uniqueid):
  *
@@ -38,6 +38,7 @@
 #include <sys/syscall.h>
 #include <sys/sysctl.h>
 #include <sys/uio.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <errno.h>
@@ -634,8 +635,8 @@ ATF_TC_CLEANUP(system_gate_exec_drops, tc)
 enum bind_mode { BIND_SAME, BIND_FORK, BIND_EXEC, BIND_GUESS };
 
 struct bind_values {
-	uint64_t	identity;
-	uint64_t	nonce;
+	uint64_t	uniqueid;
+	uint64_t	imageid;
 };
 
 /* The bound process: install, announce itself, then act per mode. */
@@ -689,8 +690,8 @@ bind_child(enum bind_mode mode, int authority, int token, int spare,
 		memset(&inv, 0, sizeof(inv));
 		inv.token_fd = authority;
 		inv.capability_fd = spare;
-		inv.process_identity = v.identity;
-		inv.execution_nonce = v.nonce;
+		inv.process_uniqueid = v.uniqueid;
+		inv.process_imageid = v.imageid;
 		answer[0] = cap_op(CAP_AUTH_BIND_INVOCATION, authority,
 		    &inv) == 0 ? 0 : errno;
 		answer[1] = cap_op(CAP_AUTH_BIND_INVOCATION, spare,
@@ -760,23 +761,23 @@ bind_case(const atf_tc_t *tc, enum bind_mode mode, int *guess)
 	ATF_REQUIRE_MSG(ioctl(ch[1], MAC_CAPABILITY_RECVMSG_V3, &rx) == 0,
 	    "receive: %s", strerror(errno));
 	ATF_REQUIRE_EQ(pid, rx.process.pid);
-	v.identity = rx.process.identity;
-	v.nonce = rx.message.trailer.nonce;
-	ATF_REQUIRE(v.identity != 0 && v.nonce != 0);
+	v.uniqueid = rx.process.uniqueid;
+	v.imageid = rx.message.trailer.imageid;
+	ATF_REQUIRE(v.uniqueid != 0 && v.imageid != 0);
 
 	memset(&inv, 0, sizeof(inv));
 	inv.token_fd = authority;
 	inv.capability_fd = token;
 	/* Zero values name no process (the zero guards). */
-	inv.process_identity = v.identity;
-	inv.execution_nonce = 0;
+	inv.process_uniqueid = v.uniqueid;
+	inv.process_imageid = 0;
 	ATF_CHECK_ERRNO(EINVAL, cap_op(CAP_AUTH_BIND_INVOCATION, issuer,
 	    &inv) == -1);
-	inv.process_identity = 0;
-	inv.execution_nonce = v.nonce;
+	inv.process_uniqueid = 0;
+	inv.process_imageid = v.imageid;
 	ATF_CHECK_ERRNO(EINVAL, cap_op(CAP_AUTH_BIND_INVOCATION, issuer,
 	    &inv) == -1);
-	inv.process_identity = v.identity;
+	inv.process_uniqueid = v.uniqueid;
 	ATF_REQUIRE_MSG(cap_op(CAP_AUTH_BIND_INVOCATION, issuer, &inv) == 0,
 	    "bind: %s", strerror(errno));
 
@@ -1161,6 +1162,89 @@ install_after_fork_holder(int token, struct debug_report *r, int go __unused)
 	(void)waitpid(c, NULL, 0);
 }
 
+/*
+ * auth_install(2) and auth_clear(2) replace the credential but not the
+ * image: the image id (kinfo_proc ki_imageid) stays, and so do the
+ * process's isolation claims (design 4.1; review 1 M3).  A regression pin:
+ * the same before T1, where the claims follow the credential nonce, which
+ * install copies.
+ */
+static uint64_t
+proc_imageid(void)
+{
+	struct kinfo_proc kp;
+	size_t len = sizeof(kp);
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)getpid() };
+
+	if (sysctl(mib, nitems(mib), &kp, &len, NULL, 0) != 0 ||
+	    len != sizeof(kp))
+		return (0);
+	return (kp.ki_imageid);
+}
+
+struct install_claim_arg {
+	int	token;
+	int	target;
+};
+
+static int
+install_claim_child(void *argp)
+{
+	struct install_claim_arg *a = argp;
+	uint64_t before;
+	uint32_t flags;
+	int svc;
+
+	before = proc_imageid();
+	if (before == 0)
+		return (1);
+	svc = connect_service("isolation");
+	if (fi_op(svc, FI_OP_CLAIM, a->target, 0, NULL, NULL) != 0)
+		return (2);
+	if (auth_install(a->token) != 0)
+		return (3);
+	if (proc_imageid() != before)
+		return (4);
+	if (fi_op(svc, FI_OP_QUERY, a->target, FI_FS_ALL, &flags, NULL) != 0 ||
+	    flags != (FI_QF_CLAIMED | FI_QF_MINE))
+		return (5);
+	if (auth_clear() != 0)
+		return (6);
+	if (proc_imageid() != before)
+		return (7);
+	if (fi_op(svc, FI_OP_QUERY, a->target, FI_FS_ALL, &flags, NULL) != 0 ||
+	    flags != (FI_QF_CLAIMED | FI_QF_MINE))
+		return (8);
+	if (fi_op(svc, FI_OP_RELEASE, a->target, 0, NULL, NULL) != 0)
+		return (9);
+	return (0);
+}
+
+ATF_TC(install_keeps_image_and_claims);
+ATF_TC_HEAD(install_keeps_image_and_claims, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "auth_install(2) and auth_clear(2) "
+	    "keep the process's image id and its isolation claims");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(install_keeps_image_and_claims, tc)
+{
+	struct install_claim_arg arg;
+	int issuer, target;
+
+	paths_init(tc);
+	issuer = require_test_issuer();
+	arg.token = managed_token(issuer);
+	target = open(file_a, O_RDONLY);
+	ATF_REQUIRE(target >= 0);
+	arg.target = target;
+	ATF_CHECK_EQ_MSG(0, in_child(install_claim_child, &arg),
+	    "step failed: see install_claim_child()");
+	close(target);
+	close(arg.token);
+	close(issuer);
+}
+
 ATF_TC(debug_family_install_after_fork);
 ATF_TC_HEAD(debug_family_install_after_fork, tc)
 {
@@ -1206,6 +1290,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, debug_family_same_image);
 	ATF_TP_ADD_TC(tp, debug_family_after_exec);
 	ATF_TP_ADD_TC(tp, debug_family_install_after_fork);
+	ATF_TP_ADD_TC(tp, install_keeps_image_and_claims);
 
 	return (atf_no_error());
 }

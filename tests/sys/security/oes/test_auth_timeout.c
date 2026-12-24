@@ -213,7 +213,7 @@ main(void)
 
 	memset(&mute, 0, sizeof(mute));
 	mute.emu_token.ept_id = (uint64_t)child;
-	mute.emu_token.ept_genid = 0;
+	mute.emu_token.ept_uniqueid = 0;
 	if (ioctl(fd, OES_IOC_MUTE_PROCESS, &mute) < 0) {
 		perror("OES_IOC_MUTE_PROCESS");
 		goto fail;

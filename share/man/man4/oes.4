@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd November 28, 2026
+.Dd December 23, 2026
 .Dt OES 4
 .Os
 .Sh NAME
@@ -249,6 +249,32 @@ set until its next exec.
 Current-working-directory paths are also explicitly marked unavailable when
 they cannot be captured without violating MAC-hook lock constraints.
 .Pp
+.Nm
+fills this record under the source process's lock and never waits for it.
+If another thread holds the lock, the record still has the process and
+thread IDs, the command name, the ABI and the credential, that is, the user,
+group, jail, login-class, capability-mode and audit fields, but sets
+.Dv OES_PROC_META_PATH_UNAVAILABLE ,
+.Dv OES_PROC_META_CWD_UNAVAILABLE ,
+.Dv OES_PROC_META_PARENT_UNAVAILABLE ,
+.Dv OES_PROC_META_PARENT_TOKEN_UNAVAILABLE
+and
+.Dv OES_PROC_META_SESSION_UNAVAILABLE .
+A field a flag names as unavailable can be zero, empty or incomplete and
+says nothing about the process.
+When all five are set, the following fields are zero too, and no flag of
+their own says so: the start time, state, thread count, nice value, OS
+release and FIB, the reaper, the responsible process ID and its audit
+token, the coalition IDs and roles, the authority roles, and the
+.Va ep_flags
+bits other than those for a jail, capability mode, the
+.Tn Linux
+ABI and an OES client.
+.Pp
+.Dv OES_PROC_META_CREDENTIALS_UNAVAILABLE
+marks a record whose credential could not be read.
+Its user, group and jail IDs are zero, which does not mean root or the host.
+.Pp
 File objects include vnode identity, ownership, mode and flags, size, exact
 allocated bytes, preferred block size, generation, special-device ID,
 filesystem revision and type, link count, and second-plus-nanosecond access,
@@ -281,7 +307,7 @@ polls or registers a kevent for the client, or calls
 Configuration ioctls do not make a reader.
 A process stops being a reader when it exits or executes a new image;
 the new image becomes a reader again by the same operations.
-Readers are identified by process ID, start time and execution, so a
+Readers are identified by process ID, uniqueid and image id, so a
 reused process ID never inherits membership.
 A process that already holds a client inherited across
 .Xr fork 2 ,
@@ -409,6 +435,25 @@ itself has
 .Dv EP_FLAG_CAP_EXCLUDED
 and neither of the other two.
 .Pp
+A process record names its process by
+.Va ep_token :
+.Va ept_id
+is the process ID and
+.Va ept_uniqueid
+the process's uniqueid, which no other process of the boot has, so a
+reused process ID never matches a token
+.Pq Dv OES_IOC_MUTE_PROCESS .
+.Va ep_imageid
+is the image id of the credential the process acts with: shared by
+.Xr fork 2 ,
+new at every
+.Xr execve 2 ,
+and 0 only for a kernel credential.
+Both are the process's audit token values
+.Pq see Xr audit_token 3 ;
+the decision cache keys on the image id
+.Pq Va eck_imageid .
+.Pp
 A message carries two audit tokens
 .Pq see Xr audit_token 3
 for each of its process records, in an area appended after
@@ -449,6 +494,16 @@ credential changes, the file lifecycle
 .Pq open, close, create, unlink, rename, link ,
 memory mapping, extended attributes and ACLs, mounts, module load and unload,
 and socket and pipe operations.
+Socket event data identifies the jail of the socket credential in
+.Va es_jid
+or, for socket creation, in
+.Va jid .
+Zero means the subject's own jail; a positive value is a visible descendant
+jail ID, and
+.Dv OES_SOCKET_JID_HIDDEN
+means that the target jail is not visible to the subject or is unavailable.
+Jail-scoped event selection and mutes continue to match the subject's jail,
+not this informational field.
 File
 .Em close
 events are delivered via the
@@ -531,7 +586,7 @@ payload with the requested address and length filled.
 A
 .Dv NOTIFY_DQ_REPLY
 message is attributed to the controller process and reports the answered
-operation, its errno, the object id, the controller's identity nonce and the
+operation, its errno, the object id, the controller's image id and the
 reply length; it never carries reply data.
 Any other descriptor type returns from these hooks at once and produces no
 event.
@@ -548,6 +603,20 @@ or a fail-closed
 is set, for every hook that produces an AUTH event; and, for a hook whose
 event drops cached decisions, once some client has added a decision-cache
 entry.
+A change to a file drops every client's decisions on that file.
+Mapping a file, served or not, with
+.Dv PROT_WRITE
+counts as a change to it.
+A namespace change, and a change to a file that cannot be identified because
+the kernel has no memory for the event or cannot read the file's attributes,
+drops every cached decision.
+Only decisions already in the cache are dropped.
+.Dv OES_IOC_CACHE_ADD
+does not check whether the file changed after the event that the decision
+answers was generated, so a decision added after such a change stays until its
+time to live ends.
+A client that caches decisions should use a short time to live, and should not
+add a decision on a file it knows has changed since the event.
 A client that has
 .Pa /dev/oes
 open and subscribes to nothing makes no hook live.
@@ -764,6 +833,25 @@ The
 .Nm
 framework first appeared in
 .Fx 15.0 .
+In 5BSD 16 the process token's generation
+.Va ept_genid
+.Pq the start time
+became
+.Va ept_uniqueid ,
+the execution id
+.Va ep_exec_id
+.Pq a random value of OES's own
+became
+.Va ep_imageid ,
+the cache key's
+.Va eck_exec_id
+became
+.Va eck_imageid ,
+and the served-descriptor reply's
+.Va controller_nonce
+became
+.Va controller_imageid ,
+all from the audit token, at the same offsets.
 .Sh AUTHORS
 .An Kory Heard .
 .Sh SECURITY CONSIDERATIONS

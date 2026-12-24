@@ -158,6 +158,10 @@ struct filedesc {
 	struct	kqlist fd_kqlist;	/* list of kqueues on this filedesc */
 	int	fd_holdleaderscount;	/* block fdfree() for shared close() */
 	int	fd_holdleaderswakeup;	/* fdfree() needs wakeup */
+	u_int	fd_pinned;		/* a pinned file (FPINNED) was installed
+					   in this table: every such install
+					   stores 1 under fd_sx (exclusive);
+					   never cleared; read with no lock */
 };
 
 /*
@@ -394,6 +398,11 @@ void	fdinstall_prop_tighten(struct fdinstall_prop *dst,
 	    const struct fdinstall_prop *src);
 int	fdprop_reopen(struct filedesc *fdp, int fd, const struct file *fp,
 	    struct fdinstall_prop *prop, struct filecaps *xcaps);
+/* Coherent current caps, flags and Boundary/ceiling snapshot for a reopen. */
+int	fdprop_reopen_snapshot(struct filedesc *fdp, int fd,
+	    const struct file *fp, const cap_rights_t *needed,
+	    struct fdinstall_prop *prop, struct filecaps *caps,
+	    struct filecaps *xcaps, uint8_t *flagsp);
 int	fdalloc(struct thread *td, int minfd, int *result);
 int	fdallocn(struct thread *td, int minfd, int *fds, int n);
 void	fdunallocn(struct thread *td, const int *fds, int n);

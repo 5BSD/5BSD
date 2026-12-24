@@ -52,31 +52,6 @@ CTASSERT(OES_JAIL_NAME_MAX >= MAXHOSTNAMELEN);
 /* proctree_lock protects p_pptr, p_pgrp, and related tree fields */
 extern struct sx proctree_lock;
 
-/*
- * A process's generation ID: its start time in microseconds, which with the
- * pid identifies it (a reused pid has another start time).  p_stats->p_start
- * is written once, in fork1(), before the process can be found, and never
- * again, so no lock is needed; the one formula every OES user of a genid
- * goes through.
- */
-uint64_t
-oes_proc_genid_unlocked(struct proc *p)
-{
-
-	if (p->p_stats == NULL)
-		return (0);
-	return ((uint64_t)p->p_stats->p_start.tv_sec * 1000000ULL +
-	    (uint64_t)p->p_stats->p_start.tv_usec);
-}
-
-/* As oes_proc_genid_unlocked(), for callers that hold the process lock. */
-static uint64_t
-oes_proc_genid(struct proc *p)
-{
-
-	PROC_LOCK_ASSERT(p, MA_OWNED);
-	return (oes_proc_genid_unlocked(p));
-}
 
 /*
  * Jail scope.
@@ -287,7 +262,7 @@ oes_client_jail_observes_token(const struct oes_client *ec,
 	p = pfind((pid_t)token->ept_id);
 	if (p == NULL)
 		return (false);
-	if (token->ept_genid != 0 && token->ept_genid != oes_proc_genid(p)) {
+	if (token->ept_uniqueid != 0 && token->ept_uniqueid != p->p_uniqueid) {
 		PROC_UNLOCK(p);
 		return (false);
 	}
@@ -324,7 +299,7 @@ oes_client_observes_token(const struct oes_client *ec,
 	p = pfind((pid_t)token->ept_id);
 	if (p == NULL)
 		goto out;
-	if (token->ept_genid != 0 && token->ept_genid != oes_proc_genid(p)) {
+	if (token->ept_uniqueid != 0 && token->ept_uniqueid != p->p_uniqueid) {
 		PROC_UNLOCK(p);
 		goto out;
 	}
@@ -348,7 +323,7 @@ oes_client_validate_token(struct oes_client *ec,
 	const oes_proc_token_t *token)
 {
 	struct proc *p;
-	uint64_t genid;
+	uint64_t uniqueid;
 	pid_t pid;
 
 	if (token == NULL)
@@ -366,10 +341,10 @@ oes_client_validate_token(struct oes_client *ec,
 		return (ESRCH);
 	}
 
-	genid = oes_proc_genid(p);
+	uniqueid = p->p_uniqueid;
 	PROC_UNLOCK(p);
 
-	if (token->ept_genid != 0 && token->ept_genid != genid)
+	if (token->ept_uniqueid != 0 && token->ept_uniqueid != uniqueid)
 		return (ESRCH);
 	if (!oes_client_observes_token(ec, token))
 		return (EPERM);
@@ -414,15 +389,15 @@ oes_readers_free_cb(epoch_context_t ctx)
 }
 
 /*
- * The entry of (pid, genid, exec_id), or NULL.  Entries are sorted by pid.
+ * The entry of (pid, uniqueid, imageid), or NULL.  Entries are sorted by pid.
  * Several may share a pid: an exited or exec'd process's entry stays until
  * its queued events are delivered (oes_client_join()), beside the entry of
  * its new image or of a newer process with the reused pid, so neighbours
  * with the same pid are checked too.
  */
 static const struct oes_reader *
-oes_readers_find(const struct oes_readers *r, pid_t pid, uint64_t genid,
-    uint64_t exec_id)
+oes_readers_find(const struct oes_readers *r, pid_t pid, uint64_t uniqueid,
+    uint64_t imageid)
 {
 	u_int lo, hi, mid, i;
 
@@ -438,8 +413,8 @@ oes_readers_find(const struct oes_readers *r, pid_t pid, uint64_t genid,
 			hi = mid;
 	}
 	for (i = lo; i < r->ors_count && r->ors_r[i].or_pid == pid; i++)
-		if (r->ors_r[i].or_genid == genid &&
-		    r->ors_r[i].or_exec_id == exec_id)
+		if (r->ors_r[i].or_uniqueid == uniqueid &&
+		    r->ors_r[i].or_imageid == imageid)
 			return (&r->ors_r[i]);
 	return (NULL);
 }
@@ -458,8 +433,8 @@ oes_client_is_reader(struct oes_client *ec, const oes_process_t *ep)
 
 	r = (const struct oes_readers *)atomic_load_acq_ptr(
 	    (volatile uintptr_t *)&ec->ec_readers);
-	e = oes_readers_find(r, ep->ep_pid, ep->ep_token.ept_genid,
-	    ep->ep_exec_id);
+	e = oes_readers_find(r, ep->ep_pid, ep->ep_token.ept_uniqueid,
+	    ep->ep_imageid);
 	if (e == NULL)
 		return (OES_READER_NONE);
 	return (e->or_answer ? OES_READER_ANSWER : OES_READER_READ);
@@ -510,13 +485,13 @@ oes_reader_live(const struct oes_reader *r)
 	if (p == NULL)
 		return (false);
 	live = false;
-	if (oes_proc_genid(p) == r->or_genid) {
-		if (oes_proc_get_exec_id(p) == r->or_exec_id)
+	if (p->p_uniqueid == r->or_uniqueid) {
+		if (p->p_ucred->cr_imageid == r->or_imageid)
 			live = true;
 		else {
 			FOREACH_THREAD_IN_PROC(p, td) {
-				if (oes_cred_get_exec_id(td->td_realucred) ==
-				    r->or_exec_id) {
+				if (td->td_realucred->cr_imageid ==
+				    r->or_imageid) {
 					live = true;
 					break;
 				}
@@ -569,8 +544,8 @@ oes_caller_can_answer(struct thread *td, struct file *fp)
  * An entry never loses the answer capability while it is live.
  *
  * The fast path (already a reader, nothing to upgrade) takes no lock:
- * genid from p_start, exec id from the thread's own credential.  Otherwise,
- * under ec_readers_lock, the array is rebuilt sorted by pid and the old one
+ * the process's uniqueid, the image id of the thread's own credential.
+ * Otherwise, under ec_readers_lock, the array is rebuilt sorted by pid and the old one
  * is freed after an epoch.  An entry whose process exited or exec'd is not
  * dropped while events it may have queued for deferred delivery are still
  * to be delivered: those must still be matched against it (review D1).
@@ -596,15 +571,15 @@ oes_client_join(struct oes_client *ec, struct thread *td, struct file *fp,
 	WITNESS_WARN(WARN_SLEEPOK, NULL, "oes_client_join");
 	memset(&self, 0, sizeof(self));
 	self.or_pid = td->td_proc->p_pid;
-	self.or_genid = oes_proc_genid_unlocked(td->td_proc);
-	self.or_exec_id = oes_cred_get_exec_id(td->td_ucred);
+	self.or_uniqueid = td->td_proc->p_uniqueid;
+	self.or_imageid = td->td_ucred->cr_imageid;
 	known = how == OES_JOIN_ANSWER;
 	answer = known;
 
 	oes_readers_enter(&et);
 	e = oes_readers_find((const struct oes_readers *)atomic_load_acq_ptr(
-	    (volatile uintptr_t *)&ec->ec_readers), self.or_pid, self.or_genid,
-	    self.or_exec_id);
+	    (volatile uintptr_t *)&ec->ec_readers), self.or_pid, self.or_uniqueid,
+	    self.or_imageid);
 	if (e != NULL && (e->or_answer || how == OES_JOIN_READ)) {
 		oes_readers_exit(&et);
 		return;			/* every read after the first */
@@ -619,7 +594,7 @@ oes_client_join(struct oes_client *ec, struct thread *td, struct file *fp,
 	sx_xlock(&ec->ec_readers_lock);
 	/* Joins are serialised here: the array cannot change under us. */
 	old = ec->ec_readers;
-	e = oes_readers_find(old, self.or_pid, self.or_genid, self.or_exec_id);
+	e = oes_readers_find(old, self.or_pid, self.or_uniqueid, self.or_imageid);
 	if (e != NULL && (e->or_answer || !self.or_answer)) {
 		sx_xunlock(&ec->ec_readers_lock);
 		return;
@@ -1368,7 +1343,7 @@ oes_client_is_muted(struct oes_client *ec, struct proc *p, oes_event_type_t even
 {
 	struct oes_mute_entry *em;
 	bool in_list = false;
-	uint64_t genid;
+	uint64_t uniqueid;
 	bool inverted;
 
 	EC_LOCK_ASSERT(ec);
@@ -1377,7 +1352,7 @@ oes_client_is_muted(struct oes_client *ec, struct proc *p, oes_event_type_t even
 		return (false);
 
 	/*
-	 * Read process genid for mute matching.
+	 * Read process uniqueid for mute matching.
 	 *
 	 * Use mtx_trylock to avoid lock order reversal: the dispatch
 	 * path holds oes -> oes_client -> (need process lock), but MAC
@@ -1398,7 +1373,7 @@ oes_client_is_muted(struct oes_client *ec, struct proc *p, oes_event_type_t even
 				PROC_UNLOCK(p);
 			return (false);
 		}
-		genid = oes_proc_genid(p);
+		uniqueid = p->p_uniqueid;
 		if (!owned)
 			PROC_UNLOCK(p);
 	}
@@ -1407,7 +1382,7 @@ oes_client_is_muted(struct oes_client *ec, struct proc *p, oes_event_type_t even
 	LIST_FOREACH(em, &ec->ec_muted[oes_mute_proc_bucket(p->p_pid)], em_link) {
 		if (em->em_pid != p->p_pid)
 			continue;
-		if (em->em_genid != 0 && em->em_genid != genid)
+		if (em->em_uniqueid != 0 && em->em_uniqueid != uniqueid)
 			continue;
 
 		/*
@@ -1426,7 +1401,7 @@ oes_client_is_muted(struct oes_client *ec, struct proc *p, oes_event_type_t even
 /*
  * NOSLEEP-safe variant: Check if a process is muted using pre-captured token.
  *
- * Uses pid/genid from the message's process token instead of PROC_LOCK.
+ * Uses pid/uniqueid from the message's process token instead of PROC_LOCK.
  * Safe to call from NOSLEEP context (fork/exit/signal handlers).
  */
 bool
@@ -1436,7 +1411,7 @@ oes_client_is_muted_by_token(struct oes_client *ec, const oes_proc_token_t *toke
 	struct oes_mute_entry *em;
 	bool in_list = false;
 	pid_t pid;
-	uint64_t genid;
+	uint64_t uniqueid;
 	bool inverted;
 
 	EC_LOCK_ASSERT(ec);
@@ -1445,13 +1420,13 @@ oes_client_is_muted_by_token(struct oes_client *ec, const oes_proc_token_t *toke
 		return (false);
 
 	pid = (pid_t)token->ept_id;
-	genid = token->ept_genid;
+	uniqueid = token->ept_uniqueid;
 
 	/* Check mute list - use hash bucket for O(1) average lookup */
 	LIST_FOREACH(em, &ec->ec_muted[oes_mute_proc_bucket(pid)], em_link) {
 		if (em->em_pid != pid)
 			continue;
-		if (em->em_genid != 0 && em->em_genid != genid)
+		if (em->em_uniqueid != 0 && em->em_uniqueid != uniqueid)
 			continue;
 
 		/*
@@ -1618,7 +1593,7 @@ oes_client_mute(struct oes_client *ec, oes_proc_token_t *token, uint32_t flags)
 	LIST_FOREACH(em, &ec->ec_muted[oes_mute_proc_bucket(token->ept_id)],
 	    em_link) {
 		if (em->em_pid == (pid_t)token->ept_id) {
-			if (em->em_genid == token->ept_genid) {
+			if (em->em_uniqueid == token->ept_uniqueid) {
 				/*
 				 * Same process already muted.  Upgrade
 				 * per-event mute to mute-all by clearing
@@ -1630,13 +1605,13 @@ oes_client_mute(struct oes_client *ec, oes_proc_token_t *token, uint32_t flags)
 			}
 			/*
 			 * PID reused by different process - update entry
-			 * with new genid and reset event mask.
+			 * with new uniqueid and reset event mask.
 			 */
-			em->em_genid = token->ept_genid;
+			em->em_uniqueid = token->ept_uniqueid;
 			memset(em->em_events, 0, sizeof(em->em_events));
 			EC_UNLOCK(ec);
-			OES_DEBUG("client %p updated muted pid %d (genid %ju)",
-			    ec, em->em_pid, (uintmax_t)em->em_genid);
+			OES_DEBUG("client %p updated muted pid %d (uniqueid %ju)",
+			    ec, em->em_pid, (uintmax_t)em->em_uniqueid);
 			return (0);
 		}
 	}
@@ -1649,7 +1624,7 @@ oes_client_mute(struct oes_client *ec, oes_proc_token_t *token, uint32_t flags)
 	}
 
 	em->em_pid = (pid_t)token->ept_id;
-	em->em_genid = token->ept_genid;
+	em->em_uniqueid = token->ept_uniqueid;
 	/* em_events[] is zeroed by M_ZERO, meaning mute all events */
 	LIST_INSERT_HEAD(&ec->ec_muted[oes_mute_proc_bucket(token->ept_id)],
 	    em, em_link);
@@ -1824,7 +1799,7 @@ oes_client_unmute(struct oes_client *ec, oes_proc_token_t *token)
 	LIST_FOREACH_SAFE(em, &ec->ec_muted[oes_mute_proc_bucket(token->ept_id)],
 	    em_link, em_tmp) {
 		if (em->em_pid == (pid_t)token->ept_id &&
-		    (em->em_genid == 0 || em->em_genid == token->ept_genid)) {
+		    (em->em_uniqueid == 0 || em->em_uniqueid == token->ept_uniqueid)) {
 			LIST_REMOVE(em, em_link);
 			free(em, M_OES);
 			ec->ec_muted_proc_count--;
@@ -2061,12 +2036,12 @@ oes_client_mute_events(struct oes_client *ec, oes_proc_token_t *token,
 	LIST_FOREACH(em, &ec->ec_muted[oes_mute_proc_bucket(token->ept_id)],
 	    em_link) {
 		if (em->em_pid == (pid_t)token->ept_id) {
-			if (em->em_genid != token->ept_genid) {
+			if (em->em_uniqueid != token->ept_uniqueid) {
 				/*
 				 * PID reused by different process - reset
-				 * the entry with new genid and bitmap.
+				 * the entry with new uniqueid and bitmap.
 				 */
-				em->em_genid = token->ept_genid;
+				em->em_uniqueid = token->ept_uniqueid;
 				memcpy(em->em_events, bitmap,
 				    sizeof(em->em_events));
 			} else {
@@ -2102,7 +2077,7 @@ oes_client_mute_events(struct oes_client *ec, oes_proc_token_t *token,
 	}
 
 	em->em_pid = (pid_t)token->ept_id;
-	em->em_genid = token->ept_genid;
+	em->em_uniqueid = token->ept_uniqueid;
 	memcpy(em->em_events, bitmap, sizeof(em->em_events));
 	LIST_INSERT_HEAD(&ec->ec_muted[oes_mute_proc_bucket(token->ept_id)],
 	    em, em_link);
@@ -2146,7 +2121,7 @@ oes_client_unmute_events(struct oes_client *ec, oes_proc_token_t *token,
 	LIST_FOREACH(em, &ec->ec_muted[oes_mute_proc_bucket(token->ept_id)],
 	    em_link) {
 		if (em->em_pid == (pid_t)token->ept_id &&
-		    (em->em_genid == 0 || em->em_genid == token->ept_genid)) {
+		    (em->em_uniqueid == 0 || em->em_uniqueid == token->ept_uniqueid)) {
 			/*
 			 * If this is a "mute all" entry (all zeros),
 			 * convert to explicit all-events first.
@@ -2377,7 +2352,7 @@ oes_client_get_muted_processes(struct oes_client *ec,
 		LIST_FOREACH(em, &ec->ec_muted[bucket], em_link) {
 			if (i < count && entries != NULL) {
 				entries[i].emp_token.ept_id = em->em_pid;
-				entries[i].emp_token.ept_genid = em->em_genid;
+				entries[i].emp_token.ept_uniqueid = em->em_uniqueid;
 
 				/* Check if all events muted (all bitmaps zero means all) */
 				if (em->em_events[0] == 0 && em->em_events[1] == 0 &&
@@ -2652,6 +2627,91 @@ oes_client_is_gid_muted(struct oes_client *ec, gid_t gid)
 	return (false);
 }
 
+/*
+ * The credential fields of a process record: ids, groups, jail, capability
+ * mode, login class and audit information, the jail names going to the
+ * string table.  The caller keeps cred in place; nothing here needs the
+ * process lock.
+ */
+void
+oes_fill_process_cred(oes_process_t *ep, struct ucred *cred,
+    struct oes_strtab *st, void *msg_base)
+{
+	char jail_fullname[MAXHOSTNAMELEN];
+	int i, ngroups;
+
+	ep->ep_uid = cred->cr_uid;
+	ep->ep_ruid = cred->cr_ruid;
+	ep->ep_suid = cred->cr_svuid;
+	ep->ep_gid = cred->cr_gid;
+	ep->ep_rgid = cred->cr_rgid;
+	ep->ep_sgid = cred->cr_svgid;
+
+	ep->ep_ngroups = cred->cr_ngroups;
+	if (cred->cr_ngroups > 16)
+		ep->ep_meta_flags |= OES_PROC_META_GROUPS_TRUNCATED;
+	ngroups = MIN(cred->cr_ngroups, 16);
+	for (i = 0; i < ngroups; i++)
+		ep->ep_groups[i] = cred->cr_groups[i];
+
+	/* Jail info - names go to the string table */
+	if (jailed(cred)) {
+		ep->ep_jid = cred->cr_prison->pr_id;
+		ep->ep_flags |= EP_FLAG_JAILED;
+		if (st != NULL && msg_base != NULL) {
+			ep->ep_jailname_off = oes_strtab_add(st,
+			    msg_base,
+			    cred->cr_prison->pr_hostname);
+			/*
+			 * jail_set(2) can rename the jail while this
+			 * reads the name without the prison lock:
+			 * take a terminated copy first.
+			 */
+			strlcpy(jail_fullname, cred->cr_prison->pr_name,
+			    sizeof(jail_fullname));
+			ep->ep_jail_fullname_off = oes_strtab_add(st,
+			    msg_base, jail_fullname);
+			if (ep->ep_jail_fullname_off != 0)
+				ep->ep_meta_flags |=
+				    OES_PROC_META_JAIL_FULLNAME;
+		}
+	}
+
+	if (cred->cr_flags & CRED_FLAG_CAPMODE) {
+		ep->ep_flags |= EP_FLAG_CAPMODE;
+		ep->ep_cred_flags |= OES_CRED_FLAG_CAPMODE;
+	}
+	if (cred->cr_loginclass != NULL)
+		strlcpy(ep->ep_loginclass, cred->cr_loginclass->lc_name,
+		    sizeof(ep->ep_loginclass));
+
+	ep->ep_auid = cred->cr_audit.ai_auid;
+	ep->ep_asid = cred->cr_audit.ai_asid;
+	ep->ep_audit_mask_success = cred->cr_audit.ai_mask.am_success;
+	ep->ep_audit_mask_failure = cred->cr_audit.ai_mask.am_failure;
+	ep->ep_audit_term_port = cred->cr_audit.ai_termid.at_port;
+	ep->ep_audit_term_type = cred->cr_audit.ai_termid.at_type;
+	bcopy(cred->cr_audit.ai_termid.at_addr,
+	    ep->ep_audit_term_addr, sizeof(ep->ep_audit_term_addr));
+	ep->ep_audit_flags = cred->cr_audit.ai_flags;
+}
+
+/* The binary's ABI.  p_sysent is read as it is: exec replaces it whole. */
+void
+oes_fill_process_abi(oes_process_t *ep, struct proc *p)
+{
+	struct sysentvec *sv;
+
+	sv = p->p_sysent;
+	if (sv != NULL) {
+		ep->ep_abi = sv->sv_flags & SV_ABI_MASK;
+		if (ep->ep_abi == SV_ABI_LINUX)
+			ep->ep_flags |= EP_FLAG_LINUX;
+	} else {
+		ep->ep_abi = SV_ABI_UNDEF;
+	}
+}
+
 void
 oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
     struct oes_strtab *st, void *msg_base)
@@ -2659,14 +2719,12 @@ oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
 	oes_process_tokens_t *tokens;
 	oes_message_t *msg;
 	audit_token_t rtok;
-	char jail_fullname[MAXHOSTNAMELEN];
 	struct ucred *cred;
 	struct session *sess;
 	struct proc *pptr;
 	struct pgrp *pgrp;
 	const char *exec_path;
 	uint32_t exec_meta_flags;
-	int i, ngroups;
 
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 
@@ -2685,7 +2743,7 @@ oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
 
 	/* Process token: pid + start time for unique identity */
 	ep->ep_token.ept_id = p->p_pid;
-	ep->ep_token.ept_genid = oes_proc_genid(p);
+	ep->ep_token.ept_uniqueid = p->p_uniqueid;
 	if (p->p_stats != NULL) {
 		ep->ep_start_sec = p->p_stats->p_start.tv_sec;
 		ep->ep_start_usec = p->p_stats->p_start.tv_usec;
@@ -2698,9 +2756,8 @@ oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
 	 * oes_client_join(): during an exec p_ucred changes before td_ucred
 	 * does, and all three must agree for the reader rule.
 	 */
-	ep->ep_exec_id = p == curproc ?
-	    oes_cred_get_exec_id(curthread->td_ucred) :
-	    oes_proc_get_exec_id(p);
+	ep->ep_imageid = p == curproc ? curthread->td_ucred->cr_imageid :
+	    p->p_ucred->cr_imageid;
 
 	/* Basic process IDs */
 	ep->ep_pid = p->p_pid;
@@ -2800,62 +2857,9 @@ oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
 
 	/* Credential information */
 	cred = (cred_override != NULL) ? cred_override : p->p_ucred;
-	if (cred != NULL) {
-		ep->ep_uid = cred->cr_uid;
-		ep->ep_ruid = cred->cr_ruid;
-		ep->ep_suid = cred->cr_svuid;
-		ep->ep_gid = cred->cr_gid;
-		ep->ep_rgid = cred->cr_rgid;
-		ep->ep_sgid = cred->cr_svgid;
-
-		ep->ep_ngroups = cred->cr_ngroups;
-		if (cred->cr_ngroups > 16)
-			ep->ep_meta_flags |= OES_PROC_META_GROUPS_TRUNCATED;
-		ngroups = MIN(cred->cr_ngroups, 16);
-		for (i = 0; i < ngroups; i++)
-			ep->ep_groups[i] = cred->cr_groups[i];
-
-		/* Jail info - names go to the string table */
-		if (jailed(cred)) {
-			ep->ep_jid = cred->cr_prison->pr_id;
-			ep->ep_flags |= EP_FLAG_JAILED;
-			if (st != NULL && msg_base != NULL) {
-				ep->ep_jailname_off = oes_strtab_add(st,
-				    msg_base,
-				    cred->cr_prison->pr_hostname);
-				/*
-				 * jail_set(2) can rename the jail while this
-				 * reads the name without the prison lock:
-				 * take a terminated copy first.
-				 */
-				strlcpy(jail_fullname, cred->cr_prison->pr_name,
-				    sizeof(jail_fullname));
-				ep->ep_jail_fullname_off = oes_strtab_add(st,
-				    msg_base, jail_fullname);
-				if (ep->ep_jail_fullname_off != 0)
-					ep->ep_meta_flags |=
-					    OES_PROC_META_JAIL_FULLNAME;
-			}
-		}
-
-		if (cred->cr_flags & CRED_FLAG_CAPMODE) {
-			ep->ep_flags |= EP_FLAG_CAPMODE;
-			ep->ep_cred_flags |= OES_CRED_FLAG_CAPMODE;
-		}
-		if (cred->cr_loginclass != NULL)
-			strlcpy(ep->ep_loginclass, cred->cr_loginclass->lc_name,
-			    sizeof(ep->ep_loginclass));
-
-		ep->ep_auid = cred->cr_audit.ai_auid;
-		ep->ep_asid = cred->cr_audit.ai_asid;
-		ep->ep_audit_mask_success = cred->cr_audit.ai_mask.am_success;
-		ep->ep_audit_mask_failure = cred->cr_audit.ai_mask.am_failure;
-		ep->ep_audit_term_port = cred->cr_audit.ai_termid.at_port;
-		ep->ep_audit_term_type = cred->cr_audit.ai_termid.at_type;
-		bcopy(cred->cr_audit.ai_termid.at_addr,
-		    ep->ep_audit_term_addr, sizeof(ep->ep_audit_term_addr));
-		ep->ep_audit_flags = cred->cr_audit.ai_flags;
-	} else
+	if (cred != NULL)
+		oes_fill_process_cred(ep, cred, st, msg_base);
+	else
 		ep->ep_meta_flags |= OES_PROC_META_CREDENTIALS_UNAVAILABLE;
 
 	/* Command name (inline - always populated, small) */
@@ -2884,13 +2888,7 @@ oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
 		ep->ep_flags |= EP_FLAG_EXEC;
 
 	/* ABI/Binary type */
-	if (p->p_sysent != NULL) {
-		ep->ep_abi = p->p_sysent->sv_flags & SV_ABI_MASK;
-		if (ep->ep_abi == SV_ABI_LINUX)
-			ep->ep_flags |= EP_FLAG_LINUX;
-	} else {
-		ep->ep_abi = SV_ABI_UNDEF;
-	}
+	oes_fill_process_abi(ep, p);
 }
 
 
@@ -3001,12 +2999,12 @@ oes_fill_file(oes_file_t *ef, struct vnode *vp, struct ucred *cred,
  */
 int
 oes_fill_file_presented(oes_file_t *ef, struct file *fp, struct oes_strtab *st,
-    void *msg_base, uint64_t *objectp, uint64_t *noncep)
+    void *msg_base, uint64_t *objectp, uint64_t *imageidp)
 {
 #ifdef DEV_DQ
 	struct dq_ident_file *ident;
 #endif
-	uint64_t object = 0, nonce = 0;
+	uint64_t object = 0, imageid = 0;
 	int error;
 
 	bzero(ef, sizeof(*ef));
@@ -3016,7 +3014,7 @@ oes_fill_file_presented(oes_file_t *ef, struct file *fp, struct oes_strtab *st,
 #ifdef DEV_DQ
 	/* 3.8 KiB of identity is too large for a MAC hook's stack frame. */
 	ident = malloc(sizeof(*ident), M_TEMP, M_WAITOK);
-	error = dq_file_ident(fp, ident, &object, &nonce);
+	error = dq_file_ident(fp, ident, &object, &imageid);
 	if (error == 0) {
 		ef->ef_ino = ident->di_ino;
 		ef->ef_dev = ident->di_dev;
@@ -3069,7 +3067,7 @@ oes_fill_file_presented(oes_file_t *ef, struct file *fp, struct oes_strtab *st,
 	}
 	if (objectp != NULL)
 		*objectp = object;
-	if (noncep != NULL)
-		*noncep = nonce;
+	if (imageidp != NULL)
+		*imageidp = imageid;
 	return (error);
 }

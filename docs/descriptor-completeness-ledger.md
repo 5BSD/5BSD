@@ -302,7 +302,6 @@ so the "open" list of that ledger closes with a commit against every entry):
 |---|---|---|---|
 | `contrib/openzfs/module/os/freebsd/zfs/zfs_file_os.c:87` | `zfs_file_open` | stores the `namei` result in `f_vnode` and binds `vnops` | keep (`finit_open` equivalent for kernel-internal ZFS files) |
 | `contrib/openzfs/module/os/freebsd/zfs/zfs_file_os.c:139`⁽ᵀ⁾ | `zfs_file_write_impl` | `bwillwrite()` hint before `fo_write` | keep (hint only; the I/O goes through `fo_write`) |
-| `contrib/openzfs/module/os/freebsd/zfs/zfs_handle.c:3103` | `zfshandle_op_mount` | binds the mounted root vnode to the anchor descriptor, `finit_vnode` with `zfshandle_anon_dir_fileops()` | keep (`finit_open` equivalent; the table is a `vnops` copy, see the fileops audit) |
 | `fs/pseudofs/pseudofs_vnops.c:980`⁽ᴺ⁾ | `pfs_read` | snapshot read: `ctx->fp->f_vnode == vn` identifies the owning file | keep (vnode op checking its own `vn_file_context`; pointer comparison) |
 | `kern/kern_descrip.c:3214`⁽ᵀ⁾ | `is_unsafe` | `fdsetugidsafety`: non-vnode is never procfs-dependent | keep (`VV_PROCDEP` is a vnode property; non-vnode correctly "safe") |
 | `kern/kern_descrip.c:3217` | `is_unsafe` | `vp->v_vflag & VV_PROCDEP` | keep |
@@ -333,6 +332,7 @@ so the "open" list of that ledger closes with a commit against every entry):
 | `kern/vfs_aio.c:2066`⁽ᵀ⁾ | `aio_queue_file` | "safe" synchronous path only for local `VREG`/`VDIR` vnodes | keep (non-vnode takes the aiod path, correct for served files) |
 | `kern/vfs_aio.c:2067` | `aio_queue_file` | `vp = fp->f_vnode` | keep |
 | `kern/vfs_aio.c:2069` | `aio_queue_file` | `f_vnode->v_mount` `MNT_LOCAL` test | keep |
+| `kern/vfs_mount.c:2027` | `vfs_anon_anchor` | binds an anonymous mount's root vnode to an anchor descriptor (tmpfs and nullfs since AM1, TrustedZFS since AM3, which deleted `zfshandle_op_mount`'s own binding), `finit_vnode` with `vfs_anon_fileops` | keep (`finit_open` equivalent; the table is a `vnops` copy, see the fileops audit) |
 | `kern/vfs_subr.c:500` | `sysctl_ftry_reclaim_vnode` | `getvnode()` for `debug.try_reclaim_vnode` | keep (vnode debugging sysctl; `EINVAL` for non-vnode already) |
 | `kern/vfs_subr.c:503` | `sysctl_ftry_reclaim_vnode` | `vn_lock` + `vgone` | keep |
 | `kern/vfs_subr.c:6835` | `filt_vfsdump` | `EVFILT_VNODE` knote's `kn_fp->f_vnode` for `kinfo_knote` | keep (`vfs_kqfilter` is a `VOP`; the knote exists only for a vnode) |
@@ -442,8 +442,10 @@ cd /usr/src/sys && git grep -n -E '^(static )?(const )?struct fileops .* = \{' -
 (35 tables, `vn_openfileops[6]` among them) plus five tables the pattern
 misses because they are built from a macro or filled at run time from a copy
 of `vnops` (`lease_control_ops`, `lease_owner_ops`, `pfs_snapshotops`,
-`tmpfs_fnops`, `zfshandle_anon_dir_ops`): 40 rows, the same 40 as at
-`46b84718217`; no table was added or removed by stage 0. Each table's members
+`tmpfs_fnops`, `vfs_anon_fileops`): 40 rows. Since `46b84718217` one table
+was added and one removed, neither by stage 0: `vfs_anon_fileops` (anonymous
+mount anchors, AM1) and `zfshandle_anon_dir_ops` (deleted in AM3, when
+TrustedZFS moved onto the anchor record). Each table's members
 were read at HEAD; "carries `f_vnode`" is what `finit_open`/`vn_open` or the
 table's own constructor stores there. The eleven columns are the stage-0
 members in the order `fo_pathconf`, `fo_statfs`, `fo_fsync`, `fo_setattr`,
@@ -578,7 +580,6 @@ seven of the eleven; the structure now carries four spares again (D72, KBI).
 | `linux_signalfd_ops` | `compat/linux/linux_signalfd.c:112` | `DTYPE_LINUXSIGNALFD` | no | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | no / no / no |
 | `linuxfileops` | `compat/linuxkpi/common/src/linux_compat.c:1850` | `DTYPE_DEV` (linuxkpi cdev, DRM) | sometimes (devfs `d_fdopen` path `vref`s at `:799`; `fd_install()` path has none) | vn/opt | vn/opt | vn/opt | vn/opt | inv | vn/opt | inv | vn/opt | vn/opt | inv | inv | no / no / no |
 | `zfshandle_ops` | `contrib/openzfs/module/os/freebsd/zfs/zfs_handle.c:296` | `DTYPE_ZFSHANDLE` | no | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | no / no / no |
-| `zfshandle_anon_dir_ops` | `contrib/openzfs/module/os/freebsd/zfs/zfs_handle.c:166` (filled at `:194` from `vnops`, `fo_close` overridden) | `DTYPE_VNODE` (zfshandle anon mount root) | yes | own | own | own | own | own | own | own | own | own | own | own | yes / yes / yes (copied) |
 | `issuer_ops` | `dev/mac_capability/mac_capability_authority.c:568` | `DTYPE_DEV` (authority issuer) | no | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | no / no / no |
 | `token_ops` | `dev/mac_capability/mac_capability_authority.c:578` | `DTYPE_DEV` (authority token) | no | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | no / no / no |
 | `lease_control_ops` | `dev/mac_capability/mac_capability_authority.c:822` (`LEASE_FILEOPS` macro, `:813`) | `DTYPE_DEV` (lease control) | no | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | no / no / no |
@@ -607,6 +608,7 @@ seven of the eleven; the structure now carries four spares again (D72, KBI).
 | `ksem_ops` | `kern/uipc_sem.c:158` | `DTYPE_SEM` | no | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | no / no / no |
 | `shm_ops` | `kern/uipc_shm.c:270` | `DTYPE_SHM` (also `kern_umtx.c`) | no | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | yes / no / no (`DFLAG_PRIVWRITE` since `f134444e4b1`: private mappings are copy-on-write in `shm_mmap`, so a private `PROT_WRITE` mapping needs no `CAP_MMAP_W`; `vm_mmap_file`'s `EACCES` stays as the backstop) |
 | `inotifyfdops` | `kern/vfs_inotify.c:566` | `DTYPE_INOTIFY` | no | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | no / no / no |
+| `vfs_anon_fileops` | `kern/vfs_mount.c:1936` (filled at `:1964` from `vnops`, `fo_close` and `fo_fill_kinfo` overridden) | `DTYPE_VNODE` (anonymous mount anchor: tmpfs, nullfs, TrustedZFS) | yes | own | own | own | own | own | own | own | own | own | own | own | yes / yes / yes (copied) |
 | `vnops` | `kern/vfs_vnops.c:813` | `DTYPE_VNODE` (`finit_vnode` in `finit_open`, `zfs_file_open`) | yes | own | own | own | own | own | own | own | own | own | own | own | yes / yes / yes |
 | `vn_openfileops[6]` | `kern/vfs_vnops.c:879` (`VN_OPENFILEOPS` macro, `:846`) | `DTYPE_VNODE` per-open (`DFLAG_VNODE_OPENFILE`) | yes | own | own | own | own | own | own | own | own | own | own | own | yes / yes / yes |
 | `cryptodesc_ops` | `opencrypto/cryptodev.c:374` | `DTYPE_CRYPTO` | no | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | inv | no / no / no |
@@ -765,4 +767,4 @@ is unchanged by this regeneration.
 | `fo_flags & DFLAG_SEEKABLE` | not in the regex | not vnode-reaching, but the negative-offset `VCHR` tests (`sys_generic.c`, `vfs_aio.c:1713`) sit next to it; a `DFLAG_NEGOFFSET`-style bit would retire them. `DFLAG_PRIVWRITE` (`20dbcc341de`) is the precedent: `vm_mmap.c:470` was retired by exactly this move |
 | `fo_X == NULL` probes (`kern_descrip.c:3056,3398`, `fdesc_vnops.c:629`, `linux_file.c:525,782,2349`, `linux_ioctl.c:4045`, `linux_xattr.c:148`) and `fo_flags & DFLAG_(RECLOCK\|FLOCK)` probes (`kern_descrip.c:819,957,4560`) | not in the regex | new in stage 0: the system calls that keep a refusal ahead of the table (D73, D74). `80f7f749378` turned the `fcntl(2)` record-lock probes at `kern_descrip.c:809,938` into flag probes and added the `flock(2)` one; `f134444e4b1` moved the `copy_file_range` probe after the mode checks and added the `FS_IOC_SETFLAGS`, `getdents` and `F_SET_RW_HINT` ones; `a4bfad81171` removed the `copy_file_range` probe (the table answers, D83) and left the close paths' "nothing to unlock" and the bridges' own mappings as the only member probes. Not vnode-reaching; listed so the fileops audit's "probe first" notes can be re-verified |
 | `mac_file_check_*` call sites (`b54dbcac342`) and `mac_capability` channel receive (`fdbc6085418`) | not in the regex | stage-0 security changes at the fileops boundary, on the descriptor whatever its type; they reach no vnode and belong to `docs/macf-new-hooks.md`, not this ledger |
-| `struct fileops` definitions built by macro or filled at run time (`LEASE_FILEOPS`, `pfs_snapshotops`, `tmpfs_fnops`, `zfshandle_anon_dir_ops`) | the fileops pattern requires `= {` on the declaration line | listed by hand in the fileops audit; a second pattern `struct fileops[[:space:]]+[a-z_]+;` (forward declarations) finds them |
+| `struct fileops` definitions built by macro or filled at run time (`LEASE_FILEOPS`, `pfs_snapshotops`, `tmpfs_fnops`, `vfs_anon_fileops`) | the fileops pattern requires `= {` on the declaration line | listed by hand in the fileops audit; a second pattern `struct fileops[[:space:]]+[a-z_]+;` (forward declarations) finds them |

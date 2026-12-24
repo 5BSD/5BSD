@@ -776,7 +776,8 @@ void
 dqres_limits_note(struct thread *td, int fd, const cap_rights_t *rights,
     const struct fdinstall_prop *prop, bool clipped)
 {
-	uint32_t op, states;
+	uint32_t op __sdt_used;
+	uint32_t states;
 
 	states = prop->fip_xfer_state | prop->fip_cloexec_state << 8 |
 	    prop->fip_clofork_state << 16;
@@ -1101,13 +1102,11 @@ dq_islot_fetch_dirfd(struct thread *td, struct dq_islot *s, char **hintp,
 			s->ds_ferr = error;
 		return (0);
 	}
-#ifdef CAPABILITY_MODE
 	if ((fl & UF_LOOKUP_CAPMODE) != 0 && !IN_CAPABILITY_MODE(td)) {
 		s->ds_frf |= DQS_FRF_UNUSABLE;
 		if (s->ds_ferr == 0)
 			s->ds_ferr = ENOTCAPABLE;
 	}
-#endif
 	if (!filecaps_full(&fcaps) || IN_CAPABILITY_MODE(td))
 		s->ds_frf |= DQ_RF_STRICTREL;
 	if ((fl & UF_RESOLVE_BENEATH) != 0)
@@ -5099,6 +5098,50 @@ dqres_jail_bind(struct thread *td, struct dqres_binding *b,
 }
 
 /*
+ * A jail_socket grants network presence without attaching the process.
+ * A bound jail accepts only a caller already attached to that binding;
+ * unlike jail entry, this operation never attaches an outside caller.
+ * allprison_lock keeps the jail record stable across this check.
+ */
+int
+dqres_jail_socket_check(struct prison *pr, struct thread *td)
+{
+	struct dqres_jail *dj;
+	struct dqres *dr;
+	struct proc *p;
+	struct pwddesc *pdp;
+	bool attached, same;
+
+	sx_assert(&allprison_lock, SX_LOCKED);
+	p = td->td_proc;
+	if ((p->p_flag2 & P2_DQOWNER) != 0)
+		return (dqres_jail_refuse(td, pr, DQRES_JE_OWNER));
+	dj = dqres_jail_get(pr);
+	pdp = p->p_pd;
+	PWDDESC_XLOCK(pdp);
+	dr = pdp->pd_dqres;
+	attached = dr != NULL;
+	same = attached && dj != NULL && dj->dj_binding != NULL &&
+	    dr->dr_binding == dj->dj_binding;
+	PWDDESC_XUNLOCK(pdp);
+	if (dj == NULL || dj->dj_binding == NULL) {
+		if (attached)
+			return (EPERM);
+		if (dj != NULL && (dj->dj_flags & DJ_SUPERVISED) != 0)
+			return (dqres_jail_refuse(td, pr, DQRES_JE_CLOSED));
+		return (0);
+	}
+	if (dqres_jail_dead(dj))
+		return (dqres_jail_refuse(td, pr, DQRES_JE_DEAD));
+	if (!same)
+		return (dqres_jail_refuse(td, pr, DQRES_JE_OTHER));
+	if (pr != td->td_ucred->cr_prison &&
+	    !prison_ischild(td->td_ucred->cr_prison, pr))
+		return (dqres_jail_refuse(td, pr, DQRES_JE_MOVE));
+	return (0);
+}
+
+/*
  * Jail entry, first part (JS-D7, JS-D8, 3.8), from do_jail_attach with
  * allprison_lock held and the entry's user reference taken (so the record
  * cannot change before the install).  An unbound jail: an attached
@@ -5674,7 +5717,7 @@ dqres_follow_commit(struct image_params *imgp)
 	struct thread *td;
 	struct ucred *cred;
 	struct proc *p;
-	uint64_t gid;
+	uint64_t gid __sdt_used;
 	int error;
 
 	p = imgp->proc;

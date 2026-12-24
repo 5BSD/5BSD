@@ -189,8 +189,13 @@ int	tzfs_blkopen(int zfd, bool writable);
  * that one, and the mount is torn down (dirfd operations then fail) only
  * when the last anchor is gone.  A join whose rdonly differs from the
  * mount's fails EROFS/EEXIST; one racing the mount's teardown fails EBUSY.
+ * tzfs_mount_wait() instead sleeps until that teardown has ended and mounts
+ * afresh (no timeout; a signal gives EINTR or restarts the call).  A mount
+ * being unmounted by another route (by fsid, at shutdown) fails EBUSY from
+ * both.
  */
 int	tzfs_mount(int zfd, bool rdonly);
+int	tzfs_mount_wait(int zfd, bool rdonly);
 int	tzfs_unmount(int zfd);
 
 /*

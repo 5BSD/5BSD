@@ -78,18 +78,21 @@ sandbox that limits a descriptor's rights explicitly and then calls
 it gets `ENOTCAPABLE`; the inventory flags this as a compatibility risk for
 existing Capsicum programs. Tests are
 `tests/sys/kern/{jaildesc,timerfd,fcntl_readahead,posix_fadvise}_cap_test.c`.
-Separately, `reboot(2)`, `kldload(2)`, `kldunload(2)`, `kldfind(2)`,
-`kldnext(2)`, `kldstat(2)`, `kldfirstmod(2)`, `kldunloadf(2)`, `auditon(2)`,
-`jail_attach_jd(2)` and `jail_remove_jd(2)` are marked `CAPENABLED` so a
-born-in-capability-mode daemon can reach them; whether they succeed is
-decided by the `system` service ([System Gates](system-gates.md)).
+Separately, `reboot(2)`, `kldfind(2)`, `kldnext(2)`, `kldstat(2)`,
+`kldfirstmod(2)`, `audit(2)`, `jail_attach_jd(2)` and `jail_remove_jd(2)`
+are marked `CAPENABLED` so a born-in-capability-mode daemon can reach them;
+whether they succeed is decided by the `system` service
+([System Gates](system-gates.md)). `kldload(2)`, `kldunload(2)` and
+`kldunloadf(2)` are not: in capability mode they return `ECAPMODE`, and a
+sandboxed loader uses the system service's `SYS_OP_KLDLOAD` and
+`SYS_OP_KLDUNLOAD` perform operations instead.
 
 ## Process descriptors as capabilities
 
 5BSD treats a process descriptor as sufficient authority. `pdkill(2)` and
 `pdwait(2)` no longer perform the ambient credential, jail and MAC checks
 that could override a held descriptor: a supervisor's `pdkill` of its own
-child works after the child has execed and rotated its nonce, and after
+child works after the child has execed a new image, and after
 the child has shielded itself. The descriptor's Capsicum rights
 (`CAP_PDKILL`, `CAP_PDWAIT`, `CAP_PDGETPID`) are the only gate. Passing a
 process descriptor to a coalition requires `CAP_PDKILL` for the same reason
@@ -113,7 +116,7 @@ identity; see mac_capability_node(4).
 
 The `capprotect` service (mac_capability_capprotect(4)) is a MAC policy
 that makes a process opaque to processes that have no business with it. A
-shield is keyed to a PID and a per-shield generation, not to a nonce: it
+shield is keyed to a PID and a per-shield generation, not to an image id: it
 persists across `execve(2)` and across closing the instance that applied
 it, and ends only when the process exits, so a reused PID never inherits
 one. Forked children are not shielded.
@@ -157,15 +160,15 @@ unshielded.
 | `CP_SF_CORE` | `core` | `proc_check_core`: no dump |
 | `CP_SF_KTRACE` | `ktrace` | `proc_check_ktrace` |
 | `CP_SF_VISIBLE` | `visible` | accepted for wire compatibility; not enforced in the per-process model |
-| `CP_SF_NOPRIVS` | `noprivs` | `priv_check`: every privilege fails |
+| `CP_SF_NOPRIVS` | `noprivs` | `priv_check`: every privilege fails. Also a credential property (`CRED_FLAG_NOPRIVS`): children, executed images, sockets and opened files keep it, set-id is suppressed at exec, and no launch grant authority is given to an executed image (no roles, no bindings, no `auth_libdir(2)` directories). `CP_OP_PROTECT` with this flag waits for an `execve(2)` the target is inside to end, and fails with `EINTR` when a signal arrives first |
 | `CP_SF_NOFORK`, `CP_SF_NOEXEC`, `CP_SF_NOSOCK` | `nofork`, `noexec`, `nosock` | `proc_check_fork`, `vnode_check_exec`, `socket_check_create` |
 | `CP_SF_NOIPC` | `noipc` | SysV and POSIX shm, sem and msq hooks |
 | `CP_SF_NOFDRECV` | `nofdrecv` | `file_check_receive`: no ambient `SCM_RIGHTS`; attachments over a held channel and descriptors in a `MAC_CAPABILITY_CALL` reply are unaffected |
 | `CP_SF_PROTECT`, `CP_SF_RESTRICT`, `CP_SF_ALL` | `protect`, `restrict`, `all` | the groups |
 
 Three parties always pass: the process itself, its protector, and a
-process that has activated a token for that shield. Same-nonce siblings
-get nothing implicit. When no process is shielded every hook returns
+process that has activated a token for that shield. Siblings running the
+same image get nothing implicit. When no process is shielded every hook returns
 without taking a lock. `kern.mac_capability_capprotect.max_auth` (loader
 tunable) caps outstanding token authorizations; `.auth_count` reports them.
 In the plane, capsule shields itself from `/etc/capsule.conf`

@@ -1,19 +1,23 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Copyright (c) 2026 Kory Heard */
+/*
+ * Edge cases of the discovery context (cap_process(2)).  Routes are
+ * chan_listen(2) connectors (channel S4b); which route a process has is
+ * read from its own line: GET connects it through the route, and the line's
+ * end reports its listener's cookie (chan_ctl(2) CHAN_CTL_INFO ci_cookie).
+ * Nobody accepts the lines; each waits on its listener.
+ */
 #include <sys/types.h>
 #include <sys/param.h>
 #include <sys/cap_process.h>
 #include <sys/capsicum.h>
-#include <sys/ioctl.h>
+#include <sys/channel.h>
 #include <sys/jail.h>
 #include <sys/procdesc.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 
-#include <dev/mac_capability/mac_capability_ioctl.h>
-
-#include <channel.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -47,13 +51,18 @@ getok(void)
 	CHECK(fd >= 0);
 	close(fd);
 }
+/* The cookie of the listener a line was connected to. */
 static uint64_t
 badge(int fd)
 {
-	struct mac_capability_info_args info;
-	CHECK(ioctl(fd, MAC_CAPABILITY_GETINFO, &info) == 0);
-	return info.badge;
+	struct chan_info ci;
+	CHECK(chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0);
+	CHECK(ci.ci_kind == CHAN_END);
+	return ci.ci_cookie;
 }
+/* Routes A and B: listener f[0], connector f[1]. */
+#define	COOKIE_A	0x5a01
+#define	COOKIE_B	0x5b02
 static void
 expect_route(uint64_t expected)
 {
@@ -94,11 +103,11 @@ main(int argc, char **argv)
 		execv(argv[2], argv + 2);
 		err(1, "exec");
 	}
-	CHECK(mac_capability_channel_create(a) == 0);
-	CHECK(mac_capability_channel_create(b) == 0);
-	CHECK(op(MAC_CAP_PROCESS_SET, a[0], getuid(), NULL) == 0);
+	CHECK(chan_listen(a, 0, COOKIE_A, -1) == 0);
+	CHECK(chan_listen(b, 0, COOKIE_B, -1) == 0);
+	CHECK(op(MAC_CAP_PROCESS_SET, a[1], getuid(), NULL) == 0);
 	CHECK(op(MAC_CAP_PROCESS_INFO, -1, 0, &before) == 0);
-	parent_badge = badge(a[0]);
+	parent_badge = COOKIE_A;
 	CHECK(pipe(ready) == 0);
 	sibling = fork();
 	CHECK(sibling >= 0);
@@ -114,12 +123,12 @@ main(int argc, char **argv)
 	p = fork();
 	CHECK(p >= 0);
 	if (!p) {
-		CHECK(op(MAC_CAP_PROCESS_SET, b[0], getuid(), NULL) == 0);
+		CHECK(op(MAC_CAP_PROCESS_SET, b[1], getuid(), NULL) == 0);
 		p = fork();
 		CHECK(p >= 0);
 		if (!p) {
 			char expected[32];
-			uint64_t child_badge = badge(b[0]);
+			uint64_t child_badge = COOKIE_B;
 			expect_route(child_badge);
 			CHECK(snprintf(expected, sizeof(expected), "%" PRIu64,
 			    child_badge) > 0);
@@ -189,8 +198,6 @@ main(int argc, char **argv)
 	p = fork();
 	CHECK(p >= 0);
 	if (!p) {
-		int token = op(MAC_CAP_PROCESS_ORIGIN_EXPORT, -1, 0, NULL);
-		CHECK(token >= 0);
 		char jailpath[] = "/", jailname[] = "context-jail";
 		struct jail j = { .version = JAIL_API_VERSION,
 			.path = jailpath,
@@ -199,14 +206,12 @@ main(int argc, char **argv)
 		CHECK(jail(&j) >= 0);
 		CHECK(
 		    op(MAC_CAP_PROCESS_GET, -1, 0, NULL) < 0 && errno == EPERM);
-		CHECK(op(MAC_CAP_PROCESS_ORIGIN_SET, token, 0, NULL) < 0 &&
-		    errno == EPERM);
 		_exit(0);
 	}
 	waitok(p);
-	puts("PASS jail-context-and-origin-isolation");
+	puts("PASS jail-context-isolation");
 	pthread_t threads[8];
-	int channels[2] = { a[0], b[0] };
+	int channels[2] = { a[1], b[1] };
 	for (int i = 0; i < 8; i++)
 		CHECK(pthread_create(&threads[i], NULL, churn, channels) == 0);
 	for (int i = 0; i < 8; i++)

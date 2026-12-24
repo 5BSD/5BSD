@@ -39,6 +39,7 @@
 #include "pflog.h"
 #include "pfsync.h"
 #include "pflow.h"
+#include "opt_pf.h"	/* 5BSD: PF_TEST_HOOKS */
 
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -1336,6 +1337,19 @@ pf_state_insert(struct pfi_kif *kif, struct pf_state_key **skwp,
 
 	PF_ASSERT_LOCKED();
 
+	/*
+	 * 5BSD: kif epoch.  pf_test() reads the packet's kif without
+	 * PF_LOCK.  If its interface left (or was renamed) since, the kif
+	 * is off pfi_ifs and freed after this packet's net epoch: no state
+	 * may refer to it.  Each key pointer holds its own reference (one
+	 * key given twice holds two).
+	 */
+	if (pfi_kif_unlinked(kif)) {
+		pf_state_key_unref(skw);
+		pf_state_key_unref(sks);
+		return (-1);
+	}
+
 	st->kif = kif;
 	PF_STATE_ENTER_WRITE();
 
@@ -2510,7 +2524,8 @@ pf_tbladdr_remove(struct pf_addr_wrap *aw)
 	if (aw->type != PF_ADDR_TABLE || aw->p.tbl == NULL)
 		return;
 	pfr_detach_table(aw->p.tbl);
-	aw->p.tbl = NULL;
+	/* 5BSD: rule epoch; pf_counters_inc() loads it without PF_LOCK */
+	atomic_store_ptr(&aw->p.tbl, NULL);
 }
 
 void
@@ -7721,8 +7736,14 @@ pf_routable_ifp(struct pf_addr *addr, sa_family_t af, struct pfi_kif *kif,
 #endif /* INET6 */
 	}
 
-	/* Skip checks for ipsec interfaces */
-	if (kif != NULL && kif->pfik_ifp->if_type == IFT_ENC)
+	/*
+	 * Skip checks for ipsec interfaces.  5BSD: kif epoch.  kif may be
+	 * the packet's own kif (urpf-failed), read by pf_test() without
+	 * PF_LOCK: if its interface left or was renamed since, pfik_ifp is
+	 * NULL (the check below then fails the packet).
+	 */
+	if (kif != NULL && kif->pfik_ifp != NULL &&
+	    kif->pfik_ifp->if_type == IFT_ENC)
 		goto out;
 
 	rt = rtalloc(sstosa(&ss), 0, rtableid);
@@ -8812,6 +8833,7 @@ pf_counters_inc(int action, struct pf_pdesc *pd, struct pf_state *st,
     struct pf_rule *r, struct pf_rule *a)
 {
 	int dirndx;
+	/* 5BSD: rule epoch: atomic table pointer loads (pf_tbladdr_remove()) */
 	pd->kif->pfik_bytes[pd->af == AF_INET6][pd->dir == PF_OUT]
 	    [action != PF_PASS] += pd->tot_len;
 	pd->kif->pfik_packets[pd->af == AF_INET6][pd->dir == PF_OUT]
@@ -8842,25 +8864,27 @@ pf_counters_inc(int action, struct pf_pdesc *pd, struct pf_state *st,
 				ri->r->bytes[dirndx] += pd->tot_len;
 
 				if (ri->r->src.addr.type == PF_ADDR_TABLE)
-					pfr_update_stats(ri->r->src.addr.p.tbl,
+					pfr_update_stats(atomic_load_ptr(
+					    &ri->r->src.addr.p.tbl),
 					    &st->key[(st->direction == PF_IN)]->
 						addr[(st->direction == PF_OUT)],
 					    pd, ri->r->action, ri->r->src.neg);
 				if (ri->r->dst.addr.type == PF_ADDR_TABLE)
-					pfr_update_stats(ri->r->dst.addr.p.tbl,
+					pfr_update_stats(atomic_load_ptr(
+					    &ri->r->dst.addr.p.tbl),
 					    &st->key[(st->direction == PF_IN)]->
 						addr[(st->direction == PF_IN)],
 					    pd, ri->r->action, ri->r->dst.neg);
 			}
 		}
 		if (r->src.addr.type == PF_ADDR_TABLE)
-			pfr_update_stats(r->src.addr.p.tbl,
+			pfr_update_stats(atomic_load_ptr(&r->src.addr.p.tbl),
 			    (st == NULL) ? pd->src :
 			    &st->key[(st->direction == PF_IN)]->
 				addr[(st->direction == PF_OUT)],
 			    pd, r->action, r->src.neg);
 		if (r->dst.addr.type == PF_ADDR_TABLE)
-			pfr_update_stats(r->dst.addr.p.tbl,
+			pfr_update_stats(atomic_load_ptr(&r->dst.addr.p.tbl),
 			    (st == NULL) ? pd->dst :
 			    &st->key[(st->direction == PF_IN)]->
 				addr[(st->direction == PF_IN)],
@@ -8907,6 +8931,9 @@ pf_test(sa_family_t af, int fwdir, struct ifnet *ifp, struct mbuf **m0)
 	int			 have_pf_lock = 0;
 	struct mbuf		*ttlm = NULL;	/* 5BSD: see below */
 
+	/* 5BSD: kif epoch.  The kif read below is valid for the epoch. */
+	NET_EPOCH_ASSERT();
+
 	if (!pf_status.running)
 		return (PF_PASS);
 
@@ -8936,6 +8963,10 @@ pf_test(sa_family_t af, int fwdir, struct ifnet *ifp, struct mbuf **m0)
 	}
 	if (kif->pfik_flags & PFI_IFLAG_SKIP)
 		return (PF_PASS);
+#ifdef PF_TEST_HOOKS
+	/* 5BSD: test kernels; the kif is read, no PF_LOCK taken yet. */
+	pf_testhook_pause(ifp, PF_TESTHOOK_LOCK);
+#endif
 
 #ifdef DIAGNOSTIC
 	if (((*m0)->m_flags & M_PKTHDR) == 0)
@@ -9251,6 +9282,18 @@ pf_test(sa_family_t af, int fwdir, struct ifnet *ifp, struct mbuf **m0)
 	 * we've collected above ('r', 'anchor' and 'ruleset').  They'll have
 	 * to be refcounted when NET_LOCK() is gone.
 	 */
+	/*
+	 * 5BSD: rule epoch, instead of the above: the packet path takes no
+	 * NET_LOCK.  pf_test() runs inside the net epoch, and pf_rm_rule()
+	 * and the removal of an anchor free their memory after it
+	 * (pool_put_epoch()), so 'r', 'a' and 'ruleset' stay readable until
+	 * pf_test() returns.  What a removed rule held (tables, kifs) is
+	 * released at once: a stale rule's table pointer may be NULL
+	 * (pfr_update_stats()).
+	 */
+#ifdef PF_TEST_HOOKS
+	pf_testhook_pause(ifp, PF_TESTHOOK_UNLOCKED);	/* 5BSD: test kernels */
+#endif
 
 done:
 	if (action == PF_DROP)
@@ -9389,6 +9432,9 @@ log_packet:
 	}
 #endif	/* NPFLOG > 0 */
 
+#ifdef PF_TEST_HOOKS
+	pf_testhook_pause(ifp, PF_TESTHOOK_COUNT);	/* 5BSD: test kernels */
+#endif
 	pf_counters_inc(action, &pd, st, r, a);
 
 	switch (action) {

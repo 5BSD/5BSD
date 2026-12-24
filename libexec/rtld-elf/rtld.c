@@ -134,6 +134,21 @@ load_authority_directories(void)
 		authority_library_dirs = authority_directory_buffer;
 }
 
+/*
+ * A capability-mode program opens libraries only through directory
+ * descriptors.  One whose exec a dq(4) supervisor attached selected no
+ * grant, so it is not set-id and trusts its environment, but the kernel
+ * kept its grant's library directories for it (D336): ask for them too,
+ * unless the caller chose directories with LD_LIBRARY_PATH_FDS.
+ */
+static bool
+rtld_in_capability_mode(void)
+{
+	u_int mode;
+
+	return (syscall(SYS_cap_getmode, &mode) == 0 && mode != 0);
+}
+
 /* Variables that cannot be static: */
 extern struct r_debug r_debug; /* For GDB */
 extern int _thread_autoinit_dummy_decl;
@@ -825,7 +840,9 @@ _rtld(Elf_Addr *sp, func_ptr_type *exit_proc, Obj_Entry **objp)
 	libmap_disable = ld_get_env_var(LD_LIBMAP_DISABLE) != NULL;
 	libmap_override = ld_get_env_var(LD_LIBMAP);
 	ld_library_path = ld_get_env_var(LD_LIBRARY_PATH);
-	if (!trust)
+	if (!trust || ((ld_get_env_var(LD_LIBRARY_PATH_FDS) == NULL ||
+	    *ld_get_env_var(LD_LIBRARY_PATH_FDS) == '\0') &&
+	    rtld_in_capability_mode()))
 		load_authority_directories();
 	ld_library_dirs = authority_library_dirs != NULL ? authority_library_dirs :
 	    ld_get_env_var(LD_LIBRARY_PATH_FDS);

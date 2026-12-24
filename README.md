@@ -224,10 +224,11 @@ into a system. Every kernel service and every process-to-process channel
 is reached through one descriptor type, and holding it is holding the
 authority.
 
-- **Identity.** Every credential carries a 64-bit nonce the kernel
-  generates, inherits on fork and rotates on exec. Userspace cannot set
-  it. Every message a process sends arrives with a kernel-stamped
-  trailer naming the sender's nonce, uid, gid and jail, so a service
+- **Identity.** Every process has an audit token (audit_token(3)): a
+  uniqueid never reused within a boot and an image id that fork shares
+  and every exec renews. Only the kernel sets them. Every message a
+  process sends arrives with a kernel-stamped trailer naming the
+  sender's image id, uid, gid and jail, so a service
   decides by who is actually speaking and never by what the message
   claims.
 - **Channels.** A connected endpoint pair over which requests,
@@ -245,7 +246,7 @@ authority.
 ```c
 /* provider side: the kernel says who sent this, not the message */
 const struct channel_sender *who = channel_message_sender(request);
-if (!policy_allows(who->badge, who->nonce))
+if (!policy_allows(who->badge, who->imageid))
         answer.status = EPERM;
 channel_send_reply(request, &rep);
 ```

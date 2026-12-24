@@ -3928,6 +3928,7 @@ kern/subr_vmem.c		standard
 kern/subr_witness.c		optional witness
 kern/sys_capability.c		standard
 kern/sys_channel.c		standard
+kern/sys_channel_compat.c	standard
 kern/sys_eventfd.c		standard
 kern/kern_envfd.c		standard
 kern/sys_generic.c		standard
@@ -4134,6 +4135,7 @@ net/if.c			standard
 net/if_bridge.c			optional bridge inet | if_bridge inet
 net/if_clone.c			standard
 net/if_dead.c			standard
+net/if_desc.c			standard
 net/if_egress.c			optional inet | inet6
 net/if_disc.c			optional disc
 net/if_edsc.c			optional edsc
@@ -4467,6 +4469,7 @@ netlink/netlink_glue.c		standard
 netlink/netlink_message_parser.c	standard
 netlink/netlink_domain.c	optional netlink
 netlink/netlink_generic.c	optional netlink
+netlink/netlink_test_hooks.c	optional netlink netlink_test_hooks
 netlink/netlink_sock_diag.c	optional netlink
 netlink/netlink_io.c		optional netlink
 netlink/netlink_message_writer.c	optional netlink
@@ -5246,7 +5249,6 @@ dev/mac_capability/mac_capability_process.c	standard
 dev/mac_capability/mac_capability_authority.c	standard
 dev/mac_capability/mac_capability_testissuer.c	optional mac_capability_test_permissive
 dev/mac_capability/mac_capability_system.c	standard
-dev/mac_capability/mac_capability_identity.c	standard
 dev/mac_capability/mac_capability_channel.c	standard
 dev/mac_capability/mac_capability_mount.c	standard
 dev/mac_capability/mac_capability_capprotect.c	standard

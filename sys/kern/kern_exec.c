@@ -435,6 +435,28 @@ execve_nosetid(struct image_params *imgp)
 	}
 }
 
+static bool
+execve_block_pri(struct thread *td, struct proc *p, int pri, int *errorp)
+{
+	int error;
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	MPASS(td == curthread);
+	MPASS(p != td->td_proc || (p->p_flag & P_INEXEC) == 0);
+
+	if (p != td->td_proc && (p->p_flag & P_INEXEC) != 0) {
+		p->p_flag |= P_INEXEC_WAIT;
+		error = msleep(&p->p_execblock, &p->p_mtx, pri | PDROP,
+		    "inexec", 0);
+		if (errorp != NULL)
+			*errorp = error;
+		return (false);
+	}
+	MPASS(p->p_execblock < UINT_MAX);
+	p->p_execblock++;
+	return (true);
+}
+
 /*
  * Returns true if the execblock was obtained, in this case the
  * process lock is kept.  Returns false if the execblock was not
@@ -443,18 +465,19 @@ execve_nosetid(struct image_params *imgp)
 bool
 execve_block(struct thread *td, struct proc *p)
 {
-	PROC_LOCK_ASSERT(p, MA_OWNED);
-	MPASS(td == curthread);
-	MPASS(p != td->td_proc || (p->p_flag & P_INEXEC) == 0);
+	return (execve_block_pri(td, p, 0, NULL));
+}
 
-	if (p != td->td_proc && (p->p_flag & P_INEXEC) != 0) {
-		p->p_flag |= P_INEXEC_WAIT;
-		msleep(&p->p_execblock, &p->p_mtx, PDROP, "inexec", 0);
-		return (false);
-	}
-	MPASS(p->p_execblock < UINT_MAX);
-	p->p_execblock++;
-	return (true);
+/*
+ * execve_block() for a caller the exec may be waiting for: a signal ends
+ * the sleep.  When it returns false, *errorp is 0 if the exec ended and
+ * EINTR or ERESTART if a signal arrived first.  The process is not touched
+ * after the sleep, so a caller that does not hold it must look it up again.
+ */
+bool
+execve_block_sig(struct thread *td, struct proc *p, int *errorp)
+{
+	return (execve_block_pri(td, p, PCATCH, errorp));
 }
 
 /*
@@ -600,7 +623,6 @@ do_execve(struct thread *td, struct image_args *args, struct mac *mac_p,
 
 interpret:
 	if (args->fname != NULL) {
-#ifdef CAPABILITY_MODE
 		if (CAP_TRACING(td))
 			ktrcapfail(CAPFAIL_NAMEI, args->fname);
 		/*
@@ -613,7 +635,6 @@ interpret:
 			error = ECAPMODE;
 			goto exec_fail;
 		}
-#endif
 
 		/*
 		 * Translate the file name. namei() returns a vnode
@@ -760,6 +781,11 @@ interpret:
 	 * applications might not be useful in capability mode, so we may want
 	 * to reconsider this conservative design choice in the future.
 	 *
+	 * Nor without privilege (capprotect CP_SF_NOPRIVS, CRED_FLAG_NOPRIVS),
+	 * as with P2_NO_NEW_PRIVS below: a set-id image would get ids that it
+	 * cannot drop again, since setuid(2) changes the real and saved ids
+	 * only with privilege.
+	 *
 	 * XXXMAC: For the time being, use NOSUID to also prohibit
 	 * transitions on the file system.
 	 */
@@ -804,9 +830,8 @@ interpret:
 		imgp->proc->p_pdeathsig = 0;
 
 	if (credential_changing &&
-#ifdef CAPABILITY_MODE
-	    ((oldcred->cr_flags & CRED_FLAG_CAPMODE) == 0) &&
-#endif
+	    ((oldcred->cr_flags &
+	    (CRED_FLAG_CAPMODE | CRED_FLAG_NOPRIVS)) == 0) &&
 	    !IS_NOSUID(imgp) &&
 	    (p->p_flag & P_TRACED) == 0) {
 		imgp->credential_setid = true;
@@ -855,7 +880,7 @@ interpret:
 	/*
 	 * Every exec installs a credential of its own: it carries the new
 	 * image's id (audit_token(3)), and a MAC policy may refresh per-exec
-	 * label state in it (e.g. an identity nonce) without this being a
+	 * label state in it (e.g. OES's exec path) without this being a
 	 * set-id privilege transition.  Prepare a private (copy-on-write)
 	 * credential now, while no process lock is held.  It is tracked
 	 * separately from newcred so that execve_nosetid() (setuid stripping
@@ -1013,6 +1038,14 @@ interpret:
 	 * neither see nor resume them.
 	 */
 	chan_thread_exit(td);
+	/*
+	 * The process's own line belongs to the image that made it
+	 * (channel-ipc-promotion.md 5.6.1): the new image makes its own on
+	 * first use.  Single-threaded here, so no connect is in progress.
+	 */
+	KASSERT(p->p_chanend != CHAN_LINE_CONNECTING,
+	    ("exec: line of %d connecting", p->p_pid));
+	chan_line_close(td, p);
 
 	/*
 	 * Malloc things before we need locks.
@@ -1077,9 +1110,17 @@ interpret:
 
 	if ((imgp->sysent->sv_setid_allowed != NULL &&
 	    !(*imgp->sysent->sv_setid_allowed)(td, imgp)) ||
-	    (p->p_flag2 & P2_NO_NEW_PRIVS) != 0) {
+	    (p->p_flag2 & P2_NO_NEW_PRIVS) != 0 ||
+	    (oldcred->cr_flags & CRED_FLAG_NOPRIVS) != 0) {
 		execve_nosetid(imgp);
 		imgp->authority_setid = false;
+		/*
+		 * Nor the selected grant's roles: an exec the exec guard
+		 * attached after the grant was selected runs without them
+		 * (D336), including the responsibility right
+		 * (cap_exclusion_exec()).
+		 */
+		imgp->authority_roles = 0;
 	}
 
 	/*
@@ -1147,7 +1188,7 @@ interpret:
 		execcred = NULL;
 	}
 #ifdef MAC
-	/* Apply a non-privilege label refresh (e.g. identity-nonce rotation). */
+	/* Apply a non-privilege label refresh (e.g. OES's exec path). */
 	if (will_relabel)
 		IS_MAC(imgp, IS_MAC_RELABEL, oldcred, imgp->newcred);
 #endif

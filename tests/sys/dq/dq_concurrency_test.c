@@ -11,6 +11,7 @@
 
 #include <sys/param.h>
 #include <sys/mman.h>
+#include <sys/procctl.h>
 #include <sys/procdesc.h>
 #include <sys/rtprio.h>
 #include <sys/stat.h>
@@ -1223,8 +1224,8 @@ ATF_TC_CLEANUP(wake_revoke_quota, tc)
  * woken for a slot it cannot take, because a quota filled while it slept,
  * passes the wakeup to the next slot waiter.  The quota is the object's
  * in-flight bound (1): the requester bound cannot tell the test's children
- * apart, since every process of one capability identity is one requester
- * (dc_nonce; the first version of these cases used it, and W waited in
+ * apart, since every process of one image is one requester
+ * (dc_imageid; the first version of these cases used it, and W waited in
  * "dqreq" behind the filler).  F's read of Z holds the one slot, unread;
  * A and B read X; W reads Y in the idle scheduling class (rtprio(2)), so
  * each wakeup_one picks A or B first: sleepq_signal wakes the best
@@ -1529,56 +1530,491 @@ ATF_TC_HEAD(edeadlk_pdfork, tc)
 }
 ATF_TC_BODY(edeadlk_pdfork, tc)
 {
-	struct dq_ident_file *ident;
-	struct dq_policy pol;
-	struct statfs sfs;
-	struct stat st;
+	struct dqt_ctl c;
+	struct dqt_object *o;
 	struct dqt_rr r;
-	uint64_t object;
-	ssize_t n;
-	int fd, oracle, pd, pfd[2], q, reason, status;
-	pid_t pid;
+	int oracle, pd, pfd[2], sig, status;
+	pid_t parent, pid;
 
 	dqt_fill(data, sizeof(data), 66);
 	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
 	    sizeof(oracle_path));
-	q = dqt_open_queue();
-	ident = calloc(1, sizeof(*ident));
-	ATF_REQUIRE(ident != NULL);
-	dqt_ident_of(oracle, oracle_path, ident, &st, &sfs);
-	dq_policy_default(&pol);
-	ATF_REQUIRE_EQ(0, dq_mint_file(q, ident, &pol, &object, &fd, &reason));
+	dqt_init(&c);
+	o = dqt_mint(&c, oracle, oracle_path, data, sizeof(data), NULL);
 
 	/*
 	 * No fork child holds the queue (sc-q); the one other process that
 	 * has it in its table is one that shares the table.  It may not
 	 * operate the queue, and it is refused on the queue's objects like
-	 * the controller.  The table is shared: nothing is closed here
-	 * until the helper has reported.
+	 * the controller.  The controller serves, so a helper wrongly let
+	 * through is answered with data and fails its check.  The table is
+	 * shared: nothing is closed here until the helper has exited, and
+	 * the helper dies with this process by its parent-death signal, as
+	 * its own table keeps its process descriptor open.
 	 */
 	ATF_REQUIRE_EQ(0, pipe(pfd));
+	parent = getpid();
 	pid = pdrfork(&pd, 0, RFPROC | RFPROCDESC);
 	ATF_REQUIRE_MSG(pid != -1, "pdrfork: %s", strerror(errno));
 	if (pid == 0) {
 		unsigned char buf[16];
 
-		r.rv = read(fd, buf, sizeof(buf));
+		sig = SIGKILL;
+		if (procctl(P_PID, 0, PROC_PDEATHSIG_CTL, &sig) != 0 ||
+		    getppid() != parent)
+			_exit(2);
+		r.rv = read(o->fd, buf, sizeof(buf));
 		r.err = r.rv == -1 ? errno : 0;
-		(void)write(pfd[1], &r, sizeof(r));
+		if (write(pfd[1], &r, sizeof(r)) != (ssize_t)sizeof(r))
+			_exit(3);
 		_exit(0);
 	}
-	n = read(pfd[0], &r, sizeof(r));
-	ATF_REQUIRE_EQ((ssize_t)sizeof(r), n);
-	ATF_CHECK_EQ(-1, r.rv);
-	ATF_CHECK_EQ(EDEADLK, r.err);
 	ATF_REQUIRE_EQ(0, pdwait(pd, &status, WEXITED, NULL, NULL));
+	dqt_require_exit0(status, "the helper");
+	/* It exited 0, so its whole result is in the pipe. */
+	ATF_REQUIRE_EQ((ssize_t)sizeof(r), read(pfd[0], &r, sizeof(r)));
+	ATF_CHECK_EQ_MSG(-1, r.rv, "the helper's read returned %ld", r.rv);
+	ATF_CHECK_EQ_MSG(EDEADLK, r.err, "the helper's read: errno %d",
+	    r.err);
+	/* Nothing reached the queue: everything before the fence is seen. */
+	dqt_fence(&c);
+	dqt_lock(&c);
+	ATF_CHECK_EQ(0, c.records);
+	dqt_unlock(&c);
+	dqt_fini(&c);
 	(void)close(pfd[0]);
 	(void)close(pfd[1]);
 	(void)close(pd);
-	free(ident);
-	(void)close(fd);
-	(void)close(q);
 	(void)close(oracle);
+}
+
+/*
+ * The EDEADLK rule from the side of the descriptor table: it follows the
+ * table that holds the queue's file, whenever a process or a thread came to
+ * use that table, and it follows no copy of it.  Each case below has a
+ * serving controller, so a caller wrongly let through is answered with
+ * data and fails its check; none waits for a refusal that might not come.
+ */
+ATF_TC(edeadlk_rfork_before_open);
+ATF_TC_HEAD(edeadlk_rfork_before_open, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a process that shared the descriptor "
+	    "table before the queue was opened in it (rfork without RFFDG) "
+	    "is refused with EDEADLK like the controller");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(edeadlk_rfork_before_open, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_object *o;
+	struct dqt_rr r;
+	int fd, go[2], oracle, res[2], sig, status;
+	pid_t parent, pid;
+
+	dqt_fill(data, sizeof(data), 67);
+	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	ATF_REQUIRE_EQ(0, pipe(go));
+	ATF_REQUIRE_EQ(0, pipe(res));
+	/*
+	 * The sibling uses this table from before the queue exists, so the
+	 * queue's file is installed in a table that two processes share.
+	 * Every pipe end stays open in that one table and no end of file
+	 * tells either side that the other died: the sibling dies with
+	 * this process (its parent-death signal), and this process waits
+	 * for the sibling's exit before it reads the result.
+	 */
+	parent = getpid();
+	pid = rfork(RFPROC);
+	ATF_REQUIRE_MSG(pid != -1, "rfork: %s", strerror(errno));
+	if (pid == 0) {
+		unsigned char buf[16];
+
+		sig = SIGKILL;
+		if (procctl(P_PID, 0, PROC_PDEATHSIG_CTL, &sig) != 0 ||
+		    getppid() != parent)
+			_exit(2);
+		if (read(go[0], &fd, sizeof(fd)) != (ssize_t)sizeof(fd))
+			_exit(3);
+		r.rv = read(fd, buf, sizeof(buf));
+		r.err = r.rv == -1 ? errno : 0;
+		if (write(res[1], &r, sizeof(r)) != (ssize_t)sizeof(r))
+			_exit(4);
+		_exit(0);
+	}
+	dqt_init(&c);
+	o = dqt_mint(&c, oracle, oracle_path, data, sizeof(data), NULL);
+	fd = o->fd;
+	ATF_REQUIRE_EQ((ssize_t)sizeof(fd), write(go[1], &fd, sizeof(fd)));
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	dqt_require_exit0(status, "the sibling");
+	/* It exited 0, so its whole result is in the pipe. */
+	ATF_REQUIRE_EQ((ssize_t)sizeof(r), read(res[0], &r, sizeof(r)));
+	ATF_CHECK_EQ_MSG(-1, r.rv, "the sibling's read returned %ld", r.rv);
+	ATF_CHECK_EQ_MSG(EDEADLK, r.err, "the sibling's read: errno %d",
+	    r.err);
+	/* Nothing reached the queue: everything before the fence is seen. */
+	dqt_fence(&c);
+	dqt_lock(&c);
+	ATF_CHECK_EQ(0, c.records);
+	dqt_unlock(&c);
+	dqt_fini(&c);
+	(void)close(go[0]);
+	(void)close(go[1]);
+	(void)close(res[0]);
+	(void)close(res[1]);
+	(void)close(oracle);
+}
+
+struct early_thread {
+	int		 gofd;		/* the descriptor to read comes here */
+	bool		 ran;
+	struct dqt_rr	 rr;
+};
+
+static void *
+early_thread_main(void *arg)
+{
+	struct early_thread *t = arg;
+	unsigned char buf[16];
+	int fd;
+
+	if (read(t->gofd, &fd, sizeof(fd)) != (ssize_t)sizeof(fd))
+		return (NULL);
+	DQT_RR(t->rr, read(fd, buf, sizeof(buf)));
+	t->ran = true;
+	return (NULL);
+}
+
+ATF_TC(edeadlk_thread_before_open);
+ATF_TC_HEAD(edeadlk_thread_before_open, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a thread of the controller created "
+	    "before the queue was opened is refused with EDEADLK");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(edeadlk_thread_before_open, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_object *o;
+	struct early_thread t;
+	pthread_t thr;
+	int fd, go[2], oracle;
+
+	dqt_fill(data, sizeof(data), 68);
+	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	ATF_REQUIRE_EQ(0, pipe(go));
+	memset(&t, 0, sizeof(t));
+	t.gofd = go[0];
+	ATF_REQUIRE_EQ(0, pthread_create(&thr, NULL, early_thread_main, &t));
+	dqt_init(&c);
+	o = dqt_mint(&c, oracle, oracle_path, data, sizeof(data), NULL);
+	fd = o->fd;
+	/* The write lets the thread go and its return ends the join. */
+	ATF_REQUIRE_EQ((ssize_t)sizeof(fd), write(go[1], &fd, sizeof(fd)));
+	ATF_REQUIRE_EQ(0, pthread_join(thr, NULL));
+	ATF_REQUIRE_MSG(t.ran, "the thread did not get its descriptor");
+	ATF_CHECK_EQ_MSG(-1, t.rr.rv, "the thread's read returned %ld",
+	    t.rr.rv);
+	ATF_CHECK_EQ_MSG(EDEADLK, t.rr.err, "the thread's read: errno %d",
+	    t.rr.err);
+	dqt_fence(&c);
+	dqt_lock(&c);
+	ATF_CHECK_EQ(0, c.records);
+	dqt_unlock(&c);
+	dqt_fini(&c);
+	(void)close(go[0]);
+	(void)close(go[1]);
+	(void)close(oracle);
+}
+
+/* How a child with a copy of the caller's descriptor table is made. */
+enum copy_how {
+	COPY_FORK,
+	COPY_PDFORK,
+	COPY_RFORK_FDG,
+};
+
+struct copy_res {
+	struct dqt_rr	 rr;
+	unsigned char	 buf[16];
+};
+
+/*
+ * One pread of fd at offset 0 by a child made by how.  The child's table is
+ * a copy, so its exit closes the last write end of the pipe and a child
+ * that died without its result ends the read.
+ */
+static void
+copied_table_pread(enum copy_how how, int fd, struct copy_res *res)
+{
+	size_t got;
+	int pd, pfd[2], status;
+	pid_t pid;
+
+	pd = -1;
+	ATF_REQUIRE_EQ(0, pipe(pfd));
+	switch (how) {
+	case COPY_FORK:
+		pid = fork();
+		break;
+	case COPY_PDFORK:
+		pid = pdfork(&pd, 0);
+		break;
+	case COPY_RFORK_FDG:
+	default:
+		pid = rfork(RFPROC | RFFDG);
+		break;
+	}
+	ATF_REQUIRE_MSG(pid != -1, "child %d: %s", (int)how, strerror(errno));
+	if (pid == 0) {
+		struct copy_res r;
+
+		memset(&r, 0, sizeof(r));
+		r.rr.rv = pread(fd, r.buf, sizeof(r.buf), 0);
+		r.rr.err = r.rr.rv == -1 ? errno : 0;
+		(void)write(pfd[1], &r, sizeof(r));
+		_exit(0);
+	}
+	(void)close(pfd[1]);
+	got = dqt_read_full(pfd[0], res, sizeof(*res));
+	(void)close(pfd[0]);
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	if (pd != -1)
+		(void)close(pd);
+	dqt_require_exit0(status, "the child");
+	ATF_REQUIRE_EQ_MSG(sizeof(*res), got, "child %d: %zu result bytes",
+	    (int)how, got);
+}
+
+ATF_TC(fork_child_served);
+ATF_TC_HEAD(fork_child_served, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a child of the controller with a "
+	    "copy of its descriptor table (fork, pdfork, rfork with RFFDG) "
+	    "does not hold the queue and is served, while the controller is "
+	    "refused");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(fork_child_served, tc)
+{
+	static const enum copy_how hows[] = {
+		COPY_FORK, COPY_PDFORK, COPY_RFORK_FDG,
+	};
+	struct dqt_ctl c;
+	struct dqt_object *o;
+	struct copy_res res;
+	unsigned char buf[16];
+	size_t i;
+	int oracle;
+
+	dqt_fill(data, sizeof(data), 69);
+	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	dqt_init(&c);
+	o = dqt_mint(&c, oracle, oracle_path, data, sizeof(data), NULL);
+	for (i = 0; i < nitems(hows); i++) {
+		/* The controller is refused before and between its children. */
+		errno = 0;
+		ATF_CHECK_EQ(-1, pread(o->fd, buf, sizeof(buf), 0));
+		ATF_CHECK_EQ(EDEADLK, errno);
+		memset(&res, 0, sizeof(res));
+		copied_table_pread(hows[i], o->fd, &res);
+		ATF_CHECK_EQ_MSG((long)sizeof(res.buf), res.rr.rv,
+		    "child %d: pread returned %ld, errno %d", (int)hows[i],
+		    res.rr.rv, res.rr.err);
+		ATF_CHECK_MSG(memcmp(res.buf, data, sizeof(res.buf)) == 0,
+		    "child %d read other bytes", (int)hows[i]);
+	}
+	dqt_fini(&c);
+	(void)close(oracle);
+}
+
+ATF_TC(holder_scans_by_table);
+ATF_TC_HEAD(holder_scans_by_table, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a served read by a program whose "
+	    "descriptor table never held a queue scans no table, and a read "
+	    "by the controller does (ds2_holder_scans)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(holder_scans_by_table, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_object *o;
+	struct dq_stats2 before, held, served;
+	struct copy_res res;
+	unsigned char buf[16];
+	int oracle;
+
+	/*
+	 * The counter belongs to this queue and counts only calls on its
+	 * objects.  No other process has a descriptor of them, and the
+	 * controller's thread reads events and replies, which are queue
+	 * calls and make no such test: the two reads below are the only
+	 * calls that can move it, so the counts are exact.
+	 */
+	dqt_fill(data, sizeof(data), 71);
+	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	dqt_init(&c);
+	o = dqt_mint(&c, oracle, oracle_path, data, sizeof(data), NULL);
+
+	/* The child's table is a copy: the queue's file is not in it. */
+	dqt_stats2(&c, &before);
+	memset(&res, 0, sizeof(res));
+	copied_table_pread(COPY_FORK, o->fd, &res);
+	dqt_stats2(&c, &served);
+	ATF_CHECK_EQ_MSG((long)sizeof(res.buf), res.rr.rv,
+	    "the child's pread returned %ld, errno %d", res.rr.rv,
+	    res.rr.err);
+	ATF_CHECK_EQ_MSG(before.ds2_holder_scans, served.ds2_holder_scans,
+	    "a served read scanned the table %ju times",
+	    (uintmax_t)(served.ds2_holder_scans - before.ds2_holder_scans));
+
+	/* Refused by the first test, before anything is posted: one scan. */
+	errno = 0;
+	ATF_CHECK_EQ(-1, pread(o->fd, buf, sizeof(buf), 0));
+	ATF_CHECK_EQ(EDEADLK, errno);
+	dqt_stats2(&c, &held);
+	ATF_CHECK_EQ_MSG(served.ds2_holder_scans + 1, held.ds2_holder_scans,
+	    "the controller's read scanned the table %ju times",
+	    (uintmax_t)(held.ds2_holder_scans - served.ds2_holder_scans));
+	dqt_fini(&c);
+	(void)close(oracle);
+}
+
+ATF_TC(edeadlk_two_queues);
+ATF_TC_HEAD(edeadlk_two_queues, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a process holding two queues is "
+	    "refused with EDEADLK on the objects of both, and on those of "
+	    "the one it keeps after it closed the other");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(edeadlk_two_queues, tc)
+{
+	struct dqt_ctl c, c2;
+	struct dqt_object *o, *o2;
+	char path2[DQT_PATH_MAX];
+	unsigned char buf[16];
+	int oracle, oracle2;
+
+	dqt_fill(data, sizeof(data), 70);
+	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	oracle2 = dqt_make_oracle("oracle2", data, sizeof(data), path2,
+	    sizeof(path2));
+	dqt_init(&c);
+	dqt_init(&c2);
+	o = dqt_mint(&c, oracle, oracle_path, data, sizeof(data), NULL);
+	o2 = dqt_mint(&c2, oracle2, path2, data, sizeof(data), NULL);
+
+	errno = 0;
+	ATF_CHECK_EQ(-1, read(o->fd, buf, sizeof(buf)));
+	ATF_CHECK_EQ(EDEADLK, errno);
+	errno = 0;
+	ATF_CHECK_EQ(-1, read(o2->fd, buf, sizeof(buf)));
+	ATF_CHECK_EQ(EDEADLK, errno);
+	/* Nothing reached the second queue. */
+	dqt_fence(&c2);
+	dqt_lock(&c2);
+	ATF_CHECK_EQ(0, c2.records);
+	dqt_unlock(&c2);
+
+	/* The second queue is closed; the first is held as before. */
+	dqt_fini(&c2);
+	errno = 0;
+	ATF_CHECK_EQ(-1, read(o->fd, buf, sizeof(buf)));
+	ATF_CHECK_EQ(EDEADLK, errno);
+	/* Nothing reached the first queue, before or after. */
+	dqt_fence(&c);
+	dqt_lock(&c);
+	ATF_CHECK_EQ(0, c.records);
+	dqt_unlock(&c);
+	dqt_fini(&c);
+	(void)close(oracle2);
+	(void)close(oracle);
+}
+
+ATF_TC_WITH_CLEANUP(revoke_parked_reader);
+ATF_TC_HEAD(revoke_parked_reader, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a read that passed the usable test "
+	    "before a revoke fails with EIO at its post and delivers no "
+	    "record; a read started after the revoke returned is EIO before "
+	    "the EDEADLK test");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(revoke_parked_reader, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_object *o;
+	struct one_read_arg a;
+	struct one_read_res r;
+	struct dqt_child ch;
+	unsigned char buf[16];
+	int oracle;
+
+	dqt_require_fault_knob(DQT_HOOK_USABLE);
+	dqt_fill(data, sizeof(data), 72);
+	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	dqt_init(&c);
+	o = dqt_mint(&c, oracle, oracle_path, data, sizeof(data), NULL);
+
+	/*
+	 * The pause parks the one read that reaches it, after the usable
+	 * and EDEADLK tests and before anything is posted.  The revoke
+	 * returns while it is parked: released, it is failed by the post's
+	 * own test of the object, under the queue's locks.
+	 */
+	dqt_hook_arm(DQT_HOOK_USABLE, 1);
+	memset(&a, 0, sizeof(a));
+	a.fd = o->fd;
+	a.len = 16;
+	dqt_spawn(&ch, child_one_read, &a);
+	ATF_REQUIRE_MSG(dqt_hook_wait(DQT_HOOK_USABLE, 1, DQT_WAIT_MS),
+	    "the read never reached its pause after the usable test");
+	ATF_REQUIRE_EQ(0, dq_revoke(c.q, o->id));
+	dqt_hook_release(DQT_HOOK_USABLE);
+	memset(&r, 0, sizeof(r));
+	dqt_collect(&ch, &r, sizeof(r));
+	ATF_CHECK_EQ_MSG(-1, r.rr.rv, "the parked read returned %ld",
+	    r.rr.rv);
+	ATF_CHECK_EQ_MSG(EIO, r.rr.err, "the parked read: errno %d",
+	    r.rr.err);
+
+	/* Started after the revoke returned: refused by the usable test. */
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_one_read, &a, &r, sizeof(r));
+	ATF_CHECK_EQ_MSG(-1, r.rr.rv, "a later read returned %ld", r.rr.rv);
+	ATF_CHECK_EQ_MSG(EIO, r.rr.err, "a later read: errno %d", r.rr.err);
+	/*
+	 * dq_read() also tests usability before its zero-length success, but
+	 * no read from user space can show that order: dofileread() answers
+	 * a zero-length read(2), readv(2) or pread(2) with 0 before
+	 * fo_read(), and aio_process_rw() skips fo_read() for one, as
+	 * FreeBSD does for every file type.  The usable test comes before
+	 * the controller's EDEADLK.
+	 */
+	errno = 0;
+	ATF_CHECK_EQ(-1, read(o->fd, buf, sizeof(buf)));
+	ATF_CHECK_EQ(EIO, errno);
+
+	/* No READ of the object was delivered, before or after. */
+	dqt_fence(&c);
+	dqt_lock(&c);
+	ATF_CHECK_EQ(0, o->reads);
+	dqt_unlock(&c);
+	dqt_fini(&c);
+	(void)close(oracle);
+}
+ATF_TC_CLEANUP(revoke_parked_reader, tc)
+{
+
+	dqt_hooks_cleanup();
 }
 
 ATF_TC_WITH_CLEANUP(inflight_bound);
@@ -1857,6 +2293,12 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, full_signal_one);
 	ATF_TP_ADD_TC(tp, edeadlk_controller);
 	ATF_TP_ADD_TC(tp, edeadlk_pdfork);
+	ATF_TP_ADD_TC(tp, edeadlk_rfork_before_open);
+	ATF_TP_ADD_TC(tp, edeadlk_thread_before_open);
+	ATF_TP_ADD_TC(tp, fork_child_served);
+	ATF_TP_ADD_TC(tp, holder_scans_by_table);
+	ATF_TP_ADD_TC(tp, edeadlk_two_queues);
+	ATF_TP_ADD_TC(tp, revoke_parked_reader);
 	ATF_TP_ADD_TC(tp, inflight_bound);
 	ATF_TP_ADD_TC(tp, two_readers);
 	ATF_TP_ADD_TC(tp, efault_mid_batch);

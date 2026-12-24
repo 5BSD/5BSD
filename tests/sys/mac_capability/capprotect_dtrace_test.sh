@@ -54,16 +54,17 @@ common_head()
 # (commands) and 4 (replies); sets FXPID and CANARY.
 fixture_start()
 {
-	local mode=$1 uid=${2:-} line
+	local mode=$1 uid=${2:-} line path
 
+	path=${DTRACE_TEST_FIXTURE_PATH:-$(atf_get_srcdir)/$FIXTURE}
 	rm -f fx.in fx.out
 	mkfifo fx.in fx.out || atf_fail "mkfifo"
 	if [ -n "$uid" ]; then
 		chroot -u "$uid" -g "$uid" -G "$uid" / \
-		    "$(atf_get_srcdir)/$FIXTURE" "$mode" \
+		    "$path" "$mode" \
 		    <fx.in >fx.out 2>fx.err &
 	else
-		"$(atf_get_srcdir)/$FIXTURE" "$mode" <fx.in >fx.out 2>fx.err &
+		"$path" "$mode" <fx.in >fx.out 2>fx.err &
 	fi
 	exec 3>fx.in 4<fx.out
 	parse_ready
@@ -189,6 +190,47 @@ usdt_exact_probe_body()
 	fixture_stop
 }
 usdt_exact_probe_cleanup()
+{
+	pkill -f "$FIXTURE" 2>/dev/null || true
+}
+
+atf_test_case usdt_guarded_probe cleanup
+usdt_guarded_probe_head()
+{
+	atf_set "descr" "An enabled USDT probe activates its guarded call site"
+	common_head
+}
+guarded_check()
+{
+	cmd guarded
+	[ "$REPLY" = "GUARDED 0" ] || atf_fail "guard active before tracing: $REPLY"
+	# tick bounds the wait even if the guarded site never becomes enabled.
+	dtrace_bg "cpusdt$FXPID:::guarded { printf(\"GUARDED\\n\"); exit(0); } \
+	    cpusdt$FXPID:::tick { ticks++; } \
+	    cpusdt$FXPID:::tick /ticks >= 20/ { exit(0); }"
+	dtrace_wait
+	[ "$?" -eq 0 ] && grep -qx GUARDED dt.out ||
+	    atf_fail "guarded probe did not fire: $(cat dt.err | tr '\n' ' ')"
+}
+usdt_guarded_probe_body()
+{
+	require_dtrace
+	fixture_start plain
+	guarded_check
+	fixture_stop
+	# Capability-mode exec cannot self-register; exact matching must
+	# register both the probe and its enabled site without a ptrace grab.
+	fixture_start capmode
+	if listed 'cpusdt*:::tick' | grep -qx "cpusdt$FXPID"; then
+		atf_fail "capmode fixture registered itself"
+	fi
+	guarded_check
+	fixture_stop
+	fixture_start fork
+	guarded_check
+	fixture_stop
+}
+usdt_guarded_probe_cleanup()
 {
 	pkill -f "$FIXTURE" 2>/dev/null || true
 }
@@ -345,6 +387,29 @@ usdt_unregistered_target_cleanup()
 {
 	pkill -f "$FIXTURE" 2>/dev/null || true
 	pkill -f "$AGENT" 2>/dev/null || true
+}
+
+atf_test_case usdt_stripped_target cleanup
+usdt_stripped_target_head()
+{
+	atf_set "descr" "Register USDT from a stripped executable without debug symbols"
+	common_head
+}
+usdt_stripped_target_body()
+{
+	require_dtrace
+	command -v strip >/dev/null || atf_skip "strip is unavailable"
+	[ "$(stat -f %T .)" != tmpfs ] || atf_skip "fixture needs a file-backed mapping"
+	DTRACE_TEST_FIXTURE_PATH="$(pwd)/capprotect_usdt_stripped"
+	cp "$(atf_get_srcdir)/$FIXTURE" "$DTRACE_TEST_FIXTURE_PATH" || atf_fail "copy fixture"
+	strip -s "$DTRACE_TEST_FIXTURE_PATH" || atf_fail "strip fixture"
+	fixture_start capmode
+	unregistered_check "stripped capmode" yes no
+	fixture_stop
+}
+usdt_stripped_target_cleanup()
+{
+	pkill -f capprotect_usdt_stripped 2>/dev/null || true
 }
 
 atf_test_case usdt_full_match_no_grab cleanup
@@ -973,10 +1038,12 @@ usdt_glob_later_dlopen_cleanup()
 atf_init_test_cases()
 {
 	atf_add_test_case usdt_exact_probe
+	atf_add_test_case usdt_guarded_probe
 	atf_add_test_case usdt_glob_provider
 	atf_add_test_case ustack_symbols
 	atf_add_test_case kernel_provider_predicate
 	atf_add_test_case usdt_unregistered_target
+	atf_add_test_case usdt_stripped_target
 	atf_add_test_case usdt_full_match_no_grab
 	atf_add_test_case pid_provider_still_refused
 	atf_add_test_case adddof_other_pid_priv

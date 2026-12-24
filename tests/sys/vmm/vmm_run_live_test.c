@@ -408,6 +408,181 @@ svm_vmcb12_real_init(uint8_t *vmcb)
 	    0x0007040600070406ULL);
 }
 
+ATF_TC_WITH_CLEANUP(vmx_nested_cpuid_exposure);
+ATF_TC_HEAD(vmx_nested_cpuid_exposure, tc)
+{
+
+	require_live_vmm(tc);
+	atf_tc_set_md_var(tc, "timeout", "60");
+	atf_tc_set_md_var(tc, "descr",
+	    "Intel VMX exposure follows host policy and freezes on execution");
+}
+ATF_TC_BODY(vmx_nested_cpuid_exposure, tc)
+{
+	static const uint8_t program[] = {
+		0x66, 0xb8, 0x01, 0x00, 0x00, 0x00, /* mov eax, 1 */
+		0x0f, 0xa2,                         /* cpuid */
+		0xe6, 0x80,                         /* out 0x80, al */
+	};
+	struct live_vm live;
+	struct vm_exit vmexit;
+	uint64_t rcx;
+	uint32_t eax, ebx, ecx, edx;
+	size_t len;
+	int enabled, cap;
+
+	len = sizeof(enabled);
+	if (sysctlbyname("hw.vmm.vmx.initialized", &enabled, &len, NULL,
+	    0) != 0 || enabled != 1)
+		atf_tc_skip("requires an initialized Intel VMX backend");
+	ATF_REQUIRE_EQ(len, sizeof(enabled));
+	len = sizeof(enabled);
+	ATF_REQUIRE_EQ(sysctlbyname("hw.vmm.vmx.nested", &enabled, &len,
+	    NULL, 0), 0);
+	ATF_REQUIRE_EQ(len, sizeof(enabled));
+	/* The loader tunable treats every nonzero value as enabled. */
+	enabled = enabled != 0;
+	live = create_live_vm(tc);
+	eax = 1;
+	ebx = ecx = edx = 0;
+	ATF_REQUIRE_EQ(vm_get_cpuid(live.vcpu, 0, &eax, &ebx, &ecx,
+	    &edx), 0);
+	ATF_CHECK_EQ(ecx & (1U << 5), 0);
+	errno = 0;
+	if (enabled == 0) {
+		ATF_REQUIRE_EQ(vm_get_capability(live.vcpu, VM_CAP_NESTED_VMX,
+		    &cap), -1);
+		ATF_CHECK_EQ(errno, ENOENT);
+		errno = 0;
+		ATF_REQUIRE_EQ(vm_set_capability(live.vcpu, VM_CAP_NESTED_VMX,
+		    1), -1);
+		ATF_CHECK_EQ(errno, ENOTSUP);
+	} else {
+		ATF_REQUIRE_EQ(vm_get_capability(live.vcpu, VM_CAP_NESTED_VMX,
+		    &cap), 0);
+		ATF_CHECK_EQ(cap, 0);
+		ATF_REQUIRE_EQ_MSG(vm_set_capability(live.vcpu,
+		    VM_CAP_NESTED_VMX, 1), 0, "enable nested VMX: %s",
+		    strerror(errno));
+		ATF_REQUIRE_EQ(vm_get_capability(live.vcpu, VM_CAP_NESTED_VMX,
+		    &cap), 0);
+		ATF_CHECK_EQ(cap, 1);
+	}
+	eax = 1;
+	ebx = ecx = edx = 0;
+	ATF_REQUIRE_EQ(vm_get_cpuid(live.vcpu, 0, &eax, &ebx, &ecx,
+	    &edx), 0);
+	ATF_CHECK_EQ((ecx >> 5) & 1U, (unsigned int)enabled);
+	memcpy(live.code, program, sizeof(program));
+	vmexit = run_once(live.vcpu);
+	ATF_REQUIRE_EQ(vmexit.exitcode, VM_EXITCODE_INOUT);
+	ATF_REQUIRE_EQ(vmexit.u.inout.port, 0x80);
+	ATF_REQUIRE_EQ(vm_get_register(live.vcpu, VM_REG_GUEST_RCX, &rcx), 0);
+	ATF_CHECK_EQ((rcx >> 5) & 1U, (unsigned int)enabled);
+	errno = 0;
+	ATF_REQUIRE_EQ(vm_set_capability(live.vcpu, VM_CAP_NESTED_VMX,
+	    enabled == 1 ? 0 : 1), -1);
+	ATF_CHECK_EQ(errno, enabled == 1 ? EBUSY : ENOTSUP);
+	vm_vcpu_close(live.vcpu);
+	vm_destroy(live.ctx);
+}
+ATF_TC_CLEANUP(vmx_nested_cpuid_exposure, tc)
+{
+
+	cleanup_vm(tc);
+}
+
+ATF_TC_WITH_CLEANUP(vmx_nested_vmxon_vmxoff);
+ATF_TC_HEAD(vmx_nested_vmxon_vmxoff, tc)
+{
+
+	require_live_vmm(tc);
+	atf_tc_set_md_var(tc, "timeout", "60");
+	atf_tc_set_md_var(tc, "descr",
+	    "Intel L1 executes VMXON and VMXOFF with successful flags");
+}
+ATF_TC_BODY(vmx_nested_vmxon_vmxoff, tc)
+{
+	/* 16-bit protected-mode L1; operands and MSR values are 32-bit. */
+	static const uint8_t program[] = {
+		0x66, 0xb9, 0x86, 0x04, 0x00, 0x00, /* mov ecx, CR0_FIXED0 */
+		0x0f, 0x32,                         /* rdmsr */
+		0x0f, 0x20, 0xc2,                   /* mov edx, cr0 */
+		0x66, 0x09, 0xd0,                   /* or eax, edx */
+		0x0f, 0x22, 0xc0,                   /* mov cr0, eax */
+		0x66, 0xb9, 0x88, 0x04, 0x00, 0x00, /* mov ecx, CR4_FIXED0 */
+		0x0f, 0x32,                         /* rdmsr */
+		0x0f, 0x20, 0xe2,                   /* mov edx, cr4 */
+		0x66, 0x09, 0xd0,                   /* or eax, edx */
+		0x66, 0x0d, 0x00, 0x20, 0x00, 0x00, /* or eax, CR4.VMXE */
+		0x0f, 0x22, 0xe0,                   /* mov cr4, eax */
+		0x66, 0xb9, 0x3a, 0x00, 0x00, 0x00, /* mov ecx, FEATURE_CONTROL */
+		0x66, 0xb8, 0x05, 0x00, 0x00, 0x00, /* lock; enable outside SMX */
+		0x66, 0x31, 0xd2, 0x0f, 0x30,       /* xor edx, edx; wrmsr */
+		0x66, 0xb9, 0x80, 0x04, 0x00, 0x00, /* mov ecx, VMX_BASIC */
+		0x0f, 0x32,                         /* rdmsr */
+		0x66, 0xa3, 0x00, 0x40,             /* store revision at 0x4000 */
+		0xf3, 0x0f, 0xc7, 0x36, 0x00, 0x30, /* vmxon qword [0x3000] */
+		0xe6, 0x80,                         /* report VMXON flags */
+		0x0f, 0x01, 0xc4,                   /* vmxoff */
+		0xe6, 0x81,                         /* report VMXOFF flags */
+	};
+	struct live_vm live;
+	struct vm_exit vmexit;
+	uint64_t rflags;
+	uint8_t *pointer, *region;
+	size_t len;
+	int enabled;
+
+	len = sizeof(enabled);
+	if (sysctlbyname("hw.vmm.vmx.initialized", &enabled, &len, NULL,
+	    0) != 0 || enabled != 1)
+		atf_tc_skip("requires an initialized Intel VMX backend");
+	ATF_REQUIRE_EQ(len, sizeof(enabled));
+	len = sizeof(enabled);
+	ATF_REQUIRE_EQ(sysctlbyname("hw.vmm.vmx.nested", &enabled, &len,
+	    NULL, 0), 0);
+	ATF_REQUIRE_EQ(len, sizeof(enabled));
+	if (enabled == 0)
+		atf_tc_skip("requires hw.vmm.vmx.nested enabled at module load");
+	live = create_live_vm(tc);
+	ATF_REQUIRE_EQ_MSG(vm_set_capability(live.vcpu, VM_CAP_NESTED_VMX,
+	    1), 0, "enable nested VMX: %s", strerror(errno));
+	ATF_REQUIRE_EQ(vm_set_register(live.vcpu, VM_REG_GUEST_CR0,
+	    CR0_PE | 0x10), 0);
+	ATF_REQUIRE_EQ(vm_set_desc(live.vcpu, VM_REG_GUEST_CS, 0,
+	    UINT16_MAX, 0x009b), 0);
+	pointer = vm_map_gpa(live.ctx, 0x3000, PAGE_SIZE);
+	region = vm_map_gpa(live.ctx, 0x4000, PAGE_SIZE);
+	ATF_REQUIRE(pointer != NULL && region != NULL);
+	memset(region, 0, PAGE_SIZE);
+	le64enc(pointer, 0x4000);
+	memcpy(live.code, program, sizeof(program));
+	vmexit = run_once(live.vcpu);
+	ATF_REQUIRE_EQ(vmexit.exitcode, VM_EXITCODE_INOUT);
+	ATF_REQUIRE_EQ(vmexit.u.inout.port, 0x80);
+	ATF_REQUIRE_EQ(vm_get_register(live.vcpu, VM_REG_GUEST_RFLAGS,
+	    &rflags), 0);
+	ATF_REQUIRE_EQ_MSG(rflags & 0x41, 0, "VMXON failed: rflags=%#jx",
+	    (uintmax_t)rflags);
+	ATF_REQUIRE_EQ(vm_set_register(live.vcpu, VM_REG_GUEST_RIP,
+	    vmexit.rip + vmexit.inst_length), 0);
+	vmexit = run_once(live.vcpu);
+	ATF_REQUIRE_EQ(vmexit.exitcode, VM_EXITCODE_INOUT);
+	ATF_REQUIRE_EQ(vmexit.u.inout.port, 0x81);
+	ATF_REQUIRE_EQ(vm_get_register(live.vcpu, VM_REG_GUEST_RFLAGS,
+	    &rflags), 0);
+	ATF_CHECK_EQ_MSG(rflags & 0x41, 0, "VMXOFF failed: rflags=%#jx",
+	    (uintmax_t)rflags);
+	vm_vcpu_close(live.vcpu);
+	vm_destroy(live.ctx);
+}
+ATF_TC_CLEANUP(vmx_nested_vmxon_vmxoff, tc)
+{
+
+	cleanup_vm(tc);
+}
+
 ATF_TC_WITH_CLEANUP(svm_nested_host_policy);
 ATF_TC_HEAD(svm_nested_host_policy, tc)
 {
@@ -2927,6 +3102,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, efer_svme_hidden);
 	ATF_TP_ADD_TC(tp, breakpoint_exit);
 	ATF_TP_ADD_TC(tp, pause_exit);
+	ATF_TP_ADD_TC(tp, vmx_nested_cpuid_exposure);
+	ATF_TP_ADD_TC(tp, vmx_nested_vmxon_vmxoff);
 	ATF_TP_ADD_TC(tp, svm_nested_host_policy);
 	ATF_TP_ADD_TC(tp, svm_l2_portio);
 	ATF_TP_ADD_TC(tp, svm_l2_shutdown_intercepted);

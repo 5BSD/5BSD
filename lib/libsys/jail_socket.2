@@ -1,0 +1,113 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.Dd December 17, 2026
+.Dt JAIL_SOCKET 2
+.Os
+.Sh NAME
+.Nm jail_socket
+.Nd create a socket in a jail's network stack
+.Sh LIBRARY
+.Lb libc
+.Sh SYNOPSIS
+.In sys/types.h
+.In sys/socket.h
+.In sys/jail.h
+.Ft int
+.Fn jail_socket "int jfd" "int domain" "int type" "int protocol"
+.Sh DESCRIPTION
+The
+.Fn jail_socket
+system call creates a socket in the VNET owned by the jail named by
+.Fa jfd .
+The jail must be alive and own a VNET; a jail that shares its parent's
+VNET is not accepted.
+.Fa jfd
+must have the
+.Dv CAP_JAIL_SOCKET
+right, and the credential that minted it must hold
+.Dv PRIV_JAIL_ATTACH .
+The jail must be the calling thread's jail or a descendant.
+Jail-entry MAC and descriptor-queue policy also apply.
+.Pp
+The supported domains are
+.Dv AF_INET ,
+.Dv AF_INET6 ,
+and
+.Dv AF_NETLINK .
+Protocol availability and permissions are those of an ordinary socket in
+the target VNET.
+The
+.Dv SOCK_CLOEXEC ,
+.Dv SOCK_CLOFORK ,
+and
+.Dv SOCK_NONBLOCK
+flags may be combined with the socket type.
+This call is available in capability mode: the jail descriptor authorizes
+selection of the target stack.
+.Pp
+The socket's credential is the caller's credential re-homed to the target
+jail, and its initial FIB is zero.
+Protocol checks using the socket credential therefore use the caller's
+identity in that jail.
+Checks against the thread performing a later operation use that thread's
+credential, as for other sockets.
+A socket created by this call records a creator PID of zero; for a
+netlink socket,
+.Dv NETLINK_MSG_INFO
+likewise reports zero as the creator PID.
+A socket retains its jail and VNET until the socket is released, even after
+jail removal has begun.
+.Pp
+The jail binding policy is checked again after any queue consultation.
+An admitted creation is reserved against a concurrent jail bind until its
+descriptor has been installed or the call has failed.
+.Pp
+The new descriptor inherits the source entry's Boundary transfer and
+close-on-exec and close-on-fork states.
+A non-default transfer-rights, ioctl, or fcntl ceiling on the jail descriptor
+makes the new socket non-transferable, because a jail-descriptor ceiling
+cannot be interpreted as socket rights.
+The new socket otherwise receives ordinary socket rights; rights on the
+jail descriptor are not copied to a different object type.
+.Sh DTRACE PROBES
+The
+.Dq jaildesc:::socket-start
+and
+.Dq jaildesc:::socket-done
+probes report the attempt and completion.
+The start arguments are PID, jail descriptor, domain and original type;
+the completion arguments are PID, jail descriptor, target jail ID, domain,
+new socket descriptor or -1, and error.
+The target jail ID is zero when no jail was resolved.
+The
+.Dq jaildesc:::socket-reserved
+probe reports PID, jail descriptor and jail ID after the operation has
+reserved creation against a concurrent descriptor-queue jail bind.
+.Sh RETURN VALUES
+Upon success, the call returns the new socket descriptor.
+Otherwise it returns -1 and sets
+.Va errno .
+.Sh ERRORS
+.Bl -tag -width Er
+.It Bq Er EBADF
+The jail descriptor is invalid or its entry changed during the call.
+.It Bq Er ENOTCAPABLE
+The entry lacks the required right.
+.It Bq Er EINVAL
+The descriptor is not a jail descriptor, or the jail does not own a VNET.
+.It Bq Er ENOENT
+The jail is no longer alive.
+.It Bq Er EPERM
+The minter lacks authority, the jail is outside the caller's subtree,
+or a policy refuses network presence in it.
+.It Bq Er EAFNOSUPPORT
+The requested domain is not supported by this call.
+.It Bq Er EPROTONOSUPPORT
+The requested protocol is unavailable in the target jail.
+.El
+Protocol lookup, descriptor allocation, socket creation, and policy checks
+can report additional errors.
+.Sh SEE ALSO
+.Xr cap_rights_limit 2 ,
+.Xr jail_attach_jd 2 ,
+.Xr socket 2 ,
+.Xr jail 8

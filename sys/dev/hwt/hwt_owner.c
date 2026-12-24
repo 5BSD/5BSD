@@ -128,17 +128,24 @@ hwt_owner_shutdown(struct hwt_owner *ho)
 		if (ctx == NULL)
 			break;
 
-		/*
-		 * Mark the context stopped before removing from the hash.
-		 * Any hwt_switch_in that already holds a reference will
-		 * see state != CTX_STATE_RUNNING and bail out before
-		 * touching the backend.  This closes the TOCTOU window
-		 * where a hook could call pt_backend_configure on a
-		 * context whose save_area is about to be freed.
-		 */
+		/* Reject new control operations before removing the context. */
+		mtx_lock(&ctx->control_mtx);
+		ctx->dying = true;
+		if (atomic_load_acq_int(&ctx->state) == CTX_STATE_RUNNING &&
+		    ctx->hwt_backend->stop_quiesces_switches) {
+			atomic_store_rel_int(&ctx->state, CTX_STATE_STOPPING);
+			hwt_backend_stop(ctx);
+		}
 		HWT_CTX_LOCK(ctx);
-		ctx->state = 0;
+		atomic_store_rel_int(&ctx->state, CTX_STATE_STOPPED);
 		HWT_CTX_UNLOCK(ctx);
+		mtx_unlock(&ctx->control_mtx);
+
+		/* Unblock record readers before device revocation drains ioctls. */
+		HWT_CTX_LOCK(ctx);
+		ctx->rec_shutdown = true;
+		HWT_CTX_UNLOCK(ctx);
+		wakeup(ctx);
 
 		if (ctx->mode == HWT_MODE_THREAD)
 			hwt_contexthash_remove(ctx);
@@ -151,8 +158,9 @@ hwt_owner_shutdown(struct hwt_owner *ho)
 		 * Note that a thread could be still sleeping on msleep(9).
 		 */
 
+		/* Drain device operations before tearing down their backend. */
+		hwt_ctx_revoke_devices(ctx);
 		hwt_backend_deinit(ctx);
-		hwt_record_free_all(ctx);
 		hwt_ctx_free(ctx);
 	}
 

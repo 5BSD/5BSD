@@ -127,6 +127,14 @@
  * field is only meaningful when the matching hard field is set.
  */
 #define	SVC_LIMIT_UNSET			((int64_t)-1)
+
+/*
+ * Launch roles, manifest `roles = [...]` (svc_manifest.roles):
+ *   "responsibility"	CAP_AUTH_ROLE_RESPONSIBILITY: the unit may attribute
+ *			a process it launches to a third process
+ *			(responsibility_set(2)).
+ */
+#define	SVC_ROLE_RESPONSIBILITY		0x00000001
 struct svc_limits {
 	int64_t		mem;		/* RLIMIT_AS, bytes */
 	int64_t		cpu;		/* RLIMIT_CPU, seconds */
@@ -315,6 +323,13 @@ struct svc_manifest {
 	bool		ambient;
 	bool		oom_protect;	/* trusted system launch: exclude from OOM */
 	bool unix_protocol; /* Ordinary foreground process; readiness is exec. */
+	/*
+	 * Launch roles (manifest `roles = [...]`): SVC_ROLE_* kernel roles
+	 * switchboard puts into the unit's launch grant, only for a unit of a
+	 * root-owned System bundle (authority.c); a request from any other
+	 * unit refuses its launch.
+	 */
+	uint32_t	roles;
 
 	/*
 	 * Activation sources (Phase 5).  These describe how THIS unit is

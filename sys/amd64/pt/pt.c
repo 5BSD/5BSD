@@ -23,7 +23,8 @@
  * - When tracing starts, the PT hardware will start writing data into the
  *   tracing buffer. When a TOPA_INT entry is filled, it will trigger an
  *   interrupt before continuing. The interrupt handler will then fetch the
- *   last valid tracing buffer offset and enqueue a HWT_RECORD_BUFFER record.
+ *   last valid tracing buffer offset and mark a pending notification for the
+ *   producing context. A software interrupt delivers the record.
  *   The driver is currently configured to use the NMI interrupt line.
  * - The userspace PT backend waits for incoming HWT_RECORD_BUFFER records
  *   and uses the offsets to decode data from the tracing buffer.
@@ -119,7 +120,6 @@ struct pt_ext_area {
 struct pt_buffer {
 	uint64_t *topa_hw; /* ToPA table entries. */
 	size_t size;
-	struct mtx lock; /* Lock for fields below. */
 	vm_offset_t offset;
 };
 
@@ -127,6 +127,10 @@ struct pt_ctx {
 	int id;
 	struct pt_buffer buf; /* ToPA buffer metadata */
 	struct hwt_context *hwt_ctx;
+	TAILQ_ENTRY(pt_ctx) notify_link;
+	u_int notify_state;
+	u_int notify_refs; /* protected by pt_notify_mtx */
+	bool notify_linked;
 	uint8_t *save_area; /* PT XSAVE area */
 };
 /* PT tracing contexts used for CPU mode. */
@@ -139,7 +143,6 @@ static struct pt_cpu {
 	enum pt_cpu_state state; /* used as part of trace stop protocol */
 	void *swi_cookie;	 /* Software interrupt handler context */
 	int in_pcint_handler;
-	int overflow_pending;
 } *pt_pcpu;
 
 /*
@@ -157,7 +160,45 @@ static struct pt_cpu_info {
 } pt_info  __read_mostly;
 
 static bool initialized = false;
-static int cpu_mode_ctr = 0;
+/* CPU-mode contexts are shared per CPU and reserved for their full lifetime. */
+static u_int cpu_mode_reserved;
+static u_int cpu_mode_ctr;
+
+static struct mtx pt_notify_mtx; /* spin: registry and references */
+static struct mtx pt_notify_wait_mtx;
+static TAILQ_HEAD(, pt_ctx) pt_notify_contexts;
+
+/*
+ * Compare against this context's own live allocations without dereferencing
+ * a per-CPU pointer that may belong to a different tracing context.
+ */
+static bool
+pt_cpu_owned(struct hwt_context *ctx, int cpu_id)
+{
+	struct hwt_thread *thr;
+	struct pt_ctx *candidate;
+	bool found;
+
+	candidate = (struct pt_ctx *)atomic_load_acq_ptr(
+	    (uintptr_t *)&pt_pcpu[cpu_id].ctx);
+	if (candidate == NULL)
+		return (false);
+	if (ctx->mode == HWT_MODE_CPU)
+		return (candidate == &pt_pcpu_ctx[cpu_id]);
+
+	found = false;
+	HWT_CTX_LOCK(ctx);
+	TAILQ_FOREACH(thr, &ctx->threads, next) {
+		if (thr->private == candidate) {
+			found = true;
+			break;
+		}
+	}
+	HWT_CTX_UNLOCK(ctx);
+	return (found);
+}
+
+static void pt_cpu_stop_clean(void *arg);
 
 static __inline enum pt_cpu_state
 pt_cpu_get_state(int cpu_id)
@@ -222,6 +263,166 @@ pt_fill_buffer_record(int id, struct pt_buffer *buf,
 	rec->buf_id = id;
 	rec->curpage = offset / PAGE_SIZE;
 	rec->offset = offset & PAGE_MASK;
+}
+
+/*
+ * A context can have one delivery in progress and one coalesced pending
+ * notification.  Producers run in NMI context and only modify atomic bits.
+ */
+#define PT_NOTIFY_PENDING	0x01
+#define PT_NOTIFY_LOSS		0x02
+#define PT_NOTIFY_BUSY		0x04
+#define PT_NOTIFY_BATCH		64
+
+static void
+pt_notify_raise(struct pt_ctx *ctx, bool lost)
+{
+	u_int old, next;
+
+	old = atomic_load_acq_int(&ctx->notify_state);
+	next = old | PT_NOTIFY_PENDING;
+	if (lost || (old & (PT_NOTIFY_PENDING | PT_NOTIFY_BUSY)) != 0)
+		next |= PT_NOTIFY_LOSS;
+	/* NMI must not retry indefinitely against a concurrent consumer. */
+	if (!atomic_fcmpset_rel_int(&ctx->notify_state, &old, next))
+		atomic_set_rel_int(&ctx->notify_state,
+		    PT_NOTIFY_PENDING | PT_NOTIFY_LOSS);
+}
+
+/* pt_notify_mtx is held; a claim pins the context until pt_notify_finish. */
+static struct pt_ctx *
+pt_notify_claim_locked(struct hwt_context *owner, u_int *flagsp)
+{
+	struct pt_ctx *ctx;
+	u_int old, next;
+
+	mtx_assert(&pt_notify_mtx, MA_OWNED);
+	TAILQ_FOREACH(ctx, &pt_notify_contexts, notify_link) {
+		if (owner != NULL && (struct hwt_context *)atomic_load_acq_ptr(
+		    (uintptr_t *)&ctx->hwt_ctx) != owner)
+			continue;
+		old = atomic_load_acq_int(&ctx->notify_state);
+		for (;;) {
+			if ((old & PT_NOTIFY_PENDING) == 0 ||
+			    (old & PT_NOTIFY_BUSY) != 0)
+				break;
+			next = (old & ~(PT_NOTIFY_PENDING | PT_NOTIFY_LOSS)) |
+			    PT_NOTIFY_BUSY;
+			if (atomic_fcmpset_acq_int(&ctx->notify_state, &old, next)) {
+				*flagsp = old & (PT_NOTIFY_PENDING | PT_NOTIFY_LOSS);
+				KASSERT(ctx->notify_refs != UINT_MAX,
+				    ("PT notification ref overflow"));
+				ctx->notify_refs++;
+				TAILQ_REMOVE(&pt_notify_contexts, ctx, notify_link);
+				TAILQ_INSERT_TAIL(&pt_notify_contexts, ctx, notify_link);
+				return (ctx);
+			}
+		}
+	}
+	return (NULL);
+}
+
+static int
+pt_notify_deliver(struct pt_ctx *ctx, u_int flags, int alloc_flags)
+{
+	struct hwt_context *owner;
+	struct hwt_record_entry record;
+	int error;
+
+	owner = (struct hwt_context *)atomic_load_acq_ptr(
+	    (uintptr_t *)&ctx->hwt_ctx);
+	KASSERT(owner != NULL, ("PT notification without owner"));
+	memset(&record, 0, sizeof(record));
+	pt_fill_buffer_record(ctx->id, &ctx->buf, &record);
+	error = hwt_record_try_ctx(owner, &record, alloc_flags);
+	if (error != 0 || (flags & PT_NOTIFY_LOSS) == 0)
+		return (error);
+	memset(&record, 0, sizeof(record));
+	record.record_type = HWT_RECORD_OVERFLOW;
+	record.buf_id = ctx->id;
+	return (hwt_record_try_ctx(owner, &record, alloc_flags));
+}
+
+static void
+pt_notify_finish(struct pt_ctx *ctx, bool retry)
+{
+
+	if (retry)
+		atomic_set_int(&ctx->notify_state,
+		    PT_NOTIFY_PENDING | PT_NOTIFY_LOSS);
+	atomic_clear_rel_int(&ctx->notify_state, PT_NOTIFY_BUSY);
+	mtx_lock(&pt_notify_wait_mtx);
+	mtx_lock_spin(&pt_notify_mtx);
+	KASSERT(ctx->notify_refs != 0, ("PT notification ref underflow"));
+	ctx->notify_refs--;
+	mtx_unlock_spin(&pt_notify_mtx);
+	wakeup(ctx);
+	wakeup(&pt_notify_wait_mtx);
+	mtx_unlock(&pt_notify_wait_mtx);
+}
+
+/* Called after the rendezvous has quiesced this owner's NMI producers. */
+static void
+pt_notify_flush_owner(struct hwt_context *owner)
+{
+	struct pt_ctx *ctx, *it;
+	u_int flags;
+	bool wait;
+
+	for (;;) {
+		mtx_lock(&pt_notify_wait_mtx);
+		mtx_lock_spin(&pt_notify_mtx);
+		ctx = pt_notify_claim_locked(owner, &flags);
+		wait = false;
+		if (ctx == NULL) {
+			TAILQ_FOREACH(it, &pt_notify_contexts, notify_link) {
+				if ((struct hwt_context *)atomic_load_acq_ptr(
+				    (uintptr_t *)&it->hwt_ctx) == owner &&
+				    it->notify_refs != 0) {
+					wait = true;
+					break;
+				}
+			}
+		}
+		mtx_unlock_spin(&pt_notify_mtx);
+		if (ctx == NULL && wait) {
+			msleep(&pt_notify_wait_mtx, &pt_notify_wait_mtx, 0,
+			    "ptnotify", 0);
+			mtx_unlock(&pt_notify_wait_mtx);
+			continue;
+		}
+		mtx_unlock(&pt_notify_wait_mtx);
+		if (ctx == NULL)
+			return;
+		/* These record types have no additional allocations. */
+		(void)pt_notify_deliver(ctx, flags, M_WAITOK | M_ZERO);
+		pt_notify_finish(ctx, false);
+	}
+}
+
+/* Called only after this context's producer is quiescent. */
+static void
+pt_notify_unregister(struct pt_ctx *ctx)
+{
+	u_int flags;
+
+	if (!ctx->notify_linked)
+		return;
+	mtx_lock(&pt_notify_wait_mtx);
+	mtx_lock_spin(&pt_notify_mtx);
+	TAILQ_REMOVE(&pt_notify_contexts, ctx, notify_link);
+	ctx->notify_linked = false;
+	while (ctx->notify_refs != 0) {
+		mtx_unlock_spin(&pt_notify_mtx);
+		msleep(ctx, &pt_notify_wait_mtx, 0, "ptndrain", 0);
+		mtx_lock_spin(&pt_notify_mtx);
+	}
+	mtx_unlock_spin(&pt_notify_mtx);
+	mtx_unlock(&pt_notify_wait_mtx);
+	flags = atomic_swap_int(&ctx->notify_state, 0);
+	KASSERT((flags & PT_NOTIFY_BUSY) == 0, ("busy PT notification"));
+	if ((flags & PT_NOTIFY_PENDING) != 0)
+		(void)pt_notify_deliver(ctx, flags, M_WAITOK | M_ZERO);
 }
 
 /*
@@ -345,7 +546,7 @@ pt_topa_prepare(struct pt_ctx *ctx, struct hwt_vm *vm)
 	if (buf->topa_hw == NULL)
 		return (ENOMEM);
 	dprintf("%s: ToPA virt addr %p\n", __func__, buf->topa_hw);
-	buf->size = vm->npages * PAGE_SIZE;
+	buf->size = (size_t)vm->npages * PAGE_SIZE;
 	for (i = 0; i < vm->npages; i++) {
 		buf->topa_hw[i] = VM_PAGE_TO_PHYS(vm->pages[i]) | topa_size;
 		/*
@@ -440,7 +641,6 @@ pt_init_ctx(struct pt_ctx *pt_ctx, struct hwt_vm *vm, int ctx_id)
 	    ("%s: active ToPA buffer in context %p\n", __func__, pt_ctx));
 
 	memset(pt_ctx, 0, sizeof(struct pt_ctx));
-	mtx_init(&pt_ctx->buf.lock, "pttopa", NULL, MTX_SPIN);
 	pt_ctx->save_area = malloc_aligned(pt_info.xsave_area_size, 64,
 	    M_PT, M_NOWAIT | M_ZERO);
 	if (pt_ctx->save_area == NULL)
@@ -448,10 +648,15 @@ pt_init_ctx(struct pt_ctx *pt_ctx, struct hwt_vm *vm, int ctx_id)
 	dprintf("%s: preparing ToPA buffer\n", __func__);
 	if (pt_topa_prepare(pt_ctx, vm) != 0) {
 		free(pt_ctx->save_area, M_PT);
+		pt_ctx->save_area = NULL;
 		return (ENOMEM);
 	}
 
 	pt_ctx->id = ctx_id;
+	mtx_lock_spin(&pt_notify_mtx);
+	TAILQ_INSERT_TAIL(&pt_notify_contexts, pt_ctx, notify_link);
+	pt_ctx->notify_linked = true;
+	mtx_unlock_spin(&pt_notify_mtx);
 
 	return (0);
 }
@@ -460,6 +665,7 @@ static void
 pt_deinit_ctx(struct pt_ctx *pt_ctx)
 {
 
+	pt_notify_unregister(pt_ctx);
 	if (pt_ctx->buf.topa_hw != NULL)
 		free(pt_ctx->buf.topa_hw, M_PT);
 	if (pt_ctx->save_area != NULL)
@@ -480,14 +686,17 @@ pt_backend_configure(struct hwt_context *ctx, int cpu_id, int thread_id)
 	struct hwt_cpu *hwt_cpu;
 	struct hwt_thread *thr;
 	struct pt_ctx *pt_ctx;
-	struct pt_cpu_config *cfg;
+	struct pt_cpu_config *cfg, local_cfg;
 	struct pt_ext_area *pt_ext;
 	struct xstate_hdr *hdr;
 	int error;
 
 	dprintf("%s\n", __func__);
 
-	cfg = (struct pt_cpu_config *)ctx->config;
+	if (ctx->config == NULL || ctx->config_size < sizeof(*cfg))
+		return (EINVAL);
+	local_cfg = *(struct pt_cpu_config *)ctx->config;
+	cfg = &local_cfg;
 	pt_ctx = NULL;
 
 	/* Clear any flags we don't support yet. */
@@ -635,13 +844,14 @@ pt_backend_configure(struct hwt_context *ctx, int cpu_id, int thread_id)
 	pt_ext = pt_ctx_get_ext_area(pt_ctx);
 	hdr = pt_ctx_get_xstate_hdr(pt_ctx);
 
-	pt_ext->rtit_ctl |= cfg->rtit_ctl;
+	/* Do not retain settings from an earlier or failed start. */
+	pt_ext->rtit_ctl = cfg->rtit_ctl;
 	if (cfg->nranges != 0) {
 		dprintf("%s: preparing IPF ranges\n", __func__);
 		if ((error = pt_configure_ranges(pt_ctx, cfg)) != 0)
 			return (error);
 	}
-	pt_ctx->hwt_ctx = ctx;
+	atomic_store_rel_ptr((uintptr_t *)&pt_ctx->hwt_ctx, (uintptr_t)ctx);
 	pt_ext->rtit_ctl |= RTIT_CTL_TOPA;
 	pt_ext->rtit_output_base = (uint64_t)vtophys(pt_ctx->buf.topa_hw);
 	pt_ext->rtit_output_mask_ptrs = PT_TOPA_MASK_PTRS;
@@ -649,7 +859,11 @@ pt_backend_configure(struct hwt_context *ctx, int cpu_id, int thread_id)
 	hdr->xstate_xcomp_bv = XFEATURE_ENABLED_PT |
 	    XSTATE_XCOMP_BV_COMPACT;
 	pt_ext->rtit_ctl |= RTIT_CTL_TRACEEN;
-	pt_pcpu[cpu_id].ctx = pt_ctx;
+	/* CPU-mode contexts are claimed together at enable time. */
+	if (ctx->mode == HWT_MODE_THREAD &&
+	    !atomic_cmpset_ptr((uintptr_t *)&pt_pcpu[cpu_id].ctx,
+	    0, (uintptr_t)pt_ctx))
+		return (EBUSY);
 
 	return (0);
 }
@@ -679,7 +893,7 @@ pt_backend_enable(struct hwt_context *ctx, int cpu_id)
 	 * written to the wrong thread's buffer (cross-thread contamination).
 	 */
 	pt_cpu_start(NULL);
-	CPU_SET(cpu_id, &ctx->cpu_map);
+	CPU_SET_ATOMIC(cpu_id, &ctx->cpu_map);
 }
 
 /*
@@ -696,6 +910,10 @@ pt_backend_disable(struct hwt_context *ctx, int cpu_id)
 	    ("%s: attempting to disable PT on another cpu", __func__));
 
 	cpu = &pt_pcpu[cpu_id];
+	if (!pt_cpu_owned(ctx, cpu_id)) {
+		CPU_CLR_ATOMIC(cpu_id, &ctx->cpu_map);
+		return;
+	}
 
 	dprintf("%s: waiting for cpu %d to exit interrupt handler\n", __func__,
 	    cpu_id);
@@ -710,8 +928,8 @@ pt_backend_disable(struct hwt_context *ctx, int cpu_id)
 		cpu_spinwait();
 
 	pt_cpu_stop(NULL);
-	CPU_CLR(cpu_id, &ctx->cpu_map);
-	cpu->ctx = NULL;
+	CPU_CLR_ATOMIC(cpu_id, &ctx->cpu_map);
+	atomic_store_rel_ptr((uintptr_t *)&cpu->ctx, 0);
 }
 
 /*
@@ -720,16 +938,28 @@ pt_backend_disable(struct hwt_context *ctx, int cpu_id)
 static int
 pt_backend_enable_smp(struct hwt_context *ctx)
 {
-	dprintf("%s\n", __func__);
+	cpuset_t claimed;
+	int cpu_id;
 
 	KASSERT(ctx->mode == HWT_MODE_CPU,
 	    ("%s: should only be used for CPU mode", __func__));
-	if (ctx->mode == HWT_MODE_CPU &&
-	    atomic_swap_32(&cpu_mode_ctr, 1) != 0)
-		return (-1);
+	if (!atomic_cmpset_acq_int(&cpu_mode_ctr, 0, 1))
+		return (EBUSY);
 
+	CPU_ZERO(&claimed);
+	CPU_FOREACH_ISSET(cpu_id, &ctx->cpu_map) {
+		if (!atomic_cmpset_ptr((uintptr_t *)&pt_pcpu[cpu_id].ctx, 0,
+		    (uintptr_t)&pt_pcpu_ctx[cpu_id])) {
+			CPU_FOREACH_ISSET(cpu_id, &claimed) {
+				atomic_cmpset_ptr((uintptr_t *)&pt_pcpu[cpu_id].ctx,
+				    (uintptr_t)&pt_pcpu_ctx[cpu_id], 0);
+			}
+			atomic_store_rel_int(&cpu_mode_ctr, 0);
+			return (EBUSY);
+		}
+		CPU_SET(cpu_id, &claimed);
+	}
 	smp_rendezvous_cpus(ctx->cpu_map, NULL, pt_cpu_start, NULL, NULL);
-
 	return (0);
 }
 
@@ -739,28 +969,11 @@ pt_backend_enable_smp(struct hwt_context *ctx)
 static int
 pt_backend_disable_smp(struct hwt_context *ctx)
 {
-	struct pt_cpu *cpu;
 
-	dprintf("%s\n", __func__);
-	if (ctx->mode == HWT_MODE_CPU &&
-	    atomic_swap_32(&cpu_mode_ctr, 0) == 0)
-		return (-1);
-
-	if (CPU_EMPTY(&ctx->cpu_map)) {
-		dprintf("%s: empty cpu map\n", __func__);
-		return (-1);
-	}
-	CPU_FOREACH_ISSET(cpu_id, &ctx->cpu_map) {
-		cpu = &pt_pcpu[cpu_id];
-		dprintf("%s: waiting for cpu %d to exit interrupt handler\n",
-		    __func__, cpu_id);
-		pt_cpu_set_state(cpu_id, PT_INACTIVE);
-		/* Wait for any in-flight ToPA PMI handler to finish. */
-		while (atomic_load_acq_int(&cpu->in_pcint_handler) != 0)
-			cpu_spinwait();
-	}
-	smp_rendezvous_cpus(ctx->cpu_map, NULL, pt_cpu_stop, NULL, NULL);
-
+	/* The mutable CPU map is not a safe snapshot during a handoff. */
+	smp_rendezvous(NULL, pt_cpu_stop_clean, NULL, ctx);
+	if (ctx->mode == HWT_MODE_CPU)
+		atomic_store_rel_int(&cpu_mode_ctr, 0);
 	return (0);
 }
 
@@ -773,17 +986,26 @@ pt_backend_disable_smp(struct hwt_context *ctx)
 static int
 pt_backend_init(struct hwt_context *ctx)
 {
-	struct hwt_cpu *hwt_cpu;
+	struct hwt_cpu *hwt_cpu, *initialized_cpu;
 	int error;
 
 	dprintf("%s\n", __func__);
 	if (ctx->mode != HWT_MODE_CPU)
 		return (0);
+	if (!atomic_cmpset_acq_int(&cpu_mode_reserved, 0, 1))
+		return (EBUSY);
 	TAILQ_FOREACH(hwt_cpu, &ctx->cpus, next) {
 		error = pt_init_ctx(&pt_pcpu_ctx[hwt_cpu->cpu_id], hwt_cpu->vm,
 		    hwt_cpu->cpu_id);
-		if (error)
+		if (error) {
+			TAILQ_FOREACH(initialized_cpu, &ctx->cpus, next) {
+				if (initialized_cpu == hwt_cpu)
+					break;
+				pt_deinit_ctx(&pt_pcpu_ctx[initialized_cpu->cpu_id]);
+			}
+			atomic_store_rel_int(&cpu_mode_reserved, 0);
 			return (error);
+		}
 	}
 
 	return (0);
@@ -814,16 +1036,15 @@ pt_backend_deinit(struct hwt_context *ctx)
 		}
 	} else {
 		CPU_FOREACH_ISSET(cpu_id, &ctx->cpu_map) {
-			if (pt_pcpu[cpu_id].ctx == NULL)
-				continue;
-			KASSERT(pt_pcpu[cpu_id].ctx == &pt_pcpu_ctx[cpu_id],
-			    ("%s: CPU mode tracing with non-cpu mode PT"
-			     "context active",
-				__func__));
-			pt_deinit_ctx(pt_pcpu[cpu_id].ctx);
-			pt_pcpu[cpu_id].ctx = NULL;
-			atomic_set_int(&pt_pcpu[cpu_id].in_pcint_handler, 0);
+			/* A context that never started still owns its allocation. */
+			if (atomic_cmpset_ptr((uintptr_t *)&pt_pcpu[cpu_id].ctx,
+			    (uintptr_t)&pt_pcpu_ctx[cpu_id], 0)) {
+				atomic_store_rel_int(
+				    &pt_pcpu[cpu_id].in_pcint_handler, 0);
+			}
+			pt_deinit_ctx(&pt_pcpu_ctx[cpu_id]);
 		}
+		atomic_store_rel_int(&cpu_mode_reserved, 0);
 	}
 
 	return (0);
@@ -842,7 +1063,7 @@ pt_backend_read(struct hwt_vm *vm, int *curpage, vm_offset_t *curpage_offset,
 	if (vm->ctx->mode == HWT_MODE_THREAD)
 		buf = &((struct pt_ctx *)vm->thr->private)->buf;
 	else
-		buf = &pt_pcpu[vm->cpu->cpu_id].ctx->buf;
+		buf = &pt_pcpu_ctx[vm->cpu->cpu_id].buf;
 	offset = atomic_load_acq_64(&buf->offset);
 	*curpage = offset / PAGE_SIZE;
 	*curpage_offset = offset & PAGE_MASK;
@@ -866,8 +1087,10 @@ pt_backend_alloc_thread(struct hwt_thread *thr)
 		return (ENOMEM);
 
 	error = pt_init_ctx(pt_ctx, thr->vm, thr->thread_id);
-	if (error)
+	if (error) {
+		free(pt_ctx, M_PT);
 		return (error);
+	}
 
 	thr->private = pt_ctx;
 	return (0);
@@ -891,18 +1114,22 @@ pt_backend_free_thread(struct hwt_thread *thr)
  * stable, then read the exact final buffer position.
  */
 static void
-pt_cpu_stop_clean(void *dummy)
+pt_cpu_stop_clean(void *arg)
 {
+	struct hwt_context *owner;
 	struct pt_cpu *cpu;
 	struct pt_ctx *ctx;
 	uint64_t reg;
 	uint64_t offset;
 
+	owner = arg;
 	cpu = &pt_pcpu[curcpu];
-	ctx = cpu->ctx;
-	if (ctx == NULL)
+	if (!pt_cpu_owned(owner, curcpu))
 		return;
+	ctx = cpu->ctx;
 
+	/* A local NMI cannot be in flight while this callback is running. */
+	pt_cpu_set_state(curcpu, PT_INACTIVE);
 	/* Clear TraceEn — PT stops immediately. */
 	reg = rdmsr(MSR_IA32_RTIT_CTL);
 	if (reg & RTIT_CTL_TRACEEN)
@@ -914,7 +1141,9 @@ pt_cpu_stop_clean(void *dummy)
 	offset += (reg >> 32);
 	atomic_store_rel_64(&ctx->buf.offset, offset);
 
-	pt_cpu_set_state(curcpu, PT_INACTIVE);
+	if (owner->mode == HWT_MODE_THREAD)
+		CPU_CLR_ATOMIC(curcpu, &owner->cpu_map);
+	atomic_store_rel_ptr((uintptr_t *)&cpu->ctx, 0);
 }
 
 /*
@@ -926,20 +1155,12 @@ pt_cpu_stop_clean(void *dummy)
 static void
 pt_backend_stop_op(struct hwt_context *ctx)
 {
-	struct pt_cpu *cpu;
-	int cpu_id;
 
-	if (CPU_EMPTY(&ctx->cpu_map))
-		return;
-
-	CPU_FOREACH_ISSET(cpu_id, &ctx->cpu_map) {
-		cpu = &pt_pcpu[cpu_id];
-		/* Wait for any in-flight ToPA PMI handler to finish. */
-		while (atomic_load_acq_int(&cpu->in_pcint_handler) != 0)
-			cpu_spinwait();
-	}
-	smp_rendezvous_cpus(ctx->cpu_map, NULL, pt_cpu_stop_clean,
-	    NULL, NULL);
+	/* Check each CPU locally; its active context can change at a switch. */
+	smp_rendezvous(NULL, pt_cpu_stop_clean, NULL, ctx);
+	pt_notify_flush_owner(ctx);
+	if (ctx->mode == HWT_MODE_CPU)
+		atomic_store_rel_int(&cpu_mode_ctr, 0);
 }
 
 static void
@@ -974,35 +1195,35 @@ static struct hwt_backend backend = {
 	.ops = &pt_ops,
 	.name = "pt",
 	.kva_req = 1,
+	.stop_quiesces_switches = true,
 };
 
 /*
- * Reads the latest valid trace buffer offset and enqueues
- * a HWT_RECORD_BUFFER record.
- * Used as a taskqueue routine from the ToPA interrupt handler.
+ * Deliver a bounded batch of pending records from software interrupt context.
  */
 static void
 pt_send_buffer_record(void *arg)
 {
-	struct pt_cpu *cpu = (struct pt_cpu *)arg;
-	struct hwt_record_entry record;
+	struct pt_cpu *cpu;
+	struct pt_ctx *ctx;
+	u_int flags;
+	int i, error;
 
-	struct pt_ctx *ctx = cpu->ctx;
-	if (ctx == NULL)
-		return;
-	pt_fill_buffer_record(ctx->id, &ctx->buf, &record);
-	hwt_record_ctx(ctx->hwt_ctx, &record, M_ZERO | M_NOWAIT);
-
-	if (cpu->overflow_pending) {
-		struct hwt_record_entry ovf_rec;
-		ovf_rec.record_type = HWT_RECORD_OVERFLOW;
-		ovf_rec.buf_id = ctx->id;
-		ovf_rec.curpage = 0;
-		ovf_rec.offset = 0;
-		hwt_record_ctx(ctx->hwt_ctx, &ovf_rec, M_ZERO | M_NOWAIT);
-		cpu->overflow_pending = 0;
+	cpu = arg;
+	for (i = 0; i < PT_NOTIFY_BATCH; i++) {
+		mtx_lock_spin(&pt_notify_mtx);
+		ctx = pt_notify_claim_locked(NULL, &flags);
+		mtx_unlock_spin(&pt_notify_mtx);
+		if (ctx == NULL)
+			return;
+		error = pt_notify_deliver(ctx, flags, M_NOWAIT | M_ZERO);
+		pt_notify_finish(ctx, error != 0);
+		if (error != 0)
+			return; /* Retry on the next interrupt or synchronous stop. */
 	}
+	swi_sched(cpu->swi_cookie, 0);
 }
+
 static void
 pt_topa_status_clear(void)
 {
@@ -1019,7 +1240,7 @@ pt_topa_status_clear(void)
  * ToPA PMI handler.
  *
  * Invoked every time a ToPA entry marked with TOPA_INT is filled.
- * Uses taskqueue to enqueue a buffer record for userspace.
+ * Marks the producing context and schedules deferred record delivery.
  * Re-enables the PC interrupt line as long as tracing is active.
  */
 static int
@@ -1045,30 +1266,29 @@ pt_topa_intr(struct trapframe *tf)
 	ctx = cpu->ctx;
 	if (ctx == NULL) {
 		pt_topa_status_clear();
-		atomic_set_int(&cpu->in_pcint_handler, 0);
+		atomic_store_rel_int(&cpu->in_pcint_handler, 0);
 		return (1);
 	}
 	buf = &ctx->buf;
 	if (buf->topa_hw == NULL) {
 		pt_topa_status_clear();
-		atomic_set_int(&cpu->in_pcint_handler, 0);
+		atomic_store_rel_int(&cpu->in_pcint_handler, 0);
 		return (1);
 	}
 	pt_cpu_toggle_local(ctx->save_area, false);
 	pt_update_buffer(ctx);
 
-	/* Check for internal buffer overflow (data loss). */
-	if (rdmsr(MSR_IA32_RTIT_STATUS) & RTIT_STATUS_ERROR)
-		cpu->overflow_pending = 1;
-
+	/* Preserve the producing context and mark coalesced events as loss. */
+	pt_notify_raise(ctx,
+	    (rdmsr(MSR_IA32_RTIT_STATUS) & RTIT_STATUS_ERROR) != 0);
 	pt_topa_status_clear();
+	swi_sched(cpu->swi_cookie, SWI_FROMNMI);
 
 	if (pt_cpu_get_state(curcpu) == PT_ACTIVE) {
-		swi_sched(cpu->swi_cookie, SWI_FROMNMI);
 		pt_cpu_toggle_local(ctx->save_area, true);
 		lapic_reenable_pcint();
 	}
-	atomic_set_int(&cpu->in_pcint_handler, 0);
+	atomic_store_rel_int(&cpu->in_pcint_handler, 0);
 	return (1);
 }
 
@@ -1084,6 +1304,7 @@ pt_init(void)
 {
 	u_int cp[4];
 	int error, i;
+	bool nmi_registered;
 
 	dprintf("pt: Enumerating part 1\n");
 	cpuid_count(CPUID_PT_LEAF, 0, cp);
@@ -1103,17 +1324,16 @@ pt_init(void)
 	pt_info.l1_eax = cp[0];
 	pt_info.l1_ebx = cp[1];
 
-	error = hwt_backend_register(&backend);
-	if (error != 0) {
-		printf("pt: unable to register hwt backend, error %d\n", error);
-		return (error);
-	}
-	pt_pcpu = mallocarray(mp_ncpus, sizeof(struct pt_cpu), M_PT,
+	nmi_registered = false;
+	mtx_init(&pt_notify_mtx, "pt notification registry", NULL, MTX_SPIN);
+	mtx_init(&pt_notify_wait_mtx, "pt notification wait", NULL, MTX_DEF);
+	TAILQ_INIT(&pt_notify_contexts);
+	pt_pcpu = mallocarray(mp_maxid + 1, sizeof(struct pt_cpu), M_PT,
 	    M_ZERO | M_WAITOK);
-	pt_pcpu_ctx = mallocarray(mp_ncpus, sizeof(struct pt_ctx), M_PT,
+	pt_pcpu_ctx = mallocarray(mp_maxid + 1, sizeof(struct pt_ctx), M_PT,
 	    M_ZERO | M_WAITOK);
 
-	for (i = 0; i < mp_ncpus; i++) {
+	for (i = 0; i <= mp_maxid; i++) {
 		error = swi_add(&clk_intr_event, "pt", pt_send_buffer_record,
 		    &pt_pcpu[i], SWI_CLOCK, INTR_MPSAFE,
 		    &pt_pcpu[i].swi_cookie);
@@ -1126,16 +1346,26 @@ pt_init(void)
 	}
 
 	nmi_register_handler(pt_topa_intr);
-	if (lapic_enable_pcint()) {
-		initialized = true;
-		return (0);
-	} else
+	nmi_registered = true;
+	if (!lapic_enable_pcint()) {
 		printf("pt: failed to setup interrupt line\n");
+		error = ENXIO;
+		goto err;
+	}
+	/* Publish only after all callback state and interrupt delivery exist. */
+	error = hwt_backend_register(&backend);
+	if (error != 0) {
+		printf("pt: unable to register hwt backend, error %d\n", error);
+		lapic_disable_pcint();
+		goto err;
+	}
+	initialized = true;
+	return (0);
 err:
-	nmi_remove_handler(pt_topa_intr);
-	hwt_backend_unregister(&backend);
+	if (nmi_registered)
+		nmi_remove_handler(pt_topa_intr);
 
-	for (i = 0; i < mp_ncpus; i++) {
+	for (i = 0; i <= mp_maxid; i++) {
 		if (pt_pcpu[i].swi_cookie != 0)
 			swi_remove(pt_pcpu[i].swi_cookie);
 	}
@@ -1143,6 +1373,8 @@ err:
 	free(pt_pcpu_ctx, M_PT);
 	pt_pcpu = NULL;
 	pt_pcpu_ctx = NULL;
+	mtx_destroy(&pt_notify_wait_mtx);
+	mtx_destroy(&pt_notify_mtx);
 
 	return (error);
 }
@@ -1200,19 +1432,22 @@ pt_supported(void)
 	return (true);
 }
 
-static void
+static int
 pt_deinit(void)
 {
-	int i;
+	int error, i;
 	struct pt_cpu *cpu;
 
 	if (!initialized)
-		return;
+		return (0);
+	/* Stop new lookups; active or allocating contexts keep it busy. */
+	error = hwt_backend_unregister(&backend);
+	if (error != 0)
+		return (error);
 	nmi_remove_handler(pt_topa_intr);
 	lapic_disable_pcint();
-	hwt_backend_unregister(&backend);
 
-	for (i = 0; i < mp_ncpus; i++) {
+	for (i = 0; i <= mp_maxid; i++) {
 		cpu = &pt_pcpu[i];
 		swi_remove(cpu->swi_cookie);
 	}
@@ -1221,7 +1456,11 @@ pt_deinit(void)
 	free(pt_pcpu_ctx, M_PT);
 	pt_pcpu = NULL;
 	pt_pcpu_ctx = NULL;
+	KASSERT(TAILQ_EMPTY(&pt_notify_contexts), ("live PT notifications"));
+	mtx_destroy(&pt_notify_wait_mtx);
+	mtx_destroy(&pt_notify_mtx);
 	initialized = false;
+	return (0);
 }
 
 static int
@@ -1234,8 +1473,7 @@ pt_modevent(module_t mod, int type, void *data)
 		}
 		break;
 	case MOD_UNLOAD:
-		pt_deinit();
-		break;
+		return (pt_deinit());
 	default:
 		break;
 	}

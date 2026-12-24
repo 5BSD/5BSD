@@ -180,6 +180,21 @@ mac_chan_check_send(struct ucred *cred, struct chan_end *ce, u_int nfds)
 		return (mac_chan_check_send_impl(cred, ce, nfds));
 	return (0);
 }
+int	mac_chan_check_ctl_impl(struct ucred *cred, struct chan_end *ce);
+#ifdef MAC
+extern bool mac_chan_check_ctl_fp_flag;
+#else
+#define mac_chan_check_ctl_fp_flag false
+#endif
+/* chan_ctl(2) and the other commands of an end (fo_ioctl). */
+static inline int
+mac_chan_check_ctl(struct ucred *cred, struct chan_end *ce)
+{
+
+	if (__predict_false(mac_chan_check_ctl_fp_flag))
+		return (mac_chan_check_ctl_impl(cred, ce));
+	return (0);
+}
 int	mac_chan_check_recv_impl(struct ucred *cred, struct chan_end *ce);
 #ifdef MAC
 extern bool mac_chan_check_recv_fp_flag;

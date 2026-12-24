@@ -103,8 +103,6 @@
 	DTRACE_PROBE2(capsule, mint__system, gates, result)
 #define	CAPSULE_PROBE_MINT_VSOCK(cid, pmin, pmax, result)	\
 	DTRACE_PROBE4(capsule, mint__vsock, cid, pmin, pmax, result)
-#define	CAPSULE_PROBE_CHANNEL_CREATE(result)	\
-	DTRACE_PROBE1(capsule, channel__create, result)
 #define	CAPSULE_PROBE_COALITION_CREATE(result)	\
 	DTRACE_PROBE1(capsule, coalition__create, result)
 #define	CAPSULE_PROBE_SERVICE_DELEGATE(name, result)	\
@@ -117,8 +115,8 @@
 	DTRACE_PROBE2(capsule, ipc__reply, op, status)
 #define	CAPSULE_PROBE_IPC_DISPATCH_DONE(op, status, duration_ns)	\
 	DTRACE_PROBE3(capsule, ipc__dispatch__done, op, status, duration_ns)
-#define	CAPSULE_PROBE_IPC_NONCE_MISMATCH(got, expected)	\
-	DTRACE_PROBE2(capsule, ipc__nonce__mismatch, got, expected)
+#define	CAPSULE_PROBE_IPC_IMAGEID_MISMATCH(got, expected)	\
+	DTRACE_PROBE2(capsule, ipc__imageid__mismatch, got, expected)
 
 /* Bootstrap — switchboard lifecycle */
 #define	CAPSULE_PROBE_BOOTSTRAP_START(pid)	\
@@ -162,8 +160,6 @@
 	DTRACE_PROBE2(capsule, capsule__ambient__install, fd, replaced)
 #define	CAPSULE_PROBE_CAPSULE_AMBIENT_FAIL(error)	\
 	DTRACE_PROBE1(capsule, capsule__ambient__fail, error)
-#define	CAPSULE_PROBE_CAPSULE_AMBIENT_CARRY(fd)	\
-	DTRACE_PROBE1(capsule, capsule__ambient__carry, fd)
 #define	CAPSULE_PROBE_CAPSULE_LIFECYCLE(op, howto, reboot, trans)	\
 	DTRACE_PROBE4(capsule, capsule__lifecycle, op, howto, reboot, trans)
 #define	CAPSULE_PROBE_CAPSULE_WORLD_STOP()	\

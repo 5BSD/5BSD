@@ -87,6 +87,7 @@ MANUALS = [
     "ioctl.2",
     "issetugid.2",
     "jail.2",
+    "jail_socket.2",
     "kcmp.2",
     "kenv.2",
     "kexec_load.2",

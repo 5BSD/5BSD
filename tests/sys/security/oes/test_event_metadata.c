@@ -280,8 +280,8 @@ check_process_metadata(const oes_message_t *msg, const oes_process_t *proc,
 				    (int)proc->ep_responsible_pid);
 		}
 	}
-	PROC_CHECK(proc->ep_token.ept_genid != 0, "process generation is zero");
-	PROC_CHECK(proc->ep_exec_id != 0, "execution ID is zero");
+	PROC_CHECK(proc->ep_token.ept_uniqueid != 0, "process generation is zero");
+	PROC_CHECK(proc->ep_imageid != 0, "execution ID is zero");
 	if (getresuid(&ruid, &euid, &suid) == 0) {
 		PROC_CHECK(proc->ep_uid == euid, "effective uid mismatch");
 		PROC_CHECK(proc->ep_ruid == ruid, "real uid mismatch");
@@ -624,11 +624,11 @@ main(int argc, char **argv)
 		fprintf(stderr, "  FAIL: cached exec path was not inherited by fork\n");
 		errors++;
 	}
-	if (fork_event.msg.em_process.ep_exec_id == 0 ||
-	    fork_event.msg.em_event_data.fork.child.ep_exec_id !=
-	    fork_event.msg.em_process.ep_exec_id ||
-	    fork_event.msg.em_process.ep_exec_id ==
-	    exec_event.msg.em_process.ep_exec_id) {
+	if (fork_event.msg.em_process.ep_imageid == 0 ||
+	    fork_event.msg.em_event_data.fork.child.ep_imageid !=
+	    fork_event.msg.em_process.ep_imageid ||
+	    fork_event.msg.em_process.ep_imageid ==
+	    exec_event.msg.em_process.ep_imageid) {
 		fprintf(stderr, "  FAIL: execution ID replacement/inheritance mismatch\n");
 		errors++;
 	}

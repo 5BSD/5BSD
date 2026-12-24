@@ -3,6 +3,7 @@
 /* Disposable VM fixture: inspect authority independently of discovery. */
 #include <sys/types.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/ptrace.h>
 #include <sys/wait.h>
 #include <sys/cap_authority.h>
@@ -123,7 +124,12 @@ int main(int argc, char **argv) {
  if (argc==2 && strcmp(argv[1],"route-generation")==0) {
   struct mac_cap_process_info process;
   if (service_process_info(&process)==-1) err(1,"process info");
-  if (!process.present) errx(1,"missing discovery route");
+  /* The default system route is installed nowhere (present 0): GET shows it. */
+  if (!process.present) {
+   route=service_ambient_lookup_fd();
+   if (route<0) err(1,"missing discovery route");
+   close(route);
+  }
   printf("%ju\n",(uintmax_t)process.generation);
   return 0;
  }
@@ -140,7 +146,7 @@ int main(int argc, char **argv) {
  }
  if (argc==2 && strcmp(argv[1],"boot-handle")==0) {
   int fd=-1, forbidden=-1; unsigned tries;
-  struct mac_capability_sendmsg_args message={0};
+  struct chan_msg message={0};
   uint32_t operation=1;
   if (service_authority_info(&info)==-1 || !info.valid || info.mode==0) errx(1,"missing managed boot authority");
   route=service_ambient_lookup_fd();
@@ -151,8 +157,8 @@ int main(int argc, char **argv) {
   for (tries=0; tries<300 && access("/tmp/authority-after-rc",F_OK)!=0; tries++) sleep(1);
   if (tries==300) errx(1,"boot test timed out");
   if (service_authority_info(&info)==-1 || info.valid) errx(1,"boot authority survived rc");
-  message.payload=&operation; message.payload_len=sizeof(operation);
-  if (ioctl(fd,MAC_CAPABILITY_SENDMSG,&message)!=-1 || errno!=EPERM) errx(1,"cached boot handle survived revocation");
+  message.cm_data=&operation; message.cm_len=sizeof(operation);
+  if (chan_send(fd,&message,0,NULL)!=-1 || errno!=EPERM) errx(1,"cached boot handle survived revocation");
   close(fd); puts("AUTHORITY_BOOT_REVOCATION_PASS"); return 0;
  }
  if (argc == 3 && strcmp(argv[1], "check") == 0) {

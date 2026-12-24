@@ -119,6 +119,8 @@
 #include <sys/cap_authority.h>
 #include <sys/dqres.h>
 
+#include <bsm/audit_token.h>
+
 #include <dev/mac_capability/mac_capability_label.h>
 #include <dev/dq/dq.h>
 #include <dev/dq/dq_var.h>
@@ -191,7 +193,7 @@ struct dq_exec_token {
 	uint64_t	 tk_id;
 	uint64_t	 tk_owner_token;
 	uint64_t	 tk_owner_coalition;
-	uint64_t	 tk_owner_nonce;
+	uint64_t	 tk_owner_imageid;
 	pid_t		 tk_owner_pid;
 	int		 tk_owner_jid;
 	bool		 tk_test;	/* minted through the test binding */
@@ -376,19 +378,6 @@ dq_exec_token_queue(struct dq_exec_token *tk, struct dq_queue **qp)
 	return (0);
 }
 
-/*
- * The identity of the owner that TOKEN_INFO reports to the guard, for its
- * registration check (4.11): today the credential's per-exec nonce, which
- * the kernel audit token replaces (owner decision 2026-11-25); kept behind
- * this one helper for that change.
- */
-static uint64_t
-dq_exec_owner_identity(struct ucred *cred)
-{
-
-	return (mac_capability_proc_nonce(cred));
-}
-
 /* May td mint tokens (or bind) as root on a test kernel? */
 static bool
 dq_exec_test_root(struct thread *td __unused)
@@ -482,7 +471,11 @@ dq_exec_token_mint(struct dq_queue *q, struct dq_attach_token *args,
 	tk->tk_owner_token = q->q_owner_token;
 	tk->tk_owner_pid = p->p_pid;
 	tk->tk_owner_jid = td->td_ucred->cr_prison->pr_id;
-	tk->tk_owner_nonce = dq_exec_owner_identity(td->td_ucred);
+	/*
+	 * The owner's image id (audit_token(3)), which TOKEN_INFO reports
+	 * to the guard for its registration check (4.11).
+	 */
+	tk->tk_owner_imageid = td->td_ucred->cr_imageid;
 	tk->tk_test = test;
 	PROC_LOCK(p);
 	if (mac_capability_proc_coalition(p, &co))
@@ -878,7 +871,7 @@ void
 dq_exec_queue_dying(struct dq_queue *q)
 {
 	struct dq_execguard_wlist *old;
-	pid_t pid;
+	pid_t pid __sdt_used;
 	bool was;
 
 	dq_exec_tokens_die(q);
@@ -967,7 +960,7 @@ dq_exec_token_info(struct dq_queue *q, struct dq_attach_token_info *ti,
 	ti->dti_owner_coalition = tk->tk_owner_coalition;
 	ti->dti_token_id = tk->tk_id;
 	ti->dti_owner_token = tk->tk_owner_token;
-	ti->dti_owner_nonce = tk->tk_owner_nonce;
+	ti->dti_owner_imageid = tk->tk_owner_imageid;
 	fdrop(fp, td);
 	return (0);
 }
@@ -1010,7 +1003,7 @@ dq_exec_token_info(struct dq_queue *q, struct dq_attach_token_info *ti,
 #define	DQ_EXEC_X_ENUM(n, v, s, d)	DQX_##n,
 enum dq_exec_reason_idx { DQ_EXEC_REASONS(DQ_EXEC_X_ENUM) DQX_N };
 #define	DQ_EXEC_X_CODE(n, v, s, d)	[DQX_##n] = v,
-static const int dq_exec_reason_code[DQX_N] = {
+static const int dq_exec_reason_code[DQX_N] __sdt_used = {
 	DQ_EXEC_REASONS(DQ_EXEC_X_CODE)
 };
 static counter_u64_t dq_exec_counters[DQX_N];
@@ -1301,15 +1294,17 @@ dq_exec_strings(char *out, const char *from, const char *to, size_t cap,
  * the event goes to.  ordir is NULL for the guard (global names); for a
  * supervised event it is the queue owner's root: the names are relative
  * to it, the files found under it are recorded in xh_reach, and the jail
- * is named as the owner's jail sees it.
+ * is named as the owner's jail sees it: *oprp is that jail, held (the
+ * caller passes it to the post and frees it), NULL for the guard.
  */
 static void
 dq_exec_body(struct thread *td, struct image_params *imgp,
     struct sysentvec *sv, const struct exec_elf_facts *ex,
     struct dq_queue *gq, struct vnode *ordir, struct dq_exec_hold *xh,
-    char **bodyp, size_t *lenp)
+    char **bodyp, size_t *lenp, struct prison **oprp)
 {
 	struct mac_capability_proc_coalition co;
+	audit_token_t rtok;
 	struct dq_exec_strs st;
 	struct dq_exec_event *de;
 	struct image_args *args;
@@ -1359,10 +1354,10 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 	 * can see keeps its id, as ps(1) shows it there (ki_jid); one it
 	 * cannot see (a process attached on the host, outside the jail the
 	 * owner entered afterwards) has no name and id 0, so the id and the
-	 * name always agree.  That does not confine the record: the event
-	 * header's dc_jid (dq_queue.c) stays the caller's raw jail id, so the
-	 * owner still sees the outside jail's id there (a recorded residual;
-	 * dq.4, design section 13).
+	 * name always agree.  The event header's dc_jid follows the same rule
+	 * (dq_event_enqueue_locked) against the same jail: the hold goes back
+	 * in *oprp and rides on the posted event (ev_owner_pr), so an owner's
+	 * jail_attach after this point cannot make the two disagree.
 	 */
 	opr = NULL;
 	if (ordir != NULL) {
@@ -1382,8 +1377,6 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 	else
 		jid = 0;
 	mtx_unlock(&cred->cr_prison->pr_mtx);
-	if (opr != NULL)
-		prison_free(opr);
 	st.s[DQ_EXEC_S_JAIL] = st.jail;
 	st.s[DQ_EXEC_S_INTERP] = __DECONST(char *,
 	    ex->interp != NULL ? ex->interp : "");
@@ -1500,7 +1493,9 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 	de->dxe_pid = p->p_pid;
 	de->dxe_ppid = p->p_pptr != NULL ? p->p_pptr->p_pid : 0;
 	de->dxe_oppid = p->p_oppid;
-	de->dxe_responsible_pid = p->p_cap_responsible_pid;
+	/* responsibility_set(2): the process's own pid when it is its own. */
+	audit_token_responsible(p, &rtok);
+	de->dxe_responsible_pid = audit_token_to_pid(&rtok);
 	if (p->p_pgrp != NULL) {
 		de->dxe_pgid = p->p_pgrp->pg_id;
 		sess = p->p_pgrp->pg_session;
@@ -1520,6 +1515,7 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 	xh->xh_flags = flags;
 	*bodyp = body;
 	*lenp = roundup2(off, 8);
+	*oprp = opr;
 }
 
 /*
@@ -1586,6 +1582,7 @@ dq_exec_decide(struct thread *td, struct image_params *imgp,
 	struct dq_exec_ans *xa;
 	struct dq_queue *gq;
 	struct dq_data *reply;
+	struct prison *opr;
 	struct proc *p;
 	uint64_t event, owner;
 	sbintime_t deadline;
@@ -1672,11 +1669,12 @@ dq_exec_decide(struct thread *td, struct image_params *imgp,
 		vref(imgp->broker_named_vp);
 		xh->xh_named = imgp->broker_named_vp;
 	}
-	dq_exec_body(td, imgp, sv, ex, gq, NULL, xh, &body, &len);
+	dq_exec_body(td, imgp, sv, ex, gq, NULL, xh, &body, &len, &opr);
+	MPASS(opr == NULL);
 	deadline = exec_hold_deadline(imgp);
 	dq_exec_count(DQX_POSTED);
-	error = dq_event_post_wait_exec(gq, body, len, td, deadline, xh, 0,
-	    &reply, &event, &missed);
+	error = dq_event_post_wait_exec(gq, body, len, td, deadline, xh, NULL,
+	    0, &reply, &event, &missed);
 	free(body, M_DQ);
 	dq_reply_free(reply);
 	xa = NULL;
@@ -1882,7 +1880,9 @@ static const struct exec_hold_ops dq_exec_hold_ops = {
 #define	DQ_XD_X_ENUM(n, v, s, d)	DQXD_##n,
 enum dq_xd_reason_idx { DQ_XD_REASONS(DQ_XD_X_ENUM) DQXD_N };
 #define	DQ_XD_X_CODE(n, v, s, d)	[DQXD_##n] = v,
-static const int dq_xd_reason_code[DQXD_N] = { DQ_XD_REASONS(DQ_XD_X_CODE) };
+static const int dq_xd_reason_code[DQXD_N] __sdt_used = {
+	DQ_XD_REASONS(DQ_XD_X_CODE)
+};
 static counter_u64_t dq_xd_counters[DQXD_N];
 
 static SYSCTL_NODE(_kern_dq, OID_AUTO, execdecide,
@@ -2005,6 +2005,7 @@ dq_xd_decide(struct thread *td, struct image_params *imgp,
 	struct dqres_binding *b;
 	struct dq_queue *q;
 	struct dq_data *reply;
+	struct prison *opr;
 	struct proc *p;
 	struct pwd *opwd;
 	uint64_t event;
@@ -2056,14 +2057,23 @@ dq_xd_decide(struct thread *td, struct image_params *imgp,
 		vref(imgp->broker_named_vp);
 		xh->xh_named = imgp->broker_named_vp;
 	}
-	dq_exec_body(td, imgp, sv, ex, q, opwd->pwd_rdir, xh, &body, &len);
+	dq_exec_body(td, imgp, sv, ex, q, opwd->pwd_rdir, xh, &body, &len,
+	    &opr);
 	pwd_drop(opwd);
+	/*
+	 * The jail is named; an owner's jail_attach here moves q_owner_pr
+	 * before the post (debug.dq.exec_hold_pause point 5): the post names
+	 * dc_jid against opr, the jail the body used.
+	 */
+	DQ_FI_PAUSE(DQ_FI_EXEC_HOLD, 5);
 	deadline = exec_hold_deadline(imgp);
 	dq_xd_decision(p->p_pid, 0, DQXD_POSTED, 0);
-	error = dq_event_post_wait_exec(q, body, len, td, deadline, xh,
+	error = dq_event_post_wait_exec(q, body, len, td, deadline, xh, opr,
 	    follow ? DQ_CALLER_F_FOLLOW : DQ_CALLER_F_ATTACHED, &reply,
 	    &event, &missed);
 	free(body, M_DQ);
+	if (opr != NULL)
+		prison_free(opr);
 	dq_reply_free(reply);
 	xa = NULL;
 	if (error == 0) {

@@ -7,6 +7,8 @@
  */
 
 #include <sys/types.h>
+#include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/ioctl.h>
@@ -77,6 +79,16 @@ struct service_client {
 	bool			 closing;
 	bool			 event_overflow;
 	bool			 receiving;	/* (lock) a thread is the receiver */
+	/*
+	 * Counts the receives and cancels that can make room in the session
+	 * end's own bound (a received message, a reply's record, a
+	 * cancelled request's record).  Raised under `lock` with `wake`
+	 * broadcast; a sender reads it before its send, so a refusal for the
+	 * own bound followed by a changed count means the room came after
+	 * the refusal: send again, rather than wait for a message that may
+	 * not come (call_send()).
+	 */
+	_Atomic uint64_t	 room_gen;
 };
 
 struct service_session {
@@ -275,7 +287,7 @@ metadata_from_message(struct service_message_metadata *metadata,
 		metadata->sender_uid = sender->uid;
 		metadata->sender_gid = sender->gid;
 		metadata->sender_prison = sender->prison_id;
-		metadata->sender_nonce = sender->nonce;
+		metadata->sender_imageid = sender->imageid;
 		metadata->sender_abi = sender->abi;
 	}
 }
@@ -368,27 +380,41 @@ service_event(struct channel *channel, struct channel_message *message,
 
 /*
  * End the session's channel so that a thread asleep in the kernel on it (the
- * receiver, or a sender waiting for room) wakes at once: the instance is
- * revoked.  The session has failed or is closing.
+ * receiver, or a sender waiting for room) wakes at once: a channel(4) end is
+ * shut down (CHAN_CTL_SHUTDOWN), a mac_capability(4) instance terminated.
+ * The session has failed or is closing.
  */
 static void
 terminate_channel(struct service_client *client)
 {
+	int fd;
 
 	/* Allowed (checked at creation); a channel already dead needs none. */
-	if (client->channel != NULL)
-		(void)ioctl(channel_fd(client->channel),
-		    MAC_CAPABILITY_TERMINATE, NULL);
+	if (client->channel == NULL)
+		return;
+	fd = channel_fd(client->channel);
+	if (service_fd_native(fd))
+		(void)chan_ctl(fd, CHAN_CTL_SHUTDOWN, NULL);
+	else
+		(void)ioctl(fd, MAC_CAPABILITY_TERMINATE, NULL);
 }
 
-/* Whether the descriptor's ioctl rights include MAC_CAPABILITY_TERMINATE. */
+/*
+ * Whether the descriptor may end the session as terminate_channel() does:
+ * CAP_SHUTDOWN on a channel(4) end of its own; MAC_CAPABILITY_TERMINATE in
+ * the ioctl rights of a mac_capability(4) instance or transition end.
+ */
 static bool
 terminate_allowed(int fd)
 {
 	unsigned long *cmds;
+	cap_rights_t rights;
 	ssize_t i, n;
 	bool allowed;
 
+	if (service_fd_native(fd))
+		return (cap_rights_get(fd, &rights) == 0 &&
+		    cap_rights_is_set(&rights, CAP_SHUTDOWN));
 	n = cap_ioctls_get(fd, NULL, 0);
 	if (n == CAP_IOCTLS_ALL || (n == -1 && errno == ENOSYS))
 		return (true);
@@ -453,6 +479,7 @@ receive_once(struct service_client *client, const struct timespec *deadline,
 	}
 	(void)lock_mutex(&client->lock);
 	client->receiving = false;
+	atomic_fetch_add_explicit(&client->room_gen, 1, memory_order_release);
 	(void)pthread_cond_broadcast(&client->wake);
 	/* A close revokes the channel to wake us: that is not a failure. */
 	if (error != 0 && error != EINTR && !client->closing) {
@@ -461,6 +488,70 @@ receive_once(struct service_client *client, const struct timespec *deadline,
 		(void)lock_mutex(&client->lock);
 	}
 	return (error == EINTR ? EINTR : 0);
+}
+
+/*
+ * Send a call's request, waiting only for room in the peer's queue, as
+ * before channel S3.  On a channel(4) end the request's kernel record also
+ * takes room in this end's own bound, which only this end's receives make;
+ * the kernel never waits for it and refuses the send with EAGAIN.  The
+ * caller then receives, as the session's receiver or by waiting for the
+ * thread that is, and sends again, within the call's one deadline.  Room
+ * another thread made after the refusal (its receive or cancel raised
+ * room_gen) is not waited for again: the send is retried at once.  A
+ * receive here waits for a message: the bound holds messages to receive,
+ * or records whose replies will come (records alone fill it only with
+ * kern.ipc.chan.recvspace lowered below libchannel's pending-request
+ * limit's worth of them).  0 or an errno; nothing was sent unless 0.
+ */
+static int
+call_send(struct service_client *client, uint64_t *tokenp,
+    const struct channel_outgoing *outgoing, const struct timespec *deadline,
+    uint32_t timeout_ms) __no_lock_analysis
+{
+	bool attempted;
+	uint64_t gen;
+	int error;
+
+	attempted = false;
+	for (;;) {
+		gen = atomic_load_explicit(&client->room_gen,
+		    memory_order_acquire);
+		if (channel_request_send_wait(client->channel, tokenp,
+		    outgoing, kernel_deadline(deadline, timeout_ms)) == 0)
+			return (0);
+		error = errno;
+		if (error != EAGAIN)
+			return (error);
+		if (lock_mutex(&client->lock) == -1)
+			return (errno);
+		if (client->closing || client->terminal_error != 0) {
+			error = client->terminal_error != 0 ?
+			    client->terminal_error : ECANCELED;
+			(void)pthread_mutex_unlock(&client->lock);
+			return (error);
+		}
+		if (deadline_expired(deadline, timeout_ms) &&
+		    (timeout_ms != 0 || attempted)) {
+			(void)pthread_mutex_unlock(&client->lock);
+			return (ETIMEDOUT);
+		}
+		if (atomic_load_explicit(&client->room_gen,
+		    memory_order_relaxed) != gen) {
+			/* Room was made after the refusal: send again. */
+			(void)pthread_mutex_unlock(&client->lock);
+			continue;
+		}
+		attempted = true;
+		error = 0;
+		if (!client->receiving)
+			error = receive_once(client, deadline, timeout_ms);
+		else if (timeout_ms != 0)
+			wait_wake(client, deadline, timeout_ms);
+		(void)pthread_mutex_unlock(&client->lock);
+		if (error != 0)
+			return (error);
+	}
 }
 
 static int
@@ -581,7 +672,7 @@ service_client_call_internal(struct service_client *client,
 	size_t i;
 	ssize_t result;
 	int cancel_state, error, sent;
-	bool attempted;
+	bool assigned, attempted, done;
 
 	if (client == NULL || request_data == NULL || request_length == 0 ||
 	    reply == NULL || reply_capacity == 0 || reply_nfds == NULL ||
@@ -641,10 +732,33 @@ service_client_call_internal(struct service_client *client,
 		goto fail_active;
 	}
 	(void)pthread_mutex_unlock(&client->channel_lock);
-	/* The request may complete (the channel failing) during the send. */
-	sent = channel_request_send_wait(client->channel, token, &outgoing,
-	    kernel_deadline(&deadline, timeout_ms));
-	error = sent == -1 ? errno : 0;
+	/*
+	 * The request may complete (the channel failing) during the send.  On
+	 * a channel(4) end start leaves the token 0 and the send learns it from
+	 * the kernel; it is recorded below, under channel_lock.
+	 */
+	assigned = token == 0;
+	error = call_send(client, &token, &outgoing, &deadline, timeout_ms);
+	sent = error == 0 ? 0 : -1;
+	if (sent == 0 && assigned &&
+	    lock_mutex(&client->channel_lock) == 0) {
+		/*
+		 * Completion only happens under channel_lock: a request the
+		 * channel's failure completed meanwhile is done and freed.  A
+		 * reply that came before the token completes it here.
+		 */
+		if (lock_mutex(&client->lock) == 0) {
+			done = call.done;
+			(void)pthread_mutex_unlock(&client->lock);
+			if (!done)
+				channel_request_sent(request, token);
+			else
+				/* No reply is awaited: end its record. */
+				channel_request_sent_forget(client->channel,
+				    token);
+		}
+		(void)pthread_mutex_unlock(&client->channel_lock);
+	}
 	if (sent == -1) {
 		/*
 		 * A peer that is gone reads as on receive (ECONNRESET), for
@@ -723,6 +837,20 @@ cancel:
 			if (!call.done) {
 				(void)pthread_mutex_unlock(&client->lock);
 				(void)channel_request_cancel(request);
+				/*
+				 * The cancel gave back the request's record in
+				 * the session end's own bound: a sender
+				 * refused for it sends again (call_send()).
+				 */
+				if (lock_mutex(&client->lock) == 0) {
+					atomic_fetch_add_explicit(
+					    &client->room_gen, 1,
+					    memory_order_release);
+					(void)pthread_cond_broadcast(
+					    &client->wake);
+					(void)pthread_mutex_unlock(
+					    &client->lock);
+				}
 			} else
 				(void)pthread_mutex_unlock(&client->lock);
 		}
@@ -1146,19 +1274,17 @@ service_session_receive_event(struct service_session *session,
  * switchboard itself); ECONNRESET if the switchboard serving the private
  * channel exits, EINTR as service_runtime(3) describes.
  *
- * The private channel belongs to this call alone, so the exchange is one raw
- * request and one raw reply rather than a session, whose waits are sliced.
+ * The private channel (a channel(4) end) belongs to this call alone, so the
+ * exchange is one chan_call(2) rather than a session, whose waits are
+ * sliced: the kernel hands the reply to this call.
  */
-#define	LOOKUP_REQUEST_TOKEN	1ULL	/* any non-zero token: a request */
-
 static int
 service_lookup_over_channel(int lookup_chan, const char *name, int *session_fdp)
 {
-	struct mac_capability_sendmsg_args send;
-	struct mac_capability_recvmsg_args recv;
 	struct service_lookup_owned owned;
 	struct svc_lookup_req req;
 	struct svc_reply reply;
+	struct chan_msg rq, rp;
 	int error, pd = -1, reply_fd = -1;
 
 	*session_fdp = -1;
@@ -1174,36 +1300,30 @@ service_lookup_over_channel(int lookup_chan, const char *name, int *session_fdp)
 	owned.process = &pd;
 	owned.reply = &reply_fd;
 	owned.session = NULL;
-	/* The wait for room in a full queue is a cancellation point. */
+	/* The waits for room and for the reply are cancellation points. */
 	pthread_cleanup_push(service_lookup_cleanup, &owned);
-
-	memset(&send, 0, sizeof(send));
-	send.payload = &req;
-	send.payload_len = sizeof(req);
-	send.fds = pd >= 0 ? &pd : NULL;
-	send.nfds = pd >= 0 ? 1 : 0;
-	send.reply_token = LOOKUP_REQUEST_TOKEN;
-	error = service_channel_send_wait(lookup_chan, &send) == -1 ? errno : 0;
+	memset(&rq, 0, sizeof(rq));
+	rq.cm_data = &req;
+	rq.cm_len = sizeof(req);
+	rq.cm_fds = pd >= 0 ? &pd : NULL;
+	rq.cm_nfds = pd >= 0 ? 1 : 0;
+	memset(&rp, 0, sizeof(rp));
+	memset(&reply, 0, sizeof(reply));
+	rp.cm_data = &reply;
+	rp.cm_len = sizeof(reply);
+	rp.cm_fds = &reply_fd;
+	rp.cm_nfds = 1;
+	error = service_wait_call(lookup_chan, &rq, &rp) == -1 ? errno : 0;
 	pthread_cleanup_pop(0);
 	if (pd >= 0)
 		(void)close(pd);
 	if (error != 0)
 		return (errno = error, -1);
-
-	memset(&recv, 0, sizeof(recv));
-	memset(&reply, 0, sizeof(reply));
-	recv.payload = &reply;
-	recv.payload_len = sizeof(reply);
-	recv.fds = &reply_fd;
-	recv.nfds = 1;
-	if (service_channel_recv_wait(lookup_chan, &recv) == -1)
-		return (-1);
-	if (recv.reply_token != LOOKUP_REQUEST_TOKEN ||
-	    recv.payload_len != sizeof(reply) || reply.status < 0 ||
+	if (rp.cm_len != sizeof(reply) || reply.status < 0 ||
 	    reply.status > ELAST ||
-	    (reply.status == 0 ? recv.nfds != 1 || reply_fd < 0 :
-	    recv.nfds != 0)) {
-		if (recv.nfds != 0 && reply_fd >= 0)
+	    (reply.status == 0 ? rp.cm_nfds != 1 || reply_fd < 0 :
+	    rp.cm_nfds != 0)) {
+		if (rp.cm_nfds != 0 && reply_fd >= 0)
 			(void)close(reply_fd);
 		errno = EBADMSG;
 		return (-1);

@@ -25,7 +25,7 @@
 #define	ACCT_STATUS_ERR		1
 #define	ACCT_STATUS_DEAD	2	/* process has exited */
 #define	ACCT_STATUS_DENIED	3	/* would exceed limit */
-#define	ACCT_STATUS_EPERM	4	/* permission denied */
+#define	ACCT_STATUS_EPERM	4	/* not returned */
 
 /* Request: charge / release / set */
 struct acct_charge_request {

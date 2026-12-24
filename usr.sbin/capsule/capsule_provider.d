@@ -52,7 +52,6 @@ provider capsule {
 	probe mint__system(uint32_t gates, int result);
 	probe mint__vsock(uint64_t cid, uint32_t port_min,
 	    uint32_t port_max, int result);
-	probe channel__create(int result);
 	probe coalition__create(int result);
 	probe service__delegate(const char *name, int result);
 
@@ -60,7 +59,7 @@ provider capsule {
 	probe ipc__recv(uint32_t op);
 	probe ipc__reply(uint32_t op, int status);
 	probe ipc__dispatch__done(uint32_t op, int status, uint64_t duration_ns);
-	probe ipc__nonce__mismatch(uint64_t got, uint64_t expected);
+	probe ipc__imageid__mismatch(uint64_t got, uint64_t expected);
 
 	/* Bootstrap — switchboard lifecycle from capsule's perspective */
 	probe bootstrap__start(pid_t pid);
@@ -86,9 +85,8 @@ provider capsule {
 	probe capsule__engine__up(pid_t switchboard_pid);		/* engine up, switchboard live */
 	probe capsule__converge();				/* switchboard converged */
 	probe capsule__converge__fail();			/* switchboard permanently failed */
-	probe capsule__ambient__install(int fd, int replaced);	/* §21 lookup channel pinned */
-	probe capsule__ambient__fail(int error);		/* §21 pin rejected/failed */
-	probe capsule__ambient__carry(int fd);			/* per-getty dup2 carry */
+	probe capsule__ambient__install(int fd, int replaced);	/* system connector kept */
+	probe capsule__ambient__fail(int error);		/* system connector not kept */
 	probe capsule__lifecycle(int op, int howto, int reboot, int trans);
 	probe capsule__world__stop();				/* graceful switchboard stop begin */
 	probe capsule__world__kill();				/* SIGKILL escalation */

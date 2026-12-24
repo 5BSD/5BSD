@@ -6,6 +6,7 @@
  * Linux perf_event_open(2), software counting subset.
  */
 #include <sys/param.h>
+#include <sys/capsicum.h>
 #include <sys/errno.h>
 #include <sys/eventhandler.h>
 #include <sys/file.h>
@@ -32,6 +33,8 @@
 #include <compat/linux/linux_emul.h>
 #include <compat/linux/linux_ioctl.h>
 #include <compat/linux/linux_util.h>
+
+#include <security/mac/mac_framework.h>
 
 #define LINUX_PERF_TYPE_SOFTWARE 1
 #define LINUX_PERF_COUNT_SW_TASK_CLOCK 1
@@ -432,17 +435,43 @@ linux_perf_ioctl(struct thread *td, struct linux_ioctl_args *args)
 {
 	struct linux_perf_event *pe;
 	struct linux_perf_raw raw;
+	struct filedesc *fdp;
 	struct file *fp;
 	uint64_t now, value, enabled, id;
 	int error;
 
-	error = fget(td, args->fd, &cap_ioctl_rights, &fp);
-	if (error != 0)
-		return (error);
+	/*
+	 * These commands never reach kern_ioctl(), so its descriptor and
+	 * policy checks are made here, before the command is looked at.
+	 * The descriptor's ioctl allowlist (cap_ioctls_limit(2)) is compared
+	 * with the number the program passed: perf events have no native
+	 * ioctl commands, so there is no other number for it.  A descriptor
+	 * without CAP_IOCTL allows no command.
+	 */
+	fdp = td->td_proc->p_fd;
+	FILEDESC_SLOCK(fdp);
+	fp = fget_noref(fdp, args->fd);
+	if (fp == NULL) {
+		FILEDESC_SUNLOCK(fdp);
+		return (EBADF);
+	}
 	if (fp->f_ops != &linux_perf_ops) {
-		fdrop(fp, td);
+		FILEDESC_SUNLOCK(fdp);
 		return (ENOIOCTL);
 	}
+	error = cap_ioctl_check(fdp, args->fd, args->cmd);
+	if (error == 0 && !fhold(fp))
+		error = EBADF;
+	FILEDESC_SUNLOCK(fdp);
+	if (error != 0)
+		return (error);
+#ifdef MAC
+	error = mac_file_check_ioctl(td->td_ucred, fp, args->fd, args->cmd);
+	if (error != 0) {
+		fdrop(fp, td);
+		return (error);
+	}
+#endif
 	pe = fp->f_data;
 	if (args->cmd != LINUX_PERF_IOC_ENABLE &&
 	    args->cmd != LINUX_PERF_IOC_DISABLE &&

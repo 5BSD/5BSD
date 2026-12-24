@@ -14,6 +14,8 @@
  * sequence gap, never a stall of the queue it watches.
  */
 
+#include "opt_dq.h"
+
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/capsicum.h>
@@ -440,12 +442,21 @@ dq_observer_read(struct file *fp, struct uio *uio,
 		TAILQ_REMOVE(&ob->ob_pending, rec, or_link);
 		ob->ob_count--;
 		DQ_UNLOCK(q);
+		DQ_FI_PAUSE(DQ_FI_OBSERVER_COPY, 1);
 		error = dq_observer_copyout(rec, uio, iovsave);
 		DQ_LOCK(q);
 		if (error != 0) {
-			/* Put it back: the reader is serialized by ob_rdsx. */
+			/*
+			 * Put it back: the reader is serialized by ob_rdsx.
+			 * A poll(2) or kevent(2) that looked during the copy
+			 * may have seen the queue empty, so tell it again.
+			 * No reader sleeps on ob_pending: it would hold
+			 * ob_rdsx.
+			 */
 			TAILQ_INSERT_HEAD(&ob->ob_pending, rec, or_link);
 			ob->ob_count++;
+			selwakeup(&ob->ob_sel);
+			KNOTE_LOCKED(&ob->ob_sel.si_note, 0);
 			if (copied)
 				error = 0;
 			break;

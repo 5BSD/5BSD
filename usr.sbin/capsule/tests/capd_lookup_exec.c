@@ -7,22 +7,22 @@
  * its kernel process slot, so the command reaches a SwitchBoard through the
  * normal process route and needs no special path of its own.
  *
- *   -s SOCKET  the route a test-local Capsule holds from its own SwitchBoard,
- *              fetched from its control socket (CTL_OP_LOOKUP, root only);
+ *   -s SOCKET  the route a test-local Capsule holds from its own SwitchBoard
+ *              (that SwitchBoard's system listener's connector, channel
+ *              S4b), fetched from its control socket (CTL_OP_LOOKUP, root
+ *              only);
  *   -P         with -s, attach a 4-byte payload the operation must refuse
- *              (EINVAL); exercises the refusal path, never installs a route;
- *   -i         the route this process inherited, taken out of the slot,
- *              cleared, and installed again (checks install-then-exec
- *              against a live plane without a private stack).
+ *              (EINVAL); exercises the refusal path, never installs a route.
  *
  * The slot replaces whatever route was inherited, so a command run through
- * -s can never reach the system SwitchBoard by accident.
+ * -s can never reach the system SwitchBoard by accident.  (The -i mode,
+ * which reinstalled the inherited route, is gone with channel S4b: GET gives
+ * the process's own line, which is not a route.)
  */
 
 #include <sys/types.h>
 #include <sys/cap_process.h>
 #include <sys/socket.h>
-#include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 
@@ -43,7 +43,7 @@ static void
 usage(void)
 {
 	fprintf(stderr,
-	    "usage: capd_lookup_exec -s socket [-P] | -i command [argument ...]\n");
+	    "usage: capd_lookup_exec -s socket [-P] command [argument ...]\n");
 	exit(EX_USAGE);
 }
 
@@ -144,38 +144,17 @@ capsule_route(const char *path, bool payload)
 	return (fd);
 }
 
-/* Take the inherited route out of the slot; returns an owned descriptor. */
-static int
-inherited_route(void)
-{
-	int fd;
-
-	fd = (int)syscall(SYS_cap_process, MAC_CAP_PROCESS_GET, -1, 0, NULL);
-	if (fd == -1)
-		err(EX_UNAVAILABLE, "no inherited discovery route");
-	if (service_clear_ambient_lookup() == -1)
-		err(EX_OSERR, "service_clear_ambient_lookup");
-	if (syscall(SYS_cap_process, MAC_CAP_PROCESS_GET, -1, 0, NULL) != -1 ||
-	    errno != ENOENT)
-		errx(EX_SOFTWARE, "the slot still holds a route after clear");
-	return (fd);
-}
-
 int
 main(int argc, char **argv)
 {
 	const char *socket_path;
-	bool inherited, payload;
+	bool payload;
 	int ch, fd;
 
 	socket_path = NULL;
-	inherited = false;
 	payload = false;
-	while ((ch = getopt(argc, argv, "iPs:")) != -1) {
+	while ((ch = getopt(argc, argv, "Ps:")) != -1) {
 		switch (ch) {
-		case 'i':
-			inherited = true;
-			break;
 		case 'P':
 			payload = true;
 			break;
@@ -188,11 +167,10 @@ main(int argc, char **argv)
 	}
 	argc -= optind;
 	argv += optind;
-	if (argc < 1 || inherited == (socket_path != NULL) ||
-	    (payload && socket_path == NULL))
+	if (argc < 1 || socket_path == NULL)
 		usage();
 
-	fd = inherited ? inherited_route() : capsule_route(socket_path, payload);
+	fd = capsule_route(socket_path, payload);
 	if (service_install_ambient_lookup(fd) == -1)
 		err(EX_OSERR, "service_install_ambient_lookup");
 	/* The slot holds its own reference and is inherited across exec. */

@@ -1,0 +1,136 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+.Dd December 20, 2026
+.Dt CONFINE.UCL 5
+.Os
+.Sh NAME
+.Nm confine.ucl
+.Nd BSDConfine configuration
+.Sh DESCRIPTION
+.Pa /etc/confine.ucl
+configures
+.Xr BSDConfine 8 ,
+the daemon of
+.Xr confine 1 .
+It is a UCL object; every key is optional and an unknown key is an error.
+The daemon reads it again for every request, so a change applies to the
+next session; a file that does not parse refuses requests until it is
+fixed.
+.Va staging_root
+is read only when the daemon starts.
+.Bl -tag -width "max_sessions_uid"
+.It Va max_sessions_uid
+The number of sessions one non-root user may run at once.
+While it is unset, every non-root request is refused: each session makes
+root-owned objects (mounts, two jails, a
+.Xr dq 4
+queue, a dataset) that no per-user limit charges to its caller.
+.It Va max_sessions
+The number of sessions that may run at once; unset, no bound.
+.It Va allow_users , allow_groups
+Arrays of user and group names.
+When either is set, a non-root caller must be listed in one.
+.It Va staging_root
+The staging root, default
+.Pa /var/db/confine .
+It must be a file system of its own, mounted
+.Cm nosuid .
+.It Va devfs_ruleset
+The session devfs ruleset, a name from
+.Xr devfs.rules 5
+or a number; default
+.Dq devfsrules_confine .
+A ruleset with no rules loaded is refused.
+.It Va mirror_exclude
+File system types never mirrored into a session, besides
+.Dq devfs
+and
+.Dq fdescfs ,
+which never are whatever the list says; default
+.Dq devfs ,
+.Dq fdescfs ,
+.Dq linprocfs ,
+.Dq linsysfs
+and
+.Dq autofs .
+.It Va mirror_include
+Paths of other jails that are mirrored and visible after all.
+.It Va unix_allow_default
+Host unix sockets a session may connect to, absolute paths; default
+.Pa /var/run/log .
+Each is reached through a hard link in a directory the session's
+controller makes on the socket's file system
+.Pq Xr BSDConfine 8 .
+.It Va hidden
+An object whose keys
+.Va caller_secrets
+(patterns relative to the caller's home directory) and
+.Va host_secrets
+(absolute patterns) each replace that class of
+.Pa /etc/defaults/confine-review.ucl .
+A pattern is an
+.Xr fnmatch 3
+pattern with
+.Dv FNM_PATHNAME
+and hides the name it matches and everything under it, when the session's
+credential could read it on the host.
+The computed class
+.Cm other_homes
+hides the home directory of every account whose user ID is at least
+.Va minuid
+in
+.Xr pw.conf 5
+(1000, the default of
+.Xr pw 8 ,
+without it), other than the caller's,
+.Pa / ,
+and the directories above the caller's home; system accounts' homes,
+such as
+.Pa /usr/share/man ,
+stay visible.
+A
+.Va host_secrets
+pattern that matches the caller's home or a directory above it is not
+applied to that caller; that caller's own keys there stay hidden by
+.Va caller_secrets ,
+so a list given for it must keep
+.Dq .ssh/id_*
+and
+.Dq .ssh/*.key
+or every request is refused.
+A
+.Va host_secrets
+pattern with no wildcard whose last component is a symbolic link also
+hides the link's target.
+The classes match names: a hidden file stays reachable through another
+name the host gives it, a hard link or a symbolic link elsewhere that
+points into it, unless that name is listed too.
+.It Va flagged
+An object whose key
+.Va system_credentials
+replaces that class: names that stay visible but whose every read is a
+review notice.
+.It Va environment
+An object whose one key,
+.Va drop ,
+lists variables a session does not inherit; default
+.Ev SSH_AUTH_SOCK ,
+.Ev GPG_AGENT_INFO
+and
+.Ev DBUS_SESSION_BUS_ADDRESS .
+.El
+.Pp
+.Pa /etc/defaults/confine-review.ucl
+holds the classes' defaults and must exist; the list of Linux
+interpreters whose images a session refuses is its
+.Va linux_interpreters ,
+and otherwise the list built into
+.Xr libdq 3 .
+.Sh EXAMPLES
+.Bd -literal -offset indent
+max_sessions_uid = 2;
+allow_groups = ["staff"];
+.Ed
+.Sh SEE ALSO
+.Xr confine 1 ,
+.Xr BSDConfine 8

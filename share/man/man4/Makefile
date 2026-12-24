@@ -106,7 +106,6 @@ MAN=	aac.4 \
 	mac_capability_accounting.4 \
 	mac_capability_capprotect.4 \
 	mac_capability_coalition.4 \
-	mac_capability_identity.4 \
 	mac_capability_isolation.4 \
 	mac_capability_mount.4 \
 	mac_capability_node.4 \

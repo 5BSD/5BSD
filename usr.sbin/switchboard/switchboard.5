@@ -1,7 +1,7 @@
 .\"-
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd September 25, 2026
+.Dd December 19, 2026
 .Dt SWITCHBOARD 5
 .Os
 .Sh NAME
@@ -53,6 +53,25 @@ before releasing the child's launch gate.
 The exemption survives exec but is not inherited by forked children.
 It is separate from signal protection and does not reserve memory.
 Exec-only application manifests cannot declare this launch policy.
+.Sh LAUNCH ROLES
+A daemon unit may set
+.Va roles ,
+a string or an array of unique role names, to have Switchboard put kernel
+roles into its launch grant
+.Pq Xr auth_grant 2 .
+The one name is
+.Dq Li responsibility :
+.Dv CAP_AUTH_ROLE_RESPONSIBILITY ,
+with which the unit may attribute a process it launches, before that
+process executes, to any process an audit token names
+.Pq Xr responsibility_set 2 .
+An unknown or repeated name fails the parse.
+Switchboard honours the key only for a unit of a root-owned System bundle;
+any other unit that declares it fails to launch.
+Exec-only application manifests and private helpers
+.Pq Va activation.helper
+cannot declare it: a helper launched for a supervised requester would run
+without its roles.
 .Sh BUNDLE.UCL
 Required keys are:
 .Bl -tag -width bundle_id

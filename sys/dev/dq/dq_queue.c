@@ -57,7 +57,6 @@
 #include <vm/vm_object.h>
 
 #include <security/mac/mac_framework.h>
-#include <dev/mac_capability/mac_capability_label.h>
 
 #include <dev/dq/dq.h>
 #include <dev/dq/dq_var.h>
@@ -232,8 +231,15 @@ dq_queue_die(struct dq_queue *q)
 		DQ_UNLOCK(q);
 		return;
 	}
-	/* No owner and no mint from here on: one section (dq_queue_enter). */
-	q->q_flags |= DQ_Q_DEAD | DQ_Q_CLOSING;
+	/*
+	 * No owner and no mint from here on: one section (dq_queue_enter).
+	 * A release store: the tests that read CLOSING without q_mtx
+	 * (dq_object_usable and the acquire loads beside it) see it in every
+	 * call ordered after this section, as any hand-over between the two
+	 * threads orders it.
+	 */
+	atomic_store_rel_int(&q->q_flags,
+	    q->q_flags | DQ_Q_DEAD | DQ_Q_CLOSING);
 	/* The owner outlives its queues: the die runs at its exit at last. */
 	if (q->q_owner != NULL)
 		atomic_subtract_int(&q->q_owner->p_dqqueues, 1);
@@ -334,7 +340,8 @@ dq_queue_die(struct dq_queue *q)
 	free(objs, M_DQ);
 
 	DQ_LOCK(q);
-	q->q_flags |= DQ_Q_DIED;
+	/* As every store to q_flags after the queue is published. */
+	atomic_store_rel_int(&q->q_flags, q->q_flags | DQ_Q_DIED);
 	wakeup(&q->q_dier);
 	DQ_UNLOCK(q);
 }
@@ -472,8 +479,21 @@ dq_queue_enter(struct dq_queue *q, struct thread *td)
 /*
  * 15.4: a process that holds the queue may not operate on its objects
  * (EDEADLK); the test is by the queue's struct file in the caller's table,
- * so dup, fork and a pdfork'ed helper are covered.  FILEDESC_SLOCK comes
- * before q_mtx in the lock order; the caller holds no dq lock.
+ * so a dup, every thread of the controller and every process that shares
+ * its table (rfork without RFFDG, a pdrfork'ed helper made that way) are
+ * covered.  A process with a copy of the table (fork, pdfork, rfork with
+ * RFFDG) is not: a pinned entry is never copied, so it does not hold the
+ * queue and is served.  FILEDESC_SLOCK comes before q_mtx in the lock
+ * order; the caller holds no dq lock.
+ *
+ * The queue's file is pinned, and a pinned file enters a table only through
+ * an install that marks the table before the entry can be found (fd_pinned,
+ * _finstall_prop(); the mark is never cleared).  A table without the mark
+ * has never held a pinned file, so it does not hold this one: a process
+ * that is not a controller, and shares no table with one, is answered by
+ * one load and takes neither lock.  A marked table is scanned as before,
+ * whichever pinned file marked it and whether or not that file is still
+ * open, and ds2_holder_scans counts the scan under the q_mtx it takes.
  */
 bool
 dq_caller_holds_queue(struct dq_queue *q, struct thread *td)
@@ -489,9 +509,12 @@ dq_caller_holds_queue(struct dq_queue *q, struct thread *td)
 	fdp = td->td_proc->p_fd;
 	if (fdp == NULL)
 		return (false);
+	if (atomic_load_acq_int(&fdp->fd_pinned) == 0)
+		return (false);
 	held = false;
 	FILEDESC_SLOCK(fdp);
 	DQ_LOCK(q);
+	q->q_stats.ds2_holder_scans++;
 	qfp = (q->q_flags & DQ_Q_CLOSING) != 0 ? NULL : q->q_file;
 	DQ_UNLOCK(q);
 	if (qfp != NULL) {
@@ -1002,7 +1025,15 @@ dq_object_revoke_locked(struct dq_queue *q, struct dq_object *o, int why,
 		DQO_UNLOCK(o);
 		return;
 	}
-	o->o_state = DQ_OBJ_REVOKED;
+	/*
+	 * The one change of o_state after the mint, by a release store: the
+	 * usable test loads it with acquire and without o_mtx, so every
+	 * operation ordered after the revoke, as any hand-over between the
+	 * two threads orders it, is refused there.  Any other that passed
+	 * the test is failed below, or by the post's own test under the
+	 * locks (dq_event_post_wait_ev).
+	 */
+	atomic_store_rel_int(&o->o_state, DQ_OBJ_REVOKED);
 	dq_file_knote(o, NOTE_REVOKE);
 	DQO_UNLOCK(o);
 	TAILQ_FOREACH_SAFE(ev, &q->q_pending, ev_link, evtmp) {
@@ -1310,6 +1341,10 @@ dq_event_rele(struct dq_event_k *ev)
 	}
 	cv_destroy(&ev->ev_cv);
 	dq_data_rele(ev->ev_reply);
+	if (ev->ev_caller_pr != NULL)
+		prison_free(ev->ev_caller_pr);
+	if (ev->ev_owner_pr != NULL)
+		prison_free(ev->ev_owner_pr);
 	if (ev->ev_object != NULL)
 		dq_object_rele(ev->ev_object);
 	/* The held exec of an EXEC_DECIDE (its process and vnodes). */
@@ -1369,10 +1404,12 @@ dq_reply_free(struct dq_data *reply)
  * DQ_CALLER_F_KERNEL with pid 0.  Never the file's credential, which in
  * stage 1a is the controller's, with one exception: RELEASE (C9) carries
  * the kernel caller with the file's credential ids (f_cred, set by
- * dq_caller_set_ids at the close), as deferred I/O on behalf of a file
- * does; for a descriptor the controller minted those are its own.
+ * dq_event_set_caller_ids at the close), as deferred I/O on behalf of a
+ * file does; for a descriptor the controller minted those are its own.
+ * dc_jid is the raw jail id here; the enqueue names it relative to the
+ * queue owner's jail (dq_event_caller_jail).  Returns the credential.
  */
-static void
+static struct ucred *
 dq_caller_fill(struct dq_caller *dc, struct thread *td, bool kcaller)
 {
 	struct ucred *cred;
@@ -1397,7 +1434,7 @@ dq_caller_fill(struct dq_caller *dc, struct thread *td, bool kcaller)
 		dc->dc_gid = cred->cr_rgid;
 		dc->dc_egid = cred->cr_gid;
 		dc->dc_jid = cred->cr_prison->pr_id;
-		return;
+		return (cred);
 	}
 	if (nothread || p == NULL || (p->p_flag & P_KPROC) != 0) {
 		dc->dc_flags |= DQ_CALLER_F_KERNEL;
@@ -1413,19 +1450,40 @@ dq_caller_fill(struct dq_caller *dc, struct thread *td, bool kcaller)
 	dc->dc_gid = cred->cr_rgid;
 	dc->dc_egid = cred->cr_gid;
 	dc->dc_jid = cred->cr_prison->pr_id;
-	dc->dc_nonce = mac_capability_proc_nonce(cred);
+	dc->dc_imageid = cred->cr_imageid;
+	return (cred);
 }
 
-/* A caller's credential ids from cred (a file's f_cred). */
-void
-dq_caller_set_ids(struct dq_caller *dc, struct ucred *cred)
+/*
+ * The caller's jail, held while the event lives (none for the host, which
+ * is never freed and whose id 0 every jail sees as it is).
+ */
+static void
+dq_event_caller_jail(struct dq_event_k *ev, struct prison *pr)
 {
 
+	if (ev->ev_caller_pr != NULL)
+		prison_free(ev->ev_caller_pr);
+	ev->ev_caller_pr = NULL;
+	if (pr != &prison0) {
+		prison_hold(pr);
+		ev->ev_caller_pr = pr;
+	}
+}
+
+/* An event's caller credential ids from cred (a file's f_cred). */
+void
+dq_event_set_caller_ids(struct dq_event_k *ev, struct ucred *cred)
+{
+	struct dq_caller *dc;
+
+	dc = &ev->ev_hdr.de_caller;
 	dc->dc_uid = cred->cr_ruid;
 	dc->dc_euid = cred->cr_uid;
 	dc->dc_gid = cred->cr_rgid;
 	dc->dc_egid = cred->cr_gid;
 	dc->dc_jid = cred->cr_prison->pr_id;
+	dq_event_caller_jail(ev, cred->cr_prison);
 }
 
 /*
@@ -1456,9 +1514,10 @@ dq_event_alloc_flags(struct dq_object *o, uint32_t op, const void *body,
 		ev->ev_object = o;
 		ev->ev_hdr.de_object = o->o_id;
 	}
-	dq_caller_fill(&ev->ev_hdr.de_caller, td, kcaller);
-	ev->ev_requester = ev->ev_hdr.de_caller.dc_nonce != 0 ?
-	    ev->ev_hdr.de_caller.dc_nonce :
+	dq_event_caller_jail(ev,
+	    dq_caller_fill(&ev->ev_hdr.de_caller, td, kcaller)->cr_prison);
+	ev->ev_requester = ev->ev_hdr.de_caller.dc_imageid != 0 ?
+	    ev->ev_hdr.de_caller.dc_imageid :
 	    ((uint64_t)1 << 63) | (uint64_t)ev->ev_hdr.de_caller.dc_pid;
 	nanouptime(&ts);
 	ev->ev_hdr.de_time.tv_sec = ts.tv_sec;
@@ -1499,9 +1558,25 @@ dq_event_alloc(struct dq_object *o, uint32_t op, const void *body,
 int
 dq_event_enqueue_locked(struct dq_queue *q, struct dq_event_k *ev)
 {
+	struct prison *opr;
 	uint32_t op;
 
 	DQ_LOCK_ASSERT(q);
+	/*
+	 * The caller's jail as the owner's jail sees it, as ps(1) shows it
+	 * there (FreeBSD's convention, and dxe_jid's): its own id for the
+	 * owner's jail or one beneath it, 0 for any other.  q_owner_pr follows
+	 * the owner's jail_attach (dq_resolve.c).  A supervised EXEC_DECIDE,
+	 * whose body named the jail before the post, is named against the
+	 * owner jail its body used (ev_owner_pr), so an owner's jail_attach
+	 * between the two cannot leave dc_jid and dxe_jid relative to
+	 * different jails.
+	 */
+	opr = ev->ev_owner_pr != NULL ? ev->ev_owner_pr : q->q_owner_pr;
+	if (ev->ev_caller_pr != NULL)
+		ev->ev_hdr.de_caller.dc_jid = ev->ev_caller_pr == opr ||
+		    prison_ischild(opr, ev->ev_caller_pr) ?
+		    (uint32_t)ev->ev_caller_pr->pr_id : 0;
 	ev->ev_hdr.de_seq = ++q->q_seq;
 	if (q->q_count >= q->q_depth) {
 		op = ev->ev_hdr.de_op;
@@ -1860,6 +1935,28 @@ dq_wait_woken(struct dq_queue *q, struct dq_event_k *ev, struct thread *td)
 	return (error);
 }
 
+/* Trace each actual admission sleep, including the fault-mode retry. */
+static int
+dq_room_sleep(struct dq_queue *q, struct dq_event_k *ev, void *chan,
+    const char *wmesg, int flags, sbintime_t deadline)
+{
+	int error;
+
+	SDT_PROBE3(dq, , , room__sleep__start, q, ev,
+	    (chan == &q->q_space ? 0 :
+	    chan == &q->q_requesters ? DQ_QUOTA_REQUESTER : DQ_QUOTA_OBJECT));
+	if (deadline == 0)
+		error = msleep(chan, &q->q_mtx, flags, wmesg, 0);
+	else
+		error = msleep_sbt(chan, &q->q_mtx, flags, wmesg, deadline,
+		    0, C_ABSOLUTE);
+	SDT_PROBE4(dq, , , room__sleep__done, q, ev,
+	    (chan == &q->q_space ? 0 :
+	    chan == &q->q_requesters ? DQ_QUOTA_REQUESTER : DQ_QUOTA_OBJECT),
+	    error);
+	return (error);
+}
+
 /*
  * A sleep for room before a waited post: a quota (the object's in-flight
  * bound, the requester's) or the queue's depth.  q_mtx is held and kept.
@@ -1877,11 +1974,7 @@ dq_wait_room(struct dq_queue *q, struct dq_event_k *ev, void *chan,
 	DQ_LOCK_ASSERT(q);
 	if (deadline != 0 && sbinuptime() >= deadline)
 		return (EIO);
-	if (deadline == 0)
-		error = msleep(chan, &q->q_mtx, PCATCH, wmesg, 0);
-	else
-		error = msleep_sbt(chan, &q->q_mtx, PCATCH, wmesg, deadline,
-		    0, C_ABSOLUTE);
+	error = dq_room_sleep(q, ev, chan, wmesg, PCATCH, deadline);
 	if (error == EWOULDBLOCK)
 		return (EIO);
 	if (mode == DQ_WAIT_CATCH)
@@ -1892,8 +1985,7 @@ dq_wait_room(struct dq_queue *q, struct dq_event_k *ev, void *chan,
 		 * A fault cannot be restarted: wait for a wakeup without
 		 * catching, bounded by the page deadline (always set).
 		 */
-		error = msleep_sbt(chan, &q->q_mtx, 0, wmesg, deadline, 0,
-		    C_ABSOLUTE);
+		error = dq_room_sleep(q, ev, chan, wmesg, 0, deadline);
 		return (error == EWOULDBLOCK ? EIO : 0);
 	}
 	return (error);
@@ -2577,8 +2669,8 @@ dq_event_post_wait_q(struct dq_queue *q, uint32_t op, const void *body,
 int
 dq_event_post_wait_exec(struct dq_queue *q, const void *body, size_t bodylen,
     struct thread *td, sbintime_t deadline, struct dq_exec_hold *xh,
-    uint32_t cflags, struct dq_data **replyp, uint64_t *idp,
-    bool *deadlinep)
+    struct prison *opr, uint32_t cflags, struct dq_data **replyp,
+    uint64_t *idp, bool *deadlinep)
 {
 	struct dq_event_k *ev;
 	struct dq_post_answer pa;
@@ -2594,6 +2686,10 @@ dq_event_post_wait_exec(struct dq_queue *q, const void *body, size_t bodylen,
 	ev->ev_hdr.de_caller.dc_flags |= cflags;
 	dq_exec_hold_ref(xh);
 	ev->ev_xhold = xh;
+	if (opr != NULL) {
+		prison_hold(opr);
+		ev->ev_owner_pr = opr;
+	}
 	error = dq_event_post_wait_ev(q, NULL, ev, td, DQ_WAIT_CATCH,
 	    deadline, &pa);
 	*idp = ev->ev_hdr.de_id;

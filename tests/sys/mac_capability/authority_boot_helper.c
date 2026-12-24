@@ -14,6 +14,7 @@
 #include <sys/cap_process.h>
 #include "nss_exchange.h"
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/mman.h>
@@ -2156,8 +2157,9 @@ nss_isolation_test(void)
 	CHECK(before.identity != 0 && before.valid && !before.revoked);
 	CHECK(syscall(SYS_cap_process, MAC_CAP_PROCESS_INFO, -1, 0, &context) == 0);
 	CHECK(context.present == 0);
-	CHECK(mac_capability_channel_create(pair) == 0);
-	CHECK(syscall(SYS_cap_process, MAC_CAP_PROCESS_SET, pair[0], 0, NULL) == 0);
+	/* A route is a channel(4) connector (cap_process(2), channel S4b). */
+	CHECK(chan_listen(pair, 0, 0, -1) == 0);
+	CHECK(syscall(SYS_cap_process, MAC_CAP_PROCESS_SET, pair[1], 0, NULL) == 0);
 	CHECK(syscall(SYS_cap_process, MAC_CAP_PROCESS_INFO, -1, 0, &context) == 0);
 	CHECK(context.present == 1);
 	diagnostic = open("/dev/null", O_WRONLY); CHECK(diagnostic >= 0);
@@ -3053,12 +3055,12 @@ isolation_invocation_test(void)
 	CHECK(received.authority.valid &&
 	    received.authority.issuer == software.issuer &&
 	    received.authority.identity == software.identity);
-	CHECK(received.process.pid == child && received.process.identity != 0 &&
-	    received.message.trailer.nonce != 0);
+	CHECK(received.process.pid == child && received.process.uniqueid != 0 &&
+	    received.message.trailer.imageid != 0);
 	binding.token_fd = authority;
 	binding.capability_fd = token;
-	binding.process_identity = received.process.identity;
-	binding.execution_nonce = received.message.trailer.nonce;
+	binding.process_uniqueid = received.process.uniqueid;
+	binding.process_imageid = received.message.trailer.imageid;
 	CHECK(op(CAP_AUTH_BIND_INVOCATION, issuer, &binding) == 0);
 	CHECK(write(gate[1], "x", 1) == 1);
 	wait_ok(child);

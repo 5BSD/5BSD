@@ -313,7 +313,7 @@ overview(void)
  * Record a root load or unload with the identity of the login session that
  * asked: the login name and terminal, and the audit user and session when the
  * kernel has audit support.  The broker logs the same decision with the
- * switchboard label and the program nonce; this is the caller's side of it.
+ * switchboard label and the image id; this is the caller's side of it.
  */
 static void
 log_root_request(const char *verb, const char *name, const char *outcome)

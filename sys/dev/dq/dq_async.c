@@ -1329,8 +1329,8 @@ dq_object_destroy_task(void *arg, int pending __unused)
 	 */
 	DQO_LOCK(o);
 	flush = o->o_state == DQ_OBJ_LIVE && !o->o_closing &&
-	    (q->q_flags & DQ_Q_CLOSING) == 0 && o->o_writemappings == 0 &&
-	    sbinuptime() < deadline;
+	    (atomic_load_acq_int(&q->q_flags) & DQ_Q_CLOSING) == 0 &&
+	    o->o_writemappings == 0 && sbinuptime() < deadline;
 	DQO_UNLOCK(o);
 	DQ_FI_PAUSE(DQ_FI_DESTROY_PASS, 2);
 	again = skipped = false;
@@ -1565,7 +1565,7 @@ dq_object_close_deferred(struct dq_object *o, struct thread *td,
 		 */
 		relev = dq_event_alloc_flags(o, DQ_OP_RELEASE, NULL, 0, td,
 		    true, M_WAITOK);
-		dq_caller_set_ids(&relev->ev_hdr.de_caller, fcred);
+		dq_event_set_caller_ids(relev, fcred);
 	}
 	obj = o->o_object;
 	VM_OBJECT_WLOCK(obj);

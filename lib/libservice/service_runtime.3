@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd November 23, 2026
+.Dd December 19, 2026
 .Dt SERVICE_RUNTIME 3
 .Os
 .Sh NAME
@@ -148,7 +148,13 @@ and
 .Fn service_connect_ambient
 from a process that switchboard did not launch
 .Pc
-waits for switchboard's answer with no time limit of its own.
+is one
+.Xr chan_call 2
+on the process's own line to switchboard, which the kernel connects through
+the process's route at its first
+.Xr cap_process 2
+.Dv MAC_CAP_PROCESS_GET ,
+and waits for switchboard's answer with no time limit of its own.
 Switchboard bounds an on-demand activation by
 .Dv SERVICE_ACTIVATION_TIMEOUT_MS
 and then answers
@@ -161,11 +167,15 @@ it then receives
 The lookup fails with
 .Er ECONNRESET
 if the switchboard serving it exits before answering, if switchboard cannot
-deliver its answer, or if the unit the lookup was resolved to exits while
-the activation is pending.
-A registration switchboard refuses fails with the errno switchboard reports.
-While no switchboard runs (a restart), the registration of the lookup waits
-in the boot discovery channel for the next one.
+deliver its answer (it then closes the line, and later lookups fail the
+same way until the program executes a new image), or if the unit the lookup
+was resolved to exits while the activation is pending.
+A lookup made before switchboard has bound the system route waits on that
+route and is answered once it is bound.
+With no route
+.Pq a jailed process, PID 1, or Dv MAC_CAP_PROCESS_SET_NONE
+it fails with
+.Er ENOENT .
 A signal behaves as it does for a slow system call such as
 .Xr read 2
 on a pipe: if its handler was installed with
@@ -173,11 +183,8 @@ on a pipe: if its handler was installed with
 the wait restarts, otherwise the lookup fails with
 .Er EINTR .
 This holds for every wait of the lookup: for the answer, and for room in a
-full channel queue (while switchboard is restarting or under a burst of
-registrations,
-.Dv MAC_CAPABILITY_SEND_F_WAIT
-in
-.Xr mac_capability 4 ) .
+full line
+.Pq Xr chan_call 2 .
 The wait is a cancellation point, as
 .Xr read 2
 is, and a cancelled lookup closes the descriptors it created.
@@ -195,11 +202,7 @@ and
 wait the same way, with one deadline: the call's timeout, or none, which
 covers the wait for room to send as well and which a restart after a signal
 keeps
-.Pf ( Dv MAC_CAPABILITY_RECV_F_DEADLINE
-and
-.Dv MAC_CAPABILITY_SEND_F_DEADLINE
-in
-.Xr mac_capability 4 ) .
+.Pq the absolute deadline of Xr chan_recv 2 and Xr chan_send 2 .
 Of the threads waiting on one session, one at a time sleeps in the kernel for
 the session's next message and hands it to the thread it is for; the others
 sleep until their reply or event is there, their deadline passes, or they
@@ -214,14 +217,30 @@ received and acted on the request.
 A signal does not interrupt the other waiting threads, which wait as
 .Xr pthread_cond_wait 3
 does.
-A wait for room in the session's full channel queue is the kernel's
-.Dv MAC_CAPABILITY_SEND_F_WAIT
+A wait for room in the provider's full channel queue is the kernel's
+.Dv CHAN_WAIT
 sleep and behaves the same way; a request that could not be sent fails with
 .Er EINTR
 and was not sent.
-A caller sleeping for room to send does not receive meanwhile: if no other
-thread is waiting on the session, the messages the provider sends in that
-time stay in the session's queue until the send ends.
+On a
+.Xr channel 4
+end a request also takes room in the session's own receive bound until its
+reply comes
+.Pq Xr chan_send 2 , Dv CHAN_ASYNC_CALL ,
+which only the session's own receives and cancels make: a call never sleeps
+for it, but receives, as the session's receiving thread or by waiting for
+the thread that is, and sends again, within its one deadline; room another
+thread's receive or cancel made meanwhile sends it at once.
+A call that has become the receiving thread waits in the kernel for a
+message, so room made then only by a cancel reaches it with the next
+message: a reply to an outstanding request, which comes unless records
+alone fill the bound, which needs
+.Va kern.ipc.chan.recvspace
+lowered below the pending-request limit's worth of records
+.Pq Xr libchannel 3 .
+A caller sleeping for room in the provider's queue does not receive
+meanwhile: if no other thread is waiting on the session, the messages the
+provider sends in that time stay in the session's queue until the send ends.
 A provider therefore must not sleep for room in a client's queue, or the two
 could wait for each other; the providers in base do not: they hold what a
 full client queue refuses in a bounded queue of their own

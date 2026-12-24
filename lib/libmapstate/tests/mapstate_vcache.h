@@ -34,6 +34,8 @@
 #define	VC_VERSION	1
 #define	VC_SUFFIX	".vcache"
 #define	VC_IOC_WAITQ	_IOW('V', 1, int)	/* G_VCACHE_IOC_WAITQ */
+#define	VC_IOC_PARK	_IO('V', 2)		/* G_VCACHE_IOC_PARK */
+#define	VC_IOC_WAITPARK	_IOW('V', 3, int)	/* G_VCACHE_IOC_WAITPARK */
 
 #define	VC_RESOURCES	"vc.resources"
 

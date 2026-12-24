@@ -138,12 +138,12 @@ typedef struct {
 /*
  * Process token - unique process identity
  *
- * Contains pid plus generation counter to detect pid reuse.
- * Used with OES_IOC_MUTE_PROCESS to identify processes.
+ * The pid and the process's uniqueid (audit_token(3)), which a reused pid
+ * does not share.  Used with OES_IOC_MUTE_PROCESS to identify processes.
  */
 typedef struct {
 	uint64_t	ept_id;		/* Process ID (pid) */
-	uint64_t	ept_genid;	/* Generation (detects pid reuse) */
+	uint64_t	ept_uniqueid;	/* Process uniqueid (never reused) */
 } oes_proc_token_t;
 
 /*
@@ -178,7 +178,7 @@ typedef struct {
  */
 typedef struct {
 	oes_proc_token_t ep_token;	/* Token for muting/identity */
-	uint64_t	ep_exec_id;	/* Execution ID: same on fork, new on exec */
+	uint64_t	ep_imageid;	/* Image id: same on fork, new on exec */
 	pid_t		ep_pid;		/* Process ID */
 	pid_t		ep_ppid;	/* Parent PID */
 	char		ep_pcomm[MAXCOMLEN + 1]; /* Parent command name */
@@ -591,11 +591,15 @@ typedef struct {
 } oes_sockaddr_t;
 
 /* Socket information */
+#define	OES_SOCKET_JID_HIDDEN	(-1)	/* target jail is not visible */
 typedef struct {
 	int		es_domain;	/* AF_INET, AF_INET6, AF_UNIX */
 	int		es_type;	/* SOCK_STREAM, SOCK_DGRAM, etc. */
 	int		es_protocol;	/* Protocol number */
-	int		es_pad;
+	union {
+		int	es_jid;	/* 0: subject's jail; otherwise target or hidden */
+		int	es_pad;	/* historical reserved field */
+	};
 } oes_socket_t;
 
 /* OES_EVENT_*_SOCKET_CONNECT / OES_EVENT_*_SOCKET_BIND */
@@ -649,7 +653,10 @@ typedef struct {
 	int		domain;		/* AF_INET, AF_INET6, AF_UNIX, etc. */
 	int		type;		/* SOCK_STREAM, SOCK_DGRAM, etc. */
 	int		protocol;	/* Protocol number */
-	int		pad;
+	union {
+		int	jid;	/* 0: subject's jail; otherwise target or hidden */
+		int	pad;	/* historical reserved field */
+	};
 } oes_event_socket_create_t;
 
 /*
@@ -692,7 +699,7 @@ typedef struct {
 typedef struct {
 	oes_file_t	file;		/* Presented identity (META_PRESENTED) */
 	uint64_t	object;		/* Object id on the controller's queue */
-	uint64_t	controller_nonce; /* Controller identity nonce, 0 if none */
+	uint64_t	controller_imageid; /* the controller's image id, 0 if none */
 	int32_t		op;		/* DQ_OP_* the reply answers */
 	int32_t		error;		/* errno carried by the reply */
 	uint64_t	count;		/* Reply payload length in bytes */
@@ -1367,7 +1374,7 @@ typedef struct {
 	uint32_t	eck_op_flags;	/* Access/prot/namespace/type, by event */
 	uint32_t	eck_op_flags2;	/* MMAP flags; zero for other events */
 	oes_proc_token_t eck_process;
-	uint64_t	eck_exec_id;	/* Process execution identity */
+	uint64_t	eck_imageid;	/* The subject's image id */
 	oes_file_token_t eck_file;
 	oes_file_token_t eck_target;
 } oes_cache_key_t;

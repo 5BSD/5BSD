@@ -15,6 +15,7 @@ CFLAGS.zfshandle_count_test.c+= -I${SRCTOP}/lib/libtrustedzfs
 LIBADD.zfshandle_count_test+= trustedzfs
 NO_SHARED.zfshandle_count_test= yes
 ATF_TESTS_C+=	zfshandle_mount_test
+ATF_TESTS_SH+=	zfshandle_dtrace_test
 ATF_TESTS_C+=	zfshandle_pool_test
 ATF_TESTS_C+=	zfshandle_security_test
 ATF_TESTS_C+=	zfshandle_verbs_test
@@ -44,5 +45,12 @@ ATF_TESTS_C+= zfshandle_hold_test
 CFLAGS.zfshandle_hold_test.c+= -I${SRCTOP}/lib/libtrustedzfs
 LIBADD.zfshandle_hold_test+= trustedzfs
 NO_SHARED.zfshandle_hold_test= yes
+
+ATF_TESTS_C+= zfshandle_gates_test
+CFLAGS.zfshandle_gates_test.c+= -I${SRCTOP}/lib/libtrustedzfs
+LIBADD.zfshandle_gates_test+= trustedzfs
+NO_SHARED.zfshandle_gates_test= yes
+# One park point per system; another verb that needs the gate ends the park.
+TEST_METADATA.zfshandle_gates_test+= is_exclusive="true"
 
 .include <bsd.test.mk>

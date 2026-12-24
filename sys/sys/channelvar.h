@@ -37,6 +37,7 @@ struct chanlistener;
 struct chanpair;
 struct file;
 struct label;
+struct proc;
 struct sigio;
 struct thread;
 struct ucred;
@@ -52,6 +53,52 @@ struct chan_kfd {
 					   unrestricted (kf_caps unused) */
 	int		kf_fde_flags;	/* UF_MMAP_CAPMODE, UF_LOOKUP_CAPMODE */
 };
+
+/*
+ * The transition shim (sys_channel_compat.c; channel-ipc-promotion.md 6 S2
+ * and 13; deleted in S5).  Ends made by mac_capability_channel_create(2)
+ * are channel(4) ends that also answer the mac_capability(4) channel
+ * ioctls with dev's results (cp_compat); every other end answers them
+ * ENOTTY, as on dev.  What dev's receive reports and the audit
+ * token does not hold is recorded at a shim send in a compat stamp that
+ * only the shim reads; a native chan_recv(2) never sees it, nor the user
+ * token it carries (a shim message is an event to it).  The sender's
+ * image id and uniqueid are the audit token's (cs_token), its responsible
+ * process the stamp's (cs_responsible).
+ */
+struct chan_compat_stamp {
+	uint64_t	ccs_token;	/* the sender's reply_token */
+	int32_t		ccs_pid;
+	uint32_t	ccs_uid;	/* cr_uid */
+	uint32_t	ccs_gid;	/* cr_gid */
+	int32_t		ccs_prison_id;
+	uint8_t		ccs_abi;	/* SV_ABI_* */
+	uint8_t		_pad[3];
+};
+
+/* A thread asleep in the shim's CHANNEL_CALL for the message with a token. */
+struct chan_compat_waiter {
+	LIST_ENTRY(chan_compat_waiter) cw_link;	/* (p) on cce_waiters */
+	uint64_t	cw_token;		/* (c) */
+	struct chan_kmsg *cw_msg;		/* (p) handed over */
+};
+
+/* Timed-out shim call tokens an end remembers (dev's per-instance ring). */
+#define	CHAN_COMPAT_CANCELLED	16
+
+/* The shim's state of an end (p, except cce_restrict). */
+struct chan_compat_end {
+	u_int		cce_msgs;	/* shim messages queued here */
+	u_int		cce_restrict;	/* (a) CHAN_COMPAT_RF_*, one way */
+	LIST_HEAD(, chan_compat_waiter) cce_waiters;
+	uint64_t	cce_cancelled[CHAN_COMPAT_CANCELLED];
+	u_int		cce_ncancelled;
+	u_int		cce_cancel_next;
+};
+#define	CHAN_COMPAT_RF_NO_SEND	0x0001
+#define	CHAN_COMPAT_RF_NO_RECV	0x0002
+#define	CHAN_COMPAT_RF_NO_CALL	0x0004
+#define	CHAN_COMPAT_RF_NO_MINT	0x0008
 
 /* Message kinds, set by the kernel from the send flags. */
 #define	CHAN_K_EVENT	1	/* no token */
@@ -72,6 +119,8 @@ struct chan_kmsg {
 					   or at free */
 	uint64_t	km_token;
 	struct chan_stamp km_stamp;
+	struct chan_compat_stamp *km_compat; /* shim sends only (S2-S5), in
+					   this allocation; else NULL */
 	char		*km_data;	/* after km_fds[km_nfds] */
 	struct chan_kfd	km_fds[];
 };
@@ -167,6 +216,7 @@ struct chan_end {
 	struct chanlistener *ce_listener; /* (l) set while not yet accepted */
 	TAILQ_ENTRY(chan_end) ce_plink;	/* (l) on cl_pending */
 	struct chan_gcnode ce_gc;	/* the collector's view of its file */
+	struct chan_compat_end ce_compat; /* the shim's (S2-S5) */
 };
 
 struct chanpair {
@@ -174,6 +224,16 @@ struct chanpair {
 	struct chan_end	cp_end[2];
 	u_int		cp_refs;	/* (a) open ends and call records */
 	struct chanlistener *cp_listener; /* (c) referenced; NULL for a pair */
+	bool		cp_compat;	/* (c) kern_chan_pair_compat(): the shim
+					   answers on its ends (S2-S5) */
+	bool		cp_bootstrap;	/* (c) a process's own line (5.6.1):
+					   its server end is CE_BOOTSTRAP and
+					   not counted in a backlog */
+	bool		cp_sysroute;	/* (c) a line through the system route
+					   (5.6.3): cp_listener is NULL, its
+					   pending server end's listener is
+					   the rendezvous or the bound one
+					   (chan_sysroute_mtx) */
 };
 
 /* cl_flags */
@@ -181,6 +241,7 @@ struct chanpair {
 #define	CL_ACCWAIT	0x0002	/* an accept sleeps */
 #define	CL_CONWAIT	0x0004	/* a connect sleeps for room */
 #define	CL_SHUTDOWN	0x0008	/* CHAN_CTL_SHUTDOWN: no new connections */
+#define	CL_SYSROUTE	0x0010	/* bound as the system route (5.6.3) */
 
 struct chanlistener {
 	struct mtx	cl_mtx;
@@ -188,6 +249,8 @@ struct chanlistener {
 	u_int		cl_flags;	/* (l) */
 	TAILQ_HEAD(, chan_end) cl_pending; /* (l) unaccepted server ends */
 	u_int		cl_npending;	/* (l) */
+	u_int		cl_nboot;	/* (l) of them, route connections:
+					   outside the backlog (5.3) */
 	u_int		cl_backlog;	/* (c) */
 	uint64_t	cl_id;		/* (c) */
 	uint64_t	cl_cookie;	/* (c) */
@@ -245,6 +308,52 @@ bool	chan_gc_ref(struct file *fp, int delta);
 bool	chan_gc_carry(struct file *fp, int delta);
 /* Channel nodes are carried in messages of either kind. */
 bool	chan_gc_due(void);
+
+/* Whether a DTYPE_CHANNEL file is a connector (chan_listen(2)). */
+bool	chan_file_is_connector(struct file *fp);
+
+/*
+ * A process's own line (channel-ipc-promotion.md 5.6.1): p_chanend holds
+ * the client end's file (one reference), CHAN_LINE_CONNECTING while one of
+ * its threads connects it, or NULL.  Under the process lock.
+ *
+ * chan_line_get(): the line of td's process, made on first use through the
+ * connector (a route installed with cap_process(2) SET) or, connector
+ * NULL, through the system route; returned referenced.  A dead line gives
+ * ECONNRESET (EPERM when revoked) until the image execs or exits.  gen is
+ * the p_cap_generation the caller read its route at: a route change while
+ * connecting gives ERESTART (the call is made again on the new route).
+ * chan_line_close(): end p's line for every holder (exec, exit, a route
+ * change): its users get ECONNRESET, its server sees EOF, an unaccepted
+ * server end is dropped.
+ */
+#define	CHAN_LINE_CONNECTING	((struct file *)(uintptr_t)1)
+int	chan_line_get(struct thread *td, struct file *connector, uint64_t gen,
+	    struct file **fpp);
+void	chan_line_close(struct thread *td, struct proc *p);
+/*
+ * The system route becomes the default route of the boot (once, at PID 1's
+ * first non-test issuer), and whether it has.
+ */
+void	chan_sysroute_arm(void);
+bool	chan_sysroute_is_armed(void);
+
+/*
+ * The transition shim (S2-S5).  mac_capability(4) registers what only it
+ * knows: the stamp fields of dev's receive, the mint of an unconnected
+ * channel instance, whether a file is one of its channel instances, and
+ * the channel service's depth, its queue_depth + tx_limit (13.3).
+ */
+struct chan_compat_ops {
+	void	(*cco_stamp)(struct thread *td, struct chan_compat_stamp *ccs);
+	int	(*cco_mint)(struct thread *td, int *fdp);
+	bool	(*cco_is_channel)(struct file *fp);
+	u_int	cco_queue_depth;	/* the channel service's */
+	u_int	cco_tx_limit;
+};
+void	chan_compat_register(const struct chan_compat_ops *ops);
+/* chan_pair(2) for mac_capability_channel_create(2): never ENOBUFS. */
+int	kern_chan_pair_compat(struct thread *td, int *fds);
 
 /* The unix(4) side (uipc_usrreq.c). */
 /* A channel message carries fp (+1) or no longer (-1): whether a socket. */

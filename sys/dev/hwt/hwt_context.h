@@ -32,6 +32,7 @@
 enum hwt_ctx_state {
 	CTX_STATE_STOPPED,
 	CTX_STATE_RUNNING,
+	CTX_STATE_STOPPING,
 };
 
 struct hwt_context {
@@ -42,6 +43,9 @@ struct hwt_context {
 
 	int				mode;
 	int				ident;
+	uint64_t			generation; /* unique during module lifetime */
+	uint64_t			run_generation; /* changes at each start */
+	uint64_t			failure; /* atomic packed errno and thread ID */
 
 	int				kqueue_fd;
 	struct thread			*hwt_td;
@@ -65,10 +69,16 @@ struct hwt_context {
 
 	struct hwt_owner		*hwt_owner;
 	struct hwt_backend		*hwt_backend;
+	bool				backend_ref;
+	u_int				ready; /* Published after backend setup. */
 
+	struct mtx			control_mtx;
+	bool				dying; /* protected by control_mtx */
 	struct mtx			mtx;
-	struct mtx			rec_mtx;
-	enum hwt_ctx_state		state;
+	bool				rec_shutdown; /* protected by mtx */
+	u_int				precise_pause; /* atomic, once enabled */
+	u_int				record_readers; /* protected by mtx */
+	u_int				state; /* atomic enum hwt_ctx_state */
 	int				refcnt;
 };
 
@@ -77,8 +87,10 @@ struct hwt_context {
 #define	HWT_CTX_ASSERT_LOCKED(ctx)	mtx_assert(&(ctx)->mtx, MA_OWNED)
 
 int hwt_ctx_alloc(struct hwt_context **ctx0);
+void hwt_ctx_revoke_devices(struct hwt_context *ctx);
 void hwt_ctx_free(struct hwt_context *ctx);
 void hwt_ctx_put(struct hwt_context *ctx);
+void hwt_ctx_note_failure(struct hwt_context *ctx, int error, int thread_id);
 
 void hwt_ctx_load(void);
 void hwt_ctx_unload(void);

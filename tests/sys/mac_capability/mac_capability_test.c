@@ -45,7 +45,6 @@
 #include "mac_capability_ioctl.h"
 #include "mac_capability_test_helpers.h"
 #include "mac_capability_capprotect_proto.h"
-#include "mac_capability_identity_proto.h"
 #include "mac_capability_test_keystore_proto.h"
 #include "mac_capability_test_kernelstore_proto.h"
 
@@ -223,6 +222,28 @@ ATF_TC_BODY(connect_noent, tc)
 
 	memset(&ca, 0, sizeof(ca));
 	strlcpy(ca.name, "no_such_service", sizeof(ca.name));
+	ATF_CHECK_ERRNO(ENOENT, ioctl(ctl, MAC_CAPABILITY_CONNECT, &ca) == -1);
+	close(ctl);
+}
+
+/*
+ * T1 pin (kernel-identity-and-coalitions.md 4, step 8): the identity
+ * service, which answered the image id, is gone; the audit token
+ * (audit_token_get(2)) is the process identity.
+ */
+ATF_TC(identity_service_gone);
+ATF_TC_HEAD(identity_service_gone, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "Connecting to the retired identity "
+	    "service fails ENOENT, as an unknown service does");
+}
+ATF_TC_BODY(identity_service_gone, tc)
+{
+	struct mac_capability_connect_args ca;
+	int ctl = mac_capability_open();
+
+	memset(&ca, 0, sizeof(ca));
+	strlcpy(ca.name, "identity", sizeof(ca.name));
 	ATF_CHECK_ERRNO(ENOENT, ioctl(ctl, MAC_CAPABILITY_CONNECT, &ca) == -1);
 	close(ctl);
 }
@@ -1906,7 +1927,7 @@ ATF_TC_BODY(channel_forwards_metadata, tc)
 	ks_fd = mac_capability_connect("test_kernelstore");
 	ATF_REQUIRE(ks_fd >= 0);
 	mac_capability_fetch_trailer(ks_fd, &trailer);
-	ATF_REQUIRE(trailer.nonce != 0);
+	ATF_REQUIRE(trailer.imageid != 0);
 
 	ATF_REQUIRE(mac_capability_send(fd_a, payload, sizeof(payload) - 1,
 	    0x123456789abcdef0ULL) == 0);
@@ -1923,7 +1944,7 @@ ATF_TC_BODY(channel_forwards_metadata, tc)
 	ATF_CHECK_EQ(ra.trailer.uid, trailer.uid);
 	ATF_CHECK_EQ(ra.trailer.gid, trailer.gid);
 	ATF_CHECK_EQ(ra.trailer.prison_id, trailer.prison_id);
-	ATF_CHECK_EQ(ra.trailer.nonce, trailer.nonce);
+	ATF_CHECK_EQ(ra.trailer.imageid, trailer.imageid);
 
 	close(ks_fd);
 	close(fd_b);
@@ -1958,7 +1979,7 @@ ATF_TC_BODY(channel_forwards_fds_and_metadata, tc)
 	ks_fd = mac_capability_connect("test_kernelstore");
 	ATF_REQUIRE(ks_fd >= 0);
 	mac_capability_fetch_trailer(ks_fd, &trailer);
-	ATF_REQUIRE(trailer.nonce != 0);
+	ATF_REQUIRE(trailer.imageid != 0);
 
 	memset(&sa, 0, sizeof(sa));
 	sa.payload = "fd";
@@ -1983,7 +2004,7 @@ ATF_TC_BODY(channel_forwards_fds_and_metadata, tc)
 	ATF_CHECK_EQ(ra.trailer.uid, trailer.uid);
 	ATF_CHECK_EQ(ra.trailer.gid, trailer.gid);
 	ATF_CHECK_EQ(ra.trailer.prison_id, trailer.prison_id);
-	ATF_CHECK_EQ(ra.trailer.nonce, trailer.nonce);
+	ATF_CHECK_EQ(ra.trailer.imageid, trailer.imageid);
 	ATF_REQUIRE_ERRNO(ENOTCAPABLE,
 	    cap_cloexec_limit(recv_fd, CAP_CLOEXEC_UNLOCKED) == -1);
 	ATF_REQUIRE_ERRNO(ENOTCAPABLE,
@@ -2203,7 +2224,7 @@ ATF_TC_BODY(channel_crossproc_forwards_metadata, tc)
 
 	ATF_REQUIRE(read(sv[0], &expected, sizeof(expected)) ==
 	    sizeof(expected));
-	ATF_REQUIRE(expected.nonce != 0);
+	ATF_REQUIRE(expected.imageid != 0);
 
 	memset(&ra, 0, sizeof(ra));
 	memset(buf, 0, sizeof(buf));
@@ -2217,7 +2238,7 @@ ATF_TC_BODY(channel_crossproc_forwards_metadata, tc)
 	ATF_CHECK_EQ(ra.trailer.uid, expected.uid);
 	ATF_CHECK_EQ(ra.trailer.gid, expected.gid);
 	ATF_CHECK_EQ(ra.trailer.prison_id, expected.prison_id);
-	ATF_CHECK_EQ(ra.trailer.nonce, expected.nonce);
+	ATF_CHECK_EQ(ra.trailer.imageid, expected.imageid);
 
 	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
 	ATF_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
@@ -2302,7 +2323,7 @@ ATF_TC_BODY(credential_trailer, tc)
 	ATF_CHECK_EQ(ra.trailer.uid, 0);
 	ATF_CHECK_EQ(ra.trailer.gid, 0);
 	ATF_CHECK_EQ(ra.trailer.prison_id, 0);
-	ATF_CHECK_EQ(ra.trailer.nonce, 0);
+	ATF_CHECK_EQ(ra.trailer.imageid, 0);
 
 	close(fd);
 }
@@ -4447,36 +4468,7 @@ require_shield_blocks(const char *op, pid_t target)
 }
 
 static int
-identity_self_nonce(uint64_t *noncep)
-{
-	struct mac_capability_call_args call;
-	struct identity_request req;
-	struct identity_reply reply;
-	int fd;
-
-	fd = mac_capability_connect("identity");
-	if (fd < 0)
-		return (-1);
-	memset(&req, 0, sizeof(req));
-	req.op = IDENTITY_OP_SELF;
-	memset(&reply, 0, sizeof(reply));
-	memset(&call, 0, sizeof(call));
-	call.req = &req;
-	call.req_len = sizeof(req);
-	call.reply = &reply;
-	call.reply_len = sizeof(reply);
-	if (ioctl(fd, MAC_CAPABILITY_CALL, &call) != 0 ||
-	    reply.status != IDENTITY_STATUS_OK || reply.nonce == 0) {
-		close(fd);
-		return (-1);
-	}
-	close(fd);
-	*noncep = reply.nonce;
-	return (0);
-}
-
-static int
-exec_helper_nonce(uint64_t *noncep)
+exec_helper_imageid(uint64_t *imageidp)
 {
 	char fdstr[16];
 	const char *path;
@@ -4496,7 +4488,7 @@ exec_helper_nonce(uint64_t *noncep)
 	if (child == 0) {
 		close(pipefd[0]);
 		snprintf(fdstr, sizeof(fdstr), "%d", pipefd[1]);
-		execl(path, "mac_capability_shield_helper", "self_nonce",
+		execl(path, "mac_capability_shield_helper", "self_imageid",
 		    fdstr, NULL);
 		dprintf(STDERR_FILENO, "exec %s: %s\n", path,
 		    strerror(errno));
@@ -4504,11 +4496,11 @@ exec_helper_nonce(uint64_t *noncep)
 	}
 	close(pipefd[1]);
 	do {
-		nread = read(pipefd[0], noncep, sizeof(*noncep));
+		nread = read(pipefd[0], imageidp, sizeof(*imageidp));
 	} while (nread == -1 && errno == EINTR);
 	close(pipefd[0]);
 	if (waitpid(child, &status, 0) != child || !WIFEXITED(status) ||
-	    WEXITSTATUS(status) != 0 || nread != sizeof(*noncep))
+	    WEXITSTATUS(status) != 0 || nread != sizeof(*imageidp))
 		return (-1);
 	return (0);
 }
@@ -4837,30 +4829,29 @@ ATF_TC_BODY(cap_pro_foreign_sigkill_blocked, tc)
 /*
  * pdkill tests — the process descriptor is a capability.  Holding it
  * is sufficient authority to signal the child regardless of capprotect
- * shields, even after exec rotates the nonce.
+ * shields, even after exec gives a new image id.
  */
 
-ATF_TC(cap_pro_exec_rotates_nonce);
-ATF_TC_HEAD(cap_pro_exec_rotates_nonce, tc)
+ATF_TC(cap_pro_exec_new_imageid);
+ATF_TC_HEAD(cap_pro_exec_new_imageid, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Exec helper has a different program nonce before shield tests");
-	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_identity");
+	    "Exec helper has a different image id before shield tests");
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "timeout", "15");
 }
-ATF_TC_BODY(cap_pro_exec_rotates_nonce, tc)
+ATF_TC_BODY(cap_pro_exec_new_imageid, tc)
 {
-	uint64_t exec_nonce, parent_nonce;
+	uint64_t exec_imageid, parent_imageid;
 
-	ATF_REQUIRE_MSG(identity_self_nonce(&parent_nonce) == 0,
-	    "could not query parent program nonce: %s", strerror(errno));
-	ATF_REQUIRE_MSG(exec_helper_nonce(&exec_nonce) == 0,
-	    "could not query exec helper program nonce");
-	ATF_CHECK_MSG(exec_nonce != parent_nonce,
-	    "exec did not rotate program nonce (0x%jx); check MNT_NOSUID",
-	    (uintmax_t)parent_nonce);
+	parent_imageid = imageid_of(getpid());
+	ATF_REQUIRE_MSG(parent_imageid != 0,
+	    "could not read the parent's image id: %s", strerror(errno));
+	ATF_REQUIRE_MSG(exec_helper_imageid(&exec_imageid) == 0,
+	    "could not read the exec helper's image id");
+	ATF_CHECK_MSG(exec_imageid != parent_imageid,
+	    "exec did not give a new image id (0x%jx)",
+	    (uintmax_t)parent_imageid);
 }
 
 /*
@@ -5019,7 +5010,7 @@ ATF_TC_BODY(cap_pro_pdkill_sigterm_through_shield, tc)
 	pid = pdfork_shielded_child(&pd, CP_SF_SIGNAL | CP_SF_SIGKILL);
 	ATF_REQUIRE(pid > 0);
 
-	/* Both signal and sigkill blocked for foreign nonces. */
+	/* Both signal and sigkill blocked for foreign images. */
 	require_shield_blocks("signal0", pid);
 	require_shield_blocks("sigkill", pid);
 
@@ -5725,28 +5716,28 @@ ATF_TC_BODY(cap_pro_authorize_grants_access, tc)
 	ATF_CHECK_EQ(run_shield_helper("ptrace", pid), 0);
 
 	/*
-	 * Now connect from this process (same nonce as child),
+	 * Now connect from this process (same-image as child),
 	 * mint a token, and authorize from a forked+exec'd child.
 	 * Since we can't easily pass an fd to the exec'd helper,
-	 * we authorize from the parent (same nonce — already allowed)
+	 * we authorize from the parent (same-image — already allowed)
 	 * and then verify the auth table entry exists by checking
-	 * the helper is still blocked (auth is keyed by nonce, and
-	 * the helper has a different nonce than us).
+	 * the helper is still blocked (auth is keyed by image id, and
+	 * the helper has a different image id than us).
 	 *
-	 * For a proper cross-nonce authorize test, we use a second
+	 * For a proper cross-image authorize test, we use a second
 	 * fork where the child execs, inherits the token fd, and
 	 * authorizes itself.
 	 */
 
 	/*
-	 * Instead: open a second capprotect connection (same nonce),
+	 * Instead: open a second capprotect connection (same-image),
 	 * mint a token, and pass it to a child that execs.  The child
-	 * must activate the token after exec to get its new nonce into
+	 * must activate the token after exec to get its new image id into
 	 * the auth table.  But MAC_CAPABILITY fds are CLOEXEC...
 	 *
 	 * Simplest viable test: authorize from parent (demonstrates
 	 * the authorize path succeeds), then verify the auth table
-	 * allows the parent nonce through.  Since parent is same-nonce
+	 * allows the parent image id through.  Since parent is same-image
 	 * it's already allowed.  This test is really about verifying
 	 * CP_OP_AUTHORIZE doesn't error and the state machine works.
 	 */
@@ -5820,9 +5811,9 @@ ATF_TC_BODY(cap_pro_token_close_revokes, tc)
 	close(token_fd);
 
 	/*
-	 * After close, the auth entry for our nonce is removed.
-	 * We can't directly observe this from the same nonce (same-
-	 * nonce bypass), but we can verify the token fd is gone.
+	 * After close, the auth entry for our image id is removed.
+	 * We can't directly observe this from the same-image (same-
+	 * image id bypass), but we can verify the token fd is gone.
 	 */
 	ATF_CHECK(fcntl(token_fd, F_GETFD) == -1);
 
@@ -5833,7 +5824,7 @@ ATF_TC(cap_pro_delegated_access);
 ATF_TC_HEAD(cap_pro_delegated_access, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Mint token, authorize from foreign nonce, access granted then revoked");
+	    "Mint token, authorize from foreign image, access granted then revoked");
 	atf_tc_set_md_var(tc, "require.kmods", "mac_capability mac_capability_capprotect");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
@@ -7132,34 +7123,34 @@ ATF_TC_BODY(revoke_mint_blocks_minting, tc)
 }
 
 /* ================================================================
- * Process nonce tests
+ * Process image id tests
  * ================================================================ */
 
 /*
- * Nonce is in the credential trailer.  Send a message, receive the
- * reply, and check that the nonce field is non-zero.  (Replies from
+ * Image id is in the credential trailer.  Send a message, receive the
+ * reply, and check that the image id field is non-zero.  (Replies from
  * kernel handlers have zero trailer, so we test via a forked child
  * that sends a message — the child's creds are stamped on RX.)
  *
  * Since keystore replies come from the kernel (zero trailer), we
- * test the nonce via fork: parent and child should share the same
- * nonce, and after exec the nonce should change.
+ * test the image id via fork: parent and child should share the same
+ * image id, and after exec the image id should change.
  */
 
-ATF_TC(nonce_nonzero);
-ATF_TC_HEAD(nonce_nonzero, tc)
+ATF_TC(trailer_imageid_nonzero);
+ATF_TC_HEAD(trailer_imageid_nonzero, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Program nonce is non-zero in credential trailer");
+	    "Program image id is non-zero in credential trailer");
 	atf_tc_set_md_var(tc, "require.kmods", "mac_capability");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(nonce_nonzero, tc)
+ATF_TC_BODY(trailer_imageid_nonzero, tc)
 {
 	int sv[2], status;
 	int fd;
 	pid_t pid;
-	uint64_t child_nonce;
+	uint64_t child_imageid;
 	struct kstore_request kr;
 
 	fd = mac_capability_connect("test_kernelstore");
@@ -7184,8 +7175,8 @@ ATF_TC_BODY(nonce_nonzero, tc)
 		ca.reply_len = sizeof(sr);
 		if (ioctl(fd, MAC_CAPABILITY_CALL, &ca) != 0)
 			_exit(10);
-		if (write(sv[1], &ca.trailer.nonce,
-		    sizeof(ca.trailer.nonce)) != sizeof(ca.trailer.nonce))
+		if (write(sv[1], &ca.trailer.imageid,
+		    sizeof(ca.trailer.imageid)) != sizeof(ca.trailer.imageid))
 			_exit(11);
 		close(fd);
 		close(sv[1]);
@@ -7193,11 +7184,11 @@ ATF_TC_BODY(nonce_nonzero, tc)
 	}
 
 	close(sv[1]);
-	ATF_REQUIRE(read(sv[0], &child_nonce, sizeof(child_nonce)) ==
-	    sizeof(child_nonce));
+	ATF_REQUIRE(read(sv[0], &child_imageid, sizeof(child_imageid)) ==
+	    sizeof(child_imageid));
 
-	ATF_CHECK_MSG(child_nonce != 0,
-	    "process nonce should be non-zero");
+	ATF_CHECK_MSG(child_imageid != 0,
+	    "process image id should be non-zero");
 
 	ATF_REQUIRE_EQ(waitpid(pid, &status, 0), pid);
 	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
@@ -7206,19 +7197,19 @@ ATF_TC_BODY(nonce_nonzero, tc)
 	close(sv[0]);
 }
 
-ATF_TC(nonce_inherits_fork);
-ATF_TC_HEAD(nonce_inherits_fork, tc)
+ATF_TC(trailer_imageid_inherits_fork);
+ATF_TC_HEAD(trailer_imageid_inherits_fork, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Forked child inherits parent's process nonce");
+	    "Forked child inherits parent's process image id");
 	atf_tc_set_md_var(tc, "require.kmods", "mac_capability");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(nonce_inherits_fork, tc)
+ATF_TC_BODY(trailer_imageid_inherits_fork, tc)
 {
 	int sv[2], status;
 	int fd;
-	uint64_t parent_nonce, child_nonce;
+	uint64_t parent_imageid, child_imageid;
 	pid_t pid;
 	struct mac_capability_call_args ca;
 	struct kstore_request kr;
@@ -7237,7 +7228,7 @@ ATF_TC_BODY(nonce_inherits_fork, tc)
 	ca.reply = &sr;
 	ca.reply_len = sizeof(sr);
 	ATF_REQUIRE(ioctl(fd, MAC_CAPABILITY_CALL, &ca) == 0);
-	parent_nonce = ca.trailer.nonce;
+	parent_imageid = ca.trailer.imageid;
 
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
@@ -7254,9 +7245,9 @@ ATF_TC_BODY(nonce_inherits_fork, tc)
 		child_ca.reply_len = sizeof(child_sr);
 		if (ioctl(fd, MAC_CAPABILITY_CALL, &child_ca) != 0)
 			_exit(10);
-		if (write(sv[1], &child_ca.trailer.nonce,
-		    sizeof(child_ca.trailer.nonce)) !=
-		    sizeof(child_ca.trailer.nonce))
+		if (write(sv[1], &child_ca.trailer.imageid,
+		    sizeof(child_ca.trailer.imageid)) !=
+		    sizeof(child_ca.trailer.imageid))
 			_exit(11);
 		close(fd);
 		close(sv[1]);
@@ -7264,13 +7255,13 @@ ATF_TC_BODY(nonce_inherits_fork, tc)
 	}
 
 	close(sv[1]);
-	ATF_REQUIRE(read(sv[0], &child_nonce, sizeof(child_nonce)) ==
-	    sizeof(child_nonce));
+	ATF_REQUIRE(read(sv[0], &child_imageid, sizeof(child_imageid)) ==
+	    sizeof(child_imageid));
 
-	ATF_CHECK_MSG(parent_nonce != 0, "parent nonce should be non-zero");
-	ATF_CHECK_MSG(child_nonce == parent_nonce,
-	    "child nonce 0x%lx should equal parent nonce 0x%lx",
-	    (unsigned long)child_nonce, (unsigned long)parent_nonce);
+	ATF_CHECK_MSG(parent_imageid != 0, "parent image id should be non-zero");
+	ATF_CHECK_MSG(child_imageid == parent_imageid,
+	    "child image id 0x%lx should equal parent image id 0x%lx",
+	    (unsigned long)child_imageid, (unsigned long)parent_imageid);
 
 	ATF_REQUIRE_EQ(waitpid(pid, &status, 0), pid);
 	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
@@ -7279,15 +7270,15 @@ ATF_TC_BODY(nonce_inherits_fork, tc)
 	close(sv[0]);
 }
 
-ATF_TC(nonce_trailer_zero_on_reply);
-ATF_TC_HEAD(nonce_trailer_zero_on_reply, tc)
+ATF_TC(trailer_imageid_zero_on_reply);
+ATF_TC_HEAD(trailer_imageid_zero_on_reply, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Kernel replies have zero nonce in trailer");
+	    "Kernel replies have zero image id in trailer");
 	atf_tc_set_md_var(tc, "require.kmods", "mac_capability");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(nonce_trailer_zero_on_reply, tc)
+ATF_TC_BODY(trailer_imageid_zero_on_reply, tc)
 {
 	struct mac_capability_sendmsg_args sa;
 	struct mac_capability_recvmsg_args ra;
@@ -7311,7 +7302,7 @@ ATF_TC_BODY(nonce_trailer_zero_on_reply, tc)
 	ATF_REQUIRE(ioctl(fd, MAC_CAPABILITY_RECVMSG, &ra) == 0);
 
 	/* Replies from kernel handlers have zero trailer. */
-	ATF_CHECK_EQ(ra.trailer.nonce, 0);
+	ATF_CHECK_EQ(ra.trailer.imageid, 0);
 
 	close(fd);
 }
@@ -8203,6 +8194,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, connect_service);
 	ATF_TP_ADD_TC(tp, descriptor_kinfo);
 	ATF_TP_ADD_TC(tp, connect_noent);
+	ATF_TP_ADD_TC(tp, identity_service_gone);
 	ATF_TP_ADD_TC(tp, connect_empty_name);
 
 	/* Descriptor / Capsicum integration */
@@ -8400,10 +8392,10 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, kstore_multiproc);
 	ATF_TP_ADD_TC(tp, kstore_revoke_member);
 
-	/* Process nonce */
-	ATF_TP_ADD_TC(tp, nonce_nonzero);
-	ATF_TP_ADD_TC(tp, nonce_inherits_fork);
-	ATF_TP_ADD_TC(tp, nonce_trailer_zero_on_reply);
+	/* Process image id */
+	ATF_TP_ADD_TC(tp, trailer_imageid_nonzero);
+	ATF_TP_ADD_TC(tp, trailer_imageid_inherits_fork);
+	ATF_TP_ADD_TC(tp, trailer_imageid_zero_on_reply);
 
 
 	/* Capability Protection */
@@ -8414,7 +8406,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, cap_pro_foreign_ptrace_blocked);
 	ATF_TP_ADD_TC(tp, cap_pro_foreign_signal_blocked);
 	ATF_TP_ADD_TC(tp, cap_pro_foreign_sigkill_blocked);
-	ATF_TP_ADD_TC(tp, cap_pro_exec_rotates_nonce);
+	ATF_TP_ADD_TC(tp, cap_pro_exec_new_imageid);
 	ATF_TP_ADD_TC(tp, cap_pro_pdkill_bypasses_signal_shield);
 	ATF_TP_ADD_TC(tp, cap_pro_pdkill_bypasses_sigkill_shield);
 	ATF_TP_ADD_TC(tp, cap_pro_pdkill_bypasses_full_shield);

@@ -6,6 +6,7 @@ SHLIB_MAJOR=	1
 MAN=	libchannel.3
 INCS=	channel.h
 SRCS=	channel.c channel_call.c channel_syscall.c
+LIBADD=	bsm
 
 HAS_TESTS=
 SUBDIR.${MK_TESTS}+=	tests

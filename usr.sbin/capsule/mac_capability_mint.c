@@ -6,6 +6,7 @@
  * MAC_CAPABILITY token minting and channel/coalition creation for capsule.
  */
 
+#include <sys/channel.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -14,7 +15,6 @@
 #include <dev/mac_capability/mac_capability_coalition_proto.h>
 #include <dev/mac_capability/mac_capability_ioctl.h>
 #include <dev/mac_capability/mac_capability_isolation_proto.h>
-#include <dev/mac_capability/mac_capability_channel_proto.h>
 #include <dev/mac_capability/mac_capability_system_proto.h>
 
 #include <errno.h>
@@ -23,6 +23,8 @@
 #include <string.h>
 #include <syslog.h>
 #include <unistd.h>
+
+#include <channel.h>
 
 #include "mac_capability_priv.h"
 #include "gates.h"
@@ -135,68 +137,25 @@ mac_capability_mint_system_token(uint32_t gates)
 }
 
 /*
- * Create a mac_capability channel.
- * Sets *capsule_end and *child_end to the two connected fds.
- * Returns 0 on success, -1 on failure.
+ * Create the Capsule RPC pair for a SwitchBoard start: two connected
+ * channel(4) ends (chan_pair(2); channel-ipc-promotion.md S3, S7), each
+ * end's bound charged to Capsule's credential.  Sets *capsule_end and
+ * *child_end, both close-on-exec.  Returns 0 on success, -1 on failure.
  */
 int
 mac_capability_create_channel(int *capsule_end, int *child_end)
 {
-	struct mac_capability_sendmsg_args sa;
-	struct mac_capability_recvmsg_args ra;
-	uint32_t op;
-	int chan_fd, peer_fd;
+	int fds[2];
 
+	/* As before: no channel while Capsule holds no device claim. */
 	if (mac_capability_fd == -1)
 		return (-1);
-
-	chan_fd = mac_capability_svc_connect("channel");
-	if (chan_fd == -1)
-		return (-1);
-
-	op = CHANNEL_OP_CREATE;
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = &op;
-	sa.payload_len = sizeof(op);
-
-	if (ioctl(chan_fd, MAC_CAPABILITY_SENDMSG, &sa) == -1) {
-		syslog(LOG_WARNING, "create_channel: sendmsg: %m");
-		close(chan_fd);
+	if (chan_pair(fds, CHAN_CLOEXEC, -1) == -1) {
+		syslog(LOG_WARNING, "create_channel: %m");
 		return (-1);
 	}
-
-	peer_fd = -1;
-	memset(&ra, 0, sizeof(ra));
-	ra.fds = &peer_fd;
-	ra.nfds = 1;
-
-	if (ioctl(chan_fd, MAC_CAPABILITY_RECVMSG, &ra) == -1) {
-		syslog(LOG_WARNING, "create_channel: recvmsg: %m");
-		close(chan_fd);
-		return (-1);
-	}
-
-	if (peer_fd < 0) {
-		syslog(LOG_WARNING, "create_channel: recvmsg returned no fd");
-		close(chan_fd);
-		return (-1);
-	}
-
-	if (fcntl(chan_fd, F_SETFD, FD_CLOEXEC) == -1) {
-		syslog(LOG_WARNING, "create_channel: fcntl CLOEXEC chan_fd: %m");
-		close(chan_fd);
-		close(peer_fd);
-		return (-1);
-	}
-	if (fcntl(peer_fd, F_SETFD, FD_CLOEXEC) == -1) {
-		syslog(LOG_WARNING, "create_channel: fcntl CLOEXEC peer_fd: %m");
-		close(chan_fd);
-		close(peer_fd);
-		return (-1);
-	}
-
-	*capsule_end = chan_fd;
-	*child_end = peer_fd;
+	*capsule_end = fds[0];
+	*child_end = fds[1];
 	return (0);
 }
 

@@ -17,8 +17,8 @@
  *     pinned); after a cut that lets some sectors land, a DERIVED store is
  *     rebuilt whole, never served stale; with the cache write-through
  *     (passthrough) the new store's data file is on the disk (its name is
- *     synced), and every durable commit should survive, which UFS
- *     fdatasync(2) does not give today (an expected failure, below);
+ *     synced), and every durable commit survives (UFS fdatasync(2) writes
+ *     the inode of a file that grew);
  *   - ZFS: every durable commit survives a cut, whichever sectors land
  *     (ZFS flushes before a synchronous write returns).  A cut suspends
  *     the pool; after the copy is taken the cache is rearmed and the pool
@@ -30,7 +30,10 @@
 
 #include <sys/param.h>
 #include <sys/mount.h>
+#include <sys/procctl.h>
 #include <sys/stat.h>
+
+#include <signal.h>
 
 #include "mapstate_vcache.h"
 #include "mapstate_work.h"
@@ -316,6 +319,101 @@ ATF_TC_BODY(vcache_destroy_fails_queued, tc)
 	(void)close(fd);
 }
 
+/*
+ * A verb sent to a geom destroyed with "force" fails with ENXIO: the
+ * worker that carries out verbs is gone, and power is off.  The destroyed
+ * geom stays listed until the last access to its provider goes, and g_dev
+ * drops a destroyed device's access from a later GEOM event, so the case
+ * above met it by chance (its cleanup's rearm).  Here a thread parked in
+ * the device (G_VCACHE_IOC_PARK) keeps devfs from finishing the device's
+ * destruction, so every verb below meets the destroyed geom.  A verb used
+ * to wait for the stopped worker in the GEOM event thread, with the
+ * topology lock, and so stopped GEOM for good: this case then never ends
+ * (issue 2026-12-14-g-vcache-verb-after-forced-destroy-wedges-geom).
+ */
+VC_TC(vcache_verb_after_forced_destroy);
+ATF_TC_BODY(vcache_verb_after_forced_destroy, tc)
+{
+	static const struct {
+		const char	*verb, *iname;
+		intmax_t	 ival;
+		const char	*sname, *sval;
+	} v[] = {
+		{ "rearm", NULL, 0, NULL, NULL },
+		{ "cut", NULL, 0, "mode", "drop" },
+		{ "cut", "seed", 1, "mode", "reorder" },
+		{ "passthrough", "on", 1, NULL, NULL },
+		{ "passthrough", "on", 0, NULL, NULL },
+		{ "hold", "on", 1, NULL, NULL },
+		{ "hold", "on", 0, NULL, NULL },
+	};
+	char md[32], vc[48], path[PATH_MAX], want[128];
+	uint8_t buf[SECTOR];
+	const char *e;
+	pid_t parent, pid;
+	size_t i;
+	int fd, n = 1, p[2], sig = SIGKILL, status;
+	char ready;
+
+	VC_REQUIRE();
+	vc_md(SMALL_DISK, md, sizeof(md));
+	vc_create(md, SMALL_DISK, vc, sizeof(vc));
+	snprintf(path, sizeof(path), "/dev/%s", vc);
+	ATF_REQUIRE((fd = open(path, O_RDONLY)) >= 0);
+	ATF_REQUIRE(pipe(p) == 0);
+	parent = getpid();
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		/*
+		 * A parked child keeps the destroyed device's destruction,
+		 * and so taskqueue_thread, waiting: it must not outlive the
+		 * test, also when the program runs outside kyua (whose
+		 * process-group kill would end it).  It dies with its
+		 * parent, and parks only once that is armed and its parent
+		 * is still the test.
+		 */
+		(void)close(p[0]);
+		ready = procctl(P_PID, 0, PROC_PDEATHSIG_CTL, &sig) == 0 &&
+		    getppid() == parent ? 'y' : 'n';
+		if (write(p[1], &ready, 1) != 1 || ready != 'y')
+			_exit(1);
+		(void)close(p[1]);
+		(void)ioctl(fd, VC_IOC_PARK);
+		_exit(0);
+	}
+	(void)close(p[1]);
+	ATF_REQUIRE_MSG(read(p[0], &ready, 1) == 1 && ready == 'y',
+	    "the child could not arm its parent-death signal");
+	(void)close(p[0]);
+	ATF_REQUIRE_MSG(ioctl(fd, VC_IOC_WAITPARK, &n) == 0, "waitpark: %s",
+	    strerror(errno));
+	VC_OK(vc_ctl("destroy", vc, "force", 1, NULL, NULL));
+	for (i = 0; i < nitems(v); i++) {
+		e = vc_ctl(v[i].verb, vc, v[i].iname, v[i].ival, v[i].sname,
+		    v[i].sval);
+		snprintf(want, sizeof(want), "%s %s: error %d.", v[i].verb, vc,
+		    ENXIO);
+		ATF_CHECK_MSG(e != NULL && strcmp(e, want) == 0,
+		    "%s (%s %jd) after a forced destroy: %s, not \"%s\"",
+		    v[i].verb, v[i].sval != NULL ? v[i].sval : "-",
+		    v[i].ival, e != NULL ? e : "succeeded", want);
+	}
+	/*
+	 * devfs refuses I/O on the destroyed device (dev_refthread() once
+	 * its destruction is scheduled), so this read never reaches
+	 * g_vcache: it shows only that the device is going.  The geom's own
+	 * refusal of I/O after a stop is pinned by vcache_destroy_fails_queued.
+	 */
+	ATF_CHECK_MSG(pread(fd, buf, sizeof(buf), 0) == -1 && errno == ENXIO,
+	    "read after a forced destroy: %s", strerror(errno));
+	ATF_REQUIRE(kill(pid, SIGTERM) == 0);
+	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+	ATF_REQUIRE_MSG(WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM,
+	    "parked child status %#x", status);
+	(void)close(fd);
+}
+
 static uint32_t work_schema_flags;
 
 /* In a child, on the mount: every batch committed, then no close. */
@@ -403,11 +501,10 @@ ATF_TC_BODY(ufs_cut_reorder_never_served_stale, tc)
  *   - the new store's data file is on the disk: libmapstate syncs the
  *     store directory before renaming it into place (issue
  *     2026-12-11-mapstate-new-store-data-file-name-not-synced);
- *   - every durable commit should survive.  It does not today: UFS
- *     fdatasync(2) does not write the inode of a file that grew (issue
- *     2026-12-12-ufs-fdatasync-soft-updates-extension-not-durable), fixed
- *     upstream by FreeBSD 8ff663dde22, 1498efc4243, 26d84bb8bf9 and
- *     e8534ba3ad3, not yet in 5BSD.  An expected failure until they are.
+ *   - every durable commit survives: fdatasync(2) writes the inode and
+ *     the block pointers of a file that grew (FreeBSD 8ff663dde22,
+ *     1498efc4243, 26d84bb8bf9 and e8534ba3ad3; issue
+ *     2026-12-12-ufs-fdatasync-soft-updates-extension-not-durable).
  */
 VC_TC(ufs_passthrough_keeps_durable);
 ATF_TC_BODY(ufs_passthrough_keeps_durable, tc)
@@ -425,10 +522,6 @@ ATF_TC_BODY(ufs_passthrough_keeps_durable, tc)
 	stack_cut(&st, "drop", 0);
 	ATF_REQUIRE_MSG(stat(MT_DATA, &sb) == 0, "the store's data file is "
 	    "not on the disk: its name was not synced");
-	atf_tc_expect_fail("UFS fdatasync(2) does not write the grown inode "
-	    "(issue 2026-12-12-ufs-fdatasync-soft-updates-extension-not-"
-	    "durable; fixed upstream by 8ff663dde22, 1498efc4243, 26d84bb8bf9, "
-	    "e8534ba3ad3)");
 	vc_other_boot();
 	/* PRIMARY after another boot on UFS: verified, then served. */
 	ms = mt_open(&s, MAPSTATE_O_WEAK_DURABILITY, 0);
@@ -486,6 +579,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, vcache_passthrough);
 	ATF_TP_ADD_TC(tp, vcache_cut_fails_queued);
 	ATF_TP_ADD_TC(tp, vcache_destroy_fails_queued);
+	ATF_TP_ADD_TC(tp, vcache_verb_after_forced_destroy);
 	ATF_TP_ADD_TC(tp, ufs_durable_commits_lost_without_flush);
 	ATF_TP_ADD_TC(tp, ufs_cut_reorder_never_served_stale);
 	ATF_TP_ADD_TC(tp, ufs_passthrough_keeps_durable);

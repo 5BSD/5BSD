@@ -45,6 +45,7 @@
 #include <sys/mount.h>
 #include <sys/mutex.h>
 #include <sys/pmc.h>
+#include <dev/hwpmc/hwpmc_cpu_filter.h>
 #include <sys/pmckern.h>
 #include <sys/pmclog.h>
 #include <sys/priv.h>
@@ -68,6 +69,7 @@
 #include <sys/linker.h>		/* needs to be after <sys/malloc.h> */
 
 #include <machine/atomic.h>
+#include <dev/hwpmc/hwpmc_loss_runtime.h>
 #include <machine/md_var.h>
 
 #include <vm/vm.h>
@@ -94,6 +96,8 @@ enum pmc_flags {
 	PMC_FLAG_REMOVE   = 0x01, /* atomically remove entry from hash */
 	PMC_FLAG_ALLOCATE = 0x02, /* add entry to hash if not found */
 	PMC_FLAG_NOWAIT   = 0x04, /* do not wait for mallocs */
+	PMC_FLAG_POOLONLY = 0x08, /* no malloc/free in critical sections */
+	PMC_FLAG_HOLD     = 0x10, /* retain descriptor after hash lookup */
 };
 
 /*
@@ -179,8 +183,20 @@ static CK_LIST_HEAD(, pmc_owner) pmc_ss_owners;
 static struct mtx pmc_threadfreelist_mtx;	/* spin mutex */
 static LIST_HEAD(, pmc_thread) pmc_threadfreelist;
 static int pmc_threadfreelist_entries = 0;
+static size_t pmc_thread_extra_size;
 #define	THREADENTRY_SIZE	(sizeof(struct pmc_thread) +		\
-    (md->pmd_npmc * sizeof(struct pmc_threadpmcstate)))
+    (md->pmd_npmc * sizeof(struct pmc_threadpmcstate)) + pmc_thread_extra_size)
+
+/* The class layout is fixed before any thread descriptors are allocated. */
+static void *
+pmc_thread_extra(struct pmc_thread *pt, struct pmc_classdep *pcd, int adjri)
+{
+	KASSERT(pcd->pcd_thread_extra_size != 0 && adjri >= 0 &&
+	    adjri < pcd->pcd_num && adjri < pcd->pcd_thread_extra_rows,
+	    ("invalid PMC thread state row"));
+	return ((char *)&pt->pt_pmcs[md->pmd_npmc] +
+	    pcd->pcd_thread_extra_offset + adjri * pcd->pcd_thread_extra_size);
+}
 
 /*
  * Task to free thread descriptors
@@ -241,7 +257,7 @@ static void	pmc_force_context_switch(void);
 static void	pmc_link_target_process(struct pmc *pm,
     struct pmc_process *pp);
 static void	pmc_log_all_process_mappings(struct pmc_owner *po);
-static void	pmc_log_kernel_mappings(struct pmc *pm);
+static int	pmc_log_kernel_mappings(struct pmc *pm);
 static void	pmc_log_process_mappings(struct pmc_owner *po, struct proc *p);
 static void	pmc_maybe_remove_owner(struct pmc_owner *po);
 static void	pmc_post_callchain_callback(void);
@@ -287,6 +303,13 @@ SYSCTL_DECL(_kern_hwpmc);
 SYSCTL_NODE(_kern_hwpmc, OID_AUTO, stats, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
     "HWPMC stats");
 
+/* Process sampling intervals skipped for lack of per-thread state. */
+static u_long pmc_missing_thread_state;
+SYSCTL_ULONG(_kern_hwpmc, OID_AUTO, missing_thread_state, CTLFLAG_RD,
+    &pmc_missing_thread_state, 0, "Sampling switch intervals without thread state");
+
+#include <dev/hwpmc/hwpmc_thread_runtime.h>
+
 /* Stats. */
 SYSCTL_COUNTER_U64(_kern_hwpmc_stats, OID_AUTO, intr_ignored, CTLFLAG_RW,
     &pmc_stats.pm_intr_ignored,
@@ -319,6 +342,14 @@ SYSCTL_COUNTER_U64(_kern_hwpmc_stats, OID_AUTO, overwrites, CTLFLAG_RW,
     &pmc_stats.pm_overwrites,
     "# of times a sample was overwritten before being logged");
 
+SYSCTL_INT(_kern_hwpmc, OID_AUTO, sample_loss_version, CTLFLAG_RD,
+    (int *)NULL, 3, "Per-PMC sample loss and coverage gap records");
+SYSCTL_INT(_kern_hwpmc, OID_AUTO, log_drain_version, CTLFLAG_RD,
+    (int *)NULL, 1, "Orderly log drain and write-error propagation version");
+SYSCTL_INT(_kern_hwpmc, OID_AUTO, multipart_samples_version, CTLFLAG_RD,
+    (int *)NULL, 1, "Bounded multipart sample transport version");
+SYSCTL_INT(_kern_hwpmc, OID_AUTO, callchain_slot_version, CTLFLAG_RD,
+    (int *)NULL, 1, "Deferred callchain slot-reuse protection version");
 static int pmc_callchaindepth = PMC_CALLCHAIN_DEPTH;
 SYSCTL_INT(_kern_hwpmc, OID_AUTO, callchaindepth, CTLFLAG_RDTUN,
     &pmc_callchaindepth, 0,
@@ -389,6 +420,12 @@ static u_int pmc_mincount = 1000;
 SYSCTL_INT(_kern_hwpmc, OID_AUTO, mincount, CTLFLAG_RWTUN,
     &pmc_mincount, 0,
     "minimum count for sampling counters");
+
+unsigned
+pmc_get_mincount(void)
+{
+	return (MAX(1U, atomic_load_int(&pmc_mincount)));
+}
 
 /*
  * security.bsd.unprivileged_syspmcs -- allow non-root processes to
@@ -876,7 +913,7 @@ pmc_remove_owner(struct pmc_owner *po)
 
 	/* de-configure the log file if present */
 	if (po->po_flags & PMC_PO_OWNS_LOGFILE)
-		pmclog_deconfigure_log(po);
+		pmclog_deconfigure_log(po, false);
 }
 
 /*
@@ -937,31 +974,27 @@ pmc_link_target_process(struct pmc *pm, struct pmc_process *pp)
 
 	LIST_INSERT_HEAD(&pm->pm_targets, pt, pt_next);
 
-	atomic_store_rel_ptr((uintptr_t *)&pp->pp_pmcs[ri].pp_pmc,
-	    (uintptr_t)pm);
-
 	if (pm->pm_owner->po_owner == pp->pp_proc)
 		pm->pm_flags |= PMC_F_ATTACHED_TO_OWNER;
-
-	/*
-	 * Initialize the per-process values at this row index.
-	 */
-	pp->pp_pmcs[ri].pp_pmcval = PMC_TO_MODE(pm) == PMC_MODE_TS ?
-	    pm->pm_sc.pm_reloadcount : 0;
-	pp->pp_refcnt++;
 
 #ifdef INVARIANTS
 	/* Confirm that the per-thread values at this row index are cleared. */
 	if (PMC_TO_MODE(pm) == PMC_MODE_TS) {
 		mtx_lock_spin(pp->pp_tdslock);
 		LIST_FOREACH(pt_td, &pp->pp_tds, pt_next) {
-			KASSERT(pt_td->pt_pmcs[ri].pt_pmcval == (pmc_value_t) 0,
+			KASSERT(pt_td->pt_pmcs[ri].pt_pmcval == (pmc_value_t) 0 &&
+			    pt_td->pt_pmcs[ri].pt_pmcperiod == 0 &&
+			    pt_td->pt_pmcs[ri].pt_pmcnextperiod == 0,
 			    ("[pmc,%d] pt_pmcval not cleared for pid=%d at "
 			    "ri=%d", __LINE__, pp->pp_proc->p_pid, ri));
 		}
 		mtx_unlock_spin(pp->pp_tdslock);
 	}
 #endif
+
+	/* Switch-in may consume the row as soon as this pointer is visible. */
+	pmc_publish_process_target(pp, pm, ri, PMC_TO_MODE(pm) == PMC_MODE_TS ?
+	    pm->pm_sc.pm_reloadcount : 0);
 }
 
 /*
@@ -993,14 +1026,24 @@ pmc_unlink_target_process(struct pmc *pm, struct pmc_process *pp)
 	    ("[pmc,%d] PMC ri %d mismatch pmc %p pp->[ri] %p", __LINE__,
 		ri, pm, pp->pp_pmcs[ri].pp_pmc));
 
-	pp->pp_pmcs[ri].pp_pmc = NULL;
+	pmc_target_row_unpublish(pp, ri);
 	pp->pp_pmcs[ri].pp_pmcval = (pmc_value_t)0;
 
 	/* Clear the per-thread values at this row index. */
 	if (PMC_TO_MODE(pm) == PMC_MODE_TS) {
 		mtx_lock_spin(pp->pp_tdslock);
-		LIST_FOREACH(pt, &pp->pp_tds, pt_next)
+		LIST_FOREACH(pt, &pp->pp_tds, pt_next) {
 			pt->pt_pmcs[ri].pt_pmcval = (pmc_value_t)0;
+			pt->pt_pmcs[ri].pt_pmcperiod = 0;
+			pt->pt_pmcs[ri].pt_pmcnextperiod = 0;
+			struct pmc_classdep *pcd;
+			int adjri;
+			pcd = pmc_ri_to_classdep(md, ri, &adjri);
+			if (pcd->pcd_thread_extra_size != 0 &&
+			    adjri < pcd->pcd_thread_extra_rows)
+				memset(pmc_thread_extra(pt, pcd, adjri), 0,
+				    pcd->pcd_thread_extra_size);
+		}
 		mtx_unlock_spin(pp->pp_tdslock);
 	}
 
@@ -1171,6 +1214,30 @@ done:
  * this process, remove the process structure from its hash table.  If
  * 'flags' contains PMC_FLAG_REMOVE, then free the process structure.
  */
+struct pmc_remote_reclaim {
+	struct pmc *pm;
+	struct pmc_process *pp;
+};
+
+/* Ordinary interrupts are masked across scheduler hwpmc switch hooks. */
+static void
+pmc_reclaim_remote_action(void *arg)
+{
+	struct pmc_remote_reclaim *reclaim = arg;
+
+	pmc_reclaim_pmc_from_cpu(reclaim->pm, reclaim->pp, curcpu);
+}
+
+static void
+pmc_reclaim_remote_target(struct pmc *pm, struct pmc_process *pp)
+{
+	struct pmc_remote_reclaim reclaim;
+
+	reclaim.pm = pm;
+	reclaim.pp = pp;
+	smp_rendezvous(NULL, pmc_reclaim_remote_action, NULL, &reclaim);
+}
+
 static int
 pmc_detach_one_process(struct proc *p, struct pmc *pm, int flags)
 {
@@ -1210,6 +1277,10 @@ pmc_detach_one_process(struct proc *p, struct pmc *pm, int flags)
 
 	pmc_unlink_target_process(pm, pp);
 
+	/* The unpublished row cannot reload while its loaded instances drain. */
+	if (PMC_IS_VIRTUAL_MODE(PMC_TO_MODE(pm)))
+		pmc_reclaim_remote_target(pm, pp);
+
 	/* Issue a detach entry if a log file is configured */
 	if (pm->pm_owner->po_flags & PMC_PO_OWNS_LOGFILE)
 		pmclog_process_pmcdetach(pm, p->p_pid);
@@ -1227,14 +1298,9 @@ pmc_detach_one_process(struct proc *p, struct pmc *pm, int flags)
 		return (0);
 
 	/*
-	 * This detach removed the process' last PMC and we are about to
-	 * clear P_HWPMC.  If the detached PMC was its last target and is
-	 * still loaded on other CPUs (e.g. sibling threads of a
-	 * multi-threaded target, or a target running on another CPU),
-	 * drain those references first: the target is already unlinked so
-	 * it cannot reload the PMC, and P_HWPMC is still set so those
-	 * CPUs' switch-out reclaim still runs.  Bounded by the target
-	 * threads being scheduled out.
+	 * If this was the PMC's last target, retain the existing wait for
+	 * outstanding references, including queued samples.  The rendezvous
+	 * above has already reclaimed loaded instances for this process.
 	 */
 	if (PMC_IS_VIRTUAL_MODE(PMC_TO_MODE(pm)) &&
 	    LIST_EMPTY(&pm->pm_targets)) {
@@ -1468,19 +1534,21 @@ pmc_process_csw_in(struct thread *td)
 	struct pmc_process *pp;
 	struct pmc_thread *pt;
 	struct proc *p;
-	pmc_value_t newvalue;
-	int cpu;
+	pmc_value_t newvalue, period, nextperiod;
+	bool paired;
+	int cpu, error;
 	u_int adjri, ri;
 
 	p = td->td_proc;
 	pt = NULL;
-	if ((pp = pmc_find_process_descriptor(p, PMC_FLAG_NONE)) == NULL)
+	pp = pmc_switch_lookup(p);
+	if (pp == NULL) {
+		critical_exit();
 		return;
+	}
 
 	KASSERT(pp->pp_proc == td->td_proc,
 	    ("[pmc,%d] not my thread state", __LINE__));
-
-	critical_enter(); /* no preemption from this point */
 
 	cpu = PCPU_GET(cpuid); /* td->td_oncpu is invalid */
 
@@ -1492,7 +1560,8 @@ pmc_process_csw_in(struct thread *td)
 
 	pc = pmc_pcpu[cpu];
 	for (ri = 0; ri < md->pmd_npmc; ri++) {
-		if ((pm = pp->pp_pmcs[ri].pp_pmc) == NULL)
+		pm = pmc_target_row_get(pp, ri);
+		if (pm == NULL)
 			continue;
 
 		KASSERT(PMC_IS_VIRTUAL_MODE(PMC_TO_MODE(pm)),
@@ -1506,15 +1575,22 @@ pmc_process_csw_in(struct thread *td)
 		 * Only PMCs that are marked as 'RUNNING' need
 		 * be placed on hardware.
 		 */
-		if (pm->pm_state != PMC_STATE_RUNNING)
+		if (pm->pm_state != PMC_STATE_RUNNING ||
+		    !pmc_cpu_filter_matches(pm->pm_cpufilter, cpu)) {
+			pmc_target_row_put(pp, ri);
 			continue;
+		}
 
 		KASSERT(counter_u64_fetch(pm->pm_runcount) >= 0,
 		    ("[pmc,%d] pm=%p runcount %ju", __LINE__, pm,
 		    (uintmax_t)counter_u64_fetch(pm->pm_runcount)));
 
-		/* increment PMC runcount */
+		/* Keep both the PMC and its loaded process alive until unconfigured. */
 		counter_u64_add(pm->pm_runcount, 1);
+		pmc_loaded_process_hold(pm, pp, cpu,
+		    pp->pp_pmcs[ri].pp_generation);
+		pm->pm_pcpu_state[cpu].pps_profile =
+		    (pm->pm_flags & PMC_F_ATTACHED_TO_OWNER) != 0;
 
 		/* configure the HWPMC we are going to use. */
 		pcd = pmc_ri_to_classdep(md, ri, &adjri);
@@ -1536,11 +1612,24 @@ pmc_process_csw_in(struct thread *td)
 		 * counting mode PMCs use a per-pmc value that is
 		 * inherited across descendants.
 		 */
+		period = nextperiod = 0;
+		paired = PMC_TO_MODE(pm) == PMC_MODE_TS &&
+		    pmc_sampling_is_paired(pcd, pm);
 		if (PMC_TO_MODE(pm) == PMC_MODE_TS) {
+			period = pm->pm_sc.pm_reloadcount;
 			if (pt == NULL)
-				pt = pmc_find_thread_descriptor(pp, td,
-				    PMC_FLAG_NONE);
+				pt = pmc_sampling_thread_resolve(pp, td,
+				    paired);
 
+			if (pmc_sampling_thread_missing(paired, pt, pm, cpu)) {
+				/* No safe per-process substitute for paired state. */
+				pm->pm_pcpu_state[cpu].pps_cpustate = 0;
+				(void)pcd->pcd_config_pmc(cpu, adjri, NULL);
+				pmc_loaded_process_put(pm, cpu);
+				counter_u64_add(pm->pm_runcount, -1);
+				pmc_target_row_put(pp, ri);
+				continue;
+			}
 			KASSERT(pt != NULL,
 			    ("[pmc,%d] No thread found for td=%p", __LINE__,
 			    td));
@@ -1557,10 +1646,17 @@ pmc_process_csw_in(struct thread *td)
 			 * above assert.
 			 */
 			if (pt != NULL) {
+				if (paired && pt->pt_pmcs[ri].pt_pmcperiod != 0)
+					period = pt->pt_pmcs[ri].pt_pmcperiod;
+				if (paired)
+					nextperiod = pt->pt_pmcs[ri].pt_pmcnextperiod;
+				if (paired && pcd->pcd_restore_thread_extra != NULL)
+					pcd->pcd_restore_thread_extra(cpu, adjri, pm,
+					    pmc_thread_extra(pt, pcd, adjri));
 				if (pt->pt_pmcs[ri].pt_pmcval > 0)
 					newvalue = pt->pt_pmcs[ri].pt_pmcval;
 				else
-					newvalue = pm->pm_sc.pm_reloadcount;
+					newvalue = period;
 			} else {
 				/*
 				 * Use the saved value calculated after the most
@@ -1574,11 +1670,10 @@ pmc_process_csw_in(struct thread *td)
 				    pm->pm_sc.pm_reloadcount;
 			}
 			mtx_pool_unlock_spin(pmc_mtxpool, pm);
-			KASSERT(newvalue > 0 && newvalue <=
-			    pm->pm_sc.pm_reloadcount,
+			KASSERT(newvalue > 0 && newvalue <= period,
 			    ("[pmc,%d] pmcval outside of expected range cpu=%d "
-			    "ri=%d pmcval=%jx pm_reloadcount=%jx", __LINE__,
-			    cpu, ri, newvalue, pm->pm_sc.pm_reloadcount));
+			    "ri=%d pmcval=%jx period=%jx", __LINE__,
+			    cpu, ri, newvalue, period));
 		} else {
 			KASSERT(PMC_TO_MODE(pm) == PMC_MODE_TC,
 			    ("[pmc,%d] illegal mode=%d", __LINE__,
@@ -1591,7 +1686,19 @@ pmc_process_csw_in(struct thread *td)
 
 		PMCDBG3(CSW,SWI,1,"cpu=%d ri=%d new=%jd", cpu, ri, newvalue);
 
-		(void)pcd->pcd_write_pmc(cpu, adjri, pm, newvalue);
+		if (paired)
+			error = pcd->pcd_write_sampling(cpu, adjri, pm, newvalue, period, nextperiod);
+		else
+			error = pcd->pcd_write_pmc(cpu, adjri, pm, newvalue);
+		if (error != 0) {
+			/* Never start hardware after a rejected saved-state restore. */
+			pm->pm_pcpu_state[cpu].pps_cpustate = 0;
+			(void)pcd->pcd_config_pmc(cpu, adjri, NULL);
+			pmc_loaded_process_put(pm, cpu);
+			counter_u64_add(pm->pm_runcount, -1);
+			pmc_target_row_put(pp, ri);
+			continue;
+		}
 
 		/* If a sampling mode PMC, reset stalled state. */
 		if (PMC_TO_MODE(pm) == PMC_MODE_TS)
@@ -1602,6 +1709,7 @@ pmc_process_csw_in(struct thread *td)
 
 		/* Start the PMC. */
 		(void)pcd->pcd_start_pmc(cpu, adjri, pm);
+		pmc_target_row_put(pp, ri);
 	}
 
 	/*
@@ -1613,6 +1721,7 @@ pmc_process_csw_in(struct thread *td)
 	/* Commit all class PMC start updates at one boundary. */
 	pmc_process_csw_start_all(cpu);
 
+	pmc_process_descriptor_put(pp);
 	critical_exit();
 }
 
@@ -1653,13 +1762,17 @@ pmc_reclaim_pmc_from_cpu(struct pmc *pm, struct pmc_process *pp, int cpu)
 	pmc_value_t newvalue, tmp;
 	u_int adjri, ri;
 
+	/* The same PMC may be running here for a different target. */
+	if (!pmc_reclaim_matches_target(pp, curthread))
+		return;
+
 	ri = PMC_TO_ROWINDEX(pm);
 	pcd = pmc_ri_to_classdep(md, ri, &adjri);
 
 	/* Only reclaim if this PMC is actually loaded on this CPU. */
 	phw_pm = NULL;
 	(void)(*pcd->pcd_get_config)(cpu, adjri, &phw_pm);
-	if (phw_pm != pm)
+	if (phw_pm != pm || pm->pm_pcpu_state[cpu].pps_process != pp)
 		return;
 
 	KASSERT(counter_u64_fetch(pm->pm_runcount) > 0,
@@ -1679,14 +1792,17 @@ pmc_reclaim_pmc_from_cpu(struct pmc *pm, struct pmc_process *pp, int cpu)
 
 				mtx_pool_lock_spin(pmc_mtxpool, pm);
 				pm->pm_gv.pm_savedvalue += tmp;
-				pp->pp_pmcs[ri].pp_pmcval += tmp;
+				if (pmc_reclaim_target_is_published(pp, pm, ri))
+					pp->pp_pmcs[ri].pp_pmcval += tmp;
 				mtx_pool_unlock_spin(pmc_mtxpool, pm);
 			}
 		}
 	}
 
-	counter_u64_add(pm->pm_runcount, -1);
+	/* Clear the CPU owner before making the last running reference idle. */
 	(void)pcd->pcd_config_pmc(cpu, adjri, NULL);
+	pmc_loaded_process_put(pm, cpu);
+	counter_u64_add(pm->pm_runcount, -1);
 }
 
 /*
@@ -1695,14 +1811,15 @@ pmc_reclaim_pmc_from_cpu(struct pmc *pm, struct pmc_process *pp, int cpu)
 static void
 pmc_process_csw_out(struct thread *td)
 {
-	struct pmc *pm;
+	struct pmc *pm, *row_pm;
 	struct pmc_classdep *pcd;
 	struct pmc_cpu *pc;
 	struct pmc_process *pp;
 	struct pmc_thread *pt = NULL;
 	struct proc *p;
-	pmc_value_t newvalue, tmp;
+	pmc_value_t newvalue, period, nextperiod, tmp;
 	enum pmc_mode mode;
+	bool paired, row_held;
 	int cpu;
 	u_int adjri, ri;
 
@@ -1720,9 +1837,7 @@ pmc_process_csw_out(struct thread *td)
 	 * are currently running on hardware.
 	 */
 	p = td->td_proc;
-	pp = pmc_find_process_descriptor(p, PMC_FLAG_NONE);
-
-	critical_enter();
+	pp = pmc_switch_lookup(p);
 
 	cpu = PCPU_GET(cpuid); /* td->td_oncpu is invalid */
 
@@ -1777,23 +1892,31 @@ pmc_process_csw_out(struct thread *td)
 		    ("[pmc,%d] pm=%p runcount %ju", __LINE__, pm,
 		    (uintmax_t)counter_u64_fetch(pm->pm_runcount)));
 
-		/* reduce this PMC's runcount */
-		counter_u64_add(pm->pm_runcount, -1);
+		/*
+		 * Keep the running reference through saved-state updates and
+		 * unconfiguration.  Release/detach wait for this count before
+		 * retiring the PMC and its target descriptors.
+		 */
 
 		/*
 		 * If this PMC is associated with this process,
 		 * save the reading.
 		 */
-		if (pm->pm_state != PMC_STATE_DELETED && pp != NULL &&
-		    pp->pp_pmcs[ri].pp_pmc != NULL) {
-			KASSERT(pm == pp->pp_pmcs[ri].pp_pmc,
-			    ("[pmc,%d] pm %p != pp_pmcs[%d] %p", __LINE__,
-				pm, ri, pp->pp_pmcs[ri].pp_pmc));
-			KASSERT(pp->pp_refcnt > 0,
-			    ("[pmc,%d] pp refcnt = %d", __LINE__,
-				pp->pp_refcnt));
+		row_held = false;
+		row_pm = pp != NULL ? pmc_target_row_get(pp, ri) : NULL;
+		if (row_pm != NULL)
+			row_held = true;
+		if (pm->pm_state != PMC_STATE_DELETED && row_pm == pm &&
+		    pm->pm_pcpu_state[cpu].pps_process == pp &&
+		    pmc_target_is_associated(pp, pm, ri,
+		    pm->pm_pcpu_state[cpu].pps_generation)) {
 
-			(void)pcd->pcd_read_pmc(cpu, adjri, pm, &newvalue);
+			period = nextperiod = 0;
+			paired = mode == PMC_MODE_TS && pmc_sampling_is_paired(pcd, pm);
+			if (paired)
+				(void)pcd->pcd_read_sampling(cpu, adjri, pm, &newvalue, &period, &nextperiod);
+			else
+				(void)pcd->pcd_read_pmc(cpu, adjri, pm, &newvalue);
 
 			if (mode == PMC_MODE_TS) {
 				PMCDBG3(CSW,SWO,1,"cpu=%d ri=%d val=%jd (samp)",
@@ -1803,6 +1926,8 @@ pmc_process_csw_out(struct thread *td)
 					pt = pmc_find_thread_descriptor(pp, td,
 					    PMC_FLAG_NONE);
 
+				if (pmc_sampling_thread_missing(paired, pt, pm, cpu))
+					goto sampling_state_lost;
 				KASSERT(pt != NULL,
 				    ("[pmc,%d] No thread found for td=%p",
 				    __LINE__, td));
@@ -1820,6 +1945,11 @@ pmc_process_csw_out(struct thread *td)
 				 */
 				if (pt != NULL) {
 					pt->pt_pmcs[ri].pt_pmcval = newvalue;
+					pt->pt_pmcs[ri].pt_pmcperiod = period;
+					pt->pt_pmcs[ri].pt_pmcnextperiod = nextperiod;
+					if (paired && pcd->pcd_save_thread_extra != NULL)
+						pcd->pcd_save_thread_extra(cpu, adjri, pm,
+						    pmc_thread_extra(pt, pcd, adjri));
 				} else {
 					/*
 					 * For sampling process-virtual PMCs,
@@ -1865,8 +1995,13 @@ pmc_process_csw_out(struct thread *td)
 			}
 		}
 
-		/* Mark hardware as free. */
+sampling_state_lost:
+		if (row_held)
+			pmc_target_row_put(pp, ri);
+		/* Mark hardware as free before dropping its running references. */
 		(void)pcd->pcd_config_pmc(cpu, adjri, NULL);
+		pmc_loaded_process_put(pm, cpu);
+		counter_u64_add(pm->pm_runcount, -1);
 	}
 
 	/*
@@ -1875,6 +2010,8 @@ pmc_process_csw_out(struct thread *td)
 	 */
 	(void)(*md->pmd_switch_out)(pc, pp);
 
+	if (pp != NULL)
+		pmc_process_descriptor_put(pp);
 	critical_exit();
 }
 
@@ -1885,10 +2022,16 @@ static void
 pmc_process_thread_add(struct thread *td)
 {
 	struct pmc_process *pmc;
+	struct pmc_thread *pt __diagused;
 
+	sx_assert(&pmc_sx, SX_XLOCKED);
+	KASSERT(!in_epoch(global_epoch_preempt),
+	    ("thread descriptor allocation inside epoch"));
 	pmc = pmc_find_process_descriptor(td->td_proc, PMC_FLAG_NONE);
-	if (pmc != NULL)
-		pmc_find_thread_descriptor(pmc, td, PMC_FLAG_ALLOCATE);
+	if (pmc != NULL) {
+		pt = pmc_find_thread_descriptor(pmc, td, PMC_FLAG_ALLOCATE);
+		KASSERT(pt != NULL, ("waiting thread descriptor allocation failed"));
+	}
 }
 
 /*
@@ -1899,10 +2042,12 @@ pmc_process_thread_delete(struct thread *td)
 {
 	struct pmc_process *pmc;
 
-	pmc = pmc_find_process_descriptor(td->td_proc, PMC_FLAG_NONE);
-	if (pmc != NULL)
+	pmc = pmc_find_process_descriptor(td->td_proc, PMC_FLAG_HOLD);
+	if (pmc != NULL) {
 		pmc_thread_descriptor_pool_free(pmc_find_thread_descriptor(pmc,
 		    td, PMC_FLAG_REMOVE));
+		pmc_process_descriptor_put(pmc);
+	}
 }
 
 /*
@@ -1920,10 +2065,10 @@ pmc_process_thread_userret(struct thread *td)
  * A mapping change for a process.
  */
 static void
-pmc_process_mmap(struct thread *td, struct pmckern_map_in *pkm)
+pmc_process_mmap(struct thread *td, struct pmckern_mmap *pkm)
 {
 	const struct pmc *pm;
-	const struct pmc_process *pp;
+	struct pmc_process *pp;
 	struct pmc_owner *po;
 	char *fullpath, *freepath;
 	pid_t pid;
@@ -1940,23 +2085,27 @@ pmc_process_mmap(struct thread *td, struct pmckern_map_in *pkm)
 	/* Inform owners of all system-wide sampling PMCs. */
 	CK_LIST_FOREACH(po, &pmc_ss_owners, po_ssnext) {
 		if (po->po_flags & PMC_PO_OWNS_LOGFILE)
-			pmclog_process_map_in(po, pid, pkm->pm_address,
-			    fullpath);
+			pmclog_process_map_in_ext(po, pid, pkm->pm_address,
+			    pkm->pm_address + pkm->pm_size, pkm->pm_offset, fullpath);
 	}
 
-	if ((pp = pmc_find_process_descriptor(td->td_proc, 0)) == NULL)
+	if ((pp = pmc_mapping_lookup(td->td_proc)) == NULL)
 		goto done;
 
 	/*
 	 * Inform sampling PMC owners tracking this process.
 	 */
 	for (ri = 0; ri < md->pmd_npmc; ri++) {
-		if ((pm = pp->pp_pmcs[ri].pp_pmc) != NULL &&
-		    PMC_IS_SAMPLING_MODE(PMC_TO_MODE(pm))) {
-			pmclog_process_map_in(pm->pm_owner,
-			    pid, pkm->pm_address, fullpath);
-		}
+		pm = pmc_target_row_get(pp, ri);
+		if (pm == NULL)
+			continue;
+		if (PMC_IS_SAMPLING_MODE(PMC_TO_MODE(pm)))
+			pmclog_process_map_in_ext(pm->pm_owner, pid,
+			    pkm->pm_address, pkm->pm_address + pkm->pm_size,
+			    pkm->pm_offset, fullpath);
+		pmc_target_row_put(pp, ri);
 	}
+	pmc_process_descriptor_put(pp);
 
 done:
 	if (freepath != NULL)
@@ -1971,7 +2120,7 @@ static void
 pmc_process_munmap(struct thread *td, struct pmckern_map_out *pkm)
 {
 	const struct pmc *pm;
-	const struct pmc_process *pp;
+	struct pmc_process *pp;
 	struct pmc_owner *po;
 	pid_t pid;
 	int ri;
@@ -1986,22 +2135,56 @@ pmc_process_munmap(struct thread *td, struct pmckern_map_out *pkm)
 	}
 	PMC_EPOCH_EXIT();
 
-	if ((pp = pmc_find_process_descriptor(td->td_proc, 0)) == NULL)
+	if ((pp = pmc_mapping_lookup(td->td_proc)) == NULL)
 		return;
 
 	for (ri = 0; ri < md->pmd_npmc; ri++) {
-		pm = pp->pp_pmcs[ri].pp_pmc;
-		if (pm != NULL && PMC_IS_SAMPLING_MODE(PMC_TO_MODE(pm))) {
+		pm = pmc_target_row_get(pp, ri);
+		if (pm == NULL)
+			continue;
+		if (PMC_IS_SAMPLING_MODE(PMC_TO_MODE(pm)))
 			pmclog_process_map_out(pm->pm_owner, pid,
 			    pkm->pm_address, pkm->pm_address + pkm->pm_size);
-		}
+		pmc_target_row_put(pp, ri);
 	}
+	pmc_process_descriptor_put(pp);
+}
+
+/* The caller holds the affected VM map lock and an epoch reference. */
+static void
+pmc_process_map_protect(struct thread *td, const struct pmckern_map_protect *change)
+{
+	const struct pmc *pm;
+	struct pmc_process *pp;
+	struct pmc_owner *po;
+	pid_t pid = td->td_proc->p_pid;
+	int ri;
+
+	PMC_EPOCH_ENTER();
+	CK_LIST_FOREACH(po, &pmc_ss_owners, po_ssnext) {
+		if (po->po_flags & PMC_PO_OWNS_LOGFILE)
+			pmclog_process_map_protect(po, pid, change->pm_start,
+			    change->pm_end, change->pm_oldprot, change->pm_newprot);
+	}
+	PMC_EPOCH_EXIT();
+	if ((pp = pmc_mapping_lookup(td->td_proc)) == NULL)
+		return;
+	for (ri = 0; ri < md->pmd_npmc; ri++) {
+		pm = pmc_target_row_get(pp, ri);
+		if (pm == NULL)
+			continue;
+		if (PMC_IS_SAMPLING_MODE(PMC_TO_MODE(pm)))
+			pmclog_process_map_protect(pm->pm_owner, pid, change->pm_start,
+			    change->pm_end, change->pm_oldprot, change->pm_newprot);
+		pmc_target_row_put(pp, ri);
+	}
+	pmc_process_descriptor_put(pp);
 }
 
 /*
  * Log mapping information about the kernel.
  */
-static void
+static int
 pmc_log_kernel_mappings(struct pmc *pm)
 {
 	struct pmc_owner *po;
@@ -2014,15 +2197,14 @@ pmc_log_kernel_mappings(struct pmc *pm)
 
 	po = pm->pm_owner;
 	if ((po->po_flags & PMC_PO_INITIAL_MAPPINGS_DONE) != 0)
-		return;
+		return (0);
 
-	if (PMC_TO_MODE(pm) == PMC_MODE_SS)
-		pmc_process_allproc(pm);
+	/* The syscall holds pmc_sx; waiting for kld_sx can deadlock unload. */
+	kmbase = linker_hwpmc_try_list_objects();
+	if (kmbase == NULL)
+		return (EAGAIN);
 
-	/*
-	 * Log the current set of kernel modules.
-	 */
-	kmbase = linker_hwpmc_list_objects();
+	/* Log the current set of kernel modules. */
 	for (km = kmbase; km->pm_file != NULL; km++) {
 		PMCDBG2(LOG,REG,1,"%s %p", (char *)km->pm_file,
 		    (void *)km->pm_address);
@@ -2031,158 +2213,16 @@ pmc_log_kernel_mappings(struct pmc *pm)
 	}
 	free(kmbase, M_LINKER);
 
+	if (PMC_TO_MODE(pm) == PMC_MODE_SS)
+		pmc_process_allproc(pm);
 	po->po_flags |= PMC_PO_INITIAL_MAPPINGS_DONE;
+	return (0);
 }
 
 /*
  * Log the mappings for a single process.
  */
-static void
-pmc_log_process_mappings(struct pmc_owner *po, struct proc *p)
-{
-	vm_map_t map;
-	vm_map_entry_t entry;
-	vm_object_t obj, lobj, tobj;
-	vm_offset_t last_end;
-	vm_offset_t start_addr;
-	struct vnode *vp, *last_vp;
-	struct vmspace *vm;
-	char *fullpath, *freepath;
-	u_int last_timestamp;
-
-	last_vp = NULL;
-	last_end = (vm_offset_t)0;
-	fullpath = freepath = NULL;
-
-	if ((vm = vmspace_acquire_ref(p)) == NULL)
-		return;
-
-	map = &vm->vm_map;
-	vm_map_lock_read(map);
-	VM_MAP_ENTRY_FOREACH(entry, map) {
-		if (entry == NULL) {
-			PMCDBG2(LOG,OPS,2, "hwpmc: vm_map entry unexpectedly "
-			    "NULL! pid=%d vm_map=%p\n", p->p_pid, map);
-			break;
-		}
-
-		/*
-		 * We only care about executable map entries.
-		 */
-		if ((entry->eflags & MAP_ENTRY_IS_SUB_MAP) != 0 ||
-		    (entry->protection & VM_PROT_EXECUTE) == 0 ||
-		    entry->object.vm_object == NULL) {
-			continue;
-		}
-
-		obj = entry->object.vm_object;
-		VM_OBJECT_RLOCK(obj);
-
-		/*
-		 * Walk the backing_object list to find the base (non-shadowed)
-		 * vm_object.
-		 */
-		for (lobj = tobj = obj; tobj != NULL;
-		    tobj = tobj->backing_object) {
-			if (tobj != obj)
-				VM_OBJECT_RLOCK(tobj);
-			if (lobj != obj)
-				VM_OBJECT_RUNLOCK(lobj);
-			lobj = tobj;
-		}
-
-		/*
-		 * At this point lobj is the base vm_object and it is locked.
-		 */
-		if (lobj == NULL) {
-			PMCDBG3(LOG,OPS,2,
-			    "hwpmc: lobj unexpectedly NULL! pid=%d "
-			    "vm_map=%p vm_obj=%p\n", p->p_pid, map, obj);
-			VM_OBJECT_RUNLOCK(obj);
-			continue;
-		}
-
-		vp = vm_object_vnode(lobj);
-		if (vp == NULL) {
-			if (lobj != obj)
-				VM_OBJECT_RUNLOCK(lobj);
-			VM_OBJECT_RUNLOCK(obj);
-			continue;
-		}
-
-		/*
-		 * Skip contiguous regions that point to the same vnode, so we
-		 * don't emit redundant MAP-IN directives.
-		 */
-		if (entry->start == last_end && vp == last_vp) {
-			last_end = entry->end;
-			if (lobj != obj)
-				VM_OBJECT_RUNLOCK(lobj);
-			VM_OBJECT_RUNLOCK(obj);
-			continue;
-		}
-
-		/*
-		 * We don't want to keep the proc's vm_map or this vm_object
-		 * locked while we walk the pathname, since vn_fullpath() can
-		 * sleep.  However, if we drop the lock, it's possible for
-		 * concurrent activity to modify the vm_map list.  To protect
-		 * against this, we save the vm_map timestamp before we release
-		 * the lock, and check it after we reacquire the lock below.
-		 */
-		start_addr = entry->start;
-		last_end = entry->end;
-		last_timestamp = map->timestamp;
-		vm_map_unlock_read(map);
-
-		vref(vp);
-		if (lobj != obj)
-			VM_OBJECT_RUNLOCK(lobj);
-		VM_OBJECT_RUNLOCK(obj);
-
-		freepath = NULL;
-		pmc_getfilename(vp, &fullpath, &freepath);
-		last_vp = vp;
-
-		vrele(vp);
-
-		vp = NULL;
-		pmclog_process_map_in(po, p->p_pid, start_addr, fullpath);
-		if (freepath != NULL)
-			free(freepath, M_TEMP);
-
-		vm_map_lock_read(map);
-
-		/*
-		 * If our saved timestamp doesn't match, this means
-		 * that the vm_map was modified out from under us and
-		 * we can't trust our current "entry" pointer.  Do a
-		 * new lookup for this entry.  If there is no entry
-		 * for this address range, vm_map_lookup_entry() will
-		 * return the previous one, so we always want to go to
-		 * the next entry on the next loop iteration.
-		 *
-		 * There is an edge condition here that can occur if
-		 * there is no entry at or before this address.  In
-		 * this situation, vm_map_lookup_entry returns
-		 * &map->header, which would cause our loop to abort
-		 * without processing the rest of the map.  However,
-		 * in practice this will never happen for process
-		 * vm_map.  This is because the executable's text
-		 * segment is the first mapping in the proc's address
-		 * space, and this mapping is never removed until the
-		 * process exits, so there will always be a non-header
-		 * entry at or before the requested address for
-		 * vm_map_lookup_entry to return.
-		 */
-		if (map->timestamp != last_timestamp)
-			vm_map_lookup_entry(map, last_end - 1, &entry);
-	}
-
-	vm_map_unlock_read(map);
-	vmspace_free(vm);
-	return;
-}
+#include "hwpmc_mapping_snapshot.h"
 
 /*
  * Log mappings for all processes in the system.
@@ -2240,7 +2280,9 @@ const char *pmc_hooknames[] = {
 	"THR-USERRET",
 	"THR-CREATE-LOG",
 	"THR-EXIT-LOG",
-	"PROC-CREATE-LOG"
+	"PROC-CREATE-LOG",
+	"CSW-SYSTEM",
+	"MAP-PROTECT"
 };
 #endif
 
@@ -2258,6 +2300,11 @@ pmc_hook_handler(struct thread *td, int function, void *arg)
 	switch (function) {
 	case PMC_FN_PROCESS_EXEC:
 		pmc_process_exec(td, (struct pmckern_procexec *)arg);
+		break;
+
+	case PMC_FN_CSW_SYSTEM:
+		if (md->pmd_switch_system != NULL)
+			md->pmd_switch_system(PCPU_GET(cpuid));
 		break;
 
 	case PMC_FN_CSW_IN:
@@ -2294,10 +2341,19 @@ pmc_hook_handler(struct thread *td, int function, void *arg)
 		pmc_process_samples(cpu, PMC_HR);
 		pmc_process_samples(cpu, PMC_SR);
 		pmc_process_samples(cpu, PMC_UR);
+		for (u_int ci = 0; ci < md->pmd_nclass; ci++) {
+			if (md->pmd_classdep[ci].pcd_process_samples != NULL)
+				md->pmd_classdep[ci].pcd_process_samples(cpu);
+		}
 		break;
 
 	case PMC_FN_MMAP:
-		pmc_process_mmap(td, (struct pmckern_map_in *)arg);
+		pmc_process_mmap(td, (struct pmckern_mmap *)arg);
+		break;
+
+	case PMC_FN_MAP_PROTECT:
+		MPASS(in_epoch(global_epoch_preempt));
+		pmc_process_map_protect(td, (const struct pmckern_map_protect *)arg);
 		break;
 
 	case PMC_FN_MUNMAP:
@@ -2532,7 +2588,8 @@ pmc_find_thread_descriptor(struct pmc_process *pp, struct thread *td,
 	 * acquiring the lock.
 	 */
 	if ((mode & PMC_FLAG_ALLOCATE) != 0) {
-		if ((ptnew = pmc_thread_descriptor_pool_alloc()) == NULL) {
+		if ((ptnew = pmc_thread_descriptor_pool_alloc()) == NULL &&
+		    (mode & PMC_FLAG_POOLONLY) == 0) {
 			wait_flag = M_WAITOK;
 			if ((mode & PMC_FLAG_NOWAIT) != 0 ||
 			    in_epoch(global_epoch_preempt))
@@ -2562,60 +2619,13 @@ pmc_find_thread_descriptor(struct pmc_process *pp, struct thread *td,
 	mtx_unlock_spin(pp->pp_tdslock);
 
 	if (ptnew != NULL) {
-		free(ptnew, M_PMC);
+		if ((mode & PMC_FLAG_POOLONLY) != 0)
+			pmc_thread_descriptor_pool_free(ptnew);
+		else
+			free(ptnew, M_PMC);
 	}
 
 	return (pt);
-}
-
-/*
- * Try to add thread descriptors for each thread in a process.
- */
-static void
-pmc_add_thread_descriptors_from_proc(struct proc *p, struct pmc_process *pp)
-{
-	struct pmc_thread **tdlist;
-	struct thread *curtd;
-	int i, tdcnt, tdlistsz;
-
-	KASSERT(!PROC_LOCKED(p), ("[pmc,%d] proc unexpectedly locked",
-	    __LINE__));
-	tdcnt = 32;
-restart:
-	tdlistsz = roundup2(tdcnt, 32);
-
-	tdcnt = 0;
-	tdlist = malloc(sizeof(struct pmc_thread *) * tdlistsz, M_TEMP,
-	    M_WAITOK);
-
-	PROC_LOCK(p);
-	FOREACH_THREAD_IN_PROC(p, curtd)
-		tdcnt++;
-	if (tdcnt >= tdlistsz) {
-		PROC_UNLOCK(p);
-		free(tdlist, M_TEMP);
-		goto restart;
-	}
-
-	/*
-	 * Try to add each thread to the list without sleeping. If unable,
-	 * add to a queue to retry after dropping the process lock.
-	 */
-	tdcnt = 0;
-	FOREACH_THREAD_IN_PROC(p, curtd) {
-		tdlist[tdcnt] = pmc_find_thread_descriptor(pp, curtd,
-		    PMC_FLAG_ALLOCATE | PMC_FLAG_NOWAIT);
-		if (tdlist[tdcnt] == NULL) {
-			PROC_UNLOCK(p);
-			for (i = 0; i <= tdcnt; i++)
-				pmc_thread_descriptor_pool_free(tdlist[i]);
-			free(tdlist, M_TEMP);
-			goto restart;
-		}
-		tdcnt++;
-	}
-	PROC_UNLOCK(p);
-	free(tdlist, M_TEMP);
 }
 
 /*
@@ -2648,6 +2658,14 @@ pmc_find_process_descriptor(struct proc *p, uint32_t mode)
 			break;
 	}
 
+	KASSERT((mode & PMC_FLAG_HOLD) == 0 ||
+	    (mode & (PMC_FLAG_REMOVE | PMC_FLAG_ALLOCATE)) == 0,
+	    ("[pmc,%d] invalid descriptor lookup mode", __LINE__));
+	if ((mode & PMC_FLAG_HOLD) != 0 && pp != NULL) {
+		KASSERT(pp->pp_hookrefs != UINT_MAX,
+		    ("[pmc,%d] process hook references overflow", __LINE__));
+		pp->pp_hookrefs++;
+	}
 	if ((mode & PMC_FLAG_REMOVE) != 0 && pp != NULL)
 		LIST_REMOVE(pp, pp_next);
 
@@ -2693,6 +2711,8 @@ pmc_destroy_process_descriptor(struct pmc_process *pp)
 {
 	struct pmc_thread *pmc_td;
 
+	/* Removed from the hash: wait for switch and thread-exit hooks. */
+	pmc_process_descriptor_drain(pp);
 	while ((pmc_td = LIST_FIRST(&pp->pp_tds)) != NULL) {
 		LIST_REMOVE(pmc_td, pt_next);
 		pmc_thread_descriptor_pool_free(pmc_td);
@@ -2761,6 +2781,7 @@ pmc_destroy_pmc_descriptor(struct pmc *pm)
 	    (uintmax_t)counter_u64_fetch(pm->pm_runcount)));
 
 	counter_u64_free(pm->pm_runcount);
+	free(pm->pm_cpufilter, M_PMC);
 	free(pm->pm_pcpu_state, M_PMC);
 	free(pm, M_PMC);
 }
@@ -2790,6 +2811,8 @@ pmc_wait_for_pmc_idle(struct pmc *pm)
 		pmc_force_context_switch();
 	}
 }
+
+#include <dev/hwpmc/hwpmc_period_runtime.h>
 
 /*
  * This function does the following things:
@@ -2885,26 +2908,20 @@ pmc_release_pmc_descriptor(struct pmc *pm)
 		 * A virtual PMC could be running on multiple CPUs at a given
 		 * instant.
 		 *
-		 * By marking its state as DELETED, we ensure that this PMC is
-		 * never further scheduled on hardware.
-		 *
-		 * Then we wait till all CPUs are done with this PMC.
+		 * Mark it DELETED, then unpublish and drain its target rows.
+		 * A switch-in that already observed RUNNING may finish before
+		 * unpublication returns, so reclaim every target afterward.
 		 */
 		pm->pm_state = PMC_STATE_DELETED;
 
-		/* Wait for the PMCs runcount to come to zero. */
-		pmc_wait_for_pmc_idle(pm);
-
 		/*
-		 * At this point the PMC is off all CPUs and cannot be freshly
-		 * scheduled onto a CPU. It is now safe to unlink all targets
-		 * from this PMC. If a process-record's refcount falls to zero,
-		 * we remove it from the hash table. The module-wide SX lock
-		 * protects us from races.
+		 * Stop new switch-ins before reclaiming the loaded instances.
+		 * The module-wide SX lock serializes target linkage changes.
 		 */
 		LIST_FOREACH_SAFE(ptgt, &pm->pm_targets, pt_next, tmp) {
 			pp = ptgt->pt_process;
 			pmc_unlink_target_process(pm, pp); /* frees 'ptgt' */
+			pmc_reclaim_remote_target(pm, pp);
 
 			PMCDBG1(PMC,REL,3, "pp->refcnt=%d", pp->pp_refcnt);
 
@@ -2918,6 +2935,9 @@ pmc_release_pmc_descriptor(struct pmc *pm)
 			}
 		}
 
+		/* Queued samples can retain the PMC after hardware is stopped. */
+		pmc_wait_for_pmc_idle(pm);
+
 		cpu = curthread->td_oncpu; /* setup cpu for pmd_release() */
 	}
 
@@ -2925,6 +2945,7 @@ pmc_release_pmc_descriptor(struct pmc *pm)
 	 * Release any MD resources.
 	 */
 	(void)pcd->pcd_release_pmc(cpu, adjri, pm);
+	pmc_sample_loss_report(pm, pmc_cpu_max());
 
 	/*
 	 * Update row disposition.
@@ -3181,8 +3202,11 @@ pmc_start(struct pmc *pm)
 	 * If this is a sampling mode PMC, log mapping information for
 	 * the kernel modules that are currently loaded.
 	 */
-	if (PMC_IS_SAMPLING_MODE(PMC_TO_MODE(pm)))
-		pmc_log_kernel_mappings(pm);
+	if (PMC_IS_SAMPLING_MODE(PMC_TO_MODE(pm))) {
+		error = pmc_log_kernel_mappings(pm);
+		if (error != 0)
+			return (error);
+	}
 
 	if (PMC_IS_VIRTUAL_MODE(mode)) {
 		/*
@@ -3457,9 +3481,24 @@ pmc_do_op_pmcallocate(struct thread *td, struct pmc_op_pmcallocate *pa)
 	 */
 	if ((flags & ~(PMC_F_DESCENDANTS | PMC_F_LOG_PROCCSW |
 	    PMC_F_LOG_PROCEXIT | PMC_F_CALLCHAIN | PMC_F_USERCALLCHAIN |
-	    PMC_F_EV_PMU)) != 0)
+	    PMC_F_EV_PMU | PMC_F_LBR | PMC_F_LBR_FREQUENCY)) != 0)
 		return (EXTERROR(EINVAL, "Invalid PMC flags %#jx",
 		    (uintmax_t)flags));
+
+	if ((flags & PMC_F_LBR_FREQUENCY) != 0 && (flags & PMC_F_LBR) == 0)
+		return (EINVAL);
+
+	/* LBR is an AMD core-counter sampling feature, privileged in both scopes. */
+	if ((flags & PMC_F_LBR) != 0) {
+		if (jailed(td->td_ucred))
+			return (EPERM);
+		if (class != PMC_CLASS_K8 || !PMC_IS_SAMPLING_MODE(mode) ||
+		    (flags & PMC_F_USERCALLCHAIN) != 0)
+			return (EOPNOTSUPP);
+		error = priv_check(td, PRIV_PMC_SYSTEM);
+		if (error != 0)
+			return (error);
+	}
 
 	/* PMC_F_USERCALLCHAIN is only valid with PMC_F_CALLCHAIN. */
 	if ((flags & (PMC_F_CALLCHAIN | PMC_F_USERCALLCHAIN)) ==
@@ -3760,7 +3799,7 @@ pmc_do_op_pmcdetach(struct thread *td, struct pmc_op_pmcattach a)
  * Main body of PMC_OP_PMCRELEASE.
  */
 static int
-pmc_do_op_pmcrelease(pmc_id_t pmcid)
+pmc_do_op_pmcrelease(pmc_id_t pmcid, uint64_t *throttles)
 {
 	struct pmc_owner *po;
 	struct pmc *pm;
@@ -3784,6 +3823,18 @@ pmc_do_op_pmcrelease(pmc_id_t pmcid)
 
 	po = pm->pm_owner;
 	pmc_release_pmc_descriptor(pm);
+	/* All writers are gone; no live counter sampling or retained reference. */
+	if (throttles != NULL) {
+		*throttles = 0;
+		for (int cpu = 0; cpu < pmc_cpu_max(); cpu++) {
+			uint64_t value = pm->pm_pcpu_state[cpu].pps_rate_throttles;
+			if (UINT64_MAX - *throttles < value) {
+				*throttles = UINT64_MAX;
+				break;
+			}
+			*throttles += value;
+		}
+	}
 	pmc_maybe_remove_owner(po);
 	pmc_destroy_pmc_descriptor(pm);
 
@@ -3960,8 +4011,9 @@ pmc_syscall_handler(struct thread *td, void *syscall_args)
 			break;
 		}
 
-		/* No flags currently implemented */
-		if (cl.pm_flags != 0) {
+		/* Extensions are selected once, before publishing this stream. */
+		if ((cl.pm_flags & ~(PMC_LOG_F_MAP_EXT | PMC_LOG_F_SAMPLE_STATS | PMC_LOG_F_UNCOMMITTED | PMC_LOG_F_MAP_PROTECT)) != 0 ||
+		    (cl.pm_logfd < 0 && cl.pm_flags != 0)) {
 			pmclog_proc_ignite(pmclog_proc_handle, NULL);
 			error = EINVAL;
 			break;
@@ -3983,7 +4035,7 @@ pmc_syscall_handler(struct thread *td, void *syscall_args)
 		 * de-configure it.
 		 */
 		if (cl.pm_logfd >= 0) {
-			error = pmclog_configure_log(md, po, cl.pm_logfd);
+			error = pmclog_configure_log(md, po, cl.pm_logfd, cl.pm_flags);
 			pmclog_proc_ignite(pmclog_proc_handle, error == 0 ?
 			    po : NULL);
 		} else if (po->po_flags & PMC_PO_OWNS_LOGFILE) {
@@ -3994,7 +4046,7 @@ pmc_syscall_handler(struct thread *td, void *syscall_args)
 				    if (pm->pm_flags & PMC_F_NEEDS_LOGFILE &&
 					pm->pm_state == PMC_STATE_RUNNING)
 					    pmc_stop(pm);
-				error = pmclog_deconfigure_log(po);
+				error = pmclog_deconfigure_log(po, true);
 			}
 		} else {
 			pmclog_proc_ignite(pmclog_proc_handle, NULL);
@@ -4486,6 +4538,23 @@ pmc_syscall_handler(struct thread *td, void *syscall_args)
 	/*
 	 * Release an allocated PMC.
 	 */
+	case PMC_OP_PMCRELEASESTATS:
+	{
+		struct pmc_op_pmcreleasestats request;
+
+		error = copyin(arg, &request, sizeof(request));
+		if (error != 0)
+			break;
+		if (request.pm_reserved != 0 || request.pm_rate_throttles != 0) {
+			error = EINVAL;
+			break;
+		}
+		error = pmc_do_op_pmcrelease(request.pm_pmcid, &request.pm_rate_throttles);
+		if (error == 0)
+			error = copyout(&request, arg, sizeof(request));
+	}
+	break;
+
 	case PMC_OP_PMCRELEASE:
 	{
 		struct pmc_op_simple sp;
@@ -4494,7 +4563,7 @@ pmc_syscall_handler(struct thread *td, void *syscall_args)
 		if (error != 0)
 			break;
 
-		error = pmc_do_op_pmcrelease(sp.pm_pmcid);
+		error = pmc_do_op_pmcrelease(sp.pm_pmcid, NULL);
 	}
 	break;
 
@@ -4532,12 +4601,56 @@ pmc_syscall_handler(struct thread *td, void *syscall_args)
 	 * initial count for a counting mode PMC.
 	 */
 
+	case PMC_OP_PMCSETCPUFILTER:
+	{
+		struct pmc_op_pmccpufilter request;
+		struct pmc *pm;
+		unsigned cpu;
+
+		/* Keep the exclusive syscall lock through immutable publication. */
+		if ((error = copyin(arg, &request, sizeof(request))) != 0)
+			break;
+		if (request.pm_reserved != 0 ||
+		    !pmc_cpu_filter_valid(request.pm_cpus, pmc_cpu_max())) {
+			error = EINVAL;
+			break;
+		}
+		if ((error = pmc_find_pmc(request.pm_pmcid, &pm)) != 0)
+			break;
+		if (PMC_TO_MODE(pm) != PMC_MODE_TS) {
+			error = EOPNOTSUPP;
+			break;
+		}
+		if (pm->pm_state != PMC_STATE_ALLOCATED ||
+		    (pm->pm_flags & PMC_F_ATTACH_DONE) != 0 ||
+		    !LIST_EMPTY(&pm->pm_targets)) {
+			error = EBUSY;
+			break;
+		}
+		for (cpu = 0; cpu < pmc_cpu_max(); cpu++) {
+			if (pmc_cpu_filter_matches(request.pm_cpus, cpu) &&
+			    !pmc_cpu_is_active(cpu)) {
+				error = ENXIO;
+				break;
+			}
+		}
+		if (error != 0)
+			break;
+		if (pm->pm_cpufilter == NULL)
+			pm->pm_cpufilter = malloc(sizeof(request.pm_cpus), M_PMC, M_WAITOK);
+		memcpy(pm->pm_cpufilter, request.pm_cpus, sizeof(request.pm_cpus));
+	}
+	break;
+
 	case PMC_OP_PMCSETCOUNT:
 	{
 		struct pmc *pm;
 		struct pmc_op_pmcsetcount sc;
+		struct pmc_classdep *pcd;
+		pmc_value_t value;
+		u_int adjri;
 
-		PMC_DOWNGRADE_SX();
+		/* Keep the exclusive lock across quiescence and saved-state reset. */
 
 		if ((error = copyin(arg, &sc, sizeof(sc))) != 0)
 			break;
@@ -4560,8 +4673,14 @@ pmc_syscall_handler(struct thread *td, void *syscall_args)
 				    "rate %ju - setting to %u\n",
 				    (uintmax_t)sc.pm_count,
 				    MAX(1, pmc_mincount));
-			pm->pm_sc.pm_reloadcount = MAX(MAX(1, pmc_mincount),
-			    sc.pm_count);
+			value = MAX(MAX(1, pmc_mincount), sc.pm_count);
+			pcd = pmc_ri_to_classdep(md, PMC_TO_ROWINDEX(pm), &adjri);
+			if (pcd->pcd_set_period != NULL &&
+			    (pcd->pcd_sampling_paired == NULL ||
+			    pmc_sampling_is_paired(pcd, pm)))
+				error = pmc_set_sampling_period(pm, pcd, adjri, value);
+			else
+				pm->pm_sc.pm_reloadcount = value;
 		} else
 			pm->pm_sc.pm_initial = sc.pm_count;
 	}
@@ -4774,6 +4893,18 @@ pmc_post_callchain_callback(void)
 	return;
 }
 
+/* Payload capacity in 64-bit words, leaving the header and one PC. */
+unsigned
+pmc_multipart_capacity(void)
+{
+	unsigned header = PMC_MULTIPART_HEADER_LENGTH / sizeof(uintptr_t);
+
+	if ((unsigned)pmc_callchaindepth <= header + 1)
+		return (0);
+	return ((pmc_callchaindepth - header - 1) * sizeof(uintptr_t) /
+	    sizeof(uint64_t));
+}
+
 static void
 pmc_multipart_add(struct pmc_sample *ps, int type, int length)
 {
@@ -4813,6 +4944,10 @@ pmc_multipart_copydata(struct pmc_sample *ps, struct pmc_multipart *mp)
 
 	scale = sizeof(uint64_t) / sizeof(uintptr_t);
 	pmc_multipart_add(ps, mp->pl_type, scale * mp->pl_length);
+	if (mp->pl_type == PMC_CC_MULTIPART_AMD_LBR && mp->pl_period != 0) {
+		ps_pc[mp->pl_length + 1] = mp->pl_period;
+		pmc_multipart_add(ps, PMC_CC_MULTIPART_AMD_LBR_PERIOD, scale);
+	}
 }
 
 /*
@@ -4835,6 +4970,16 @@ pmc_add_sample(ring_type_t ring, struct pmc *pm, struct trapframe *tf,
 	bool inuserspace;
 
 	error = 0;
+	if (mp != NULL && ((unsigned char)mp->pl_length >
+	    nitems(mp->pl_mpdata) || PMC_MULTIPART_HEADER_LENGTH / sizeof(uintptr_t) +
+	    ((unsigned char)mp->pl_length +
+	    (mp->pl_type == PMC_CC_MULTIPART_AMD_LBR && mp->pl_period != 0)) *
+	    sizeof(uint64_t) / sizeof(uintptr_t) >=
+	    (unsigned)pmc_callchaindepth)) {
+		counter_u64_add(pmc_stats.pm_intr_bufferfull, 1);
+		pmc_sample_loss_mark(pm, curcpu);
+		return (ENOSPC);
+	}
 
 	/*
 	 * Allocate space for a sample buffer.
@@ -4846,6 +4991,7 @@ pmc_add_sample(ring_type_t ring, struct pmc *pm, struct trapframe *tf,
 	if (psb->ps_considx != psb->ps_prodidx &&
 		ps->ps_nsamples) {	/* in use, reader hasn't caught up */
 		pm->pm_pcpu_state[cpu].pps_stalled = 1;
+		pmc_sample_loss_mark(pm, cpu);
 		counter_u64_add(pmc_stats.pm_intr_bufferfull, 1);
 		PMCDBG6(SAM,INT,1,"(spc) cpu=%d pm=%p tf=%p um=%d wr=%d rd=%d",
 		    cpu, pm, tf, inuserspace,
@@ -4870,6 +5016,7 @@ pmc_add_sample(ring_type_t ring, struct pmc *pm, struct trapframe *tf,
 	ps->ps_ticks = ticks;
 	ps->ps_cpu = cpu;
 	ps->ps_flags = inuserspace ? PMC_CC_F_USERSPACE : 0;
+	pmc_sample_set_profile(ps, pm, cpu, PMC_TRAPFRAME_TO_PC(tf));
 	ps->ps_nsamples_actual = 0;
 
 	callchaindepth = (pm->pm_flags & PMC_F_CALLCHAIN) ?
@@ -4880,13 +5027,15 @@ pmc_add_sample(ring_type_t ring, struct pmc *pm, struct trapframe *tf,
 	if (mp != NULL) {
 		/* Set multipart flag, clear header and copy data */
 		ps->ps_flags |= PMC_CC_F_MULTIPART;
-		ps->ps_pc[0] = 0;
-		ps->ps_nsamples_actual = 1;
+		memset(ps->ps_pc, 0, PMC_MULTIPART_HEADER_LENGTH);
+		ps->ps_nsamples_actual =
+		    PMC_MULTIPART_HEADER_LENGTH / sizeof(uintptr_t);
 		pmc_multipart_copydata(ps, mp);
 	}
 
 	if (callchaindepth == 1) {
 		ps->ps_pc[ps->ps_nsamples_actual] = PMC_TRAPFRAME_TO_PC(tf);
+		callchaindepth += ps->ps_nsamples_actual;
 	} else {
 		/*
 		 * Kernel stack traversals can be done immediately, while we
@@ -4956,113 +5105,7 @@ pmc_process_interrupt(int ring, struct pmc *pm, struct trapframe *tf)
  * before control returns to userland and before the process gets
  * rescheduled.
  */
-static void
-pmc_capture_user_callchain(int cpu, int ring, struct trapframe *tf)
-{
-	struct pmc *pm;
-	struct pmc_sample *ps;
-	struct pmc_samplebuffer *psb;
-	struct thread *td;
-	uint64_t considx, prodidx;
-	int nsamples, nrecords, pass, iter;
-	int start_ticks __diagused;
-
-	psb = pmc_pcpu[cpu]->pc_sb[ring];
-	td = curthread;
-	nrecords = INT_MAX;
-	pass = 0;
-	start_ticks = ticks;
-
-	KASSERT(ring == PMC_UR || (td->td_pflags & TDP_CALLCHAIN) != 0,
-	    ("[pmc,%d] Retrieving callchain for thread that doesn't want it",
-	    __LINE__));
-restart:
-	if (ring == PMC_UR)
-		nrecords = atomic_readandclear_32(&td->td_pmcpend);
-
-	for (iter = 0, considx = psb->ps_considx, prodidx = psb->ps_prodidx;
-	    considx < prodidx && iter < pmc_nsamples; considx++, iter++) {
-		ps = PMC_CONS_SAMPLE_OFF(psb, considx);
-
-		/*
-		 * Iterate through all deferred callchain requests. Walk from
-		 * the current read pointer to the current write pointer.
-		 */
-#ifdef INVARIANTS
-		if (ps->ps_nsamples == PMC_SAMPLE_FREE) {
-			continue;
-		}
-#endif
-		if (ps->ps_td != td ||
-		    ps->ps_nsamples != PMC_USER_CALLCHAIN_PENDING ||
-		    ps->ps_pmc->pm_state != PMC_STATE_RUNNING)
-			continue;
-
-		KASSERT(ps->ps_cpu == cpu,
-		    ("[pmc,%d] cpu mismatch ps_cpu=%d pcpu=%d", __LINE__,
-		    ps->ps_cpu, PCPU_GET(cpuid)));
-
-		pm = ps->ps_pmc;
-		KASSERT(pm->pm_flags & PMC_F_CALLCHAIN,
-		    ("[pmc,%d] Retrieving callchain for PMC that doesn't "
-		    "want it", __LINE__));
-
-		if (ring == PMC_UR) {
-			counter_u64_add(pmc_stats.pm_merges, 1);
-		}
-		nsamples = ps->ps_nsamples_actual;
-
-		/*
-		 * Retrieve the callchain and mark the sample buffer
-		 * as 'processable' by the timer tick sweep code.
-		 */
-		if (__predict_true(nsamples < pmc_callchaindepth - 1))
-			nsamples += pmc_save_user_callchain(ps->ps_pc + nsamples,
-			    pmc_callchaindepth - nsamples - 1, tf);
-
-		/*
-		 * We have to prevent hardclock from potentially overwriting
-		 * this sample between when we read the value and when we set
-		 * it.
-		 */
-		spinlock_enter();
-
-		/*
-		 * Verify that the sample hasn't been dropped in the meantime.
-		 */
-		if (ps->ps_nsamples == PMC_USER_CALLCHAIN_PENDING) {
-			KASSERT(counter_u64_fetch(pm->pm_runcount) > 0,
-			    ("[pmc,%d] runcount %ju", __LINE__,
-			    (uintmax_t)counter_u64_fetch(pm->pm_runcount)));
-
-			ps->ps_nsamples = nsamples;
-			/*
-			 * If we couldn't get a sample, simply drop the
-			 * reference.
-			 */
-			if (nsamples == 0)
-				counter_u64_add(pm->pm_runcount, -1);
-		}
-		spinlock_exit();
-		if (nrecords-- == 1)
-			break;
-	}
-	if (__predict_false(ring == PMC_UR && td->td_pmcpend)) {
-		if (pass == 0) {
-			pass = 1;
-			goto restart;
-		}
-		/* only collect samples for this part once */
-		td->td_pmcpend = 0;
-	}
-
-#ifdef INVARIANTS
-	if ((ticks - start_ticks) > hz)
-		log(LOG_ERR, "%s took %d ticks\n", __func__, (ticks - start_ticks));
-#endif
-	/* mark CPU as needing processing */
-	DPCPU_SET(pmc_sampled, 1);
-}
+#include <dev/hwpmc/hwpmc_callchain_runtime.h>
 
 /*
  * Process saved PC samples.
@@ -5093,10 +5136,15 @@ pmc_process_samples(int cpu, ring_type_t ring)
 		if (__predict_false(ps->ps_nsamples == PMC_SAMPLE_FREE))
 			continue;
 
-		/* skip non-running samples */
+		/* Completed samples remain valid while their PMC reference is held.
+		 * A stopped PMC cannot finish a deferred userspace stack walk. */
 		pm = ps->ps_pmc;
-		if (pm->pm_state != PMC_STATE_RUNNING)
+		if (pm->pm_state != PMC_STATE_RUNNING &&
+		    ((ps->ps_flags & PMC_CC_F_MULTIPART) == 0 ||
+		    ps->ps_nsamples == PMC_USER_CALLCHAIN_PENDING)) {
+			pmc_sample_loss_mark(pm, cpu);
 			goto entrydone;
+		}
 
 		KASSERT(counter_u64_fetch(pm->pm_runcount) > 0,
 		    ("[pmc,%d] pm=%p runcount %ju", __LINE__, pm,
@@ -5121,6 +5169,7 @@ pmc_process_samples(int cpu, ring_type_t ring)
 				 * for long running system calls.
 				 */
 				counter_u64_add(pmc_stats.pm_overwrites, 1);
+				pmc_sample_loss_mark(pm, cpu);
 				goto entrydone;
 			}
 			/* Need a rescan at a later time. */
@@ -5144,10 +5193,10 @@ pmc_process_samples(int cpu, ring_type_t ring)
 		 * or a system-wide sampling PMC. Dispatch a log
 		 * entry to the PMC's owner process.
 		 */
-		if (pm->pm_flags & PMC_F_ATTACHED_TO_OWNER) {
+		if (ps->ps_profile) {
 			if (ps->ps_flags & PMC_CC_F_USERSPACE) {
 				td = FIRST_THREAD_IN_PROC(po->po_owner);
-				addupc_intr(td, ps->ps_pc[0], 1);
+				addupc_intr(td, ps->ps_profile_pc, 1);
 			}
 		} else
 			pmclog_process_callchain(pm, ps);
@@ -5334,8 +5383,9 @@ pmc_process_exit(void *arg __unused, struct proc *p)
 		KASSERT(counter_u64_fetch(pm->pm_runcount) > 0,
 		    ("[pmc,%d] runcount is %d", __LINE__, ri));
 
-		counter_u64_add(pm->pm_runcount, -1);
 		(void)pcd->pcd_config_pmc(cpu, adjri, NULL);
+		pmc_loaded_process_put(pm, cpu);
+		counter_u64_add(pm->pm_runcount, -1);
 	}
 
 	/*
@@ -5360,7 +5410,7 @@ pmc_process_exit(void *arg __unused, struct proc *p)
 			pmc_unlink_target_process(pm, pp);
 		}
 	}
-	free(pp, M_PMC);
+	pmc_destroy_process_descriptor(pp);
 
 out:
 	/*
@@ -5742,10 +5792,26 @@ pmc_initialize(void)
 	 * Refresh classes base ri. Optional classes may come in different
 	 * order.
 	 */
+	pmc_thread_extra_size = 0;
 	for (ri = c = 0; c < md->pmd_nclass; c++) {
 		pcd = &md->pmd_classdep[c];
 		pcd->pcd_ri = ri;
 		ri += pcd->pcd_num;
+		pcd->pcd_thread_extra_size = roundup2(
+		    pcd->pcd_thread_extra_size, sizeof(uint64_t));
+		pcd->pcd_thread_extra_offset = pmc_thread_extra_size;
+		if (pcd->pcd_thread_extra_rows == 0)
+			pcd->pcd_thread_extra_rows = pcd->pcd_num;
+		KASSERT(pcd->pcd_thread_extra_rows <= pcd->pcd_num,
+		    ("invalid PMC thread extra row count"));
+		KASSERT((pcd->pcd_read_sampling == NULL) ==
+		    (pcd->pcd_write_sampling == NULL),
+		    ("incomplete PMC paired sampling transport"));
+		KASSERT(pcd->pcd_sampling_paired == NULL ||
+		    pcd->pcd_write_sampling != NULL,
+		    ("PMC paired selector without transport"));
+		pmc_thread_extra_size += pcd->pcd_thread_extra_rows *
+		    pcd->pcd_thread_extra_size;
 	}
 
 	KASSERT(md->pmd_nclass >= 1 && md->pmd_npmc >= 1,

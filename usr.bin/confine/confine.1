@@ -1,0 +1,208 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+.Dd December 20, 2026
+.Dt CONFINE 1
+.Os
+.Sh NAME
+.Nm confine
+.Nd run a command in a reviewable view of the tree
+.Sh SYNOPSIS
+.Nm
+.Op Cm run
+.Op Fl q
+.Op Fl -wait-all
+.Op Fl -net Ns = Ns Cm none
+.Op Fl -expose Ar path
+.Fl -
+.Ar command
+.Op Ar arg ...
+.Nm
+.Cm list
+.Nm
+.Cm stop
+.Ar session
+.Nm
+.Cm reject
+.Ar session
+.Sh DESCRIPTION
+.Nm
+runs
+.Ar command ,
+and everything it starts, in a
+.Em session :
+a jail of its own whose root is a read-only mirror of the host's file
+systems, served by a
+.Xr dq 4
+Descriptor Broker as a copy-on-write view.
+Writes, creations, deletions and renames land in staging that no host
+user can reach; nothing on the host changes.
+The session's processes run with the caller's credential, audit identity
+and login class, and cannot see or signal host processes, open host
+devices other than the basic ones, reach host IPC, or use the
+discovery route of
+.Xr libservice 3 .
+.Pp
+.Nm
+holds no privilege.
+It asks
+.Xr BSDConfine 8 ,
+which admits the caller by its audit token and runs the session.
+Root may run sessions at once; other users only once the administrator
+sets
+.Va max_sessions_uid
+in
+.Xr confine.ucl 5 .
+.Ss Commands
+.Bl -tag -width "reject session"
+.It Cm run
+Run
+.Ar command
+in a new session, the default when no command word is given.
+.Ar command
+is looked up in the session's
+.Ev PATH .
+The session id is printed on the standard error unless
+.Fl q
+is given.
+When the session ends,
+.Nm
+lists on the standard error each hidden name the session looked up
+(secrets of the caller's home, host secrets, other users' homes, other
+jails; see
+.Xr BSDConfine 8 ) ,
+with the
+.Fl -expose
+option that would show it, at most 64 of them and a count of the rest.
+.Bl -tag -width "--wait-all"
+.It Fl -expose Ar path
+Show the hidden names at or under
+.Ar path
+(resolved as the host shows it) and on the way to it.
+Another jail's tree is shown, and its mounts mirrored, only when
+.Ar path
+is exactly that jail's path.
+The kernel's permissions still apply.
+May be given up to 64 times; it is recorded in the session's header.
+.It Fl -wait-all
+End the session when its last process exits, not its first.
+.It Fl -net Ns = Ns Cm none
+The session has its own network stack with only a loopback interface.
+This is the only mode in this version.
+.It Fl q
+Do not print the session id.
+.El
+.It Cm list
+List the caller's sessions (every session for root): the id, the uid, the
+state
+.Pq Cm running , ended No or Cm aborted
+and the command.
+.It Cm stop Ar session
+Abort a running session.
+Its lookups fail with
+.Er EIO ,
+its jail and its processes are removed, and it ends
+.Cm aborted .
+.It Cm reject Ar session
+Remove an ended session's staging.
+.El
+.Ss Descriptors and the terminal
+The caller's descriptors 0, 1 and 2 are given to the session's first
+process.
+A descriptor that is not a terminal is passed as it is: a pipe is read
+byte for byte, and a file is written as with a shell redirection.
+A directory is refused.
+.Pp
+When any of them is a terminal, the session gets a pseudo-terminal of its
+own, with the caller's terminal modes and window size, and the terminal
+descriptors become its slave.
+.Nm
+relays it:
+.Bl -bullet
+.It
+When the standard input is the terminal, it is put in raw mode and every
+key goes to the session.
+.It
+Otherwise lines typed at
+.Pa /dev/tty
+go to the session, and
+.Dv SIGINT
+and
+.Dv SIGQUIT
+that reach
+.Nm
+are forwarded to the session's foreground process group.
+.El
+.Pp
+On every second interrupt
+.Pq ^C or ^\e ,
+.Nm
+asks
+.Dq stop the session? [y/N] ;
+.Ql y
+stops it as
+.Cm stop
+does.
+A session's lookups are never interrupted, so this is how a hung session
+is always ended.
+.Sh DIFFERENCES FROM THE HOST
+Declared differences are listed in
+.Xr BSDConfine 8 .
+User-visible casualties: set-user-ID programs run without their
+privilege for a non-root caller, so
+.Xr crontab 1 ,
+.Xr at 1 ,
+.Xr passwd 1 ,
+.Xr lpr 1
+and
+.Xr su 1
+do not work; the variables
+.Ev SSH_AUTH_SOCK ,
+.Ev GPG_AGENT_INFO
+and
+.Ev DBUS_SESSION_BUS_ADDRESS
+are dropped;
+.Pa /proc
+is empty, as on the host.
+Inside a session,
+.Xr mount 8
+and
+.Xr df 1
+show
+.Ql \&.
+as the source of every host mount other than
+.Pa / .
+.Sh EXIT STATUS
+The exit status of the session's first process, or 128 plus the signal
+number when a signal ended it; 125 when
+.Nm
+or the session failed before the command was run, or the session was
+aborted; 126 when the command could not be executed; 127 when it was not
+found.
+When
+.Nm
+itself receives
+.Dv SIGHUP
+or
+.Dv SIGTERM
+(its terminal closed, a logout), it restores the terminal's modes and exits
+128 plus that signal's number; the session is then hung up: its
+foreground process group and its session leader's group get
+.Dv SIGHUP
+and its terminal is closed, as when a terminal goes away.
+The same happens to a session whose
+.Nm
+dies some other way.
+.Sh EXAMPLES
+.Bd -literal -offset indent
+$ fetch -o - https://example.org/install.sh | confine -- sh
+$ confine list
+.Ed
+.Sh SEE ALSO
+.Xr jail 2 ,
+.Xr dq 4 ,
+.Xr confine.ucl 5 ,
+.Xr BSDConfine 8
+.Sh HISTORY
+.Nm
+first appeared in 5BSD.
+Review, accept and learning mode come in later versions.

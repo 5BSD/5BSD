@@ -12,7 +12,9 @@
 #include <sys/sysctl.h>
 
 #include <err.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +31,15 @@
 /* Trace state accumulator                                             */
 /* ------------------------------------------------------------------ */
 
+static void
+trace_state_fail(struct trace_state *ts)
+{
+
+	if (!ts->state_failed)
+		warnx("cannot preserve tracing state; capture will be incomplete");
+	ts->state_failed = true;
+}
+
 static int
 trace_state_add_section(struct trace_state *ts, const char *path,
     uint64_t load_addr, uint64_t base_addr, uint64_t pgoff,
@@ -36,16 +47,29 @@ trace_state_add_section(struct trace_state *ts, const char *path,
 {
 	struct pt_image_info *newsecs;
 
-	if (path == NULL || path[0] == '\0')
+	if (path == NULL || path[0] == '\0') {
+		trace_state_fail(ts);
 		return (-1);
+	}
 
 	if (ts->nsections >= ts->sections_cap) {
-		int newcap = ts->sections_cap == 0 ? 32 : ts->sections_cap * 2;
+		int newcap;
 
+		if (ts->sections_cap > INT_MAX / 2) {
+			trace_state_fail(ts);
+			return (-1);
+		}
+		newcap = ts->sections_cap == 0 ? 32 : ts->sections_cap * 2;
+		if ((size_t)newcap > SIZE_MAX / sizeof(*ts->sections)) {
+			trace_state_fail(ts);
+			return (-1);
+		}
 		newsecs = realloc(ts->sections,
 		    (size_t)newcap * sizeof(*ts->sections));
-		if (newsecs == NULL)
+		if (newsecs == NULL) {
+			trace_state_fail(ts);
 			return (-1);
+		}
 		ts->sections = newsecs;
 		ts->sections_cap = newcap;
 	}
@@ -128,11 +152,22 @@ trace_state_tbuf(struct trace_state *ts, int buf_id)
 		if (ts->tbufs[i].buf_id == buf_id)
 			return (&ts->tbufs[i]);
 	if (ts->ntbufs == ts->tbufs_cap) {
-		int newcap = ts->tbufs_cap == 0 ? 8 : ts->tbufs_cap * 2;
+		int newcap;
 
-		tb = realloc(ts->tbufs, (size_t)newcap * sizeof(*tb));
-		if (tb == NULL)
+		if (ts->tbufs_cap > INT_MAX / 2) {
+			trace_state_fail(ts);
 			return (NULL);
+		}
+		newcap = ts->tbufs_cap == 0 ? 8 : ts->tbufs_cap * 2;
+		if ((size_t)newcap > SIZE_MAX / sizeof(*tb)) {
+			trace_state_fail(ts);
+			return (NULL);
+		}
+		tb = realloc(ts->tbufs, (size_t)newcap * sizeof(*tb));
+		if (tb == NULL) {
+			trace_state_fail(ts);
+			return (NULL);
+		}
 		ts->tbufs = tb;
 		ts->tbufs_cap = newcap;
 	}
@@ -236,7 +271,7 @@ trace_state_seed_process_mmaps(struct trace_state *ts, pid_t pid)
 	}
 
 	free(sections);
-	return (0);
+	return (ts->state_failed ? -1 : 0);
 }
 
 void
@@ -248,6 +283,23 @@ trace_state_free(struct trace_state *ts)
 	ts->tbufs = NULL;
 	ts->ntbufs = 0;
 	ts->tbufs_cap = 0;
+}
+
+static void
+trace_open_record_thread(struct hwt_ctx *ctx,
+    const struct bsdtrace_record *rec, bool pause_on_mmap)
+{
+	bool want;
+	int i;
+
+	if (rec->type != HWT_RECORD_THREAD_CREATE ||
+	    rec->thread_id == ctx->tid)
+		return;
+	want = ctx->all_threads;
+	for (i = 0; !want && i < ctx->nrequested; i++)
+		want = ctx->requested_tids[i] == rec->thread_id;
+	if (want)
+		(void)hwt_ctx_open_thread(ctx, rec->thread_id, pause_on_mmap);
 }
 
 int
@@ -278,7 +330,9 @@ trace_state_drain_post_stop(struct hwt_ctx *ctx, struct trace_state *ts)
 
 		empty_polls = 0;
 		for (i = 0; i < nrecs; i++) {
+			trace_open_record_thread(ctx, &records[i], ctx->precise_pause);
 			trace_state_process(ts, &records[i]);
+			(void)hwt_ctx_ack_record(ctx, &records[i]);
 			total++;
 		}
 	}
@@ -369,33 +423,6 @@ choose_snapshot_len(const uint8_t *buf, size_t bufsz, size_t base_len,
 		chosen = scan_end;
 
 	return (chosen);
-}
-
-/* Write a PT snapshot to a file; returns bytes written or -1. */
-static ssize_t
-write_pt_file(const char *path, const uint8_t *buf, size_t len)
-{
-	ssize_t nw;
-	size_t off;
-	int fd;
-
-	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd < 0) {
-		warn("open %s", path);
-		return (-1);
-	}
-	off = 0;
-	while (off < len) {
-		nw = write(fd, buf + off, len - off);
-		if (nw < 0) {
-			warn("write %s", path);
-			close(fd);
-			return (-1);
-		}
-		off += (size_t)nw;
-	}
-	close(fd);
-	return ((ssize_t)len);
 }
 
 /*
@@ -500,6 +527,7 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 	buf = hwt_ctx_map_buffer(ctx);
 	if (buf == NULL) {
 		warnx("cannot map primary PT buffer");
+		ctx->capture_failed = true;
 	} else {
 		/*
 		 * Wrapped ring: un-rotate around the final write
@@ -516,7 +544,7 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 			rotated = rotate_wrapped(buf, ctx->bufsize, seam);
 
 		if (rotated != NULL) {
-			saved = write_pt_file(pt_output, rotated,
+			saved = hwt_write_pt_file(pt_output, rotated,
 			    ctx->bufsize);
 			if (saved > 0) {
 				fprintf(stderr,
@@ -564,6 +592,9 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 		}
 	}
 
+	if (saved < 0)
+		ctx->capture_failed = true;
+
 	/*
 	 * Snapshot and decode additional threads.
 	 *
@@ -589,7 +620,7 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 			const uint8_t *tbuf, *tdecode;
 			uint8_t *trot;
 			size_t tend, tlen;
-			int ident_val = 0;
+			int ident_val = 0, path_len;
 			vm_offset_t off_val = 0;
 			ssize_t twrote;
 
@@ -621,6 +652,7 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 					warn("mmap thread %d buffer",
 					    tc->thread_id);
 					tc->trace_buf = NULL;
+					ctx->capture_failed = true;
 					continue;
 				}
 			}
@@ -650,11 +682,18 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 				continue;
 			}
 
-			/* Build per-thread output path. */
-			snprintf(tpath, sizeof(tpath), "%.*s-tid%d.pt",
-			    (int)baselen, pt_output, tc->thread_id);
+			/* Never use a truncated path for a different file. */
+			if (baselen > INT_MAX || (path_len = snprintf(tpath,
+			    sizeof(tpath), "%.*s-tid%d.pt", (int)baselen,
+			    pt_output, tc->thread_id)) < 0 ||
+			    path_len >= (int)sizeof(tpath)) {
+				warnx("thread %d output path is too long", tc->thread_id);
+				ctx->capture_failed = true;
+				free(trot);
+				continue;
+			}
 
-			twrote = write_pt_file(tpath, tdecode, tlen);
+			twrote = hwt_write_pt_file(tpath, tdecode, tlen);
 			if (twrote == (ssize_t)tlen) {
 				char tmeta[MAXPATHLEN];
 				struct meta_writer *tmw;
@@ -670,9 +709,13 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 				 * .pt file is replayable offline with the
 				 * correct tid.
 				 */
-				derive_meta_path(tpath, tmeta,
-				    sizeof(tmeta));
-				tmw = meta_writer_open(tmeta);
+				if (derive_meta_path(tpath, tmeta,
+				    sizeof(tmeta)) != 0) {
+					warnx("thread %d metadata path is too long",
+					    tc->thread_id);
+					tmw = NULL;
+				} else
+					tmw = meta_writer_open(tmeta);
 				if (tmw != NULL) {
 					meta_writer_header(tmw,
 					    ctx->pid, tc->thread_id);
@@ -683,8 +726,10 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 					    &dopts.env, &ctx->filter);
 					meta_writer_sections(tmw,
 					    ts->sections, ts->nsections);
-					meta_writer_close(tmw);
-				}
+					if (meta_writer_close(tmw) != 0)
+						ctx->capture_failed = true;
+				} else
+					ctx->capture_failed = true;
 
 				dopts.tid = tc->thread_id;
 				if (fmt == FMT_TEXT)
@@ -694,14 +739,15 @@ snapshot_and_decode(struct hwt_ctx *ctx, struct trace_state *ts,
 				    ts->sections, ts->nsections,
 				    fmt, &dopts);
 				thread_total += tlen;
-			}
+			} else
+				ctx->capture_failed = true;
 			free(trot);
 		}
 	}
 
 	/*
-	 * A primary-buffer failure is only fatal when the secondary
-	 * threads produced nothing either.
+	 * Keep successful secondary snapshots for decoding even if the
+	 * primary failed; capture_failed still makes finalization fail.
 	 */
 	if (saved < 0)
 		return (thread_total > 0 ? (ssize_t)thread_total : -1);
@@ -723,33 +769,17 @@ emit_and_process(const struct bsdtrace_record *rec, pid_t pid,
 	else if (fmt == FMT_TEXT)
 		fmt_record_text(rec, pid);
 
-	if (pause_on_mmap &&
-	    (rec->type == HWT_RECORD_MMAP ||
-	     rec->type == HWT_RECORD_EXECUTABLE))
-		hwt_ctx_wakeup(ctx);
-
-	/*
-	 * Open new thread devices as the kernel reports them.
-	 * In all-threads mode, open every thread.  In multi-thread
-	 * mode (-T 0,1,3), only open threads in the requested list.
-	 */
-	if (rec->type == HWT_RECORD_THREAD_CREATE &&
-	    rec->thread_id != ctx->tid) {
-		bool want = ctx->all_threads;
-		if (!want) {
-			for (int t = 0; t < ctx->nrequested; t++) {
-				if (ctx->requested_tids[t] == rec->thread_id) {
-					want = true;
-					break;
-				}
-			}
-		}
-		if (want)
-			hwt_ctx_open_thread(ctx, rec->thread_id,
-			    pause_on_mmap);
-	}
+	trace_open_record_thread(ctx, rec, pause_on_mmap);
 
 	trace_state_process(ts, rec);
+
+	/* Record the mapping before allowing its thread to continue. */
+	if (ctx->precise_pause)
+		(void)hwt_ctx_ack_record(ctx, rec);
+	else if (pause_on_mmap &&
+	    (rec->type == HWT_RECORD_MMAP ||
+	     rec->type == HWT_RECORD_EXECUTABLE))
+		(void)hwt_ctx_wakeup(ctx);
 }
 
 /*
@@ -811,18 +841,50 @@ check_hwt_hooks(bool dryrun)
 /*
  * Derive the .meta sidecar path from the PT output path.
  */
-void
+int
 derive_meta_path(const char *pt_output, char *meta_path, size_t meta_pathsz)
 {
-	size_t plen;
+	size_t base, plen;
 
 	plen = strlen(pt_output);
+	base = plen;
 	if (plen > 3 && strcmp(pt_output + plen - 3, ".pt") == 0)
-		snprintf(meta_path, meta_pathsz,
-		    "%.*s.meta", (int)(plen - 3), pt_output);
-	else
-		snprintf(meta_path, meta_pathsz,
-		    "%s.meta", pt_output);
+		base -= 3;
+	if (base > SIZE_MAX - sizeof(".meta") ||
+	    base + sizeof(".meta") > meta_pathsz) {
+		errno = ENAMETOOLONG;
+		return (-1);
+	}
+	memcpy(meta_path, pt_output, base);
+	memcpy(meta_path + base, ".meta", sizeof(".meta"));
+	return (0);
+}
+
+int
+validate_pt_output_path(const char *path, bool multiple_threads)
+{
+	char meta[MAXPATHLEN], thread[MAXPATHLEN];
+	size_t base, len;
+	int n;
+
+	if (derive_meta_path(path, meta, sizeof(meta)) != 0)
+		return (-1);
+	if (!multiple_threads)
+		return (0);
+	len = strlen(path);
+	base = len > 3 && strcmp(path + len - 3, ".pt") == 0 ? len - 3 : len;
+	if (base > INT_MAX) {
+		errno = ENAMETOOLONG;
+		return (-1);
+	}
+	n = snprintf(thread, sizeof(thread), "%.*s-tid%d.pt", (int)base,
+	    path, INT_MAX);
+	if (n < 0 || (size_t)n >= sizeof(thread) ||
+	    derive_meta_path(thread, meta, sizeof(meta)) != 0) {
+		errno = ENAMETOOLONG;
+		return (-1);
+	}
+	return (0);
 }
 
 /*
@@ -863,6 +925,7 @@ trace_finalize(struct hwt_ctx *ctx, struct trace_state *ts,
 	struct bsdtrace_record records[POLL_RECORDS];
 	ssize_t saved;
 	int nrecs, i;
+	bool failed;
 
 	/*
 	 * Final drain before stopping.  Always wake the target on
@@ -880,8 +943,11 @@ trace_finalize(struct hwt_ctx *ctx, struct trace_state *ts,
 		}
 	}
 
-	hwt_ctx_stop(ctx);
+	failed = hwt_ctx_stop(ctx) != 0;
+	if (hwt_ctx_check_status(ctx) != 0)
+		failed = true;
 	totalrecords += trace_state_drain_post_stop(ctx, ts);
+	hwt_ctx_validate_threads(ctx);
 
 	if (ctx->os_trace) {
 		int before = ts->nsections;
@@ -924,10 +990,11 @@ trace_finalize(struct hwt_ctx *ctx, struct trace_state *ts,
 		    "the filter range.\n", saved);
 
 	hwt_ctx_close(ctx);
-	meta_writer_close(meta);
+	if (meta_writer_close(meta) != 0 || ts->state_failed)
+		failed = true;
 	trace_state_free(ts);
 
-	if (saved < 0)
+	if (saved < 0 || failed || ctx->capture_failed)
 		return (-1);
 	return (totalrecords);
 }

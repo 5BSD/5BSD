@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd November 28, 2026
+.Dd December 22, 2026
 .Dt AUTH_GRANT 2
 .Os
 .Sh NAME
@@ -272,11 +272,38 @@ install, clear and invalidation; it is 0 from
 .Pp
 .Fn auth_clear
 removes the grant of the calling process.
+What an exec with the grant gave the image stays: base exclusion, and the
+right to attribute processes to a third process that
+.Dv CAP_AUTH_ROLE_RESPONSIBILITY
+gives
+.Pq Xr responsibility_set 2 .
 .Pp
 .Fn auth_libdir
 returns a new close-on-exec descriptor for library directory
 .Fa index
 of the calling process's valid grant, with the rights the issuer gave it.
+A grant that a
+.Xr dq 4
+attach made invalid (the process attached, or its exec attached or
+follow-committed, while it held the grant) keeps answering
+.Fn auth_libdir ,
+and nothing else, so that a capability-mode program attached at its exec
+can still load the libraries its launch named.
+It answers only while the process has
+.Dv P2_NO_NEW_PRIVS
+and runs an image the grant pins (any image for a grant that pins none):
+its children inherit it, and it is kept across execs of a pinned image.
+It ends when the grant or its issuer is revoked, the process changes
+jail, installs or clears a grant, executes an image the grant does not
+pin, or an exec installs a new grant.
+Descriptors
+.Fn auth_libdir
+returned stay open after a revoke, as for a valid grant: a revoke stops
+new answers only.
+The attached process still has no role, no attribute and no authority,
+and
+.Dv P2_NO_NEW_PRIVS
+stays set.
 .Xr rtld 1
 reads the directories this way, never from the environment.
 .Ss Capsicum
@@ -465,7 +492,9 @@ is
 .Dv LAUNCH_GRANT_LIBDIRS_MAX
 or more.
 .It Bq Er ENOENT
-The process holds no valid grant, or the grant has no library directory
+The process holds no valid grant and no grant a
+.Xr dq 4
+attach stripped, or the grant has no library directory
 .Fa index .
 .It Bq Er EMFILE
 The process descriptor table is full.

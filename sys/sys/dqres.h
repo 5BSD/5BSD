@@ -994,6 +994,10 @@ struct dqres_entry {
 };
 int	dqres_jail_entry_check(struct prison *pr, struct thread *td,
 	    struct dqres_entry *de);
+int	dqres_jail_socket_check(struct prison *pr, struct thread *td);
+#if defined(DEV_DQ) && defined(DQ_FAULT_INJECTION)
+void	dq_faultinj_jail_socket_park(u_int point);
+#endif
 int	dqres_jail_entry_locked(struct thread *td, struct filedesc *fdp,
 	    struct pwddesc *pdp, struct dqres_entry *de);
 void	dqres_jail_install(struct thread *td, struct pwddesc *pdp,

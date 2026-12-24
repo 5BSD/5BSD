@@ -53,114 +53,51 @@ log_loaded_manifest(const struct svc_manifest *m)
 }
 
 /*
- * Mint the SYSTEM ambient lookup route and hand it to Capsule.  It is how boot
- * descendants and Capsule's clients reach this SwitchBoard: PID 1 carries it
- * into logins, and a daemon-personality Capsule hands it to its root control
- * client (CTL_OP_LOOKUP).  See startup_launch_system() for when it runs.
- */
-static bool discovery_adopted;
-
-/*
- * Capsule keeps the SYSTEM route for the whole boot and hands each SwitchBoard
- * its server end (SWITCHBOARD_DISCOVERY_FD), with the client end already in
- * this process's slot: rc daemons and shells started under an earlier
- * SwitchBoard keep reaching discovery after a restart.  Capsule already holds
- * the client end for logins, so nothing is handed back.  Failing to serve it
- * fails the start: Capsule refuses a route of SwitchBoard's own once it owns
- * the channel, so a fallback would leave every existing route unserved.
- * Returns 0 when no channel was handed over.
+ * The system listener (domain.c), served before any unit starts.  The boot's
+ * SwitchBoard binds it to the kernel's system route with the issuer PID 1
+ * handed it (CHAN_CTL_BIND_SYSTEM): from then on rc, getty, login, shells
+ * and everything they start reach this SwitchBoard on their own lines, the
+ * lines made before the bind included (channel-ipc-promotion.md 5.6.3).  A
+ * failed bind fails the start: the route PID 1 armed would answer no one.
+ *
+ * Any other SwitchBoard (one a test or daemon-personality Capsule started)
+ * cannot bind: only an issuer PID 1 created can.  It hands its system
+ * listener's connector to its Capsule, which gives it to a root control
+ * client (CTL_OP_LOOKUP); the commands it runs install it themselves.  That
+ * hand-over is best-effort: a failure is logged and the start goes on.
  */
 int
-startup_adopt_discovery(void)
+startup_system_route(int kq)
 {
-	int lookup_fd, server_fd;
+	bool bind;
+	int connector;
 
-	if (sd.discovery_fd < 0)
+	bind = switchboard_is_boot_manager();
+	if (bind && sd.authority_issuer_fd < 0) {
+		syslog(LOG_CRIT, "startup: no issuer to bind the system route; "
+		    "refusing to start the boot");
+		return (-1);
+	}
+	if (domain_system_listen(sd.authority_issuer_fd, bind, kq) == -1) {
+		syslog(LOG_CRIT, "startup: %s the system listener: %m%s",
+		    bind ? "cannot bind" : "cannot make",
+		    bind ? "; refusing to start the boot" : "");
+		return (-1);
+	}
+	if (bind || sd.capsule_channel_fd < 0)
 		return (0);
-	server_fd = sd.discovery_fd;
-	sd.discovery_fd = -1;
-	if (domain_adopt_system_channel(server_fd, switchboard_kq) == -1) {
-		syslog(LOG_CRIT, "startup: cannot serve Capsule's system lookup "
-		    "channel: %m");
-		return (-1);
+	if ((connector = domain_system_connector()) == -1) {
+		syslog(LOG_NOTICE, "startup: no system connector for capsule: "
+		    "%m");
+		return (0);
 	}
-	if ((lookup_fd = service_get_ambient_lookup()) == -1 ||
-	    svc_fd_make_ambient(lookup_fd) == -1) {
-		syslog(LOG_CRIT, "startup: no system lookup route in this "
-		    "process: %m");
-		if (lookup_fd >= 0)
-			(void)close(lookup_fd);
-		return (-1);
-	}
-	switchboard_ambient_lookup_fd = lookup_fd;
-	discovery_adopted = true;
+	if (capsule_set_system_connector(sd.capsule_channel_fd, connector) == -1)
+		syslog(LOG_NOTICE, "startup: capsule takes no system connector: "
+		    "%m");
+	else
+		syslog(LOG_INFO, "startup: system connector handed to capsule");
+	(void)close(connector);
 	return (0);
-}
-
-static void
-startup_ambient_lookup(void)
-{
-	/*
-	 * Install the SYSTEM ambient lookup channel (§21) before exec'ing rc so
-	 * rc, getty, login, su, and every other boot descendant inherits system
-	 * service discovery. SwitchBoard retains a client endpoint for boot
-	 * descendants; svc_exec_command installs it in the rc child's kernel
-	 * process context before exec. Ordinary descriptor and environment
-	 * cleanup cannot remove that reference.
-	 *
-	 * This route carries no authority. The rc command receives a separate,
-	 * temporary grant; getty and login children receive only discovery.
-	 * If provisioning fails, rc still runs without discovery so a broken
-	 * channel does not prevent ordinary UNIX boot.
-	 */
-	/* Capsule's boot-long route (startup_adopt_discovery()) is in use. */
-	if (discovery_adopted)
-		return;
-
-	if (switchboard_ambient_lookup_fd < 0) {
-		int lookup_fd = -1;
-
-		if (domain_mint_system_channel(&lookup_fd, switchboard_kq) == -1)
-			syslog(LOG_NOTICE, "startup: no system ambient lookup "
-			    "channel (mint failed): %m");
-		else if (service_install_ambient_lookup(lookup_fd) == -1) {
-			syslog(LOG_NOTICE, "startup: no system ambient lookup "
-			    "channel (install failed): %m");
-			(void)close(lookup_fd);
-		} else {
-			switchboard_ambient_lookup_fd = lookup_fd;
-			syslog(LOG_INFO, "startup: system ambient lookup channel "
-			    "on fd %d", lookup_fd);
-		}
-	}
-
-	/*
-	 * Supply Capsule with the boot discovery context for getty/login children.
-	 * The rc subtree receives its context separately at launch. Capsule keeps
-	 * this client endpoint and installs it in each getty child's kernel state
-	 * before exec, independent of environment or descriptor numbering.
-	 *
-	 * Strictly best-effort: the rc path already works, so any failure here
-	 * (no channel, no Capsule link, dup or send error) is logged at
-	 * LOG_NOTICE and boot proceeds unchanged.
-	 */
-	if (switchboard_ambient_lookup_fd >= 0 && sd.capsule_channel_fd >= 0) {
-		int dupfd = dup(switchboard_ambient_lookup_fd);
-
-		if (dupfd == -1)
-			syslog(LOG_NOTICE, "startup: cannot dup ambient lookup "
-			    "channel for interactive carry: %m");
-		else {
-			if (capsule_set_ambient_lookup(sd.capsule_channel_fd,
-			    dupfd) == -1)
-				syslog(LOG_NOTICE, "startup: capsule "
-				    "interactive ambient carry unavailable: %m");
-			else
-				syslog(LOG_INFO, "startup: ambient lookup "
-				    "channel handed to capsule for logins");
-			(void)close(dupfd);
-		}
-	}
 }
 
 /*
@@ -220,11 +157,13 @@ run_rc_bootstrap(int kqunused)
 	 *
 	 * Drive the FULL switchboard dispatch on the shared switchboard_kq while
 	 * waiting, rather than blocking on a private kqueue that only sees rc's
-	 * exit.  rc and its rc.d children inherit the ambient lookup channel
-	 * (the process context installed above) and may make synchronous
-	 * capability lookups — which switchboard itself answers on switchboard_kq — so
-	 * a private-kqueue wait would deadlock any rc child that blocks on a
-	 * lookup that rc then waits on.  Each kevent() retrieves one ready event and
+	 * exit.  rc and its rc.d children reach this SwitchBoard through the
+	 * system route (bound before rc runs) and may make synchronous
+	 * capability lookups — which switchboard itself answers on switchboard_kq,
+	 * where the system listener and every line are registered — so a
+	 * private-kqueue wait would deadlock any rc child that blocks on a
+	 * lookup that rc then waits on (`service dhclient start em0` from
+	 * /etc/rc, for one).  Each kevent() retrieves one ready event and
 	 * switchboard_dispatch_event() consumes it before another is dequeued, so no
 	 * level-triggered source can starve rc's EVFILT_PROCDESC exit (the
 	 * starvation the old dedicated kqueue guarded against).  sd.running
@@ -454,15 +393,6 @@ startup_launch_system(int kq)
 	 */
 	SWITCHBOARD_PROBE_STARTUP_BEGIN(sd.nservices, 1);
 	launched = 0;
-
-	/*
-	 * The boot discovery route exists whenever /etc/rc runs.  A test-local
-	 * SwitchBoard gets one too: its daemon-personality Capsule hands it to
-	 * a root client (the test harness) with CTL_OP_LOOKUP.  Only a boot
-	 * fixture that skips rc on a test kernel boots without it.
-	 */
-	if (!skip_rc || !boot)
-		startup_ambient_lookup();
 
 	/*
 	 * Transitional rc world: run /etc/rc once (a oneshot) and block until it

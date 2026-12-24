@@ -69,6 +69,7 @@
 #include <sys/jail.h>
 #include <sys/jaildesc.h>
 #include <sys/limits.h>
+#include <sys/priv.h>
 #include <sys/signalvar.h>
 #include <sys/sysctl.h>
 #include <sys/eventhandler.h>
@@ -83,6 +84,8 @@
 #include <vm/uma.h>
 #include <sys/resourcevar.h>
 #include <sys/user.h>
+
+#include <security/mac/mac_framework.h>
 
 #include "mac_capability.h"
 #include "mac_capability_internal.h"
@@ -1085,9 +1088,14 @@ coalition_enlist_process(struct coalition *co, struct file *fp,
 	return (error);
 }
 
+/*
+ * Attach fp to co.  td is the thread doing the work (a service taskqueue
+ * thread for an asynchronous request); cred is the credential of the process
+ * that asked, or NULL when the request names none.
+ */
 static int
-coalition_enlist(struct coalition *co, struct thread *td, struct file *fp,
-    const struct filecaps *fcaps)
+coalition_enlist(struct coalition *co, struct thread *td, struct ucred *cred,
+    struct file *fp, const struct filecaps *fcaps)
 {
 	struct coalition_member *cm;
 	int dtype, error;
@@ -1172,6 +1180,32 @@ coalition_enlist(struct coalition *co, struct thread *td, struct file *fp,
 		}
 		prison_hold(pr);
 		JAILDESC_UNLOCK(jd);
+
+		/*
+		 * Terminating the coalition removes this jail with no further
+		 * check, so membership is granted only where jail_remove_jd(2)
+		 * would remove it: the descriptor's credential holds
+		 * PRIV_JAIL_REMOVE (a JAIL_GET_DESC descriptor needs no
+		 * privilege to obtain) and MAC lets the enlisting process
+		 * remove the jail.  A request that names no process is refused.
+		 */
+		if (cred == NULL)
+			error = EPERM;
+		else
+			error = priv_check_cred(fp->f_cred, PRIV_JAIL_REMOVE);
+#ifdef MAC
+		if (error == 0)
+			error = mac_prison_check_remove(cred, pr);
+#endif
+		if (error != 0) {
+			prison_free(pr);
+			uma_zfree(coalition_member_zone, cm);
+			fdrop(fp, td);
+			SDT_PROBE3(mac_capability_coalition, , , deny,
+			    "enlist-jail-priv", error,
+			    td->td_proc->p_pid);
+			return (error);
+		}
 
 		cm->cm_data = pr;
 
@@ -2087,10 +2121,18 @@ coalition_terminate_members_locked(struct coalition *co, struct thread *td,
 			continue;
 		}
 
-		/* SHM — truncate to zero */
+		/*
+		 * SHM: truncate to zero, as ftruncate(2) on the enlisting
+		 * descriptor would, so only if that descriptor was opened
+		 * for writing.  shm_truncate() leaves the FWRITE test to its
+		 * callers (kern_ftruncate()); a read-only member is left as
+		 * it is.
+		 */
 		if (cm->cm_dtype == DTYPE_SHM && cm->cm_fp != NULL) {
-			coalition_record_error_locked(co,
-			    fo_truncate(cm->cm_fp, 0, td->td_ucred, td));
+			if ((cm->cm_fp->f_flag & FWRITE) != 0)
+				coalition_record_error_locked(co,
+				    fo_truncate(cm->cm_fp, 0, td->td_ucred,
+				    td));
 			continue;
 		}
 	}
@@ -3272,13 +3314,18 @@ coalition_init(struct mac_capability_instance *s, void *arg __unused)
 	return (0);
 }
 
+/*
+ * Run one coalition operation.  cred is the credential of the process that
+ * made the request: the caller's own for MAC_CAPABILITY_CALL, the sender's
+ * (stamped on the message) for MAC_CAPABILITY_SENDMSG, whose handler runs in
+ * a service taskqueue thread.  It may be NULL for a message that carries none.
+ */
 static int
-coalition_call(struct mac_capability_instance *s,
+coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
     const void *req, size_t reqlen,
     struct file **fds, struct filecaps *fcaps, int nfds,
     void *reply, size_t *replylenp,
-    struct file **reply_fds, int *reply_nfdsp,
-    void *arg __unused)
+    struct file **reply_fds, int *reply_nfdsp)
 {
 	struct coalition *co;
 	const struct coalition_req_hdr *hdr;
@@ -3321,7 +3368,7 @@ coalition_call(struct mac_capability_instance *s,
 			rpl->status = EINVAL;
 			break;
 		}
-		rpl->status = coalition_enlist(co, curthread, fds[0],
+		rpl->status = coalition_enlist(co, curthread, cred, fds[0],
 		    fcaps != NULL ? &fcaps[0] : NULL);
 		break;
 
@@ -3341,8 +3388,8 @@ coalition_call(struct mac_capability_instance *s,
 		*replylenp = sizeof(*esr);
 
 		for (i = 0; i < nfds; i++) {
-			esr->status = coalition_enlist(co, curthread, fds[i],
-			    fcaps != NULL ? &fcaps[i] : NULL);
+			esr->status = coalition_enlist(co, curthread, cred,
+			    fds[i], fcaps != NULL ? &fcaps[i] : NULL);
 			if (esr->status != 0)
 				break;
 			esr->enlisted++;
@@ -3940,9 +3987,23 @@ out:
 	return (error);
 }
 
+/* MAC_CAPABILITY_CALL: the requesting process is the one running this. */
+static int
+coalition_call(struct mac_capability_instance *s,
+    const void *req, size_t reqlen,
+    struct file **fds, struct filecaps *fcaps, int nfds,
+    void *reply, size_t *replylenp,
+    struct file **reply_fds, int *reply_nfdsp,
+    void *arg __unused)
+{
+
+	return (coalition_call_cred(s, curthread->td_ucred, req, reqlen, fds,
+	    fcaps, nfds, reply, replylenp, reply_fds, reply_nfdsp));
+}
+
 static int
 coalition_handler(struct mac_capability_instance *s, const struct mac_capability_msg *msg,
-    void *arg)
+    void *arg __unused)
 {
 	union {
 		struct coalition_reply cr;
@@ -3974,9 +4035,9 @@ coalition_handler(struct mac_capability_instance *s, const struct mac_capability
 		goto out;
 	}
 
-	error = coalition_call(s, req, reqlen, mac_capability_msg_fds(msg),
-	    mac_capability_msg_fcaps(msg), mac_capability_msg_nfds(msg), &reply, &replylen,
-	    NULL, NULL, arg);
+	error = coalition_call_cred(s, mac_capability_msg_cred(msg), req,
+	    reqlen, mac_capability_msg_fds(msg), mac_capability_msg_fcaps(msg),
+	    mac_capability_msg_nfds(msg), &reply, &replylen, NULL, NULL);
 	if (error != 0) {
 		memset(&reply, 0, sizeof(reply.cr));
 		reply.cr.status = error;

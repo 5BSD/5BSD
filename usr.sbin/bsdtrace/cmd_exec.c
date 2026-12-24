@@ -304,11 +304,13 @@ cmd_exec(int argc, char **argv)
 					    (int)v;
 					tok = strtok_r(NULL, ",", &saveptr);
 				}
-				if (tok != NULL)
+				if (tok != NULL) {
 					fprintf(stderr,
-					    "warning: -T lists more than %d "
-					    "thread ids; excess ignored\n",
+					    "-T accepts at most %d thread ids\n",
 					    MAX_THREADS);
+					free(tstr);
+					return (1);
+				}
 				free(tstr);
 				if (nrequested_tids < 1) {
 					fprintf(stderr,
@@ -456,6 +458,12 @@ cmd_exec(int argc, char **argv)
 	}
 	argc -= optind;
 	argv += optind;
+
+	if (pt_output != NULL && validate_pt_output_path(pt_output,
+	    trace_all_threads || nrequested_tids > 1 || tid != 0) != 0) {
+		warnx("PT output or derived metadata path is too long");
+		return (1);
+	}
 
 	/* Skip "--" separator if present. */
 	if (argc > 0 && strcmp(argv[0], "--") == 0) {
@@ -611,13 +619,7 @@ cmd_exec(int argc, char **argv)
 		}
 	}
 
-	/*
-	 * CRITICAL: Set the PT backend config BEFORE starting.
-	 *
-	 * The PT backend's pt_backend_configure() dereferences
-	 * ctx->config on the first hwt_switch_in.  If config is
-	 * NULL, the kernel page-faults.
-	 */
+	/* Configure the PT backend before starting. */
 	if (hwt_ctx_set_config(&ctx, pause_on_mmap) != 0) {
 		hwt_ctx_close(&ctx);
 		kill(child, SIGKILL);
@@ -653,11 +655,18 @@ cmd_exec(int argc, char **argv)
 		    "bsdtrace-%d.pt", (int)child);
 		pt_output = pt_path;
 	}
-	derive_meta_path(pt_output, meta_path, sizeof(meta_path));
-	meta = meta_writer_open(meta_path);
-	if (meta == NULL)
-		warnx("could not create %s — continuing without metadata",
-		    meta_path);
+	if (derive_meta_path(pt_output, meta_path, sizeof(meta_path)) != 0) {
+		warnx("metadata path is too long");
+		ctx.capture_failed = true;
+		meta = NULL;
+	} else
+		meta = meta_writer_open(meta_path);
+	if (meta == NULL) {
+		if (!ctx.capture_failed)
+			warnx("could not create %s — capture will be incomplete",
+			    meta_path);
+		ctx.capture_failed = true;
+	}
 	meta_writer_header(meta, child, tid);
 	meta_writer_timing(meta, (uint8_t)ctx.mtc_freq,
 	    (uint8_t)ctx.cyc_thresh);
@@ -753,14 +762,17 @@ cmd_exec(int argc, char **argv)
 		}
 
 		/*
-		 * With pause-on-mmap active, re-issue the wakeup every
-		 * round: the kernel enqueues the MMAP record and wakes
-		 * the owner BEFORE the target thread sleeps, so a
-		 * purely record-driven wakeup can be lost.  A wakeup
-		 * with no sleeper is harmless.
+		 * Reissue wakeups while pause-on-mmap is active for kernels
+		 * that do not interlock record publication and sleep.
+		 * A wakeup with no sleeper is harmless.
 		 */
-		if (pause_on_mmap)
+		if (pause_on_mmap && !ctx.precise_pause)
 			(void)hwt_ctx_wakeup(&ctx);
+		if (ctx.capture_failed) {
+			if (!child_done)
+				kill(child, SIGKILL);
+			break;
+		}
 
 		/*
 		 * Once the child exits, keep draining a few times before

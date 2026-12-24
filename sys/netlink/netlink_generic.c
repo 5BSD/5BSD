@@ -25,6 +25,8 @@
  * SUCH DAMAGE.
  */
 
+#include "opt_netlink.h"
+
 #include <sys/types.h>
 #include <sys/ck.h>
 #include <sys/epoch.h>
@@ -143,14 +145,14 @@ genl_handle_message(struct nlmsghdr *hdr, struct nl_pstate *npt)
 
 	struct genl_cmd *cmd = &gf->family_cmds[ghdr->cmd];
 
-	if (cmd->cmd_priv != 0 && !nlp_has_priv(nlp, cmd->cmd_priv)) {
+	if (cmd->cmd_priv != 0 && !npt_has_priv(npt, cmd->cmd_priv)) {
 		NLP_LOG(LOG_DEBUG, nlp, "family %s: cmd %d priv_check() failed",
 		    gf->family_name, ghdr->cmd);
 		return (EPERM);
 	}
 
 	if (cmd->cmd_securelevel > 0 &&
-	    securelevel_ge(nlp_get_cred(nlp), cmd->cmd_securelevel)) {
+	    securelevel_ge(npt_get_cred(npt), cmd->cmd_securelevel)) {
 		NLP_LOG(LOG_DEBUG, nlp, "family %s: cmd %d securelevel_gt() failed",
 		    gf->family_name, ghdr->cmd);
 		return (EPERM);
@@ -505,6 +507,28 @@ genl_register_group(uint16_t family_id, const char *group_name)
 
 	return (group_id);
 }
+
+#ifdef NETLINK_TEST_HOOKS
+/*
+ * Test kernels only (netlink_test_hooks.c): the group id that
+ * genl_register_group() would hand out now, or 0 when no slot is free.
+ */
+uint32_t
+nltest_hook_genl_next_free_group(void)
+{
+	uint32_t group_id = 0;
+
+	GENL_LOCK();
+	for (u_int i = 1; i < MAX_GROUPS; i++) {
+		if (groups[i].group_family == NULL) {
+			group_id = i + MIN_GROUP_NUM;
+			break;
+		}
+	}
+	GENL_UNLOCK();
+	return (group_id);
+}
+#endif
 
 void
 genl_unregister_group(uint16_t family_id, uint32_t group_id)

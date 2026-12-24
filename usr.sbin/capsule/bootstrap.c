@@ -48,7 +48,6 @@
 #include "probes.h"
 #include "bootstrap_exec.h"
 #include "loss_guard.h"
-#include "service_bootstrap.h"
 
 /* Restart policy constants. */
 #define	BOOTSTRAP_MIN_UPTIME	5	/* seconds before reset */
@@ -64,13 +63,12 @@
 
 /* Well-known fds for switchboard. */
 #define	SWITCHBOARD_CHANNEL_FD	3	/* channel to capsule */
-#define	SWITCHBOARD_CHANNEL_SVC_FD	4	/* channel service instance (mintable) */
+/* fd 4 is unused: it held the retired channel factory (channel S7). */
 #define	SWITCHBOARD_COALITION_SVC_FD 5	/* coalition service instance (mintable) */
 #define	SWITCHBOARD_CAPPROTECT_FD	6	/* capprotect service instance */
-#define	SWITCHBOARD_IDENTITY_FD	7	/* identity service instance */
+/* fd 7 is unused: it held the retired identity service instance. */
 #define	SWITCHBOARD_AUTHORITY_FD	8
-#define	SWITCHBOARD_DISCOVERY_FD	9	/* system discovery, server end */
-#define	SWITCHBOARD_LAST_FD	9	/* highest well-known fd */
+#define	SWITCHBOARD_LAST_FD	8	/* highest well-known fd */
 
 static struct {
 	pid_t		pid;
@@ -85,15 +83,6 @@ static struct {
 	int		issuer_refused;	/* errno that refused this start, or 0 */
 	/* Released for the creates in one take: Capsule's own limit never fails them. */
 	int		reserve_fd[BOOTSTRAP_ISSUER_RESERVE];
-	/*
-	 * The system discovery channel, kept for the whole boot.  Its client
-	 * end is capsule.c's ambient lookup (every getty, and each
-	 * SwitchBoard's own slot); its server end goes to each SwitchBoard.
-	 * Every slot names this one channel, so a restarted SwitchBoard serves
-	 * the routes of processes started under the one before it.
-	 */
-	int		discovery_fd;	/* server end */
-	bool		discovery_tried; /* created once per Capsule, or never */
 	/* The boot converged (a SwitchBoard reported READY): no rc replay. */
 	bool		boot_complete;
 	/* PID 1's SwitchBoard died before READY, and why. */
@@ -107,7 +96,7 @@ static struct {
 	char		ready_comm[MAXCOMLEN + 1];
 	/* Whether a world stop clears the loss count (capsule_lifecycle.h). */
 	struct capsule_loss_keep loss_keep;
-} bs = { .issuer_next_fd = -1, .discovery_fd = -1,
+} bs = { .issuer_next_fd = -1,
     .reserve_fd = { [0 ... BOOTSTRAP_ISSUER_RESERVE - 1] = -1 } };
 
 static uintptr_t next_timer_ident = 90000;
@@ -119,24 +108,21 @@ static void	bootstrap_backoff(int kq);
  * Runs in the post-fork child — async-signal-safe only.
  */
 /*
- * Fds to delegate to switchboard: channel_svc (channel factory), coalition_svc
- * (coalition factory), capprotect (shield).  -1 if unavailable.
+ * Fds to delegate to switchboard: coalition_svc (coalition factory),
+ * capprotect (shield), authority (issuer).  -1 if unavailable.
  */
 struct bootstrap_delegate_fds {
-	int	channel_svc_fd;
 	int	coalition_svc_fd;
 	int	capprotect_fd;
-	int	identity_fd;
 	int	authority_fd;
-	int	discovery_fd;	/* dup of the discovery server end, or -1 */
-	int	lookup_fd;	/* discovery client end for the slot, or -1 */
 	bool	boot_complete;
 	bool	rc_fastboot;	/* /etc/rc without autoboot (after single-user) */
 	int	issuer_next_error;	/* the next start's issuer failed, or 0 */
 	/*
-	 * The managed authority, constrained to service_manager with
-	 * CAP_AUTH_ROLE_CORE, that carries base exclusion across switchboard's
-	 * exec (cap_process(2) BASE EXCLUSION).  -1 when none was made.
+	 * The launch grant, constrained to service_manager, that carries
+	 * CAP_AUTH_ROLE_RESPONSIBILITY and, from PID 1, CAP_AUTH_ROLE_CORE
+	 * (base exclusion; cap_process(2) BASE EXCLUSION) across
+	 * switchboard's exec.  -1 when none was made.
 	 */
 	int	core_token;
 	/*
@@ -166,30 +152,41 @@ struct bootstrap_delegate_fds {
 	const char	*skip_rc;
 	/* "1" drops CP_SF_SIGKILL from switchboard's shield (test-only). */
 	const char	*test_no_sigkill;
+	/*
+	 * SWITCHBOARD_TEST_LAUNCH_GATE_LABEL and _FIFO: switchboard's launch
+	 * gate test pause (execute.c).  Forwarded as given; switchboard reads
+	 * them through switchboard_test_getenv(), so the boot's switchboard
+	 * honours them on a test kernel only.
+	 */
+	const char	*test_gate_label;
+	const char	*test_gate_fifo;
 };
 
 static void __dead2
 bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *d)
 {
 	char channel_env[64];
-	char channel_svc_env[64], coalition_svc_env[64], capprotect_env[64];
-	char identity_env[64], authority_env[64], discovery_env[64];
+	char coalition_svc_env[64], capprotect_env[64];
+	char authority_env[64];
 	char next_issuer_env[64];
 	char bundle_sys_env[PATH_MAX + 32], bundle_usr_env[PATH_MAX + 32];
 	char skip_rc_env[32], no_sigkill_env[40];
 	char run_dir_env[PATH_MAX + 32], settle_env[64];
+	char gate_label_env[PATH_MAX + 48], gate_fifo_env[PATH_MAX + 48];
 	char *env[20];
 	char *argv[2];
 	int nullfd, fd, safe_base;
-	int src_fds[9], dst_fds[9], image_dst = -1;
+	/* One entry per reserved slot (fd 3 to SWITCHBOARD_LAST_FD) and the image. */
+	int src_fds[SWITCHBOARD_LAST_FD - SWITCHBOARD_CHANNEL_FD + 2];
+	int dst_fds[nitems(src_fds)], image_dst = -1;
 	unsigned envc, i, nfds;
 
 	/*
-	 * First: install the Core authority while its descriptor is still
-	 * here (the remapping below closes everything outside the reserved
-	 * slots).  It stays pending until the execve() at the end, and
-	 * nothing in between installs another.  This child of PID 1 is
-	 * excluded, so switchboard's exec of the pinned image keeps it.
+	 * First: install switchboard's launch grant while its descriptor is
+	 * still here (the remapping below closes everything outside the
+	 * reserved slots).  It stays pending until the exec at the end, and
+	 * nothing in between installs another.  A child of PID 1 is excluded,
+	 * so switchboard's exec of the pinned image keeps the Core role.
 	 */
 	if (d->core_token >= 0) {
 		if (auth_install(d->core_token) == -1)
@@ -216,13 +213,6 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 		(void)close(nullfd);
 
 	/*
-	 * The system discovery route goes into the kernel slot, as for getty:
-	 * SwitchBoard's own lookups, rc and the rc-world daemons inherit it.
-	 */
-	if (d->lookup_fd >= 0 && service_install_ambient_lookup(d->lookup_fd) == -1)
-		_exit(126);
-
-	/*
 	 * Collect source→dest fd mappings, then move all sources
 	 * above the reserved range to avoid clobbering.
 	 */
@@ -230,11 +220,6 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 	src_fds[nfds] = child_channel_fd;
 	dst_fds[nfds] = SWITCHBOARD_CHANNEL_FD;
 	nfds++;
-	if (d->channel_svc_fd >= 0) {
-		src_fds[nfds] = d->channel_svc_fd;
-		dst_fds[nfds] = SWITCHBOARD_CHANNEL_SVC_FD;
-		nfds++;
-	}
 	if (d->coalition_svc_fd >= 0) {
 		src_fds[nfds] = d->coalition_svc_fd;
 		dst_fds[nfds] = SWITCHBOARD_COALITION_SVC_FD;
@@ -245,19 +230,10 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 		dst_fds[nfds] = SWITCHBOARD_CAPPROTECT_FD;
 		nfds++;
 	}
-	if (d->identity_fd >= 0) {
-		src_fds[nfds] = d->identity_fd;
-		dst_fds[nfds] = SWITCHBOARD_IDENTITY_FD;
-		nfds++;
-	}
 
 	if (d->authority_fd >= 0) {
 		src_fds[nfds] = d->authority_fd;
 		dst_fds[nfds++] = SWITCHBOARD_AUTHORITY_FD;
-	}
-	if (d->discovery_fd >= 0) {
-		src_fds[nfds] = d->discovery_fd;
-		dst_fds[nfds++] = SWITCHBOARD_DISCOVERY_FD;
 	}
 	/* The pinned image, just above the reserved range, for fexecve(). */
 	if (d->core_image >= 0) {
@@ -285,9 +261,9 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 	}
 
 	/*
-	 * Close unused slots in the reserved range.  In particular, identity
-	 * is optional; without this pass an unrelated capsule descriptor that
-	 * happened to occupy fd 7 could survive the exec.
+	 * Close unused slots in the reserved range: without this pass an
+	 * unrelated capsule descriptor that happened to occupy an unused slot
+	 * (fd 7, or that of an absent descriptor) could survive the exec.
 	 */
 	for (fd = SWITCHBOARD_CHANNEL_FD; fd <= SWITCHBOARD_LAST_FD; fd++) {
 		bool delegated;
@@ -329,11 +305,6 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 	    "CAPSULE_CHANNEL_FD=%d", SWITCHBOARD_CHANNEL_FD);
 	env[envc++] = channel_env;
 
-	if (d->channel_svc_fd >= 0) {
-		(void)snprintf(channel_svc_env, sizeof(channel_svc_env),
-		    "SWITCHBOARD_CHANNEL_SVC_FD=%d", SWITCHBOARD_CHANNEL_SVC_FD);
-		env[envc++] = channel_svc_env;
-	}
 	if (d->coalition_svc_fd >= 0) {
 		(void)snprintf(coalition_svc_env, sizeof(coalition_svc_env),
 		    "SWITCHBOARD_COALITION_SVC_FD=%d",
@@ -345,21 +316,11 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 		    "SWITCHBOARD_CAPPROTECT_FD=%d", SWITCHBOARD_CAPPROTECT_FD);
 		env[envc++] = capprotect_env;
 	}
-	if (d->identity_fd >= 0) {
-		(void)snprintf(identity_env, sizeof(identity_env),
-		    "SWITCHBOARD_IDENTITY_FD=%d", SWITCHBOARD_IDENTITY_FD);
-		env[envc++] = identity_env;
-	}
 
 	if (d->authority_fd >= 0) {
 		(void)snprintf(authority_env, sizeof(authority_env),
 		    "SWITCHBOARD_AUTHORITY_FD=%d", SWITCHBOARD_AUTHORITY_FD);
 		env[envc++] = authority_env;
-	}
-	if (d->discovery_fd >= 0) {
-		(void)snprintf(discovery_env, sizeof(discovery_env),
-		    "SWITCHBOARD_DISCOVERY_FD=%d", SWITCHBOARD_DISCOVERY_FD);
-		env[envc++] = discovery_env;
 	}
 	if (d->boot_complete)
 		env[envc++] = __DECONST(char *, "SWITCHBOARD_BOOT_COMPLETE=1");
@@ -404,8 +365,18 @@ bootstrap_child_exec(int child_channel_fd, const struct bootstrap_delegate_fds *
 		    "SWITCHBOARD_TEST_SHIELD_NO_SIGKILL=1");
 		env[envc++] = no_sigkill_env;
 	}
+	if (d->test_gate_label != NULL && d->test_gate_fifo != NULL) {
+		(void)snprintf(gate_label_env, sizeof(gate_label_env),
+		    "SWITCHBOARD_TEST_LAUNCH_GATE_LABEL=%s",
+		    d->test_gate_label);
+		env[envc++] = gate_label_env;
+		(void)snprintf(gate_fifo_env, sizeof(gate_fifo_env),
+		    "SWITCHBOARD_TEST_LAUNCH_GATE_FIFO=%s", d->test_gate_fifo);
+		env[envc++] = gate_fifo_env;
+	}
 
-
+	/* At most 15 of the entries above are set at once. */
+	_Static_assert(nitems(env) > 15, "switchboard environment");
 	env[envc] = NULL;
 
 	/* Reset signal dispositions. */
@@ -478,20 +449,21 @@ bootstrap_core_verified_warning(const char *image_path)
 }
 
 /*
- * Mint the launch grant that carries the Core role into switchboard's exec
- * (cap_process(2) BASE EXCLUSION; auth_grant(2)).  The image is opened
+ * Mint the launch grant that carries role into switchboard's exec
+ * (auth_grant(2)): the Core role (cap_process(2) BASE EXCLUSION) and
+ * CAP_AUTH_ROLE_RESPONSIBILITY (responsibility_set(2)).  The image is opened
  * O_VERIFY; library directories are the system ones, checked as switchboard
  * checks its units' (authority.c grant_library_directories()).  The kernel
  * creates the descriptor untransferable and close-on-exec, and lets it
  * cross one fork: the pdfork() of switchboard, whose child installs it.
  */
 static int
-bootstrap_core_authority(int issuer, const char *image_path, int *tokenp,
-    int *imagep)
+bootstrap_core_authority(int issuer, const char *image_path, uint32_t role,
+    int *tokenp, int *imagep)
 {
 	static const char *const libdirs[] = { "/lib", "/usr/lib" };
 	struct launch_grant_spec spec = { .version = LAUNCH_GRANT_VERSION,
-	    .mode = LG_SINGLE_USE, .role = CAP_AUTH_ROLE_CORE, .nimages = 1 };
+	    .mode = LG_SINGLE_USE, .role = role, .nimages = 1 };
 	struct stat st;
 	int image = -1, token = -1, saved, result = -1;
 	unsigned i;
@@ -517,7 +489,8 @@ bootstrap_core_authority(int issuer, const char *image_path, int *tokenp,
 	token = auth_grant(issuer, &spec);
 	if (token == -1)
 		goto out;
-	bootstrap_core_verified_warning(image_path);
+	if ((role & CAP_AUTH_ROLE_CORE) != 0)
+		bootstrap_core_verified_warning(image_path);
 	*tokenp = token;
 	token = -1;
 	*imagep = image;
@@ -700,56 +673,6 @@ bootstrap_issuer_refuse(void)
 }
 
 /*
- * A descriptor for the discovery server end to delegate, creating the channel
- * on the first start of this Capsule.  Its client end becomes capsule.c's
- * ambient lookup for logins.  If the channel cannot be created on that first
- * start, this Capsule never owns one: every SwitchBoard mints its own route
- * and hands it over, as before (*fdp -1, return 0).  Once Capsule owns the
- * channel, a failed dup fails the start (-1): a SwitchBoard with its own
- * route would split discovery from the route every existing process holds.
- */
-static int
-bootstrap_discovery_dup(int *fdp)
-{
-	int client, server;
-
-	*fdp = -1;
-	if (!bs.discovery_tried) {
-		bs.discovery_tried = true;
-		if (mac_capability_create_channel(&server, &client) == -1) {
-			syslog(LOG_WARNING, "bootstrap: no boot discovery "
-			    "channel: %m; switchboard provides the route");
-			return (0);
-		}
-		if (capsule_set_ambient_lookup(client) == -1) {
-			syslog(LOG_WARNING, "bootstrap: boot discovery channel "
-			    "client end: %m; switchboard provides the route");
-			(void)close(server);
-			return (0);
-		}
-		(void)fcntl(server, F_SETFD, FD_CLOEXEC | FD_CLOFORK);
-		bs.discovery_fd = server;
-		syslog(LOG_INFO, "bootstrap: boot discovery channel created");
-	}
-	if (bs.discovery_fd < 0)
-		return (0);
-	*fdp = fcntl(bs.discovery_fd, F_DUPFD_CLOEXEC, 0);
-	if (*fdp == -1) {
-		syslog(LOG_ERR, "bootstrap: dup discovery channel: %m");
-		return (-1);
-	}
-	return (0);
-}
-
-/* Capsule serves discovery itself: a SwitchBoard route must not replace it. */
-bool
-bootstrap_owns_discovery(void)
-{
-
-	return (bs.discovery_fd >= 0);
-}
-
-/*
  * The crash directory, or -1 (logged unless it does not exist, as before
  * /var is mounted).  It may be a symbolic link to a larger file system, as
  * for savecore(8).
@@ -867,32 +790,25 @@ bootstrap_start(int kq)
 	/* The descriptor reserve that keeps EMFILE from the issuer creates. */
 	bootstrap_reserve(true);
 
-	/* Create channel. */
+	/* The Capsule RPC pair: two channel(4) ends (chan_pair(2)). */
 	if (mac_capability_create_channel(&capsule_end, &child_end) == -1) {
 		syslog(LOG_ERR, "bootstrap: failed to create channel");
 		return (-1);
 	}
 
 	/*
-	 * Create service instance fds so switchboard can create channels,
-	 * coalitions, and shield itself without round-tripping through
-	 * the Capsule protocol.  These are mintable service instances —
-	 * switchboard calls MAC_CAPABILITY_MINT_INSTANCE on them to get fresh
-	 * instances for each service it launches.
+	 * Create service instance fds so switchboard can create coalitions and
+	 * shield itself without round-tripping through the Capsule protocol.
+	 * These are mintable service instances — switchboard calls
+	 * MAC_CAPABILITY_MINT_INSTANCE on them to get fresh instances for each
+	 * service it launches.  It makes its channels with chan_pair(2), which
+	 * needs no factory (channel-ipc-promotion.md S7).
 	 */
-	dfds.channel_svc_fd = mac_capability_connect_for_delegate("channel");
-	if (dfds.channel_svc_fd == -1) {
-		syslog(LOG_ERR, "bootstrap: channel service not available");
-		close(capsule_end);
-		close(child_end);
-		return (-1);
-	}
 	dfds.coalition_svc_fd = mac_capability_connect_for_delegate("coalition");
 	if (dfds.coalition_svc_fd == -1) {
 		syslog(LOG_ERR, "bootstrap: coalition service not available");
 		close(capsule_end);
 		close(child_end);
-		close(dfds.channel_svc_fd);
 		return (-1);
 	}
 	dfds.capprotect_fd = mac_capability_connect_for_delegate("capprotect");
@@ -900,72 +816,53 @@ bootstrap_start(int kq)
 		syslog(LOG_ERR, "bootstrap: capprotect service not available");
 		close(capsule_end);
 		close(child_end);
-		close(dfds.channel_svc_fd);
 		close(dfds.coalition_svc_fd);
 		return (-1);
 	}
-	dfds.identity_fd = mac_capability_connect_for_delegate("identity");
-	if (dfds.identity_fd == -1) {
-		/* Identity is optional — on-demand attribution is degraded. */
-		syslog(LOG_WARNING,
-		    "bootstrap: identity service not available, "
-		    "on-demand attribution disabled");
-	}
-
 	dfds.core_token = -1;
 	dfds.core_image = -1;
 	dfds.authority_fd = bootstrap_issuer_take();
 	if (dfds.authority_fd < 0) {
 		close(capsule_end);
 		close(child_end);
-		close(dfds.channel_svc_fd);
 		close(dfds.coalition_svc_fd);
 		close(dfds.capprotect_fd);
-		if (dfds.identity_fd >= 0)
-			close(dfds.identity_fd);
 		return (-1);
 	}
 	dfds.issuer_next_error = bs.issuer_next_error;
 
 	/*
-	 * PID 1's start carries base exclusion across switchboard's exec: a
-	 * Core authority from the issuer just taken, pinning the image opened
-	 * now (each start opens it again).  Without it the start is refused,
-	 * as for a missing issuer; switchboard never runs unexcluded under
-	 * PID 1.  Only PID 1's fork chain can be excluded, so a test-local
-	 * Capsule makes no Core authority.
+	 * Every start carries switchboard's launch grant across its exec,
+	 * from the issuer just taken, pinning the image opened now (each start
+	 * opens it again): CAP_AUTH_ROLE_RESPONSIBILITY, whose right the exec
+	 * gives switchboard's image and which outlives the grant switchboard
+	 * drops at start-up, to attribute the helpers it launches to their
+	 * requesters (responsibility_set(2); kernel-identity-and-
+	 * coalitions.md 3.4, 3.5 D1), and,
+	 * from PID 1, the Core role (base exclusion).  Without it the start is
+	 * refused, as for a missing issuer; switchboard never runs unexcluded
+	 * under PID 1.  Only PID 1's fork chain can be excluded, so a
+	 * test-local Capsule asks for no Core role, and it executes the
+	 * service manager by its path (the grant pins the vnode, whichever way
+	 * it is executed), as before.
 	 */
-	if (getpid() == 1 && bootstrap_core_authority(dfds.authority_fd,
-	    od.cfg.service_manager, &dfds.core_token, &dfds.core_image) == -1) {
-		syslog(LOG_ERR, "bootstrap: core authority for switchboard: %m");
+	if (bootstrap_core_authority(dfds.authority_fd, od.cfg.service_manager,
+	    CAP_AUTH_ROLE_RESPONSIBILITY |
+	    (getpid() == 1 ? CAP_AUTH_ROLE_CORE : 0), &dfds.core_token,
+	    &dfds.core_image) == -1) {
+		syslog(LOG_ERR, "bootstrap: launch grant for switchboard: %m");
 		close(capsule_end);
 		close(child_end);
-		close(dfds.channel_svc_fd);
 		close(dfds.coalition_svc_fd);
 		close(dfds.capprotect_fd);
-		if (dfds.identity_fd >= 0)
-			close(dfds.identity_fd);
 		close(dfds.authority_fd);
 		return (-1);
+	}
+	if (getpid() != 1) {
+		close(dfds.core_image);
+		dfds.core_image = -1;
 	}
 
-	/* The boot-long discovery route (see bs.discovery_fd). */
-	if (bootstrap_discovery_dup(&dfds.discovery_fd) == -1) {
-		close(capsule_end);
-		close(child_end);
-		close(dfds.channel_svc_fd);
-		close(dfds.coalition_svc_fd);
-		close(dfds.capprotect_fd);
-		if (dfds.identity_fd >= 0)
-			close(dfds.identity_fd);
-		close(dfds.authority_fd);
-		if (dfds.core_token >= 0)
-			close(dfds.core_token);
-		if (dfds.core_image >= 0)
-			close(dfds.core_image);
-		return (-1);
-	}
-	dfds.lookup_fd = dfds.discovery_fd >= 0 ? capsule_ambient_lookup() : -1;
 	dfds.boot_complete = bs.boot_complete;
 	dfds.rc_fastboot = !capsule_rc_autoboot();
 
@@ -978,6 +875,8 @@ bootstrap_start(int kq)
 	dfds.test_no_sigkill = getenv("SWITCHBOARD_TEST_SHIELD_NO_SIGKILL");
 	if (dfds.test_no_sigkill == NULL && bootstrap_test_no_sigkill())
 		dfds.test_no_sigkill = "1";
+	dfds.test_gate_label = getenv("SWITCHBOARD_TEST_LAUNCH_GATE_LABEL");
+	dfds.test_gate_fifo = getenv("SWITCHBOARD_TEST_LAUNCH_GATE_FIFO");
 
 	/*
 	 * These descriptors cross exactly one fork edge into switchboard.  They
@@ -987,31 +886,21 @@ bootstrap_start(int kq)
 	 * constructors run. SwitchBoard repeats the locked-state checks at startup.
 	 */
 	if (cap_xfer_limit(child_end, CAP_XFER_NONE) == -1 ||
-	    cap_xfer_limit(dfds.channel_svc_fd, CAP_XFER_NONE) == -1 ||
 	    cap_xfer_limit(dfds.coalition_svc_fd, CAP_XFER_NONE) == -1 ||
 	    cap_xfer_limit(dfds.capprotect_fd, CAP_XFER_NONE) == -1 ||
-	    (dfds.identity_fd >= 0 &&
-	    cap_xfer_limit(dfds.identity_fd, CAP_XFER_NONE) == -1) ||
 	    (dfds.authority_fd >= 0 &&
-	    cap_xfer_limit(dfds.authority_fd, CAP_XFER_NONE) == -1) ||
-	    (dfds.discovery_fd >= 0 &&
-	    cap_xfer_limit(dfds.discovery_fd, CAP_XFER_NONE) == -1)) {
+	    cap_xfer_limit(dfds.authority_fd, CAP_XFER_NONE) == -1)) {
 		syslog(LOG_ERR, "bootstrap: confine delegated fd: %m");
 		close(capsule_end);
 		close(child_end);
-		close(dfds.channel_svc_fd);
 		close(dfds.coalition_svc_fd);
 		close(dfds.capprotect_fd);
-		if (dfds.identity_fd >= 0)
-			close(dfds.identity_fd);
 		if (dfds.authority_fd >= 0)
 			close(dfds.authority_fd);
 		if (dfds.core_token >= 0)
 			close(dfds.core_token);
 		if (dfds.core_image >= 0)
 			close(dfds.core_image);
-		if (dfds.discovery_fd >= 0)
-			close(dfds.discovery_fd);
 		return (-1);
 	}
 
@@ -1021,14 +910,11 @@ bootstrap_start(int kq)
 		CAPSULE_PROBE_ERROR("bootstrap", "pdfork failed");
 		close(capsule_end);
 		close(child_end);
-		if (dfds.channel_svc_fd >= 0) close(dfds.channel_svc_fd);
 		if (dfds.coalition_svc_fd >= 0) close(dfds.coalition_svc_fd);
 		if (dfds.capprotect_fd >= 0) close(dfds.capprotect_fd);
-		if (dfds.identity_fd >= 0) close(dfds.identity_fd);
 		if (dfds.authority_fd >= 0) close(dfds.authority_fd);
 		if (dfds.core_token >= 0) close(dfds.core_token);
 		if (dfds.core_image >= 0) close(dfds.core_image);
-		if (dfds.discovery_fd >= 0) close(dfds.discovery_fd);
 		return (-1);
 	}
 
@@ -1040,22 +926,16 @@ bootstrap_start(int kq)
 
 	/* Parent — close delegated fds (child inherited them). */
 	close(child_end);
-	if (dfds.channel_svc_fd >= 0)
-		close(dfds.channel_svc_fd);
 	if (dfds.coalition_svc_fd >= 0)
 		close(dfds.coalition_svc_fd);
 	if (dfds.capprotect_fd >= 0)
 		close(dfds.capprotect_fd);
-	if (dfds.identity_fd >= 0)
-		close(dfds.identity_fd);
 	if (dfds.authority_fd >= 0)
 		close(dfds.authority_fd);
 	if (dfds.core_token >= 0)
 		close(dfds.core_token);
 	if (dfds.core_image >= 0)
 		close(dfds.core_image);
-	if (dfds.discovery_fd >= 0)
-		close(dfds.discovery_fd);
 
 	/*
 	 * The process descriptor is capsule's explicit and exclusive authority

@@ -28,7 +28,7 @@ it implies `CAPENABLED`). Today one call carries it.
 | 1008 | `pdincapmode(fd)` | CAPENABLED | pdincapmode(2) | Reports whether the process behind a descriptor is in capability mode |
 | 1009 | `cap_mmap_capmode(fd)` | CAPENABLED | cap_mmap_capmode(2) | Marks a descriptor so that mmap on it requires capability mode; one-way |
 | 1010 | `cap_lookup_capmode(fd)` | CAPENABLED | cap_lookup_capmode(2) | Marks a directory descriptor so that `*at()` lookups through it require capability mode; one-way |
-| 1011 | `cap_process(op, fd, uid, data)` | CAPENABLED | cap_process(2) | Manages the calling process's kernel-held discovery context (`MAC_CAP_PROCESS_SET`, `GET`, `CLEAR`, `INFO`) and its origin attribution (`MAC_CAP_PROCESS_ORIGIN_EXPORT`, `ORIGIN_SET`); declared in `<sys/cap_process.h>`, implemented in `sys/dev/mac_capability/mac_capability_process.c`. Until slice LA3 it also carries the two channel bindings `CAP_AUTH_BIND` and `CAP_AUTH_BIND_INVOCATION` (`<sys/cap_authority.h>`); its other authority operations, 10-15, 17-21 and 23-26, were replaced by 1015-1022 and are refused (`EINVAL`) |
+| 1011 | `cap_process(op, fd, uid, data)` | CAPENABLED | cap_process(2) | Manages the calling process's kernel-held discovery context (`MAC_CAP_PROCESS_SET`, `GET`, `CLEAR`, `INFO`) (operations 5 and 6, the origin calls, were removed in kernel identity slice R2 and are `EINVAL`: launchers attribute with `responsibility_set(2)`); declared in `<sys/cap_process.h>`, implemented in `sys/dev/mac_capability/mac_capability_process.c`. Until slice LA3 it also carries the two channel bindings `CAP_AUTH_BIND` and `CAP_AUTH_BIND_INVOCATION` (`<sys/cap_authority.h>`); its other authority operations, 10-15, 17-21 and 23-26, were replaced by 1015-1022 and are refused (`EINVAL`) |
 | 1015 | `auth_issuer(flags)` | CAPENABLED | auth_issuer(2) | Creates the launch authority issuer (`DTYPE_AUTHISSUER`); PID 1 only (test issuers on a test kernel); `<sys/cap_authority.h>`, `sys/dev/mac_capability/mac_capability_authority.c` |
 | 1016 | `auth_grant(issuer_fd, spec)` | CAPENABLED | auth_grant(2) | Mints a launch grant (`DTYPE_LAUNCHGRANT`) whole from `struct launch_grant_spec`: mode, roles, pinned images, library directories; close-on-exec locked, crosses one fork, never transferable |
 | 1017 | `auth_install(grant_fd)` | CAPENABLED | auth_grant(2) | Installs a single-use grant into the caller, once (`EALREADY`) |
@@ -70,16 +70,21 @@ call succeeds. See [System Gates](../capability/system-gates.md).
 | Number | Name | Gate that decides |
 |---|---|---|
 | 55 | `reboot` | `SYS_GATE_REBOOT` |
-| 304 | `kldload` | `SYS_GATE_KLDLOAD` |
-| 305 | `kldunload` | `SYS_GATE_KLDUNLOAD` |
 | 306 | `kldfind` | none (enumeration is open) |
 | 307 | `kldnext` | none |
 | 308 | `kldstat` | none (the `KLDSTAT` gate was retired) |
 | 309 | `kldfirstmod` | none |
-| 444 | `kldunloadf` | `SYS_GATE_KLDUNLOAD` |
 | 445 | `audit` | `SYS_GATE_AUDIT` |
 | 597 | `jail_attach_jd` | `SYS_GATE_JAIL` with `CAP_JAIL_ATTACH` on the descriptor |
 | 598 | `jail_remove_jd` | `SYS_GATE_JAIL` with `CAP_JAIL_REMOVE` on the descriptor |
+
+`kldload` (304), `kldunload` (305) and `kldunloadf` (444) were in this table
+until 2026-12-22. They are `STD` again, as upstream: in capability mode they
+return `ECAPMODE` at the system call boundary. A program in capability mode
+loads or unloads a module only through the system service's perform
+operations (`SYS_OP_KLDLOAD`, `SYS_OP_KLDUNLOAD`), which need a held
+`SYS_GATE_KLDLOAD` or `SYS_GATE_KLDUNLOAD` claim or authorization. The
+read-only queries (306-309) stay enabled because DTrace enumerates modules.
 
 Separately, `bind` and `connect` on INET sockets now work from capability
 mode through `bindat` and `connectat` with a real descriptor, because
@@ -112,7 +117,7 @@ the end rather than listed one by one.
 | `kern.mac_capability_isolation.max_auth` | uint RDTUN | 4096 | Cap on outstanding isolation tokens (0 = unlimited) | `mac_capability_isolation.c` |
 | `kern.mac_capability_isolation.auth_count` | uint RD | | Current tokens | same |
 | `kern.mac_capability_isolation.enforce` | int RDTUN | 1 | 0 traces resource-access denials instead of enforcing them; ownership denials stay enforced | same |
-| `kern.mac_capability_system.max_auth` | uint RW | 4096 | Cap on outstanding gate authorizations across all nonces (0 = unlimited) | `mac_capability_system.c` |
+| `kern.mac_capability_system.max_auth` | uint RW | 4096 | Cap on outstanding gate authorizations across all image ids (0 = unlimited) | `mac_capability_system.c` |
 | `kern.mac_capability_system.auth_count` | uint RD | | Current gate authorizations | same |
 | `kern.ipc.chan.recvspace` | uint RW | 65536 | Bound of each channel end's queue in bytes of charge, for ends made later; unix(4) SOCK_SEQPACKET's receive space by default, never below `kern.ipc.chan.max_charge` | `sys/kern/sys_channel.c` |
 | `kern.ipc.chan.max_charge` | uint RD | | Charge of the largest channel message | same |

@@ -55,6 +55,7 @@ static struct mtx hwt_backend_mtx;
 
 struct hwt_backend_entry {
 	struct hwt_backend *backend;
+	u_int refs;
 	LIST_ENTRY(hwt_backend_entry) next;
 };
 
@@ -114,13 +115,13 @@ hwt_backend_disable(struct hwt_context *ctx, int cpu_id)
 	ctx->hwt_backend->ops->hwt_backend_disable(ctx, cpu_id);
 }
 
-void
+int
 hwt_backend_enable_smp(struct hwt_context *ctx)
 {
 
 	dprintf("%s\n", __func__);
 
-	ctx->hwt_backend->ops->hwt_backend_enable_smp(ctx);
+	return (ctx->hwt_backend->ops->hwt_backend_enable_smp(ctx));
 }
 
 void
@@ -165,6 +166,8 @@ hwt_backend_lookup(const char *name)
 	LIST_FOREACH(entry, &hwt_backends, next) {
 		backend = entry->backend;
 		if (strcmp(backend->name, name) == 0) {
+			KASSERT(entry->refs != UINT_MAX, ("hwt backend ref overflow"));
+			entry->refs++;
 			HWT_BACKEND_UNLOCK();
 			return (backend);
 		}
@@ -172,6 +175,45 @@ hwt_backend_lookup(const char *name)
 	HWT_BACKEND_UNLOCK();
 
 	return (NULL);
+}
+
+/* Duplicate a live reference for a thread that can outlive its context. */
+void
+hwt_backend_hold(struct hwt_backend *backend)
+{
+	struct hwt_backend_entry *entry;
+
+	HWT_BACKEND_LOCK();
+	LIST_FOREACH(entry, &hwt_backends, next) {
+		if (entry->backend == backend) {
+			KASSERT(entry->refs > 0 && entry->refs != UINT_MAX,
+			    ("invalid hwt backend reference"));
+			entry->refs++;
+			HWT_BACKEND_UNLOCK();
+			return;
+		}
+	}
+	HWT_BACKEND_UNLOCK();
+	panic("hwt backend hold without registry entry");
+}
+
+/* Release a reference obtained by hwt_backend_lookup() or hold(). */
+void
+hwt_backend_put(struct hwt_backend *backend)
+{
+	struct hwt_backend_entry *entry;
+
+	HWT_BACKEND_LOCK();
+	LIST_FOREACH(entry, &hwt_backends, next) {
+		if (entry->backend == backend) {
+			KASSERT(entry->refs > 0, ("hwt backend ref underflow"));
+			entry->refs--;
+			HWT_BACKEND_UNLOCK();
+			return;
+		}
+	}
+	HWT_BACKEND_UNLOCK();
+	panic("hwt backend reference without registry entry");
 }
 
 int
@@ -203,11 +245,14 @@ hwt_backend_unregister(struct hwt_backend *backend)
 	if (backend == NULL)
 		return (EINVAL);
 
-	/* TODO: check if not in use */
 
 	HWT_BACKEND_LOCK();
 	LIST_FOREACH_SAFE(entry, &hwt_backends, next, tmp) {
 		if (entry->backend == backend) {
+			if (entry->refs != 0) {
+				HWT_BACKEND_UNLOCK();
+				return (EBUSY);
+			}
 			LIST_REMOVE(entry, next);
 			HWT_BACKEND_UNLOCK();
 			free(entry, M_HWT_BACKEND);

@@ -381,8 +381,14 @@
 /* Allows retiring a domain. */
 #define	CAP_RDOM_DELETE		CAPRIGHT(1, 0x0000400000000000ULL)
 
+/* Allows creating a socket in the jail descriptor's VNET. */
+#define	CAP_JAIL_SOCKET		CAPRIGHT(1, 0x0000200000000000ULL)
+
+/* Allows moving a network interface into or out of the jail (ifnet(2)). */
+#define	CAP_JAIL_IFMOVE		CAPRIGHT(1, 0x0000100000000000ULL)
+
 /* All used bits for index 1. */
-#define	CAP_ALL1		CAPRIGHT(1, 0x01FFC00001FFFFFFULL)
+#define	CAP_ALL1		CAPRIGHT(1, 0x01FFF00001FFFFFFULL)
 
 /* Available bits for index 1. */
 #define	CAP_UNUSED1_26		CAPRIGHT(1, 0x0000000002000000ULL)
@@ -404,8 +410,6 @@
 #define	CAP_UNUSED1_42		CAPRIGHT(1, 0x0000020000000000ULL)
 #define	CAP_UNUSED1_43		CAPRIGHT(1, 0x0000040000000000ULL)
 #define	CAP_UNUSED1_44		CAPRIGHT(1, 0x0000080000000000ULL)
-#define	CAP_UNUSED1_45		CAPRIGHT(1, 0x0000100000000000ULL)
-#define	CAP_UNUSED1_46		CAPRIGHT(1, 0x0000200000000000ULL)
 
 /* Backward compatibility. */
 #define	CAP_POLL_EVENT		CAP_EVENT

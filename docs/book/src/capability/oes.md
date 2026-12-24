@@ -74,7 +74,7 @@ flock` type, start, length, whence and pid; `FILE_IOCTL` the command word;
 and `FILE_MMAP` the `MMAP` payload with protection, flags, and the address
 and length the vnode event cannot see. `DQ_REPLY` is attributed to the controller
 process and reports the answered operation, its errno, the object id, the
-controller's identity nonce and the reply length (`oes_event_presented_t`);
+controller's image id (`controller_imageid`, audit_token(3)) and the reply length (`oes_event_presented_t`);
 it never carries reply data.
 
 `CLOSE` is the one event 5BSD had to add a hook for: FreeBSD's MAC
@@ -84,6 +84,15 @@ executable path is captured once at a successful exec and carried in the
 credential label, so later hooks never perform a vnode path lookup under a
 held lock; a process older than OES activation reports
 `OES_PROC_META_PATH_UNAVAILABLE` until its next exec.
+
+The subject record is filled under the process lock, which OES only tries
+for. When another thread holds it, the record keeps the process ids, the
+command name, the ABI and the credential (users, groups, jail, login class,
+audit), and its `OES_PROC_META_*_UNAVAILABLE` bits say that the executable
+path, working directory, parent, parent token and session are missing. The
+responsible process and its token are zero then as well; oes(4) lists the
+fields without a bit of their own. A consumer must test
+`OES_PROC_META_CREDENTIALS_UNAVAILABLE` before it reads a zero uid as root.
 
 ## Clients
 
@@ -138,7 +147,10 @@ client's queue is full, means: `OES_DEADLINE_MISS_FAIL_OPEN` (allow) or
 `OES_DEADLINE_MISS_FAIL_CLOSED` (deny). The decision cache lets a client
 pre-answer repeats of an event whose security-relevant parameters are in
 the cache key; the kernel invalidates entries on content and metadata
-changes and clears every cache on namespace changes.
+changes; a writable mapping of a file, served or not, counts as a content
+change. It clears every cache on namespace changes, and on a change to a file
+it cannot identify: one whose event finds no memory, or whose attributes
+cannot be read.
 
 ## The device and its ioctls
 

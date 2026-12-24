@@ -104,11 +104,26 @@
 #define	SWITCHBOARD_PROBE_MINT_DENY(label, domain, error)	\
 	DTRACE_PROBE3(switchboard, mint__deny, label, domain, error)
 
-/* Minted ambient/domain lookup channel (domain.c) */
+/* A lookup on a line (domain.c) */
 #define	SWITCHBOARD_PROBE_DOMAIN_LOOKUP(name, kind, uid)	\
 	DTRACE_PROBE3(switchboard, domain__lookup, name, kind, uid)
 #define	SWITCHBOARD_PROBE_DOMAIN_LOOKUP_DENY(name, kind, error)	\
 	DTRACE_PROBE3(switchboard, domain__lookup__deny, name, kind, error)
+
+/*
+ * Lines and route listeners (domain.c, channel-ipc-promotion.md 5.6.2): the
+ * system route's bind (0, or its errno); a line accepted (its end id, and
+ * whether it came through the system route); a line closed (lines left);
+ * accepting stopped at the descriptor budget (lines served).
+ */
+#define	SWITCHBOARD_PROBE_SYSTEM_BIND(error)	\
+	DTRACE_PROBE1(switchboard, system__bind, error)
+#define	SWITCHBOARD_PROBE_LINE_ACCEPT(end, system)	\
+	DTRACE_PROBE2(switchboard, line__accept, end, system)
+#define	SWITCHBOARD_PROBE_LINE_CLOSE(lines)	\
+	DTRACE_PROBE1(switchboard, line__close, lines)
+#define	SWITCHBOARD_PROBE_ACCEPT_PAUSE(lines)	\
+	DTRACE_PROBE1(switchboard, accept__pause, lines)
 
 /*
  * IPC attribute refusal (anoint.c): the endpoint `name` requires names the
@@ -125,10 +140,8 @@
 #define	SWITCHBOARD_PROBE_ANOINT_ALLOW(name, requester, nrequires)	\
 	DTRACE_PROBE3(switchboard, anoint__allow, name, requester, nrequires)
 /*
- * A holder's set was initialized: a unit's from its policy file at every exec
- * (execute.c, label = unit label, never all/admin) or an internal discovery
- * route's when created (domain.c, label = org.5bsd.user-session; it carries
- * no user authority).
+ * A unit's set was initialized from its policy file at every exec
+ * (execute.c, label = unit label, never all/admin).
  */
 #define	SWITCHBOARD_PROBE_ANOINT_SET(label, count, all, admin_rights)	\
 	DTRACE_PROBE4(switchboard, anoint__set, label, count, all, admin_rights)
@@ -181,6 +194,8 @@
 	DTRACE_PROBE2(switchboard, ipc__recv, label, op)
 #define	SWITCHBOARD_PROBE_IPC_REPLY(label, op, status)	\
 	DTRACE_PROBE3(switchboard, ipc__reply, label, op, status)
+#define	SWITCHBOARD_PROBE_UNIT_TOKEN(label, op, result)	\
+	DTRACE_PROBE3(switchboard, unit__token, label, op, result)
 
 /* Timeout tracking */
 #define	SWITCHBOARD_PROBE_TIMEOUT_ARM(label, type, seconds)	\

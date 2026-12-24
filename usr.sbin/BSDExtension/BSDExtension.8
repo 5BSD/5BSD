@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd November 2, 2026
+.Dd December 15, 2026
 .Dt BSDEXTENSION 8
 .Os
 .Sh NAME
@@ -62,7 +62,7 @@ appears anywhere in the path;
 .Fn service_provider_authorize_capabilities
 adds
 .Nm Ns 's
-process nonce to the gate's authorized set, and it holds that authority for
+image id to the gate's authorized set, and it holds that authority for
 its entire lifetime.
 It then exposes its service name and dispatches each
 accepted client on its own thread.
@@ -490,7 +490,8 @@ and operation
 .Sy Load
 (14) or
 .Sy Unload
-(15), and logged with the switchboard label, the requester's program nonce,
+(15), and logged with the switchboard label, the requester's image id
+.Pq see Xr audit_token 3 ,
 the result and the reason, for example
 .Dq ROOT LOAD x (uid 0 session, ...) -> DENIED (not a file of a 5BSD base package); no installed package records /boot/kernel/x.ko .
 The kernel stamp carries no login session or process id;

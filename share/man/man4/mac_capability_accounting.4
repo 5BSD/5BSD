@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd November 17, 2026
+.Dd December 23, 2026
 .Dt MAC_CAPABILITY_ACCOUNTING 4
 .Os
 .Sh NAME
@@ -46,6 +46,11 @@ Debit a resource amount via
 .It Dv ACCT_OP_RELEASE Pq 2
 Credit a resource amount via
 .Fn racct_sub .
+An amount larger than the current usage releases the current usage.
+A resource that cannot be released, such as
+.Dv RACCT_CPU ,
+is refused with
+.Dv ACCT_STATUS_DENIED .
 .It Dv ACCT_OP_SET Pq 3
 Set a resource to an absolute value via
 .Fn racct_set .
@@ -57,9 +62,82 @@ enforcement rule.
 Remove an
 .Xr rctl 8
 enforcement rule.
+The rule removed is the one with exactly the given limit.
 .It Dv ACCT_OP_GET_RULES Pq 6
 Query the active enforcement rules for the target process.
 .El
+.Pp
+The kernel keeps resource counters and rule amounts as signed 64-bit
+values, so the
+.Fa amount
+of a charge or set request and the
+.Fa limit
+of a rule request must not exceed
+.Dv INT64_MAX .
+A larger value is refused before any counter or rule is changed:
+a charge or set request fails with
+.Er EINVAL ,
+and a rule request is answered with
+.Dv ACCT_STATUS_ERR .
+.Pp
+A user, a jail and a login class are charged for the sum of what their
+processes use.
+So that these sums stay within the same range whatever a caller charges, a
+charge or set request must not leave a process with more than
+.Dv INT64_MAX
+divided by twice the largest number of processes, about 4.6e13, of any
+resource.
+One that would is answered with
+.Dv ACCT_STATUS_DENIED ,
+also without a rule, and changes nothing.
+A set request may always lower a usage that is above this amount already.
+.Pp
+The kernel's own charges are not held to that amount.
+The virtual memory
+.Pq Dv RACCT_VMEM
+of all processes together can therefore exceed what a counter holds, because
+it counts address space, of which a process can map a lot at no cost.
+.Xr mmap 2
+and
+.Xr fork 2
+do not fail for this.
+The counter of the user, jail or login class stays at
+.Dv INT64_MAX ,
+and can show less than what its processes use until its use has dropped to
+zero.
+A counter whose use never does, such as that of the host, can stay low until
+the next boot.
+.Pp
+What was charged of a resource that cannot be released stays with the user,
+the jail and the login class when the process exits, whether the kernel or a
+caller charged it.
+These resources are
+.Dv RACCT_CPU ,
+.Dv RACCT_CORE
+and
+.Dv RACCT_WALLCLOCK .
+Their counters stay at
+.Dv INT64_MAX
+once they reach it.
+.Pp
+The kernel itself releases
+.Dv RACCT_NPROC
+and
+.Dv RACCT_NTHR
+when a process or a thread exits.
+They can be raised, but a release request, and a set request to less than
+the current usage, are answered with
+.Dv ACCT_STATUS_DENIED .
+.Pp
+The amounts and limits of
+.Dv RACCT_CPU ,
+.Dv RACCT_WALLCLOCK
+and
+.Dv RACCT_PCTCPU
+are in millionths of the unit that
+.Xr rctl 8
+uses: microseconds for the first two, and millionths of a percent of one CPU
+for the last.
 .Ss Wire Structures
 Charge, release, and set operations use:
 .Bd -literal -offset indent
@@ -145,7 +223,16 @@ field specifies the signal number (1 through
 .Dv ACCT_STATUS_DEAD
 is returned when the target process has exited.
 .Dv ACCT_STATUS_DENIED
-is returned when a charge or set operation would exceed a resource limit.
+is returned when a charge or set operation would exceed a resource limit or
+the largest usage this service sets, when a release operation names a
+resource that cannot be released, and when a release or set operation would
+lower the number of processes or threads.
+.Dv ACCT_STATUS_EPERM
+is reserved and is not returned.
+.Dv ACCT_STATUS_ERR
+is returned for a rule request that names an invalid resource, action or
+signal number, or a limit larger than
+.Dv INT64_MAX .
 If the kernel is compiled without
 .Dv RACCT
 or
@@ -163,15 +250,21 @@ operations.
 .It Cm deny Ns Pq Ar reason, uid, error
 Fires when an operation is denied, including connection attempts
 without
-.Dv PRIV_ACCT
-and racct limit violations.
+.Dv PRIV_ACCT ,
+racct limit violations, and requests that would lower a usage that cannot be
+released or that only the kernel releases.
 .El
 .Sh ERRORS
 .Bl -tag -width Er
 .It Bq Er EINVAL
-Request too small, reply buffer too small, invalid resource constant,
-invalid operation code, or invalid signal number for
-.Dv ACCT_RULE_SIGNAL .
+Request too small, reply buffer too small, invalid operation code,
+an invalid resource constant in a charge, release or set request,
+or an amount larger than
+.Dv INT64_MAX
+in a charge or set request.
+A rule request with an invalid resource, action, signal number or limit
+is not an error of the call; it is answered with
+.Dv ACCT_STATUS_ERR .
 .It Bq Er EPERM
 The caller lacks
 .Dv PRIV_ACCT
@@ -184,6 +277,8 @@ Application-level errors are returned in the
 .Fa status
 field of the reply structure.
 .Sh SEE ALSO
+.Xr fork 2 ,
+.Xr mmap 2 ,
 .Xr mac_capability 4 ,
 .Xr procdesc 4 ,
 .Xr capsule 8 ,

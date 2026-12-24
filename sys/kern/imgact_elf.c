@@ -867,7 +867,6 @@ __elfN(load_interp_file)(struct thread *td, const char *file, u_long *addr,
 	int error;
 
 	ndflags = ISOPEN | FOLLOW | LOCKSHARED | LOCKLEAF;
-#ifdef CAPABILITY_MODE
 	/*
 	 * The only path resolved on behalf of a capability-mode process
 	 * here is its brand's fixed interpreter.  A PT_INTERP string chosen
@@ -878,7 +877,6 @@ __elfN(load_interp_file)(struct thread *td, const char *file, u_long *addr,
 			return (ECAPMODE);
 		ndflags |= NOCAPCHECK;
 	}
-#endif
 
 	tempdata = malloc(sizeof(*tempdata), M_TEMP, M_WAITOK | M_ZERO);
 	nd = &tempdata->nd;
@@ -1368,7 +1366,6 @@ __CONCAT(exec_, __elfN(imgact))(struct image_params *imgp)
 
 	sv = brand_info->sysvec;
 
-#ifdef CAPABILITY_MODE
 	/*
 	 * Refuse an interpreter other than the brand's own for a
 	 * capability-mode process here, while the old address space still
@@ -1382,7 +1379,6 @@ __CONCAT(exec_, __elfN(imgact))(struct image_params *imgp)
 		error = ECAPMODE;
 		goto ret;
 	}
-#endif
 
 	/*
 	 * A brand / osabi was matched (native vs linux vs other foreign

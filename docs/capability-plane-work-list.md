@@ -12,7 +12,7 @@ Switchboard launches the native boot units after `/etc/rc` (a8aa4422b00f),
 because root is read-only and `/Capabilities/Run` is not mounted until rc runs;
 launching earlier failed 11 of 14 providers with EROFS on a fresh install. The
 proper fix is for the service manager to own the writable runtime container
-itself (an anonymous mount, see `vfs_mount_anon`) so the daemons can launch in
+itself (an anonymous mount, see `mount_anon(2)`) so the daemons can launch in
 parallel with rc again and boot is no longer serialized behind it.
 
 ## launchd.plist parity (researched 2026-09-30)

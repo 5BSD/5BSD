@@ -55,6 +55,9 @@
 #endif
 #include <netinet/udp_var.h>
 #include <machine/in_cksum.h>
+#ifdef MAC
+#include <security/mac/mac_framework.h>
+#endif
 
 #define SCTP_MAX_GAPS_INARRAY 4
 struct sack_track {
@@ -3712,6 +3715,76 @@ sctp_process_cmsgs_for_init(struct sctp_tcb *stcb, struct mbuf *control, int *er
 	}
 	return (0);
 }
+
+#if defined(MAC) && (defined(INET) || defined(INET6))
+/*
+ * Check the destination addresses in the control messages of a send that may
+ * set up an association, as sendto(2) checks its one address.  The walk stops
+ * at a control message that is not well formed: the functions that use these
+ * messages refuse the send for it.
+ */
+static int
+sctp_check_cmsgs_mac(struct socket *so, uint16_t port, struct mbuf *control,
+    struct thread *td)
+{
+	struct cmsghdr cmh;
+	union sctp_sockstore dst;
+	int tot_len, rem_len, cmsg_data_len, cmsg_data_off, off;
+	int error;
+
+	tot_len = SCTP_BUF_LEN(control);
+	for (off = 0; off < tot_len; off += CMSG_ALIGN(cmh.cmsg_len)) {
+		rem_len = tot_len - off;
+		if (rem_len < (int)CMSG_ALIGN(sizeof(cmh))) {
+			return (0);
+		}
+		m_copydata(control, off, sizeof(cmh), (caddr_t)&cmh);
+		if ((cmh.cmsg_len < CMSG_ALIGN(sizeof(cmh))) ||
+		    (cmh.cmsg_len > INT_MAX) || ((int)cmh.cmsg_len > rem_len)) {
+			return (0);
+		}
+		if (cmh.cmsg_level != IPPROTO_SCTP) {
+			continue;
+		}
+		cmsg_data_len = (int)cmh.cmsg_len - CMSG_ALIGN(sizeof(cmh));
+		cmsg_data_off = off + CMSG_ALIGN(sizeof(cmh));
+		memset(&dst, 0, sizeof(dst));
+		switch (cmh.cmsg_type) {
+#ifdef INET
+		case SCTP_DSTADDRV4:
+			if (cmsg_data_len < (int)sizeof(struct in_addr)) {
+				return (0);
+			}
+			dst.sin.sin_family = AF_INET;
+			dst.sin.sin_len = sizeof(struct sockaddr_in);
+			dst.sin.sin_port = port;
+			m_copydata(control, cmsg_data_off,
+			    sizeof(struct in_addr), (caddr_t)&dst.sin.sin_addr);
+			break;
+#endif
+#ifdef INET6
+		case SCTP_DSTADDRV6:
+			if (cmsg_data_len < (int)sizeof(struct in6_addr)) {
+				return (0);
+			}
+			dst.sin6.sin6_family = AF_INET6;
+			dst.sin6.sin6_len = sizeof(struct sockaddr_in6);
+			dst.sin6.sin6_port = port;
+			m_copydata(control, cmsg_data_off,
+			    sizeof(struct in6_addr), (caddr_t)&dst.sin6.sin6_addr);
+			break;
+#endif
+		default:
+			continue;
+		}
+		error = mac_socket_check_connect(td->td_ucred, so, &dst.sa);
+		if (error != 0) {
+			return (error);
+		}
+	}
+	return (0);
+}
+#endif
 
 #if defined(INET) || defined(INET6)
 static struct sctp_tcb *
@@ -12745,6 +12818,14 @@ sctp_lower_sosend(struct socket *so,
 
 	if ((stcb == NULL) && (addr != NULL)) {
 		/* Possible implicit send? */
+#if defined(MAC) && (defined(INET) || defined(INET6))
+		if ((control != NULL) && (p != NULL)) {
+			error = sctp_check_cmsgs_mac(so, port, control, p);
+			if (error != 0) {
+				goto out_unlocked;
+			}
+		}
+#endif
 		SCTP_ASOC_CREATE_LOCK(inp);
 		create_lock_applied = true;
 		if ((inp->sctp_flags & SCTP_PCB_FLAGS_SOCKET_GONE) ||

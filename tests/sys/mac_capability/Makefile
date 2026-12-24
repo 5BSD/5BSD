@@ -13,7 +13,7 @@ ATF_TESTS_C+=	mac_capability_test
 ATF_TESTS_C+=	mac_capability_coalition_test
 NO_SHARED.mac_capability_coalition_test= yes
 ATF_TESTS_C+=	mac_capability_isolation_test
-ATF_TESTS_C+=	mac_capability_identity_test
+ATF_TESTS_C+=	mac_capability_capsicum_test
 ATF_TESTS_C+=	mac_capability_node_test
 ATF_TESTS_C+=	mac_capability_accounting_test
 ATF_TESTS_C+=	mac_capability_accounting_racct_test
@@ -52,12 +52,12 @@ ATF_TESTS_C+=	mac_capability_system_test
 ATF_TESTS_C+=	mac_ntpd_delegate_test
 # These programs change or assert on global state, so run each alone (ATF
 # test cases cannot carry is_exclusive; it is program metadata):
-# - system: SYSCTL/SETTIME/KLDLOAD gate claims deny every other nonce;
+# - system: SYSCTL/SETTIME/KLDLOAD gate claims deny every other image id;
 # - mac_ntpd_delegate: probes the live clock gate and mac_ntpd sysctls;
 # - channel: ordering_mixed_paths toggles kern.mac_capability.direct_delivery;
 # - coalition: cases assert on kern.mac_capability_coalition.count;
 # - isolation: wildcard and overlapping net/vsock claims fail with EBUSY
-#   across nonces.
+#   across image ids.
 TEST_METADATA.mac_capability_system_test+=	is_exclusive="true"
 TEST_METADATA.mac_ntpd_delegate_test+=	is_exclusive="true"
 TEST_METADATA.mac_capability_channel_test+=	is_exclusive="true"
@@ -81,7 +81,7 @@ ATF_TESTS_C+=	nested_supervisor_test
 CFLAGS.nested_supervisor_test+=	-I${SRCTOP}/lib/libchannel \
 				-I${SRCTOP}/lib/libcapsulert \
 				-I${SRCTOP}/lib/libservice
-LIBADD.nested_supervisor_test+=	channel service
+LIBADD.nested_supervisor_test+=	bsm channel service
 TEST_METADATA.nested_supervisor_test+=	is_exclusive="true"
 PROGS+=		nested_supervisor_helper nested_supervisor_setid
 CFLAGS.nested_supervisor_helper+=	-I${SRCTOP}/lib/libservice
@@ -114,6 +114,14 @@ CFLAGS.capprotect_usdt_helper+=	-DWITH_DTRACE
 LIBADD.capprotect_usdt_helper+=	elf
 LIBADD.capprotect_usdt_helper+=	pthread
 .endif
+# CP_SF_NOPRIVS as a credential property (global-privileges GP2): binds
+# reserved ports and claims the reboot gate, global.
+ATF_TESTS_C+=	capprotect_noprivs_test
+TEST_METADATA.capprotect_noprivs_test+=	is_exclusive="true"
+LIBADD.capprotect_noprivs_test+=	pthread
+# GP2-10: set-user-ID root; prints the IDs it runs with.
+PROGS+=		capprotect_noprivs_ids
+BINMODE.capprotect_noprivs_ids=	4555
 # The ptrace shield and a shielded process's children, and shielding a
 # traced process (shield-hardening design).  The fixture shares or copies
 # its memory with children; capprotect_protector_helper is the agent.
@@ -130,6 +138,9 @@ TEST_METADATA.identity_semantics_test+=	is_exclusive="true"
 CFLAGS.identity_semantics_test+=	-I${SRCTOP}/lib/libchannel
 LIBADD.identity_semantics_test+=	channel
 PROGS+=		identity_semantics_helper
+# T1 pin (kernel-identity-and-coalitions.md 4): no MAC policy rotates an
+# identity of its own at exec (fbt and sdt, from dtraceall).
+ATF_TESTS_SH+=	exec_relabel_test
 # Launch authority pins (launch-authority-reshape.md, sections 1 and 3;
 # LA0, rewritten by LA1): mint, descriptor, install once, exec pin, role,
 # revoke, library directories, auth_self, bound ends and stamp, against a test

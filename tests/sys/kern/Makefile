@@ -22,6 +22,10 @@ ATF_TESTS_C+=	channel_test
 TEST_METADATA.channel_test+=	is_exclusive="true"
 ATF_TESTS_C+=	channel_gc_test
 TEST_METADATA.channel_gc_test+=	is_exclusive="true"
+# Per-program lines and the system route (slice S4a): the system route
+# and the test-kernel line hold are global.
+ATF_TESTS_C+=	channel_inject_test
+TEST_METADATA.channel_inject_test+=	is_exclusive="true"
 ATF_TESTS_C+=	unix_gc_test
 TEST_METADATA.unix_gc_test+=	is_exclusive="true"
 ATF_TESTS_C+=	unix_gc_listener_test
@@ -33,6 +37,7 @@ ATF_TESTS_SH+=	linux_vectored2_test
 ${PACKAGE}FILES+=	linux_vectored2.c
 ATF_TESTS_SH+=	linux_pidfd_test
 ${PACKAGE}FILES+=	linux_pidfd.c
+${PACKAGE}FILES+=	linux_pidfd_probes.c
 ATF_TESTS_SH+=	linux_madvise_test
 ${PACKAGE}FILES+=	linux_madvise.c
 ATF_TESTS_SH+=	linux_futex2_test
@@ -137,6 +142,8 @@ ATF_TESTS_SH+=	linux_break_signals_test
 ${PACKAGE}FILES+=	linux_break_signals.c
 ATF_TESTS_SH+=	linux_signalfd_test
 ${PACKAGE}FILES+=	linux_signalfd.c
+ATF_TESTS_SH+=	linux_signalfd_wake_test
+${PACKAGE}FILES+=	linux_signalfd_wake.c
 ATF_TESTS_SH+=	linux_futex_waitv_test
 ${PACKAGE}FILES+=	linux_futex_waitv.c
 ATF_TESTS_SH+=	linux_mseal_test
@@ -246,6 +253,10 @@ TEST_METADATA.rdom_mem_vm_test+=	is_exclusive="true"
 ATF_TESTS_C+=	rdom_cpu_test
 TEST_METADATA.rdom_cpu_test+=	is_exclusive="true"
 ATF_TESTS_C+=	kill_zombie
+# kldload(2)/kldunload(2)/kldunloadf(2) refused in capability mode (GP3); loads
+# and unloads the empty module kldcap.ko (sys/modules/kldcap_test), global.
+ATF_TESTS_C+=	kld_capmode_test
+TEST_METADATA.kld_capmode_test+=	is_exclusive="true"
 .if ${MK_OPENSSL} != "no"
 ATF_TESTS_C+=	ktls_test
 ATF_TESTS_C+=	ssl_sendfile
@@ -278,6 +289,25 @@ TEST_METADATA.ptrace_sleep_test+=	is_exclusive="true" timeout="300"
 ATF_TESTS_C+=	reaper
 ATF_TESTS_C+=	resolve_beneath_test
 ATF_TESTS_C+=	sched_affinity
+# Scheduler pins (S0 of the new-scheduler program): what ULE does today, in
+# the classes must-keep and may-differ; see sched_pins.h and
+# designs/sched-s0-pins.md.  They pin CPUs and start realtime spinners, so
+# they run alone, in a disposable guest only.
+ATF_TESTS_C+=	sched_pins_lend_test
+ATF_TESTS_C+=	sched_pins_order_test
+ATF_TESTS_C+=	sched_pins_place_test
+ATF_TESTS_C+=	sched_pins_rdom_test
+ATF_TESTS_C+=	sched_pins_sysctl_test
+ATF_TESTS_SH+=	sched_pins_dtrace_test
+PROGS+=		sched_pins_helper
+TEST_METADATA.sched_pins_lend_test+=	is_exclusive="true"
+TEST_METADATA.sched_pins_order_test+=	is_exclusive="true"
+TEST_METADATA.sched_pins_place_test+=	is_exclusive="true"
+TEST_METADATA.sched_pins_rdom_test+=	is_exclusive="true"
+TEST_METADATA.sched_pins_sysctl_test+=	is_exclusive="true"
+TEST_METADATA.sched_pins_dtrace_test+=	is_exclusive="true"
+LIBADD.sched_pins_lend_test+=		pthread
+CFLAGS.sched_pins_rdom_test+=		-I${SRCTOP}/sys
 ATF_TESTS_C+=	shutdown_dgram
 ATF_TESTS_C+=	sigaltstack
 # SIGKILL to a debugger-held tracee; sets debug.ptrace_attach_transparent
@@ -366,12 +396,19 @@ PROGS+=		coredump_phnum_helper
 PROGS+=		dtrace_signal_actions_helper
 PROGS+=		pdeathsig_helper
 PROGS+=		pwd_paths_helper
+PROGS+=		channel_inject_helper
+# channel_inject_test's PID 1 fixture: static, it runs before anything
+# else is mounted.
+PROGS+=		channel_inject_init
+NO_SHARED.channel_inject_init=	yes
 .if ${MACHINE_ARCH} == "amd64"
 # Native halves of the linuxulator ptrace gate; see above.
 PROGS+=		linux_ptrace_kill_native
 PROGS+=		linux_ptrace_native
 PROGS+=		rdom_linux_native
 PROGS+=		linux_ptrace_capmode
+# linux_perf_event_test limits a descriptor's ioctls with it.
+PROGS+=		linux_perf_ioctl_limit
 PROGS+=		ptrace_exit_native
 .endif
 
@@ -410,6 +447,8 @@ LIBADD.audit_token_helper+=		bsm
 LIBADD.responsibility_test+=		bsm
 LIBADD.channel_test+=			bsm pthread rt
 LIBADD.channel_gc_test+=		pthread
+LIBADD.channel_inject_test+=		bsm jail pthread
+LIBADD.channel_inject_init+=		bsm
 # R13 reaches capprotect through the mac_capability(4) device headers.
 CFLAGS.channel_test+=			-I${SRCTOP}/sys
 CFLAGS.channel_gc_test+=		-I${SRCTOP}/sys

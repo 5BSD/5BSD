@@ -481,4 +481,8 @@ MIASM =  \
 	cap_cloexec_get.o \
 	cap_clofork_get.o \
 	mount_anon.o \
+	ifnet_open.o \
+	ifnet_create.o \
+	jail_socket.o \
+	ifnet_derive.o \
 	rdom_join.o

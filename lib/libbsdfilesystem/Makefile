@@ -22,7 +22,7 @@ MLINKS+=	libbsdfilesystem.3 bsdfilesystem_connect.3 \
 		libbsdfilesystem.3 bsdfilesystem_mount_dir.3
 
 # bsdfilesystem_proto.h lives with the other capability protocols in libcapsulert;
-# trustedzfs.h provides tzfs_mount() for bsdfilesystem_mount_dir(); libservice provides
+# trustedzfs.h provides tzfs_mount_wait() for bsdfilesystem_mount_dir(); libservice provides
 # service_open(3); the bsd.filesystem.v1 client bindings come from
 # libfilesystemcmp (filesystem_transact.h).
 CFLAGS+=	-I${FIDLGEN.filesystemcmp} -I${SRCTOP}/lib/libfilesystemcmp

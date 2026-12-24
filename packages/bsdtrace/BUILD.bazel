@@ -8,6 +8,6 @@ bsd_pkg_family(
     subpackages = ["dbg", "dev", "man"],
     sets = ["optional"],
     licenses = ["BSD2CLAUSE"],
-    dependencies = {"bsdtrace": ["libipt"]},
+    dependencies = {"bsdtrace": ["libipt", "pmc"]},
     visibility = ["//packages:__pkg__"],
 )

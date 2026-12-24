@@ -80,6 +80,7 @@ SYSNDI	kern/link_elf.c	link_elf_load_file	filename	via:exempt@kern/kern_linker.c
 SYSNDI	kern/link_elf_obj.c	link_elf_load_file	filename	via:exempt@kern/kern_linker.c:linker_load_module
 SYSNDI	kern/subr_firmware.c	try_binary_file	fn	EXEMPT
 CONSULT	kern/uipc_syscalls.c	kern_socket	DQ_ROP_SOCKET	1
+CONSULT	kern/uipc_syscalls.c	kern_jail_socket	DQ_ROP_SOCKET	1
 CONSULT	kern/uipc_syscalls.c	kern_bindat	DQ_ROP_BIND	1
 CONSULT	kern/uipc_syscalls.c	kern_connectat	DQ_ROP_CONNECT	1
 CONSULT	kern/uipc_syscalls.c	kern_socketpair	DQ_ROP_SOCKETPAIR	1
@@ -292,8 +293,10 @@ SOCKET	dev/wg/if_wg.c	wg_socket_init	socreate	KERNEL:wg(4) UDP sockets of the in
 SOCKET	fs/nfs/nfs_commonkrpc.c	newnfs_connect	socreate	KERNEL:NFS RPC transport; I7
 SOCKET	fs/nfsclient/nfs_clvfsops.c	nfs_mountroot	socreate	KERNEL:NFS root mount, boot
 SOCKET	kern/uipc_socket.c	socreate	socreate_proto	KERNEL:socreate, the composition kernel callers use; I7
+SOCKET	kern/uipc_socket.c	socreate_proto	socreate_proto_fib	WRAPPER:forward the already checked socket request
 SOCKET	kern/uipc_syscalls.c	kern_socket	socreate_proto	CONSULT
 SOCKET	kern/uipc_syscalls.c	kern_socket	socreate	CONSULT
+SOCKET	kern/uipc_syscalls.c	kern_jail_socket	socreate_proto_fib	CONSULT
 SOCKET	kern/uipc_syscalls.c	kern_socketpair	socreate_proto	CONSULT
 SOCKET	kern/uipc_syscalls.c	kern_socketpair	socreate_proto	CONSULT
 SOCKET	kern/uipc_syscalls.c	kern_socketpair	socreate	CONSULT

@@ -22,22 +22,25 @@
  *	cannot pass it on at all.  This is the anonymous half; the half
  *	where the requester is a unit holding software authority, whose end
  *	is also bound to that authority, is subset_stack_test.
- *   NR9 route_grants_nothing  a parent with no software authority installs
- *	a SwitchBoard route it obtained in its child: the child reaches the
- *	public names, and an endpoint with `requires` (and SwitchBoard's own
- *	control name) answers ENOENT, while approved software using the same
- *	route reaches its gated endpoint.
+ *   NR9 route_grants_nothing  a parent with no software authority cannot
+ *	hand its child the line it got from GET as a route (since channel
+ *	S4b the line is close-on-fork, locked: in the child the descriptor
+ *	is gone, SET is EBADF); the child on the system route
+ *	(CLEAR) reaches the public names, and an endpoint with `requires`
+ *	(and SwitchBoard's own control name) answers ENOENT, while approved
+ *	software using the same route reaches its gated endpoint.
  *
  * NR2's lookup half, NR7 and NR9 need SwitchBoard's system route (Capsule
  * as PID 1) and skip elsewhere with DEFERRED_PLANEON_TIER; NR2's library
  * half and NR5 run on every tier.  Every wait is on an event: a child's exit, a pipe's end of
- * file, or a message on a channel (MAC_CAPABILITY_RECV_F_WAIT).
+ * file, or a message on a channel (chan_recv(2) with CHAN_WAIT).
  */
 
 #include <sys/param.h>
 #include <sys/cap_authority.h>
 #include <sys/cap_process.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/envfd.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -130,9 +133,9 @@ static void
 require_plane(void)
 {
 	char plane[KENV_MVALLEN + 1];
-	struct mac_cap_process_info info;
 	struct kinfo_proc kp;
 	size_t len;
+	int fd;
 	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, 1 };
 
 	len = sizeof(kp);
@@ -149,73 +152,87 @@ require_plane(void)
 		atf_tc_fail("the capability plane is off: PID 1 is %s, not "
 		    "capsule", kp.ki_comm);
 	}
-	memset(&info, 0, sizeof(info));
-	ATF_REQUIRE_MSG(cap_process(MAC_CAP_PROCESS_INFO, -1, 0, &info) == 0,
-	    "MAC_CAP_PROCESS_INFO: %s", strerror(errno));
-	ATF_REQUIRE_MSG(info.present == 1, "the test program was started "
-	    "without SwitchBoard's route although the plane is on");
+	/*
+	 * Since channel S4b the route is the system route SwitchBoard binds,
+	 * installed nowhere (INFO reports none): GET connects a line.
+	 */
+	fd = cap_process(MAC_CAP_PROCESS_GET, -1, 0, NULL);
+	ATF_REQUIRE_MSG(fd >= 0, "no line to SwitchBoard although the plane "
+	    "is on: %s", strerror(errno));
+	(void)close(fd);
 }
+
+/* What a receive reports besides the payload. */
+struct recv_out {
+	uint64_t	token;		/* a request's (CHAN_RF_REQUEST), else 0 */
+	size_t		len;
+	uint32_t	nfds;
+};
 
 /* Receive one message on `fd`, waiting for it with no limit. */
 static int
 recv_wait(int fd, void *buf, size_t len, int *fds, uint32_t nfds,
-    struct mac_capability_recvmsg_args *out)
+    struct recv_out *out)
 {
-	struct mac_capability_recvmsg_args ra;
+	struct chan_msg m;
 
-	memset(&ra, 0, sizeof(ra));
-	ra.payload = buf;
-	ra.payload_len = len;
-	ra.fds = fds;
-	ra.nfds = nfds;
-	ra.flags = MAC_CAPABILITY_RECV_F_WAIT;
-	ra._reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
-	if (ioctl(fd, MAC_CAPABILITY_RECVMSG, &ra) == -1)
+	memset(&m, 0, sizeof(m));
+	m.cm_data = buf;
+	m.cm_len = len;
+	m.cm_fds = fds;
+	m.cm_nfds = nfds;
+	if (chan_recv(fd, &m, CHAN_WAIT, NULL) == -1)
 		return (errno);
-	/* A peer that closed is reported as an empty message. */
-	if (ra.payload_len == 0 && ra.nfds == 0)
-		return (ECONNRESET);
-	if (out != NULL)
-		*out = ra;
+	if (out != NULL) {
+		out->token = (m.cm_flags & CHAN_RF_REQUEST) != 0 ?
+		    m.cm_token : 0;
+		out->len = m.cm_len;
+		out->nfds = m.cm_nfds;
+	}
 	return (0);
 }
 
+/* The reply to the request `token`, or an event (token 0). */
 static int
 send_msg(int fd, const void *buf, size_t len, const int *fds, uint32_t nfds,
     uint64_t token)
 {
-	struct mac_capability_sendmsg_args sa;
+	struct chan_msg m;
 
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = buf;
-	sa.payload_len = len;
-	sa.fds = fds;
-	sa.nfds = nfds;
-	sa.reply_token = token;
-	return (ERRNO_OF(ioctl(fd, MAC_CAPABILITY_SENDMSG, &sa)));
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(void *, buf);
+	m.cm_len = len;
+	m.cm_fds = __DECONST(int *, fds);
+	m.cm_nfds = nfds;
+	m.cm_token = token;
+	return (ERRNO_OF(chan_send(fd, &m, token != 0 ? CHAN_REPLY : 0,
+	    NULL)));
 }
 
 /* One request on a private lookup channel and the status it answers. */
-#define	NR2_TOKEN	0x4e5232u
-
 static int
 lookup_channel_call(int chan, const void *req, size_t len, int *status)
 {
-	struct mac_capability_recvmsg_args ra;
 	struct svc_reply reply;
+	struct chan_msg rq, rp;
 	int error, fd;
 
-	error = send_msg(chan, req, len, NULL, 0, NR2_TOKEN);
-	if (error != 0)
-		return (error);
+	memset(&rq, 0, sizeof(rq));
+	rq.cm_data = __DECONST(void *, req);
+	rq.cm_len = len;
 	fd = -1;
 	memset(&reply, 0, sizeof(reply));
-	error = recv_wait(chan, &reply, sizeof(reply), &fd, 1, &ra);
+	memset(&rp, 0, sizeof(rp));
+	rp.cm_data = &reply;
+	rp.cm_len = sizeof(reply);
+	rp.cm_fds = &fd;
+	rp.cm_nfds = 1;
+	error = ERRNO_OF(chan_call(chan, &rq, &rp, 0, NULL));
 	if (fd >= 0)
 		(void)close(fd);
 	if (error != 0)
 		return (error);
-	if (ra.reply_token != NR2_TOKEN || ra.payload_len != sizeof(reply))
+	if (rp.cm_len != sizeof(reply))
 		return (EBADMSG);
 	*status = reply.status;
 	return (0);
@@ -270,9 +287,8 @@ ATF_TC_HEAD(lookup_channel_refuses_claim, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "NR2, the SwitchBoard half: "
 	    "SVC_OP_NAME_CLAIM sent on a lookup channel, plain or sendable, "
-	    "answers ENOTSUP (domain.c lookup_channel_request) while the "
-	    "channel keeps serving lookups.  Written against dev's "
-	    "REGISTER_LOOKUP handshake, which channel S4b rewrites");
+	    "answers ENOTSUP (domain.c lookup_channel_request) on the "
+	    "process's own line, which keeps serving lookups (channel S4b)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(lookup_channel_refuses_claim, tc)
@@ -283,8 +299,7 @@ ATF_TC_BODY(lookup_channel_refuses_claim, tc)
 
 	require_plane();
 	chan = service_ambient_lookup_channel();
-	ATF_REQUIRE_MSG(chan >= 0, "private lookup channel: %s",
-	    strerror(errno));
+	ATF_REQUIRE_MSG(chan >= 0, "own line: %s", strerror(errno));
 
 	memset(&claim, 0, sizeof(claim));
 	claim.op = SVC_OP_NAME_CLAIM;
@@ -435,7 +450,7 @@ ATF_TC_HEAD(provider_drops_flagged_new_client, tc)
 }
 ATF_TC_BODY(provider_drops_flagged_new_client, tc)
 {
-	struct mac_capability_recvmsg_args ra;
+	struct recv_out ra;
 	struct svc_name_claim_req claim;
 	struct svc_name_result_req result;
 	struct svc_activate_name_msg activate;
@@ -447,8 +462,8 @@ ATF_TC_BODY(provider_drops_flagged_new_client, tc)
 	pid_t pid;
 	int ctl[2], report[2], done[2], flagged[2], valid[2], status;
 
-	ATF_REQUIRE_MSG(mac_capability_channel_create(ctl) == 0,
-	    "mac_capability_channel_create: %s", strerror(errno));
+	ATF_REQUIRE_MSG(chan_pair(ctl, 0, -1) == 0, "chan_pair: %s",
+	    strerror(errno));
 	ATF_REQUIRE(pipe2(report, O_CLOEXEC) == 0);
 	ATF_REQUIRE(pipe2(done, O_CLOEXEC) == 0);
 	pid = fork();
@@ -471,7 +486,7 @@ ATF_TC_BODY(provider_drops_flagged_new_client, tc)
 	ATF_CHECK_STREQ(NR5_NAME, claim.name);
 	memset(&ok, 0, sizeof(ok));
 	ATF_REQUIRE_EQ(0, send_msg(ctl[1], &ok, sizeof(ok), NULL, 0,
-	    ra.reply_token));
+	    ra.token));
 
 	/* Activate it; the provider reports the name's result. */
 	memset(&activate, 0, sizeof(activate));
@@ -485,11 +500,11 @@ ATF_TC_BODY(provider_drops_flagged_new_client, tc)
 	ROW("second request is NAME_RESULT", result.op, SVC_OP_NAME_RESULT);
 	ROW("activation result", result.status, 0);
 	ATF_REQUIRE_EQ(0, send_msg(ctl[1], &ok, sizeof(ok), NULL, 0,
-	    ra.reply_token));
+	    ra.token));
 
 	/* Two notices, the flagged one first. */
-	ATF_REQUIRE(mac_capability_channel_create(flagged) == 0);
-	ATF_REQUIRE(mac_capability_channel_create(valid) == 0);
+	ATF_REQUIRE(chan_pair(flagged, 0, -1) == 0);
+	ATF_REQUIRE(chan_pair(valid, 0, -1) == 0);
 	new_client_msg(&notice, 1, NR5_FLAGGED);
 	ROW("send the flagged NEW_CLIENT", send_msg(ctl[1], &notice,
 	    sizeof(notice), &flagged[0], 1, 0), 0);
@@ -572,11 +587,21 @@ scm_send(int fd)
 	return (error);
 }
 
+/*
+ * Use of fd without a message: chan_ctl(2) CHAN_CTL_INFO on a channel(4)
+ * end (checked against a binding as every call is), the device's GETINFO
+ * on a mac_capability(4) instance.
+ */
 static int
 getinfo(int fd)
 {
 	struct mac_capability_info_args info;
+	struct chan_info ci;
 
+	if (chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0)
+		return (0);
+	if (errno != EINVAL)
+		return (errno);
 	memset(&info, 0, sizeof(info));
 	return (ERRNO_OF(ioctl(fd, MAC_CAPABILITY_GETINFO, &info)));
 }
@@ -599,7 +624,7 @@ nr7_rows(const void *arg __unused, void *resp)
 		return;
 	/* Passing it on first: the limits below would tighten it. */
 	r->scm_send = scm_send(fd);
-	if (mac_capability_channel_create(pair) == 0) {
+	if (chan_pair(pair, 0, -1) == 0) {
 		r->chan_send = send_msg(pair[0], "x", 1, &fd, 1, 0);
 		(void)close(pair[0]);
 		(void)close(pair[1]);
@@ -661,8 +686,11 @@ ATF_TC_BODY(relay_as_self_zero_hops, tc)
 
 /*
  * NR9.  The parent clears whatever software authority it inherited and
- * shows it holds none, takes the route it holds (GET) and installs that
- * very descriptor as the route of a child that first cleared its own.
+ * shows it holds none, and takes its line (GET).  Its child offers that
+ * descriptor number as its route: the line is close-on-fork, locked
+ * (cap_process(2) OWN LINES), so the child does not have it and SET is
+ * EBADF.  The child then takes the default, the system route (CLEAR), and
+ * looks names up through it.
  */
 #define	NR9_NAMES	4
 static const char *const nr9_names[NR9_NAMES] = {
@@ -709,11 +737,11 @@ nr9_rows(const void *arg __unused, void *resp)
 		struct nr9_res c;
 
 		memcpy(&c, r, sizeof(c));
-		c.child_clear = ERRNO_OF(cap_process(MAC_CAP_PROCESS_CLEAR,
-		    -1, 0, NULL));
 		c.child_set = ERRNO_OF(cap_process(MAC_CAP_PROCESS_SET, route,
 		    getuid(), NULL));
 		(void)close(route);
+		c.child_clear = ERRNO_OF(cap_process(MAC_CAP_PROCESS_CLEAR,
+		    -1, 0, NULL));
 		memset(&info, 0, sizeof(info));
 		(void)cap_process(MAC_CAP_PROCESS_INFO, -1, 0, &info);
 		c.child_present = (int)info.present;
@@ -754,8 +782,9 @@ ATF_TC(route_grants_nothing);
 ATF_TC_HEAD(route_grants_nothing, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "NR9: a parent that holds no "
-	    "software authority (auth_self(2): no valid grant) installs the "
-	    "SwitchBoard route it holds in its child.  The child, an "
+	    "software authority (auth_self(2): no valid grant) cannot install "
+	    "the line it got from GET as its child's route (since channel S4b "
+	    "the line does not survive fork: EBADF); the child on the system route (CLEAR), an "
 	    "anonymous caller (authority.c svc_authority_resolve), reaches "
 	    "the public system.Notify and system.Sysctl, and gets ENOENT "
 	    "for system.Network.Admin, whose endpoint requires "
@@ -773,18 +802,20 @@ ATF_TC_BODY(route_grants_nothing, tc)
 
 	require_plane();
 	run_child(nr9_rows, NULL, &r, sizeof(r));
-	printf("parent: clear %d valid %d GET %d gen %ju; child: CLEAR %d "
-	    "SET %d present %d gen %ju valid %d; networkcmpctl %#x\n",
+	printf("parent: clear %d valid %d GET %d gen %ju; child: SET %d "
+	    "CLEAR %d present %d gen %ju valid %d; networkcmpctl %#x\n",
 	    r.parent_clear, r.parent_valid, r.parent_get,
-	    (uintmax_t)r.parent_generation, r.child_clear, r.child_set,
+	    (uintmax_t)r.parent_generation, r.child_set, r.child_clear,
 	    r.child_present, (uintmax_t)r.child_generation, r.child_valid,
 	    r.approved_status);
 	ROW("parent auth_clear", r.parent_clear, 0);
 	ROW("parent holds no software authority", r.parent_valid, 0);
-	ROW("parent GET of its SwitchBoard route", r.parent_get, 0);
-	ROW("child CLEAR", r.child_clear, 0);
-	ROW("child SET of the parent's route", r.child_set, 0);
-	ROW("child route present", r.child_present, 1);
+	ROW("parent GET of its line to SwitchBoard", r.parent_get, 0);
+	ROW("child SET of the parent's line (gone: close-on-fork)",
+	    r.child_set, EBADF);
+	ROW("child CLEAR (the system route)", r.child_clear, 0);
+	ROW("child route installed (none: the system route)",
+	    r.child_present, 0);
 	ROW("child holds no software authority", r.child_valid, 0);
 	for (i = 0; i < NR9_NAMES; i++) {
 		printf("  %s: %d\n", nr9_names[i], r.open[i]);
@@ -794,7 +825,7 @@ ATF_TC_BODY(route_grants_nothing, tc)
 	}
 	ATF_CHECK_MSG(WIFEXITED(r.approved_status) &&
 	    WEXITSTATUS(r.approved_status) == 0, "networkcmpctl info through "
-	    "the installed route: status %#x", r.approved_status);
+	    "the system route: status %#x", r.approved_status);
 }
 
 ATF_TP_ADD_TCS(tp)

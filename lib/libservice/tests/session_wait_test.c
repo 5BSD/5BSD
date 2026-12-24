@@ -8,7 +8,7 @@
  * their reply comes or they take that role over, every wait has one
  * deadline, and a signal behaves as for a slow system call in the thread
  * sleeping in the kernel.  The session's other end is a mock provider driven
- * with raw channel calls.  Where the claim is "no time slices", the case
+ * with raw channel(4) calls, on a chan_pair(2) pair as switchboard mints.  Where the claim is "no time slices", the case
  * watches the waiting threads' sleeps with dtrace(1)'s sched:::sleep probe
  * (the providers are preloaded: the plane refuses a late kldload).  No case
  * orders its steps by time: a step that needs a thread asleep waits for that
@@ -16,6 +16,7 @@
  */
 
 #include <sys/types.h>
+#include <sys/channel.h>
 #include <sys/ioctl.h>
 #include <sys/thr.h>
 #include <sys/time.h>
@@ -50,9 +51,9 @@ session_pair_dup(struct service_session **sessionp, int *providerp,
 {
 	int pair[2];
 
-	if (mac_capability_channel_create(pair) == -1)
-		atf_tc_skip("mac_capability channels unavailable: %s",
-		    strerror(errno));
+	/* A session channel as switchboard mints one (chan_pair(2)). */
+	ATF_REQUIRE_MSG(chan_pair(pair, 0, -1) == 0, "chan_pair: %s",
+	    strerror(errno));
 	if (clientdupp != NULL)
 		ATF_REQUIRE((*clientdupp = dup(pair[0])) >= 0);
 	ATF_REQUIRE_EQ(0, service_session_create(pair[0], sessionp));
@@ -68,20 +69,21 @@ session_pair(struct service_session **sessionp, int *providerp)
 
 /*
  * Fill the session's channel toward the provider (which never reads) until
- * the kernel says EAGAIN, through a duplicate of the session's descriptor.
+ * the kernel says EAGAIN, through a duplicate of the session's descriptor
+ * (non-blocking: the session made it so).
  */
 static void
 fill_queue(int clientdup)
 {
-	struct mac_capability_sendmsg_args send;
+	struct chan_msg m;
 	char byte = 0;
 	int n;
 
 	for (n = 0;; n++) {
-		memset(&send, 0, sizeof(send));
-		send.payload = &byte;
-		send.payload_len = sizeof(byte);
-		if (ioctl(clientdup, MAC_CAPABILITY_SENDMSG, &send) == -1)
+		memset(&m, 0, sizeof(m));
+		m.cm_data = &byte;
+		m.cm_len = sizeof(byte);
+		if (chan_send(clientdup, &m, 0, NULL) == -1)
 			break;
 	}
 	ATF_REQUIRE_EQ_MSG(EAGAIN, errno, "filling: %s", strerror(errno));
@@ -97,34 +99,33 @@ now_ms(void)
 	return ((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
 }
 
-/* Receive one request: its first byte and its reply token. */
+/* Receive one request: its first byte and its token. */
 static char
 provider_receive(int provider, uint64_t *tokenp)
 {
-	struct mac_capability_recvmsg_args recv;
+	struct chan_msg m;
 	char byte;
 
-	memset(&recv, 0, sizeof(recv));
-	recv.payload = &byte;
-	recv.payload_len = sizeof(byte);
-	recv.flags = MAC_CAPABILITY_RECV_F_WAIT;
-	recv._reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
-	ATF_REQUIRE_MSG(ioctl(provider, MAC_CAPABILITY_RECVMSG, &recv) == 0,
+	memset(&m, 0, sizeof(m));
+	m.cm_data = &byte;
+	m.cm_len = sizeof(byte);
+	ATF_REQUIRE_MSG(chan_recv(provider, &m, CHAN_WAIT, NULL) == 0,
 	    "provider receive: %s", strerror(errno));
-	*tokenp = recv.reply_token;
+	ATF_REQUIRE((m.cm_flags & CHAN_RF_REQUEST) != 0);
+	*tokenp = m.cm_token;
 	return (byte);
 }
 
 static void
 provider_reply(int provider, uint64_t token, char byte)
 {
-	struct mac_capability_sendmsg_args send;
+	struct chan_msg m;
 
-	memset(&send, 0, sizeof(send));
-	send.payload = &byte;
-	send.payload_len = sizeof(byte);
-	send.reply_token = token;
-	ATF_REQUIRE_MSG(ioctl(provider, MAC_CAPABILITY_SENDMSG, &send) == 0,
+	memset(&m, 0, sizeof(m));
+	m.cm_data = &byte;
+	m.cm_len = sizeof(byte);
+	m.cm_token = token;
+	ATF_REQUIRE_MSG(chan_send(provider, &m, CHAN_REPLY, NULL) == 0,
 	    "provider reply: %s", strerror(errno));
 }
 
@@ -251,8 +252,8 @@ self_tid(void)
 
 /*
  * Follow the session waits of this process's threads as they happen: a
- * channel receive ("mac_capabilityrv"), a channel send waiting for room
- * ("mcapsnd"), a condition wait ("uwait": libthr sleeps there for a private
+ * channel receive ("chanrcv"), a channel send waiting for room
+ * ("chansnd"), a condition wait ("uwait": libthr sleeps there for a private
  * condition variable) and a contended mutex ("umtxn").  Each event carries
  * the sleep's absolute deadline (td_sleeptimo; 0 for a sleep with no
  * timeout).  sleep_trace_wait() blocks until a thread
@@ -294,8 +295,8 @@ sleep_trace_start(struct sleep_trace *t)
 		    "BEGIN { printf(\"READY\\n\"); }\n"
 		    "sched:::sleep /pid == $1 &&\n"
 		    "    (stringof(curthread->td_wmesg) ==\n"
-		    "    \"mac_capabilityrv\" ||\n"
-		    "    stringof(curthread->td_wmesg) == \"mcapsnd\" ||\n"
+		    "    \"chanrcv\" ||\n"
+		    "    stringof(curthread->td_wmesg) == \"chansnd\" ||\n"
 		    "    stringof(curthread->td_wmesg) == \"uwait\" ||\n"
 		    "    stringof(curthread->td_wmesg) == \"umtxn\")/ {\n"
 		    "	printf(\"%d %s %d\\n\", tid,\n"
@@ -415,7 +416,7 @@ late_reply_thread(void *arg)
 	char byte;
 
 	byte = provider_receive(r->provider, &token);
-	(void)sleep_trace_wait(r->trace, r->caller, "mac_capabilityrv", NULL);
+	(void)sleep_trace_wait(r->trace, r->caller, "chanrcv", NULL);
 	provider_reply(r->provider, token, byte + 1);
 	return (NULL);
 }
@@ -485,7 +486,7 @@ ATF_TC_BODY(deadline_is_one_sleep, tc)
 	ATF_CHECK_MSG(now_ms() - start >= HOLD_MS, "timed out after %ju ms",
 	    (uintmax_t)(now_ms() - start));
 	sleep_count_stop(&c);
-	rv = sleep_count_of(&c, self_tid(), "mac_capabilityrv");
+	rv = sleep_count_of(&c, self_tid(), "chanrcv");
 	ATF_CHECK_MSG(rv >= 1 && rv <= 2, "the caller slept %ld times "
 	    "before its deadline", rv);
 	service_session_close(session);
@@ -570,7 +571,7 @@ ATF_TC_BODY(two_threads_reverse_replies, tc)
 		for (int i = 0; i < 2; i++) {
 			if (tid != w[i].tid)
 				continue;
-			if (strcmp(got, "mac_capabilityrv") == 0)
+			if (strcmp(got, "chanrcv") == 0)
 				role[i] = 'r';
 			else if (strcmp(got, "uwait") == 0)
 				role[i] = 'w';
@@ -925,9 +926,9 @@ ATF_TC_BODY(close_wakes_receiver, tc)
 	sleep_count_stop(&c);
 	ATF_CHECK_EQ_MSG(ECANCELED, w.error, "the call ended with %s",
 	    strerror(w.error));
-	ATF_CHECK_MSG(sleep_count_of(&c, w.tid, "mac_capabilityrv") == 0,
+	ATF_CHECK_MSG(sleep_count_of(&c, w.tid, "chanrcv") == 0,
 	    "the receiver slept %ld more times before the close ended it",
-	    sleep_count_of(&c, w.tid, "mac_capabilityrv"));
+	    sleep_count_of(&c, w.tid, "chanrcv"));
 	sleep_watch_stop(&watch);
 	close(provider);
 }
@@ -990,13 +991,13 @@ restart_probe_thread(void *arg)
 	char byte;
 
 	byte = provider_receive(p->provider, &token);
-	(void)sleep_trace_wait(p->trace, p->target_tid, "mac_capabilityrv",
+	(void)sleep_trace_wait(p->trace, p->target_tid, "chanrcv",
 	    NULL);
 	p->deadline[0] = p->trace->last;
 	(void)pthread_kill(p->target, SIGUSR1);
 	while (sem_wait(&signal_handled) == -1 && errno == EINTR)
 		;
-	(void)sleep_trace_wait(p->trace, p->target_tid, "mac_capabilityrv",
+	(void)sleep_trace_wait(p->trace, p->target_tid, "chanrcv",
 	    NULL);
 	p->deadline[1] = p->trace->last;
 	provider_reply(p->provider, token, byte + 1);
@@ -1098,13 +1099,13 @@ ATF_TC_BODY(peer_death_ends_two_senders, tc)
 	fill_queue(clientdup);
 	sleep_trace_start(&trace);
 	two_calls_start(&w[0], session, 'a');
-	(void)sleep_trace_wait(&trace, w[0].tid, "mcapsnd", NULL);
+	(void)sleep_trace_wait(&trace, w[0].tid, "chansnd", NULL);
 	/*
 	 * The second sender sleeps for room as well; a library that sends
 	 * one request at a time holds it on a mutex behind the first.
 	 */
 	two_calls_start(&w[1], session, 'c');
-	(void)sleep_trace_wait(&trace, w[1].tid, "mcapsnd", "umtxn");
+	(void)sleep_trace_wait(&trace, w[1].tid, "chansnd", "umtxn");
 	/*
 	 * Both requests are registered and neither is sent.  The first
 	 * sender to give its request up finds the peer gone, which fails the
@@ -1239,7 +1240,7 @@ ATF_TC_HEAD(event_timeout_zero, tc)
 ATF_TC_BODY(event_timeout_zero, tc)
 {
 	struct service_call_options options = SERVICE_CALL_OPTIONS_INITIALIZER;
-	struct mac_capability_sendmsg_args send;
+	struct chan_msg send;
 	struct service_session *session;
 	struct service_reply event;
 	int provider;
@@ -1255,9 +1256,9 @@ ATF_TC_BODY(event_timeout_zero, tc)
 	    &options));
 	ATF_CHECK_EQ(ETIMEDOUT, errno);
 	memset(&send, 0, sizeof(send));
-	send.payload = &byte;
-	send.payload_len = sizeof(byte);
-	ATF_REQUIRE_EQ(0, ioctl(provider, MAC_CAPABILITY_SENDMSG, &send));
+	send.cm_data = &byte;
+	send.cm_len = sizeof(byte);
+	ATF_REQUIRE_EQ(0, chan_send(provider, &send, 0, NULL));
 	/* The event may still be on its way: wait for it, with no limit. */
 	options.timeout_ms = SERVICE_CLIENT_TIMEOUT_INFINITE;
 	ATF_CHECK_EQ(0, service_session_receive_event(session, &event,

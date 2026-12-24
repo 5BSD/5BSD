@@ -23,6 +23,7 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -186,6 +187,77 @@ anon_sysctl_int(const char *name, const int *newval)
 	    newval != NULL ? sizeof(*newval) : 0) == 0, "sysctl %s: %s", name,
 	    strerror(errno));
 	return (old);
+}
+
+/* A vfs gauge (vfs.anon_mounts, vfs.anon_orphans). */
+static inline u_int
+anon_gauge(const char *name)
+{
+	size_t len;
+	u_int v;
+
+	len = sizeof(v);
+	ATF_REQUIRE_MSG(sysctlbyname(name, &v, &len, NULL, 0) == 0,
+	    "%s: %s", name, strerror(errno));
+	return (v);
+}
+
+#define	ANON_MOUNTS()	anon_gauge("vfs.anon_mounts")
+#define	ANON_ORPHANS()	anon_gauge("vfs.anon_orphans")
+
+/*
+ * The errno each operation gives on a directory descriptor (0: success),
+ * to compare an anchor whose mount another route unmounted with any
+ * directory of a forcibly unmounted file system.
+ */
+struct dead_answers {
+	int	fstat, openat, getdents, fchdir;
+};
+
+static inline void
+dead_answers(int fd, struct dead_answers *d)
+{
+	struct stat st;
+	char buf[4096];
+	int cwd, f;
+
+	d->fstat = fstat(fd, &st) == 0 ? 0 : errno;
+	f = openat(fd, "x", O_RDONLY);
+	d->openat = f >= 0 ? 0 : errno;
+	if (f >= 0)
+		close(f);
+	d->getdents = getdents(fd, buf, sizeof(buf)) >= 0 ? 0 : errno;
+	cwd = open(".", O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(cwd >= 0);
+	d->fchdir = fchdir(fd) == 0 ? 0 : errno;
+	ATF_REQUIRE(fchdir(cwd) == 0);
+	close(cwd);
+}
+
+/* fd answers as a directory of a forcibly unmounted path tmpfs at ctl. */
+static inline void
+anon_check_dead(int fd, const char *ctl)
+{
+	struct dead_answers want, got;
+	int ctlfd;
+
+	anon_mkdir(ctl);
+	ATF_REQUIRE_MSG(anon_nmount("tmpfs", ctl, "tmpfs", MNT_NOSUID,
+	    "size", "1m", NULL) == 0, "control tmpfs: %s", strerror(errno));
+	ctlfd = open(ctl, O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(ctlfd >= 0);
+	ATF_REQUIRE(unmount(ctl, MNT_FORCE) == 0);
+	dead_answers(ctlfd, &want);
+	close(ctlfd);
+	dead_answers(fd, &got);
+	ATF_CHECK_EQ_MSG(want.fstat, got.fstat, "fstat: %d, want %d",
+	    got.fstat, want.fstat);
+	ATF_CHECK_EQ_MSG(want.openat, got.openat, "openat: %d, want %d",
+	    got.openat, want.openat);
+	ATF_CHECK_EQ_MSG(want.getdents, got.getdents, "getdents: %d, want %d",
+	    got.getdents, want.getdents);
+	ATF_CHECK_EQ_MSG(want.fchdir, got.fchdir, "fchdir: %d, want %d",
+	    got.fchdir, want.fchdir);
 }
 
 /* EVFILT_FS: the VQ_* hints raised since the last call. */

@@ -5,10 +5,8 @@
 # requesters, so they need the dq(4) device and root.  One skip policy (see
 # libdqtest/dqt.h): a missing device, module, program or other
 # prerequisite of the plane-on test guest is a failure, not a skip; the
-# skips left are by architecture (require.arch), a race a one-CPU machine
-# cannot run, and a case deferred by name to another VM tier
-# (DEFERRED_DEVICE_TIER in dq_bootstrap_test: never in the plane-on test
-# tier, where kern.mac_capability_isolation.enforce is 0).
+# skips left are by architecture (require.arch) and a race a one-CPU
+# machine cannot run.
 #
 PACKAGE=	dq-tests
 TESTSDIR=	${TESTSBASE}/sys/dq
@@ -164,6 +162,8 @@ TEST_METADATA.dq_mac_test+=	is_exclusive="true"
 TEST_METADATA.dq_async_test+=	is_exclusive="true"
 # C9: the debug.dq pause knobs and counters are system-wide (review 4 R4-3).
 TEST_METADATA.dq_mmap_test+=	is_exclusive="true"
+# Sets debug.dq.observer_copy_pause, which parks any observer's read: alone.
+TEST_METADATA.dq_observer_test+=	is_exclusive="true"
 # C10: debug.dq.proofs_live and ident_walks are system-wide.
 TEST_METADATA.dq_group_test+=	is_exclusive="true"
 # Mounts and force-unmounts a tmpfs: run alone.
@@ -314,6 +314,14 @@ NO_SHARED.dq_follow_helper=	yes
 CFLAGS.dq_follow_helper+=	-I${SRCTOP}/tests/sys/kern
 MAN.dq_follow_helper=
 BINDIR.dq_follow_helper=	${TESTSDIR}
+
+# The image of the attached capability-mode pins (dq_execguard_test,
+# dq_follow_test).  Dynamic: run in capability mode under a launch grant, it
+# reaches main only if the run-time linker found libc through auth_libdir(2).
+PROGS+=		dq_libdir_helper
+SRCS.dq_libdir_helper=	dq_libdir_helper.c
+MAN.dq_libdir_helper=
+BINDIR.dq_libdir_helper=	${TESTSDIR}
 
 # dq_owner_test's exec'd image.
 PROGS+=		dq_owner_helper

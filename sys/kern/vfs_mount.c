@@ -36,6 +36,9 @@
  * SUCH DAMAGE.
  */
 
+#include "opt_capsicum.h"
+#include "opt_vfs.h"
+
 #include <sys/param.h>
 #include <sys/conf.h>
 #include <sys/smp.h>
@@ -103,6 +106,7 @@ SDT_PROBE_DEFINE3(vfs, anon, , release, "struct mount_anchor *",
 SDT_PROBE_DEFINE2(vfs, anon, , unlink, "struct mount *",
     "struct mount_anchor *");
 SDT_PROBE_DEFINE2(vfs, anon, , unmount__failed, "struct mount *", "int");
+SDT_PROBE_DECLARE(capsicum, , , lookup__capmode__deny);
 
 static u_int	vfs_anon_mounts;
 SYSCTL_UINT(_vfs, OID_AUTO, anon_mounts, CTLFLAG_RD, &vfs_anon_mounts, 0,
@@ -757,6 +761,7 @@ vfs_mount_alloc(struct vnode *vp, struct vfsconf *vfsp, const char *fspath,
 	mp->mnt_taskqueue_flags = 0;
 	mp->mnt_unmount_retries = 0;
 	mp->mnt_anchor = NULL;
+	mp->mnt_anon_lower = NULL;
 	return (mp);
 }
 
@@ -806,6 +811,7 @@ vfs_mount_destroy(struct mount *mp)
 	KASSERT(TAILQ_EMPTY(&mp->mnt_uppers), ("mnt_uppers"));
 	KASSERT(TAILQ_EMPTY(&mp->mnt_notify), ("mnt_notify"));
 	KASSERT(mp->mnt_anchor == NULL, ("mnt_anchor"));
+	KASSERT(mp->mnt_anon_lower == NULL, ("mnt_anon_lower"));
 	MPPASS(mp->mnt_nvnodelistsize == 0, mp);
 	MPPASS(mp->mnt_lazyvnodelistsize == 0, mp);
 	MPPASS(mp->mnt_lockref == 0, mp);
@@ -1478,12 +1484,20 @@ vfs_domount_first(
  * descriptor on the mount root is the only way in, and nothing can be
  * stacked over it (vfs_register_upper_from_vp()).
  *
- * The type is looked up without loading a module: a capability-mode caller
- * of mount_anon(2) must not reach the linker, and the only other caller,
- * TrustedZFS, runs inside its loaded module.  The mount emits the events a
- * path mount emits, in the same order (VQ_MOUNT, vfs_mounted with the root
- * vnode locked, devctl MOUNT), so observers see the pair the unmount
- * completes.
+ * The caller looks the type up without loading a module (vfs_byname()): a
+ * capability-mode caller of mount_anon(2) must not reach the linker, and the
+ * only other caller, TrustedZFS, runs inside its loaded module.  vfsp's
+ * reference becomes the mount's (vfs_mount_destroy() drops it, on failure
+ * too), so an error returned here is the mount's own, never a lookup's.
+ * The mount emits the events a path mount emits, in the same order
+ * (VQ_MOUNT, vfs_mounted with the root vnode locked, devctl MOUNT), so
+ * observers see the pair the unmount completes.
+ *
+ * lowervp is the lower directory of a type that stacks (nullfs from
+ * mount_anon(2)), never a path: VFS_MOUNT finds it in mnt_anon_lower, set
+ * only around the call.  The caller holds it (by the file it came from)
+ * across the call; the file system takes its own reference.  NULL for any
+ * other type.
  *
  * On success the option list becomes mp->mnt_opt; on failure it is left to
  * the caller, which may read the file system's "errmsg" from it.  The mount
@@ -1496,18 +1510,13 @@ vfs_domount_first(
  * admission evaluates it before VFS_MOUNT or publication.
  */
 static int
-vfs_mount_anon_common(struct thread *td, const char *fstype,
+vfs_mount_anon_common(struct thread *td, struct vfsconf *vfsp,
     struct vfsoptlist *opts, uint64_t mntflags, struct ucred *actor_cred,
-    struct mount_anchor *ma, struct mount **mpp)
+    struct vnode *lowervp, struct mount_anchor *ma, struct mount **mpp)
 {
-	struct vfsconf *vfsp;
 	struct mount *mp;
 	struct vnode *rootvp;
 	int error;
-
-	vfsp = vfs_byname(fstype);
-	if (vfsp == NULL)
-		return (ENODEV);
 
 	mp = vfs_mount_alloc(NULL, vfsp, VFS_ANON_FSPATH, td->td_ucred);
 	mp->mnt_kern_flag |= MNTK_ANON;
@@ -1520,8 +1529,11 @@ vfs_mount_anon_common(struct thread *td, const char *fstype,
 #ifdef MAC
 	error = mac_mount_check_mount_anon(actor_cred, mp);
 #endif
-	if (error == 0)
+	if (error == 0) {
+		mp->mnt_anon_lower = lowervp;
 		error = vfs_mount_exempt(mp);
+		mp->mnt_anon_lower = NULL;
+	}
 	if (error != 0) {
 		mp->mnt_optnew = NULL;	/* the caller's again */
 		vfs_unbusy(mp);		/* vfs_mount_alloc busies the mount */
@@ -1548,10 +1560,8 @@ vfs_mount_anon_common(struct thread *td, const char *fstype,
 	 * by any route, finds it in dounmount() and unlinks it.  It takes the
 	 * mount reference vfs_ref() gives below.
 	 */
-	if (ma != NULL) {
-		ma->ma_mp = mp;
-		mp->mnt_anchor = ma;
-	}
+	ma->ma_mp = mp;
+	mp->mnt_anchor = ma;
 	mtx_lock(&mountlist_mtx);
 	TAILQ_INSERT_TAIL(&mountlist, mp, mnt_list);
 	atomic_add_int(&vfs_anon_mounts, 1);
@@ -1584,27 +1594,6 @@ vfs_mount_anon_common(struct thread *td, const char *fstype,
 }
 
 /*
- * The mount for a consumer that keeps its own anchor accounting (TrustedZFS
- * until it moves to the anchor record): returned with one reference the
- * caller owns, and no record (mnt_anchor stays NULL), so dounmount() treats
- * it as it always did.  Only MNT_UPDATEMASK flags are taken from mntflags.
- * The caller owns the option list on entry and must not free it afterwards:
- * on success it becomes mp->mnt_opt, and on failure it is freed here.
- */
-int
-vfs_mount_anon(struct thread *td, const char *fstype, struct vfsoptlist *opts,
-    uint64_t mntflags, struct ucred *actor_cred, struct mount **mpp)
-{
-	int error;
-
-	error = vfs_mount_anon_common(td, fstype, opts,
-	    mntflags & MNT_UPDATEMASK, actor_cred, NULL, mpp);
-	if (error != 0)
-		vfs_freeopts(opts);
-	return (error);
-}
-
-/*
  * The anchored form.  The mount lives as long as its anchors: the record
  * holds the only mount reference anchors cause (anchor files hold the
  * record, never the mount), and any successful unmount, by any route,
@@ -1616,12 +1605,15 @@ vfs_mount_anon(struct thread *td, const char *fstype, struct vfsoptlist *opts,
  * MNT_RDONLY and the MNT_UPDATEMASK flags are taken from mntflags; the
  * caller passes the matching "ro" option (the file system reads either).
  * On success the option list becomes the mount's; on failure the caller
- * keeps it (for "errmsg") and frees it.
+ * keeps it (for "errmsg") and frees it.  vfsp is the type the caller looked
+ * up (vfs_byname()); its reference is consumed on every return.  lowervp
+ * is the lower directory of a type that stacks, held by the caller across
+ * the call, else NULL (vfs_mount_anon_common()).
  */
 int
-vfs_mount_anon_anchored(struct thread *td, const char *fstype,
+vfs_mount_anon_anchored(struct thread *td, struct vfsconf *vfsp,
     struct vfsoptlist *opts, uint64_t mntflags, struct ucred *actor_cred,
-    struct mount_anchor **map)
+    struct vnode *lowervp, struct mount_anchor **map)
 {
 	struct mount_anchor *ma;
 	struct mount *mp;
@@ -1632,8 +1624,9 @@ vfs_mount_anon_anchored(struct thread *td, const char *fstype,
 	ma->ma_anchors = 1;
 	/* The provisional anchor's reference and the mount link's. */
 	refcount_init(&ma->ma_refs, 2);
-	error = vfs_mount_anon_common(td, fstype, opts,
-	    mntflags & (MNT_UPDATEMASK | MNT_RDONLY), actor_cred, ma, &mp);
+	error = vfs_mount_anon_common(td, vfsp, opts,
+	    mntflags & (MNT_UPDATEMASK | MNT_RDONLY), actor_cred, lowervp, ma,
+	    &mp);
 	if (error != 0) {
 		mtx_destroy(&ma->ma_mtx);
 		free(ma, M_MOUNT);
@@ -1643,8 +1636,22 @@ vfs_mount_anon_anchored(struct thread *td, const char *fstype,
 	return (0);
 }
 
-static void
-vfs_anon_record_rele(struct mount_anchor *ma)
+/*
+ * References on the record itself, for a consumer that keeps a pointer to it
+ * beyond its anchors (the TrustedZFS registry).  A reference keeps the record,
+ * never the mount: vfs_anon_mount() tells whether the mount is still there.
+ * The caller of vfs_anon_hold() already holds a reference, an anchor, or
+ * mountlist_mtx with the record's mount listed.
+ */
+void
+vfs_anon_hold(struct mount_anchor *ma)
+{
+
+	refcount_acquire(&ma->ma_refs);
+}
+
+void
+vfs_anon_rele(struct mount_anchor *ma)
 {
 
 	if (!refcount_release(&ma->ma_refs))
@@ -1685,52 +1692,203 @@ vfs_anon_cred_exit(struct ucred *saved)
 }
 
 /*
- * The generic release of a mount whose last anchor is gone: a forced
- * MNT_BYCAP unmount under the kernel credential, consuming the reference
- * the caller took.  A failure leaves the mount listed with no anchor (an
- * orphan) until the next forced unmount by any route.  Its causes: a file
- * system's forced VFS_UNMOUNT failing (a defect), or EBUSY from a competing
- * unmount by FSID, the only other route to an anonymous mount
- * (2026-12-06-anon-release-races-failed-fsid-unmount-orphan.md).  When that
- * competing unmount succeeds, the orphan count is transient: it is counted
- * here and uncounted at the unlink a moment later.
+ * Wait for the unmount of mp in progress beside a release, with the
+ * reference dounmount() handed back, as vfs_busy() waits: dounmount()'s
+ * failure paths clear MNTK_UNMOUNT and vfs_mount_destroy() sets
+ * MNTK_REFEXPIRE, and both wake MNTK_MWAIT sleepers.  Uninterruptible, as
+ * the last close of a descriptor is.  Returns false when the mount is going
+ * (the reference is dropped, which vfs_mount_destroy() waits for), true when
+ * the other unmount failed (the reference is kept for the next attempt).
  */
-static void
-vfs_anon_release_default(struct mount_anchor *ma, struct mount *mp,
-    struct thread *td)
+static bool
+vfs_anon_release_wait(struct mount *mp)
+{
+	bool stays;
+
+	MNT_ILOCK(mp);
+	while ((mp->mnt_kern_flag & (MNTK_UNMOUNT | MNTK_REFEXPIRE)) ==
+	    MNTK_UNMOUNT) {
+		mp->mnt_kern_flag |= MNTK_MWAIT;
+		msleep(mp, MNT_MTX(mp), PVFS, "anonrel", 0);
+	}
+	stays = (mp->mnt_kern_flag & MNTK_REFEXPIRE) == 0;
+	if (!stays)
+		MNT_REL(mp);
+	MNT_IUNLOCK(mp);
+	return (stays);
+}
+
+/*
+ * The release of a mount whose last anchor is gone: a forced MNT_BYCAP
+ * unmount under the kernel credential, consuming the reference the caller
+ * took.  The default when the record has no release of its own, and the
+ * unmount step of one that has.
+ *
+ * Beside another unmount of the mount (by FSID, the only other route to an
+ * anonymous mount until mapped-state K1, or shutdown's), dounmount() answers
+ * EINPROGRESS and hands the reference back: the release waits for that
+ * unmount to end, then is done if it succeeded, or tries again if it failed
+ * (2026-12-06-anon-release-races-failed-fsid-unmount-orphan.md).  No join
+ * can add an anchor meanwhile: vfs_anon_join() refuses a record with no
+ * anchor that is not an orphan.
+ *
+ * A failure of the release's own unmount leaves the mount listed with no
+ * anchor (an orphan) until the next forced unmount by any route, or until a
+ * consumer adopts it (vfs_anon_join()); its one cause is a file system's
+ * forced VFS_UNMOUNT failing (a defect).  Returns 0 when the mount is gone,
+ * by this unmount or another.
+ */
+int
+vfs_anon_release(struct mount_anchor *ma, struct mount *mp, struct thread *td)
 {
 	struct ucred *saved;
 	int error;
 
 	saved = vfs_anon_cred_enter();
-	error = vfs_unmount_anon(mp, td);
+	do {
+		error = vfs_unmount_anon(mp, td);
+	} while (error == EINPROGRESS && vfs_anon_release_wait(mp));
 	vfs_anon_cred_exit(saved);
-	if (error == 0)
-		return;
-	SDT_PROBE2(vfs, anon, , unmount__failed, mp, error);
+	if (error == 0 || error == EINPROGRESS)
+		return (0);
+	/*
+	 * The probe fires only for a mount still linked after the failure
+	 * (AM3 review 1 L7): one that another route unmounted meanwhile is
+	 * gone, not failed, and its pointer is stale.
+	 */
 	mtx_lock(&ma->ma_mtx);
-	if (ma->ma_mp != NULL && ma->ma_anchors == 0 && !ma->ma_orphan) {
-		ma->ma_orphan = true;
-		atomic_add_int(&vfs_anon_orphans, 1);
+	if (ma->ma_mp == mp) {
+		SDT_PROBE2(vfs, anon, , unmount__failed, mp, error);
+		if (ma->ma_anchors == 0 && !ma->ma_orphan) {
+			ma->ma_orphan = true;
+			atomic_add_int(&vfs_anon_orphans, 1);
+		}
+	} else
+		error = 0;
+	mtx_unlock(&ma->ma_mtx);
+	return (error);
+}
+
+/*
+ * Give the record a release of its own, run by the last anchor's drop in
+ * place of vfs_anon_release(): with a referenced mount it must consume (the
+ * mount is still there), or with NULL (another unmount got there first, and
+ * only the consumer's own state is left to drop).  Set by the creator while
+ * it still holds its provisional anchor, so no drop can have read it yet.
+ */
+void
+vfs_anon_set_release(struct mount_anchor *ma, void (*release)(
+    struct mount_anchor *, struct mount *, struct thread *))
+{
+
+	mtx_lock(&ma->ma_mtx);
+	KASSERT(ma->ma_anchors > 0, ("%s: record %p has no anchor", __func__,
+	    ma));
+	ma->ma_release = release;
+	mtx_unlock(&ma->ma_mtx);
+}
+
+/*
+ * One more provisional anchor on an existing record, for a consumer whose
+ * holders share one mount (a TrustedZFS join), turned into a descriptor by
+ * vfs_anon_anchor() or given back by vfs_anon_drop().  The caller holds a
+ * reference on the record, an anchor, or mountlist_mtx with the mount
+ * listed.  A record whose last anchor has gone while the mount stayed (an
+ * orphan) is adopted: the anchor stops the orphan count.  ENOENT: the mount
+ * is gone.  EBUSY: it is being unmounted, by its last anchor's release or by
+ * another route.  Lock order: ma_mtx, then the mount interlock.
+ */
+int
+vfs_anon_join(struct mount_anchor *ma)
+{
+	struct mount *mp;
+	int error;
+
+	mtx_lock(&ma->ma_mtx);
+	mp = ma->ma_mp;
+	if (mp == NULL) {
+		error = ENOENT;
+	} else if (ma->ma_anchors == 0 && !ma->ma_orphan) {
+		error = EBUSY;
+	} else {
+		MNT_ILOCK(mp);
+		error = (mp->mnt_kern_flag & (MNTK_UNMOUNT | MNTK_REFEXPIRE))
+		    != 0 ? EBUSY : 0;
+		MNT_IUNLOCK(mp);
+	}
+	if (error == 0) {
+		if (ma->ma_orphan) {
+			MPASS(ma->ma_anchors == 0);
+			ma->ma_orphan = false;
+			atomic_subtract_int(&vfs_anon_orphans, 1);
+		}
+		ma->ma_anchors++;
+		refcount_acquire(&ma->ma_refs);
 	}
 	mtx_unlock(&ma->ma_mtx);
+	return (error);
+}
+
+/*
+ * Whether the record's last anchor has gone and its release (the record's
+ * own, or vfs_anon_release()) has been called or is about to be, by the drop
+ * that took the count to zero: the condition on which vfs_anon_join()
+ * refuses a join for the release (no anchor, not an orphan).  An orphan has
+ * no anchor either, but its release has ended; a join is refused on it only
+ * for an unmount by another route.  A consumer whose release unlists its own
+ * state tells from this a join refused (EBUSY) for that release from one
+ * refused for an unmount by another route, which the consumer's release does
+ * not follow.  The caller holds a reference on the record.
+ */
+bool
+vfs_anon_released(struct mount_anchor *ma)
+{
+	bool released;
+
+	mtx_lock(&ma->ma_mtx);
+	released = ma->ma_anchors == 0 && !ma->ma_orphan;
+	mtx_unlock(&ma->ma_mtx);
+	return (released);
+}
+
+/*
+ * The record's mount with a reference the caller drops with vfs_rel(), or
+ * NULL once any unmount has unlinked it.  The record's own mount reference
+ * keeps the mount allocated while ma_mp is set.
+ */
+struct mount *
+vfs_anon_mount(struct mount_anchor *ma)
+{
+	struct mount *mp;
+
+	mtx_lock(&ma->ma_mtx);
+	mp = ma->ma_mp;
+	if (mp != NULL)
+		vfs_ref(mp);
+	mtx_unlock(&ma->ma_mtx);
+	return (mp);
 }
 
 /*
  * Drop one anchor, and the reference on the record it held.  The last
  * anchor releases the mount unless an unmount by another route got there
- * first (ma_mp NULL): then only the record goes.  The mount stays allocated
+ * first (ma_mp NULL): then only the record goes, and a release of the
+ * record's own runs with no mount.  The mount stays allocated
  * across the unlocked release by the reference taken under ma_mtx, which is
  * safe while ma_mp is set because the record's own reference is still held.
- * A release racing another thread's unmount finds MNTK_UNMOUNT set and gets
- * EBUSY from dounmount_cleanup(), which drops that reference before the
- * other thread's vfs_mount_destroy() waits for it.
+ * A release racing another thread's unmount finds MNTK_UNMOUNT set and waits
+ * for it outside dounmount() (vfs_anon_release()); it drops its reference
+ * when vfs_mount_destroy() wakes it, and that waits for the drop.
  *
  * Every last close of an anchor ends here, in whatever context runs the last
  * fdrop(): a process's close or exit, the descriptor garbage collector, the
  * mac_capability reaper, dq_taskq, AIO completion.  Each already closes
  * vnode files, which may sleep.
  */
+#ifdef VFS_TEST_HOOKS
+static void vfs_test_unmount_drop_hold(struct mount_anchor *ma,
+    struct mount *late);
+#endif
 void
 vfs_anon_drop(struct mount_anchor *ma, struct thread *td)
 {
@@ -1738,6 +1896,9 @@ vfs_anon_drop(struct mount_anchor *ma, struct thread *td)
 	u_int left;
 
 	WITNESS_WARN(WARN_SLEEPOK, NULL, "anonymous mount release");
+#ifdef VFS_TEST_HOOKS
+	vfs_test_unmount_drop_hold(ma, NULL);
+#endif
 	mp = NULL;
 	mtx_lock(&ma->ma_mtx);
 	KASSERT(ma->ma_anchors > 0, ("%s: record %p has no anchor", __func__,
@@ -1749,13 +1910,15 @@ vfs_anon_drop(struct mount_anchor *ma, struct thread *td)
 	}
 	mtx_unlock(&ma->ma_mtx);
 	SDT_PROBE3(vfs, anon, , release, ma, mp, left);
-	if (mp != NULL) {
-		if (ma->ma_release != NULL)
-			ma->ma_release(ma, mp, td);
-		else
-			vfs_anon_release_default(ma, mp, td);
-	}
-	vfs_anon_record_rele(ma);
+#ifdef VFS_TEST_HOOKS
+	if (mp != NULL)
+		vfs_test_unmount_drop_hold(ma, mp);
+#endif
+	if (left == 0 && ma->ma_release != NULL)
+		ma->ma_release(ma, mp, td);
+	else if (mp != NULL)
+		(void)vfs_anon_release(ma, mp, td);
+	vfs_anon_rele(ma);
 }
 
 /*
@@ -1774,8 +1937,7 @@ vfs_anon_unlink(struct mount *mp)
 	MPASS((mp->mnt_kern_flag & MNTK_ANON) != 0);
 	atomic_subtract_int(&vfs_anon_mounts, 1);
 	ma = mp->mnt_anchor;
-	if (ma == NULL)
-		return (NULL);
+	MPASS(ma != NULL);
 	mtx_lock(&ma->ma_mtx);
 	MPASS(ma->ma_mp == mp);
 	ma->ma_mp = NULL;
@@ -1794,7 +1956,7 @@ vfs_anon_unlink_finish(struct mount *mp, struct mount_anchor *ma)
 	SDT_PROBE2(vfs, anon, , unlink, mp, ma);
 	mp->mnt_anchor = NULL;
 	vfs_rel(mp);			/* the record's mount reference */
-	vfs_anon_record_rele(ma);	/* the mount link's record reference */
+	vfs_anon_rele(ma);		/* the mount link's record reference */
 }
 
 /*
@@ -1889,6 +2051,11 @@ vfs_anon_anchor(struct thread *td, struct mount_anchor *ma,
 		goto drop;
 	}
 	fp->f_vnode = vp;
+	/*
+	 * The root is a directory, and no VOP_OPEN installs fileops on one
+	 * (devfs does for VCHR, tmpfs and pseudofs snapshots for VREG,
+	 * fifofs for VFIFO); nullfs passes the open to its lower.
+	 */
 	MPASS(fp->f_ops == &badfileops);
 	finit_vnode(fp, FREAD, ma, &vfs_anon_fileops);
 	VOP_UNLOCK(vp);
@@ -1936,6 +2103,7 @@ struct mount_anon_type {
 	const char * const	*mat_opts;
 	const char		*mat_required;	/* the size option */
 	off_t			 mat_required_max; /* largest that is a limit */
+	bool			 mat_lower;	/* takes lowerfd */
 };
 
 static const char * const mount_anon_tmpfs_opts[] = {
@@ -1945,10 +2113,140 @@ static const char * const mount_anon_tmpfs_opts[] = {
 	NULL
 };
 
+static const char * const mount_anon_nullfs_opts[] = {
+	"cache", "nocache", "unixbypass", "nounixbypass", "privlocks",
+	NULL
+};
+
 static const struct mount_anon_type mount_anon_types[] = {
 	/* tmpfs reads 0, and anything above OFF_MAX - PAGE_SIZE, as no limit. */
-	{ "tmpfs", mount_anon_tmpfs_opts, "size", OFF_MAX - PAGE_SIZE },
+	{ "tmpfs", mount_anon_tmpfs_opts, "size", OFF_MAX - PAGE_SIZE, false },
+	{ "nullfs", mount_anon_nullfs_opts, NULL, 0, true },
 };
+
+/*
+ * A nullfs view's lower directory, from lowerfd, and the anchor it gives:
+ * never looser than lowerfd (the derived-descriptor rule, design 2.4).
+ */
+struct mount_anon_lower {
+	struct file		*ml_fp;		/* holds the lower vnode */
+	struct filecaps		 ml_caps;	/* lowerfd's rights and limits */
+	struct filecaps		 ml_xcaps;	/* lowerfd's transfer ceiling */
+	struct fdinstall_prop	 ml_prop;	/* lowerfd's Boundary states */
+	int			 ml_oflags;	/* O_RESOLVE_BENEATH, if lowerfd's */
+	bool			 ml_rdonly;	/* a write-set right is missing */
+};
+
+/*
+ * Take lowerfd, checked in the order a lookup start is checked
+ * (fgetvp_lookup_start()): CAP_LOOKUP and CAP_FSTAT (ENOTCAPABLE), a file
+ * still being opened (EBADF), the capability-mode lookup flag outside
+ * capability mode (ENOTCAPABLE: the view would let a process outside
+ * capability mode list and open what the flag reserves for one), then a
+ * vnode (EINVAL otherwise) that is alive (ENOENT once its file system was
+ * forcibly unmounted or it was revoked) and a directory (ENOTDIR).
+ *
+ * After the file checks, one identity-checked snapshot reads the entry's
+ * rights, ioctl/fcntl limits, flags, Boundary states and transfer ceiling.
+ * If the entry no longer holds the file it answers EBADF; if it lost a
+ * required right it answers ENOTCAPABLE.  A same-file replacement supplies
+ * all of its properties together rather than a mixture of two entries.
+ * The anchor is a vnode like lowerfd, so all of these carry over as they
+ * are, and UF_RESOLVE_BENEATH (both are directories) as O_RESOLVE_BENEATH.
+ * The rights carry over whether or not they are full, so outside
+ * capability mode the anchor is stricter than a reopen, which carries them
+ * only for a strictly relative lookup (design 2.4 item 3).
+ *
+ * Lacking any right of the write set makes the view read-only (design
+ * 2.2(5)): the file system then refuses what the rights would refuse on
+ * every descriptor derived from the anchor, and more (extended attributes,
+ * ACLs and labels of a read-only nullfs).
+ */
+static int
+mount_anon_lower(struct thread *td, int lowerfd, struct mount_anon_lower *ml)
+{
+	cap_rights_t rights;
+	struct file *fp;
+	struct vnode *vp;
+	int error;
+	uint8_t fdflags;
+
+	bzero(ml, sizeof(*ml));
+	error = fget_cap(td, lowerfd, cap_rights_init(&rights, CAP_LOOKUP,
+	    CAP_FSTAT), &fdflags, &fp, NULL);
+	if (error != 0)
+		return (error);
+	vp = fp->f_vnode;
+	if (fp->f_ops == &badfileops) {
+		error = EBADF;
+		goto bad;
+	}
+	if ((fdflags & UF_LOOKUP_CAPMODE) != 0 && !IN_CAPABILITY_MODE(td)) {
+		SDT_PROBE6(capsicum, , , lookup__capmode__deny, lowerfd,
+		    td->td_proc->p_pid, td->td_ucred, 0, 0, ENOTCAPABLE);
+		error = ENOTCAPABLE;
+		goto bad;
+	}
+	if (vp == NULL)
+		error = EINVAL;
+	else if (VN_IS_DOOMED(vp))
+		error = ENOENT;
+	else if (vp->v_type != VDIR)
+		error = ENOTDIR;
+	if (error != 0)
+		goto bad;
+	if (AUDITING_TD(td)) {
+		vn_lock(vp, LK_SHARED | LK_RETRY);
+		AUDIT_ARG_VNODE1(vp);
+		VOP_UNLOCK(vp);
+	}
+	error = fdprop_reopen_snapshot(td->td_proc->p_fd, lowerfd, fp,
+	    cap_rights_init(&rights, CAP_LOOKUP, CAP_FSTAT), &ml->ml_prop,
+	    &ml->ml_caps, &ml->ml_xcaps, &fdflags);
+	if (error != 0)
+		goto bad;
+	/*
+	 * The entry can change after the initial lookup.  Recheck its
+	 * capability-mode flag from the coherent identity-checked snapshot.
+	 * The gate above stays first for the usual errno order.
+	 */
+	if ((ml->ml_prop.fip_fde_flags & UF_LOOKUP_CAPMODE) != 0 &&
+	    !IN_CAPABILITY_MODE(td)) {
+		SDT_PROBE6(capsicum, , , lookup__capmode__deny, lowerfd,
+		    td->td_proc->p_pid, td->td_ucred, 0, 0, ENOTCAPABLE);
+		error = ENOTCAPABLE;
+		goto bad;
+	}
+	ml->ml_fp = fp;
+	if ((fdflags & UF_RESOLVE_BENEATH) != 0)
+		ml->ml_oflags = O_RESOLVE_BENEATH;
+	ml->ml_rdonly = !cap_rights_contains(&ml->ml_caps.fc_rights,
+	    cap_rights_init(&rights, CAP_WRITE, CAP_CREATE, CAP_FTRUNCATE,
+	    CAP_MKDIRAT, CAP_MKFIFOAT, CAP_MKNODAT, CAP_SYMLINKAT,
+	    CAP_BINDAT, CAP_LINKAT_SOURCE, CAP_LINKAT_TARGET,
+	    CAP_RENAMEAT_SOURCE, CAP_RENAMEAT_TARGET, CAP_UNLINKAT,
+	    CAP_FCHMOD, CAP_FCHOWN, CAP_FCHFLAGS, CAP_FUTIMES,
+	    CAP_EXTATTR_SET, CAP_EXTATTR_DELETE, CAP_ACL_SET,
+	    CAP_ACL_DELETE));
+	return (0);
+bad:
+	filecaps_free(&ml->ml_caps);
+	filecaps_free(&ml->ml_xcaps);
+	fdrop(fp, td);
+	return (error);
+}
+
+static void
+mount_anon_lower_done(struct thread *td, struct mount_anon_lower *ml)
+{
+
+	if (ml->ml_fp != NULL)
+		fdrop(ml->ml_fp, td);
+	ml->ml_fp = NULL;
+	/* Empty once the anchor install has taken them. */
+	filecaps_free(&ml->ml_caps);
+	filecaps_free(&ml->ml_xcaps);
+}
 
 /*
  * Only the type's own options: the generic flag names vfs_donmount()
@@ -2034,6 +2332,7 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
     u_int iovcnt, int lowerfd, int flags)
 {
 	const struct mount_anon_type *mat;
+	struct mount_anon_lower ml;
 	struct mount_anchor *ma;
 	struct vfsoptlist *opts;
 	struct vfsconf *vfsp;
@@ -2041,14 +2340,18 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 	char fstype[MFSNAMELEN], *errmsg;
 	uint64_t mntflags;
 	u_int i;
-	int error, errmsg_len, errmsg_pos, fd, prison_flag;
-	bool anon;
+	int error, errmsg_len, errmsg_pos, fd, oflags;
 
+	bzero(&ml, sizeof(ml));
 	AUDIT_ARG_FFLAGS(flags);
 	if ((flags & ~MOUNT_ANON_FLAGS) != 0)
 		return (EINVAL);
 
-	/* The type: no module load, and only one built for it. */
+	/*
+	 * The type: no module load, and only one built for it.  The
+	 * reference is kept for the mount, which consumes it, so the type
+	 * cannot go between this check and the mount.
+	 */
 	error = copyinstr(ufstype, fstype, sizeof(fstype), NULL);
 	if (error == ENAMETOOLONG)
 		return (EOPNOTSUPP);
@@ -2058,15 +2361,15 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 	vfsp = vfs_byname(fstype);
 	if (vfsp == NULL)
 		return (EOPNOTSUPP);
-	anon = (vfsp->vfc_flags & VFCF_ANON) != 0;
-	prison_flag = vfsp->vfc_prison_flag;
-	vfs_unref_vfsconf(vfsp);
 	mat = NULL;
-	for (i = 0; anon && i < nitems(mount_anon_types); i++)
+	for (i = 0; (vfsp->vfc_flags & VFCF_ANON) != 0 &&
+	    i < nitems(mount_anon_types); i++)
 		if (strcmp(fstype, mount_anon_types[i].mat_name) == 0)
 			mat = &mount_anon_types[i];
-	if (mat == NULL)
-		return (EOPNOTSUPP);
+	if (mat == NULL) {
+		error = EOPNOTSUPP;
+		goto out;
+	}
 
 	/*
 	 * Always the mount privilege: vfs.usermount is not consulted.  A
@@ -2075,19 +2378,36 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 	 */
 	error = priv_check(td, PRIV_VFS_MOUNT);
 	if (error != 0)
-		return (error);
-	if (jailed(td->td_ucred) && !prison_allow(td->td_ucred, prison_flag))
-		return (EPERM);
+		goto out;
+	if (jailed(td->td_ucred) &&
+	    !prison_allow(td->td_ucred, vfsp->vfc_prison_flag)) {
+		error = EPERM;
+		goto out;
+	}
 	/*
 	 * A dq-attached caller's path mounts are consulted on their paths
 	 * (vfs_donmount_dqres()); this one has none and would create a
 	 * namespace root its controller never saw.  Fail closed.
 	 */
-	if (DQRES_ATTACHED_TD(td))
-		return (EPERM);
-	/* tmpfs has no lower directory. */
-	if (lowerfd != -1)
-		return (EINVAL);
+	if (DQRES_ATTACHED_TD(td)) {
+		error = EPERM;
+		goto out;
+	}
+	/*
+	 * The lower directory of a type that stacks (nullfs), whose rights
+	 * may make the mount read-only; -1 for any other type (tmpfs).
+	 */
+	if (mat->mat_lower) {
+		AUDIT_ARG_FD(lowerfd);
+		error = mount_anon_lower(td, lowerfd, &ml);
+		if (error != 0)
+			goto out;
+		if (ml.ml_rdonly)
+			flags |= MOUNT_ANON_RDONLY;
+	} else if (lowerfd != -1) {
+		error = EINVAL;
+		goto out;
+	}
 
 	/*
 	 * The options, and "errmsg", the user buffer an error message is
@@ -2098,15 +2418,17 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 		opts = malloc(sizeof(*opts), M_MOUNT, M_WAITOK);
 		TAILQ_INIT(opts);
 	} else {
-		if ((iovcnt & 1) != 0)
-			return (EINVAL);
+		if ((iovcnt & 1) != 0) {
+			error = EINVAL;
+			goto out;
+		}
 		error = copyinuio(iovp, iovcnt, &auio);
 		if (error != 0)
-			return (error);
+			goto out;
 		error = vfs_buildopts(auio, &opts);
 		if (error != 0) {
 			freeuio(auio);
-			return (error);
+			goto out;
 		}
 	}
 	errmsg = NULL;
@@ -2117,12 +2439,20 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 	error = mount_anon_checkopts(mat, opts, errmsg, errmsg_len);
 	if (error == 0) {
 		mntflags = mount_anon_flags(flags, opts);
-		/* MAC admission and VFS_MOUNT; on success opts are the mount's. */
-		error = vfs_mount_anon_anchored(td, fstype, opts, mntflags,
-		    td->td_ucred, &ma);
-		/* The type was unloaded since it was looked up above. */
-		if (error == ENODEV)
-			error = EOPNOTSUPP;
+		/*
+		 * MAC admission and VFS_MOUNT; on success opts are the
+		 * mount's.  The type's reference is consumed either way, so
+		 * an error here is the mount's own.
+		 */
+		error = vfs_mount_anon_anchored(td, vfsp, opts, mntflags,
+		    td->td_ucred, ml.ml_fp != NULL ? ml.ml_fp->f_vnode : NULL,
+		    &ma);
+		vfsp = NULL;
+	}
+	/* The view holds its lower now. */
+	if (ml.ml_fp != NULL) {
+		fdrop(ml.ml_fp, td);
+		ml.ml_fp = NULL;
 	}
 	if (error != 0) {
 		if (errmsg_pos != -1 && errmsg_len > 0 && errmsg != NULL &&
@@ -2134,16 +2464,23 @@ kern_mount_anon(struct thread *td, const char *ufstype, struct iovec *iovp,
 		vfs_freeopts(opts);
 		if (auio != NULL)
 			freeuio(auio);
-		return (error);
+		goto out;
 	}
 	if (auio != NULL)
 		freeuio(auio);
-	error = vfs_anon_anchor(td, ma, NULL, NULL, NULL,
-	    (flags & MOUNT_ANON_CLOEXEC) != 0 ? O_CLOEXEC : 0, &fd);
-	if (error != 0)
-		return (error);
-	td->td_retval[0] = fd;
-	return (0);
+	oflags = (flags & MOUNT_ANON_CLOEXEC) != 0 ? O_CLOEXEC : 0;
+	if (mat->mat_lower)
+		error = vfs_anon_anchor(td, ma, &ml.ml_caps, &ml.ml_prop,
+		    &ml.ml_xcaps, oflags | ml.ml_oflags, &fd);
+	else
+		error = vfs_anon_anchor(td, ma, NULL, NULL, NULL, oflags, &fd);
+	if (error == 0)
+		td->td_retval[0] = fd;
+out:
+	if (vfsp != NULL)
+		vfs_unref_vfsconf(vfsp);
+	mount_anon_lower_done(td, &ml);
+	return (error);
 }
 
 int
@@ -3089,6 +3426,279 @@ vfs_deferred_unmount(void *argi __unused, int pending __unused)
 	}
 }
 
+#ifdef VFS_TEST_HOOKS
+/*
+ * Unmount hold and failure (options VFS_TEST_HOOKS, a test kernel only: a
+ * row of the test-kernel option ledger, sys/conf/test-options, which names
+ * this marker and the vfs_test_unmount_ symbol prefix).
+ *
+ * Writing a file system ID to debug.vfs.test_unmount_hold_fsid arms the
+ * hold: the next dounmount() of that file system to set MNTK_UNMOUNT stops
+ * once the busy drain is done, holding no mutex (it holds its write and op
+ * references, and a path mount's covered vnode lock), until
+ * debug.vfs.test_unmount_hold_release is written.  A write of
+ * debug.vfs.test_unmount_hold_wait sleeps (interruptibly) until an unmount
+ * is held.  Writing an ID to debug.vfs.test_unmount_fail_fsid makes that
+ * file system's next VFS_UNMOUNT() fail with EBUSY without being called (the
+ * file system is untouched), so dounmount() takes its failure path.  The
+ * unmount a setting acts on consumes it; an all-zero ID disarms.  The sleeps
+ * are msleep()/wakeup() on one mutex, which they need; an unarmed unmount
+ * reads one word at each point.
+ *
+ * Writing an ID to debug.vfs.test_unmount_drop_hold_fsid arms the anchor
+ * drop hold: the next vfs_anon_drop() of an anchor of that anonymous mount
+ * made by the process debug.vfs.test_unmount_drop_hold_pid names (0, the
+ * default, names none) stops at its entry, before the anchor count moves
+ * and holding no lock (the anchor and its record reference are still the
+ * dropper's), until
+ * debug.vfs.test_unmount_drop_hold_release is written;
+ * debug.vfs.test_unmount_drop_hold_wait sleeps until a drop is held.  A
+ * test uses it to hold a TrustedZFS verb's deferred drop between the verb's
+ * namespace unlock and the drop (zfs_handle.c).  The pid keeps every other
+ * dropper out, the test's own exit included: a drop the test armed for and
+ * that never came cannot park the test process, whose exit would then never
+ * finish (the park is uninterruptible, as a last close is).  With
+ * debug.vfs.test_unmount_drop_hold_late set to 1 the hold takes instead the
+ * drop of the last anchor, after the count has reached zero and before the
+ * record's release runs (the window in which a join is refused for that
+ * release while a consumer's release has not yet marked its own state);
+ * 0, the default, is the entry point.  An unarmed drop reads one word.
+ */
+static const char vfs_test_unmount_marker[] __used =
+    "@(#)5BSD VFS_TEST_HOOKS test kernel: not for publication";
+
+#define	VFS_TEST_UNMOUNT_HOLD	0x1
+#define	VFS_TEST_UNMOUNT_FAIL	0x2
+#define	VFS_TEST_UNMOUNT_DROP	0x4
+
+static struct mtx vfs_test_unmount_mtx;
+MTX_SYSINIT(vfs_test_unmount, &vfs_test_unmount_mtx, "vfs test unmount",
+    MTX_DEF);
+static u_int vfs_test_unmount_armed;		/* (atomic) the points armed */
+static fsid_t vfs_test_unmount_hold_id;		/* (mtx) */
+static fsid_t vfs_test_unmount_fail_id;		/* (mtx) */
+static fsid_t vfs_test_unmount_drop_id;		/* (mtx) */
+static bool vfs_test_unmount_held;		/* (mtx) */
+static bool vfs_test_unmount_drop_held;		/* (mtx) */
+static int vfs_test_unmount_drop_pid;		/* (atomic) the dropper; 0: none */
+static int vfs_test_unmount_drop_late;		/* (atomic) 1: the last drop's point */
+
+/* Take the armed point if its ID is fsid; returns with the mutex held. */
+static bool
+vfs_test_unmount_take(const fsid_t *fsid, u_int point, fsid_t *id)
+{
+
+	if ((atomic_load_int(&vfs_test_unmount_armed) & point) == 0)
+		return (false);
+	mtx_lock(&vfs_test_unmount_mtx);
+	if ((atomic_load_int(&vfs_test_unmount_armed) & point) == 0 ||
+	    fsidcmp(id, fsid) != 0) {
+		mtx_unlock(&vfs_test_unmount_mtx);
+		return (false);
+	}
+	memset(id, 0, sizeof(*id));
+	atomic_clear_int(&vfs_test_unmount_armed, point);
+	return (true);
+}
+
+/* Park on *heldp (taken by the caller) until a release clears it. */
+static void
+vfs_test_unmount_park(bool *heldp, const char *wmesg)
+{
+
+	mtx_assert(&vfs_test_unmount_mtx, MA_OWNED);
+	*heldp = true;
+	wakeup(heldp);
+	while (*heldp)
+		mtx_sleep(heldp, &vfs_test_unmount_mtx, 0, wmesg, 0);
+	mtx_unlock(&vfs_test_unmount_mtx);
+}
+
+static void
+vfs_test_unmount_hold(struct mount *mp)
+{
+
+	if (!vfs_test_unmount_take(&mp->mnt_stat.f_fsid,
+	    VFS_TEST_UNMOUNT_HOLD, &vfs_test_unmount_hold_id))
+		return;
+	vfs_test_unmount_park(&vfs_test_unmount_held, "vfshold");
+}
+
+static bool
+vfs_test_unmount_fail(struct mount *mp)
+{
+
+	if (!vfs_test_unmount_take(&mp->mnt_stat.f_fsid,
+	    VFS_TEST_UNMOUNT_FAIL, &vfs_test_unmount_fail_id))
+		return (false);
+	mtx_unlock(&vfs_test_unmount_mtx);
+	return (true);
+}
+
+/*
+ * The anchor drop hold, at the entry (late NULL) or, for the last anchor's
+ * drop, at the late point (late: the mount, referenced by the dropper).  At
+ * the entry the ID is read under ma_mtx, while ma_mp keeps the mount
+ * allocated (the record's own reference); ma_mtx is released before the
+ * test mutex is taken, so the hold adds no lock order.  A record whose
+ * mount is already gone is never held.
+ */
+static void
+vfs_test_unmount_drop_hold(struct mount_anchor *ma, struct mount *late)
+{
+	fsid_t fsid;
+	bool have;
+
+	if ((atomic_load_int(&vfs_test_unmount_armed) &
+	    VFS_TEST_UNMOUNT_DROP) == 0 ||
+	    atomic_load_int(&vfs_test_unmount_drop_pid) != curproc->p_pid ||
+	    (atomic_load_int(&vfs_test_unmount_drop_late) != 0) !=
+	    (late != NULL))
+		return;
+	if (late != NULL) {
+		have = true;
+		fsid = late->mnt_stat.f_fsid;
+	} else {
+		mtx_lock(&ma->ma_mtx);
+		have = ma->ma_mp != NULL;
+		if (have)
+			fsid = ma->ma_mp->mnt_stat.f_fsid;
+		mtx_unlock(&ma->ma_mtx);
+	}
+	if (!have || !vfs_test_unmount_take(&fsid, VFS_TEST_UNMOUNT_DROP,
+	    &vfs_test_unmount_drop_id))
+		return;
+	vfs_test_unmount_park(&vfs_test_unmount_drop_held, "vfsdrop");
+}
+
+static SYSCTL_NODE(_debug, OID_AUTO, vfs, CTLFLAG_RW | CTLFLAG_MPSAFE, 0,
+    "Test kernel only: VFS test controls");
+
+static int
+vfs_test_unmount_fsid_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	static const fsid_t zero;
+	fsid_t fsid, *id;
+	u_int point;
+	int error;
+
+	point = arg2;
+	switch (point) {
+	case VFS_TEST_UNMOUNT_HOLD:
+		id = &vfs_test_unmount_hold_id;
+		break;
+	case VFS_TEST_UNMOUNT_FAIL:
+		id = &vfs_test_unmount_fail_id;
+		break;
+	default:
+		id = &vfs_test_unmount_drop_id;
+		break;
+	}
+	mtx_lock(&vfs_test_unmount_mtx);
+	fsid = *id;
+	mtx_unlock(&vfs_test_unmount_mtx);
+	error = sysctl_handle_opaque(oidp, &fsid, sizeof(fsid), req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&vfs_test_unmount_mtx);
+	*id = fsid;
+	if (fsidcmp(&fsid, &zero) != 0)
+		atomic_set_int(&vfs_test_unmount_armed, point);
+	else
+		atomic_clear_int(&vfs_test_unmount_armed, point);
+	mtx_unlock(&vfs_test_unmount_mtx);
+	return (0);
+}
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_hold_fsid,
+    CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
+    VFS_TEST_UNMOUNT_HOLD, vfs_test_unmount_fsid_sysctl, "S,fsid",
+    "Test kernel only: hold the next unmount of this file system ID after "
+    "its drain (all zero: off)");
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_fail_fsid,
+    CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
+    VFS_TEST_UNMOUNT_FAIL, vfs_test_unmount_fsid_sysctl, "S,fsid",
+    "Test kernel only: fail the next VFS_UNMOUNT of this file system ID "
+    "with EBUSY (all zero: off)");
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_drop_hold_fsid,
+    CTLTYPE_OPAQUE | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL,
+    VFS_TEST_UNMOUNT_DROP, vfs_test_unmount_fsid_sysctl, "S,fsid",
+    "Test kernel only: hold the next anchor drop of this anonymous mount's "
+    "file system ID by the process debug.vfs.test_unmount_drop_hold_pid "
+    "names, at its entry (all zero: off)");
+SYSCTL_INT(_debug_vfs, OID_AUTO, test_unmount_drop_hold_pid,
+    CTLFLAG_RW | CTLFLAG_MPSAFE, &vfs_test_unmount_drop_pid, 0,
+    "Test kernel only: the one process whose anchor drop the drop hold "
+    "takes (0: none)");
+SYSCTL_INT(_debug_vfs, OID_AUTO, test_unmount_drop_hold_late,
+    CTLFLAG_RW | CTLFLAG_MPSAFE, &vfs_test_unmount_drop_late, 0,
+    "Test kernel only: 1 holds the last anchor's drop after the count "
+    "reached zero, before the record's release; 0 holds at its entry");
+
+/* arg1: the held flag (vfs_test_unmount_held or _drop_held). */
+static int
+vfs_test_unmount_hold_wait_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	bool *heldp;
+	int error, value;
+
+	heldp = arg1;
+	mtx_lock(&vfs_test_unmount_mtx);
+	value = *heldp;
+	mtx_unlock(&vfs_test_unmount_mtx);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&vfs_test_unmount_mtx);
+	while (!*heldp && error == 0)
+		error = mtx_sleep(heldp, &vfs_test_unmount_mtx, PCATCH,
+		    heldp == &vfs_test_unmount_drop_held ? "vfsdropw" :
+		    "vfsholdw", 0);
+	mtx_unlock(&vfs_test_unmount_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_hold_wait,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, &vfs_test_unmount_held, 0,
+    vfs_test_unmount_hold_wait_sysctl, "I",
+    "Test kernel only: reads 1 while an unmount is held; a write sleeps "
+    "until one is");
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_drop_hold_wait,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, &vfs_test_unmount_drop_held,
+    0, vfs_test_unmount_hold_wait_sysctl, "I",
+    "Test kernel only: reads 1 while an anchor drop is held; a write sleeps "
+    "until one is");
+
+/* arg1: the held flag, as for the wait. */
+static int
+vfs_test_unmount_hold_release_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	bool *heldp;
+	int error, value;
+
+	heldp = arg1;
+	value = 0;
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (value != 1)
+		return (EINVAL);
+	mtx_lock(&vfs_test_unmount_mtx);
+	if (!*heldp)
+		error = ENOENT;
+	*heldp = false;
+	wakeup(heldp);
+	mtx_unlock(&vfs_test_unmount_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_hold_release,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, &vfs_test_unmount_held, 0,
+    vfs_test_unmount_hold_release_sysctl, "I",
+    "Test kernel only: write 1 to let the held unmount go on");
+SYSCTL_PROC(_debug_vfs, OID_AUTO, test_unmount_drop_hold_release,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, &vfs_test_unmount_drop_held,
+    0, vfs_test_unmount_hold_release_sysctl, "I",
+    "Test kernel only: write 1 to let the held anchor drop go on");
+#endif /* VFS_TEST_HOOKS */
+
 /*
  * Do the actual filesystem unmount.
  */
@@ -3268,8 +3878,21 @@ dounmount(struct mount *mp, uint64_t flags, struct thread *td)
 	if ((mp->mnt_kern_flag & MNTK_UNMOUNT) != 0 ||
 	    (mp->mnt_flag & MNT_UPDATE) != 0 ||
 	    !TAILQ_EMPTY(&mp->mnt_uppers)) {
+		/*
+		 * The last anchor's release of an anonymous mount (which is
+		 * never updated and has no uppers) beside another unmount:
+		 * EINPROGRESS, and the caller's reference is handed back for
+		 * its wait for that unmount (vfs_anon_release()), which cannot
+		 * be here, under the op and write references.
+		 */
+		if ((flags & MNT_BYCAP) != 0 &&
+		    (mp->mnt_kern_flag & MNTK_UNMOUNT) != 0) {
+			MNT_REF(mp);
+			error = EINPROGRESS;
+		} else
+			error = EBUSY;
 		dounmount_cleanup(mp, coveredvp, 0, !coveredrec);
-		return (EBUSY);
+		return (error);
 	}
 	mp->mnt_kern_flag |= MNTK_UNMOUNT;
 	rootvp = vfs_cache_root_clear(mp);
@@ -3316,6 +3939,9 @@ dounmount(struct mount *mp, uint64_t flags, struct thread *td)
 	KASSERT(error == 0,
 	    ("%s: invalid return value for msleep in the drain path @ %s:%d",
 	    __func__, __FILE__, __LINE__));
+#ifdef VFS_TEST_HOOKS
+	vfs_test_unmount_hold(mp);
+#endif
 
 	/*
 	 * We want to keep the vnode around so that we can vn_seqc_write_end
@@ -3341,6 +3967,11 @@ dounmount(struct mount *mp, uint64_t flags, struct thread *td)
 	pnfsd_waitreplenish(mp);
 
 	vfs_deallocate_syncvnode(mp);
+#ifdef VFS_TEST_HOOKS
+	if (vfs_test_unmount_fail(mp))
+		error = EBUSY;
+	else
+#endif
 	error = VFS_UNMOUNT(mp, flags);
 	SDT_PROBE4(mount, , , unmount, mp->mnt_stat.f_fstypename,
 	    mp->mnt_stat.f_mntonname, flags, error);

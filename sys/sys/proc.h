@@ -609,6 +609,11 @@ enum {
 					      domain (rdom(4), E4a) */
 #define	TDP2_RDOM_FOREIGN 0x10000000 /* ... by the limit of an object
 					      that another domain owns */
+#define	TDP2_FOREIGNCHK	0x08000000 /* The privilege check in progress is
+					      about another subject's
+					      credential (netlink group
+					      delivery): capprotect judges
+					      only the checked credential */
 #define	TDP2_DQ_ATTACH	0x40000000 /* Inside DQ_IOC_ATTACH's, or a self
 					      follow's (responsibility_set,
 					      R-D7 L2), p_candebug(): base
@@ -834,11 +839,12 @@ struct proc {
 
 	struct cap_authority *p_cap_authority; /* (c) Issued authority. */
 	uint64_t p_cap_authority_generation; /* (c) Install/invalidation epoch. */
-	uint64_t p_cap_execution; /* (c) Authority-bearing fork/exec family. */
 	bool p_cap_authority_invalid; /* (c) Sticky credential invalidation. */
 	bool p_cap_authority_pending_exec; /* (c) Await approved provider image. */
 	bool		p_noambient;	/* Immutable after fork; inherited protection. */
 	bool p_cap_authority_stripped; /* (c) Stripped at dq attach, no exec yet. */
+	bool p_cap_authority_libdirs; /* (c) Stripped at dq attach: library
+					  directories only (auth_libdir(2)). */
 	/*
 	 * p_cap_authsetid: P_SUGID only because an exec installed a software
 	 * authority, every id unchanged; cleared by any other setsugid(),
@@ -849,10 +855,7 @@ struct proc {
 	bool p_cap_authsetid;		/* (c) */
 	bool p_cap_grantcore;		/* (c) */
 	struct mac_cap_process_context *p_cap_context; /* (c) Held discovery. */
-	uint64_t	p_cap_identity; /* (c) Process lifetime identity. */
-	uint64_t	p_cap_responsible; /* (c) Responsible process identity. */
 	uint64_t	p_cap_generation; /* (c) Discovery replacement generation. */
-	pid_t		p_cap_responsible_pid; /* (c) Diagnostic only. */
 
 	u_int		p_asig;		/* (c) ASYNCEXIT pending signal. */
 	u_int		p_tree_refcnt;	/* (e) proctree refcount */
@@ -874,13 +877,18 @@ struct proc {
 	 * forked this process, cleared by the next exec commit (one
 	 * generation).  p_execguard: this image may bind the exec guard queue
 	 * (an excluded exec whose authority carries CAP_AUTH_ROLE_EXECGUARD);
-	 * set at every exec commit, not inherited.  p_dqqueues: the dq(4)
-	 * queues this process owns and that have not died (atomic).  All
-	 * four are set by fork.
+	 * set at every exec commit, not inherited.  p_respset: this image's
+	 * authority carried CAP_AUTH_ROLE_RESPONSIBILITY at its exec
+	 * (responsibility_set(2)); set at every exec commit, kept by
+	 * auth_clear(2), cleared when the authority is stripped (dq(4)
+	 * attach) or invalidated by a prison change, not inherited.
+	 * p_dqqueues: the dq(4) queues this process owns and that have not
+	 * died (atomic).  All five are set by fork.
 	 */
 	uint64_t	p_dqowner_token;	/* (c) */
 	uint64_t	p_dqbroker_token;	/* (c) */
 	bool		p_execguard;		/* (c) */
+	bool		p_respset;		/* (c) */
 	u_int		p_dqqueues;		/* atomic */
 	/*
 	 * The responsible process (kernel-identity-and-coalitions.md 3.1):
@@ -920,6 +928,15 @@ struct proc {
 	 * The process holds one count in the domain's members while non-NULL.
 	 */
 	struct rdom	*p_rdom;		/* (c) */
+	/*
+	 * channel(4): this program image's own line to the service manager
+	 * (channel-ipc-promotion.md 5.6.1), the client end's file, or
+	 * CHAN_LINE_CONNECTING while one of its threads connects it, or NULL.
+	 * Never inherited: do_fork() writes NULL for every new process,
+	 * outside the zeroed and copied ranges.  Closed at exec, exit and a
+	 * route change (chan_line_close()).
+	 */
+	struct file	*p_chanend;		/* (c) */
 };
 
 /* p_resp_kind */

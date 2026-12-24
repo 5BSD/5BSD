@@ -5,24 +5,27 @@
  *
  * switchboard — service manager and naming registry.
  *
- * Started by capsule as its single child.  Inherits a mac_capability channel
- * to Capsule (CAPSULE_CHANNEL_FD) and the delegated capability-service
- * descriptors named by the SWITCHBOARD_*_FD variables.  Scans capability
- * bundles, pdfork/execs services, and manages their lifecycle (restart,
- * shutdown).
+ * Started by capsule as its single child.  Inherits a channel to Capsule
+ * (CAPSULE_CHANNEL_FD) and the delegated capability-service descriptors
+ * named by the SWITCHBOARD_*_FD variables.  Scans capability bundles,
+ * pdfork/execs services, and manages their lifecycle (restart, shutdown).
  *
  * Startup sequence:
- *   1. Take the inherited descriptors from the environment and lock them
- *   2. Create kqueue, register the Capsule channel and signals
- *   3. Scan bundle directories
- *   4. Apply the capprotect shield
- *   5. Run /etc/rc (the boot's SwitchBoard only), then launch the boot
+ *   1. Install "no route" on itself (it serves the routes)
+ *   2. Take the inherited descriptors from the environment and lock them
+ *   3. Create kqueue, register the Capsule channel and signals
+ *   4. Scan bundle directories
+ *   5. Apply the capprotect shield
+ *   6. Serve the system listener: the boot's SwitchBoard binds it to the
+ *      kernel's system route (channel-ipc-promotion.md 5.6.3)
+ *   7. Run /etc/rc (the boot's SwitchBoard only), then launch the boot
  *      units in parallel (no ordering)
- *   6. Send CAPSULE_OP_READY to capsule to confirm this boot converged
- *   7. Enter event loop
+ *   8. Send CAPSULE_OP_READY to capsule to confirm this boot converged
+ *   9. Enter event loop
  */
 
 #include <sys/cap_authority.h>
+#include <sys/cap_process.h>
 #include <sys/capsicum.h>
 #include <sys/event.h>
 #include <sys/mount.h>
@@ -138,8 +141,10 @@ switchboard_dispatch_event(struct kevent *kev)
 {
 
 	switchboard_dispatch_one(kev);
-	/* Lookup channels whose answer could not be sent (domain.c). */
+	/* Lines whose answer could not be sent (domain.c). */
 	domain_reap_failed();
+	/* Accepting paused at the budget resumes once there is room. */
+	domain_accept_retry(switchboard_kq);
 }
 
 static void
@@ -169,6 +174,12 @@ switchboard_dispatch_one(struct kevent *kev)
 	/* Capability control connection — per-connection events. */
 	if (sctl_is_conn_event(kev)) {
 		sctl_conn_event(kev);
+		return;
+	}
+
+	/* Programs' lines and the route listeners (domain.c), by udata tag. */
+	if (domain_channel_owns_event(kev)) {
+		domain_channel_event(kev, switchboard_kq);
 		return;
 	}
 
@@ -260,14 +271,6 @@ switchboard_dispatch_one(struct kevent *kev)
 			    switchboard_kq);
 		else
 			supervisor_handle_timer(kev);
-		return;
-	}
-
-	/* Minted user-domain lookup channels (§21/§22). */
-	if ((kev->filter == EVFILT_READ ||
-	    kev->filter == EVFILT_WRITE) &&
-	    domain_channel_owns_event(kev->ident)) {
-		domain_channel_event(kev, switchboard_kq);
 		return;
 	}
 
@@ -384,7 +387,10 @@ main(int argc, char *argv[])
 	 * carry no authority until they install their unit's: a Capability
 	 * Broker attaching a parked launch child is refused by the authority
 	 * debug check while the child holds ours.  rtld has already taken its
-	 * library directories as descriptors.
+	 * library directories as descriptors.  The responsibility right the
+	 * grant's CAP_AUTH_ROLE_RESPONSIBILITY gave this image at exec stays
+	 * (responsibility_set(2); responsibility.c attributes helpers with
+	 * it).
 	 */
 	if (auth_clear() == -1)
 		err(1, "drop launch authority");
@@ -406,6 +412,25 @@ main(int argc, char *argv[])
 	openlog("switchboard", LOG_PID | LOG_NDELAY | LOG_PERROR | LOG_CONS,
 	    LOG_DAEMON);
 	/*
+	 * What the kernel says we hold after the drop above: no grant
+	 * (auth_self(2) ENOENT), so no child can be parked with ours
+	 * (oes-core-exemption.md 1.12).  The responsibility right is not a
+	 * grant and stays (kernel-identity-and-coalitions.md 3.5 D1).
+	 */
+	{
+		struct launch_grant_info gi;
+		int held;
+
+		memset(&gi, 0, sizeof(gi));
+		held = auth_self(&gi) == 0 ? 0 : errno;
+		if (held == 0 && gi.mode != 0)
+			syslog(LOG_ERR, "launch grant still held after "
+			    "auth_clear (mode %u)", gi.mode);
+		else
+			syslog(LOG_INFO, "launch grant dropped (auth_self: "
+			    "%s)", held != 0 ? strerror(held) : "no grant");
+	}
+	/*
 	 * EPERM is the expected answer when we are not set-id at all (no
 	 * grant: daemon-runtime, a test run off PID 1); it means something only
 	 * when we are.  Any other refusal, EINVAL from an older kernel above
@@ -417,6 +442,18 @@ main(int argc, char *argv[])
 		    "refused: %s; a crash dumps core only as "
 		    "kern.sugid_coredump allows",
 		    strerror(grantcore_error));
+
+	/*
+	 * SwitchBoard serves the routes, so it has none itself (5.6.1, risk 3):
+	 * a lookup it made would wait on its own line.  The explicit "no
+	 * route" is inherited by every child, each of which installs its own
+	 * route before exec (execute.c, nss_child.c).
+	 */
+	if (syscall(SYS_cap_process, MAC_CAP_PROCESS_SET_NONE, -1, 0, NULL) ==
+	    -1) {
+		syslog(LOG_CRIT, "cannot drop this process's route: %m");
+		exit(1);
+	}
 
 	/*
 	 * Started by PID 1, we must be excluded.  PID 1 never starts us
@@ -454,12 +491,9 @@ main(int argc, char *argv[])
 
 	memset(&sd, 0, sizeof(sd));
 	sd.capsule_channel_fd = -1;
-	sd.channel_svc_fd = -1;
 	sd.coalition_svc_fd = -1;
 	sd.capprotect_fd = -1;
-	sd.identity_fd = -1;
 	sd.authority_issuer_fd = -1;
-	sd.discovery_fd = -1;
 
 	/* Parse arguments. */
 	while ((ch = getopt(argc, argv, "")) != -1) {
@@ -491,8 +525,8 @@ main(int argc, char *argv[])
 
 	/*
 	 * Non-blocking so that a send to a full Capsule queue fails instead of
-	 * blocking the event loop.  Replies are waited for on the channel
-	 * (mac_cap_recv_wait()), which does not depend on the descriptor mode.
+	 * blocking the event loop.  Replies are waited for in chan_call(2) or
+	 * with CHAN_WAIT, neither of which depends on the descriptor mode.
 	 */
 	(void)fcntl(sd.capsule_channel_fd, F_SETFL, O_NONBLOCK);
 
@@ -501,16 +535,6 @@ main(int argc, char *argv[])
 		char *endp;
 		long val;
 
-		s = getenv("SWITCHBOARD_CHANNEL_SVC_FD");
-		if (s != NULL) {
-			errno = 0;
-			val = strtol(s, &endp, 10);
-			if (errno != 0 || *endp != '\0' ||
-			    val < 0 || val > INT_MAX)
-				sd.channel_svc_fd = -1;
-			else
-				sd.channel_svc_fd = (int)val;
-		}
 		s = getenv("SWITCHBOARD_COALITION_SVC_FD");
 		if (s != NULL) {
 			errno = 0;
@@ -530,26 +554,6 @@ main(int argc, char *argv[])
 				sd.capprotect_fd = -1;
 			else
 				sd.capprotect_fd = (int)val;
-		}
-		s = getenv("SWITCHBOARD_IDENTITY_FD");
-		if (s != NULL) {
-			errno = 0;
-			val = strtol(s, &endp, 10);
-			if (errno != 0 || *endp != '\0' ||
-			    val < 0 || val > INT_MAX)
-				sd.identity_fd = -1;
-			else
-				sd.identity_fd = (int)val;
-		}
-		s = getenv("SWITCHBOARD_DISCOVERY_FD");
-		if (s != NULL) {
-			errno = 0;
-			val = strtol(s, &endp, 10);
-			if (errno != 0 || *endp != '\0' ||
-			    val < 0 || val > INT_MAX)
-				sd.discovery_fd = -1;
-			else
-				sd.discovery_fd = (int)val;
 		}
 		s = getenv("SWITCHBOARD_BOOT_COMPLETE");
 		sd.boot_complete = s != NULL && strcmp(s, "1") == 0;
@@ -574,14 +578,12 @@ main(int argc, char *argv[])
 				sd.authority_issuer_fd = (int)val;
 		}
 	}
-	if (sd.channel_svc_fd >= 0) {
-		(void)fcntl(sd.channel_svc_fd, F_SETFL, O_NONBLOCK);
-		syslog(LOG_INFO, "inherited service fds: channel=%d "
-		    "coalition=%d capprotect=%d identity=%d authority=%d "
-		    "discovery=%d%s",
-		    sd.channel_svc_fd, sd.coalition_svc_fd,
-		    sd.capprotect_fd, sd.identity_fd, sd.authority_issuer_fd,
-		    sd.discovery_fd, sd.boot_complete ? " boot-complete" : "");
+	if (sd.coalition_svc_fd >= 0) {
+		syslog(LOG_INFO, "inherited service fds: "
+		    "coalition=%d capprotect=%d authority=%d%s",
+		    sd.coalition_svc_fd,
+		    sd.capprotect_fd, sd.authority_issuer_fd,
+		    sd.boot_complete ? " boot-complete" : "");
 	}
 	if (sd.coalition_svc_fd >= 0)
 		(void)fcntl(sd.coalition_svc_fd, F_SETFL, O_NONBLOCK);
@@ -615,12 +617,9 @@ main(int argc, char *argv[])
 	{
 		int lockfds[] = {
 			sd.capsule_channel_fd,
-			sd.channel_svc_fd,
 			sd.coalition_svc_fd,
 			sd.capprotect_fd,
-			sd.identity_fd,
 			sd.authority_issuer_fd,
-			sd.discovery_fd,
 		};
 		for (int i = 0; i < (int)(sizeof(lockfds)/sizeof(lockfds[0])); i++) {
 			if (lockfds[i] < 0)
@@ -651,6 +650,9 @@ main(int argc, char *argv[])
 		    "cannot establish descriptor emergency reserve: %m");
 		return (1);
 	}
+	/* Lines: kern.maxproc plus the reserve and every unit's own (5.6.2). */
+	(void)switchboard_fd_budget_note_lines(SWITCHBOARD_FD_EMERGENCY_RESERVE +
+	    (rlim_t)SWITCHBOARD_MAX_SERVICES * SWITCHBOARD_UNIT_FDS);
 
 	/* Create kqueue early — needed for signal handling during setup. */
 	switchboard_kq = kqueue();
@@ -769,7 +771,14 @@ main(int argc, char *argv[])
 		    (uintmax_t)sd.root_coalition_id);
 	}
 
-	if (startup_adopt_discovery() == -1)
+	/*
+	 * Serve the system listener before any unit starts, bound to the
+	 * kernel's system route by the boot's SwitchBoard (startup.c).  A boot
+	 * SwitchBoard that cannot bind it would leave every program's lookup
+	 * waiting on an unbound route: it refuses the boot, as for its other
+	 * start-up failures (capsule(8) enters single-user).
+	 */
+	if (startup_system_route(switchboard_kq) == -1)
 		return (1);
 
 	/* Launch system services (tier-based parallel). */

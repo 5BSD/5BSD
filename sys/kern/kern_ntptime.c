@@ -986,10 +986,11 @@ kern_adjtime(struct thread *td, struct timeval *delta, struct timeval *olddelta)
  * Slew the clock on behalf of an already-authorized capability holder:
  * kern_adjtime(9) WITHOUT priv_check(PRIV_ADJTIME).  The sole in-tree caller is
  * the mac_capability "system" gate service, which invokes it only after
- * confirming the calling nonce owns (or is authorized against) a claim covering
- * SYS_GATE_SETTIME.  The held capability replaces the ambient privilege; the
- * adjtime(2) syscall itself stays refused in capability mode, so this never
- * loosens the sandbox.  Not a syscall entry point; do not wire it to sysent.
+ * confirming the caller's image id owns (or is authorized against) a claim
+ * covering SYS_GATE_SETTIME.  The held capability replaces the ambient
+ * privilege; the adjtime(2) syscall itself stays refused in capability mode,
+ * so this never loosens the sandbox.  Not a syscall entry point; do not wire
+ * it to sysent.
  */
 int
 kern_adjtime_gated(struct thread *td __unused, struct timeval *delta,

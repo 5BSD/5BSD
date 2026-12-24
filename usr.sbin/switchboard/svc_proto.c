@@ -11,6 +11,7 @@
 
 #include <dev/mac_capability/mac_capability_ioctl.h>
 
+#include <bsm/libbsm.h>
 #include <channel.h>
 #include <libcapbundle.h>
 #include <errno.h>
@@ -150,6 +151,17 @@ handle_ready(struct svc_runtime *svc, struct channel_message *request)
 			error = EALREADY;
 		else if (!on_demand_all_names_claimed(svc))
 			error = EPROTO;
+		/*
+		 * Backstop of the re-key at the latch (G-3): a helper slot
+		 * still keyed 0 whose READY came stamped looks once more for an
+		 * attachment.  Not supervised is the normal answer and changes
+		 * nothing; a role-carrying helper found attached is refused
+		 * (EPERM from the latch, which stopped it: H-2).
+		 */
+		else if (svc->manifest.is_helper && svc->dq_gid == 0 &&
+		    !svc->launch_supervised &&
+		    svc_launch_token_supervised(svc) == EPERM)
+			error = EACCES;
 		else {
 			svc->protocol_ready = true;
 			/*
@@ -464,8 +476,8 @@ handle_lookup(struct svc_runtime *svc, struct channel_message *request,
 	    request, &error, &sendable);
 	if (client_fd < 0) {
 		if (error == ENOENT) {
-			error = on_demand_launch(req->name, svc, request,
-			    switchboard_kq);
+			error = on_demand_launch(req->name, svc, actual, 0,
+			    request, switchboard_kq);
 			if (error == 0)
 				return (true);
 		}
@@ -486,13 +498,26 @@ handle_lookup(struct svc_runtime *svc, struct channel_message *request,
  * machinery under a synthetic bundle-local name "helper.<bundle-id>.<unit>"
  * that global lookup rejects, so it is invisible outside its bundle.  Returns
  * true when on-demand state retained the request (reply comes later).
+ *
+ * The helper instance is keyed by the sender's supervision
+ * (dq-supervision-follows-responsibility.md F-3.2, F-3.3): the id of the
+ * dq(4) queue the sender is attached to or follows, else 0, so a supervised
+ * requester never reaches an unsupervised instance and the reverse.  A sender
+ * whose status cannot be read (gone) is refused ESRCH.  A request admitted by
+ * the launch token (by_token) is resolved with the unit's kind and uid and
+ * none of its attributes (G-2); a stamped one as before, with the unit's
+ * domain for the lookup and the stamp's for the launch.
  */
 static bool
-handle_helper_open(struct svc_runtime *svc, struct channel_message *request)
+handle_helper_open(struct svc_runtime *svc, struct channel_message *request,
+    const struct svc_domain *actual, bool by_token, const audit_token_t *tok)
 {
 	const struct svc_helper_req *req;
 	char synthetic[SWITCHBOARD_NAME_MAX + 1];
+	struct svc_domain unattested;
+	const struct svc_domain *lookup_domain, *launch_domain;
 	const char *slash;
+	uint64_t key;
 	bool sendable;
 	int client_fd, error;
 	size_t blen;
@@ -525,12 +550,32 @@ handle_helper_open(struct svc_runtime *svc, struct channel_message *request)
 		    ENAMETOOLONG, NULL, 0);
 		return (false);
 	}
-	client_fd = naming_lookup(synthetic, svc, &svc->domain,
-	    channel_message_sender(request), &error, &sendable);
+	switch (svc_requester_dq_status(audit_token_to_pid(*tok),
+	    audit_token_to_uniqueid(*tok), &key)) {
+	case 1:
+		break;
+	case 0:
+		key = 0;
+		break;
+	default:
+		/* The sender is gone: nobody else is answered (F-3.2). */
+		(void)svc_channel_reply(svc, request, SVC_OP_HELPER_OPEN,
+		    ESRCH, NULL, 0);
+		return (false);
+	}
+	if (by_token) {
+		svc_domain_unattested(svc, tok, &unattested);
+		lookup_domain = launch_domain = &unattested;
+	} else {
+		lookup_domain = &svc->domain;
+		launch_domain = actual;
+	}
+	client_fd = naming_lookup_keyed(synthetic, svc, lookup_domain,
+	    channel_message_sender(request), key, &error, &sendable);
 	if (client_fd < 0) {
 		if (error == ENOENT) {
-			error = on_demand_launch(synthetic, svc, request,
-			    switchboard_kq);
+			error = on_demand_launch(synthetic, svc, launch_domain,
+			    key, request, switchboard_kq);
 			if (error == 0)
 				return (true);
 		}
@@ -551,9 +596,11 @@ svc_request(struct channel *channel, struct channel_message *request,
 {
 	struct svc_runtime *svc, *sender;
 	struct svc_domain domain;
+	audit_token_t tok;
 	const uint32_t *opp;
 	uint32_t op;
-	bool retained;
+	bool by_token, retained;
+	int error;
 
 	(void)channel;
 	svc = context;
@@ -569,11 +616,39 @@ svc_request(struct channel *channel, struct channel_message *request,
 		(void)svc_channel_reply(svc, request, op, EINVAL, NULL, 0);
 		goto out;
 	}
-	/* Owning a bootstrap endpoint does not identify its current sender. */
+	/*
+	 * Owning the unit's control endpoint still identifies nobody; the
+	 * kernel's stamp does (dq-supervision-follows-responsibility.md F-1.4,
+	 * G-1).  A request on it is the unit's own in one of two forms, and in
+	 * both its sender's audit token names this launch's process, in the
+	 * jail it was launched in, running the launch image (the first
+	 * post-exec execgen seen, never the pre-exec one):
+	 *   (1) an authority stamp that resolves to this unit's current
+	 *       launch;
+	 *   (2) no authority stamp, from that process while it is attached
+	 *       to, or follows, a dq(4) queue: the unit acting without
+	 *       software authority, served with none of its grants (G-2).
+	 * Anything else is EACCES.
+	 */
+	by_token = false;
 	if (svc_authority_resolve(request, &domain, &sender) == -1 ||
-	    sender != svc) {
+	    channel_message_audit_token(request, &tok) == -1 ||
+	    svc_launch_token_image(svc, &tok) != 0) {
 		(void)svc_channel_reply(svc, request, op, EACCES, NULL, 0);
 		goto out;
+	}
+	if (sender != svc) {
+		error = sender != NULL ? EACCES :
+		    svc_launch_token_supervised(svc);
+		SWITCHBOARD_PROBE_UNIT_TOKEN(svc->manifest.label, op, error);
+		if (error != 0) {
+			(void)svc_channel_reply(svc, request, op, EACCES,
+			    NULL, 0);
+			goto out;
+		}
+		by_token = true;
+		/* G-2: a LOOKUP is answered as the unit's own line answers it. */
+		svc_domain_anonymous(&tok, &domain);
 	}
 	SWITCHBOARD_PROBE_IPC_RECV(svc->manifest.label, op);
 	switch (op) {
@@ -606,7 +681,8 @@ svc_request(struct channel *channel, struct channel_message *request,
 		retained = handle_lookup(svc, request, &domain);
 		break;
 	case SVC_OP_HELPER_OPEN:
-		retained = handle_helper_open(svc, request);
+		retained = handle_helper_open(svc, request, &domain, by_token,
+		    &tok);
 		break;
 	case SVC_OP_WORKER_CHANNEL:
 		if (channel_message_length(request) != sizeof(struct svc_req_hdr))
@@ -673,13 +749,14 @@ svc_channel_close(struct svc_runtime *svc)
 	if (svc == NULL)
 		return;
 	svc_authority_revoke_unit(svc);
-	domain_unit_channels_close(svc);
 	if (svc->control_channel != NULL)
 		channel_destroy(svc->control_channel);
 	else if (svc->channel_fd >= 0)
 		close(svc->channel_fd);
 	svc->control_channel = NULL;
 	svc->channel_fd = -1;
+	/* The launch token goes with the channel it was recorded for (G-1). */
+	svc_launch_token_clear(svc);
 }
 
 void

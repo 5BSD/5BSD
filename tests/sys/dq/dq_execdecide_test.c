@@ -1290,18 +1290,26 @@ ATF_TC_BODY(x5_x13_linux_execveat, tc)
  * answers each of K's EXEC_DECIDE after trying DQ_IOC_EXEC_FD (DENY
  * EACCES, so K goes on), telling the case first when the case renames the
  * file out of O's root before that.  O reports what it saw.
+ *
+ * OW_JAIL_PARKED (X-5d): O stays on the host while K's exec is parked at
+ * debug.dq.exec_hold_pause point 5, after its record was built and before
+ * its post; the case then tells O ("p") to enter its jail, and lets K go
+ * once O says it is in ("j").  O keeps serving while it waits, so K's own
+ * lookups are answered.
  */
 
 #define	OW_JAIL		1
 #define	OW_CHROOT	2
 #define	OW_JAIL_LATE	3
-#define	OW_MAX		3
+#define	OW_JAIL_PARKED	4
+#define	OW_MAX		3	/* decisions recorded */
 
 struct ow_seen {
 	uint32_t	xflags;
 	uint32_t	cflags;
 	int		fd_error;	/* 0: EXEC_FD gave a readable image */
 	int		jid;		/* dxe_jid */
+	int		cjid;		/* the header's dc_jid */
 	char		image[SV_STR];
 	char		root[SV_STR];
 	char		jail[SV_STR];
@@ -1321,22 +1329,28 @@ struct ow_arg {
 	int		 mode;
 	const char	*root;		/* the jail's or the chroot's */
 	const char	*jname;
-	const char	*kjname;	/* OW_JAIL_LATE: K's own jail, at
-					   "/", before the attach (NULL:
-					   K stays on the host) */
+	const char	*kjname;	/* K's own jail, at "/" of the root K
+					   is in (OW_JAIL: beneath O's),
+					   before the attach (NULL:
+					   K stays where it is) */
 	struct kid_arg	 ka;
 	int		 rename_at;	/* the decision before whose EXEC_FD
 					   the case renames (-1: none) */
-	int		 note;		/* write end: "r" ready, "h" held */
+	int		 note;		/* write end: "r" ready, "h" held,
+					   "j" jailed (OW_JAIL_PARKED) */
 	int		 ack;		/* read end */
 	int		 rep;		/* write end */
 };
 
-/* Create a jail at root named name and enter it: its jid, or -1. */
+/*
+ * Create a jail at root named name and enter it: its jid, or -1.  children:
+ * the jail may hold one child jail (a K jailed beneath it).
+ */
 static int
-ow_jail(const char *root, const char *name)
+ow_jail(const char *root, const char *name, bool children)
 {
-	struct iovec iov[4];
+	struct iovec iov[6];
+	int one = 1;
 
 	iov[0].iov_base = __DECONST(char *, "path");
 	iov[0].iov_len = sizeof("path");
@@ -1346,36 +1360,56 @@ ow_jail(const char *root, const char *name)
 	iov[2].iov_len = sizeof("name");
 	iov[3].iov_base = __DECONST(char *, name);
 	iov[3].iov_len = strlen(name) + 1;
-	return (jail_set(iov, 4, JAIL_CREATE | JAIL_ATTACH));
+	iov[4].iov_base = __DECONST(char *, "children.max");
+	iov[4].iov_len = sizeof("children.max");
+	iov[5].iov_base = &one;
+	iov[5].iov_len = sizeof(one);
+	return (jail_set(iov, children ? 6 : 4, JAIL_CREATE | JAIL_ATTACH));
 }
 
 static void
 ow_serve(struct ow_arg *a, int q, int kpd, struct ow_rep *r)
 {
 	const struct dq_event *e;
-	struct pollfd pfd[2];
+	struct pollfd pfd[3];
 	struct sv_rec rec;
 	const void *body;
 	size_t bodylen;
 	ssize_t n;
 	char *buf, c;
 	int fd;
-	bool hup;
+	bool hup, park;
 
 	buf = malloc(1024 * 1024);
 	if (buf == NULL)
 		_exit(110);
+	park = a->mode == OW_JAIL_PARKED;
 	for (hup = false; !hup;) {
 		pfd[0].fd = q;
 		pfd[0].events = POLLIN;
 		pfd[1].fd = kpd;
 		pfd[1].events = POLLHUP;
-		if (poll(pfd, 2, INFTIM) == -1) {
+		pfd[2].fd = park ? a->ack : -1;
+		pfd[2].events = POLLIN;
+		if (poll(pfd, 3, INFTIM) == -1) {
 			if (errno == EINTR)
 				continue;
 			_exit(111);
 		}
 		hup = (pfd[1].revents & POLLHUP) != 0;
+		/*
+		 * X-5d: K is parked after its record was built; enter the
+		 * jail now, then let the case release K.  EOF (the case
+		 * failed) ends O.
+		 */
+		if (park && (pfd[2].revents & (POLLIN | POLLHUP)) != 0) {
+			if (read(a->ack, &c, 1) != 1 || c != 'p')
+				_exit(115);
+			r->ojid = ow_jail(a->root, a->jname, false);
+			if (r->ojid <= 0 || write(a->note, "j", 1) != 1)
+				_exit(116);
+			park = false;
+		}
 		if ((pfd[0].revents & POLLIN) == 0)
 			continue;
 		n = read(q, buf, 1024 * 1024);
@@ -1401,6 +1435,7 @@ ow_serve(struct ow_arg *a, int q, int kpd, struct ow_rep *r)
 			(void)strlcpy(r->seen[r->n].root, rec.root_g, SV_STR);
 			(void)strlcpy(r->seen[r->n].jail, rec.jail, SV_STR);
 			r->seen[r->n].jid = rec.jid;
+			r->seen[r->n].cjid = (int)e->de_caller.dc_jid;
 			if (r->n == a->rename_at) {
 				if (write(a->note, "h", 1) != 1 ||
 				    read(a->ack, &c, 1) != 1)
@@ -1436,7 +1471,8 @@ ow_main(struct ow_arg *a)
 		r.error = 1;
 		goto out;
 	}
-	if (a->mode == OW_JAIL && (r.ojid = ow_jail(a->root, a->jname)) <= 0) {
+	if (a->mode == OW_JAIL && (r.ojid = ow_jail(a->root, a->jname,
+	    a->kjname != NULL)) <= 0) {
 		r.error = 2;
 		goto out;
 	}
@@ -1453,8 +1489,12 @@ ow_main(struct ow_arg *a)
 		(void)close(go[1]);
 		(void)close(out[0]);
 		(void)close(kj[0]);
+		/* O's pipes to the case are O's: their EOF reports O's end. */
+		(void)close(a->note);
+		(void)close(a->ack);
+		(void)close(a->rep);
 		/* K's own jail, entered before O attaches it. */
-		jid = a->kjname != NULL ? ow_jail("/", a->kjname) : 0;
+		jid = a->kjname != NULL ? ow_jail("/", a->kjname, false) : 0;
 		if (write(kj[1], &jid, sizeof(jid)) != sizeof(jid) || jid < 0)
 			_exit(DQT_EXIT_NOGO);
 		(void)close(kj[1]);
@@ -1482,7 +1522,7 @@ ow_main(struct ow_arg *a)
 		goto out;
 	}
 	if (a->mode == OW_JAIL_LATE &&
-	    (r.ojid = ow_jail(a->root, a->jname)) <= 0) {
+	    (r.ojid = ow_jail(a->root, a->jname, false)) <= 0) {
 		r.error = 10;
 		goto out;
 	}
@@ -1534,6 +1574,15 @@ ow_run(struct ow_arg *a, const char *knob, int knobval, const char *from,
 		if (knob != NULL)
 			sysctl_set_int(knob, knobval);
 		ATF_REQUIRE_EQ(1, write(ack[1], "a", 1));
+		if (a->mode == OW_JAIL_PARKED) {
+			ATF_REQUIRE_MSG(dqt_hook_wait(K_EXEC_HOLD, 1,
+			    DQT_WAIT_MS), "K's exec did not reach point 5");
+			ATF_REQUIRE_EQ(1, write(ack[1], "p", 1));
+			ATF_REQUIRE_EQ_MSG(1, read(note[0], &c, 1),
+			    "the owner ended before entering its jail");
+			ATF_REQUIRE_EQ('j', c);
+			dqt_hook_release(K_EXEC_HOLD);
+		}
 		if (a->rename_at != -1 && read(note[0], &c, 1) == 1) {
 			ATF_REQUIRE_EQ('h', c);
 			ATF_REQUIRE_MSG(rename(from, to) == 0, "rename %s: %s",
@@ -1631,6 +1680,8 @@ ATF_TC_BODY(x5b_jailed_owner_reach, tc)
 	/* L6: the id goes with the name, P's own id as ps(1) shows it. */
 	ATF_CHECK_EQ_MSG(r.ojid, r.seen[1].jid, "(b) dxe_jid %d, P is %d",
 	    r.seen[1].jid, r.ojid);
+	ATF_CHECK_EQ_MSG(r.ojid, r.seen[1].cjid, "(b) dc_jid %d, P is %d",
+	    r.seen[1].cjid, r.ojid);
 	/* (c) */
 	ATF_CHECK_STREQ("/c_image", r.seen[2].image);
 	ATF_CHECK_EQ_MSG(EPERM, r.seen[2].fd_error, "(c) EXEC_FD after the "
@@ -1648,14 +1699,16 @@ ATF_TC_BODY(x5b_jailed_owner_reach, tc)
  * attaches K on the host while K is in a jail A of its own (at "/"), then
  * enters a jail P beside A.  K's exec is posted with no jail name, as P
  * cannot see A, and dxe_jid 0, not A's id: the id goes with the name.
- * Before the fix dxe_jid was A's id.
+ * Before the fix dxe_jid was A's id.  The event header's dc_jid is 0 too
+ * (owner decision 2026-12-17); before that change it was A's raw id.
  */
 ATF_TC(x5c_jailed_owner_outside_jid);
 ATF_TC_HEAD(x5c_jailed_owner_outside_jid, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "X-5c (L6): an owner that attached a "
 	    "process in jail A, then entered jail P beside it, gets the "
-	    "process's exec with an empty jail name and dxe_jid 0");
+	    "process's exec with an empty jail name, dxe_jid 0 and a header "
+	    "dc_jid 0");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(x5c_jailed_owner_outside_jid, tc)
@@ -1684,10 +1737,164 @@ ATF_TC_BODY(x5c_jailed_owner_outside_jid, tc)
 	    r.seen[0].jail);
 	ATF_CHECK_EQ_MSG(0, r.seen[0].jid, "dxe_jid %d (A is %d) for a jail "
 	    "P cannot see", r.seen[0].jid, r.kjid);
+	ATF_CHECK_EQ_MSG(0, r.seen[0].cjid, "dc_jid %d (A is %d) for a jail "
+	    "P cannot see", r.seen[0].cjid, r.kjid);
 	/* Outside O's root too: no name, no descriptor. */
 	ATF_CHECK_MSG((r.seen[0].xflags & DQ_EXEC_F_NAME_UNKNOWN) != 0,
 	    "flags %#x", r.seen[0].xflags);
 	ATF_CHECK_STREQ("", r.seen[0].image);
+	check_exit(r.kstatus, 0, "K");
+	ATF_CHECK_MSG(strcmp(r.ktext, "E13") == 0, "K: \"%s\"", r.ktext);
+}
+
+/*
+ * X-5d (followups review 1 L1): the owner's jail_attach between the build
+ * of an exec record and its post.  O attaches K (in a jail A of its own,
+ * at "/") on the host; K's exec is parked after its body named A from the
+ * host (debug.dq.exec_hold_pause point 5); O then enters a jail P beside
+ * A; K goes on.  The record is named against the jail its body used, the
+ * host: A's name and id in the body, and A's id in the header.  Before the
+ * fix the header was named at the post against P, which cannot see A: 0.
+ */
+ATF_TC_WITH_CLEANUP(x5d_owner_attach_between_build_and_post);
+ATF_TC_HEAD(x5d_owner_attach_between_build_and_post, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "X-5d (L1): an owner that enters a "
+	    "jail between an exec record's build and its post gets a record "
+	    "whose header dc_jid and body dxe_jid are named against the same "
+	    "jail (debug.dq.exec_hold_pause point 5)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(x5d_owner_attach_between_build_and_post, tc)
+{
+	char root[PATH_MAX], img[PATH_MAX];
+	struct ow_arg a;
+	struct ow_rep r;
+	u_int point;
+
+	dqt_require_fault_knob(K_EXEC_HOLD);
+	/* A test kernel whose knob takes points 1-4 only predates point 5. */
+	point = 5;
+	if (sysctlbyname(K_EXEC_HOLD, NULL, NULL, &point, sizeof(point)) != 0)
+		atf_tc_fail("the test kernel predates %s point 5 (rebuild "
+		    "GENERIC-TEST): %s", K_EXEC_HOLD, strerror(errno));
+	point = 0;
+	ATF_REQUIRE(sysctlbyname(K_EXEC_HOLD, NULL, NULL, &point,
+	    sizeof(point)) == 0);
+	image(tc, "image");
+	ATF_REQUIRE_EQ(0, mkdir("p_root", 0755));
+	wd_path("p_root", root, sizeof(root));
+	wd_path("image", img, sizeof(img));
+	memset(&a, 0, sizeof(a));
+	a.mode = OW_JAIL_PARKED;
+	a.root = root;
+	a.jname = "xk1x5dp";
+	a.kjname = "xk1x5da";
+	kid_arg_init(&a.ka);
+	kid_arg_step(&a.ka, KS_EXEC, img);
+	a.rename_at = -1;
+	ow_run(&a, K_EXEC_HOLD, 5, NULL, NULL, &r);
+	ATF_REQUIRE_EQ_MSG(1, r.n, "%d decisions posted", r.n);
+	ATF_REQUIRE_MSG(r.kjid > 0 && r.ojid > 0 && r.kjid != r.ojid,
+	    "jails: K's %d, O's %d", r.kjid, r.ojid);
+	ATF_CHECK_STREQ_MSG("xk1x5da", r.seen[0].jail, "A named from the "
+	    "host: \"%s\"", r.seen[0].jail);
+	ATF_CHECK_EQ_MSG(r.kjid, r.seen[0].jid, "dxe_jid %d, A is %d",
+	    r.seen[0].jid, r.kjid);
+	ATF_CHECK_EQ_MSG(r.kjid, r.seen[0].cjid, "dc_jid %d named after the "
+	    "owner's jail_attach, dxe_jid %d", r.seen[0].cjid, r.seen[0].jid);
+	check_exit(r.kstatus, 0, "K");
+	ATF_CHECK_MSG(strcmp(r.ktext, "E13") == 0, "K: \"%s\"", r.ktext);
+}
+ATF_TC_CLEANUP(x5d_owner_attach_between_build_and_post, tc)
+{
+
+	dqt_hooks_cleanup();
+}
+
+/*
+ * X-5e (followups review 1 L2): a process in a jail C beneath the owner's
+ * jail P keeps its own id in the header and the body, with C's name as P
+ * sees it (prison_ischild).  X-5b covers P itself.
+ */
+ATF_TC(x5e_nested_jail_caller);
+ATF_TC_HEAD(x5e_nested_jail_caller, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "X-5e (L2): an owner in jail P gets "
+	    "the exec of a process in a jail C beneath P with C's own id in "
+	    "dc_jid and dxe_jid and C's name as P sees it");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(x5e_nested_jail_caller, tc)
+{
+	char root[PATH_MAX];
+	struct ow_arg a;
+	struct ow_rep r;
+
+	ATF_REQUIRE_EQ(0, mkdir("p_root", 0755));
+	image(tc, "p_root/in_image");
+	wd_path("p_root", root, sizeof(root));
+	memset(&a, 0, sizeof(a));
+	a.mode = OW_JAIL;
+	a.root = root;
+	a.jname = "xk1x5ep";
+	a.kjname = "xk1x5ec";
+	kid_arg_init(&a.ka);
+	kid_arg_step(&a.ka, KS_EXEC, "/in_image");
+	a.rename_at = -1;
+	ow_run(&a, NULL, 0, NULL, NULL, &r);
+	ATF_REQUIRE_EQ_MSG(1, r.n, "%d decisions posted", r.n);
+	ATF_REQUIRE_MSG(r.kjid > 0 && r.ojid > 0 && r.kjid != r.ojid,
+	    "jails: K's %d, O's %d", r.kjid, r.ojid);
+	ATF_CHECK_STREQ_MSG("xk1x5ec", r.seen[0].jail, "C named in P: "
+	    "\"%s\"", r.seen[0].jail);
+	ATF_CHECK_EQ_MSG(r.kjid, r.seen[0].jid, "dxe_jid %d, C is %d",
+	    r.seen[0].jid, r.kjid);
+	ATF_CHECK_EQ_MSG(r.kjid, r.seen[0].cjid, "dc_jid %d, C is %d",
+	    r.seen[0].cjid, r.kjid);
+	check_exit(r.kstatus, 0, "K");
+	ATF_CHECK_MSG(strcmp(r.ktext, "E13") == 0, "K: \"%s\"", r.ktext);
+}
+
+/*
+ * X-5f (followups review 1 L2): a process on the host, attached before the
+ * owner entered jail P, is outside P: no jail name, dxe_jid 0 and a header
+ * dc_jid 0.  The host's id is 0 under any rule, so this pins the agreement,
+ * not a difference from dev.
+ */
+ATF_TC(x5f_host_caller_jailed_owner);
+ATF_TC_HEAD(x5f_host_caller_jailed_owner, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "X-5f (L2): an owner that attached a "
+	    "host process and then entered jail P gets its exec with an empty "
+	    "jail name, dxe_jid 0 and a header dc_jid 0");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(x5f_host_caller_jailed_owner, tc)
+{
+	char root[PATH_MAX], img[PATH_MAX];
+	struct ow_arg a;
+	struct ow_rep r;
+
+	image(tc, "image");
+	ATF_REQUIRE_EQ(0, mkdir("p_root", 0755));
+	wd_path("p_root", root, sizeof(root));
+	wd_path("image", img, sizeof(img));
+	memset(&a, 0, sizeof(a));
+	a.mode = OW_JAIL_LATE;
+	a.root = root;
+	a.jname = "xk1x5fp";
+	kid_arg_init(&a.ka);
+	kid_arg_step(&a.ka, KS_EXEC, img);
+	a.rename_at = -1;
+	ow_run(&a, NULL, 0, NULL, NULL, &r);
+	ATF_REQUIRE_EQ_MSG(1, r.n, "%d decisions posted", r.n);
+	ATF_REQUIRE_MSG(r.kjid == 0 && r.ojid > 0, "jails: K's %d, O's %d",
+	    r.kjid, r.ojid);
+	ATF_CHECK_STREQ_MSG("", r.seen[0].jail, "the host named in P: \"%s\"",
+	    r.seen[0].jail);
+	ATF_CHECK_EQ_MSG(0, r.seen[0].jid, "dxe_jid %d", r.seen[0].jid);
+	ATF_CHECK_EQ_MSG(0, r.seen[0].cjid, "dc_jid %d", r.seen[0].cjid);
 	check_exit(r.kstatus, 0, "K");
 	ATF_CHECK_MSG(strcmp(r.ktext, "E13") == 0, "K: \"%s\"", r.ktext);
 }
@@ -3589,6 +3796,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x5_x13_linux_execveat);
 	ATF_TP_ADD_TC(tp, x5b_jailed_owner_reach);
 	ATF_TP_ADD_TC(tp, x5c_jailed_owner_outside_jid);
+	ATF_TP_ADD_TC(tp, x5d_owner_attach_between_build_and_post);
+	ATF_TP_ADD_TC(tp, x5e_nested_jail_caller);
+	ATF_TP_ADD_TC(tp, x5f_host_caller_jailed_owner);
 	ATF_TP_ADD_TC(tp, x6_script_one_decision);
 	ATF_TP_ADD_TC(tp, x7_deadline_and_signals);
 	ATF_TP_ADD_TC(tp, x8_full_queue_and_uid_cap);

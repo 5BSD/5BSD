@@ -15,6 +15,7 @@
 #include <sys/module.h>
 #include <sys/rctl.h>
 #include <sys/sysctl.h>
+#include <sys/user.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -159,16 +160,16 @@ require_racct(bool need_rctl)
 }
 
 /*
- * The racct(9) usage of resource name (as rctl(8) spells it) for pid, read
- * with rctl_get_racct(2); needs require_racct(true) and root.
+ * The racct(9) usage of resource name (as rctl(8) spells it) for the subject
+ * that filter names ("user:0"), read with rctl_get_racct(2); needs
+ * require_racct(true) and root.
  */
 static inline int64_t
-racct_usage(pid_t pid, const char *name)
+racct_usage_filter(const char *filter, const char *name)
 {
-	char filter[32], out[4096], *entry, *rest;
+	char out[4096], *entry, *rest;
 	size_t namelen;
 
-	snprintf(filter, sizeof(filter), "process:%d", (int)pid);
 	ATF_REQUIRE_MSG(rctl_get_racct(filter, strlen(filter) + 1, out,
 	    sizeof(out)) == 0, "rctl_get_racct(%s): %s", filter,
 	    strerror(errno));
@@ -180,6 +181,34 @@ racct_usage(pid_t pid, const char *name)
 			return (strtoll(entry + namelen + 1, NULL, 10));
 	}
 	atf_tc_fail("rctl_get_racct(%s) does not report %s", filter, name);
+}
+
+/* The same for the process pid. */
+static inline int64_t
+racct_usage(pid_t pid, const char *name)
+{
+	char filter[32];
+
+	snprintf(filter, sizeof(filter), "process:%d", (int)pid);
+	return (racct_usage_filter(filter, name));
+}
+
+/*
+ * The image id of process pid (kinfo_proc ki_imageid, the audit token's,
+ * audit_token(3)), or 0 when it cannot be read.  The capability stamps,
+ * claims and gates compare this value.
+ */
+static inline uint64_t
+imageid_of(pid_t pid)
+{
+	struct kinfo_proc kp;
+	size_t len = sizeof(kp);
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid };
+
+	if (sysctl(mib, nitems(mib), &kp, &len, NULL, 0) != 0 ||
+	    len != sizeof(kp))
+		return (0);
+	return (kp.ki_imageid);
 }
 
 #endif /* _MAC_CAPABILITY_TEST_HELPERS_H_ */

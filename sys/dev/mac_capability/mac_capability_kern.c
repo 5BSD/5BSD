@@ -951,10 +951,10 @@ mac_capability_instance_revoke_reason(struct mac_capability_instance *s,
 		SDT_PROBE6(mac_capability, , , instance__finalize,
 		    svc->csvc_name, s->ci_badge, reason,
 		    curthread->td_proc->p_pid, curthread->td_ucred,
-		    mac_capability_proc_nonce(curthread->td_ucred));
+		    curthread->td_ucred->cr_imageid);
 		SDT_PROBE6(mac_capability, , , state, svc->csvc_name, s->ci_badge,
 		    s->ci_flags, s->ci_restricted, curthread->td_proc->p_pid,
-		    mac_capability_proc_nonce(curthread->td_ucred));
+		    curthread->td_ucred->cr_imageid);
 	}
 	mac_capability_revoke_callback(s, reason);
 
@@ -1171,10 +1171,10 @@ mac_capability_service_destroy(struct mac_capability_service *svc)
 		SDT_PROBE6(mac_capability, , , instance__finalize,
 		    svc->csvc_name, s->ci_badge, MAC_CAPABILITY_REVOKE_UNLOAD,
 		    curthread->td_proc->p_pid, curthread->td_ucred,
-		    mac_capability_proc_nonce(curthread->td_ucred));
+		    curthread->td_ucred->cr_imageid);
 		SDT_PROBE6(mac_capability, , , state, svc->csvc_name, s->ci_badge,
 		    s->ci_flags, s->ci_restricted, curthread->td_proc->p_pid,
-		    mac_capability_proc_nonce(curthread->td_ucred));
+		    curthread->td_ucred->cr_imageid);
 		mac_capability_revoke_callback(s, MAC_CAPABILITY_REVOKE_UNLOAD);
 		mac_capability_instance_rele(s);
 	}
@@ -1426,25 +1426,54 @@ mac_capability_instance_tryhold(struct mac_capability_instance *s)
 	return (refcount_acquire_if_not_zero(&s->ci_refcnt));
 }
 
+/*
+ * Drop a reference, and wake a thread waiting in
+ * mac_capability_instance_wait_refs() if the count may now have reached
+ * its threshold (1 or 2).
+ *
+ * Once the reference is dropped, a last close may free s
+ * (mac_capability_instance_free()).  The releaser therefore registers in
+ * ci_releasing before dropping it, and the free waits until every
+ * registered releaser has left; the releaser's last access to s is the
+ * decrement that leaves, and the wakeup that may follow uses only the
+ * address of its word.
+ *
+ * Waiters register in ci_refwaiters, so a release with no waiter makes no
+ * wakeup call.  The seq_cst fences here and in wait_refs order each side's
+ * store before its load: either the waiter sees this release, or this
+ * release sees the waiter, and its wakeup() takes the sleep queue lock that
+ * the waiter holds from its check until it is asleep.
+ */
 void
 mac_capability_instance_rele(struct mac_capability_instance *s)
 {
+	u_int rel;
 	bool last;
 
+	atomic_add_int(&s->ci_releasing, 1);
 	last = refcount_release(&s->ci_refcnt);
-	/*
-	 * Wake close/revoke only when refcnt might have reached their
-	 * threshold (mac_capability_instance_wait_refs(), max 1 or 2).
-	 */
-	if (!last && refcount_load(&s->ci_refcnt) <= 2)
+#if defined(MAC_CAPABILITY_TEST_PERMISSIVE) && !defined(KLD_MODULE)
+	/* Test kernel: the armed thread stops here, its reference dropped. */
+	if (!last)
+		mac_capability_test_issuer_rele_park(s);
+#endif
+	atomic_thread_fence_seq_cst();
+	if (!last && atomic_load_int(&s->ci_refwaiters) != 0 &&
+	    refcount_load(&s->ci_refcnt) <= 2)
 		wakeup(s);
+	/* Our reads of s happen before the freeing thread's (acquire). */
+	atomic_thread_fence_rel();
+	rel = atomic_fetchadd_int(&s->ci_releasing, -1);
+	if (rel == (MAC_CAPABILITY_REL_DRAIN | 1))
+		wakeup(__DEVOLATILE(u_int *, &s->ci_releasing));
 }
 
 /*
  * Sleep until at most max references remain on s.  The caller holds one of
  * them, and not ci_mtx.  The count is read again with the sleep queue
- * locked; mac_capability_instance_rele() drops its reference before its
- * wakeup(s), so a release cannot fall between the check and the sleep.
+ * locked, after registering as a waiter (see
+ * mac_capability_instance_rele()), so a release cannot fall between the
+ * check and the sleep.
  */
 void
 mac_capability_instance_wait_refs(struct mac_capability_instance *s,
@@ -1457,6 +1486,8 @@ mac_capability_instance_wait_refs(struct mac_capability_instance *s,
 	    "mac_capability_instance_wait_refs");
 	/* Unload calls this with Giant held; sleepq_wait() must not hold it. */
 	DROP_GIANT();
+	atomic_add_int(&s->ci_refwaiters, 1);
+	atomic_thread_fence_seq_cst();
 	for (;;) {
 		sleepq_lock(s);
 		if (refcount_load(&s->ci_refcnt) <= max) {
@@ -1466,6 +1497,7 @@ mac_capability_instance_wait_refs(struct mac_capability_instance *s,
 		sleepq_add(s, NULL, wmesg, SLEEPQ_SLEEP, 0);
 		sleepq_wait(s, 0);
 	}
+	atomic_subtract_int(&s->ci_refwaiters, 1);
 	PICKUP_GIANT();
 }
 
@@ -1519,8 +1551,8 @@ mac_capability_authorization_snapshot(struct thread *td,
 	if (acquired)
 		PROC_LOCK(p);
 	cap_authority_stamp_locked(p, &context->authority);
-	context->process_identity = p->p_cap_identity;
-	context->execution_nonce = mac_capability_proc_nonce(p->p_ucred);
+	context->process_uniqueid = p->p_uniqueid;
+	context->process_imageid = p->p_ucred->cr_imageid;
 	if (acquired)
 		PROC_UNLOCK(p);
 }
@@ -1544,23 +1576,23 @@ mac_capability_authorization_snapshot_cred(struct ucred *cred,
 	    ("%s: credential %p is not the caller's %p", __func__, cred,
 	    curthread->td_ucred));
 	mac_capability_cred_authority_stamp(cred, p, &context->authority);
-	context->process_identity = atomic_load_64(&p->p_cap_identity);
-	context->execution_nonce = mac_capability_proc_nonce(cred);
+	context->process_uniqueid = p->p_uniqueid;
+	context->process_imageid = cred->cr_imageid;
 }
 
 bool
 mac_capability_instance_authorization_allows(struct mac_capability_instance *s,
-    const struct mac_capability_authorization *context, uint64_t accessor_nonce)
+    const struct mac_capability_authorization *context, uint64_t accessor_imageid)
 {
 	bool allowed;
 
 	mtx_lock(&s->ci_mtx);
 	allowed = (s->ci_flags & MAC_CAPABILITY_SF_DEAD) == 0 &&
 	    cap_authority_binding_matches(&s->ci_binding, &context->authority,
-	    context->process_identity, context->execution_nonce);
+	    context->process_uniqueid, context->process_imageid);
 	if (allowed && s->ci_binding.authority != NULL)
-		allowed = context->execution_nonce != 0 &&
-		    context->execution_nonce == accessor_nonce;
+		allowed = context->process_imageid != 0 &&
+		    context->process_imageid == accessor_imageid;
 	mtx_unlock(&s->ci_mtx);
 	return (allowed);
 }

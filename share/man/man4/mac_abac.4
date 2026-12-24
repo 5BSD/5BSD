@@ -3,7 +3,7 @@
 .\" Copyright (c) 2026 Kory Heard
 .\" All rights reserved.
 .\"
-.Dd November 16, 2026
+.Dd December 23, 2026
 .Dt MAC_ABAC 4
 .Os
 .Sh NAME
@@ -161,6 +161,10 @@ finish without being checked, as when a MAC policy is loaded at run time.
 Labels are kept for every subject and object whether or not any rule is
 loaded, and the label-integrity checks (relabel, and the label attribute
 in setextattr and deleteextattr) always run.
+A rule on
+.Cm setextattr
+is matched, for the label attribute, against the label the file has now,
+not the one being written.
 The statistics and the
 .Li abac:::check-*
 and
@@ -239,6 +243,14 @@ For UFS, ensure
 is set in
 .Xr tunefs 8 .
 ZFS supports extended attributes natively.
+.Pp
+The commands of
+.Xr mac_abac_ctl 8
+that set or remove a label write to the file: they need
+.Dv CAP_MAC_SET
+on the file's descriptor, as
+.Xr mac_set_fd 3
+does, and they wait while the file system is suspended.
 .Ss DTrace Probes
 The module provides SDT probes for tracing.
 The provider name is
@@ -302,6 +314,35 @@ Rule set cleared.
 Default policy configuration file.
 .It Pa /usr/sbin/mac_abac_ctl
 Administration utility.
+.El
+.Sh TEST KERNELS
+A kernel built with
+.Cd "options ABAC_TEST_HOOKS"
+(the configuration
+.Pa GENERIC-TEST ,
+a row of the test-kernel option ledger
+.Pa sys/conf/test-options )
+is a test kernel and is never published.
+On such a kernel only, a test can hold one load of a vnode label from its
+extended attribute:
+.Bl -tag -width debug.abac.load_hold_release
+.It Va debug.abac.load_hold_pid
+A process ID, or 0 (the default) for none: the next load by that process
+stops, with the vnode locked, until it is released or its thread gets a
+signal.
+The load that stops consumes the setting.
+.It Va debug.abac.load_hold_point
+Where the load stops: 1 before it reads the attribute, 2 (the default)
+before it stores the label.
+.It Va debug.abac.load_hold_wait
+Reads 1 while a load is held.
+A write sleeps, interruptibly, until one is, and fails with
+.Er ENOENT
+when none is held and
+.Va debug.abac.load_hold_pid
+is 0.
+.It Va debug.abac.load_hold_release
+Writing 1 lets the held load go on.
 .El
 .Sh EXAMPLES
 Basic setup to protect against untrusted executables:

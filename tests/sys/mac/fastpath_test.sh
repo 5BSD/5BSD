@@ -335,8 +335,47 @@ abac_no_allow_stubs_body()
 	done
 }
 
+# The policies that take a label slot when they register: those whose
+# MAC_POLICY_SET() (for oes, its mac_policy_conf) names a slot variable.
+SLOT_POLICIES="mac_mac_capability mac_mac_capability_isolation oes mac_abac \
+    mac_veriexec mac_grantbylabel mac_test"
+
+atf_test_case slots_free_bounds
+slots_free_bounds_head()
+{
+	atf_set descr "security.mac.slots_free is at most max_slots less one" \
+	    "slot for each registered policy that takes one"
+	atf_set require.user root
+}
+slots_free_bounds_body()
+{
+	local free max p taken
+
+	# The snapshot first: a policy registering in between only lowers
+	# the free count.
+	fp_snapshot
+	fp_policy_field mac_mac_capability inactive > /dev/null
+	taken=0
+	for p in $SLOT_POLICIES; do
+		if awk -v p="$p" '$2 == p { f = 1 } END { exit !f }' \
+		    fp.policies; then
+			taken=$((taken + 1))
+		fi
+	done
+	max=$(sysctl -n security.mac.max_slots) ||
+	    atf_fail "security.mac.max_slots is not readable"
+	free=$(sysctl -n security.mac.slots_free) ||
+	    atf_fail "security.mac.slots_free is not readable"
+	echo "max_slots $max slots_free $free registered slot policies $taken"
+	[ "$free" -ge 0 ] && [ "$free" -le "$max" ] ||
+	    atf_fail "slots_free $free is not within 0..$max"
+	[ "$free" -le $((max - taken)) ] ||
+	    atf_fail "slots_free $free with $taken of $max slots taken"
+}
+
 atf_init_test_cases()
 {
+	atf_add_test_case slots_free_bounds
 	atf_add_test_case abac_no_allow_stubs
 	atf_add_test_case f4_inactive_policies
 	atf_add_test_case f3_new_flags

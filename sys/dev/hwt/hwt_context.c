@@ -44,7 +44,9 @@
 #include <dev/hwt/hwt_context.h>
 #include <dev/hwt/hwt_config.h>
 #include <dev/hwt/hwt_thread.h>
+#include <dev/hwt/hwt_backend.h>
 #include <dev/hwt/hwt_owner.h>
+#include <dev/hwt/hwt_record.h>
 #include <dev/hwt/hwt_vm.h>
 #include <dev/hwt/hwt_cpu.h>
 
@@ -61,6 +63,7 @@ static MALLOC_DEFINE(M_HWT_CTX, "hwt_ctx", "Hardware Trace");
 
 static bitstr_t *ident_set;
 static int ident_set_size;
+static struct unrhdr64 context_generations;
 static struct mtx ident_set_mutex;
 
 static int
@@ -99,13 +102,17 @@ hwt_ctx_alloc(struct hwt_context **ctx0)
 	TAILQ_INIT(&ctx->records);
 	TAILQ_INIT(&ctx->threads);
 	TAILQ_INIT(&ctx->cpus);
+	mtx_init(&ctx->control_mtx, "hwt control", NULL, MTX_DEF);
 	mtx_init(&ctx->mtx, "ctx", NULL, MTX_SPIN);
-	mtx_init(&ctx->rec_mtx, "ctx_rec", NULL, MTX_DEF);
 	refcount_init(&ctx->refcnt, 0);
+	ctx->generation = alloc_unr64(&context_generations);
 
 	error = hwt_ctx_ident_alloc(&ctx->ident);
 	if (error) {
 		printf("could not allocate ident bit str\n");
+		mtx_destroy(&ctx->mtx);
+		mtx_destroy(&ctx->control_mtx);
+		free(ctx, M_HWT_CTX);
 		return (error);
 	}
 
@@ -153,7 +160,7 @@ hwt_ctx_free_threads(struct hwt_context *ctx)
 			break;
 
 		HWT_THR_LOCK(thr);
-		/* TODO: check if thr is sleeping before waking it up. */
+		thr->pause_pending = false;
 		wakeup(thr);
 		HWT_THR_UNLOCK(thr);
 
@@ -162,18 +169,49 @@ hwt_ctx_free_threads(struct hwt_context *ctx)
 	} while (1);
 }
 
+/* The caller must first drain hooks that can add devices to the context. */
+void
+hwt_ctx_revoke_devices(struct hwt_context *ctx)
+{
+	struct hwt_cpu *cpu;
+	struct hwt_thread *thr;
+
+	TAILQ_FOREACH(cpu, &ctx->cpus, next)
+		hwt_vm_revoke(cpu->vm);
+	TAILQ_FOREACH(thr, &ctx->threads, next)
+		hwt_vm_revoke(thr->vm);
+}
+
 void
 hwt_ctx_free(struct hwt_context *ctx)
 {
 
+	hwt_ctx_revoke_devices(ctx);
 	if (ctx->mode == HWT_MODE_CPU)
 		hwt_ctx_free_cpus(ctx);
 	else
 		hwt_ctx_free_threads(ctx);
 
+	hwt_record_free_all(ctx);
 	hwt_config_free(ctx);
 	hwt_ctx_ident_free(ctx->ident);
+	if (ctx->backend_ref)
+		hwt_backend_put(ctx->hwt_backend);
+	mtx_destroy(&ctx->mtx);
+	mtx_destroy(&ctx->control_mtx);
 	free(ctx, M_HWT_CTX);
+}
+
+/* Callable from scheduler hooks: retain the first error without sleeping. */
+void
+hwt_ctx_note_failure(struct hwt_context *ctx, int error, int thread_id)
+{
+	uint64_t failure;
+
+	if (error <= 0)
+		error = EIO;
+	failure = ((uint64_t)(uint32_t)thread_id << 32) | (uint32_t)error;
+	(void)atomic_cmpset_rel_64(&ctx->failure, 0, failure);
 }
 
 void

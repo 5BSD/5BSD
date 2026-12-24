@@ -25,7 +25,6 @@
 #include <sys/ucred.h>
 
 #include <dev/mac_capability/mac_capability.h>
-#include <dev/mac_capability/mac_capability_label.h>
 
 #include <dev/dq/dq.h>
 #include <dev/dq/dq_var.h>
@@ -88,7 +87,7 @@ dq_observe_list_queues(const struct dqo_request *req, void *reply,
 		qi[n].qi_id = q->q_gid;
 		qi[n].qi_pid = q->q_pid;
 		qi[n].qi_uid = q->q_cred->cr_ruid;
-		qi[n].qi_nonce = mac_capability_proc_nonce(q->q_cred);
+		qi[n].qi_imageid = q->q_cred->cr_imageid;
 		qi[n].qi_objects = q->q_nobjects;
 		qi[n].qi_pending = q->q_count;
 		qi[n].qi_inflight = q->q_stats.ds2_inflight;

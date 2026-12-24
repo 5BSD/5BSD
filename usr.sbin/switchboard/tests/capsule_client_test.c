@@ -3,27 +3,26 @@
  *
  * Copyright (c) 2026 Kory Heard
  *
- * capsule_client_test -- SwitchBoard's capability-channel RPC client
- * (capsule_client.c, mac_capability_direct.c) against real channels, with a
- * forked peer standing in for Capsule.
+ * capsule_client_test -- SwitchBoard's Capsule-channel RPC client
+ * (capsule_client.c, mac_capability_direct.c) against real channel(4)
+ * ends, with a forked peer standing in for Capsule.
  *
- * Capability channels are kqueue-only: poll(2) answers POLLNVAL
- * (b08ea010c98).  A client that waits for a reply with poll(2) never
- * sleeps; on SwitchBoard's non-blocking Capsule channel it spins on EAGAIN
- * until the reply arrives.  These cases pin that a reply wait is one
- * blocking receive and no poll(2) (counted exactly by interposing the
- * client's ioctl(2) and poll(2) calls, below), that Capsule's death ends the
- * wait with ECONNRESET, that stale replies (with descriptors too) are dropped
- * rather than wedging the channel or answering the wrong request, and the
- * existing behaviour around it: a prompt reply, the release burst, and the
- * direct channel mint.
+ * A client that waited for a reply by polling never slept; on SwitchBoard's
+ * non-blocking Capsule channel it spun on EAGAIN until the reply arrived.
+ * These cases pin that a reply wait is one blocking system call and no
+ * poll(2) (counted exactly by interposing the client's chan_call(2),
+ * chan_recv(2) and poll(2) calls, below), that Capsule's death ends the wait
+ * with ECONNRESET, that stale replies (with descriptors too) neither wedge
+ * the channel nor answer the wrong request (the kernel discards a reply
+ * that matches no call, closing its descriptors), and the existing
+ * behaviour around it: a prompt reply, the release burst, and the direct
+ * channel mint.
  */
 
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/event.h>
 #include <sys/ioctl.h>
-#include <sys/module.h>
-#include <sys/syscall.h>
 #include <sys/wait.h>
 
 #include <dev/mac_capability/mac_capability_ioctl.h>
@@ -62,33 +61,48 @@ struct switchboard_state sd;
 #define	STALE_REPLIES	9
 
 /*
- * Exact counts of the client's waits.  This program defines ioctl(2) and
- * poll(2), so the code under test, linked into it, calls these; they count
- * and forward to the C library's.  While counting is on, every
- * MAC_CAPABILITY_RECVMSG and every poll(2) by this process is counted,
- * whatever the descriptor; the stand-in Capsule is a separate process.
+ * Exact counts of the client's waits.  This program defines chan_call(2),
+ * chan_recv(2) and poll(2), so the code under test, linked into it, calls
+ * these; they count and forward to the C library's.  While counting is on,
+ * every chan_call(2) and chan_recv(2) (a wait for a reply or a message) and
+ * every poll(2) by this process is counted, whatever the descriptor; the
+ * stand-in Capsule is a separate process.
  */
 static bool counting;
 static unsigned recv_calls, poll_calls;
 
 int
-ioctl(int fd, unsigned long request, ...)
+chan_call(int fd, struct chan_msg *request, struct chan_msg *reply, int flags,
+    const struct timespec *deadline)
 {
-	static int (*real_ioctl)(int, unsigned long, ...);
-	va_list ap;
-	void *arg;
+	static int (*real_call)(int, struct chan_msg *, struct chan_msg *, int,
+	    const struct timespec *);
 
-	va_start(ap, request);
-	arg = va_arg(ap, void *);
-	va_end(ap);
-	if (real_ioctl == NULL)
-		real_ioctl = (int (*)(int, unsigned long, ...))dlsym(RTLD_NEXT,
-		    "ioctl");
-	if (real_ioctl == NULL)
+	if (real_call == NULL)
+		real_call = (int (*)(int, struct chan_msg *, struct chan_msg *,
+		    int, const struct timespec *))dlsym(RTLD_NEXT, "chan_call");
+	if (real_call == NULL)
 		abort();
-	if (counting && request == MAC_CAPABILITY_RECVMSG)
+	if (counting)
 		recv_calls++;
-	return (real_ioctl(fd, request, arg));
+	return (real_call(fd, request, reply, flags, deadline));
+}
+
+int
+chan_recv(int fd, struct chan_msg *msg, int flags,
+    const struct timespec *deadline)
+{
+	static int (*real_recv)(int, struct chan_msg *, int,
+	    const struct timespec *);
+
+	if (real_recv == NULL)
+		real_recv = (int (*)(int, struct chan_msg *, int,
+		    const struct timespec *))dlsym(RTLD_NEXT, "chan_recv");
+	if (real_recv == NULL)
+		abort();
+	if (counting)
+		recv_calls++;
+	return (real_recv(fd, msg, flags, deadline));
 }
 
 int
@@ -115,9 +129,9 @@ count_start(void)
 }
 
 /*
- * The reply wait was a single receive, which the kernel blocked until the
- * reply or the peer's death, and no readiness poll: a spinning client
- * receives (and polls) again and again.
+ * The reply wait was a single call, which the kernel blocked until the reply
+ * or the peer's death, and no readiness poll: a spinning client receives
+ * (and polls) again and again.
  */
 static void
 count_check_one_wait(void)
@@ -125,23 +139,9 @@ count_check_one_wait(void)
 
 	counting = false;
 	ATF_CHECK_EQ_MSG(1, recv_calls,
-	    "%u receives for one reply (a spinning wait)", recv_calls);
+	    "%u waits for one reply (a spinning wait)", recv_calls);
 	ATF_CHECK_EQ_MSG(0, poll_calls,
-	    "%u poll(2) calls on a kqueue-only channel", poll_calls);
-}
-
-static int
-chan_create(int fds[2])
-{
-	struct module_stat ms;
-	int modid;
-
-	modid = modfind("sys/mac_capability_channel_create");
-	ATF_REQUIRE_MSG(modid >= 0,
-	    "syscall module sys/mac_capability_channel_create not found");
-	ms.version = sizeof(ms);
-	ATF_REQUIRE(modstat(modid, &ms) == 0);
-	return (syscall(ms.data.intval, fds));
+	    "%u poll(2) calls while waiting for a reply", poll_calls);
 }
 
 /*
@@ -152,7 +152,7 @@ static void
 pair(int P[2])
 {
 
-	ATF_REQUIRE_MSG(chan_create(P) == 0, "channel pair: %s",
+	ATF_REQUIRE_MSG(chan_pair(P, 0, -1) == 0, "channel pair: %s",
 	    strerror(errno));
 	ATF_REQUIRE(fcntl(P[0], F_SETFL, O_NONBLOCK) == 0);
 	/*
@@ -162,39 +162,56 @@ pair(int P[2])
 	openlog("capsule_client_test", LOG_NDELAY, LOG_USER);
 }
 
+/* The stand-in's answer to the request `token` (CHAN_REPLY). */
 static int
 peer_reply(int fd, uint64_t token, int32_t status, int attach)
 {
-	struct mac_capability_sendmsg_args sa;
 	struct capsule_reply rpl;
+	struct chan_msg m;
 
 	rpl.status = status;
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = &rpl;
-	sa.payload_len = sizeof(rpl);
-	sa.reply_token = token;
+	memset(&m, 0, sizeof(m));
+	m.cm_data = &rpl;
+	m.cm_len = sizeof(rpl);
+	m.cm_token = token;
 	if (attach >= 0) {
-		sa.fds = &attach;
-		sa.nfds = 1;
+		m.cm_fds = &attach;
+		m.cm_nfds = 1;
 	}
-	return (ioctl(fd, MAC_CAPABILITY_SENDMSG, &sa));
+	return (chan_send(fd, &m, CHAN_REPLY, NULL));
+}
+
+/* A message Capsule sends unasked (an event), carrying `attach`. */
+static int
+peer_event(int fd, int attach)
+{
+	struct capsule_reply rpl;
+	struct chan_msg m;
+
+	rpl.status = 0;
+	memset(&m, 0, sizeof(m));
+	m.cm_data = &rpl;
+	m.cm_len = sizeof(rpl);
+	m.cm_fds = &attach;
+	m.cm_nfds = 1;
+	return (chan_send(fd, &m, 0, NULL));
 }
 
 /* Blocking receive of one request on the peer end; returns its token. */
 static int
 peer_request(int fd, uint32_t *op, uint64_t *token)
 {
-	struct mac_capability_recvmsg_args ra;
+	struct chan_msg m;
 	char buf[4096];
 
-	memset(&ra, 0, sizeof(ra));
-	ra.payload = buf;
-	ra.payload_len = sizeof(buf);
-	if (ioctl(fd, MAC_CAPABILITY_RECVMSG, &ra) != 0 ||
-	    ra.payload_len < sizeof(*op))
+	memset(&m, 0, sizeof(m));
+	m.cm_data = buf;
+	m.cm_len = sizeof(buf);
+	if (chan_recv(fd, &m, CHAN_WAIT, NULL) != 0 ||
+	    (m.cm_flags & CHAN_RF_REQUEST) == 0 || m.cm_len < sizeof(*op))
 		return (-1);
 	memcpy(op, buf, sizeof(*op));
-	*token = ra.reply_token;
+	*token = m.cm_token;
 	return (0);
 }
 
@@ -318,6 +335,15 @@ readable_now(int fd)
 	return (readable(fd, &zero));
 }
 
+/* Whether fd refuses the mac_capability(4) GETINFO command. */
+static bool
+ioctl_getinfo_fails(int fd)
+{
+	struct mac_capability_info_args info;
+
+	return (ioctl(fd, MAC_CAPABILITY_GETINFO, &info) == -1);
+}
+
 /* The lowest descriptor number free in this process. */
 static int
 lowest_free_fd(void)
@@ -346,8 +372,6 @@ ATF_TC(name);								\
 ATF_TC_HEAD(name, tc)							\
 {									\
 	atf_tc_set_md_var(tc, "descr", text);				\
-	atf_tc_set_md_var(tc, "require.kmods",				\
-	    "mac_capability mac_capability_channel");			\
 }
 
 CHANNEL_TC_HEAD(rpc_prompt_reply,
@@ -519,53 +543,44 @@ ATF_TC_BODY(release_matches_token, tc)
 	free(m);
 }
 
-ATF_TC(create_channel_direct);
-ATF_TC_HEAD(create_channel_direct, tc)
-{
-	atf_tc_set_md_var(tc, "descr",
-	    "mac_cap_create_channel mints a connected pair from the channel "
-	    "service, waiting on a blocking instance");
-	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
+/*
+ * mac_cap_create_channel() makes a connected chan_pair(2) pair
+ * (channel-ipc-promotion.md S3): no device, no factory fd, no Capsule round
+ * trip, so no wait or poll at all.  Both ends are channel(4) ends of their
+ * own: they talk with the native calls and refuse the mac_capability(4)
+ * commands (ENOTTY), and both are close-on-exec.  Until S2 it minted from
+ * the delegated channel service and waited for CHANNEL_OP_CREATE's reply.
+ */
+ATF_TC_WITHOUT_HEAD(create_channel_direct);
 ATF_TC_BODY(create_channel_direct, tc)
 {
-	struct mac_capability_connect_args ca;
-	struct mac_capability_sendmsg_args sa;
-	struct mac_capability_recvmsg_args ra;
+	struct chan_msg m;
 	char buf[8];
-	int ctl, a, b;
+	int a, b;
 
-	ctl = open("/dev/mac_capability", O_RDWR);
-	if (ctl == -1)
-		atf_tc_skip("/dev/mac_capability: %s (claimed by the plane "
-		    "with isolation enforced)", strerror(errno));
-	memset(&ca, 0, sizeof(ca));
-	strlcpy(ca.name, "channel", sizeof(ca.name));
-	ATF_REQUIRE_MSG(ioctl(ctl, MAC_CAPABILITY_CONNECT, &ca) == 0,
-	    "connect channel: %s", strerror(errno));
-	close(ctl);
 	sd.capsule_channel_fd = -1;
-	sd.channel_svc_fd = ca.fd;
 	a = b = -1;
 	count_start();
 	ATF_REQUIRE_EQ_MSG(0, mac_cap_create_channel(&a, &b), "%s",
 	    strerror(errno));
-	count_check_one_wait();
+	counting = false;
+	ATF_CHECK_EQ_MSG(0, recv_calls, "%u waits", recv_calls);
+	ATF_CHECK_EQ_MSG(0, poll_calls, "%u poll(2) calls", poll_calls);
 	ATF_REQUIRE(a >= 0 && b >= 0);
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = "ping";
-	sa.payload_len = 4;
-	ATF_REQUIRE(ioctl(a, MAC_CAPABILITY_SENDMSG, &sa) == 0);
-	memset(&ra, 0, sizeof(ra));
-	ra.payload = buf;
-	ra.payload_len = sizeof(buf);
-	ATF_REQUIRE(ioctl(b, MAC_CAPABILITY_RECVMSG, &ra) == 0);
-	ATF_CHECK(ra.payload_len == 4 && memcmp(buf, "ping", 4) == 0);
+	ATF_CHECK_EQ(FD_CLOEXEC, fcntl(a, F_GETFD) & FD_CLOEXEC);
+	ATF_CHECK_EQ(FD_CLOEXEC, fcntl(b, F_GETFD) & FD_CLOEXEC);
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(void *, "ping");
+	m.cm_len = 4;
+	ATF_REQUIRE(chan_send(a, &m, 0, NULL) == 0);
+	memset(&m, 0, sizeof(m));
+	m.cm_data = buf;
+	m.cm_len = sizeof(buf);
+	ATF_REQUIRE(chan_recv(b, &m, 0, NULL) == 0);
+	ATF_CHECK(m.cm_len == 4 && memcmp(buf, "ping", 4) == 0);
+	ATF_CHECK_ERRNO(ENOTTY, ioctl_getinfo_fails(a));
 	close(a);
 	close(b);
-	close(ca.fd);
 }
 
 CHANNEL_TC_HEAD(unexpected_message_dropped,
@@ -581,9 +596,9 @@ ATF_TC_BODY(unexpected_message_dropped, tc)
 	before = lowest_free_fd();
 	fd = pipe_read_end();
 	ATF_REQUIRE(fd >= 0);
-	ATF_REQUIRE(peer_reply(P[1], 42, 0, fd) == 0);
+	ATF_REQUIRE(peer_event(P[1], fd) == 0);
 	close(fd);
-	/* Delivery is asynchronous: wait for the message to be queued. */
+	/* The message is queued: the channel reads ready. */
 	ATF_REQUIRE_EQ(1, readable(P[0], NULL));
 	/* Level-triggered: the queued message keeps the channel ready. */
 	ATF_CHECK_EQ(1, readable_now(P[0]));

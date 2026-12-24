@@ -580,5 +580,9 @@
 #define	SYS_cap_cloexec_get	1033
 #define	SYS_cap_clofork_get	1034
 #define	SYS_mount_anon	1035
+#define	SYS_ifnet_open	1036
+#define	SYS_ifnet_create	1037
+#define	SYS_jail_socket	1038
+#define	SYS_ifnet_derive	1039
 #define	SYS_rdom_join	1040
 #define	SYS_MAXSYSCALL	1041

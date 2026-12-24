@@ -12,10 +12,15 @@
 #include <sys/ioctl.h>
 #include <sys/jail.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/vsock.h>
 #include <sys/wait.h>
 #include <netinet/in.h>
+#include <netinet/sctp.h>
+#include <netinet/sctp_uio.h>
+#include <netlink/netlink.h>
 
 #include <arpa/inet.h>
 
@@ -23,6 +28,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <jail.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -288,6 +294,166 @@ vsock_provider_attach(uint32_t cid)
 	return (error == EACCES || error == EPERM ? 1 : 2);
 }
 
+/*
+ * Fill in *ss from an IPv4 or IPv6 address and a port in host order.
+ * Returns the length of the address, or 0 if the text is not one.
+ */
+static socklen_t
+sctp_parse_addr(const char *addr, const char *port, struct sockaddr_storage *ss)
+{
+	struct sockaddr_in6 *sin6;
+	struct sockaddr_in *sin;
+	unsigned long value;
+	char *end;
+
+	value = strtoul(port, &end, 10);
+	if (*end != '\0' || value > UINT16_MAX)
+		return (0);
+	memset(ss, 0, sizeof(*ss));
+	if (strchr(addr, ':') != NULL) {
+		sin6 = (struct sockaddr_in6 *)ss;
+		sin6->sin6_family = AF_INET6;
+		sin6->sin6_len = sizeof(*sin6);
+		sin6->sin6_port = htons((uint16_t)value);
+		if (inet_pton(AF_INET6, addr, &sin6->sin6_addr) != 1)
+			return (0);
+	} else {
+		sin = (struct sockaddr_in *)ss;
+		sin->sin_family = AF_INET;
+		sin->sin_len = sizeof(*sin);
+		sin->sin_port = htons((uint16_t)value);
+		if (inet_pton(AF_INET, addr, &sin->sin_addr) != 1)
+			return (0);
+	}
+	return (ss->ss_len);
+}
+
+/* Send one byte to *to, with the address *dst in a control message. */
+static ssize_t
+sctp_send_dstaddr(int s, struct sockaddr_storage *to, struct sockaddr *dst)
+{
+	char control[CMSG_SPACE(sizeof(struct in6_addr))];
+	struct cmsghdr *cmsg;
+	struct iovec iov;
+	struct msghdr msg;
+	char byte;
+
+	byte = 'x';
+	iov.iov_base = &byte;
+	iov.iov_len = sizeof(byte);
+	memset(control, 0, sizeof(control));
+	memset(&msg, 0, sizeof(msg));
+	msg.msg_name = to;
+	msg.msg_namelen = to->ss_len;
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = control;
+	msg.msg_controllen = sizeof(control);
+	cmsg = CMSG_FIRSTHDR(&msg);
+	cmsg->cmsg_level = IPPROTO_SCTP;
+	if (dst->sa_family == AF_INET) {
+		cmsg->cmsg_type = SCTP_DSTADDRV4;
+		cmsg->cmsg_len = CMSG_LEN(sizeof(struct in_addr));
+		memcpy(CMSG_DATA(cmsg),
+		    &((struct sockaddr_in *)(void *)dst)->sin_addr,
+		    sizeof(struct in_addr));
+		msg.msg_controllen = CMSG_SPACE(sizeof(struct in_addr));
+	} else {
+		cmsg->cmsg_type = SCTP_DSTADDRV6;
+		cmsg->cmsg_len = CMSG_LEN(sizeof(struct in6_addr));
+		memcpy(CMSG_DATA(cmsg),
+		    &((struct sockaddr_in6 *)(void *)dst)->sin6_addr,
+		    sizeof(struct in6_addr));
+	}
+	return (sendmsg(s, &msg, 0));
+}
+
+/*
+ * net-sctp <route> <addr> <port> [<addr2> <port2>]
+ *
+ * Give the address, or both, to SCTP by one of the routes that are not
+ * bind(2), connect(2) or sendto(2):
+ *
+ *	sendmsg			sctp_generic_sendmsg(2) to addr
+ *	sendmsg-iov		sctp_generic_sendmsg_iov(2) to addr
+ *	connectx		SCTP_CONNECT_X with the list addr, addr2
+ *	connectx-delayed	SCTP_CONNECT_X_DELAYED with the same list
+ *	bindx			SCTP_BINDX_ADD_ADDR of addr, or bind(2) to
+ *				addr and then SCTP_BINDX_ADD_ADDR of addr2
+ *	dstaddr			sendmsg(2) to addr with addr2 in a control
+ *				message (port2 is not used)
+ *
+ * The socket does not block and aborts at close, so nothing here waits for a
+ * peer.  Returns the errno of the call, 0 if it succeeded, or 255 if the call
+ * could not be made.
+ */
+static int
+sctp_route(int argc, char **argv)
+{
+	struct sockaddr_storage addr[2];
+	char list[sizeof(int) + sizeof(addr)];
+	const struct linger abort_at_close = { .l_onoff = 1, .l_linger = 0 };
+	struct iovec iov;
+	const char *route;
+	size_t len;
+	ssize_t error;
+	int domain, i, naddr, off, s;
+	char byte;
+
+	route = argv[0];
+	naddr = (argc - 1) / 2;
+	domain = AF_INET;
+	len = sizeof(int);
+	memcpy(list, &naddr, sizeof(naddr));
+	for (i = 0; i < naddr; i++) {
+		if (sctp_parse_addr(argv[1 + 2 * i], argv[2 + 2 * i],
+		    &addr[i]) == 0)
+			return (255);
+		if (addr[i].ss_family == AF_INET6)
+			domain = AF_INET6;
+		memcpy(&list[len], &addr[i], addr[i].ss_len);
+		len += addr[i].ss_len;
+	}
+
+	s = socket(domain, SOCK_SEQPACKET | SOCK_NONBLOCK, IPPROTO_SCTP);
+	if (s < 0)
+		return (255);
+	if (setsockopt(s, SOL_SOCKET, SO_LINGER, &abort_at_close,
+	    sizeof(abort_at_close)) != 0)
+		return (255);
+	off = 0;
+	if (domain == AF_INET6 && setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY,
+	    &off, sizeof(off)) != 0)
+		return (255);
+
+	byte = 'x';
+	iov.iov_base = &byte;
+	iov.iov_len = sizeof(byte);
+	if (strcmp(route, "sendmsg") == 0 && naddr == 1) {
+		error = syscall(SYS_sctp_generic_sendmsg, s, &byte,
+		    sizeof(byte), &addr[0], addr[0].ss_len, NULL, 0);
+	} else if (strcmp(route, "sendmsg-iov") == 0 && naddr == 1) {
+		error = syscall(SYS_sctp_generic_sendmsg_iov, s, &iov, 1,
+		    &addr[0], addr[0].ss_len, NULL, 0);
+	} else if (strcmp(route, "connectx") == 0 && naddr == 2) {
+		error = setsockopt(s, IPPROTO_SCTP, SCTP_CONNECT_X, list, len);
+	} else if (strcmp(route, "connectx-delayed") == 0 && naddr == 2) {
+		error = setsockopt(s, IPPROTO_SCTP, SCTP_CONNECT_X_DELAYED,
+		    list, len);
+	} else if (strcmp(route, "bindx") == 0) {
+		if (naddr == 2 && bind(s, (struct sockaddr *)&addr[0],
+		    addr[0].ss_len) != 0)
+			return (255);
+		error = setsockopt(s, IPPROTO_SCTP, SCTP_BINDX_ADD_ADDR,
+		    &addr[naddr - 1], addr[naddr - 1].ss_len);
+	} else if (strcmp(route, "dstaddr") == 0 && naddr == 2) {
+		error = sctp_send_dstaddr(s, &addr[0],
+		    (struct sockaddr *)&addr[1]);
+	} else
+		return (255);
+	return (error < 0 ? errno : 0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -461,6 +627,78 @@ main(int argc, char **argv)
 		    (error == EACCES || error == EPERM ? 1 : 2));
 	}
 
+	/*
+	 * net-short <domain> <bind|connect|sendto> <len>
+	 * net-short-netlink <domain> <bind|connect|sendto> <len>
+	 *
+	 * Pass the first <len> bytes of a loopback address to the call on a
+	 * UDP socket of that domain, or, for net-short-netlink, on a netlink
+	 * socket.  There the port and address are left 0, so that the bytes
+	 * read as port id 0 and no groups.
+	 * Returns the errno of the call, 0 if it succeeded, or 255 if the
+	 * call could not be made.
+	 */
+	if (argc == 5 && (strcmp(argv[1], "net-short") == 0 ||
+	    strcmp(argv[1], "net-short-netlink") == 0)) {
+		struct sockaddr_storage ss;
+		struct nlmsghdr nlh;
+		unsigned long len;
+		ssize_t error;
+		int s;
+		bool netlink;
+
+		netlink = strcmp(argv[1], "net-short-netlink") == 0;
+
+		domain = (int)strtol(argv[2], &end, 10);
+		if (*end != '\0')
+			return (255);
+		len = strtoul(argv[4], &end, 10);
+		if (*end != '\0' || len > sizeof(ss))
+			return (255);
+
+		memset(&ss, 0, sizeof(ss));
+		ss.ss_family = domain;
+		if (netlink) {
+			/* Only the family is set. */
+		} else if (domain == AF_INET) {
+			struct sockaddr_in *sin = (struct sockaddr_in *)&ss;
+
+			sin->sin_port = htons(18450);
+			sin->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		} else if (domain == AF_INET6) {
+			struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)&ss;
+
+			sin6->sin6_port = htons(18450);
+			sin6->sin6_addr = in6addr_loopback;
+		} else
+			return (255);
+
+		/* A message that netlink takes and does not act on. */
+		memset(&nlh, 0, sizeof(nlh));
+		nlh.nlmsg_len = sizeof(nlh);
+		nlh.nlmsg_type = NLMSG_NOOP;
+
+		if (netlink)
+			s = socket(PF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+		else
+			s = socket(domain, SOCK_DGRAM, IPPROTO_UDP);
+		if (s < 0)
+			return (255);
+		if (strcmp(argv[3], "bind") == 0)
+			error = bind(s, (struct sockaddr *)&ss, len);
+		else if (strcmp(argv[3], "connect") == 0)
+			error = connect(s, (struct sockaddr *)&ss, len);
+		else if (strcmp(argv[3], "sendto") == 0)
+			error = sendto(s, &nlh, sizeof(nlh), 0,
+			    (struct sockaddr *)&ss, len);
+		else
+			return (255);
+		return (error < 0 ? errno : 0);
+	}
+
+	if ((argc == 5 || argc == 7) && strcmp(argv[1], "net-sctp") == 0)
+		return (sctp_route(argc - 2, argv + 2));
+
 	if (argc == 3 && strcmp(argv[1], "vsock-provider-attach") == 0) {
 		unsigned long cid;
 
@@ -518,7 +756,7 @@ main(int argc, char **argv)
 
 	/*
 	 * Exercise an already-attached provider descriptor after exec changed
-	 * the process nonce.  An optional token is authorized before RESET.
+	 * the process image id.  An optional token is authorized before RESET.
 	 */
 	if ((argc == 3 &&
 	    strcmp(argv[1], "vsock-provider-access") == 0) ||
@@ -694,7 +932,7 @@ main(int argc, char **argv)
 	 * vsock-token-query <svc_fd> <token_fd> <cid> <port_min>
 	 *     <port_max> <direction> <expected_flags>
 	 *
-	 * This mode is exec'd so authorization is applied to a program nonce
+	 * This mode is exec'd so authorization is applied to an image id
 	 * different from the claim owner.  Keep the token open through the
 	 * query: the descriptor is the authorization lease.
 	 */

@@ -89,7 +89,7 @@ extern struct pool	 pf_state_link_pl;
 void			 pfattach(int);
 int			 pfopen(dev_t, int, int, struct proc *);
 int			 pfclose(dev_t, int, int, struct proc *);
-int			 pfioctl(dev_t, u_long, caddr_t, int, struct proc *);
+int			 pfioctl(dev_t, u_long, caddr_t, int, struct proc *, int);
 int			 pf_begin_rules(u_int32_t *, const char *);
 void			 pf_rollback_rules(u_int32_t, char *);
 void			 pf_remove_queues(void);
@@ -205,7 +205,7 @@ pfattach(int num)
 	struct cpumem_iter cmi;
 
 	pool_init(&pf_rule_pl, sizeof(struct pf_rule), 0,
-	    IPL_SOFTNET, 0, "pfrule", NULL);
+	    IPL_SOFTNET, PR_EPOCH, "pfrule", NULL);	/* 5BSD: rule epoch */
 	pool_init(&pf_src_tree_pl, sizeof(struct pf_src_node), 0,
 	    IPL_SOFTNET, 0, "pfsrctr", NULL);
 	pool_init(&pf_sn_item_pl, sizeof(struct pf_sn_item), 0,
@@ -225,7 +225,7 @@ pfattach(int num)
 	pool_init(&pf_pktdelay_pl, sizeof(struct pf_pktdelay), 0,
 	    IPL_SOFTNET, 0, "pfpktdelay", NULL);
 	pool_init(&pf_anchor_pl, sizeof(struct pf_anchor), 0,
-	    IPL_SOFTNET, 0, "pfanchor", NULL);
+	    IPL_SOFTNET, PR_EPOCH, "pfanchor", NULL);	/* 5BSD: rule epoch */
 
 	pool_init(&pf_statelim_pl, sizeof(struct pf_statelim), 0,
 	    IPL_SOFTNET, 0, "pfstlim", NULL);
@@ -425,7 +425,13 @@ pf_rm_rule(struct pf_rulequeue *rulequeue, struct pf_rule *rule)
 	pfi_kif_unref(rule->nat.kif, PFI_KIF_REF_RULE);
 	pfi_kif_unref(rule->route.kif, PFI_KIF_REF_RULE);
 	pf_remove_anchor(rule);
-	pool_put(&pf_rule_pl, rule);
+	/*
+	 * 5BSD: rule epoch.  A packet in pf_test() may still use the rule
+	 * after PF_UNLOCK(), without the NET_LOCK that keeps this away on
+	 * OpenBSD: free its memory after the net epoch.  What it holds
+	 * (tables, kifs, tags, anchor) is released above, at once.
+	 */
+	pool_put_epoch(&pf_rule_pl, rule);
 }
 
 u_int16_t
@@ -2190,7 +2196,8 @@ pf_udp_state_cond(uint32_t unit, struct pfioc_udp_cond *q)
 }
 
 int
-pfioctl(dev_t dev, u_long cmd, caddr_t addr, int flags, struct proc *p)
+pfioctl(dev_t dev, u_long cmd, caddr_t addr, int flags, struct proc *p,
+    int effective_securelevel)
 {
 	int			 error = 0;
 
@@ -2226,8 +2233,9 @@ pfioctl(dev_t dev, u_long cmd, caddr_t addr, int flags, struct proc *p)
 		break;
 	}
 
+	/* 5BSD supplies the caller and bound VNET jail's stricter level. */
 	/* XXX keep in sync with switch() below */
-	if (securelevel > 1)
+	if (effective_securelevel > 1)
 		switch (cmd) {
 		case DIOCGETRULES:
 		case DIOCGETRULE:

@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 9, 2026
+.Dd December 20, 2026
 .Dt LIBDQ 3
 .Os
 .Sh NAME
@@ -100,6 +100,22 @@
 .Nm dq_tree_destroy ,
 .Nm dq_tree_objects ,
 .Nm dq_serve_tree ,
+.Nm dq_overlay_create ,
+.Nm dq_overlay_reconcile ,
+.Nm dq_overlay_root ,
+.Nm dq_overlay_set_policy ,
+.Nm dq_overlay_set_actor ,
+.Nm dq_overlay_set_mirror ,
+.Nm dq_overlay_mirror_forget ,
+.Nm dq_overlay_set_interpreters ,
+.Nm dq_overlay_set_crashhook ,
+.Nm dq_overlay_notice ,
+.Nm dq_serve_overlay ,
+.Nm dq_overlay_changes ,
+.Nm dq_overlay_destroy ,
+.Nm dq_overlay_actor_apply ,
+.Nm dq_overlay_actor_call ,
+.Nm dq_overlay_actor_serve ,
 .Nm dq_event_read ,
 .Nm dq_event_write ,
 .Nm dq_event_setattr ,
@@ -415,6 +431,63 @@ DescriptorQueue controller library
 .Fa "struct dq_tree *t" "const struct dq_event *ev" "const void *body"
 .Fa "size_t bodylen"
 .Fc
+.Ft "struct dq_overlay *"
+.Fo dq_overlay_create
+.Fa "int q" "const struct dq_overlay_layout *l" "uint32_t flags"
+.Fc
+.Ft int
+.Fn dq_overlay_reconcile "struct dq_overlay *o"
+.Ft int
+.Fo dq_overlay_root
+.Fa "struct dq_overlay *o" "const char *cwd" "int *rootfdp" "int *cwdfdp"
+.Fc
+.Ft int
+.Fo dq_overlay_set_policy
+.Fa "struct dq_overlay *o" "dq_overlay_policy_fn *fn" "void *arg"
+.Fc
+.Ft int
+.Fo dq_overlay_set_actor
+.Fa "struct dq_overlay *o"
+.Fa "int (*act)(void *, const struct dq_overlay_mut *)" "void *arg"
+.Fc
+.Ft int
+.Fo dq_overlay_set_mirror
+.Fa "struct dq_overlay *o" "int (*ensure)(void *, dev_t)" "void *arg"
+.Fc
+.Ft int
+.Fo dq_overlay_mirror_forget
+.Fa "struct dq_overlay *o" "dev_t dev"
+.Fc
+.Ft int
+.Fo dq_overlay_set_interpreters
+.Fa "struct dq_overlay *o" "const char *const *paths"
+.Fc
+.Ft int
+.Fo dq_overlay_set_crashhook
+.Fa "struct dq_overlay *o" "void (*hook)(void *, int)" "void *arg"
+.Fc
+.Ft int
+.Fo dq_overlay_notice
+.Fa "struct dq_overlay *o" "uint32_t code" "const char *path"
+.Fc
+.Ft int
+.Fo dq_serve_overlay
+.Fa "struct dq_overlay *o" "const struct dq_event *ev" "const void *body"
+.Fa "size_t bodylen"
+.Fc
+.Ft int
+.Fo dq_overlay_changes
+.Fa "struct dq_overlay *o"
+.Fa "int (*cb)(void *, const struct dq_overlay_change *)" "void *arg"
+.Fc
+.Ft void
+.Fn dq_overlay_destroy "struct dq_overlay *o"
+.Ft int
+.Fn dq_overlay_actor_apply "const struct dq_overlay_mut *m"
+.Ft int
+.Fn dq_overlay_actor_call "int sock" "const struct dq_overlay_mut *m"
+.Ft int
+.Fn dq_overlay_actor_serve "int sock" "int upperfd"
 .Ft int
 .Fn dq_event_read "const struct dq_event *ev" "const struct dq_read_body **body"
 .Ft int
@@ -2400,6 +2473,265 @@ the error an
 answer naming
 .Fa tokenfd
 would get, or 0.
+.Ss Overlays
+An overlay serves the processes attached to
+.Fa q
+a copy-on-write view of the controller's host
+.Pa /
+.Pq the lower layer, Va ol_lowerfd
+over a staging directory
+.Pq the upper layer, Va ol_upperfd ,
+which the processes' jail root mounts at
+.Va ol_upper_real .
+It is the mechanism of confine's sessions; policy comes from callbacks.
+.Pp
+.Fn dq_overlay_create
+creates one, with
+.Va ol_metafd
+the directory of its index and lock surrogates,
+.Va ol_devfd
+the session's devfs
+.Pq or \-1 ,
+.Va ol_lower_real
+the prefix of lower REAL paths in the jail root
+.Pq Qq "" : lower paths are host paths
+and
+.Va ol_dev_real
+the name of the session's devfs
+.Pq Pa /dev .
+.Dv DQ_OVERLAY_F_READONLY
+refuses every mutation and every write open with
+.Er EROFS .
+It starts the index's appender thread and a copy pool of
+.Va kern.smp.cpus
+threads, loads the index, and replays it.
+.Fn dq_overlay_reconcile
+decides each intent the index holds without a commit or an abort, from
+what upper holds.
+Every node a step makes visible in upper (a copy, a placeholder) is first
+made complete under a random name in
+.Pa .confine-tmp ,
+and the intent records that name and the node's identity before the node
+is renamed into place: a node still in the temporaries was never placed,
+one of the recorded identity at its path was, and only nodes of a recorded
+identity are removed.
+A copy found in place is committed (its times and flags set again where
+the crash left them unset; a write made through it before the crash is
+kept), a placeholder found in place is removed, and the temporaries are
+purged after the intents are decided.
+The overlay answers nothing before it
+.Pq Er EIO ,
+and
+.Fn dq_overlay_root
+mints nothing
+.Pq Er EBUSY .
+.Fn dq_overlay_root
+mints the view's root and the directory
+.Fa cwd
+as served directories, for
+.Fn dq_attach_starts_flags
+.Pq with Dv DQ_ATTACH_F_NODIRS .
+.Pp
+.Fn dq_serve_overlay
+answers one event.
+It may be called from any number of threads at once.
+A file's content is never copied on the calling thread: the copy pool
+does it and answers the event; the metadata-only copy-ups of directories
+(a parent chain before a creation, a directory's attribute change) run on
+the calling thread, each with a few
+.Xr fsync 2
+calls.
+A name is walked in the view: the upper node of its path if there is one,
+else the lower node of its parent's lower directory (a redirected
+directory's lower part is its origin), unless the index whites the name
+out.
+.Va ol_upper_real Ns Pa /X
+is another name of
+.Pa X ,
+never listed.
+Names at or under
+.Va ol_dev_real
+are the session's devfs and fdescfs: they are answered REAL with their
+path, read lexically, and never walked on the host; a
+.Ql ..
+that leaves them continues in the view.
+.Pa /proc
+lists nothing and has no names.
+Directories are served (merged listings from a snapshot taken at the
+rewind, the lower directory's identity where there is one, the host
+mount's device for both layers, the upper directory's owner, mode, flags
+and times once it exists), with no deadline on their operations
+.Pq Va dp_deadline_ms No 0 ;
+their pathconf offers no ACLs
+.Pq Dv _PC_ACL_NFS4 No and Dv _PC_ACL_EXTENDED No 0 ,
+since a served descriptor answers ACL calls
+.Er EOPNOTSUPP
+.Pq Xr dq 4 ,
+so
+.Xr cp 1
+.Fl p
+and
+.Xr mv 1
+across file systems copy no directory ACLs, while a path's ACL calls are
+answered on the directory's layer.
+A walk checks the requester's search permission on each directory it
+looks a name up in (a relative name is walked from the root through its
+start, so the start's ancestors are checked too, which
+.Xr namei 9
+does not do), from the directory's presented owner, group and mode
+(not its ACL), with the effective ids (the real ones for
+.Xr access 2 )
+and the user's login groups (a RESOLVE event carries no supplementary
+groups yet).
+Every other node is answered REAL, or REALP
+under a restricted lookup, to its layer's path: a lower node to its host
+path, after the mirror callback has mirrored its host mount (asked once
+per device; a controller whose mirror of a device goes calls
+.Fn dq_overlay_mirror_forget ,
+so the next such answer asks again); an upper node
+under
+.Va ol_upper_real .
+A write-class open or a truncation of a lower file is first checked by
+the actor
+.Pq Dv DQ_OVERLAY_M_ACCESS ,
+then copied up on a copy thread, which answers the event when the copy
+commits; a second request for the same node attaches to the running copy.
+An attribute change (mode, owner, flags, times, ACL, extended attribute)
+is not checked first: the copy carries the lower node's owner, mode, flags
+and ACL exactly, and the kernel applies the owner's and privilege's rules
+to it; a refused change leaves an identical copy, which is no change.
+Namespace changes (mkdir, mknod, mkfifo, symlink, unlink, rmdir, rename,
+link) and attribute changes of directories are made in upper by the actor,
+so the kernel decides them with the session's credential: a lower name
+being removed or replaced gets a placeholder of its type, owner, mode and
+flags first, and a lower directory being renamed is redirected (its
+metadata copied up, the actor's one
+.Xr renameat 2
+the commit point).
+A rename across host mounts is
+.Er EXDEV ;
+an exec of an image the kernel would run under the Linux ABI is
+.Er ENOEXEC
+with a notice, unless the requester may not execute it, which the kernel
+answers itself; a lower FIFO is
+.Er EACCES ;
+.Xr revoke 2
+is
+.Er ENOENT
+for an absent name,
+.Er EPERM
+for a device of the session's devfs and
+.Er EINVAL
+otherwise.
+Every errno goes through the event's set.
+A policy
+.Dv DQ_OVERLAY_END
+answers
+.Er EIO ,
+and
+.Fn dq_serve_overlay
+then returns \-1 with
+.Er ECANCELED .
+.Pp
+The policy callback is called for each name a walk passes
+.Pq Dv DQ_OVERLAY_A_WALK : No only Dv DQ_OVERLAY_HIDE No counts ,
+for the name an operation acts on, and for each listed name
+.Pq Dv DQ_OVERLAY_A_LIST ;
+.Dv DQ_OVERLAY_HIDE
+makes the name absent
+.Pq Er ENOENT ,
+not listed,
+.Dv DQ_OVERLAY_DENY
+answers
+.Er EACCES
+or
+.Va v_errno ,
+and for a connect
+.Va v_real
+answers REAL to an allowed socket.
+.Va n_lpath
+is the host path of the lower node the name shows or shadows, or
+.Dv NULL
+when none has the name.
+After a directory redirect a lower node shows under a view path that
+is not its own, so a policy that hides host names judges both paths.
+The callback must not call back into the overlay, except
+.Fn dq_overlay_notice ,
+which records a notice for the review
+.Pq Dv DQ_OVERLAY_N_HIDDEN : No a name the policy hid was looked up ; Dv DQ_OVERLAY_N_FLAGGED : No a name it flags was read
+in the index;
+.Fn dq_overlay_changes
+reports it as
+.Dv DQ_OVERLAY_C_NOTICE .
+A rename of a lower file that is not a directory, socket or device, onto
+a name with no node in upper, takes the kernel's verdict first: the actor
+renames a placeholder with the source's type, owner, mode and flags, and
+only an allowed rename is filled with the lower content, on a copy thread,
+before it is answered; a refused one copies nothing.
+Events on the two names meanwhile, and renames and removals of directories
+above them, wait for the fill.
+Across host mounts the same verdict comes before
+.Er EXDEV
+(the sticky rule, search and write permission, as the kernel's lookup
+checks them; the immutable, append-only and no-unlink flags of the source
+are left to the rename itself, as on the host).
+.Er EXDEV
+still comes first for a source in upper, a directory, and a target with a
+node in upper, and a parent directory's append-only flag is not judged.
+The actor callback performs one
+.Vt struct dq_overlay_mut
+and returns its errno; without one every change is
+.Er EROFS .
+.Fn dq_overlay_actor_apply
+performs one in the actor's process, with
+.Fn *at
+calls on the descriptors it was given and single names, never following a
+link;
+.Fn dq_overlay_actor_call
+sends one over a
+.Dv SOCK_SEQPACKET
+socket and returns the errno the actor answered
+.Pq Er EIO No if the actor is gone ;
+one call at a time per socket.
+The parent directories travel as their paths below upper, never as
+descriptors: a directory descriptor a jailed process receives from another
+prison carries
+.Dv O_RESOLVE_BENEATH ,
+under which
+.Xr rename 2
+of a directory is
+.Er ENOTCAPABLE .
+.Fn dq_overlay_actor_serve
+opens them beneath
+.Fa upperfd ,
+the actor's own descriptor of upper, one component at a time for search
+.Pq Dv O_SEARCH ,
+none followed if it is a link, so an ancestor needs only search
+permission, and answers calls until the socket closes.
+.Pp
+The index
+.Pq Pa meta/index
+is an append-only log of copy-up and mutation intents, commits and
+aborts, directory redirects and notices, each record durable
+.Pq Xr fsync 2
+before the step it guards; one appender thread writes and syncs batches.
+A crash leaves at most a torn tail, which the load cuts off.
+.Fn dq_overlay_changes
+reports the change set, sorted by path: created, modified (a copy-up no
+longer identical to its base, by content hash and metadata), deleted,
+directory attribute changes, redirects
+.Pq Va c_origin
+and notices.
+.Fn dq_overlay_set_crashhook
+calls a hook at the crash points
+.Dv DQ_OVERLAY_CP_* ,
+for tests.
+.Fn dq_overlay_destroy
+waits for the queued copies, then frees everything; the caller's threads
+must have stopped calling
+.Fn dq_serve_overlay
+first (a copy handed over after the pool stopped is answered
+.Er EIO ) .
 .Ss Serving a backing file
 .Fn dq_serve_file
 answers one event from a real file open on

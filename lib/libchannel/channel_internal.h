@@ -13,6 +13,7 @@
 
 #include <sys/types.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 
 #include <dev/mac_capability/mac_capability_ioctl.h>
 
@@ -63,6 +64,7 @@ struct channel_call_fast {
 	size_t			 capacity;
 	int			*fds;		/* MAC_CAPABILITY_MAX_FDS slots */
 	struct channel_fd_info	*fd_info;	/* MAC_CAPABILITY_MAX_FDS slots */
+	bool			 native;	/* a channel(4) end: chan_call(2) */
 };
 
 /*
@@ -94,5 +96,11 @@ void	channel_call_abort(struct channel *, struct channel_request *, int);
 void	channel_call_complete(struct channel *, struct channel_request *,
 	    struct channel_message *,
 	    const struct mac_capability_recvmsg_v4_args *, int);
+/* The same for chan_call(2): the reply and its stamp, and the token. */
+void	channel_call_complete_native(struct channel *,
+	    struct channel_request *, struct channel_message *,
+	    const struct chan_msg *, const struct chan_stamp *, uint64_t, int);
+/* Room for a reply of the given length (EMSGSIZE); the old block is freed. */
+int	channel_call_block_grow(struct channel_call_fast *, size_t);
 
 #endif /* _CHANNEL_INTERNAL_H_ */

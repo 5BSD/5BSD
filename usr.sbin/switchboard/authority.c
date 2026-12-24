@@ -197,8 +197,8 @@ svc_authority_core_image(const struct svc_runtime *svc, int image)
 
 /*
  * Mint svc's unit grant into *out, recorded for domain (issue_record()):
- * pinned to its program, with the Core and System roles its bundle earns
- * and its library directories.  Image policy names executable objects; no
+ * pinned to its program, with the Core and System roles its bundle earns,
+ * the launch roles its manifest asks for, and its library directories.  Image policy names executable objects; no
  * authentication program is special.
  */
 int
@@ -238,6 +238,22 @@ svc_authority_issue_application(struct svc_domain *domain,
 	if (svc->owner_uid == (uid_t)-1 &&
 	    bundle_registry_is_system(svc->bundle_idx))
 		spec.role |= CAP_AUTH_ROLE_SYSTEM;
+	/*
+	 * Launch roles the manifest asks for (`roles`), for a unit of a
+	 * root-owned System bundle only: anyone else's request refuses the
+	 * launch rather than run the unit without what it declared.
+	 */
+	if (m->roles != 0) {
+		if (svc->owner_uid != (uid_t)-1 ||
+		    !bundle_registry_is_system(svc->bundle_idx)) {
+			syslog(LOG_ERR, "unit %s: launch roles 0x%x need a "
+			    "root-owned System bundle", m->label, m->roles);
+			errno = EPERM;
+			goto out;
+		}
+		if ((m->roles & SVC_ROLE_RESPONSIBILITY) != 0)
+			spec.role |= CAP_AUTH_ROLE_RESPONSIBILITY;
+	}
 	spec.image_fds[0] = open(m->program,
 	    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_VERIFY);
 	if (spec.image_fds[0] < 0)
@@ -741,15 +757,26 @@ svc_authority_resolve(const struct channel_message *request,
 	    stamp->generation == 0)
 		return (errno = EACCES, -1);
 	if (!r->application) {
-		owner = r->boot_owner != NULL ? r->boot_owner : svc_by_label_scoped(r->label, r->owner_uid);
+		/*
+		 * The record's own launch, found by its id (unique,
+		 * svc_launch_sequence): a private helper may have several
+		 * instances of one label and owner
+		 * (dq-supervision-follows-responsibility.md G-4).
+		 */
+		if (r->boot_owner != NULL)
+			owner = r->boot_owner;
+		else if ((owner = svc_by_launch_id(r->launch_id)) != NULL &&
+		    (owner->owner_uid != r->owner_uid ||
+		    strcmp(owner->manifest.label, r->label) != 0))
+			owner = NULL;
 		if (owner == NULL || owner->launch_id != r->launch_id)
 			return (errno = EACCES, -1);
 	}
 	*domain = r->domain;
 	process = channel_message_process(request);
 	sender = channel_message_sender(request);
-	domain->request_process = process != NULL ? process->identity : 0;
-	domain->request_nonce = sender != NULL ? sender->nonce : 0;
+	domain->request_uniqueid = process != NULL ? process->uniqueid : 0;
+	domain->request_imageid = sender != NULL ? sender->imageid : 0;
 	*svc = owner;
 	return (0);
 }
@@ -798,14 +825,14 @@ svc_authority_bind_invocation(const struct svc_domain *domain, int fd)
 	struct cap_authority_bind_invocation binding = { .capability_fd = fd };
 
 	if (domain == NULL || domain->authority_identity == 0 ||
-	    domain->request_process == 0 || domain->request_nonce == 0)
+	    domain->request_uniqueid == 0 || domain->request_imageid == 0)
 		return (errno = EACCES, -1);
 	r = find(domain->authority_issuer, domain->authority_identity);
 	if (r == NULL)
 		return (errno = EACCES, -1);
 	binding.token_fd = r->token;
-	binding.process_identity = domain->request_process;
-	binding.execution_nonce = domain->request_nonce;
+	binding.process_uniqueid = domain->request_uniqueid;
+	binding.process_imageid = domain->request_imageid;
 	return (authority_call(CAP_AUTH_BIND_INVOCATION, sd.authority_issuer_fd, &binding));
 }
 

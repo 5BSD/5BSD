@@ -46,8 +46,9 @@ Pid-addressed syscalls that already have a descriptor form through the
 
 `ACCT_OP_*` replaces rctl_add/remove/get_rules for the process subject;
 `COALITION_OP_*` replaces killpg and process-group waiting with a lifecycle
-descriptor; `CP_OP_PROTECT` shields a procdesc target; `IDENTITY_OP_QUERY`
-reads a procdesc's nonce.
+descriptor; `CP_OP_PROTECT` shields a procdesc target; `audit_token_get(2)`
+reads a procdesc's process identity (it replaced the retired
+`IDENTITY_OP_QUERY`).
 
 ## B. Covered by a provider or kernel gate
 

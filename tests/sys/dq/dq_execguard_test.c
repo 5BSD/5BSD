@@ -57,6 +57,7 @@
 #include <unistd.h>
 
 #include "dqt.h"
+#include "dq_libdir_pins.h"
 
 /*
  * security.execguard.deadline_ms's ceiling (its description: 100..30000):
@@ -692,8 +693,13 @@ eg_reaper(void)
 		atf_tc_fail("PROC_REAP_ACQUIRE: %s", strerror(errno));
 }
 
+/*
+ * grant, when not -1, is installed by the middle process before it forks
+ * the target (auth_install(2)), which inherits it pending: the grant
+ * descriptor reaches only the first fork child (CAP_CLOFORK_ONCE).
+ */
 static void
-eg_target_start_how(struct eg_target *t, const char *path, int fd,
+eg_target_start_how(struct eg_target *t, const char *path, int fd, int grant,
     char *const argv[], eg_pre_fn pre, void *arg)
 {
 	int go[2], err[2], out[2], pidp[2], e;
@@ -708,6 +714,8 @@ eg_target_start_how(struct eg_target *t, const char *path, int fd,
 	mid = fork();
 	ATF_REQUIRE(mid != -1);
 	if (mid == 0) {
+		if (grant != -1 && auth_install(grant) != 0)
+			_exit(125);
 		pid = fork();
 		if (pid == -1)
 			_exit(125);
@@ -753,7 +761,7 @@ eg_target_start(struct eg_target *t, const char *path, char *const argv[],
     eg_pre_fn pre, void *arg)
 {
 
-	eg_target_start_how(t, path, -1, argv, pre, arg);
+	eg_target_start_how(t, path, -1, -1, argv, pre, arg);
 }
 
 /* As eg_target_start, the target running fexecve(2) of fd. */
@@ -762,7 +770,7 @@ eg_target_start_fd(struct eg_target *t, int fd, char *const argv[],
     eg_pre_fn pre, void *arg)
 {
 
-	eg_target_start_how(t, NULL, fd, argv, pre, arg);
+	eg_target_start_how(t, NULL, fd, -1, argv, pre, arg);
 }
 
 static void
@@ -1842,6 +1850,102 @@ ATF_TC_BODY(decide_attach, tc)
 	ATF_CHECK_EQ(attached + 1, eg_counter("attach_commit"));
 	eg_guard_stop(&g);
 	eg_broker_stop(&b);
+}
+
+/*
+ * D336 keeps the library directories (fix/attach-keeps-libdirs): a
+ * capability-mode program whose exec the guard attaches runs, and holds no
+ * authority but its grant's library directories.
+ */
+
+static void
+pre_cap_enter(void *arg __unused)
+{
+
+	if (cap_enter() != 0)
+		_exit(124);
+}
+
+static char *ld_argv[] = { __DECONST(char *, LD_IMAGE), NULL };
+
+/* Run the image under a fresh grant; ATTACH it with tokenfd, or PASS. */
+static void
+eg_libdir_run(struct eg_guard *g, int issuer, int image,
+    int tokenfd, struct ld_report *rep, char *status, size_t len)
+{
+	struct ld_gate gate;
+	struct eg_target t;
+	struct eg_run r;
+	struct eg_ev ev;
+	char line[512];
+	int error, grant;
+
+	grant = ld_grant(issuer, image, CAP_AUTH_ROLE_RESPONSIBILITY);
+	ld_gate_open(&gate);
+	eg_target_start_how(&t, NULL, image, grant, ld_argv, pre_cap_enter,
+	    NULL);
+	ld_gate_restore(&gate);
+	ATF_REQUIRE_EQ(0, close(grant));
+	eg_guard_target(g, t.pid, EG_HOLD);
+	eg_target_go(&t);
+	eg_guard_wait_event(g, 1, &ev);
+	error = tokenfd != -1 ? eg_attach(g, ev.id, tokenfd, 0) :
+	    eg_pass(g, ev.id);
+	ATF_REQUIRE_EQ_MSG(0, error, "%s: %s", tokenfd != -1 ? "ATTACH" :
+	    "PASS", strerror(error));
+	/* The image's line, then its flags while it waits on the gate. */
+	ld_read_report(t.out, line, sizeof(line));
+	ld_parse(line, rep);
+	if (rep->reached)
+		rep->nnp = ld_nnp(t.pid);
+	ld_gate_release(&gate);
+	eg_target_finish(&t, &r);
+	ATF_REQUIRE_MSG(r.exec_errno == 0, "exec: %s", strerror(r.exec_errno));
+	(void)dqt_status_str(r.status, status, len);
+	if (rep->reached)
+		ATF_CHECK_MSG(WIFEXITED(r.status) && WEXITSTATUS(r.status) == 0,
+		    "the image: %s", status);
+}
+
+ATF_TC(decide_attach_capmode_libdirs);
+ATF_TC_HEAD(decide_attach_capmode_libdirs, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "D336 (fix/attach-keeps-libdirs): a "
+	    "dynamically linked image executed in capability mode under a "
+	    "launch grant (library directories /lib and /usr/lib, role "
+	    "RESPONSIBILITY), its exec ATTACHed by the guard, reaches main: "
+	    "auth_libdir(0) answers; the grant reads invalid, "
+	    "P2_NO_NEW_PRIVS is set and a third-party responsibility_set(2) is "
+	    "EPERM.  (+) The same run answered PASS: the grant is valid, no "
+	    "P2_NO_NEW_PRIVS, the role works");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(decide_attach_capmode_libdirs, tc)
+{
+	struct ld_report rep;
+	struct eg_broker b;
+	struct eg_guard g;
+	char status[64];
+	uint64_t attached;
+	int image, issuer;
+
+	eg_require_knob_tier();
+	issuer = ld_require_issuer(tc);
+	image = ld_image(tc);
+	eg_broker_start(&b);
+	eg_guard_start(&g, 0);
+	attached = eg_counter("attach_commit");
+	eg_libdir_run(&g, issuer, image, b.tokenfd, &rep, status,
+	    sizeof(status));
+	ld_check_attached(&rep, status, "ATTACH");
+	ATF_CHECK_EQ(attached + 1, eg_counter("attach_commit"));
+	/* (+) */
+	eg_libdir_run(&g, issuer, image, -1, &rep, status, sizeof(status));
+	ld_check_unattached(&rep, status, "PASS");
+	eg_guard_stop(&g);
+	eg_broker_stop(&b);
+	ATF_REQUIRE_EQ(0, close(image));
+	ATF_REQUIRE_EQ(0, close(issuer));
 }
 
 static void
@@ -4586,6 +4690,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, decide_deny);
 	ATF_TP_ADD_TC(tp, reply_validation);
 	ATF_TP_ADD_TC(tp, decide_attach);
+	ATF_TP_ADD_TC(tp, decide_attach_capmode_libdirs);
 	ATF_TP_ADD_TC(tp, decide_attach_nodirs);
 	ATF_TP_ADD_TC(tp, decide_attach_dead_token);
 	ATF_TP_ADD_TC(tp, decide_queue_owner);

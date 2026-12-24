@@ -63,6 +63,7 @@
  */
 
 #include "opt_rdom.h"
+#include "opt_hwpmc_hooks.h"
 
 #include <sys/param.h>
 #include <sys/limits.h>
@@ -87,6 +88,12 @@
 #include <sys/sysent.h>
 #include <sys/shm.h>
 #include <sys/sdt.h>
+#ifdef HWPMC_HOOKS
+#include <sys/pmckern.h>
+SYSCTL_DECL(_kern_hwpmc);
+SYSCTL_INT(_kern_hwpmc, OID_AUTO, map_protect_version, CTLFLAG_RD,
+    (int *)NULL, 1, "hwpmc executable protection event version");
+#endif
 
 #include <vm/vm.h>
 #include <vm/vm_param.h>
@@ -3468,6 +3475,21 @@ again:
 			    entry->protection & MASK(entry));
 #undef	MASK
 		}
+#ifdef HWPMC_HOOKS
+		if (old_prot != entry->protection &&
+		    ((old_prot | entry->protection) & VM_PROT_EXECUTE) != 0 &&
+		    PMC_HOOK_INSTALLED(PMC_FN_MAP_PROTECT) &&
+		    (PMC_SYSTEM_SAMPLING_ACTIVE() ||
+		    PMC_PROC_IS_USING_PMCS(curthread->td_proc)) &&
+		    curthread->td_proc->p_vmspace != NULL &&
+		    map == &curthread->td_proc->p_vmspace->vm_map) {
+			struct pmckern_map_protect change = {
+			    .pm_start = entry->start, .pm_end = entry->end,
+			    .pm_oldprot = old_prot, .pm_newprot = entry->protection
+			};
+			PMC_CALL_HOOK(curthread, PMC_FN_MAP_PROTECT, &change);
+		}
+#endif
 	}
 	vm_map_try_merge_entries(map, prev_entry, entry);
 	vm_map_unlock(map);

@@ -1633,12 +1633,10 @@ uipc_sosend_stream_or_seqpacket(struct socket *so, struct sockaddr *addr,
 	if ((error = unp_linux_autobind(so)) != 0)
 		return (error);
 
-#ifdef CAPABILITY_MODE
 	if ((sotounpcb(so)->unp_flags & UNP_CAP_REQ) &&
 	    !IN_CAPABILITY_MODE(td))
 		return (EXTERROR(ENOTCAPABLE,
 		    "socket requires capability mode (LOCAL_CAP_REQ)"));
-#endif
 
 	nonblock = (so->so_state & SS_NBIO) ||
 	    (flags & (MSG_DONTWAIT | MSG_NBIO));
@@ -1933,12 +1931,10 @@ uipc_soreceive_stream_or_seqpacket(struct socket *so, struct sockaddr **psa,
 	if (controlp != NULL)
 		*controlp = NULL;
 
-#ifdef CAPABILITY_MODE
 	if ((sotounpcb(so)->unp_flags & UNP_CAP_REQ) &&
 	    !IN_CAPABILITY_MODE(curthread))
 		return (EXTERROR(ENOTCAPABLE,
 		    "socket requires capability mode (LOCAL_CAP_REQ)"));
-#endif
 
 	flags = flagsp != NULL ? *flagsp : 0;
 	nonblock = (so->so_state & SS_NBIO) ||
@@ -2561,14 +2557,12 @@ uipc_sosend_dgram(struct socket *so, struct sockaddr *addr, struct uio *uio,
 	if ((error = unp_linux_autobind(so)) != 0)
 		goto out;
 
-#ifdef CAPABILITY_MODE
 	if ((sotounpcb(so)->unp_flags & UNP_CAP_REQ) &&
 	    !IN_CAPABILITY_MODE(td)) {
 		error = EXTERROR(ENOTCAPABLE,
 		    "socket requires capability mode (LOCAL_CAP_REQ)");
 		goto out;
 	}
-#endif
 	if (m == NULL) {
 		if (__predict_false(uio->uio_resid > unpdg_maxdgram)) {
 			error = EMSGSIZE;
@@ -2865,12 +2859,10 @@ uipc_soreceive_dgram(struct socket *so, struct sockaddr **psa, struct uio *uio,
 	if (controlp != NULL)
 		*controlp = NULL;
 
-#ifdef CAPABILITY_MODE
 	if ((sotounpcb(so)->unp_flags & UNP_CAP_REQ) &&
 	    !IN_CAPABILITY_MODE(curthread))
 		return (EXTERROR(ENOTCAPABLE,
 		    "socket requires capability mode (LOCAL_CAP_REQ)"));
-#endif
 
 	flags = flagsp != NULL ? *flagsp : 0;
 	nonblock = (so->so_state & SS_NBIO) ||
@@ -4008,7 +4000,6 @@ unp_connect_peer(struct socket *so, struct unpcb *unp2, struct sockaddr **sap,
 	connreq = (so->so_proto->pr_flags & PR_CONNREQUIRED) != 0;
 
 	so2 = unp2->unp_socket;
-#ifdef CAPABILITY_MODE
 	if ((unp2->unp_flags & UNP_CAP_CONNECT) &&
 	    !IN_CAPABILITY_MODE(td)) {
 		SDT_PROBE6(capsicum, , , connect__capmode__deny,
@@ -4034,7 +4025,6 @@ unp_connect_peer(struct socket *so, struct unpcb *unp2, struct sockaddr **sap,
 		    "(LOCAL_CAPMODE_SERVER)");
 		return (error);
 	}
-#endif
 	if (so->so_type != so2->so_type)
 		return (EPROTOTYPE);
 	if (connreq) {

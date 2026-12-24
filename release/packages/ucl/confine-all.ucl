@@ -1,0 +1,10 @@
+comment = "confine(1): run installers in a reviewable view of the tree"
+
+desc = <<EOD
+confine(1) runs an installer, and everything it starts, in a session: a
+throwaway jail whose root is a read-only mirror of the host tree, served
+by a dq(4) Descriptor Broker as a copy-on-write view whose changes land in
+staging that no host user can reach.  BSDConfine(8) is the session daemon,
+a SwitchBoard unit of the base system (org.5bsd.confine); confine.ucl(5) is
+its configuration.
+EOD

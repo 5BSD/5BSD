@@ -219,18 +219,20 @@ hwt_ioctl_alloc_mode_thread(struct thread *td, struct hwt_owner *ho,
 		thread_id = atomic_fetchadd_int(&ctx->thread_counter, 1);
 		sprintf(path, "hwt_%d_%d", ctx->ident, thread_id);
 
-		error = hwt_thread_alloc(&thr, path, ctx->bufsize,
+		error = hwt_thread_alloc(&thr, ctx->bufsize,
 		    ctx->hwt_backend->kva_req);
 		if (error) {
 			free(threads, M_HWT_IOCTL);
 			hwt_ctx_free(ctx);
 			return (error);
 		}
-		/* Allocate backend-specific thread data. */
+		/* The backend uses the trace ID while initializing its buffer. */
+		thr->thread_id = thread_id;
 		error = hwt_backend_thread_alloc(ctx, thr);
 		if (error != 0) {
 			dprintf("%s: failed to allocate thread backend data\n",
 			    __func__);
+			hwt_thread_free(thr);
 			free(threads, M_HWT_IOCTL);
 			hwt_ctx_free(ctx);
 			return (error);
@@ -248,7 +250,16 @@ hwt_ioctl_alloc_mode_thread(struct thread *td, struct hwt_owner *ho,
 		thr->td = threads[i];
 		thr->ctx = ctx;
 		thr->backend = ctx->hwt_backend;
-		thr->thread_id = thread_id;
+		hwt_backend_hold(thr->backend);
+
+		error = hwt_vm_create_cdev(thr->vm, path);
+		if (error != 0) {
+			hwt_record_entry_free(entry);
+			hwt_thread_free(thr);
+			free(threads, M_HWT_IOCTL);
+			hwt_ctx_free(ctx);
+			return (error);
+		}
 
 		HWT_CTX_LOCK(ctx);
 		hwt_thread_insert(ctx, thr, entry);
@@ -263,7 +274,8 @@ hwt_ioctl_alloc_mode_thread(struct thread *td, struct hwt_owner *ho,
 		return (error);
 	}
 
-	/* hwt_owner_insert_ctx? */
+	/* Transfer the lookup reference to the published context. */
+	ctx->backend_ref = true;
 	mtx_lock(&ho->mtx);
 	LIST_INSERT_HEAD(&ho->hwts, ctx, next_hwts);
 	mtx_unlock(&ho->mtx);
@@ -280,6 +292,7 @@ hwt_ioctl_alloc_mode_thread(struct thread *td, struct hwt_owner *ho,
 		PROC_UNLOCK(p);
 	}
 
+	atomic_store_rel_int(&ctx->ready, 1);
 	return (0);
 }
 
@@ -304,13 +317,8 @@ hwt_ioctl_alloc_mode_cpu(struct thread *td, struct hwt_owner *ho,
 		return (error);
 
 	CPU_FOREACH_ISSET(cpu_id, &cpu_map) {
-#if 0
-		/* TODO: Check if the owner have this cpu configured already. */
-		ctx = hwt_owner_lookup_ctx_by_cpu(ho, halloc->cpu);
-		if (ctx)
-			return (EEXIST);
-#endif
-
+		if (cpu_id > mp_maxid || CPU_ABSENT(cpu_id))
+			return (EINVAL);
 		cpu_count++;
 	}
 
@@ -337,10 +345,8 @@ hwt_ioctl_alloc_mode_cpu(struct thread *td, struct hwt_owner *ho,
 
 	CPU_FOREACH_ISSET(cpu_id, &cpu_map) {
 		sprintf(path, "hwt_%d_%d", ctx->ident, cpu_id);
-		error = hwt_vm_alloc(ctx->bufsize, ctx->hwt_backend->kva_req,
-		    path, &vm);
+		error = hwt_vm_alloc(ctx->bufsize, ctx->hwt_backend->kva_req, &vm);
 		if (error) {
-			/* TODO: remove all allocated cpus. */
 			hwt_ctx_free(ctx);
 			return (error);
 		}
@@ -355,21 +361,28 @@ hwt_ioctl_alloc_mode_cpu(struct thread *td, struct hwt_owner *ho,
 		HWT_CTX_LOCK(ctx);
 		hwt_cpu_insert(ctx, cpu);
 		HWT_CTX_UNLOCK(ctx);
+
+		error = hwt_vm_create_cdev(vm, path);
+		if (error != 0) {
+			hwt_ctx_free(ctx);
+			return (error);
+		}
 	}
 
 	error = hwt_backend_init(ctx);
 	if (error) {
-		/* TODO: remove all allocated cpus. */
 		hwt_ctx_free(ctx);
 		return (error);
 	}
 
-	/* hwt_owner_insert_ctx? */
+	/* Transfer the lookup reference to the published context. */
+	ctx->backend_ref = true;
 	mtx_lock(&ho->mtx);
 	LIST_INSERT_HEAD(&ho->hwts, ctx, next_hwts);
 	mtx_unlock(&ho->mtx);
 
 	hwt_record_kernel_objects(ctx);
+	atomic_store_rel_int(&ctx->ready, 1);
 
 	return (0);
 }
@@ -382,7 +395,7 @@ hwt_ioctl_alloc(struct thread *td, struct hwt_alloc *halloc)
 	struct hwt_owner *ho;
 	int error;
 
-	if (halloc->bufsize > HWT_MAXBUFSIZE)
+	if (halloc->bufsize == 0 || halloc->bufsize > HWT_MAXBUFSIZE)
 		return (EINVAL);
 	if (halloc->bufsize % PAGE_SIZE)
 		return (EINVAL);
@@ -403,8 +416,10 @@ hwt_ioctl_alloc(struct thread *td, struct hwt_alloc *halloc)
 	if (ho == NULL) {
 		/* Create a new owner. */
 		ho = hwt_owner_alloc(td->td_proc);
-		if (ho == NULL)
+		if (ho == NULL) {
+			hwt_backend_put(backend);
 			return (ENOMEM);
+		}
 		hwt_ownerhash_insert(ho);
 	}
 
@@ -419,6 +434,8 @@ hwt_ioctl_alloc(struct thread *td, struct hwt_alloc *halloc)
 		error = ENXIO;
 	};
 
+	if (error != 0)
+		hwt_backend_put(backend);
 	return (error);
 }
 

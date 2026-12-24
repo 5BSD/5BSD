@@ -186,16 +186,18 @@ Bind the descriptor to the vnet of the jail
 .Fa jid ,
 which must be a living descendant of both the jail that opened
 .Pa /dev/pf
-and the caller's jail.
-A jail without its own vnet shares its parent's.
+and the caller's jail, and must own its vnet.
 The jail is held until the descriptor is closed.
+For each subsequent ioctl, the more restrictive of the caller's securelevel
+and the target jail's securelevel applies; the target is the bound jail, or
+the jail that opened the descriptor if it has not been rebound.
 Fails with
 .Er EBUSY
 once another ioctl has been issued,
 .Er ESRCH
 if no such jail is visible,
 .Er EPERM
-if the jail is not below the opener's, and
+if the jail is not below the opener's or does not own its vnet, and
 .Er ENXIO
 if pf is not running in that vnet.
 .Xr BSDNetwork 8

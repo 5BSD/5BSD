@@ -265,11 +265,13 @@ MAN+=	abort2.2 \
 	getsockopt.2 \
 	gettimeofday.2 \
 	getuid.2 \
+	ifnet.2 \
 	inotify.2 \
 	intro.2 \
 	ioctl.2 \
 	issetugid.2 \
 	jail.2 \
+	jail_socket.2 \
 	kcmp.2 \
 	kenv.2 \
 	kexec_load.2 \
@@ -503,6 +505,9 @@ MLINKS+=getrlimit.2 setrlimit.2
 MLINKS+=getsockopt.2 setsockopt.2
 MLINKS+=gettimeofday.2 settimeofday.2
 MLINKS+=getuid.2 geteuid.2
+MLINKS+=ifnet.2 ifnet_create.2 \
+	ifnet.2 ifnet_derive.2 \
+	ifnet.2 ifnet_open.2
 MLINKS+=inotify.2 inotify_init.2 \
 	inotify.2 inotify_init1.2 \
 	inotify.2 inotify_add_watch.2 \

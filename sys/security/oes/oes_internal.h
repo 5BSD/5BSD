@@ -204,7 +204,7 @@ TAILQ_HEAD(oes_cache_lru, oes_cache_entry);
  * processes"; oes-no-self-events.md).  An event whose subject is a reader
  * is never delivered to that client.  A process joins at open (the opener),
  * at read, write (an AUTH response), poll, kevent registration and
- * OES_IOC_JOIN; it is keyed by (pid, genid, exec_id), so pid reuse cannot
+ * OES_IOC_JOIN; it is keyed by (pid, uniqueid, imageid), so pid reuse cannot
  * alias and membership ends at exec.
  *
  * Bound: every entry is a process that did a consuming operation on this
@@ -229,8 +229,8 @@ struct oes_reader {
 	pid_t			or_pid;
 	bool			or_answer;	/* can answer AUTH: FWRITE and
 						   CAP_WRITE on its descriptor */
-	uint64_t		or_genid;
-	uint64_t		or_exec_id;
+	uint64_t		or_uniqueid;
+	uint64_t		or_imageid;
 	/*
 	 * 0 while the process is live.  Once a join sees it dead: the
 	 * sc_defer_queued value then.  The entry is dropped when
@@ -258,7 +258,7 @@ struct oes_client {
 	struct sx		ec_readers_lock; /* Joins only; before pfind's
 						    pid hash sx and PROC_LOCK */
 	pid_t			ec_owner_pid;	/* Owner pid (open()) */
-	uint64_t		ec_owner_genid;	/* Owner generation */
+	uint64_t		ec_owner_uniqueid;	/* Owner's p_uniqueid */
 	uint64_t		ec_scope_marker;	/* Inherited descendants marker */
 	uint32_t		ec_scope;	/* OES_SCOPE_* visibility */
 	LIST_ENTRY(oes_client)	ec_jail_link;	/* sc_jail_clients */
@@ -424,7 +424,10 @@ struct oes_pending {
 	oes_message_t		ep_msg;
 };
 
-/* Pending event flags */
+/*
+ * Pending event flags.  Once an event is queued, EXPIRED is set under ep_mtx
+ * and DELIVERED changes under the client's ec_mtx, so both use atomic(9).
+ */
 #define EP_FLAG_AUTH		0x0001	/* This is an AUTH event */
 #define EP_FLAG_DELIVERED	0x0002	/* Delivered to userspace */
 #define EP_FLAG_EXPIRED		0x0004	/* Deadline expired */
@@ -443,7 +446,7 @@ struct oes_pending {
 struct oes_mute_entry {
 	LIST_ENTRY(oes_mute_entry) em_link;
 	pid_t			em_pid;		/* Muted PID */
-	uint64_t		em_genid;	/* Generation to detect reuse */
+	uint64_t		em_uniqueid;	/* p_uniqueid (never reused) */
 	uint64_t		em_events[4];	/* [0,1]=AUTH, [2,3]=NOTIFY */
 };
 
@@ -728,7 +731,7 @@ int	oes_client_cache_add(struct oes_client *ec,
 int	oes_client_cache_remove(struct oes_client *ec,
 	    const oes_cache_key_t *key);
 void	oes_client_cache_clear(struct oes_client *ec);
-void	oes_cache_invalidate_token(const oes_file_token_t *token);
+bool	oes_cache_invalidate_token(const oes_file_token_t *token);
 void	oes_cache_invalidate_all(void);
 bool	oes_client_cache_lookup(struct oes_client *ec,
 	    const struct oes_pending *ep, oes_auth_result_t *result);
@@ -783,7 +786,6 @@ int	oes_client_test_reader_entries(struct oes_client *ec,
 #endif
 bool	oes_gate_cache_in_use(void);
 void	oes_gate_set_strict(int *knob, int value);
-uint64_t oes_proc_get_exec_id(struct proc *p);
 void	oes_readers_enter(struct epoch_tracker *);
 void	oes_readers_exit(struct epoch_tracker *);
 #define	OES_READER_NONE		0
@@ -793,8 +795,6 @@ int	oes_client_is_reader(struct oes_client *, const oes_process_t *);
 #define	OES_JOIN_READ		0	/* read, poll, kevent */
 #define	OES_JOIN_ANSWER		1	/* write(2) of a response */
 #define	OES_JOIN_CHECK		2	/* open, OES_IOC_JOIN */
-uint64_t oes_proc_genid_unlocked(struct proc *);
-uint64_t oes_cred_get_exec_id(struct ucred *);
 void	oes_client_join(struct oes_client *, struct thread *, struct file *,
 	    int);
 bool	oes_process_is_reader(const oes_process_t *);
@@ -815,18 +815,21 @@ uint32_t oes_strtab_add_buf(struct oes_strtab *st, void *msg_base,
  */
 void	oes_fill_process(oes_process_t *ep, struct proc *p,
 	    struct ucred *cred, struct oes_strtab *st, void *msg_base);
+void	oes_fill_process_cred(oes_process_t *ep, struct ucred *cred,
+	    struct oes_strtab *st, void *msg_base);
+void	oes_fill_process_abi(oes_process_t *ep, struct proc *p);
 void	oes_fill_file(oes_file_t *ef, struct vnode *vp, struct ucred *cred,
 	    struct oes_strtab *st, void *msg_base);
 /*
  * Fill from the identity a DescriptorQueue controller presents for a served
  * descriptor (fp->f_type == DTYPE_DQ).  Also reports the object id and the
- * controller's identity nonce when the pointers are given.  Returns the
+ * controller's image id (audit_token(3)) when the pointers are given.  Returns the
  * dq_file_ident() error; ENOTTY when the kernel has no dq device.
  */
 struct file;
 int	oes_fill_file_presented(oes_file_t *ef, struct file *fp,
 	    struct oes_strtab *st, void *msg_base, uint64_t *objectp,
-	    uint64_t *noncep);
+	    uint64_t *imageidp);
 int	oes_scope_mark_current(pid_t owner_pid, uint64_t *markerp);
 void	oes_scope_snapshot(struct oes_pending *ep);
 void	oes_pending_set_target_prison(struct oes_pending *ep,
@@ -842,6 +845,7 @@ SYSCTL_DECL(_security_oes);
 void	mac_capability_test_issuer_oes_defer_park(void);
 void	mac_capability_test_issuer_oes_gate_park(void);
 void	mac_capability_test_issuer_oes_gate_release(void);
+void	mac_capability_test_issuer_oes_read_park(void);
 #endif
 
 extern int oes_debug;

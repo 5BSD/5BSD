@@ -177,6 +177,9 @@ static struct pwd *pwd_alloc(void);
  * the three locked states, so the file is absent after fork and exec and is
  * refused on every transfer path.  The states only ever tighten
  * (sys_capability.c), dup copies them, and _finstall_prop() forces them.
+ * _finstall_prop() is also the only way a pinned file enters a table from
+ * outside it, and it marks the table there (fd_pinned, never cleared): a
+ * table without the mark has never held a pinned file.
  */
 #define	FDE_PIN_ASSERT(fde)						\
 	KASSERT(((fde)->fde_file->f_flag & FPINNED) == 0 ||		\
@@ -1100,14 +1103,12 @@ revert_flags:
 		break;
 
 	case F_KINFO:
-#ifdef CAPABILITY_MODE
 		if (CAP_TRACING(td))
 			ktrcapfail(CAPFAIL_SYSCALL, &cmd);
 		if (IN_CAPABILITY_MODE(td)) {
 			error = ECAPMODE;
 			break;
 		}
-#endif
 		error = copyin((void *)arg, &kif_sz, sizeof(kif_sz));
 		if (error != 0)
 			break;
@@ -1732,6 +1733,56 @@ fdprop_reopen(struct filedesc *fdp, int fd, const struct file *fp,
 		}
 		error = 0;
 	}
+	FILEDESC_SUNLOCK(fdp);
+	return (error);
+}
+
+/*
+ * Capture a reopen's current caps, descriptor flags, Boundary states and
+ * transfer ceiling from one entry.  The caller holds fp; all output
+ * pointers and needed are non-NULL, and caps and xcaps must be empty.
+ * A replacement with a different file fails before properties are returned.
+ * A same-file replacement is permitted, but all properties come from that
+ * replacement, not a mixture.
+ */
+int
+fdprop_reopen_snapshot(struct filedesc *fdp, int fd, const struct file *fp,
+    const cap_rights_t *needed, struct fdinstall_prop *prop,
+    struct filecaps *caps, struct filecaps *xcaps, uint8_t *flagsp)
+{
+	struct filedescent *fde;
+	struct fdinstall_prop src;
+	int error;
+
+	MPASS(needed != NULL && prop != NULL && caps != NULL &&
+	    xcaps != NULL && flagsp != NULL);
+	MPASS(caps->fc_ioctls == NULL && xcaps->fc_ioctls == NULL);
+	MPASS(!cap_rights_is_valid(&caps->fc_rights));
+	MPASS(!cap_rights_is_valid(&xcaps->fc_rights));
+	FILEDESC_SLOCK(fdp);
+	fde = fdeget_noref(fdp, fd);
+	if (fde == NULL || fde->fde_file != fp) {
+		error = EBADF;
+		goto out;
+	}
+#ifdef CAPABILITIES
+	error = cap_check(cap_rights_fde_inline(fde), needed);
+	if (error != 0)
+		goto out;
+	(void)filecaps_copy(&fde->fde_caps, caps, true);
+#else
+	(void)needed;
+	filecaps_fill(caps);
+#endif
+	(void)filecaps_copy(&fde->fde_xfer_caps, xcaps, true);
+	src.fip_xfer_state = fde->fde_xfer_state;
+	src.fip_cloexec_state = fde->fde_cloexec_state;
+	src.fip_clofork_state = fde->fde_clofork_state;
+	src.fip_fde_flags = fde->fde_flags;
+	fdinstall_prop_tighten(prop, &src);
+	*flagsp = fde->fde_flags;
+	error = 0;
+out:
 	FILEDESC_SUNLOCK(fdp);
 	return (error);
 }
@@ -2891,6 +2942,12 @@ _finstall_prop_xcaps(struct filedesc *fdp, struct file *fp, int fd,
 		fde->fde_cloexec_state = CAP_CLOEXEC_LOCKED;
 		fde->fde_clofork_state = CAP_CLOFORK_LOCKED;
 		fde->fde_flags |= UF_EXCLOSE | UF_FOCLOSE;
+		/*
+		 * Mark the table inside the entry's seqc section, so that
+		 * no lookup, locked or lockless, finds the file here before
+		 * the mark is set (dq_caller_holds_queue()).
+		 */
+		atomic_store_rel_int(&fdp->fd_pinned, 1);
 	}
 	FDE_PIN_ASSERT(fde);
 	if (fcaps != NULL)
@@ -4409,11 +4466,9 @@ fgetvp_lookup_smr(struct nameidata *ndp, struct vnode **vpp, int *flagsp)
 	flags = fp->f_flag & FSEARCH;
 	flags |= (fde->fde_flags & UF_RESOLVE_BENEATH) != 0 ?
 	    O_RESOLVE_BENEATH : 0;
-#ifdef CAPABILITY_MODE
 	if (__predict_false((fde->fde_flags & UF_LOOKUP_CAPMODE) != 0 &&
 	    !IN_CAPABILITY_MODE(curthread)))
 		return (EAGAIN);
-#endif
 	vp = fp->f_vnode;
 	if (__predict_false(vp == NULL)) {
 		return (EAGAIN);
@@ -4472,11 +4527,9 @@ fgetvp_lookup_smr(struct nameidata *ndp, struct vnode **vpp, int *flagsp)
 	flags = fp->f_flag & FSEARCH;
 	flags |= (fde->fde_flags & UF_RESOLVE_BENEATH) != 0 ?
 	    O_RESOLVE_BENEATH : 0;
-#ifdef CAPABILITY_MODE
 	if (__predict_false((fde->fde_flags & UF_LOOKUP_CAPMODE) != 0 &&
 	    !IN_CAPABILITY_MODE(curthread)))
 		return (EAGAIN);
-#endif
 	vp = fp->f_vnode;
 	if (__predict_false(vp == NULL || vp->v_type != VDIR)) {
 		return (EAGAIN);
@@ -4539,7 +4592,6 @@ fgetvp_lookup_start(struct nameidata *ndp, struct vnode **vpp,
 		error = EBADF;
 		goto out_free;
 	}
-#ifdef CAPABILITY_MODE
 	if (__predict_false((flags & UF_LOOKUP_CAPMODE) != 0 &&
 	    !IN_CAPABILITY_MODE(td))) {
 		SDT_PROBE6(capsicum, , , lookup__capmode__deny,
@@ -4548,7 +4600,6 @@ fgetvp_lookup_start(struct nameidata *ndp, struct vnode **vpp,
 		error = ENOTCAPABLE;
 		goto out_free;
 	}
-#endif
 	/*
 	 * An empty path names the descriptor itself: an O_EMPTY_PATH open
 	 * (ISOPEN) is a reopen of its file, and the new entry keeps this

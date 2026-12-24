@@ -7,7 +7,7 @@
  * mac_capability-fds -- trace MAC_CAPABILITY fd lifecycle and control operations.
  *
  * Shows MAC_CAPABILITY descriptor installs, descriptor closes, received MAC_CAPABILITY
- * descriptors, and control ioctls with pid, uid, gid, jail, and nonce.
+ * descriptors, and control ioctls with pid, uid, gid, jail, and image id.
  *
  * Usage: mac_capability-fds
  */
@@ -17,7 +17,7 @@
 dtrace:::BEGIN
 {
 	printf("%-6s %-6s %-6s %-18s %-10s %-16s %-8s %-10s %s\n",
-	    "PID", "UID", "GID", "NONCE", "EVENT", "SERVICE", "BADGE",
+	    "PID", "UID", "GID", "IMAGEID", "EVENT", "SERVICE", "BADGE",
 	    "FD/CMD", "JAIL");
 }
 

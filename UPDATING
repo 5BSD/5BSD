@@ -27,6 +27,167 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	world, or to merely disable the most expensive debugging functionality
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
+20261223:
+	mac_abacd(8) and mac_abac_ctl(8) no longer lower-case the label keys of
+	a UCL policy.  A rule written with subject = { Type = "x"; } used to
+	match files labeled type=x; it now names the key "Type" and matches
+	nothing labeled type=x, so a deny rule written that way stops denying,
+	without an error.  Before upgrading, spell every label key in the
+	policy as the labels do.  Policy keywords are still matched without
+	regard to case.  See mac_abac.conf(5).
+
+20261222:
+	capprotect CP_SF_NOPRIVS is also a credential property,
+	CRED_FLAG_NOPRIVS (global-privileges slice GP2): a process without
+	privilege passes the restriction to every process it forks, to every
+	image it executes (set-id is suppressed at exec, as in capability
+	mode) and to the sockets and files it opens; procstat -s shows it as
+	"N" (KI_CRF_NOPRIVS).  A service that must give a child privilege
+	forks it before applying SERVICE_PROTECT_NOPRIVS.
+	An image executed under the restriction gets no authority from a
+	launch grant: no roles, no bindings, no auth_libdir(2) directories.
+	CP_OP_PROTECT with CP_SF_NOPRIVS waits for an execve(2) of its target
+	to end and can fail with EINTR.
+	A unit manifest whose "protect" list holds noprivs (also through
+	restrict or all) no longer parses for a unit that needs its grant:
+	one without "ambient = true", a Core unit, or one with roles,
+	attributes or system capabilities.
+	netlink(4) KPI: a request's privilege decisions use the credential in
+	its struct nl_pstate (npt_get_cred(), npt_has_priv()), which carries
+	the sender's CRED_FLAG_NOPRIVS; nlp_get_cred() and nlp_has_priv() keep
+	answering for the socket's credential (dumps, notification
+	filtering).  An out-of-tree netlink family that decides privilege in
+	its handler with nlp_has_priv() should use npt_has_priv(); commands
+	with genl_cmd.cmd_priv or rtnl priv are already covered.  Netlink
+	sockets decline aio(4) (EOPNOTSUPP).
+
+20261221:
+	TrustedZFS ZFD_MOUNT can wait for a dataset's last-anchor teardown
+	(mapped-state slice G0).  struct zfd_mount_args gains zm_flags
+	(ZFD_MOUNT_F_WAIT; unknown bits are EINVAL), so its size and the
+	ZFD_MOUNT ioctl number change: a program built against the old
+	<sys/zfshandle.h> gets ENOTTY from ZFD_MOUNT on the new kernel, and
+	libtrustedzfs (tzfs_mount(3), the new tzfs_mount_wait(3)) needs the
+	new kernel.  Rebuild world with the kernel.  BSDFilesystem(8) now
+	sets sync, recordsize and primarycache on durable claims (see its
+	manual).
+
+20261220:
+	Kernel identity slice R2: launchers set the responsible process with
+	responsibility_set(2), and the cap_process(2) origin calls are gone.
+	- cap_process(2) operations 5 and 6 (MAC_CAP_PROCESS_ORIGIN_EXPORT,
+	  MAC_CAP_PROCESS_ORIGIN_SET) answer EINVAL and their names are
+	  removed; libservice's service_origin_export() and
+	  service_origin_set() are removed.
+	- The responsible_uniqueid and responsible_pid of struct
+	  mac_cap_process_info, of the mac_capability(4) process stamp and of
+	  libchannel's struct channel_process_identity, and dq(4)'s
+	  dxe_responsible_pid, report the responsible process of
+	  responsibility_set(2): the process itself when it is its own, so
+	  never 0 where they used to read 0 for "no origin".
+	- struct proc lost p_cap_responsible and p_cap_responsible_pid (a KBI
+	  change: rebuild out-of-tree kernel modules).
+	- An exec that selects a launch grant carrying
+	  CAP_AUTH_ROLE_RESPONSIBILITY gives the image that right
+	  (p_respset), kept across auth_clear(2), lost at a dq(4) attach or a
+	  prison change, not inherited.  Capsule puts the role into
+	  switchboard's grant, which switchboard still drops at start-up.
+	  Each unit's responsible process is set before it executes; Capsule
+	  disclaims each getty.  A unit manifest may ask for the role with
+	  roles = ["responsibility"] (root-owned System bundles only, not a
+	  private helper).
+	- confine(1)'s Open request no longer carries an origin descriptor
+	  (bsd.confine.v1 OpenRequest): rebuild confine(1) and BSDConfine(8)
+	  together.
+	Rebuild world with the kernel.
+
+20261219:
+	Network interface descriptors, slice ID2 (ifnet(2)): ifnet_create(2)
+	(1037) creates an interface by cloner and returns a descriptor, owning
+	with IFNET_F_OWNING; IFNIOC_VMOVE, IFNIOC_VRECLAIM and IFNIOC_DESTROY
+	move and destroy by descriptor; ifnet_derive(2) with IFNET_DERIVE_PEER
+	gives an epair(4) half's peer.  CAP_JAIL_IFMOVE takes the former
+	CAP_UNUSED1_45 and widens CAP_ALL1: rebuild world with the kernel;
+	programs that statically link the old Capsicum rights implementation
+	must also be rebuilt because it rejects the new right.  Interface
+	cloners are unchanged (a pair's peer method is set with ifc_set_peer()
+	after ifc_attach_cloner()).  Destroying an epair(4) b half while its
+	pair is still being created now fails with EBUSY instead of panicking.
+
+20261217:
+	Network interface descriptors (ifnet(2)): new system calls
+	ifnet_open(2) (1036) and ifnet_derive(2) (1039), descriptor type
+	DTYPE_IFNET (139), KF_TYPE_IFNET (135) with a kf_ifnet member of
+	struct kinfo_file, and the header <net/if_desc.h>.  struct ifnet
+	gains if_descs: rebuild network drivers and other modules that use
+	its layout with the kernel, and world for procstat(1), fstat(1) and
+	libprocstat.
+
+20261217:
+	jail_socket(2) adds CAP_JAIL_SOCKET at the former CAP_UNUSED1_46
+	and widens CAP_ALL1.  Rebuild world with the kernel; programs that
+	statically link the old Capsicum rights implementation must also be
+	rebuilt because it rejects the new right.
+
+20261215:
+	Kernel identity slice T1: the audit token (audit_token(3)) is the only
+	process identity.  The capability nonce and the OES identities are
+	gone; every consumer reads the token's uniqueid or image id.  Structure
+	sizes and field offsets are unchanged and nothing is versioned (pre-1.0):
+	rebuild world with the kernel.  Removed:
+	- the mac_capability identity service (IDENTITY_OP_SELF, IDENTITY_OP_QUERY;
+	  connecting to "identity" fails ENOENT), mac_capability_identity(4) and
+	  mac_capability_identity_proto.h; Capsule no longer delegates it to
+	  switchboard (SWITCHBOARD_IDENTITY_FD is gone and fd 7 is unused) and
+	  "identity" is no longer a delegatable capability name;
+	- the credential nonce label, its exec relabel hooks,
+	  mac_capability_proc_nonce(), the SDT provider mac_capability_nonce and
+	  the DTrace script mac_capability-nonces;
+	- p_cap_identity (now p_uniqueid) and p_cap_execution: the authority
+	  debug family is "same authority and same cr_imageid";
+	- OES's start-time generation and random execution id.
+	Renamed (same offsets; values now the audit token's):
+	- mac_capability_cred_trailer nonce -> imageid; mac_capability_process_stamp
+	  and cap_process(2) struct mac_cap_process_info identity -> uniqueid,
+	  responsible_identity -> responsible_uniqueid; CAP_AUTH_BIND_INVOCATION's
+	  struct cap_authority_bind_invocation process_identity ->
+	  process_uniqueid, execution_nonce -> process_imageid; node_cred_reply
+	  (NODE_OP_CRED) nonce -> imageid;
+	- OES oes_proc_token_t ept_genid -> ept_uniqueid, oes_process_t
+	  ep_exec_id -> ep_imageid, oes_cache_key_t eck_exec_id -> eck_imageid,
+	  oes_event_presented_t controller_nonce -> controller_imageid;
+	- dq(4) struct dq_caller dc_nonce -> dc_imageid, struct
+	  dq_attach_token_info dti_owner_nonce -> dti_owner_imageid, dq.observe
+	  qi_nonce -> qi_imageid;
+	- libchannel struct channel_sender nonce -> imageid, struct
+	  channel_process_identity identity -> uniqueid, responsible_identity ->
+	  responsible_uniqueid; libservice struct service_message_metadata
+	  sender_nonce -> sender_imageid, struct service_identity and
+	  switchboard's SVC_OP_NEW_CLIENT message client_nonce -> client_imageid;
+	- the oeslogger example's JSON keys token_genid, exec_id ->
+	  token_uniqueid, imageid; Capsule's USDT probe ipc-nonce-mismatch ->
+	  ipc-imageid-mismatch; the SDT reason strings mint-wrong-nonce,
+	  release-wrong-nonce and "nonce" -> mint-wrong-image,
+	  release-wrong-image and "imageid".
+	Also changed:
+	- struct proc lost p_cap_identity and p_cap_execution (a KBI change:
+	  rebuild out-of-tree kernel modules);
+	- the identity argument of the mac_capability, mac_capability_isolation
+	  and mac_capability_system SDT probes is the credential's cr_imageid;
+	- the mac_capability label policy is described as "MAC_CAPABILITY
+	  credential label" (it was "... credential nonce");
+	- OES NOSLEEP proc_sched targets carry ept_uniqueid where they carried 0,
+	  and kernel subjects (image id 0) have no OES decision-cache entries;
+	- mac_capability test cases named for the nonce are renamed for the
+	  image id (for example cap_pro_exec_rotates_nonce ->
+	  cap_pro_exec_new_imageid).
+
+20261214:
+	The MAC framework hook chan_check_ctl (channel(4): chan_ctl(2) and the
+	other commands of a channel end) raises MAC_VERSION to 37: rebuild every
+	MAC policy module with the kernel.  Out-of-tree policies built for
+	version 36 no longer load.
+
 20261210:
 	Processes are members of resource domains (rdom(4)): new system call
 	rdom_join(2) (1040), new kinfo_proc field ki_rdom (the last spare long

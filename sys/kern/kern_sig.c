@@ -96,6 +96,8 @@
 
 #define	ONSIG	32		/* NSIG for osig* syscalls.  XXX. */
 
+EVENTHANDLER_LIST_DEFINE(process_signal);
+
 SDT_PROVIDER_DECLARE(proc);
 SDT_PROBE_DECLARE(capsicum, , , signal__capmode__deny);
 SDT_PROBE_DECLARE(capsicum, , , pdkill);
@@ -2303,7 +2305,6 @@ tdsendsignal(struct proc *p, struct thread *td, int sig, ksiginfo_t *ksi)
 
 	ps = p->p_sigacts;
 	KNOTE_LOCKED(p->p_klist, NOTE_SIGNAL | sig);
-	EVENTHANDLER_INVOKE(process_signal, p, sig);
 	procdesc_jobstate(p);
 	prop = sigprop(sig);
 
@@ -2386,6 +2387,11 @@ tdsendsignal(struct proc *p, struct thread *td, int sig, ksiginfo_t *ksi)
 	ret = sigqueue_add(sigqueue, sig, ksi);
 	if (ret != 0)
 		return (ret);
+	/*
+	 * After the signal is queued: a handler wakes threads that test the
+	 * pending set, some of them without the process lock.
+	 */
+	EVENTHANDLER_DIRECT_INVOKE(process_signal, p, sig);
 	signotify(td);
 	/*
 	 * Every SIGKILL (kill, killpg, pdkill, a process descriptor's close,
@@ -2747,7 +2753,6 @@ ptrace_syscallreq(struct thread *td, struct proc *p,
 
 	td->td_sa = tsr->ts_sa;
 
-#ifdef CAPABILITY_MODE
 	if ((se->sy_flags & (SYF_CAPENABLED | SYF_CAPREQUIRED)) == 0) {
 		if (CAP_TRACING(td))
 			ktrcapfail(CAPFAIL_SYSCALL, NULL);
@@ -2765,7 +2770,6 @@ ptrace_syscallreq(struct thread *td, struct proc *p,
 	 * tracee's capability mode, so they can be tested and
 	 * debugged.
 	 */
-#endif
 
 	sy_thr_static = (se->sy_thrcnt & SY_THR_STATIC) != 0;
 	audited = AUDIT_SYSCALL_ENTER(sc, td) != 0;

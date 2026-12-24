@@ -47,6 +47,9 @@
 #include <sys/param.h>
 #include <sys/cap_authority.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
+#include <sys/event.h>
+#include <sys/filio.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/procctl.h>
@@ -62,7 +65,9 @@
 #include <atf-c.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <libutil.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -86,13 +91,21 @@ extern char **environ;
 
 /*
  * A pinned answer.  The message names the row, so a run of these pins on a
- * later kernel lists every changed answer.
+ * later kernel lists every changed answer.  Each errno gets its own text
+ * (strerror(3) returns one static buffer).
  */
 #define	ROW(what, got, want) do {					\
 	int got_ = (int)(got), want_ = (int)(want);			\
+	char gots_[NL_TEXTMAX], wants_[NL_TEXTMAX];			\
+									\
+	(void)strlcpy(gots_, "-", sizeof(gots_));			\
+	(void)strlcpy(wants_, "-", sizeof(wants_));			\
+	if (got_ > 0)							\
+		(void)strerror_r(got_, gots_, sizeof(gots_));		\
+	if (want_ > 0)							\
+		(void)strerror_r(want_, wants_, sizeof(wants_));	\
 	ATF_CHECK_EQ_MSG(want_, got_, "%s: got %d (%s), pinned %d (%s)",	\
-	    (what), got_, got_ > 0 ? strerror(got_) : "-", want_,	\
-	    want_ > 0 ? strerror(want_) : "-");				\
+	    (what), got_, gots_, want_, wants_);			\
 } while (0)
 
 /* The CAP_AUTH_BIND* operations stay on cap_process(2) until LA3. */
@@ -1830,7 +1843,7 @@ ATF_TC_BODY(clock_delegation, tc)
 	ATF_REQUIRE(pipe(p) == 0 && pipe(gate) == 0);
 	claim = claim_clock();
 	/*
-	 * The claim's owner is this process (its nonce; a fork child shares
+	 * The claim's owner is this process (its image id; a fork child shares
 	 * it, an exec rotates it): it passes, as BSDTime does.  Root in a
 	 * program that does not own the claim is isolated.
 	 */
@@ -1983,6 +1996,128 @@ ATF_TC_BODY(bind_to_grant, tc)
 }
 
 /*
+ * S2 (channel-ipc-promotion.md 13, D-S2.1; review 1 M3): the binding holds
+ * on the native calls too.  In a process without the grant, an end bound
+ * to it refuses chan_send(2), chan_recv(2), chan_call(2), chan_ctl(2) and
+ * its other commands (FIONBIO from fcntl(F_SETFL), FIOSETOWN from
+ * fcntl(F_SETOWN), FIONREAD) with EPERM; poll, kevent, fstat and close
+ * stay unchecked.  The same for an end that chan_pair(2) made and the
+ * transition pair's end.  The unbound peer answers everything.
+ */
+static void
+native_rows(int end, int peer, const char *what)
+{
+	struct chan_msg m, rep;
+	struct chan_info ci;
+	struct kevent kev;
+	struct pollfd pfd;
+	struct stat st;
+	const struct timespec zero = { 0, 0 };
+	char buf[16], row[128];
+	int kq, n;
+
+#define	NROW(desc, got, want) do {					\
+	snprintf(row, sizeof(row), "%s: %s", what, (desc));		\
+	ROW(row, (got), (want));					\
+} while (0)
+	/* Something for the bound end to receive, from the unbound peer. */
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(char *, "p");
+	m.cm_len = 1;
+	NROW("the unbound peer sends", ERRNO_OF(chan_send(peer, &m, 0, NULL)),
+	    0);
+	NROW("chan_send", ERRNO_OF(chan_send(end, &m, 0, NULL)), EPERM);
+	memset(&m, 0, sizeof(m));
+	m.cm_data = buf;
+	m.cm_len = sizeof(buf);
+	NROW("chan_recv", ERRNO_OF(chan_recv(end, &m, 0, NULL)), EPERM);
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(char *, "c");
+	m.cm_len = 1;
+	memset(&rep, 0, sizeof(rep));
+	rep.cm_data = buf;
+	rep.cm_len = sizeof(buf);
+	/* A call waits for its reply whatever O_NONBLOCK: a past deadline. */
+	NROW("chan_call", ERRNO_OF(chan_call(end, &m, &rep, 0, &zero)), EPERM);
+	NROW("chan_ctl INFO", ERRNO_OF(chan_ctl(end, CHAN_CTL_INFO, &ci)),
+	    EPERM);
+	NROW("chan_ctl SHUTDOWN", ERRNO_OF(chan_ctl(end, CHAN_CTL_SHUTDOWN,
+	    NULL)), EPERM);
+	/* Clearing O_NONBLOCK (set before the bind) is a FIONBIO. */
+	NROW("fcntl F_SETFL ~O_NONBLOCK", ERRNO_OF(fcntl(end, F_SETFL, 0)),
+	    EPERM);
+	NROW("fcntl F_SETOWN", ERRNO_OF(fcntl(end, F_SETOWN, getpid())),
+	    EPERM);
+	NROW("FIONREAD", ERRNO_OF(ioctl(end, FIONREAD, &n)), EPERM);
+	pfd.fd = end;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	n = poll(&pfd, 1, 0);
+	NROW("poll", n == 1 ? 0 : ERRNO_OF(n), 0);
+	kq = kqueue();
+	ATF_REQUIRE(kq >= 0);
+	EV_SET(&kev, end, EVFILT_READ, EV_ADD, 0, 0, NULL);
+	NROW("kevent EVFILT_READ", ERRNO_OF(kevent(kq, &kev, 1, NULL, 0,
+	    NULL)), 0);
+	(void)close(kq);
+	NROW("fstat", ERRNO_OF(fstat(end, &st)), 0);
+	/* The unbound peer: every command still answers. */
+	NROW("the unbound peer, chan_ctl INFO", ERRNO_OF(chan_ctl(peer,
+	    CHAN_CTL_INFO, &ci)), 0);
+	NROW("the unbound peer, FIONREAD", ERRNO_OF(ioctl(peer, FIONREAD, &n)),
+	    0);
+	NROW("close", ERRNO_OF(close(end)), 0);
+	(void)close(peer);
+#undef NROW
+}
+
+ATF_TC(bind_native_calls);
+ATF_TC_HEAD(bind_native_calls, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "in a process without the grant a "
+	    "bound end refuses chan_send, chan_recv, chan_call, chan_ctl, "
+	    "FIONBIO, FIOSETOWN and FIONREAD with EPERM; poll, kevent, fstat "
+	    "and close are unchecked; for chan_pair(2) and transition ends");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(bind_native_calls, tc)
+{
+	struct cap_authority_bind bind;
+	char pinned[MAXPATHLEN];
+	int image, issuer, native[2], shim[2], token;
+
+	issuer = require_issuer(tc);
+	copy_image(tc, PINNED_IMAGE, pinned, sizeof(pinned));
+	image = open_image(pinned);
+	token = pinned_grant(issuer, image);
+	ATF_REQUIRE_MSG(chan_pair(native, CHAN_CLOEXEC, -1) == 0,
+	    "chan_pair: %s", strerror(errno));
+	channel_pair(shim);
+	/*
+	 * Receives and calls that do not wait, set before the bind (the
+	 * flag is the end's): a kernel that lets a call through returns at
+	 * once instead of waiting for a message or a reply.
+	 */
+	ATF_REQUIRE(fcntl(native[0], F_SETFL, O_NONBLOCK) == 0);
+	ATF_REQUIRE(fcntl(shim[0], F_SETFL, O_NONBLOCK) == 0);
+
+	memset(&bind, 0, sizeof(bind));
+	bind.token_fd = token;
+	bind.capability_fd = native[0];
+	ROW("bind a chan_pair(2) end", ERRNO_OF(bind_op(CAP_AUTH_BIND, issuer,
+	    &bind)), 0);
+	bind.capability_fd = shim[0];
+	ROW("bind a transition end", ERRNO_OF(bind_op(CAP_AUTH_BIND, issuer,
+	    &bind)), 0);
+	native_rows(native[0], native[1], "chan_pair(2) end");
+	native_rows(shim[0], shim[1], "transition end");
+
+	(void)close(token);
+	(void)close(image);
+	(void)close(issuer);
+}
+
+/*
  * LA0 pin: rewritten by LA3 (binding).  The grant binding across exec: the
  * pinned image keeps the end (the grant is valid there), another image
  * loses it (EPERM), and a pending holder (installed, not yet exec'd) is
@@ -2052,7 +2187,7 @@ ATF_TC_BODY(bind_to_grant_across_exec, tc)
  * LA0 pin: rewritten by LA3 (binding).  CAP_AUTH_BIND_INVOCATION
  * (naming.c:363, the control channel) names one observed invocation: the
  * holder, not its fork child, and not its next execution even of the same
- * pinned image, whose stamp carries a new nonce.  LA3's chan_bind_process
+ * pinned image, whose stamp carries a new image id.  LA3's chan_bind_process
  * keeps these three answers.
  */
 ATF_TC(bind_to_invocation);
@@ -2061,7 +2196,7 @@ ATF_TC_HEAD(bind_to_invocation, tc)
 	atf_tc_set_md_var(tc, "descr", "an end bound to the invocation the "
 	    "kernel stamped on a message is 0 for that process only: its fork "
 	    "child is EPERM and so is its next execution of the same pinned "
-	    "image (a new nonce); a zero identity or nonce is EINVAL");
+	    "image (a new image id); a zero identity or image id is EINVAL");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(bind_to_invocation, tc)
@@ -2099,19 +2234,19 @@ ATF_TC_BODY(bind_to_invocation, tc)
 	    "receive the announcement: %s", strerror(errno));
 	ATF_CHECK_EQ(pid, rx.process.pid);
 	ATF_CHECK_EQ(1, rx.authority.valid);
-	ATF_REQUIRE(rx.process.identity != 0 && rx.message.trailer.nonce != 0);
+	ATF_REQUIRE(rx.process.uniqueid != 0 && rx.message.trailer.imageid != 0);
 
 	memset(&inv, 0, sizeof(inv));
 	inv.token_fd = token;
 	inv.capability_fd = pair[0];
-	inv.process_identity = rx.process.identity;
-	ROW("bind with a zero nonce", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION,
+	inv.process_uniqueid = rx.process.uniqueid;
+	ROW("bind with a zero image id", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION,
 	    issuer, &inv)), EINVAL);
-	inv.process_identity = 0;
-	inv.execution_nonce = rx.message.trailer.nonce;
+	inv.process_uniqueid = 0;
+	inv.process_imageid = rx.message.trailer.imageid;
 	ROW("bind with a zero identity", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION,
 	    issuer, &inv)), EINVAL);
-	inv.process_identity = rx.process.identity;
+	inv.process_uniqueid = rx.process.uniqueid;
 	ROW("bind to the invocation", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION,
 	    issuer, &inv)), 0);
 	ROW("bind again", ERRNO_OF(bind_op(CAP_AUTH_BIND_INVOCATION, issuer, &inv)),
@@ -2125,13 +2260,13 @@ ATF_TC_BODY(bind_to_invocation, tc)
 	ROW("the bound invocation sends on it", first.send, 0);
 	ROW("its fork child", first.child_probe, EPERM);
 
-	/* The next execution of the same image announces with a new nonce. */
+	/* The next execution of the same image announces with a new image id. */
 	ATF_REQUIRE_EQ(0, recv_v3(announce[1], &rx2, &byte, sizeof(byte)));
 	ATF_CHECK_EQ(pid, rx2.process.pid);
 	ATF_CHECK_EQ(1, rx2.authority.valid);
-	ATF_CHECK_EQ(rx.process.identity, rx2.process.identity);
-	ATF_CHECK_MSG(rx2.message.trailer.nonce != rx.message.trailer.nonce,
-	    "the nonce did not change across exec");
+	ATF_CHECK_EQ(rx.process.uniqueid, rx2.process.uniqueid);
+	ATF_CHECK_MSG(rx2.message.trailer.imageid != rx.message.trailer.imageid,
+	    "the image id did not change across exec");
 	write_all(gate[1], "g", 1);
 	read_report(p[0], &again);
 	wait_exit(pid, 0);
@@ -2239,8 +2374,8 @@ ATF_TC_BODY(stamp_names_grant_holder, tc)
 	ATF_CHECK_EQ(0, rx.authority.uid);
 	ATF_CHECK(rx.authority.generation != 0);
 	ATF_CHECK_EQ(0, rx.authority.reserved);
-	ATF_CHECK(rx.process.identity != 0);
-	ATF_CHECK(rx.message.trailer.nonce != 0);
+	ATF_CHECK(rx.process.uniqueid != 0);
+	ATF_CHECK(rx.message.trailer.imageid != 0);
 
 	/*
 	 * Revoke while the holder waits; its report shows the revoke, and
@@ -2261,7 +2396,7 @@ ATF_TC_BODY(stamp_names_grant_holder, tc)
 	ATF_CHECK_EQ(0, rx.authority.issuer);
 	ATF_CHECK_EQ(0, rx.authority.identity);
 	ATF_CHECK_EQ(0, rx.authority.generation);
-	ATF_CHECK_MSG(rx.process.identity != 0, "the process stamp is there");
+	ATF_CHECK_MSG(rx.process.uniqueid != 0, "the process stamp is there");
 	write_all(gate[1], "g", 1);
 	read_report(p[0], &r);
 	wait_exit(pid, 0);
@@ -2288,7 +2423,7 @@ ATF_TC_BODY(stamp_names_grant_holder, tc)
 	ATF_CHECK_EQ(0, rx.authority.generation);
 	ATF_CHECK_EQ(0, rx.authority.kind);
 	ATF_CHECK_EQ(0, rx.authority.uid);
-	ATF_CHECK_MSG(rx.process.identity != 0, "the process stamp is there");
+	ATF_CHECK_MSG(rx.process.uniqueid != 0, "the process stamp is there");
 
 	(void)close(image);
 	(void)close(pair[0]);
@@ -2317,6 +2452,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, clock_delegation);
 	ATF_TP_ADD_TC(tp, bind_to_grant);
 	ATF_TP_ADD_TC(tp, bind_to_grant_across_exec);
+	ATF_TP_ADD_TC(tp, bind_native_calls);
 	ATF_TP_ADD_TC(tp, bind_to_invocation);
 	ATF_TP_ADD_TC(tp, stamp_names_grant_holder);
 	return (atf_no_error());

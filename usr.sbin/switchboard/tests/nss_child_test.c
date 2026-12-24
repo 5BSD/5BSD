@@ -39,7 +39,7 @@ clear_authority(long number, ...)
 	va_list ap;
 	check(step == 1 && number == SYS_cap_process);
 	va_start(ap, number);
-	check(va_arg(ap, int) == MAC_CAP_PROCESS_CLEAR);
+	check(va_arg(ap, int) == MAC_CAP_PROCESS_SET_NONE);
 	check(va_arg(ap, int) == -1);
 	check(va_arg(ap, int) == 0);
 	check(va_arg(ap, void *) == NULL);

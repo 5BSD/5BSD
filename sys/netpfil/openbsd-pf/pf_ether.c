@@ -865,11 +865,11 @@ pf_eth_is_ioctl(u_long cmd)
 
 /* The DIOC*ETHRULE* ioctls, with pfioctl()'s permission checks. */
 int
-pf_eth_ioctl(u_long cmd, caddr_t addr, int flags)
+pf_eth_ioctl(u_long cmd, caddr_t addr, int flags, int effective_securelevel)
 {
 	int error;
 
-	if (cmd == DIOCADDETHRULE && securelevel > 1)
+	if (cmd == DIOCADDETHRULE && effective_securelevel > 1)
 		return (EPERM);
 	if (!(flags & FWRITE) && (cmd == DIOCADDETHRULE ||
 	    (cmd == DIOCGETETHRULE &&

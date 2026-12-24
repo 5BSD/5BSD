@@ -114,7 +114,7 @@ bsd_tree_file(name = "opt_rdom", tree = ":generic_config", member = "opt_rdom.h"
     output = "generic_options/opt_rdom.h", python = "@bsd_sdk//toolchain:extra_python",
     python_home = "@bsd_sdk//toolchain:python-home/runtime.json", runtime = ["@bsd_sdk//toolchain:python_stdlib"])
 cc_library(name = "generic_opt_rdom_header", hdrs = [":opt_rdom"],
-    strip_include_prefix = "generic_options", visibility = ["//sys/kern:__pkg__"])
+    strip_include_prefix = "generic_options", visibility = ["//sys/kern:__pkg__", "//sys/vm:__pkg__"])
 
 # USB driver options are extracted from the actual target config tree.
 [bsd_tree_file(name = "opt_" + option, tree = ":generic_config", member = "opt_" + option + ".h",

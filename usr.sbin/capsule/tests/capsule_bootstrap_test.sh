@@ -202,14 +202,16 @@ bootstrap_starts_switchboard_cleanup()
 	cleanup_common
 }
 
-# R17 of the channel promotion (channel-ipc-promotion.md S0): on dev Capsule
-# holds the system route's server end and hands it to every SwitchBoard start
-# as fd 9, named by SWITCHBOARD_DISCOVERY_FD.  S7 takes Capsule out of the
-# discovery path and inverts this case.
+# R17 of the channel promotion (channel-ipc-promotion.md S0), inverted: until
+# S4b Capsule held the system route's server end and handed it to every
+# SwitchBoard start as fd 9, named by SWITCHBOARD_DISCOVERY_FD; until S7 it
+# also delegated a mac_capability channel factory as fd 4, named by
+# SWITCHBOARD_CHANNEL_SVC_FD.  The kernel's system route and chan_pair(2)
+# replace both, so the start receives neither.
 atf_test_case bootstrap_hands_discovery_fd cleanup
 bootstrap_hands_discovery_fd_head()
 {
-	atf_set "descr" "SwitchBoard's start receives Capsule's discovery route as fd 9 (SWITCHBOARD_DISCOVERY_FD), a channel end"
+	atf_set "descr" "SwitchBoard's start receives no discovery route and no channel factory: no fd 9, no mac_capability instance at fd 4, neither variable"
 	atf_set "require.user" "root"
 	require_capsule_stack_kmods
 }
@@ -222,11 +224,18 @@ bootstrap_hands_discovery_fd_body()
 		cat "$logfile" 2>/dev/null
 		atf_fail "bootstrap fixture did not start"
 	fi
-	atf_check -s exit:0 -o ignore grep -x "discovery_env=9" \
+	atf_check -s exit:0 -o ignore grep -x "discovery_env=none" \
 	    switchboard-started.out
-	atf_check -s exit:0 -o ignore grep -x "discovery_fd9=channel" \
+	atf_check -s exit:0 -o ignore grep -x "discovery_fd9=none" \
 	    switchboard-started.out
-	atf_check -s exit:0 -o ignore \
+	atf_check -s exit:0 -o ignore grep -x "channel_svc_env=none" \
+	    switchboard-started.out
+	# fd 4 may be reused before the fixture's main(); what S7 removes is the
+	# mac_capability channel service there (the fixture names it).
+	cat switchboard-started.out
+	atf_check -s exit:0 -o ignore grep -E "^channel_svc_fd4=(none|other)$" \
+	    switchboard-started.out
+	atf_check -s exit:1 \
 	    grep "bootstrap: boot discovery channel created" "$logfile"
 }
 bootstrap_hands_discovery_fd_cleanup()
@@ -246,8 +255,8 @@ lookup_without_route_body()
 	capd_find_lookup_exec
 	prepare_paths
 	mkdir -p "$(pwd)/switchboard.d"
-	# No service manager: no SwitchBoard start, so Capsule creates no boot
-	# discovery channel, and no SwitchBoard hands one over.
+	# No service manager: no SwitchBoard start, so no SwitchBoard hands a
+	# route over (Capsule creates none of its own since channel S4b).
 	cat > "$conffile" <<EOF
 pidfile = "$pidfile";
 control_socket = "$sockpath";
@@ -269,32 +278,70 @@ lookup_without_route_cleanup()
 	cleanup_common
 }
 
+# Since channel S4b Capsule holds only the route its SwitchBoard hands over:
+# the connector of that SwitchBoard's system listener (a SwitchBoard that is
+# not the boot's cannot bind the system route).  capd_lookup_exec installs
+# it (cap_process(2) SET accepts a connector only).
 atf_test_case lookup_capsule_route cleanup
 lookup_capsule_route_head()
 {
-	atf_set "descr" "CTL_OP_LOOKUP hands out Capsule's own boot route although SwitchBoard never sent one"
+	atf_set "descr" "CTL_OP_LOOKUP hands out the connector SwitchBoard sent, which installs as a route"
 	atf_set "require.user" "root"
 	require_capsule_stack_kmods
 }
 lookup_capsule_route_body()
 {
+	echo "route-then-sleep" > mock-mode
 	build_mock_switchboard
 	capd_find_lookup_exec
 	start_capsule
-	# This service-manager double never sends CAPSULE_OP_SET_AMBIENT_LOOKUP.
-	# Capsule creates the boot discovery channel itself before it starts
-	# SwitchBoard, so a route is held anyway.
-	if ! wait_for_file switchboard-started.out; then
+	if ! wait_for_file switchboard-route.out; then
 		cat "$logfile" 2>/dev/null
-		atf_fail "bootstrap fixture did not start"
+		atf_fail "bootstrap fixture did not hand its route over"
 	fi
-	atf_check -s exit:0 -o ignore grep "bootstrap: boot discovery channel created" "$logfile"
+	atf_check -s exit:0 -o ignore grep -x handed switchboard-route.out
+	atf_check -s exit:1 grep "bootstrap: boot discovery channel created" "$logfile"
 	atf_check -s exit:0 -o empty -e empty \
 	    "$capd_lookup_exec_bin" -s "$sockpath" /usr/bin/true
 	atf_check -s exit:1 grep "control: lookup: no route held" "$logfile"
 }
 lookup_capsule_route_cleanup()
 {
+	cleanup_common
+}
+
+# Channel S7: CAPSULE_OP_CREATE_CHANNEL (opcode 4) is retired.  Before S7
+# Capsule answered it with status 0 and a channel pair; SwitchBoard makes its
+# pairs with chan_pair(2) since S3.  Now the opcode is an unknown operation:
+# ENOTSUP (45, sys/errno.h), no descriptor, and Capsule goes on serving
+# the channel.
+atf_test_case create_channel_retired cleanup
+create_channel_retired_head()
+{
+	atf_set "descr" "CAPSULE_OP_CREATE_CHANNEL answers ENOTSUP with no descriptor, and Capsule keeps serving"
+	atf_set "require.user" "root"
+	require_capsule_stack_kmods
+}
+create_channel_retired_body()
+{
+	echo "create-channel-then-sleep" > mock-mode
+	build_mock_switchboard
+	start_capsule
+	if ! wait_for_file switchboard-retired.out; then
+		cat "$logfile" 2>/dev/null
+		atf_fail "bootstrap fixture did not report the retired operation"
+	fi
+	atf_check -s exit:0 -o ignore \
+	    grep -x "status=45 fds=0 errno=0" \
+	    switchboard-retired.out
+	atf_check -s exit:0 -o ignore grep "capsule_proto: unknown op 4" \
+	    "$logfile"
+	capd_capsule_ctl "$sockpath" status | grep -q running ||
+	    atf_fail "Capsule status request failed"
+}
+create_channel_retired_cleanup()
+{
+	rm -f mock-mode
 	cleanup_common
 }
 
@@ -565,7 +612,7 @@ wait_file_follows_replaced_file_body()
 atf_test_case channel_end_resets_held_lookup cleanup
 channel_end_resets_held_lookup_head()
 {
-	atf_set "descr" "a lookup registration SwitchBoard received but never answered ends with ECONNRESET when Capsule ends the channel and kills SwitchBoard"
+	atf_set "descr" "a lookup SwitchBoard received but never answered ends with ECONNRESET when Capsule ends the channel and kills SwitchBoard"
 	atf_set "require.user" "root"
 	require_capsule_stack_kmods
 	atf_set "timeout" "180"
@@ -582,15 +629,15 @@ channel_end_resets_held_lookup_body()
 	start_capsule
 	wait_for_file switchboard-started.out ||
 	    atf_fail "bootstrap fixture did not start"
-	# The probe registers on Capsule's boot route; the SwitchBoard double
-	# receives the registration (holding the probe's private endpoint)
-	# and never answers it, then fills its Capsule channel until Capsule
-	# cannot reply and kills it.
+	# The probe looks up on the route the SwitchBoard double handed Capsule
+	# (its own line, connected through that connector); the double accepts
+	# the line, receives the lookup and never answers it, then fills its
+	# Capsule channel until Capsule cannot reply and kills it.
 	"$capd_lookup_exec_bin" -s "$sockpath" "$probe" org.test.held \
 	    > probe.out 2>&1 &
 	probe_pid=$!
 	wait_for_file switchboard-lookup-held.out ||
-	    atf_fail "the double did not receive the lookup registration"
+	    atf_fail "the double did not receive the lookup"
 	wait_for_log "switchboard killed by signal" ||
 	    atf_fail "waiting for the end of the channel failed"
 	grep -q "status-only reply failed.*ending the SwitchBoard channel" \
@@ -727,9 +774,9 @@ ambient_signals_denied_control_shutdown_allowed_body()
 	fi
 
 	# The build-time helper is exec'd from a vnode known to rotate the
-	# program nonce (proved by cap_pro_exec_rotates_nonce).  A system
+	# image id (proved by cap_pro_exec_new_imageid).  A system
 	# /bin/kill cannot be used as that proof: depending on its executable
-	# vnode and mount policy, it may not present a distinct nonzero nonce and
+	# vnode and mount policy, it may not present a distinct nonzero image id and
 	# therefore is not a reliable foreign observer.  Exercise the general,
 	# SIGKILL, and SIGCONT branches.
 	for operation in signal0 signal sigkill sigcont; do
@@ -827,6 +874,7 @@ atf_init_test_cases()
 	atf_add_test_case wait_file_follows_replaced_file
 	atf_add_test_case lookup_without_route
 	atf_add_test_case lookup_capsule_route
+	atf_add_test_case create_channel_retired
 	atf_add_test_case control_reload_reaches_switchboard
 	atf_add_test_case bootstrap_channel_loss_kills_switchboard
 	atf_add_test_case bootstrap_ready_logged

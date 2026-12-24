@@ -185,6 +185,9 @@ struct ifnet {
 	struct debugnet_methods *if_debugnet_methods;
 	struct epoch_context	if_epoch_ctx;
 
+	/* 5BSD: interface descriptors (if_desc.c), under ifdesc_mtx. */
+	LIST_HEAD(, ifnetdesc) if_descs;
+
 	/*
 	 * Spare fields to be added before branching a stable branch, so
 	 * that structure can be enhanced without changing the kernel
@@ -202,6 +205,20 @@ struct ifnet {
 
 #define IF_LLADDR(ifp)							\
     LLADDR((struct sockaddr_dl *)((ifp)->if_addr->ifa_addr))
+
+/* 5BSD: interface descriptor moves (ifnet(2), IFNIOC_VMOVE/VRECLAIM). */
+struct vnet;
+int	if_vmove_ifp(struct ifnet *ifp, struct vnet *dst);
+
+/*
+ * 5BSD test kernels only (options IFDESC_TEST_HOOKS, if_desc.c): points
+ * where an armed process's thread parks until released.
+ */
+#define	IFDESC_TEST_PARK_CREATE	1	/* clone created, not yet linked */
+#define	IFDESC_TEST_PARK_PEER	2	/* peer referenced, not yet installed */
+#define	IFDESC_TEST_PARK_VRECLAIM 3	/* reclaim's jail held, not yet moved */
+#define	IFDESC_TEST_PARK_DESTROY 4	/* IFNIOC_DESTROY past step 4 */
+void	ifdesc_test_park(int point);
 
 #endif	/* _KERNEL */
 

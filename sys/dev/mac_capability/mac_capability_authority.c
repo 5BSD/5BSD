@@ -41,10 +41,13 @@
 #include <sys/vnode.h>
 #include <sys/taskqueue.h>
 #include <sys/dqres.h>
+#include <sys/channelvar.h>
 #include <machine/atomic.h>
 #include <security/audit/audit.h>
 #include "mac_capability_internal.h"
 #include "mac_capability_label.h"
+
+MALLOC_DECLARE(M_MAC_CAPABILITY);
 
 FEATURE(cap_authority, "Protected process authority independent of discovery");
 /* auth_issuer(2), auth_grant(2): rtld(1) asks for auth_libdir(2) only here. */
@@ -155,7 +158,6 @@ static struct mtx application_lock;
 MTX_SYSINIT(authority_applications, &application_lock, "authority applications",
     MTX_DEF);
 static unsigned application_count;
-static volatile uint64_t execution_sequence;
 static volatile uint64_t issuer_sequence;
 static bool issuer_revoke(struct authority_issuer *);
 static void issuer_drop(struct authority_issuer *);
@@ -323,9 +325,8 @@ mac_capability_test_issuer_wait_live(u_int most)
 #endif /* MAC_CAPABILITY_TEST_PERMISSIVE */
 
 /*
- * Kernel-only identities: fork preserves a family; exec and explicit authority
- * installation start another. Never recycle an identity. Exhaustion removes
- * implicit family debugging rather than allowing unrelated executions to match.
+ * Issuer and grant identities.  Never recycled: exhaustion returns 0, which
+ * the callers refuse, rather than wrapping onto an identity in use.
  */
 static uint64_t
 next_identity(volatile uint64_t *sequence)
@@ -338,12 +339,6 @@ next_identity(volatile uint64_t *sequence)
 			return (previous + 1);
 	}
 	return (0);
-}
-
-static uint64_t
-new_execution(void)
-{
-	return (next_identity(&execution_sequence));
 }
 
 static unsigned
@@ -557,6 +552,9 @@ cap_authority_selected_roles(const struct cap_authority *a)
  * The caller holds target's PROC lock and stabilizes actor (curproc, or the
  * parent under proctree_lock for PT_TRACE_ME). Never wait for a second PROC
  * lock: two processes may simultaneously ask to inspect each other.
+ * Within an authority, a process may debug another running the same image
+ * (the same cr_imageid: fork shares it, exec and nothing else changes it); a
+ * kernel credential (image id 0) matches nothing.
  */
 int
 cap_authority_debug_check(struct proc *actor, struct proc *target)
@@ -587,8 +585,8 @@ cap_authority_debug_check(struct proc *actor, struct proc *target)
 	if (acquired && !PROC_TRYLOCK(actor))
 		return (EBUSY);
 	allowed = actor->p_cap_authority == a && authority_valid(actor) &&
-	    target->p_cap_execution != 0 &&
-	    actor->p_cap_execution == target->p_cap_execution;
+	    target->p_ucred->cr_imageid != 0 &&
+	    actor->p_ucred->cr_imageid == target->p_ucred->cr_imageid;
 	if (acquired)
 		PROC_UNLOCK(actor);
 	return (allowed ? 0 : EPERM);
@@ -755,10 +753,10 @@ cap_authority_fork(struct proc *parent, struct proc *child)
 	if (child->p_cap_authority != NULL)
 		refcount_acquire(&child->p_cap_authority->refs);
 	child->p_cap_authority_generation = parent->p_cap_authority_generation;
-	child->p_cap_execution = parent->p_cap_execution;
 	child->p_cap_authority_invalid = parent->p_cap_authority_invalid;
 	child->p_cap_authority_pending_exec = parent->p_cap_authority_pending_exec;
 	child->p_cap_authority_stripped = parent->p_cap_authority_stripped;
+	child->p_cap_authority_libdirs = parent->p_cap_authority_libdirs;
 }
 void
 cap_authority_exit(struct proc *p)
@@ -768,7 +766,6 @@ cap_authority_exit(struct proc *p)
 	PROC_LOCK(p);
 	old = p->p_cap_authority;
 	p->p_cap_authority = NULL;
-	p->p_cap_execution = 0;
 	PROC_UNLOCK(p);
 	cap_authority_drop(old);
 }
@@ -780,8 +777,13 @@ cap_authority_cred_changed(struct proc *p, const struct ucred *old,
 
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	/* A process that changes prison is never excluded (rule 5). */
-	if (old->cr_prison != new->cr_prison)
+	if (old->cr_prison != new->cr_prison) {
 		cap_exclusion_clear_locked(p, CAPX_CLEAR_PRISON);
+		/* The responsibility right too, held authority or not. */
+		p->p_respset = false;
+		/* The loader's directories are the old prison's. */
+		p->p_cap_authority_libdirs = false;
+	}
 	if (a == NULL || p->p_cap_authority_invalid)
 		return;
 	/* UNIX credential changes do not change software authority. A prison
@@ -797,9 +799,14 @@ cap_authority_cred_changed(struct proc *p, const struct ucred *old,
  * authority.  As after a prison transition the authority stays named, so
  * the identity remains readable, and is invalid for good: an attached
  * process cannot install another, and exec selects none for it
- * (P2_NO_NEW_PRIVS).  A pending authority is stripped the same way.  The
- * authority's debug protection alone outlasts the strip, until the image is
- * replaced (cap_authority_debug_check()).
+ * (P2_NO_NEW_PRIVS).  A pending authority is stripped the same way.  Two
+ * things outlast the strip: the authority's debug protection, until the
+ * image is replaced (cap_authority_debug_check()), and its library
+ * directories, which auth_libdir(2) keeps answering
+ * (p_cap_authority_libdirs) so that a capability-mode program attached or
+ * follow-committed at its exec can still load the libraries its launch
+ * named: the directory descriptors, with the rights the issuer gave them,
+ * and no role, no attribute, no authority.
  *
  * A process without a usable authority is left as it is.  Never sleeps;
  * the caller holds the process lock and may hold the pwddesc and filedesc
@@ -807,22 +814,33 @@ cap_authority_cred_changed(struct proc *p, const struct ucred *old,
  *
  * A fork of the target that shares neither its descriptor table nor its
  * working-directory state can race the attach: the child may be created
- * unattached and still inherit this state in the fork handler.  It then has
- * no usable authority and keeps the debug protection until it execs, which
- * is harmless.
+ * unattached, without P2_NO_NEW_PRIVS, and still inherit this state in the
+ * fork handler.  It then has no usable authority and keeps the debug
+ * protection until it execs, which is harmless; the library directories do
+ * not answer for it, because auth_libdir(2) requires P2_NO_NEW_PRIVS too
+ * (cap_authority_libdirs_hold_locked()), so a set-id image it executes
+ * never searches them.
  */
 void
 cap_authority_strip_locked(struct proc *p)
 {
 	PROC_LOCK_ASSERT(p, MA_OWNED);
+	/* An attached process attributes nobody else (3.5 D1). */
+	p->p_respset = false;
 	if (p->p_cap_authority == NULL || p->p_cap_authority_invalid)
 		return;
 	p->p_cap_authority_invalid = true;
 	p->p_cap_authority_pending_exec = false;
 	p->p_cap_authority_stripped = true;
+	p->p_cap_authority_libdirs = true;
 	p->p_cap_authority_generation++;
 }
-/* Called before image activation: privileged code needs a secure loader. */
+/*
+ * Called before image activation: privileged code needs a secure loader.
+ * A process that may gain no privilege (P2_NO_NEW_PRIVS, CRED_FLAG_NOPRIVS)
+ * selects no authority here, so everything decided from the selection, the
+ * roles and the base exclusion included, agrees with the exec's commit.
+ */
 struct cap_authority *
 cap_authority_exec_prepare(struct proc *p, struct vnode *image)
 {
@@ -831,7 +849,8 @@ cap_authority_exec_prepare(struct proc *p, struct vnode *image)
 	PROC_LOCK(p);
 	if ((p->p_flag & P_TRACED) != 0 ||
 	    (p->p_traceflag & KTRFAC_MASK) != 0 ||
-	    (p->p_flag2 & P2_NO_NEW_PRIVS) != 0)
+	    (p->p_flag2 & P2_NO_NEW_PRIVS) != 0 ||
+	    (p->p_ucred->cr_flags & CRED_FLAG_NOPRIVS) != 0)
 		goto out;
 	/* Preserve an explicitly scoped managed launch of this same image. */
 	a = p->p_cap_authority;
@@ -879,7 +898,6 @@ cap_authority_exec(struct proc *p, struct vnode *image,
 	 * or an ancestor was attached.
 	 */
 	p->p_cap_authority_stripped = false;
-	p->p_cap_execution = (a != NULL || selected != NULL) ? new_execution() : 0;
 	if (selected != NULL && !atomic_load_acq_int(&selected->revoked) &&
 	    !atomic_load_acq_int(&selected->issuer->revoked) &&
 	    selected->issuer->cred->cr_prison == p->p_ucred->cr_prison &&
@@ -897,8 +915,24 @@ cap_authority_exec(struct proc *p, struct vnode *image,
 			}
 			p->p_cap_authority_invalid = false;
 			p->p_cap_authority_pending_exec = false;
+			p->p_cap_authority_libdirs = false;
 			return;
 		}
+	}
+	/*
+	 * The library directories a dq(4) attach kept serve only an image the
+	 * grant pins (any image for an image-less grant), as the valid grant
+	 * did: the exec of another image leaves them.
+	 */
+	if (p->p_cap_authority_libdirs && a != NULL && a->nexec != 0) {
+		unsigned i;
+
+		for (i = 0; i < a->nexec; i++) {
+			if (a->executable[i] == image)
+				break;
+		}
+		if (i == a->nexec)
+			p->p_cap_authority_libdirs = false;
 	}
 	if (a == NULL || a->nexec == 0 || p->p_cap_authority_invalid)
 		return;
@@ -1077,6 +1111,15 @@ cap_exclusion_exec(struct proc *p, struct image_params *imgp)
 	 */
 	p->p_execguard = imgp->cap_will_exclude &&
 	    (imgp->authority_roles & CAP_AUTH_ROLE_EXECGUARD) != 0;
+	/*
+	 * The responsibility right (kernel-identity-and-coalitions.md 3.5
+	 * D1): the role of the authority this exec selected, excluded or
+	 * not, kept when the process drops the authority (auth_clear(2):
+	 * switchboard, oes-core-exemption.md 1.12).  Replaced by every exec,
+	 * never inherited (fork clears it).
+	 */
+	p->p_respset =
+	    (imgp->authority_roles & CAP_AUTH_ROLE_RESPONSIBILITY) != 0;
 	SDT_PROBE2(cap_exclusion, , , exec, p->p_pid, imgp->cap_will_exclude);
 }
 
@@ -1349,18 +1392,37 @@ get_issuer(struct thread *td, int fd, struct file **fp)
 	return (0);
 }
 
+bool
+cap_authority_issuer_binds_system(struct thread *td, struct file *fp)
+{
+	struct authority_issuer *issuer;
+
+	if (fp->f_ops != &issuer_ops)
+		return (false);
+	issuer = fp->f_data;
+	if (issuer->cred->cr_prison != td->td_ucred->cr_prison ||
+	    atomic_load_acq_int(&issuer->revoked) != 0)
+		return (false);
+#ifdef MAC_CAPABILITY_TEST_PERMISSIVE
+	/* Set before the issuer is published, never changed. */
+	if (issuer->test_made)
+		return (false);
+#endif
+	return (true);
+}
+
 /* Capture ownership, not an endpoint lifetime. No descriptor survives this
  * function. The destination must be unpublished and have no owned reference. */
 int
 cap_authority_binding_acquire(struct thread *td, int issuer_fd, int token_fd,
-    uint64_t identity, uint64_t nonce, struct cap_authority_binding *binding)
+    uint64_t uniqueid, uint64_t imageid, struct cap_authority_binding *binding)
 {
 	struct file *issuer, *token;
 	struct cap_authority *authority;
 	int error;
 
 	bzero(binding, sizeof(*binding));
-	if ((identity == 0) != (nonce == 0))
+	if ((uniqueid == 0) != (imageid == 0))
 		return (EINVAL);
 	error = get_object(td, issuer_fd, &issuer_ops, CAP_WRITE, &issuer);
 	if (error != 0)
@@ -1375,8 +1437,8 @@ cap_authority_binding_acquire(struct thread *td, int issuer_fd, int token_fd,
 		else {
 			cap_authority_retain(authority);
 			binding->authority = authority;
-			binding->process_identity = identity;
-			binding->execution_nonce = nonce;
+			binding->process_uniqueid = uniqueid;
+			binding->process_imageid = imageid;
 		}
 		fdrop(token, td);
 	}
@@ -1393,8 +1455,9 @@ cap_authority_binding_release(struct cap_authority_binding *binding)
 	cap_authority_drop(authority);
 }
 
-/* The issuer binds before delivering the capability. The process identity
- * distinguishes fork descendants; the credential nonce distinguishes execs.
+/* The issuer binds before delivering the capability. The process's
+ * uniqueid distinguishes fork descendants; its image id distinguishes execs
+ * (audit_token(3)).
  * Neither UNIX credentials nor re-executing the same approved image can match
  * another invocation. Software authority and its revocation remain required. */
 int
@@ -1405,21 +1468,21 @@ cap_authority_binding_check_locked(struct proc *p,
 
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 	error = cap_authority_check_locked(p, binding->authority);
-	if (error == 0 && binding->process_identity != 0 &&
-	    (p->p_cap_identity != binding->process_identity ||
-	    mac_capability_proc_nonce(p->p_ucred) != binding->execution_nonce))
+	if (error == 0 && binding->process_uniqueid != 0 &&
+	    (p->p_uniqueid != binding->process_uniqueid ||
+	    p->p_ucred->cr_imageid != binding->process_imageid))
 		error = EPERM;
 	return (error);
 }
 
 bool
 cap_authority_binding_matches(const struct cap_authority_binding *binding,
-    const struct cap_authority_stamp *stamp, uint64_t identity, uint64_t nonce)
+    const struct cap_authority_stamp *stamp, uint64_t uniqueid, uint64_t imageid)
 {
 	return (cap_authority_matches_stamp(binding->authority, stamp) &&
-	    (binding->process_identity == 0 ||
-	    (binding->process_identity == identity &&
-	    binding->execution_nonce == nonce)));
+	    (binding->process_uniqueid == 0 ||
+	    (binding->process_uniqueid == uniqueid &&
+	    binding->process_imageid == imageid)));
 }
 
 /*
@@ -1760,6 +1823,12 @@ sys_auth_issuer(struct thread *td, struct auth_issuer_args *uap)
 		goto refused;
 	}
 	td->td_retval[0] = fd;
+	/*
+	 * PID 1 has an issuer for the service manager it starts: the
+	 * system route becomes the default route of this boot (channel(4)).
+	 */
+	if (!test)
+		chan_sysroute_arm();
 	SDT_PROBE5(mac_capability, , , issuer__decision, identity,
 	    CAP_AUTH_ISSUER_O_ALLOW, reason, 0, 0);
 	if (test)
@@ -1825,10 +1894,10 @@ sys_auth_install(struct thread *td, struct auth_install_args *uap)
 		refcount_acquire(&a->refs);
 		old = p->p_cap_authority;
 		p->p_cap_authority = a;
-		p->p_cap_execution = new_execution();
 		p->p_cap_authority_invalid = false;
 		p->p_cap_authority_pending_exec = a->nexec != 0;
 		p->p_cap_authority_stripped = false;
+		p->p_cap_authority_libdirs = false;
 		p->p_cap_authority_generation++;
 		mac_capability_cred_set_authority(newcred, p);
 		proc_set_cred(p, newcred);
@@ -1854,10 +1923,10 @@ sys_auth_clear(struct thread *td, struct auth_clear_args *uap __unused)
 	oldcred = crcopysafe(p, newcred);
 	old = p->p_cap_authority;
 	p->p_cap_authority = NULL;
-	p->p_cap_execution = 0;
 	p->p_cap_authority_invalid = false;
 	p->p_cap_authority_pending_exec = false;
 	p->p_cap_authority_stripped = false;
+	p->p_cap_authority_libdirs = false;
 	p->p_cap_authority_generation++;
 	mac_capability_cred_set_authority(newcred, p);
 	proc_set_cred(p, newcred);
@@ -1933,9 +2002,43 @@ sys_auth_self(struct thread *td, struct auth_self_args *uap)
 }
 
 /*
+ * The authority a dq(4) attach invalidated (D336), held for its library
+ * directories only: an exec attached or follow-committed at its commit runs
+ * with no software authority, no role and no attribute, and P2_NO_NEW_PRIVS,
+ * but its loader still finds the libraries the launch named.  Only the
+ * state D336 leaves is served: P2_NO_NEW_PRIVS set (a fork racing the
+ * attach can inherit the flag without it, cap_authority_strip_locked()),
+ * and an image the grant pins (cap_authority_exec()).  NULL when p has
+ * none, lacks P2_NO_NEW_PRIVS, or when the grant or its issuer was revoked
+ * or p changed prison since.  PROC_LOCK(p) held.
+ *
+ * The places that clear p_cap_authority_libdirs (a prison change,
+ * auth_install(2), auth_clear(2), an exec of an unpinned image or one that
+ * installs a grant) are backed by the live checks here: a revoked grant or
+ * issuer, another prison or a missing P2_NO_NEW_PRIVS answers NULL
+ * whatever the flag says.
+ */
+static struct cap_authority *
+cap_authority_libdirs_hold_locked(struct proc *p)
+{
+	struct cap_authority *a = p->p_cap_authority;
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	if (a == NULL || !p->p_cap_authority_libdirs ||
+	    (p->p_flag2 & P2_NO_NEW_PRIVS) == 0 ||
+	    atomic_load_acq_int(&a->revoked) ||
+	    atomic_load_acq_int(&a->issuer->revoked) ||
+	    a->issuer->cred->cr_prison != p->p_ucred->cr_prison)
+		return (NULL);
+	cap_authority_retain(a);
+	return (a);
+}
+
+/*
  * auth_libdir(2): a fresh close-on-exec descriptor for library directory
- * index of the caller's valid grant, with the rights the issuer held, as
- * rtld(1) reads them (never from the environment).
+ * index of the caller's valid grant, or of the grant a dq(4) attach
+ * stripped (cap_authority_libdirs_hold_locked()), with the rights the
+ * issuer held, as rtld(1) reads them (never from the environment).
  */
 int
 sys_auth_libdir(struct thread *td, struct auth_libdir_args *uap)
@@ -1949,6 +2052,8 @@ sys_auth_libdir(struct thread *td, struct auth_libdir_args *uap)
 		return (EINVAL);
 	PROC_LOCK(td->td_proc);
 	a = cap_authority_hold_locked(td->td_proc);
+	if (a == NULL)
+		a = cap_authority_libdirs_hold_locked(td->td_proc);
 	PROC_UNLOCK(td->td_proc);
 	if (a == NULL)
 		return (ENOENT);
@@ -1979,14 +2084,17 @@ cap_authority_bind_call(struct thread *td, int op, int fd, void *data)
 	struct cap_authority_bind_invocation invocation = {0};
 	struct mac_capability_instance *instance;
 	struct file *capability;
+	struct cap_authority_binding *bound;
+	struct chan_end *ce;
+	cap_rights_t rights;
 	int error;
 
 	if (op == CAP_AUTH_BIND_INVOCATION) {
 		error = copyin(data, &invocation, sizeof(invocation));
 		if (error != 0)
 			return (error);
-		if (invocation.process_identity == 0 ||
-		    invocation.execution_nonce == 0)
+		if (invocation.process_uniqueid == 0 ||
+		    invocation.process_imageid == 0)
 			return (EINVAL);
 		binding.token_fd = invocation.token_fd;
 		binding.capability_fd = invocation.capability_fd;
@@ -2001,13 +2109,30 @@ cap_authority_bind_call(struct thread *td, int op, int fd, void *data)
 	if (binding.flags != 0 || binding.reserved != 0)
 		return (EINVAL);
 	error = cap_authority_binding_acquire(td, fd, binding.token_fd,
-	    invocation.process_identity, invocation.execution_nonce,
+	    invocation.process_uniqueid, invocation.process_imageid,
 	    &owned_binding);
 	if (error != 0)
 		return (error);
-	error = get_object(td, binding.capability_fd,
-	    &mac_capability_instance_ops, CAP_IOCTL, &capability);
-	if (error == 0) {
+	error = fget(td, binding.capability_fd,
+	    cap_rights_init_one(&rights, CAP_IOCTL), &capability);
+	if (error == 0 && (ce = chan_file_end(capability)) != NULL) {
+		/*
+		 * A channel(4) end (S2): the binding goes to its label,
+		 * which the mac_capability policy checks at every command.
+		 */
+		bound = malloc(sizeof(*bound), M_MAC_CAPABILITY, M_WAITOK);
+		*bound = owned_binding;
+		error = mac_capability_chan_bind(ce, bound);
+		if (error == 0)
+			bzero(&owned_binding, sizeof(owned_binding));
+		else
+			free(bound, M_MAC_CAPABILITY);
+		fdrop(capability, td);
+	} else if (error == 0 &&
+	    capability->f_ops != &mac_capability_instance_ops) {
+		fdrop(capability, td);
+		error = EINVAL;
+	} else if (error == 0) {
 		instance = capability->f_data;
 		mtx_lock(&instance->ci_mtx);
 		if (instance->ci_binding.authority != NULL)

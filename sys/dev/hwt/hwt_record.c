@@ -36,6 +36,7 @@
 #include <sys/hwt.h>
 #include <sys/linker.h>
 #include <sys/pmckern.h> /* linker_hwpmc_list_objects */
+#include <sys/sleepqueue.h>
 
 #include <vm/vm.h>
 #include <vm/uma.h>
@@ -59,7 +60,7 @@
 static MALLOC_DEFINE(M_HWT_RECORD, "hwt_record", "Hardware Trace");
 static uma_zone_t record_zone = NULL;
 
-static struct hwt_record_entry *
+struct hwt_record_entry *
 hwt_record_clone(struct hwt_record_entry *ent, int flags)
 {
 	struct hwt_record_entry *entry;
@@ -68,6 +69,8 @@ hwt_record_clone(struct hwt_record_entry *ent, int flags)
 	if (entry == NULL)
 		return (NULL);
 	memcpy(entry, ent, sizeof(struct hwt_record_entry));
+	entry->pause_token = 0;
+	entry->pause_thread_id = 0;
 	switch (ent->record_type) {
 	case HWT_RECORD_MMAP:
 	case HWT_RECORD_EXECUTABLE:
@@ -127,22 +130,37 @@ hwt_record_unload(void)
 	uma_zdestroy(record_zone);
 }
 
-void
-hwt_record_ctx(struct hwt_context *ctx, struct hwt_record_entry *ent, int flags)
+int
+hwt_record_try_ctx(struct hwt_context *ctx, struct hwt_record_entry *ent,
+    int flags)
 {
 	struct hwt_record_entry *entry;
 
 	KASSERT(ent != NULL, ("ent is NULL"));
 	entry = hwt_record_clone(ent, flags);
-	if (entry == NULL) {
-		/* XXX: Not sure what to do here other than logging an error. */
-		return;
-	}
+	if (entry == NULL)
+		return (ENOMEM);
+
+	hwt_record_publish(ctx, entry);
+	return (0);
+}
+
+/* Takes ownership of an already cloned entry. */
+void
+hwt_record_publish(struct hwt_context *ctx, struct hwt_record_entry *entry)
+{
 
 	HWT_CTX_LOCK(ctx);
 	TAILQ_INSERT_TAIL(&ctx->records, entry, next);
 	HWT_CTX_UNLOCK(ctx);
 	hwt_record_wakeup(ctx);
+}
+
+void
+hwt_record_ctx(struct hwt_context *ctx, struct hwt_record_entry *ent, int flags)
+{
+
+	(void)hwt_record_try_ctx(ctx, ent, flags);
 }
 
 void
@@ -165,10 +183,7 @@ hwt_record_td(struct thread *td, struct hwt_record_entry *ent, int flags)
 		hwt_record_entry_free(entry);
 		return;
 	}
-	HWT_CTX_LOCK(ctx);
-	TAILQ_INSERT_TAIL(&ctx->records, entry, next);
-	HWT_CTX_UNLOCK(ctx);
-	hwt_record_wakeup(ctx);
+	hwt_record_publish(ctx, entry);
 
 	hwt_ctx_put(ctx);
 }
@@ -198,34 +213,66 @@ hwt_record_entry_free(struct hwt_record_entry *entry)
 
 static int
 hwt_record_grab(struct hwt_context *ctx,
-    struct hwt_record_user_entry *user_entry, int nitems_req, int wait)
+    void *user_entries, size_t stride, int nitems_req, int wait, int *count)
 {
 	struct hwt_record_entry *entry;
-	int i;
+	int error, i;
 
+	entry = NULL;
 	if (wait) {
-		mtx_lock(&ctx->rec_mtx);
-		if (TAILQ_FIRST(&ctx->records) == NULL) {
-			/* Wait until we have new records. */
-			msleep(ctx, &ctx->rec_mtx, PCATCH, "recsnd", 0);
+		for (;;) {
+			/*
+			 * Hold the sleep-queue lock across the condition check and
+			 * enqueue.  Producers can still wake from a software
+			 * interrupt without acquiring a sleep mutex.
+			 */
+			sleepq_lock(ctx);
+			HWT_CTX_LOCK(ctx);
+			entry = TAILQ_FIRST(&ctx->records);
+			if (entry != NULL)
+				TAILQ_REMOVE_HEAD(&ctx->records, next);
+			error = ctx->rec_shutdown ? ENXIO : 0;
+			HWT_CTX_UNLOCK(ctx);
+			if (entry != NULL || error != 0) {
+				sleepq_release(ctx);
+				if (entry == NULL)
+					return (error);
+				break;
+			}
+			sleepq_add(ctx, NULL, "recsnd",
+			    SLEEPQ_SLEEP | SLEEPQ_INTERRUPTIBLE, 0);
+			error = sleepq_wait_sig(ctx, 0);
+			if (error != 0)
+				return (error);
 		}
-		mtx_unlock(&ctx->rec_mtx);
 	}
 
 	for (i = 0; i < nitems_req; i++) {
-		HWT_CTX_LOCK(ctx);
-		entry = TAILQ_FIRST(&ctx->records);
-		if (entry)
-			TAILQ_REMOVE_HEAD(&ctx->records, next);
-		HWT_CTX_UNLOCK(ctx);
+		if (entry == NULL) {
+			HWT_CTX_LOCK(ctx);
+			entry = TAILQ_FIRST(&ctx->records);
+			if (entry != NULL)
+				TAILQ_REMOVE_HEAD(&ctx->records, next);
+			HWT_CTX_UNLOCK(ctx);
+		}
 
 		if (entry == NULL)
 			break;
-		hwt_record_to_user(entry, &user_entry[i]);
+		hwt_record_to_user(entry, (struct hwt_record_user_entry *)
+		    ((char *)user_entries + (size_t)i * stride));
+		if (stride == sizeof(struct hwt_record_user_entry_v2)) {
+			struct hwt_record_user_entry_v2 *v2;
+
+			v2 = (struct hwt_record_user_entry_v2 *)user_entries + i;
+			v2->pause_token = entry->pause_token;
+			v2->pause_thread_id = entry->pause_thread_id;
+		}
 		hwt_record_entry_free(entry);
+		entry = NULL;
 	}
 
-	return (i);
+	*count = i;
+	return (0);
 }
 
 void
@@ -267,8 +314,9 @@ hwt_record_send(struct hwt_context *ctx, struct hwt_record_get *record_get)
 	user_entry = malloc(sizeof(struct hwt_record_user_entry) * nitems_req,
 	    M_HWT_RECORD, M_WAITOK | M_ZERO);
 
-	i = hwt_record_grab(ctx, user_entry, nitems_req, record_get->wait);
-	if (i > 0)
+	error = hwt_record_grab(ctx, user_entry, sizeof(*user_entry),
+	    nitems_req, record_get->wait, &i);
+	if (error == 0 && i > 0)
 		error = copyout(user_entry, record_get->records,
 		    sizeof(struct hwt_record_user_entry) * i);
 
@@ -277,6 +325,41 @@ hwt_record_send(struct hwt_context *ctx, struct hwt_record_get *record_get)
 
 	free(user_entry, M_HWT_RECORD);
 
+	return (error);
+}
+
+int
+hwt_record_send_v2(struct hwt_context *ctx, struct hwt_record_get_v2 *request)
+{
+	struct hwt_record_user_entry_v2 *entries;
+	int count, error, requested;
+
+	count = 0;
+
+	error = copyin(request->nentries, &requested, sizeof(requested));
+	if (error != 0)
+		return (error);
+	if (requested < 1 || requested > 1024)
+		return (ENXIO);
+	entries = malloc(sizeof(*entries) * requested, M_HWT_RECORD,
+	    M_WAITOK | M_ZERO);
+	error = hwt_record_grab(ctx, entries, sizeof(*entries), requested,
+	    request->wait, &count);
+	if (error == 0 && count > 0)
+		error = copyout(entries, request->records, sizeof(*entries) * count);
+	if (error == 0)
+		error = copyout(&count, request->nentries, sizeof(count));
+	if (error != 0 && count > 0) {
+		/* Lost tokens must not strand the traced threads. */
+		hwt_ctx_note_failure(ctx, error, -1);
+		for (int i = 0; i < count; i++) {
+			if (entries[i].pause_token != 0)
+				(void)hwt_thread_pause_ack(ctx,
+				    entries[i].pause_thread_id,
+				    entries[i].pause_token);
+		}
+	}
+	free(entries, M_HWT_RECORD);
 	return (error);
 }
 
@@ -307,5 +390,6 @@ hwt_record_kernel_objects(struct hwt_context *ctx)
 void
 hwt_record_wakeup(struct hwt_context *ctx)
 {
+
 	wakeup(ctx);
 }

@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 1, 2026
+.Dd December 21, 2026
 .Dt CAPSULE 8
 .Os
 .Sh NAME
@@ -154,6 +154,11 @@ gives the child a launch grant
 .Pq Xr auth_grant 2
 pinning the service manager's image
 with
+.Dv CAP_AUTH_ROLE_RESPONSIBILITY ,
+whose right to attribute the processes it launches
+.Pq Xr responsibility_set 2
+the service manager keeps after it drops the grant at start-up,
+and, as PID 1,
 .Dv CAP_AUTH_ROLE_CORE ,
 so the service manager runs excluded from
 .Xr oes 4
@@ -376,16 +381,16 @@ The default integrity flags are
 .Dv CP_SF_WAIT | CP_SF_SCHED | CP_SF_KTRACE .
 .Bl -tag -width "visible"
 .It Va ptrace
-Block ptrace attach from foreign nonces.
+Block ptrace attach from other processes.
 Default: true.
 .It Va signal
-Block all signals except SIGKILL and SIGCONT from foreign nonces.
+Block all signals except SIGKILL and SIGCONT from other processes.
 Always enabled.
 .It Va sigkill
-Block SIGKILL from foreign nonces.
+Block SIGKILL from other processes.
 Always enabled.
 .It Va sigcont
-Block SIGCONT from foreign nonces.
+Block SIGCONT from other processes.
 Always enabled.
 .It Va visible
 Hide
@@ -412,7 +417,7 @@ Default: true.
 .Pp
 The signal, sigkill, and sigcont protections are mandatory and cannot be
 disabled by configuration.
-Consequently, all foreign-nonce ambient PID signals, including signal 0,
+Consequently, all ambient PID signals from other processes, including signal 0,
 are denied.
 .Xr service 8
 uses the root-only control socket for status, reload, and graceful shutdown.
@@ -510,7 +515,7 @@ and
 (CIDR notation or
 .Dq * ;
 optional).
-Foreign nonces receive
+Processes running a foreign image receive
 .Er EACCES
 on bind or connect to claimed endpoints.
 Default: empty.
@@ -558,9 +563,27 @@ to
 .Xr switchboard 8 .
 Root only.
 .It Dv CTL_OP_LOOKUP (15)
-Return the discovery route this daemon holds: the lookup channel its own
+Return the discovery route this daemon holds: the connector of its own
+.Xr switchboard 8 Ns 's
+system listener, which that
+.Xr switchboard 8 ,
+not being the boot's, hands over at start.
+The hand-over
+.Pq Dv CAPSULE_OP_SET_SYSTEM_CONNECTOR
+is taken only by a
+.Nm
+that is not PID 1:
+as PID 1,
+.Nm
+holds nothing for
 .Xr switchboard 8
-minted.
+and answers it with
+.Er ENOTSUP .
+The connector it keeps is close-on-fork and close-on-exec: no child of
+.Nm
+inherits it, and it leaves only in a
+.Dv CTL_OP_LOOKUP
+reply.
 Answered only when
 .Va lookup_route_export
 is set in
@@ -572,8 +595,11 @@ Daemon personality only: as PID 1,
 .Nm
 opens no control socket, and the operation would be refused with
 .Er EPERM .
-The channel is attached to the reply header as
-.Dv SCM_RIGHTS .
+The connector is attached to the reply header as
+.Dv SCM_RIGHTS ,
+limited to that one transfer
+.Pq Dv CAP_XFER_ONCE :
+the client may install it as its route but cannot pass it on.
 The route grants no authority;
 .Xr switchboard 8
 admits each request by the sender's software authority.
@@ -592,7 +618,7 @@ via
 registers the following signals so that a process-descriptor supervisor can
 request reload or graceful shutdown with
 .Xr pdkill 2 .
-Foreign-nonce ambient PID-based delivery is denied by mandatory capability
+Ambient PID-based delivery from other processes is denied by mandatory capability
 protection.
 .Bl -tag -width "SIGTERM, SIGINT"
 .It Dv SIGHUP
@@ -942,16 +968,28 @@ does not fail them; if a reserve cannot be taken back it logs that at
 .Dv LOG_CRIT .
 .Pp
 .Nm
-creates the system discovery channel once and keeps it for its lifetime.
-Its client end is the route installed in every getty and in each
+installs no discovery route: getty, login sessions and the scripts it runs
+use the kernel's system route, which the boot's
 .Xr switchboard 8
-process; its server end is passed to each
+binds before it starts any unit
+.Po
+.Xr cap_process 2 ,
 .Xr switchboard 8
-as
-.Ev SWITCHBOARD_DISCOVERY_FD .
-Shells and daemons started under one
+.Sx Lines and Routes
+.Pc .
+The issuer
+.Nm
+creates for
 .Xr switchboard 8
-therefore reach the next one after a restart.
+arms that route for the whole boot, so while no
+.Xr switchboard 8
+serves it a lookup on it would wait: the single-user shell, whatever
+brought single-user, and the scripts
+.Nm
+runs after a failed boot run with no route
+.Pq Dv MAC_CAP_PROCESS_SET_NONE ,
+and their lookups fail with
+.Er ENOENT .
 Once a
 .Xr switchboard 8
 has reported that the boot converged, every later start in the same boot
@@ -1082,21 +1120,15 @@ Claim update complete.
 .El
 .Pp
 .Em Minting :
-.Bl -tag -width "mint-file(path, actions, result)" -compact
-.It Li mint-file(path, actions, result)
-Action-narrowed file isolation token minted.
+.Bl -tag -width "service-delegate(name, result)" -compact
 .It Li mint-net(port_min, port_max, protocol, result)
 Network isolation token minted.
 .It Li mint-system(gates, result)
 System gate token minted.
 .It Li mint-vsock(cid, port_min, port_max, result)
 VSOCK endpoint token minted.
-.It Li channel-create(result)
-Channel created.
 .It Li coalition-create(result)
 Coalition created.
-.It Li kmod-ensure(name, result)
-Pre-exec kernel module prerequisite checked or loaded.
 .It Li service-delegate(name, result)
 Named capability service descriptor delegated for a service launch.
 .El

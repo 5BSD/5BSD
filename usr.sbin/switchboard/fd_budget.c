@@ -78,6 +78,40 @@ switchboard_fd_budget_raise_limit(void)
 	return (0);
 }
 
+/*
+ * Programs' lines need one descriptor each, at most one per process
+ * (channel-ipc-promotion.md 5.6.2), so the line budget is kern.maxproc plus
+ * what SwitchBoard needs for itself (`fixed_need`).  The limit raised above,
+ * the kernel's per-process ceiling, is at least that whenever the ceiling
+ * allows it.  When it does not, say so once at LOG_CRIT and run on: at the
+ * budget SwitchBoard stops accepting lines (domain.c) and the waiting ones
+ * are accepted as others close.  Returns whether the budget was capped.
+ */
+bool
+switchboard_fd_budget_note_lines(rlim_t fixed_need)
+{
+	int maxproc;
+	size_t length;
+	rlim_t need;
+
+	maxproc = 0;
+	length = sizeof(maxproc);
+	if (sysctlbyname("kern.maxproc", &maxproc, &length, NULL, 0) == -1 ||
+	    length != sizeof(maxproc) || maxproc <= 0) {
+		syslog(LOG_WARNING, "descriptor budget: kern.maxproc: %m");
+		return (false);
+	}
+	need = (rlim_t)maxproc + fixed_need;
+	budget_stats.line_need = need;
+	if (budget_stats.soft_limit >= need)
+		return (false);
+	syslog(LOG_CRIT, "descriptor budget capped at %ju, below kern.maxproc "
+	    "(%d) plus %ju of SwitchBoard's own: lines beyond it wait until "
+	    "others close", (uintmax_t)budget_stats.soft_limit, maxproc,
+	    (uintmax_t)fixed_need);
+	return (true);
+}
+
 static int
 reserve_open(void)
 {
@@ -156,8 +190,8 @@ switchboard_fd_budget_fini(void)
  * duplicates and releasing them immediately is an admission barrier for the
  * allocation sequence that follows.
  */
-int
-switchboard_fd_budget_check(size_t required, const char *purpose)
+static int
+budget_probe(size_t required, const char *purpose, bool quiet)
 {
 	int *probe_fds;
 	int error;
@@ -167,7 +201,8 @@ switchboard_fd_budget_check(size_t required, const char *purpose)
 		errno = EINVAL;
 		return (-1);
 	}
-	budget_stats.last_required = required;
+	if (!quiet)
+		budget_stats.last_required = required;
 	if (required == 0)
 		return (0);
 	if (required > SIZE_MAX / sizeof(*probe_fds)) {
@@ -187,6 +222,8 @@ switchboard_fd_budget_check(size_t required, const char *purpose)
 	}
 	if (opened == required)
 		error = 0;
+	else if (quiet)
+		error = errno;
 	else {
 		error = errno;
 		budget_stats.admission_denied++;
@@ -204,6 +241,26 @@ switchboard_fd_budget_check(size_t required, const char *purpose)
 		return (-1);
 	}
 	return (0);
+}
+
+int
+switchboard_fd_budget_check(size_t required, const char *purpose)
+{
+
+	return (budget_probe(required, purpose, false));
+}
+
+/*
+ * The same proof as switchboard_fd_budget_check(), without its log line and
+ * statistics: for a caller that asks again after each event whether room
+ * has come back (domain.c, while accepting is paused), where a refusal is
+ * the expected answer.
+ */
+int
+switchboard_fd_budget_available(size_t required, const char *purpose)
+{
+
+	return (budget_probe(required, purpose, true));
 }
 
 /*

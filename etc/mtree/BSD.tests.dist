@@ -1128,6 +1128,8 @@
                 ccd
                 ..
             ..
+            ifdesc
+            ..
             routing
             ..
             wg
@@ -1525,6 +1527,8 @@
         ..
         BSDAuth
         ..
+        BSDConfine
+        ..
         BSDCrypto
         ..
         BSDDevice
@@ -1552,6 +1556,8 @@
         BSDTrace
         ..
         BSDVM
+        ..
+        auditreduce
         ..
         base-accounts
         ..

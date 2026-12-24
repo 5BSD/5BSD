@@ -28,6 +28,7 @@ void	clock_init(void);
 void	lapic_calibrate(void);
 void	tsc_init(void);
 void	tsc_calibrate(void);
+int	tsc_frequency_snapshot(uint64_t *, uint64_t *);
 
 /*
  * Driver to clock driver interface.

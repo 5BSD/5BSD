@@ -34,6 +34,7 @@
 #include "opt_inet6.h"
 #include "opt_inet.h"
 #include "opt_ddb.h"
+#include "opt_ktrace.h"
 
 #include <sys/param.h>
 #include <sys/capsicum.h>
@@ -104,6 +105,7 @@
 #endif /* INET */
 #ifdef INET6
 #include <netinet6/in6_var.h>
+#include <netinet6/nd6.h>
 #endif /* INET6 */
 #endif /* INET || INET6 */
 
@@ -475,6 +477,7 @@ if_alloc_domain(u_char type, int numa_domain)
 	CK_STAILQ_INIT(&ifp->if_addrhead);
 	CK_STAILQ_INIT(&ifp->if_multiaddrs);
 	CK_STAILQ_INIT(&ifp->if_groups);
+	LIST_INIT(&ifp->if_descs);
 #ifdef MAC
 	mac_ifnet_init(ifp);
 #endif
@@ -550,6 +553,9 @@ if_free_deferred(epoch_context_t ctx)
 
 	KASSERT((ifp->if_flags & IFF_DYING),
 	    ("%s: interface not dying", __func__));
+	/* 5BSD: each interface descriptor holds a reference (if_desc.c). */
+	KASSERT(LIST_EMPTY(&ifp->if_descs),
+	    ("%s: interface descriptors remain", __func__));
 
 	if (if_com_free[ifp->if_alloctype] != NULL)
 		if_com_free[ifp->if_alloctype](ifp->if_l2com,
@@ -1271,6 +1277,29 @@ if_vmove_reclaim(struct thread *td, char *ifname, int jid)
 
 	prison_free(pr);
 	return (0);
+}
+
+/*
+ * 5BSD: move ifp, which the caller holds by reference, from curvnet to dst
+ * for an interface descriptor (ifnet(2): IFNIOC_VMOVE and IFNIOC_VRECLAIM,
+ * which have checked the jail).  ENXIO unless ifp is still on curvnet's
+ * list and not dying; then if_vmove_loan()'s checks.
+ */
+int
+if_vmove_ifp(struct ifnet *ifp, struct vnet *dst)
+{
+	int error;
+
+	sx_xlock(&ifnet_detach_sxlock);
+	if ((ifp->if_flags & IFF_DYING) != 0 || ifp->if_vnet != curvnet)
+		error = ENXIO;
+	else if ((error = if_vmove_check(ifp)) == 0 &&
+	    !if_unlink_ifnet(ifp, true))
+		error = ENXIO;
+	if (error == 0)
+		if_vmove(ifp, dst);
+	sx_xunlock(&ifnet_detach_sxlock);
+	return (error);
 }
 #endif /* VIMAGE */
 
@@ -3022,6 +3051,82 @@ ifhwioctl(u_long cmd, struct ifnet *ifp, caddr_t data, struct thread *td)
 }
 
 /*
+ * 5BSD: the interface requests capability mode allows (capsicum(4)).  The
+ * name in an interface request is a global namespace, so in capability
+ * mode ifioctl answers only reads; changes, creates, destroys and moves
+ * are ECAPMODE.  It is an allowlist because the direction bits do not
+ * separate reads from changes (SIOCGIFMEDIA is _IOWR) and a request
+ * ifioctl does not know reaches the protocol's and then the driver's
+ * ioctl, whose meaning is theirs (SIOCG80211 and the other driver-private
+ * reads are refused).  The interface reads are the IFNR_INFO rows of
+ * ifdesc_route() in if_desc.c; add a read to both, and only when a
+ * capability-mode consumer needs it.
+ */
+static bool
+ifioctl_capmode_allowed(u_long cmd)
+{
+
+	switch (cmd) {
+	/* Reads of the stack's interface lists. */
+	case SIOCGIFCONF:
+	case SIOCIFGCLONERS:
+	case SIOCGIFGMEMB:
+	/* Interface reads ifhwioctl answers. */
+	case SIOCGIFINDEX:
+	case SIOCGIFFLAGS:
+	case SIOCGIFCAP:
+	case SIOCGIFCAPNV:
+	case SIOCGIFDATA:
+	case SIOCGIFMETRIC:
+	case SIOCGIFMTU:
+	case SIOCGIFPHYS:
+	case SIOCGIFDESCR:
+	case SIOCGIFFIB:
+	case SIOCGIFRDOMAIN:
+	case SIOCGHWADDR:
+	case SIOCGIFGROUP:
+	case SIOCGIFMAC:
+	/* Standard reads ifhwioctl passes to the driver. */
+	case SIOCGIFSTATUS:
+	case SIOCGIFPSRCADDR:
+	case SIOCGIFPDSTADDR:
+	case SIOCGIFMEDIA:
+	case SIOCGIFXMEDIA:
+	case SIOCGIFRSSKEY:
+	case SIOCGIFRSSHASH:
+	case SIOCGIFDOWNREASON:
+#ifdef INET
+	/* Address reads in_control answers. */
+	case SIOCGIFADDR:
+	case SIOCGIFBRDADDR:
+	case SIOCGIFDSTADDR:
+	case SIOCGIFNETMASK:
+	case SIOCGIFALIAS:
+#endif
+#ifdef INET6
+	/* Address, ND and scope reads in6_control answers. */
+	case SIOCGIFADDR_IN6:
+	case SIOCGIFDSTADDR_IN6:
+	case SIOCGIFNETMASK_IN6:
+	case SIOCGIFAFLAG_IN6:
+	case SIOCGIFALIFETIME_IN6:
+	case SIOCGIFSTAT_IN6:
+	case SIOCGIFSTAT_ICMP6:
+	case SIOCGIFPSRCADDR_IN6:
+	case SIOCGIFPDSTADDR_IN6:
+	case SIOCGIFINFO_IN6:
+	case SIOCGNBRINFO_IN6:
+	case SIOCGSCOPE6:
+	case SIOCGSCOPE6DEF:
+	case SIOCGDEFIFACE_IN6:
+#endif
+		return (true);
+	default:
+		return (false);
+	}
+}
+
+/*
  * Interface ioctls.
  */
 int
@@ -3034,6 +3139,19 @@ ifioctl(struct socket *so, u_long cmd, caddr_t data, struct thread *td)
 #ifdef VIMAGE
 	bool shutdown;
 #endif
+
+	/*
+	 * Capability mode before anything else, the privilege checks
+	 * included, as for the other global namespaces.  KTR_CAPFAIL
+	 * tracing records the refusal outside capability mode too.
+	 */
+	if (__predict_false(IN_CAPABILITY_MODE(td) || CAP_TRACING(td)) &&
+	    !ifioctl_capmode_allowed(cmd)) {
+		if (CAP_TRACING(td))
+			ktrcapfail(CAPFAIL_SYSCALL, NULL);
+		if (IN_CAPABILITY_MODE(td))
+			return (ECAPMODE);
+	}
 
 	CURVNET_SET(so->so_vnet);
 #ifdef VIMAGE
@@ -3057,15 +3175,22 @@ ifioctl(struct socket *so, u_long cmd, caddr_t data, struct thread *td)
 #ifdef VIMAGE
 	case SIOCSIFVNET:
 		error = priv_check(td, PRIV_NET_SETIFVNET);
-		if (error == 0)
+		if (error == 0) {
+			/* Names and jail IDs are relative to the caller. */
+			CURVNET_SET_QUIET(TD_TO_VNET(td));
 			error = if_vmove_loan(td, ifr->ifr_name, ifr->ifr_jid);
+			CURVNET_RESTORE();
+		}
 		goto out_noref;
 
 	case SIOCSIFRVNET:
 		error = priv_check(td, PRIV_NET_SETIFVNET);
-		if (error == 0)
+		if (error == 0) {
+			CURVNET_SET_QUIET(TD_TO_VNET(td));
 			error = if_vmove_reclaim(td, ifr->ifr_name,
 			    ifr->ifr_jid);
+			CURVNET_RESTORE();
+		}
 		goto out_noref;
 #endif
 	case SIOCIFCREATE:

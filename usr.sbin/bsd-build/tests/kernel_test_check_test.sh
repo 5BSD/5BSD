@@ -123,13 +123,14 @@ ledger_body()
 {
     setup
     tree good
-    # The installed ledger lists what it lists, and its first row is the
-    # dq(4) test option.
+    # The installed ledger lists what it lists, in its own order, and the
+    # dq(4) test option is one of its live rows.  A row's place is not part
+    # of the contract: new rows are added at the top.
     atf_check -s exit:0 -o save:rows -e empty ./check -L
     grep -v -e '^#' -e '^$' "$ledger" > expected
     atf_check -s exit:0 -o empty -e empty cmp rows expected
     atf_check -s exit:0 -o match:'^DQ_TEST_OPEN\|live\|GENERIC-TEST\|dq_testopen_\|' \
-        head -n 1 rows
+        cat rows
     # Every live row of the installed ledger: its marker and its prefix are
     # each refused, naming the row's option.
     while IFS='|' read -r option status config prefix marker knobs; do

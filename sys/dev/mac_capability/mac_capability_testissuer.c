@@ -145,6 +145,31 @@ SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_issuers_wait_live,
     "live (no timeout; EINTR ends it, SA_RESTART resumes it)");
 
 /*
+ * Write one SYS_GATE_* bit: the write returns the errno that gate's hook
+ * (sys_check_gate()) gives the writer's credential, and nothing else
+ * happens.  CTLFLAG_ANYBODY, so a writer without privilege (capprotect
+ * CP_SF_NOPRIVS) reaches the gate decision instead of failing the sysctl
+ * write check (global-privileges GP2 pin GP2-8).
+ */
+static int
+mac_capability_test_issuer_gate_check_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	u_int gate;
+	int error;
+
+	gate = 0;
+	error = sysctl_handle_int(oidp, &gate, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	return (mac_capability_test_issuer_gate_check(req->td->td_ucred, gate));
+}
+SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_gate_check,
+    CTLTYPE_UINT | CTLFLAG_WR | CTLFLAG_ANYBODY | CTLFLAG_MPSAFE, NULL, 0,
+    mac_capability_test_issuer_gate_check_sysctl, "IU",
+    "Test kernel only: write a system gate bit to get its hook's decision "
+    "for the writer's credential");
+
+/*
  * A barrier for a single read of test_issuers_live.  First the reaper frees
  * the messages already handed to it, whose descriptors may hold the last
  * reference to a test issuer or to one of its authorities.  Then every task
@@ -383,6 +408,33 @@ SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_issuer_oes_trylock_fail,
     "process lock were contended (0: off)");
 
 /*
+ * OES test fail point: while set to a pid, no event record can be allocated
+ * for that process as the subject (oes_pending_alloc() fails as it does when
+ * its M_NOWAIT allocation finds no memory).  0 turns it off.
+ */
+volatile u_int mac_capability_test_issuer_oes_alloc_fail;
+
+static int
+mac_capability_test_issuer_oes_alloc_fail_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	value = atomic_load_int(&mac_capability_test_issuer_oes_alloc_fail);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (value < 0)
+		return (EINVAL);
+	atomic_store_int(&mac_capability_test_issuer_oes_alloc_fail, value);
+	return (0);
+}
+SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_issuer_oes_alloc_fail,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    mac_capability_test_issuer_oes_alloc_fail_sysctl, "I",
+    "Test kernel only: a pid for which no OES event record can be "
+    "allocated (0: off)");
+
+/*
  * Hold point for OES deferred delivery (oes_mac.c oes_defer_task_fn()).
  * Writes:
  *  1  arm a hold: the deferred task's next round parks before it takes an
@@ -619,6 +671,133 @@ SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_issuer_oes_gate_hold,
     "(read: 0 off, 1 armed, 2 parked)");
 
 /*
+ * Hold point for a read of an OES AUTH event (oes_dev.c oes_read()).  Write 1
+ * to arm: the next AUTH event a reader takes parks the read after the event
+ * is on ec_delivered and EC_LOCK is dropped, before it is copied out: where
+ * the copy itself can sleep on a fault.  Write 2 to wait until a read has
+ * parked.  Write 0 to release it.  Read: 0 off, 1 armed, 2 parked.
+ *
+ * The parked read holds no lock.  The hold ends with the process that armed
+ * it, and with a signal to the parked thread, as the gate hold above does.
+ */
+static struct mtx mac_capability_test_issuer_oes_read_mtx;
+MTX_SYSINIT(mac_capability_test_issuer_oes_read,
+    &mac_capability_test_issuer_oes_read_mtx, "oes read hold", MTX_DEF);
+static int mac_capability_test_issuer_oes_read_state;
+static pid_t mac_capability_test_issuer_oes_read_owner;	/* read_mtx */
+
+/* read_mtx held: back to off, and wake the parked read and any waiter. */
+static void
+mac_capability_test_issuer_oes_read_off(void)
+{
+
+	mtx_assert(&mac_capability_test_issuer_oes_read_mtx, MA_OWNED);
+	atomic_store_int(&mac_capability_test_issuer_oes_read_state, 0);
+	mac_capability_test_issuer_oes_read_owner = 0;
+	wakeup(&mac_capability_test_issuer_oes_read_state);
+}
+
+void
+mac_capability_test_issuer_oes_read_park(void)
+{
+	int error;
+
+	if (atomic_load_int(&mac_capability_test_issuer_oes_read_state) == 0)
+		return;
+	mtx_lock(&mac_capability_test_issuer_oes_read_mtx);
+	if (mac_capability_test_issuer_oes_read_state == 1) {
+		atomic_store_int(&mac_capability_test_issuer_oes_read_state, 2);
+		wakeup(&mac_capability_test_issuer_oes_read_state);
+		error = 0;
+		while (error == 0 &&
+		    mac_capability_test_issuer_oes_read_state == 2)
+			error = mtx_sleep(
+			    &mac_capability_test_issuer_oes_read_state,
+			    &mac_capability_test_issuer_oes_read_mtx, PCATCH,
+			    "oesrhold", 0);
+		/* Interrupted: release this hold, not one armed since. */
+		if (error != 0 &&
+		    mac_capability_test_issuer_oes_read_state == 2)
+			mac_capability_test_issuer_oes_read_off();
+	}
+	mtx_unlock(&mac_capability_test_issuer_oes_read_mtx);
+}
+
+static void
+mac_capability_test_issuer_oes_read_exit(void *arg __unused, struct proc *p)
+{
+
+	if (atomic_load_int(&mac_capability_test_issuer_oes_read_state) == 0)
+		return;
+	mtx_lock(&mac_capability_test_issuer_oes_read_mtx);
+	if (mac_capability_test_issuer_oes_read_state != 0 &&
+	    mac_capability_test_issuer_oes_read_owner == p->p_pid)
+		mac_capability_test_issuer_oes_read_off();
+	mtx_unlock(&mac_capability_test_issuer_oes_read_mtx);
+}
+
+static void
+mac_capability_test_issuer_oes_read_init(void *arg __unused)
+{
+
+	EVENTHANDLER_REGISTER(process_exit,
+	    mac_capability_test_issuer_oes_read_exit, NULL,
+	    EVENTHANDLER_PRI_ANY);
+}
+SYSINIT(mac_capability_test_issuer_oes_read, SI_SUB_DRIVERS, SI_ORDER_ANY,
+    mac_capability_test_issuer_oes_read_init, NULL);
+
+static int
+mac_capability_test_issuer_oes_read_hold_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	value = atomic_load_int(&mac_capability_test_issuer_oes_read_state);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	error = 0;
+	mtx_lock(&mac_capability_test_issuer_oes_read_mtx);
+	switch (value) {
+	case 0:
+		mac_capability_test_issuer_oes_read_off();
+		break;
+	case 1:
+		if (mac_capability_test_issuer_oes_read_state == 0) {
+			atomic_store_int(
+			    &mac_capability_test_issuer_oes_read_state, 1);
+			mac_capability_test_issuer_oes_read_owner =
+			    req->td->td_proc->p_pid;
+		} else
+			error = EBUSY;
+		break;
+	case 2:
+		/* Until a read parks, or the hold is released (0). */
+		while (error == 0 &&
+		    mac_capability_test_issuer_oes_read_state == 1)
+			error = mtx_sleep(
+			    &mac_capability_test_issuer_oes_read_state,
+			    &mac_capability_test_issuer_oes_read_mtx, PCATCH,
+			    "oesrwait", 0);
+		if (error == 0 &&
+		    mac_capability_test_issuer_oes_read_state != 2)
+			error = ENOENT;
+		break;
+	default:
+		error = EINVAL;
+		break;
+	}
+	mtx_unlock(&mac_capability_test_issuer_oes_read_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_issuer_oes_read_hold,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    mac_capability_test_issuer_oes_read_hold_sysctl, "I",
+    "Test kernel only: 1 parks the next read of an OES AUTH event before it "
+    "copies the event out, 2 waits for it to park, 0 releases it "
+    "(read: 0 off, 1 armed, 2 parked)");
+
+/*
  * Handler park.  A forward of a message sent by the process that armed the
  * park, whose payload length equals debug.mac_capability.test_park_len,
  * stops in mac_capability_forward(),
@@ -727,6 +906,260 @@ SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_park_release,
     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
     mac_capability_test_issuer_park_release_sysctl, "I",
     "Test kernel only: write 1 to let the parked forward go on");
+
+/*
+ * Fork park (fix/attach-keeps-libdirs, review 1 H1).  The next fork by the
+ * process the arming names stops in the process_fork handler
+ * (mac_capability_process.c context_fork()), after fork1() copied the
+ * child's p_flag2 and tables and before the handler copies the authority
+ * state, until released: the window in which a dq(4) attach of the parent
+ * makes an unattached child, without P2_NO_NEW_PRIVS, that inherits the
+ * stripped state.  One knob, debug.mac_capability.test_issuer_fork_park:
+ * write a pid to arm it (EBUSY while armed or parked), -1 to sleep until a
+ * fork is parked (ENOENT if the park was disarmed instead), 0 to release
+ * the parked fork or disarm.  Reads 0 (off), 1 (armed) or 2 (parked).  The
+ * arming process's exit disarms and releases, so a failed test leaves
+ * nothing parked.  No lock is held where the fork parks.
+ */
+static struct mtx mac_capability_test_issuer_fork_mtx;
+MTX_SYSINIT(mac_capability_test_issuer_fork,
+    &mac_capability_test_issuer_fork_mtx, "mac_capability fork park",
+    MTX_DEF);
+static int mac_capability_test_issuer_fork_state;	/* 0, 1 armed, 2 */
+static pid_t mac_capability_test_issuer_fork_pid;	/* (fork_mtx) */
+static pid_t mac_capability_test_issuer_fork_owner;	/* (fork_mtx) */
+
+static void
+mac_capability_test_issuer_fork_off(void)
+{
+
+	mtx_assert(&mac_capability_test_issuer_fork_mtx, MA_OWNED);
+	atomic_store_int(&mac_capability_test_issuer_fork_state, 0);
+	mac_capability_test_issuer_fork_pid = 0;
+	mac_capability_test_issuer_fork_owner = 0;
+	wakeup(&mac_capability_test_issuer_fork_state);
+}
+
+void
+mac_capability_test_issuer_fork_park(struct proc *parent)
+{
+
+	if (atomic_load_int(&mac_capability_test_issuer_fork_state) != 1)
+		return;
+	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, NULL,
+	    "mac_capability fork park");
+	mtx_lock(&mac_capability_test_issuer_fork_mtx);
+	if (mac_capability_test_issuer_fork_state != 1 ||
+	    mac_capability_test_issuer_fork_pid != parent->p_pid) {
+		mtx_unlock(&mac_capability_test_issuer_fork_mtx);
+		return;
+	}
+	atomic_store_int(&mac_capability_test_issuer_fork_state, 2);
+	wakeup(&mac_capability_test_issuer_fork_state);
+	while (mac_capability_test_issuer_fork_state == 2)
+		mtx_sleep(&mac_capability_test_issuer_fork_state,
+		    &mac_capability_test_issuer_fork_mtx, 0, "mcfpark", 0);
+	mtx_unlock(&mac_capability_test_issuer_fork_mtx);
+}
+
+static void
+mac_capability_test_issuer_fork_exit(void *arg __unused, struct proc *p)
+{
+
+	if (atomic_load_int(&mac_capability_test_issuer_fork_state) == 0)
+		return;
+	mtx_lock(&mac_capability_test_issuer_fork_mtx);
+	if (mac_capability_test_issuer_fork_state != 0 &&
+	    mac_capability_test_issuer_fork_owner == p->p_pid)
+		mac_capability_test_issuer_fork_off();
+	mtx_unlock(&mac_capability_test_issuer_fork_mtx);
+}
+
+static void
+mac_capability_test_issuer_fork_init(void *arg __unused)
+{
+
+	EVENTHANDLER_REGISTER(process_exit,
+	    mac_capability_test_issuer_fork_exit, NULL, EVENTHANDLER_PRI_ANY);
+}
+SYSINIT(mac_capability_test_issuer_fork, SI_SUB_DRIVERS, SI_ORDER_ANY,
+    mac_capability_test_issuer_fork_init, NULL);
+
+static int
+mac_capability_test_issuer_fork_park_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	value = atomic_load_int(&mac_capability_test_issuer_fork_state);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	error = 0;
+	mtx_lock(&mac_capability_test_issuer_fork_mtx);
+	if (value > 0) {
+		if (mac_capability_test_issuer_fork_state == 0) {
+			mac_capability_test_issuer_fork_pid = value;
+			mac_capability_test_issuer_fork_owner =
+			    req->td->td_proc->p_pid;
+			atomic_store_int(&mac_capability_test_issuer_fork_state,
+			    1);
+		} else
+			error = EBUSY;
+	} else if (value == 0) {
+		mac_capability_test_issuer_fork_off();
+	} else if (value == -1) {
+		/* Until a fork parks, or the park is disarmed (0). */
+		while (error == 0 && mac_capability_test_issuer_fork_state == 1)
+			error = mtx_sleep(&mac_capability_test_issuer_fork_state,
+			    &mac_capability_test_issuer_fork_mtx, PCATCH,
+			    "mcfwait", 0);
+		if (error == 0 && mac_capability_test_issuer_fork_state != 2)
+			error = ENOENT;
+	} else
+		error = EINVAL;
+	mtx_unlock(&mac_capability_test_issuer_fork_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_issuer_fork_park,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    mac_capability_test_issuer_fork_park_sysctl, "I",
+    "Test kernel only: a pid parks that process's next fork before its "
+    "authority state is copied, -1 waits for it to park, 0 releases it "
+    "(read: 0 off, 1 armed, 2 parked)");
+
+/*
+ * Release park, for the pin that mac_capability_instance_free() waits for
+ * a releaser still inside mac_capability_instance_rele().  The thread that
+ * armed it stops in its next release that is not the last one, after the
+ * reference is dropped and before it reads the instance again.  Two marks
+ * end the park and record which came first: the free found the releaser
+ * registered and is about to wait for it (drained), or the instance went
+ * back to its zone under the parked releaser (freed).  The marks only
+ * record; the free-side one compares the pointer and never reads through
+ * it.
+ */
+#define	MC_RELE_IDLE	0
+#define	MC_RELE_ARMED	1
+#define	MC_RELE_PARKED	2
+#define	MC_RELE_DRAINED	3
+#define	MC_RELE_FREED	4
+static struct mtx mac_capability_test_issuer_rele_mtx;
+MTX_SYSINIT(mac_capability_test_issuer_rele,
+    &mac_capability_test_issuer_rele_mtx, "mac_capability test rele",
+    MTX_DEF);
+static u_int mac_capability_test_issuer_rele_state;	/* (rele_mtx) */
+static struct thread *mac_capability_test_issuer_rele_td; /* (rele_mtx) */
+static const void *mac_capability_test_issuer_rele_obj;	/* (rele_mtx) */
+
+void
+mac_capability_test_issuer_rele_park(const void *obj)
+{
+
+	if (atomic_load_int(&mac_capability_test_issuer_rele_state) !=
+	    MC_RELE_ARMED)
+		return;
+	mtx_lock(&mac_capability_test_issuer_rele_mtx);
+	if (mac_capability_test_issuer_rele_state == MC_RELE_ARMED &&
+	    mac_capability_test_issuer_rele_td == curthread) {
+		/* The armed thread's release must be one that may sleep. */
+		WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK,
+		    &mac_capability_test_issuer_rele_mtx.lock_object,
+		    "mac_capability_test_issuer_rele_park");
+		mac_capability_test_issuer_rele_state = MC_RELE_PARKED;
+		mac_capability_test_issuer_rele_obj = obj;
+		wakeup(&mac_capability_test_issuer_rele_state);
+		/*
+		 * A signal ends the park and disarms it, so the process can
+		 * be killed or exit with a thread parked.
+		 */
+		while (mac_capability_test_issuer_rele_state == MC_RELE_PARKED)
+			if (mtx_sleep(&mac_capability_test_issuer_rele_state,
+			    &mac_capability_test_issuer_rele_mtx, PCATCH,
+			    "mcrele", 0) != 0 &&
+			    mac_capability_test_issuer_rele_state ==
+			    MC_RELE_PARKED)
+				mac_capability_test_issuer_rele_state =
+				    MC_RELE_IDLE;
+	}
+	mtx_unlock(&mac_capability_test_issuer_rele_mtx);
+}
+
+/* freed: obj is back in its zone; otherwise its free waits for releasers. */
+void
+mac_capability_test_issuer_rele_mark(const void *obj, bool freed)
+{
+
+	if (atomic_load_int(&mac_capability_test_issuer_rele_state) !=
+	    MC_RELE_PARKED)
+		return;
+	mtx_lock(&mac_capability_test_issuer_rele_mtx);
+	if (mac_capability_test_issuer_rele_state == MC_RELE_PARKED &&
+	    mac_capability_test_issuer_rele_obj == obj) {
+		mac_capability_test_issuer_rele_state = freed ?
+		    MC_RELE_FREED : MC_RELE_DRAINED;
+		wakeup(&mac_capability_test_issuer_rele_state);
+	}
+	mtx_unlock(&mac_capability_test_issuer_rele_mtx);
+}
+
+static int
+mac_capability_test_issuer_rele_state_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	value = atomic_load_int(&mac_capability_test_issuer_rele_state);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (value != MC_RELE_IDLE && value != MC_RELE_ARMED)
+		return (EINVAL);
+	mtx_lock(&mac_capability_test_issuer_rele_mtx);
+	if (value == MC_RELE_ARMED &&
+	    mac_capability_test_issuer_rele_state == MC_RELE_PARKED) {
+		error = EBUSY;
+	} else {
+		mac_capability_test_issuer_rele_td = value == MC_RELE_ARMED ?
+		    req->td : NULL;
+		mac_capability_test_issuer_rele_state = value;
+		wakeup(&mac_capability_test_issuer_rele_state);
+	}
+	mtx_unlock(&mac_capability_test_issuer_rele_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_rele_state,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    mac_capability_test_issuer_rele_state_sysctl, "I",
+    "Test kernel only: the release park (0 idle, 1 armed, 2 parked, "
+    "3 the free waited for the parked release, 4 the instance was freed "
+    "under it); write 1 to park the writing thread in its next instance "
+    "release that is not the last one, 0 to disarm and let it go on");
+
+static int
+mac_capability_test_issuer_rele_wait_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value;
+
+	value = 0;
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&mac_capability_test_issuer_rele_mtx);
+	while (mac_capability_test_issuer_rele_state == MC_RELE_ARMED &&
+	    error == 0)
+		error = mtx_sleep(&mac_capability_test_issuer_rele_state,
+		    &mac_capability_test_issuer_rele_mtx, PCATCH, "mcrelew",
+		    0);
+	if (error == 0 &&
+	    mac_capability_test_issuer_rele_state == MC_RELE_IDLE)
+		error = ENOENT;
+	mtx_unlock(&mac_capability_test_issuer_rele_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_mac_capability, OID_AUTO, test_rele_wait,
+    CTLTYPE_INT | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, 0,
+    mac_capability_test_issuer_rele_wait_sysctl, "I",
+    "Test kernel only: a write sleeps until the armed release has parked "
+    "(ENOENT: not armed)");
 
 static void
 mac_capability_test_issuer_init(void *arg __unused)

@@ -15,6 +15,7 @@ ATF_TESTS_SH+=	vnet_dev \
 		sockets \
 		securelevel \
 		consumers \
+		delegated_pf \
 		dtrace \
 		bridge \
 		containers \
@@ -42,12 +43,13 @@ ${PACKAGE}FILESMODE_quota_frags.py=	0555
 # (securelevel, quotas), a capability-mode /dev/pf descriptor (consumers)
 # and timed TCP and UDP traffic (dummynet).  stress also uses
 # ../../common/sendfile_helper.
-PROGS+=		sockhelper pfiochelper pf_capfd dnflow
+PROGS+=		sockhelper pfiochelper pf_capfd pf_delegated dnflow
 MAN.sockhelper=
 MAN.pfiochelper=
 MAN.pf_capfd=
+MAN.pf_delegated=
 MAN.dnflow=
-.for p in pfiochelper pf_capfd
+.for p in pfiochelper pf_capfd pf_delegated
 CFLAGS.${p}+=	-I${SRCTOP}/sys/netpfil/openbsd-pf/user
 CFLAGS.${p}+=	-I${SRCTOP}/contrib/openbsd-pf/sys
 CFLAGS.${p}+=	-include ${SRCTOP}/sys/netpfil/openbsd-pf/user/openbsd_compat.h

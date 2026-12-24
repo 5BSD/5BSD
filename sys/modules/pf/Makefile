@@ -17,7 +17,7 @@ CFLAGS.radix.c+=	-DOBSD_RADIX_IMPL
 .for f in ${GLUE}
 CFLAGS.${f}+=	-DOPENBSD_PF_GLUE
 .endfor
-SRCS+=	opt_inet.h opt_inet6.h opt_bpf.h opt_global.h
+SRCS+=	opt_inet.h opt_inet6.h opt_bpf.h opt_global.h opt_pf.h
 
 # Native generated-offset helpers must not include the PF compatibility
 # header before genoffset.c defines GENOFFSET (a self-dependency on offset.inc).

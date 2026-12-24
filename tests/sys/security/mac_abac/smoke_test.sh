@@ -220,6 +220,111 @@ define_invalid_ucl_case removed_transition "transition actions are unsupported" 
 define_invalid_ucl_case append "non-atomic append policies are rejected" \
     'append = true; rules = [];'
 
+# The rules below name labels nobody carries and are loaded in permissive mode.
+# They are read back, never applied.
+
+atf_test_case rule_list_context cleanup
+rule_list_context_head()
+{
+	atf_set "descr" "rule list shows every context constraint of a rule"
+}
+rule_list_context_body()
+{
+	reset_policy
+	printf '%s\n' \
+	    'deny signal type=toolpin ctx:ruid=1234,tty=true -> * ctx:ruid=4321,tty=false' \
+	    'deny signal type=toolpin ctx:sandboxed=true,jail=host,uid=7,gid=8 -> *' \
+	    >policy.rules
+	atf_check -s exit:0 -o match:'loaded 2 rules' \
+	    mac_abac_ctl rule load policy.rules
+	atf_check -s exit:0 -o save:list mac_abac_ctl rule list
+	atf_check -s exit:0 -o ignore \
+	    grep 'subj_context:ruid=1234,tty=true obj_context:' list
+	atf_check -s exit:0 -o ignore \
+	    grep 'obj_context:ruid=4321,tty=false$' list
+	atf_check -s exit:0 -o ignore \
+	    grep 'subj_context:sandboxed=true,jail=host,uid=7,gid=8$' list
+}
+rule_list_context_cleanup()
+{
+	reset_policy
+}
+
+# Every operation a rule can name, as security/mac_abac/mac_abac.h lists them.
+all_operations="exec read write mmap link rename unlink chdir stat readdir
+    create setextattr getextattr lookup open access debug signal sched connect
+    bind listen accept send receive wait mprotect audit deliver"
+
+atf_test_case rule_list_many_operations cleanup
+rule_list_many_operations_head()
+{
+	atf_set "descr" "rule list shows all operations of a rule that has many"
+}
+rule_list_many_operations_body()
+{
+	reset_policy
+	# All operations together print as "all", so leave exec out.
+	ops=$(echo ${all_operations#exec } | tr ' ' ',')
+	echo "deny ${ops} type=toolpin -> *" >policy.rules
+	atf_check -s exit:0 -o match:'loaded 1 rules' \
+	    mac_abac_ctl rule load policy.rules
+	atf_check -s exit:0 -o save:list mac_abac_ctl rule list
+	sed -n 's/.* deny \([^ ]*\) type=toolpin .*/\1/p' list |
+	    tr ',' '\n' | sort >shown
+	echo "${ops}" | tr ',' '\n' | sort >expected
+	atf_check -s exit:0 diff expected shown
+}
+rule_list_many_operations_cleanup()
+{
+	reset_policy
+}
+
+atf_test_case limits_every_operation
+limits_every_operation_head()
+{
+	atf_set "descr" "limits lists every operation a rule can name"
+}
+limits_every_operation_body()
+{
+	atf_check -s exit:0 -o save:limits mac_abac_ctl limits
+	sed -n 's/^ *\([a-z][a-z]*\)  *0x[0-9a-f]*  *.*/\1/p' limits |
+	    sort >shown
+	for op in ${all_operations} all; do echo "${op}"; done | sort >expected
+	atf_check -s exit:0 diff expected shown
+}
+
+atf_test_case ucl_label_key_case cleanup
+ucl_label_key_case_head()
+{
+	atf_set "descr" "UCL label keys keep their case; policy keywords ignore it"
+}
+ucl_label_key_case_body()
+{
+	reset_policy
+	printf '%s\n' \
+	    'RULES = [{ Action = "deny"; OPERATIONS = ["signal"];' \
+	    '    Subject = { ToolPin = "Yes"; NEGATE = true; };' \
+	    '    object = "ToolPin=String";' \
+	    '    Subj_Ctx = { UID = 1234; }; }];' \
+	    >policy.ucl
+	# The UCL parser logs its summary on stderr, and nothing else for a
+	# policy it takes whole (a warning about a key would show here).
+	atf_check -s exit:0 -o match:'loaded 1 rules' \
+	    -e inline:"parsed 1 rules (0 errors)\n" \
+	    mac_abac_ctl rule load policy.ucl
+	atf_check -s exit:0 -o save:list mac_abac_ctl rule list
+	# These hold with and without case-sensitive label keys.
+	atf_check -s exit:0 -o ignore grep -F 'deny signal !' list
+	atf_check -s exit:0 -o ignore grep -F 'subj_context:uid=1234' list
+	atf_check -s exit:0 -o ignore grep -F -e '-> ToolPin=String' list
+	# The key of a UCL object is a label key, not a keyword.
+	atf_check -s exit:0 -o ignore grep -F '!ToolPin=Yes -> ' list
+}
+ucl_label_key_case_cleanup()
+{
+	reset_policy
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case status
@@ -238,4 +343,8 @@ atf_init_test_cases()
 	atf_add_test_case ucl_reject_bad_context
 	atf_add_test_case ucl_reject_removed_transition
 	atf_add_test_case ucl_reject_append
+	atf_add_test_case rule_list_context
+	atf_add_test_case rule_list_many_operations
+	atf_add_test_case limits_every_operation
+	atf_add_test_case ucl_label_key_case
 }

@@ -68,8 +68,8 @@ void bsdfilesystem_crash_test_request(void);
  * cannot replace that binding or authorize a user merely by software identity. */
 struct tzfs_actor {
 	struct cap_authority_stamp authority;
-	uint64_t process_identity;
-	uint64_t execution_nonce;
+	uint64_t uniqueid;	/* the sender's (audit_token(3)) */
+	uint64_t imageid;
 	bool valid;
 };
 
@@ -535,6 +535,64 @@ count_admit(int count, int limit)
 	return (0);
 }
 
+/*
+ * The local properties of a durable (persistent or cache) claim
+ * (mapped-state-library.md 7.3, slice G0).  Set on the claim itself, an
+ * ancestor's value cannot reach it by inheritance: an inherited sync=disabled
+ * would void the power-loss durability a store's commits promise.
+ * recordsize is the system page size, which is LMDB's page size;
+ * primarycache keeps data in the ARC.  Ephemeral claims keep the configured
+ * ephemeral.sync of their parent (tzfs.conf(5)).
+ *
+ * Ensured on every writable open of a durable claim, its creation included,
+ * and on a transaction's staging clone when TXN_BEGIN creates it (before the
+ * consumer writes into it) and again before it replaces the claim: each
+ * property whose source is not local is set; a local value (the claim's own,
+ * or an operator's) is kept.  So a claim created before G0, or one whose
+ * properties were set back to inherited, or a creation cut short between the
+ * create and the sets, gets them at its next writable open.  A recordsize
+ * change applies only to blocks written after it; existing blocks keep their
+ * size, so a store's data stays readable.  Idempotent; the first failure is
+ * returned.
+ */
+static int
+claim_ensure_local_properties(int fd, const char *claim)
+{
+	const struct {
+		const char	*name;
+		uint64_t	 value;
+	} props[] = {
+		{ "sync", BSDFILESYSTEM_ZFS_SYNC_STANDARD },
+		{ "recordsize", (uint64_t)getpagesize() },
+		{ "primarycache", BSDFILESYSTEM_ZFS_CACHE_ALL },
+	};
+	uint64_t current;
+	uint32_t source;
+	int is_string, saved;
+
+	for (size_t i = 0; i < nitems(props); i++) {
+		if (tzfs_get_one_prop(fd, props[i].name, NULL, 0, &current,
+		    &is_string, &source) == -1) {
+			saved = errno;
+			syslog(LOG_ERR, "get %s of claim %s: %m", props[i].name,
+			    claim);
+			errno = saved;
+			return (-1);
+		}
+		if (source == BSDFILESYSTEM_ZPROP_SRC_LOCAL)
+			continue;
+		if (tzfs_set_prop_uint64(fd, props[i].name,
+		    props[i].value) == -1) {
+			saved = errno;
+			syslog(LOG_ERR, "set %s=%ju on claim %s: %m",
+			    props[i].name, (uintmax_t)props[i].value, claim);
+			errno = saved;
+			return (-1);
+		}
+	}
+	return (0);
+}
+
 static int
 grant(struct bsdfilesystem_state *st, const struct tzfs_conn *conn,
     const struct bsdfilesystem_request *rq, char *dataset, size_t dsz, int *keep_fd)
@@ -543,6 +601,7 @@ grant(struct bsdfilesystem_state *st, const struct tzfs_conn *conn,
 	const char *owner = conn->client, *container = conn->container;
 	const char (*groups)[64] = (const char (*)[64])conn->groups;
 	const bool ro = rq->deliver == BSDFILESYSTEM_DELIVER_MOUNTED_RO;
+	bool created = false;
 	int ns_fd, leaf_fd, granted;
 	enum namespace_kind kind;
 	const char *parent_name, *claim;
@@ -682,11 +741,35 @@ grant(struct bsdfilesystem_state *st, const struct tzfs_conn *conn,
 			errno = saved;
 			return (-1);
 		}
-		leaf_fd = bsdfilesystem_ensure_path(ns_fd, claim, ZH_ALL_RIGHTS);
+		leaf_fd = bsdfilesystem_ensure_path_created(ns_fd, claim,
+		    ZH_ALL_RIGHTS, &created);
 	}
 	if (leaf_fd == -1) {
 		int saved = errno;
 
+		(void)close(ns_fd);
+		errno = saved;
+		return (-1);
+	}
+	/*
+	 * A writable open of a durable claim ensures its local properties
+	 * before anything is delivered; a failure fails the open.  A claim this
+	 * request created is destroyed again on that failure rather than left
+	 * behind (its next open would repair it, but nothing was delivered);
+	 * a failed destroy is logged and the request still fails.  Residual:
+	 * between the create and that destroy, another connection of the same
+	 * scope (a bundle or group store) can open the new claim; the destroy
+	 * then invalidates its handle, or fails EBUSY once it has mounted
+	 * (logged).  It needs a property failure on a brand-new claim.
+	 */
+	if (kind == NS_DURABLE &&
+	    claim_ensure_local_properties(leaf_fd, claim) == -1) {
+		int saved = errno;
+
+		(void)close(leaf_fd);
+		if (created && tzfs_destroy(ns_fd, claim) == -1)
+			syslog(LOG_ERR, "undo of new claim %s failed: %m",
+			    claim);
 		(void)close(ns_fd);
 		errno = saved;
 		return (-1);
@@ -734,26 +817,19 @@ grant(struct bsdfilesystem_state *st, const struct tzfs_conn *conn,
 mounted:
 	if (rq->deliver == BSDFILESYSTEM_DELIVER_MOUNTED ||
 	    rq->deliver == BSDFILESYSTEM_DELIVER_MOUNTED_RO) {
-		int dfd, saved, tries;
+		int dfd, saved;
 
 		/*
-		 * The kernel shares one anonymous mount per dataset and refuses
-		 * (EBUSY) a claim that races the last anchor's teardown or a
-		 * concurrent first mount -- the shape of a unit relaunching
-		 * right after its previous instance let go of the store.  That
-		 * window is short; wait it out rather than fail the claim.
+		 * The kernel shares one anonymous mount per dataset.  A claim
+		 * that meets the mount's last-anchor teardown -- the shape of a
+		 * unit relaunching right after its previous instance let go of
+		 * the store -- sleeps in the kernel until the teardown ends,
+		 * then mounts afresh (ZFD_MOUNT_F_WAIT).  Each client is served
+		 * by its own pdfork'd worker (bsdfilesystem_serve()), so the wait
+		 * blocks only this client's requests.  A mount being unmounted by
+		 * another route still fails EBUSY, as does any other refusal.
 		 */
-		for (tries = 0;; tries++) {
-			dfd = tzfs_mount(leaf_fd, false);
-			if (dfd != -1 || errno != EBUSY ||
-			    tries >= BSDFILESYSTEM_MOUNT_BUSY_RETRIES)
-				break;
-			(void)usleep(BSDFILESYSTEM_MOUNT_BUSY_WAIT_US);
-		}
-		if (tries > 0)
-			syslog(LOG_INFO, "mount of claim %s %s after %d busy "
-			    "retr%s", claim, dfd != -1 ? "succeeded" : "failed",
-			    tries, tries == 1 ? "y" : "ies");
+		dfd = tzfs_mount_wait(leaf_fd, false);
 
 		/*
 		 * A read-only claim never chowns: the store belongs to its
@@ -803,7 +879,12 @@ mounted:
 	 * unwritable storage must not be delivered as if it were usable.
 	 */
 	if (rq->owner_uid != 0 && (rq->rights & ZH_MOUNT) != 0) {
-		int dfd = tzfs_mount(leaf_fd, false);
+		/*
+		 * The claim may be an existing one whose previous holder's last
+		 * anchor is being torn down: wait for that, as a mounted
+		 * delivery does.
+		 */
+		int dfd = tzfs_mount_wait(leaf_fd, false);
 
 		if (dfd == -1 ||
 		    fchown(dfd, conn->uid, conn->gid) == -1) {
@@ -1608,6 +1689,14 @@ bsdfilesystem_serve_version(struct bsdfilesystem_state *st, struct tzfs_conn *co
 				rp.status = errno;
 		}
 		if (rp.status == 0) {
+			/*
+			 * Plain tzfs_mount: the TrustedZFS mount registry is
+			 * keyed by dataset GUID, and this clone, created just
+			 * above, has a GUID no mount has ever used (its name
+			 * may recur across worker restarts; its GUID cannot), so
+			 * no entry for it, and no last-anchor teardown, can
+			 * exist.
+			 */
 			dfd = tzfs_mount(clone_fd, true);
 			if (dfd == -1 || bsdfilesystem_limit_readonly_dir(dfd) == -1) {
 				rp.status = errno;
@@ -1763,6 +1852,25 @@ ov_reply:
 			clone_fd = -1;
 			goto tb_cleanup;
 		}
+		/*
+		 * The staging clone becomes the claim at commit, and every write
+		 * of the transaction lands on it: it gets the claim's local
+		 * properties before the consumer can write (a clone inherits
+		 * from the namespace, not from its origin).  TXN_COMMIT ensures
+		 * them again, for a clone made before they existed.
+		 */
+		if (claim_ensure_local_properties(clone_fd, vrp.version) == -1) {
+			vrp.status = errno;
+			(void)close(clone_fd);
+			clone_fd = -1;
+			goto tb_cleanup;
+		}
+		/*
+		 * Plain tzfs_mount: the TrustedZFS mount registry is keyed by
+		 * dataset GUID, and this clone, created just above, has a GUID
+		 * no mount has ever used, so no entry for it, and no
+		 * last-anchor teardown, can exist.
+		 */
 		dfd = tzfs_mount(clone_fd, false);
 		if (dfd == -1 || (conn->uid != 0 &&
 		    fchown(dfd, conn->uid, conn->gid) == -1)) {
@@ -1881,6 +1989,18 @@ tb_reply:
 				    vrq->version, is_str ? base : "?",
 				    vrq->dataset);
 				rp.status = EINVAL;	/* not this claim's txn */
+				goto tc_close;
+			}
+			/*
+			 * The staging clone becomes the claim: it gets the claim's
+			 * local properties first (a clone inherits from the
+			 * namespace, not from its origin).  Before the marker is
+			 * cleared, so a failure leaves the transaction untouched
+			 * and committable again; setting them is idempotent.
+			 */
+			if (claim_ensure_local_properties(clone_fd,
+			    vrq->version) == -1) {
+				rp.status = errno;
 				goto tc_close;
 			}
 			/* Clear the admission marker before mutation. An empty marker
@@ -2135,14 +2255,14 @@ tzfs_request(struct tzfs_conn *conn, struct tzfs_msg *m)
 			rp.status = EACCES;
 			goto reply;
 		}
-		if (m->process != NULL && m->process->identity != 0 &&
-		    sender->nonce != 0 && m->authority != NULL &&
+		if (m->process != NULL && m->process->uniqueid != 0 &&
+		    sender->imageid != 0 && m->authority != NULL &&
 		    m->authority->valid == 1 && m->authority->issuer != 0 &&
 		    m->authority->identity != 0 && m->authority->generation != 0 &&
 		    m->authority->kind == CAP_AUTH_MANAGED && m->authority->reserved == 0) {
 			conn->actor.authority = *m->authority;
-			conn->actor.process_identity = m->process->identity;
-			conn->actor.execution_nonce = sender->nonce;
+			conn->actor.uniqueid = m->process->uniqueid;
+			conn->actor.imageid = sender->imageid;
 			conn->actor.valid = true;
 		}
 		/* Software attribution is not storage authority. Capability-channel

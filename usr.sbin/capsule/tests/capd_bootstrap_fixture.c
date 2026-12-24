@@ -7,9 +7,10 @@
  */
 
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/event.h>
-#include <sys/ioctl.h>
 #include <sys/types.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <errno.h>
@@ -23,7 +24,6 @@
 #include <syslog.h>
 #include <unistd.h>
 
-#include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <capsule_svc_proto.h>
 
@@ -36,71 +36,110 @@ handle_reload(int signo)
 	reload_requested = 1;
 }
 
+/* One request and its reply (chan_call(2)), as SwitchBoard's RPC does. */
 static int
 send_op(int channel_fd, uint32_t op)
 {
-	struct mac_capability_sendmsg_args sa;
-	struct mac_capability_recvmsg_args ra;
 	struct capsule_req_hdr req;
 	struct capsule_reply reply;
+	struct chan_msg rq, rp;
 
 	memset(&req, 0, sizeof(req));
 	req.op = op;
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = &req;
-	sa.payload_len = sizeof(req);
-	sa.reply_token = op;
-	if (ioctl(channel_fd, MAC_CAPABILITY_SENDMSG, &sa) == -1)
-		return (-1);
-
-	memset(&ra, 0, sizeof(ra));
-	ra.payload = &reply;
-	ra.payload_len = sizeof(reply);
-	if (ioctl(channel_fd, MAC_CAPABILITY_RECVMSG, &ra) == -1)
+	memset(&rq, 0, sizeof(rq));
+	rq.cm_data = &req;
+	rq.cm_len = sizeof(req);
+	memset(&rp, 0, sizeof(rp));
+	rp.cm_data = &reply;
+	rp.cm_len = sizeof(reply);
+	if (chan_call(channel_fd, &rq, &rp, 0, NULL) == -1)
 		return (-1);
 	return (reply.status);
 }
 
 /*
- * Send PAYLOAD (LEN bytes, optional descriptors) with TOKEN and wait,
- * without a deadline, for the reply carrying TOKEN, as SwitchBoard does.
- * Returns the reply's status, or -1 (errno set; ECONNRESET when the channel
- * went away).  Replies are received whole; stray descriptors are closed.
+ * capsule_svc_proto.h's opcode 4, CREATE_CHANNEL, retired in channel S7
+ * (the header keeps the number unused, without a name).
  */
-/* Far above any queue's hard limit (queue depth 4096 at most, times the TX hard multiplier). */
-#define	MAC_CAPABILITY_MAX_QUEUE_DEPTH_FIXTURE	(1u << 20)
+#define	FIXTURE_OP_CREATE_CHANNEL	4
 
-static char rx_payload[MAC_CAPABILITY_MAX_MSG];
-static int rx_fds[MAC_CAPABILITY_MAX_FDS];
+/*
+ * One request of a retired operation, with room for the two descriptors
+ * CREATE_CHANNEL answered with before S7.  Writes "status=<n> fds=<n>
+ * errno=<n>" to `path` (status -1 and the call's errno when chan_call(2)
+ * itself failed), so the case reads what Capsule answered.
+ */
+static void
+retired_op(int channel_fd, uint32_t op, const char *path)
+{
+	struct capsule_req_hdr req;
+	struct capsule_reply reply;
+	struct chan_msg rq, rp;
+	FILE *fp;
+	int fds[2], status, error;
+	uint32_t i;
 
+	memset(&req, 0, sizeof(req));
+	req.op = op;
+	memset(&rq, 0, sizeof(rq));
+	rq.cm_data = &req;
+	rq.cm_len = sizeof(req);
+	memset(&reply, 0, sizeof(reply));
+	memset(&rp, 0, sizeof(rp));
+	rp.cm_data = &reply;
+	rp.cm_len = sizeof(reply);
+	rp.cm_fds = fds;
+	rp.cm_nfds = nitems(fds);
+	error = 0;
+	if (chan_call(channel_fd, &rq, &rp, 0, NULL) == -1) {
+		error = errno;
+		status = -1;
+		rp.cm_nfds = 0;
+	} else
+		status = reply.status;
+	for (i = 0; i < rp.cm_nfds; i++)
+		(void)close(fds[i]);
+	fp = fopen(path, "w");
+	if (fp == NULL)
+		return;
+	fprintf(fp, "status=%d fds=%u errno=%d\n", status, rp.cm_nfds, error);
+	fclose(fp);
+}
+
+/* Far above any bound's room for records and replies. */
+#define	FIXTURE_MAX_REQUESTS	(1u << 20)
+
+static char rx_payload[CHAN_MAX_MSG];
+static int rx_fds[CHAN_MAX_FDS];
+
+/*
+ * Wait, without a deadline, for the reply to the asynchronous request
+ * `token` (sent by send_raw()), as SwitchBoard's batched release does.
+ * Returns the reply's status, or -1 (errno set; ECONNRESET when the channel
+ * went away).  Messages are received whole; stray descriptors are closed.
+ */
 static int
 wait_reply(int channel_fd, uint64_t token)
 {
-	struct mac_capability_recvmsg_args ra;
 	struct capsule_reply reply;
+	struct chan_msg m;
 	uint32_t i;
 
 	for (;;) {
-		memset(&ra, 0, sizeof(ra));
-		ra.payload = rx_payload;
-		ra.payload_len = sizeof(rx_payload);
-		ra.fds = rx_fds;
-		ra.nfds = nitems(rx_fds);
-		ra.flags = MAC_CAPABILITY_RECV_F_WAIT;
-		ra._reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
-		if (ioctl(channel_fd, MAC_CAPABILITY_RECVMSG, &ra) == -1) {
+		memset(&m, 0, sizeof(m));
+		m.cm_data = rx_payload;
+		m.cm_len = sizeof(rx_payload);
+		m.cm_fds = rx_fds;
+		m.cm_nfds = nitems(rx_fds);
+		if (chan_recv(channel_fd, &m, CHAN_WAIT, NULL) == -1) {
 			if (errno == EINTR)
 				continue;
 			return (-1);
 		}
-		for (i = 0; i < ra.nfds; i++)
+		for (i = 0; i < m.cm_nfds; i++)
 			close(rx_fds[i]);
-		if (ra.payload_len == 0 && ra.nfds == 0 && ra.reply_token == 0) {
-			errno = ECONNRESET;
-			return (-1);
-		}
-		if (ra.reply_token != token ||
-		    ra.payload_len < sizeof(reply))
+		if ((m.cm_flags & CHAN_RF_REPLY) == 0 || m.cm_token != token ||
+		    m.cm_len < sizeof(reply))
 			continue;
 		memcpy(&reply, rx_payload, sizeof(reply));
 		return (reply.status);
@@ -110,60 +149,101 @@ wait_reply(int channel_fd, uint64_t token)
 static void	write_file(const char *, const char *);
 
 /*
- * Receive one message from the discovery route Capsule handed over
- * (SWITCHBOARD_DISCOVERY_FD), as SwitchBoard does, and keep what it carries
- * without answering: for a registration, the client's private endpoint,
- * whose other end the client waits on for the ACK.  Writes
- * switchboard-lookup-held.out once held.
+ * Hand Capsule a route to this double, as a SwitchBoard that is not the
+ * boot's does (channel S4b): the connector of a listener of its own, in
+ * CAPSULE_OP_SET_SYSTEM_CONNECTOR.  Returns the listener, or -1.
  */
 static int
-hold_lookup(void)
+hand_route(int channel_fd)
 {
-	struct mac_capability_recvmsg_args ra;
-	const char *fd_string;
-	int discovery_fd;
+	struct capsule_req_hdr req;
+	struct capsule_reply reply;
+	struct chan_msg rq, rp;
+	int fds[2], error;
 
-	fd_string = getenv("SWITCHBOARD_DISCOVERY_FD");
-	if (fd_string == NULL) {
-		syslog(LOG_ERR, "SWITCHBOARD_DISCOVERY_FD not set");
+	if (chan_listen(fds, CHAN_CLOEXEC, 0, 0) == -1) {
+		syslog(LOG_ERR, "chan_listen: %m");
 		return (-1);
 	}
-	discovery_fd = atoi(fd_string);
+	memset(&req, 0, sizeof(req));
+	req.op = CAPSULE_OP_SET_SYSTEM_CONNECTOR;
+	memset(&rq, 0, sizeof(rq));
+	rq.cm_data = &req;
+	rq.cm_len = sizeof(req);
+	rq.cm_fds = &fds[1];
+	rq.cm_nfds = 1;
+	memset(&rp, 0, sizeof(rp));
+	rp.cm_data = &reply;
+	rp.cm_len = sizeof(reply);
+	error = chan_call(channel_fd, &rq, &rp, 0, NULL) == -1 ? errno :
+	    reply.status;
+	(void)close(fds[1]);
+	if (error != 0) {
+		syslog(LOG_ERR, "SET_SYSTEM_CONNECTOR: %s", strerror(error));
+		(void)close(fds[0]);
+		return (-1);
+	}
+	return (fds[0]);
+}
+
+/*
+ * Accept one line on the route handed over (hand_route()), receive one
+ * message on it, as SwitchBoard does, and keep it without answering: the
+ * client's lookup, whose answer it waits for.  Writes
+ * switchboard-lookup-held.out once held.  The line stays open until this
+ * process dies.
+ */
+static int
+hold_lookup(int listener)
+{
+	struct chan_msg m;
+	int line;
+
+	while ((line = chan_accept(listener, CHAN_CLOEXEC, NULL)) == -1) {
+		if (errno != EINTR) {
+			syslog(LOG_ERR, "chan_accept: %m");
+			return (-1);
+		}
+	}
 	for (;;) {
-		memset(&ra, 0, sizeof(ra));
-		ra.payload = rx_payload;
-		ra.payload_len = sizeof(rx_payload);
-		ra.fds = rx_fds;
-		ra.nfds = nitems(rx_fds);
-		ra.flags = MAC_CAPABILITY_RECV_F_WAIT;
-		ra._reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
-		if (ioctl(discovery_fd, MAC_CAPABILITY_RECVMSG, &ra) == 0)
+		memset(&m, 0, sizeof(m));
+		m.cm_data = rx_payload;
+		m.cm_len = sizeof(rx_payload);
+		m.cm_fds = rx_fds;
+		m.cm_nfds = nitems(rx_fds);
+		if (chan_recv(line, &m, CHAN_WAIT, NULL) == 0)
 			break;
 		if (errno != EINTR) {
-			syslog(LOG_ERR, "discovery recvmsg: %m");
+			syslog(LOG_ERR, "line chan_recv: %m");
 			return (-1);
 		}
 	}
 	/* The received descriptors stay open until this process dies. */
 	syslog(LOG_INFO, "holding a lookup message with %u descriptors",
-	    ra.nfds);
+	    m.cm_nfds);
 	write_file("switchboard-lookup-held.out", "held\n");
 	return (0);
 }
 
+/*
+ * An asynchronous request (CHAN_ASYNC_CALL): its token, for wait_reply(),
+ * in *tokenp.  On a non-blocking descriptor a full queue is EAGAIN.
+ */
 static int
 send_raw(int channel_fd, const void *payload, uint32_t len, const int *fds,
-    uint32_t nfds, uint64_t token)
+    uint32_t nfds, uint64_t *tokenp)
 {
-	struct mac_capability_sendmsg_args sa;
+	struct chan_msg m;
 
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = payload;
-	sa.payload_len = len;
-	sa.fds = fds;
-	sa.nfds = nfds;
-	sa.reply_token = token;
-	return (ioctl(channel_fd, MAC_CAPABILITY_SENDMSG, &sa));
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(void *, payload);
+	m.cm_len = len;
+	m.cm_fds = __DECONST(int *, fds);
+	m.cm_nfds = nfds;
+	if (chan_send(channel_fd, &m, CHAN_ASYNC_CALL, NULL) == -1)
+		return (-1);
+	*tokenp = m.cm_token;
+	return (0);
 }
 
 static void
@@ -192,43 +272,45 @@ write_result(const char *line)
 static int
 malformed_then_ping(int channel_fd, const char *shape)
 {
-	static char big[MAC_CAPABILITY_MAX_MSG];
+	static char big[CHAN_MAX_MSG];
 	struct capsule_req_hdr req;
 	char line[128];
+	uint64_t token;
 	int st, ping, p[2];
 
 	memset(&req, 0, sizeof(req));
 	req.op = CAPSULE_OP_PING;
 	if (strcmp(shape, "short") == 0) {
-		if (send_raw(channel_fd, "x", 1, NULL, 0, 101) == -1)
+		if (send_raw(channel_fd, "x", 1, NULL, 0, &token) == -1)
 			return (1);
 	} else if (strcmp(shape, "oversized") == 0) {
 		memcpy(big, &req, sizeof(req));
-		if (send_raw(channel_fd, big, sizeof(big), NULL, 0, 101) == -1)
+		if (send_raw(channel_fd, big, sizeof(big), NULL, 0, &token) == -1)
 			return (1);
 	} else {
 		if (pipe(p) == -1 ||
-		    send_raw(channel_fd, &req, sizeof(req), p, 2, 101) == -1)
+		    send_raw(channel_fd, &req, sizeof(req), p, 2, &token) == -1)
 			return (1);
 		close(p[0]);
 		close(p[1]);
 	}
-	st = wait_reply(channel_fd, 101);
+	st = wait_reply(channel_fd, token);
 	if (st == -1)
 		st = -errno;
-	if (send_raw(channel_fd, &req, sizeof(req), NULL, 0, 102) == -1)
+	if (send_raw(channel_fd, &req, sizeof(req), NULL, 0, &token) == -1)
 		return (1);
-	ping = wait_reply(channel_fd, 102);
+	ping = wait_reply(channel_fd, token);
 	snprintf(line, sizeof(line), "%s status=%d ping=%d\n", shape, st, ping);
 	write_result(line);
 	return (0);
 }
 
 /*
- * Fill this end's queue of unread replies with PINGs, never reading them,
- * waiting for each reply to be queued on EVFILT_READ (no deadline).  Once
- * the queue is at its hard limit Capsule cannot queue the next reply, not
- * even status-only.  It must not drop it silently: the channel ends instead
+ * Fill this end's bound with PINGs whose replies are never read
+ * (CHAN_ASYNC_CALL: each reply is queued here), waiting for replies to be
+ * queued on EVFILT_READ (no deadline) whenever a send finds no room.  Once
+ * the bound is full Capsule cannot queue the next reply, not even
+ * status-only.  It must not drop it silently: the channel ends instead
  * (Capsule closes it and kills this process).  On a Capsule that drops it,
  * the wait for that reply never ends.
  */
@@ -237,9 +319,12 @@ flood(int channel_fd)
 {
 	struct capsule_req_hdr req;
 	struct kevent kev;
-	uint64_t i;
+	uint64_t i, token;
 	int kq;
 
+	/* A send that finds no room fails (EAGAIN) instead of waiting. */
+	if (fcntl(channel_fd, F_SETFL, O_NONBLOCK) == -1)
+		return (1);
 	kq = kqueue();
 	if (kq == -1)
 		return (1);
@@ -250,11 +335,13 @@ flood(int channel_fd)
 	req.op = CAPSULE_OP_PING;
 	write_result("flooding\n");
 	/*
-	 * Send as fast as Capsule's receive queue takes requests (EAGAIN: it
-	 * is full), then wait for replies to be queued before sending more.
+	 * Send as fast as the bound takes requests (EAGAIN: no room for
+	 * another call record), then wait for replies to be queued before
+	 * sending more.
 	 */
-	for (i = 1; i <= MAC_CAPABILITY_MAX_QUEUE_DEPTH_FIXTURE;) {
-		if (send_raw(channel_fd, &req, sizeof(req), NULL, 0, i) == 0) {
+	for (i = 1; i <= FIXTURE_MAX_REQUESTS;) {
+		if (send_raw(channel_fd, &req, sizeof(req), NULL, 0,
+		    &token) == 0) {
 			i++;
 			continue;
 		}
@@ -349,24 +436,43 @@ read_mode(void)
 }
 
 /*
- * What this start received as its discovery route: the environment
- * variable SwitchBoard reads, and the service of the capability descriptor
- * at SWITCHBOARD_DISCOVERY_FD (9), or "none".
+ * What this start received besides the descriptors SwitchBoard keeps: the
+ * discovery route Capsule handed until channel S4b (fd 9, a channel(4) end
+ * named by SWITCHBOARD_DISCOVERY_FD) and the channel factory it delegated
+ * until channel S7 (fd 4, a mac_capability "channel" service instance, named
+ * by SWITCHBOARD_CHANNEL_SVC_FD).  fd 4 is read with F_KINFO first thing in
+ * main() (fd4_kinfo): "mac_capability" for a mac_capability instance,
+ * "none" when nothing occupies it, "other" for anything else, whose kinfo
+ * type and path follow on a line of their own.  Capsule closes every slot of
+ * its reserved range that it does not delegate, but the descriptor numbers
+ * it frees can be taken again before main() runs.
  */
+static struct kinfo_file fd4_kinfo;
+static int fd4_error;
+
 static void
 write_discovery(FILE *fp)
 {
-	struct mac_capability_info_args info;
+	struct chan_info ci;
 	const char *env;
 
 	env = getenv("SWITCHBOARD_DISCOVERY_FD");
 	fprintf(fp, "discovery_env=%s\n", env != NULL ? env : "none");
-	memset(&info, 0, sizeof(info));
-	if (ioctl(9, MAC_CAPABILITY_GETINFO, &info) == 0)
-		fprintf(fp, "discovery_fd9=%.*s\n", (int)sizeof(info.name),
-		    info.name);
+	if (chan_ctl(9, CHAN_CTL_INFO, &ci) == 0 && ci.ci_kind == CHAN_END)
+		fprintf(fp, "discovery_fd9=channel\n");
 	else
 		fprintf(fp, "discovery_fd9=none\n");
+	env = getenv("SWITCHBOARD_CHANNEL_SVC_FD");
+	fprintf(fp, "channel_svc_env=%s\n", env != NULL ? env : "none");
+	if (fd4_error == EBADF)
+		fprintf(fp, "channel_svc_fd4=none\n");
+	else if (fd4_error != 0)
+		fprintf(fp, "channel_svc_fd4=error %d\n", fd4_error);
+	else if (fd4_kinfo.kf_type == KF_TYPE_MAC_CAPABILITY)
+		fprintf(fp, "channel_svc_fd4=mac_capability\n");
+	else
+		fprintf(fp, "channel_svc_fd4=other\nfd4_kinfo=type %d path %s\n",
+		    fd4_kinfo.kf_type, fd4_kinfo.kf_path);
 }
 
 static void
@@ -391,6 +497,9 @@ main(int argc, char **argv)
 	FILE *fp;
 	int channel_fd;
 
+	/* Before anything here can take the lowest free descriptor. */
+	fd4_kinfo.kf_structsize = sizeof(fd4_kinfo);
+	fd4_error = fcntl(4, F_KINFO, &fd4_kinfo) == -1 ? errno : 0;
 	openlog("capd_bootstrap_fixture", LOG_PID, LOG_DAEMON);
 	fd_string = getenv("CAPSULE_CHANNEL_FD");
 	if (fd_string == NULL) {
@@ -454,8 +563,30 @@ main(int argc, char **argv)
 			pause();
 	}
 	if (strcmp(mode, "hold-lookup-then-flood") == 0) {
-		if (hold_lookup() != 0 || flood(channel_fd) != 0)
+		int listener;
+
+		if ((listener = hand_route(channel_fd)) == -1 ||
+		    hold_lookup(listener) != 0 || flood(channel_fd) != 0)
 			return (1);
+		for (;;)
+			pause();
+	}
+	if (strcmp(mode, "route-then-sleep") == 0) {
+		/*
+		 * The listener stays open, unaccepted, until this dies.  The
+		 * file is written either way, so the case's wait ends.
+		 */
+		if (hand_route(channel_fd) == -1) {
+			write_file("switchboard-route.out", "failed\n");
+			return (1);
+		}
+		write_file("switchboard-route.out", "handed\n");
+		for (;;)
+			pause();
+	}
+	if (strcmp(mode, "create-channel-then-sleep") == 0) {
+		retired_op(channel_fd, FIXTURE_OP_CREATE_CHANNEL,
+		    "switchboard-retired.out");
 		for (;;)
 			pause();
 	}

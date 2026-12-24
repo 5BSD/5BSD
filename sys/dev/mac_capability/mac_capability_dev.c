@@ -23,6 +23,7 @@
 #include <sys/systm.h>
 #include <sys/sdt.h>
 #include <sys/capsicum.h>
+#include <sys/channelvar.h>
 #include <sys/event.h>
 #include <sys/fcntl.h>
 #include <sys/file.h>
@@ -153,7 +154,7 @@ mac_capability_probe_fd_receive(struct file *fp, int fd, struct thread *td)
 
 	SDT_PROBE6(mac_capability, , , fd__receive, rsvc->csvc_name,
 	    rs->ci_badge, fd, td->td_proc->p_pid, td->td_ucred,
-	    mac_capability_proc_nonce(td->td_ucred));
+	    td->td_ucred->cr_imageid);
 }
 
 static void
@@ -167,7 +168,7 @@ mac_capability_probe_control(struct mac_capability_instance *s, u_long cmd, stru
 
 	SDT_PROBE6(mac_capability, , , control, svc->csvc_name, s->ci_badge,
 	    cmd, td->td_proc->p_pid, td->td_ucred,
-	    mac_capability_proc_nonce(td->td_ucred));
+	    td->td_ucred->cr_imageid);
 }
 
 static void
@@ -182,7 +183,7 @@ mac_capability_probe_error(struct mac_capability_instance *s, u_long op, int err
 	svc = s->ci_service;
 	svc_name = svc != NULL ? svc->csvc_name : "<none>";
 	SDT_PROBE6(mac_capability, , , error, svc_name, s->ci_badge, op,
-	    td->td_proc->p_pid, mac_capability_proc_nonce(td->td_ucred), error);
+	    td->td_proc->p_pid, td->td_ucred->cr_imageid, error);
 }
 
 static void
@@ -201,10 +202,10 @@ mac_capability_probe_rights_change(struct mac_capability_instance *s, u_long cmd
 	mtx_unlock(&s->ci_mtx);
 	SDT_PROBE6(mac_capability, , , rights__change, svc->csvc_name,
 	    s->ci_badge, cmd, td->td_proc->p_pid, td->td_ucred,
-	    mac_capability_proc_nonce(td->td_ucred));
+	    td->td_ucred->cr_imageid);
 	SDT_PROBE6(mac_capability, , , state, svc->csvc_name, s->ci_badge,
 	    flags, restricted, td->td_proc->p_pid,
-	    mac_capability_proc_nonce(td->td_ucred));
+	    td->td_ucred->cr_imageid);
 }
 
 /*
@@ -430,6 +431,9 @@ mac_capability_fd_type(struct file *fp)
 {
 	struct mac_capability_instance *other;
 
+	/* A channel(4) end is a channel too (S2). */
+	if (chan_file_end(fp) != NULL)
+		return (MAC_CAPABILITY_FD_TYPE_CHANNEL);
 	if (fp->f_type == DTYPE_SOCKET)
 		return (MAC_CAPABILITY_FD_TYPE_SOCKET);
 	if (fp->f_type == DTYPE_MAC_CAPABILITY &&
@@ -612,8 +616,8 @@ mac_capability_instance_do_sendmsg(struct mac_capability_instance *s,
 			mac_capability_msg_free(msg);
 			goto out;
 		}
-		msg->cm_process.identity = info.identity;
-		msg->cm_process.responsible_identity = info.responsible_identity;
+		msg->cm_process.uniqueid = info.uniqueid;
+		msg->cm_process.responsible_uniqueid = info.responsible_uniqueid;
 		msg->cm_process.pid = info.pid;
 		msg->cm_process.responsible_pid = info.responsible_pid;
 	}
@@ -909,8 +913,7 @@ mac_capability_msg_deliver(struct mac_capability_instance *s,
 		args->trailer.gid = msg->cm_cred->cr_gid;
 		args->trailer.prison_id =
 		    msg->cm_cred->cr_prison->pr_id;
-		args->trailer.nonce =
-		    mac_capability_proc_nonce(msg->cm_cred);
+		args->trailer.imageid = msg->cm_cred->cr_imageid;
 		args->trailer.abi = msg->cm_abi;
 	} else {
 		memset(&args->trailer, 0, sizeof(args->trailer));
@@ -1679,7 +1682,7 @@ mac_capability_instance_ioctl(struct file *fp, u_long cmd, void *data,
 		ca->trailer.gid = td->td_ucred->cr_gid;
 		ca->trailer.prison_id =
 		    td->td_ucred->cr_prison->pr_id;
-		ca->trailer.nonce = mac_capability_proc_nonce(td->td_ucred);
+		ca->trailer.imageid = td->td_ucred->cr_imageid;
 		ca->trailer.abi = SV_PROC_ABI(td->td_proc);
 
 		SDT_PROBE3(mac_capability, , , call,
@@ -2116,7 +2119,7 @@ mac_capability_instance_fdclose(struct file *fp, int fd, struct thread *td)
 	if (svc != NULL)
 		SDT_PROBE6(mac_capability, , , fd__close, svc->csvc_name,
 		    s->ci_badge, fd, td->td_proc->p_pid, td->td_ucred,
-		    mac_capability_proc_nonce(td->td_ucred));
+		    td->td_ucred->cr_imageid);
 	if (svc != NULL && svc->csvc_ops->co_fdclose != NULL)
 		svc->csvc_ops->co_fdclose(s, fd, td, svc->csvc_arg);
 	mac_capability_op_exit(s);
@@ -2237,11 +2240,11 @@ mac_capability_instance_close(struct file *fp, struct thread *td __unused)
 			SDT_PROBE6(mac_capability, , , instance__finalize,
 			    svc->csvc_name, s->ci_badge, reason,
 			    td->td_proc->p_pid, td->td_ucred,
-			    mac_capability_proc_nonce(td->td_ucred));
+			    td->td_ucred->cr_imageid);
 			SDT_PROBE6(mac_capability, , , state, svc->csvc_name,
 			    s->ci_badge, s->ci_flags, s->ci_restricted,
 			    td->td_proc->p_pid,
-			    mac_capability_proc_nonce(td->td_ucred));
+			    td->td_ucred->cr_imageid);
 		}
 		mac_capability_revoke_callback(s, reason);
 	} else {
@@ -2274,10 +2277,10 @@ mac_capability_instance_close(struct file *fp, struct thread *td __unused)
 	if (svc != NULL) {
 		SDT_PROBE6(mac_capability, , , instance__lastclose, svc->csvc_name,
 		    s->ci_badge, 0, td->td_proc->p_pid, td->td_ucred,
-		    mac_capability_proc_nonce(td->td_ucred));
+		    td->td_ucred->cr_imageid);
 		SDT_PROBE6(mac_capability, , , state, svc->csvc_name, s->ci_badge,
 		    s->ci_flags, s->ci_restricted, td->td_proc->p_pid,
-		    mac_capability_proc_nonce(td->td_ucred));
+		    td->td_ucred->cr_imageid);
 	}
 	mac_capability_instance_free(s);
 

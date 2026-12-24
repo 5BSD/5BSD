@@ -9,7 +9,9 @@
  * on process exit. Forked children must install their own protection, except
  * that a child of a ptrace-shielded process inherits a ptrace shield, with
  * its parent as protector, until it executes a new image: until then it
- * shares or holds a copy of the parent's memory. The
+ * shares or holds a copy of the parent's memory. CP_SF_NOPRIVS is also
+ * recorded in the process credential (CRED_FLAG_NOPRIVS), which every child,
+ * new image and later socket or file credential inherits. The
  * launcher holding a process descriptor may protect that live process and
  * retains lifecycle access. Other access requires an explicitly activated
  * token. Tokens name a shield incarnation, never just a reusable PID.
@@ -23,6 +25,7 @@
 #include <sys/systm.h>
 #include <sys/eventhandler.h>
 #include <sys/file.h>
+#include <sys/imgact.h>
 #include <sys/kernel.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
@@ -91,12 +94,13 @@ static struct mtx cp_lock;
 /*
  * Shield table: shielded PROCESSES, keyed by PID, with a unique lifetime generation.
  *
- * Protection is per-process, not per-nonce: a forked child does not inherit
- * its parent's shield, except the ptrace shield until it execs
- * (cp_process_fork()), and an entry is dropped when the process exits (before
- * the PID can be reused).  se_protector records the PID that applied the shield
- * (the launcher, or the process itself) and is permitted to act on the target
- * for lifecycle control.
+ * Protection is per-process, not per-image: a forked child does not inherit
+ * its parent's shield entry, except the ptrace shield until it execs
+ * (cp_process_fork()); CP_SF_NOPRIVS reaches it through the credential
+ * instead (CRED_FLAG_NOPRIVS).  An entry is dropped when the process exits
+ * (before the PID can be reused).  se_protector records the PID that applied
+ * the shield (the launcher, or the process itself) and is permitted to act on
+ * the target for lifecycle control.
  */
 struct shield_entry {
 	LIST_ENTRY(shield_entry) se_link;
@@ -138,6 +142,166 @@ static volatile uint64_t cp_next_badge = 1;
 /* Fast-path count; shield entries persist until process exit. */
 static uint64_t cp_generation;
 static volatile int cp_active_shields;
+
+#ifdef CAPPROTECT_TEST_ALLOW_TRACED
+/*
+ * Test kernels only: the shield count, so a pin can tell that no shield
+ * exists at all (global-privileges GP2-12, the no-shield fast path).
+ */
+static int
+capprotect_test_active_shields_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int value;
+
+	value = atomic_load_int(&cp_active_shields);
+	return (sysctl_handle_int(oidp, &value, 0, req));
+}
+static SYSCTL_NODE(_debug, OID_AUTO, capprotect, CTLFLAG_RD | CTLFLAG_MPSAFE,
+    0, "Test kernel only: capprotect test controls");
+SYSCTL_PROC(_debug_capprotect, OID_AUTO, active_shields,
+    CTLTYPE_INT | CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, 0,
+    capprotect_test_active_shields_sysctl, "I",
+    "Test kernel only: number of processes with a shield entry");
+
+/*
+ * Exec park (global-privileges GP2-17, GP2-18).  The next exec of the
+ * process the arming names stops in its process_exec handler, after
+ * do_execve() took the credential the exec works from and before it
+ * replaces the process's, until released.  One knob,
+ * debug.capprotect.exec_park:
+ *    pid	arm it for that process (EBUSY while in use);
+ *    -1	sleep until the exec is parked;
+ *    -2	sleep until a CP_OP_PROTECT waits for the parked exec;
+ *    0		release the exec and disarm.
+ * Both sleeps fail with ENOENT once the park is off, so a test that turns
+ * it off when its CP_OP_PROTECT returns never sleeps for a wait that did
+ * not happen.  Reads 0 (off), 1 (armed), 2 (parked) or 3 (waited for).
+ * The arming process's exit turns it off, so a failed test leaves nothing
+ * parked, and so does the named process's, which then never execs.
+ */
+static struct mtx capprotect_test_park_mtx;
+MTX_SYSINIT(capprotect_test_park, &capprotect_test_park_mtx,
+    "capprotect exec park", MTX_DEF);
+static int capprotect_test_park_state;
+static pid_t capprotect_test_park_pid;		/* (park_mtx) */
+static pid_t capprotect_test_park_owner;	/* (park_mtx) */
+
+static void
+capprotect_test_park_off(void)
+{
+
+	mtx_assert(&capprotect_test_park_mtx, MA_OWNED);
+	atomic_store_int(&capprotect_test_park_state, 0);
+	capprotect_test_park_pid = 0;
+	capprotect_test_park_owner = 0;
+	wakeup(&capprotect_test_park_state);
+}
+
+static void
+capprotect_test_park_exec(void *arg __unused, struct proc *p,
+    struct image_params *imgp __unused)
+{
+
+	if (atomic_load_int(&capprotect_test_park_state) != 1)
+		return;
+	mtx_lock(&capprotect_test_park_mtx);
+	if (capprotect_test_park_state == 1 &&
+	    capprotect_test_park_pid == p->p_pid) {
+		atomic_store_int(&capprotect_test_park_state, 2);
+		wakeup(&capprotect_test_park_state);
+		while (capprotect_test_park_state != 0)
+			mtx_sleep(&capprotect_test_park_state,
+			    &capprotect_test_park_mtx, 0, "cpxpark", 0);
+	}
+	mtx_unlock(&capprotect_test_park_mtx);
+}
+
+/*
+ * CP_OP_PROTECT is about to wait for p's exec.  The process lock is held
+ * until the wait sleeps, and the exec needs it to end.
+ */
+static void
+capprotect_test_park_waited(struct proc *p)
+{
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	if ((p->p_flag & P_INEXEC) == 0 ||
+	    atomic_load_int(&capprotect_test_park_state) != 2)
+		return;
+	mtx_lock(&capprotect_test_park_mtx);
+	if (capprotect_test_park_state == 2 &&
+	    capprotect_test_park_pid == p->p_pid) {
+		atomic_store_int(&capprotect_test_park_state, 3);
+		wakeup(&capprotect_test_park_state);
+	}
+	mtx_unlock(&capprotect_test_park_mtx);
+}
+
+static void
+capprotect_test_park_exit(void *arg __unused, struct proc *p)
+{
+
+	if (atomic_load_int(&capprotect_test_park_state) == 0)
+		return;
+	mtx_lock(&capprotect_test_park_mtx);
+	if (capprotect_test_park_state != 0 &&
+	    (capprotect_test_park_owner == p->p_pid ||
+	    capprotect_test_park_pid == p->p_pid))
+		capprotect_test_park_off();
+	mtx_unlock(&capprotect_test_park_mtx);
+}
+
+static void
+capprotect_test_park_init(void *arg __unused)
+{
+
+	EVENTHANDLER_REGISTER(process_exec, capprotect_test_park_exec, NULL,
+	    EVENTHANDLER_PRI_ANY);
+	EVENTHANDLER_REGISTER(process_exit, capprotect_test_park_exit, NULL,
+	    EVENTHANDLER_PRI_ANY);
+}
+SYSINIT(capprotect_test_park_handlers, SI_SUB_DRIVERS, SI_ORDER_ANY,
+    capprotect_test_park_init, NULL);
+
+static int
+capprotect_test_park_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, value, want;
+
+	value = atomic_load_int(&capprotect_test_park_state);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&capprotect_test_park_mtx);
+	if (value > 0) {
+		if (capprotect_test_park_state == 0) {
+			capprotect_test_park_pid = value;
+			capprotect_test_park_owner = req->td->td_proc->p_pid;
+			atomic_store_int(&capprotect_test_park_state, 1);
+		} else
+			error = EBUSY;
+	} else if (value == 0) {
+		capprotect_test_park_off();
+	} else if (value >= -2) {
+		want = 1 - value;
+		while (error == 0 && capprotect_test_park_state != 0 &&
+		    capprotect_test_park_state < want)
+			error = mtx_sleep(&capprotect_test_park_state,
+			    &capprotect_test_park_mtx, PCATCH, "cpxwait", 0);
+		if (error == 0 && capprotect_test_park_state == 0)
+			error = ENOENT;
+	} else
+		error = EINVAL;
+	mtx_unlock(&capprotect_test_park_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_capprotect, OID_AUTO, exec_park,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    capprotect_test_park_sysctl, "I",
+    "Test kernel only: a pid parks that process's next exec, -1 waits for "
+    "it to park, -2 for a CP_OP_PROTECT to wait for it, 0 releases it "
+    "(read: 0 off, 1 armed, 2 parked, 3 waited for)");
+#endif
 
 #define	CP_SHIELD_BUCKET(pid)	(&cp_shield_hash[(u_long)(pid) & cp_shield_hashmask])
 #define	CP_AUTH_BUCKET(pid)	(&cp_auth_hash[(u_long)(pid) & cp_auth_hashmask])
@@ -383,6 +547,31 @@ cp_init(struct mac_capability_instance *s, void *arg __unused)
 	return (0);
 }
 
+/*
+ * Lock the process a CP_OP_SHIELD (the caller) or a CP_OP_PROTECT (the
+ * process behind the attached process descriptor) acts on.  Returns it
+ * locked, or NULL when the descriptor's process is gone.
+ */
+static struct proc *
+cp_target_lock(uint32_t op, struct file *pdfp)
+{
+	struct procdesc *pd;
+	struct proc *p;
+
+	if (op != CP_OP_PROTECT) {
+		p = curthread->td_proc;
+		PROC_LOCK(p);
+		return (p);
+	}
+	pd = pdfp->f_data;
+	sx_slock(&proctree_lock);
+	p = pd->pd_proc;
+	if (p != NULL)
+		PROC_LOCK(p);
+	sx_sunlock(&proctree_lock);
+	return (p);
+}
+
 static int
 cp_call(struct mac_capability_instance *s,
     const void *req, size_t reqlen,
@@ -409,11 +598,12 @@ cp_call(struct mac_capability_instance *s,
 	case CP_OP_SHIELD:
 	case CP_OP_PROTECT: {
 		struct shield_entry *spare;
-		struct procdesc *pd;
+		struct ucred *newcred, *oldcred;
 		struct proc *p;
 		uint32_t flags;
 		pid_t target __sdt_used;
-		int error;
+		int error, ngroups;
+		bool setcred, credset;
 
 		flags = cr->flags == 0 ? CP_SF_ALL : cr->flags;
 		if ((flags & ~CP_SF_ALL) != 0)
@@ -421,27 +611,92 @@ cp_call(struct mac_capability_instance *s,
 		if (cr->op == CP_OP_PROTECT && (nfds < 1 || fds[0] == NULL ||
 		    fds[0]->f_type != DTYPE_PROCDESC))
 			return (EINVAL);
+		/*
+		 * CP_SF_NOPRIVS also goes into the target's credential
+		 * (CRED_FLAG_NOPRIVS), so that its later forks, execs and the
+		 * socket and file credentials it makes carry it.  Allocate
+		 * before any lock; crget() and crextend() sleep.
+		 */
+		newcred = (flags & CP_SF_NOPRIVS) != 0 ? crget() : NULL;
 		spare = malloc(sizeof(*spare), M_MAC_CAPABILITY_CP, M_WAITOK);
-		if (cr->op == CP_OP_PROTECT) {
-			pd = fds[0]->f_data;
-			sx_slock(&proctree_lock);
-			p = pd->pd_proc;
-			if (p != NULL)
-				PROC_LOCK(p);
-			sx_sunlock(&proctree_lock);
-		} else {
-			p = curthread->td_proc;
-			PROC_LOCK(p);
-		}
-		if (p == NULL || (p->p_flag & P_WEXIT) != 0) {
-			if (p != NULL)
+		for (;;) {
+			p = cp_target_lock(cr->op,
+			    cr->op == CP_OP_PROTECT ? fds[0] : NULL);
+			if (p == NULL || (p->p_flag & P_WEXIT) != 0) {
+				if (p != NULL)
+					PROC_UNLOCK(p);
+				free(spare, M_MAC_CAPABILITY_CP);
+				if (newcred != NULL)
+					crfree(newcred);
+				return (ESRCH);
+			}
+			setcred = newcred != NULL &&
+			    (p->p_ucred->cr_flags & CRED_FLAG_NOPRIVS) == 0;
+			if (!setcred)
+				break;
+			/*
+			 * Make room for the groups with the process unlocked
+			 * and look it up again, rather than let crcopysafe()
+			 * drop the lock: a procdesc target could be reaped
+			 * while unlocked.
+			 */
+			if (newcred->cr_agroups < p->p_ucred->cr_agroups) {
+				ngroups = p->p_ucred->cr_agroups;
 				PROC_UNLOCK(p);
-			free(spare, M_MAC_CAPABILITY_CP);
-			return (ESRCH);
+				crextend(newcred, ngroups);
+				continue;
+			}
+			/*
+			 * An exec works from the credential it started with,
+			 * holds no reference on it and replaces it at its end:
+			 * wait for a target's exec to finish, and look the
+			 * target up again, for it is not held meanwhile.  The
+			 * exec may itself be waiting for the caller (a dq(4)
+			 * supervisor or exec guard), so a signal ends the
+			 * wait.  A one-shot transfer of the descriptor is spent
+			 * by then, so the call is not restarted.
+			 */
+#ifdef CAPPROTECT_TEST_ALLOW_TRACED
+			capprotect_test_park_waited(p);
+#endif
+			if (execve_block_sig(curthread, p, &error))
+				break;
+			if (error != 0) {
+				free(spare, M_MAC_CAPABILITY_CP);
+				crfree(newcred);
+				return (EINTR);
+			}
+		}
+		oldcred = NULL;
+		credset = false;
+		if (setcred) {
+			/* The groups fit: crcopysafe() keeps the lock. */
+			oldcred = crcopysafe(p, newcred);
 		}
 		target = p->p_pid;
 		error = cp_shield_add(p, caller_pid, flags, priv, spare);
+		if (error == 0 && setcred) {
+			newcred->cr_flags |= CRED_FLAG_NOPRIVS;
+			proc_set_cred(p, newcred);
+			credset = true;
+			newcred = NULL;
+		} else
+			oldcred = NULL;	/* still the process's credential */
+		if (setcred)
+			execve_unblock(curthread, p);
 		PROC_UNLOCK(p);
+		if (oldcred != NULL)
+			crfree(oldcred);
+		if (newcred != NULL)
+			crfree(newcred);
+		/*
+		 * The caller's own thread sees the flag from its next check;
+		 * other threads, and a CP_OP_PROTECT target's threads, pick
+		 * the credential up at their next system call boundary.  The
+		 * shield entry refuses their checks meanwhile.
+		 */
+		if (credset && cr->op == CP_OP_SHIELD)
+			thread_cow_update(curthread);
 		SDT_PROBE6(mac_capability_capprotect, , , state,
 		    (cr->op == CP_OP_PROTECT ? "protect" : "shield"),
 		    target, caller_pid, flags, caller_pid, error);
@@ -998,7 +1253,7 @@ cp_mac_proc_check_suspend(struct ucred *cred, struct proc *p,
 }
 
 /*
- * Self-restriction hooks — check the CALLER's own nonce shield.
+ * Self-restriction hooks — check the CALLER's own shield.
  * These restrict what the shielded process itself can do, not what
  * others can do to it.
  */
@@ -1027,11 +1282,65 @@ cp_check_self_restrict(struct ucred *cred __unused, uint32_t flag,
 	return (0);
 }
 
+/*
+ * CP_SF_NOPRIVS refuses every privilege in three ways:
+ *
+ * - the checked credential carries CRED_FLAG_NOPRIVS, whoever presents it:
+ *   the shielded process's own credential and everything copied from it
+ *   after the shield (a new image, its sockets' and files' credentials, a
+ *   netlink request it sent; netlink_domain.c);
+ * - the calling thread's real credential (td_realucred, the counted process
+ *   credential it runs with) carries it: a child forked after the shield has
+ *   no shield entry of its own, and a check it makes on another credential
+ *   (a descriptor's f_cred installed in td_ucred, a jail descriptor
+ *   minter's) must still fail.  td_realucred changes only at the thread's
+ *   own system call boundary (crcowsync()), so reading it here takes no
+ *   lock;
+ * - the shield entry of the calling process, which covers its threads until
+ *   they pick up the flagged credential at their next system call boundary.
+ *
+ * The two flag tests are single loads, made before the no-shield fast exit.
+ * A check made in a kernel thread sees only the first; netlink captures the
+ * sender's flag at send time for that reason.
+ *
+ * A check about another subject (TDP2_FOREIGNCHK: netlink deciding whether
+ * a listener may receive a privileged group broadcast, in the broadcasting
+ * thread) is judged on the checked credential only; the caller's own
+ * restriction says nothing about the listener.
+ */
 static int
 cp_mac_priv_check(struct ucred *cred, int priv __unused)
 {
+	struct thread *td;
+	u_int flags;
 
+	td = curthread;
+	flags = cred->cr_flags;
+	if ((td->td_pflags2 & TDP2_FOREIGNCHK) == 0)
+		flags |= td->td_realucred->cr_flags;
+	if ((flags & CRED_FLAG_NOPRIVS) != 0) {
+		SDT_PROBE3(mac_capability_capprotect, , , deny, "priv-cred",
+		    (uint64_t)td->td_proc->p_pid, (uint64_t)0);
+		return (EPERM);
+	}
+	if ((td->td_pflags2 & TDP2_FOREIGNCHK) != 0)
+		return (0);
 	return (cp_check_self_restrict(cred, CP_SF_NOPRIVS, "priv", EPERM));
+}
+
+bool
+capprotect_noprivs(struct thread *td)
+{
+	uint32_t flags;
+
+	if ((td->td_realucred->cr_flags & CRED_FLAG_NOPRIVS) != 0)
+		return (true);
+	if (cp_no_shields())
+		return (false);
+	mtx_lock(&cp_lock);
+	flags = cp_shield_flags(td->td_proc->p_pid);
+	mtx_unlock(&cp_lock);
+	return ((flags & CP_SF_NOPRIVS) != 0);
 }
 
 static int
@@ -1077,7 +1386,7 @@ cp_mac_socket_check_create(struct ucred *cred, int domain __unused,
 }
 
 /*
- * IPC lockdown — block SysV and POSIX IPC for shielded nonces.
+ * IPC lockdown — block SysV and POSIX IPC for shielded processes.
  * One function handles all IPC hooks since the policy is binary.
  */
 static int
@@ -1165,7 +1474,7 @@ CP_IPC_CHECK(cp_mac_posixsem_check_open,
     struct ksem *ks __unused, struct label *kslabel __unused)
 
 static struct mac_policy_ops cp_mac_ops = {
-	/* Existing shield hooks (protect target from foreign nonces) */
+	/* Existing shield hooks (protect target from other processes) */
 	.mpo_proc_check_debug = cp_mac_check_ptrace,
 	.mpo_proc_check_inspect = cp_mac_check_inspect,
 	.mpo_proc_check_signal = cp_mac_check_signal,

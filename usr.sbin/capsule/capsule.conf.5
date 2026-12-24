@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd November 29, 2026
+.Dd December 21, 2026
 .Dt CAPSULE.CONF 5
 .Os
 .Sh NAME
@@ -62,9 +62,11 @@ Default:
 Boolean.
 When true, a daemon instance answers the root-only
 .Dv CTL_OP_LOOKUP
-control operation with the discovery route its
+control operation with the connector of its own
+.Xr switchboard 8 Ns 's
+system listener, which that
 .Xr switchboard 8
-minted (see
+hands over at start (see
 .Xr capsule 8 ) .
 The route grants no authority.
 The test harness sets it to drive a private stack.
@@ -146,7 +148,7 @@ shield flags that protect the
 process from external interference.
 .Bl -tag -width "visible"
 .It Va ptrace
-Block ptrace attach from foreign nonces.
+Block ptrace attach from other processes.
 Maps to
 .Dv CP_SF_PTRACE .
 Default: true.
@@ -155,21 +157,21 @@ Block all signals except
 .Dv SIGKILL
 and
 .Dv SIGCONT
-from foreign nonces.
+from other processes.
 Maps to
 .Dv CP_SF_SIGNAL .
 Always enabled and cannot be disabled by configuration.
 .It Va sigkill
 Block
 .Dv SIGKILL
-from foreign nonces.
+from other processes.
 Maps to
 .Dv CP_SF_SIGKILL .
 Always enabled and cannot be disabled by configuration.
 .It Va sigcont
 Block
 .Dv SIGCONT
-from foreign nonces.
+from other processes.
 Maps to
 .Dv CP_SF_SIGCONT .
 Always enabled and cannot be disabled by configuration.
@@ -213,7 +215,8 @@ Together,
 .Va sigkill ,
 and
 .Va sigcont
-deny every foreign-nonce ambient PID-based signal, including signal 0.
+deny every ambient PID-based signal from another process, including
+signal 0.
 .Xr service 8
 uses the root-only control socket for status, reload, and graceful shutdown.
 Forced termination is deliberately reserved for a supervisor holding an
@@ -443,7 +446,9 @@ claim reserves the
 socket family; a fully-wildcard bluetooth claim
 .Pq protocol, address, and direction all
 .Dq any
-reserves the entire radio to the claiming nonce, so that every other
+reserves the entire radio to the claiming image id (see
+.Xr audit_token 3 ) ,
+so that every other
 process is denied at
 .Xr socket 2
 create time across HCI, L2CAP, RFCOMM, SCO, and ISO.
@@ -470,7 +475,7 @@ An explicit domain must match the address family.
 If domain is omitted, the address selects its family.
 .El
 .Pp
-Foreign nonces receive
+Processes running a foreign image receive
 .Er EACCES
 on bind or connect to claimed endpoints.
 Default: empty.

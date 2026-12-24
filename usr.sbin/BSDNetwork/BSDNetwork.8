@@ -138,8 +138,8 @@ worker binds the unused descriptor to that jail's vnet with
 .Dv DIOCBINDJAIL
 .Pq see Xr pf 4
 before delivering it.
-The client's jail is the one the kernel stamps on its request; a client in a
-jail without its own vnet shares its parent's.
+The client's jail is the one the kernel stamps on its request; a jailed
+client must be in a jail that owns its vnet.
 If the bind fails the request fails and no descriptor is delivered.
 The delivered descriptor is limited to the read-only PF state export ioctl
 .Pq Dv DIOCGETSTATES

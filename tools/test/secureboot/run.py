@@ -768,7 +768,7 @@ def main():
         'capsule_scope': 'actual PID 1, manager and authenticated READY with selected fixture catalogue and bounded rc probe; installed-world services not qualified',
         'session_authorization': 'protected broker leases and management roles; test-only enrolled issuer; human authentication not qualified',
         'session_lifetime': 'not-tested: the kernel lease was deleted (launch-authority-reshape.md 1.5)',
-        'invocation_binding': 'process identity and exec nonce; fork/exec reuse and revoked software denied; no human authentication',
+        'invocation_binding': 'process uniqueid and image id; fork/exec reuse and revoked software denied; no human authentication',
         'native_services': 'signed BSDAudit, BSDNotify and BSDCrypto; scoped rc client, invocation-bound SwitchBoard control and explicit Crypto boot grant' if any(c.startswith('capsule-native') for c in cases) else 'not-tested',
         'mandatory_integrity': integrity, 'protected_spawn': integrity, 'kernel_config': kernel_config, 'rollback_protection': 'not-tested',
         'manifest_signer': 'explicit-generation' if a.generation_key is not None else 'firmware-db',

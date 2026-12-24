@@ -130,6 +130,20 @@ or nothing; the caller must unmount its own claim first or the swap is
 `del-<version>` are reserved for the broker's transients and rejected as
 caller input.
 
+A durable (`PERSISTENT` or `CACHE`) claim carries `sync=standard`,
+`recordsize` equal to the page size and `primarycache=all` set on itself, so
+the values of the datasets above it never reach it by inheritance. They are
+set when the claim is created and again, where not set on the claim, at
+every writable open (a claim made before they existed, or reset to
+inherited, is repaired; an administrator's own value is kept); a
+transaction's staging clone gets them at `TxnBegin`, before the caller
+writes into it, and again at `TxnCommit`. A `recordsize` change applies only
+to blocks written after it. A failure fails the open. Ephemeral claims keep
+the configured `ephemeral.sync` of their parent. A mounted claim that meets
+the store's last-anchor teardown (a unit relaunched right after its
+previous instance let go) waits for it in the kernel
+(`tzfs_mount_wait(3)`) instead of failing `EBUSY`.
+
 ## Client library
 
 There are three layers. Consumers use the libfilesystemcmp storage API
@@ -305,6 +319,7 @@ watch registration fails. The separate storage reaper is not an admission worker
 | `evolution_test` | `usr.sbin/BSDFilesystem/tests` | `/usr/tests/usr.sbin/BSDFilesystem` | the `bsd:1` libfilesystemcmp client against a `bsd:2` peer, and a `bsd:2` client against the real `bsd:1` worker |
 | `oes_session_test`, `oes_handoff_test` | `usr.sbin/BSDFilesystem/tests` | `/usr/tests/usr.sbin/BSDFilesystem` | the `bsd.oes.v1` broker session: negotiation required, one grant per session, factory errors without a descriptor, malformed frames refused; the real factory's restricted descriptor delivered to root and non-root recipients |
 | `quota_test`, `lifecycle_test` | `usr.sbin/BSDFilesystem/tests` | `/usr/tests/usr.sbin/BSDFilesystem` | admission boundaries, real child teardown, busy-quiesce refusal with isolated provider callbacks |
+| `bsdfilesystem_teardown_wait_test` | `usr.sbin/BSDFilesystem/tests` | `/usr/tests/usr.sbin/BSDFilesystem` | real ZFS through `grant()`: claim-local properties at creation, reopen and in a transaction; a relaunch after SIGKILL of the holder waits for the teardown (GENERIC-TEST unmount hold, dtrace) |
 | `bsdfilesystem_test` (18) | `lib/libbsdfilesystem/tests` | `/usr/tests/lib/libbsdfilesystem` | the client's request building, reply validation and fd handling against a scripted transport |
 | `trustedzfs_capsicum_test` (27) | `lib/libtrustedzfs/tests` | `/usr/tests/lib/libtrustedzfs` | `tzfs_*` verbs and ioctl-limit profiles under `cap_enter(2)` |
 | ten `zfshandle_*_test` programs | `tests/sys/zfshandle` | `/usr/tests/sys/zfshandle` | kernel rights, derive, pinning, anonymous mounts, pool handles, negative and hardening cases |

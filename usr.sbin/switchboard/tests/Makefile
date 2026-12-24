@@ -50,6 +50,7 @@ ATF_TESTS_SH+=	switchboard_integration_test
 ATF_TESTS_SH+=	switchboard_dynamic_claims_test
 ATF_TESTS_SH+=	bundle_integration_test
 ATF_TESTS_SH+=	helper_integration_test
+ATF_TESTS_SH+=	responsibility_launch_test
 ATF_TESTS_SH+=	service_reachability_test
 ATF_TESTS_SH+=	shipped_manifest_policy_test
 
@@ -65,6 +66,7 @@ TEST_METADATA.switchboard_integration_test+=	is_exclusive="true"
 TEST_METADATA.switchboard_dynamic_claims_test+=	is_exclusive="true"
 TEST_METADATA.bundle_integration_test+=	is_exclusive="true"
 TEST_METADATA.helper_integration_test+=	is_exclusive="true"
+TEST_METADATA.responsibility_launch_test+=	is_exclusive="true"
 TEST_METADATA.on_demand_test+=	is_exclusive="true"
 # SwitchBoard init pins (switchboard-init-rescope.md, slice SR0), run
 # against the system SwitchBoard of a plane-on guest after a full boot:
@@ -147,6 +149,7 @@ PROGS+=		capd_lookup_exec
 PROGS+=		capd_service_fixture
 PROGS+=		capd_protocol_fixture
 PROGS+=		service_probe
+PROGS+=		prebind_init
 ATF_TESTS_C+=	activation_test
 ATF_TESTS_C+=	domain_test
 SRCS.domain_test= domain_test.c
@@ -162,18 +165,47 @@ ATF_TESTS_C+=	restart_name_test
 ATF_TESTS_C+=	manifest_compare_test
 ATF_TESTS_C+=	management_enforce_test
 ATF_TESTS_C+=	responsibility_test
+# FSB (dq-supervision-follows-responsibility.md G-1, F-3.4): the launch
+# token and the role-carrying rule of unit_token.c, linked alone with the
+# dq(4) status read and the latch stubbed in the test (SB-10, SB-8u).
+ATF_TESTS_C+=	unit_token_test
+SRCS.unit_token_test=	unit_token_test.c unit_token.c
+CFLAGS.unit_token_test+=	-I${SRCTOP}/usr.sbin/switchboard -I${SRCTOP}/sys
+CFLAGS.unit_token_test+=	-I${SRCTOP}/lib/libcapbundle
+CFLAGS.unit_token_test+=	-I${SRCTOP}/lib/libcapsulert
+LIBADD.unit_token_test+=	bsm
+ATF_TESTS_C+=	fsb_unit_test
+SRCS.fsb_unit_test=	fsb_unit_test.c unit_token.c
+CFLAGS.fsb_unit_test+=	-I${SRCTOP}/usr.sbin/switchboard -I${SRCTOP}/sys
+CFLAGS.fsb_unit_test+=	-I${SRCTOP}/lib/libcapbundle
+CFLAGS.fsb_unit_test+=	-I${SRCTOP}/lib/libcapsulert
+LIBADD.fsb_unit_test+=	bsm
+# FSB stack pins (SB-1 to SB-20 as the design amends them): a dq(4)
+# controller, a status reader and the exec guard; alone, as the other stack
+# programs.
+ATF_TESTS_SH+=	fsb_test
+TEST_METADATA.fsb_test+=	is_exclusive="true"
+PROGS+=		fsb_supervisor
+CFLAGS.fsb_supervisor+=	-I${SRCTOP}/lib/libdq -I${SRCTOP}/sys
+LIBADD.fsb_supervisor+=	dq bsm
+PROGS+=		fsb_dqstatus
+# Reads PROC_DQ_STATUS as a role holder: a pinned, set-id exec of a copy.
+NO_SHARED.fsb_dqstatus=	yes
+PROGS+=		fsb_guard
+CFLAGS.fsb_guard+=	-I${SRCTOP}/lib/libdq -I${SRCTOP}/sys
+LIBADD.fsb_guard+=	dq
 ATF_TESTS_C+=	bundle_selection_test
 ATF_TESTS_C+=	rc_ingest_test
 # capsule_client_test drives the channel RPC client (capsule_client.c,
 # mac_capability_direct.c) over real capability channels with a forked
 # stand-in Capsule.
 ATF_TESTS_C+=	capsule_client_test
-# It opens /dev/mac_capability (create_channel_direct): exclusive, as above.
+# Its stand-in Capsule shares the plane's state: exclusive, as above.
 TEST_METADATA.capsule_client_test+=	is_exclusive="true"
 SRCS.capsule_client_test=	capsule_client_test.c capsule_client.c \
 				mac_capability_direct.c
 CFLAGS.capsule_client_test+=	-I${SRCTOP}/lib/libcapability
-LIBADD.capsule_client_test+=	capability
+LIBADD.capsule_client_test+=	capability channel
 # registry_watch_test drives the install-root watch through a real kqueue with
 # the supervisor stubbed (container model: pkg install/remove loads/unloads).
 ATF_TESTS_C+=	registry_watch_test
@@ -186,7 +218,6 @@ LIBADD.bundle_registry_test=	capbundle ucl
 ATF_TESTS_C+=	rc_adopt_test
 ATF_TESTS_C+=	activation_calendar_test
 ATF_TESTS_C+=	sctl_gate_test
-ATF_TESTS_C+=	register_lookup_gate_test
 BINDIR=		${TESTSDIR}
 
 # rc_ingest.c is compiled into BOTH rc_ingest_test and rc_adopt_test.  A source
@@ -285,15 +316,6 @@ CFLAGS.sctl_gate_test+=	-I${SRCTOP}/sys
 
 # opcode-band invariants from switchboard_svc_proto.h.  No daemon objects.
 
-# register_lookup_gate_test is header-only: the pure adoption/scope predicate in
-# register_lookup_gate.h (which pulls switchboard.h for enum svc_domain_kind and
-# the wire struct from switchboard_svc_proto.h).  No daemon objects, no live plane.
-SRCS.register_lookup_gate_test=	register_lookup_gate_test.c
-CFLAGS.register_lookup_gate_test+=	-I${SRCTOP}/usr.sbin/switchboard
-CFLAGS.register_lookup_gate_test+=	-I${SRCTOP}/lib/libcapbundle
-CFLAGS.register_lookup_gate_test+=	-I${SRCTOP}/lib/libcapsulert
-CFLAGS.register_lookup_gate_test+=	-I${SRCTOP}/sys
-
 
 # capd_lookup_exec (from capsule/tests): switchboardctl against the private stack.
 CFLAGS.capd_lookup_exec+=	-I${SRCTOP}/lib/libcapsulert
@@ -310,6 +332,10 @@ CFLAGS.capd_service_fixture+=	-I${SRCTOP}/lib/libservice
 CFLAGS.capd_service_fixture+=	-I${SRCTOP}/lib/libcapsulert
 CFLAGS.capd_service_fixture+=	-I${SRCTOP}/sys
 
+# prebind_init: the plane-on PID 1 fixture of
+# service_reachability_test:prebind_lookup_answered (vm-provider.sh INIT_PATH).
+CFLAGS.prebind_init+=		-I${SRCTOP}/lib/libcapsulert
+CFLAGS.prebind_init+=		-I${SRCTOP}/sys
 # service_probe: the ambient-reachability helper for service_reachability_test.
 LIBADD.service_probe+=		service channel pthread
 CFLAGS.service_probe+=		-I${SRCTOP}/lib/libservice
@@ -341,9 +367,9 @@ CFLAGS.domain_test+=		-I${SRCTOP}/usr.sbin/switchboard
 CFLAGS.domain_test+=		-I${SRCTOP}/sys
 CFLAGS.domain_test+=		-ffunction-sections -fdata-sections
 LDFLAGS.domain_test+=		-Wl,--gc-sections
-# domain.c/naming.c reach libchannel; the minted-channel case drives the
-# switchboard side from a helper thread and plays the client with libservice.
-LIBADD.domain_test+=		channel service pthread capsulert
+# domain.c/naming.c reach libchannel; the line cases play SwitchBoard's event
+# loop and their clients use libservice routes; libbsm reads a line's peer pid.
+LIBADD.domain_test+=		channel service pthread capsulert bsm
 # anoint_test.c #includes ../anoint.c, ../domain.c and ../naming.c inline (the
 # same trick as domain_test) to drive the IPC-anointment match, the session-set
 # plumbing and the grant identity without a live switchboard.  USE_BSM_AUDIT is
@@ -369,7 +395,7 @@ CFLAGS.on_demand_test+=		-ffunction-sections -fdata-sections
 LDFLAGS.on_demand_test+=	-Wl,--gc-sections
 # The idle-shutdown cases pull supervisor.c + svc_proto.c into the unit, which
 # reach libchannel and (in the mac_capability-gated case) a provider thread.
-LIBADD.on_demand_test+=		channel pthread capability
+LIBADD.on_demand_test+=		channel pthread capability bsm
 CFLAGS.fd_budget_test+=	-I${SRCTOP}/sys
 CFLAGS.launch_limits_test+=	-I${SRCTOP}/usr.sbin/switchboard
 CFLAGS.launch_limits_test+=	-I${SRCTOP}/lib/libcapbundle
@@ -391,8 +417,13 @@ CFLAGS.manifest_compare_test+=	-I${SRCTOP}/sys
 # .PATH above; referencing it by basename keeps its object in the objdir.
 SRCS.management_enforce_test=	management_enforce_test.c management.c
 # responsibility_test: the responsible-parent decision, with the kernel
-# coalition calls and the session accessors stubbed in the test.
+# coalition calls and the session accessors stubbed in the test, and the
+# responsible process (responsibility_set(2) and the request's stamp
+# stubbed; the token reads are real).  procctl(2) is the real one except in
+# the verify_* cases, which choose the child's PROC_DQ_STATUS answer.
 SRCS.responsibility_test=	responsibility_test.c responsibility.c
+CFLAGS.responsibility_test+=	-I${SRCTOP}/lib/libchannel
+LIBADD.responsibility_test+=	bsm
 CFLAGS.management_enforce_test+=	-I${SRCTOP}/usr.sbin/switchboard
 CFLAGS.management_enforce_test+=	-I${SRCTOP}/lib/libcapbundle
 CFLAGS.management_enforce_test+=	-I${SRCTOP}/lib/libcapsulert

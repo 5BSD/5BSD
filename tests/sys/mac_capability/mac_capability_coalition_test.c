@@ -28,6 +28,7 @@
 #include <sys/wait.h>
 #include <sys/linker.h>
 #include <sys/thr.h>
+#include <sys/uio.h>
 
 #include <netinet/in.h>
 #include <errno.h>
@@ -1254,22 +1255,49 @@ coalition_count(void)
 	return (v);
 }
 
-/* Wait up to ~5s for a child to be reaped; returns true if it exited. */
-static bool
-wait_exit_bounded(pid_t pid, int *wstatus)
+/*
+ * Reap a child.  The wait blocks: a child that never exits ends the case at
+ * its ATF timeout, the only bound that does not guess at the guest's load.
+ */
+static void
+wait_exit(pid_t pid, int *wstatus)
 {
-	int i;
+	pid_t r;
 
-	for (i = 0; i < 100; i++) {
-		pid_t r = waitpid(pid, wstatus, WNOHANG);
+	while ((r = waitpid(pid, wstatus, 0)) == -1 && errno == EINTR)
+		;
+	ATF_REQUIRE_MSG(r == pid, "waitpid(%d): %s", (int)pid,
+	    r == -1 ? strerror(errno) : "unexpected pid");
+}
 
-		if (r == pid)
-			return (true);
-		if (r == -1 && errno != EINTR)
-			return (false);
-		usleep(50000);
+/*
+ * pdfork(2) a child that closes its copies of fds[0..nfds-1] and then
+ * pauses until it is killed.  Returns in the parent only once the child has
+ * closed them, so that the parent's own close of one of those files is its
+ * last close (the close that revokes a coalition instance).
+ */
+static pid_t
+pdfork_dropping(int *pd, const int *fds, int nfds)
+{
+	int sync[2];
+	pid_t pid;
+	char byte;
+
+	ATF_REQUIRE_EQ(0, pipe(sync));
+	pid = pdfork(pd, 0);
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(sync[0]);
+		for (int i = 0; i < nfds; i++)
+			close(fds[i]);
+		(void)write(sync[1], "x", 1);
+		for (;;)
+			pause();
 	}
-	return (false);
+	close(sync[1]);
+	ATF_REQUIRE_EQ(1, read(sync[0], &byte, 1));
+	close(sync[0]);
+	return (pid);
 }
 
 static int
@@ -1616,14 +1644,7 @@ ATF_TC_BODY(responsible_survives_parent_close, tc)
 	cfd = mac_capability_connect("coalition");
 	ATF_REQUIRE(pfd >= 0 && cfd >= 0);
 
-	pid = pdfork(&pd, 0);
-	ATF_REQUIRE(pid >= 0);
-	if (pid == 0) {
-		close(pfd);
-		close(cfd);
-		pause();
-		_exit(0);
-	}
+	pid = pdfork_dropping(&pd, (int[]){ pfd, cfd }, 2);
 	ATF_REQUIRE(coalition_enlist(pfd, pd, &status) == 0);
 	ATF_CHECK_EQ(status, 0);
 	{
@@ -1644,17 +1665,15 @@ ATF_TC_BODY(responsible_survives_parent_close, tc)
 	ATF_CHECK_EQ(child.responsible_id, parent.id);
 	ATF_CHECK_EQ(child.responsible_leader_pid, pid);
 
-	/* Close the parent: its members are terminated, the edge remains. */
-	fprintf(stderr, "count before close(parent)=%u\n", coalition_count());
+	/*
+	 * Close the parent: this is the last close of its instance (the child
+	 * dropped its copies), so its members are terminated and the edge
+	 * remains.  The member only pauses: nothing but that termination
+	 * ends it.
+	 */
 	close(pfd);
-	fprintf(stderr, "count after close(parent)=%u alive=%d\n",
-	    coalition_count(), kill(pid, 0) == 0);
-	if (!wait_exit_bounded(pid, &wstatus)) {
-		atf_tc_fail_nonfatal("member not terminated by closing the "
-		    "parent coalition (count=%u)", coalition_count());
-		pdkill(pd, SIGKILL);
-		(void)wait_exit_bounded(pid, &wstatus);
-	}
+	wait_exit(pid, &wstatus);
+	ATF_CHECK(WIFSIGNALED(wstatus));
 	close(pd);
 	/* The leader was reaped: its process_exit handler ran before. */
 	ATF_REQUIRE(coalition_stat(cfd, &child) == 0);
@@ -1907,11 +1926,7 @@ ATF_TC_BODY(closed_coalition_rejects_fork, tc)
 	ATF_REQUIRE_EQ(0, close(cfd));
 	ATF_REQUIRE_EQ(1, write(gate[1], "g", 1));
 	close(gate[1]);
-	if (!wait_exit_bounded(child, &wstatus)) {
-		(void)pdkill(pd, SIGKILL);
-		(void)waitpid(child, &wstatus, 0);
-		atf_tc_fail("closed-coalition fork did not finish");
-	}
+	wait_exit(child, &wstatus);
 	ATF_CHECK(WIFEXITED(wstatus));
 	if (WIFEXITED(wstatus))
 		ATF_CHECK_EQ(0, WEXITSTATUS(wstatus));
@@ -2597,12 +2612,9 @@ ATF_TC_BODY(close_terminates_live_member, tc)
 	ATF_REQUIRE(coalition_enlist(cfd, pd, &status) == 0);
 	ATF_CHECK_EQ(status, 0);
 	close(cfd);
-	if (!wait_exit_bounded(pid, &wstatus)) {
-		atf_tc_fail_nonfatal("live member survived close (count=%u)",
-		    coalition_count());
-		pdkill(pd, SIGKILL);
-		(void)wait_exit_bounded(pid, &wstatus);
-	}
+	/* The member only pauses: nothing but the close's termination ends it. */
+	wait_exit(pid, &wstatus);
+	ATF_CHECK(WIFSIGNALED(wstatus));
 	close(pd);
 	/* The last reference may be dropped by a task: poll for the free. */
 	WAIT_UNTIL(coalition_count() == before);
@@ -2652,7 +2664,7 @@ check_orphan_close(bool shield)
 			if (write(report[1], &descendant, sizeof(descendant)) !=
 			    sizeof(descendant))
 				_exit(5);
-			/* Test-owned recovery if coalition close fails to kill. */
+			/* If the close fails to kill: EOF once the test ends. */
 			(void)read(report[1], &byte, 1);
 			_exit(0);
 		}
@@ -2668,7 +2680,7 @@ check_orphan_close(bool shield)
 	close(gate[1]);
 	ATF_REQUIRE_EQ(sizeof(descendant),
 	    read(report[0], &descendant, sizeof(descendant)));
-	ATF_REQUIRE(wait_exit_bounded(leader, &wstatus));
+	wait_exit(leader, &wstatus);
 	ATF_REQUIRE(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
 	close(pd);
 	ATF_REQUIRE_EQ(0, waitpid(descendant, &wstatus, WNOHANG));
@@ -2677,14 +2689,14 @@ check_orphan_close(bool shield)
 	if (shield)
 		ATF_CHECK_ERRNO(EACCES, kill(descendant, SIGKILL) == -1);
 	close(cfd);
-	if (!wait_exit_bounded(descendant, &wstatus)) {
-		atf_tc_fail_nonfatal("orphan descendant survived coalition close");
-		(void)write(report[0], "x", 1);
-		(void)wait_exit_bounded(descendant, &wstatus);
-	} else {
-		ATF_CHECK(WIFSIGNALED(wstatus));
+	/*
+	 * A descendant the close failed to kill ends the case at its timeout;
+	 * it then exits itself when the test's end of report closes.
+	 */
+	wait_exit(descendant, &wstatus);
+	ATF_CHECK(WIFSIGNALED(wstatus));
+	if (WIFSIGNALED(wstatus))
 		ATF_CHECK_EQ(SIGKILL, WTERMSIG(wstatus));
-	}
 	close(report[0]);
 	ATF_REQUIRE_EQ(0, procctl(P_PID, getpid(), PROC_REAP_RELEASE, NULL));
 }
@@ -2750,7 +2762,7 @@ ATF_TC_BODY(terminated_coalition_cannot_fork_escape, tc)
 	ATF_REQUIRE(child >= 0);
 	if (child == 0)
 		_exit(42); /* Reaching user code would escape the frozen coalition. */
-	ATF_REQUIRE(wait_exit_bounded(child, &wstatus));
+	wait_exit(child, &wstatus);
 	ATF_CHECK_MSG(WIFSIGNALED(wstatus), "child reached user code: status %d",
 	    wstatus);
 	if (WIFSIGNALED(wstatus))
@@ -2801,7 +2813,7 @@ ATF_TC_BODY(member_limit_cannot_fork_escape, tc)
 	restored = sysctlbyname(limit, NULL, NULL, &original, sizeof(original));
 	ATF_REQUIRE_EQ(0, restored);
 	ATF_REQUIRE(child >= 0);
-	ATF_REQUIRE(wait_exit_bounded(child, &wstatus));
+	wait_exit(child, &wstatus);
 	ATF_CHECK_MSG(WIFSIGNALED(wstatus), "child escaped member limit: %d",
 	    wstatus);
 	if (WIFSIGNALED(wstatus))
@@ -2871,7 +2883,7 @@ ATF_TC_BODY(grace_fork_containment_and_cancel, tc)
 				_exit(kinfo_of(getpid(), &kp) == 0 &&
 				    kp.ki_coalition == st.id ? 0 : 43);
 			}
-			ATF_REQUIRE(wait_exit_bounded(child, &wstatus));
+			wait_exit(child, &wstatus);
 			if (cancelled)
 				ATF_CHECK(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
 			else
@@ -3003,7 +3015,7 @@ check_exit_membership_socket_close(bool jailed)
 	if (jailed)
 		ATF_REQUIRE_EQ(0, jail_remove(jid));
 	close(server); /* Release linger, even when the assertion above fails. */
-	ATF_REQUIRE(wait_exit_bounded(child, &wstatus));
+	wait_exit(child, &wstatus);
 	ATF_CHECK(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
 	ATF_REQUIRE_EQ(0, coalition_stat(cfd, &st));
 	ATF_CHECK_EQ(0, st.process_count);
@@ -3100,7 +3112,7 @@ ATF_TC_BODY(failed_procdesc_rehome_preserves_membership, tc)
 			ATF_CHECK_EQ(destination.id, kp.ki_coalition);
 		}
 		ATF_REQUIRE_EQ(0, pdkill(pd, SIGKILL));
-		ATF_REQUIRE(wait_exit_bounded(child, &wstatus));
+		wait_exit(child, &wstatus);
 		close(pd); close(c); close(b); close(a);
 	}
 }
@@ -4347,6 +4359,386 @@ ATF_TC_CLEANUP(close_removes_jaildesc_member, tc)
 	remove_jail_by_name(COALITION_TEST_JAIL_NAME);
 }
 
+/*
+ * Enlisting a jail descriptor needs what jail_remove_jd(2) needs: the
+ * descriptor's own credential must hold PRIV_JAIL_REMOVE.  The cases below
+ * keep "who minted the descriptor" apart from "who enlists it".
+ */
+
+#define	JD_ASYNC_TOKEN	0x6a64656e6c697374ULL
+
+/* Pass one descriptor over a unix socket.  No ATF calls: a child uses it. */
+static int
+jd_send_fd(int sock, int fd)
+{
+	struct msghdr mh;
+	struct iovec iov;
+	union {
+		struct cmsghdr h;
+		char buf[CMSG_SPACE(sizeof(int))];
+	} cm;
+	char c = 'j';
+
+	memset(&mh, 0, sizeof(mh));
+	memset(&cm, 0, sizeof(cm));
+	iov.iov_base = &c;
+	iov.iov_len = 1;
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	mh.msg_control = &cm;
+	mh.msg_controllen = CMSG_LEN(sizeof(int));
+	cm.h.cmsg_len = CMSG_LEN(sizeof(int));
+	cm.h.cmsg_level = SOL_SOCKET;
+	cm.h.cmsg_type = SCM_RIGHTS;
+	memcpy(CMSG_DATA(&cm.h), &fd, sizeof(fd));
+	return (sendmsg(sock, &mh, 0) == 1 ? 0 : -1);
+}
+
+/* Receive one descriptor; -1 when the peer closed without sending one. */
+static int
+jd_recv_fd(int sock)
+{
+	struct msghdr mh;
+	struct iovec iov;
+	union {
+		struct cmsghdr h;
+		char buf[CMSG_SPACE(sizeof(int))];
+	} cm;
+	char c;
+	int fd;
+
+	memset(&mh, 0, sizeof(mh));
+	memset(&cm, 0, sizeof(cm));
+	iov.iov_base = &c;
+	iov.iov_len = 1;
+	mh.msg_iov = &iov;
+	mh.msg_iovlen = 1;
+	mh.msg_control = &cm;
+	mh.msg_controllen = sizeof(cm);
+	if (recvmsg(sock, &mh, 0) != 1)
+		return (-1);
+	if (mh.msg_controllen < CMSG_LEN(sizeof(int)) ||
+	    cm.h.cmsg_level != SOL_SOCKET || cm.h.cmsg_type != SCM_RIGHTS)
+		return (-1);
+	memcpy(&fd, CMSG_DATA(&cm.h), sizeof(fd));
+	return (fd);
+}
+
+/*
+ * Ask for a non-owning (JAIL_GET_DESC) descriptor of an existing jail by
+ * name, with the caller's credential.  No ATF calls: a child uses it.
+ */
+static int
+jd_get_desc_by_name(const char *name)
+{
+	struct iovec iov[4];
+	char namebuf[MAXHOSTNAMELEN];
+	int desc;
+
+	/* jail_get(2) wants the last byte of the name buffer to be NUL. */
+	memset(namebuf, 0, sizeof(namebuf));
+	if (strlcpy(namebuf, name, sizeof(namebuf)) >= sizeof(namebuf))
+		return (-1);
+	desc = -1;
+	iov[0].iov_base = __DECONST(void *, "name");
+	iov[0].iov_len = sizeof("name");
+	iov[1].iov_base = namebuf;
+	iov[1].iov_len = sizeof(namebuf);
+	iov[2].iov_base = __DECONST(void *, "desc");
+	iov[2].iov_len = sizeof("desc");
+	iov[3].iov_base = &desc;
+	iov[3].iov_len = sizeof(desc);
+	if (jail_get(iov, nitems(iov), JAIL_GET_DESC) < 0)
+		return (-1);
+	return (desc);
+}
+
+/*
+ * Return a JAIL_GET_DESC descriptor for the named jail that an unprivileged
+ * credential minted: a child drops to uid and gid 65534, gets the descriptor
+ * by name and passes it back.  The descriptor's f_cred is the child's, so it
+ * carries no PRIV_JAIL_REMOVE, whoever holds the descriptor afterwards.
+ */
+static int
+jd_mint_unprivileged(const char *name)
+{
+	int jd, sv[2], wstatus;
+	pid_t pid;
+
+	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(sv[0]);
+		if (setgid(65534) != 0 || setuid(65534) != 0)
+			_exit(10);
+		jd = jd_get_desc_by_name(name);
+		if (jd < 0)
+			_exit(11);
+		if (jd_send_fd(sv[1], jd) != 0)
+			_exit(12);
+		_exit(0);
+	}
+	close(sv[1]);
+	/* Returns when the child has sent the descriptor or has exited. */
+	jd = jd_recv_fd(sv[0]);
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &wstatus, 0));
+	close(sv[0]);
+	ATF_REQUIRE_MSG(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0,
+	    "unprivileged mint child: wait status %#x "
+	    "(exit 10 drop, 11 jail_get, 12 send)", wstatus);
+	ATF_REQUIRE_MSG(jd >= 0, "no descriptor from the unprivileged child");
+	return (jd);
+}
+
+/*
+ * Receive the reply to an asynchronous request.  The coalition's own event
+ * messages share the descriptor's receive queue, carry no token, and an
+ * enlist that succeeds queues one ahead of its reply; skip those.  The
+ * handler answers every request, so the blocking receive ends on the reply.
+ */
+static void
+jd_recv_async_reply(int cfd, struct coalition_reply *rpl)
+{
+	uint64_t token;
+	uint32_t replylen;
+
+	do {
+		memset(rpl, 0, sizeof(*rpl));
+		replylen = sizeof(*rpl);
+		token = 0;
+		ATF_REQUIRE_MSG(coalition_recvmsg(cfd, rpl, &replylen,
+		    &token) == 0, "RECVMSG: %s", strerror(errno));
+		/* A closed descriptor answers at once with an empty message. */
+		ATF_REQUIRE_MSG(replylen != 0,
+		    "coalition descriptor closed before the enlist reply");
+	} while (token != JD_ASYNC_TOKEN);
+	ATF_REQUIRE_EQ(replylen, sizeof(*rpl));
+}
+
+/*
+ * Terminate the coalition and check that the jail behind jd went with it.
+ * COALITION_OP_TERMINATE removes jail members in the calling thread before
+ * it answers, so the descriptor's removal note is already posted when the
+ * call returns: the zero timeout reads it and waits for nothing.
+ */
+static void
+jd_terminate_removes_jail(int cfd, int jd, const char *name)
+{
+	const struct timespec nowait = { 0, 0 };
+	struct kevent kev;
+	int kq, n;
+	int32_t status;
+
+	kq = kqueue();
+	ATF_REQUIRE(kq >= 0);
+	EV_SET(&kev, jd, EVFILT_JAILDESC, EV_ADD, NOTE_JAIL_REMOVE, 0, NULL);
+	ATF_REQUIRE_MSG(kevent(kq, &kev, 1, NULL, 0, NULL) == 0,
+	    "EVFILT_JAILDESC registration: %s", strerror(errno));
+
+	status = -1;
+	ATF_REQUIRE(coalition_op(cfd, COALITION_OP_TERMINATE, &status) == 0);
+	ATF_CHECK_EQ(status, 0);
+
+	memset(&kev, 0, sizeof(kev));
+	n = kevent(kq, NULL, 0, &kev, 1, &nowait);
+	ATF_REQUIRE_MSG(n == 1,
+	    "no jail removal note after TERMINATE (kevent %d)", n);
+	ATF_CHECK_MSG((kev.fflags & NOTE_JAIL_REMOVE) != 0,
+	    "jail descriptor note %#x, want NOTE_JAIL_REMOVE", kev.fflags);
+	close(kq);
+
+	errno = 0;
+	ATF_CHECK_MSG(jail_getid(name) == -1 && errno == ENOENT,
+	    "jail %s still found after TERMINATE (errno %d)", name, errno);
+}
+
+ATF_TC_WITH_CLEANUP(enlist_jaildesc_unprivileged_refused);
+ATF_TC_HEAD(enlist_jaildesc_unprivileged_refused, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "A jail descriptor minted without PRIV_JAIL_REMOVE is refused at "
+	    "enlist with EPERM even when root enlists it, and the jail stays");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_coalition");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(enlist_jaildesc_unprivileged_refused, tc)
+{
+	struct coalition_enlist_set_reply esr;
+	struct coalition_stat_reply sr;
+	struct coalition_req_hdr hdr;
+	struct coalition_reply rpl;
+	int cfd, jd, root_jd;
+	int32_t status;
+
+	remove_jail_by_name(COALITION_TEST_JAIL_NAME);
+
+	/* uid 0: a persistent jail and a coalition. */
+	root_jd = create_jail_with_desc(COALITION_TEST_JAIL_NAME);
+	ATF_REQUIRE_MSG(root_jd >= 0, "create_jail_with_desc: %s",
+	    strerror(errno));
+	cfd = mac_capability_connect("coalition");
+	ATF_REQUIRE(cfd >= 0);
+
+	/* uid 65534 mints the descriptor; uid 0 holds it from here on. */
+	jd = jd_mint_unprivileged(COALITION_TEST_JAIL_NAME);
+
+	/*
+	 * Control, true with and without the enlist check: the descriptor
+	 * gives root no way to remove the jail, because jail_remove_jd(2)
+	 * asks the descriptor's credential for PRIV_JAIL_REMOVE.
+	 */
+	ATF_REQUIRE_ERRNO(EPERM, jail_remove_jd(jd) == -1);
+	ATF_REQUIRE_MSG(jail_getid(COALITION_TEST_JAIL_NAME) > 0,
+	    "jail gone after a refused jail_remove_jd");
+
+	/* uid 0 enlists it: synchronous call. */
+	status = -1;
+	ATF_REQUIRE(coalition_enlist(cfd, jd, &status) == 0);
+	ATF_CHECK_MSG(status == EPERM,
+	    "CALL enlist of an unprivileged jail descriptor: status %d, "
+	    "want EPERM", status);
+
+	/* uid 0 enlists it: the set form. */
+	memset(&esr, 0xff, sizeof(esr));
+	ATF_REQUIRE(coalition_enlist_set(cfd, &jd, 1, &esr) == 0);
+	ATF_CHECK_MSG(esr.status == EPERM && esr.enlisted == 0,
+	    "ENLIST_SET of an unprivileged jail descriptor: status %d "
+	    "enlisted %u, want EPERM and 0", esr.status, esr.enlisted);
+
+	/* uid 0 enlists it: asynchronous message, answered by the handler. */
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.op = COALITION_OP_ENLIST;
+	ATF_REQUIRE_MSG(coalition_sendmsg(cfd, &hdr, sizeof(hdr), &jd, 1,
+	    JD_ASYNC_TOKEN) == 0, "SENDMSG enlist: %s", strerror(errno));
+	jd_recv_async_reply(cfd, &rpl);
+	ATF_CHECK_MSG(rpl.status == EPERM,
+	    "SENDMSG enlist of an unprivileged jail descriptor: status %d, "
+	    "want EPERM", rpl.status);
+
+	ATF_REQUIRE(coalition_stat(cfd, &sr) == 0);
+	ATF_CHECK_EQ_MSG(sr.member_count, 0,
+	    "refused jail descriptor counted as a member");
+	ATF_CHECK_EQ(sr.jail_count, 0);
+
+	/* The consequence: terminating the coalition must not touch the jail. */
+	status = -1;
+	ATF_REQUIRE(coalition_op(cfd, COALITION_OP_TERMINATE, &status) == 0);
+	ATF_CHECK_EQ(status, 0);
+	ATF_REQUIRE_MSG(jail_getid(COALITION_TEST_JAIL_NAME) > 0,
+	    "coalition TERMINATE removed a jail through a descriptor that "
+	    "jail_remove_jd refuses");
+
+	close(cfd);
+	close(jd);
+	close(root_jd);
+}
+ATF_TC_CLEANUP(enlist_jaildesc_unprivileged_refused, tc)
+{
+	remove_jail_by_name(COALITION_TEST_JAIL_NAME);
+}
+
+ATF_TC_WITH_CLEANUP(enlist_owning_jaildesc_terminate_removes);
+ATF_TC_HEAD(enlist_owning_jaildesc_terminate_removes, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "Root's owning (JAIL_OWN_DESC) jail descriptor still enlists and "
+	    "terminating the coalition removes the jail");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_coalition");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(enlist_owning_jaildesc_terminate_removes, tc)
+{
+	struct coalition_stat_reply sr;
+	char desc_str[16] = "";
+	int cfd, jd;
+	int32_t status;
+
+	remove_jail_by_name(COALITION_TEST_JAIL_NAME);
+
+	/* uid 0 mints the owning descriptor, which needs PRIV_JAIL_REMOVE. */
+	ATF_REQUIRE_MSG(jail_setv(JAIL_CREATE | JAIL_OWN_DESC,
+	    "name", COALITION_TEST_JAIL_NAME,
+	    "path", "/",
+	    "persist", NULL,
+	    "desc", desc_str,
+	    NULL) >= 0, "jail_setv(JAIL_OWN_DESC): %s", jail_errmsg);
+	ATF_REQUIRE_MSG(desc_str[0] != '\0', "no owning jail descriptor");
+	jd = atoi(desc_str);
+
+	cfd = mac_capability_connect("coalition");
+	ATF_REQUIRE(cfd >= 0);
+
+	status = -1;
+	ATF_REQUIRE(coalition_enlist(cfd, jd, &status) == 0);
+	ATF_REQUIRE_MSG(status == 0,
+	    "CALL enlist of root's owning jail descriptor: status %d", status);
+
+	ATF_REQUIRE(coalition_stat(cfd, &sr) == 0);
+	ATF_CHECK_EQ(sr.member_count, 1);
+	ATF_CHECK_EQ(sr.jail_count, 1);
+
+	jd_terminate_removes_jail(cfd, jd, COALITION_TEST_JAIL_NAME);
+
+	close(cfd);
+	/* The jail is gone, so this close of an owning descriptor is inert. */
+	close(jd);
+}
+ATF_TC_CLEANUP(enlist_owning_jaildesc_terminate_removes, tc)
+{
+	remove_jail_by_name(COALITION_TEST_JAIL_NAME);
+}
+
+ATF_TC_WITH_CLEANUP(enlist_jaildesc_async_privileged);
+ATF_TC_HEAD(enlist_jaildesc_async_privileged, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "An asynchronous enlist of root's jail descriptor is checked "
+	    "against the sender's credential and still succeeds");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_coalition");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(enlist_jaildesc_async_privileged, tc)
+{
+	struct coalition_stat_reply sr;
+	struct coalition_req_hdr hdr;
+	struct coalition_reply rpl;
+	int cfd, jd;
+
+	remove_jail_by_name(COALITION_TEST_JAIL_NAME);
+
+	/* uid 0 mints a non-owning descriptor and sends the request. */
+	jd = create_jail_with_desc(COALITION_TEST_JAIL_NAME);
+	ATF_REQUIRE_MSG(jd >= 0, "create_jail_with_desc: %s",
+	    strerror(errno));
+	cfd = mac_capability_connect("coalition");
+	ATF_REQUIRE(cfd >= 0);
+
+	memset(&hdr, 0, sizeof(hdr));
+	hdr.op = COALITION_OP_ENLIST;
+	ATF_REQUIRE_MSG(coalition_sendmsg(cfd, &hdr, sizeof(hdr), &jd, 1,
+	    JD_ASYNC_TOKEN) == 0, "SENDMSG enlist: %s", strerror(errno));
+	jd_recv_async_reply(cfd, &rpl);
+	ATF_REQUIRE_MSG(rpl.status == 0,
+	    "SENDMSG enlist of root's jail descriptor: status %d", rpl.status);
+
+	ATF_REQUIRE(coalition_stat(cfd, &sr) == 0);
+	ATF_CHECK_EQ(sr.member_count, 1);
+	ATF_CHECK_EQ(sr.jail_count, 1);
+
+	jd_terminate_removes_jail(cfd, jd, COALITION_TEST_JAIL_NAME);
+
+	close(cfd);
+	close(jd);
+}
+ATF_TC_CLEANUP(enlist_jaildesc_async_privileged, tc)
+{
+	remove_jail_by_name(COALITION_TEST_JAIL_NAME);
+}
+
 ATF_TC(graceful_terminate_revokes_mac_capability);
 ATF_TC_HEAD(graceful_terminate_revokes_mac_capability, tc)
 {
@@ -4570,6 +4962,52 @@ ATF_TC_BODY(terminate_truncates_shm, tc)
 	close(shm_fd);
 }
 
+/*
+ * A read-only enlisted SHM member keeps its size: termination truncates
+ * only as ftruncate(2) through the enlisting descriptor would (FWRITE).
+ */
+ATF_TC(terminate_keeps_readonly_shm);
+ATF_TC_HEAD(terminate_keeps_readonly_shm, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "Terminating a coalition does not truncate a SHM member enlisted "
+	    "through a read-only descriptor");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_capability mac_capability_coalition");
+}
+ATF_TC_BODY(terminate_keeps_readonly_shm, tc)
+{
+	char path[64];
+	int cfd, rw_fd, ro_fd;
+	int32_t status;
+	struct stat sb;
+
+	cfd = mac_capability_connect("coalition");
+	ATF_REQUIRE(cfd >= 0);
+
+	snprintf(path, sizeof(path), "/coalition_ro_shm_%d", (int)getpid());
+	rw_fd = shm_open(path, O_RDWR | O_CREAT | O_EXCL, 0600);
+	ATF_REQUIRE_MSG(rw_fd >= 0, "shm_open %s: %s", path, strerror(errno));
+	ro_fd = shm_open(path, O_RDONLY, 0);
+	(void)shm_unlink(path);
+	ATF_REQUIRE_MSG(ro_fd >= 0, "shm_open %s O_RDONLY: %s", path,
+	    strerror(errno));
+	ATF_REQUIRE(ftruncate(rw_fd, 4096) == 0);
+
+	ATF_REQUIRE(coalition_enlist(cfd, ro_fd, &status) == 0);
+	ATF_CHECK_EQ(status, 0);
+
+	ATF_REQUIRE(coalition_op(cfd, COALITION_OP_TERMINATE, &status) == 0);
+	ATF_CHECK_EQ(status, 0);
+
+	ATF_REQUIRE(fstat(rw_fd, &sb) == 0);
+	ATF_CHECK_MSG(sb.st_size == 4096,
+	    "read-only enlisted SHM truncated to %jd", (intmax_t)sb.st_size);
+
+	close(cfd);
+	close(ro_fd);
+	close(rw_fd);
+}
+
 ATF_TC(terminate_reports_sealed_shm_failure);
 ATF_TC_HEAD(terminate_reports_sealed_shm_failure, tc)
 {
@@ -4645,14 +5083,8 @@ ATF_TC_BODY(nested_process_termination_with_open_handles, tc)
 		ATF_REQUIRE(parent >= 0 && nested >= 0);
 		ATF_REQUIRE_EQ(0, coalition_enlist(parent, nested, &status));
 		ATF_REQUIRE_EQ(0, status);
-		child = pdfork(&pd, 0);
-		ATF_REQUIRE(child >= 0);
-		if (child == 0) {
-			close(parent);
-			close(nested);
-			for (;;)
-				pause();
-		}
+		/* The close below must be the last close of parent. */
+		child = pdfork_dropping(&pd, (int[]){ parent, nested }, 2);
 		ATF_REQUIRE_EQ(0, coalition_enlist(nested, pd, &status));
 		ATF_REQUIRE_EQ(0, status);
 		if (closing) {
@@ -4662,12 +5094,8 @@ ATF_TC_BODY(nested_process_termination_with_open_handles, tc)
 			ATF_REQUIRE_EQ(0, coalition_op(parent, COALITION_OP_TERMINATE, &status));
 			ATF_CHECK_EQ(0, status);
 		}
-		if (!wait_exit_bounded(child, &wstatus)) {
-			atf_tc_fail_nonfatal("nested process survived parent termination");
-			(void)pdkill(pd, SIGKILL);
-			ATF_REQUIRE(wait_exit_bounded(child, &wstatus));
-		} else
-			ATF_CHECK(WIFSIGNALED(wstatus) && WTERMSIG(wstatus) == SIGKILL);
+		wait_exit(child, &wstatus);
+		ATF_CHECK(WIFSIGNALED(wstatus) && WTERMSIG(wstatus) == SIGKILL);
 		close(pd);
 		close(nested);
 		if (parent >= 0)
@@ -6057,6 +6485,9 @@ ATF_TP_ADD_TCS(tp)
 		ATF_TP_ADD_TC(tp, terminate_removes_jaildesc_member);
 		ATF_TP_ADD_TC(tp, close_removes_jaildesc_member);
 	ATF_TP_ADD_TC(tp, removed_jail_ignores_zombie_descendant);
+	ATF_TP_ADD_TC(tp, enlist_jaildesc_unprivileged_refused);
+	ATF_TP_ADD_TC(tp, enlist_owning_jaildesc_terminate_removes);
+	ATF_TP_ADD_TC(tp, enlist_jaildesc_async_privileged);
 
 	/* Graceful termination */
 	ATF_TP_ADD_TC(tp, graceful_terminate);
@@ -6072,6 +6503,7 @@ ATF_TP_ADD_TCS(tp)
 
 		/* SHM */
 		ATF_TP_ADD_TC(tp, terminate_truncates_shm);
+		ATF_TP_ADD_TC(tp, terminate_keeps_readonly_shm);
 		ATF_TP_ADD_TC(tp, terminate_reports_sealed_shm_failure);
 		ATF_TP_ADD_TC(tp, nested_process_termination_with_open_handles);
 		ATF_TP_ADD_TC(tp, enlist_shm_requires_ftruncate_right);

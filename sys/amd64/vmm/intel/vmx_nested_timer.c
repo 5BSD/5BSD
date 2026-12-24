@@ -79,7 +79,8 @@ vmx_nested_timer_remaining(uint64_t l1_virtual_tsc, uint8_t rate,
 	if (state == NULL || rate > 31)
 		return (EINVAL);
 	now = l1_virtual_tsc >> rate;
-	delta = deadline_ticks - now;
+	/* The shifted TSC wraps at 2^(64 - rate), not 2^64. */
+	delta = (deadline_ticks - now) & (UINT64_MAX >> rate);
 	memset(&candidate, 0, sizeof(candidate));
 	candidate.deadline_ticks = deadline_ticks;
 	candidate.armed = true;

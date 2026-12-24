@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+//
+// org.5bsd.Confine: confine(1) asks BSDConfine(8) to run a command in a
+// session (confine-and-learning-mode.md 5.1, 5.2).  The library name,
+// ordinals and layouts are a stable contract for wire major 1.
+//
+// Identity never travels as a claim the daemon believes: Open carries the
+// caller's audit token, which the daemon opens with pdopentoken(2) and
+// checks against the kernel-stamped sender of the message (5.2.1, TA3).
+// Errors are errno values.
+@available(platform="bsd", added=1)
+library bsd.confine.v1;
+
+using zx;
+
+type ProtocolInfo = struct { wire_version uint32; };
+
+// OPEN_F_*: none defined in wire major 1 except WAIT_ALL.
+//   0x1 WAIT_ALL: the session ends with its last process, not its first
+//       (--wait-all, 5.7).
+type OpenRequest = resource struct {
+    // The program and its arguments; argv[0] is looked up in PATH.
+    argv vector<string>;
+    // The caller's environment; the daemon filters it (D23).
+    env vector<string>;
+    // The caller's working directory, a view path.
+    cwd string:4095;
+    flags uint32;
+    // Network mode: 0 none (the only mode before CF6).
+    net uint32;
+    // A profile path or name (CF5); empty for none.
+    profile string:4095;
+    // The caller's audit token (audit_token_get(2)), as eight words.  The
+    // session's processes are attributed to it (responsibility_set(2)).
+    token array<uint64, 8>;
+    // --expose: absolute paths whose hidden names the session shows
+    // (5.3.7); at most 64 (CF_MAXLIST, the daemon's list bound).
+    expose vector<string:4095>:64;
+    // The caller's descriptors 0, 1 and 2 (not named stdin, stdout and
+    // stderr: <stdio.h> defines those names as macros).
+    fd0 zx.Handle;
+    fd1 zx.Handle;
+    fd2 zx.Handle;
+};
+
+// What Open answers.  A refusal is error (an errno) with reason, the text
+// confine(1) prints (5.2.1: "the CLI exits 125 with the reason"); then sid
+// is empty.
+type Started = resource struct {
+    error uint32;
+    reason string:512;
+    // The session id: 32 lowercase hexadecimal digits.
+    sid string:32;
+    // The master of the session pty, when one of stdin, stdout and stderr
+    // is a terminal; absent otherwise.
+    pty zx.Handle:optional;
+};
+
+// ENDED_*: how the session ended.
+//   0 EXITED  status is the first process's wait(2) status;
+//   1 FAILED  setup failed before exec: status is 125, reason the cause;
+//   2 ABORTED confine stop, or the controller died (5.12).
+// A hidden name the session looked up (D6): its class (caller_secrets,
+// host_secrets, other_homes, other_jails) and the hidden node, which
+// --expose would lift.
+type HiddenName = struct {
+    kind string:32;
+    path string:4095;
+};
+
+type Ended = struct {
+    how uint32;
+    status int32;
+    reason string:1024;
+    // At most 64 (CONFINE_HIDDEN_MAX) hidden names, then how many more
+    // the session looked up.
+    hidden vector<HiddenName>:64;
+    hidden_more uint32;
+};
+
+type SessionInfo = struct {
+    sid string:32;
+    uid uint32;
+    // RUNNING 0, ENDED 1, ABORTED 2.
+    state uint32;
+    // The first process's argv, joined by spaces and vis(3)-encoded.
+    command string:1024;
+};
+
+closed protocol Confine {
+    strict GetProtocolInfo() -> (ProtocolInfo);
+    // Admission (5.2.1), then the session (5.2.2, 5.2.3).
+    strict Open(OpenRequest) -> (Started);
+    // Answers when the session ends; any number of waiters.
+    strict Wait(struct { sid string:32; }) -> (Ended) error uint32;
+    // A signal for the session's foreground process group (5.1: a CLI
+    // whose stdin is not a terminal forwards SIGINT and SIGQUIT).
+    strict Signal(struct { sid string:32; signo int32; }) -> () error uint32;
+    // confine stop: abort a running session (5.1, rev 3.1).
+    strict Stop(struct { sid string:32; }) -> () error uint32;
+    // confine reject: remove an ended session's staging.
+    strict Reject(struct { sid string:32; }) -> () error uint32;
+    // confine list: the caller's sessions (every session for root).
+    strict List() -> (struct { sessions vector<SessionInfo>:1024; }) error uint32;
+};

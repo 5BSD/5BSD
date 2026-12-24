@@ -66,24 +66,26 @@ def atomic_create(path, data):
             pass
 
 
-def finalize(repo_root, arch, source_receipt):
+def finalize(repo_root, arch, source_receipt, built_link='latest-built'):
+    if built_link not in ('latest-built', 'candidate-built'):
+        raise ValueError('built link must be latest-built or candidate-built')
     root = Path(repo_root).resolve(strict=True)
     if not root.is_relative_to('/usr/obj') or not root.is_dir():
         raise ValueError('repository root must be under /usr/obj')
     parents = [path for path in root.glob('FreeBSD:*:' + arch)
-               if path.is_dir() and (path / 'latest-built').is_symlink()]
+               if path.is_dir() and (path / built_link).is_symlink()]
     if len(parents) != 1:
-        raise ValueError('expected exactly one latest-built repository for target architecture')
+        raise ValueError('expected exactly one %s repository for target architecture' % built_link)
     parent = parents[0].resolve(strict=True)
-    latest = parent / 'latest-built'
+    latest = parent / built_link
     if not latest.is_symlink():
-        raise ValueError('system package latest-built generation is missing')
+        raise ValueError('system package %s generation is missing' % built_link)
     try:
         generation = latest.resolve(strict=True)
     except OSError as error:
-        raise ValueError('latest-built generation is stale') from error
+        raise ValueError('%s generation is stale' % built_link) from error
     if generation.parent != parent or not generation.is_dir():
-        raise ValueError('latest-built resolves outside the repository parent')
+        raise ValueError('%s resolves outside the repository parent' % built_link)
     receipt_path = Path(source_receipt).resolve(strict=True)
     if not receipt_path.is_relative_to('/usr/obj'):
         raise ValueError('source receipt must be under /usr/obj')
@@ -218,6 +220,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--repo-root', type=Path)
     parser.add_argument('--arch', required=True)
+    parser.add_argument('--built-link', default='latest-built')
     parser.add_argument('--source-receipt', type=Path, required=True)
     parser.add_argument('--bazel-base-repository', type=Path)
     parser.add_argument('--import-record', type=Path)
@@ -233,7 +236,7 @@ def main():
     else:
         if not args.repo_root:
             parser.error('legacy provenance requires --repo-root')
-        record = finalize(args.repo_root, args.arch, args.source_receipt)
+        record = finalize(args.repo_root, args.arch, args.source_receipt, args.built_link)
     print(json.dumps({'result': 'PASS', 'repository': record['repository_root'],
                       'receipt': str(Path(record['repository_root']) /
                                      'system-packages-provenance.json')}))

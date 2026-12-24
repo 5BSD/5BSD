@@ -34,6 +34,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/cap_authority.h>
 #include <sys/cap_process.h>
 #include <sys/capsicum.h>
@@ -339,30 +340,41 @@ scm_send(int fd)
 	return (error);
 }
 
+/* Pass fd in a message over a fresh channel(4) pair. */
 static int
-chan_send(int fd)
+send_over_channel(int fd)
 {
-	struct mac_capability_sendmsg_args sa;
+	struct chan_msg m;
 	int error, pair[2];
 
-	if (mac_capability_channel_create(pair) == -1)
+	if (chan_pair(pair, 0, -1) == -1)
 		return (errno);
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = "x";
-	sa.payload_len = 1;
-	sa.fds = &fd;
-	sa.nfds = 1;
-	error = ioctl(pair[0], MAC_CAPABILITY_SENDMSG, &sa) == -1 ? errno : 0;
+	memset(&m, 0, sizeof(m));
+	m.cm_data = __DECONST(void *, "x");
+	m.cm_len = 1;
+	m.cm_fds = &fd;
+	m.cm_nfds = 1;
+	error = chan_send(pair[0], &m, 0, NULL) == -1 ? errno : 0;
 	(void)close(pair[0]);
 	(void)close(pair[1]);
 	return (error);
 }
 
+/*
+ * Use of fd without a message: chan_ctl(2) CHAN_CTL_INFO on a channel(4)
+ * end (checked against a binding as every call is), the device's GETINFO
+ * on a mac_capability(4) instance.
+ */
 static int
 getinfo(int fd)
 {
 	struct mac_capability_info_args info;
+	struct chan_info ci;
 
+	if (chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0)
+		return (0);
+	if (errno != EINVAL)
+		return (errno);
 	memset(&info, 0, sizeof(info));
 	return (ioctl(fd, MAC_CAPABILITY_GETINFO, &info) == -1 ? errno : 0);
 }
@@ -501,7 +513,8 @@ scenario_requester(const char *result, int n, char **names)
 			continue;
 		/* Passing it on first: the limits below tighten it. */
 		add("%s scm_send=%s\n", names[i], errname(scm_send(fd)));
-		add("%s chan_send=%s\n", names[i], errname(chan_send(fd)));
+		add("%s chan_send=%s\n", names[i],
+		    errname(send_over_channel(fd)));
 		add("%s xfer_once=%s\n", names[i],
 		    errname(cap_xfer_limit(fd, CAP_XFER_ONCE) == -1 ? errno :
 		    0));

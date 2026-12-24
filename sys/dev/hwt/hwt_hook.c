@@ -62,7 +62,8 @@ hwt_switch_in(struct thread *td)
 	struct hwt_context *ctx;
 	struct hwt_thread *thr;
 	struct proc *p;
-	int cpu_id;
+	uint64_t generation;
+	int cpu_id, error;
 
 	p = td->td_proc;
 
@@ -72,13 +73,14 @@ hwt_switch_in(struct thread *td)
 	if (ctx == NULL)
 		return;
 
-	if (ctx->state != CTX_STATE_RUNNING) {
+	if (atomic_load_acq_int(&ctx->state) != CTX_STATE_RUNNING) {
 		hwt_ctx_put(ctx);
 		return;
 	}
 
 	thr = hwt_thread_lookup(ctx, td);
 	if (thr == NULL) {
+		hwt_ctx_note_failure(ctx, ENOENT, -1);
 		hwt_ctx_put(ctx);
 		return;
 	}
@@ -86,8 +88,16 @@ hwt_switch_in(struct thread *td)
 	dprintf("%s: thr %p index %d tid %d on cpu_id %d\n", __func__, thr,
 	    thr->thread_id, td->td_tid, cpu_id);
 
-	hwt_backend_configure(ctx, cpu_id, thr->thread_id);
-	hwt_backend_enable(ctx, cpu_id);
+	generation = atomic_load_acq_64(&ctx->run_generation);
+	error = hwt_backend_configure(ctx, cpu_id, thr->thread_id);
+	if (error == 0) {
+		hwt_backend_enable(ctx, cpu_id);
+		thr->enabled_cpu = cpu_id;
+		thr->enabled_generation = generation;
+	} else {
+		thr->enabled_generation = 0;
+		hwt_ctx_note_failure(ctx, error, thr->thread_id);
+	}
 
 	hwt_ctx_put(ctx);
 }
@@ -108,7 +118,7 @@ hwt_switch_out(struct thread *td)
 	if (ctx == NULL)
 		return;
 
-	if (ctx->state != CTX_STATE_RUNNING) {
+	if (atomic_load_acq_int(&ctx->state) == CTX_STATE_STOPPED) {
 		hwt_ctx_put(ctx);
 		return;
 	}
@@ -121,7 +131,12 @@ hwt_switch_out(struct thread *td)
 	dprintf("%s: thr %p index %d tid %d on cpu_id %d\n", __func__, thr,
 	    thr->thread_id, td->td_tid, cpu_id);
 
-	hwt_backend_disable(ctx, cpu_id);
+	if (thr->enabled_generation ==
+	    atomic_load_acq_64(&ctx->run_generation) &&
+	    thr->enabled_cpu == cpu_id) {
+		hwt_backend_disable(ctx, cpu_id);
+		thr->enabled_generation = 0;
+	}
 
 	hwt_ctx_put(ctx);
 }
@@ -153,51 +168,71 @@ hwt_hook_thread_exit(struct thread *td)
 	dprintf("%s: thr %p index %d tid %d on cpu_id %d\n", __func__, thr,
 	    thr->thread_id, td->td_tid, cpu_id);
 
-	if (ctx->state == CTX_STATE_RUNNING)
+	if (atomic_load_acq_int(&ctx->state) != CTX_STATE_STOPPED &&
+	    thr->enabled_generation ==
+	    atomic_load_acq_64(&ctx->run_generation) &&
+	    thr->enabled_cpu == cpu_id) {
 		hwt_backend_disable(ctx, cpu_id);
+		thr->enabled_generation = 0;
+	}
 
 	hwt_ctx_put(ctx);
 }
 
 static void
-hwt_hook_mmap(struct thread *td)
+hwt_hook_mmap(struct thread *td, struct hwt_record_entry *record)
 {
+	struct hwt_record_entry *entry;
 	struct hwt_context *ctx;
 	struct hwt_thread *thr;
-	struct proc *p;
-	int pause;
 
-	p = td->td_proc;
-
-	ctx = hwt_contexthash_lookup(p);
-	if (ctx == NULL)
+	/* Path cloning can sleep, so do it before taking the thread lock. */
+	entry = hwt_record_clone(record, M_WAITOK | M_ZERO);
+	if (entry == NULL)
 		return;
-
-	/* The ctx state could be any here. */
-
-	pause = ctx->pause_on_mmap ? 1 : 0;
-
+	ctx = hwt_contexthash_lookup(td->td_proc);
+	if (ctx == NULL) {
+		hwt_record_entry_free(entry);
+		return;
+	}
 	thr = hwt_thread_lookup(ctx, td);
-	if (thr == NULL) {
+	if (thr == NULL || !ctx->pause_on_mmap) {
+		hwt_record_publish(ctx, entry);
 		hwt_ctx_put(ctx);
 		return;
 	}
 
-	/*
-	 * msleep(9) atomically releases the mtx lock, so take refcount
-	 * to ensure that thr is not destroyed.
-	 * It could not be destroyed prior to this call as we are holding ctx
-	 * refcnt.
-	 */
 	refcount_acquire(&thr->refcnt);
-	hwt_ctx_put(ctx);
-
-	if (pause) {
-		HWT_THR_LOCK(thr);
+	/*
+	 * Publish while holding the sleep interlock.  The wake ioctl and
+	 * teardown take the same lock, so a wake for this record cannot
+	 * pass between publication and msleep's atomic unlock.
+	 */
+	HWT_THR_LOCK(thr);
+	if (atomic_load_acq_int(&ctx->precise_pause) != 0) {
+		if (thr->pause_token == UINT64_MAX) {
+			hwt_ctx_note_failure(ctx, EOVERFLOW, thr->thread_id);
+			hwt_record_publish(ctx, entry);
+			hwt_ctx_put(ctx);
+		} else {
+			entry->pause_token = ++thr->pause_token;
+			entry->pause_thread_id = thr->thread_id;
+			thr->pause_pending = true;
+			hwt_record_publish(ctx, entry);
+			hwt_ctx_put(ctx);
+			while (thr->pause_pending) {
+				if (msleep(thr, &thr->mtx, PCATCH,
+				    "hwt-mmap", 0) != 0)
+					break;
+			}
+			thr->pause_pending = false;
+		}
+	} else {
+		hwt_record_publish(ctx, entry);
+		hwt_ctx_put(ctx);
 		msleep(thr, &thr->mtx, PCATCH, "hwt-mmap", 0);
-		HWT_THR_UNLOCK(thr);
 	}
-
+	HWT_THR_UNLOCK(thr);
 	if (refcount_release(&thr->refcnt))
 		hwt_thread_free(thr);
 }
@@ -210,6 +245,7 @@ hwt_hook_thread_create(struct thread *td)
 	struct hwt_thread *thr;
 	char path[MAXPATHLEN];
 	size_t bufsize;
+	uint64_t generation;
 	struct proc *p;
 	int thread_id, kva_req;
 	int error;
@@ -220,6 +256,7 @@ hwt_hook_thread_create(struct thread *td)
 	ctx = hwt_contexthash_lookup(p);
 	if (ctx == NULL)
 		return (ENXIO);
+	generation = ctx->generation;
 	thread_id = atomic_fetchadd_int(&ctx->thread_counter, 1);
 	bufsize = ctx->bufsize;
 	kva_req = ctx->hwt_backend->kva_req;
@@ -227,10 +264,17 @@ hwt_hook_thread_create(struct thread *td)
 	hwt_ctx_put(ctx);
 
 	/* Step 2. Allocate some memory without holding ctx ref. */
-	error = hwt_thread_alloc(&thr, path, bufsize, kva_req);
+	/* Publish the device only after the original context is revalidated. */
+	error = hwt_thread_alloc(&thr, bufsize, kva_req);
 	if (error) {
 		printf("%s: could not allocate thread, error %d\n",
 		    __func__, error);
+		ctx = hwt_contexthash_lookup(p);
+		if (ctx != NULL) {
+			if (ctx->generation == generation)
+				hwt_ctx_note_failure(ctx, error, thread_id);
+			hwt_ctx_put(ctx);
+		}
 		return (error);
 	}
 
@@ -240,25 +284,40 @@ hwt_hook_thread_create(struct thread *td)
 
 	/* Step 3. Get CTX once again. */
 	ctx = hwt_contexthash_lookup(p);
-	if (ctx == NULL) {
+	if (ctx == NULL || ctx->generation != generation) {
+		if (ctx != NULL)
+			hwt_ctx_put(ctx);
 		hwt_record_entry_free(entry);
 		hwt_thread_free(thr);
-		/* ctx->thread_counter does not matter. */
 		return (ENXIO);
 	}
-	/* Allocate backend-specific thread data. */
+	/* The backend uses the trace ID while initializing its buffer. */
+	thr->thread_id = thread_id;
 	error = hwt_backend_thread_alloc(ctx, thr);
 	if (error != 0) {
 		dprintf("%s: failed to allocate backend thread data\n",
 			    __func__);
+		hwt_ctx_note_failure(ctx, error, thread_id);
+		hwt_record_entry_free(entry);
+		hwt_thread_free(thr);
+		hwt_ctx_put(ctx);
 		return (error);
 	}
 
 	thr->vm->ctx = ctx;
 	thr->ctx = ctx;
 	thr->backend = ctx->hwt_backend;
-	thr->thread_id = thread_id;
+	hwt_backend_hold(thr->backend);
 	thr->td = td;
+
+	error = hwt_vm_create_cdev(thr->vm, path);
+	if (error != 0) {
+		hwt_ctx_note_failure(ctx, error, thread_id);
+		hwt_record_entry_free(entry);
+		hwt_thread_free(thr);
+		hwt_ctx_put(ctx);
+		return (error);
+	}
 
 	HWT_CTX_LOCK(ctx);
 	hwt_thread_insert(ctx, thr, entry);
@@ -299,8 +358,7 @@ hwt_hook_handler(struct thread *td, int func, void *arg)
 		break;
 	case HWT_EXEC:
 	case HWT_MMAP:
-		hwt_record_td(td, arg, M_WAITOK | M_ZERO);
-		hwt_hook_mmap(td);
+		hwt_hook_mmap(td, arg);
 		break;
 	case HWT_RECORD:
 		hwt_record_td(td, arg, M_WAITOK | M_ZERO);

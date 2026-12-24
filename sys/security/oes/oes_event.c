@@ -41,6 +41,18 @@ oes_test_trylock_fail(struct proc *p)
 	pid = atomic_load_int(&mac_capability_test_issuer_oes_trylock_fail);
 	return (pid != 0 && (pid_t)pid == p->p_pid);
 }
+
+extern volatile u_int mac_capability_test_issuer_oes_alloc_fail;
+
+/* Is p the subject a test asked to allocate no record for? */
+static bool
+oes_test_alloc_fail(struct proc *p)
+{
+	u_int pid;
+
+	pid = atomic_load_int(&mac_capability_test_issuer_oes_alloc_fail);
+	return (pid != 0 && (pid_t)pid == p->p_pid);
+}
 #endif
 
 MALLOC_DECLARE(M_OES);
@@ -348,7 +360,7 @@ oes_auth_group_update_timeouts(struct oes_auth_group *ag,
 		    timespeccmp(&now, &ep->ep_deadline, >=)) {
 			ep->ep_responded = true;
 			ep->ep_result = action;
-			ep->ep_flags |= EP_FLAG_EXPIRED;
+			atomic_set_int(&ep->ep_flags, EP_FLAG_EXPIRED);
 			mtx_unlock(&ep->ep_mtx);
 
 			SDT_PROBE3(oes, , , auth__timeout,
@@ -463,6 +475,12 @@ oes_pending_alloc(oes_event_type_t event, struct proc *p)
 	 */
 	alloc_size = offsetof(struct oes_pending, ep_msg) + OES_MSG_MAX_SIZE;
 	ep = malloc(alloc_size, M_OES, M_NOWAIT | M_ZERO);
+#ifdef MAC_CAPABILITY_TEST_PERMISSIVE
+	if (ep != NULL && oes_test_alloc_fail(p)) {
+		free(ep, M_OES);
+		ep = NULL;
+	}
+#endif
 	if (ep == NULL) {
 		/*
 		 * An excluded subject allocates only to invalidate cached
@@ -477,7 +495,8 @@ oes_pending_alloc(oes_event_type_t event, struct proc *p)
 
 /*
  * The exit event of p, filled under p's process lock: oes_pending_init()
- * only tries for the lock and without it leaves the credential fields zero.
+ * only tries for the lock and without it leaves fields out (the parent,
+ * the session, the executable path).
  * The buffer is allocated and zeroed before the lock is taken.  *xexitp
  * gets p_xexit, read under the same hold.
  */
@@ -600,16 +619,34 @@ oes_pending_init(struct oes_pending *ep, oes_event_type_t event, struct proc *p)
 			/*
 			 * The identity a client's reader set matches on
 			 * (oes_client_is_reader()) must not depend on the
-			 * trylock: genid needs no lock, and the subject's
+			 * trylock: the uniqueid needs no lock, and the subject's
 			 * execution is its thread's own credential.
 			 */
-			ep->ep_msg.em_process.ep_token.ept_genid =
-			    oes_proc_genid_unlocked(p);
+			ep->ep_msg.em_process.ep_token.ept_uniqueid =
+			    p->p_uniqueid;
 			if (curthread->td_proc == p)
-				ep->ep_msg.em_process.ep_exec_id =
-				    oes_cred_get_exec_id(curthread->td_ucred);
+				ep->ep_msg.em_process.ep_imageid =
+				    curthread->td_ucred->cr_imageid;
 			strlcpy(ep->ep_msg.em_process.ep_comm, p->p_comm,
 			    sizeof(ep->ep_msg.em_process.ep_comm));
+			oes_fill_process_abi(&ep->ep_msg.em_process, p);
+			ep->ep_msg.em_process.ep_meta_flags |=
+			    OES_PROC_META_CWD_UNAVAILABLE |
+			    OES_PROC_META_PARENT_UNAVAILABLE |
+			    OES_PROC_META_PARENT_TOKEN_UNAVAILABLE |
+			    OES_PROC_META_SESSION_UNAVAILABLE;
+			/*
+			 * The credential of the running thread stays in place
+			 * without the lock.  td_realucred, not td_ucred: an
+			 * AIO worker borrows its job's credential in td_ucred,
+			 * and the locked record is of the process's own.
+			 */
+			if (curthread->td_proc == p)
+				oes_fill_process_cred(&ep->ep_msg.em_process,
+				    curthread->td_realucred, &st, &ep->ep_msg);
+			else
+				ep->ep_msg.em_process.ep_meta_flags |=
+				    OES_PROC_META_CREDENTIALS_UNAVAILABLE;
 			oes_process_mark_path_unavailable(&ep->ep_msg,
 			    &ep->ep_msg.em_process);
 		}
@@ -955,7 +992,7 @@ oes_event_dequeue(struct oes_client *ec)
 			ec->ec_queue_bytes -= ep->ep_msg.em_size;
 		else
 			ec->ec_queue_bytes = 0;
-		ep->ep_flags |= EP_FLAG_DELIVERED;
+		atomic_set_int(&ep->ep_flags, EP_FLAG_DELIVERED);
 	}
 
 	return (ep);

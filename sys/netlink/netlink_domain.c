@@ -199,6 +199,25 @@ nl_buf_copy(struct nl_buf *nb)
 }
 
 /*
+ * Whether listener nlp may receive a broadcast of a group that needs priv.
+ * The check is about the listener's credential, not about the thread that
+ * broadcasts (an RPC upcall goes out in the thread of the process making
+ * the RPC): TDP2_FOREIGNCHK tells capprotect to judge only the checked
+ * credential, so a broadcaster without privilege does not drop the upcall,
+ * while a listener socket made without privilege is still refused.
+ */
+static bool
+nl_listener_has_priv(struct nlpcb *nlp, int priv)
+{
+	int error, save;
+
+	save = curthread_pflags2_set(TDP2_FOREIGNCHK);
+	error = priv_check_cred(nlp->nl_socket->so_cred, priv);
+	curthread_pflags2_restore(save);
+	return (error == 0);
+}
+
+/*
  * Broadcasts in the writer's buffer.
  */
 bool
@@ -220,8 +239,8 @@ nl_send_group(struct nl_writer *nw)
 
 	NLCTL_RLOCK();
 	CK_LIST_FOREACH(nlp, &V_nl_ctl.ctl_pcb_head, nl_next) {
-		if ((nw->group.priv == 0 || priv_check_cred(
-		    nlp->nl_socket->so_cred, nw->group.priv) == 0) &&
+		if ((nw->group.priv == 0 || nl_listener_has_priv(nlp,
+		    nw->group.priv)) &&
 		    nlp->nl_proto == nw->group.proto &&
 		    nlp_memberof_group(nlp, nw->group.id)) {
 			if (nlp_last != NULL) {
@@ -398,7 +417,8 @@ nl_attach(struct socket *so, int proto, struct thread *td)
 	so->so_pcb = nlp;
 	nlp->nl_socket = so;
 	nlp->nl_proto = proto;
-	nlp->nl_process_id = curproc->p_pid;
+	/* Honor sockets intentionally created without a visible creator PID. */
+	nlp->nl_process_id = so->so_cpid;
 	nlp->nl_linux = is_linux;
 	nlp->nl_unconstrained_vnet = !jailed_without_vnet(so->so_cred);
 	nlp->nl_need_thread_setup = true;
@@ -551,6 +571,11 @@ nl_close(struct socket *so)
 	/* Wait till all scheduled work has been completed  */
 	taskqueue_drain_all(nlp->nl_taskqueue);
 	taskqueue_free(nlp->nl_taskqueue);
+	/* No request can run any more: drop the flagged credential copy. */
+	if (nlp->nl_cred_noprivs != NULL) {
+		crfree(nlp->nl_cred_noprivs);
+		nlp->nl_cred_noprivs = NULL;
+	}
 
 	NLCTL_WLOCK();
 	NLP_LOCK(nlp);
@@ -610,6 +635,26 @@ nl_sockaddr(struct socket *so, struct sockaddr *sa)
 	return (0);
 }
 
+/*
+ * The socket credential with CRED_FLAG_NOPRIVS, made once per socket by its
+ * first restricted sender and kept until nl_close().  The caller holds the
+ * socket's I/O send lock (sleepable), which serializes the senders, so
+ * crdup() may sleep and the store needs no atomic.  The taskqueue reads the
+ * pointer only for a buffer queued after the store; the queue insertion
+ * under the send buffer lock orders the two.
+ */
+static void
+nl_make_noprivs_cred(struct nlpcb *nlp)
+{
+	struct ucred *cred;
+
+	if (nlp->nl_cred_noprivs != NULL)
+		return;
+	cred = crdup(nlp->nl_socket->so_cred);
+	cred->cr_flags |= CRED_FLAG_NOPRIVS;
+	nlp->nl_cred_noprivs = cred;
+}
+
 static int
 nl_sosend(struct socket *so, struct sockaddr *addr, struct uio *uio,
     struct mbuf *m, struct mbuf *control, int flags, struct thread *td)
@@ -652,6 +697,21 @@ nl_sosend(struct socket *so, struct sockaddr *addr, struct uio *uio,
 	error = uiomove(&nb->data[0], uio->uio_resid, uio);
 	if (__predict_false(error))
 		goto out;
+
+	/*
+	 * Capture the sender's no-privilege restriction now, in its own thread:
+	 * the request runs later in the socket's taskqueue, where the sender's
+	 * process is not curproc.  A socket made before the restriction keeps
+	 * an unflagged credential, so its requests from a restricted sender run
+	 * under a flagged copy; a sender without the restriction keeps the
+	 * socket creator's authority (delegation of a held socket).
+	 */
+	if (__predict_false(
+	    (curthread->td_realucred->cr_flags & CRED_FLAG_NOPRIVS) != 0 &&
+	    (so->so_cred->cr_flags & CRED_FLAG_NOPRIVS) == 0)) {
+		nl_make_noprivs_cred(nlp);
+		nb->flags |= NLBF_NOPRIVS;
+	}
 
         NL_LOG(LOG_DEBUG2, "sending message to kernel %u bytes", nb->datalen);
 
@@ -1157,6 +1217,20 @@ nl_setsbopt(struct socket *so, struct sockopt *sopt)
 	return (result ? 0 : ENOBUFS);
 }
 
+/*
+ * Netlink declines aio(4).  An aio_write(2) runs in an aiod kernel process,
+ * where the sender's credential is not the thread's, so nl_sosend() could
+ * not capture a sender's lack of privilege (capprotect CP_SF_NOPRIVS) and
+ * the request would run with the socket creator's.  No base program uses
+ * AIO on netlink sockets.
+ */
+static int
+nl_aio_queue(struct socket *so __unused, struct kaiocb *job __unused)
+{
+
+	return (EOPNOTSUPP);
+}
+
 #define	NETLINK_PROTOSW						\
 	.pr_flags = PR_ATOMIC | PR_ADDR | PR_SOCKBUF,		\
 	.pr_ctloutput = nl_ctloutput,				\
@@ -1165,6 +1239,7 @@ nl_setsbopt(struct socket *so, struct sockopt *sopt)
 	.pr_bind = nl_bind,					\
 	.pr_connect = nl_connect,				\
 	.pr_disconnect = nl_disconnect,				\
+	.pr_aio_queue = nl_aio_queue,				\
 	.pr_sosend = nl_sosend,					\
 	.pr_soreceive = nl_soreceive,				\
 	.pr_sockaddr = nl_sockaddr,				\

@@ -4,26 +4,28 @@
  * Copyright (c) 2026 Kory Heard
  *
  * IPC attributes (docs/book/src/plane/attributes.md): the set
- * representation, the endpoint match, the session-set plumbing on minted
- * channels, the on-demand pre-check, the refusal audit record, and the nonce
+ * representation, the endpoint match, the set a route's lines carry, the
+ * on-demand pre-check, the refusal audit record, and the image id
  * and ABI identity in the NEW_CLIENT grant.  Rows of the design's acceptance
  * matrix (S*, U*, P*) are cited where a case is that row.
  *
  * The pure-logic cases run anywhere: mac_cap_create_channel() is stubbed to a
  * socketpair when no channel device is wanted, and the provider under test is
  * registered sendable so the resolve path never touches cap_xfer_limit().  The
- * end-to-end cases that mint a real session channel and drive a lookup over it
- * with libservice need root and the mac_capability channel device, and skip
- * cleanly without it.
+ * end-to-end cases serve a channel(4) end as a line (domain_line_adopt()) and
+ * drive a lookup over it, answered by domain.c in the test's own thread;
+ * those that hand a session over need the mac_capability channel device and
+ * skip cleanly without it.
  *
  * The implementation is included directly (anoint.c, domain.c, naming.c), the
- * same trick as domain_test.c, so private state (the lookup-channel registry)
+ * same trick as domain_test.c, so private state (the line registry)
  * can be inspected and the collaborators stubbed.  USE_BSM_AUDIT is defined
  * for this unit so the refusal path calls switchboard_audit(), stubbed below
  * to capture the record.
  */
 
 #include <sys/types.h>
+#include <sys/channel.h>
 #include <sys/event.h>
 #include <sys/socket.h>
 
@@ -109,6 +111,15 @@ switchboard_fd_budget_check(size_t count, const char *what)
 	return (0);
 }
 
+int
+switchboard_fd_budget_available(size_t count, const char *what)
+{
+
+	(void)count;
+	(void)what;
+	return (0);
+}
+
 /* What the control plane was granted on the last adopt (see the stub below). */
 static unsigned adopt_count;
 static uint64_t last_adopt_rights;
@@ -165,7 +176,7 @@ cancel_idle_timer(struct svc_runtime *svc, int kq)
 
 /*
  * The grant push: capture the svc_new_client_msg naming_lookup() hands the
- * provider so the identity (label, nonce, abi) and rights can be asserted.
+ * provider so the identity (label, image id, abi) and rights can be asserted.
  */
 static struct svc_new_client_msg last_grant;
 static unsigned grant_count;
@@ -287,6 +298,29 @@ capbundle_service(const struct capbundle *b, unsigned i)
 
 	(void)i;
 	return ((struct capbundle_service *)(uintptr_t)b);
+}
+
+/*
+ * Reached by svc_authority_issue_application() after the image is opened;
+ * launch_roles_need_system_bundle is refused before that, so these never
+ * answer for an image here.
+ */
+const char *
+capbundle_svc_program(const struct capbundle_service *s __unused)
+{
+
+	return (NULL);
+}
+
+int
+capbundle_svc_verify_image(const struct capbundle_service *s __unused,
+    int fd __unused, const char *path __unused, char *err, size_t errlen)
+{
+
+	if (err != NULL && errlen > 0)
+		err[0] = '\0';
+	errno = EAUTH;
+	return (-1);
 }
 
 static const struct fixture_endpoint *
@@ -767,7 +801,7 @@ ATF_TC_BODY(unit_covered_connects_with_identity, tc)
 	unit_init(&unit, "com.example.pub/pub", NOTIFY_ONE, 1);	/* U1 */
 
 	memset(&sender, 0, sizeof(sender));
-	sender.nonce = 0x1122334455667788ULL;
+	sender.imageid = 0x1122334455667788ULL;
 	sender.uid = 1234;
 	sender.abi = SVC_CLIENT_ABI_NATIVE;
 
@@ -780,12 +814,12 @@ ATF_TC_BODY(unit_covered_connects_with_identity, tc)
 	ATF_CHECK(sendable);
 	close(fd);
 
-	/* The grant carries the unit's label, the sender nonce and ABI. */
+	/* The grant carries the unit's label, the sender image id and ABI. */
 	ATF_CHECK_EQ(1U, grant_count);
 	ATF_CHECK_EQ((uint32_t)SVC_OP_NEW_CLIENT, last_grant.op);
 	ATF_CHECK_STREQ(GATED_NAME, last_grant.service_name);
 	ATF_CHECK_STREQ("com.example.pub/pub", last_grant.client_label);
-	ATF_CHECK_EQ(0x1122334455667788ULL, last_grant.client_nonce);
+	ATF_CHECK_EQ(0x1122334455667788ULL, last_grant.client_imageid);
 	ATF_CHECK_EQ(SVC_CLIENT_ABI_NATIVE, last_grant.client_abi);
 	/* Units get neither operator bypass nor session authentication rights. */
 	ATF_CHECK_EQ(0, last_grant.rights & SVC_RIGHTS_ADMIN);
@@ -794,14 +828,14 @@ ATF_TC_BODY(unit_covered_connects_with_identity, tc)
 	ATF_CHECK_EQ(0U, audit_count);
 	ATF_CHECK_EQ(1U, provider.connection_count);
 
-	/* U10: a restarted instance has a different nonce, same label. */
-	sender.nonce = 0x99ULL;
+	/* U10: a restarted instance has a different image id, same label. */
+	sender.imageid = 0x99ULL;
 	fd = naming_lookup(GATED_NAME, &unit, &unit.domain, &sender, &error,
 	    &sendable);
 	ATF_REQUIRE(fd >= 0);
 	close(fd);
 	ATF_CHECK_STREQ("com.example.pub/pub", last_grant.client_label);
-	ATF_CHECK_EQ(0x99ULL, last_grant.client_nonce);
+	ATF_CHECK_EQ(0x99ULL, last_grant.client_imageid);
 
 	/* S10: a Linux-ABI sender is reported as such; reach is unchanged. */
 	sender.abi = SVC_CLIENT_ABI_LINUX;
@@ -811,12 +845,12 @@ ATF_TC_BODY(unit_covered_connects_with_identity, tc)
 	close(fd);
 	ATF_CHECK_EQ(SVC_CLIENT_ABI_LINUX, last_grant.client_abi);
 
-	/* No stamp at all: nonce 0, ABI unknown, still connects. */
+	/* No stamp at all: image id 0, ABI unknown, still connects. */
 	fd = naming_lookup(GATED_NAME, &unit, &unit.domain, NULL, &error,
 	    &sendable);
 	ATF_REQUIRE(fd >= 0);
 	close(fd);
-	ATF_CHECK_EQ(0ULL, last_grant.client_nonce);
+	ATF_CHECK_EQ(0ULL, last_grant.client_imageid);
 	ATF_CHECK_EQ(SVC_CLIENT_ABI_UNKNOWN, last_grant.client_abi);
 	ATF_CHECK_EQ(0U, audit_count);
 
@@ -837,7 +871,7 @@ ATF_TC_BODY(unit_uncovered_refused_and_audited, tc)
 
 	memset(&sender, 0, sizeof(sender));
 	sender.uid = 4242;
-	sender.nonce = 7;
+	sender.imageid = 7;
 
 	error = 0;
 	fd = naming_lookup(GATED_NAME, &app, &app.domain, &sender, &error,
@@ -886,7 +920,7 @@ ATF_TC_BODY(unit_uncovered_refused_and_audited, tc)
 	close(fd);
 	ATF_CHECK_EQ(0U, audit_count);
 	ATF_CHECK_STREQ("com.example.app/app", last_grant.client_label);
-	ATF_CHECK_EQ(7ULL, last_grant.client_nonce);
+	ATF_CHECK_EQ(7ULL, last_grant.client_imageid);
 	naming_remove_owner(&provider);
 }
 
@@ -986,7 +1020,7 @@ ATF_TC_BODY(session_sets, tc)
 	    OPEN_USER_NAME, NULL, 0);
 	memset(&sender, 0, sizeof(sender));
 	sender.uid = 1001;
-	sender.nonce = 5;
+	sender.imageid = 5;
 
 	/* S4: a default user session (USER kind, empty set) is refused on the
 	 * gated name, audited under the session label... */
@@ -1007,7 +1041,7 @@ ATF_TC_BODY(session_sets, tc)
 	ATF_REQUIRE(fd >= 0);
 	close(fd);
 	ATF_CHECK_STREQ("org.5bsd.user-session", last_grant.client_label);
-	ATF_CHECK_EQ(5ULL, last_grant.client_nonce);
+	ATF_CHECK_EQ(5ULL, last_grant.client_imageid);
 	ATF_CHECK_EQ(0, last_grant.rights & SVC_RIGHTS_ADMIN);
 	ATF_CHECK_EQ(1U, audit_count);
 
@@ -1241,7 +1275,7 @@ ATF_TC_BODY(unregistered_gated_name_is_ondemand_eligible, tc)
 }
 
 /* ------------------------------------------------------------------ */
-/* Minted channels carry the set (root + channel device; else skip).   */
+/* Lines carry their listener's set (channel-ipc-promotion.md 5.6.2).  */
 /* ------------------------------------------------------------------ */
 
 static void
@@ -1255,227 +1289,253 @@ require_real_channel(int rv)
 	}
 }
 
-ATF_TC(minted_channel_carries_set);
-ATF_TC_HEAD(minted_channel_carries_set, tc)
+static int
+test_kq(void)
 {
-
-	atf_tc_set_md_var(tc, "descr",
-	    "a session channel minted with an anointment set records that set "
-	    "(names, all, admin_rights) on switchboard's end; the boot carry "
-	    "holds all + admin and a legacy user mint holds nothing");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(minted_channel_carries_set, tc)
-{
-	struct svc_anoint_set set;
-	struct svc_lookup_channel *lc;
-	int fd, kq;
+	int kq;
 
 	kq = kqueue();
 	ATF_REQUIRE(kq >= 0);
 	switchboard_kq = kq;
-	want_real_channel = true;
-
-	/* An operator session: two names, no "*", no bypass. */
-	set_with(&set, (const char *const[]){ TRACE_ANOINT, GATED_ANOINT }, 2);
-	fd = -1;
-	require_real_channel(domain_mint_session_channel(SVC_DOMAIN_USER, 1002,
-	    &set, &fd, kq));
-	ATF_REQUIRE(fd >= 0);
-	lc = lookup_channels;
-	ATF_REQUIRE(lc != NULL);
-	ATF_CHECK_EQ(SVC_DOMAIN_USER, lc->domain.kind);
-	ATF_CHECK_EQ(1002, lc->domain.uid);
-	ATF_CHECK_EQ(2U, lc->domain.anoint.n);
-	ATF_CHECK_STREQ(TRACE_ANOINT, lc->domain.anoint.names[0]);
-	ATF_CHECK_STREQ(GATED_ANOINT, lc->domain.anoint.names[1]);
-	ATF_CHECK(!lc->domain.anoint.all);
-	ATF_CHECK(!lc->domain.anoint.admin_rights);
-	close(fd);
-
-	/* P6: a SYSTEM-kind session with some names and no bypass. */
-	set_one(&set, SVC_ANOINT_SWITCHBOARD_ADMIN);
-	require_real_channel(domain_mint_session_channel(SVC_DOMAIN_SYSTEM, 0,
-	    &set, &fd, kq));
-	lc = lookup_channels;
-	ATF_CHECK_EQ(SVC_DOMAIN_SYSTEM, lc->domain.kind);
-	ATF_CHECK_EQ(1U, lc->domain.anoint.n);
-	ATF_CHECK(!lc->domain.anoint.all);
-	ATF_CHECK(!lc->domain.anoint.admin_rights);
-	close(fd);
-
-	/* The shipped-default wheel session: "*" + admin. */
-	memset(&set, 0, sizeof(set));
-	set.all = true;
-	set.admin_rights = true;
-	require_real_channel(domain_mint_session_channel(SVC_DOMAIN_SYSTEM, 0,
-	    &set, &fd, kq));
-	lc = lookup_channels;
-	ATF_CHECK(lc->domain.anoint.all);
-	ATF_CHECK(lc->domain.anoint.admin_rights);
-	ATF_CHECK_EQ(0U, lc->domain.anoint.n);
-	close(fd);
-
-	/* Boot discovery carries no administrative permissions. */
-	require_real_channel(domain_mint_system_channel(&fd, kq));
-	lc = lookup_channels;
-	ATF_CHECK_EQ(SVC_DOMAIN_SYSTEM, lc->domain.kind);
-	ATF_CHECK(!lc->domain.anoint.all);
-	ATF_CHECK(!lc->domain.anoint.admin_rights);
-	ATF_CHECK(!svc_anoint_holds(&lc->domain.anoint,
-	    SVC_ANOINT_SWITCHBOARD_ADMIN));
-	close(fd);
-
-	/* A legacy user mint holds nothing. */
-	require_real_channel(domain_mint_user_channel(4321, &fd, kq));
-	lc = lookup_channels;
-	ATF_CHECK_EQ(SVC_DOMAIN_USER, lc->domain.kind);
-	ATF_CHECK_EQ(0U, lc->domain.anoint.n);
-	ATF_CHECK(!lc->domain.anoint.all);
-	ATF_CHECK(!lc->domain.anoint.admin_rights);
-	close(fd);
-
-	/* A NULL set mints an empty one. */
-	require_real_channel(domain_mint_session_channel(SVC_DOMAIN_USER, 7,
-	    NULL, &fd, kq));
-	lc = lookup_channels;
-	ATF_CHECK_EQ(0U, lc->domain.anoint.n);
-	ATF_CHECK(!lc->domain.anoint.all && !lc->domain.anoint.admin_rights);
-	close(fd);
-
-	domain_channel_teardown();
-	close(kq);
-	want_real_channel = false;
-}
-
-/* ------------------------------------------------------------------ */
-/* End to end over a minted channel (root + channel device; else skip). */
-/* ------------------------------------------------------------------ */
-
-struct pump_ctx {
-	int		kq;
-	volatile int	stop;
-};
-
-static void *
-domain_pump_thread(void *argument)
-{
-	struct pump_ctx *ctx = argument;
-	struct kevent ev;
-	struct timespec ts = { .tv_sec = 0, .tv_nsec = 20 * 1000 * 1000 };
-
-	while (!ctx->stop) {
-		int n = kevent(ctx->kq, NULL, 0, &ev, 1, &ts);
-
-		if (n == 1)
-			domain_channel_event(&ev, ctx->kq);
-	}
-	return (NULL);
+	return (kq);
 }
 
 /*
- * Drive one SVC_OP_LOOKUP of `name` over the minted channel `minted_fd` with
- * libservice and return the wire status (0 with an endpoint attached, or the
- * masked error).
+ * A line of scope (kind, uid, set) on a chan_pair(2) end, as domain.c serves
+ * an accepted one; *clientp is the program's end, non-blocking so that a
+ * missing answer reads as EAGAIN.
+ */
+static struct svc_lookup_channel *
+line_mint(int kq, enum svc_domain_kind kind, uid_t uid,
+    const struct svc_anoint_set *set, int *clientp)
+{
+	struct svc_lookup_channel *lc;
+	struct svc_domain domain;
+	int pair[2];
+
+	ATF_REQUIRE_MSG(chan_pair(pair, CHAN_CLOEXEC | CHAN_CLOFORK, -1) == 0,
+	    "chan_pair: %s", strerror(errno));
+	ATF_REQUIRE(fcntl(pair[0], F_SETFL, O_NONBLOCK) == 0);
+	memset(&domain, 0, sizeof(domain));
+	domain.kind = kind;
+	domain.uid = uid;
+	if (set != NULL)
+		domain.anoint = *set;
+	lc = domain_line_adopt(pair[1], &domain, kq);
+	ATF_REQUIRE_MSG(lc != NULL, "domain_line_adopt: %s", strerror(errno));
+	*clientp = pair[0];
+	return (lc);
+}
+
+/*
+ * The test plays SwitchBoard's event loop in this thread: everything that
+ * can happen is triggered here, so handling events until none is pending
+ * leaves nothing to wait for.
+ */
+static void
+domain_pump_idle(int kq)
+{
+	const struct timespec now = { 0, 0 };
+	struct kevent ev;
+	int n;
+
+	for (;;) {
+		n = kevent(kq, NULL, 0, &ev, 1, &now);
+		if (n == -1 && errno == EINTR)
+			continue;
+		ATF_REQUIRE_MSG(n >= 0, "kevent: %s", strerror(errno));
+		if (n == 0)
+			return;
+		ATF_REQUIRE_MSG(domain_channel_owns_event(&ev), "an event of "
+		    "the test reached domain.c");
+		domain_channel_event(&ev, kq);
+		domain_reap_failed();
+	}
+}
+
+/*
+ * The route lines of a unit carry the unit's set, and nothing else: the
+ * listener SwitchBoard keeps for a unit (domain_unit_route()) has the
+ * unit's kind, the launch's uid and its set, and a line a process connects
+ * through that route is accepted with exactly that scope.  The system
+ * listener has SYSTEM scope with no names, no "*" and no administrative
+ * rights (the route grants no authority).
+ */
+ATF_TC(route_lines_carry_set);
+ATF_TC_HEAD(route_lines_carry_set, tc)
+{
+
+	atf_tc_set_md_var(tc, "descr",
+	    "a unit route's listener records the unit's set (names, all, "
+	    "admin_rights) and a line connected through it is accepted with "
+	    "that set; the system listener holds nothing");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(route_lines_carry_set, tc)
+{
+	struct svc_runtime unit;
+	struct svc_lookup_channel *lc;
+	int connector, line, kq, n;
+
+	require_process_context();
+	kq = test_kq();
+
+	/* An operator unit: two names, no "*", no bypass. */
+	memset(&unit, 0, sizeof(unit));
+	strlcpy(unit.manifest.label, "test.Set/unit",
+	    sizeof(unit.manifest.label));
+	unit.owner_uid = (uid_t)-1;
+	unit.domain.kind = SVC_DOMAIN_USER;
+	set_with(&unit.domain.anoint,
+	    (const char *const[]){ TRACE_ANOINT, GATED_ANOINT }, 2);
+	unit.domain.authority_identity = 99;	/* never copied to a route */
+	ATF_REQUIRE_MSG(domain_unit_route(&unit, 1002, &connector, kq) == 0,
+	    "domain_unit_route: %s", strerror(errno));
+	ATF_REQUIRE(unit.route != NULL);
+	ATF_CHECK_EQ(SVC_DOMAIN_USER, unit.route->domain.kind);
+	ATF_CHECK_EQ(1002, unit.route->domain.uid);
+	ATF_CHECK_EQ(2U, unit.route->domain.anoint.n);
+	ATF_CHECK_EQ(0U, unit.route->domain.authority_identity);
+
+	/* This process connects through the route; the line is accepted. */
+	ATF_REQUIRE_EQ(0, service_install_ambient_lookup(connector));
+	line = service_ambient_lookup_fd();
+	ATF_REQUIRE_MSG(line >= 0, "GET: %s", strerror(errno));
+	domain_pump_idle(kq);
+	n = 0;
+	LIST_FOREACH(lc, &lookup_channels, link) {
+		ATF_CHECK_EQ(SVC_DOMAIN_USER, lc->domain.kind);
+		ATF_CHECK_EQ(1002, lc->domain.uid);
+		ATF_CHECK_EQ(2U, lc->domain.anoint.n);
+		ATF_CHECK_STREQ(TRACE_ANOINT, lc->domain.anoint.names[0]);
+		ATF_CHECK_STREQ(GATED_ANOINT, lc->domain.anoint.names[1]);
+		ATF_CHECK(!lc->domain.anoint.all);
+		ATF_CHECK(!lc->domain.anoint.admin_rights);
+		n++;
+	}
+	ATF_CHECK_EQ_MSG(1, n, "%d lines after one GET", n);
+	close(line);
+	ATF_REQUIRE_EQ(0, service_clear_ambient_lookup());
+	close(connector);
+
+	/* The shipped-default wheel unit: "*" + admin, refreshed at launch. */
+	memset(&unit.domain.anoint, 0, sizeof(unit.domain.anoint));
+	unit.domain.anoint.all = true;
+	unit.domain.anoint.admin_rights = true;
+	unit.domain.kind = SVC_DOMAIN_SYSTEM;
+	ATF_REQUIRE(domain_unit_route(&unit, 0, &connector, kq) == 0);
+	ATF_CHECK(unit.route->domain.anoint.all);
+	ATF_CHECK(unit.route->domain.anoint.admin_rights);
+	ATF_CHECK_EQ(0U, unit.route->domain.anoint.n);
+	close(connector);
+
+	/* The system listener carries no administrative permissions. */
+	ATF_REQUIRE_MSG(domain_system_listen(-1, false, kq) == 0,
+	    "domain_system_listen: %s", strerror(errno));
+	ATF_CHECK_EQ(SVC_DOMAIN_SYSTEM, domain_system->domain.kind);
+	ATF_CHECK(!domain_system->domain.anoint.all);
+	ATF_CHECK(!domain_system->domain.anoint.admin_rights);
+	ATF_CHECK_EQ(0U, domain_system->domain.anoint.n);
+	ATF_CHECK(!svc_anoint_holds(&domain_system->domain.anoint,
+	    SVC_ANOINT_SWITCHBOARD_ADMIN));
+
+	domain_channel_teardown();
+	ATF_CHECK(unit.route == NULL);
+	close(kq);
+}
+
+/* ------------------------------------------------------------------ */
+/* End to end over a line (root + channel device; else skip).          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * One SVC_OP_LOOKUP of `name` on the line whose program end is `client`,
+ * answered by domain.c in this thread; returns the wire status (0 with an
+ * endpoint attached, or the masked error).
  */
 static int
-lookup_over_channel(int minted_fd, int kq, const char *name)
+lookup_over_line(int client, int kq, const char *name)
 {
 	struct svc_lookup_req req;
-	struct svc_reply reply_data;
-	struct service_message message = {
-		.size = sizeof(message),
-		.data = &req,
-		.length = sizeof(req),
-	};
-	int reply_fd = -1;
-	struct service_reply reply = {
-		.size = sizeof(reply),
-		.data = &reply_data,
-		.capacity = sizeof(reply_data),
-		.fds = &reply_fd,
-		.fd_capacity = 1,
-	};
-	struct service_call_options options = SERVICE_CALL_OPTIONS_INITIALIZER;
-	struct service_session *session;
-	struct pump_ctx ctx;
-	pthread_t pump;
-	int dupfd, status;
-
-	ctx.kq = kq;
-	ctx.stop = 0;
-	ATF_REQUIRE_EQ(0, pthread_create(&pump, NULL, domain_pump_thread, &ctx));
-
-	dupfd = fcntl(minted_fd, F_DUPFD_CLOEXEC, 0);
-	ATF_REQUIRE(dupfd >= 0);
-	ATF_REQUIRE_EQ(0, service_session_create(dupfd, &session));
+	struct svc_reply reply;
+	struct chan_msg m;
+	uint64_t token;
+	int fd;
 
 	memset(&req, 0, sizeof(req));
 	req.op = SVC_OP_LOOKUP;
 	strlcpy(req.name, name, sizeof(req.name));
-	memset(&reply_data, 0, sizeof(reply_data));
-	options.timeout_ms = 2000;
+	memset(&m, 0, sizeof(m));
+	m.cm_data = &req;
+	m.cm_len = sizeof(req);
+	ATF_REQUIRE_MSG(chan_send(client, &m, CHAN_ASYNC_CALL, NULL) == 0,
+	    "request: %s", strerror(errno));
+	token = m.cm_token;
+	domain_pump_idle(kq);
 
-	ATF_REQUIRE_EQ(0, service_session_call(session, &message, &reply,
-	    &options));
-	ATF_REQUIRE_EQ(sizeof(reply_data), reply.length);
-	status = reply_data.status;
-	if (status == 0)
-		ATF_CHECK_EQ(1, reply.nfds);
+	fd = -1;
+	memset(&m, 0, sizeof(m));
+	memset(&reply, 0, sizeof(reply));
+	m.cm_data = &reply;
+	m.cm_len = sizeof(reply);
+	m.cm_fds = &fd;
+	m.cm_nfds = 1;
+	ATF_REQUIRE_MSG(chan_recv(client, &m, 0, NULL) == 0, "no answer: %s",
+	    strerror(errno));
+	ATF_REQUIRE_MSG((m.cm_flags & CHAN_RF_REPLY) != 0 &&
+	    m.cm_token == token, "not the reply: flags %#x", m.cm_flags);
+	ATF_REQUIRE_EQ(sizeof(reply), m.cm_len);
+	if (reply.status == 0)
+		ATF_CHECK_EQ(1U, m.cm_nfds);
 	else
-		ATF_CHECK_EQ(0, reply.nfds);
-	if (reply_fd >= 0)
-		close(reply_fd);
-
-	ctx.stop = 1;
-	(void)pthread_join(pump, NULL);
-	service_session_close(session);
-	return (status);
+		ATF_CHECK_EQ(0U, m.cm_nfds);
+	if (m.cm_nfds == 1 && fd >= 0)
+		close(fd);
+	return (reply.status);
 }
 
-ATF_TC(session_reach_over_minted_channel);
-ATF_TC_HEAD(session_reach_over_minted_channel, tc)
+ATF_TC(session_reach_over_line);
+ATF_TC_HEAD(session_reach_over_line, tc)
 {
 
 	atf_tc_set_md_var(tc, "descr",
-	    "route metadata grants no authority: anonymous callers cannot reach "
+	    "line metadata grants no authority: anonymous callers cannot reach "
 	    "gated endpoints but can reach public endpoints");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(session_reach_over_minted_channel, tc)
+ATF_TC_BODY(session_reach_over_line, tc)
 {
 	struct svc_runtime gated, open_provider;
 	struct svc_anoint_set set;
-	int holder_fd, plain_fd, kq;
+	int holder, plain, kq, probe[2];
 
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	switchboard_kq = kq;
+	/* naming.c hands sessions over a real channel pair. */
+	if (mac_capability_channel_create(probe) == -1)
+		require_real_channel(-1);
+	close(probe[0]);
+	close(probe[1]);
+	kq = test_kq();
 	want_real_channel = true;
 
 	set_one(&set, GATED_ANOINT);
-	holder_fd = -1;
-	require_real_channel(domain_mint_session_channel(SVC_DOMAIN_USER, 1002,
-	    &set, &holder_fd, kq));
+	(void)line_mint(kq, SVC_DOMAIN_USER, 1002, &set, &holder);
 	memset(&set, 0, sizeof(set));
-	plain_fd = -1;
-	require_real_channel(domain_mint_session_channel(SVC_DOMAIN_USER, 1001,
-	    &set, &plain_fd, kq));
+	(void)line_mint(kq, SVC_DOMAIN_USER, 1001, &set, &plain);
 
 	provider_register(&gated, "system.Notify/bsdnotify", GATED_NAME,
 	    NOTIFY_ONE, 1);
 	provider_register(&open_provider, "system.Notify/bsdnotify2",
 	    OPEN_USER_NAME, NULL, 0);
 
-	/* A grant written into route metadata cannot authorize the sender. */
+	/* A grant written into line metadata cannot authorize the sender. */
 	audit_reset();
-	ATF_CHECK_EQ(ENOENT, lookup_over_channel(holder_fd, kq, GATED_NAME));
+	ATF_CHECK_EQ(ENOENT, lookup_over_line(holder, kq, GATED_NAME));
 	ATF_CHECK_EQ(1U, audit_count);
 
 	/* S4: the non-holder sees ENOENT on the wire; the refusal is audited
 	 * under this process's uid. */
 	audit_reset();
-	ATF_CHECK_EQ(ENOENT, lookup_over_channel(plain_fd, kq, GATED_NAME));
+	ATF_CHECK_EQ(ENOENT, lookup_over_line(plain, kq, GATED_NAME));
 	ATF_CHECK_EQ(1U, audit_count);
 	ATF_CHECK_EQ(AUE_SWITCHBOARD_ANOINT, last_audit_event);
 	ATF_CHECK_EQ(getuid(), last_audit_uid);
@@ -1484,84 +1544,14 @@ ATF_TC_BODY(session_reach_over_minted_channel, tc)
 
 	/* S3: and reaches the open tier. */
 	audit_reset();
-	ATF_CHECK_EQ(0, lookup_over_channel(plain_fd, kq, OPEN_USER_NAME));
+	ATF_CHECK_EQ(0, lookup_over_line(plain, kq, OPEN_USER_NAME));
 	ATF_CHECK_EQ(0U, audit_count);
 
 	naming_remove_owner(&gated);
 	naming_remove_owner(&open_provider);
 	domain_channel_teardown();
-	close(holder_fd);
-	close(plain_fd);
-	close(kq);
-	want_real_channel = false;
-}
-
-ATF_TC(registered_private_channel_keeps_set);
-ATF_TC_HEAD(registered_private_channel_keeps_set, tc)
-{
-
-	atf_tc_set_md_var(tc, "descr",
-	    "a private per-process lookup channel registered over a session "
-	    "channel (SVC_OP_REGISTER_LOOKUP) inherits that channel's "
-	    "anointment set — never a wider one");
-	atf_tc_set_md_var(tc, "require.user", "root");
-}
-ATF_TC_BODY(registered_private_channel_keeps_set, tc)
-{
-	struct svc_anoint_set set;
-	struct svc_lookup_channel *lc;
-	struct pump_ctx ctx;
-	pthread_t pump;
-	int minted_fd, kq, priv, count;
-
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	switchboard_kq = kq;
-	want_real_channel = true;
-
-	set_with(&set, (const char *const[]){ TRACE_ANOINT }, 1);
-	set.admin_rights = true;
-	minted_fd = -1;
-	require_real_channel(domain_mint_session_channel(SVC_DOMAIN_USER, 1002,
-	    &set, &minted_fd, kq));
-
-	ctx.kq = kq;
-	ctx.stop = 0;
-	ATF_REQUIRE_EQ(0, pthread_create(&pump, NULL, domain_pump_thread, &ctx));
-
-	require_process_context();
-	ATF_REQUIRE_EQ(0, service_install_ambient_lookup(minted_fd));
-	priv = service_ambient_lookup_channel();
-	if (priv < 0 || priv == minted_fd) {
-		ctx.stop = 1;
-		(void)pthread_join(pump, NULL);
-		domain_channel_teardown();
-		close(minted_fd);
-		close(kq);
-		want_real_channel = false;
-		atf_tc_skip("private lookup-channel registration unavailable");
-	}
-
-	ctx.stop = 1;
-	(void)pthread_join(pump, NULL);
-
-	/* Both switchboard-side channels carry the identical set. */
-	count = 0;
-	for (lc = lookup_channels; lc != NULL; lc = lc->next) {
-		ATF_CHECK_EQ(SVC_DOMAIN_USER, lc->domain.kind);
-		ATF_CHECK_EQ(1002, lc->domain.uid);
-		ATF_CHECK_EQ(1U, lc->domain.anoint.n);
-		ATF_CHECK_STREQ(TRACE_ANOINT, lc->domain.anoint.names[0]);
-		ATF_CHECK(!lc->domain.anoint.all);
-		ATF_CHECK(lc->domain.anoint.admin_rights);
-		count++;
-	}
-	ATF_CHECK_EQ(2, count);
-	close(priv);
-	ATF_REQUIRE_EQ(0, service_clear_ambient_lookup());
-
-	domain_channel_teardown();
-	close(minted_fd);
+	close(holder);
+	close(plain);
 	close(kq);
 	want_real_channel = false;
 }
@@ -2142,7 +2132,7 @@ ATF_TC_BODY(lookup_user_kind_unit_gated_visibility, tc)
 	plain.domain.uid = 1001;
 	memset(&sender, 0, sizeof(sender));
 	sender.uid = 1001;
-	sender.nonce = 11;
+	sender.imageid = 11;
 
 	/* Visibility: the gated, non-user-resolvable name resolves in USER. */
 	ATF_REQUIRE(svc_domain_resolves(&holder.domain, GATED_NAME));
@@ -2210,12 +2200,12 @@ ATF_TC_BODY(lookup_identity_without_stamp_and_linux_abi, tc)
 	plain.kind = SVC_DOMAIN_USER;
 	plain.uid = 1001;
 
-	/* sender == NULL, holder: connects; grant nonce 0, ABI 0. */
+	/* sender == NULL, holder: connects; grant image id 0, ABI 0. */
 	memset(&last_grant, 0xff, sizeof(last_grant));
 	fd = naming_lookup(GATED_NAME, NULL, &holder, NULL, &error, NULL);
 	ATF_REQUIRE(fd >= 0);
 	close(fd);
-	ATF_CHECK_EQ(0ULL, last_grant.client_nonce);
+	ATF_CHECK_EQ(0ULL, last_grant.client_imageid);
 	ATF_CHECK_EQ(0, last_grant.client_abi);
 	ATF_CHECK_EQ(SVC_CLIENT_ABI_UNKNOWN, last_grant.client_abi);
 	ATF_CHECK_STREQ("org.5bsd.user-session", last_grant.client_label);
@@ -2230,14 +2220,14 @@ ATF_TC_BODY(lookup_identity_without_stamp_and_linux_abi, tc)
 	/* Linux ABI, holder: connects, grant says 3, everything else same. */
 	memset(&sender, 0, sizeof(sender));
 	sender.uid = 1002;
-	sender.nonce = 0xabcdULL;
+	sender.imageid = 0xabcdULL;
 	sender.abi = SVC_CLIENT_ABI_LINUX;
 	fd = naming_lookup(GATED_NAME, NULL, &holder, &sender, &error, NULL);
 	ATF_REQUIRE(fd >= 0);
 	close(fd);
 	ATF_CHECK_EQ(3, last_grant.client_abi);
 	ATF_CHECK_EQ(SVC_CLIENT_ABI_LINUX, last_grant.client_abi);
-	ATF_CHECK_EQ(0xabcdULL, last_grant.client_nonce);
+	ATF_CHECK_EQ(0xabcdULL, last_grant.client_imageid);
 	ATF_CHECK_EQ(SVC_RIGHTS_ALL &
 	    ~(SVC_RIGHTS_ADMIN | SERVICE_RIGHTS_AUTHENTICATE), last_grant.rights);
 	ATF_CHECK_EQ(1U, audit_count);
@@ -2434,14 +2424,14 @@ ATF_TC_BODY(lookup_open_endpoint_no_set, tc)
 	unit.domain.uid = 1001;
 	memset(&sender, 0, sizeof(sender));
 	sender.uid = 1001;
-	sender.nonce = 3;
+	sender.imageid = 3;
 
 	fd = naming_lookup(OPEN_USER_NAME, &unit, &unit.domain, NULL, &error,
 	    NULL);
 	ATF_REQUIRE(fd >= 0);
 	close(fd);
 	ATF_CHECK_STREQ("com.example.nothing/u", last_grant.client_label);
-	ATF_CHECK_EQ(0ULL, last_grant.client_nonce);
+	ATF_CHECK_EQ(0ULL, last_grant.client_imageid);
 	ATF_CHECK_EQ(0, last_grant.rights & SVC_RIGHTS_ADMIN);
 
 	unit.domain.kind = SVC_DOMAIN_SYSTEM;
@@ -2449,7 +2439,7 @@ ATF_TC_BODY(lookup_open_endpoint_no_set, tc)
 	    NULL);
 	ATF_REQUIRE(fd >= 0);
 	close(fd);
-	ATF_CHECK_EQ(3ULL, last_grant.client_nonce);
+	ATF_CHECK_EQ(3ULL, last_grant.client_imageid);
 
 	memset(&session, 0, sizeof(session));
 	session.kind = SVC_DOMAIN_USER;
@@ -2541,7 +2531,7 @@ ATF_TC_BODY(precheck_stopped_provider, tc)
  * by the domain rule with nothing audited, and a registered one (a provider
  * that publishes it) goes through the ordinary attribute match.  The
  * upstream rule is exercised over a real channel in
- * lookup_helper_names_over_minted_channel.
+ * lookup_helper_names_over_line.
  */
 ATF_TC_WITHOUT_HEAD(lookup_helper_names_pure);
 ATF_TC_BODY(lookup_helper_names_pure, tc)
@@ -2616,55 +2606,45 @@ ATF_TC_BODY(lookup_helper_names_pure, tc)
 	naming_remove_owner(&provider);
 }
 
-ATF_TC(lookup_helper_names_over_minted_channel);
-ATF_TC_HEAD(lookup_helper_names_over_minted_channel, tc)
+ATF_TC(lookup_helper_names_over_line);
+ATF_TC_HEAD(lookup_helper_names_over_line, tc)
 {
 
 	atf_tc_set_md_var(tc, "descr",
-	    "over a real minted session channel the reserved helper. "
-	    "namespace is refused by the ambient lookup handler before the "
-	    "anointment match: EACCES on the wire, nothing audited, even for "
-	    "a session holding every anointment");
+	    "on a line the reserved helper. namespace is refused by the "
+	    "lookup handler before the anointment match: EACCES on the wire, "
+	    "nothing audited, even on a line holding every anointment");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(lookup_helper_names_over_minted_channel, tc)
+ATF_TC_BODY(lookup_helper_names_over_line, tc)
 {
 	struct svc_anoint_set set;
-	int all_fd, plain_fd, kq;
+	int all, plain, kq;
 
-	kq = kqueue();
-	ATF_REQUIRE(kq >= 0);
-	switchboard_kq = kq;
-	want_real_channel = true;
-
+	kq = test_kq();
 	memset(&set, 0, sizeof(set));
 	set.all = true;
 	set.admin_rights = true;
-	all_fd = -1;
-	require_real_channel(domain_mint_session_channel(SVC_DOMAIN_SYSTEM, 0,
-	    &set, &all_fd, kq));
+	(void)line_mint(kq, SVC_DOMAIN_SYSTEM, 0, &set, &all);
 	memset(&set, 0, sizeof(set));
-	plain_fd = -1;
-	require_real_channel(domain_mint_session_channel(SVC_DOMAIN_USER, 1001,
-	    &set, &plain_fd, kq));
+	(void)line_mint(kq, SVC_DOMAIN_USER, 1001, &set, &plain);
 
 	audit_reset();
-	ATF_CHECK_EQ(EACCES, lookup_over_channel(all_fd, kq,
+	ATF_CHECK_EQ(EACCES, lookup_over_line(all, kq,
 	    "helper.org.example.Priv"));
 	ATF_CHECK_EQ(0U, audit_count);
-	ATF_CHECK_EQ(EACCES, lookup_over_channel(plain_fd, kq,
+	ATF_CHECK_EQ(EACCES, lookup_over_line(plain, kq,
 	    "helper.org.example.Priv"));
 	ATF_CHECK_EQ(0U, audit_count);
-	ATF_CHECK_EQ(EACCES, lookup_over_channel(all_fd, kq,
+	ATF_CHECK_EQ(EACCES, lookup_over_line(all, kq,
 	    "helper.org.example.Control"));
 	ATF_CHECK_EQ(0U, audit_count);
 	ATF_CHECK_EQ(0U, grant_count);
 
 	domain_channel_teardown();
-	close(all_fd);
-	close(plain_fd);
+	close(all);
+	close(plain);
 	close(kq);
-	want_real_channel = false;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2724,7 +2704,7 @@ ATF_TC_BODY(one_refusal_one_record_on_demand_path, tc)
 	unit_init(&holder, "com.example.pub/pub", NOTIFY_ONE, 1);	/* U1 */
 	memset(&sender, 0, sizeof(sender));
 	sender.uid = 4242;
-	sender.nonce = 7;
+	sender.imageid = 7;
 
 	/*
 	 * Provider stopped, non-holder unit.  naming_lookup() alone answers
@@ -2899,8 +2879,37 @@ ATF_TC_BODY(personal_namespace_uses_sender, tc)
 }
 
 
+/*
+ * Launch roles (kernel identity R2, D8; review 1 L1): a unit outside a
+ * root-owned System bundle that asks for one is refused before anything is
+ * opened or minted.
+ */
+ATF_TC_WITHOUT_HEAD(launch_roles_need_system_bundle);
+ATF_TC_BODY(launch_roles_need_system_bundle, tc)
+{
+	struct svc_runtime unit;
+	struct svc_domain domain;
+	int out;
+
+	memset(&domain, 0, sizeof(domain));
+	memset(&unit, 0, sizeof(unit));
+	svc_runtime_init_fds(&unit);
+	strlcpy(unit.manifest.label, "org.test.apps/agent",
+	    sizeof(unit.manifest.label));
+	unit.manifest.roles = SVC_ROLE_RESPONSIBILITY;
+	/* A root-owned bundle outside the System registry (index 1). */
+	unit.owner_uid = (uid_t)-1;
+	unit.bundle_idx = 1;
+	out = 7;
+	errno = 0;
+	ATF_CHECK_EQ(-1, svc_authority_issue_application(&domain, &unit, &out));
+	ATF_CHECK_EQ(EPERM, errno);
+	ATF_CHECK_EQ(-1, out);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
+	ATF_TP_ADD_TC(tp, launch_roles_need_system_bundle);
 
 	ATF_TP_ADD_TC(tp, personal_namespace_uses_sender);
 	ATF_TP_ADD_TC(tp, covers_table);
@@ -2918,9 +2927,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, control_requires_issued_authority);
 	ATF_TP_ADD_TC(tp, on_demand_precheck);
 	ATF_TP_ADD_TC(tp, unregistered_gated_name_is_ondemand_eligible);
-	ATF_TP_ADD_TC(tp, minted_channel_carries_set);
-	ATF_TP_ADD_TC(tp, session_reach_over_minted_channel);
-	ATF_TP_ADD_TC(tp, registered_private_channel_keeps_set);
+	ATF_TP_ADD_TC(tp, route_lines_carry_set);
+	ATF_TP_ADD_TC(tp, session_reach_over_line);
 	ATF_TP_ADD_TC(tp, covers_duplicate_requires);
 	ATF_TP_ADD_TC(tp, covers_at_set_bound);
 	ATF_TP_ADD_TC(tp, covers_empty_name_semantics);
@@ -2938,7 +2946,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, lookup_open_endpoint_no_set);
 	ATF_TP_ADD_TC(tp, precheck_stopped_provider);
 	ATF_TP_ADD_TC(tp, lookup_helper_names_pure);
-	ATF_TP_ADD_TC(tp, lookup_helper_names_over_minted_channel);
+	ATF_TP_ADD_TC(tp, lookup_helper_names_over_line);
 	ATF_TP_ADD_TC(tp, one_refusal_one_record_on_demand_path);
 	return (atf_no_error());
 }
@@ -2961,4 +2969,17 @@ svc_by_label_scoped(const char *name, uid_t owner)
 {
  struct svc_runtime *svc=svc_by_label(name);
  return svc != NULL && svc->owner_uid == owner ? svc : NULL;
+}
+/* The record owner by launch id (FSB G-4): the fixture units, by label. */
+struct svc_runtime *
+svc_by_launch_id(uint64_t launch_id)
+{
+ unsigned i;
+
+ if (launch_id == 0)
+  return (NULL);
+ for (i = 0; i < sd.nservices; i++)
+  if (sd.services[i] != NULL && sd.services[i]->launch_id == launch_id)
+   return (sd.services[i]);
+ return (NULL);
 }

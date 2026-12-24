@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 9, 2026
+.Dd December 20, 2026
 .Dt SWITCHBOARD 8
 .Os
 .Sh NAME
@@ -82,11 +82,20 @@ binds no control socket.
 executes the following phases during startup:
 .Bl -enum
 .It
+Install the explicit
+.Dq no route
+.Pq Xr cap_process 2 Dv MAC_CAP_PROCESS_SET_NONE
+on itself:
+.Nm
+serves the routes, and a lookup of its own would wait on itself.
+Every process it starts installs its own route before it executes its
+program
+.Pq Sx Lines and Routes .
+.It
 Inherit the channel fd from the
 .Ev CAPSULE_CHANNEL_FD
-environment variable and optional delegated service instance fds from
-.Ev SWITCHBOARD_CHANNEL_SVC_FD ,
-.Ev SWITCHBOARD_COALITION_SVC_FD ,
+environment variable and the delegated service instance fds from
+.Ev SWITCHBOARD_COALITION_SVC_FD
 and
 .Ev SWITCHBOARD_CAPPROTECT_FD .
 .It
@@ -215,16 +224,14 @@ inherits the following file descriptors from
 .It channel (fd 3)
 Mac_capability channel back to
 .Xr capsule 8 .
-Used to request activation tokens, channels, and coalitions.
+Used to request activation tokens and, without fd 5, coalitions.
 Always required.
-.It channel_svc (fd 4)
-Delegated mac_capability channel service instance.
-Allows
+.It fd 4
+Unused; it held a delegated mac_capability channel service instance.
 .Nm
-to create channels for its children directly, without
-round-tripping through
-.Xr capsule 8 .
-Optional.
+makes its channels with
+.Xr chan_pair 2 ,
+which needs no factory.
 .It coalition_svc (fd 5)
 Delegated mac_capability coalition service instance.
 Allows
@@ -237,9 +244,9 @@ Delegated capprotect service instance.
 uses this to apply an integrity shield at startup and retains it because
 closing the descriptor would revoke the shield.
 Required.
-.It identity (fd 7)
-Delegated identity service instance, for on-demand attribution.
-Optional.
+.It fd 7
+Unused; it held the identity service instance, which is retired
+.Pq the audit token identifies a process, see Xr audit_token 3 .
 .It authority (fd 8)
 PID 1's authority issuer, named by
 .Ev SWITCHBOARD_AUTHORITY_FD .
@@ -259,20 +266,10 @@ exits, logging
 .Dq no authority issuer ,
 when its application catalogue has entries to register; with an empty
 catalogue it runs, and every grant it would issue fails.
-.It discovery (fd 9)
-The server end of the system discovery channel, named by
-.Ev SWITCHBOARD_DISCOVERY_FD .
-.Xr capsule 8
-keeps the channel for the whole boot and installs its client end in this
-process's kernel discovery slot.
-.Nm
-serves it and passes the route to
-.Pa /etc/rc
-and the rc.d services it starts.
-Without it
-.Nm
-creates its own route and hands the client end to
-.Xr capsule 8 .
+.It fd 9
+Unused; it held the server end of a system discovery channel, which the
+kernel's system route replaces
+.Pq Sx Lines and Routes .
 .El
 .Pp
 .Ev SWITCHBOARD_BOOT_COMPLETE=1
@@ -360,6 +357,14 @@ drops the authority
 .Xr capsule 8
 gave it (it only carried the Core role across its exec); exclusion lasts
 until its next exec.
+What the grant's
+.Dv CAP_AUTH_ROLE_RESPONSIBILITY
+gave its image at exec, the right to attribute the processes it launches
+to a third process, stays after the drop (see
+.Sx RESPONSIBLE PROCESS ) ;
+it is not a grant, and the processes
+.Nm
+forks do not inherit it.
 A
 .Nm
 whose parent is PID 1 but which the kernel did not exclude (the Core role
@@ -382,6 +387,147 @@ nor starts any unit.
 Programs a Core unit or
 .Nm
 starts are not excluded.
+.Sh RESPONSIBLE PROCESS
+Every process
+.Nm
+starts, units, rc commands and oneshots alike, waits behind a launch gate
+until
+.Nm
+has set its responsible process with
+.Xr responsibility_set 2 ,
+which is possible only before it executes.
+The decision is the one that sets the unit's coalition edge:
+.Bl -bullet
+.It
+a private helper is attributed to the process that requested it, named by
+the audit token of the request's sender;
+.It
+a per-user unit requested by a unit of the same owner, and a shared
+provider activated by any client, are responsible for themselves;
+.It
+everything else, boot, an operator start, rc commands and oneshots, is
+attributed to
+.Nm .
+.El
+.Pp
+A requester the kernel can no longer name
+.Pq Er ESRCH
+is replaced by
+.Nm ,
+which logs it and names the requester in the launch audit record
+.Pq Dq process_responsible=switchboard requester_gone=<pid>:<uniqueid> ,
+unless the requester was last seen attached to or following a
+.Xr dq 4
+queue (read when the request is taken and again at each launch while it
+lives), or was never seen at all: such a launch fails instead.
+Only the first launch for a request may fall back to
+.Nm ;
+a restart of the helper whose requester is gone fails.
+Any other failure to attribute fails the launch.
+Attributing to a third process needs
+.Dv CAP_AUTH_ROLE_RESPONSIBILITY ,
+which
+.Xr capsule 8
+puts into
+.Nm Ns 's
+launch grant; the right it gives at exec outlives the grant.
+A unit of a root-owned System bundle gets the same role in its own grant
+with
+.Dl roles = ["responsibility"];
+in its manifest
+.Pq Xr switchboard 5 ;
+the request refuses the launch of any other unit.
+.Ss Supervised units
+A process supervised by a
+.Xr dq 4
+queue, attached to it or following it from its next exec, acts without its
+software authority, so its messages on its unit channel carry no authority
+stamp.
+.Nm
+identifies a unit's process on that channel by the kernel audit token on
+each message
+.Pq Xr audit_token 3 ,
+which it reads for every launch through its own process descriptor of the
+child while the launch gate still holds it.
+A request on the unit channel is the unit's own in one of two forms, and in
+both the sender's token names the launched process, in the jail it was
+launched in, running the launch image (the first image after the launch
+exec; the process before its exec never speaks):
+.Bl -bullet
+.It
+an authority stamp that resolves to the unit's current launch;
+.It
+no authority stamp, from that process while
+.Xr procctl 2
+.Dv PROC_DQ_STATUS
+reports it attached to or following a queue.
+.El
+.Pp
+Anything else is refused with
+.Er EACCES :
+another process that holds the unit's channel, a later image of the unit's
+process, the unit after it entered a jail.
+A request admitted by its token carries none of the unit's grants: a
+lookup is resolved as the unit's own line resolves an unstamped process's
+lookup, and a private helper is opened with the unit's discovery scope and
+none of its attributes.
+A supervised unit discovers, over its unit channel as over its line, only
+user-visible names, and gated names only if they require no attribute, as
+an unstamped process does: the token carries none of the unit's discovery
+scope or attributes.
+A unit that jails itself loses its unit channel, supervised or not: an
+unsupervised unit has no valid authority stamp after the jail entry, and
+every unit's channel is bound to the jail it was launched in.
+.Pp
+The control and lifecycle planes are not reached by token: a supervised
+sender gets no control connection, so status queries
+.Pq Cm status , services , tree
+and management requests
+.Pq Cm reload , start , stop
+are refused to it as to any sender without software authority.
+.Ss Private helpers of supervised requesters
+A private helper has one instance per requester queue: the requester's
+queue, read with
+.Dv PROC_DQ_STATUS
+when it opens the helper, keys the instance, and an unsupervised requester's
+key is 0.
+A supervised requester never reaches an unsupervised instance, nor the
+reverse.
+A keyed instance is named
+.Ar label Ns Li @q Ns Ar gid
+in the log, in the audit records and by
+.Nm switchboardctl Cm status ;
+its responsible process is its requester, so it follows the requester's
+queue from its exec, and the launch is checked before the child runs: a
+helper that does not follow while its requester was last seen supervised is
+not launched.
+A keyed instance ends with its process: it is never restarted, kept for an
+idle relaunch or relaunched by a reload, and the next request with that key
+launches a new one.
+Operator requests address key 0 only; an operator ends a keyed instance by
+ending its process, or its queue's death ends it.
+.Pp
+A role-carrying helper is refused to a supervised requester with
+.Er EPERM ,
+since it would run without what it declared: a Core unit, a unit with
+launch roles, or one that declares software attributes, system gates or
+.Ql ambient
+(in a System bundle, where
+.Ql ambient
+is honoured).
+A System bundle helper that declares none of these is not role-carrying.
+.Pp
+Supervision can only be added to an instance, never removed: a requester
+attached between its request and the helper's launch gate re-keys the
+instance to its queue, and a key-0 helper attached at its exec by the exec
+guard is re-keyed at its first message (a role-carrying one is stopped and
+its waiters answered
+.Er EPERM ) ;
+requesters already waiting on such an instance stay connected to it.
+Two instances of one key may then both serve the helper.
+Instances of one helper share the unit's bundle storage and the services
+minted for its label: a helper must tolerate concurrent instances and must
+not trust state in that storage across them.
 .Sh OOM PROTECTION
 A unit may request
 .Va oom_protect = true
@@ -418,9 +564,6 @@ File descriptor number for the mac_capability channel back to
 .Xr capsule 8 .
 Always 3.
 Required.
-.It Ev SWITCHBOARD_CHANNEL_SVC_FD
-File descriptor number for the delegated channel service instance.
-Optional.
 .It Ev SWITCHBOARD_COALITION_SVC_FD
 File descriptor number for the delegated coalition service instance.
 Optional.
@@ -495,6 +638,116 @@ Test only, and honoured only on a test kernel: leave
 out of the process shield so a test can kill
 .Nm .
 .El
+.Ss Lines and Routes
+Every process reaches
+.Nm
+on its own
+.Em line ,
+a
+.Xr channel 4
+pair the kernel connects through the process's route at its first
+.Xr cap_process 2
+.Dv MAC_CAP_PROCESS_GET ;
+a lookup is one
+.Xr chan_call 2
+on it.
+Before it starts any unit, the boot's
+.Nm
+(started by
+.Xr capsule 8
+as PID 1) makes its system listener and binds it to the kernel's system
+route with the issuer PID 1 handed it
+.Pq Xr chan_ctl 2 Dv CHAN_CTL_BIND_SYSTEM .
+The system route is the default route of every process in the host:
+.Pa /etc/rc ,
+the commands and rc.d services
+.Nm
+runs, which install the default
+.Pq Dv MAC_CAP_PROCESS_CLEAR
+before they execute,
+.Xr getty 8 ,
+login sessions and everything they start reach
+.Nm
+without anyone installing a route.
+Lines made before the bind wait on the route and are served once it is
+bound.
+A boot
+.Nm
+that cannot bind refuses the boot: it exits before it reports
+convergence, and
+.Xr capsule 8
+enters single-user.
+Should accepting on the system listener later fail for a reason no close
+can mend, it exits likewise, logging at
+.Dv LOG_CRIT :
+every lookup in the host would otherwise wait on it.
+A
+.Nm
+that is not the boot's cannot bind, since only an issuer PID 1 created
+can; it hands its system listener's connector to its
+.Xr capsule 8
+.Po
+.Dv CAPSULE_OP_SET_SYSTEM_CONNECTOR ;
+a PID 1
+.Xr capsule 8
+refuses it
+.Pc ,
+which gives it to a root control client
+.Pq Dv CTL_OP_LOOKUP ,
+and the commands it runs install that connector as their route.
+.Pp
+A native unit's route is the connector of a listener
+.Nm
+keeps for that unit, of the unit's discovery scope: the unit installs it
+.Pq Dv MAC_CAP_PROCESS_SET
+before it executes its program, its descendants inherit it, and it stays
+until the unit is removed.
+The private name-service child installs
+.Dq no route .
+.Pp
+.Nm
+accepts each line and serves it on its own.
+A program's exit or exec ends its line, and only that line is freed.
+A dispatch error on one line closes that line alone.
+.Nm
+closes a line only when its program breaks the protocol (it sends a
+message that is not a request; logged at
+.Dv LOG_NOTICE )
+or when an answer cannot be delivered; the program's later lookups then
+fail with
+.Er ECONNRESET
+until it executes a new image.
+Requests are answered with replies
+.Pq Dv CHAN_REPLY ;
+nothing unsolicited is sent on a line.
+The retired operations
+.Dv SVC_OP_AMBIENT_HELLO
+and
+.Dv SVC_OP_REGISTER_LOOKUP
+are answered with
+.Er ENOTSUP .
+.Pp
+Each line takes one descriptor, and there is at most one per process.
+.Nm
+keeps the descriptor limit it raised at start (the kernel's
+.Va kern.maxfilesperproc ) ,
+and logs at
+.Dv LOG_CRIT ,
+once, when that is below
+.Va kern.maxproc
+plus its own need (its emergency reserve and five descriptors for each
+unit it can run).
+At its descriptor budget, or when the system's file table is full, it stops
+accepting lines, and the waiting lines stay on their listeners.
+After every event it handles (a line's close, a unit's exit, a session's
+close, its one-second authority timer) it resumes accepting once there is
+room for a line again; a full system file table on a
+.Nm
+that handles no event is therefore noticed at the latest at its next
+timer.
+A connection on a route connector that is not a route line
+.Pq a plain Xr chan_connect 2
+is refused.
 .Ss Runtime directory lifecycle
 The service manager cleans leftover runtime containers immediately before its
 first native service launch. During normal boot, rc must first make runtime
@@ -634,10 +887,6 @@ queue, and when that queue decides its programs' execs
 the controller receives the exec's arguments and environment.
 A manifest, a helper's in particular, must not pass secrets in its
 environment.
-.Nm
-does not yet call
-.Xr responsibility_set 2
-for the processes it launches, so none of its units follows a queue.
 .Pp
 A process launched for a supervised requester runs every image as an
 attached process does: without a change of identity, without a launch
@@ -1112,7 +1361,7 @@ The manager checks the registry owner's numeric UID before launching user units.
 The retired BIP session-policy file is no longer installed or loaded.
 BIP user-session issuance requests are unsupported.
 .Sh SIGNALS
-PID-based signals from foreign program nonces are denied by capprotect.
+PID-based signals from other processes are denied by capprotect.
 The signals below remain available to
 .Xr capsule 8
 through its exclusive process descriptor and
@@ -1197,9 +1446,9 @@ Name operation denied.
 Total registered name count changed.
 .El
 .Ss Discovery and Software Attributes
-Discovery channels are routes.
-The kernel supplies the actual sender identity; the channel's legacy domain
-metadata is not an authenticated login principal or a grant of authority.
+Lines carry the discovery scope of the listener that accepted them.
+The kernel supplies the actual sender identity; a line's domain metadata is
+not an authenticated login principal or a grant of authority.
 The probe names below retain their historical spelling for tracing
 compatibility.
 .Bl -tag -width "domain-lookup-deny(name, kind, errno)" -compact
@@ -1213,6 +1462,21 @@ A discovery request was refused;
 records the internal error, while unavailable names may be reported to the
 client as
 .Er ENOENT .
+.It Li system-bind(errno)
+The boot's system listener was bound to the system route (0) or the bind
+failed.
+.It Li line-accept(end, system)
+A line was accepted;
+.Ar system
+is 1 when it came through the system route.
+.It Li line-close(lines)
+A line was closed;
+.Ar lines
+are left.
+.It Li accept-pause(lines)
+Accepting stopped at the descriptor budget with
+.Ar lines
+served.
 .It Li anoint-allow(name, requester, nrequires)
 Software attribute admission succeeded for the endpoint.
 .Ar nrequires
@@ -1227,8 +1491,7 @@ A refusal also produces an
 .Dv AUE_SWITCHBOARD_ANOINT
 audit record.
 .It Li anoint-set(label, count, all, admin)
-A managed launch attribute set or internal discovery-route metadata was
-initialized.
+A managed launch attribute set was initialized.
 This event does not establish an authenticated user grant; request admission
 uses the actual sender's software identity.
 .It Li anoint-visibility(name, uid)
@@ -1286,6 +1549,9 @@ Service exec setup failed.
 IPC message received from service.
 .It Li ipc-reply(label, op, status)
 IPC reply sent to service.
+.It Li unit-token(label, op, result)
+A unit-channel request without an authority stamp admitted by the
+launch token (result 0) or refused (an errno).
 .El
 .Ss Timeouts
 .Bl -tag -width "timeout-fire(label, type)" -compact

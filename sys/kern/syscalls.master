@@ -1493,12 +1493,12 @@
 		    _In_z_ const char *name
 		);
 	}
-304	AUE_MODLOAD	STD|CAPENABLED {
+304	AUE_MODLOAD	STD {
 		int kldload(
 		    _In_z_ const char *file
 		);
 	}
-305	AUE_MODUNLOAD	STD|CAPENABLED {
+305	AUE_MODUNLOAD	STD {
 		int kldunload(
 		    int fileid
 		);
@@ -2226,7 +2226,7 @@
 		    long id
 		);
 	}
-444	AUE_MODUNLOAD	STD|CAPENABLED {
+444	AUE_MODUNLOAD	STD {
 		int kldunloadf(
 		    int fileid,
 		    int flags
@@ -3550,7 +3550,38 @@
 		    int flags
 		);
 	}
-1036-1039	AUE_NULL	RESERVED
+1036	AUE_IFNET_OPEN	STD {
+		int ifnet_open(
+		    _In_z_opt_ const char *name,
+		    u_int index,
+		    uint64_t rights,
+		    int flags
+		);
+	}
+1037	AUE_IFNET_CREATE	STD {
+		int ifnet_create(
+		    _In_z_ const char *cloner,
+		    _In_reads_bytes_opt_(len) const void *params,
+		    size_t len,
+		    uint64_t rights,
+		    int flags
+		);
+	}
+1038	AUE_JAIL_SOCKET	STD|CAPENABLED {
+		int jail_socket(
+		    int jfd,
+		    int domain,
+		    int type,
+		    int protocol
+		);
+	}
+1039	AUE_IFNET_DERIVE	STD|CAPENABLED {
+		int ifnet_derive(
+		    int fd,
+		    uint64_t rights,
+		    int flags
+		);
+	}
 1040	AUE_RDOM_JOIN	STD|CAPENABLED {
 		int rdom_join(
 		    int fd

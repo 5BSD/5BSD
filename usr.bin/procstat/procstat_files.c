@@ -503,6 +503,11 @@ procstat_files(struct procstat *procstat, struct kinfo_proc *kipp)
 			xo_emit("{eq:fd_type/rdom}");
 			break;
 
+		case PS_FST_TYPE_IFNET:
+			str = "I";
+			xo_emit("{eq:fd_type/ifnet}");
+			break;
+
 
 		case PS_FST_TYPE_NONE:
 			str = "?";

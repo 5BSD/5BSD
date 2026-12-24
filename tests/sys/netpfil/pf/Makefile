@@ -22,6 +22,7 @@ ATF_TESTS_SH+=	anchor \
 		get_state \
 		icmp \
 		icmp6 \
+		kif \
 		if_enc \
 		limits \
 		limiters \
@@ -49,6 +50,7 @@ ATF_TESTS_SH+=	anchor \
 		route_to \
 		rtable \
 		rules_counter \
+		rule_lifetime \
 		scrub_pass \
 		sctp \
 		set_skip \
@@ -96,6 +98,10 @@ TEST_METADATA.transaction+= execenv="" execenv_jail_params="" is_exclusive="true
 # pf pool limits are owned by the host vnet (a vnet jail cannot change them).
 TEST_METADATA.limits+= execenv="" execenv_jail_params="" is_exclusive="true"
 TEST_METADATA.syncookie+= execenv="" execenv_jail_params="" is_exclusive="true"
+# kif stops a packet with the test kernel's global pf packet pause (host sysctl).
+TEST_METADATA.kif+= execenv="" execenv_jail_params="" is_exclusive="true"
+# rule_lifetime stops a packet with the same global pf packet pause.
+TEST_METADATA.rule_lifetime+= execenv="" execenv_jail_params="" is_exclusive="true"
 
 ${PACKAGE}FILES+=	\
 			bsnmpd.conf \

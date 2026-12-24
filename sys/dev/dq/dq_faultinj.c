@@ -594,9 +594,10 @@ dq_faultinj_exec_commit_park(void)
  * dq_faultinj_hookwait to <knob>_wait sleeps until that many threads are
  * parked, or until its wa_ms pass (ETIMEDOUT: the point was not reached,
  * which is a test's failure, not something to retry); a write to
- * <knob>_release lets every parked thread go.  Every point holds no lock
- * while parked (checked with WITNESS), so the other side of the race can
- * run.  A parked thread sleeps catching signals, so a killed process is
+ * <knob>_release lets every parked thread go.  A point holds no lock while
+ * parked (checked with WITNESS), so the other side of the race can run;
+ * one marked fh_sleepok may hold a sleepable lock that side does not take.
+ * A parked thread sleeps catching signals, so a killed process is
  * not kept.
  */
 struct dq_faultinj_hookwait {
@@ -611,6 +612,7 @@ struct dq_faultinj_hold {
 	u_int		 fh_maxpoint;	/* the highest point; 0: 2 */
 	u_int		 fh_parked;
 	uint64_t	 fh_gen;	/* released generations */
+	bool		 fh_sleepok;	/* parks with a sleepable lock held */
 };
 
 static struct mtx dq_faultinj_hold_mtx;
@@ -628,11 +630,18 @@ static struct dq_faultinj_hold dq_faultinj_holds[DQ_FI_NHOLDS] = {
 	[DQ_FI_EXECDECIDE_SET] =	{ .fh_wmesg = "dqfies" },
 	[DQ_FI_OWNER_PWD] =		{ .fh_wmesg = "dqfiop" },
 	[DQ_FI_EXEC_HOLD] =		{ .fh_wmesg = "dqfieh",
-					  .fh_maxpoint = 4 },
+					  .fh_maxpoint = 5 },
 	[DQ_FI_FOLLOW] =		{ .fh_wmesg = "dqfifo",
 					  .fh_maxpoint = 3 },
 	[DQ_FI_DEST] =			{ .fh_wmesg = "dqfidst",
 					  .fh_maxpoint = 1 },
+	[DQ_FI_JAIL_SOCKET] =		{ .fh_wmesg = "dqfijs",
+					  .fh_maxpoint = 2 },
+	[DQ_FI_USABLE] =		{ .fh_wmesg = "dqfius",
+					  .fh_maxpoint = 1 },
+	[DQ_FI_OBSERVER_COPY] =		{ .fh_wmesg = "dqfiob",
+					  .fh_maxpoint = 1,
+					  .fh_sleepok = true },
 };
 
 void
@@ -652,7 +661,8 @@ dq_faultinj_pause_at(u_int knob, u_int point)
 		return;
 	}
 	fh->fh_point = 0;
-	WITNESS_WARN(0, &dq_faultinj_hold_mtx.lock_object,
+	WITNESS_WARN(fh->fh_sleepok ? WARN_SLEEPOK : 0,
+	    &dq_faultinj_hold_mtx.lock_object,
 	    "dq: pause point %s with a lock held", fh->fh_wmesg);
 	fh->fh_parked++;
 	wakeup(&fh->fh_parked);
@@ -794,11 +804,15 @@ DQ_FAULTINJ_HOLD_SYSCTLS(execdecide_set_pause, DQ_FI_EXECDECIDE_SET,
 DQ_FAULTINJ_HOLD_SYSCTLS(owner_pwd_pause, DQ_FI_OWNER_PWD,
     "read of a queue owner's root before PWDDESC_XLOCK");
 DQ_FAULTINJ_HOLD_SYSCTLS_N(exec_hold_pause, DQ_FI_EXEC_HOLD,
-    "exec in its hold or its guard decision", "1 to 4");
+    "exec in its hold or its guard decision", "1 to 5");
+DQ_FAULTINJ_HOLD_SYSCTLS_N(usable_pause, DQ_FI_USABLE,
+    "read between its usable test and its post", "1");
+DQ_FAULTINJ_HOLD_SYSCTLS_N(observer_copy_pause, DQ_FI_OBSERVER_COPY,
+    "observer read between taking a record and copying it", "1");
 
 /*
  * Points 1 and 2: kern_execpolicy.c's exec_hold(), for an attached exec
- * only.  Points 3 and 4 are DQ_FI_PAUSE calls in dq_exec.c.
+ * only.  Points 3 to 5 are DQ_FI_PAUSE calls in dq_exec.c.
  */
 void
 dq_faultinj_exec_hold_pause(u_int point)
@@ -881,6 +895,27 @@ dq_faultinj_follow_park(u_int point)
 {
 
 	dq_faultinj_pause_at(DQ_FI_FOLLOW, point);
+}
+
+/* Test-only windows before the final binding check and after reservation. */
+SYSCTL_PROC(_debug_dq, OID_AUTO, jail_socket_park,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, DQ_FI_JAIL_SOCKET,
+    dq_faultinj_hold_arm_sysctl, "IU",
+    "Test kernel only: park jail_socket before check (1) or after reserve (2)");
+SYSCTL_PROC(_debug_dq, OID_AUTO, jail_socket_park_wait,
+    CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, DQ_FI_JAIL_SOCKET,
+    dq_faultinj_hold_wait_sysctl, "S",
+    "Test kernel only: wait for parked jail_socket operations");
+SYSCTL_PROC(_debug_dq, OID_AUTO, jail_socket_park_release,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, DQ_FI_JAIL_SOCKET,
+    dq_faultinj_hold_release_sysctl, "IU",
+    "Test kernel only: release parked jail_socket operations");
+
+void
+dq_faultinj_jail_socket_park(u_int point)
+{
+
+	dq_faultinj_pause_at(DQ_FI_JAIL_SOCKET, point);
 }
 
 /*

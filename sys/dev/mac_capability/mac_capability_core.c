@@ -7,6 +7,8 @@
  * Module lifecycle, character device, service registry, instance creation.
  */
 
+#include "opt_mac_capability.h"
+
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/sdt.h>
@@ -26,6 +28,7 @@
 #include <sys/proc.h>
 #include <sys/refcount.h>
 #include <sys/sbuf.h>
+#include <sys/sleepqueue.h>
 #include <sys/sx.h>
 #include <sys/sysctl.h>
 #include <sys/taskqueue.h>
@@ -336,13 +339,51 @@ mac_capability_instance_init(struct mac_capability_service *svc, uint64_t badge)
 }
 
 /*
- * Free an instance that was never linked into the service list.
- * Used on error paths before the instance is visible.
+ * Wait until no releaser is still inside mac_capability_instance_rele()
+ * for s: such a releaser has dropped its reference but still reads s.  No
+ * new one can start, since no reference is left.  Each leaves with one
+ * atomic decrement of ci_releasing, and the last to leave after
+ * MAC_CAPABILITY_REL_DRAIN is set wakes us; the count is checked again
+ * with the sleep queue locked, which that wakeup() takes.
+ */
+static void
+mac_capability_instance_drain_releasers(struct mac_capability_instance *s)
+{
+	u_int *rp;
+
+	rp = __DEVOLATILE(u_int *, &s->ci_releasing);
+	if (atomic_load_acq_int(rp) == 0)
+		return;
+	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, NULL,
+	    "mac_capability_instance_drain_releasers");
+	DROP_GIANT();
+	atomic_add_int(rp, MAC_CAPABILITY_REL_DRAIN);
+#if defined(MAC_CAPABILITY_TEST_PERMISSIVE) && !defined(KLD_MODULE)
+	/* Test kernel: record that a releaser was found, and let it go on. */
+	mac_capability_test_issuer_rele_mark(s, false);
+#endif
+	for (;;) {
+		sleepq_lock(rp);
+		if ((atomic_load_acq_int(rp) & ~MAC_CAPABILITY_REL_DRAIN) == 0) {
+			sleepq_release(rp);
+			break;
+		}
+		sleepq_add(rp, NULL, "capirel", SLEEPQ_SLEEP, 0);
+		sleepq_wait(rp, 0);
+	}
+	PICKUP_GIANT();
+}
+
+/*
+ * Free an instance: on error paths before the instance is visible, and from
+ * the last close once its reference count is zero.
  */
 void
 mac_capability_instance_free(struct mac_capability_instance *s)
 {
 	struct mac_capability_service *svc = s->ci_service;
+
+	mac_capability_instance_drain_releasers(s);
 
 	mac_capability_callback_state_rele(s->ci_callback_state);
 	cap_authority_binding_release(&s->ci_binding);
@@ -350,6 +391,10 @@ mac_capability_instance_free(struct mac_capability_instance *s)
 	knlist_destroy(&s->ci_wknotes);
 	mtx_destroy(&s->ci_mtx);
 	uma_zfree(mac_capability_instance_zone, s);
+#if defined(MAC_CAPABILITY_TEST_PERMISSIVE) && !defined(KLD_MODULE)
+	/* Test kernel: s is only compared, as the address a releaser holds. */
+	mac_capability_test_issuer_rele_mark(s, true);
+#endif
 	counter_u64_add(mac_capability_stat_instances, -1);
 	if (refcount_release(&svc->csvc_refcnt))
 		mac_capability_service_free(svc);
@@ -477,7 +522,7 @@ mac_capability_instance_setup(struct mac_capability_service *svc, struct thread 
 	s = mac_capability_instance_init(svc, badge);
 	SDT_PROBE6(mac_capability, , , instance__create, svc->csvc_name, badge,
 	    td->td_proc->p_pid, td->td_ucred,
-	    mac_capability_proc_nonce(td->td_ucred), svc->csvc_svc_flags);
+	    td->td_ucred->cr_imageid, svc->csvc_svc_flags);
 
 	error = falloc_noinstall(td, &fp);
 	if (error != 0) {
@@ -552,7 +597,7 @@ mac_capability_instance_create(struct mac_capability_service *svc, struct thread
 	    svc->csvc_name, badge, td->td_proc->p_pid);
 	SDT_PROBE6(mac_capability, , , fd__install, svc->csvc_name, badge, fd,
 	    td->td_proc->p_pid, td->td_ucred,
-	    mac_capability_proc_nonce(td->td_ucred));
+	    td->td_ucred->cr_imageid);
 
 	*fdp = fd;
 	return (0);
@@ -574,7 +619,7 @@ mac_capability_mint_fp(struct mac_capability_service *svc, uint64_t badge,
 	if (error == 0) {
 		SDT_PROBE6(mac_capability, , , fd__mint, svc->csvc_name, badge,
 		    curthread->td_proc->p_pid, curthread->td_ucred,
-		    mac_capability_proc_nonce(curthread->td_ucred),
+		    curthread->td_ucred->cr_imageid,
 		    svc->csvc_svc_flags);
 	}
 	return (error);
@@ -628,7 +673,7 @@ mac_capability_ioctl_connect(struct mac_capability_connect_args *args, struct th
 		if (error != 0) {
 			SDT_PROBE6(mac_capability, , , error, svc->csvc_name,
 			    badge, (u_long)MAC_CAPABILITY_CONNECT, td->td_proc->p_pid,
-			    mac_capability_proc_nonce(td->td_ucred), error);
+			    td->td_ucred->cr_imageid, error);
 			mac_capability_service_exit(svc);
 			goto out;
 		}

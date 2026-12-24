@@ -51,7 +51,8 @@
 #define rs_free(x, siz)		free(x, M_PF, siz)
 #define rs_pool_get_anchor()	pool_get(&pf_anchor_pl, \
 				    PR_WAITOK|PR_LIMITFAIL|PR_ZERO)
-#define rs_pool_put_anchor(x)	pool_put(&pf_anchor_pl, x)
+/* 5BSD: rule epoch; pf_test() may still read a removed ruleset */
+#define rs_pool_put_anchor(x)	pool_put_epoch(&pf_anchor_pl, x)
 
 struct pool	pf_anchor_pl;
 

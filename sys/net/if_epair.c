@@ -49,6 +49,7 @@
 #include <sys/jail.h>
 #include <sys/kernel.h>
 #include <sys/libkern.h>
+#include <sys/lock.h>
 #include <sys/malloc.h>
 #include <sys/mbuf.h>
 #include <sys/module.h>
@@ -59,6 +60,7 @@
 #include <sys/smp.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
+#include <sys/sx.h>
 #include <sys/sysctl.h>
 #include <sys/taskqueue.h>
 
@@ -87,6 +89,11 @@
 SDT_PROVIDER_DEFINE(epair);
 SDT_PROBE_DEFINE4(epair, , , enqueue,
     "u_int", "int", "int", "int");
+SDT_PROBE_DEFINE6(epair, , , enqueue__interfaces,
+    "u_int", "u_int", "u_int", "int", "int", "int");
+SDT_PROBE_DEFINE2(epair, , , pair__setup, "u_int", "u_int");
+SDT_PROBE_DEFINE2(epair, , , pair__destroy__start, "u_int", "u_int");
+SDT_PROBE_DEFINE2(epair, , , pair__destroy__done, "u_int", "u_int");
 
 static const char epairname[] = "epair";
 #define	RXRSIZE	4096	/* Probably overkill by 4-8x. */
@@ -287,6 +294,9 @@ epair_menq(struct mbuf *m, struct epair_softc *osc)
 	error = mbufq_enqueue(&q->q, m);
 	SDT_PROBE4(epair, , , enqueue,
 	    (q->id), (len), (mbufq_len(&q->q)), (error));
+	SDT_PROBE6(epair, , , enqueue__interfaces,
+	    ifp->if_index, oifp->if_index, q->id, len,
+	    mbufq_len(&q->q), error);
 	mtx_unlock(&q->mtx);
 
 	if (error != 0) {
@@ -827,6 +837,8 @@ epair_clone_create(struct if_clone *ifc, char *name, size_t len,
 	/* Tell the world, that we are ready to rock. */
 	epair_set_state(sca->ifp, true);
 	epair_set_state(scb->ifp, true);
+	SDT_PROBE2(epair, , , pair__setup, sca->ifp->if_index,
+	    scb->ifp->if_index);
 
 	*ifpp = sca->ifp;
 
@@ -857,20 +869,34 @@ epair_clone_destroy(struct if_clone *ifc, struct ifnet *ifp, uint32_t flags)
 {
 	struct ifnet *oifp;
 	struct epair_softc *sca, *scb;
-	int unit, error;
-
-	/*
-	 * In case we called into if_clone_destroyif() ourselves
-	 * again to remove the second interface, the softc will be
-	 * NULL. In that case so not do anything but return success.
-	 */
-	if (ifp->if_softc == NULL)
-		return (0);
+	u_int ifindex __sdt_used, peerindex __sdt_used;
+	int unit;
+	bool linked;
 
 	unit = ifp->if_dunit;
 	sca = ifp->if_softc;
 	oifp = sca->oifp;
 	scb = oifp->if_softc;
+
+	/*
+	 * 5BSD: take the other half off the cloner's list first, as the
+	 * cloner did this one.  epair_clone_create() links the b half
+	 * itself, but the cloner links the a half only after it returns, so
+	 * the b half can be destroyed by name while the a half is not yet on
+	 * the list.  Refuse then (the cloner relinks this half): the pair is
+	 * never torn down under its creator, which would link a freed a half.
+	 */
+	{
+		CURVNET_SET_QUIET(oifp->if_vnet);
+		linked = ifc_unlink_ifp(ifc, oifp);
+		CURVNET_RESTORE();
+	}
+	if (!linked)
+		return (EBUSY);
+
+	ifindex = ifp->if_index;
+	peerindex = oifp->if_index;
+	SDT_PROBE2(epair, , , pair__destroy__start, ifindex, peerindex);
 
 	/* Frist get the interfaces down and detached. */
 	epair_set_state(ifp, false);
@@ -883,10 +909,6 @@ epair_clone_destroy(struct if_clone *ifc, struct ifnet *ifp, uint32_t flags)
 	CURVNET_SET_QUIET(oifp->if_vnet);
 	epair_drain_rings(scb);
 	oifp->if_softc = NULL;
-	error = if_clone_destroyif(ifc, oifp);
-	if (error)
-		panic("%s: if_clone_destroyif() for our 2nd iface failed: %d",
-		    __func__, error);
 	epair_free_sc(scb);
 	CURVNET_RESTORE();
 
@@ -895,7 +917,27 @@ epair_clone_destroy(struct if_clone *ifc, struct ifnet *ifp, uint32_t flags)
 
 	/* Last free the cloner unit. */
 	ifc_free_unit(ifc, unit);
+	SDT_PROBE2(epair, , , pair__destroy__done, ifindex, peerindex);
 
+	return (0);
+}
+
+/*
+ * 5BSD: the other half of ifp's pair, referenced (ifc_peer_f, ifnet(2)).
+ * Called with ifnet_detach_sxlock held exclusive and ifp not dying, so the
+ * pair is whole: its destroy runs under the same lock.
+ */
+static int
+epair_clone_peer(struct if_clone *ifc __unused, struct ifnet *ifp,
+    struct ifnet **peerp)
+{
+	struct epair_softc *sc;
+
+	sx_assert(&ifnet_detach_sxlock, SA_XLOCKED);
+	sc = ifp->if_softc;
+	KASSERT(sc != NULL, ("%s: %s has no softc", __func__, ifp->if_xname));
+	if_ref(sc->oifp);
+	*peerp = sc->oifp;
 	return (0);
 }
 
@@ -908,6 +950,8 @@ vnet_epair_init(const void *unused __unused)
 		.destroy_f = epair_clone_destroy,
 	};
 	V_epair_cloner = ifc_attach_cloner(epairname, &req);
+	if (V_epair_cloner != NULL)
+		ifc_set_peer(V_epair_cloner, epair_clone_peer);
 }
 VNET_SYSINIT(vnet_epair_init, SI_SUB_PSEUDO, SI_ORDER_ANY,
     vnet_epair_init, NULL);

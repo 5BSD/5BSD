@@ -55,6 +55,9 @@ stops the PMC specified by argument
 .Sh ERRORS
 A call to these functions may fail with the following errors:
 .Bl -tag -width Er
+.It Bq Er EAGAIN
+A sampling start could not take an initial kernel-module snapshot because a
+module operation held the linker lock.  The caller may retry.
 .It Bq Er EDOOFUS
 Function
 .Fn pmc_start

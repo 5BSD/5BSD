@@ -12,6 +12,7 @@
 #include <sys/types.h>
 #include <sys/extattr.h>
 #include <sys/mac.h>
+#include <sys/stat.h>
 
 #include <err.h>
 #include <errno.h>
@@ -29,28 +30,47 @@
 #include "mac_abac_ctl.h"
 
 /*
- * Set label atomically on a single file.
+ * Open an object to change its label.  O_PATH names the object without opening
+ * it for I/O: a FIFO does not wait for a writer, a socket is accepted, and a
+ * device driver's open routine does not run.
+ */
+static int
+label_open(const char *path, int flags)
+{
+
+	return (open(path, O_PATH | O_CLOEXEC | flags));
+}
+
+/*
+ * Close a descriptor without losing the errno of a call made on it.
+ */
+static void
+label_close(int fd)
+{
+	int saved_errno;
+
+	saved_errno = errno;
+	(void)close(fd);
+	errno = saved_errno;
+}
+
+/*
+ * Set the persistent and cached labels of an open object in one call.
  * Returns 0 on success, -1 on error (with errno set).
  */
 static int
-setlabel_atomic(const char *path, const char *label_newline_fmt)
+setlabel_fd(int fd, const char *label_newline_fmt)
 {
 	struct abac_setlabel_arg *setlabel_arg;
 	size_t label_len, total_len;
-	int fd, ret;
+	int ret, saved_errno;
 
 	label_len = strlen(label_newline_fmt) + 1;
 	total_len = sizeof(struct abac_setlabel_arg) + label_len;
 
-	fd = open(path, O_RDONLY);
-	if (fd < 0)
-		return (-1);
-
 	setlabel_arg = calloc(1, total_len);
-	if (setlabel_arg == NULL) {
-		close(fd);
+	if (setlabel_arg == NULL)
 		return (-1);
-	}
 
 	setlabel_arg->vsl_fd = fd;
 	setlabel_arg->vsl_label_len = label_len;
@@ -58,9 +78,57 @@ setlabel_atomic(const char *path, const char *label_newline_fmt)
 	    label_newline_fmt, label_len);
 
 	ret = mac_syscall(ABAC_POLICY_NAME, ABAC_SYS_SETLABEL, setlabel_arg);
+	saved_errno = errno;
 	free(setlabel_arg);
-	close(fd);
+	errno = saved_errno;
 
+	return (ret);
+}
+
+/*
+ * Label the object at a path, following a symbolic link.
+ */
+static int
+setlabel_path(const char *path, const char *label_newline_fmt)
+{
+	int fd, ret;
+
+	fd = label_open(path, 0);
+	if (fd < 0)
+		return (-1);
+	ret = setlabel_fd(fd, label_newline_fmt);
+	label_close(fd);
+	return (ret);
+}
+
+/*
+ * Label an object found by a directory walk.  Another process can replace a
+ * name between the walk's stat and this open, so nothing is labeled unless the
+ * object opened is the one the walk saw.  Reports its own errors.
+ */
+static int
+setlabel_entry(const FTSENT *p, const char *label_newline_fmt)
+{
+	struct stat sb;
+	int fd, ret;
+
+	fd = label_open(p->fts_accpath, O_NOFOLLOW);
+	if (fd < 0) {
+		warn("%s", p->fts_path);
+		return (-1);
+	}
+	ret = fstat(fd, &sb);
+	if (ret == 0 && (sb.st_dev != p->fts_statp->st_dev ||
+	    sb.st_ino != p->fts_statp->st_ino)) {
+		warnx("%s: replaced during the walk, not labeled", p->fts_path);
+		ret = -1;
+	} else {
+		if (ret == 0)
+			ret = setlabel_fd(fd, label_newline_fmt);
+		if (ret < 0)
+			warn("%s", p->fts_path);
+	}
+	(void)close(fd);
 	return (ret);
 }
 
@@ -136,7 +204,7 @@ cmd_label(int argc, char *argv[])
 		if (converted == NULL)
 			errx(EX_DATAERR, "invalid label format");
 
-		ret = setlabel_atomic(argv[1], converted);
+		ret = setlabel_path(argv[1], converted);
 		free(converted);
 		if (ret < 0)
 			err(EX_OSERR, "SETLABEL");
@@ -146,11 +214,11 @@ cmd_label(int argc, char *argv[])
 	} else if (strcmp(argv[0], "remove") == 0) {
 		int fd;
 
-		fd = open(argv[1], O_RDONLY);
+		fd = label_open(argv[1], 0);
 		if (fd < 0)
 			err(EX_OSERR, "open");
 		ret = mac_syscall(ABAC_POLICY_NAME, ABAC_SYS_REMOVELABEL, &fd);
-		close(fd);
+		label_close(fd);
 		if (ret < 0) {
 			if (errno == ENOATTR) {
 				printf("(no label to remove)\n");
@@ -167,12 +235,12 @@ cmd_label(int argc, char *argv[])
 		 */
 		int fd;
 
-		fd = open(argv[1], O_RDONLY);
+		fd = label_open(argv[1], 0);
 		if (fd < 0)
 			err(EX_OSERR, "open");
 
 		ret = mac_syscall(ABAC_POLICY_NAME, ABAC_SYS_REFRESH, &fd);
-		close(fd);
+		label_close(fd);
 
 		if (ret < 0)
 			err(EX_OSERR, "REFRESH");
@@ -184,10 +252,12 @@ cmd_label(int argc, char *argv[])
 		 * Recursively set labels on a directory tree.
 		 * Usage: label setrecursive <path> <label> [options]
 		 *
+		 * Everything in the tree is labeled except symbolic links.
+		 *
 		 * Options:
 		 *   -v  verbose (print each file)
 		 *   -d  directories only
-		 *   -f  files only
+		 *   -f  everything that is not a directory
 		 */
 		FTS *ftsp;
 		FTSENT *p;
@@ -250,6 +320,10 @@ cmd_label(int argc, char *argv[])
 			case FTS_DP:		/* Directory (postorder) */
 				/* Skip - we labeled in preorder */
 				continue;
+			case FTS_DC:		/* Directory above itself */
+				warnx("%s: directory cycle", p->fts_path);
+				errors++;
+				continue;
 			case FTS_DNR:		/* Unreadable directory */
 			case FTS_ERR:		/* Error */
 			case FTS_NS:		/* No stat info */
@@ -263,9 +337,7 @@ cmd_label(int argc, char *argv[])
 				break;
 			}
 
-			/* Set label atomically */
-			if (setlabel_atomic(p->fts_accpath, converted) < 0) {
-				warn("%s", p->fts_path);
+			if (setlabel_entry(p, converted) < 0) {
 				errors++;
 			} else {
 				labeled++;
@@ -274,8 +346,11 @@ cmd_label(int argc, char *argv[])
 			}
 		}
 
-		if (errno != 0)
+		/* fts_read() clears errno when the walk is complete. */
+		if (errno != 0) {
 			warn("fts_read");
+			errors++;
+		}
 
 		fts_close(ftsp);
 		free(converted);

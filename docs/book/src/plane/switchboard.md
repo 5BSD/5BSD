@@ -45,7 +45,7 @@ refuse the next one: Capsule, as PID 1, renames the core to
 order, on a healthy boot:
 
 ```text
-switchboard[42]: inherited service fds: channel=3 channel_svc=4 coalition_svc=5 capprotect=6
+switchboard[42]: inherited service fds: coalition=5 capprotect=6 authority=8
 switchboard[42]: bundle_registry: loaded 'system.Log' (1 services)
 switchboard[42]: bundle_registry: 17 bundles loaded
 switchboard[42]: capprotect shield active
@@ -53,8 +53,7 @@ switchboard[42]: switchboard started, 17 bundles registered
 switchboard[42]: startup: loaded system.Log/bsdlog restart=on-failure
 switchboard[42]: startup: system.Log/bsdlog provides: system.Log
 switchboard[42]: startup: 23 services loaded
-switchboard[42]: startup: system ambient lookup channel on fd 9
-switchboard[42]: startup: ambient lookup channel handed to capsule for logins
+switchboard[42]: domain: system route bound
 switchboard[42]: startup: running /etc/rc
 switchboard[42]: startup: /etc/rc completed
 switchboard[42]: rc adoption: adopted rc.d service 'cron' as a supervised unit

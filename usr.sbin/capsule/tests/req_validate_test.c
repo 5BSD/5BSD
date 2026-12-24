@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <atf-c.h>
 
@@ -80,8 +81,7 @@ ATF_TC_BODY(strict_wire_shape, tc)
 ATF_TC_WITHOUT_HEAD(service_request_validation);
 ATF_TC_BODY(service_request_validation, tc)
 {
-	static const char *const valid[] = { "mount", "node", "accounting",
-	    "identity" };
+	static const char *const valid[] = { "mount", "node", "accounting" };
 	struct capsule_service_req req;
 	const struct capsule_service_req *validated;
 	unsigned i;
@@ -104,6 +104,10 @@ ATF_TC_BODY(service_request_validation, tc)
 	memset(&req, 0, sizeof(req));
 	strlcpy(req.name, "channel", sizeof(req.name));
 	ATF_CHECK(!validate_service_req(&req, sizeof(req), &validated, &error));
+	/* The identity service is retired (audit_token(3)). */
+	strlcpy(req.name, "identity", sizeof(req.name));
+	ATF_CHECK(!validate_service_req(&req, sizeof(req), &validated, &error));
+	ATF_CHECK_EQ(EINVAL, error);
 	strlcpy(req.name, "mount", sizeof(req.name));
 	req._pad = 1;
 	ATF_CHECK(!validate_service_req(&req, sizeof(req), &validated, &error));
@@ -150,6 +154,51 @@ ATF_TC_BODY(boot_request_validation, tc)
 	ATF_CHECK_EQ(EINVAL, error);
 }
 
+/*
+ * Channel S7: a PID 1 Capsule holds nothing for SwitchBoard, so it refuses
+ * CAPSULE_OP_SET_SYSTEM_CONNECTOR with ENOTSUP whatever the request's shape,
+ * as for an operation it does not have.  capsule_proto.c passes
+ * getpid() == 1; a boot cannot be made to send this request to PID 1 (the
+ * boot's SwitchBoard binds the system route instead), so the decision is
+ * pinned here.
+ */
+ATF_TC_WITHOUT_HEAD(system_connector_pid1_refused);
+ATF_TC_BODY(system_connector_pid1_refused, tc)
+{
+	int error;
+
+	error = 0;
+	ATF_CHECK(!validate_system_connector_req(
+	    sizeof(struct capsule_req_hdr), STDIN_FILENO, true, &error));
+	ATF_CHECK_EQ(ENOTSUP, error);
+	error = 0;
+	ATF_CHECK(!validate_system_connector_req(0, -1, true, &error));
+	ATF_CHECK_EQ(ENOTSUP, error);
+}
+
+/*
+ * A test or daemon personality Capsule keeps the connector for CTL_OP_LOOKUP
+ * (capsule_bootstrap_test:lookup_capsule_route shows the hand-over end to
+ * end): the bare header with one descriptor, anything else EINVAL.
+ */
+ATF_TC_WITHOUT_HEAD(system_connector_not_pid1);
+ATF_TC_BODY(system_connector_not_pid1, tc)
+{
+	int error;
+
+	error = 0;
+	ATF_CHECK(validate_system_connector_req(
+	    sizeof(struct capsule_req_hdr), STDIN_FILENO, false, &error));
+	ATF_CHECK_EQ(0, error);
+	ATF_CHECK(!validate_system_connector_req(
+	    sizeof(struct capsule_req_hdr), -1, false, &error));
+	ATF_CHECK_EQ(EINVAL, error);
+	error = 0;
+	ATF_CHECK(!validate_system_connector_req(
+	    sizeof(struct capsule_req_hdr) + 1, STDIN_FILENO, false, &error));
+	ATF_CHECK_EQ(EINVAL, error);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, boot_request_validation);
@@ -157,5 +206,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, bluetooth_network_requests);
 	ATF_TP_ADD_TC(tp, strict_wire_shape);
 	ATF_TP_ADD_TC(tp, service_request_validation);
+	ATF_TP_ADD_TC(tp, system_connector_pid1_refused);
+	ATF_TP_ADD_TC(tp, system_connector_not_pid1);
 	return (atf_no_error());
 }

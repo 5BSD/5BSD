@@ -316,7 +316,7 @@ kernelonly	EPIPE	WRITE	a regular file never answers it (N5: no SIGPIPE on a cont
 kernelonly	EAGAIN	WRITE	a regular file never blocks (rev 8 2.2)
 # WRITE keeps ENXIO (review 2, the fusefs/NFS scope decision): rev 8 2.2's
 # "a regular file has no device" misses fuse_isdeadfs (fuse_vnops.c:2794)
-# and ffs_fsfail_cleanup (ffs_vnops.c:1050), both on a regular file.
+# and ffs_fsfail_cleanup (ffs_vnops.c:1095), both on a regular file.
 kernelonly	EAGAIN	READ	a regular file never blocks
 kernelonly	ESPIPE	READ	a served file is seekable (the descriptor checks it)
 kernelonly	ESPIPE	FALLOCATE	a served file is seekable
