@@ -1926,7 +1926,7 @@ review_created_home_body()
 	review_session 1 $CFU sh -c "echo hi > /home/$CFU/f"
 	[ -e /home/$CFU/f ] && atf_fail "the host has /home/$CFU/f"
 	[ -e $STAGING/$SID/meta/SEAL ] || atf_fail "no meta/SEAL"
-	atf_check -o match:"^confine: 1 created, 0 modified, 0 deleted" \
+	atf_check -o match:"^confine: 1 created, 0 modified, 0 deleted, 0 renamed; 0 items need attention$" \
 	    -o match:"^  $h:$" -o match:"^    created +f$" \
 	    -o not-match:"NOT SEALED" \
 	    su -m $CFU -c 'exec "$0" "$@"' confine review $SID
@@ -2170,12 +2170,16 @@ shell_readonly_head()
 }
 shell_readonly_body()
 {
-	local before n
+	local rec staged shsid
 	need_plane
 	staging_up
 	review_session 1 "" sh -c 'echo staged > /root/cf2c_s'
-	before=$(sha256 -q $STAGING/$SID/meta/changes)
-	n=$(confine list | wc -l | tr -d ' ')
+	# The record's hash (field 6) and the staged file itself (M7).
+	rec=$(awk '$2 == "/root/cf2c_s" { print $6 }' $STAGING/$SID/meta/changes)
+	[ -n "$rec" ] || atf_fail "no record of /root/cf2c_s"
+	staged=$STAGING/$SID/upper/root/cf2c_s
+	[ -d $STAGING/$SID/upper/.zfs ] &&
+	    staged=$STAGING/$SID/upper/.zfs/snapshot/seal/root/cf2c_s
 	echo 'cat /root/cf2c_s; echo x >> /root/cf2c_s; echo w=$?; touch /root/cf2c_new; echo t=$?; cat /root/cf2c_s' > sh.in
 	SHELL=/bin/sh confine shell $SID < sh.in > sh.out 2> sh.err ||
 	    atf_fail "confine shell: $(cat sh.err | tr '\n' ' ')"
@@ -2183,14 +2187,257 @@ shell_readonly_body()
 	atf_check -o match:"^staged$" -o match:"^w=[1-9]$" -o match:"^t=1$" \
 	    -o not-match:"^x$" cat sh.out
 	atf_check -o match:"Read-only file system" cat sh.err
-	[ "$(sha256 -q $STAGING/$SID/meta/changes)" = "$before" ] ||
-	    atf_fail "the sealed change set changed"
+	[ "$(sha256 -q $staged)" = "$rec" ] ||
+	    atf_fail "the staged file no longer matches its record"
 	atf_check -o match:"^    created +cf2c_s$" -o not-match:"cf2c_new" \
 	    confine review $SID
-	[ "$(confine list | wc -l | tr -d ' ')" = "$n" ] ||
-	    atf_fail "confine shell left a session: $(confine list | tr '\n' ' ')"
+	# confine shell returns once its staging is gone (Wait waits for it).
+	shsid=$(sid_of sh.err)
+	[ -n "$shsid" ] || atf_fail "no shell session id: $(cat sh.err | tr '\n' ' ')"
+	[ -e $STAGING/$shsid ] && atf_fail "the shell's staging $shsid is left"
+	return 0
 }
 shell_readonly_cleanup()
+{
+	common_cleanup
+}
+
+# A shell held on its stdin FIFO in.$1 (fd 6+$1 holds it open), over the
+# sealed session $2; SHSID is its id.
+held_shell()
+{
+	local n=$1 base=$2
+	mkfifo in.$n errf.$n
+	SHELL=/bin/sh confine shell $base < in.$n > out.$n 2> errf.$n 5<&- 6<&- 7>&- 8>&- &
+	CPID=$!
+	eval "exec $((6 + n))> in.$n"
+	exec 6< errf.$n
+	expect_line 6 "^confine: session [0-9a-f]{32}$"
+	SHSID=${LINE#confine: session }
+	cat <&6 > err.$n 7>&- 8>&- &
+	exec 6<&-
+}
+
+atf_test_case shell_holds_base cleanup
+shell_holds_base_head()
+{
+	atf_set "descr" "M3: a running confine shell keeps its base from reject (EBUSY); its upper is mounted read-only; reject works once it ends"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+shell_holds_base_body()
+{
+	need_plane
+	staging_up
+	review_session 1 "" sh -c 'echo staged > /root/cf2c_s'
+	held_shell 1 $SID
+	atf_check -o match:"(^|,)ro(,|$)" -x \
+	    "mount -p | awk '\$2 == \"$STAGING/$SHSID/root/.confine/upper\" { print \$4 }'"
+	atf_check -s exit:1 -e match:"busy" confine reject $SID
+	exec 7>&-
+	wait $CPID || atf_fail "confine shell: $(cat err.1 | tr '\n' ' ')"
+	[ -e $STAGING/$SHSID ] && atf_fail "the shell's staging is left"
+	atf_check confine reject $SID
+}
+shell_holds_base_cleanup()
+{
+	exec 7>&- 2>/dev/null
+	common_cleanup
+}
+
+atf_test_case shell_crash_cleanup cleanup
+shell_crash_cleanup_head()
+{
+	atf_set "descr" "M7: a shell's staging left by a daemon restart is removed at the next start"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+shell_crash_cleanup_body()
+{
+	local off
+	need_plane
+	staging_up
+	review_session 1 "" sh -c 'echo staged > /root/cf2c_s'
+	held_shell 1 $SID
+	[ -e $STAGING/$SHSID ] || atf_fail "no shell staging while it runs"
+	off=$(stat -f %z /var/log/daemon.log)
+	kill_daemon
+	exec 7>&-
+	# The daemon's next start rejects the shell's staging; its own log
+	# line is the event (the record is never listed).
+	confine list > /dev/null || atf_fail "the daemon did not start again"
+	$HELPER waitlog /var/log/daemon.log $off 1 "session $SHSID rejected" \
+	    > /dev/null
+	[ -e $STAGING/$SHSID ] && atf_fail "the shell's staging is left"
+	atf_check confine reject $SID
+}
+shell_crash_cleanup_cleanup()
+{
+	exec 7>&- 2>/dev/null
+	common_cleanup
+}
+
+atf_test_case review_unreadable_file cleanup
+review_unreadable_file_head()
+{
+	atf_set "descr" "M1: a copy-up of a file the user may write but not read is not handed out by --diff (EACCES)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+review_unreadable_file_body()
+{
+	local h
+	need_plane
+	staging_up
+	set_conf "max_sessions_uid = 1;"
+	user_up $CFU
+	user_up $CFV
+	h=$(realpath /home/$CFU)
+	echo cf2c-not-yours > /home/$CFU/w0222
+	chown $CFV /home/$CFU/w0222
+	chmod 0222 /home/$CFU/w0222
+	review_session 1 $CFU sh -c "echo appended >> /home/$CFU/w0222"
+	atf_check -o match:"staged file: Permission denied" \
+	    -o not-match:"cf2c-not-yours" \
+	    su -m $CFU -c 'exec "$0" "$@"' confine review --diff $h/w0222 $SID
+	# Root reads it, as root does on the host.
+	atf_check -o match:"cf2c-not-yours" confine review --diff $h/w0222 $SID
+}
+review_unreadable_file_cleanup()
+{
+	common_cleanup
+	users_cleanup
+}
+
+atf_test_case review_not_owner_open cleanup
+review_not_owner_open_head()
+{
+	atf_set "descr" "L9: ReviewOpen (--diff) of another user's session is ENOENT; the staged descriptor is read-only (a write through it fails)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+review_not_owner_open_body()
+{
+	local h
+	need_plane
+	staging_up
+	set_conf "max_sessions_uid = 1;"
+	user_up $CFU
+	user_up $CFV
+	h=$(realpath /home/$CFU)
+	review_session 1 $CFU sh -c "echo mine > /home/$CFU/f"
+	atf_check -s exit:1 -e match:"No such file or directory" \
+	    su -m $CFV -c 'exec "$0" "$@"' confine review --diff $h/f $SID
+	# The helper asks ReviewOpen and tries a write and an fchmod on the
+	# descriptor it gets: both must fail (CAP_READ|CAP_SEEK|CAP_FSTAT).
+	atf_check -o inline:"read=mine write=ENOTCAPABLE fchmod=ENOTCAPABLE\n" \
+	    su -m $CFU -c 'exec "$0" "$@"' $HELPER reviewopen $SID $h/f
+}
+review_not_owner_open_cleanup()
+{
+	common_cleanup
+	users_cleanup
+}
+
+atf_test_case seal_waits_for_copy_jobs cleanup
+seal_waits_for_copy_jobs_head()
+{
+	atf_set "descr" "H1 (TC0): the seal starts only after every queued copy and rename fill has finished; the held rename is in the change set"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+seal_waits_for_copy_jobs_body()
+{
+	local what pid
+	need_plane
+	need_test_kernel
+	staging_up
+	echo src > /root/cf2c_fill_src
+	echo /root/cf2c_fill_src >> files.made
+	mkdir -p $PAUSE
+	mkfifo $PAUSE/copyjob.at $PAUSE/copyjob.go \
+	    $PAUSE/teardown.at $PAUSE/teardown.go in.1
+	# The session's first process waits on its stdin, so the test ends
+	# it once the rename's fill is held on the copy thread.
+	( confine -- sh -c 'mv /root/cf2c_fill_src /root/cf2c_fill_dst & read x' \
+	    < in.1 2> err.1; echo $? > st.1 ) &
+	exec 7> in.1
+	read what pid < $PAUSE/copyjob.at
+	echo end >&7
+	exec 7>&-
+	read what pid < $PAUSE/teardown.at
+	if [ "$what" = seal ]; then
+		echo go > $PAUSE/teardown.go
+		echo go > $PAUSE/copyjob.go
+		atf_fail "the seal started while a copy job was held"
+	fi
+	[ "$what" = quiesce ] || atf_fail "teardown pause point: $what"
+	echo go > $PAUSE/teardown.go
+	echo go > $PAUSE/copyjob.go
+	read what pid < $PAUSE/teardown.at
+	[ "$what" = seal ] || atf_fail "expected the seal, got $what"
+	rm -f $PAUSE/teardown.at
+	echo go > $PAUSE/teardown.go
+	wait
+	SID=$(sid_of err.1)
+	[ -n "$SID" ] || atf_fail "no session id: $(cat err.1 | tr '\n' ' ')"
+	atf_check -o match:"^    created +cf2c_fill_dst$" \
+	    -o match:"^    deleted +cf2c_fill_src$" -o not-match:"NOT SEALED" \
+	    confine review $SID
+}
+seal_waits_for_copy_jobs_cleanup()
+{
+	exec 7>&- 2>/dev/null
+	rm -f $PAUSE/copyjob.at $PAUSE/copyjob.go $PAUSE/teardown.at \
+	    $PAUSE/teardown.go
+	common_cleanup
+	[ -e files.made ] && xargs rm -f < files.made
+	return 0
+}
+
+atf_test_case review_seal_tampered cleanup
+review_seal_tampered_head()
+{
+	atf_set "descr" "C2: a SEAL that does not name the change set's hash reads as not sealed, and --diff is refused"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+review_seal_tampered_body()
+{
+	need_plane
+	staging_up
+	review_session 1 "" sh -c 'echo t > /root/cf2c_t'
+	atf_check -o not-match:"NOT SEALED" confine review $SID
+	# Replaced (a new inode), so the daemon judges it again.
+	printf 'sealed %s %064d\n' $SID 0 > $STAGING/$SID/meta/SEAL.new
+	mv $STAGING/$SID/meta/SEAL.new $STAGING/$SID/meta/SEAL
+	atf_check -o match:"NOT SEALED" confine review $SID
+	atf_check -s exit:1 -e match:"not sealed" confine review --diff $SID
+}
+review_seal_tampered_cleanup()
+{
+	common_cleanup
+}
+
+atf_test_case review_open_stale cleanup
+review_open_stale_head()
+{
+	atf_set "descr" "ReviewOpen hands only the node the change set records: a staged file changed after the seal is ESTALE (UFS staging)"
+	atf_set "require.user" "root"
+	atf_set "is.exclusive" "true"
+}
+review_open_stale_body()
+{
+	need_plane
+	staging_up
+	[ "$(df -T $STAGING | awk 'NR == 2 { print $2 }')" = zfs ] &&
+	    atf_skip "DEFERRED_UFS_STAGING_TIER: on ZFS the @seal snapshot cannot change"
+	review_session 1 "" sh -c 'echo s > /root/cf2c_st'
+	echo changed >> $STAGING/$SID/upper/root/cf2c_st
+	atf_check -o match:"staged file: Stale NFS file handle" \
+	    confine review --diff /root/cf2c_st $SID
+}
+review_open_stale_cleanup()
 {
 	common_cleanup
 }
@@ -2251,4 +2498,11 @@ atf_init_test_cases()
 	atf_add_test_case review_not_owner
 	atf_add_test_case review_seal_snapshot
 	atf_add_test_case shell_readonly
+	atf_add_test_case shell_holds_base
+	atf_add_test_case shell_crash_cleanup
+	atf_add_test_case review_unreadable_file
+	atf_add_test_case review_not_owner_open
+	atf_add_test_case seal_waits_for_copy_jobs
+	atf_add_test_case review_seal_tampered
+	atf_add_test_case review_open_stale
 }
