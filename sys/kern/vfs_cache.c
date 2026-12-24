@@ -3258,17 +3258,20 @@ vn_getcwd(char *buf, char **retbuf, size_t *buflen)
 {
 	struct pwd *pwd;
 	int error;
+	bool present;
 
 	/*
-	 * DescriptorQueue (D174): a served cwd's presented path, ENOENT for
-	 * a real cwd under a served root.
+	 * DescriptorQueue (D174): a served cwd's presented path; a real cwd
+	 * under a served root is presented after its path is found (Q1).
 	 */
+	present = false;
 	if (DQRES_ATTACHED_TD(curthread)) {
 		error = dqres_getcwd(curthread, buf, buflen);
 		if (error == 0)
 			*retbuf = buf;
 		if (error != EJUSTRETURN)
 			goto out;
+		present = true;
 	}
 	vfs_smr_enter();
 	pwd = pwd_get_smr();
@@ -3282,6 +3285,12 @@ vn_getcwd(char *buf, char **retbuf, size_t *buflen)
 		pwd_drop(pwd);
 	}
 
+	if (error == 0 && present) {
+		/* In place: the presented path is a suffix of *retbuf. */
+		error = dqres_present_real(curthread, *retbuf, *buflen);
+		if (error == 0)
+			*buflen = strlen(*retbuf) + 1;
+	}
 out:
 #ifdef KTRACE
 	if (KTRPOINT(curthread, KTR_NAMEI) && error == 0)
@@ -3315,14 +3324,6 @@ kern___realpathat_dqimpl(struct thread *td, int fd, const char *path, char *buf,
 	    pathseg, path, fd, &cap_fstat_rights);
 	if ((error = namei(&nd)) != 0)
 		return (error);
-	/*
-	 * A real object (PASS from a real start, or REAL) has no presented
-	 * path under a served root (D167, D174): ENOENT.
-	 */
-	if (DQRES_ATTACHED_TD(td) && dqres_served_root(td)) {
-		error = ENOENT;
-		goto out;
-	}
 
 	if ((nd.ni_vp->v_type == VREG || nd.ni_vp->v_type == VSOCK) &&
 	    nd.ni_dvp->v_type != VDIR &&
@@ -3355,7 +3356,18 @@ kern___realpathat_dqimpl(struct thread *td, int fd, const char *path, char *buf,
 		size_t len;
 
 		len = strlen(retbuf) + 1;
-		if (size < len)
+		/*
+		 * A real object (PASS from a real start, or REAL) under a
+		 * served root shows its path relative to the root, as in a
+		 * chroot, ENOENT when outside it (D174, owner Q1 = (b)); in
+		 * place, the presented path being a suffix of retbuf.
+		 */
+		if (DQRES_ATTACHED_TD(td) &&
+		    (error = dqres_present_real(td, retbuf, len)) == 0)
+			len = strlen(retbuf) + 1;
+		if (error != 0)
+			;	/* ENOENT: not under the served root */
+		else if (size < len)
 			error = ENAMETOOLONG;
 		else if (pathseg == UIO_USERSPACE)
 			error = copyout(retbuf, buf, len);

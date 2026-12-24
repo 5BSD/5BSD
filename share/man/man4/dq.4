@@ -5981,60 +5981,78 @@ and
 .Pa fd/
 links, including through
 .Pa /proc/self .
-.Xr getcwd 3
-of a working directory not under the served root, and
-.Xr realpath 3
-of a real object (a name answered
+A real object under a served root (a working directory, a name answered
 .Dv DQ_RESOLVE_PASS
 from a real start or
 .Dv DQ_RESOLVE_REAL ,
 including
 .Xr realpath 3
 answered
-.Dv DQ_RESOLVE_REAL )
-under a served root, are
-.Er ENOENT ;
-a buffer too short is
-.Er ERANGE .
-A real object (a file opened through
-.Dv DQ_RESOLVE_PASS
-or
 .Dv DQ_RESOLVE_REAL ,
-a substitute, an inherited descriptor; the reader's own or another
-process's) shows no path to a reader whose root is served either: an
-empty
+a file opened that way, a substitute, an inherited descriptor; the
+reader's own or another process's) is shown as in a
+.Xr chroot 2 :
+its path at or under the served root's
+.Va di_path
+(by whole components) is shown relative to the root, by
+.Xr getcwd 3 ,
+.Xr realpath 3 ,
 .Va kf_path
 in
 .Dv F_KINFO
 and
 .Dv KERN_PROC_FILEDESC ,
-an empty
 .Va kve_path
 in
-.Dv KERN_PROC_VMMAP
-and no name in
+.Dv KERN_PROC_VMMAP ,
 .Xr linprocfs 4 Ns 's
-.Pa maps ,
+.Pa maps
+and the
+.Xr fdescfs 4
+and
+.Xr linprocfs 4
+links (owner question Q1, answer (b)).
+Any other path, and every path while the root is dead, is not shown:
+.Xr getcwd 3
+and
+.Xr realpath 3
+are
 .Er ENOENT
-from
+(a buffer too short is
+.Er ERANGE ) ,
+.Va kf_path
+and
+.Va kve_path
+are empty,
+.Xr linprocfs 4 Ns 's
+.Pa maps
+has no name,
 .Xr readlink 2
-of its
+of the
 .Xr fdescfs 4
 link and of a
 .Xr linprocfs 4
 .Pa fd/ Ns Ar N
-link, and
-.Dq unknown
-from a
+link is
+.Er ENOENT ,
+and a
 .Xr linprocfs 4
 .Pa cwd
 or
 .Pa root
-link of a real directory, as when
+link of a real directory reads
+.Dq unknown ,
+as when
 .Fn vn_fullpath
-fails; the path it has is the controller's, not the program's (declared;
-owner question Q1, whose other answer would present one under the root
-relative to it).
+fails.
+The real path is the one
+.Fn vn_fullpath
+finds from the reader's real root, so the rule holds when
+.Va di_path
+names the served root in that namespace, as
+.Fn dq_serve_tree Ns 's
+does; a controller that presents the root elsewhere hides every real
+path.
 Every other reader sees the vnode's path as before, and an unattached
 reader pays one test of its own process for it.
 With a real root,

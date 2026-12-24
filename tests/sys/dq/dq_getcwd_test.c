@@ -172,12 +172,18 @@ ATF_TC_BODY(own_presented, tc)
 }
 
 /*
- * Real objects under a served root have no presented path: a real cwd
- * (fchdir to a real directory), a PASSed real object, a REAL answer to
- * realpath itself.  Their kinfo rows keep the real vnode path.
+ * Real objects under a served root (T-A10, owner Q1 = (b), "one rule"):
+ * as in a chroot, a real object inside the root shows its path relative
+ * to the root, and one outside shows none.  Inside: a REAL answer to
+ * realpath itself (the backing file "a"), a real cwd (fchdir to the
+ * backing directory "d"), realpath of a name under it and its kinfo CWD
+ * row.  Outside: a real cwd in "w", beside the served tree: getcwd and
+ * realpath ENOENT, an empty kinfo row.  Before Q1 (b) the inside rows
+ * were ENOENT and empty too.
  */
 struct real_arg {
-	int	realfd;
+	int	realfd;		/* "w", outside the served root */
+	int	insidefd;	/* the backing "d", inside it */
 	char	real[PATH_MAX];
 };
 
@@ -202,8 +208,15 @@ real_fn(void *arg, void *out)
 	char root[PATH_MAX], fdp[PATH_MAX];
 	int e;
 
-	/* REALPATH answered REAL: ENOENT (Q6, D167). */
+	/* REALPATH answered REAL with the backing "a": "/a". */
 	realpath_into("/hookreal", r->path[0], &r->err[0]);
+	/* A real cwd inside the root. */
+	r->err[6] = DQT_ERRNO_OF(fchdir(a->insidefd));
+	cwd_into(r->path[7], &r->err[7]);
+	realpath_into("f", r->path[8], &r->err[8]);
+	kinfo_rows(getpid(), -1, r->path[9], root, fdp, &r->vtype[9], &e);
+	r->err[9] = e;
+	/* A real cwd outside it. */
 	r->err[1] = DQT_ERRNO_OF(fchdir(a->realfd));
 	cwd_into(r->path[2], &r->err[2]);
 	realpath_into("x", r->path[3], &r->err[3]);
@@ -218,33 +231,42 @@ ATF_TC_BODY(real_under_served_root, tc)
 	struct dqt_tree s;
 	struct pres r;
 	struct real_arg a;
+	char p[PATH_MAX];
 	int status;
 
 	dqt_tree_make("t");
 	ATF_REQUIRE(mkdir("w", 0755) == 0);
 	dqt_tree_file("w", "x", "x\n");
-	/* The real object is PASSed: the kernel's ENOENT is under test. */
+	/* The real object is PASSed: the kernel's presentation is under test. */
 	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_OUTSIDE_PASS);
 	s.hook = real_hook;
 	a.realfd = open("w", O_RDONLY | O_DIRECTORY);
 	ATF_REQUIRE(a.realfd >= 0);
+	snprintf(p, sizeof(p), "%s/d", s.backing);
+	a.insidefd = open(p, O_RDONLY | O_DIRECTORY);
+	ATF_REQUIRE(a.insidefd >= 0);
 	ATF_REQUIRE(realpath("w", a.real) != NULL);
 	memset(&r, 0, sizeof(r));
 	status = dqt_tree_child(&s, s.sroot, s.sroot, real_fn, &a, &r,
 	    sizeof(r));
 	dqt_require_exit0(status, "child");
-	DQT_CHECK_ERRNO(ENOENT, r.err[0], "realpath answered REAL");
-	DQT_CHECK_ERRNO(0, r.err[1], "fchdir real");
-	DQT_CHECK_ERRNO(ENOENT, r.err[2], "getcwd: real cwd, served root");
-	DQT_CHECK_ERRNO(ENOENT, r.err[3], "realpath of a real object");
-	DQT_CHECK_ERRNO(0, r.err[4], "kinfo");
-	/*
-	 * Under a served root a real object shows no path, in kinfo too
-	 * (C4, Q1's default; it showed the real vnode's path).
-	 */
+	DQT_CHECK_ERRNO(0, r.err[0], "realpath answered REAL, inside");
+	ATF_CHECK_STREQ("/a", r.path[0]);
+	DQT_CHECK_ERRNO(0, r.err[6], "fchdir real, inside");
+	DQT_CHECK_ERRNO(0, r.err[7], "getcwd: real cwd inside the root");
+	ATF_CHECK_STREQ("/d", r.path[7]);
+	DQT_CHECK_ERRNO(0, r.err[8], "realpath under a real cwd inside");
+	ATF_CHECK_STREQ("/d/f", r.path[8]);
+	DQT_CHECK_ERRNO(0, r.err[9], "kinfo, inside");
+	ATF_CHECK_STREQ("/d", r.path[9]);
+	DQT_CHECK_ERRNO(0, r.err[1], "fchdir real, outside");
+	DQT_CHECK_ERRNO(ENOENT, r.err[2], "getcwd: real cwd outside the root");
+	DQT_CHECK_ERRNO(ENOENT, r.err[3], "realpath of a real object outside");
+	DQT_CHECK_ERRNO(0, r.err[4], "kinfo, outside");
 	ATF_CHECK_STREQ("", r.path[4]);
 	ATF_CHECK_STREQ("/", r.path[5]);
 	close(a.realfd);
+	close(a.insidefd);
 	dqt_tree_stop(&s);
 }
 
@@ -821,27 +843,31 @@ ATF_TC_BODY(real_object_paths_served_root, tc)
 	DQT_CHECK_ERRNO(0, ra.err[2], "F_KINFO");
 	DQT_CHECK_ERRNO(0, ra.err[3], "mmap");
 	/*
-	 * T-A10, Q1's default: under a served root a real object shows no
-	 * path by any route (the program saw the backing paths, outside
-	 * its root): empty kf_path and kve_path, and fdescfs ENOENT, as
-	 * when vn_fullpath fails.
+	 * T-A10, owner Q1 = (b): under a served root a real object shows
+	 * its path relative to the root when it is inside it (the SWAP
+	 * file is the backing "a": "/a" by every route), and none when it
+	 * is outside (the PASSed "w/x": empty kf_path and kve_path, fdescfs
+	 * ENOENT, as when vn_fullpath fails).  Before Q1 (b) both were
+	 * empty.
 	 */
-	ATF_CHECK_STREQ("", ra.kinfo[RO_SWAP]);
+	ATF_CHECK_STREQ("/a", ra.kinfo[RO_SWAP]);
 	ATF_CHECK_STREQ("", ra.kinfo[RO_PASS]);
-	ATF_CHECK_STREQ("", ra.table[RO_SWAP]);
+	ATF_CHECK_STREQ("/a", ra.table[RO_SWAP]);
 	ATF_CHECK_STREQ("", ra.table[RO_PASS]);
 	ATF_CHECK_STREQ("", ra.vmmap);
 	DQT_CHECK_ERRNO(0, ra.err[6], "linprocfs maps");
 	ATF_CHECK_STREQ("", ra.lpmap);
-	DQT_CHECK_ERRNO(ENOENT, ra.err[4], "fdescfs link, SWAP");
+	DQT_CHECK_ERRNO(0, ra.err[4], "fdescfs link, SWAP");
+	ATF_CHECK_STREQ("/a", ra.link[RO_SWAP]);
 	DQT_CHECK_ERRNO(ENOENT, ra.err[5], "fdescfs link, PASS");
 	/*
-	 * linprocfs shows no real path either (review 1 M3; it showed them):
-	 * an fd link is ENOENT, as fdescfs's, and the cwd and root links of
-	 * real directories read "unknown", linprocfs's answer when it has
-	 * no path.
+	 * linprocfs follows the same rule (review 1 M3): an fd link reads
+	 * "/a" inside the root and is ENOENT outside, as fdescfs's, and the
+	 * cwd and root links of real directories outside (the unattached
+	 * parent's) read "unknown", linprocfs's answer when it has no path.
 	 */
-	DQT_CHECK_ERRNO(ENOENT, ra.lperr[0], "linprocfs fd link, SWAP");
+	DQT_CHECK_ERRNO(0, ra.lperr[0], "linprocfs fd link, SWAP");
+	ATF_CHECK_STREQ("/a", ra.lpfdl[RO_SWAP]);
 	DQT_CHECK_ERRNO(ENOENT, ra.lperr[1], "linprocfs fd link, PASS");
 	DQT_CHECK_ERRNO(0, ra.lperr[2], "linprocfs cwd of the parent");
 	DQT_CHECK_ERRNO(0, ra.lperr[3], "linprocfs root of the parent");

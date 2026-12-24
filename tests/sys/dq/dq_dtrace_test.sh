@@ -335,10 +335,12 @@ present_fires_head()
 present_fires_body()
 {
 	require_dtrace
-	# A real object under a served root (2): no path, ENOENT (2).
+	# A real object outside the served root (2): no path, ENOENT (2).
 	fire dqres:::present "%d %d" "arg1, arg2" dq_getcwd_test \
 	    real_object_paths_served_root
 	atf_check -o ignore grep -qx '2 2' fired
+	# A real object inside the served root (2): presented, no error (Q1).
+	atf_check -o ignore grep -qx '2 0' fired
 	# A served mapping's path (1), presented.
 	fire dqres:::present "%d %d" "arg1, arg2" dq_mmap_test \
 	    vmmap_path_served_root

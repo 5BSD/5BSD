@@ -2907,23 +2907,23 @@ out:
 }
 
 /*
- * Paths of real objects (vnodes) under a served root (T-A10, owner
- * question Q1).  A process whose root is served has no name for a real
- * object outside it, and the backing path of one inside is the
- * supervisor's, not the program's.
- *
- * DQRES_REAL_ONE_RULE is the choice: with it, a path at or under the
- * root's presented di_path (component-bounded, D174) is shown relative to
- * the root, as a served object's is, and any other is emptied; without it
- * (the default until Q1 is answered) every real object's path is emptied
- * for such a viewer, as realpath(3) and getcwd(3) already answer ENOENT.
- * An empty path is what kinfo shows when vn_fullpath fails; fdescfs turns
- * it into ENOENT.  A viewer without a served root sees vn_fullpath's
- * answer unchanged.
+ * Paths of real objects (vnodes) under a served root (T-A10; owner Q1 =
+ * (b), "one rule", 2026-11-26).  A process whose root is served sees a
+ * real object as a chroot would: a path at or under the root's presented
+ * di_path (component-bounded, D174) is shown relative to the root, as a
+ * served object's is; any other path, or any path while the root is dead
+ * or its identity cannot be read, is emptied, since the program has no
+ * name for it.  vn_fullpath's answer is relative to the viewer's real
+ * root (pwd_rdir), so the rule holds when the controller's di_path names
+ * the root in that namespace (as dq_serve_tree's does); a root the
+ * controller presents elsewhere matches nothing and empties every real
+ * path.  An empty path is what kinfo shows when vn_fullpath fails;
+ * fdescfs turns it into ENOENT.  A viewer without a served root sees
+ * vn_fullpath's answer unchanged.  Returns 0 (unchanged, or rewritten in
+ * place), or ENOENT with path emptied; getcwd(3) and realpath(3) return
+ * that errno.
  */
-static const bool dqres_real_one_rule = false;
-
-void
+int
 dqres_present_real(struct thread *viewer, char *path, size_t size)
 {
 	struct dq_ident_file *root;
@@ -2936,13 +2936,13 @@ dqres_present_real(struct thread *viewer, char *path, size_t size)
 	bzero(&snap, sizeof(snap));
 	root = NULL;
 	if (dqres_ops == NULL || !dqres_proc_attached(viewer->td_proc))
-		return;
+		return (0);
 	pwd_dqres_proc(viewer->td_proc, &snap);
+	error = 0;
 	if (snap.dsn_root == NULL && (snap.dsn_flags & DR_ROOT_DEAD) == 0)
 		goto out;	/* a real root: vn_fullpath's answer stands */
 	error = ENOENT;
-	if (dqres_real_one_rule && snap.dsn_root != NULL &&
-	    (snap.dsn_flags & DR_ROOT_DEAD) == 0) {
+	if (snap.dsn_root != NULL && (snap.dsn_flags & DR_ROOT_DEAD) == 0) {
 		root = malloc(sizeof(*root), M_TEMP, M_WAITOK);
 		len = strnlen(path, size);
 		if (len < size && dqres_ops->dro_file_ident(snap.dsn_root,
@@ -2951,13 +2951,16 @@ dqres_present_real(struct thread *viewer, char *path, size_t size)
 			error = dq_present_rel(root->di_path, root->di_pathlen,
 			    path, len, path, size);
 	}
-	if (error != 0)
+	if (error != 0) {
 		path[0] = '\0';
+		error = ENOENT;
+	}
 	SDT_PROBE3(dqres, , , present, viewer->td_proc->p_pid,
 	    DQRES_PRESENT_REAL, error);
 out:
 	dqres_snap_release(&snap);
 	free(root, M_TEMP);
+	return (error);
 }
 
 /* A served file's path presented against the viewer (dq's fill_kinfo). */
@@ -3060,10 +3063,11 @@ dqres_served_root(struct thread *td)
 
 /*
  * getcwd of an attached process (vn_getcwd, D174): a served cwd's
- * presented path (a revoked one keeps its frozen path); a real cwd under a
- * served root ENOENT; a dead cwd or root EIO; a short buffer ENOMEM, as
- * vn_fullpath answers it.  EJUSTRETURN: neither is served, the real path
- * applies.  The path is written at the start of buf.
+ * presented path (a revoked one keeps its frozen path); a dead cwd or
+ * root EIO; a short buffer ENOMEM, as vn_fullpath answers it.
+ * EJUSTRETURN: the cwd is real, and vn_getcwd computes its path, which
+ * under a served root it then presents (dqres_present_real, Q1 = (b)).
+ * The path is written at the start of buf.
  */
 int
 dqres_getcwd(struct thread *td, char *buf, size_t *buflenp)
@@ -3079,7 +3083,7 @@ dqres_getcwd(struct thread *td, char *buf, size_t *buflenp)
 	else if (snap.dsn_cwd != NULL)
 		error = dqres_present_file(td, snap.dsn_cwd, buf, *buflenp);
 	else
-		error = snap.dsn_root != NULL ? ENOENT : EJUSTRETURN;
+		error = EJUSTRETURN;
 	dqres_snap_release(&snap);
 	if (error == ENAMETOOLONG)
 		error = ENOMEM;

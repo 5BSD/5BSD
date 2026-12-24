@@ -693,7 +693,7 @@ int	dqres_present_viewer(struct thread *viewer, uint64_t qgid,
 	    const char *path, size_t pathlen, char *out, size_t outsz);
 int	dqres_present_file(struct thread *viewer, struct file *fp, char *out,
 	    size_t outsz);
-void	dqres_present_real(struct thread *viewer, char *path, size_t size);
+int	dqres_present_real(struct thread *viewer, char *path, size_t size);
 bool	dqres_present_mntonname(struct thread *td, uint64_t qgid, char *name,
 	    size_t size);
 bool	dqres_served_root(struct thread *td);
@@ -1092,7 +1092,7 @@ int	dqres_kpath_refused(struct thread *td);
  */
 #define	dqres_present_real_maybe(viewer, path, size) do {		\
 	if (DQRES_ATTACHED_TD(viewer))					\
-		dqres_present_real((viewer), (path), (size));		\
+		(void)dqres_present_real((viewer), (path), (size));	\
 } while (0)
 
 #endif /* _KERNEL */
