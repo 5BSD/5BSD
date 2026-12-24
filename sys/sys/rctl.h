@@ -147,6 +147,12 @@ struct rctl_rule *rctl_rule_alloc(int flags);
 struct rctl_rule *rctl_rule_duplicate(const struct rctl_rule *rule, int flags);
 void	rctl_rule_acquire(struct rctl_rule *rule);
 void	rctl_rule_release(struct rctl_rule *rule);
+/*
+ * Administrative operations may sleep and serialize across all subject/process
+ * phases.  Do not enter holding PROC, RACCT or allprison locks.  Callers must
+ * hold allproc_lock for operations that walk the process list; an explicit
+ * PROCESS subject uses its separately retained process instead.
+ */
 int	rctl_rule_add(struct rctl_rule *rule);
 int	rctl_rule_remove(struct rctl_rule *filter);
 int	rctl_enforce(struct proc *p, int resource, uint64_t amount);
@@ -156,6 +162,8 @@ uint64_t rctl_get_limit(struct proc *p, int resource);
 uint64_t rctl_get_available(struct proc *p, int resource);
 const char *rctl_resource_name(int resource);
 void	rctl_proc_ucred_changed(struct proc *p, struct ucred *newcred);
+/* Caller holds allprison_lock; PROC_LOCK must be dropped. */
+void	rctl_proc_ucred_changed_locked(struct proc *p);
 int	rctl_proc_fork(struct proc *parent, struct proc *child);
 void	rctl_racct_release(struct racct *racct);
 #else /* !_KERNEL */
