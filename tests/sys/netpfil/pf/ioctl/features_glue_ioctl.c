@@ -27,8 +27,9 @@
 
 /*
  * pf(4) ioctl paths no other test reaches: DIOCGETRULE transactions
- * (stale, foreign, exhausted tickets), DIOCCHANGERULE with route labels,
- * port range validation in DIOCADDRULE/DIOCCHANGERULE, the queue ioctls
+ * (stale, foreign, exhausted tickets, a version that came back),
+ * DIOCCHANGERULE with route labels, port range validation in
+ * DIOCADDRULE/DIOCCHANGERULE, the queue ioctls
  * (queues are refused at commit), source nodes and the state/source
  * limiter lookups by id.
  *
@@ -925,6 +926,66 @@ ATF_TC_CLEANUP(pfsync_parent, tc)
 	quiet("ifconfig pfsync0 destroy");
 }
 
+/*
+ * A DIOCGETRULES snapshot keeps the version of the active rules and a
+ * pointer to its next rule.  PF_CHANGE_GET_TICKET advances active.version
+ * and a commit sets it from inactive.version, so two empty commits after
+ * two tickets bring the version the snapshot took back, with its rules
+ * freed by the first commit.  DIOCGETRULE must refuse the snapshot (EBUSY):
+ * a kernel that checks the version alone copies the freed rule out
+ * (with vm.memguard.desc="pfrule", or INVARIANTS' trash in its anchor and
+ * skip pointers, the copy faults).
+ */
+ATF_TC_WITH_CLEANUP(getrule_version_reuse);
+GLUE_HEAD(getrule_version_reuse)
+
+ATF_TC_BODY(getrule_version_reuse, tc)
+{
+	static struct pfioc_rule pr;
+	struct pfioc_trans io;
+	struct pfioc_trans_e ioe;
+	u_int32_t ticket;
+	int i;
+
+	COMMON_HEAD();
+
+	/* active.version == inactive.version == V */
+	run("printf 'pass in proto tcp\\npass out proto udp\\n' | "
+	    "pfctl -q -a fgv -f -");
+
+	/* active.version V + 2, inactive.version V; no rule changes. */
+	(void)change_ticket("fgv");
+	(void)change_ticket("fgv");
+
+	/* The snapshot: version V + 2, next rule "pass in proto tcp". */
+	ATF_REQUIRE_EQ(rule_count(dev, "fgv", &ticket), 2);
+
+	/*
+	 * Two empty commits: the first frees both rules and sets the
+	 * version to V + 1, the second to V + 2 again.  The snapshot's
+	 * anchor reference keeps the emptied anchor.
+	 */
+	for (i = 0; i < 2; i++) {
+		trans_one(&io, &ioe, "fgv");
+		ATF_REQUIRE_MSG(ioctl(dev, DIOCXBEGIN, &io) == 0,
+		    "DIOCXBEGIN: %s", strerror(errno));
+		ATF_REQUIRE_MSG(ioctl(dev, DIOCXCOMMIT, &io) == 0,
+		    "DIOCXCOMMIT: %s", strerror(errno));
+	}
+	ATF_REQUIRE_EQ(rule_count(dev, "fgv", NULL), 0);
+
+	if (get_rule(dev, "fgv", ticket, &pr) == 0)
+		atf_tc_fail("DIOCGETRULE answered a snapshot of replaced "
+		    "rules (rule nr %u)", pr.nr);
+	ATF_CHECK_EQ_MSG(errno, EBUSY, "DIOCGETRULE: %s", strerror(errno));
+}
+
+ATF_TC_CLEANUP(getrule_version_reuse, tc)
+{
+	quiet("pfctl -q -a fgv -Fr");
+	COMMON_CLEANUP();
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, getrule_ticket);
@@ -936,6 +997,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, refused_rule_tags);
 	ATF_TP_ADD_TC(tp, getrules_limit_anchor);
 	ATF_TP_ADD_TC(tp, pfsync_parent);
+	ATF_TP_ADD_TC(tp, getrule_version_reuse);
 
 	return (atf_no_error());
 }

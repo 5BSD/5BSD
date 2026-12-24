@@ -924,6 +924,14 @@ struct pf_ruleset {
 			u_int32_t		 version;
 			int			 open;
 		}			 active, inactive;
+		/*
+		 * 5BSD: rule snapshot.  Advanced, under PF_LOCK, by every
+		 * change of the active list (commit, DIOCCHANGERULE);
+		 * never repeats, unlike active.version, which a commit sets
+		 * from inactive.version (a GET_TICKET may have taken it
+		 * past).  Only the kernel uses it.
+		 */
+		u_int64_t		 gen;
 	}			 rules;
 	struct pf_anchor	*anchor;
 	u_int32_t		 tticket;
