@@ -29,6 +29,7 @@
 #include <sys/capsicum.h>
 #include <sys/ioctl.h>
 #include <sys/jail.h>
+#include <sys/mount.h>
 #include <sys/procctl.h>
 #include <sys/procdesc.h>
 #include <sys/ptrace.h>
@@ -722,7 +723,7 @@ ATF_TC_BODY(x2_exec_keeps_domain, tc)
 	run_child(x2_member, &x);
 }
 
-/* A set-user-ID image (su(1) is one) and a multi-threaded exec. */
+/* A multi-threaded exec. */
 static void *
 x2_thread(void *arg __unused)
 {
@@ -761,6 +762,161 @@ ATF_TC_BODY(x2_multithreaded_exec, tc)
 	x.d = mkdom(rfd, "x2m");
 	run_child(x2_setid_mt, &x);
 	ATF_CHECK_EQ(0, members(x.d.fd));
+}
+
+/*
+ * A script through its interpreter and fexecve(2): each image checks its own
+ * ki_rdom (exit 0 when it is the domain), and the count is unchanged.
+ */
+static int
+x2_forms_child(void *arg)
+{
+	struct x1 *x = arg;
+	char idstr[32];
+	pid_t pid;
+	long before;
+	int fd;
+
+	CK(rdom_join(x->d.fd) == 0);
+	before = members(x->d.fd);
+	snprintf(idstr, sizeof(idstr), "%ju", (uintmax_t)x->d.id);
+	CK(setenv("X2_ID", idstr, 1) == 0);
+	/* the script: #! line, run by /bin/sh */
+	pid = fork();
+	CK(pid >= 0);
+	if (pid == 0) {
+		char *a[] = { __DECONST(char *, "./x2scr"), NULL };
+
+		execve("./x2scr", a, environ);
+		_exit(99);
+	}
+	CKEQ(waitexit(pid), 0);
+	CKEQ(members(x->d.fd), before);
+	/* fexecve of the shell */
+	fd = open("/bin/sh", O_RDONLY | O_EXEC | O_CLOEXEC);
+	CK(fd >= 0);
+	pid = fork();
+	CK(pid >= 0);
+	if (pid == 0) {
+		char *a[] = { __DECONST(char *, "sh"), __DECONST(char *, "-c"),
+		    __DECONST(char *, "test \"$(ps -o rdom= -p $$ | "
+		    "tr -d ' ')\" = \"$X2_ID\""), NULL };
+
+		fexecve(fd, a, environ);
+		_exit(99);
+	}
+	CKEQ(waitexit(pid), 0);
+	(void)close(fd);
+	CKEQ(members(x->d.fd), before);
+	return (0);
+}
+
+MEMBER_TC(x2_exec_script_and_fexecve);
+ATF_TC_BODY(x2_exec_script_and_fexecve, tc)
+{
+	struct x1 x;
+	int rfd;
+
+	{
+		FILE *f;
+
+		f = fopen("x2scr", "w");
+		ATF_REQUIRE(f != NULL);
+		fprintf(f, "#!/bin/sh\n"
+		    "test \"$(ps -o rdom= -p $$ | tr -d ' ')\" = \"$X2_ID\"\n");
+		ATF_REQUIRE_EQ(0, fclose(f));
+		ATF_REQUIRE_EQ(0, chmod("x2scr", 0755));
+	}
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	x.d = mkdom(rfd, "x2f");
+	run_child(x2_forms_child, &x);
+	ATF_CHECK_EQ(0, members(x.d.fd));
+}
+
+/*
+ * A set-user-ID exec (design X2): a member drops to uid 1 and execs a copy of
+ * cat(1) owned by nobody with S_ISUID.  The new image runs with the effective
+ * uid of the file and P_SUGID (the set-id path of do_execve ran), and it is
+ * still in the domain, counted once.  The image is known to run when it
+ * echoes a byte back; it ends when its input closes.
+ */
+#define	X2_NOBODY	65534
+
+MEMBER_TC(x2_setid_exec);
+ATF_TC_BODY(x2_setid_exec, tc)
+{
+	struct statfs sf;
+	struct kinfo_proc kp;
+	struct x1 x;
+	char dir[] = "/tmp/rdomx2XXXXXX";
+	char path[128], cmd[256], c;
+	size_t len;
+	pid_t pid;
+	int in[2], out[2], rfd, mib[4];
+
+	ATF_REQUIRE(mkdtemp(dir) != NULL);
+	ATF_REQUIRE_EQ(0, chmod(dir, 0755));
+	ATF_REQUIRE_EQ(0, statfs(dir, &sf));
+	if ((sf.f_flags & MNT_NOSUID) != 0) {
+		(void)rmdir(dir);
+		atf_tc_skip("DEFERRED_GUEST_SETUP: /tmp is mounted nosuid, "
+		    "so no set-id exec can be made there");
+	}
+	snprintf(path, sizeof(path), "%s/cat", dir);
+	snprintf(cmd, sizeof(cmd), "cp /bin/cat %s", path);
+	ATF_REQUIRE_EQ(0, system(cmd));
+	ATF_REQUIRE_EQ(0, chown(path, X2_NOBODY, X2_NOBODY));
+	ATF_REQUIRE_EQ(0, chmod(path, 04755));
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	x.d = mkdom(rfd, "x2s");
+	ATF_REQUIRE_EQ(0, pipe(in));
+	ATF_REQUIRE_EQ(0, pipe(out));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		char *a[] = { path, NULL };
+
+		if (rdom_join(x.d.fd) != 0)
+			_exit(201);
+		if (dup2(in[0], 0) != 0 || dup2(out[1], 1) != 1)
+			_exit(202);
+		/* only the copies on 0 and 1: cat must see its input end */
+		(void)close(in[0]);
+		(void)close(in[1]);
+		(void)close(out[0]);
+		(void)close(out[1]);
+		if (setresgid(1, 1, 1) != 0 || setresuid(1, 1, 1) != 0)
+			_exit(203);
+		execve(path, a, environ);
+		_exit(204);
+	}
+	(void)close(in[0]);
+	(void)close(out[1]);
+	ATF_REQUIRE_EQ(1, write(in[1], "x", 1));
+	read_full(out[0], &c, 1);
+	ATF_CHECK_EQ('x', c);
+	/* the set-id image runs: read it from outside */
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PID;
+	mib[3] = pid;
+	len = sizeof(kp);
+	ATF_REQUIRE_EQ(0, sysctl(mib, 4, &kp, &len, NULL, 0));
+	ATF_CHECK_MSG((kp.ki_flag & P_SUGID) != 0, "no P_SUGID: the exec was "
+	    "not a set-id exec");
+	ATF_CHECK_EQ((uid_t)X2_NOBODY, kp.ki_uid);
+	ATF_CHECK_EQ(x.d.id, kp.ki_rdom);
+	ATF_CHECK_EQ(1, members(x.d.fd));
+	(void)close(in[1]);
+	CHECK_EXIT(0, pid);
+	(void)close(out[0]);
+	ATF_CHECK_EQ(0, members(x.d.fd));
+	(void)unlink(path);
+	(void)rmdir(dir);
 }
 
 /* ------------------------------------------------------------------ X3 --- */
@@ -2694,6 +2850,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x1_failed_fork_leaves_count);
 	ATF_TP_ADD_TC(tp, x2_exec_keeps_domain);
 	ATF_TP_ADD_TC(tp, x2_multithreaded_exec);
+	ATF_TP_ADD_TC(tp, x2_exec_script_and_fexecve);
+	ATF_TP_ADD_TC(tp, x2_setid_exec);
 	ATF_TP_ADD_TC(tp, x3_zombie_holds_until_reaped);
 	ATF_TP_ADD_TC(tp, x3_orphan_reaped_by_reaper);
 	ATF_TP_ADD_TC(tp, x3_pdfork_holds_until_close);
