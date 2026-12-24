@@ -5300,8 +5300,8 @@ vm_page_grab_zero_partial(vm_object_t object, vm_pindex_t pindex, int base,
 		    ("%s: owned object %p has a swapped page and no swap",
 		    __func__, object));
 		m = vm_page_alloc_iter(object, pindex,
-		    vm_page_grab_pflags(allocflags) | VM_ALLOC_RDOM_FORCE,
-		    &pages);
+		    vm_page_grab_rdom_flags(object, 0, vm_page_grab_pflags(
+		    allocflags)), &pages);
 		if (m != NULL) {
 			vm_object_pip_add(object, 1);
 			VM_OBJECT_WUNLOCK(object);
