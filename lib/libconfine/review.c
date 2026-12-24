@@ -312,6 +312,24 @@ cf_under(const char *dir, const char *path, const char *home)
 	    (path[len] == '\0' || path[len] == '/'));
 }
 
+/*
+ * Whether path is in the caller's home, which no system path rule covers;
+ * a home of "/" or one inside a system path exempts nothing (RC6).
+ */
+static int
+cf_home_exempts(const char *home, const char *path,
+    const char *const *sysdirs, size_t n)
+{
+	size_t i;
+
+	if (home == NULL || home[0] != '/' || home[1] == '\0')
+		return (0);
+	for (i = 0; i < n; i++)
+		if (cf_under(sysdirs[i], home, NULL))
+			return (0);
+	return (cf_under(home, path, NULL));
+}
+
 uint32_t
 cf_review_classify(const struct cf_review_rules *r,
     const struct cf_change *ch, const struct cf_review_ctx *ctx)
@@ -380,7 +398,7 @@ cf_review_classify(const struct cf_review_rules *r,
 		c |= CF_AC_PERMISSIONS;
 	if (ch->ch_uid != 0 && (created || (ch->ch_hasbase &&
 	    ch->ch_base.b_uid != ch->ch_uid)) &&
-	    (home == NULL || !cf_under(home, ch->ch_path, NULL)))
+	    !cf_home_exempts(home, ch->ch_path, sysdirs, nitems(sysdirs)))
 		for (i = 0; i < nitems(sysdirs); i++)
 			if (cf_under(sysdirs[i], ch->ch_path, NULL)) {
 				c |= CF_AC_PERMISSIONS;

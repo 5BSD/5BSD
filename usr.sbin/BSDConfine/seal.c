@@ -93,8 +93,25 @@ static int	cf_seal_split(const char *path, char *dir, size_t dlen,
  * UFS staging (review 1, M5): the upper directory holding a change is
  * synced before SEAL, so a crash after SEAL cannot leave its names
  * behind.  Records come sorted by path, so one directory is synced once
- * for a run of its entries.
+ * for a run of its entries.  Deleted names and redirects are the overlay
+ * index's records, made durable by libdq, not upper's (re-check RC3).
  */
+/* UFS staging: fsync the directory path itself (its mode, owner, flags). */
+static int
+cf_seal_sync_dir(struct cf_seal_run *r, const char *path)
+{
+	int dfd, error;
+
+	if (r->r_s->s_ds != NULL && r->r_s->s_ds[0] != '\0')
+		return (0);
+	if ((dfd = cf_walk_nofollow(r->r_s->s_upperfd, path + 1)) < 0)
+		return (cf_seal_fail(r, errno, "staged directory", path));
+	error = fsync(dfd) != 0 ? errno : 0;
+	(void)close(dfd);
+	return (error != 0 ? cf_seal_fail(r, error, "syncing the directory",
+	    path) : 0);
+}
+
 static int
 cf_seal_sync_parent(struct cf_seal_run *r, const char *path)
 {
@@ -428,6 +445,11 @@ cf_seal_change(void *arg, const struct dq_overlay_change *c)
 	}
 	if (ch.ch_kind != CF_CH_NOTICE && ch.ch_kind != CF_CH_DELETED &&
 	    (error = cf_seal_sync_parent(r, c->c_path)) != 0)
+		return (error);
+	/* A created or changed directory's own inode, too (RC3). */
+	if ((ch.ch_kind == CF_CH_CREATED || ch.ch_kind == CF_CH_META) &&
+	    ch.ch_hasattr && S_ISDIR(ch.ch_mode) &&
+	    (error = cf_seal_sync_dir(r, c->c_path)) != 0)
 		return (error);
 	ch.ch_classes = cf_review_classify(s->s_rules, &ch, &ctx);
 	if ((error = cf_change_write(r->r_fp, &ch)) != 0)

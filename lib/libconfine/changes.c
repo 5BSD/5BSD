@@ -9,6 +9,7 @@
 
 #include <sys/types.h>
 #include <sys/param.h>
+#include <sys/stat.h>
 
 #include <errno.h>
 #include <inttypes.h>
@@ -280,6 +281,9 @@ cf_num(const char **sp, int base, char sep, uintmax_t max, uintmax_t *vp)
 	/* No sign, space or 0x prefix: only what the writer prints. */
 	if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
 		return (EFTYPE);
+	/* No leading zeros: the writer prints "644", never "0644" (RC5). */
+	if (s[0] == '0' && s[1] != sep && s[1] != '\0')
+		return (EFTYPE);
 	if (*s < '0' || *s > (base == 8 ? '7' : '9')) {
 		if (base != 16 || !((*s >= 'a' && *s <= 'f')))
 			return (EFTYPE);
@@ -299,9 +303,15 @@ cf_ts(const char **sp, char sep, struct timespec *ts)
 	uintmax_t sec, nsec;
 	int error;
 
-	if ((error = cf_num(sp, 10, '.', INT64_MAX, &sec)) != 0 ||
-	    (error = cf_num(sp, 10, sep, 999999999, &nsec)) != 0)
+	/* Nanoseconds as the writer prints them: nine digits (RC5). */
+	if ((error = cf_num(sp, 10, '.', INT64_MAX, &sec)) != 0)
 		return (error);
+	if (strspn(*sp, "0123456789") != 9 || (*sp)[9] != sep)
+		return (EFTYPE);
+	for (nsec = 0; **sp != sep; (*sp)++)
+		nsec = nsec * 10 + (uintmax_t)(**sp - '0');
+	if (sep != '\0')
+		(*sp)++;
 	ts->tv_sec = (time_t)sec;
 	ts->tv_nsec = (long)nsec;
 	return (0);
@@ -495,6 +505,25 @@ cf_parse_record(char *line, struct cf_change *ch, char *f[CF_CHANGES_NFIELDS])
 		return (EFTYPE);
 	if (ch->ch_kind == CF_CH_NOTICE && ch->ch_hasbase)
 		return (EFTYPE);
+	/* What the writer always gives a kind (RC5). */
+	switch (ch->ch_kind) {
+	case CF_CH_MODIFIED:
+	case CF_CH_META:
+		if (!ch->ch_hasbase)
+			return (EFTYPE);
+		/* FALLTHROUGH */
+	case CF_CH_CREATED:
+	case CF_CH_SQLITE:
+		if (!ch->ch_hasstaged || !ch->ch_hasattr)
+			return (EFTYPE);
+		if ((ch->ch_kind == CF_CH_SQLITE ||
+		    (ch->ch_kind != CF_CH_META && S_ISREG(ch->ch_mode))) &&
+		    !ch->ch_hashed)
+			return (EFTYPE);
+		break;
+	default:
+		break;
+	}
 	return (0);
 }
 

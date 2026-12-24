@@ -91,6 +91,8 @@ struct cf_sess {
 	bool			 s_shell;	/* confine shell: recorded nowhere */
 	char			 s_base[CONFINE_SID_LEN + 1];	/* shell: the base */
 	int			 s_nshells;	/* live shells over this session */
+	bool			 s_gone;	/* shell: staging removed, record kept
+					   for its opener's Wait (RC7) */
 	struct cf_rcache	*s_rc;		/* ReviewOpen's index (M6) */
 	int			 s_rejpd;	/* a reject's child, or -1 */
 	struct cf_waiter	 s_reject;	/* its pending reply */
@@ -1252,7 +1254,8 @@ cf_reject(void *ctx, struct fidl_bsd_connection *conn __unused,
 	w.w_conn = ctx;
 	w.w_req = req;
 	s = cf_sess_find(a->sid, a->sid_size);
-	if (s == NULL || !cf_may(req, s)) {
+	/* A confine shell is no session to reject (it records nothing). */
+	if (s == NULL || !cf_may(req, s) || s->s_shell) {
 		cf_reply_reject(&w, ENOENT);
 		return;
 	}
@@ -1294,7 +1297,17 @@ cf_reject_done(struct cf_sess *s, int status)
 		s->s_wait = NULL;
 		s->s_nwait = 0;
 	}
-	if (error == 0) {
+	if (error == 0 && s->s_shell && s->s_owner != NULL &&
+	    !s->s_owner->c_dead) {
+		/*
+		 * A tombstone (re-check RC7): a Wait from the shell's CLI
+		 * that comes after this still gets the end, not ENOENT.  It
+		 * goes when the opener's connection does (cf_conn_drop).
+		 */
+		syslog(LOG_INFO, "session %s rejected", s->s_sid);
+		s->s_gone = true;
+		cf_rcache_free(s);
+	} else if (error == 0) {
 		syslog(LOG_INFO, "session %s rejected", s->s_sid);
 		LIST_REMOVE(s, s_link);
 		cf_rcache_free(s);
@@ -1451,7 +1464,7 @@ cf_review_prepare(struct fidl_bsd_request *req, const char *sid,
 
 	*metafdp = *changesfdp = -1;
 	s = cf_sess_find(sid, sidlen);
-	if (s == NULL || !cf_may(req, s))
+	if (s == NULL || !cf_may(req, s) || s->s_shell)
 		return (ENOENT);
 	if (s->s_state == CONFINE_STATE_RUNNING || s->s_rejpd >= 0)
 		return (EBUSY);
@@ -1684,12 +1697,13 @@ cf_review_open_file(const struct cf_sess *s, const char *path,
 }
 
 /*
- * Whether the session's user may read the staged node fd (review 1, M1):
+ * Whether the requester uid may read the staged node fd (review 1, M1;
+ * re-check RC1: the caller's credential, not the session owner's):
  * a copy-up keeps a lower file's mode, owner and ACL, so a file the user
  * could only write must not be handed over for reading.  The kernel
- * decides it, in a child that takes the user's ids and login groups (the
- * session's groups, O-1), as the session's own reads are decided.  Root's
- * sessions read everything, as root does.  0, or EACCES.
+ * decides it, in a child that takes uid and its login groups (as the
+ * session's own reads are decided, O-1).  Root reads everything, as root
+ * does on the host.  0, or EACCES.
  */
 static int
 cf_user_may_read(uid_t uid, int fd)
@@ -1757,8 +1771,13 @@ cf_review_open(void *ctx __unused, struct fidl_bsd_connection *conn,
 	}
 	if (error == 0)
 		error = cf_review_open_file(s, e->re_path, &e->re_st, &fd);
+	/*
+	 * The requester's question (re-check RC1): could this caller read
+	 * the file?  The requester is the session's user or root (cf_may).
+	 */
 	if (error == 0)
-		error = cf_user_may_read(s->s_uid, fd);
+		error = cf_sender(req) == NULL ? EACCES :
+		    cf_user_may_read((uid_t)cf_sender(req)->uid, fd);
 	if (error == 0)
 		error = cf_limit_ro(fd);
 	if (error != 0) {
@@ -1794,10 +1813,19 @@ static void
 cf_conn_drop(struct cf_conn *cc)
 {
 	struct cf_sess *s;
+	struct cf_sess *tmp;
 	int i, j;
 
 	cc->c_dead = true;
-	LIST_FOREACH(s, &cf_sessions, s_link) {
+	LIST_FOREACH_SAFE(s, &cf_sessions, s_link, tmp) {
+		/* A shell's tombstone goes with its opener (RC7). */
+		if (s->s_gone && s->s_owner == cc) {
+			LIST_REMOVE(s, s_link);
+			free(s->s_wait);
+			free(s->s_hidden);
+			free(s);
+			continue;
+		}
 		/*
 		 * The client that opened a running session is gone: hang
 		 * the session up, as a closed terminal does (5.12).

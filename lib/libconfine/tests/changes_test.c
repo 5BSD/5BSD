@@ -211,6 +211,9 @@ ATF_TC_BODY(hostile_names, tc)
 	for (i = 0; i < nitems(names); i++) {
 		r[i].ch_kind = CF_CH_CREATED;
 		r[i].ch_path = names[i];
+		/* A created directory: staged and attributes, no hash. */
+		fill_staged(&r[i], S_IFDIR | 0755);
+		r[i].ch_hashed = 0;
 	}
 	buf = write_all(r, (int)nitems(r), &len);
 	ATF_REQUIRE_EQ_MSG(strlen(buf), len, "a NUL in the file");
@@ -259,7 +262,7 @@ ATF_TC_BODY(refused, tc)
 {
 	struct got g;
 	static const char good[] = "confine-changes 1\n"
-	    "created /a - - - - 644 0 0 0 -\n";
+	    "created /a - - 1:2:3:4.000000000:5.000000005 - 40755 0 0 0 -\n";
 
 	ATF_REQUIRE_EQ(0, read_buf(good, strlen(good), &g));
 	ATF_REQUIRE_EQ(1, g.n);
@@ -286,6 +289,18 @@ ATF_TC_BODY(refused, tc)
 	expect_refused("confine-changes 1\ncreated /a - - - abc 644 0 0 0 -\n");
 	expect_refused("confine-changes 1\n"
 	    "created /a - - 1:2:3:4.1000000000:5.0 - 644 0 0 0 -\n");
+	/* Re-check RC5: leading zeros, short nanoseconds, missing fields. */
+	expect_refused("confine-changes 1\n"
+	    "created /a - - 1:2:3:4.000000000:5.000000005 - 040755 0 0 0 -\n");
+	expect_refused("confine-changes 1\n"
+	    "created /a - - 1:2:3:4.000000000:5.000000005 - 40755 00 0 0 -\n");
+	expect_refused("confine-changes 1\n"
+	    "created /a - - 1:2:3:4.0:5.000000005 - 40755 0 0 0 -\n");
+	expect_refused("confine-changes 1\n"
+	    "created /a - - 1:2:3:4.000000000:5.000000005 - 100644 0 0 0 -\n");
+	expect_refused("confine-changes 1\n"
+	    "modified /a - - 1:2:3:4.000000000:5.000000005 - 40755 0 0 0 -\n");
+	expect_refused("confine-changes 1\ncreated /a - - - - 40755 0 0 0 -\n");
 	/* Not the writer's encoding, or values it never writes (review 1, L1). */
 	expect_refused("confine-changes 1\ncreated /a\001b - - - - 644 0 0 0 -\n");
 	expect_refused("confine-changes 1\ncreated /a\\x41 - - - - 644 0 0 0 -\n");
@@ -411,6 +426,10 @@ ATF_TC_BODY(classes, tc)
 		    S_IFREG | 0644, 1001, &uh));
 		ATF_CHECK_EQ(0u, classify(r, CF_CH_CREATED, "/usr/home/v/f",
 		    S_IFREG | 0644, 1001, &uh));
+		/* A home of "/" exempts nothing (RC6). */
+		uh.rc_home = "/";
+		ATF_CHECK_EQ(CF_AC_PERMISSIONS, classify(r, CF_CH_CREATED,
+		    "/usr/share/x", S_IFREG | 0644, 1001, &uh));
 	}
 	/* PATH shadowing. */
 	ATF_CHECK_EQ(CF_AC_PATH_SHADOWING, classify(r, CF_CH_CREATED,
