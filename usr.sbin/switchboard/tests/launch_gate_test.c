@@ -468,6 +468,13 @@ ATF_TC_BODY(launch_abort_containers, tc)
 		container = svc_run_container_open(svc.manifest.label,
 		    svc.owner_uid, getuid(), getgid());
 		ATF_REQUIRE(container >= 0);
+		/*
+		 * As svc_exec() does after creating the container
+		 * (execute.c): the abort releases the container by the name
+		 * recorded here, never by the current key (FSB review 1 H1).
+		 */
+		(void)strlcpy(svc.run_container, svc.manifest.label,
+		    sizeof(svc.run_container));
 		svc.launch = calloc(1, sizeof(*svc.launch));
 		ATF_REQUIRE(svc.launch != NULL);
 		svc.launch->capsule_end = svc.launch->child_end = -1;
