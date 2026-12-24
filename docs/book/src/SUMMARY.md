@@ -83,6 +83,7 @@
 - [A Linux Application](develop/linux-application.md)
 - [A Device Driver Bundle](develop/device-driver-bundle.md)
 - [A Kernel Extension](develop/kernel-extension.md)
+- [Library Interfaces and Symbol Versions](develop/library-interfaces.md)
 - [Testing](develop/testing.md)
 - [Packaging and Shipping](develop/packaging.md)
 
