@@ -1703,7 +1703,8 @@ rctl_rule_to_sbuf(struct sbuf *sb, const struct rctl_rule *rule)
 		sbuf_printf(sb, "%s:%s=%jd.%06jd",
 		    rctl_resource_name(rule->rr_resource),
 		    rctl_action_name(rule->rr_action),
-		    rule->rr_amount / 1000000, rule->rr_amount % 1000000);
+		    (intmax_t)(rule->rr_amount / 1000000),
+		    (intmax_t)(rule->rr_amount % 1000000));
 		if (rule->rr_per != rule->rr_subject_type)
 			sbuf_printf(sb, "/%s",
 			    rctl_subject_type_name(rule->rr_per));
