@@ -6026,7 +6026,13 @@ working directory), before any size test;
 .Xr getcwd 3
 measures only the presented path against the buffer
 .Pq Er ERANGE ,
-never the real one;
+never the real one, except that a real path longer than
+.Dv MAXPATHLEN
+from the reader's real root fails as
+.Fn vn_fullpath
+fails it
+.Pq Er ENOMEM ,
+even when its presented form would fit;
 .Va kf_path
 and
 .Va kve_path
