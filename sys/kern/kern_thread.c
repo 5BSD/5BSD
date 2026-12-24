@@ -1602,10 +1602,12 @@ thread_suspend_allproc_inplace(struct thread *td)
 	 * and the opt-in dropped so its sleeps defer the stop again instead
 	 * of refusing to start while it lasts.
 	 */
+#ifdef WITNESS
 	if (WITNESS_WARN(0, NULL, "%s", __func__) != 0) {
 		td->td_pflags2 &= ~TDP2_ALLPROC_INPLACE;
 		return (false);
 	}
+#endif
 	mtx_assert(&Giant, MA_NOTOWNED);
 	p = td->td_proc;
 	PROC_LOCK(p);
