@@ -411,9 +411,11 @@ rctl_throttle_decay(struct racct *racct, int resource)
 		 * Cap utilization counter at ten times the limit.  Otherwise,
 		 * if we changed the rule lowering the allowed amount, it could
 		 * take unreasonably long time for the accumulated resource
-		 * usage to drop.
+		 * usage to drop.  A limit that is too large to be multiplied
+		 * needs no cap: the counter cannot hold ten times as much.
 		 */
-		if (racct->r_resources[resource] > minavailable * 10)
+		if (minavailable <= INT64_MAX / 10 &&
+		    racct->r_resources[resource] > minavailable * 10)
 			racct->r_resources[resource] = minavailable * 10;
 
 		racct->r_resources[resource] -= minavailable;

@@ -188,6 +188,46 @@ int racct_types[] = {
 
 static const fixpt_t RACCT_DECAY_FACTOR = 0.3 * FSCALE;
 
+/*
+ * Tell whether the counters of 'resource' may hold less than the sum of what
+ * was added to them, so that a later subtraction may ask for more than is
+ * left.  Such a subtraction stops at zero.
+ *
+ * RACCT_VMEM is exact until a counter reaches INT64_MAX and stops there, see
+ * racct_would_overflow().  A counter never holds more than the true sum, so it
+ * is zero again when the last process it was charged for is gone.
+ */
+static bool
+racct_is_inexact(int resource)
+{
+
+	return (RACCT_IS_SLOPPY(resource) || RACCT_IS_DECAYING(resource) ||
+	    resource == RACCT_VMEM);
+}
+
+/*
+ * Increase allocation of 'resource' by 'amount' for 'racct'.  A counter that
+ * cannot hold the sum stays at INT64_MAX instead of wrapping to a negative
+ * usage.  See racct_would_overflow() for the increases that are refused
+ * before they get here.
+ */
+static void
+racct_increase_resource(struct racct *racct, int resource, uint64_t amount)
+{
+	int64_t *usage;
+
+	ASSERT_RACCT_ENABLED();
+	RACCT_LOCK_ASSERT();
+	KASSERT(racct != NULL, ("NULL racct"));
+
+	usage = &racct->r_resources[resource];
+	KASSERT(*usage >= 0, ("%s: resource %d usage < 0", __func__, resource));
+	if (amount > (uint64_t)(INT64_MAX - *usage))
+		*usage = INT64_MAX;
+	else
+		*usage += amount;
+}
+
 static void
 racct_add_racct(struct racct *dest, const struct racct *src)
 {
@@ -206,7 +246,7 @@ racct_add_racct(struct racct *dest, const struct racct *src)
 		KASSERT(src->r_resources[i] >= 0,
 		    ("%s: resource %d propagation meltdown: src < 0",
 		    __func__, i));
-		dest->r_resources[i] += src->r_resources[i];
+		racct_increase_resource(dest, i, src->r_resources[i]);
 	}
 }
 
@@ -229,7 +269,8 @@ racct_sub_racct(struct racct *dest, const struct racct *src)
 			KASSERT(src->r_resources[i] >= 0,
 			    ("%s: resource %d propagation meltdown: src < 0",
 			    __func__, i));
-			KASSERT(src->r_resources[i] <= dest->r_resources[i],
+			KASSERT(racct_is_inexact(i) ||
+			    src->r_resources[i] <= dest->r_resources[i],
 			    ("%s: resource %d propagation meltdown: src > dest",
 			    __func__, i));
 		}
@@ -313,10 +354,48 @@ racct_adjust_resource(struct racct *racct, int resource,
 
 	racct->r_resources[resource] += amount;
 	if (racct->r_resources[resource] < 0) {
-		KASSERT(RACCT_IS_SLOPPY(resource) || RACCT_IS_DECAYING(resource),
+		KASSERT(racct_is_inexact(resource),
 		    ("%s: resource %d usage < 0", __func__, resource));
 		racct->r_resources[resource] = 0;
 	}
+}
+
+/*
+ * Tell whether increasing 'resource' by 'amount' must be refused because the
+ * counters could not hold the result.
+ *
+ * What a process releases, or gives back when it exits, is subtracted from
+ * each counter it was added to, so for these resources a counter must hold
+ * the exact sum.  prison0 contains every process, and so its counter is an
+ * upper bound for those of the process, the user, the login class and the
+ * other jails; it is the only one to check.
+ *
+ * The other resources are never refused here.  Their counters stop at
+ * INT64_MAX instead.  That is safe for one that racct_is_inexact() allows to
+ * be below the sum, because its subtraction stops at zero, and for a
+ * non-droppable one, because it is not given back at exit or on a credential
+ * change.  RACCT_VMEM is among them because it counts address space, which
+ * costs nothing: with 57-bit addresses, some 256 processes of one ordinary
+ * user can fill prison0's counter, and refusing it would then deny mmap(2) and
+ * fork(2) to every process of the host.  The resident set size, the remaining
+ * one, stays far below INT64_MAX: it is bounded for each process by the size
+ * of the physical memory, or by what the accounting service lets a process
+ * hold.
+ */
+static bool
+racct_would_overflow(int resource, uint64_t amount)
+{
+	const struct racct *racct;
+
+	ASSERT_RACCT_ENABLED();
+	RACCT_LOCK_ASSERT();
+
+	if (!RACCT_IS_RECLAIMABLE(resource) || !RACCT_IS_DENIABLE(resource) ||
+	    racct_is_inexact(resource))
+		return (false);
+
+	racct = prison0.pr_prison_racct->prr_racct;
+	return (amount > (uint64_t)(INT64_MAX - racct->r_resources[resource]));
 }
 
 static int
@@ -333,6 +412,15 @@ racct_add_locked(struct proc *p, int resource, uint64_t amount, int force)
 	 */
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 
+	/* Fail as rctl_enforce() does; the callers do not tell them apart. */
+	if (!force && racct_would_overflow(resource, amount)) {
+		SDT_PROBE3(racct, , rusage, add__failure, p, resource, amount);
+		return (EDOOFUS);
+	}
+	/* rctl_enforce() takes the amount as an int64_t. */
+	if (amount > INT64_MAX)
+		amount = INT64_MAX;
+
 #ifdef RCTL
 	error = rctl_enforce(p, resource, amount);
 	if (error && !force && RACCT_IS_DENIABLE(resource)) {
@@ -340,7 +428,7 @@ racct_add_locked(struct proc *p, int resource, uint64_t amount, int force)
 		return (error);
 	}
 #endif
-	racct_adjust_resource(p->p_racct, resource, amount);
+	racct_increase_resource(p->p_racct, resource, amount);
 	racct_add_cred_locked(p->p_ucred, resource, amount);
 
 	return (0);
@@ -391,11 +479,12 @@ racct_add_cred_locked(struct ucred *cred, int resource, uint64_t amount)
 
 	ASSERT_RACCT_ENABLED();
 
-	racct_adjust_resource(cred->cr_ruidinfo->ui_racct, resource, amount);
+	racct_increase_resource(cred->cr_ruidinfo->ui_racct, resource, amount);
 	for (pr = cred->cr_prison; pr != NULL; pr = pr->pr_parent)
-		racct_adjust_resource(pr->pr_prison_racct->prr_racct, resource,
-		    amount);
-	racct_adjust_resource(cred->cr_loginclass->lc_racct, resource, amount);
+		racct_increase_resource(pr->pr_prison_racct->prr_racct,
+		    resource, amount);
+	racct_increase_resource(cred->cr_loginclass->lc_racct, resource,
+	    amount);
 }
 
 /*
@@ -490,6 +579,15 @@ racct_set_locked(struct proc *p, int resource, uint64_t amount, int force)
 	PROC_LOCK_ASSERT(p, MA_OWNED);
 
 	old_amount = p->p_racct->r_resources[resource];
+	/* Fail as rctl_enforce() does; the callers do not tell them apart. */
+	if (!force && amount > (uint64_t)old_amount &&
+	    racct_would_overflow(resource, amount - old_amount)) {
+		SDT_PROBE3(racct, , rusage, set__failure, p, resource, amount);
+		return (EDOOFUS);
+	}
+	/* The counter and the diffs below are an int64_t. */
+	if (amount > INT64_MAX)
+		amount = INT64_MAX;
 	/*
 	 * The diffs may be negative.
 	 */
