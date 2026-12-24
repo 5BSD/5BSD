@@ -259,7 +259,7 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 
 	bzero(ans, sizeof(*ans));
 	q = b->db_queue;
-	if ((q->q_flags & DQ_Q_CLOSING) != 0) {
+	if ((atomic_load_acq_int(&q->q_flags) & DQ_Q_CLOSING) != 0) {
 		/* The controller is gone: fail closed (D136). */
 		dq_resolve_failclosed(q, 1);
 		return (dq_resolve_dead_errno(rq));
@@ -564,7 +564,8 @@ dq_resolve_file_ident(struct file *fp, struct dq_ident_file *ident,
 		return (error);
 	o = fp->f_data;
 	*qgidp = o->o_queue->q_gid;
-	*closedp = (o->o_queue->q_flags & DQ_Q_CLOSING) != 0;
+	*closedp = (atomic_load_acq_int(&o->o_queue->q_flags) &
+	    DQ_Q_CLOSING) != 0;
 	return (0);
 }
 
@@ -601,7 +602,7 @@ dq_resolve_queue_closed(uint64_t qgid)
 	mtx_lock(&dq_mtx);
 	LIST_FOREACH(q, &dq_queues, q_all) {
 		if (q->q_gid == qgid) {
-			closed = (atomic_load_int(&q->q_flags) &
+			closed = (atomic_load_acq_int(&q->q_flags) &
 			    DQ_Q_CLOSING) != 0;
 			break;
 		}
@@ -675,7 +676,8 @@ static bool
 dq_binding_dead(struct dqres_binding *b)
 {
 
-	return ((atomic_load_int(&b->db_queue->q_flags) & DQ_Q_CLOSING) != 0);
+	return ((atomic_load_acq_int(&b->db_queue->q_flags) &
+	    DQ_Q_CLOSING) != 0);
 }
 
 /*

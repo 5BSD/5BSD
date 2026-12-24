@@ -177,6 +177,9 @@ static struct pwd *pwd_alloc(void);
  * the three locked states, so the file is absent after fork and exec and is
  * refused on every transfer path.  The states only ever tighten
  * (sys_capability.c), dup copies them, and _finstall_prop() forces them.
+ * _finstall_prop() is also the only way a pinned file enters a table from
+ * outside it, and it marks the table there (fd_pinned, never cleared): a
+ * table without the mark has never held a pinned file.
  */
 #define	FDE_PIN_ASSERT(fde)						\
 	KASSERT(((fde)->fde_file->f_flag & FPINNED) == 0 ||		\
@@ -2939,6 +2942,12 @@ _finstall_prop_xcaps(struct filedesc *fdp, struct file *fp, int fd,
 		fde->fde_cloexec_state = CAP_CLOEXEC_LOCKED;
 		fde->fde_clofork_state = CAP_CLOFORK_LOCKED;
 		fde->fde_flags |= UF_EXCLOSE | UF_FOCLOSE;
+		/*
+		 * Mark the table inside the entry's seqc section, so that
+		 * no lookup, locked or lockless, finds the file here before
+		 * the mark is set (dq_caller_holds_queue()).
+		 */
+		atomic_store_rel_int(&fdp->fd_pinned, 1);
 	}
 	FDE_PIN_ASSERT(fde);
 	if (fcaps != NULL)

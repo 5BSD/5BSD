@@ -158,6 +158,10 @@ struct filedesc {
 	struct	kqlist fd_kqlist;	/* list of kqueues on this filedesc */
 	int	fd_holdleaderscount;	/* block fdfree() for shared close() */
 	int	fd_holdleaderswakeup;	/* fdfree() needs wakeup */
+	u_int	fd_pinned;		/* a pinned file (FPINNED) was installed
+					   in this table: every such install
+					   stores 1 under fd_sx (exclusive);
+					   never cleared; read with no lock */
 };
 
 /*

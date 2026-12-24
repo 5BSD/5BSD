@@ -838,7 +838,7 @@ dq_standing_dest_decide(struct dq_queue *q, struct vnode *root, uint32_t op,
 
 	sd = DQ_SD_NONE;
 	rm_rlock(&q->q_st_lock, &tracker);
-	if ((atomic_load_int(&q->q_flags) & DQ_Q_CLOSING) != 0) {
+	if ((atomic_load_acq_int(&q->q_flags) & DQ_Q_CLOSING) != 0) {
 		rm_runlock(&q->q_st_lock, &tracker);
 		*errorp = EIO;
 		return (DQ_SD_ERRNO);

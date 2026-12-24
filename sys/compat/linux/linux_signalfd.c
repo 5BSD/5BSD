@@ -42,7 +42,9 @@
  * contains the signal is woken; poll re-checks the reader's own pending set,
  * so a wakeup for another process's signal is merely spurious.  The
  * descriptor is not tied to the creating process (a forked child reading
- * the inherited descriptor sees its own signals, as on Linux).
+ * the inherited descriptor sees its own signals, as on Linux).  While no
+ * signalfd exists the hook returns without taking the list mutex; see
+ * linux_signalfd_count.
  */
 
 #include <sys/param.h>
@@ -100,6 +102,23 @@ static LIST_HEAD(, linux_signalfd) linux_signalfd_list =
 static struct mtx linux_signalfd_list_mtx;
 static eventhandler_tag linux_signalfd_tag;
 
+/*
+ * The number of signalfds on the list.  It is changed with the list mutex
+ * held and published with a release store; the process_signal hook reads
+ * it without the mutex and has nothing to do while it is zero.
+ *
+ * The hook only wakes threads already recorded on a signalfd's selinfo or
+ * knote list, and a thread can be recorded only through linux_signalfd_ops,
+ * which finit() publishes after the insert has counted the signalfd.  A hook
+ * that read zero therefore ran before any signalfd had a waiter, as a walk
+ * that found the list empty did.
+ *
+ * The count does not order a waiter's own test of the pending set against
+ * the sender: poll records after its test, and the kqueue tests do not take
+ * the process lock.  Those windows are the same with and without the count.
+ */
+static u_int linux_signalfd_count;
+
 static fo_rdwr_t	linux_signalfd_read;
 static fo_rdwr_t	linux_signalfd_write;
 static fo_ioctl_t	linux_signalfd_ioctl;
@@ -146,13 +165,16 @@ linux_signalfd_pending(struct thread *td, const sigset_t *mask)
  * Pollers re-check their own pending set, but an EPOLLET (EV_CLEAR) knote is
  * re-armed by any activation.  Pass the target process so that only knotes
  * registered from that process fire, as Linux wakes only the target's
- * signalfd wait queue.
+ * signalfd wait queue.  This runs for every signal sent to any process while
+ * the module is loaded, so it leaves at once when no signalfd exists.
  */
 static void
 linux_signalfd_signal(void *arg __unused, struct proc *p, int sig)
 {
 	struct linux_signalfd *lsf;
 
+	if (atomic_load_acq_int(&linux_signalfd_count) == 0)
+		return;
 	mtx_lock(&linux_signalfd_list_mtx);
 	LIST_FOREACH(lsf, &linux_signalfd_list, lsf_link) {
 		LSF_LOCK(lsf);
@@ -440,6 +462,7 @@ linux_signalfd_close(struct file *fp, struct thread *td)
 	fp->f_data = NULL;
 	mtx_lock(&linux_signalfd_list_mtx);
 	LIST_REMOVE(lsf, lsf_link);
+	atomic_store_rel_int(&linux_signalfd_count, linux_signalfd_count - 1);
 	mtx_unlock(&linux_signalfd_list_mtx);
 	seldrain(&lsf->lsf_sel);
 	knlist_destroy(&lsf->lsf_sel.si_note);
@@ -524,7 +547,12 @@ linux_signalfd_common(struct thread *td, int fd, l_sigset_t *umask,
 	}
 	mtx_lock(&linux_signalfd_list_mtx);
 	LIST_INSERT_HEAD(&linux_signalfd_list, lsf, lsf_link);
+	atomic_store_rel_int(&linux_signalfd_count, linux_signalfd_count + 1);
 	mtx_unlock(&linux_signalfd_list_mtx);
+	/*
+	 * Only now can the descriptor gain a poller or a knote: the count
+	 * must already include this signalfd (see linux_signalfd_count).
+	 */
 	finit(fp, fflags, DTYPE_LINUXSIGNALFD, lsf, &linux_signalfd_ops);
 	fdrop(fp, td);
 	td->td_retval[0] = newfd;

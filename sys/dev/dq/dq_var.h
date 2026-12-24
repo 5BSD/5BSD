@@ -431,7 +431,12 @@ struct dq_object {
 	u_int			 o_refs;
 	uint64_t		 o_id;
 	u_int			 o_kind;
-	enum dq_object_state	 o_state;
+	u_int			 o_state;	/* enum dq_object_state; o_mtx.
+						   LIVE to REVOKED once, by a
+						   release store: the usable
+						   test (dq_object_usable)
+						   loads it with acquire and
+						   no lock */
 	u_int			 o_inflight;	/* posted, not yet answered;
 						   LOCK events excepted (B6) */
 	u_int			 o_locks;	/* LOCK events posted, unanswered */
@@ -627,7 +632,10 @@ struct dq_queue {
 	struct mtx		 q_mtx;
 	struct sx		 q_rdsx;	/* serializes read(2) */
 	u_int			 q_refs;
-	u_int			 q_flags;
+	u_int			 q_flags;	/* q_mtx; bits are only ever
+						   set, each by a release
+						   store: lock-free readers
+						   load it with acquire */
 #define	DQ_Q_CLOSING		0x1	/* the controller is gone: fail */
 #define	DQ_Q_DEAD		0x2	/* the die began: no owner, no entry */
 #define	DQ_Q_DIED		0x4	/* the die's teardown is finished */
@@ -1188,7 +1196,10 @@ bool	dq_faultinj_standing_refuse_writes(void);
  *                          2 in responsibility_set(2)'s third-party
  *                          window, the target held and unlocked and
  *                          proctree_lock dropped; point 3 at an exec's
- *                          follow commit after its closing test.
+ *                          follow commit after its closing test;
+ *   DQ_FI_USABLE           a read(2) of a served file after its usable and
+ *                          EDEADLK tests and before anything is posted
+ *                          (point 1).
  * No lock is held at any point.
  */
 #define	DQ_FI_VM_HOLD		0
@@ -1205,7 +1216,8 @@ bool	dq_faultinj_standing_refuse_writes(void);
 #define	DQ_FI_FOLLOW		11
 #define	DQ_FI_DEST		12
 #define	DQ_FI_JAIL_SOCKET	13
-#define	DQ_FI_NHOLDS		14
+#define	DQ_FI_USABLE		14
+#define	DQ_FI_NHOLDS		15
 #define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */
