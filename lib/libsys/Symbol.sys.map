@@ -391,6 +391,16 @@ FBSD_1.8 {
 };
 
 FBSD_1.9 {
+	kexec_load;
+	pddupfd;
+	pdopenpid;
+	pdptrace;
+	pdrfork;
+	pdrfork_thread;
+	renameat2;
+};
+
+5BSD_1.0 {
 	audit_token_check;
 	audit_token_get;
 	auth_clear;
@@ -425,19 +435,12 @@ FBSD_1.9 {
 	ifnet_derive;
 	ifnet_open;
 	jail_socket;
-	kexec_load;
 	mount_anon;
 	pdcmp;
-	pddupfd;
 	pdincapmode;
-	pdopenpid;
 	pdopentoken;
-	pdptrace;
 	pdself;
-	pdrfork;
-	pdrfork_thread;
 	rdom_join;
-	renameat2;
 	responsibility_set;
 };
 

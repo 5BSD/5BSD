@@ -135,6 +135,12 @@ bsd_configured_version_map(
         "//conditions:default": ["//lib/libsys/amd64:Symbol.sys.map"],
     }) + ["Symbol.thr.map"],
     versions = "//lib/libc:Versions.def", generator = "//share/mk:version_gen.awk",
+    # As ${VERSION_MAP} in the Makefile: every 5BSD syscall is in 5BSD_1.0.
+    check = "check-5bsd-versions.awk",
+    check_srcs = ["//sys/kern:syscalls.master", "Symbol.sys.map"] + select({
+        "@platforms//cpu:aarch64": [],
+        "//conditions:default": ["//lib/libsys/amd64:Symbol.sys.map"],
+    }),
     cpp_flags = ["-P", "-nostdinc", "-undef"],
     compiler = "@bsd_sdk//toolchain:bin/clang",
     compiler_inputs = "@bsd_sdk//toolchain:compile_inputs",

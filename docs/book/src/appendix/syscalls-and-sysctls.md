@@ -56,9 +56,12 @@ responsible process (responsibility_set(2)) and 1024 to 1031 to channels
 5BSD-local calls start at 1000 so that FreeBSD, which allocates upward
 (its newest calls are 603 `pdopenpid` and 604 `pddupfd`), cannot collide
 with them; everything below 1000 is left to FreeBSD.
-Their libsys stubs are exported at `FBSD_1.9`
-(`lib/libsys/Symbol.sys.map`), alongside the upstream `pdrfork`,
-`pdrfork_thread` and `renameat2` that the baseline already exported there.
+Their libsys stubs are exported at `5BSD_1.0` (`lib/libsys/Symbol.sys.map`;
+the version is defined in `lib/libc/Versions.def`), never at an `FBSD_*`
+version, so a program that uses one fails to start on FreeBSD with
+"version 5BSD_1.0 required" rather than with a missing symbol.  The libsys
+build refuses a call from 1000 up that is not exported there
+(`lib/libsys/check-5bsd-versions.awk`).
 
 ### Upstream calls flipped to CAPENABLED
 

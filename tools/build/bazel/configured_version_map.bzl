@@ -27,11 +27,25 @@ def _impl(ctx):
         outputs = [preprocessed], env = {"LC_ALL": "C"}, use_default_shell_env = False,
         mnemonic = "BSDVersionPreprocess",
     )
+    checked = []
+    if ctx.file.check:
+        # The map is not made until the check passes; its stamp is an input.
+        stamp = ctx.actions.declare_file(ctx.label.name + ".checked")
+        ctx.actions.run(
+            executable = ctx.attr.redirect[DefaultInfo].files_to_run,
+            arguments = [stamp.path, ctx.executable.awk.path, "-f", ctx.file.check.path] +
+                        [f.path for f in ctx.files.check_srcs],
+            inputs = [ctx.file.check] + ctx.files.check_srcs,
+            tools = [ctx.attr.awk[DefaultInfo].files_to_run] + ctx.files.awk_runtime,
+            outputs = [stamp], env = {"LC_ALL": "C"}, use_default_shell_env = False,
+            mnemonic = "BSDVersionCheck",
+        )
+        checked = [stamp]
     ctx.actions.run(
         executable = ctx.attr.redirect[DefaultInfo].files_to_run,
         arguments = [output.path, ctx.executable.awk.path, "-v", "vfile=" + ctx.file.versions.path,
                      "-f", ctx.file.generator.path, preprocessed.path],
-        inputs = [preprocessed, ctx.file.versions, ctx.file.generator],
+        inputs = [preprocessed, ctx.file.versions, ctx.file.generator] + checked,
         tools = [ctx.attr.awk[DefaultInfo].files_to_run] + ctx.files.awk_runtime,
         outputs = [output], env = {"LC_ALL": "C"}, use_default_shell_env = False,
         mnemonic = "BSDVersionGenerate",
@@ -44,6 +58,8 @@ bsd_configured_version_map = rule(
         "symbol_maps": attr.label_list(allow_files = True, mandatory = True),
         "versions": attr.label(allow_single_file = True, mandatory = True),
         "generator": attr.label(allow_single_file = True, mandatory = True),
+        "check": attr.label(allow_single_file = True, doc = "Optional awk check that must pass first."),
+        "check_srcs": attr.label_list(allow_files = True, doc = "Operands of check, in order."),
         "headers": attr.label_list(allow_files = True),
         "cpp_flags": attr.string_list(mandatory = True),
         "copts": attr.string_list(),

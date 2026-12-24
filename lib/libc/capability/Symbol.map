@@ -13,6 +13,6 @@ FBSD_1.8 {
 	cap_rights_is_empty;
 };
 
-FBSD_1.9 {
+5BSD_1.0 {
 	cap_rights_intersect;
 };

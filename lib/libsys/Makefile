@@ -81,3 +81,15 @@ VERSION_DEF=${LIBC_SRCTOP}/Versions.def
 SYMBOL_MAPS=${SYM_MAPS}
 
 .include <bsd.lib.mk>
+
+# Every 5BSD system call must be exported in version 5BSD_1.0 and in no
+# FBSD_* version (check-5bsd-versions.awk); the version map is not made
+# until it is.
+_5BSD_SYSCALLS=	${SRCTOP}/sys/kern/syscalls.master
+${VERSION_MAP}: 5bsd-versions.checked
+5bsd-versions.checked: ${LIBSYS_SRCTOP}/check-5bsd-versions.awk \
+    ${_5BSD_SYSCALLS} ${SYM_MAPS:M*Symbol.sys.map}
+	awk -f ${LIBSYS_SRCTOP}/check-5bsd-versions.awk ${_5BSD_SYSCALLS} \
+	    ${SYM_MAPS:M*Symbol.sys.map}
+	touch ${.TARGET}
+CLEANFILES+=	5bsd-versions.checked

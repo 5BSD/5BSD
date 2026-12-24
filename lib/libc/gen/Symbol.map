@@ -466,8 +466,6 @@ FBSD_1.8 {
 };
 
 FBSD_1.9 {
-	cgetusedb;
-	envfd_create;
 	freadlink;
 	fts_children;
 	fts_close;
@@ -486,6 +484,11 @@ FBSD_1.9 {
 	posix_spawnattr_setexecfd_np;
 	posix_spawnattr_setprocdescp_np;
 	uexterr_set;
+};
+
+5BSD_1.0 {
+	cgetusedb;
+	envfd_create;
 };
 
 FBSDprivate_1.0 {
