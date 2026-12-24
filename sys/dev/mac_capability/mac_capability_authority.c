@@ -2139,7 +2139,8 @@ cap_authority_bind_call(struct thread *td, int op, int fd, void *data)
 			error = EALREADY;
 		else {
 			instance->ci_binding = owned_binding;
-			/* Readers test ci_bound without ci_mtx (dev ioctls). */
+			/* The instance ioctl entry and do_sendmsg read ci_bound
+			 * without ci_mtx. */
 			atomic_store_rel_int(&instance->ci_bound, 1);
 			bzero(&owned_binding, sizeof(owned_binding));
 		}
