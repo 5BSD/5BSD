@@ -219,7 +219,7 @@ static u_int oes_rename_cache_populated;
 	X(FILE_CHECK_LOCK,	OA(FILE_LOCK), ON(FILE_LOCK), 0, 0, ONOFP) \
 	X(FILE_CHECK_IOCTL,	OA(FILE_IOCTL), ON(FILE_IOCTL), 0, 0,	\
 	    OFP(file_check_ioctl))					\
-	X(FILE_CHECK_MMAP,	OA(FILE_MMAP), ON(FILE_MMAP), 0, 0,	\
+	X(FILE_CHECK_MMAP,	OA(FILE_MMAP), ON(FILE_MMAP), 0, OINV,	\
 	    OFP(file_check_mmap))					\
 	X(VNODE_CHECK_CREATE,	OA(CREATE), ON(CREATE), 0, OINV, ONOFP)	\
 	X(VNODE_CHECK_UNLINK,	OA(UNLINK), ON(UNLINK), 0, OINV, ONOFP)	\
@@ -2417,8 +2417,13 @@ oes_deliver_notify_locked(struct oes_pending *ep)
 			EC_UNLOCK(ec);
 			continue;
 		}
-		if (oes_client_is_uid_muted(ec, ep->ep_msg.em_process.ep_uid) ||
-		    oes_client_is_gid_muted(ec, ep->ep_msg.em_process.ep_gid)) {
+		/* Ids nothing filled are zero and must not match a root mute. */
+		if ((ep->ep_msg.em_process.ep_meta_flags &
+		    OES_PROC_META_CREDENTIALS_UNAVAILABLE) == 0 &&
+		    (oes_client_is_uid_muted(ec,
+		    ep->ep_msg.em_process.ep_uid) ||
+		    oes_client_is_gid_muted(ec,
+		    ep->ep_msg.em_process.ep_gid))) {
 			EC_UNLOCK(ec);
 			continue;
 		}
@@ -2833,10 +2838,9 @@ oes_proc_event_exit(void *arg __unused, struct proc *p)
 		return;
 
 	/*
-	 * Filled under the process lock: without it the credential fields
-	 * stay zero (uid 0, jail 0) and a uid or gid mute does not match.
-	 * The parent reaping in wait(2) holds the lock often enough for that
-	 * to be seen.
+	 * Filled under the process lock: without it the record leaves out
+	 * the parent, the session and the executable path.  The parent
+	 * reaping in wait(2) holds the lock often enough for that to be seen.
 	 */
 	ep = oes_pending_alloc_exit(p, &xexit);
 	if (ep == NULL)
@@ -3664,6 +3668,47 @@ oes_event_unobserved(bool is_auth, bool invalidates, struct proc *target)
 }
 
 /*
+ * Can this event make a cached decision wrong?  A namespace change always
+ * can.  Anything else has to change a file: an mprotect of an anonymous
+ * mapping names none and changes none.
+ */
+static bool
+oes_event_invalidates(oes_event_type_t event,
+    const struct oes_vnode_event_info *info)
+{
+
+	if (oes_event_invalidates_namespace(event))
+		return (true);
+	if (info->vp == NULL && info->fp == NULL)
+		return (false);
+	switch (event) {
+	case OES_EVENT_AUTH_MMAP:
+	case OES_EVENT_AUTH_MPROTECT:
+	case OES_EVENT_AUTH_FILE_MMAP:	/* served; see FILE_WRITE above */
+		return ((info->prot & PROT_WRITE) != 0);
+	default:
+		return (oes_event_invalidates_file(event));
+	}
+}
+
+/*
+ * Drop the cached decisions of an event oes_event_invalidates() accepted:
+ * those on the changed file when the record identifies it, all of them for a
+ * namespace change and when the file is not known (no record could be
+ * allocated, ep is NULL, or the file's attributes could not be read).
+ */
+static void
+oes_event_invalidate(oes_event_type_t event, const struct oes_pending *ep)
+{
+	const oes_file_t *file = NULL;
+
+	if (ep != NULL && !oes_event_invalidates_namespace(event))
+		file = oes_event_primary_file(ep);
+	if (file == NULL || !oes_cache_invalidate_token(&file->ef_token))
+		oes_cache_invalidate_all();
+}
+
+/*
  * Helper: Generate an event and optionally wait for AUTH response.
  * NOSLEEP hooks (info.nosleep=true) use cache-only authorization.
  */
@@ -3724,10 +3769,7 @@ oes_generate_vnode_event(oes_event_type_t event,
 	    oes_default_deadline_miss_mode != OES_DEADLINE_MISS_FAIL_CLOSED)))
 		return (0);
 
-	invalidates = oes_event_invalidates_namespace(event) ||
-	    oes_event_invalidates_file(event) ||
-	    ((event == OES_EVENT_AUTH_MMAP ||
-	    event == OES_EVENT_AUTH_MPROTECT) && (prot & PROT_WRITE) != 0);
+	invalidates = oes_event_invalidates(event, info);
 
 	/*
 	 * Base exclusion: an excluded subject (Capsule, SwitchBoard, a Core
@@ -3756,8 +3798,16 @@ oes_generate_vnode_event(oes_event_type_t event,
 	ep = oes_pending_alloc(event, p);
 	if (ep == NULL) {
 		atomic_add_64(&oes_softc.sc_alloc_failures, 1);
-		if (excluded)
+		/*
+		 * The change goes ahead without its event, so the decisions
+		 * cached before it still have to go.
+		 */
+		if (invalidates)
+			oes_event_invalidate(event, NULL);
+		if (excluded) {
+			counter_u64_add(oes_softc.sc_excluded_invalidations, 1);
 			return (0);		/* never EACCES */
+		}
 		if (OES_EVENT_IS_AUTH(event))
 			return (oes_require_auth_clients || oes_auth_fail_closed ||
 			    oes_default_deadline_miss_mode ==
@@ -4210,18 +4260,8 @@ oes_generate_vnode_event(oes_event_type_t event,
 	 * conservative global operation for those.  Content/metadata mutations
 	 * invalidate every client entry that references the affected file.
 	 */
-	if (oes_event_invalidates_namespace(event)) {
-		oes_cache_invalidate_all();
-	} else if (oes_event_invalidates_file(event) ||
-	    (event == OES_EVENT_AUTH_MMAP &&
-	    (ep->ep_msg.em_event_data.mmap.prot & PROT_WRITE) != 0) ||
-	    (event == OES_EVENT_AUTH_MPROTECT &&
-	    (ep->ep_msg.em_event_data.mprotect.prot & PROT_WRITE) != 0)) {
-		const oes_file_t *file = oes_event_primary_file(ep);
-
-		if (file != NULL)
-			oes_cache_invalidate_token(&file->ef_token);
-	}
+	if (invalidates)
+		oes_event_invalidate(event, ep);
 
 	/* Excluded: the invalidation was the only work; no event. */
 	if (excluded) {
@@ -4867,11 +4907,10 @@ oes_mac_vnode_check_truncate(struct ucred *cred, struct vnode *vp,
 	if (VOP_GETATTR(vp, &va, cred) == 0) {
 		token.eft_id = va.va_fileid;
 		token.eft_dev = va.va_fsid;
-		oes_cache_invalidate_token(&token);
-	} else {
-		/* An unresolved mutation must not leave stale allow decisions. */
-		oes_cache_invalidate_all();
 	}
+	/* An unresolved mutation must not leave stale allow decisions. */
+	if (!oes_cache_invalidate_token(&token))
+		oes_cache_invalidate_all();
 	return (0);
 }
 
@@ -5138,7 +5177,9 @@ oes_mac_proc_check_mprotect(struct ucred *cred, vm_offset_t addr,
 	/*
 	 * Decide that nobody can observe this before the map lookup and the
 	 * vnode lock below, which can sleep; the generator's own test comes
-	 * too late for that.  The arguments match the ones it uses.
+	 * too late for that.  The arguments match the ones it uses, but for
+	 * an anonymous mapping, which only the lookup can tell and which it
+	 * does not count as an invalidation.
 	 */
 	if (oes_softc.sc_active &&
 	    oes_event_unobserved(true, (prot & PROT_WRITE) != 0, NULL))

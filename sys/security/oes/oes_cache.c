@@ -545,15 +545,20 @@ oes_client_cache_clear(struct oes_client *ec)
 	EC_UNLOCK(ec);
 }
 
-void
+/*
+ * Drop every client's entries that name the file.  False, with nothing
+ * dropped, when the token names no file: the caller changed a file it could
+ * not identify and has to drop everything.
+ */
+bool
 oes_cache_invalidate_token(const oes_file_token_t *token)
 {
 	struct oes_cache_entry *entry, *tmp;
 	struct oes_client *ec;
 	uint32_t idx;
 
-	if (token == NULL || !oes_cache_file_valid(token))
-		return;
+	if (!oes_cache_file_valid(token))
+		return (false);
 
 	OES_LOCK();
 	LIST_FOREACH(ec, &oes_softc.sc_clients, ec_link) {
@@ -574,6 +579,7 @@ oes_cache_invalidate_token(const oes_file_token_t *token)
 		EC_UNLOCK(ec);
 	}
 	OES_UNLOCK();
+	return (true);
 }
 
 void

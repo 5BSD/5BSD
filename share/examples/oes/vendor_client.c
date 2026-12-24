@@ -105,11 +105,15 @@ event_handler(oes_client_t *client __unused, const oes_message_t *msg,
     void *ctx __unused)
 {
 
-	printf("[%s] pid=%d uid=%d comm=%s",
-	    oes_event_name(msg->em_event),
-	    msg->em_process.ep_pid,
-	    msg->em_process.ep_uid,
-	    msg->em_process.ep_comm);
+	printf("[%s] pid=%d", oes_event_name(msg->em_event),
+	    msg->em_process.ep_pid);
+	/* Without its credential a record's uid is 0, which is not root. */
+	if ((msg->em_process.ep_meta_flags &
+	    OES_PROC_META_CREDENTIALS_UNAVAILABLE) != 0)
+		printf(" uid=?");
+	else
+		printf(" uid=%d", msg->em_process.ep_uid);
+	printf(" comm=%s", msg->em_process.ep_comm);
 
 	/* Print file path for file events */
 	switch (msg->em_event) {
