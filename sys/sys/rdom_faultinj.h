@@ -20,6 +20,33 @@
 #define	RDOM_TEST_SLOTS		1024
 
 /*
+ * Mutation switches of process membership (debug.rdom.member_mutate, slice
+ * E0b): each removes one step of the join, attach or release paths so that
+ * the red twin of an X case shows the case tests that step.  A kernel
+ * without the option has none of them.
+ */
+#define	RDOM_MMUT_ATTACH_NO_ABORT	0x01	/* a failed attach keeps the
+						   member count it took (X8) */
+#define	RDOM_MMUT_JOIN_NO_SINGLE	0x02	/* rdom_join(2) does not single-
+						   thread the process (X11) */
+#define	RDOM_MMUT_ATTACH_NO_SINGLE	0x04	/* nor does a jail attach (X11) */
+#define	RDOM_MMUT_COMMIT_NO_CHECK	0x08	/* the commit publishes whatever
+						   the process is in (X11) */
+#define	RDOM_MMUT_RELEASE_UNLOCKED	0x10	/* a member release decrements
+						   before rdom_lock (X12; a use
+						   after free) */
+#define	RDOM_MMUT_JOIN_SINGLE_INJECTED	0x20	/* an injected (PT_SC_REMOTE)
+						   join single-threads (X16;
+						   a hang by design) */
+#define	RDOM_MMUT_JOIN_NO_SINGLE_END	0x40	/* a successful join leaves the
+						   process single-threaded
+						   (X6/X16) */
+#define	RDOM_MMUT_JOIN_NO_AUDIT_ARGS	0x80	/* a join records neither its
+						   descriptor nor its text
+						   (X17) */
+#define	RDOM_MMUT_ANY			0xff
+
+/*
  * Mutation switches (debug.rdom.mem_mutate): each turns off one check of the
  * counter so the suite can show that the check is what its case tests.  A
  * kernel without the option has none of them.
@@ -35,7 +62,9 @@
 #define	RDOM_MUT_COUNTED_NO_ANCESTORS	0x100	/* counted calls skip ancestors */
 #define	RDOM_MUT_FORCE_NOT_COUNTED	0x200	/* forced charge not counted over */
 #define	RDOM_MUT_SETLIMIT_ALWAYS	0x400	/* old rule: raising checks usage */
-#define	RDOM_MUT_ANY			0x7ff
+#define	RDOM_MUT_DEFER_NO_TASK		0x800	/* a deferred destroy is queued but
+						   its task is not started */
+#define	RDOM_MUT_ANY			0xfff
 
 /*
  * Mutation switches of the VM integration (debug.rdom.vm_mutate, slice E4a):
@@ -94,9 +123,15 @@
 #define	RDOM_TEST_MEM_OWN_SUB_ALL 15	/* slot: subtract all it holds */
 #define	RDOM_TEST_MEM_OWN_FORGET 16	/* slot: zero its tally only */
 #define	RDOM_TEST_MEM_OWN_ABANDON 17	/* unpin every owner, subtract nothing */
+#define	RDOM_TEST_MEM_DEAD_DRAIN 18	/* wait until the deferred destroy of
+					   domains with a CPU group has run */
+#define	RDOM_TEST_MEM_MEMBER_DROP 19	/* fd: drop one member count of the
+					   domain, which a mutation leaked
+					   (EINVAL if it has none) */
 
 /*
- * flags, for the OWN_ operations: do the call with a sleepable rw lock held
+ * flags, for the OWN_ operations: do the call with an rw lock held (not a
+ * sleepable lock: rw locks never are, and the call may not sleep under it)
  * that WITNESS knows by the name of the VM object lock, so that a lock-order
  * reversal against rdom_lock would be reported (E4a asks for exactly this
  * order: object lock, then the counted calls and the last unpin).

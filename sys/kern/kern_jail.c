@@ -3600,6 +3600,11 @@ do_jail_attach(struct thread *td, struct prison *pr, int *drflagsp)
 	prison_deref(pr, drflags);
 	/* With no lock held now (review 1 Low 4). */
 	dqres_jail_entry_release(&de);
+#ifdef RDOM_FAULT_INJECTION
+	/* The X8 red twin: forget the count prepare took (a leak). */
+	if (RDOM_MUT_MEMBER(RDOM_MMUT_ATTACH_NO_ABORT))
+		rm.rm_acq = NULL;
+#endif
 	rdom_move_abort(&rm);
 	return (error);
 }
@@ -3619,6 +3624,11 @@ prison_attach_thread_single(struct thread *td)
 
 	error = 0;
 	p = td->td_proc;
+#ifdef RDOM_FAULT_INJECTION
+	/* The rdom X11 red twin: an attach that does not single-thread. */
+	if (RDOM_MUT_MEMBER(RDOM_MMUT_ATTACH_NO_SINGLE))
+		return (0);
+#endif
 	if ((atomic_load_int(&p->p_flag) & P_HADTHREADS) != 0) {
 		PROC_LOCK(p);
 		if (thread_single(p, SINGLE_BOUNDARY))
@@ -3636,6 +3646,16 @@ prison_attach_thread_single_end(struct thread *td)
 	p = td->td_proc;
 	if ((atomic_load_int(&p->p_flag) & P_HADTHREADS) != 0) {
 		PROC_LOCK(p);
+#ifdef RDOM_FAULT_INJECTION
+		/*
+		 * The rdom X11 red twin's attach did not single-thread (an
+		 * attach that did owns p_singlethread until here).
+		 */
+		if (p->p_singlethread != td) {
+			PROC_UNLOCK(p);
+			return;
+		}
+#endif
 		thread_single_end(p, SINGLE_BOUNDARY);
 		PROC_UNLOCK(p);
 	}

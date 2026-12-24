@@ -557,8 +557,41 @@ rdom_defer_destroy(struct rdom *rd)
 	rd->free_next = rdom_dead;
 	rdom_dead = rd;
 	mtx_unlock(&rdom_dead_mtx);
+#ifdef RDOM_FAULT_INJECTION
+	/*
+	 * The c9b red twin: the domain stays on the list until the next
+	 * deferred destroy starts the task (a delay, not a leak).
+	 */
+	if (RDOM_MUT(RDOM_MUT_DEFER_NO_TASK))
+		return;
+#endif
 	taskqueue_enqueue(taskqueue_thread, &rdom_dead_task);
 }
+
+#ifdef RDOM_FAULT_INJECTION
+/*
+ * RDOM_TEST_MEM_DEAD_DRAIN: the destroys deferred so far have run.  The task
+ * is started first, so a domain a mutation left on the list (r9b) is freed
+ * here too, not by whichever later destroy comes next; with that mutation
+ * still on, it is not started (the red twin must still see no destroy).
+ */
+void
+rdom_faultinj_dead_drain(void)
+{
+
+	if (!RDOM_MUT(RDOM_MUT_DEFER_NO_TASK))
+		taskqueue_enqueue(taskqueue_thread, &rdom_dead_task);
+	taskqueue_drain(taskqueue_thread, &rdom_dead_task);
+}
+
+/* The member count of a domain the caller pins (RDOM_TEST_MEM_MEMBER_DROP). */
+u_int
+rdom_faultinj_member_count(struct rdom *rd)
+{
+
+	return (refcount_load(&rd->members));
+}
+#endif
 
 static void
 rdom_free_list(struct rdom *list)
@@ -1087,12 +1120,42 @@ rdom_pin_release(struct rdom *rd, u_int *cnt)
 	rdom_free_list(list);
 }
 
+#ifdef RDOM_FAULT_INJECTION
+/*
+ * The X12 red twin (RDOM_MMUT_RELEASE_UNLOCKED): the decrement that can reach
+ * zero is made before rdom_lock, and the pause point sits after it.  A
+ * retire and the last handle's close in that window reclaim and free the
+ * domain, and this thread then reads it: a use after free that memguard
+ * (vm.memguard.desc="rdom") turns into a fault here.
+ */
+static void
+rdom_member_release_unlocked(struct rdom *rd)
+{
+	struct rdom *list;
+
+	if (!refcount_release(&rd->members))
+		return;
+	rdom_faultinj_pause(RDOM_FI_RELEASE_BEFORE_LOCK);
+	list = NULL;
+	mtx_lock(&rdom_lock);
+	rdom_reap_locked(rd, &list);
+	mtx_unlock(&rdom_lock);
+	rdom_free_list(list);
+}
+#endif
+
 void
 rdom_member_release(struct rdom *rd)
 {
 
 	SDT_PROBE3(rdom, , , member__release, curproc->p_pid, rd->id,
 	    refcount_load(&rd->members) - 1);
+#ifdef RDOM_FAULT_INJECTION
+	if (RDOM_MUT_MEMBER(RDOM_MMUT_RELEASE_UNLOCKED)) {
+		rdom_member_release_unlocked(rd);
+		return;
+	}
+#endif
 	rdom_pin_release(rd, &rd->members);
 }
 
@@ -1977,6 +2040,14 @@ rdom_move_commit(struct proc *p, struct rdom_move *rm, struct rdom **oldp)
 	if (rm->rm_acq == NULL)
 		return (0);
 	old = p->p_rdom;
+#ifdef RDOM_FAULT_INJECTION
+	/*
+	 * The X11 red twin: no check that the process is still where the
+	 * decision was made; the domain it is in now is the one released.
+	 */
+	if (RDOM_MUT_MEMBER(RDOM_MMUT_COMMIT_NO_CHECK))
+		rm->rm_cur = old;
+#endif
 	if (old != rm->rm_cur)
 		return (EAGAIN);
 	atomic_store_rel_ptr((volatile uintptr_t *)&p->p_rdom,
@@ -2062,13 +2133,16 @@ sys_rdom_join(struct thread *td, struct rdom_join_args *uap)
 	int error;
 
 	p = td->td_proc;
-	AUDIT_ARG_FD(uap->fd);
+	if (!RDOM_MUT_MEMBER(RDOM_MMUT_JOIN_NO_AUDIT_ARGS)) {	/* X17 twin */
+		AUDIT_ARG_FD(uap->fd);
+	}
 	error = rdom_fget(td, uap->fd, &cap_rdom_attach_rights, &fp);
 	if (error != 0)
 		return (error);
 	tgt = fp->f_data;
 	single = false;
-	if ((td->td_dbgflags & TDB_SCREMOTEREQ) != 0) {
+	if ((td->td_dbgflags & TDB_SCREMOTEREQ) != 0 &&
+	    !RDOM_MUT_MEMBER(RDOM_MMUT_JOIN_SINGLE_INJECTED)) { /* X16 twin */
 		/*
 		 * A debugger's PT_SC_REMOTE: its trace stop holds every other
 		 * thread, and thread_single() would suspend this one against
@@ -2082,7 +2156,8 @@ sys_rdom_join(struct thread *td, struct rdom_join_args *uap)
 			return (EBUSY);
 		}
 		PROC_UNLOCK(p);
-	} else if ((atomic_load_int(&p->p_flag) & P_HADTHREADS) != 0) {
+	} else if ((atomic_load_int(&p->p_flag) & P_HADTHREADS) != 0 &&
+	    !RDOM_MUT_MEMBER(RDOM_MMUT_JOIN_NO_SINGLE)) {	/* X11 red twin */
 		PROC_LOCK(p);
 		if (thread_single(p, SINGLE_BOUNDARY)) {
 			PROC_UNLOCK(p);
@@ -2127,8 +2202,13 @@ sys_rdom_join(struct thread *td, struct rdom_join_args *uap)
 	    refcount_load(&tgt->members));
 	rdom_move_done(old);
 	snprintf(text, sizeof(text), "rdom=%ju", (uintmax_t)rdom_id_of(tgt));
-	AUDIT_ARG_TEXT(text);
+	if (!RDOM_MUT_MEMBER(RDOM_MMUT_JOIN_NO_AUDIT_ARGS)) {
+		AUDIT_ARG_TEXT(text);
+	}
 out:
+	/* The X6 red twin: the siblings stay suspended after the join. */
+	if (error == 0 && RDOM_MUT_MEMBER(RDOM_MMUT_JOIN_NO_SINGLE_END))
+		single = false;
 	if (single) {
 		PROC_LOCK(p);
 		thread_single_end(p, SINGLE_BOUNDARY);

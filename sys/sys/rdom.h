@@ -476,8 +476,10 @@ void	rdom_cpu_unclaim(struct rdom *rd);
 #ifdef RDOM_FAULT_INJECTION
 #include <sys/rdom_faultinj.h>
 #define	RDOM_MUT_VM(bit)	((atomic_load_int(&rdom_faultinj_vmutate) & (bit)) != 0)
+#define	RDOM_MUT_MEMBER(bit)	((atomic_load_int(&rdom_faultinj_mmutate) & (bit)) != 0)
 #else
 #define	RDOM_MUT_VM(bit)	(0)
+#define	RDOM_MUT_MEMBER(bit)	(0)
 #endif
 
 /*
@@ -510,7 +512,10 @@ int	rdom_faultinj_attach_fail(enum rdom_fi_fail point);
 struct rdom *rdom_faultinj_commit_mismatch(struct rdom *cur);
 extern u_int rdom_faultinj_mutate;
 extern u_int rdom_faultinj_vmutate;	/* RDOM_MUT_VM_* */
+extern u_int rdom_faultinj_mmutate;	/* RDOM_MMUT_* */
 void	rdom_faultinj_mem_repair(struct rdom *rd);
+void	rdom_faultinj_dead_drain(void);
+u_int	rdom_faultinj_member_count(struct rdom *rd);
 bool	rdom_faultinj_vm_alloc_fail(void);	/* the next owned allocation fails */
 bool	rdom_faultinj_vm_defer_fail(void);	/* ... a deferred one: physical shortage */
 bool	rdom_faultinj_vm_contig_fail(void);	/* ... a contiguous run of an owned

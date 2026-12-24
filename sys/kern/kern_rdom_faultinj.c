@@ -280,6 +280,15 @@ SYSCTL_UINT(_debug_rdom, OID_AUTO, commit_mismatch_hits, CTLFLAG_RW,
 
 static char rdom_faultinj_bogus;
 
+/*
+ * Membership mutations (RDOM_MMUT_*): the red twins of the E0b X cases.
+ * A test that sets one clears it again and repairs what it broke.
+ */
+u_int rdom_faultinj_mmutate;
+SYSCTL_UINT(_debug_rdom, OID_AUTO, member_mutate, CTLFLAG_RW,
+    &rdom_faultinj_mmutate, 0,
+    "Test kernel only: remove membership steps (RDOM_MMUT_*), to prove tests");
+
 struct rdom *
 rdom_faultinj_commit_mismatch(struct rdom *cur)
 {
@@ -340,10 +349,17 @@ SYSCTL_ULONG(_debug_rdom, OID_AUTO, cpu_destroy_nosleep, CTLFLAG_RD,
     &rdom_faultinj_cpu_destroy_nosleep, 0,
     "Test kernel only: CPU group destroys made where sleeping is not allowed");
 
+/* Every destroy of a CPU group (E4-0 review 2 F2: the positive proof). */
+static u_long rdom_faultinj_cpu_destroyed;
+SYSCTL_ULONG(_debug_rdom, OID_AUTO, cpu_destroyed, CTLFLAG_RD,
+    &rdom_faultinj_cpu_destroyed, 0,
+    "Test kernel only: CPU groups destroyed since boot");
+
 void
 rdom_faultinj_cpu_destroy(void)
 {
 
+	atomic_add_long(&rdom_faultinj_cpu_destroyed, 1);
 	if (curthread->td_no_sleeping != 0)
 		atomic_add_long(&rdom_faultinj_cpu_destroy_nosleep, 1);
 }
@@ -510,6 +526,26 @@ rdom_faultinj_mem_ioctl(struct thread *td, caddr_t data)
 		if ((req->flags & RDOM_TEST_F_NO_OWNERS) == 0)
 			rdom_faultinj_own_drain(true);
 		return (0);
+	}
+	if (req->op == RDOM_TEST_MEM_DEAD_DRAIN) {
+		rdom_faultinj_dead_drain();
+		return (0);
+	}
+	if (req->op == RDOM_TEST_MEM_MEMBER_DROP) {
+		error = rdom_faultinj_fget(td, req->fd, &fp, &rd);
+		if (error != 0)
+			return (error);
+		/*
+		 * Only after a mutation leaked the count: dropping a count a
+		 * live process holds would underflow at its exit.  The test
+		 * that leaked it knows it is there.
+		 */
+		if (rdom_faultinj_member_count(rd) == 0)
+			error = EINVAL;
+		else
+			rdom_member_release(rd);
+		fdrop(fp, td);
+		return (error);
 	}
 	if (req->op >= RDOM_TEST_MEM_OWN_PIN &&
 	    req->op <= RDOM_TEST_MEM_OWN_ABANDON)

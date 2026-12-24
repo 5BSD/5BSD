@@ -2328,6 +2328,29 @@ cpu_nosleep_count(void)
 	return (v);
 }
 
+/* CPU groups destroyed since boot (test kernel). */
+static u_long
+cpu_destroyed_count(void)
+{
+	u_long v;
+	size_t len = sizeof(v);
+
+	ATF_REQUIRE_MSG(sysctlbyname("debug.rdom.cpu_destroyed", &v, &len,
+	    NULL, 0) == 0, "debug.rdom.cpu_destroyed: %s", strerror(errno));
+	return (v);
+}
+
+/* Wait until the destroys of domains with a CPU group made so far ran. */
+static int
+dead_drain(void)
+{
+	struct rdom_test_mem r;
+
+	memset(&r, 0, sizeof(r));
+	r.op = RDOM_TEST_MEM_DEAD_DRAIN;
+	return (tm(&r));
+}
+
 /* A CPU quota on the domain, so that it owns a group.  0 or the errno. */
 static int
 cpu_policy(int fd)
@@ -2349,7 +2372,7 @@ chk_c9(int with_cpu)
 {
 	struct rdom_state st;
 	uint64_t pid_;
-	u_long n0;
+	u_long n0, d0;
 	int rfd, p, i;
 
 	rfd = root_fd();
@@ -2361,6 +2384,8 @@ chk_c9(int with_cpu)
 		CK(i == 0);
 	}
 	n0 = cpu_nosleep_count();
+	CK(dead_drain() == 0);		/* nothing queued from before */
+	d0 = cpu_destroyed_count();
 	CK(OWN_PIN(0, p) == 0);
 	for (i = 0; i < 16; i++)
 		CK(own(RDOM_TEST_MEM_OWN_ADD, 0, -1, 4096,
@@ -2381,6 +2406,15 @@ chk_c9(int with_cpu)
 	    NULL) == 0);
 	CK(!child_listed(rfd, pid_, &st));
 	CK(cpu_nosleep_count() == n0);
+	/*
+	 * E4-0 review 2 F2: the destroy did happen, later, on the task (a
+	 * thread that may sleep), not never.  The drain starts and waits for
+	 * the task; no poll.  The case is exclusive, so nothing else destroys
+	 * a group meanwhile, and a drain before d0 empties the list of
+	 * anything an earlier case left.
+	 */
+	CK(dead_drain() == 0);
+	CK(cpu_destroyed_count() == d0 + (with_cpu ? 1 : 0));	/* destroyed */
 	return (0);
 }
 
@@ -2405,6 +2439,34 @@ ATF_TC_BODY(c9b_counted_unpin_frees_a_domain_with_a_cpu_group, tc)
 		atf_tc_skip("DEFERRED_SCHED_TIER: no CPU bandwidth policy "
 		    "without the ULE scheduler");
 	ATF_REQUIRE_EQ_MSG(0, r, "chk_c9 failed at line %d (%s)", r, ck_failed);
+}
+
+/*
+ * The red twin of the positive proof: with the task never started, the unpin
+ * still frees nothing under the lock (cpu_destroy_nosleep stays), and the
+ * destroy count does not move.  The stranded domain is freed by a drain right
+ * after repair_all turns the mutation off.
+ */
+MEM_TC(r9b_deferred_destroy_never_runs);
+ATF_TC_BODY(r9b_deferred_destroy_never_runs, tc)
+{
+	int r;
+
+	need_driver();
+	ck_failed = "";
+	ATF_REQUIRE_EQ(0, mutate_knob(RDOM_MUT_DEFER_NO_TASK));
+	r = chk_c9(1);
+	repair_all();
+	/* free the domain the mutation left queued, now, not at a later
+	 * case's destroy (which would then count two) */
+	ATF_REQUIRE_EQ(0, dead_drain());
+	if (r == -1)
+		atf_tc_skip("DEFERRED_SCHED_TIER: no CPU bandwidth policy "
+		    "without the ULE scheduler");
+	ATF_REQUIRE_MSG(r != 0, "chk_c9 passed with the destroy task never "
+	    "started: the count does not prove the destroy");
+	ATF_REQUIRE_MSG(strstr(ck_failed, "destroyed") != NULL, "chk_c9 failed "
+	    "at '%s', not at the destroy count", ck_failed);
 }
 
 /* ---------------------------------------------------------------- C10 --- */
@@ -2729,6 +2791,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, rc8_pin_does_not_pin_domain);
 	ATF_TP_ADD_TC(tp, c9_counted_under_a_vm_object_lock);
 	ATF_TP_ADD_TC(tp, c9b_counted_unpin_frees_a_domain_with_a_cpu_group);
+	ATF_TP_ADD_TC(tp, r9b_deferred_destroy_never_runs);
 	ATF_TP_ADD_TC(tp, c10_concurrent_subtract);
 	ATF_TP_ADD_TC(tp, rc10_nonatomic_counted_subtract);
 	ATF_TP_ADD_TC(tp, c11_stress_add_sub_under_limit_changes);

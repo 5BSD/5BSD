@@ -29,10 +29,12 @@
 #include <sys/capsicum.h>
 #include <sys/ioctl.h>
 #include <sys/jail.h>
+#include <sys/mount.h>
 #include <sys/procctl.h>
 #include <sys/procdesc.h>
 #include <sys/ptrace.h>
 #include <sys/rdom.h>
+#include <sys/rdom_faultinj.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -43,6 +45,7 @@
 #include <sys/wait.h>
 
 #include <bsm/audit.h>
+#include <bsm/libbsm.h>
 #include <bsm/audit_kevents.h>
 #include <security/audit/audit_ioctl.h>
 
@@ -51,6 +54,7 @@
 #include <fcntl.h>
 #include <jail.h>
 #include <pthread.h>
+#include <pthread_np.h>
 #include <sched.h>
 #include <signal.h>
 #include <poll.h>
@@ -441,6 +445,8 @@ static const char *const pause_points[] = {
 	"reap_before_release", NULL
 };
 
+static void x17_restore(void);
+
 static void
 cleanup_common(void)
 {
@@ -469,6 +475,9 @@ cleanup_common(void)
 	(void)set_uint("debug.rdom.fail_attach_at", 0);
 	(void)set_uint("debug.rdom.fail_attach_hits", 0);
 	(void)set_uint("debug.rdom.commit_mismatch_hits", 0);
+	(void)set_uint("debug.rdom.member_mutate", 0);
+	/* the audit configuration x17 changed, if a case left it */
+	x17_restore();
 	/* the mac_test_hooks toggles, when that policy is loaded */
 	(void)set_uint("security.mac.test_hooks.deny.rdom_check_join", 0);
 	(void)set_uint("security.mac.test_hooks.deny.vnode_check_chroot", 0);
@@ -501,6 +510,34 @@ need_knobs(void)
 			    "GENERIC-TEST): run with KERNEL_TIER=test");
 		atf_tc_fail("debug.rdom.fail_attach_at: %s", strerror(errno));
 	}
+}
+
+/* Skip unless the test kernel has the membership mutations (red twins). */
+static void
+need_mutate(void)
+{
+	u_int v;
+	size_t len = sizeof(v);
+
+	if (sysctlbyname("debug.rdom.member_mutate", &v, &len, NULL, 0) != 0) {
+		if (errno == ENOENT)
+			atf_tc_skip("DEFERRED_TEST_KERNEL_TIER: the kernel has "
+			    "no debug.rdom.member_mutate (a GENERIC-TEST built "
+			    "from this tree): run with KERNEL_TIER=test");
+		atf_tc_fail("debug.rdom.member_mutate: %s", strerror(errno));
+	}
+}
+
+/* Give back one member count a mutation leaked; 0 or the errno. */
+static int
+member_drop(int fd)
+{
+	struct rdom_test_mem r;
+
+	memset(&r, 0, sizeof(r));
+	r.op = RDOM_TEST_MEM_MEMBER_DROP;
+	r.fd = fd;
+	return (ioctl(ctl, RDOM_TEST_MEM, &r) == 0 ? 0 : errno);
 }
 
 /*
@@ -722,7 +759,7 @@ ATF_TC_BODY(x2_exec_keeps_domain, tc)
 	run_child(x2_member, &x);
 }
 
-/* A set-user-ID image (su(1) is one) and a multi-threaded exec. */
+/* A multi-threaded exec. */
 static void *
 x2_thread(void *arg __unused)
 {
@@ -761,6 +798,188 @@ ATF_TC_BODY(x2_multithreaded_exec, tc)
 	x.d = mkdom(rfd, "x2m");
 	run_child(x2_setid_mt, &x);
 	ATF_CHECK_EQ(0, members(x.d.fd));
+}
+
+/*
+ * A script through its interpreter and fexecve(2): each image checks its own
+ * ki_rdom (exit 0 when it is the domain), and the count is unchanged.
+ */
+static int
+x2_forms_child(void *arg)
+{
+	struct x1 *x = arg;
+	char idstr[32];
+	pid_t pid;
+	long before;
+	int fd;
+
+	CK(rdom_join(x->d.fd) == 0);
+	before = members(x->d.fd);
+	snprintf(idstr, sizeof(idstr), "%ju", (uintmax_t)x->d.id);
+	CK(setenv("X2_ID", idstr, 1) == 0);
+	/* the script: #! line, run by /bin/sh */
+	pid = fork();
+	CK(pid >= 0);
+	if (pid == 0) {
+		char *a[] = { __DECONST(char *, "./x2scr"), NULL };
+
+		execve("./x2scr", a, environ);
+		_exit(99);
+	}
+	CKEQ(waitexit(pid), 0);
+	CKEQ(members(x->d.fd), before);
+	/* fexecve of the shell */
+	fd = open("/bin/sh", O_RDONLY | O_EXEC | O_CLOEXEC);
+	CK(fd >= 0);
+	pid = fork();
+	CK(pid >= 0);
+	if (pid == 0) {
+		char *a[] = { __DECONST(char *, "sh"), __DECONST(char *, "-c"),
+		    __DECONST(char *, "test \"$(ps -o rdom= -p $$ | "
+		    "tr -d ' ')\" = \"$X2_ID\""), NULL };
+
+		fexecve(fd, a, environ);
+		_exit(99);
+	}
+	CKEQ(waitexit(pid), 0);
+	(void)close(fd);
+	CKEQ(members(x->d.fd), before);
+	return (0);
+}
+
+MEMBER_TC(x2_exec_script_and_fexecve);
+ATF_TC_BODY(x2_exec_script_and_fexecve, tc)
+{
+	struct x1 x;
+	int rfd;
+
+	{
+		FILE *f;
+
+		f = fopen("x2scr", "w");
+		ATF_REQUIRE(f != NULL);
+		fprintf(f, "#!/bin/sh\n"
+		    "test \"$(ps -o rdom= -p $$ | tr -d ' ')\" = \"$X2_ID\"\n");
+		ATF_REQUIRE_EQ(0, fclose(f));
+		ATF_REQUIRE_EQ(0, chmod("x2scr", 0755));
+	}
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	x.d = mkdom(rfd, "x2f");
+	run_child(x2_forms_child, &x);
+	ATF_CHECK_EQ(0, members(x.d.fd));
+}
+
+/*
+ * A set-user-ID exec (design X2): a member drops to uid 1 and execs a copy of
+ * cat(1) owned by nobody with S_ISUID.  The new image runs with the effective
+ * uid of the file and P_SUGID (the set-id path of do_execve ran), and it is
+ * still in the domain, counted once.  The image is known to run when it
+ * echoes a byte back; it ends when its input closes.
+ */
+#define	X2_NOBODY	65534
+
+MEMBER_TC(x2_setid_exec);
+ATF_TC_BODY(x2_setid_exec, tc)
+{
+	struct statfs sf;
+	struct kinfo_proc kp;
+	struct x1 x;
+	char dir[] = "/tmp/rdomx2XXXXXX";
+	char path[128], cmd[256], c;
+	size_t len;
+	pid_t pid;
+	ssize_t got;
+	int in[2], out[2], ex[2], rfd, mib[4], xerr;
+
+	ATF_REQUIRE(mkdtemp(dir) != NULL);
+	ATF_REQUIRE_EQ(0, chmod(dir, 0755));
+	ATF_REQUIRE_EQ(0, statfs(dir, &sf));
+	if ((sf.f_flags & (MNT_NOSUID | MNT_NOEXEC)) != 0) {
+		(void)rmdir(dir);
+		atf_tc_skip("DEFERRED_GUEST_SETUP: /tmp is mounted nosuid or "
+		    "noexec, so no set-id exec can be made there");
+	}
+	snprintf(path, sizeof(path), "%s/cat", dir);
+	snprintf(cmd, sizeof(cmd), "cp /bin/cat %s", path);
+	ATF_REQUIRE_EQ(0, system(cmd));
+	ATF_REQUIRE_EQ(0, chown(path, X2_NOBODY, X2_NOBODY));
+	ATF_REQUIRE_EQ(0, chmod(path, 04755));
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	x.d = mkdom(rfd, "x2s");
+	ATF_REQUIRE_EQ(0, pipe(in));
+	ATF_REQUIRE_EQ(0, pipe(out));
+	/* closed by a successful exec; carries execve's errno otherwise */
+	ATF_REQUIRE_EQ(0, pipe2(ex, O_CLOEXEC));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		char *a[] = { path, NULL };
+		int e;
+
+		if (rdom_join(x.d.fd) != 0)
+			_exit(201);
+		if (dup2(in[0], 0) != 0 || dup2(out[1], 1) != 1)
+			_exit(202);
+		/* only the copies on 0 and 1: cat must see its input end */
+		(void)close(in[0]);
+		(void)close(in[1]);
+		(void)close(out[0]);
+		(void)close(out[1]);
+		if (setresgid(1, 1, 1) != 0 || setresuid(1, 1, 1) != 0)
+			_exit(203);
+		execve(path, a, environ);
+		e = errno;
+		(void)write(ex[1], &e, sizeof(e));
+		_exit(204);
+	}
+	(void)close(in[0]);
+	(void)close(out[1]);
+	(void)close(ex[1]);
+	/* end of file: the exec happened; an errno: it was refused */
+	got = read(ex[0], &xerr, sizeof(xerr));
+	(void)close(ex[0]);
+	if (got == (ssize_t)sizeof(xerr)) {
+		CHECK_EXIT(204, pid);
+		(void)unlink(path);
+		(void)rmdir(dir);
+		/*
+		 * Review 1 L8: an exec policy of the tier (veriexec capimage,
+		 * the exec guard) may refuse an unregistered set-id image;
+		 * that is the guest's setup, not the domain.  Anything else
+		 * is a failure.
+		 */
+		if (xerr == EPERM || xerr == EACCES)
+			atf_tc_skip("DEFERRED_GUEST_SETUP: the exec policy "
+			    "refused the unregistered set-id copy (%s)",
+			    strerror(xerr));
+		atf_tc_fail("execve of the set-id copy: %s", strerror(xerr));
+	}
+	ATF_REQUIRE_EQ(0, got);
+	ATF_REQUIRE_EQ(1, write(in[1], "x", 1));
+	read_full(out[0], &c, 1);
+	ATF_CHECK_EQ('x', c);
+	/* the set-id image runs: read it from outside */
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PID;
+	mib[3] = pid;
+	len = sizeof(kp);
+	ATF_REQUIRE_EQ(0, sysctl(mib, 4, &kp, &len, NULL, 0));
+	ATF_CHECK_MSG((kp.ki_flag & P_SUGID) != 0, "no P_SUGID: the exec was "
+	    "not a set-id exec");
+	ATF_CHECK_EQ((uid_t)X2_NOBODY, kp.ki_uid);
+	ATF_CHECK_EQ(x.d.id, kp.ki_rdom);
+	ATF_CHECK_EQ(1, members(x.d.fd));
+	(void)close(in[1]);
+	CHECK_EXIT(0, pid);
+	(void)close(out[0]);
+	ATF_CHECK_EQ(0, members(x.d.fd));
+	(void)unlink(path);
+	(void)rmdir(dir);
 }
 
 /* ------------------------------------------------------------------ X3 --- */
@@ -1483,19 +1702,27 @@ ATF_TC_BODY(x7_attach_retired_estale, tc)
 /*
  * Every exit of do_jail_attach after the decision unwinds the count it took:
  * the three injection points, the MAC chroot check and the open directory.
+ * x8_run makes the failing attach and records the bound domain's counts and
+ * the dq jail gauge before and after; x8_exit checks they are unchanged,
+ * x8_red that the attach leaked exactly one member count (the red twin).
  */
-static void
-x8_exit(struct att *t, int knob_at, int expect_errno, bool dirfd)
-{
-	struct dstate b0, b1;
-	pid_t pid;
-	u_int dq0 = 0, dq1 = 0;
-	size_t len;
-	bool have_dq;
+struct x8res {
+	struct dstate	b0, b1;
+	u_int		dq0, dq1;
+	bool		have_dq;
+};
 
-	len = sizeof(dq0);
-	have_dq = sysctlbyname("kern.dq.jail.records", &dq0, &len, NULL, 0) == 0;
-	dstate_take(t->b.fd, &b0);
+static void
+x8_run(struct att *t, int knob_at, int expect_errno, bool dirfd,
+    struct x8res *r)
+{
+	pid_t pid;
+	size_t len;
+
+	len = sizeof(r->dq0);
+	r->have_dq = sysctlbyname("kern.dq.jail.records", &r->dq0, &len, NULL,
+	    0) == 0;
+	dstate_take(t->b.fd, &r->b0);
 	if (knob_at != 0) {
 		ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_at", knob_at));
 		ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_hits", 1));
@@ -1505,11 +1732,9 @@ x8_exit(struct att *t, int knob_at, int expect_errno, bool dirfd)
 	if (pid == 0) {
 		int fd = -1;
 
-		if (!dirfd && no_dir_fds() != 0)
+		if (no_dir_fds() != 0)
 			_exit(200);
 		if (dirfd) {
-			if (no_dir_fds() != 0)
-				_exit(200);
 			fd = open(".", O_RDONLY);
 			if (fd < 3)
 				_exit(203);
@@ -1527,18 +1752,55 @@ x8_exit(struct att *t, int knob_at, int expect_errno, bool dirfd)
 		ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_at", 0));
 		ATF_REQUIRE_EQ(0, set_uint("debug.rdom.fail_attach_hits", 0));
 	}
-	dstate_take(t->b.fd, &b1);
-	ATF_CHECK_MSG(DSTATE_SAME(b0, b1), "counts changed: members %ju->%ju "
-	    "prisons %ju->%ju handles %ju->%ju", (uintmax_t)b0.members,
-	    (uintmax_t)b1.members, (uintmax_t)b0.prisons,
-	    (uintmax_t)b1.prisons, (uintmax_t)b0.handles,
-	    (uintmax_t)b1.handles);
-	if (have_dq) {
-		len = sizeof(dq1);
-		ATF_REQUIRE_EQ(0, sysctlbyname("kern.dq.jail.records", &dq1,
+	dstate_take(t->b.fd, &r->b1);
+	if (r->have_dq) {
+		len = sizeof(r->dq1);
+		ATF_REQUIRE_EQ(0, sysctlbyname("kern.dq.jail.records", &r->dq1,
 		    &len, NULL, 0));
-		ATF_CHECK_EQ(dq0, dq1);
 	}
+}
+
+static void
+x8_exit(struct att *t, int knob_at, int expect_errno, bool dirfd)
+{
+	struct x8res r;
+
+	x8_run(t, knob_at, expect_errno, dirfd, &r);
+	ATF_CHECK_MSG(DSTATE_SAME(r.b0, r.b1), "counts changed: members "
+	    "%ju->%ju prisons %ju->%ju handles %ju->%ju",
+	    (uintmax_t)r.b0.members, (uintmax_t)r.b1.members,
+	    (uintmax_t)r.b0.prisons, (uintmax_t)r.b1.prisons,
+	    (uintmax_t)r.b0.handles, (uintmax_t)r.b1.handles);
+	if (r.have_dq)
+		ATF_CHECK_EQ(r.dq0, r.dq1);
+}
+
+/*
+ * The red twin (design X8 variant): with RDOM_MMUT_ATTACH_NO_ABORT the
+ * unwinding at e_revert_osd, which all five exits reach, does not return the
+ * count.  The same members check x8_exit makes must see one more member and
+ * nothing else changed; the leaked count is then given back, so the domain
+ * is left as it was.
+ */
+static void
+x8_red(struct att *t, int knob_at, int expect_errno, bool dirfd)
+{
+	struct x8res r;
+	int err;
+
+	need_mutate();
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate",
+	    RDOM_MMUT_ATTACH_NO_ABORT));
+	x8_run(t, knob_at, expect_errno, dirfd, &r);
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate", 0));
+	err = r.b1.members == r.b0.members + 1 ? member_drop(t->b.fd) : 0;
+	ATF_CHECK_EQ_MSG(r.b0.members + 1, r.b1.members, "members %ju->%ju: "
+	    "the leak is not seen by the members check",
+	    (uintmax_t)r.b0.members, (uintmax_t)r.b1.members);
+	ATF_CHECK_EQ_MSG(0, err, "member_drop: %s", strerror(err));
+	ATF_CHECK_EQ(r.b0.prisons, r.b1.prisons);
+	ATF_CHECK_EQ(r.b0.handles, r.b1.handles);
+	ATF_CHECK_EQ((long)r.b0.members, members(t->b.fd));
 }
 
 MEMBER_TC(x8_fail_osd);
@@ -1599,6 +1861,69 @@ ATF_TC_BODY(x8_mac_chroot_denied, tc)
 	    "security.mac.test_hooks.deny.vnode_check_chroot", NULL, NULL, &v,
 	    sizeof(v)));
 	x8_exit(&t, 0, EPERM, false);
+	v = 0;
+	ATF_REQUIRE_EQ(0, sysctlbyname(
+	    "security.mac.test_hooks.deny.vnode_check_chroot", NULL, NULL, &v,
+	    sizeof(v)));
+}
+
+/* The red twins: the same five exits with the abort removed. */
+MEMBER_TC(x8r_fail_osd_leaks);
+ATF_TC_BODY(x8r_fail_osd_leaks, tc)
+{
+	struct att t;
+
+	need_knobs();
+	mk_att(&t);
+	x8_red(&t, 1, EIO, false);
+}
+
+MEMBER_TC(x8r_fail_cpuset_leaks);
+ATF_TC_BODY(x8r_fail_cpuset_leaks, tc)
+{
+	struct att t;
+
+	need_knobs();
+	mk_att(&t);
+	x8_red(&t, 2, EIO, false);
+}
+
+MEMBER_TC(x8r_fail_change_dir_leaks);
+ATF_TC_BODY(x8r_fail_change_dir_leaks, tc)
+{
+	struct att t;
+
+	need_knobs();
+	mk_att(&t);
+	x8_red(&t, 3, EIO, false);
+}
+
+MEMBER_TC(x8r_open_directory_descriptor_leaks);
+ATF_TC_BODY(x8r_open_directory_descriptor_leaks, tc)
+{
+	struct att t;
+
+	mk_att(&t);
+	x8_red(&t, 0, EPERM, true);
+}
+
+MEMBER_TC(x8r_mac_chroot_denied_leaks);
+ATF_TC_BODY(x8r_mac_chroot_denied_leaks, tc)
+{
+	struct att t;
+	int v;
+
+	mk_att(&t);
+	v = 0;
+	if (sysctlbyname("security.mac.test_hooks.deny.vnode_check_chroot", NULL,
+	    NULL, &v, sizeof(v)) != 0)
+		atf_tc_skip("KMOD_SKIPPED: mac_test_hooks is not loaded "
+		    "(LOADER_EXTRA='mac_test_hooks_load=\"YES\"')");
+	v = EPERM;
+	ATF_REQUIRE_EQ(0, sysctlbyname(
+	    "security.mac.test_hooks.deny.vnode_check_chroot", NULL, NULL, &v,
+	    sizeof(v)));
+	x8_red(&t, 0, EPERM, false);
 	v = 0;
 	ATF_REQUIRE_EQ(0, sysctlbyname(
 	    "security.mac.test_hooks.deny.vnode_check_chroot", NULL, NULL, &v,
@@ -1814,6 +2139,261 @@ ATF_TC_BODY(x11_commit_mismatch_eagain, tc)
 }
 
 
+/*
+ * X11, join against attach in one process (design 9.2): a child in a has
+ * two threads; A attaches to rm_a (bound to b), B (the main thread) joins
+ * jfd.  The parent orders them with the pause points.  On the real kernel
+ * the attach and the join each single-thread the process, so the other
+ * thread is suspended at its boundary until the first is done: the outcome
+ * is that of the two calls in order, the process is in one domain, and the
+ * counts equal the live holders.  The red twin removes the single-threading
+ * on both sides and the commit's check, and constructs the interleaving the
+ * real kernel forbids.
+ */
+enum x11_order { X11_ATTACH_FIRST, X11_JOIN_FIRST, X11_BOTH_DECIDED };
+
+struct x11 {
+	int		pa[2], pb[2];	/* go: to A, to B */
+	int		ra[2], rb[2];	/* results: from A, from B */
+	int		jid;
+	int		jfd;
+};
+
+static void *
+x11_attacher(void *arg)
+{
+	struct x11 *x = arg;
+	char c;
+	int err;
+
+	CKX(read(x->pa[0], &c, 1) == 1);
+	err = jail_attach(x->jid) == 0 ? 0 : errno;
+	CKX(write(x->ra[1], &err, sizeof(err)) == sizeof(err));
+	return (NULL);
+}
+
+static pid_t
+x11_child(struct att *t, struct x11 *x, int jfd)
+{
+	pid_t pid;
+
+	ATF_REQUIRE_EQ(0, pipe(x->pa));
+	ATF_REQUIRE_EQ(0, pipe(x->pb));
+	ATF_REQUIRE_EQ(0, pipe(x->ra));
+	ATF_REQUIRE_EQ(0, pipe(x->rb));
+	x->jid = t->jid_b;
+	x->jfd = jfd;
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		pthread_t th;
+		char c;
+		int err;
+
+		CKX(no_dir_fds() == 0);
+		CKX(rdom_join(t->a.fd) == 0);
+		CKX(pthread_create(&th, NULL, x11_attacher, x) == 0);
+		CKX(read(x->pb[0], &c, 1) == 1);
+		err = rdom_join(x->jfd) == 0 ? 0 : errno;
+		CKX(write(x->rb[1], &err, sizeof(err)) == sizeof(err));
+		CKX(pthread_join(th, NULL) == 0);
+		_exit(0);
+	}
+	return (pid);
+}
+
+static int
+x11_result(int fd)
+{
+	int err;
+
+	read_full(fd, &err, sizeof(err));
+	return (err);
+}
+
+static void
+x11_pause(const char *point, int what)
+{
+	char name[96];
+
+	snprintf(name, sizeof(name), "debug.rdom.%s_pause%s", point,
+	    what == 0 ? "" : "_release");
+	ATF_REQUIRE_EQ(0, set_uint(name, 1));
+}
+
+static void
+x11_wait(const char *point)
+{
+	char name[96];
+
+	snprintf(name, sizeof(name), "debug.rdom.%s_pause_wait", point);
+	ATF_REQUIRE_EQ(0, sysctl_wait(name, 1, 0));
+}
+
+/* Run one order; the two errnos come back, the child is left a zombie. */
+static pid_t
+x11_run(struct att *t, int jfd, enum x11_order order, int *aerr, int *jerr)
+{
+	struct x11 x;
+	pid_t pid;
+
+	pid = x11_child(t, &x, jfd);
+	switch (order) {
+	case X11_ATTACH_FIRST:
+		/* A parks after its count; B is told to go while it holds
+		 * the process single-threaded, and runs after it */
+		x11_pause("attach_after_acquire", 0);
+		ATF_REQUIRE_EQ(1, write(x.pa[1], "x", 1));
+		x11_wait("attach_after_acquire");
+		ATF_REQUIRE_EQ(1, write(x.pb[1], "x", 1));
+		x11_pause("attach_after_acquire", 1);
+		*aerr = x11_result(x.ra[0]);
+		*jerr = x11_result(x.rb[0]);
+		break;
+	case X11_JOIN_FIRST:
+		x11_pause("join_after_acquire", 0);
+		ATF_REQUIRE_EQ(1, write(x.pb[1], "x", 1));
+		x11_wait("join_after_acquire");
+		ATF_REQUIRE_EQ(1, write(x.pa[1], "x", 1));
+		x11_pause("join_after_acquire", 1);
+		*jerr = x11_result(x.rb[0]);
+		*aerr = x11_result(x.ra[0]);
+		break;
+	case X11_BOTH_DECIDED:
+		/*
+		 * Only without the single-threading: both decide against a
+		 * and take their counts; the join commits first, the attach
+		 * after it.  On the real kernel the second wait never ends.
+		 */
+		x11_pause("attach_after_acquire", 0);
+		x11_pause("join_after_acquire", 0);
+		ATF_REQUIRE_EQ(1, write(x.pa[1], "x", 1));
+		x11_wait("attach_after_acquire");
+		ATF_REQUIRE_EQ(1, write(x.pb[1], "x", 1));
+		x11_wait("join_after_acquire");
+		x11_pause("join_after_acquire", 1);
+		*jerr = x11_result(x.rb[0]);
+		x11_pause("attach_after_acquire", 1);
+		*aerr = x11_result(x.ra[0]);
+		break;
+	}
+	wait_zombie(pid);
+	(void)close(x.pa[1]);
+	(void)close(x.pb[1]);
+	(void)close(x.pa[0]);
+	(void)close(x.pb[0]);
+	(void)close(x.ra[0]);
+	(void)close(x.ra[1]);
+	(void)close(x.rb[0]);
+	(void)close(x.rb[1]);
+	return (pid);
+}
+
+/* The process is in one domain, and the counts are its one membership. */
+static void
+x11_counts(struct att *t, pid_t pid, uint64_t want)
+{
+	long ma, mb, mc, ms;
+
+	ATF_CHECK_EQ_MSG(want, ki_rdom_of(pid), "domain %ju, wanted %ju",
+	    (uintmax_t)ki_rdom_of(pid), (uintmax_t)want);
+	ma = members(t->a.fd);
+	mb = members(t->b.fd);
+	mc = members(t->c.fd);
+	ms = members(t->s.fd);
+	ATF_CHECK_EQ_MSG(1, ma + mb + mc + ms, "members a %ld b %ld c %ld "
+	    "s %ld: not one membership", ma, mb, mc, ms);
+	ATF_CHECK_EQ(want == t->b.id ? 1 : 0, mb);
+	ATF_CHECK_EQ(want == t->c.id ? 1 : 0, mc);
+	ATF_CHECK_EQ(want == t->s.id ? 1 : 0, ms);
+	ATF_CHECK_EQ(t->jid_b, jid_of(pid));
+}
+
+MEMBER_TC(x11_attach_then_join);
+ATF_TC_BODY(x11_attach_then_join, tc)
+{
+	struct att t;
+	pid_t pid;
+	int aerr, jerr;
+
+	need_knobs();
+	mk_att(&t);
+	/* attach to b, then the join deepens to c */
+	pid = x11_run(&t, t.c.fd, X11_ATTACH_FIRST, &aerr, &jerr);
+	ATF_CHECK_EQ_MSG(0, aerr, "attach: %s", strerror(aerr));
+	ATF_CHECK_EQ_MSG(0, jerr, "join: %s", strerror(jerr));
+	x11_counts(&t, pid, t.c.id);
+	CHECK_EXIT(0, pid);
+	/* attach to b, then a join of s (not below b) is refused */
+	pid = x11_run(&t, t.s.fd, X11_ATTACH_FIRST, &aerr, &jerr);
+	ATF_CHECK_EQ_MSG(0, aerr, "attach: %s", strerror(aerr));
+	ATF_CHECK_EQ_MSG(EPERM, jerr, "join of s: %s", strerror(jerr));
+	x11_counts(&t, pid, t.b.id);
+	CHECK_EXIT(0, pid);
+}
+
+MEMBER_TC(x11_join_then_attach);
+ATF_TC_BODY(x11_join_then_attach, tc)
+{
+	struct att t;
+	pid_t pid;
+	int aerr, jerr;
+
+	need_knobs();
+	mk_att(&t);
+	/* join c, then the attach to b (an ancestor) changes no domain */
+	pid = x11_run(&t, t.c.fd, X11_JOIN_FIRST, &aerr, &jerr);
+	ATF_CHECK_EQ_MSG(0, jerr, "join: %s", strerror(jerr));
+	ATF_CHECK_EQ_MSG(0, aerr, "attach: %s", strerror(aerr));
+	x11_counts(&t, pid, t.c.id);
+	CHECK_EXIT(0, pid);
+	/* join s, then the attach to b (incomparable) is refused */
+	pid = x11_run(&t, t.s.fd, X11_JOIN_FIRST, &aerr, &jerr);
+	ATF_CHECK_EQ_MSG(0, jerr, "join of s: %s", strerror(jerr));
+	ATF_CHECK_EQ_MSG(EPERM, aerr, "attach: %s", strerror(aerr));
+	ATF_CHECK_EQ_MSG(t.s.id, ki_rdom_of(pid), "domain");
+	ATF_CHECK_EQ(0, jid_of(pid));
+	ATF_CHECK_EQ(1, members(t.s.fd));
+	ATF_CHECK_EQ(0, members(t.b.fd));
+	CHECK_EXIT(0, pid);
+}
+
+/*
+ * The red twin (design X11 variant, three edits together): without the
+ * single-threading on both sides and the commit's check, both threads decide
+ * against a, the join commits c, and the attach then publishes b over it:
+ * a process that joined c with success ends in b, its ancestor, which the
+ * deepen-only rule forbids and x11_counts (domain c) would catch.  The
+ * commit releases what it replaced, so no count leaks; what breaks is the
+ * order, not the counting (the design expected a leak; with the commit
+ * releasing the domain it found, there is none).
+ */
+MEMBER_TC(x11r_unserialized_moves_up);
+ATF_TC_BODY(x11r_unserialized_moves_up, tc)
+{
+	struct att t;
+	pid_t pid;
+	int aerr, jerr;
+
+	need_knobs();
+	need_mutate();
+	mk_att(&t);
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate",
+	    RDOM_MMUT_JOIN_NO_SINGLE | RDOM_MMUT_ATTACH_NO_SINGLE |
+	    RDOM_MMUT_COMMIT_NO_CHECK));
+	pid = x11_run(&t, t.c.fd, X11_BOTH_DECIDED, &aerr, &jerr);
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate", 0));
+	ATF_CHECK_EQ_MSG(0, jerr, "join: %s", strerror(jerr));
+	ATF_CHECK_EQ_MSG(0, aerr, "attach: %s", strerror(aerr));
+	/* the green check would want c; the forbidden interleaving gives b */
+	ATF_CHECK_EQ_MSG(t.b.id, ki_rdom_of(pid), "domain %ju: the red twin "
+	    "did not move the process up", (uintmax_t)ki_rdom_of(pid));
+	ATF_CHECK_EQ(1, members(t.b.fd));
+	ATF_CHECK_EQ(0, members(t.c.fd));
+	ATF_CHECK_EQ(0, members(t.a.fd));
+	CHECK_EXIT(0, pid);
+}
+
 /* ------------------------------------------------------------------ X6 --- */
 
 /*
@@ -1915,6 +2495,31 @@ x6_spinner(void *arg __unused)
 	return (NULL);
 }
 
+/*
+ * Whether the caller's process is still single-threaded, read at once from
+ * its own kinfo (no wait): after a join returns, it must not be, or the
+ * siblings stay suspended for good and the checks below would hang instead
+ * of failing.
+ */
+#define	X6_STILL_SINGLE	250	/* exit status: a join left it single */
+
+static bool
+x6_single_now(void)
+{
+	struct kinfo_proc kp;
+	size_t len;
+	int mib[4];
+
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PID;
+	mib[3] = getpid();
+	len = sizeof(kp);
+	if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0)
+		return (true);
+	return ((kp.ki_flag & (P_STOPPED_SINGLE | P_SINGLE_BOUNDARY)) != 0);
+}
+
 static int
 x6_live_body(void *arg __unused)
 {
@@ -1925,6 +2530,11 @@ x6_live_body(void *arg __unused)
 	CK(pthread_create(&rd, NULL, x6_reader, NULL) == 0);
 	CK(pthread_create(&sp, NULL, x6_spinner, NULL) == 0);
 	CK(rdom_join(x6.d.fd) == 0);
+	if (x6_single_now()) {
+		dprintf(STDERR_FILENO, "FAIL: the join left the process "
+		    "single-threaded\n");
+		return (X6_STILL_SINGLE);
+	}
 	CK(ki_rdom_of(getpid()) == x6.d.id);
 	/* the siblings run again: the spinner makes progress... */
 	before = atomic_load(&x6.spins);
@@ -1950,6 +2560,36 @@ ATF_TC_BODY(x6_join_with_live_siblings, tc)
 	ATF_REQUIRE(rfd >= 0);
 	x6.d = mkdom(rfd, "x6l");
 	run_child(x6_live_body, NULL);
+	ATF_CHECK_EQ(0, members(x6.d.fd));
+}
+
+/*
+ * The red twin of the single-threading's end (design X16 table, "drop
+ * thread_single_end on the non-injected path"): with
+ * RDOM_MMUT_JOIN_NO_SINGLE_END the join returns with the siblings still
+ * suspended, and x6_live_body must stop at its check (exit 250) instead of
+ * hanging in the progress wait.  The child's exit ends the single-threading
+ * (the exit's own single-threading is made by the same thread).
+ */
+MEMBER_TC(x6r_join_leaves_process_single);
+ATF_TC_BODY(x6r_join_leaves_process_single, tc)
+{
+	pid_t pid;
+	int rfd;
+
+	need_mutate();
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	x6.d = mkdom(rfd, "x6r");
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate",
+	    RDOM_MMUT_JOIN_NO_SINGLE_END));
+	pid = fork();
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0)
+		_exit(x6_live_body(NULL));
+	CHECK_EXIT(X6_STILL_SINGLE, pid);
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate", 0));
 	ATF_CHECK_EQ(0, members(x6.d.fd));
 }
 
@@ -2030,6 +2670,63 @@ ATF_TC_BODY(x12_last_member_paused_before_lock, tc)
 	ATF_REQUIRE_EQ(0, pthread_join(th, NULL));
 	/* the release freed the retired domain: it is gone */
 	ATF_CHECK_EQ(count0, sysctl_uint("kern.rdom.count"));
+}
+
+/*
+ * The red twin of x12_last_member_paused_before_lock (design X12 variant):
+ * with RDOM_MMUT_RELEASE_UNLOCKED the last member's release decrements
+ * before rdom_lock and parks after the decrement; the retire and the last
+ * handle's close in the window free the domain, and the release then reads
+ * it.  Without memguard that read of freed memory is silent (INVARIANTS
+ * reports only writes, at the next allocation), so the case runs only on a
+ * kernel with options DEBUG_MEMGUARD booted with vm.memguard.desc="rdom",
+ * where the read faults, and only when asked (it ends the guest):
+ * KYUA_VARS=test_suites.FreeBSD.rdom_member_panic=1.  The verdict is the
+ * page fault in rdom_member_release_unlocked() / rdom_reap_locked() in the
+ * serial log.
+ */
+MEMBER_TC(x12r_release_unlocked_use_after_free);
+ATF_TC_BODY(x12r_release_unlocked_use_after_free, tc)
+{
+	struct dom d;
+	pthread_t th;
+	char desc[128];
+	size_t len;
+	pid_t pid;
+	int rfd, w, one = 1;
+
+	if (!atf_tc_has_config_var(tc, "rdom_member_panic"))
+		atf_tc_skip("DEFERRED_PANIC_RUN: ends the guest; run alone "
+		    "with KYUA_VARS=test_suites.FreeBSD.rdom_member_panic=1");
+	len = sizeof(desc);
+	if (sysctlbyname("vm.memguard.desc", desc, &len, NULL, 0) != 0 ||
+	    strcmp(desc, "rdom") != 0)
+		atf_tc_skip("DEFERRED_PANIC_RUN: needs a DEBUG_MEMGUARD kernel "
+		    "booted with vm.memguard.desc=\"rdom\"");
+	need_knobs();
+	need_mutate();
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	d = mkdom(rfd, "x12r");
+	pid = spawn_holder(&d, &w, true);
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate",
+	    RDOM_MMUT_RELEASE_UNLOCKED));
+	ATF_REQUIRE_EQ(0, sysctlbyname("debug.rdom.release_before_lock_pause",
+	    NULL, NULL, &one, sizeof(one)));
+	(void)close(w);
+	ATF_REQUIRE_EQ(0, pthread_create(&th, NULL, x12_reaper, &pid));
+	ATF_REQUIRE_EQ(0, sysctl_wait(
+	    "debug.rdom.release_before_lock_pause_wait", 1, 0));
+	ATF_REQUIRE_EQ(0, retire(d.fd, d.id));
+	ATF_REQUIRE_EQ(0, close(d.fd));
+	ATF_REQUIRE_EQ(0, sysctlbyname(
+	    "debug.rdom.release_before_lock_pause_release", NULL, NULL, &one,
+	    sizeof(one)));
+	ATF_REQUIRE_EQ(0, pthread_join(th, NULL));
+	(void)set_uint("debug.rdom.member_mutate", 0);
+	atf_tc_fail("the unlocked release read the freed domain without a "
+	    "fault (memguard does not guard rdom, or the window was missed)");
 }
 
 /* ----------------------------------------------------------------- X13 --- */
@@ -2189,14 +2886,52 @@ x16_yield(void *arg __unused)
 }
 
 static int x16_pipe[2];
+static int x16_start[2];
+static pid_t x16_last_pid;	/* the last tracee of remote_call() */
 
 static void *
 x16_block(void *arg __unused)
 {
 	char c;
 
+	/* announce, then sleep in the read until the process ends */
+	(void)write(x16_start[1], "s", 1);
 	(void)read(x16_pipe[0], &c, 1);
 	return (NULL);
+}
+
+/*
+ * How many threads of pid are asleep in read(2) of a pipe (wmesg "piperd"),
+ * read once from the kernel; -1 on error.
+ */
+static int
+x16_pipe_sleepers(pid_t pid)
+{
+	struct kinfo_proc *kp;
+	size_t i, len;
+	int mib[4], n;
+
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PID | KERN_PROC_INC_THREAD;
+	mib[3] = pid;
+	len = 0;
+	if (sysctl(mib, 4, NULL, &len, NULL, 0) != 0)
+		return (-1);
+	len += 8 * sizeof(*kp);
+	kp = malloc(len);
+	if (kp == NULL)
+		return (-1);
+	if (sysctl(mib, 4, kp, &len, NULL, 0) != 0) {
+		free(kp);
+		return (-1);
+	}
+	n = 0;
+	for (i = 0; i < len / sizeof(*kp); i++)
+		if (strcmp(kp[i].ki_wmesg, "piperd") == 0)
+			n++;
+	free(kp);
+	return (n);
 }
 
 /*
@@ -2206,21 +2941,36 @@ x16_block(void *arg __unused)
  * thread (the thread that reports the stop is the one PT_SC_REMOTE needs).
  * The tracer makes it call sysno(arg); fn checks the tracee while it is
  * stopped.  The tracee holds no directory descriptor.
+ *
+ * Before the call the tracer proves the state the case claims (design X16,
+ * review 4 N7): PT_LWPINFO names the main thread as the reporter, and the
+ * siblings are asleep in the pipe read (asleep) or none is (boundary).  A
+ * sibling that announced itself but had not yet slept when the main thread
+ * stopped would be parked at the boundary instead: the tracer then lets the
+ * tracee go and it stops itself again (each round waits for a stop, no
+ * timer); the siblings have nothing left to do but sleep, so a round finds
+ * them asleep.
  */
 static int
 remote_call(int nthreads, bool asleep, int sysno, long arg, bool *callok,
     int *err, void (*fn)(pid_t, void *), void *fnarg)
 {
 	struct ptrace_sc_remote pscr;
+	struct ptrace_lwpinfo pl;
 	syscallarg_t a;
+	lwpid_t tid;
 	pid_t pid;
-	int st, i;
+	int st, i, n, idp[2], verdict[2];
 
 	ATF_REQUIRE_EQ(0, pipe(x16_pipe));
+	ATF_REQUIRE_EQ(0, pipe(x16_start));
+	ATF_REQUIRE_EQ(0, pipe(idp));
+	ATF_REQUIRE_EQ(0, pipe(verdict));
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
 		pthread_t th;
+		char c;
 
 		if (no_dir_fds() != 0)
 			_exit(200);
@@ -2228,13 +2978,46 @@ remote_call(int nthreads, bool asleep, int sysno, long arg, bool *callok,
 			if (pthread_create(&th, NULL,
 			    asleep ? x16_block : x16_yield, NULL) != 0)
 				_exit(201);
+		/* the sleepers' announcements: they are about to read */
+		for (i = 0; asleep && i < nthreads; i++)
+			if (read(x16_start[0], &c, 1) != 1)
+				_exit(203);
+		tid = pthread_getthreadid_np();
+		if (write(idp[1], &tid, sizeof(tid)) != sizeof(tid))
+			_exit(204);
 		if (ptrace(PT_TRACE_ME, 0, NULL, 0) != 0)
 			_exit(202);
-		raise(SIGSTOP);
+		/* stop until the tracer says the state held ('d', done) */
+		do {
+			raise(SIGSTOP);
+			if (read(verdict[0], &c, 1) != 1)
+				_exit(205);
+		} while (c == 'r');
 		_exit(0);
 	}
-	ATF_REQUIRE_EQ(pid, waitpid(pid, &st, 0));
-	ATF_REQUIRE(WIFSTOPPED(st) && WSTOPSIG(st) == SIGSTOP);
+	x16_last_pid = pid;
+	read_full(idp[0], &tid, sizeof(tid));
+	for (;;) {
+		ATF_REQUIRE_EQ(pid, waitpid(pid, &st, 0));
+		ATF_REQUIRE(WIFSTOPPED(st) && WSTOPSIG(st) == SIGSTOP);
+		memset(&pl, 0, sizeof(pl));
+		ATF_REQUIRE_EQ(0, ptrace(PT_LWPINFO, pid, (caddr_t)&pl,
+		    sizeof(pl)));
+		ATF_REQUIRE_EQ_MSG(tid, pl.pl_lwpid, "the stop was reported by "
+		    "lwp %d, not the main thread %d", pl.pl_lwpid, tid);
+		n = x16_pipe_sleepers(pid);
+		ATF_REQUIRE(n >= 0);
+		if (!asleep) {
+			ATF_REQUIRE_EQ_MSG(0, n, "%d siblings asleep in a pipe "
+			    "read in the boundary case", n);
+			break;
+		}
+		if (n == nthreads)
+			break;
+		/* one has not slept yet: let it, and stop again */
+		ATF_REQUIRE_EQ(1, write(verdict[1], "r", 1));
+		ATF_REQUIRE_EQ(0, ptrace(PT_CONTINUE, pid, (caddr_t)1, 0));
+	}
 	a = arg;
 	memset(&pscr, 0, sizeof(pscr));
 	pscr.pscr_syscall = sysno;
@@ -2248,9 +3031,16 @@ remote_call(int nthreads, bool asleep, int sysno, long arg, bool *callok,
 		if (fn != NULL)
 			fn(pid, fnarg);
 	}
+	ATF_REQUIRE_EQ(1, write(verdict[1], "d", 1));
 	ATF_REQUIRE_EQ(0, ptrace(PT_DETACH, pid, (caddr_t)1, 0));
 	(void)close(x16_pipe[1]);
 	(void)close(x16_pipe[0]);
+	(void)close(x16_start[0]);
+	(void)close(x16_start[1]);
+	(void)close(idp[0]);
+	(void)close(idp[1]);
+	(void)close(verdict[0]);
+	(void)close(verdict[1]);
 	return (waitexit(pid));
 }
 
@@ -2588,101 +3378,332 @@ ATF_TC_BODY(x19_mac_hook, tc)
 
 /* ----------------------------------------------------------------- X17 --- */
 
+/*
+ * X17 (design 8, 9.2): every rdom_join(2) leaves a BSM record (AUE 43992)
+ * with its descriptor argument, its errno, and on success the text
+ * "rdom=<id>"; an injected PT_SC_REMOTE join is audited on the tracee's
+ * thread, so its record carries the tracee's pid, not the debugger's
+ * (review 3 F13).  The records come from the audit worker in commit order:
+ * the case ends its read at a sentinel, a failed join of its own made after
+ * the others, so a missing record fails the case instead of hanging it.
+ */
+#define	X17_MAX	16
+
+struct x17rec {
+	pid_t	pid;		/* subject */
+	int	err;		/* errno from the return token, -1 none */
+	bool	has_fd;
+	u_int	fd;
+	bool	has_text;
+	char	text[64];
+};
+
+/*
+ * Parse the whole 43992 records of buf[0..n) into r[]; stop at the
+ * sentinel's.  A record cut by the end of the buffer (the audit pipe returns
+ * partial records when the reader's buffer fills) is left for the next read:
+ * the bytes consumed are returned.
+ */
+static size_t
+x17_parse(u_char *buf, size_t n, struct x17rec *r, int *nr, pid_t sentinel,
+    bool *done)
+{
+	tokenstr_t tok;
+	struct x17rec cur;
+	size_t off, end;
+	int ev;
+	bool ours;
+
+	for (off = 0; off < n && !*done;) {
+		/* the header's first five bytes hold the record's size */
+		if (n - off < 5)
+			return (off);
+		end = off + (((size_t)buf[off + 1] << 24) |
+		    ((size_t)buf[off + 2] << 16) | ((size_t)buf[off + 3] << 8) |
+		    buf[off + 4]);
+		if (end > n)
+			return (off);
+		if (au_fetch_tok(&tok, buf + off, n - off) != 0)
+			return (n);	/* not a record: give up the bytes */
+		switch (tok.id) {
+		case AUT_HEADER32:
+			ev = tok.tt.hdr32.e_type;
+			end = off + tok.tt.hdr32.size;
+			break;
+		case AUT_HEADER32_EX:
+			ev = tok.tt.hdr32_ex.e_type;
+			end = off + tok.tt.hdr32_ex.size;
+			break;
+		case AUT_HEADER64:
+			ev = tok.tt.hdr64.e_type;
+			end = off + tok.tt.hdr64.size;
+			break;
+		case AUT_HEADER64_EX:
+			ev = tok.tt.hdr64_ex.e_type;
+			end = off + tok.tt.hdr64_ex.size;
+			break;
+		default:
+			return (n);	/* not at a record boundary */
+		}
+		if (end > n || end <= off)
+			return (n);
+		ours = ev == AUE_RDOM_JOIN;
+		memset(&cur, 0, sizeof(cur));
+		cur.err = -1;
+		for (off += tok.len; ours && off < end; off += tok.len) {
+			if (au_fetch_tok(&tok, buf + off, end - off) != 0)
+				break;
+			switch (tok.id) {
+			case AUT_SUBJECT32:
+				cur.pid = tok.tt.subj32.pid;
+				break;
+			case AUT_SUBJECT64:
+				cur.pid = tok.tt.subj64.pid;
+				break;
+			case AUT_SUBJECT32_EX:
+				cur.pid = tok.tt.subj32_ex.pid;
+				break;
+			case AUT_SUBJECT64_EX:
+				cur.pid = tok.tt.subj64_ex.pid;
+				break;
+			case AUT_ARG32:
+				if (tok.tt.arg32.no == 1) {
+					cur.has_fd = true;
+					cur.fd = tok.tt.arg32.val;
+				}
+				break;
+			case AUT_TEXT:
+				cur.has_text = true;
+				strlcpy(cur.text, tok.tt.text.text,
+				    MIN(sizeof(cur.text),
+				    (size_t)tok.tt.text.len + 1));
+				break;
+			case AUT_RETURN32:
+				if (au_bsm_to_errno(tok.tt.ret32.status,
+				    &cur.err) != 0)
+					cur.err = -2;
+				break;
+			}
+		}
+		off = end;
+		if (!ours)
+			continue;
+		if (cur.pid == sentinel) {
+			*done = true;
+			return (off);
+		}
+		if (*nr < X17_MAX)
+			r[(*nr)++] = cur;
+	}
+	return (off);
+}
+
+/*
+ * What x17_collect changes in the audit configuration is saved in the work
+ * directory first, and put back at its end and by every case's cleanup, so a
+ * case that fails half way leaves neither auditing on nor the class mapping.
+ */
+#define	X17_SAVED	"x17.saved"
+
+struct x17saved {
+	int		cond;
+	au_class_t	class;
+};
+
+static void
+x17_restore(void)
+{
+	struct au_evclass_map ec;
+	struct x17saved sv;
+	int fd;
+
+	fd = open(X17_SAVED, O_RDONLY);
+	if (fd < 0)
+		return;
+	if (read(fd, &sv, sizeof(sv)) == (ssize_t)sizeof(sv)) {
+		ec.ec_number = AUE_RDOM_JOIN;
+		ec.ec_class = sv.class;
+		(void)auditon(A_SETCLASS, &ec, sizeof(ec));
+		(void)auditon(A_SETCOND, &sv.cond, sizeof(sv.cond));
+	}
+	(void)close(fd);
+	(void)unlink(X17_SAVED);
+}
+
+/*
+ * Arm the audit pipe for AUE 43992 only, make the direct and the injected
+ * joins, then the sentinel, and collect the records.  The direct child's pid
+ * and the tracee's come back.
+ */
+static void
+x17_collect(struct dom *d, struct x17rec *r, int *nr, pid_t *direct,
+    pid_t *tracee)
+{
+	struct au_mask am = { 0x40000000, 0x40000000 };
+	struct au_evclass_map ec;
+	struct x17saved sv;
+	static u_char buf[65536];
+	u_int mode = AUDITPIPE_PRESELECT_MODE_LOCAL;
+	int ap, cond, err, rc, sfd;
+	size_t fill, used;
+	ssize_t n;
+	bool ok, done;
+
+	ap = open("/dev/auditpipe", O_RDONLY);
+	if (ap < 0)
+		atf_tc_skip("DEFERRED_GUEST_SETUP: /dev/auditpipe is absent");
+	/* no auditd in the guest: auditing is off until the trail is on, and
+	 * the event has no class until one is set; both are saved first and
+	 * restored at the end and by the cleanup (x17_restore) */
+	ATF_REQUIRE_MSG(auditon(A_GETCOND, &sv.cond, sizeof(sv.cond)) == 0,
+	    "A_GETCOND: %s", strerror(errno));
+	ec.ec_number = AUE_RDOM_JOIN;
+	ATF_REQUIRE_MSG(auditon(A_GETCLASS, &ec, sizeof(ec)) == 0,
+	    "A_GETCLASS: %s", strerror(errno));
+	sv.class = ec.ec_class;
+	sfd = open(X17_SAVED, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	ATF_REQUIRE(sfd >= 0);
+	ATF_REQUIRE_EQ((ssize_t)sizeof(sv), write(sfd, &sv, sizeof(sv)));
+	ATF_REQUIRE_EQ(0, close(sfd));
+	cond = AUC_AUDITING;
+	ATF_REQUIRE_MSG(auditon(A_SETCOND, &cond, sizeof(cond)) == 0,
+	    "A_SETCOND: %s", strerror(errno));
+	ec.ec_number = AUE_RDOM_JOIN;
+	ec.ec_class = 0x40000000;	/* a class nothing else has */
+	ATF_REQUIRE_MSG(auditon(A_SETCLASS, &ec, sizeof(ec)) == 0,
+	    "A_SETCLASS: %s", strerror(errno));
+	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_MODE, &mode));
+	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_FLAGS, &am));
+	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_NAFLAGS, &am));
+	/* direct: a descriptor that is not a domain (EINVAL), then success */
+	*direct = fork();
+	ATF_REQUIRE(*direct >= 0);
+	if (*direct == 0) {
+		if (rdom_join(open("/dev/null", O_RDWR)) != -1 ||
+		    errno != EINVAL)
+			_exit(1);
+		if (rdom_join(d->fd) != 0)
+			_exit(2);
+		_exit(0);
+	}
+	CHECK_EXIT(0, *direct);
+	/* injected: success, then a descriptor the tracee does not hold */
+	rc = remote_call(0, false, SYS_rdom_join, d->fd, &ok, &err, NULL, NULL);
+	ATF_CHECK(ok);
+	ATF_CHECK_EQ_MSG(0, err, "remote join: %s", strerror(err));
+	ATF_CHECK_EQ(0, rc);
+	*tracee = x16_last_pid;
+	rc = remote_call(0, false, SYS_rdom_join, 900, &ok, &err, NULL, NULL);
+	ATF_CHECK(ok);
+	ATF_CHECK_EQ(EBADF, err);
+	ATF_CHECK_EQ(0, rc);
+	/* the sentinel: committed after every record above */
+	ATF_REQUIRE(rdom_join(-1) == -1 && errno == EBADF);
+	*nr = 0;
+	done = false;
+	fill = 0;
+	while (!done) {
+		ATF_REQUIRE_MSG(fill < sizeof(buf), "an audit record larger "
+		    "than %zu bytes", sizeof(buf));
+		/* a blocking read: the case's timeout is the only bound */
+		n = read(ap, buf + fill, sizeof(buf) - fill);
+		ATF_REQUIRE_MSG(n > 0, "audit pipe read: %s",
+		    n < 0 ? strerror(errno) : "eof");
+		fill += (size_t)n;
+		used = x17_parse(buf, fill, r, nr, getpid(), &done);
+		memmove(buf, buf + used, fill - used);
+		fill -= used;
+	}
+	x17_restore();
+	(void)close(ap);
+}
+
+/* The record of pid with errno err; NULL if none. */
+static struct x17rec *
+x17_find(struct x17rec *r, int nr, pid_t pid, int err)
+{
+	int i;
+
+	for (i = 0; i < nr; i++)
+		if (r[i].pid == pid && r[i].err == err)
+			return (&r[i]);
+	return (NULL);
+}
+
+static void
+x17_check_one(struct x17rec *r, int nr, pid_t pid, int err, int fd,
+    const char *want, const char *what)
+{
+	struct x17rec *x;
+
+	x = x17_find(r, nr, pid, err);
+	ATF_REQUIRE_MSG(x != NULL, "%s: no record for pid %d with errno %d",
+	    what, pid, err);
+	ATF_CHECK_MSG(x->has_fd, "%s: no fd argument", what);
+	if (x->has_fd && fd >= 0)
+		ATF_CHECK_EQ_MSG((u_int)fd, x->fd, "%s: fd argument", what);
+	if (want != NULL)
+		ATF_CHECK_MSG(x->has_text && strcmp(x->text, want) == 0,
+		    "%s: text '%s', wanted '%s'", what,
+		    x->has_text ? x->text : "(none)", want);
+}
+
 MEMBER_TC(x17_audit_record);
 ATF_TC_BODY(x17_audit_record, tc)
 {
+	struct x17rec r[X17_MAX];
 	struct dom d;
-	struct au_mask am = { 0x40000000, 0x40000000 };
-	char want[64], buf[65536];
-	u_int mode = AUDITPIPE_PRESELECT_MODE_LOCAL;
-	int ap, rfd;
-	pid_t pid;
-	ssize_t n;
-	bool found, fail_found;
+	char want[64];
+	pid_t direct, tracee;
+	int rfd, nr;
 
 	ctl_open();
 	rfd = root_fd();
 	ATF_REQUIRE(rfd >= 0);
 	d = mkdom(rfd, "x17");
-	ap = open("/dev/auditpipe", O_RDONLY);
-	if (ap < 0)
-		atf_tc_skip("DEFERRED_GUEST_SETUP: /dev/auditpipe is absent");
-	/* no auditd in the guest: system call auditing is off until the trail
-	 * is enabled, and the event has no class until one is set */
-	{
-		int cond = AUC_AUDITING;
-
-		ATF_REQUIRE_MSG(auditon(A_SETCOND, &cond, sizeof(cond)) == 0,
-		    "A_SETCOND: %s", strerror(errno));
-	}
-	{
-		struct au_evclass_map ec;
-
-		ec.ec_number = 43992;
-		ec.ec_class = 0x40000000;	/* a class nothing else has */
-		ATF_REQUIRE_MSG(auditon(A_SETCLASS, &ec, sizeof(ec)) == 0,
-		    "A_SETCLASS: %s", strerror(errno));
-	}
-	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_MODE, &mode));
-	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_FLAGS, &am));
-	ATF_REQUIRE_EQ(0, ioctl(ap, AUDITPIPE_SET_PRESELECT_NAFLAGS, &am));
-	pid = fork();
-	ATF_REQUIRE(pid >= 0);
-	if (pid == 0) {
-		/* a failing join (EBADF) and a successful one */
-		/* a failing join: a descriptor that is not a domain (EINVAL) */
-		if (rdom_join(open("/dev/null", O_RDWR)) != -1 ||
-		    errno != EINVAL)
-			_exit(1);
-		if (rdom_join(d.fd) != 0)
-			_exit(2);
-		_exit(0);
-	}
-	CHECK_EXIT(0, pid);
+	x17_collect(&d, r, &nr, &direct, &tracee);
 	snprintf(want, sizeof(want), "rdom=%ju", (uintmax_t)d.id);
-	found = fail_found = false;
-	/* the records are queued: read until both are seen, no more than the
-	 * pipe's queue length */
-	/* the records arrive from the audit worker: wait, bounded */
-	for (;;) {
-		struct pollfd pfd = { .fd = ap, .events = POLLIN };
-		size_t off;
+	x17_check_one(r, nr, direct, 0, d.fd, want, "direct join");
+	x17_check_one(r, nr, direct, EINVAL, -1, NULL, "failed direct join");
+	x17_check_one(r, nr, tracee, 0, d.fd, want, "injected join");
+	x17_check_one(r, nr, tracee, EBADF, 900, NULL, "failed injected join");
+}
 
-		if (found && fail_found)
-			break;
-		/* the case's own timeout is the bound */
-		if (poll(&pfd, 1, INFTIM) <= 0)
-			break;
-		n = read(ap, buf, sizeof(buf));
-		if (n <= 0)
-			break;
-		/* a read can return several records: walk them by their size */
-		for (off = 0; off + 8 <= (size_t)n;) {
-			unsigned char *r = (unsigned char *)buf + off;
-			size_t len = ((size_t)r[1] << 24) | (r[2] << 16) |
-			    (r[3] << 8) | r[4];
-			int ev = (r[6] << 8) | r[7];
+/*
+ * The red twin ("missing conversion"): RDOM_MMUT_JOIN_NO_AUDIT_ARGS drops the
+ * descriptor and the text from every join's record.  The records still
+ * arrive (and the sentinel ends the read), but the green checks' fd
+ * argument and text are gone from all four.  The pid half (records under the
+ * tracee's pid) has no red here: it is ptrace_syscallreq()'s audit on the
+ * tracee's thread, upstream code outside the rdom files.
+ */
+MEMBER_TC(x17r_join_records_lack_arguments);
+ATF_TC_BODY(x17r_join_records_lack_arguments, tc)
+{
+	struct x17rec r[X17_MAX];
+	struct dom d;
+	pid_t direct, tracee;
+	int rfd, nr, i, found;
 
-			if (len < 8 || off + len > (size_t)n)
-				break;
-			/* the event number 43992 is 0xABD8 in the header */
-			if (ev == 0xABD8) {
-				if (memmem(r, len, want, strlen(want)) != NULL)
-					found = true;
-				else
-					fail_found = true;
-			}
-			off += len;
-		}
+	need_mutate();
+	ctl_open();
+	rfd = root_fd();
+	ATF_REQUIRE(rfd >= 0);
+	d = mkdom(rfd, "x17r");
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate",
+	    RDOM_MMUT_JOIN_NO_AUDIT_ARGS));
+	x17_collect(&d, r, &nr, &direct, &tracee);
+	ATF_REQUIRE_EQ(0, set_uint("debug.rdom.member_mutate", 0));
+	found = 0;
+	for (i = 0; i < nr; i++) {
+		if (r[i].pid != direct && r[i].pid != tracee)
+			continue;
+		found++;
+		ATF_CHECK_MSG(!r[i].has_fd && !r[i].has_text, "pid %d errno "
+		    "%d: the record still carries its arguments", r[i].pid,
+		    r[i].err);
 	}
-	ATF_CHECK_MSG(found, "no record of the successful join with text %s",
-	    want);
-	ATF_CHECK_MSG(fail_found, "no record of the failed join");
-	{
-		int cond = AUC_NOAUDIT;
-
-		(void)auditon(A_SETCOND, &cond, sizeof(cond));
-	}
+	ATF_CHECK_EQ_MSG(4, found, "%d records of the four joins", found);
 }
 
 /* ----------------------------------------------------------------- list --- */
@@ -2694,12 +3715,15 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x1_failed_fork_leaves_count);
 	ATF_TP_ADD_TC(tp, x2_exec_keeps_domain);
 	ATF_TP_ADD_TC(tp, x2_multithreaded_exec);
+	ATF_TP_ADD_TC(tp, x2_exec_script_and_fexecve);
+	ATF_TP_ADD_TC(tp, x2_setid_exec);
 	ATF_TP_ADD_TC(tp, x3_zombie_holds_until_reaped);
 	ATF_TP_ADD_TC(tp, x3_orphan_reaped_by_reaper);
 	ATF_TP_ADD_TC(tp, x3_pdfork_holds_until_close);
 	ATF_TP_ADD_TC(tp, x4_join_matrix);
 	ATF_TP_ADD_TC(tp, x6_join_with_forking_siblings);
 	ATF_TP_ADD_TC(tp, x6_join_with_live_siblings);
+	ATF_TP_ADD_TC(tp, x6r_join_leaves_process_single);
 	ATF_TP_ADD_TC(tp, x4_retired_estale);
 	ATF_TP_ADD_TC(tp, x4_retired_noop_succeeds);
 	ATF_TP_ADD_TC(tp, x5_errno_order);
@@ -2714,11 +3738,20 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x8_fail_change_dir);
 	ATF_TP_ADD_TC(tp, x8_open_directory_descriptor);
 	ATF_TP_ADD_TC(tp, x8_mac_chroot_denied);
+	ATF_TP_ADD_TC(tp, x8r_fail_osd_leaks);
+	ATF_TP_ADD_TC(tp, x8r_fail_cpuset_leaks);
+	ATF_TP_ADD_TC(tp, x8r_fail_change_dir_leaks);
+	ATF_TP_ADD_TC(tp, x8r_open_directory_descriptor_leaks);
+	ATF_TP_ADD_TC(tp, x8r_mac_chroot_denied_leaks);
 	ATF_TP_ADD_TC(tp, x9_entry_paths);
 	ATF_TP_ADD_TC(tp, x10_attach_pause_bind_and_retire);
 	ATF_TP_ADD_TC(tp, x11_commit_mismatch_eagain);
+	ATF_TP_ADD_TC(tp, x11_attach_then_join);
+	ATF_TP_ADD_TC(tp, x11_join_then_attach);
+	ATF_TP_ADD_TC(tp, x11r_unserialized_moves_up);
 	ATF_TP_ADD_TC(tp, x12_last_reap_frees_retired);
 	ATF_TP_ADD_TC(tp, x12_last_member_paused_before_lock);
+	ATF_TP_ADD_TC(tp, x12r_release_unlocked_use_after_free);
 	ATF_TP_ADD_TC(tp, x13_stress);
 	ATF_TP_ADD_TC(tp, x14_kinfo_and_ps);
 	ATF_TP_ADD_TC(tp, x15_no_domain_baseline);
@@ -2726,6 +3759,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, x16_remote_join_siblings_boundary);
 	ATF_TP_ADD_TC(tp, x16_remote_join_siblings_asleep);
 	ATF_TP_ADD_TC(tp, x17_audit_record);
+	ATF_TP_ADD_TC(tp, x17r_join_records_lack_arguments);
 	ATF_TP_ADD_TC(tp, x18_rdomexec);
 	ATF_TP_ADD_TC(tp, x18_rdomexec_jailed);
 	ATF_TP_ADD_TC(tp, x19_mac_hook);

@@ -26,6 +26,7 @@
 #include <sys/ioctl.h>
 #include <sys/jail.h>
 #include <sys/mman.h>
+#include <sys/procctl.h>
 #include <sys/ptrace.h>
 #include <sys/rdom.h>
 #include <sys/rdom_faultinj.h>
@@ -926,56 +927,44 @@ migrator(int idx)
 static int
 chk_c13(int unused __unused)
 {
-	struct timespec t0, t1;
 	struct rdom_state s;
-	uint64_t wall, charged, loops, rate, expect, cal;
+	uint64_t charged, rus;
 	int rfd, d, i;
 
 	rfd = root_fd();
 	d = mkdom(rfd, "c13", NULL);
 	/*
-	 * The reference is the loop the threads run, by the guest clock: a
-	 * pinned thread of the same loop, never throttled, says how many loops
-	 * a nanosecond of running is.  (How many CPUs the migrating threads
-	 * get out of a busy host is not known; how much they ran is, by the
-	 * loops they made.)  A thread charged for a nanosecond once, not
-	 * twice, makes charged about loops / rate.
+	 * The reference is what the kernel says the migrating threads ran:
+	 * their rusage, read when they are reaped (a thread is charged at its
+	 * exit, before it is reaped, so the charge is complete then too).
+	 * Neither depends on how many CPUs a busy host gives the guest.  Before
+	 * this the case estimated the run time from the loops the threads made
+	 * and a pinned thread's loop rate, which a loaded guest moved by a
+	 * factor of two, so the green bound and the red twin overlapped (E2N
+	 * review 2, M-2: charged 9.66 s for an estimated 4.05 s, green).
 	 */
 	CK(cpu_set(d, RDOM_CPU_QUOTA_MAX, 1000 * MS) == 0);
-	shm[1] = 0;
-	(void)spawn(d, pinned_spin, 1);
-	clock_gettime(CLOCK_MONOTONIC, &t0);
-	nsleep_ms(1500);
-	loops = shm[1];
-	clock_gettime(CLOCK_MONOTONIC, &t1);
-	wall = (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000ULL +
-	    (uint64_t)(t1.tv_nsec - t0.tv_nsec);
-	reap_all(NULL);
-	cal = st_of(d).cpu_usage_ns;
-	CK(loops > 0);
-	rate = loops * 1000000 / wall;		/* loops per millisecond */
-	CK(rate > 0);
 	/* one cache line a thread: shared, the loop would be five times slower */
 	for (i = 1; i <= 4; i++) {
 		shm[i * 8] = 0;
 		(void)spawn(d, migrator, i * 8);
 	}
-	nsleep_ms(4000);
-	reap_all(NULL);
+	nsleep_ms(4000);	/* how long they run, not a wait for an event */
+	reap_all(&rus);
 	s = st_of(d);
-	loops = shm[8] + shm[16] + shm[24] + shm[32];
-	charged = s.cpu_usage_ns - cal;
-	expect = loops * 1000000 / rate;
-	note("c13: four migrating threads made %ju loops, %ju loops a ms "
-	    "pinned, so %ju ns of running; charged %ju ns\n", (uintmax_t)loops,
-	    (uintmax_t)rate / 1000, (uintmax_t)expect, (uintmax_t)charged);
+	charged = s.cpu_usage_ns;
+	note("c13: four migrating threads ran %ju ns by their rusage; charged "
+	    "%ju ns\n", (uintmax_t)rus, (uintmax_t)charged);
+	CK(rus > 0);
 	/*
-	 * Once, not twice.  The migrating loop makes fewer loops a nanosecond
-	 * than the pinned one (it migrates and yields): seen 1.5 charged to
-	 * the loops, 2.9 with the double charge.
+	 * Once, not twice: a thread charged twice at a migration is charged
+	 * about twice its rusage.  rusage is kept in ticks of a rate the guest
+	 * estimates, and its user and system split leaves out interrupt time,
+	 * so both bounds are ratios (n6b's lower bound, and an upper bound
+	 * halfway to the double charge).
 	 */
-	CK(charged <= expect * 2 + 100 * MS);
-	CK(charged * 10 >= expect * 6);
+	CK(charged <= rus + rus / 2);
+	CK(charged * 10 >= rus * 6);
 	return (0);
 }
 
@@ -1007,8 +996,14 @@ chk_c2(int unused __unused)
 	CK(cpu_set(d, 10 * MS, 100 * MS) == 0);
 	base = parks_now();
 	(void)spawn(d, spin_forever, 0);
-	/* the spinner parks once per period: four parks, no sooner */
-	CK(parks_wait(base + 4, PARK_BOUND_MS) == 0);	/* parks_wait */
+	/*
+	 * The spinner parks once per period: first that it parks at all, then
+	 * four parks, no sooner.  Separate waits, so that a spinner that never
+	 * parks fails at the first and a park that is never ended (r2) at the
+	 * second, which is what r2 names (E2 review 2, M1).
+	 */
+	CK(parks_wait(base + 1, PARK_BOUND_MS) == 0);
+	CK(parks_wait(base + 4, PARK_BOUND_MS) == 0);
 	parks = parks_now() - base;
 	s = st_of(d);
 	CK(s.cpu_nr_periods + 1 >= parks);	/* no early resume */
@@ -1029,7 +1024,7 @@ CPU_TC(r2_no_wake_at_rollover);
 ATF_TC_BODY(r2_no_wake_at_rollover, tc)
 {
 
-	red_case(RDOM_CMUT_NO_ROLLOVER_WAKE, chk_c2, 0, "parks_wait");
+	red_case(RDOM_CMUT_NO_ROLLOVER_WAKE, chk_c2, 0, "base + 4");
 }
 
 /* ------------------------------------------------------------------ C3 --- */
@@ -1904,6 +1899,29 @@ stress_worker(int arg)
 	_exit(0);
 }
 
+/*
+ * The caller is a reaper (PROC_REAP_ACQUIRE): kill every descendant and wait
+ * for each of them.  SIGKILL ends a thread parked in a group (the park
+ * sleeps interruptibly), so the waits end; a parked thread leaves the park
+ * before its process exits, and a process is counted out of its domain when
+ * it is reaped.  0, or -1 if the kill or a wait failed.
+ */
+static int
+reap_descendants(void)
+{
+	struct procctl_reaper_kill rk;
+	pid_t w;
+
+	memset(&rk, 0, sizeof(rk));
+	rk.rk_sig = SIGKILL;
+	if (procctl(P_PID, getpid(), PROC_REAP_KILL, &rk) != 0 &&
+	    errno != ESRCH)
+		return (-1);
+	while ((w = waitpid(-1, NULL, 0)) > 0 || (w == -1 && errno == EINTR))
+		;
+	return (errno == ECHILD ? 0 : -1);
+}
+
 static int
 chk_c11(int nested)
 {
@@ -1913,7 +1931,6 @@ chk_c11(int nested)
 	struct rdom_state s, s2;
 	char key[8];
 	int rfd, i, round, nw;
-	pid_t pid;
 
 	rfd = root_fd();
 	for (i = 0; i < NDOM; i++) {
@@ -1926,6 +1943,8 @@ chk_c11(int nested)
 		if (nested)
 			CK(cpu_set(ssub[i], qs[i] * MS / 2, ps[i] * MS) == 0);
 	}
+	/* the workers' children are reparented to us, not to init */
+	CK(procctl(P_PID, getpid(), PROC_REAP_ACQUIRE, NULL) == 0);
 	nw = 12;
 	for (i = 0; i < nw; i++)
 		(void)spawn(sdom[i % NDOM], stress_worker, i);
@@ -1960,29 +1979,26 @@ chk_c11(int nested)
 		if (nested)
 			CK(cpu_set(ssub[i], qs[i] * MS / 2, ps[i] * MS) == 0);
 	}
-	for (i = 0; i < nkids; i++) {
-		pid = kids[i];
-		kill(pid, SIGKILL);
-		(void)waitpid(pid, NULL, 0);
-	}
+	/*
+	 * Kill every worker and every child a worker forked, and reap them
+	 * all.  A worker's child outlives the worker's kill; it is ours to
+	 * reap (we are their reaper), not init's, so the members are gone
+	 * when the last wait returns.  Waiting for that is the event: no
+	 * retry and no bound of our own (the case's timeout is the bound).
+	 * Before this the case gave init's reaping ten seconds, which a child
+	 * parked behind the carried debt of a throttled group overran under
+	 * host load.
+	 */
+	CK(reap_descendants() == 0);
 	nkids = 0;
 	for (i = 0; i < NDOM; i++) {
-		/*
-		 * A worker's own children outlive its kill and may be parked
-		 * in the group for a period: wait until the members are gone
-		 * (a bounded retry; there is no event to wait on from here).
-		 */
-		for (round = 0; round < 500; round++) {
-			CK(tstate(sdom[i], &t) == 0);
-			CK(info(sdom[i], &s) == 0);
-			CK(info(ssub[i], &s2) == 0);
-			if (s.members == 0 && s2.members == 0 && t.parked == 0)
-				break;
-			nsleep_ms(20);
-		}
-		CK(s.members == 0);
-		CK(t.parked == 0);	/* nobody is left parked */
+		/* Reaped, so counted out, and their threads left every park. */
 		CK(info(sdom[i], &s) == 0);
+		CK(info(ssub[i], &s2) == 0);
+		CK(tstate(sdom[i], &t) == 0);
+		CK(s.members == 0);
+		CK(s2.members == 0);
+		CK(t.parked == 0);	/* nobody is left parked */
 		/* every boundary the debt is repaid: it ends at zero */
 		for (round = 0; round < 4096 && t.used != 0; round++) {
 			CK(rollover(sdom[i]) == 0);
