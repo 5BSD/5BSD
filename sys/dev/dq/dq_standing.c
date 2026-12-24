@@ -698,7 +698,8 @@ dq_standing_decide(struct dq_queue *q, const struct dqres_req *rq,
 	const struct dq_standing_k *k;
 	const char *s0, *s1;
 	size_t l0, l1;
-	int sd, verdict;
+	int sd;
+	int verdict __sdt_used;
 	bool eligible, relative, write;
 
 	*limp = NULL;
