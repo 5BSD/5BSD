@@ -2119,6 +2119,23 @@ vmx_clear_nmi_window_exiting(struct vmx_vcpu *vcpu)
 	VMX_CTR0(vcpu, "Disabling NMI window exiting");
 }
 
+/*
+ * A window exit taken with VMCS02 current is an L2 exit that L0 handles
+ * for the nested event planner, which armed it.  Clear the bit in VMCS02
+ * alone: cap.proc_ctls caches VMCS01's controls, and writing it here would
+ * replace L1's intercepts in VMCS02.  The planner re-derives both window
+ * bits and delivers any pending event on the next L2 entry
+ * (vmx_nested_resume_reprogram_intel).
+ */
+static void __inline
+vmx_nested_clear_window_exiting(struct vmx_vcpu *vcpu, uint32_t bit)
+{
+
+	vmcs_write(VMCS_PRI_PROC_BASED_CTLS,
+	    vmcs_read(VMCS_PRI_PROC_BASED_CTLS) & ~bit);
+	VMX_CTR1(vcpu, "Disabling nested window exiting %#x", bit);
+}
+
 int
 vmx_set_tsc_offset(struct vmx_vcpu *vcpu, uint64_t offset)
 {
@@ -3444,7 +3461,11 @@ vmx_exit_process(struct vmx *vmx, struct vmx_vcpu *vcpu, struct vm_exit *vmexit)
 	case EXIT_REASON_INTR_WINDOW:
 		vmm_stat_incr(vcpu->vcpu, VMEXIT_INTR_WINDOW, 1);
 		SDT_PROBE3(vmm, vmx, exit, intrwindow, vmx, vcpuid, vmexit);
-		vmx_clear_int_window_exiting(vcpu);
+		if (vcpu->nested_vmcs02_intel.launch.current)
+			vmx_nested_clear_window_exiting(vcpu,
+			    PROCBASED_INT_WINDOW_EXITING);
+		else
+			vmx_clear_int_window_exiting(vcpu);
 		return (1);
 	case EXIT_REASON_EXT_INTR:
 		/*
@@ -3484,10 +3505,16 @@ vmx_exit_process(struct vmx *vmx, struct vmx_vcpu *vcpu, struct vm_exit *vmexit)
 		return (1);
 	case EXIT_REASON_NMI_WINDOW:
 		SDT_PROBE3(vmm, vmx, exit, nmiwindow, vmx, vcpuid, vmexit);
-		/* Exit to allow the pending virtual NMI to be injected */
-		if (vm_nmi_pending(vcpu->vcpu))
-			vmx_inject_nmi(vcpu);
-		vmx_clear_nmi_window_exiting(vcpu);
+		if (vcpu->nested_vmcs02_intel.launch.current) {
+			/* The nested event planner injects or reflects it. */
+			vmx_nested_clear_window_exiting(vcpu,
+			    PROCBASED_NMI_WINDOW_EXITING);
+		} else {
+			/* Exit to allow the pending virtual NMI to be injected */
+			if (vm_nmi_pending(vcpu->vcpu))
+				vmx_inject_nmi(vcpu);
+			vmx_clear_nmi_window_exiting(vcpu);
+		}
 		vmm_stat_incr(vcpu->vcpu, VMEXIT_NMI_WINDOW, 1);
 		return (1);
 	case EXIT_REASON_INOUT:

@@ -24905,6 +24905,22 @@ ATF_TC_BODY(nested_entry_environment_capture_atomicity, tc)
 	fixture.mutable_ops = NULL;
 
 	/*
+	 * VMCS01's interrupt-window and NMI-window exiting bits track L1's
+	 * pending events.  They must not reach the L0 controls composed into
+	 * VMCS02, where they would make L2 exit for L1's events; the nested
+	 * event planner arms L2's windows itself.
+	 */
+	fixture.value[VMX_NESTED_ENV_PRIMARY] = (uint32_t)hardware.primary |
+	    (UINT32_C(1) << 2) | (UINT32_C(1) << 22);
+	memset(fixture.reads, 0, sizeof(fixture.reads));
+	ATF_REQUIRE_EQ(vmx_nested_entry_environment_capture(&input, &ops,
+	    &fixture, &environment), 0);
+	ATF_CHECK_EQ(environment.l0_controls.primary,
+	    (uint32_t)hardware.primary &
+	    ~((UINT32_C(1) << 2) | (UINT32_C(1) << 22)));
+	fixture.value[VMX_NESTED_ENV_PRIMARY] = (uint32_t)hardware.primary;
+
+	/*
 	 * Active TSC fields are adapter-owned inputs.  The caller supplies
 	 * only canonical L1 identity values; capture samples offset,
 	 * multiplier, and host TSC from the same frozen transaction.

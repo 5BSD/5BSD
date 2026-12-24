@@ -24,7 +24,9 @@
 #define	NVMX_ENV_APIC_REGISTER_VIRTUALIZATION	(UINT32_C(1) << 8)
 #define	NVMX_ENV_VIRTUAL_INTERRUPT_DELIVERY	(UINT32_C(1) << 9)
 #define	NVMX_ENV_PAUSE_LOOP_EXITING		(UINT32_C(1) << 10)
+#define	NVMX_ENV_INTERRUPT_WINDOW		(UINT32_C(1) << 2)
 #define	NVMX_ENV_TSC_OFFSETTING			(UINT32_C(1) << 3)
+#define	NVMX_ENV_NMI_WINDOW			(UINT32_C(1) << 22)
 #define	NVMX_ENV_VPID				(UINT32_C(1) << 5)
 #define	NVMX_ENV_TSC_SCALING			(UINT32_C(1) << 25)
 #define	NVMX_ENV_PREEMPTION_TIMER		(UINT32_C(1) << 6)
@@ -430,6 +432,13 @@ vmx_nested_entry_environment_capture(
 } while (0)
 	NVMX_ENV_READ32(controls.pinbased, VMX_NESTED_ENV_PINBASED);
 	NVMX_ENV_READ32(controls.primary, VMX_NESTED_ENV_PRIMARY);
+	/*
+	 * VMCS01's interrupt-window and NMI-window exiting bits wait for L1
+	 * to become interruptible; L2's interruptibility says nothing about
+	 * that.  VMCS02 takes these bits from VMCS12 and from the nested
+	 * event planner only (vmx_nested_event_window_controls).
+	 */
+	controls.primary &= ~(NVMX_ENV_INTERRUPT_WINDOW | NVMX_ENV_NMI_WINDOW);
 	NVMX_ENV_READ32(controls.secondary, VMX_NESTED_ENV_SECONDARY);
 	NVMX_ENV_READ32(controls.vmexit, VMX_NESTED_ENV_VMEXIT);
 	NVMX_ENV_READ32(controls.vmentry, VMX_NESTED_ENV_VMENTRY);
