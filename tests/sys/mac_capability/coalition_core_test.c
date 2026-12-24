@@ -1,0 +1,897 @@
+/*-
+ * SPDX-License-Identifier: BSD-2-Clause
+ *
+ * Copyright (c) 2026 Kory Heard
+ *
+ * Pins of the coalition core in base (kernel-identity-and-coalitions.md
+ * section 5, slice C1; sys/coalition.h).  Each case names the section
+ * whose rule it pins.  The two park cases need a test kernel
+ * (COALITION_TEST_HOOKS) and skip elsewhere with DEFERRED_DEBUG_KERNEL_TIER.
+ *
+ * Waits end on events: process exit (waitpid, procdesc kevents), pipe EOF
+ * (a close-on-exec write end closes at exec), the test hooks' blocking
+ * waits, or a coalition's own replies.  No sleep orders anything.
+ */
+
+#include <sys/param.h>
+#include <sys/event.h>
+#include <sys/ioctl.h>
+#include <sys/procdesc.h>
+#include <sys/resource.h>
+#include <sys/sysctl.h>
+#include <sys/user.h>
+#include <sys/wait.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <atf-c.h>
+
+#include "mac_capability_ioctl.h"
+#include "mac_capability_test_helpers.h"
+#include "mac_capability_coalition_proto.h"
+
+/* Retired operation numbers (mac_capability_coalition_proto.h). */
+#define	OP_RETIRED_SET_WATCHDOG		7
+#define	OP_RETIRED_HEARTBEAT		8
+#define	OP_RETIRED_JOIN_REHOME		14
+#define	OP_RETIRED_WATCHDOG_STAT	1000
+
+static int
+co_call(int fd, const void *req, size_t reqlen, const int *fds, int nfds,
+    void *reply, size_t replylen)
+{
+	struct mac_capability_call_args ca;
+
+	memset(&ca, 0, sizeof(ca));
+	ca.req = req;
+	ca.req_len = reqlen;
+	ca.req_fds = fds;
+	ca.req_nfds = nfds;
+	ca.reply = reply;
+	ca.reply_len = replylen;
+	return (ioctl(fd, MAC_CAPABILITY_CALL, &ca));
+}
+
+/* The status of a header-only operation, or -1 with errno. */
+static int
+co_op(int fd, uint32_t op, int passed)
+{
+	struct coalition_req_hdr hdr = { .op = op };
+	struct coalition_reply rpl;
+
+	if (co_call(fd, &hdr, sizeof(hdr), passed >= 0 ? &passed : NULL,
+	    passed >= 0 ? 1 : 0, &rpl, sizeof(rpl)) != 0)
+		return (-1);
+	return (rpl.status);
+}
+
+static int
+co_new(void)
+{
+	int fd;
+
+	fd = mac_capability_connect("coalition");
+	ATF_REQUIRE_MSG(fd >= 0, "coalition connect: %s", strerror(errno));
+	return (fd);
+}
+
+static void
+co_stat(int fd, struct coalition_stat_reply *sr)
+{
+	struct coalition_req_hdr hdr = { .op = COALITION_OP_STAT };
+
+	memset(sr, 0, sizeof(*sr));
+	ATF_REQUIRE_EQ(0, co_call(fd, &hdr, sizeof(hdr), NULL, 0, sr,
+	    sizeof(*sr)));
+	ATF_REQUIRE_EQ(0, sr->status);
+}
+
+static void
+co_rusage(int fd, struct coalition_rusage_reply *rr)
+{
+	struct coalition_req_hdr hdr = { .op = COALITION_OP_RUSAGE };
+
+	memset(rr, 0, sizeof(*rr));
+	ATF_REQUIRE_EQ(0, co_call(fd, &hdr, sizeof(hdr), NULL, 0, rr,
+	    sizeof(*rr)));
+	ATF_REQUIRE_EQ(0, rr->status);
+}
+
+static int
+co_set_signal(int fd, int sig)
+{
+	struct coalition_set_signal_req req = {
+	    .op = COALITION_OP_SET_SIGNAL, .signal = sig };
+	struct coalition_reply rpl;
+
+	ATF_REQUIRE_EQ(0, co_call(fd, &req, sizeof(req), NULL, 0, &rpl,
+	    sizeof(rpl)));
+	return (rpl.status);
+}
+
+static int
+co_graceful(int fd, int sig, uint32_t timeout_ms)
+{
+	struct coalition_graceful_req req = {
+	    .op = COALITION_OP_GRACEFUL, .signal = sig,
+	    .timeout_ms = timeout_ms };
+	struct coalition_reply rpl;
+
+	if (co_call(fd, &req, sizeof(req), NULL, 0, &rpl, sizeof(rpl)) != 0)
+		return (-1);
+	return (rpl.status);
+}
+
+static int
+kinfo_of(pid_t pid, struct kinfo_proc *kp)
+{
+	int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, pid };
+	size_t len = sizeof(*kp);
+
+	if (sysctl(mib, 4, kp, &len, NULL, 0) != 0)
+		return (-1);
+	return (len == sizeof(*kp) ? 0 : (errno = ESRCH, -1));
+}
+
+static int
+wait_status(pid_t pid)
+{
+	pid_t r;
+	int st;
+
+	while ((r = waitpid(pid, &st, 0)) == -1 && errno == EINTR)
+		;
+	ATF_REQUIRE_MSG(r == pid, "waitpid(%d): %s", (int)pid,
+	    strerror(errno));
+	return (st);
+}
+
+static void
+require_killed_by(pid_t pid, int sig, const char *what)
+{
+	int st;
+
+	st = wait_status(pid);
+	ATF_CHECK_MSG(WIFSIGNALED(st) && WTERMSIG(st) == sig,
+	    "%s: status %#x, want signal %d", what, st, sig);
+}
+
+/*
+ * JOIN and ENLIST take only a process that has not exec'd (5.4), and the
+ * test program has: the rest of the body runs in a fork child that returns
+ * to ATF and writes the result; this process passes its status through.
+ */
+static void
+continue_in_unexeced_child(void)
+{
+	pid_t pid;
+	int st;
+
+	pid = fork();
+	ATF_REQUIRE_MSG(pid >= 0, "fork: %s", strerror(errno));
+	if (pid == 0)
+		return;
+	st = wait_status(pid);
+	if (WIFEXITED(st))
+		_exit(WEXITSTATUS(st));
+	atf_tc_fail("the case's pre-exec child died by signal %d",
+	    WTERMSIG(st));
+}
+
+/*
+ * A pdfork child that ignores the signals in ign (a mask of SIGHUP, SIGTERM
+ * and SIGUSR1 bits as 1 << sig), reports on ready[1] that it is set up, and
+ * then pauses until it is killed.
+ */
+static pid_t
+member_spawn(int *pd, unsigned ign)
+{
+	int ready[2];
+	pid_t pid;
+	char b;
+
+	ATF_REQUIRE_EQ(0, pipe(ready));
+	pid = pdfork(pd, 0);
+	ATF_REQUIRE(pid >= 0);
+	if (pid == 0) {
+		close(ready[0]);
+		for (int s = 1; s < 32; s++)
+			if ((ign & (1u << s)) != 0)
+				signal(s, SIG_IGN);
+		(void)write(ready[1], "r", 1);
+		for (;;)
+			pause();
+	}
+	close(ready[1]);
+	ATF_REQUIRE_EQ(1, read(ready[0], &b, 1));
+	close(ready[0]);
+	return (pid);
+}
+
+static void
+enlist_ok(int cfd, int pd)
+{
+
+	ATF_REQUIRE_EQ_MSG(0, co_op(cfd, COALITION_OP_ENLIST, pd),
+	    "enlist: %s", strerror(errno));
+}
+
+static bool
+have_test_hooks(void)
+{
+	size_t len = 0;
+
+	return (sysctlbyname("debug.coalition.test_park_wait", NULL, &len,
+	    NULL, 0) == 0 || errno == ENOMEM);
+}
+
+static void
+park_ctl(const char *name, int v)
+{
+
+	ATF_REQUIRE_MSG(sysctlbyname(name, NULL, NULL, &v, sizeof(v)) == 0,
+	    "%s=%d: %s", name, v, strerror(errno));
+}
+
+/* ---------------------------------------------------------------- 5.2 */
+
+ATF_TC_WITHOUT_HEAD(fork_while_terminating_eagain);
+ATF_TC_BODY(fork_while_terminating_eagain, tc)
+{
+	int cfd, pd, st;
+	pid_t m;
+
+	cfd = co_new();
+	/* SIGUSR1, which the member ignores, so it outlives the walk. */
+	ATF_REQUIRE_EQ(0, co_set_signal(cfd, SIGUSR1));
+	m = pdfork(&pd, 0);
+	ATF_REQUIRE(m >= 0);
+	if (m == 0) {
+		pid_t c;
+
+		signal(SIGUSR1, SIG_IGN);
+		if (co_op(cfd, COALITION_OP_JOIN, -1) != 0 ||
+		    co_op(cfd, COALITION_OP_TERMINATE, -1) != 0)
+			_exit(100);
+		c = fork();
+		if (c == 0)
+			_exit(101);
+		_exit(c == -1 ? errno : 102);
+	}
+	st = wait_status(m);
+	ATF_REQUIRE_MSG(WIFEXITED(st), "member status %#x", st);
+	ATF_CHECK_EQ_MSG(EAGAIN, WEXITSTATUS(st),
+	    "fork in a terminating coalition answered %d", WEXITSTATUS(st));
+	close(pd);
+	close(cfd);
+}
+
+/*
+ * A fork admitted while the coalition was ACTIVE is held between admission
+ * and link (park 1) while the coalition is terminated; the link must kill
+ * the child before it runs any user code.
+ */
+ATF_TC_WITHOUT_HEAD(terminate_during_fork_link);
+ATF_TC_BODY(terminate_during_fork_link, tc)
+{
+	int cfd, pd, go[2], ran[2], st;
+	pid_t m;
+	char b;
+
+	if (!have_test_hooks())
+		atf_tc_skip("DEFERRED_DEBUG_KERNEL_TIER: needs "
+		    "COALITION_TEST_HOOKS");
+	cfd = co_new();
+	ATF_REQUIRE_EQ(0, co_set_signal(cfd, SIGUSR1));
+	ATF_REQUIRE_EQ(0, pipe(go));
+	ATF_REQUIRE_EQ(0, pipe(ran));
+	m = pdfork(&pd, 0);
+	ATF_REQUIRE(m >= 0);
+	if (m == 0) {
+		pid_t c;
+
+		signal(SIGUSR1, SIG_IGN);
+		close(go[1]);
+		close(ran[0]);
+		if (co_op(cfd, COALITION_OP_JOIN, -1) != 0)
+			_exit(100);
+		if (read(go[0], &b, 1) != 1)
+			_exit(101);
+		c = fork();
+		if (c == 0) {
+			/* User code in the child: must never run. */
+			(void)write(ran[1], "x", 1);
+			_exit(0);
+		}
+		if (c == -1)
+			_exit(102);
+		st = wait_status(c);
+		_exit(WIFSIGNALED(st) ? WTERMSIG(st) + 64 : 103);
+	}
+	close(go[0]);
+	close(ran[1]);
+	park_ctl("debug.coalition.test_park_link", m);
+	ATF_REQUIRE_EQ(1, write(go[1], "g", 1));
+	park_ctl("debug.coalition.test_park_wait", 1);
+	ATF_REQUIRE_EQ(0, co_op(cfd, COALITION_OP_TERMINATE, -1));
+	park_ctl("debug.coalition.test_park_release", 1);
+	st = wait_status(m);
+	ATF_REQUIRE_MSG(WIFEXITED(st), "member status %#x", st);
+	ATF_CHECK_EQ_MSG(SIGKILL + 64, WEXITSTATUS(st),
+	    "late-linked child: member reported %d", WEXITSTATUS(st));
+	ATF_CHECK_EQ_MSG(0, read(ran[0], &b, 1),
+	    "the late-linked child ran user code");
+	close(pd);
+	close(cfd);
+}
+
+/* A zombie keeps its coalition until it is reaped (5.2, SR2 addendum). */
+ATF_TC_WITHOUT_HEAD(zombie_keeps_coalition_until_reap);
+ATF_TC_BODY(zombie_keeps_coalition_until_reap, tc)
+{
+	struct coalition_stat_reply sr;
+	struct coalition_rusage_reply rr;
+	struct kinfo_proc kp;
+	struct kevent ev;
+	int cfd, pd, kq, go[2];
+	pid_t m;
+	char b;
+
+	cfd = co_new();
+	co_stat(cfd, &sr);
+	ATF_REQUIRE_EQ(0, pipe(go));
+	m = pdfork(&pd, 0);
+	ATF_REQUIRE(m >= 0);
+	if (m == 0) {
+		close(go[1]);
+		(void)read(go[0], &b, 1);
+		_exit(7);
+	}
+	close(go[0]);
+	enlist_ok(cfd, pd);
+	kq = kqueue();
+	ATF_REQUIRE(kq >= 0);
+	EV_SET(&ev, pd, EVFILT_PROCDESC, EV_ADD, NOTE_EXIT, 0, NULL);
+	ATF_REQUIRE_EQ(0, kevent(kq, &ev, 1, NULL, 0, NULL));
+	close(go[1]);
+	ATF_REQUIRE_EQ(1, kevent(kq, NULL, 0, &ev, 1, NULL));
+	/* Exited, not reaped: still a member. */
+	ATF_REQUIRE_EQ(0, kinfo_of(m, &kp));
+	ATF_CHECK_EQ(SZOMB, kp.ki_stat);
+	ATF_CHECK_EQ_MSG(sr.id, kp.ki_coalition,
+	    "zombie's ki_coalition %ju, coalition %ju",
+	    (uintmax_t)kp.ki_coalition, (uintmax_t)sr.id);
+	co_stat(cfd, &sr);
+	ATF_CHECK_EQ(1u, sr.process_count);
+	co_rusage(cfd, &rr);
+	ATF_CHECK_EQ(1u, rr.zombies);
+	ATF_CHECK_EQ(0u, rr.nprocs);
+	ATF_CHECK_EQ(1u, rr.tasks_exited);
+	/* Reap: the membership ends. */
+	ATF_CHECK(WIFEXITED(wait_status(m)));
+	co_stat(cfd, &sr);
+	ATF_CHECK_EQ(0u, sr.process_count);
+	co_rusage(cfd, &rr);
+	ATF_CHECK_EQ(0u, rr.zombies);
+	close(kq);
+	close(pd);
+	close(cfd);
+}
+
+/* Burn at least min_usec of CPU time, measured on our own clock. */
+static void
+burn_cpu(uint64_t min_usec)
+{
+	struct rusage ru;
+	volatile uint64_t x = 0;
+
+	for (;;) {
+		for (int i = 0; i < 100000; i++)
+			x += i;
+		ATF_REQUIRE_EQ(0, getrusage(RUSAGE_SELF, &ru));
+		if ((uint64_t)ru.ru_utime.tv_sec * 1000000 +
+		    ru.ru_utime.tv_usec + (uint64_t)ru.ru_stime.tv_sec *
+		    1000000 + ru.ru_stime.tv_usec >= min_usec)
+			return;
+	}
+}
+
+static uint64_t
+self_cpu_usec(void)
+{
+	struct rusage ru;
+
+	ATF_REQUIRE_EQ(0, getrusage(RUSAGE_SELF, &ru));
+	return ((uint64_t)ru.ru_utime.tv_sec * 1000000 + ru.ru_utime.tv_usec +
+	    (uint64_t)ru.ru_stime.tv_sec * 1000000 + ru.ru_stime.tv_usec);
+}
+
+/* CPU use of a member that exited and was reaped stays counted (5.2). */
+ATF_TC_WITHOUT_HEAD(rusage_includes_exited);
+ATF_TC_BODY(rusage_includes_exited, tc)
+{
+	struct coalition_rusage_reply rr;
+	int cfd, pd, go[2];
+	pid_t m;
+	char b;
+
+	cfd = co_new();
+	ATF_REQUIRE_EQ(0, pipe(go));
+	m = pdfork(&pd, 0);
+	ATF_REQUIRE(m >= 0);
+	if (m == 0) {
+		close(go[1]);
+		(void)read(go[0], &b, 1);
+		burn_cpu(100000);
+		_exit(0);
+	}
+	close(go[0]);
+	enlist_ok(cfd, pd);
+	close(go[1]);
+	ATF_CHECK(WIFEXITED(wait_status(m)));
+	co_rusage(cfd, &rr);
+	ATF_CHECK_EQ(0u, rr.nprocs);
+	ATF_CHECK_EQ(1u, rr.tasks_started);
+	ATF_CHECK_EQ(1u, rr.tasks_exited);
+	ATF_CHECK_MSG(rr.user_usec + rr.sys_usec >= 50000,
+	    "reaped member's CPU time lost: %ju us",
+	    (uintmax_t)(rr.user_usec + rr.sys_usec));
+	close(pd);
+	close(cfd);
+}
+
+/*
+ * A member that forks and reaps a member child: the child's time is
+ * counted once, at its own reap, not again inside its parent's (5.2).
+ * Counting it twice would give about twice the child's time, so the bound
+ * is the reported sum plus half of the child's share.  The 20 ms slack is
+ * the rounding of the coalition's user/system split, which is recomputed
+ * from summed statclock ticks (at least one tick at stathz 127 or more).
+ */
+ATF_TC_WITHOUT_HEAD(rusage_exited_counted_once);
+ATF_TC_BODY(rusage_exited_counted_once, tc)
+{
+	struct coalition_rusage_reply rr;
+	uint64_t times[2], total;
+	int cfd, pd, go[2], rep[2];
+	pid_t m;
+	char b;
+
+	cfd = co_new();
+	ATF_REQUIRE_EQ(0, pipe(go));
+	ATF_REQUIRE_EQ(0, pipe(rep));
+	m = pdfork(&pd, 0);
+	ATF_REQUIRE(m >= 0);
+	if (m == 0) {
+		uint64_t t[2];
+		int p[2];
+		pid_t c;
+
+		close(go[1]);
+		close(rep[0]);
+		(void)read(go[0], &b, 1);
+		if (pipe(p) != 0)
+			_exit(100);
+		c = fork();
+		if (c == 0) {
+			burn_cpu(200000);
+			t[0] = self_cpu_usec();
+			(void)write(p[1], &t[0], sizeof(t[0]));
+			_exit(0);
+		}
+		close(p[1]);
+		if (read(p[0], &t[0], sizeof(t[0])) != sizeof(t[0]))
+			_exit(101);
+		(void)wait_status(c);
+		t[1] = self_cpu_usec();
+		(void)write(rep[1], t, sizeof(t));
+		_exit(0);
+	}
+	close(go[0]);
+	close(rep[1]);
+	enlist_ok(cfd, pd);
+	close(go[1]);
+	ATF_REQUIRE_EQ((ssize_t)sizeof(times), read(rep[0], times,
+	    sizeof(times)));
+	ATF_CHECK(WIFEXITED(wait_status(m)));
+	co_rusage(cfd, &rr);
+	ATF_CHECK_EQ(2u, rr.tasks_exited);
+	total = rr.user_usec + rr.sys_usec;
+	ATF_CHECK_MSG(total + 20000 >= times[0],
+	    "child's time missing: total %ju us, child %ju us",
+	    (uintmax_t)total, (uintmax_t)times[0]);
+	ATF_CHECK_MSG(total <= times[0] + times[0] / 2 + times[1] + 20000,
+	    "child's time counted twice: total %ju us, child %ju, member %ju",
+	    (uintmax_t)total, (uintmax_t)times[0], (uintmax_t)times[1]);
+	close(rep[0]);
+	close(pd);
+	close(cfd);
+}
+
+/* ---------------------------------------------------------------- 5.3 */
+
+/* GRACEFUL's escalation reaches a member that ignored its signal. */
+ATF_TC(graceful_escalation_kills_sigterm_survivor);
+ATF_TC_HEAD(graceful_escalation_kills_sigterm_survivor, tc)
+{
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(graceful_escalation_kills_sigterm_survivor, tc)
+{
+	struct kinfo_proc kp;
+	int cfd, pd;
+	pid_t m;
+
+	cfd = co_new();
+	m = member_spawn(&pd, 1u << SIGTERM);
+	enlist_ok(cfd, pd);
+	/* The grace is the caller's own deadline, part of the request. */
+	ATF_CHECK_EQ(0, co_graceful(cfd, SIGTERM, 100));
+	/*
+	 * The escalation walk signalled synchronously before GRACEFUL
+	 * returned: the survivor is exiting or has SIGKILL pending.  Checked
+	 * before waiting, so a walk that skipped it fails here, not by the
+	 * ATF timeout.
+	 */
+	ATF_REQUIRE_EQ(0, kinfo_of(m, &kp));
+	ATF_REQUIRE_MSG(kp.ki_stat == SZOMB || (kp.ki_flag & P_WEXIT) != 0 ||
+	    sigismember(&kp.ki_siglist, SIGKILL),
+	    "the escalation walk did not reach the SIGTERM survivor");
+	require_killed_by(m, SIGKILL, "SIGTERM survivor");
+	close(pd);
+	close(cfd);
+}
+
+/* GRACEFUL ends the coalition even when every member left in the grace. */
+ATF_TC_WITHOUT_HEAD(graceful_ends_coalition);
+ATF_TC_BODY(graceful_ends_coalition, tc)
+{
+	struct coalition_stat_reply sr;
+	int cfd, pd;
+	pid_t m;
+
+	continue_in_unexeced_child();
+	cfd = co_new();
+	m = member_spawn(&pd, 0);
+	enlist_ok(cfd, pd);
+	ATF_CHECK_EQ(0, co_graceful(cfd, SIGTERM, 60000));
+	require_killed_by(m, SIGTERM, "graceful member");
+	co_stat(cfd, &sr);
+	ATF_CHECK_MSG((sr.flags & COF_TERMINATING) != 0,
+	    "coalition still open after GRACEFUL (flags %#x)", sr.flags);
+	ATF_CHECK_EQ_MSG(ESHUTDOWN, co_op(cfd, COALITION_OP_JOIN, -1),
+	    "JOIN after GRACEFUL");
+	close(pd);
+	/* Not a member: closing it here is safe. */
+	close(cfd);
+}
+
+struct graceful_arg {
+	int	fd;
+	int	status;
+};
+
+static void *
+graceful_thread(void *arg)
+{
+	struct graceful_arg *ga = arg;
+
+	ga->status = co_graceful(ga->fd, SIGTERM, 60000);
+	return (NULL);
+}
+
+/*
+ * A graceful SIGTERM walk is held (park 2) before it signals member A while
+ * TERMINATE starts a SIGKILL walk: the newer walk reaches every member, the
+ * older one returns, and both members die by SIGKILL (5.3, rev 1.2 B2).
+ */
+ATF_TC(overlapping_walks_terminate);
+ATF_TC_HEAD(overlapping_walks_terminate, tc)
+{
+	atf_tc_set_md_var(tc, "timeout", "120");
+}
+ATF_TC_BODY(overlapping_walks_terminate, tc)
+{
+	struct graceful_arg ga;
+	pthread_t t;
+	int cfd, pda, pdb;
+	pid_t a, b;
+
+	if (!have_test_hooks())
+		atf_tc_skip("DEFERRED_DEBUG_KERNEL_TIER: needs "
+		    "COALITION_TEST_HOOKS");
+	cfd = co_new();
+	a = member_spawn(&pda, 1u << SIGTERM);
+	b = member_spawn(&pdb, 1u << SIGTERM);
+	enlist_ok(cfd, pda);
+	enlist_ok(cfd, pdb);
+	park_ctl("debug.coalition.test_park_walk", a);
+	ga.fd = cfd;
+	ga.status = -2;
+	ATF_REQUIRE_EQ(0, pthread_create(&t, NULL, graceful_thread, &ga));
+	park_ctl("debug.coalition.test_park_wait", 2);
+	ATF_REQUIRE_EQ(0, co_op(cfd, COALITION_OP_TERMINATE, -1));
+	require_killed_by(b, SIGKILL, "member B");
+	require_killed_by(a, SIGKILL, "member A");
+	park_ctl("debug.coalition.test_park_release", 2);
+	ATF_REQUIRE_EQ(0, pthread_join(t, NULL));
+	ATF_CHECK_MSG(ga.status == 0 || ga.status == ESHUTDOWN,
+	    "graceful answered %d", ga.status);
+	close(pda);
+	close(pdb);
+	close(cfd);
+}
+
+/* The last close terminates the processes; no release mode (SQ2). */
+ATF_TC_WITHOUT_HEAD(close_always_kills);
+ATF_TC_BODY(close_always_kills, tc)
+{
+	int cfd, pd;
+	pid_t m;
+
+	cfd = co_new();
+	m = member_spawn(&pd, (1u << SIGHUP) | (1u << SIGTERM));
+	enlist_ok(cfd, pd);
+	close(cfd);
+	require_killed_by(m, SIGKILL, "member at close");
+	close(pd);
+}
+
+/*
+ * A member that closes its own coalition is signalled like the others; the
+ * close completes and the signal arrives as it returns (SQ2, A5).
+ */
+ATF_TC_WITHOUT_HEAD(closer_member_killed_after_return);
+ATF_TC_BODY(closer_member_killed_after_return, tc)
+{
+	int cfd, pd, after[2], go[2];
+	pid_t m;
+	char b;
+
+	cfd = co_new();
+	ATF_REQUIRE_EQ(0, pipe(after));
+	ATF_REQUIRE_EQ(0, pipe(go));
+	m = pdfork(&pd, 0);
+	ATF_REQUIRE(m >= 0);
+	if (m == 0) {
+		close(after[0]);
+		close(go[1]);
+		if (co_op(cfd, COALITION_OP_JOIN, -1) != 0)
+			_exit(100);
+		/* EOF: the parent closed its descriptor; ours is the last. */
+		if (read(go[0], &b, 1) != 0)
+			_exit(101);
+		close(cfd);
+		(void)write(after[1], "s", 1);	/* must not run */
+		_exit(0);
+	}
+	close(after[1]);
+	close(go[0]);
+	close(cfd);
+	close(go[1]);
+	require_killed_by(m, SIGKILL, "closing member");
+	ATF_CHECK_EQ_MSG(0, read(after[0], &b, 1),
+	    "the closing member ran after its close returned");
+	close(after[0]);
+	close(pd);
+}
+
+/*
+ * Departure from Unix, recorded (5.3): a job that ignores SIGHUP in its own
+ * session still dies when its login coalition is closed.
+ */
+ATF_TC_WITHOUT_HEAD(nohup_job_dies_at_session_close);
+ATF_TC_BODY(nohup_job_dies_at_session_close, tc)
+{
+	int cfd, pd, ready[2];
+	pid_t m;
+	char b;
+
+	cfd = co_new();
+	ATF_REQUIRE_EQ(0, pipe(ready));
+	m = pdfork(&pd, 0);
+	ATF_REQUIRE(m >= 0);
+	if (m == 0) {
+		close(ready[0]);
+		signal(SIGHUP, SIG_IGN);
+		(void)setsid();
+		(void)write(ready[1], "r", 1);
+		for (;;)
+			pause();
+	}
+	close(ready[1]);
+	ATF_REQUIRE_EQ(1, read(ready[0], &b, 1));
+	enlist_ok(cfd, pd);
+	close(cfd);
+	require_killed_by(m, SIGKILL, "nohup job");
+	close(ready[0]);
+	close(pd);
+}
+
+/* A process leader's exit terminates the coalition (D-C1-2). */
+ATF_TC_WITHOUT_HEAD(leader_exit_terminates);
+ATF_TC_BODY(leader_exit_terminates, tc)
+{
+	int cfd, pdl, pdm;
+	pid_t l, m;
+
+	cfd = co_new();
+	l = member_spawn(&pdl, 0);
+	m = member_spawn(&pdm, (1u << SIGHUP) | (1u << SIGTERM));
+	enlist_ok(cfd, pdl);
+	enlist_ok(cfd, pdm);
+	ATF_REQUIRE_EQ(0, co_op(cfd, COALITION_OP_SET_LEADER, pdl));
+	ATF_REQUIRE_EQ(0, pdkill(pdl, SIGUSR2));
+	require_killed_by(l, SIGUSR2, "leader");
+	require_killed_by(m, SIGKILL, "member after the leader's exit");
+	close(pdl);
+	close(pdm);
+	close(cfd);
+}
+
+/* ---------------------------------------------------------------- 5.4 */
+
+ATF_TC_WITHOUT_HEAD(enlist_member_ebusy);
+ATF_TC_BODY(enlist_member_ebusy, tc)
+{
+	int a, b, pd;
+	pid_t m;
+
+	a = co_new();
+	b = co_new();
+	m = member_spawn(&pd, 0);
+	enlist_ok(a, pd);
+	ATF_CHECK_EQ(EBUSY, co_op(a, COALITION_OP_ENLIST, pd));
+	ATF_CHECK_EQ(EBUSY, co_op(b, COALITION_OP_ENLIST, pd));
+	close(a);
+	require_killed_by(m, SIGKILL, "member");
+	close(b);
+	close(pd);
+}
+
+/* An inherited membership is as fixed as an enlisted one: no re-home. */
+ATF_TC_WITHOUT_HEAD(membership_fixed_for_life);
+ATF_TC_BODY(membership_fixed_for_life, tc)
+{
+	struct coalition_stat_reply sa;
+	struct kinfo_proc kp;
+	int a, b, pd;
+	pid_t c;
+
+	continue_in_unexeced_child();
+	a = co_new();
+	b = co_new();
+	ATF_REQUIRE_EQ(0, co_op(a, COALITION_OP_JOIN, -1));
+	co_stat(a, &sa);
+	c = member_spawn(&pd, 0);
+	ATF_CHECK_EQ_MSG(EBUSY, co_op(b, COALITION_OP_ENLIST, pd),
+	    "an inherited membership was moved");
+	ATF_CHECK_EQ(EBUSY, co_op(b, COALITION_OP_JOIN, -1));
+	ATF_REQUIRE_EQ(0, kinfo_of(c, &kp));
+	ATF_CHECK_EQ(sa.id, kp.ki_coalition);
+	ATF_REQUIRE_EQ(0, kinfo_of(getpid(), &kp));
+	ATF_CHECK_EQ(sa.id, kp.ki_coalition);
+	ATF_REQUIRE_EQ(0, pdkill(pd, SIGKILL));
+	(void)wait_status(c);
+	close(pd);
+	close(b);
+	/* Member of a: exit closes it. */
+}
+
+ATF_TC_WITHOUT_HEAD(enlist_after_exec_ebusy);
+ATF_TC_BODY(enlist_after_exec_ebusy, tc)
+{
+	int cfd, pd, execd[2];
+	pid_t m;
+	char b;
+
+	cfd = co_new();
+	ATF_REQUIRE_EQ(0, pipe2(execd, O_CLOEXEC));
+	m = pdfork(&pd, 0);
+	ATF_REQUIRE(m >= 0);
+	if (m == 0) {
+		close(execd[0]);
+		execl("/bin/sleep", "sleep", "3600", (char *)NULL);
+		_exit(127);
+	}
+	close(execd[1]);
+	/* EOF: the close-on-exec write end closed at the child's exec. */
+	ATF_REQUIRE_EQ(0, read(execd[0], &b, 1));
+	ATF_CHECK_EQ_MSG(EBUSY, co_op(cfd, COALITION_OP_ENLIST, pd),
+	    "a process that has exec'd was enlisted");
+	ATF_REQUIRE_EQ(0, pdkill(pd, SIGKILL));
+	(void)wait_status(m);
+	close(execd[0]);
+	close(pd);
+	close(cfd);
+}
+
+/* The test program itself has exec'd: its JOIN is refused. */
+ATF_TC_WITHOUT_HEAD(join_after_exec_ebusy);
+ATF_TC_BODY(join_after_exec_ebusy, tc)
+{
+	struct coalition_stat_reply sr;
+	int cfd;
+
+	cfd = co_new();
+	ATF_CHECK_EQ_MSG(EBUSY, co_op(cfd, COALITION_OP_JOIN, -1),
+	    "JOIN after exec");
+	co_stat(cfd, &sr);
+	ATF_CHECK_EQ(0u, sr.process_count);
+	close(cfd);
+}
+
+ATF_TC_WITHOUT_HEAD(join_rehome_einval);
+ATF_TC_BODY(join_rehome_einval, tc)
+{
+	struct coalition_stat_reply sa, sb;
+	int a, b;
+
+	continue_in_unexeced_child();
+	a = co_new();
+	b = co_new();
+	ATF_REQUIRE_EQ(0, co_op(a, COALITION_OP_JOIN, -1));
+	ATF_CHECK_EQ_MSG(EINVAL, co_op(b, OP_RETIRED_JOIN_REHOME, -1),
+	    "retired JOIN_REHOME accepted");
+	co_stat(a, &sa);
+	co_stat(b, &sb);
+	ATF_CHECK_EQ(1u, sa.process_count);
+	ATF_CHECK_EQ(0u, sb.process_count);
+	close(b);
+}
+
+ATF_TC_WITHOUT_HEAD(watchdog_ops_einval);
+ATF_TC_BODY(watchdog_ops_einval, tc)
+{
+	static const uint32_t ops[] = { OP_RETIRED_SET_WATCHDOG,
+	    OP_RETIRED_HEARTBEAT, OP_RETIRED_WATCHDOG_STAT };
+	struct {
+		uint32_t op;
+		uint32_t timeout_ms;
+	} req;
+	struct coalition_reply rpl;
+	int cfd;
+
+	cfd = co_new();
+	for (size_t i = 0; i < nitems(ops); i++) {
+		req.op = ops[i];
+		req.timeout_ms = 1000;
+		memset(&rpl, 0xff, sizeof(rpl));
+		ATF_REQUIRE_EQ(0, co_call(cfd, &req, sizeof(req), NULL, 0,
+		    &rpl, sizeof(rpl)));
+		ATF_CHECK_EQ_MSG(EINVAL, rpl.status, "op %u answered %d",
+		    ops[i], rpl.status);
+	}
+	close(cfd);
+}
+
+ATF_TP_ADD_TCS(tp)
+{
+	ATF_TP_ADD_TC(tp, fork_while_terminating_eagain);
+	ATF_TP_ADD_TC(tp, terminate_during_fork_link);
+	ATF_TP_ADD_TC(tp, zombie_keeps_coalition_until_reap);
+	ATF_TP_ADD_TC(tp, rusage_includes_exited);
+	ATF_TP_ADD_TC(tp, rusage_exited_counted_once);
+	ATF_TP_ADD_TC(tp, graceful_escalation_kills_sigterm_survivor);
+	ATF_TP_ADD_TC(tp, graceful_ends_coalition);
+	ATF_TP_ADD_TC(tp, overlapping_walks_terminate);
+	ATF_TP_ADD_TC(tp, close_always_kills);
+	ATF_TP_ADD_TC(tp, closer_member_killed_after_return);
+	ATF_TP_ADD_TC(tp, nohup_job_dies_at_session_close);
+	ATF_TP_ADD_TC(tp, leader_exit_terminates);
+	ATF_TP_ADD_TC(tp, enlist_member_ebusy);
+	ATF_TP_ADD_TC(tp, membership_fixed_for_life);
+	ATF_TP_ADD_TC(tp, enlist_after_exec_ebusy);
+	ATF_TP_ADD_TC(tp, join_after_exec_ebusy);
+	ATF_TP_ADD_TC(tp, join_rehome_einval);
+	ATF_TP_ADD_TC(tp, watchdog_ops_einval);
+	return (atf_no_error());
+}
