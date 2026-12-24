@@ -335,10 +335,15 @@ nvmx_runtime_invvpid(void *arg,
 	 * destination-local target later.
 	 */
 	if (runtime->vpid_owner->active) {
+		/*
+		 * Individual-address (type 0) translates to an address scope;
+		 * the whole-context flush requested below covers it.
+		 */
 		error = vmx_nested_invvpid_translate(invalidation,
 		    runtime->vpid_owner->effective_vpid, &hardware);
 		if (error != 0 ||
-		    hardware.scope != VMX_NESTED_INVALIDATE_VPID_SINGLE ||
+		    (hardware.scope != VMX_NESTED_INVALIDATE_VPID_SINGLE &&
+		    hardware.scope != VMX_NESTED_INVALIDATE_VPID_ADDRESS) ||
 		    hardware.context !=
 		    runtime->vpid_owner->effective_vpid)
 			return (nvmx_runtime_error(error == 0 ? EPROTO :
