@@ -37,6 +37,7 @@ ATF_TESTS_SH+=	linux_vectored2_test
 ${PACKAGE}FILES+=	linux_vectored2.c
 ATF_TESTS_SH+=	linux_pidfd_test
 ${PACKAGE}FILES+=	linux_pidfd.c
+${PACKAGE}FILES+=	linux_pidfd_probes.c
 ATF_TESTS_SH+=	linux_madvise_test
 ${PACKAGE}FILES+=	linux_madvise.c
 ATF_TESTS_SH+=	linux_futex2_test

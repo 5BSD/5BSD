@@ -138,6 +138,7 @@ struct mac_capability_callback_state {
  *   (M)   Protected by ci_mtx.
  *   (R)   Protected by refcount (ci_refcnt).
  *   (A)   Atomic operations only (one-way latch).
+ *   (C)   Atomic counter (see mac_capability_instance_rele()).
  *   (L)   Protected by mac_capability_registry_lock (xlock).
  */
 struct mac_capability_instance {
@@ -169,6 +170,17 @@ struct mac_capability_instance {
 	bool		ci_kick_pending;	/* (M) retry wakeup raced dispatch */
 	struct mtx	ci_mtx;			/* instance lock */
 	volatile u_int	ci_refcnt;		/* (R) reference count */
+	/*
+	 * (C) Threads in mac_capability_instance_wait_refs(): a release wakes
+	 * waiters only while one is registered.
+	 */
+	volatile u_int	ci_refwaiters;
+	/*
+	 * (C) Releasers still inside mac_capability_instance_rele() after
+	 * dropping their reference, plus MAC_CAPABILITY_REL_DRAIN while
+	 * mac_capability_instance_free() waits for them to leave.
+	 */
+	volatile u_int	ci_releasing;
 	int		ci_flags;		/* (M) MAC_CAPABILITY_SF_* */
 	int		ci_restricted;		/* (A) MAC_CAPABILITY_RF_* one-way latch */
 	int		ci_inflight;		/* (M) active handler+call count */
@@ -237,6 +249,8 @@ bool	mac_capability_callback_state_done(struct mac_capability_callback_state *cs
 /* Sleep until the callback returned (event driven); caller holds a reference. */
 void	mac_capability_callback_state_wait(struct mac_capability_callback_state *cs,
 	    const char *wmesg);
+/* ci_releasing: the freeing thread waits for releasers to leave. */
+#define	MAC_CAPABILITY_REL_DRAIN	0x80000000u
 /* Sleep until at most max (1 or 2) references remain; caller holds one. */
 void	mac_capability_instance_wait_refs(struct mac_capability_instance *s,
 	    u_int max, const char *wmesg);
@@ -314,6 +328,9 @@ void	mac_capability_test_issuer_anchor(void);
 int	mac_capability_test_issuer_wait_live(u_int);
 void	mac_capability_test_issuer_park(pid_t pid, size_t len);
 void	mac_capability_test_issuer_fork_park(struct proc *parent);
+/* The release park: one pause in instance_rele(), two marks in the free. */
+void	mac_capability_test_issuer_rele_park(const void *obj);
+void	mac_capability_test_issuer_rele_mark(const void *obj, bool freed);
 #endif
 
 #endif /* _KERNEL */

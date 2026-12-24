@@ -3194,6 +3194,145 @@ ATF_TC_CLEANUP(handler_revoke_frees_endpoint_carrying_itself, tc)
 	    NULL, &value, sizeof(value));
 }
 
+/*
+ * The release park of the test kernel.  A write of 1 to debug.mac_capability.
+ * test_rele_state arms it for the writing thread, whose next release of an
+ * instance reference that is not the last stops inside the release, with the
+ * reference already dropped.  A write of debug.mac_capability.test_rele_wait
+ * returns once that thread is parked (ENOENT if the park was disarmed
+ * first).  The free of that instance ends the park and leaves a mark to
+ * read: 3 if it found the releaser and waited for it, 4 if it freed the
+ * instance with the releaser still inside.  A write of 0 disarms and
+ * releases.
+ */
+#define	RELE_PARK_ARMED		1
+#define	RELE_PARK_DRAINED	3
+
+static int
+rele_park_state(void)
+{
+	size_t len;
+	int value;
+
+	len = sizeof(value);
+	if (sysctlbyname("debug.mac_capability.test_rele_state", &value, &len,
+	    NULL, 0) != 0)
+		return (-1);
+	return (value);
+}
+
+static int
+rele_park_set(int value)
+{
+
+	return (sysctlbyname("debug.mac_capability.test_rele_state", NULL,
+	    NULL, &value, sizeof(value)));
+}
+
+struct rele_park_sender {
+	sem_t	armed;
+	int	fd;
+	int	arm_errno;
+	int	send_result;
+	int	send_errno;
+};
+
+static void *
+rele_park_send(void *arg)
+{
+	struct rele_park_sender *sender = arg;
+	unsigned char byte = 0;
+
+	if (rele_park_set(RELE_PARK_ARMED) != 0)
+		sender->arm_errno = errno;
+	(void)sem_post(&sender->armed);
+	if (sender->arm_errno != 0)
+		return (NULL);
+	sender->send_result = chan_send(sender->fd, &byte, sizeof(byte));
+	sender->send_errno = errno;
+	/* A send that never parked answers the waiter instead of leaving it. */
+	if (rele_park_state() == RELE_PARK_ARMED)
+		(void)rele_park_set(0);
+	return (NULL);
+}
+
+ATF_TC_WITH_CLEANUP(close_waits_for_releaser_in_rele);
+ATF_TC_HEAD(close_waits_for_releaser_in_rele, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "the free of an endpoint waits for a thread that has dropped its "
+	    "reference and is still inside the release");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_channel");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(close_waits_for_releaser_in_rele, tc)
+{
+	struct rele_park_sender sender;
+	pthread_t td;
+	int P[2], error, saved, state, value, waited;
+
+	if (rele_park_state() < 0)
+		atf_tc_skip("DEFERRED_TEST_KERNEL_TIER: needs the release park "
+		    "of the test kernel (GENERIC-TEST, debug.mac_capability."
+		    "test_rele_state)");
+	device_pair(P);
+	memset(&sender, 0, sizeof(sender));
+	ATF_REQUIRE(sem_init(&sender.armed, 0, 0) == 0);
+	/*
+	 * The sender is P[1], which has never had a message of its own to
+	 * handle, so it is idle and its send goes straight to P[0]: the
+	 * sending thread itself holds P[0] across the delivery and releases
+	 * it, and parks there.  (P[0] carried the request that made the pair,
+	 * and its task may still be finishing.)
+	 */
+	sender.fd = P[1];
+	saved = set_direct(1);
+	ATF_REQUIRE_MSG(saved >= 0, "kern.mac_capability.direct_delivery: %s",
+	    strerror(errno));
+	ATF_REQUIRE_EQ(0, pthread_create(&td, NULL, rele_park_send, &sender));
+	/* Armed before the wait: an idle park answers the wait with ENOENT. */
+	while (sem_wait(&sender.armed) != 0)
+		ATF_REQUIRE_MSG(errno == EINTR, "sem_wait: %s",
+		    strerror(errno));
+	value = 1;
+	waited = sender.arm_errno != 0 ? 0 :
+	    sysctlbyname("debug.mac_capability.test_rele_wait", NULL, NULL,
+	    &value, sizeof(value));
+	error = errno;
+	(void)set_direct(saved);
+	ATF_REQUIRE_MSG(sender.arm_errno == 0, "arming the release park: %s",
+	    strerror(sender.arm_errno));
+	ATF_REQUIRE_MSG(waited == 0,
+	    "the send did not stop at its release of the peer: %s",
+	    strerror(error));
+	/*
+	 * P[0] has one reference left, its descriptor's.  The close drops it
+	 * and frees the endpoint; the sender is still inside its release of
+	 * that endpoint.  Either mark ends the park, so the close returns and
+	 * the sender goes on, on a kernel that waits and on one that does not.
+	 */
+	ATF_REQUIRE_EQ(0, close(P[0]));
+	state = rele_park_state();
+	/* Whatever was read, nothing stays parked for the join. */
+	(void)rele_park_set(0);
+	ATF_REQUIRE_EQ(0, pthread_join(td, NULL));
+	ATF_CHECK_EQ_MSG(RELE_PARK_DRAINED, state,
+	    "release park state %d after the close: 4 means the endpoint was "
+	    "freed with a releaser still inside the release", state);
+	ATF_CHECK_MSG(sender.send_result == 0, "send: %s",
+	    strerror(sender.send_errno));
+	close(P[1]);
+}
+ATF_TC_CLEANUP(close_waits_for_releaser_in_rele, tc)
+{
+
+	(void)tc;
+	/* Disarm, and let a thread still parked go on. */
+	if (rele_park_state() >= 0)
+		(void)rele_park_set(0);
+}
+
 ATF_TC(revoke_drops_shared_descriptors_inline);
 ATF_TC_HEAD(revoke_drops_shared_descriptors_inline, tc)
 {
@@ -3433,6 +3572,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, refused_forward_frees_outside_mutex);
 	ATF_TP_ADD_TC(tp, peer_close_frees_endpoint_carrying_itself);
 	ATF_TP_ADD_TC(tp, handler_revoke_frees_endpoint_carrying_itself);
+	ATF_TP_ADD_TC(tp, close_waits_for_releaser_in_rele);
 	ATF_TP_ADD_TC(tp, revoke_drops_shared_descriptors_inline);
 	ATF_TP_ADD_TC(tp, close_frees_chained_endpoints);
 	ATF_TP_ADD_TC(tp, send_wait_drained);
