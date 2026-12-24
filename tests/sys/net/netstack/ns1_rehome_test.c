@@ -170,12 +170,15 @@ ATF_TC_BODY(ns1_9_socket_keeps_caller_identity, tc)
 
 /*
  * A vnet jail that may have one child, with allow.raw_sockets and the
- * hostname host.  It lives as long as the returned descriptor.
+ * hostname host.  It lives as long as the returned descriptor: jail_set(2)
+ * refuses a JAIL_CREATE without persist or JAIL_ATTACH, so the jail is
+ * persistent, and closing the owning descriptor removes it (the cleanup
+ * removes it by name when the body stops before the close).
  */
 static int
 rh_parent(const char *what, const char *host, int *jidp)
 {
-	struct iovec iov[16];
+	struct iovec iov[18];
 	char errmsg[256], name[64];
 	int childmax, desc, n, vnet;
 
@@ -187,6 +190,7 @@ rh_parent(const char *what, const char *host, int *jidp)
 	errmsg[0] = '\0';
 	RH_ITEM("name", name, strlen(name) + 1);
 	RH_ITEM("path", "/", sizeof("/"));
+	RH_ITEM("persist", NULL, 0);
 	RH_ITEM("vnet", &vnet, sizeof(vnet));
 	RH_ITEM("children.max", &childmax, sizeof(childmax));
 	RH_ITEM("allow.raw_sockets", NULL, 0);
