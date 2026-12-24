@@ -72,15 +72,6 @@ mac_cap_coalition_stat(int coalition_fd, struct coalition_stat_reply *sr)
 }
 
 int
-mac_cap_coalition_set_signal(int coalition_fd, int sig)
-{
-
-	(void)coalition_fd;
-	(void)sig;
-	return (0);
-}
-
-int
 mac_cap_create_coalition(void)
 {
 

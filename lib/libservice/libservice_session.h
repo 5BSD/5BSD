@@ -23,8 +23,6 @@ int service_authority_clear(void);
 /* auth_self(2): ENOENT when this process holds no grant. */
 int service_authority_info(struct launch_grant_info *);
 int service_process_info(struct mac_cap_process_info *info);
-/* The caller retains the descriptor; rehomes only inherited membership. */
-int service_session_join_fd(int coalition_fd);
 __END_DECLS
 
 #endif

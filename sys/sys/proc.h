@@ -179,6 +179,7 @@ struct pargs {
  */
 struct chan_call;
 struct chan_msgq;
+struct coalition_core;
 struct cpuset;
 struct dqres_binding;
 struct filecaps;
@@ -937,6 +938,19 @@ struct proc {
 	 * route change (chan_line_close()).
 	 */
 	struct file	*p_chanend;		/* (c) */
+	/*
+	 * Coalition membership (sys/coalition.h, kernel-identity-and-
+	 * coalitions.md 5.2): the coalition, from the fork link or a first
+	 * ENLIST or JOIN before exec until proc_reap() (a zombie keeps it);
+	 * it never changes.  Written under PROC_LOCK and the coalition's
+	 * cc_mtx with a release store, read under either, or without a lock
+	 * by the process itself.  p_coalition_link and p_coal_walk (the newest
+	 * termination walk that reached it) are under cc_mtx.  Outside the
+	 * zeroed and copied ranges: do_fork() writes them for every process.
+	 */
+	struct coalition_core *p_coalition;
+	TAILQ_ENTRY(proc) p_coalition_link;
+	uint64_t	p_coal_walk;
 };
 
 /* p_resp_kind */

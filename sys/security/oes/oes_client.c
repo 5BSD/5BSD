@@ -26,6 +26,7 @@
 #include <sys/namei.h>
 #include <sys/fcntl.h>
 #include <sys/capsicum.h>
+#include <sys/coalition.h>
 #include <sys/file.h>
 #include <sys/filedesc.h>
 #include <sys/mount.h>
@@ -2834,13 +2835,13 @@ oes_fill_process(oes_process_t *ep, struct proc *p, struct ucred *cred_override,
 	if (tokens != NULL)
 		tokens->et_responsible = rtok;
 
-	/* Capability-plane coalition identity (non-sleepable lookup). */
+	/* Coalition identity (sys/coalition.h; the process lock is held). */
 	{
-		struct mac_capability_proc_coalition mc;
+		struct coalition_info mc;
 
-		if (mac_capability_proc_coalition(p, &mc)) {
-			ep->ep_coalition = mc.id;
-			ep->ep_responsible_coalition = mc.responsible_id;
+		if (coalition_proc_info(p, &mc)) {
+			ep->ep_coalition = mc.ci_id;
+			ep->ep_responsible_coalition = mc.ci_responsible_id;
 		}
 	}
 

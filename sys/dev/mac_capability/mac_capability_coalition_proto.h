@@ -26,15 +26,13 @@
 #define	COALITION_OP_SET_SIGNAL		4
 #define	COALITION_OP_GRACEFUL		5
 #define	COALITION_OP_SET_DEADLINE	6
-#define	COALITION_OP_SET_WATCHDOG	7
-#define	COALITION_OP_HEARTBEAT		8
+/* 7 (SET_WATCHDOG) and 8 (HEARTBEAT): retired, answer EINVAL, never reused. */
 #define	COALITION_OP_SET_LEADER		9
 #define	COALITION_OP_JOIN		10
 #define	COALITION_OP_RUSAGE		11
 #define	COALITION_OP_ENLIST_SET		12
 #define	COALITION_OP_SET_RESPONSIBLE	13
-/* Self-join, atomically replacing inherited (never procdesc-pinned) membership. */
-#define	COALITION_OP_JOIN_REHOME		14
+/* 14 (JOIN_REHOME): retired with live re-homing (C1), never reused. */
 #define	COALITION_OP_CLEANUP_STATUS	15
 /* CALL only: exact header, no input FDs; coalition_reply plus one wait FD.
  * Wait FD accepts CLEANUP_STATUS CALL and one terminal cleanup_reply via RECVMSG.
@@ -44,7 +42,7 @@
  * 5BSD high block (op numbers 1000 and up, see the upstream-sync ABI rule):
  * operations added after the first release.
  */
-#define	COALITION_OP_WATCHDOG_STAT	1000
+/* 1000 (WATCHDOG_STAT): retired, answers EINVAL, never reused. */
 
 /*
  * Common request header.
@@ -63,8 +61,7 @@ struct coalition_req_hdr {
 #define COALITION_CLEANUP_DRAINING	1
 #define COALITION_CLEANUP_COMPLETE	2
 #define COALITION_CLEANUP_FAILED		3
-#define COALITION_CLEANUP_RELEASED	4
-#define COALITION_CLEANUP_F_RELEASED	0x0001
+/* Phase 4 and flag 0x0001 (RELEASED): retired with release mode (C1). */
 struct coalition_cleanup_reply {
 	int32_t status;
 	uint32_t phase;
@@ -110,13 +107,9 @@ struct coalition_enlist_set_reply {
  *   Enlists the calling process (no fd needed).
  *   CALL-only: SENDMSG runs from the service taskqueue and has no caller
  *   process context to join.
- *
- * COALITION_OP_JOIN_REHOME
- *   Same request/reply shape, without descriptors; CALL-only.
- *   Atomically moves the caller from inherited or self-joined membership.
- *   Explicit procdesc enlistment remains pinned (EBUSY). A terminating source
- *   or destination rejects the move (ESHUTDOWN), preserving old membership.
- *   Joining the current coalition is idempotent.
+ *   Only a process in no coalition that has not exec'd may join (EBUSY);
+ *   a process never changes coalition.  ENLIST of a process descriptor has
+ *   the same rule.  A coalition that stopped taking members: ESHUTDOWN.
  */
 
 /*
@@ -162,44 +155,6 @@ struct coalition_set_deadline_req {
 	uint32_t	timeout_ms;
 	int32_t		signal;		/* 0 = immediate SIGKILL */
 	uint32_t	grace_ms;
-};
-
-/*
- * COALITION_OP_SET_WATCHDOG
- *   req:  coalition_set_watchdog_req
- *   reply: coalition_reply
- *   timeout_ms=0 disables the watchdog.
- */
-struct coalition_set_watchdog_req {
-	uint32_t	op;
-	uint32_t	timeout_ms;
-};
-
-/*
- * COALITION_OP_WATCHDOG_STAT
- *   req:  coalition_req_hdr { .op = COALITION_OP_WATCHDOG_STAT }
- *   reply: coalition_watchdog_stat_reply
- *
- * Every SET_WATCHDOG with a timeout and every HEARTBEAT arms the watchdog:
- * seq counts the arms, armed_sbt is the uptime (sbinuptime) when the last
- * one was taken and deadline_sbt = armed_sbt + timeout; the callout is set
- * for exactly that absolute time (callout_sbt, read from the callout).
- * fired_seq is the arm that fired last (0 = never) and fired_sbt when its
- * expiry ran.  The times are in sbintime_t units.
- * callout_sbt equals deadline_sbt by construction; it is read from the
- * callout itself so that a caller can see the re-arm actually moved it.
- */
-struct coalition_watchdog_stat_reply {
-	int32_t		status;
-	uint32_t	flags;		/* COF_* */
-	uint32_t	timeout_ms;
-	uint32_t	_pad;
-	uint64_t	seq;
-	int64_t		armed_sbt;
-	int64_t		deadline_sbt;
-	int64_t		callout_sbt;
-	uint64_t	fired_seq;
-	int64_t		fired_sbt;
 };
 
 /*
@@ -288,13 +243,18 @@ struct coalition_rusage_reply {
 	uint64_t	oublock;
 	uint64_t	majflt;
 	uint64_t	minflt;
+	/* Process members: exited, not yet reaped; linked and exited so far. */
+	uint32_t	zombies;
+	uint32_t	_pad2;
+	uint64_t	tasks_started;
+	uint64_t	tasks_exited;
 };
 
 /* Coalition flags (returned in stat_reply.flags) */
 #define	COF_TERMINATING		0x0001
 #define	COF_DEADLINE_ACTIVE	0x0002
 #define	COF_DEADLINE_GRACE	0x0004
-#define	COF_WATCHDOG_ACTIVE	0x0008
+/* 0x0008 (WATCHDOG_ACTIVE): retired. */
 #define	COF_HAS_LEADER		0x0010
 #define	COF_LEADER_MONITOR	0x0020	/* mac_capability leader monitor holds a ref */
 #define	COF_GRACE_ACTIVE	0x0040	/* grace period — reject new members */
@@ -317,7 +277,7 @@ struct coalition_event_msg {
 #define	COALITION_NOTE_TERMINATED	0x0008
 #define	COALITION_NOTE_LEADER_DIED	0x0010
 #define	COALITION_NOTE_DEADLINE_FIRED	0x0020
-#define	COALITION_NOTE_WATCHDOG_FIRED	0x0040
+/* 0x0040 (WATCHDOG_FIRED): retired. */
 #define	COALITION_NOTE_GRACE_STARTED	0x0080
 
 #define	COALITION_NOTE_ALL		0x00ff

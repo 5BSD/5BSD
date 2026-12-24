@@ -34,8 +34,6 @@ struct capability_info {
 #define CAPABILITY_COALITION_DRAINING 1
 #define CAPABILITY_COALITION_COMPLETE 2
 #define CAPABILITY_COALITION_FAILED 3
-#define CAPABILITY_COALITION_RELEASED 4
-#define CAPABILITY_COALITION_F_RELEASED 0x0001u
 
 struct capability_coalition_status {
 	size_t size; /* Initialize to zero or sizeof(this structure). */

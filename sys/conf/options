@@ -332,6 +332,13 @@ IFDESC_TEST_HOOKS	opt_ifdesc.h
 # It is deliberately not in NOTES: LINT must not build it.
 ZFSHANDLE_TEST_HOOKS	opt_zfshandle.h
 
+# COALITION_TEST_HOOKS makes a test kernel that is never published (the
+# coalition core, sys/coalition.h: park a fork between its admission and
+# its link, or a termination walk before it signals a member; a row of the
+# test-kernel option ledger, sys/conf/test-options).  It is deliberately
+# not in NOTES: LINT must not build it.
+COALITION_TEST_HOOKS	opt_coalition.h
+
 # Enabling this option turns on support for Access Control Lists in UFS,
 # which can be used to support high security configurations.  Depends on
 # UFS_EXTATTR.

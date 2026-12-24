@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd October 10, 2026
+.Dd December 24, 2026
 .Dt LIBCAPABILITY 3
 .Os
 .Sh NAME
@@ -241,15 +241,17 @@ created after completion.
 The receive helper respects the descriptor's current blocking mode.
 .Pp
 Both functions return zero when they successfully report a state, including
-FAILED or RELEASED; the return value alone does not certify successful cleanup.
+FAILED; the return value alone does not certify successful cleanup.
 They leave the output unchanged on error, so callers must check the return
 value before using it.
-The phase is one of CAPABILITY_COALITION_ACTIVE, _DRAINING, _COMPLETE, _FAILED,
-or _RELEASED (each name uses the CAPABILITY_COALITION prefix).
+The phase is one of CAPABILITY_COALITION_ACTIVE, _DRAINING, _COMPLETE or
+_FAILED (each name uses the CAPABILITY_COALITION prefix).
 Only COMPLETE means all tracked cleanup actions succeeded.
-FAILED reports the first error in cleanup_error; RELEASED means resources were
-deliberately detached without confirmed cleanup.
-CAPABILITY_COALITION_F_RELEASED may also accompany a failure.
+FAILED reports the first error in cleanup_error.
+A coalition's processes are always terminated when it ends; none is
+detached.
+The processes field counts live processes, not zombie members awaiting
+their parent's wait.
 The processes, forks, jails, nested, capabilities, and external fields count
 outstanding tracked obligations, not allocation references.
 Completion does not certify reclamation of shared/static storage or independent
