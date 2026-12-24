@@ -24,6 +24,28 @@
 #define	PRI_USE_IO_BITMAPS		(1U << 25)
 #define	PRI_USE_MSR_BITMAPS		(1U << 28)
 
+/*
+ * Read an L1 bitmap.  The VM-entry checks require a bitmap address only to
+ * be aligned and within the physical-address width (SDM 26.2.1.1), not to
+ * be RAM, and hardware enters with whatever it reads there.  A page that is
+ * not backed by guest memory (EFAULT) therefore reads as all ones, which
+ * intercepts every access and so loses nothing L1 asked for, instead of
+ * failing the entry and with it the vCPU.  Other errors still fail.
+ */
+static int
+nvmx_bitmap_read(const struct vmx_nested_memory *memory, uint64_t address,
+    void *buffer, size_t length)
+{
+	int error;
+
+	error = memory->read(memory->arg, address, buffer, length);
+	if (error == EFAULT) {
+		memset(buffer, 0xff, length);
+		error = 0;
+	}
+	return (error);
+}
+
 static bool
 nvmx_bitmap_overlap(const void *a, const void *b)
 {
@@ -62,7 +84,7 @@ vmx_nested_io_intercept(uint32_t primary, uint64_t bitmap_a,
 		address = base + ((current & 0x7fffU) >> 3);
 		if (address < base)
 			return (EOVERFLOW);
-		error = memory->read(memory->arg, address, &byte, sizeof(byte));
+		error = nvmx_bitmap_read(memory, address, &byte, sizeof(byte));
 		if (error != 0)
 			return (error);
 		if ((byte & (1U << (current & 7))) != 0) {
@@ -99,11 +121,11 @@ vmx_nested_io_bitmap_materialize(uint32_t l1_primary, uint64_t bitmap_a,
 			return (EINVAL);
 		memory_snapshot = *memory;
 		memory = &memory_snapshot;
-		error = memory->read(memory->arg, bitmap_a, scratch,
+		error = nvmx_bitmap_read(memory, bitmap_a, scratch,
 		    VMX_NESTED_BITMAP_PAGE_SIZE);
 		if (error != 0)
 			return (error);
-		error = memory->read(memory->arg, bitmap_b,
+		error = nvmx_bitmap_read(memory, bitmap_b,
 		    scratch + VMX_NESTED_BITMAP_PAGE_SIZE,
 		    VMX_NESTED_BITMAP_PAGE_SIZE);
 		if (error != 0)
@@ -168,7 +190,7 @@ vmx_nested_msr_intercept(uint32_t primary, uint64_t bitmap,
 	address = bitmap + region + (bit >> 3);
 	if (address < bitmap)
 		return (EOVERFLOW);
-	error = memory->read(memory->arg, address, &byte, sizeof(byte));
+	error = nvmx_bitmap_read(memory, address, &byte, sizeof(byte));
 	if (error != 0)
 		return (error);
 	*intercept = (byte & (1U << (bit & 7))) != 0;
@@ -201,7 +223,7 @@ vmx_nested_msr_bitmap_materialize(uint32_t l1_primary,
 		if (memory == NULL || memory->read == NULL ||
 		    (l1_bitmap & (VMX_NESTED_MSR_BITMAP_SIZE - 1)) != 0)
 			return (EINVAL);
-		error = memory->read(memory->arg, l1_bitmap, scratch,
+		error = nvmx_bitmap_read(memory, l1_bitmap, scratch,
 		    VMX_NESTED_MSR_BITMAP_SIZE);
 		if (error != 0)
 			return (error);
@@ -258,7 +280,7 @@ vmx_nested_vmcs_access_intercept(bool shadow_vmcs, uint64_t bitmap,
 	address = bitmap + (field >> 3);
 	if (address < bitmap)
 		return (EOVERFLOW);
-	error = memory->read(memory->arg, address, &byte, sizeof(byte));
+	error = nvmx_bitmap_read(memory, address, &byte, sizeof(byte));
 	if (error != 0)
 		return (error);
 	*intercept = (byte & (1U << (field & 7))) != 0;

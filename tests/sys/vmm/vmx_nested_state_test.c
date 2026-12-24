@@ -1033,6 +1033,7 @@ struct test_bitmap_memory {
 	size_t		read_length[2];
 	uint32_t	read_count;
 	bool		fail;
+	int		fail_error;	/* errno for fail; 0: EFAULT (unbacked) */
 	bool		mutate_provider_table;
 };
 
@@ -1198,7 +1199,9 @@ test_bitmap_memory_read(void *arg, uint64_t gpa, void *buffer, size_t length)
 		memory->mutate_provider_table = false;
 		memory->mutable_memory->read = NULL;
 	}
-	if (memory->fail || gpa < memory->base)
+	if (memory->fail)
+		return (memory->fail_error != 0 ? memory->fail_error : EFAULT);
+	if (gpa < memory->base)
 		return (EFAULT);
 	offset = gpa - memory->base;
 	if (offset > memory->length || length > memory->length - offset)
@@ -2267,14 +2270,29 @@ ATF_TC_BODY(vmexit_bitmap_decoding, tc)
 	    NULL, &intercept), 0);
 	ATF_CHECK(intercept);
 
+	/*
+	 * A bitmap page not backed by guest memory reads as all ones, so the
+	 * access is intercepted (SDM 26.2.1.1 does not require RAM there).
+	 */
 	bytes.fail = true;
+	intercept = false;
+	ATF_REQUIRE_EQ(vmx_nested_msr_intercept(1U << 28, 0x1000, 1,
+	    false, &memory, &intercept), 0);
+	ATF_CHECK(intercept);
+	intercept = false;
+	ATF_REQUIRE_EQ(vmx_nested_io_intercept(1U << 25, 0x1000, 0x2000,
+	    1, 1, &memory, &intercept), 0);
+	ATF_CHECK(intercept);
+	/* Any other read failure still fails without an answer. */
+	bytes.fail_error = EIO;
 	before = intercept;
 	ATF_CHECK_EQ(vmx_nested_msr_intercept(1U << 28, 0x1000, 1,
-	    false, &memory, &intercept), EFAULT);
+	    false, &memory, &intercept), EIO);
 	ATF_CHECK_EQ(intercept, before);
 	ATF_CHECK_EQ(vmx_nested_io_intercept(1U << 25, 0x1000, 0x2000,
-	    1, 1, &memory, &intercept), EFAULT);
+	    1, 1, &memory, &intercept), EIO);
 	ATF_CHECK_EQ(intercept, before);
+	bytes.fail_error = 0;
 
 	bytes.fail = false;
 	memset(bytes.data, 0, sizeof(bytes.data));
@@ -2289,9 +2307,14 @@ ATF_TC_BODY(vmexit_bitmap_decoding, tc)
 	    0x8000, NULL, &intercept), 0);
 	ATF_CHECK(intercept);
 	bytes.fail = true;
+	intercept = false;
+	ATF_REQUIRE_EQ(vmx_nested_vmcs_access_intercept(true, 0x1000,
+	    0x4000, &memory, &intercept), 0);
+	ATF_CHECK(intercept);
+	bytes.fail_error = EIO;
 	before = intercept;
 	ATF_CHECK_EQ(vmx_nested_vmcs_access_intercept(true, 0x1000,
-	    0x4000, &memory, &intercept), EFAULT);
+	    0x4000, &memory, &intercept), EIO);
 	ATF_CHECK_EQ(intercept, before);
 }
 
@@ -2515,12 +2538,26 @@ ATF_TC_BODY(vmcs02_msr_bitmap_materialization, tc)
 	memset(policy, 0xa5, sizeof(policy));
 	memcpy(before, output, sizeof(before));
 	memcpy(policy_before, policy, sizeof(policy_before));
+	/* An MSR bitmap page not backed by guest memory intercepts all. */
 	bytes.fail = true;
+	ATF_REQUIRE_EQ(vmx_nested_msr_bitmap_materialize(
+	    UINT32_C(1) << 28, bytes.base, &memory, l0, output, policy,
+	    scratch), 0);
+	for (size_t i = 0; i < sizeof(output); i++) {
+		ATF_CHECK_EQ(output[i], 0xff);
+		ATF_CHECK_EQ(policy[i], 0xff);
+	}
+	memset(output, 0x5a, sizeof(output));
+	memset(policy, 0xa5, sizeof(policy));
+	memcpy(before, output, sizeof(before));
+	memcpy(policy_before, policy, sizeof(policy_before));
+	bytes.fail_error = EIO;
 	ATF_CHECK_EQ(vmx_nested_msr_bitmap_materialize(
 	    UINT32_C(1) << 28, bytes.base, &memory, l0, output, policy,
-	    scratch), EFAULT);
+	    scratch), EIO);
 	ATF_CHECK_EQ(memcmp(output, before, sizeof(output)), 0);
 	ATF_CHECK_EQ(memcmp(policy, policy_before, sizeof(policy)), 0);
+	bytes.fail_error = 0;
 	bytes.fail = false;
 	ATF_CHECK_EQ(vmx_nested_msr_bitmap_materialize(
 	    UINT32_C(1) << 28, bytes.base + 1, &memory, l0, output, policy,
@@ -2596,17 +2633,27 @@ ATF_TC_BODY(vmcs02_io_bitmap_materialization, tc)
 
 	memset(output, 0x5a, sizeof(output));
 	memcpy(before, output, sizeof(before));
+	/* A read failure other than an unbacked page fails transactionally. */
 	bytes.fail = true;
+	bytes.fail_error = EIO;
 	ATF_CHECK_EQ(vmx_nested_io_bitmap_materialize(
 	    UINT32_C(1) << 25, bytes.base, bytes.base + 4096, &memory,
-	    output, scratch), EFAULT);
+	    output, scratch), EIO);
 	ATF_CHECK_EQ(memcmp(output, before, sizeof(output)), 0);
+	bytes.fail_error = 0;
 	bytes.fail = false;
+	/*
+	 * Bitmap B lies beyond guest memory: that page reads as all ones
+	 * (every port from 0x8000 intercepted) and bitmap A is used as read.
+	 */
 	bytes.length = 4096;
-	ATF_CHECK_EQ(vmx_nested_io_bitmap_materialize(
+	ATF_REQUIRE_EQ(vmx_nested_io_bitmap_materialize(
 	    UINT32_C(1) << 25, bytes.base, bytes.base + 4096, &memory,
-	    output, scratch), EFAULT);
-	ATF_CHECK_EQ(memcmp(output, before, sizeof(output)), 0);
+	    output, scratch), 0);
+	ATF_CHECK_EQ(memcmp(output, bytes.data, 4096), 0);
+	for (size_t i = 4096; i < sizeof(output); i++)
+		ATF_CHECK_EQ(output[i], 0xff);
+	memset(output, 0x5a, sizeof(output));
 	bytes.length = sizeof(bytes.data);
 	ATF_CHECK_EQ(vmx_nested_io_bitmap_materialize(
 	    UINT32_C(1) << 25, bytes.base + 1, bytes.base + 4096, &memory,
