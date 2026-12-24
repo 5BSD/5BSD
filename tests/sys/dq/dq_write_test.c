@@ -1090,7 +1090,15 @@ ATF_TC_BODY(readcopy_withdraw_not_restarted, tc)
 	dqt_require_fault_knob(DQT_HOOK_READ_COPY);
 	dqt_fill(data, sizeof(data), 47);
 	dqt_policy_write(&pol);
-	pol.dp_deadline_ms = 0;		/* only the signal ends the wait */
+	/*
+	 * The signal ends the wait long before the suite's bound; the
+	 * deadline is there so a regressed kernel fails instead of hanging:
+	 * its restarted WRITE, which nothing answers, ends at the deadline
+	 * with EIO, and the case reports two WRITE records (review 1 R1-M1).
+	 * A stall past the bound before the signal is a false failure only,
+	 * as for readcopy_deadline_interrupt.
+	 */
+	pol.dp_deadline_ms = DQT_WAIT_MS;
 	pol.dp_flags = DQ_PF_INTR;
 	dqt_fixture_init(&f, data, sizeof(data), backing_path, oracle_path,
 	    &pol, DQ_MINT_F_WRITE);
@@ -1108,15 +1116,6 @@ ATF_TC_BODY(readcopy_withdraw_not_restarted, tc)
 	ATF_REQUIRE(dqt_woken_wait(woken + 1, DQT_WAIT_MS));
 	dqt_hook_release(DQT_HOOK_READ_COPY);
 	interrupted = dqt_wait_interrupts(&f.c, 1, DQT_WAIT_MS);
-	if (!interrupted) {
-		/*
-		 * Given up unread: the restarted WRITE is held after the
-		 * first.  Answer it, so the child returns.
-		 */
-		ATF_REQUIRE(dqt_wait_held(&f.c, 2, DQT_WAIT_MS));
-		ATF_REQUIRE_EQ(0, dq_reply_write(f.c.q, dqt_held_id(&f.c, 1),
-		    1, DATA_LEN));
-	}
 	memset(&r, 0, sizeof(r));
 	dqt_collect(&ch, &r, sizeof(r));
 	nwrites = dqt_events(&f.c, DQ_OP_WRITE);
@@ -1206,7 +1205,8 @@ ATF_TC_BODY(readcopy_failed_copy_eintr, tc)
 	dqt_ident_of(oracle, oracle_path, &ident, &st, &sfs);
 	dqt_init_manual(&c);
 	dqt_policy_write(&pol);
-	pol.dp_deadline_ms = 0;
+	/* As readcopy_withdraw_not_restarted: fail, never hang (R1-M1). */
+	pol.dp_deadline_ms = DQT_WAIT_MS;
 	pol.dp_flags = DQ_PF_INTR;
 	o = dqt_mint_ident_flags(&c, &ident, &pol, DQ_MINT_F_WRITE, data,
 	    sizeof(data));
@@ -1308,8 +1308,17 @@ rc_check_settled(struct dqt_fixture *f)
 }
 
 /*
- * The deadline: the object's deadline is the suite's bound, so the read
- * parks long before it fires; the waiter is woken by it during the copy.
+ * The deadline: the object's deadline is the suite's named bound
+ * (DQT_WAIT_MS), and it starts at the post, so the read must mark and park
+ * the event before it fires.  That is expected, not guaranteed: a stall
+ * of more than the bound between the post and the park lets the waiter
+ * withdraw an unmarked event, the read never parks, and dqt_hook_wait
+ * fails.  The failure is only ever a false one (a deadline before the mark
+ * cannot produce the INTERRUPT the case requires), and a run under
+ * build-level host load is rerun alone at low load before it counts
+ * (process.md, 2026-12-23).  If it flakes, the deterministic form is a
+ * test-kernel knob that expires the next answer wait on demand (review 1).
+ * Parked in time, the waiter is woken by the deadline during the copy.
  */
 ATF_TC_WITH_CLEANUP(readcopy_deadline_interrupt);
 ATF_TC_HEAD(readcopy_deadline_interrupt, tc)
