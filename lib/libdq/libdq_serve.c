@@ -47,6 +47,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/extattr.h>
 #include <sys/ioccom.h>
 #include <sys/mount.h>
 #include <sys/queue.h>
@@ -1353,6 +1354,64 @@ dq_serve_fsync(int q, const struct dq_event *ev, int backing)
 	    0));
 }
 
+/*
+ * EXTATTR (C20): the operation on the backing file.  The kernel made the
+ * requester's checks (the namespace's privilege, the mode bits); the
+ * backing file system answers the rest, its ERANGE and ENOATTR included.
+ */
+static int
+dq_serve_extattr(int q, const struct dq_event *ev, int backing)
+{
+	const struct dq_extattr_body *xb;
+	const char *name;
+	const void *value;
+	void *buf;
+	size_t vlen;
+	ssize_t n;
+	int error, rv;
+
+	if (dq_event_extattr(ev, &xb, &name, &value, &vlen) != 0)
+		return (dq_reply(q, ev->de_id, EIO, NULL, 0));
+	buf = NULL;
+	n = 0;
+	switch (xb->dxa_op) {
+	case DQ_XA_SET:
+		n = extattr_set_fd(backing, xb->dxa_namespace, name, value,
+		    vlen);
+		break;
+	case DQ_XA_DELETE:
+		n = extattr_delete_fd(backing, xb->dxa_namespace, name);
+		break;
+	case DQ_XA_GET:
+	case DQ_XA_LIST:
+		if ((xb->dxa_flags & DQ_XA_F_SIZE) == 0) {
+			buf = malloc(xb->dxa_len != 0 ? xb->dxa_len : 1);
+			if (buf == NULL)
+				return (dq_reply(q, ev->de_id, EIO, NULL, 0));
+		}
+		n = xb->dxa_op == DQ_XA_GET ?
+		    extattr_get_fd(backing, xb->dxa_namespace, name, buf,
+		    buf != NULL ? xb->dxa_len : 0) :
+		    extattr_list_fd(backing, xb->dxa_namespace, buf,
+		    buf != NULL ? xb->dxa_len : 0);
+		break;
+	default:
+		return (dq_reply(q, ev->de_id, EIO, NULL, 0));
+	}
+	if (n < 0) {
+		error = dq_serve_map(DQ_OP_EXTATTR, backing, errno);
+		rv = dq_reply(q, ev->de_id, error, NULL, 0);
+	} else if (xb->dxa_op == DQ_XA_SET || xb->dxa_op == DQ_XA_DELETE)
+		rv = dq_reply(q, ev->de_id, 0, NULL, 0);
+	else
+		rv = dq_reply_extattr(q, ev->de_id, (uint64_t)n, buf,
+		    buf != NULL ? (size_t)n : 0);
+	error = errno;
+	free(buf);
+	errno = error;
+	return (rv);
+}
+
 static int
 dq_serve_fallocate(int q, const struct dq_event *ev,
     const struct dq_serve_opts *opts, int backing)
@@ -1535,6 +1594,15 @@ dq_serve_file_op(int q, const struct dq_event *ev, int backing_fd,
 		return (dq_serve_ioctl(q, ev, opts, backing_fd));
 	case DQ_OP_READDIR:
 		return (dq_serve_readdir(q, ev, backing_fd));
+	case DQ_OP_EXTATTR:
+		return (dq_serve_extattr(q, ev, backing_fd));
+	case DQ_OP_ACL:
+		/*
+		 * No ACL evaluation here: a served object's checks read its
+		 * mode bits only, so an ACL it showed would not be enforced
+		 * (C20 review 1 H1).
+		 */
+		return (dq_reply(q, ev->de_id, EOPNOTSUPP, NULL, 0));
 	case DQ_OP_INTERRUPT:
 		if (dq_event_interrupt(ev, &ib) == 0)
 			dq_serve_interrupt(st, ib->din_id);

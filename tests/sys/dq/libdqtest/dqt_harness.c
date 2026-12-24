@@ -1846,7 +1846,16 @@ dqt_check_statfs_eq(const struct statfs *served, const struct statfs *want)
 	/* The kernel forces f_version on both sides. */
 	ATF_CHECK_EQ(STATFS_VERSION, served->f_version);
 	DQT_EQ(f_type);
-	DQT_EQ(f_flags);
+	/*
+	 * The harness mints without DQ_EVENTS_ACL, so its objects present
+	 * no ACL support (dq_ident_from_stat leaves MNT_ACLS and
+	 * MNT_NFS4ACLS out, C20) where the oracle's mount may have it.
+	 */
+	ATF_CHECK_EQ_MSG((long long)(want->f_flags &
+	    ~(uint64_t)(MNT_ACLS | MNT_NFS4ACLS)), (long long)served->f_flags,
+	    "f_flags: served %#llx want %#llx",
+	    (unsigned long long)served->f_flags,
+	    (unsigned long long)want->f_flags);
 	DQT_EQ(f_bsize);
 	DQT_EQ(f_iosize);
 	DQT_EQ(f_blocks);

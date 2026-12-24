@@ -1276,6 +1276,17 @@ int	dq_ident_validate(u_int kind, const struct dq_ident_file *ident,
 int	dq_policy_validate(const struct dq_policy *pol, int *reason);
 int	dq_policy_validate_kind(u_int kind, const struct dq_policy *pol,
 	    int *reason);
+/* MNT_ACLS or MNT_NFS4ACLS presented only with DQ_EVENTS_ACL (C20). */
+int	dq_ident_policy_check(const struct dq_ident_file *di,
+	    const struct dq_policy *pol, int *reasonp);
+struct acl;
+/* An ACL for a type, kind and presented file system, as ufs checks it. */
+int	dq_acl_valid(uint64_t mntflags, int type, struct acl *aclp,
+	    bool isdir, bool getreply);
+int	dq_extattr_reply_validate(const struct dq_event_k *ev, int rerrno,
+	    const void *buf, size_t len);
+int	dq_acl_reply_validate(const struct dq_event_k *ev, int rerrno,
+	    const void *buf, size_t len);
 bool	dq_path_normalized(const char *path, size_t len);
 int	dq_object_ident_check(struct dq_object *o,
 	    const struct dq_ident_file *ident, int *reasonp);

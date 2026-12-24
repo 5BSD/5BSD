@@ -313,6 +313,16 @@ int __result_use_check	acl_copy_oldacl_into_acl(const struct oldacl *source,
 			    struct acl *dest);
 int __result_use_check	acl_copy_acl_into_oldacl(const struct acl *source,
 			    struct oldacl *dest);
+/*
+ * The __acl_*(2) argument of a type in or out of user space, an
+ * ACL_TYPE_*_OLD type's struct oldacl converted (vfs_acl.c), and the new
+ * type of an old one: for fo_acl implementations (dev/dq, C20).
+ */
+int			acl_copyin(const void *user_acl,
+			    struct acl *kernel_acl, acl_type_t type);
+int			acl_copyout(const struct acl *kernel_acl,
+			    void *user_acl, acl_type_t type);
+int			acl_type_unold(int type);
 
 /*
  * To allocate 'struct acl', use acl_alloc()/acl_free() instead of this.

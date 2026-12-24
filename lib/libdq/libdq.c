@@ -7,6 +7,8 @@
  */
 
 #include <sys/param.h>
+#define	_ACL_PRIVATE		/* struct acl, the EXTATTR/ACL bodies (C20) */
+#include <sys/acl.h>
 #include <sys/ioctl.h>
 #include <sys/sysctl.h>
 
@@ -250,7 +252,12 @@ dq_ident_from_stat(struct dq_ident_file *di, const char *path,
 
 	ds = &di->di_statfs;
 	ds->ds_type = sfs->f_type;
-	ds->ds_flags = sfs->f_flags;
+	/*
+	 * ACL support is presented only by a controller that serves the ACL
+	 * calls with an evaluation of its own (DQ_EVENTS_ACL; the kernel
+	 * refuses the claim otherwise, C20); libdq serves none.
+	 */
+	ds->ds_flags = sfs->f_flags & ~(uint64_t)(MNT_ACLS | MNT_NFS4ACLS);
 	ds->ds_bsize = sfs->f_bsize;
 	ds->ds_iosize = sfs->f_iosize;
 	ds->ds_blocks = sfs->f_blocks;
@@ -287,6 +294,13 @@ dq_ident_from_stat(struct dq_ident_file *di, const char *path,
 			di->di_pathconf.dp_valid |= (uint64_t)1 << i;
 			di->di_pathconf.dp_value[i] = value;
 		}
+		/*
+		 * ACLs as a file system mounted without them answers, with
+		 * the statfs above (C20): cp(1) and mv(1) then copy none
+		 * from a served object instead of failing on its EOPNOTSUPP.
+		 */
+		di->di_pathconf.dp_value[DQ_PC_ACL_EXTENDED] = 0;
+		di->di_pathconf.dp_value[DQ_PC_ACL_NFS4] = 0;
 	}
 	errno = saved;
 	return (0);
@@ -2322,6 +2336,105 @@ dq_reply_readdir(int q, uint64_t id, uint64_t next, int eof,
 	free(buf);
 	errno = error;
 	return (ret);
+}
+
+/*
+ * Extended attributes and ACLs (ux-9, C20; dq(4)).
+ */
+int
+dq_event_extattr(const struct dq_event *ev,
+    const struct dq_extattr_body **body, const char **name,
+    const void **value, size_t *valuelen)
+{
+	const char *n;
+	size_t bodylen, off;
+
+	if (dq_event_fixed(ev, DQ_OP_EXTATTR, sizeof(**body),
+	    (const void **)body) != 0)
+		return (-1);
+	bodylen = ev->de_size - sizeof(*ev);
+	off = sizeof(**body);
+	n = NULL;
+	if ((*body)->dxa_op != DQ_XA_LIST) {
+		/* The name and its NUL, no inner NUL. */
+		if ((*body)->dxa_namelen >= bodylen - off) {
+			errno = EINVAL;
+			return (-1);
+		}
+		n = (const char *)dq_event_body(ev, NULL) + off;
+		if (n[(*body)->dxa_namelen] != '\0' ||
+		    strlen(n) != (*body)->dxa_namelen) {
+			errno = EINVAL;
+			return (-1);
+		}
+		off += (*body)->dxa_namelen + 1;
+	}
+	if (name != NULL)
+		*name = n;
+	if ((*body)->dxa_op != DQ_XA_SET) {
+		if (value != NULL)
+			*value = NULL;
+		if (valuelen != NULL)
+			*valuelen = 0;
+		return (0);
+	}
+	return (dq_event_payload(ev, off, (*body)->dxa_len, value, valuelen));
+}
+
+int
+dq_event_acl(const struct dq_event *ev, const struct dq_acl_body **body,
+    const struct acl **acl)
+{
+	const void *p;
+	size_t len;
+
+	if (dq_event_fixed(ev, DQ_OP_ACL, sizeof(**body),
+	    (const void **)body) != 0)
+		return (-1);
+	if ((*body)->dac_op != DQ_ACL_SET && (*body)->dac_op != DQ_ACL_CHECK) {
+		if (acl != NULL)
+			*acl = NULL;
+		return (0);
+	}
+	if (dq_event_payload(ev, sizeof(**body), sizeof(struct acl), &p,
+	    &len) != 0)
+		return (-1);
+	if (acl != NULL)
+		*acl = p;
+	return (0);
+}
+
+int
+dq_reply_extattr(int q, uint64_t id, uint64_t size, const void *data,
+    size_t len)
+{
+	struct dq_extattr_reply *xr;
+	char *buf;
+	int error, ret;
+
+	if ((data != NULL && size != len) || (data == NULL && len != 0)) {
+		errno = EINVAL;
+		return (-1);
+	}
+	buf = calloc(1, sizeof(*xr) + len);
+	if (buf == NULL)
+		return (-1);
+	xr = (struct dq_extattr_reply *)(void *)buf;
+	xr->dxar_size = size;
+	if (len != 0)
+		memcpy(xr + 1, data, len);
+	ret = dq_reply(q, id, 0, buf, sizeof(*xr) + len);
+	error = errno;
+	free(buf);
+	errno = error;
+	return (ret);
+}
+
+int
+dq_reply_acl(int q, uint64_t id, const struct acl *acl)
+{
+
+	return (dq_reply(q, id, 0, acl, sizeof(*acl)));
 }
 
 /*

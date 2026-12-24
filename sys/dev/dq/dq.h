@@ -244,6 +244,14 @@ enum dq_answer {
 #define	DQ_EVENTS_RCVD		0x00000004	/* stage 2 */
 #define	DQ_EVENTS_SOCKOPT	0x00000008	/* stage 2 */
 #define	DQ_EVENTS_SET_TEXT	0x00000010	/* stage 3 */
+#define	DQ_EVENTS_EXTATTR	0x00000020	/* extattr_*(2) are EXTATTR
+						   events; without it they are
+						   EOPNOTSUPP (ux-9, C20) */
+#define	DQ_EVENTS_ACL		0x00000040	/* __acl_*(2) are ACL events;
+						   without it EOPNOTSUPP, and
+						   the presented statfs may not
+						   claim MNT_ACLS or
+						   MNT_NFS4ACLS (ux-9, C20) */
 
 struct dq_policy {
 	uint32_t	dp_cache;		/* enum dq_cache */
@@ -344,6 +352,10 @@ enum dq_op {
 	DQ_OP_RELEASE = 19,	/* the last VM reference of an object whose
 				   CLOSE carried DQ_EVENT_F_MAPPED is gone;
 				   a record, no reply */
+	DQ_OP_EXTATTR = 20,	/* an extended attribute operation of a served
+				   object under DQ_EVENTS_EXTATTR (ux-9, C20) */
+	DQ_OP_ACL = 21,		/* an ACL operation of a served object under
+				   DQ_EVENTS_ACL (ux-9, C20) */
 	/* The exec guard queue only (see below). */
 	DQ_OP_EXEC_DECIDE = 23,	/* a held exec: answer struct dq_exec_answer */
 	DQ_OP_EXEC_RESULT = 24,	/* how a decided exec ended; no reply */
@@ -623,6 +635,92 @@ struct dq_ioctl_body {
 };
 
 /*
+ * EXTATTR (ux-9, C20; D208): extattr_get_fd(2) and its relatives on a
+ * served object whose policy has DQ_EVENTS_EXTATTR, and their path forms
+ * on a name answered FD.  The body is struct dq_extattr_body, then for
+ * GET, SET and DELETE dxa_namelen bytes of the attribute name and a NUL,
+ * then for SET dxa_len bytes of the value.  The kernel checked first, as
+ * ffs and extattr_check_cred(9) check on the presented identity: an empty
+ * name (SET, DELETE) EINVAL; a read-only presented file system (SET,
+ * DELETE) EROFS; a value one event cannot carry (more than
+ * kern.dq.max_io bytes) EINVAL, as ffs refuses one larger than its area;
+ * then the namespace: SYSTEM needs PRIV_VFS_EXTATTR_SYSTEM, USER the
+ * requester's VREAD (GET, LIST) or VWRITE (SET, DELETE) on the identity
+ * (EROFS, EPERM for an immutable file, then the mode bits), any other
+ * namespace EPERM.
+ *
+ * Reply: SET and DELETE errno.  GET and LIST errno, or struct
+ * dq_extattr_reply: alone with DQ_XA_F_SIZE (the caller passed no buffer),
+ * dxar_size then being the value's (the list's) size; otherwise followed
+ * by exactly dxar_size <= dxa_len bytes of the value or of the list (each
+ * entry a length byte 1..EXTATTR_MAXNAMELEN and that many name bytes, no
+ * NUL, the entries filling dxar_size exactly).  A value cut at dxa_len is
+ * what ufs gives a short buffer; ERANGE is what ZFS gives.  dxa_len is
+ * the caller's buffer clamped to kern.dq.max_io less the reply header.
+ * A malformed reply is EINVAL to the controller and the event stays in
+ * flight.  A SET or DELETE that succeeded stamps the change time (unless
+ * DQ_PF_NO_STAMP) and posts NOTE_ATTRIB, as vop_setextattr_post does.
+ */
+struct dq_extattr_body {
+	uint32_t	dxa_op;		/* DQ_XA_* */
+	int32_t		dxa_namespace;	/* EXTATTR_NAMESPACE_USER, _SYSTEM */
+	uint32_t	dxa_namelen;	/* 1..EXTATTR_MAXNAMELEN (GET may be
+					   0); 0 and no name for LIST */
+	uint32_t	dxa_len;	/* SET: the value's bytes; GET, LIST:
+					   the buffer; 0 with DQ_XA_F_SIZE */
+	uint32_t	dxa_flags;	/* DQ_XA_F_* */
+	uint32_t	dxa_pad0;	/* 0 */
+};
+#define	DQ_XA_GET		1
+#define	DQ_XA_SET		2
+#define	DQ_XA_DELETE		3
+#define	DQ_XA_LIST		4
+#define	DQ_XA_F_SIZE		0x00000001	/* GET, LIST: the size only */
+struct dq_extattr_reply {
+	uint64_t	dxar_size;
+};
+
+/*
+ * ACL (ux-9, C20; D208): __acl_get_fd(2) and its relatives on a served
+ * object whose policy has DQ_EVENTS_ACL, and their path forms on a name
+ * answered FD.  The body is struct dq_acl_body, followed for SET and CHECK
+ * by a struct acl of <sys/acl.h> (acl_maxcnt ACL_MAX_ENTRIES; a request
+ * of an ACL_TYPE_*_OLD type already converted, dac_type the new type).
+ * The kernel checked first, in ufs's order, on the presented statfs and
+ * identity: neither MNT_ACLS nor MNT_NFS4ACLS EOPNOTSUPP; ACL_TYPE_NFS4
+ * without MNT_NFS4ACLS, or another type without MNT_ACLS, EINVAL; for SET
+ * and CHECK an ACL the type cannot take (an unknown type, DEFAULT of a
+ * non-directory, too many entries, what acl_posix1e_check(9) or
+ * acl_nfs4_check(9) refuses) its errno (ENOSPC for an NFSv4 ACL with
+ * more than (ACL_MAX_ENTRIES - 6) / 2 entries); DELETE of a POSIX.1e
+ * ACL other than DEFAULT EINVAL and of a non-directory's ENOTDIR, of an
+ * NFSv4 ACL EINVAL after EROFS; for SET and DELETE a read-only presented
+ * file system EROFS, an immutable or append-only file EPERM, then the
+ * owner or PRIV_VFS_ADMIN (VADMIN, VWRITE_ACL).
+ *
+ * Reply: SET, DELETE and CHECK errno.  GET errno, or a struct acl the
+ * kernel checks as it checks a SET's (acl_maxcnt ACL_MAX_ENTRIES; at most
+ * OLDACL_MAX_ENTRIES entries for a POSIX.1e type).  A malformed reply is
+ * EINVAL to the controller and the event stays in flight.  A SET or
+ * DELETE that succeeded stamps the change time (unless DQ_PF_NO_STAMP)
+ * and posts NOTE_ATTRIB; a POSIX.1e ACCESS ACL also sets the presented
+ * permission bits from the ACL (acl_posix1e_acl_to_mode(9)) and an NFSv4
+ * ACL from acl_nfs4_sync_mode_from_acl(9), as ufs does.  The kernel's own
+ * permission checks on a served object (open, access(2), the checks
+ * above) use the presented mode bits, not an ACL (dq(4)).
+ */
+struct dq_acl_body {
+	uint32_t	dac_op;		/* DQ_ACL_* */
+	int32_t		dac_type;	/* ACL_TYPE_ACCESS, _DEFAULT, _NFS4 */
+	uint32_t	dac_flags;	/* 0 */
+	uint32_t	dac_pad0;	/* 0 */
+};
+#define	DQ_ACL_GET		1
+#define	DQ_ACL_SET		2
+#define	DQ_ACL_DELETE		3
+#define	DQ_ACL_CHECK		4
+
+/*
  * Replies.  dr_data points at dr_len bytes in the controller's memory;
  * the kernel copies them before taking any lock.
  */
@@ -679,6 +777,9 @@ enum dq_reason {
 				   type name) */
 	DQ_REASON_LOCK,		/* a GETLK answer that does not overlap or
 				   conflict with the request (N4) */
+	DQ_REASON_ACLS,		/* the presented statfs claims MNT_ACLS or
+				   MNT_NFS4ACLS for an object whose policy
+				   lacks DQ_EVENTS_ACL (ux-9, C20) */
 };
 
 /*
@@ -1098,6 +1199,8 @@ struct dq_resolve_body {
 #define	DQ_ES_LOCK		71
 #define	DQ_ES_IOCTL		72
 #define	DQ_ES_READDIR		73
+#define	DQ_ES_FEXTATTR		74	/* DQ_OP_EXTATTR: extattr_*_fd(2) (C20) */
+#define	DQ_ES_FACL		75	/* DQ_OP_ACL: __acl_*_fd(2) (C20) */
 #define	DQ_RACCEPT(k)		(1u << (k))
 
 /* Operations (drs_op). */

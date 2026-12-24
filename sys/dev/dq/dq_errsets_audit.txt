@@ -3116,6 +3116,65 @@ row	READDIR	ETIMEDOUT	vop	fs/fuse/fuse_ipc.c:451 (fticket_wait_answer)
 row	READDIR	EACCES	vop	fs/nfsclient/nfs_clstate.c:637 (nfscl_getstateid)
 row	READDIR	ENOTSUP	vop	contrib/openzfs/module/zfs/zap_impl.c:162 (zap_name_init_str)
 
+set	FEXTATTR	74	object
+row	FEXTATTR	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon died while the request waited)
+row	FEXTATTR	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
+row	FEXTATTR	ESTALE	vop	fs/nfs/nfs_commonsubs.c:5430 (nfsclient: stale handle, forced dismount)
+row	FEXTATTR	ETIMEDOUT	vop	fs/nfs/nfs_commonkrpc.c:1074 (nfsclient: soft mount timeout)
+row	FEXTATTR	EIO	vop	kern/vfs_bio.c:4020 (bufwait: a failed buffer)
+row	FEXTATTR	ENOSPC	vop	contrib/openzfs/module/zfs/dsl_dir.c:1322 (ZFS dmu tx: no space for the attribute change)
+row	FEXTATTR	EDQUOT	vop	ufs/ufs/ufs_quota.c:278 (ufs_chown chkdq; ZFS dsl_dir.c:882)
+row	FEXTATTR	EROFS	vop	ufs/ufs/ufs_vnops.c:669 (ufs_setattr: read-only mount)
+row	FEXTATTR	EINTEGRITY	vop	ufs/ffs/ffs_subr.c:294 (inode check-hash)
+row	FEXTATTR	EOPNOTSUPP	vop	ufs/ffs/ffs_vnops.c:1737 (ffs_getextattr)
+row	FEXTATTR	ENOATTR	vop	ufs/ffs/ffs_vnops.c:1760 (ffs_getextattr)
+row	FEXTATTR	EINVAL	vop	fs/tmpfs/tmpfs_vnops.c:2049 (tmpfs_getextattr)
+row	FEXTATTR	ENXIO	vop	fs/fuse/fuse_vnops.c:2966 (fuse_vnop_getextattr)
+row	FEXTATTR	ENOENT	vop	contrib/openzfs/module/os/freebsd/zfs/zfs_vnops_os.c:6108 (zfs_getextattr)
+row	FEXTATTR	EROFS	vop	ufs/ffs/ffs_vnops.c:1861 (ffs_setextattr)
+row	FEXTATTR	EBADF	vop	ufs/ffs/ffs_vnops.c:1883 (ffs_setextattr)
+row	FEXTATTR	ENOSPC	vop	ufs/ffs/ffs_vnops.c:1925 (ffs_setextattr)
+row	FEXTATTR	EINTR	vop	fs/fuse/fuse_vnops.c:3128 (fuse_vnop_setextattr)
+row	FEXTATTR	ERANGE	vop	fs/fuse/fuse_vnops.c:3326 (fuse_vnop_listextattr)
+row	FEXTATTR	EPERM	vop	kern/vfs_subr.c:5775 (extattr_check_cred)
+row	FEXTATTR	EIO	vop	fs/nfsclient/nfs_clport.c:1154 (nfscl_maperr)
+row	FEXTATTR	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ)
+row	FEXTATTR	EEXIST	vop	fs/unionfs/union_subr.c:1451 (unionfs_copyfile)
+row	FEXTATTR	ENAMETOOLONG	vop	fs/fuse/fuse_vnops.c:3187 (fuse_xattrlist_convert)
+row	FEXTATTR	EFBIG	vop	ufs/ffs/ffs_vnops.c:1396 (ffs_rdextattr)
+row	FEXTATTR	EINTEGRITY	vop	ufs/ffs/ffs_vnops.c:1428 (ffs_rdextattr)
+row	FEXTATTR	ETIMEDOUT	vop	fs/fuse/fuse_ipc.c:451 (fticket_wait_answer)
+row	FEXTATTR	ENOTDIR	vop	contrib/openzfs/module/os/freebsd/zfs/zfs_vnops_os.c:767 (zfs_lookup)
+row	FEXTATTR	EILSEQ	vop	contrib/openzfs/module/os/freebsd/zfs/zfs_vnops_os.c:842 (zfs_lookup)
+row	FEXTATTR	ENOTSUP	vop	contrib/openzfs/module/os/freebsd/zfs/zfs_vnops_os.c:882 (zfs_lookup)
+row	FEXTATTR	EUSERS	vop	ufs/ufs/ufs_quota.c:1401 (dqget)
+row	FEXTATTR	EDQUOT	vop	ufs/ufs/ufs_quota.c:278 (chkdqchg)
+row	FEXTATTR	EACCES	vop	contrib/openzfs/module/os/freebsd/zfs/zfs_acl.c:2459 (zfs_zaccess)
+
+set	FACL	75	object
+row	FACL	ENOTCONN	vop	fs/fuse/fuse_ipc.c:1015 (fdisp_wait_answ: the daemon died while the request waited)
+row	FACL	ENXIO	vop	fs/fuse/fuse_vnops.c:515 (fuse_isdeadfs: the session is closing)
+row	FACL	ESTALE	vop	fs/nfs/nfs_commonsubs.c:5430 (nfsclient: stale handle, forced dismount)
+row	FACL	ETIMEDOUT	vop	fs/nfs/nfs_commonkrpc.c:1074 (nfsclient: soft mount timeout)
+row	FACL	EIO	vop	kern/vfs_bio.c:4020 (bufwait: a failed buffer)
+row	FACL	ENOSPC	vop	contrib/openzfs/module/zfs/dsl_dir.c:1322 (ZFS dmu tx: no space for the attribute change)
+row	FACL	EDQUOT	vop	ufs/ufs/ufs_quota.c:278 (ufs_chown chkdq; ZFS dsl_dir.c:882)
+row	FACL	EROFS	vop	ufs/ufs/ufs_vnops.c:669 (ufs_setattr: read-only mount)
+row	FACL	EINTEGRITY	vop	ufs/ffs/ffs_subr.c:294 (inode check-hash)
+row	FACL	EOPNOTSUPP	vop	ufs/ufs/ufs_acl.c:359 (ufs_getacl)
+row	FACL	EINVAL	vop	fs/nfsclient/nfs_clvnops.c:3741 (nfs_getacl)
+row	FACL	EPERM	vop	fs/nfsclient/nfs_clvnops.c:3749 (nfs_getacl)
+row	FACL	ENOTDIR	vop	fs/nfsclient/nfs_clvnops.c:3766 (nfs_setacl)
+row	FACL	EROFS	vop	fs/nullfs/null_vnops.c:613 (null_setacl)
+row	FACL	ENOSPC	vop	contrib/openzfs/module/os/freebsd/zfs/zfs_vnops_os.c:6723 (zfs_freebsd_setacl)
+row	FACL	EBADF	vop	ufs/ufs/ufs_acl.c:673 (ufs_aclcheck)
+row	FACL	EACCES	vop	kern/vfs_subr.c:5746 (vaccess)
+row	FACL	EIO	vop	fs/nfsclient/nfs_clport.c:1154 (nfscl_maperr)
+row	FACL	EEXIST	vop	fs/unionfs/union_subr.c:1451 (unionfs_copyfile)
+row	FACL	ENOENT	vop	fs/unionfs/union_subr.c:1495 (unionfs_copyfile)
+row	FACL	ENOTSUP	vop	contrib/openzfs/module/zfs/dnode.c:1995 (dnode_set_blksz)
+row	FACL	EDQUOT	vop	contrib/openzfs/module/zfs/dsl_dataset.c:4581 (dsl_dataset_check_quota)
+
 # The default set of each lookup operation (dq_intent_enter); the entry
 # points of STAT, SETATTR and INTERNAL name theirs (dq_intent_errset), and
 # the ledger checks that each does.
@@ -3162,6 +3221,8 @@ op	DQ_OP_FSPACECTL	FSPACECTL
 op	DQ_OP_LOCK	LOCK
 op	DQ_OP_IOCTL	IOCTL
 op	DQ_OP_READDIR	READDIR
+op	DQ_OP_EXTATTR	FEXTATTR
+op	DQ_OP_ACL	FACL
 
 # Context rules (code, not sets), each citing the FreeBSD source:
 #

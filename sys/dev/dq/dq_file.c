@@ -22,6 +22,7 @@
 
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/acl.h>
 #include <sys/capsicum.h>
 #include <sys/event.h>
 #include <sys/fcntl.h>
@@ -40,6 +41,7 @@
 #include <sys/priv.h>
 #include <sys/proc.h>
 #include <sys/dqres.h>
+#include <sys/extattr.h>
 #include <sys/rangelock.h>
 #include <sys/refcount.h>
 #include <sys/rwlock.h>
@@ -73,6 +75,11 @@
 
 _Static_assert(DQ_MNAMELEN == MNAMELEN, "DQ_MNAMELEN");
 _Static_assert(DQ_MFSNAMELEN == MFSNAMELEN, "DQ_MFSNAMELEN");
+/* ux-9 (rev 8 ABI table): 24 + name, 16 + struct acl; padded to 8. */
+_Static_assert(sizeof(struct dq_extattr_body) == 24, "dq_extattr_body");
+_Static_assert(sizeof(struct dq_acl_body) == 16, "dq_acl_body");
+_Static_assert((sizeof(struct dq_acl_body) + sizeof(struct acl)) % 8 == 0,
+    "dq_acl_body + struct acl");
 
 /*
  * O_PATH (D133, plan 4.7, D244): a served file opened O_PATH gets
@@ -515,7 +522,8 @@ dq_policy_validate(const struct dq_policy *pol, int *reason)
 		return (EINVAL);
 	if (pol->dp_deadline_ms < DQ_DEADLINE_DEFAULT)
 		return (EINVAL);
-	if ((pol->dp_events & ~(DQ_EVENTS_GETATTR | DQ_EVENTS_CLOSE)) != 0)
+	if ((pol->dp_events & ~(DQ_EVENTS_GETATTR | DQ_EVENTS_CLOSE |
+	    DQ_EVENTS_EXTATTR | DQ_EVENTS_ACL)) != 0)
 		return (EINVAL);
 	if ((pol->dp_flags & ~DQ_PF_VALID) != 0)
 		return (EINVAL);
@@ -576,6 +584,7 @@ int
 dq_object_ident_check(struct dq_object *o, const struct dq_ident_file *ident,
     int *reasonp)
 {
+	int error;
 	bool same;
 
 	if (dq_ident_validate(o->o_kind, ident, reasonp) != 0)
@@ -589,12 +598,14 @@ dq_object_ident_check(struct dq_object *o, const struct dq_ident_file *ident,
 	    o->o_ident.di_gen == ident->di_gen &&
 	    o->o_ident.di_statfs.ds_fsid[0] == ident->di_statfs.ds_fsid[0] &&
 	    o->o_ident.di_statfs.ds_fsid[1] == ident->di_statfs.ds_fsid[1];
+	/* The policy is fixed at mint but for DQ_EVENTS_CLOSE (C20). */
+	error = dq_ident_policy_check(ident, &o->o_policy, reasonp);
 	DQO_UNLOCK(o);
 	if (!same) {
 		*reasonp = DQ_REASON_IDENT;
 		return (EINVAL);
 	}
-	return (0);
+	return (error);
 }
 
 /*
@@ -3512,21 +3523,542 @@ dq_file_attach_start(struct file *fp, struct dq_queue *q)
 	return (dq_object_usable(o));
 }
 
-static int
-dq_acl(struct file *fp __unused, int op __unused, int type __unused,
-    struct acl *aclp __unused, struct thread *td __unused)
+/*
+ * The consistency rule of the presented statfs (ux-9, D208): an identity
+ * that claims ACL support (MNT_ACLS, MNT_NFS4ACLS) belongs to an object
+ * whose ACL operations are events, so statfs(2), pathconf(2) and the ACL
+ * calls agree.  Checked at MINT (both forms), SETIDENT and a GETATTR
+ * answer.
+ */
+int
+dq_ident_policy_check(const struct dq_ident_file *di,
+    const struct dq_policy *pol, int *reasonp)
 {
 
-	return (EOPNOTSUPP);
+	if ((di->di_statfs.ds_flags & (MNT_ACLS | MNT_NFS4ACLS)) != 0 &&
+	    (pol->dp_events & DQ_EVENTS_ACL) == 0) {
+		*reasonp = DQ_REASON_ACLS;
+		return (EINVAL);
+	}
+	return (0);
 }
 
+/*
+ * After a SET or DELETE of an extended attribute or an ACL (C20): the
+ * change time, unless the controller keeps the times, NOTE_ATTRIB, and a
+ * mode the ACL set (setmode), to the identity's group by the number rule.
+ */
+static void
+dq_attr_changed(struct dq_object *o, struct dq_agenrec *ar, bool setmode,
+    mode_t mode)
+{
+	struct dq_apply ap;
+	struct timespec now;
+
+	bzero(&ap, sizeof(ap));
+	ap.ap_gen = ar->ar_gen;
+	ap.ap_flags = DQ_APF_WALK;
+	ap.ap_hint = NOTE_ATTRIB;
+	if (setmode) {
+		ap.ap_set |= DQ_AP_MODE;
+		ap.ap_mode = mode;
+	}
+	DQO_LOCK(o);
+	if ((o->o_policy.dp_flags & DQ_PF_NO_STAMP) == 0) {
+		vfs_timestamp(&now);
+		ap.ap_stamp |= DQ_AP_CTIME;
+		ap.ap_ctime.tv_sec = now.tv_sec;
+		ap.ap_ctime.tv_nsec = now.tv_nsec;
+	}
+	DQO_UNLOCK(o);
+	(void)dq_object_ident_apply(o, &ap, ar);
+}
+
+/*
+ * The object's events and identity for an extended attribute or ACL
+ * operation, after the generic refusals (C20): EIO once revoked or the
+ * controller gone, EDEADLK for the controller itself, EOPNOTSUPP without
+ * the policy's event bit (what a file system without the feature
+ * answers).  *dip is the caller's to free.
+ */
 static int
-dq_extattr(struct file *fp __unused, int op __unused, int attrnamespace __unused,
-    const char *attrname __unused, void *data __unused, size_t nbytes __unused,
-    struct uio *auio __unused, struct thread *td __unused)
+dq_attr_object(struct file *fp, struct thread *td, uint32_t event,
+    struct dq_object **op, struct dq_ident_file **dip)
+{
+	struct dq_object *o;
+	uint32_t events;
+	int error;
+
+	o = dq_fp_object(fp);
+	error = dq_object_usable(o);
+	if (error == 0)
+		error = dq_deadlock_check(o, td);
+	if (error != 0)
+		return (error);
+	*dip = malloc(sizeof(**dip), M_DQ, M_WAITOK);
+	DQO_LOCK(o);
+	events = o->o_policy.dp_events;
+	**dip = o->o_ident;
+	DQO_UNLOCK(o);
+	if ((events & event) == 0) {
+		free(*dip, M_DQ);
+		*dip = NULL;
+		return (EOPNOTSUPP);
+	}
+	*op = o;
+	return (0);
+}
+
+/*
+ * The kernel's checks of an extended attribute operation on the presented
+ * identity, in ffs's order (ffs_setextattr, ffs_deleteextattr) and with
+ * extattr_check_cred(9)'s namespace rule.
+ */
+static int
+dq_extattr_check(const struct dq_ident_file *di, int op, int attrnamespace,
+    const char *attrname, size_t nbytes, struct ucred *cred)
+{
+	bool write;
+
+	write = op == FO_EXTATTR_SET || op == FO_EXTATTR_DELETE;
+	if (write && attrname[0] == '\0')
+		return (EINVAL);
+	if (write && (di->di_statfs.ds_flags & MNT_RDONLY) != 0)
+		return (EROFS);
+	if (op == FO_EXTATTR_SET && nbytes > dq_max_io)
+		return (EINVAL);
+	switch (attrnamespace) {
+	case EXTATTR_NAMESPACE_SYSTEM:
+		return (priv_check_cred(cred, PRIV_VFS_EXTATTR_SYSTEM));
+	case EXTATTR_NAMESPACE_USER:
+		return (dqres_ident_access(di, write ? VWRITE : VREAD, cred));
+	default:
+		return (EPERM);
+	}
+}
+
+/*
+ * fo_extattr of a served object (ux-9, C20; D208): an EXTATTR event under
+ * DQ_EVENTS_EXTATTR, EOPNOTSUPP otherwise (dq(4) Extended attributes).
+ * data is the caller's user buffer (SET, GET); auio the list's, of either
+ * segment.  extattr_*_vp's own refusal of a length past IOSIZE_MAX comes
+ * first; td_retval is set as theirs is.
+ */
+static int
+dq_extattr(struct file *fp, int op, int attrnamespace, const char *attrname,
+    void *data, size_t nbytes, struct uio *auio, struct thread *td)
+{
+	struct dq_object *o;
+	struct dq_ident_file *di;
+	struct dq_extattr_body *xb;
+	const struct dq_extattr_reply *xr;
+	struct dq_data *reply;
+	struct dq_agenrec ar;
+	size_t bodylen, namelen, want;
+	char *p;
+	uint32_t xop;
+	int error, rerror;
+	bool write;
+
+	switch (op) {
+	case FO_EXTATTR_GET:
+		xop = DQ_XA_GET;
+		break;
+	case FO_EXTATTR_SET:
+		xop = DQ_XA_SET;
+		break;
+	case FO_EXTATTR_DELETE:
+		xop = DQ_XA_DELETE;
+		break;
+	case FO_EXTATTR_LIST:
+		xop = DQ_XA_LIST;
+		break;
+	default:
+		return (EINVAL);
+	}
+	write = op == FO_EXTATTR_SET || op == FO_EXTATTR_DELETE;
+	if (op == FO_EXTATTR_LIST ? auio != NULL &&
+	    auio->uio_resid > IOSIZE_MAX : nbytes > IOSIZE_MAX)
+		return (EINVAL);
+	error = dq_attr_object(fp, td, DQ_EVENTS_EXTATTR, &o, &di);
+	if (error != 0)
+		return (error);
+	error = dq_extattr_check(di, op, attrnamespace, attrname, nbytes,
+	    td->td_ucred);
+	free(di, M_DQ);
+	if (error != 0)
+		return (error);
+
+	namelen = op == FO_EXTATTR_LIST ? 0 : strlen(attrname);
+	/* Records are padded to 8 bytes with zeros (dq.h). */
+	bodylen = roundup2(sizeof(*xb) + (op == FO_EXTATTR_LIST ? 0 :
+	    namelen + 1) + (op == FO_EXTATTR_SET ? nbytes : 0), 8);
+	xb = malloc(bodylen, M_DQ, M_WAITOK | M_ZERO);
+	xb->dxa_op = xop;
+	xb->dxa_namespace = attrnamespace;
+	xb->dxa_namelen = namelen;
+	p = (char *)(xb + 1);
+	if (op != FO_EXTATTR_LIST) {
+		memcpy(p, attrname, namelen);	/* NUL: M_ZERO */
+		p += namelen + 1;
+	}
+	switch (op) {
+	case FO_EXTATTR_SET:
+		xb->dxa_len = nbytes;
+		error = nbytes != 0 ? copyin(data, p, nbytes) : 0;
+		break;
+	case FO_EXTATTR_GET:
+	case FO_EXTATTR_LIST:
+		want = op == FO_EXTATTR_GET ? (data != NULL ? nbytes : 0) :
+		    (auio != NULL ? auio->uio_resid : 0);
+		if ((op == FO_EXTATTR_GET && data == NULL) ||
+		    (op == FO_EXTATTR_LIST && auio == NULL))
+			xb->dxa_flags = DQ_XA_F_SIZE;
+		else
+			xb->dxa_len = MIN(want, dq_max_io - sizeof(*xr));
+		break;
+	default:
+		break;
+	}
+	if (error != 0) {
+		free(xb, M_DQ);
+		return (error);
+	}
+	if (write)
+		error = dq_event_post_wait_agen(o, DQ_OP_EXTATTR, xb, bodylen,
+		    td, 0, &reply, &rerror, &ar);
+	else
+		error = dq_event_post_wait(o, DQ_OP_EXTATTR, xb, bodylen, td,
+		    0, &reply, &rerror);
+	free(xb, M_DQ);
+	if (error != 0)
+		return (error);
+	if (rerror != 0) {
+		dq_reply_free(reply);
+		return (rerror);
+	}
+	switch (op) {
+	case FO_EXTATTR_SET:
+		td->td_retval[0] = nbytes;
+		/* FALLTHROUGH */
+	case FO_EXTATTR_DELETE:
+		dq_reply_free(reply);
+		dq_attr_changed(o, &ar, false, 0);
+		return (0);
+	default:
+		break;
+	}
+	/* dq_reply_validate checked the size and the list's entries. */
+	xr = (const struct dq_extattr_reply *)reply->dd_bytes;
+	error = 0;
+	if (op == FO_EXTATTR_GET && data != NULL)
+		error = copyout(xr + 1, data, xr->dxar_size);
+	else if (op == FO_EXTATTR_LIST && auio != NULL)
+		error = uiomove(__DECONST(void *, xr + 1), xr->dxar_size, auio);
+	if (error == 0)
+		td->td_retval[0] = xr->dxar_size;
+	dq_reply_free(reply);
+	return (error);
+}
+
+/*
+ * Whether an ACL of type suits a file of the presented file system
+ * (mntflags) and kind, as ufs_aclcheck(9) decides it: the ACL a SET or
+ * CHECK carries, and the one a GET's reply answers (getreply: an empty
+ * POSIX.1e DEFAULT ACL, a directory's absent default, is allowed).
+ */
+int
+dq_acl_valid(uint64_t mntflags, int type, struct acl *aclp, bool isdir,
+    bool getreply)
 {
 
-	return (EOPNOTSUPP);
+	if ((mntflags & (MNT_ACLS | MNT_NFS4ACLS)) == 0)
+		return (EOPNOTSUPP);
+	if (type == ACL_TYPE_NFS4) {
+		if ((mntflags & MNT_NFS4ACLS) == 0)
+			return (EINVAL);
+		/* Room for chmod's split and the canonical six (ufs). */
+		if (!getreply && aclp->acl_cnt > (ACL_MAX_ENTRIES - 6) / 2)
+			return (ENOSPC);
+		return (acl_nfs4_check(aclp, isdir));
+	}
+	if ((mntflags & MNT_ACLS) == 0)
+		return (EINVAL);
+	switch (type) {
+	case ACL_TYPE_ACCESS:
+		break;
+	case ACL_TYPE_DEFAULT:
+		if (!isdir)
+			return (EINVAL);
+		if (getreply && aclp->acl_cnt == 0)
+			return (0);
+		break;
+	default:
+		return (EINVAL);
+	}
+	if (aclp->acl_cnt > OLDACL_MAX_ENTRIES)
+		return (EINVAL);
+	return (acl_posix1e_check(aclp));
+}
+
+/*
+ * The EXTATTR reply against its event (C20; dq.h): an errno, SET and
+ * DELETE carry nothing; a size-only GET or LIST the reply header alone,
+ * with a size a system call can return; any other GET or LIST the header
+ * and exactly dxar_size <= dxa_len bytes, a list made of whole entries
+ * (a length byte 1..EXTATTR_MAXNAMELEN, that many bytes, no NUL).  q_mtx
+ * held; nothing sleeps.
+ */
+int
+dq_extattr_reply_validate(const struct dq_event_k *ev, int rerrno,
+    const void *buf, size_t len)
+{
+	const struct dq_extattr_body *xb;
+	const struct dq_extattr_reply *xr;
+	const unsigned char *p, *end;
+	size_t n;
+
+	if (rerrno != 0)
+		return (len == 0 ? 0 : EINVAL);
+	xb = (const struct dq_extattr_body *)((const char *)&ev->ev_hdr +
+	    sizeof(struct dq_event));
+	if (xb->dxa_op == DQ_XA_SET || xb->dxa_op == DQ_XA_DELETE)
+		return (len == 0 ? 0 : EINVAL);
+	if (len < sizeof(*xr))
+		return (EINVAL);
+	xr = buf;
+	if ((xb->dxa_flags & DQ_XA_F_SIZE) != 0)
+		return (len == sizeof(*xr) && xr->dxar_size <= IOSIZE_MAX ?
+		    0 : EINVAL);
+	if (xr->dxar_size > xb->dxa_len || len != sizeof(*xr) + xr->dxar_size)
+		return (EINVAL);
+	if (xb->dxa_op != DQ_XA_LIST)
+		return (0);
+	p = (const unsigned char *)(xr + 1);
+	end = p + xr->dxar_size;
+	while (p < end) {
+		n = *p++;
+		if (n == 0 || n > EXTATTR_MAXNAMELEN || n > (size_t)(end - p) ||
+		    memchr(p, '\0', n) != NULL)
+			return (EINVAL);
+		p += n;
+	}
+	return (0);
+}
+
+/*
+ * The ACL reply against its event (C20): an errno, SET, DELETE and CHECK
+ * carry nothing; a GET a struct acl the object's presented file system
+ * and kind take for the type (dq_acl_valid).  q_mtx held.
+ */
+int
+dq_acl_reply_validate(const struct dq_event_k *ev, int rerrno,
+    const void *buf, size_t len)
+{
+	const struct dq_acl_body *ab;
+	const struct acl *a;
+	struct dq_object *o;
+	uint64_t mnt;
+	bool isdir;
+
+	if (rerrno != 0)
+		return (len == 0 ? 0 : EINVAL);
+	ab = (const struct dq_acl_body *)((const char *)&ev->ev_hdr +
+	    sizeof(struct dq_event));
+	if (ab->dac_op != DQ_ACL_GET)
+		return (len == 0 ? 0 : EINVAL);
+	if (len != sizeof(*a))
+		return (EINVAL);
+	a = buf;
+	if (a->acl_maxcnt != ACL_MAX_ENTRIES)
+		return (EINVAL);
+	o = ev->ev_object;
+	DQO_LOCK(o);
+	mnt = o->o_ident.di_statfs.ds_flags;
+	isdir = (o->o_ident.di_mode & S_IFMT) == S_IFDIR;
+	DQO_UNLOCK(o);
+	/* The validators read the ACL only. */
+	return (dq_acl_valid(mnt, ab->dac_type, __DECONST(struct acl *, a),
+	    isdir, true) == 0 ? 0 : EINVAL);
+}
+
+/*
+ * The kernel's checks of an ACL operation on the presented identity, in
+ * ufs_getacl(), ufs_setacl() and ufs_aclcheck()'s order (C20).  type is
+ * the new type; kacl the ACL of a SET or CHECK.
+ */
+static int
+dq_acl_check(const struct dq_ident_file *di, int op, int type,
+    struct acl *kacl, struct ucred *cred)
+{
+	uint64_t mnt;
+	bool isdir;
+	int error;
+
+	mnt = di->di_statfs.ds_flags;
+	isdir = (di->di_mode & S_IFMT) == S_IFDIR;
+	if ((mnt & (MNT_ACLS | MNT_NFS4ACLS)) == 0)
+		return (EOPNOTSUPP);
+	switch (op) {
+	case FO_ACL_GET:
+		if (type == ACL_TYPE_NFS4) {
+			if ((mnt & MNT_NFS4ACLS) == 0)
+				return (EINVAL);
+			/*
+			 * VREAD_ACL: the mode bits never deny it
+			 * (vfs_unixify_accmode), so nothing to check.
+			 */
+			return (0);
+		}
+		if ((mnt & MNT_ACLS) == 0)
+			return (EINVAL);
+		/* ufs_get_oldacl: a default ACL only of a directory. */
+		if (type == ACL_TYPE_DEFAULT)
+			return (isdir ? 0 : EINVAL);
+		return (type == ACL_TYPE_ACCESS ? 0 : EINVAL);
+	case FO_ACL_CHECK:
+		return (dq_acl_valid(mnt, type, kacl, isdir, false));
+	case FO_ACL_SET:
+	case FO_ACL_DELETE:
+		break;
+	default:
+		return (EINVAL);
+	}
+	if (type == ACL_TYPE_NFS4) {
+		if ((mnt & MNT_NFS4ACLS) == 0)
+			return (EINVAL);
+		if ((mnt & MNT_RDONLY) != 0)
+			return (EROFS);
+		if (op == FO_ACL_DELETE)
+			return (EINVAL);	/* ufs_setacl_nfs4: no ACL */
+		error = dq_acl_valid(mnt, type, kacl, isdir, false);
+	} else {
+		if ((mnt & MNT_ACLS) == 0)
+			return (EINVAL);
+		if (op == FO_ACL_SET)
+			error = dq_acl_valid(mnt, type, kacl, isdir, false);
+		else if (type != ACL_TYPE_DEFAULT)
+			error = EINVAL;
+		else
+			error = isdir ? 0 : ENOTDIR;
+		if (error == 0 && (mnt & MNT_RDONLY) != 0)
+			error = EROFS;
+	}
+	if (error != 0)
+		return (error);
+	if ((di->di_flags & (SF_IMMUTABLE | UF_IMMUTABLE | SF_APPEND |
+	    UF_APPEND)) != 0)
+		return (EPERM);
+	/* VWRITE_ACL is VADMIN on mode bits (vfs_unixify_accmode). */
+	return (dqres_ident_access(di, VADMIN, cred));
+}
+
+/*
+ * fo_acl of a served object (ux-9, C20; D208): an ACL event under
+ * DQ_EVENTS_ACL, EOPNOTSUPP otherwise.  aclp is the caller's user buffer,
+ * of the old layout for an ACL_TYPE_*_OLD type (vacl_* copy as theirs):
+ * a SET's or CHECK's is copied in first, as vacl_set_acl copies it before
+ * anything else, and a GET's copied out last.
+ */
+static int
+dq_acl(struct file *fp, int op, int type, struct acl *aclp, struct thread *td)
+{
+	struct dq_object *o;
+	struct dq_ident_file *di;
+	struct dq_acl_body *ab;
+	struct dq_data *reply;
+	struct dq_agenrec ar;
+	struct acl *kacl;
+	size_t bodylen;
+	mode_t mode;
+	uint32_t aop;
+	int error, ntype, rerror;
+	bool carries, setmode;
+
+	switch (op) {
+	case FO_ACL_GET:
+		aop = DQ_ACL_GET;
+		break;
+	case FO_ACL_SET:
+		aop = DQ_ACL_SET;
+		break;
+	case FO_ACL_DELETE:
+		aop = DQ_ACL_DELETE;
+		break;
+	case FO_ACL_CHECK:
+		aop = DQ_ACL_CHECK;
+		break;
+	default:
+		return (EINVAL);
+	}
+	carries = op == FO_ACL_SET || op == FO_ACL_CHECK;
+	ntype = acl_type_unold(type);
+	bodylen = sizeof(*ab) + (carries ? sizeof(struct acl) : 0);
+	ab = malloc(bodylen, M_DQ, M_WAITOK | M_ZERO);
+	kacl = carries ? (struct acl *)(ab + 1) : NULL;
+	if (carries) {
+		error = acl_copyin(aclp, kacl, type);
+		if (error != 0) {
+			free(ab, M_DQ);
+			return (error);
+		}
+	}
+	error = dq_attr_object(fp, td, DQ_EVENTS_ACL, &o, &di);
+	if (error != 0) {
+		free(ab, M_DQ);
+		return (error);
+	}
+	error = dq_acl_check(di, op, ntype, kacl, td->td_ucred);
+	mode = di->di_mode & ALLPERMS;
+	free(di, M_DQ);
+	if (error != 0) {
+		free(ab, M_DQ);
+		return (error);
+	}
+	ab->dac_op = aop;
+	ab->dac_type = ntype;
+	if (op == FO_ACL_SET || op == FO_ACL_DELETE)
+		error = dq_event_post_wait_agen(o, DQ_OP_ACL, ab, bodylen, td,
+		    0, &reply, &rerror, &ar);
+	else
+		error = dq_event_post_wait(o, DQ_OP_ACL, ab, bodylen, td, 0,
+		    &reply, &rerror);
+	if (error != 0 || rerror != 0) {
+		if (error == 0)
+			dq_reply_free(reply);
+		free(ab, M_DQ);
+		return (error != 0 ? error : rerror);
+	}
+	switch (op) {
+	case FO_ACL_SET:
+		/* The mode the ACL sets, as ufs syncs the inode from it. */
+		setmode = true;
+		if (ntype == ACL_TYPE_NFS4)
+			acl_nfs4_sync_mode_from_acl(&mode, kacl);
+		else if (ntype == ACL_TYPE_ACCESS)
+			mode = (mode & ACL_PRESERVE_MASK) |
+			    acl_posix1e_acl_to_mode(kacl);
+		else
+			setmode = false;
+		dq_reply_free(reply);
+		dq_attr_changed(o, &ar, setmode, mode);
+		break;
+	case FO_ACL_DELETE:
+		dq_reply_free(reply);
+		dq_attr_changed(o, &ar, false, 0);
+		break;
+	case FO_ACL_GET:
+		/* dq_reply_validate checked the ACL for the type and kind. */
+		error = acl_copyout((const struct acl *)reply->dd_bytes, aclp,
+		    type);
+		dq_reply_free(reply);
+		break;
+	default:
+		dq_reply_free(reply);
+		break;
+	}
+	free(ab, M_DQ);
+	return (error);
 }
 
 /*

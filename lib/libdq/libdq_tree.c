@@ -410,6 +410,12 @@ dq_tree_reply_fd(struct dq_tree *t, uint64_t evid,
 	else
 		dq_policy_default_dir(&pol);
 	pol.dp_events = DQ_EVENTS_CLOSE;
+	/*
+	 * Extended attributes from the backing file (a symbolic link's
+	 * through its O_PATH descriptor); no ACLs: no served access check
+	 * evaluates one yet (C20 review 1 H1).
+	 */
+	pol.dp_events |= DQ_EVENTS_EXTATTR;
 	if ((t->t_flags & DQ_TREE_F_WRITE) != 0 && write &&
 	    kind == DQ_KIND_FILE) {
 		pol.dp_write = DQ_EVENT;
@@ -1330,8 +1336,9 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 		goto out;
 	case DQ_ROP_XATTR:
 	case DQ_ROP_ACL:
-		ret = dq_tree_errno(t, ev->de_id, rb, EOPNOTSUPP);
-		goto out;
+		/* The object's own EXTATTR and ACL events (C20). */
+		want = DQ_RESOLVE_FD;
+		break;
 	case DQ_ROP_CHDIR:
 	case DQ_ROP_CHROOT:
 		/* A served directory becomes the cwd or root (iii-c). */
@@ -1498,6 +1505,28 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 		    (flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC) != 0,
 		    mflags);
 		goto out;
+	case DQ_ROP_XATTR:
+	case DQ_ROP_ACL:
+		/*
+		 * The path forms run the object's EXTATTR or ACL event (C20):
+		 * the kernel checks the requester against the identity, the
+		 * backing file answers, a read-only tree refuses the changes
+		 * there (dq_serve_tree).  Another node type is the backing
+		 * one, as for SETATTR.
+		 */
+		if (!res->tr_exists) {
+			error = ENOENT;
+			break;
+		}
+		if (!S_ISREG(res->tr_st.st_mode) && !(served &&
+		    (S_ISDIR(res->tr_st.st_mode) ||
+		    S_ISLNK(res->tr_st.st_mode)))) {
+			ret = served ? dq_tree_real(t, ev->de_id, rb, norm) :
+			    dq_tree_unserved(t, ev->de_id, rb, norm, EACCES);
+			goto out;
+		}
+		ret = dq_tree_reply_fd(t, ev->de_id, res, false, 0);
+		goto out;
 	case DQ_ROP_SETATTR:
 	case DQ_ROP_TRUNCATE:
 		if (!res->tr_exists) {
@@ -1648,7 +1677,8 @@ dq_tree_root(struct dq_tree *t, int *fdp, uint64_t *objectp)
 	dq_tree_mntonname(t, ident->di_statfs.ds_mntonname,
 	    sizeof(ident->di_statfs.ds_mntonname));
 	dq_policy_default_dir(&pol);
-	pol.dp_events = DQ_EVENTS_CLOSE;
+	/* Extended attributes from the backing directory; no ACLs (C20). */
+	pol.dp_events = DQ_EVENTS_CLOSE | DQ_EVENTS_EXTATTR;
 	if (dq_mint_dir(t->t_q, ident, &pol, &id, &fd, NULL) != 0 ||
 	    dq_tree_add(t, id, bfd, DQ_KIND_DIR, ident) != 0) {
 		error = errno;
@@ -1699,6 +1729,22 @@ dq_tree_get_counts(const struct dq_tree *t, struct dq_tree_counts *c)
 	c->tc_owner_kept = atomic_load(&t->t_owner_kept);
 }
 
+/* An extended attribute or ACL change (C20). */
+static bool
+dq_tree_attr_change(const struct dq_event *ev)
+{
+	const struct dq_extattr_body *xb;
+	const struct dq_acl_body *ab;
+
+	if (ev->de_op == DQ_OP_EXTATTR)
+		return (dq_event_extattr(ev, &xb, NULL, NULL, NULL) == 0 &&
+		    (xb->dxa_op == DQ_XA_SET || xb->dxa_op == DQ_XA_DELETE));
+	if (ev->de_op == DQ_OP_ACL)
+		return (dq_event_acl(ev, &ab, NULL) == 0 &&
+		    (ab->dac_op == DQ_ACL_SET || ab->dac_op == DQ_ACL_DELETE));
+	return (false);
+}
+
 int
 dq_serve_tree(struct dq_tree *t, const struct dq_event *ev, const void *body,
     size_t bodylen)
@@ -1732,6 +1778,14 @@ dq_serve_tree(struct dq_tree *t, const struct dq_event *ev, const void *body,
 			return (0);
 		return (dq_reply(t->t_q, ev->de_id, EIO, NULL, 0));
 	}
+	/*
+	 * A tree served without DQ_TREE_F_WRITE is a read-only file
+	 * system: attribute and ACL changes are EROFS (C20), as the
+	 * creating and removing operations are at RESOLVE.
+	 */
+	if ((t->t_flags & DQ_TREE_F_WRITE) == 0 && ev->de_id != 0 &&
+	    dq_tree_attr_change(ev))
+		return (dq_reply(t->t_q, ev->de_id, EROFS, NULL, 0));
 	memset(&opts, 0, sizeof(opts));
 	opts.so_state = t->t_state;
 	opts.so_ident = &o->to_ident;

@@ -1794,6 +1794,8 @@ bool
 dq_op_mutates(uint32_t op, const void *body, size_t bodylen)
 {
 	const struct dq_resolve_body *rb;
+	const struct dq_extattr_body *xb;
+	const struct dq_acl_body *ab;
 
 	switch (op) {
 	case DQ_OP_READ:
@@ -1803,6 +1805,16 @@ dq_op_mutates(uint32_t op, const void *body, size_t bodylen)
 	case DQ_OP_LOCK:	/* the same owner's same range again */
 	case DQ_OP_EXEC_DECIDE:	/* a decision; the kernel applies it */
 		return (false);
+	case DQ_OP_EXTATTR:	/* GET and LIST read (C20) */
+		if (body == NULL || bodylen < sizeof(*xb))
+			return (true);
+		xb = body;
+		return (xb->dxa_op != DQ_XA_GET && xb->dxa_op != DQ_XA_LIST);
+	case DQ_OP_ACL:		/* GET reads, CHECK validates (C20) */
+		if (body == NULL || bodylen < sizeof(*ab))
+			return (true);
+		ab = body;
+		return (ab->dac_op != DQ_ACL_GET && ab->dac_op != DQ_ACL_CHECK);
 	case DQ_OP_RESOLVE:
 		if (body == NULL || bodylen < sizeof(*rb))
 			return (true);
@@ -3175,6 +3187,9 @@ dq_queue_mint(struct dq_queue *q, struct dq_mint_args *args, struct thread *td)
 	if (error == 0)
 		error = dq_policy_validate_kind(args->dm_kind,
 		    &args->dm_policy, &reason);
+	if (error == 0)
+		error = dq_ident_policy_check(&args->dm_ident,
+		    &args->dm_policy, &reason);
 	if (error != 0)
 		return (dq_mint_reason(args, reason, error));
 	/*
@@ -3303,6 +3318,10 @@ dq_reply_validate(struct dq_queue *q, const struct dq_event_k *ev, int rerrno,
 		return (0);
 	case DQ_OP_READDIR:
 		return (dq_readdir_reply_validate(ev, rerrno, buf, len));
+	case DQ_OP_EXTATTR:
+		return (dq_extattr_reply_validate(ev, rerrno, buf, len));
+	case DQ_OP_ACL:
+		return (dq_acl_reply_validate(ev, rerrno, buf, len));
 	case DQ_OP_WRITE:
 	case DQ_OP_WRITE_ASYNC:		/* never APPEND: the offset echoes */
 		if (rerrno != 0)

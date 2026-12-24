@@ -1637,6 +1637,9 @@ dq_resolve_mint_prepare(struct dq_queue *q, uint64_t id, struct dq_data *dd,
 	if (error == 0)
 		error = dq_policy_validate_kind(rm->drm_kind, &rm->drm_policy,
 		    &reason);
+	if (error == 0)
+		error = dq_ident_policy_check(&rm->drm_ident, &rm->drm_policy,
+		    &reason);
 	if (error == 0 && rt != NULL && rm->drm_ident.di_size != rt->drt_len) {
 		reason = DQ_REASON_TARGET;
 		error = EINVAL;

@@ -70,6 +70,8 @@ _Static_assert(DQ_ES_FSPACECTL == 70, "DQ_ES_FSPACECTL");
 _Static_assert(DQ_ES_LOCK == 71, "DQ_ES_LOCK");
 _Static_assert(DQ_ES_IOCTL == 72, "DQ_ES_IOCTL");
 _Static_assert(DQ_ES_READDIR == 73, "DQ_ES_READDIR");
+_Static_assert(DQ_ES_FEXTATTR == 74, "DQ_ES_FEXTATTR");
+_Static_assert(DQ_ES_FACL == 75, "DQ_ES_FACL");
 
 /* The default set of a lookup operation (dq_intent_enter). */
 static __inline uint32_t
@@ -172,6 +174,10 @@ dq_errset_of_op(uint32_t op)
 		return (DQ_ES_IOCTL);
 	case DQ_OP_READDIR:
 		return (DQ_ES_READDIR);
+	case DQ_OP_EXTATTR:
+		return (DQ_ES_FEXTATTR);
+	case DQ_OP_ACL:
+		return (DQ_ES_FACL);
 	default:
 		return (0);
 	}
@@ -418,6 +424,14 @@ dq_errset_allows(uint32_t es, int error)
 	case DQ_ES_READDIR:
 		w0 = 0x1200200000502066ULL;
 		w1 = 0x0000000200000040ULL;
+		break;
+	case DQ_ES_FEXTATTR:
+		w0 = 0x9200200458522066ULL;
+		w1 = 0x0000000200c00070ULL;
+		break;
+	case DQ_ES_FACL:
+		w0 = 0x1200200050522066ULL;
+		w1 = 0x0000000200000060ULL;
 		break;
 	default:
 		return (0);
@@ -693,6 +707,14 @@ dq_errset_allows_fs(uint32_t es, int fsclass, int error)
 			w0 = 0xfffffffffe7fbdeeULL;
 			w1 = 0x000000039fffffffULL;
 			break;
+		case DQ_ES_FEXTATTR:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
+		case DQ_ES_FACL:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
 		default:
 			return (0);
 		}
@@ -927,6 +949,14 @@ dq_errset_allows_fs(uint32_t es, int fsclass, int error)
 			w1 = 0x00000000000000e4ULL;
 			break;
 		case DQ_ES_READDIR:
+			w0 = 0x92002000d87e2066ULL;
+			w1 = 0x00000002000000e4ULL;
+			break;
+		case DQ_ES_FEXTATTR:
+			w0 = 0x92002004d87e2066ULL;
+			w1 = 0x0000000200c000f4ULL;
+			break;
+		case DQ_ES_FACL:
 			w0 = 0x92002000d87e2066ULL;
 			w1 = 0x00000002000000e4ULL;
 			break;

@@ -88,6 +88,10 @@
 .Nm dq_event_readdir ,
 .Nm dq_dirent_add ,
 .Nm dq_reply_readdir ,
+.Nm dq_event_extattr ,
+.Nm dq_event_acl ,
+.Nm dq_reply_extattr ,
+.Nm dq_reply_acl ,
 .Nm dq_standing_add ,
 .Nm dq_standing_add_limits ,
 .Nm dq_standing_del ,
@@ -413,6 +417,22 @@ DescriptorQueue controller library
 .Fa "int q" "uint64_t id" "uint64_t next" "int eof" "const void *records"
 .Fa "size_t len"
 .Fc
+.Ft int
+.Fo dq_event_extattr
+.Fa "const struct dq_event *ev" "const struct dq_extattr_body **body"
+.Fa "const char **name" "const void **value" "size_t *valuelen"
+.Fc
+.Ft int
+.Fo dq_event_acl
+.Fa "const struct dq_event *ev" "const struct dq_acl_body **body"
+.Fa "const struct acl **acl"
+.Fc
+.Ft int
+.Fo dq_reply_extattr
+.Fa "int q" "uint64_t id" "uint64_t size" "const void *data" "size_t len"
+.Fc
+.Ft int
+.Fn dq_reply_acl "int q" "uint64_t id" "const struct acl *acl"
 .Ft int
 .Fo dq_standing_add
 .Fa "int q" "int rootfd" "const char *path" "uint32_t flags" "uint32_t ops"
@@ -877,6 +897,24 @@ may be -1 to present no
 answers.
 .Va di_blksize
 is floored at the page size, which the kernel requires.
+The statfs leaves
+.Dv MNT_ACLS
+and
+.Dv MNT_NFS4ACLS
+out and
+.Dv _PC_ACL_EXTENDED
+and
+.Dv _PC_ACL_NFS4
+answer 0, as a file system mounted without ACLs answers: the kernel
+refuses the flags for an object whose policy lacks
+.Dv DQ_EVENTS_ACL
+.Pq Dv DQ_REASON_ACLS ,
+and
+.Xr cp 1
+and
+.Xr mv 1
+then copy no ACL from a served object instead of failing on its
+.Er EOPNOTSUPP .
 It fails with
 .Er EINVAL
 for a null or empty path and
@@ -1838,8 +1876,19 @@ present with
 before the operation is answered),
 exec
 .Er EACCES ,
-extended attributes and ACLs
-.Er EOPNOTSUPP .
+extended attributes FD (the object's own
+.Dv DQ_OP_EXTATTR
+events, served by
+.Fn dq_serve_file
+from the backing file, a symbolic link's too; a tree without
+.Dv DQ_TREE_F_WRITE
+answers a change
+.Er EROFS
+after the kernel's own checks), and ACLs FD too, of an object with no
+ACL events: they are
+.Er EOPNOTSUPP ,
+and statfs and pathconf present no ACL support (no served check would
+enforce an ACL).
 Every other lookup is passed: names outside
 .Fa prefix ,
 directories and the other non-regular nodes, the kernel's own lookups,
@@ -1950,7 +1999,16 @@ below): the substituted file keeps this process's credential for its
 writes, which is why that rule stands.
 Only mode bits are evaluated: a backing tree with ACLs is decided as if
 it had none, and differs there from
-.Xr chroot 8 .
+.Xr chroot 8 ,
+and it serves no ACLs (an ACL it showed would not be enforced): no system call evaluates a
+credential other than the caller's against an ACL, and an evaluator in
+the library would repeat
+.Xr vaccess_acl_posix1e 9
+and
+.Xr vaccess_acl_nfs4 9 ,
+which it must then track; the kernel's own checks of a served object
+read its mode bits too
+.Pq Xr dq 4 .
 The overlays decide from mode bits too.
 .Fn dq_tree_get_counts
 returns the counters:
@@ -2385,6 +2443,50 @@ backing descriptor (a symbolic link) with the
 forms of
 .Xr fchmodat 2
 and friends.
+.Pp
+.Fn dq_event_extattr
+returns a
+.Dv DQ_OP_EXTATTR
+body, the attribute name
+.Pq Dv NULL No for a list
+and a set's value;
+.Fn dq_event_acl
+a
+.Dv DQ_OP_ACL
+body and a set's or check's
+.Vt struct acl
+.Pq Dv NULL No otherwise ;
+both fail with
+.Er EINVAL
+for a record too short for what its body names.
+.Fn dq_reply_extattr
+answers a get or list: with
+.Fa data
+.Dv NULL
+and
+.Fa len
+0 the size alone (a
+.Dv DQ_XA_F_SIZE
+request), otherwise the
+.Fa len
+bytes, with
+.Fa size
+equal to
+.Fa len .
+.Fn dq_reply_acl
+answers a get with the ACL.
+.Fn dq_serve_file
+serves extended attributes from the backing file
+.Pq Xr extattr_get_fd 2 No and its relatives ;
+the kernel checked the requester before posting
+.Pq Xr dq 4 , Sx Extended attributes and ACLs ,
+and the backing file system answers the rest.
+It answers ACL events
+.Er EOPNOTSUPP :
+a controller that sets
+.Dv DQ_EVENTS_ACL
+must enforce the ACLs it presents in its own answers, since the
+kernel's checks read the mode bits.
 .Pp
 .Fn dq_tree_create
 with
@@ -3015,7 +3117,8 @@ and times once it exists), with no deadline on their operations
 .Pq Va dp_deadline_ms No 0 ;
 their pathconf offers no ACLs
 .Pq Dv _PC_ACL_NFS4 No and Dv _PC_ACL_EXTENDED No 0 ,
-since a served descriptor answers ACL calls
+since the overlay's descriptors serve no ACL events
+.Pq no Dv DQ_EVENTS_ACL : their ACL calls are
 .Er EOPNOTSUPP
 .Pq Xr dq 4 ,
 so
@@ -3378,6 +3481,18 @@ Without a handler every command is
 the answer of a regular file
 .Pq Dv FIODTYPE No included
 and the one a command whose argument embeds pointers must get.
+.It Dv DQ_OP_EXTATTR
+.Xr extattr_get_fd 2 ,
+.Xr extattr_set_fd 2 ,
+.Xr extattr_delete_fd 2
+and
+.Xr extattr_list_fd 2
+of the backing file, with the request's buffer size.
+.It Dv DQ_OP_ACL
+.Er EOPNOTSUPP :
+the served object's checks read its mode bits only, so an ACL it
+showed would not be enforced
+.Pq Xr dq 4 .
 .It Dv DQ_OP_INTERRUPT
 cancels the blocked
 .Dv DQ_LOCK_SETLKW

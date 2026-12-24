@@ -151,7 +151,7 @@ acl_copy_acl_into_oldacl(const struct acl *source, struct oldacl *dest)
  * former case, they copyin the "struct oldacl" and convert it to the new
  * format.
  */
-static int
+int
 acl_copyin(const void *user_acl, struct acl *kernel_acl, acl_type_t type)
 {
 	int error;
@@ -175,7 +175,7 @@ acl_copyin(const void *user_acl, struct acl *kernel_acl, acl_type_t type)
 	return (error);
 }
 
-static int
+int
 acl_copyout(const struct acl *kernel_acl, void *user_acl, acl_type_t type)
 {
 	uint32_t am;
@@ -212,7 +212,7 @@ acl_copyout(const struct acl *kernel_acl, void *user_acl, acl_type_t type)
  * with new kernel.  Fixing 'type' for old binaries with new libc
  * is being done in lib/libc/posix1e/acl_support.c:_acl_type_unold().
  */
-static int
+int
 acl_type_unold(int type)
 {
 	switch (type) {
@@ -410,6 +410,30 @@ kern___acl_get_path_dqimpl(struct thread *td, const char *path, acl_type_t type,
 }
 
 /*
+ * DescriptorQueue (ux-9, C20; D208): a name an attached process's
+ * controller answered with a served object (FD).  The path forms run the
+ * object's own fo_acl, as the descriptor forms do (without their O_PATH
+ * refusal, which a path never meets); the object is bound for the call
+ * only and installed nowhere.
+ */
+static int
+acl_path_dqserved(struct thread *td, struct dq_intent *di, int op,
+    acl_type_t type, struct acl *aclp)
+{
+	struct file *fp;
+	int error;
+
+	if (dqres_ident(di, DQ_RESOLVE_FD) == NULL)
+		return (EIO);
+	error = dqres_take_file_raw(td, di, FREAD, &fp);
+	if (error != 0)
+		return (error);
+	error = fo_acl(fp, op, type, aclp, td);
+	fdrop(fp, td);
+	return (error);
+}
+
+/*
  * DescriptorQueue (stage 1c, D126/D127): the lookup intent of a
  * user-supplied path, DQ_ROP_ACL; kernel callers pass kernel-space paths and
  * are not marked.  Entries recorded in sys/dev/dq/dq_resolve_ledger.txt.
@@ -423,9 +447,12 @@ kern___acl_get_path(struct thread *td, const char *path, acl_type_t type,
 
 	if (!(true) || !DQRES_ATTACHED_TD(td))
 		return (kern___acl_get_path_dqimpl(td, path, type, aclp, follow));
-	dq_intent_enter(td, &dqi, DQ_ROP_ACL, DQI_USER);
+	dq_intent_enter_served(td, &dqi, DQ_ROP_ACL, DQI_USER,
+	    DQ_RACCEPT(DQ_RESOLVE_FD));
 	dq_intent_slot(&dqi, 0, path, UIO_USERSPACE, AT_FDCWD);
 	dqerror = kern___acl_get_path_dqimpl(td, path, type, aclp, follow);
+	DQRES_SERVED(td, &dqi, dqerror, acl_path_dqserved(td, &dqi,
+	    FO_ACL_GET, type, aclp));
 	dq_intent_leave(td, &dqi);
 	return (dqerror);
 }
@@ -484,9 +511,12 @@ kern___acl_set_path(struct thread *td, const char *path,
 	if (!(true) || !DQRES_ATTACHED_TD(td))
 		return (kern___acl_set_path_dqimpl(td, path, type, aclp, follow));
 	/* 5BSD: a write for standing rules (SR-W 1.3). */
-	dq_intent_enter(td, &dqi, DQ_ROP_ACL, DQI_USER | DQI_WRITE);
+	dq_intent_enter_served(td, &dqi, DQ_ROP_ACL, DQI_USER | DQI_WRITE,
+	    DQ_RACCEPT(DQ_RESOLVE_FD));
 	dq_intent_slot(&dqi, 0, path, UIO_USERSPACE, AT_FDCWD);
 	dqerror = kern___acl_set_path_dqimpl(td, path, type, aclp, follow);
+	DQRES_SERVED(td, &dqi, dqerror, acl_path_dqserved(td, &dqi,
+	    FO_ACL_SET, type, __DECONST(struct acl *, aclp)));
 	dq_intent_leave(td, &dqi);
 	return (dqerror);
 }
@@ -618,9 +648,12 @@ kern___acl_delete_path(struct thread *td, const char *path,
 	if (!(true) || !DQRES_ATTACHED_TD(td))
 		return (kern___acl_delete_path_dqimpl(td, path, type, follow));
 	/* 5BSD: a write for standing rules (SR-W 1.3). */
-	dq_intent_enter(td, &dqi, DQ_ROP_ACL, DQI_USER | DQI_WRITE);
+	dq_intent_enter_served(td, &dqi, DQ_ROP_ACL, DQI_USER | DQI_WRITE,
+	    DQ_RACCEPT(DQ_RESOLVE_FD));
 	dq_intent_slot(&dqi, 0, path, UIO_USERSPACE, AT_FDCWD);
 	dqerror = kern___acl_delete_path_dqimpl(td, path, type, follow);
+	DQRES_SERVED(td, &dqi, dqerror, acl_path_dqserved(td, &dqi,
+	    FO_ACL_DELETE, type, NULL));
 	dq_intent_leave(td, &dqi);
 	return (dqerror);
 }
@@ -690,9 +723,12 @@ kern___acl_aclcheck_path(struct thread *td, const char *path, acl_type_t type,
 
 	if (!(true) || !DQRES_ATTACHED_TD(td))
 		return (kern___acl_aclcheck_path_dqimpl(td, path, type, aclp, follow));
-	dq_intent_enter(td, &dqi, DQ_ROP_ACL, DQI_USER);
+	dq_intent_enter_served(td, &dqi, DQ_ROP_ACL, DQI_USER,
+	    DQ_RACCEPT(DQ_RESOLVE_FD));
 	dq_intent_slot(&dqi, 0, path, UIO_USERSPACE, AT_FDCWD);
 	dqerror = kern___acl_aclcheck_path_dqimpl(td, path, type, aclp, follow);
+	DQRES_SERVED(td, &dqi, dqerror, acl_path_dqserved(td, &dqi,
+	    FO_ACL_CHECK, type, aclp));
 	dq_intent_leave(td, &dqi);
 	return (dqerror);
 }

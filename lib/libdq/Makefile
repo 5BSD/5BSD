@@ -140,6 +140,10 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_event_readdir.3 \
 		libdq.3 dq_dirent_add.3 \
 		libdq.3 dq_reply_readdir.3 \
+		libdq.3 dq_event_extattr.3 \
+		libdq.3 dq_event_acl.3 \
+		libdq.3 dq_reply_extattr.3 \
+		libdq.3 dq_reply_acl.3 \
 		libdq.3 dq_standing_add.3 \
 		libdq.3 dq_standing_add_limits.3 \
 		libdq.3 dq_standing_del.3 \

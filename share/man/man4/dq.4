@@ -444,6 +444,61 @@ they are the controller's own.
 Posted for the objects whose close was subscribed, never dropped over the
 depth (see
 .Sx Waiting, deadlines and interruption ) .
+.It Dv DQ_OP_EXTATTR
+Body
+.Vt struct dq_extattr_body
+.Pq Va dxa_op , dxa_namespace , dxa_namelen , dxa_len , dxa_flags ,
+then for
+.Dv DQ_XA_GET , DQ_XA_SET
+and
+.Dv DQ_XA_DELETE
+the attribute name and a NUL, then for
+.Dv DQ_XA_SET
+.Va dxa_len
+bytes of the value; posted by
+.Xr extattr_get_fd 2
+and its relatives (and the path forms of a name answered FD) only when
+the policy has
+.Dv DQ_EVENTS_EXTATTR
+.Pq see Sx Extended attributes and ACLs .
+The reply to a set or delete is an errno.
+The reply to a get or list is an errno, or
+.Vt struct dq_extattr_reply :
+alone, with the size in
+.Va dxar_size ,
+when
+.Dv DQ_XA_F_SIZE
+says the caller passed no buffer; otherwise followed by exactly
+.Va dxar_size
+bytes, at most
+.Va dxa_len ,
+of the value or of the list (entries of a length byte, 1 to
+.Dv EXTATTR_MAXNAMELEN ,
+and that many name bytes without a NUL).
+.It Dv DQ_OP_ACL
+Body
+.Vt struct dq_acl_body
+.Pq Va dac_op , dac_type ,
+followed for
+.Dv DQ_ACL_SET
+and
+.Dv DQ_ACL_CHECK
+by a
+.Vt struct acl
+of the new layout (an
+.Dv ACL_TYPE_*_OLD
+request is converted and
+.Va dac_type
+is its new type); posted by
+.Xr __acl_get_fd 2
+and its relatives (and the path forms of a name answered FD) only when
+the policy has
+.Dv DQ_EVENTS_ACL .
+The reply to a set, delete or check is an errno; to a get, an errno or a
+.Vt struct acl
+valid for the type and the object, which the kernel checks as it checks
+a set's
+.Pq Sx Extended attributes and ACLs .
 .It Dv DQ_OP_JAIL
 .Vt struct dq_jail_record
 and a name, no reply, queue-level: a record about a jail the queue is
@@ -781,7 +836,7 @@ A RESOLVE event names its set in
 .Va drs_errset
 .Pq Dv DQ_ES_* ;
 an object operation's set is the operation's
-.Pq Dv DQ_ES_READ No through Dv DQ_ES_READDIR .
+.Pq Dv DQ_ES_READ No through Dv DQ_ES_FACL .
 Any other errno reaches the requester as
 .Er EIO ,
 is counted in
@@ -1542,6 +1597,17 @@ conflict with the requested type (a read lock conflicts only with a
 write lock), which
 .Fn lf_getlock
 never returns.
+.It Dv DQ_REASON_ACLS
+the presented
+.Va ds_flags
+claim
+.Dv MNT_ACLS
+or
+.Dv MNT_NFS4ACLS
+for an object whose policy lacks
+.Dv DQ_EVENTS_ACL
+(MINT, the FD answer, SETIDENT, a GETATTR answer; see
+.Sx Extended attributes and ACLs ) .
 .El
 .Pp
 An ATTR answer to a lookup that follows its final symbolic link cannot be
@@ -1703,7 +1769,7 @@ at least
 .Dv DQ_DEADLINE_DEFAULT ;
 .Va dp_events
 a subset of
-.Dv DQ_EVENTS_GETATTR | DQ_EVENTS_CLOSE ;
+.Dv DQ_EVENTS_GETATTR | DQ_EVENTS_CLOSE | DQ_EVENTS_EXTATTR | DQ_EVENTS_ACL ;
 .Va dp_flags
 .Pq formerly Va dp_pad0
 no bit but
@@ -2938,6 +3004,146 @@ The kernel cannot tell from a command number whether its argument embeds
 pointers: a controller refuses what it cannot serve with
 .Er ENOTTY ,
 which is also what a regular file answers for an unknown command.
+.Ss Extended attributes and ACLs
+Without
+.Dv DQ_EVENTS_EXTATTR
+in the policy every
+.Xr extattr 2
+call on a served file is
+.Er EOPNOTSUPP ,
+and without
+.Dv DQ_EVENTS_ACL
+every ACL call, as on a file system without the feature.
+With them the descriptor forms
+.Pq Xr extattr_get_fd 2 , Xr __acl_get_fd 2 No and their relatives ,
+and the path forms of a name an attached process's controller answers
+FD (the lookup's served answer; the path forms offer
+.Dv DQ_RESOLVE_FD ) ,
+post
+.Dv DQ_OP_EXTATTR
+and
+.Dv DQ_OP_ACL .
+An object bound for a path form is the call's only and is installed
+nowhere.
+.Pp
+The kernel checks first, on the presented identity, what
+.Xr ffs 4
+and
+.Fn extattr_check_cred
+check, in ffs's order whatever file system the identity presents (ZFS,
+for one, checks the credential before some of the name rules): an
+extended attribute's empty name to set or delete
+.Er EINVAL ;
+a set or delete on a read-only presented file system
+.Er EROFS ;
+a value larger than
+.Va kern.dq.max_io
+.Er EINVAL ,
+as ffs refuses one larger than its area (a file system with a larger
+limit takes it, a served object does not); then the namespace:
+.Dv EXTATTR_NAMESPACE_SYSTEM
+needs
+.Dv PRIV_VFS_EXTATTR_SYSTEM ,
+.Dv EXTATTR_NAMESPACE_USER
+the requester's read (get, list) or write (set, delete) permission on the
+identity, any other namespace is
+.Er EPERM .
+For an ACL, as
+.Xr ufs 4 :
+neither
+.Dv MNT_ACLS
+nor
+.Dv MNT_NFS4ACLS
+in the presented statfs
+.Er EOPNOTSUPP ;
+.Dv ACL_TYPE_NFS4
+without
+.Dv MNT_NFS4ACLS ,
+or a POSIX.1e type without
+.Dv MNT_ACLS ,
+.Er EINVAL ;
+an ACL to set or check that
+.Fn acl_posix1e_check
+or
+.Fn acl_nfs4_check
+refuses, or of a type the file cannot take, its errno; a get of a
+POSIX.1e default ACL of a non-directory
+.Er EINVAL ,
+as
+.Fn ufs_get_oldacl ;
+a delete other
+than a directory's POSIX.1e default ACL
+.Er EINVAL
+or
+.Er ENOTDIR ;
+for a set or delete
+.Er EROFS ,
+.Er EPERM
+for an immutable or append-only file, then the owner or
+.Dv PRIV_VFS_ADMIN .
+None of these posts anything.
+.Pp
+A get's or list's buffer is clamped to what one reply carries
+.Pq Va kern.dq.max_io No less the reply header :
+a value or list longer than that reads short (or
+.Er ERANGE ,
+as the controller's file system answers a short buffer) where a vnode
+returns it whole, as a set of a longer value is
+.Er EINVAL
+above.
+A value cut at the buffer is what ufs answers a short buffer,
+.Er ERANGE
+what ZFS answers.
+A set or delete that succeeded stamps the change time, unless
+.Dv DQ_PF_NO_STAMP ,
+and raises
+.Dv NOTE_ATTRIB ;
+a POSIX.1e access ACL set also sets the presented permission bits from
+the ACL, and an NFSv4 ACL set from
+.Fn acl_nfs4_sync_mode_from_acl ,
+as ufs does.
+An observer without
+.Dv DQ_OBS_F_DATA
+sees a set's fixed body only (the name and the value are data).
+.Pp
+The presented statfs may claim
+.Dv MNT_ACLS
+or
+.Dv MNT_NFS4ACLS
+only for an object whose policy has
+.Dv DQ_EVENTS_ACL ;
+MINT, the FD answer, SETIDENT and a GETATTR answer refuse it otherwise
+.Pq Dv DQ_REASON_ACLS .
+.Xr libdq 3 Ns 's
+.Fn dq_ident_from_stat
+leaves both flags out and answers the two ACL pathconf names 0, and
+.Xr libdq 3
+serves no ACL events
+.Pf ( Fn dq_serve_file
+answers them
+.Er EOPNOTSUPP ) .
+.Pp
+The kernel's own permission checks of a served object (opening it,
+.Xr access 2 ,
+the checks above) use the presented mode bits, not an ACL: the kernel
+holds no ACL of a served object.
+A controller that sets
+.Dv DQ_EVENTS_ACL
+must therefore refuse, in its own answers, everything its ACLs refuse,
+or an ACL it shows would not be enforced; without ACLs presented (the
+libdq controllers) the mode-bit checks are exact.
+The reply errnos allowed are the descriptor forms' own sets
+.Pq Dv DQ_ES_FEXTATTR , DQ_ES_FACL :
+the path forms' sets without the lookup errnos (a missing attribute is
+.Er ENOATTR ,
+never
+.Er ENOENT ) .
+.Pp
+The MAC checks of these calls
+.Pq Fn mac_vnode_check_getextattr , Fn mac_vnode_check_setextattr , Fn mac_vnode_check_deleteextattr , Fn mac_vnode_check_listextattr , Fn mac_vnode_check_getacl , Fn mac_vnode_check_setacl , Fn mac_vnode_check_deleteacl
+and their notify hooks do not run for a served object, which has no
+vnode (D166; see
+.Sx MAC ) .
 .Ss kqueue notes
 .Dv EVFILT_VNODE
 on a served file reports what a vnode's operations raise:
@@ -7968,7 +8174,13 @@ No holes are made in the output (zeros are written as data) and the output
 is not truncated or extended past the last byte written; no range lock
 covers both files for the whole copy, as one does for two vnodes.
 .It ACLs, extended attributes
-.Er EOPNOTSUPP .
+EXTATTR and ACL events under
+.Dv DQ_EVENTS_EXTATTR
+and
+.Dv DQ_EVENTS_ACL ,
+.Er EOPNOTSUPP
+otherwise
+.Pq see Sx Extended attributes and ACLs .
 .It Xr fcntl 2 Dv F_READAHEAD , F_RDAHEAD , F_ISUNIONSTACK
 0, as a regular file.
 The kernel-private read/write hint commands reached through the Linux

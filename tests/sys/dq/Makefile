@@ -69,6 +69,7 @@ ATF_TESTS_C+=	dq_fdlimits_test
 ATF_TESTS_C+=	dq_execdecide_test
 ATF_TESTS_C+=	dq_follow_test
 ATF_TESTS_C+=	dq_control_test
+ATF_TESTS_C+=	dq_xattr_test
 ATF_TESTS_SH+=	dq_dtrace_test
 ATF_TESTS_SH+=	dq_testopen_test
 ATF_TESTS_SH+=	dq_oracle_test

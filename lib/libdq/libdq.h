@@ -542,6 +542,29 @@ int	dq_reply_readdir(int q, uint64_t id, uint64_t next, int eof,
 	    const void *records, size_t len);
 
 /*
+ * Extended attributes and ACLs of a served object (ux-9, C20; dq(4)):
+ * EXTATTR and ACL events under DQ_EVENTS_EXTATTR and DQ_EVENTS_ACL.
+ * dq_event_extattr: the body, the attribute name (NULL for LIST; NUL
+ * terminated, no inner NUL) and a SET's value.  dq_event_acl: the body
+ * and a SET's or CHECK's ACL (NULL otherwise).  dq_reply_extattr: a GET's
+ * or LIST's answer, size alone for a DQ_XA_F_SIZE request (data NULL,
+ * len 0), else the len bytes of data (size == len).  dq_reply_acl: a
+ * GET's ACL.  A controller that sets DQ_EVENTS_ACL must enforce the
+ * ACLs it presents itself: the kernel's checks of a served object read
+ * its mode bits only (dq(4)); dq_serve_file answers ACL events
+ * EOPNOTSUPP.
+ */
+struct acl;
+int	dq_event_extattr(const struct dq_event *ev,
+	    const struct dq_extattr_body **body, const char **name,
+	    const void **value, size_t *valuelen);
+int	dq_event_acl(const struct dq_event *ev,
+	    const struct dq_acl_body **body, const struct acl **acl);
+int	dq_reply_extattr(int q, uint64_t id, uint64_t size, const void *data,
+	    size_t len);
+int	dq_reply_acl(int q, uint64_t id, const struct acl *acl);
+
+/*
  * Names of substituted files (C16, T-S01 and T-S11).  A SWAP answer
  * substitutes one open; dq_swap_names makes the other calls that name the
  * same path reach the substitute too.  A name is a directory (held open,
