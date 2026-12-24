@@ -761,6 +761,19 @@ struct dq_tree;
  */
 #define	DQ_TREE_F_ROOT		0x00000008
 #define	DQ_TREE_F_OUTSIDE_PASS	0x00000010
+/*
+ * DQ_TREE_F_SWAP (C6): a regular file an open names is handed over by
+ * substitution (DQ_RESOLVE_SWAP: the backing file, opened afresh with the
+ * request's access mode and status flags) when the event takes SWAP; the
+ * program then works on the real file.  Directories, symbolic links and
+ * every other answer stay as above, and so does an open the event offers
+ * no SWAP (a restricted lookup from a served start), an O_DIRECTORY or
+ * trailing-slash open, and a write-class or creating open by a requester
+ * whose effective uid is not the controller's (the substituted file keeps
+ * the controller's credential).  Without it every open is served: the
+ * fully served mode, the oracle.
+ */
+#define	DQ_TREE_F_SWAP		0x00000020
 struct dq_tree *dq_tree_create(int q, int rootfd, const char *prefix,
 	    uint32_t flags);
 int	dq_tree_root(struct dq_tree *t, int *fdp, uint64_t *objectp);

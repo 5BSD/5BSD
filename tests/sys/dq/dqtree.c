@@ -8,10 +8,14 @@
  * same directory done by a controller: the served-root suites oracle
  * (dq_tree_suites_test) runs kyua both ways and compares.
  *
- *   dqtree [-o file] dir command [argument ...]
+ *   dqtree [-s] [-o file] dir command [argument ...]
  *
  * The tree serves writes and answers exec REAL of the backing binary;
- * the interpreter comes from the tree.  The exit status is the command's
+ * the interpreter comes from the tree.  With -s (DQ_TREE_F_SWAP, C6) a
+ * regular file an open names is handed over by substitution, the real
+ * file, wherever the event takes it: the "real files first" mode (owner
+ * Q5).  Without it every open is served: the fully served mode, kept as
+ * the oracle.  The exit status is the command's
  * (128 + the signal), or 125 when it succeeded but a consultation was
  * unmarked, failed closed or dropped, or a reply was malformed.
  *
@@ -63,7 +67,7 @@ usage(void)
 {
 
 	fprintf(stderr,
-	    "usage: dqtree [-o file] dir command [argument ...]\n");
+	    "usage: dqtree [-s] [-o file] dir command [argument ...]\n");
 	exit(2);
 }
 
@@ -179,15 +183,20 @@ main(int argc, char **argv)
 	char dir[PATH_MAX], *buf, b;
 	FILE *out;
 	pid_t pid;
+	uint32_t tflags;
 	int bfd, ch, go[2], i, pd, q, rv, sroot, status;
 
 	out = evlog = stderr;
-	while ((ch = getopt(argc, argv, "o:")) != -1) {
+	tflags = 0;
+	while ((ch = getopt(argc, argv, "o:s")) != -1) {
 		switch (ch) {
 		case 'o':
 			out = evlog = fopen(optarg, "w");
 			if (out == NULL)
 				err(2, "%s", optarg);
+			break;
+		case 's':
+			tflags |= DQ_TREE_F_SWAP;
 			break;
 		default:
 			usage();
@@ -213,7 +222,7 @@ main(int argc, char **argv)
 	if (fcntl(q, F_SETFL, O_NONBLOCK) == -1)
 		err(2, "F_SETFL");
 	t = dq_tree_create(q, bfd, dir, DQ_TREE_F_SERVED | DQ_TREE_F_ROOT |
-	    DQ_TREE_F_WRITE | DQ_TREE_F_EXEC_REAL);
+	    DQ_TREE_F_WRITE | DQ_TREE_F_EXEC_REAL | tflags);
 	if (t == NULL)
 		err(2, "dq_tree_create");
 	if (dq_tree_root(t, &sroot, NULL) == -1)

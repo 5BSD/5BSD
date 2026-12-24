@@ -7,6 +7,14 @@
 # its owner, "# ux-N[ D###]: cause" or "# by-design D###: reason";
 # dq_tree_suites_test fails on an entry without one and counts the
 # differences each owner still holds.
+#
+# An entry whose cause starts "[served-only]" is a difference only a
+# served regular file makes: dq_tree_suites_test:suites_swap (dqtree -s,
+# regular files substituted, C6) drops it.  The four so marked are
+# predicted from the cases' source (each opens a regular file as root and
+# then uses the descriptor itself: fchmod, futimens, flock, SCM_RIGHTS);
+# the T-tree evidence confirms them (a stale entry fails the verdict, a
+# wrong drop fails the comparison).
 
 # Q11: dq_serve_tree checks a requester's access to parent directories
 # with its effective uid and gid only; supplementary groups are not seen.
@@ -23,8 +31,8 @@
 ^fstatfs_test:(devfs_node|fifo|pts_master_ptmx)[[:space:]]  # ux-7 D201: a served name's f_mntonname is presented, a passed-through descriptor's is raw
 
 # D166: no vnode MAC hooks for served objects.
-^fsetattr_test:fchmod_fchown_mac_first[[:space:]]  # by-design D166: a served file is checked by mac_file_check_setattr, not the vnode hooks the case counts
-^fsetattr_test:times_none_mac[[:space:]]  # by-design D166: a served file is checked by mac_file_check_setattr, not the vnode hooks the case counts
+^fsetattr_test:fchmod_fchown_mac_first[[:space:]]  # by-design D166: [served-only] a served file is checked by mac_file_check_setattr, not the vnode hooks the case counts
+^fsetattr_test:times_none_mac[[:space:]]  # by-design D166: [served-only] a served file is checked by mac_file_check_setattr, not the vnode hooks the case counts
 
 # The sys/file differences still owned by a sub-series of the Unix-
 # illusion plan (stage 1c-iii-c, run 58; owners from the plan's 0z rows
@@ -35,7 +43,7 @@
 # dq_serve_lock emulates flock and POSIX locks with OFD locks on a
 # per-owner reopen of the backing file (lib/libdq/libdq_serve.c).
 ^advlock_fd_test:directory[[:space:]]  # ux-0 D247: flock(LOCK_EX) on a served directory: an OFD write lock on the read-only reopen of a directory (libdq_serve.c), base allows
-^flock_test:main[[:space:]]  # ux-0 D247: lock events on flock_helper's open-unlinked temp file answer EIO (owner reopen libdq_serve.c, dq_serve_map EIO); test 2's parent then blocks reading its own pipe (flock_helper.c), a test-side wait, not a kernel hang
+^flock_test:main[[:space:]]  # ux-0 D247: [served-only] lock events on flock_helper's open-unlinked temp file answer EIO (owner reopen libdq_serve.c, dq_serve_map EIO); test 2's parent then blocks reading its own pipe (flock_helper.c), a test-side wait, not a kernel hang
 
 # A kernel consumer's relative path from a served cwd (nmount's fspath).
 ^fsetattr_test:fdescfs_(fifo|kqueue|mac_target|no_attributes|opath|ptmx_direct|ptmx_nonowner|regular_file|shm)[[:space:]]  # by-design D175: mount(2) "fspath" from a served cwd is a class-2 path, EXDEV (kern_dqres.c)
@@ -54,7 +62,7 @@
 ^path_test:path_empty_root[[:space:]]  # ux-8: linkat(served O_PATH, "", AT_EMPTY_PATH) EXDEV (vfs_syscalls.c), item 14 (D203)
 
 # SCM_RIGHTS of a served descriptor (plan 12: excluded until series iv).
-^path_test:path_rights[[:space:]]  # by-design D159: served descriptors are installed CAP_XFER_NONE until stage 1c-iv (I6; kern_dqres.c), sendmsg ENOTCAPABLE
+^path_test:path_rights[[:space:]]  # by-design D159: [served-only] served descriptors are installed CAP_XFER_NONE until stage 1c-iv (I6; kern_dqres.c), sendmsg ENOTCAPABLE
 
 # lib/libc/gen (run 59).  The unprivileged tests' own chmod(2) of a file
 # or directory they created fails EPERM: dq_serve_tree creates it with

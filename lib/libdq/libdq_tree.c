@@ -46,6 +46,12 @@
  * the served root (EXEC_INTERP, D175) REAL of the backing interpreter, so
  * the interpreter comes from the tree.  A real-start name outside the
  * tree is EACCES unless DQ_TREE_F_OUTSIDE_PASS PASSes it.
+ *
+ * DQ_TREE_F_SWAP (C6, owner Q5 "real files first", with Q1 = (b)): an
+ * open of a regular file is answered SWAP with the backing file, opened
+ * afresh with the request's flags (dq_tree_swap_ok, dq_tree_swap_oflags,
+ * dq_tree_swap), wherever the event takes SWAP; the rest stays as above,
+ * and without the flag every open is served (the oracle's reference).
  */
 
 #include <sys/param.h>
@@ -79,6 +85,7 @@ struct dq_tree {
 	char			 t_prefix[PATH_MAX];
 	size_t			 t_prefixlen;
 	char			 t_realroot[PATH_MAX]; /* rootfd's real path */
+	uid_t			 t_euid;	/* the controller's, at create */
 	struct dq_serve_state	*t_state;
 	struct dq_tree_obj	**t_objs;
 	size_t			 t_nobjs, t_cap;
@@ -378,6 +385,107 @@ dq_tree_reply_fd(struct dq_tree *t, uint64_t evid,
 		close(fd);	/* its CLOSE finds nothing */
 	free(ident);
 	return (0);
+}
+
+/*
+ * DQ_TREE_F_SWAP (C6, owner Q5 with Q1 = (b)): may the regular file an
+ * open names be handed over by substitution (DQ_RESOLVE_SWAP) instead of
+ * served?  The event must take SWAP (the kernel withholds it from a
+ * restricted lookup from a served start and from a caller that takes the
+ * file itself), and the request must be one a regular file answers (no
+ * O_DIRECTORY, no trailing slash: open_swap_admit would refuse the file
+ * EFTYPE).
+ *
+ * The substituted file keeps the credential of this process's open
+ * (dq(4)): VOP_WRITE runs with it, so a write through a file a
+ * privileged controller opened keeps the set-id bits base clears
+ * (ufs_write, PRIV_VFS_RETAINSUGID), and a file it creates is its own.
+ * A write-class open (FWRITE or O_TRUNC) or a creating one is therefore
+ * substituted only for a requester whose effective uid is the
+ * controller's; the others stay served until the tree opens as the
+ * requester (C14).  A read-class open (O_RDONLY without O_TRUNC, O_PATH,
+ * O_EXEC) of an existing file is substituted for anyone: nothing checks
+ * a credential after the open on that file, and the kernel checks the
+ * requester's own MAC and DAC permission before it installs the file
+ * (open_swap_check).
+ */
+static bool
+dq_tree_swap_ok(const struct dq_tree *t, const struct dq_event *ev,
+    const struct dq_resolve_body *rb, int flags, bool create)
+{
+	bool readclass;
+
+	if ((t->t_flags & DQ_TREE_F_SWAP) == 0 ||
+	    !dq_resolve_accepts(rb, DQ_RESOLVE_SWAP))
+		return (false);
+	if ((flags & O_DIRECTORY) != 0 ||
+	    (rb->drs_rflags & DQ_RF_TRAILINGSLASH) != 0)
+		return (false);
+	readclass = !create && ((flags & O_PATH) != 0 ||
+	    ((flags & O_ACCMODE) == O_RDONLY && (flags & O_TRUNC) == 0));
+	return (readclass || ev->de_caller.dc_euid == (uint32_t)t->t_euid);
+}
+
+/*
+ * The flags of the substituting open: the request's access mode and the
+ * status flags open_swap_admit compares (FAPPEND, FNONBLOCK, FFSYNC,
+ * FDSYNC, O_DIRECT, FASYNC), never O_TRUNC (the kernel truncates after
+ * the requester's own write check), never a lock (the program takes its
+ * own), with O_CLOFORK so that no child of this process shares the file.
+ * The creating open of an O_CREAT | O_EXCL request with O_SHLOCK or
+ * O_EXLOCK takes the requested flock itself, as base's F_FIRSTOPEN does,
+ * so the program's lock converts it without waiting.
+ */
+#define	DQ_TREE_SWAP_OFLAGS	(O_ACCMODE | O_EXEC | O_PATH | O_APPEND | \
+	O_NONBLOCK | O_FSYNC | O_DSYNC | O_DIRECT | O_ASYNC)
+
+static int
+dq_tree_swap_oflags(int flags, bool create)
+{
+	int o;
+
+	o = (flags & DQ_TREE_SWAP_OFLAGS) | O_NOFOLLOW | DQ_TREE_O |
+	    O_CLOFORK;
+	if (create) {
+		o |= O_CREAT | O_EXCL;
+		if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL) &&
+		    (flags & O_PATH) == 0)
+			o |= flags & (O_SHLOCK | O_EXLOCK);
+	}
+	return (o);
+}
+
+/*
+ * Hand fd over (DQ_RESOLVE_SWAP).  True: answered, *retp the result (the
+ * kernel closed fd with the take, or the event was gone and fd is closed
+ * here).  False: the kernel refused the file or the reply, the event is
+ * still in flight and fd is closed here; the caller serves the open, as
+ * the fully served mode would.
+ */
+static bool
+dq_tree_swap(struct dq_tree *t, uint64_t evid, int fd, bool created,
+    int *retp)
+{
+	int error;
+
+	if (dq_reply_resolve_swap(t->t_q, evid, fd,
+	    created ? DQ_SWAP_F_CREATED : 0) == 0) {
+		*retp = 0;
+		return (true);
+	}
+	error = errno;
+	if (error == ECANCELED) {
+		/* Taken, the program gone: fd went with the take. */
+		*retp = 0;
+		return (true);
+	}
+	close(fd);
+	if (error == ESRCH) {
+		errno = error;
+		*retp = -1;
+		return (true);
+	}
+	return (false);
 }
 
 /*
@@ -777,11 +885,12 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 	struct dq_walk_res *res, *res2;
 	struct dq_ident_file *ident;
 	char tgt[PATH_MAX];
+	struct stat sst;
 	uint32_t want, mflags, rf2;
 	ssize_t n;
-	int error, fd, ret, flags;
+	int error, fd, ret, flags, sfd, serr;
 	char rootv[PATH_MAX];
-	bool follow, mine, mine2, served, writable;
+	bool follow, mine, mine2, served, swap, writable;
 
 	if (dq_event_resolve_ext(ev, &rb, &path, &path2, &sp, &sp2, &sb) != 0)
 		return (dq_reply_resolve_errno(t->t_q, ev->de_id, EIO));
@@ -831,6 +940,7 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 		return (dq_reply_resolve_errno(t->t_q, ev->de_id, EIO));
 	}
 	res2 = &res[1];
+	sfd = -1;	/* a substituting open not yet handed over (C6) */
 	/*
 	 * Resolve the path(s) as namei would, through the backing tree
 	 * inside the prefix (round 2: no lexical "..").
@@ -967,18 +1077,28 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 				error = EROFS;
 				break;
 			}
-			fd = openat(t->t_rootfd, res->tr_rel, O_CREAT | O_EXCL |
-			    O_WRONLY | DQ_TREE_O, rb->drs_cmode);
+			/*
+			 * Substituted (C6), the creating open is the file
+			 * handed over, with the request's flags; served, it
+			 * only creates.
+			 */
+			swap = dq_tree_swap_ok(t, ev, rb, flags, true);
+			fd = openat(t->t_rootfd, res->tr_rel, swap ?
+			    dq_tree_swap_oflags(flags, true) :
+			    O_CREAT | O_EXCL | O_WRONLY | DQ_TREE_O, rb->drs_cmode);
 			if (fd < 0) {
 				error = errno;
 				break;
 			}
-			close(fd);
-			if (fstatat(t->t_rootfd, res->tr_rel, &res->tr_st,
-			    AT_SYMLINK_NOFOLLOW | DQ_TREE_AT) != 0) {
+			if (fstat(fd, &res->tr_st) != 0) {
 				error = errno;
+				close(fd);
 				break;
 			}
+			if (swap)
+				sfd = fd;
+			else
+				close(fd);
 			res->tr_exists = true;
 			mflags |= DQ_MINT_F_CREATED;
 		}
@@ -1023,6 +1143,29 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 		    (flags & O_TRUNC) != 0)) {
 			error = EROFS;
 			break;
+		}
+		/*
+		 * C6: the real file, opened afresh for this answer, unless
+		 * this process's own open fails or finds another object than
+		 * the walk did (a name replaced in between): then served.
+		 */
+		if (sfd < 0 && dq_tree_swap_ok(t, ev, rb, flags, false)) {
+			sfd = openat(t->t_rootfd, res->tr_rel,
+			    dq_tree_swap_oflags(flags, false));
+			if (sfd >= 0 && (fstat(sfd, &sst) != 0 ||
+			    !S_ISREG(sst.st_mode) ||
+			    sst.st_dev != res->tr_st.st_dev ||
+			    sst.st_ino != res->tr_st.st_ino)) {
+				close(sfd);
+				sfd = -1;
+			}
+		}
+		if (sfd >= 0) {
+			fd = sfd;
+			sfd = -1;
+			if (dq_tree_swap(t, ev->de_id, fd,
+			    (mflags & DQ_MINT_F_CREATED) != 0, &ret))
+				goto out;
 		}
 		ret = dq_tree_reply_fd(t, ev->de_id, res,
 		    (flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC) != 0,
@@ -1099,6 +1242,11 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 	else if (want == DQ_RESOLVE_OK)
 		ret = dq_reply_resolve_ok(t->t_q, ev->de_id);
 out:
+	if (sfd >= 0) {
+		serr = errno;
+		close(sfd);
+		errno = serr;
+	}
 	free(res);
 	free(ident);
 	return (ret);
@@ -1113,7 +1261,7 @@ dq_tree_create(int q, int rootfd, const char *prefix, uint32_t flags)
 	if (prefix == NULL || prefix[0] != '/' ||
 	    (flags & ~(DQ_TREE_F_WRITE | DQ_TREE_F_SERVED |
 	    DQ_TREE_F_EXEC_REAL | DQ_TREE_F_ROOT |
-	    DQ_TREE_F_OUTSIDE_PASS)) != 0 ||
+	    DQ_TREE_F_OUTSIDE_PASS | DQ_TREE_F_SWAP)) != 0 ||
 	    ((flags & DQ_TREE_F_ROOT) != 0 &&
 	    (flags & DQ_TREE_F_SERVED) == 0)) {
 		errno = EINVAL;
@@ -1131,6 +1279,7 @@ dq_tree_create(int q, int rootfd, const char *prefix, uint32_t flags)
 	t->t_q = q;
 	t->t_rootfd = rootfd;
 	t->t_flags = flags;
+	t->t_euid = geteuid();
 	t->t_state = dq_serve_state_create();
 	/* The backing tree's real path, for REAL answers (iii-b). */
 	kif.kf_structsize = sizeof(kif);

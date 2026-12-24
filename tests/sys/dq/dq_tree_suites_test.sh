@@ -7,6 +7,9 @@
 # a served root made by dq_serve_tree() over a copy of the system's tree
 # (dqtree, installed beside this test) must give the per-case results
 # chroot(8) of the same directory gives, apart from dqtree.expected.
+# The case "suites" runs the fully served mode (the oracle); "suites_swap"
+# runs dqtree -s, which hands regular files over by substitution (C6,
+# owner Q5), against dqtree.expected without its "[served-only]" entries.
 #
 # The directory is DQ_TREE_ROOT when set (a prepared system tree under
 # /usr/obj, never /home); otherwise it is assembled under /usr/obj from
@@ -100,9 +103,44 @@ suites_head()
 }
 suites_body()
 {
-	local root suite kf expected env failed stalled nsuites rc
-	local defaults deadline top watcher
 
+	suites_run "" "$(atf_get_srcdir)/dqtree.expected"
+}
+
+# The "real files first" mode (C6, owner Q5): dqtree -s hands regular
+# files over by substitution.  Its expected differences are
+# dqtree.expected's without the entries marked "[served-only]", the
+# differences only a served regular file makes.
+atf_test_case suites_swap cleanup
+suites_swap_head()
+{
+	atf_set "descr" "kyua suites give the same per-case results in a " \
+	    "served root whose regular files are substituted (dqtree -s) " \
+	    "as in chroot(8) of the same directory"
+	atf_set "require.user" "root"
+	atf_set "require.progs" "kyua mount_nullfs"
+}
+suites_swap_body()
+{
+
+	grep -v -F '[served-only]' "$(atf_get_srcdir)/dqtree.expected" \
+	    > swap.expected
+	suites_run -s "${PWD}/swap.expected"
+}
+suites_swap_cleanup()
+{
+
+	suites_cleanup
+}
+
+# usage: suites_run DQTREE_FLAGS EXPECTED
+suites_run()
+{
+	local root suite kf expected env failed stalled nsuites rc
+	local defaults deadline top watcher tflags texp
+
+	tflags="$1"
+	texp="$2"
 	[ -c /dev/dq ] || atf_fail "/dev/dq is absent"
 	[ -x "$(atf_get_srcdir)/dqtree" ] || atf_fail "dqtree is not installed"
 	if [ -n "${DQ_TREE_ROOT}" ]; then
@@ -113,17 +151,15 @@ suites_body()
 		    atf_fail "cannot assemble ${root}"
 	fi
 	expected=patterns
-	tagged_patterns "$(atf_get_srcdir)/dqtree.expected" \
-	    "$(atf_get_srcdir)/dqpass.expected" > tags
+	tagged_patterns "${texp}" "$(atf_get_srcdir)/dqpass.expected" > tags
 	# Every expected difference names one program and case and has an
 	# owner (a sub-series or a design reference).
-	dq_check_expected "$(atf_get_srcdir)/dqtree.expected" \
-	    "$(atf_get_srcdir)/dqpass.expected"
+	dq_check_expected "${texp}" "$(atf_get_srcdir)/dqpass.expected"
 	cut -f 1 tags > "${expected}"
 	# Every suite runs and reports before the case fails.
 	failed=
 	env="env -i HOME=/tmp PATH=/bin:/sbin:/usr/bin:/usr/sbin TMPDIR=/tmp"
-	# Only the default set can prove an entry of dqtree.expected stale
+	# Only the default set can prove an entry of the expected file stale
 	# (dqpass.expected's are dq_oracle_test's to judge).
 	defaults=
 	[ -n "${DQ_TREE_SUITES}" ] || defaults=yes
@@ -143,7 +179,7 @@ suites_body()
 		# The served run in the background, so the hang watch
 		# (dq_hang.subr) has its pid.
 		deadline=$(hang_deadline "${root}" "${kf}")
-		${env} "$(atf_get_srcdir)/dqtree" -o tree.report "${root}" \
+		${env} "$(atf_get_srcdir)/dqtree" ${tflags} -o tree.report "${root}" \
 		    kyua test --results-file=/tmp/tree.db -k "${kf}" \
 		    > tree.db.out 2>&1 &
 		top=$!
@@ -211,9 +247,9 @@ suites_body()
 	done
 	[ "${nsuites}" -gt 0 ] || atf_fail "no suite was compared"
 	[ -z "${failed}" ] || atf_fail "${failed}"
-	# dqtree.expected's patterns come first in ${expected} (tags).
+	# The mode's expected patterns come first in ${expected} (tags).
 	[ -z "${defaults}" ] ||
-	    dq_pattern_verdict "$(atf_get_srcdir)/dqtree.expected" used
+	    dq_pattern_verdict "${texp}" used
 }
 suites_cleanup()
 {
@@ -273,5 +309,6 @@ XEOF
 atf_init_test_cases()
 {
 	atf_add_test_case suites
+	atf_add_test_case suites_swap
 	atf_add_test_case verdict_stale_fails
 }
