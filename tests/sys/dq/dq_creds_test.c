@@ -309,7 +309,8 @@ ATF_TC_BODY(groups_truncated, tc)
 	len = sizeof(ng);
 	if (sysctlbyname("kern.ngroups", &ng, &len, NULL, 0) != 0 ||
 	    ng < NG_TRUNC)
-		atf_tc_skip("needs kern.ngroups >= %d (loader tunable)",
+		atf_tc_skip("DEFERRED_NGROUPS_TIER: needs kern.ngroups >= %d "
+		    "(loader tunable)",
 		    NG_TRUNC);
 	c.uid = RUID;
 	c.gid = RGID;
@@ -354,7 +355,7 @@ ATF_TC_BODY(groups_truncated, tc)
 
 /* ------------------------------------------------------------ DAC --- */
 
-#define	DAC_N	14
+#define	DAC_N	15
 
 struct dac_res {
 	int	err[DAC_N];
@@ -366,8 +367,8 @@ struct dac_res {
  * through a supplementary group, creating in a directory it may not write
  * (a new name, an existing one), the sticky rule (another's file, its
  * own), a missing name in a directory it may not write, a directory it
- * cannot write moved to another parent, and the same move within its
- * parent.
+ * cannot write moved to another parent, the same move within its
+ * parent, and a link of a directory.
  */
 static void
 dac_fn(void *arg __unused, void *out)
@@ -396,6 +397,8 @@ dac_fn(void *arg __unused, void *out)
 	r->err[11] = DQT_ERRNO_OF(rename("/w1/dd", "/w1/dd2"));
 	r->err[12] = DQT_ERRNO_OF(unlink("/ro/x"));
 	r->err[13] = DQT_ERRNO_OF(rmdir("/ro/e"));
+	/* A directory's link: EPERM before the target's checks (L2). */
+	r->err[14] = DQT_ERRNO_OF(link("/w1", "/ro/lnk"));
 }
 
 static void
@@ -444,7 +447,7 @@ DQT_TREE_TC(serve_tree_requester_dac);
 ATF_TC_BODY(serve_tree_requester_dac, tc)
 {
 	static const int want[DAC_N] = { EACCES, EACCES, 0, EACCES, EACCES,
-	    EEXIST, EPERM, 0, 0, ENOENT, EACCES, 0, EACCES, EACCES };
+	    EEXIST, EPERM, 0, 0, ENOENT, EACCES, 0, EACCES, EACCES, EPERM };
 	gid_t groups[] = { SGID0 };
 	struct ccred c = { RUID, RGID, nitems(groups), groups };
 	struct dqt_tree s;
@@ -579,13 +582,87 @@ ATF_TC_BODY(serve_tree_creates_as_requester, tc)
 	check_owner(b, b2, "f2");
 }
 
+
+/*
+ * serve_tree_owner_strict (review 1 M1): a controller that cannot give a
+ * created name to the requester undoes the creation and refuses EACCES
+ * (base never makes a name another user owns); with DQ_TREE_F_OWNER_KEEP
+ * the name stays the controller's and is counted.  The controller here is
+ * this process: the hook gives up the effective uid (to nobody) for the
+ * mkdir it sees, so the tree creates and cannot chown; the test takes it
+ * back once the child is done (the saved uid is root).
+ */
+#define	NOBODY	65534
+
+static int
+drop_hook(struct dqt_tree *s __unused, const struct dq_event *ev __unused,
+    const struct dq_resolve_body *rb, const char *path)
+{
+
+	if (rb->drs_op == DQ_ROP_MKDIR && strcmp(path, "/w/n") == 0)
+		ATF_REQUIRE(seteuid(NOBODY) == 0);
+	return (0);
+}
+
+static void
+mkdir_n_fn(void *arg __unused, void *out)
+{
+	struct one_res *r = out;
+
+	r->err[0] = DQT_ERRNO_OF(mkdir("/w/n", 0755));
+	r->err[1] = 0;
+}
+
+DQT_TREE_TC(serve_tree_owner_strict);
+ATF_TC_BODY(serve_tree_owner_strict, tc)
+{
+	gid_t groups[] = { SGID0 };
+	struct ccred c = { RUID, RGID, nitems(groups), groups };
+	struct dq_tree_counts cnt;
+	struct dqt_tree s;
+	struct one_res r;
+	struct stat st;
+	int status;
+
+	make_own_tree("t");
+	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_WRITE);
+	s.hook = drop_hook;
+	status = dqt_tree_child_pre(&s, s.sroot, s.sroot, ccred_set, &c,
+	    mkdir_n_fn, NULL, &r, sizeof(r));
+	ATF_REQUIRE(seteuid(0) == 0);
+	dqt_require_exit0(status, "child, strict");
+	DQT_CHECK_ERRNO(EACCES, r.err[0], "mkdir, owner not given");
+	ATF_CHECK_ERRNO(ENOENT, lstat("t/w/n", &st) == -1);
+	dq_tree_get_counts(s.tree, &cnt);
+	ATF_CHECK_EQ(0, cnt.tc_owner_kept);
+	s.hook = NULL;
+	dqt_tree_stop(&s);
+	/* DQ_TREE_F_OWNER_KEEP: kept, the controller's, counted. */
+	dqt_tree_start(&s, "t", DQ_TREE_F_ROOT | DQ_TREE_F_WRITE |
+	    DQ_TREE_F_OWNER_KEEP);
+	s.hook = drop_hook;
+	status = dqt_tree_child_pre(&s, s.sroot, s.sroot, ccred_set, &c,
+	    mkdir_n_fn, NULL, &r, sizeof(r));
+	ATF_REQUIRE(seteuid(0) == 0);
+	dqt_require_exit0(status, "child, keep");
+	DQT_CHECK_ERRNO(0, r.err[0], "mkdir, owner kept");
+	ATF_REQUIRE_MSG(lstat("t/w/n", &st) == 0, "t/w/n: %s",
+	    strerror(errno));
+	ATF_CHECK_EQ_MSG(NOBODY, st.st_uid, "kept name's uid %u", st.st_uid);
+	dq_tree_get_counts(s.tree, &cnt);
+	ATF_CHECK_EQ(1, cnt.tc_owner_kept);
+	s.hook = NULL;
+	dqt_tree_stop(&s);
+}
 /* ---------------------------------------------------- parse refusals --- */
 
 /*
  * dq_event_cred_hostile: a RESOLVE record whose group array is out of
  * range, misaligned, overlaps the strings or claims more than
  * DQ_NGROUPS_MAX groups is refused EINVAL; a well-formed one is read.
- * Records are built here (libdq parses what it is given).
+ * Records are built here (libdq parses what it is given).  A library unit
+ * pin: it passes on both C14 reds; its only red is a mutation of
+ * dq_event_cred (review 1 L4).
  */
 static size_t
 mkrec(char *buf, size_t size, uint32_t ngroups, uint32_t groupoff,
@@ -662,7 +739,8 @@ ATF_TC_BODY(dq_event_cred_hostile, tc)
  * request alike is decided; one where they differ is refused with
  * DQ_ACCESS_F_GROUPS_UNKNOWN (0705 with a member denied, a non-member
  * allowed, must never resolve to "other").  Owner, group and privilege
- * rows as vaccess(9).
+ * rows as vaccess(9).  A library unit pin: it passes on both C14 reds;
+ * its only red is a mutation of dq_access (review 1 L4).
  */
 ATF_TC_WITHOUT_HEAD(dq_access_rules);
 ATF_TC_BODY(dq_access_rules, tc)
@@ -708,6 +786,11 @@ ATF_TC_BODY(dq_access_rules, tc)
 	st.st_mode = S_IFREG | 0705;
 	ATF_CHECK_EQ(EACCES, dq_access(&c, &st, R_OK, &flags));
 	ATF_CHECK_EQ(DQ_ACCESS_F_GROUPS_UNKNOWN, flags);
+	/* The privilege grants what the unknown membership cannot (L3). */
+	c.dcr_priv = DQ_SAPRIV_READ;
+	ATF_CHECK_EQ(0, dq_access(&c, &st, R_OK, &flags));
+	ATF_CHECK_EQ(0, flags);
+	c.dcr_priv = 0;
 	st.st_mode = S_IFREG | 0744;
 	ATF_CHECK_EQ(0, dq_access(&c, &st, R_OK, &flags));
 	ATF_CHECK_EQ(0, flags);
@@ -725,6 +808,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, groups_truncated);
 	ATF_TP_ADD_TC(tp, serve_tree_requester_dac);
 	ATF_TP_ADD_TC(tp, serve_tree_creates_as_requester);
+	ATF_TP_ADD_TC(tp, serve_tree_owner_strict);
 	ATF_TP_ADD_TC(tp, dq_event_cred_hostile);
 	ATF_TP_ADD_TC(tp, dq_access_rules);
 	return (atf_no_error());

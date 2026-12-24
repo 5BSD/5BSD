@@ -1855,9 +1855,11 @@ dq_cred_groupmember(const struct dq_cred *cred, gid_t gid)
  * With DQ_RF_GROUPS_TRUNC, a requester that is not the owner and whose
  * posted groups do not hold the file's group might be a member through a
  * group not posted.  When the group's class and the others' class decide
- * this request differently, membership matters and is unknown: the
- * answer is a refusal (never the others' class, which can grant what a
- * member is denied), and *flagsp gets DQ_ACCESS_F_GROUPS_UNKNOWN.
+ * this request differently, membership matters and is unknown: only what
+ * both classes grant counts, the privileges may grant the rest, and
+ * otherwise the answer is a refusal (never the others' class, which can
+ * grant what a member is denied), and *flagsp gets
+ * DQ_ACCESS_F_GROUPS_UNKNOWN.
  *
  * Returns 0, EACCES, or EPERM when DQ_ACCESS_ADMIN was asked for.
  */
@@ -1866,11 +1868,13 @@ dq_access(const struct dq_cred *cred, const struct stat *st, int mode,
     int *flagsp)
 {
 	int dac, priv, want, gbits, obits;
+	bool unknown;
 
 	if (flagsp != NULL)
 		*flagsp = 0;
 	want = mode & (R_OK | W_OK | X_OK | DQ_ACCESS_ADMIN);
 	dac = 0;
+	unknown = false;
 	if (cred->dcr_uid == st->st_uid) {
 		dac |= DQ_ACCESS_ADMIN;
 		if ((st->st_mode & S_IRUSR) != 0)
@@ -1890,10 +1894,13 @@ dq_access(const struct dq_cred *cred, const struct stat *st, int mode,
 			dac = gbits;
 		else if (cred->dcr_truncated && (gbits & want) !=
 		    (obits & want)) {
-			if (flagsp != NULL)
-				*flagsp |= DQ_ACCESS_F_GROUPS_UNKNOWN;
-			return ((want & DQ_ACCESS_ADMIN) != 0 ? EPERM :
-			    EACCES);
+			/*
+			 * Membership unknown: only what both classes grant
+			 * is granted; the privileges may grant the rest
+			 * (review 1 L3), else a refusal, never "other".
+			 */
+			dac = gbits & obits;
+			unknown = true;
 		} else
 			dac = obits;
 	}
@@ -1919,6 +1926,8 @@ dq_access(const struct dq_cred *cred, const struct stat *st, int mode,
 		priv |= DQ_ACCESS_ADMIN;
 	if ((want & (dac | priv)) == want)
 		return (0);
+	if (unknown && flagsp != NULL)
+		*flagsp |= DQ_ACCESS_F_GROUPS_UNKNOWN;
 	return ((want & DQ_ACCESS_ADMIN) != 0 ? EPERM : EACCES);
 }
 

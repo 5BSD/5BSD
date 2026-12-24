@@ -1706,7 +1706,8 @@ With
 an answer that depends on membership of a group not posted (the
 requester is not the owner, the node's group is not among the posted
 ones, and the group's and the others' classes decide the request
-differently) is a refusal, never the others' class, and
+differently) counts only what both classes grant; what the privileges
+do not grant then is a refusal, never the others' class, and
 .Fa flagsp
 (may be
 .Dv NULL )
@@ -1895,13 +1896,31 @@ cleared unless the requester is in that group or holds the setgid
 privilege, as
 .Fn ufs_makeinode
 does.
-When this process cannot change the owner (it is not root), the name
-stays its own and
-.Va tc_owner_kept
-counts it, or with
-.Dv DQ_TREE_F_OWNER_STRICT
-the creation is undone and refused
-.Er EACCES .
+When this process cannot change the owner (it is not root, as a
+controller that gave up privilege before serving is), the creation is
+undone and refused
+.Er EACCES :
+base never makes a name another user owns.
+With
+.Dv DQ_TREE_F_OWNER_KEEP
+the name stays this process's instead, a difference the controller
+accepts by asking for it, counted in
+.Va tc_owner_kept .
+A link of a directory is
+.Er EPERM
+before the target's checks, as
+.Xr link 2
+orders them;
+.Va security.bsd.hardlink_check_uid
+and
+.Va security.bsd.hardlink_check_gid
+are not applied by the tree.
+The ownership given to a substituted creating open
+.Pq Dv DQ_TREE_F_SWAP
+does not relax its effective-uid rule (see
+.Dv DQ_TREE_F_SWAP
+below): the substituted file keeps this process's credential for its
+writes, which is why that rule stands.
 Only mode bits are evaluated: a backing tree with ACLs is decided as if
 it had none, and differs there from
 .Xr chroot 8 .

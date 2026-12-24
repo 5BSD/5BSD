@@ -869,10 +869,10 @@ dq_tree_dac_remove(struct dq_tree *t, const struct dq_cred *cred,
  * A name the tree created becomes the requester's (C14, ufs_makeinode):
  * its uid and the parent's gid, and S_ISGID cleared unless the requester
  * is in that group or holds DQ_SAPRIV_SETGID.  The name is fd when
- * fd >= 0, else name under dfd (not followed).  0 when given, or when
- * this process cannot change the owner and DQ_TREE_F_OWNER_STRICT is
- * clear (counted, the name stays this process's); EACCES with the flag,
- * for the caller to undo the creation.
+ * fd >= 0, else name under dfd (not followed).  0 when given; EACCES,
+ * for the caller to undo the creation, when this process cannot change
+ * the owner (or clear S_ISGID), unless DQ_TREE_F_OWNER_KEEP lets the
+ * name stay this process's (counted in tc_owner_kept).
  */
 static int
 dq_tree_own(struct dq_tree *t, const struct dq_cred *cred, int fd, int dfd,
@@ -887,7 +887,12 @@ dq_tree_own(struct dq_tree *t, const struct dq_cred *cred, int fd, int dfd,
 		r = fchownat(dfd, name, cred->dcr_uid, pst->st_gid,
 		    AT_SYMLINK_NOFOLLOW);
 	if (r != 0) {
-		if ((t->t_flags & DQ_TREE_F_OWNER_STRICT) != 0)
+		/*
+		 * Base never makes a name another user owns: refused,
+		 * unless the controller opted to keep it (counted,
+		 * review 1 M1).
+		 */
+		if ((t->t_flags & DQ_TREE_F_OWNER_KEEP) == 0)
 			return (EACCES);
 		atomic_fetch_add(&t->t_owner_kept, 1);
 		return (0);
@@ -901,7 +906,7 @@ dq_tree_own(struct dq_tree *t, const struct dq_cred *cred, int fd, int dfd,
 		r = fd >= 0 ? fchmod(fd, st.st_mode & ~S_ISGID & ALLPERMS) :
 		    fchmodat(dfd, name, st.st_mode & ~S_ISGID & ALLPERMS,
 		    AT_SYMLINK_NOFOLLOW);
-	return (r != 0 && (t->t_flags & DQ_TREE_F_OWNER_STRICT) != 0 ?
+	return (r != 0 && (t->t_flags & DQ_TREE_F_OWNER_KEEP) == 0 ?
 	    EACCES : 0);
 }
 
@@ -936,7 +941,12 @@ dq_tree_dac_mutate(struct dq_tree *t, const struct dq_cred *cred,
 	case DQ_ROP_RMDIR:
 		return (res->tr_exists ? dq_tree_dac_remove(t, cred, res) : 0);
 	case DQ_ROP_LINK:
-		if (!res->tr_exists || res2->tr_exists)
+		if (!res->tr_exists)
+			return (0);
+		/* kern_linkat: a directory is EPERM before the target. */
+		if (S_ISDIR(res->tr_st.st_mode))
+			return (EPERM);
+		if (res2->tr_exists)
 			return (0);
 		return (dq_tree_dac_create(t, cred, res2, &pst2));
 	case DQ_ROP_RENAME:
@@ -1537,7 +1547,7 @@ dq_tree_create(int q, int rootfd, const char *prefix, uint32_t flags)
 	    (flags & ~(DQ_TREE_F_WRITE | DQ_TREE_F_SERVED |
 	    DQ_TREE_F_EXEC_REAL | DQ_TREE_F_ROOT |
 	    DQ_TREE_F_OUTSIDE_PASS | DQ_TREE_F_SWAP |
-	    DQ_TREE_F_OWNER_STRICT)) != 0 ||
+	    DQ_TREE_F_OWNER_KEEP)) != 0 ||
 	    ((flags & DQ_TREE_F_ROOT) != 0 &&
 	    (flags & DQ_TREE_F_SERVED) == 0)) {
 		errno = EINVAL;

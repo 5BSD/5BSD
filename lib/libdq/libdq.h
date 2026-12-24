@@ -391,8 +391,8 @@ int	dq_event_resolve_ext(const struct dq_event *ev,
  * (the owner's right: chmod, the sticky rule).  It returns 0, EACCES, or
  * EPERM when DQ_ACCESS_ADMIN was asked.  Mode bits only: ACLs are not
  * evaluated.  With dcr_truncated, a decision that depends on membership
- * of a group not posted is refused, and flagsp (may be NULL) gets
- * DQ_ACCESS_F_GROUPS_UNKNOWN.
+ * of a group not posted is refused unless the privileges grant it, and
+ * flagsp (may be NULL) gets DQ_ACCESS_F_GROUPS_UNKNOWN.
  */
 struct dq_cred {
 	uid_t		 dcr_uid;
@@ -767,13 +767,15 @@ int	dq_serve_file(int q, const struct dq_event *ev, const void *body,
  * creates is given to the requester: its uid and the parent's gid
  * (fchownat), its S_ISGID cleared unless the requester is in that group
  * or holds DQ_SAPRIV_SETGID, as ufs_makeinode does.  When this process
- * cannot change the owner (it is not root), the name stays its own and
- * the case is counted (tc_owner_kept), or with DQ_TREE_F_OWNER_STRICT the
- * creation is undone and refused EACCES.  Mode bits only: ACLs of the
- * backing tree are not evaluated.  DQ_TREE_F_WRITE serves writes; without it
- * every mutation (creation, removal, rename, link, truncation, a write or
- * O_TRUNC open) is EROFS.  A refused FD answer is followed by EIO, so no
- * event stays in flight.  Renames honour AT_RENAME_NOREPLACE (drs_mode).
+ * cannot change the owner (it is not root), the creation is undone and
+ * refused EACCES, since base never makes a name another user owns; with
+ * DQ_TREE_F_OWNER_KEEP the name stays this process's instead, a
+ * documented difference, counted (tc_owner_kept).  Mode bits only: ACLs of
+ * the backing tree are not evaluated.  DQ_TREE_F_WRITE serves writes;
+ * without it every mutation (creation, removal, rename, link, truncation,
+ * a write or O_TRUNC open) is EROFS.  A refused FD answer is followed by
+ * EIO, so no event stays in flight.  Renames honour AT_RENAME_NOREPLACE
+ * (drs_mode).
  */
 /*
  * Stage 1c-iii-b mode (DQ_TREE_F_SERVED): dq_tree_root() mints the tree's
@@ -825,9 +827,10 @@ struct dq_tree;
  * oracle.
  */
 #define	DQ_TREE_F_SWAP		0x00000020
-#define	DQ_TREE_F_OWNER_STRICT	0x00000040	/* C14: refuse a creation that
-						   cannot be given to the
-						   requester */
+#define	DQ_TREE_F_OWNER_KEEP	0x00000040	/* C14: a creation that cannot
+						   be given to the requester
+						   stays this process's
+						   (counted), not refused */
 struct dq_tree *dq_tree_create(int q, int rootfd, const char *prefix,
 	    uint32_t flags);
 int	dq_tree_root(struct dq_tree *t, int *fdp, uint64_t *objectp);

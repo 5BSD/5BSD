@@ -4320,6 +4320,8 @@ call: it fires the
 .Li priv:kernel
 DTrace probes and the MAC privilege hooks, so a policy that logs
 privilege use sees checks a local file system might not have made.
+Every path operation evaluates the lookup privilege at least, so every
+such event makes one or more of these calls before it is posted.
 At most
 .Dv DQ_NGROUPS_MAX
 groups are posted;
