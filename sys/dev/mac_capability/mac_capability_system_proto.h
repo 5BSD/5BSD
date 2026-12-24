@@ -213,9 +213,9 @@ struct sys_sysctl_request {
 
 /*
  * SYS_OP_KLDLOAD request/reply — LOAD a kernel module in kernel context for a
- * holder of SYS_GATE_KLDLOAD.  kldload(2) is capability-mode enabled but runs
- * priv_check(PRIV_KLD_LOAD), which a born-in-capmode extension broker (an
- * unprivileged capability user) fails; this op runs kern_kldload_gated(), whose
+ * holder of SYS_GATE_KLDLOAD.  kldload(2) is refused in capability mode, where
+ * the extension broker runs, and elsewhere runs priv_check(PRIV_KLD_LOAD), which
+ * the unprivileged capability user fails; this op runs kern_kldload_gated(), whose
  * held-gate claim replaces PRIV_KLD_LOAD (securelevel still applies).  The
  * module is named exactly as kldload(2) resolves it (a bare module/interface
  * name against the kernel module path, or a .ko name) in `namelen` bytes
