@@ -605,10 +605,10 @@ int	dq_swap_names_set_hook(struct dq_swap_names *sn,
  * ds2_standing_pass or ds2_standing_deny; see dq(4).
  */
 /* Every operation a subtree rule may name: one path, never RENAME, LINK,
-   sockets (CONNECT and BIND are consulted ahead) or INTERNAL, and not
-   EXEC_INTERP, which only an exact rule may name (the interpreter lookup
-   is not consulted again at symbolic links, so a subtree would pass a
-   link out of it). */
+   sockets (CONNECT and BIND are consulted ahead), INTERNAL or COREDUMP,
+   and not EXEC_INTERP, which only an exact rule may name (the
+   interpreter lookup is not consulted again at symbolic links, so a
+   subtree would pass a link out of it). */
 #define	DQ_STANDING_OPS_ALL						\
 	(DQ_STANDING_OP(DQ_ROP_OPEN) | DQ_STANDING_OP(DQ_ROP_STAT) |	\
 	DQ_STANDING_OP(DQ_ROP_ACCESS) | DQ_STANDING_OP(DQ_ROP_READLINK) | \

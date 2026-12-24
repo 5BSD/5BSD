@@ -2446,6 +2446,14 @@ and the interpreter's consultation at the served root
 .Pq Dv DQ_ROP_EXEC_INTERP
 .Dv DQ_RESOLVE_REAL
 of the tree's own interpreter.
+A core file's name from a served directory
+.Pq Dv DQ_ROP_COREDUMP , No C18
+is answered
+.Dv DQ_RESOLVE_REAL
+of the backing name (walked with the requester's search checks, its last
+component not followed), so the core lands in the tree as
+.Xr chroot 8
+would put it; from a real start it is passed.
 The event carries the process's root
 .Pq Fn dq_event_resolve_root ,
 and the tree resolves absolute names and links and

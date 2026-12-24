@@ -1610,6 +1610,68 @@ ATF_TC_BODY(emptypath_fallbacks, tc)
 }
 
 /*
+ * linkat(2) of a served descriptor with AT_EMPTY_PATH, in FreeBSD's order
+ * (D203, C18): PRIV_VFS_FHOPEN first (a non-root holder is EPERM), a
+ * directory EPERM (kern_linkat_vp), and only then EXDEV (a served file has
+ * no name to link).  Before C18 every case was EXDEV.  The holder is
+ * unattached (the minted descriptors inherited).
+ */
+static int linkorder_ffd = -1, linkorder_dfd = -1;
+
+static void
+c_linkorder(struct srv *s, int *r)
+{
+
+	(void)s;
+	r[0] = DQT_ERRNO_OF(linkat(linkorder_ffd, "", AT_FDCWD, "lnkf",
+	    AT_EMPTY_PATH));
+	r[1] = DQT_ERRNO_OF(linkat(linkorder_dfd, "", AT_FDCWD, "lnkd",
+	    AT_EMPTY_PATH));
+}
+
+ATF_TC_WITHOUT_HEAD(emptypath_link_order);
+ATF_TC_BODY(emptypath_link_order, tc)
+{
+	struct srv s;
+	struct dq_policy pol;
+	struct dq_ident_file did;
+	uint64_t did_id;
+	char cwd[PATH_MAX], name[PATH_MAX];
+	int r[RES_MAX];
+
+	srv_start(&s, 0);
+	ATF_REQUIRE(getcwd(cwd, sizeof(cwd)) != NULL);
+	snprintf(name, sizeof(name), "%s/backing/a", cwd);
+	srv_ident(&s, "a", name, &s.extra_ident);
+	snprintf(name, sizeof(name), "%s/backing/d", cwd);
+	srv_ident(&s, "d", name, &did);
+	pthread_mutex_lock(&s.mtx);
+	dq_policy_default(&pol);
+	ATF_REQUIRE(dq_mint_file(s.q, &s.extra_ident, &pol, &s.extra_id,
+	    &linkorder_ffd, NULL) == 0);
+	dq_policy_default_dir(&pol);
+	ATF_REQUIRE(dq_mint_dir(s.q, &did, &pol, &did_id, &linkorder_dfd,
+	    NULL) == 0);
+	pthread_mutex_unlock(&s.mtx);
+	ATF_REQUIRE(fcntl(linkorder_ffd, F_SETFD, 0) == 0);
+	ATF_REQUIRE(fcntl(linkorder_dfd, F_SETFD, 0) == 0);
+	/* Root: a file EXDEV, a directory EPERM. */
+	run_child_as(&s, c_linkorder, r, (uid_t)-1, false);
+	ATF_CHECK_EQ_MSG(EXDEV, r[0], "root, served file: %s", strerror(r[0]));
+	ATF_CHECK_EQ_MSG(EPERM, r[1], "root, served directory: %s",
+	    strerror(r[1]));
+	/* nobody: PRIV_VFS_FHOPEN first, EPERM for both. */
+	run_child_as(&s, c_linkorder, r, 65534, false);
+	ATF_CHECK_EQ_MSG(EPERM, r[0], "nobody, served file: %s",
+	    strerror(r[0]));
+	ATF_CHECK_EQ_MSG(EPERM, r[1], "nobody, served directory: %s",
+	    strerror(r[1]));
+	close(linkorder_ffd);
+	close(linkorder_dfd);
+	srv_stop(&s);
+}
+
+/*
  * An attached child: the fallbacks on a served descriptor post no
  * RESOLVE; an empty path on a real descriptor is consulted with PASS
  * only (review item 2): fstatat, linkat and O_EMPTY_PATH.
@@ -2428,6 +2490,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, served_fexecve_aio_fsync);
 	ATF_TP_ADD_TC(tp, opath_linux);
 	ATF_TP_ADD_TC(tp, emptypath_fallbacks);
+	ATF_TP_ADD_TC(tp, emptypath_link_order);
 	ATF_TP_ADD_TC(tp, emptypath_attached);
 	ATF_TP_ADD_TC(tp, object_reply_not_mint);
 	ATF_TP_ADD_TC(tp, revoke_before_bind);

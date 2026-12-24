@@ -1087,6 +1087,7 @@ struct dq_resolve_body {
 #define	DQ_ES_NFSSVC		45
 #define	DQ_ES_VERIEXEC		46
 #define	DQ_ES_EXTATTRCTL	47
+#define	DQ_ES_COREDUMP		48	/* a core file's name (C18) */
 #define	DQ_ES_READ		64
 #define	DQ_ES_GETATTR		65
 #define	DQ_ES_WRITE		66
@@ -1129,7 +1130,8 @@ struct dq_resolve_body {
 #define	DQ_ROP_ACL		27
 #define	DQ_ROP_REVOKE		28
 #define	DQ_ROP_INTERNAL		29
-#define	DQ_ROP_MAX		29
+#define	DQ_ROP_COREDUMP		30	/* a core file's name (ux-8, C18) */
+#define	DQ_ROP_MAX		30
 
 /* Lookup flags (drs_rflags). */
 #define	DQ_RF_USER		0x00000001	/* user-origin (class 1) */

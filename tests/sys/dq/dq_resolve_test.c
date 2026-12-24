@@ -1871,8 +1871,9 @@ ATF_TC_HEAD(attached_kernel_paths, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "an attached caller is refused an md "
 	    "vnode attach and an imgact_binmisc add with EPERM; unmount of a "
-	    "path that does not resolve returns that error without matching "
-	    "the mount-on name; fhlink posts LINK for its new name");
+	    "path that does not resolve, after a PASS, falls back to the "
+	    "mount-on name and is EINVAL as unattached (C18, D207); fhlink "
+	    "posts LINK for its new name");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(attached_kernel_paths, tc)
@@ -1919,7 +1920,8 @@ ATF_TC_BODY(attached_kernel_paths, tc)
 		    strerror(r.binmisc.err));
 	}
 	ATF_CHECK_EQ(-1, r.unmount.rv);
-	ATF_CHECK_EQ_MSG(ENOENT, r.unmount.err, "unmount: %s",
+	/* Before C18 ENOENT: no fallback after a PASS. */
+	ATF_CHECK_EQ_MSG(EINVAL, r.unmount.err, "unmount: %s",
 	    strerror(r.unmount.err));
 	if (a.have_fh) {
 		ATF_CHECK_EQ_MSG(0, r.fhlink.rv, "fhlink: %s",
@@ -2119,6 +2121,60 @@ ATF_TC_CLEANUP(unmount_refused, tc)
 {
 
 	(void)system("umount -f rt-umnt 2>/dev/null");
+}
+
+static char umfb_path[PATH_MAX];
+
+static void
+child_unmount_fallback(void *arg __unused, void *result)
+{
+	struct one_res *r = result;
+
+	r->r[0].rv = unmount(umfb_path, 0);
+	r->r[0].err = r->r[0].rv == -1 ? errno : 0;
+}
+
+ATF_TC_WITH_CLEANUP(unmount_literal_fallback);
+ATF_TC_HEAD(unmount_literal_fallback, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "after a PASS, an unmount whose path "
+	    "no longer resolves (its parent renamed) falls back to the "
+	    "literal mount-on name, as for any caller (C18, D207); before "
+	    "C18 it failed ENOENT");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(unmount_literal_fallback, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_achild ch;
+	struct one_res r;
+	struct statfs sfs;
+	char cwd[PATH_MAX], out[128];
+
+	ATF_REQUIRE_EQ(0, mkdir("rt-p", 0755));
+	ATF_REQUIRE_EQ(0, mkdir("rt-p/m", 0755));
+	if (run_cmd("mount -t tmpfs tmpfs rt-p/m 2>&1", out, sizeof(out)) != 0)
+		atf_tc_fail("no tmpfs: %s", out);
+	ATF_REQUIRE(getcwd(cwd, sizeof(cwd)) != NULL);
+	snprintf(umfb_path, sizeof(umfb_path), "%s/rt-p/m", cwd);
+	/* The mount-on name stays rt-p/m; the path now fails ENOENT. */
+	ATF_REQUIRE_EQ(0, rename("rt-p", "rt-q"));
+	dqt_init(&c);
+	dqt_attach_spawn(&c, &ch, child_unmount_fallback, NULL);
+	memset(&r, 0, sizeof(r));
+	dqt_attach_collect(&ch, &r, sizeof(r));
+	ATF_CHECK_EQ_MSG(0, r.r[0].rv, "unmount: %s", strerror(r.r[0].err));
+	ATF_REQUIRE_EQ(0, statfs("rt-q/m", &sfs));
+	ATF_CHECK_MSG(strcmp(sfs.f_fstypename, "tmpfs") != 0, "rt-q/m is "
+	    "still the tmpfs");
+	ATF_CHECK(dqt_count_resolve(&c, "rt-p/m", 0) >= 1);
+	dqt_fini(&c);
+}
+ATF_TC_CLEANUP(unmount_literal_fallback, tc)
+{
+
+	(void)system("umount -f rt-q/m 2>/dev/null; umount -f rt-p/m "
+	    "2>/dev/null");
 }
 
 static void
@@ -3053,6 +3109,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, attached_kernel_paths);
 	ATF_TP_ADD_TC(tp, swapon_consult_ahead);
 	ATF_TP_ADD_TC(tp, unmount_refused);
+	ATF_TP_ADD_TC(tp, unmount_literal_fallback);
 	ATF_TP_ADD_TC(tp, link_eagain_eio);
 	ATF_TP_ADD_TC(tp, every_lookup_posts);
 	ATF_TP_ADD_TC(tp, stats2_reserved_zero);

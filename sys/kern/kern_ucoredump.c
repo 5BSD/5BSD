@@ -52,7 +52,6 @@
 #include <sys/syslog.h>
 #include <sys/ucoredump.h>
 #include <sys/wait.h>
-#include <sys/dqres.h>
 
 #include <security/mac/mac_framework.h>
 
@@ -277,13 +276,10 @@ coredump(struct thread *td, const char **errmsg)
 	 */
 	limit = (off_t)lim_cur(td, RLIMIT_CORE);
 	/*
-	 * D153: an attached process dumps no core, so none lands in a real
-	 * directory its controller never saw; as RLIMIT_CORE == 0.  Really
-	 * attached (dq-supervision-follows-responsibility.md 3.2, L12): a
-	 * follow-pending process still runs its launcher's image.
+	 * An attached process's core is no longer refused here (D153): its
+	 * name is consulted inside the vnode dumper's open (corefile_open,
+	 * C18), after these checks.
 	 */
-	if (dqres_cred_change_refused(p))
-		limit = 0;
 	if (limit == 0 || racct_get_available(p, RACCT_CORE) == 0) {
 		PROC_UNLOCK(p);
 		*errmsg = "coredumpsize limit is 0";

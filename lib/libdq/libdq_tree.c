@@ -1114,6 +1114,38 @@ dq_tree_outside(struct dq_tree *t, uint64_t evid,
 	return (dq_tree_unserved(t, evid, rb, norm, error));
 }
 
+/*
+ * A core file's name from a served start (C18, DQ_ROP_COREDUMP, class 3):
+ * REAL of the backing name, walked as the process would walk it (the
+ * search checks with its credential; the last component not followed,
+ * since the core is opened O_NOFOLLOW).  The kernel then creates or
+ * truncates it with the process's credential, as a chroot(8) of the
+ * tree would; a name outside the tree is EACCES (no core).
+ */
+static int
+dq_tree_core(struct dq_tree *t, uint64_t evid,
+    const struct dq_resolve_body *rb, const struct dq_cred *cred,
+    const char *path, const char *sp, bool spvalid, const char *rootv)
+{
+	struct dq_walk_res *res;
+	bool mine;
+	int error, ret;
+
+	res = calloc(1, sizeof(*res));
+	if (res == NULL)
+		return (dq_reply_resolve_errno(t->t_q, evid, EIO));
+	error = dq_tree_lookup(t, cred, path, sp, spvalid, false, 0, rootv,
+	    res, &mine);
+	if (error == 0 && !mine)
+		error = EACCES;
+	if (error == 0)
+		ret = dq_tree_real(t, evid, rb, res->tr_name);
+	else
+		ret = dq_tree_errno(t, evid, rb, error);
+	free(res);
+	return (ret);
+}
+
 /* EXEC_INTERP at the served root: the backing interpreter (iii-c). */
 static int
 dq_tree_interp(struct dq_tree *t, uint64_t evid,
@@ -1171,6 +1203,17 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 	    !dq_tree_start_ok(t, rb->drs_start2_kind, rb->drs_start2,
 	    (rb->drs_rflags & DQ_RF_STARTPATH2_VALID) != 0, sp2))
 		return (dq_tree_errno(t, ev->de_id, rb, EIO));
+	/*
+	 * A core file's name from a served start (C18): REAL of the
+	 * backing name.  From a real start it is the kernel's own lookup
+	 * below, passed.
+	 */
+	if (rb->drs_op == DQ_ROP_COREDUMP &&
+	    rb->drs_start_kind == DQ_START_SERVED &&
+	    dq_tree_find(t, rb->drs_start, NULL) != NULL)
+		return (dq_tree_core(t, ev->de_id, rb, &cred, path, sp,
+		    (rb->drs_rflags & DQ_RF_STARTPATH_VALID) != 0,
+		    rootv[0] != '\0' ? rootv : NULL));
 	/*
 	 * The exec interpreter at the served root (iii-c, D175): REAL of the
 	 * tree's own interpreter, so it comes from the tree.

@@ -1429,6 +1429,13 @@ dq_accept(struct dq_intent *di, struct dq_islot *s, int slot, uint32_t class,
 	bool empty, unrestricted;
 
 	a = served ? 0 : DQ_RACCEPT(DQ_RESOLVE_PASS);
+	/*
+	 * A core file's name (C18, class 3): PASS from a real start, or
+	 * REAL (the controller says where), unrestricted and non-empty.
+	 */
+	if (s != NULL && class == 3 && di->di_op == DQ_ROP_COREDUMP &&
+	    (rflags & DQ_RF_NOREAL) == 0 && ndp->ni_cnd.cn_pnbuf[0] != '\0')
+		return (a | DQ_RACCEPT(DQ_RESOLVE_REAL));
 	if (s == NULL || class != 1)
 		return (a);
 	empty = ndp->ni_cnd.cn_pnbuf[0] == '\0';
@@ -2087,8 +2094,9 @@ dqres_namei_served(struct nameidata *ndp, struct file *fp, int how,
 		dqres_ops->dro_unmarked(dr->dr_binding);
 		error = ENOTDIR;
 	} else if ((class = dq_islot_class(di, s)) != 1 &&
-	    !(class == 3 && how == DQRES_START_ROOT &&
-	    di->di_op == DQ_ROP_EXEC_INTERP))
+	    !(class == 3 && ((how == DQRES_START_ROOT &&
+	    di->di_op == DQ_ROP_EXEC_INTERP) ||
+	    (how != DQRES_START_DIRFD && di->di_op == DQ_ROP_COREDUMP))))
 		error = how == DQRES_START_DIRFD ? ENOTDIR : EXDEV;
 	else if ((cnp->cn_flags & OPENNAMED) != 0)
 		error = EOPNOTSUPP;		/* D43 */
@@ -2381,7 +2389,8 @@ dq_symlink_served_root(struct nameidata *ndp, struct dqres *dr,
 	KASSERT((di->di_flags & DQI_COMPLETING) == 0,
 	    ("dq: lookup inside a completion, syscall %d", td->td_sa.code));
 	class = dq_islot_class(di, s);
-	if (class == 2 || (class == 3 && di->di_op != DQ_ROP_EXEC_INTERP) ||
+	if (class == 2 || (class == 3 && di->di_op != DQ_ROP_EXEC_INTERP &&
+	    di->di_op != DQ_ROP_COREDUMP) ||
 	    (s->ds_flags & DQS_F_PATH2) != 0) {
 		dqres_ops->dro_exdev(dr->dr_binding);
 		error = EXDEV;
@@ -2814,7 +2823,8 @@ dqres_namei_setup_start(struct nameidata *ndp, const struct dqres_snap *snap,
 	}
 	class = dq_islot_class(di, s);
 	if (class == 2 ||
-	    (class == 3 && !(abs && di->di_op == DQ_ROP_EXEC_INTERP))) {
+	    (class == 3 && !(abs && di->di_op == DQ_ROP_EXEC_INTERP) &&
+	    di->di_op != DQ_ROP_COREDUMP)) {
 		dqres_ops->dro_exdev(dr->dr_binding);
 		return (EXDEV);
 	}

@@ -284,6 +284,7 @@ dq_resolve_priv_which(const struct dqres_req *rq)
 	case DQ_ROP_MKFIFO:
 	case DQ_ROP_SYMLINK:
 	case DQ_ROP_BIND:
+	case DQ_ROP_COREDUMP:	/* O_CREAT | FWRITE (C18) */
 		/* The parent's VWRITE; S_ISGID of a group not its own. */
 		w |= DQ_SAPRIV_WRITE | DQ_SAPRIV_SETGID;
 		break;

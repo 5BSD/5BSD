@@ -69,6 +69,7 @@ static const char *const opnames[DQ_ROP_MAX + 1] = {
 	[DQ_ROP_INOTIFY] = "inotify", [DQ_ROP_XATTR] = "xattr",
 	[DQ_ROP_ACL] = "acl", [DQ_ROP_REVOKE] = "revoke",
 	[DQ_ROP_INTERNAL] = "internal",
+	[DQ_ROP_COREDUMP] = "coredump",
 };
 
 struct counts {

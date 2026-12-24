@@ -415,6 +415,10 @@ vop AUDITCTL EISDIR security/audit/audit_syscalls.c:827 "(AUDIT_OPEN_FLAGS inclu
 lookupset NFSSVC 45 lib/libsys/nfssvc.2
 lookupset VERIEXEC 46 ""
 lookupset EXTATTRCTL 47 lib/libsys/extattr_get_file.2
+# The core file of an attached process (C18, ux-8 D202): corefile_open's
+# vn_open_cred, O_CREAT | FWRITE | O_NOFOLLOW (and O_EXCL for P_SUGID),
+# coredump_vnode.c; core(5) lists no errors.
+lookupset COREDUMP 48 "" creates : create open
 
 objset()	# name value
 {
@@ -554,6 +558,7 @@ rop	DQ_ROP_XATTR	EXTATTR
 rop	DQ_ROP_ACL	ACL
 rop	DQ_ROP_REVOKE	REVOKE
 rop	DQ_ROP_INTERNAL	INTERNAL
+rop	DQ_ROP_COREDUMP	COREDUMP
 
 op	DQ_OP_READ	READ
 op	DQ_OP_READ_ASYNC	READ

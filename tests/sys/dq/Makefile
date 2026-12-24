@@ -42,6 +42,7 @@ ATF_TESTS_C+=	dq_start_test
 ATF_TESTS_C+=	dq_tree_oracle_test
 ATF_TESTS_C+=	dq_cwd_test
 ATF_TESTS_C+=	dq_getcwd_test
+ATF_TESTS_C+=	dq_core_test
 ATF_TESTS_C+=	dq_creds_test
 ATF_TESTS_C+=	dq_kclass_test
 ATF_TESTS_C+=	dq_exec_test
@@ -197,6 +198,8 @@ TEST_METADATA.dq_dqswap_test+=	is_exclusive="true"
 # ktrace(2), swapon(2) and kldload(2): run alone (1c-iii-c).
 TEST_METADATA.dq_cwd_test+=	is_exclusive="true"
 TEST_METADATA.dq_getcwd_test+=	is_exclusive="true"
+# Sets kern.corefile, kern.sugid_coredump and kern.dq.kernel_deadline_ms (C18).
+TEST_METADATA.dq_core_test+=	is_exclusive="true"
 # Changes its umask and creates as other users in trees of its own (C14).
 TEST_METADATA.dq_creds_test+=	is_exclusive="true"
 # Creates jails, mounts tmpfs and nullfs, sets debug.dqres.fail_fhold:

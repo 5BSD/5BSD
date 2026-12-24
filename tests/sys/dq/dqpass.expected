@@ -44,9 +44,6 @@
 ^procnet/procnet_socket_test:(fdfull_order_jail|jail_noinet)[[:space:]]  # by-design D137: I5, jail_attach(2) and JAIL_ATTACH refused
 ^procnet/procnet_cred_test:setcred_root[[:space:]]  # by-design D137: I5, setcred(2) refused
 
-# D153: an attached process dumps no core.
-^procnet/procnet_core_test:core_(default_name|existing_file|pattern|sugid|unpriv)[[:space:]]  # ux-8 D202: an attached process dumps no core (D153)
-
 # Design 11: kernel consumers of an attached caller's path.  md(4) looks
 # its vnode up under its own locks and refuses an attached caller
 # (dqres_kpath_refused); nmount(2) consults the path-valued options and

@@ -1221,8 +1221,12 @@ static const char *const vfs_dqres_pathopts[] = { "from", "fspec", "target" };
  * stays published (*enteredp) across VFS_MOUNT: the filesystem's own lookup
  * of the same bytes runs inside vfs_mount_exempt and is checked there
  * against the consulted start (EIO on a change).  A value that is not
- * NUL-terminated within its length is EINVAL for an attached caller (a
- * filesystem could otherwise look up bytes nobody consulted).
+ * NUL-terminated within its length is EINVAL for an attached caller: the
+ * filesystem's own lookup runs exempt, and could otherwise look up bytes
+ * nobody consulted.  The in-tree filesystems refuse such a value with
+ * EINVAL themselves, so only the order of that EINVAL against their other
+ * option checks differs (D207's never-lookup content slot, which would
+ * keep their order, is not built: C18 residual).
  */
 static int
 vfs_donmount_dqres(struct thread *td, struct vfsoptlist *optlist,
@@ -2981,7 +2985,7 @@ kern_unmount(struct thread *td, const char *path, enum uio_seg pathseg,
 	char *fsidbuf, *pathbuf;
 	fsid_t fsid;
 	int error;
-	bool dq;
+	bool dq, passed;
 
 	AUDIT_ARG_VALUE(flags);
 	if ((flags & (MNT_DEFERRED | MNT_RECURSE | MNT_BYCAP)) != 0)
@@ -3026,10 +3030,11 @@ kern_unmount(struct thread *td, const char *path, enum uio_seg pathseg,
 		    UIO_SYSSPACE, pathbuf);
 		/*
 		 * An attached caller's path (D127 class 2), consulted by its
-		 * own lookup after the copyin, before any lock.  The
-		 * controller's errno cannot be told from a lookup error, so
-		 * an attached caller gets no fallback to the literal
-		 * mount-on name (it would bypass a refusal): fail closed.
+		 * own lookup after the copyin, before any lock.  After a PASS
+		 * a failed lookup falls back to the literal mount-on name, as
+		 * for any caller (D207, C18); after the controller's errno, a
+		 * REAL answer or a served start there is no fallback (it
+		 * would bypass a refusal or name another file): fail closed.
 		 */
 		dq = DQRES_ATTACHED_TD(td);
 		if (dq) {
@@ -3040,15 +3045,19 @@ kern_unmount(struct thread *td, const char *path, enum uio_seg pathseg,
 			    AT_FDCWD);
 		}
 		error = namei(&nd);
-		if (dq)
+		passed = false;
+		if (dq) {
+			passed = dqi.di_slot[0].ds_state == DQS_PASSED &&
+			    dqi.di_slot[0].ds_real == NULL;
 			dq_intent_leave(td, &dqi);
+		}
 		if (error == 0) {
 			NDFREE_PNBUF(&nd);
 			error = vn_path_to_global_path(td, nd.ni_vp, pathbuf,
 			    MNAMELEN);
 			if (error == 0)
 				vput(nd.ni_vp);
-		} else if (dq) {
+		} else if (dq && !passed) {
 			free(pathbuf, M_TEMP);
 			return (error);
 		}

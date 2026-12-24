@@ -59,6 +59,7 @@ _Static_assert(DQ_ES_AUDITCTL == 44, "DQ_ES_AUDITCTL");
 _Static_assert(DQ_ES_NFSSVC == 45, "DQ_ES_NFSSVC");
 _Static_assert(DQ_ES_VERIEXEC == 46, "DQ_ES_VERIEXEC");
 _Static_assert(DQ_ES_EXTATTRCTL == 47, "DQ_ES_EXTATTRCTL");
+_Static_assert(DQ_ES_COREDUMP == 48, "DQ_ES_COREDUMP");
 _Static_assert(DQ_ES_READ == 64, "DQ_ES_READ");
 _Static_assert(DQ_ES_GETATTR == 65, "DQ_ES_GETATTR");
 _Static_assert(DQ_ES_WRITE == 66, "DQ_ES_WRITE");
@@ -134,6 +135,8 @@ dq_errset_of_rop(uint32_t rop)
 		return (DQ_ES_REVOKE);
 	case DQ_ROP_INTERNAL:
 		return (DQ_ES_INTERNAL);
+	case DQ_ROP_COREDUMP:
+		return (DQ_ES_COREDUMP);
 	default:
 		return (DQ_ES_INTERNAL);
 	}
@@ -371,6 +374,10 @@ dq_errset_allows(uint32_t es, int error)
 	case DQ_ES_EXTATTRCTL:
 		w0 = 0xd2002000d05b2066ULL;
 		w1 = 0x0000000200c00070ULL;
+		break;
+	case DQ_ES_COREDUMP:
+		w0 = 0xd2002000d07b2066ULL;
+		w1 = 0x0000000200400070ULL;
 		break;
 	case DQ_ES_READ:
 		w0 = 0x1200200008602066ULL;
@@ -642,6 +649,10 @@ dq_errset_allows_fs(uint32_t es, int fsclass, int error)
 			w0 = 0xfffffffffe7fbdeeULL;
 			w1 = 0x000000039fffffffULL;
 			break;
+		case DQ_ES_COREDUMP:
+			w0 = 0xfffffffffe7fbdeeULL;
+			w1 = 0x000000039fffffffULL;
+			break;
 		case DQ_ES_READ:
 			w0 = 0xfffffff7de7fbdeeULL;
 			w1 = 0x000000039fffffffULL;
@@ -874,6 +885,10 @@ dq_errset_allows_fs(uint32_t es, int fsclass, int error)
 		case DQ_ES_EXTATTRCTL:
 			w0 = 0xd2002000d87b2066ULL;
 			w1 = 0x0000000200c000f4ULL;
+			break;
+		case DQ_ES_COREDUMP:
+			w0 = 0xd2002000d87b2066ULL;
+			w1 = 0x00000002004000f4ULL;
 			break;
 		case DQ_ES_READ:
 			w0 = 0x92002000d87e2066ULL;

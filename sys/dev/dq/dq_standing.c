@@ -71,8 +71,8 @@
 
 /*
  * The operations a rule may name (dq.4): every lookup with a path but the
- * socket ones and INTERNAL; RENAME and LINK (two paths) only in ERRNO and
- * ASK rules (SR-W 2.1).
+ * socket ones, INTERNAL and COREDUMP (a kernel consumer's); RENAME and
+ * LINK (two paths) only in ERRNO and ASK rules (SR-W 2.1).
  */
 #define	DQ_STANDING_OPS_TWOPATH						\
 	(DQ_STANDING_OP(DQ_ROP_RENAME) | DQ_STANDING_OP(DQ_ROP_LINK))
@@ -80,7 +80,7 @@
 	(((1u << (DQ_ROP_MAX + 1)) - 2) &				\
 	~(DQ_STANDING_OP(DQ_ROP_SOCKET) | DQ_STANDING_OP(DQ_ROP_SOCKETPAIR) | \
 	DQ_STANDING_OP(DQ_ROP_CONNECT) | DQ_STANDING_OP(DQ_ROP_BIND) |	\
-	DQ_STANDING_OP(DQ_ROP_INTERNAL)))
+	DQ_STANDING_OP(DQ_ROP_INTERNAL) | DQ_STANDING_OP(DQ_ROP_COREDUMP)))
 /* Operations with no write class (SR-W 1.1): a WRITES rule never fits them. */
 #define	DQ_STANDING_OPS_NEVERWRITE					\
 	(DQ_STANDING_OP(DQ_ROP_STAT) | DQ_STANDING_OP(DQ_ROP_ACCESS) |	\

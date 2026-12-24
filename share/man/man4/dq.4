@@ -3668,12 +3668,18 @@ and
 .Xr socketpair 2
 post their events after the MAC check, the protocol lookup, the
 capability-mode test and the jail's address-family test, which fail with
-no event, and before any descriptor is allocated: a refused socket
-leaves nothing behind.
+no event.
+.Xr socketpair 2
+posts before any descriptor is allocated;
+.Xr socket 2
+makes its open file first, as an unattached call does, and installs it
+only after a pass, so a refused socket leaves nothing behind (D209).
 The errors keep their unattached precedence:
 .Xr socket 2
-with a full descriptor table fails with
-.Er EMFILE
+at the open-file limit fails with
+.Er ENFILE ,
+and with a full descriptor table with
+.Er EMFILE ,
 before any other test, and
 .Xr socketpair 2
 without room for both descriptors fails with
@@ -3904,8 +3910,49 @@ that is not NUL-terminated is
 .Er EINVAL
 for an attached caller.
 .Xr unmount 2
-of a path that does not resolve returns that error; it does not fall
-back to matching the name against mount points.
+of a path whose consultation was answered with an errno, REAL, or that
+starts at a served directory, returns that error; after a PASS a path
+that then fails to resolve falls back to matching the name against mount
+points, as for an unattached caller (and is
+.Er EINVAL
+when none matches).
+.Pp
+.Sy Core files
+(C18): the core file name of an attached process
+.Po
+.Va kern.corefile
+expanded, each
+.Ql \&%I
+name in turn
+.Pc
+is posted as
+.Dv DQ_ROP_COREDUMP ,
+a kernel-origin lookup
+.Pq Dv DQ_RCLASS_KERNEL
+with the errno set
+.Dv DQ_ES_COREDUMP ,
+from the process's working directory or root, served or real.
+It accepts
+.Dv DQ_RESOLVE_PASS
+from a real start (the core is written there),
+.Dv DQ_RESOLVE_REAL
+(an absolute path: the core is written where the controller says, created
+or truncated with the process's credential, not followed), or an errno
+(no core).
+.Va kern.coredump ,
+.Va kern.sugid_coredump ,
+trace-disabled processes and
+.Dv RLIMIT_CORE
+are decided first, unchanged, and post nothing.
+The wait catches no signal and ends at
+.Va kern.dq.kernel_deadline_ms
+(no core); the dumping thread keeps waiting while its process exits, and
+.Dv SIGKILL
+ends the wait.
+A coredumper module unloaded while a consultation is held waits for it
+.Pq Fn coredumper_unregister Ns 's Dq dumpwait .
+The devctl coredump notice and the audit record name the path the core
+was written to.
 .Pp
 .Sy What an attached process cannot do
 (I5): an attached process gains no privilege.
@@ -3931,7 +3978,9 @@ with
 .Dv JAIL_ATTACH )
 are refused with
 .Er EPERM ,
-and an attached process dumps no core.
+and an attached process's core is written only where its controller lets
+it
+.Pq below .
 The process can still lower its privileges.
 Two exceptions come with served jails
 .Pq Sx Served jails :
@@ -8127,7 +8176,7 @@ design: set-id and authority transitions do not happen,
 .Xr setcred 2
 and
 .Fn __mac_set_proc
-are refused, no core is dumped, and lookups skip the lockless fast path
+are refused, and lookups skip the lockless fast path
 (the results are the same; the probes of that path do not fire).
 .Pa tests/sys/dq/dqpass.expected
 lists the test cases these consequences change.

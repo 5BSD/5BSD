@@ -71,7 +71,8 @@
 #			DQRES_EXEMPT, or its own function opens a region
 #			(DQRES_NORESOLVE_ENTER); paths the kernel computes
 #   REFUSED		its function calls dqres_kpath_refused before it
-#   MARKED		its pointer is a slot's (as slotN above)
+#   MARKED		its pointer is a slot's (as slotN or slotN@FILE:FUNC
+#			above: a helper the declaring function calls, C18)
 #   via:K@FILE:FUNC	"dq-ledger: exempt|refused|content via FILE:FUNC":
 #			FUNC in FILE is checked to open an exempt region, to
 #			call dqres_kpath_refused, or to declare a content slot
@@ -512,7 +513,8 @@ generate()
 			return ("EXEMPT")
 		if (ref)
 			return ("REFUSED")
-		if (ptr != "" && (c = cover(file, fn, ptr)) != "")
+		if (ptr != "" && ((c = cover(file, fn, ptr)) != "" ||
+		    (ann != "" && (c = cited(ann)) != "")))
 			return ("MARKED:" c)
 		if (ann != "" && (c = via(ann)) != "")
 			return (c)
