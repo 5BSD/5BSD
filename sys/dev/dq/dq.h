@@ -515,6 +515,24 @@ struct dq_setattr_body {
 #define	DQ_SAPRIV_SYSFLAGS	0x00000008	/* PRIV_VFS_SYSFLAGS */
 #define	DQ_SAPRIV_SECURELEVEL	0x00000010	/* securelevel_gt(cred, 0) == 0
 						   (chflags only) */
+/*
+ * drs_priv only (RESOLVE, C14, D196): the rest of the PRIV_VFS_* checks
+ * vaccess(9) and the file systems make, in the same namespace.  Which
+ * bits are evaluated follows the operation (dq(4)): every path operation
+ * LOOKUP (search of a directory); open READ, WRITE and EXEC by its
+ * access mode, a create also SETGID; access(2) READ, WRITE, EXEC by its
+ * mode; remove and rename ADMIN (the sticky rule) and WRITE; link LINK
+ * and WRITE; the creating operations WRITE and SETGID, mknod MKNOD_DEV;
+ * chmod adds STICKYFILE and chown RETAINSUGID to dsa_priv's bits.
+ */
+#define	DQ_SAPRIV_LOOKUP	0x00000020	/* PRIV_VFS_LOOKUP */
+#define	DQ_SAPRIV_READ		0x00000040	/* PRIV_VFS_READ */
+#define	DQ_SAPRIV_WRITE		0x00000080	/* PRIV_VFS_WRITE */
+#define	DQ_SAPRIV_EXEC		0x00000100	/* PRIV_VFS_EXEC */
+#define	DQ_SAPRIV_STICKYFILE	0x00000200	/* PRIV_VFS_STICKYFILE */
+#define	DQ_SAPRIV_LINK		0x00000400	/* PRIV_VFS_LINK */
+#define	DQ_SAPRIV_MKNOD_DEV	0x00000800	/* PRIV_VFS_MKNOD_DEV */
+#define	DQ_SAPRIV_RETAINSUGID	0x00001000	/* PRIV_VFS_RETAINSUGID */
 
 /* FSYNC: reply is errno. */
 struct dq_fsync_body {
@@ -951,6 +969,17 @@ struct dq_queue_flags {
  * DQ_RF_STARTPATH_VALID (path) or DQ_RF_STARTPATH2_VALID (path2) is set.
  * drs_rflags describe the first path's lookup; the second path's own
  * lookup flags are not known when the event is posted.
+ *
+ * The requester's credential (ux-6, C14): the event header has its user
+ * and group ids; the body adds its supplementary groups (cr_groups, not
+ * the effective gid) and the privileges the kernel evaluated for this
+ * operation.  drs_ngroups group ids (uint32_t) start drs_groupoff bytes
+ * from the start of the body, 8-aligned, after the strings and the
+ * SETATTR body; at most DQ_NGROUPS_MAX are posted, and DQ_RF_GROUPS_TRUNC
+ * says there were more (kern.ngroups raised).  drs_groupoff is 0 when
+ * drs_ngroups is.  drs_priv holds DQ_SAPRIV_* bits evaluated on the
+ * credential the lookup runs with (the real ids under DQ_RF_REALIDS),
+ * for the bits this operation can need only; a bit not evaluated is 0.
  */
 struct dq_resolve_body {
 	uint32_t	drs_op;			/* DQ_ROP_* */
@@ -983,11 +1012,11 @@ struct dq_resolve_body {
 	/* Unix-illusion rev 8 2.3: appended once, 112 -> 128 bytes. */
 	uint32_t	drs_errset;		/* DQ_ES_*: the errnos this event's
 						   system call can return (D191) */
-	uint32_t	drs_ngroups;		/* 0 (ux-6: the supplementary
-						   groups, <= DQ_NGROUPS_MAX) */
-	uint32_t	drs_priv;		/* 0 (ux-6: DQ_SAPRIV_*) */
-	uint32_t	drs_groupoff;		/* 0 (ux-6: the group array's
-						   offset from the body) */
+	uint32_t	drs_ngroups;		/* supplementary groups posted,
+						   <= DQ_NGROUPS_MAX (C14) */
+	uint32_t	drs_priv;		/* DQ_SAPRIV_* (C14) */
+	uint32_t	drs_groupoff;		/* the group array's offset from
+						   the body, or 0 (C14) */
 };
 
 /*
@@ -1135,6 +1164,14 @@ struct dq_resolve_body {
 #define	DQ_RF_NOINSTALL		0x00080000	/* an open whose file goes to the
 						   kernel, not into the table:
 						   no answer block (EINVAL) */
+#define	DQ_RF_GROUPS_TRUNC	0x00100000	/* the requester has more than
+						   DQ_NGROUPS_MAX supplementary
+						   groups: the first ones are
+						   posted (ux-6, C14) */
+#define	DQ_RF_REALIDS		0x00200000	/* the lookup runs with the real
+						   uid and gid (dc_uid, dc_gid):
+						   access(2), faccessat(2)
+						   without AT_EACCESS (C14) */
 
 /* Start kinds (drs_start_kind). */
 #define	DQ_START_SERVED		1	/* drs_start names it (1c-iii) */

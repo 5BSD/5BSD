@@ -139,5 +139,12 @@ int	dqt_tree_child(struct dqt_tree *s, int rootfd, int cwdfd,
 /* As dqt_tree_child, the child running as uid (set before the attach). */
 int	dqt_tree_child_uid(struct dqt_tree *s, int rootfd, int cwdfd, uid_t uid,
 	    dqt_tree_child_fn fn, void *arg, void *out, size_t outlen);
+/*
+ * As dqt_tree_child, with pre(prearg) run in the child before the attach
+ * (a credential to set: setgroups, setgid, setuid; 0 or the child exits 1).
+ */
+int	dqt_tree_child_pre(struct dqt_tree *s, int rootfd, int cwdfd,
+	    int (*pre)(void *), void *prearg, dqt_tree_child_fn fn, void *arg,
+	    void *out, size_t outlen);
 
 #endif /* !_DQT_TREE_H_ */

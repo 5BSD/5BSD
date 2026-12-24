@@ -95,6 +95,9 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_resolve_errno_allowed_ev.3 \
 		libdq.3 dq_resolve_errno_allowed_ev_fs.3 \
 		libdq.3 dq_event_resolve_ext.3 \
+		libdq.3 dq_event_cred.3 \
+		libdq.3 dq_cred_groupmember.3 \
+		libdq.3 dq_access.3 \
 		libdq.3 dq_reply_resolve_fd.3 \
 		libdq.3 dq_reply_resolve_attr.3 \
 		libdq.3 dq_reply_resolve_link.3 \
@@ -118,6 +121,7 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_tree_create.3 \
 		libdq.3 dq_tree_destroy.3 \
 		libdq.3 dq_tree_objects.3 \
+		libdq.3 dq_tree_get_counts.3 \
 		libdq.3 dq_serve_tree.3 \
 		libdq.3 dq_tree_root.3 \
 		libdq.3 dq_policy_default_dir.3 \

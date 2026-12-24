@@ -19,8 +19,10 @@
 # stay served.  The T-tree evidence confirms the marks (a stale entry
 # fails the verdict, a wrong drop fails the comparison).
 
-# Q11: dq_serve_tree checks a requester's access to parent directories
-# with its effective uid and gid only; supplementary groups are not seen.
+# Q11 (closed by C14): dq_serve_tree decides a requester's access to the
+# directories it walks with its supplementary groups and privileges
+# (dq_event_cred), mode bits only; a backing tree with ACLs differs from
+# chroot(8), and no default suite sets one.
 # Q13 (closed by D195, R2-6): a served object presents the backing file's
 # set-id bits as a path stat(2) does; st_rdev is the controller's
 # obligation (0 or NODEV for a non-device).  No case of the default suites
@@ -52,8 +54,6 @@
 ^fsetattr_test:fdescfs_(fifo|kqueue|mac_target|no_attributes|opath|ptmx_direct|ptmx_nonowner|regular_file|shm)[[:space:]]  # by-design D175: mount(2) "fspath" from a served cwd is a class-2 path, EXDEV (kern_dqres.c)
 ^fsetattr_test:fdesc_setattr_atomic[[:space:]]  # by-design D175: the case mounts fdescfs the same way
 
-# Requester credentials (ux-6, items 3 and N1).
-^path_test:path_directory_not_root[[:space:]]  # ux-6: the directory the unprivileged requester made is owned by the controller (N1), chmod needs DQ_SAPRIV_ADMIN (kern_dqres.c): EPERM
 ^path_test:path_empty_not_root[[:space:]]  # ux-1 D249: chflagsat(/dev/null O_PATH, "", AT_EMPTY_PATH) EACCES from dq_serve_tree (likely its F_ROOT outside rule, libdq_tree.c) before base's privilege EPERM
 
 # A REAL-answered (backing) descriptor used as an AT_EMPTY_PATH start
@@ -67,25 +67,11 @@
 # SCM_RIGHTS of a served descriptor (plan 12: excluded until series iv).
 ^path_test:path_rights[[:space:]]  # by-design D159: [served-only] served descriptors are installed CAP_XFER_NONE until stage 1c-iv (I6; kern_dqres.c), sendmsg ENOTCAPABLE
 
-# lib/libc/gen (run 59).  The unprivileged tests' own chmod(2) of a file
-# or directory they created fails EPERM: dq_serve_tree creates it with
-# the controller's credential (N1), so dq_setattr_check's VADMIN test
-# (sys/dev/dq/dq_file.c) refuses a requester that is not its owner;
-# and the tree applies no requester DAC (item 3), so a mode that should
-# lock the requester out does not.
-^fts_regress_test:read_no_exec_dir[[:space:]]  # ux-6 N1: chmod("dir", 0400) EPERM, the controller owns "dir" (dq_file.c)
-^fts_regress_test:readdir_error_detected[[:space:]]  # ux-6 N1: chmod("dir", 0100) EPERM, the controller owns "dir" (dq_file.c)
-^glob2_test:glob_callback[[:space:]]  # ux-6 N1: chmod("test", 0) EPERM, the controller owns "test" (dq_file.c)
-^glob_blocks_test:glob_b_callback[[:space:]]  # ux-6 N1: chmod("test", 0) EPERM, the controller owns "test" (dq_file.c)
-^realpath2_test:realpath_partial[[:space:]]  # ux-6 N1: chmod("foo", 000) EPERM, the controller owns "foo" (dq_file.c)
-^posix_spawn_test:posix_spawnp_eacces[[:space:]]  # ux-6 N1: the unchecked chmod("unsearchable", 0444) fails EPERM, so the directory stays searchable and the spawn succeeds
-^fts_misc_test:fts_unrdir(_nochdir)?[[:space:]]  # ux-6: mkdir("dir/unr", 0100) by an unprivileged requester; dq_serve_tree reads it with the controller's credential (no requester DAC, item 3), so FTS_DP where FTS_DNR
+# lib/libc/gen (run 59).  The ux-6 rows (the requester's own chmod(2) of
+# what it created, EPERM while the controller owned it, N1; no requester
+# DAC, item 3) are gone with C14.
 ^fts_misc_test:xdev[[:space:]]  # by-design D175: nmount(2) "fspath" from a served cwd is a class-2 path, EXDEV (kern_dqres.c); the test skips
 
-# bin/ls (run 60).  ls_tests runs unprivileged; its own mkdir -m (and
-# childerr's chmod 0) of a directory it created is EPERM: the identity is
-# the controller's (N1).  All 28 cases fail there, before any ls(1) run.
-^ls_tests:(1_flag|A_flag|C_flag|F_flag|H_flag|I_flag|R_flag|S_flag|T_flag|a_flag|childerr|d_flag|f_flag|h_flag|i_flag|k_flag|lcomma_flag|m_flag|o_flag|p_flag|q_flag_and_w_flag|r_flag|s_flag|t_flag|u_flag|v_flag|x_flag|y_flag)[[:space:]]  # ux-6 N1: mkdir -m chmods the new directory; the identity is the controller's (dq_file.c)
 
 # usr.bin/find (run 61).  setextattr(8) of a name in the served tree is
 # refused EOPNOTSUPP: dq_serve_tree answers every XATTR consultation so

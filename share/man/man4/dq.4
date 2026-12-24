@@ -4291,6 +4291,69 @@ and attribute changes through
 .Xr futimens 2
 as on the object.
 .Pp
+.Sy The requester's credential .
+The header names the requester's real and effective user and group ids.
+Every
+.Dv DQ_OP_RESOLVE
+body adds its supplementary groups
+.Pq Va drs_ngroups No ids of Vt uint32_t No at Va drs_groupoff No bytes from the body, 8-aligned, after the strings and any Vt struct dq_setattr_body ; No the effective gid is not among them
+and, in
+.Va drs_priv ,
+the
+.Dv DQ_SAPRIV_*
+privileges the kernel evaluated for this operation on the credential
+the lookup runs with: lookup (search) for every path operation; read,
+write and exec by an open's access mode, and write and setgid for a
+creating open; read, write and exec by
+.Xr access 2 Ns 's
+mode; write and admin (the sticky rule) to remove or rename; write and
+link for a link; write and setgid for the other creating operations,
+mknod's device privilege for
+.Xr mknod 2 ;
+for chmod and chown
+.Va dsa_priv Ns 's
+bits with the sticky-file and retain-set-id privileges.
+A bit not evaluated is 0.
+Each evaluation is a
+.Fn priv_check_cred
+call: it fires the
+.Li priv:kernel
+DTrace probes and the MAC privilege hooks, so a policy that logs
+privilege use sees checks a local file system might not have made.
+At most
+.Dv DQ_NGROUPS_MAX
+groups are posted;
+.Dv DQ_RF_GROUPS_TRUNC
+says the requester had more
+.Pq Va kern.ngroups No raised ,
+and a controller must then not resolve an access that depends on
+membership of a group not posted toward the others' class.
+.Dv DQ_RF_REALIDS
+says the lookup runs with the real user and group ids
+.Po
+.Xr access 2
+and
+.Xr faccessat 2
+without
+.Dv AT_EACCESS
+.Pc ,
+and
+.Va drs_priv
+was evaluated with them.
+The kernel checks the answered object itself (an open's, a chdir's and
+.Xr access 2 Ns 's
+access, and the attribute rules of a
+.Dv DQ_RESOLVE_FD
+answer); the directories a name is walked through, the parent of a name
+created or removed, the sticky rule and a created name's owner are the
+controller's, which
+.Fn dq_event_cred
+and
+.Fn dq_access
+of
+.Xr libdq 3
+read and decide as the file system would, from mode bits only.
+.Pp
 Vnode MAC checks do not apply to served results (there is no vnode);
 served files are checked at file level as minted ones are.
 .Pp

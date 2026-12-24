@@ -47,6 +47,14 @@ struct dq_walk {
 	const char	*w_prefix;	/* the view's real-namespace name */
 	size_t		 w_prefixlen;
 	bool		 w_follow_out;	/* a backing link may leave the prefix */
+	/*
+	 * Optional (NULL: none): the requester's search permission on the
+	 * directory rel ("" the root) of the view, asked before every
+	 * component looked up in it ("." and ".." included), as namei
+	 * checks VEXEC; 0 or the errno that ends the walk (C14).
+	 */
+	int		(*w_search)(void *sarg, const char *rel);
+	void		*w_sarg;
 };
 
 /* What a walk found. */

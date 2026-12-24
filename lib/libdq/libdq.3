@@ -50,6 +50,9 @@
 .Nm dq_resolve_errno_allowed_ev ,
 .Nm dq_resolve_errno_allowed_ev_fs ,
 .Nm dq_event_resolve_ext ,
+.Nm dq_event_cred ,
+.Nm dq_cred_groupmember ,
+.Nm dq_access ,
 .Nm dq_reply_resolve_fd ,
 .Nm dq_reply_resolve_attr ,
 .Nm dq_reply_resolve_link ,
@@ -99,6 +102,7 @@
 .Nm dq_tree_create ,
 .Nm dq_tree_destroy ,
 .Nm dq_tree_objects ,
+.Nm dq_tree_get_counts ,
 .Nm dq_serve_tree ,
 .Nm dq_overlay_create ,
 .Nm dq_overlay_reconcile ,
@@ -278,6 +282,15 @@ DescriptorQueue controller library
 .Fa "const char **startpath2" "const struct dq_setattr_body **setattr"
 .Fc
 .Ft int
+.Fn dq_event_cred "const struct dq_event *ev" "struct dq_cred *cred"
+.Ft int
+.Fn dq_cred_groupmember "const struct dq_cred *cred" "gid_t gid"
+.Ft int
+.Fo dq_access
+.Fa "const struct dq_cred *cred" "const struct stat *st" "int mode"
+.Fa "int *flagsp"
+.Fc
+.Ft int
 .Fo dq_reply_resolve_fd
 .Fa "int q" "uint64_t id" "uint32_t kind" "uint32_t flags"
 .Fa "const struct dq_ident_file *ident" "const struct dq_policy *pol"
@@ -426,6 +439,10 @@ DescriptorQueue controller library
 .Fn dq_tree_destroy "struct dq_tree *t"
 .Ft int
 .Fn dq_tree_objects "const struct dq_tree *t"
+.Ft void
+.Fo dq_tree_get_counts
+.Fa "const struct dq_tree *t" "struct dq_tree_counts *c"
+.Fc
 .Ft int
 .Fo dq_serve_tree
 .Fa "struct dq_tree *t" "const struct dq_event *ev" "const void *body"
@@ -1629,6 +1646,73 @@ or
 event (else
 .Dv NULL ) .
 .Pp
+.Fn dq_event_cred
+reads the requester's credential of a RESOLVE event into
+.Fa cred :
+.Va dcr_uid
+and
+.Va dcr_gid ,
+the ids the lookup runs with (the real ones under
+.Dv DQ_RF_REALIDS ,
+for
+.Xr access 2
+without
+.Dv AT_EACCESS ;
+the effective ones otherwise),
+.Va dcr_groups
+and
+.Va dcr_ngroups ,
+the supplementary groups the kernel posted (pointing into the event),
+.Va dcr_truncated
+when the requester had more than
+.Dv DQ_NGROUPS_MAX ,
+and
+.Va dcr_priv ,
+the
+.Dv DQ_SAPRIV_*
+privileges the kernel evaluated for the operation
+.Pq Xr dq 4 .
+A group array outside the record, misaligned, over the strings or
+longer than
+.Dv DQ_NGROUPS_MAX
+is
+.Er EINVAL .
+.Fn dq_cred_groupmember
+says whether
+.Fa gid
+is the credential's effective or a supplementary group.
+.Fn dq_access
+decides as
+.Xr vaccess 9
+does, from a node's owner, group and mode and
+.Va dcr_priv :
+.Fa mode
+is
+.Dv R_OK ,
+.Dv W_OK ,
+.Dv X_OK
+and
+.Dv DQ_ACCESS_ADMIN
+(the owner's right); it returns 0,
+.Er EACCES ,
+or
+.Er EPERM
+when
+.Dv DQ_ACCESS_ADMIN
+was asked for.
+Only mode bits are evaluated, not ACLs.
+With
+.Va dcr_truncated ,
+an answer that depends on membership of a group not posted (the
+requester is not the owner, the node's group is not among the posted
+ones, and the group's and the others' classes decide the request
+differently) is a refusal, never the others' class, and
+.Fa flagsp
+(may be
+.Dv NULL )
+gets
+.Dv DQ_ACCESS_F_GROUPS_UNKNOWN .
+.Pp
 .Fn dq_reply_resolve_fd
 answers with a served object minted at the reply: kind
 .Dv DQ_KIND_FILE ,
@@ -1778,6 +1862,55 @@ Renames honour
 .Pq Va drs_mode .
 .Fn dq_tree_objects
 counts the objects the tree holds.
+.Pp
+The tree decides the requester's access to the backing directories with
+.Fn dq_event_cred
+and
+.Fn dq_access ,
+as the file system would: search on every directory a name is walked
+through,
+.Ql \&.
+and
+.Ql ..
+included
+.Po
+.Er EACCES ;
+a missing name is
+.Er ENOENT
+only below a searchable directory, and a name too long is
+.Er ENAMETOOLONG
+first
+.Pc ;
+write permission on the parent to create a name that does not exist
+(an existing one is the operation's
+.Er EEXIST
+first) and to remove or rename one; the sticky rule
+.Pq Er EPERM ;
+and write permission on a directory renamed to another parent.
+The kernel checks the answered object itself.
+A name the tree creates is given to the requester: its uid and the
+parent's gid, with
+.Dv S_ISGID
+cleared unless the requester is in that group or holds the setgid
+privilege, as
+.Fn ufs_makeinode
+does.
+When this process cannot change the owner (it is not root), the name
+stays its own and
+.Va tc_owner_kept
+counts it, or with
+.Dv DQ_TREE_F_OWNER_STRICT
+the creation is undone and refused
+.Er EACCES .
+Only mode bits are evaluated: a backing tree with ACLs is decided as if
+it had none, and differs there from
+.Xr chroot 8 .
+The overlays decide from mode bits too.
+.Fn dq_tree_get_counts
+returns the counters:
+.Va tc_groups_unknown ,
+the refusals a truncated group list forced, and
+.Va tc_owner_kept .
 .Ss Served directories and REAL
 Stage 1c-iii-b serves directories and symbolic links.
 .Fn dq_mint_dir
@@ -2661,8 +2794,9 @@ start, so the start's ancestors are checked too, which
 does not do), from the directory's presented owner, group and mode
 (not its ACL), with the effective ids (the real ones for
 .Xr access 2 )
-and the user's login groups (a RESOLVE event carries no supplementary
-groups yet).
+and the user's login groups (the event's own supplementary groups,
+.Fn dq_event_cred ,
+are not used by the overlays yet).
 Every other node is answered REAL, or REALP
 under a restricted lookup, to its layer's path: a lower node to its host
 path, after the mirror callback has mirrored its host mount (asked once

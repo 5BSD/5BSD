@@ -22,6 +22,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include <dev/dq/dq.h>
@@ -375,6 +376,38 @@ int	dq_event_resolve_ext(const struct dq_event *ev,
 	    const struct dq_resolve_body **body, const char **path,
 	    const char **path2, const char **startpath,
 	    const char **startpath2, const struct dq_setattr_body **setattr);
+
+/*
+ * The requester's credential (C14, D196).  dq_event_cred() reads it from a
+ * RESOLVE: dcr_uid and dcr_gid are the ids the lookup runs with (the real
+ * ones for access(2) without AT_EACCESS, DQ_RF_REALIDS), dcr_groups the
+ * supplementary groups the kernel posted (pointing into the event; at
+ * most DQ_NGROUPS_MAX, dcr_truncated when there were more), dcr_priv the
+ * DQ_SAPRIV_* bits it evaluated for this operation.  -1 with EINVAL for
+ * another event or a malformed group array.
+ *
+ * dq_access() decides as vaccess(9) does, from a node's owner, group and
+ * mode and those privileges: mode is R_OK, W_OK, X_OK and DQ_ACCESS_ADMIN
+ * (the owner's right: chmod, the sticky rule).  It returns 0, EACCES, or
+ * EPERM when DQ_ACCESS_ADMIN was asked.  Mode bits only: ACLs are not
+ * evaluated.  With dcr_truncated, a decision that depends on membership
+ * of a group not posted is refused, and flagsp (may be NULL) gets
+ * DQ_ACCESS_F_GROUPS_UNKNOWN.
+ */
+struct dq_cred {
+	uid_t		 dcr_uid;
+	gid_t		 dcr_gid;
+	uint32_t	 dcr_ngroups;
+	const uint32_t	*dcr_groups;
+	uint32_t	 dcr_priv;
+	bool		 dcr_truncated;
+};
+#define	DQ_ACCESS_ADMIN			0x100
+#define	DQ_ACCESS_F_GROUPS_UNKNOWN	0x1
+int	dq_event_cred(const struct dq_event *ev, struct dq_cred *cred);
+int	dq_cred_groupmember(const struct dq_cred *cred, gid_t gid);
+int	dq_access(const struct dq_cred *cred, const struct stat *st, int mode,
+	    int *flagsp);
 int	dq_reply_resolve_fd(int q, uint64_t id, uint32_t kind, uint32_t flags,
 	    const struct dq_ident_file *ident, const struct dq_policy *pol,
 	    uint64_t *objectp, int32_t *reasonp);
@@ -720,9 +753,24 @@ int	dq_serve_file(int q, const struct dq_event *ev, const void *body,
  * "/"), which the kernel presents to each reader.  Object events are served
  * by dq_serve_file() on the backing file; CLOSE closes it, or, when it
  * carries DQ_EVENT_F_MAPPED, the RELEASE that follows (the mappings keep
- * being served until then).  Parent
- * directory permissions are not checked by the controller (the kernel's
- * DAC applies to FD answers).  DQ_TREE_F_WRITE serves writes; without it
+ * being served until then).
+ *
+ * Requester DAC (C14, D196): with the event's credential (dq_event_cred,
+ * dq_access), as the file system would decide: search (X_OK) on every
+ * backing directory a name is walked through, "." and ".." included
+ * (EACCES; a missing name only after its directory was searchable);
+ * W_OK on the parent to create a name that does not exist and to remove
+ * or rename one, the sticky rule (EPERM unless the requester owns the
+ * directory or the file, or holds DQ_SAPRIV_ADMIN), and W_OK on a
+ * directory renamed to another parent.  The kernel checks the object
+ * itself (open, chdir, access(2), D96 attribute changes).  A name the tree
+ * creates is given to the requester: its uid and the parent's gid
+ * (fchownat), its S_ISGID cleared unless the requester is in that group
+ * or holds DQ_SAPRIV_SETGID, as ufs_makeinode does.  When this process
+ * cannot change the owner (it is not root), the name stays its own and
+ * the case is counted (tc_owner_kept), or with DQ_TREE_F_OWNER_STRICT the
+ * creation is undone and refused EACCES.  Mode bits only: ACLs of the
+ * backing tree are not evaluated.  DQ_TREE_F_WRITE serves writes; without it
  * every mutation (creation, removal, rename, link, truncation, a write or
  * O_TRUNC open) is EROFS.  A refused FD answer is followed by EIO, so no
  * event stays in flight.  Renames honour AT_RENAME_NOREPLACE (drs_mode).
@@ -777,11 +825,25 @@ struct dq_tree;
  * oracle.
  */
 #define	DQ_TREE_F_SWAP		0x00000020
+#define	DQ_TREE_F_OWNER_STRICT	0x00000040	/* C14: refuse a creation that
+						   cannot be given to the
+						   requester */
 struct dq_tree *dq_tree_create(int q, int rootfd, const char *prefix,
 	    uint32_t flags);
 int	dq_tree_root(struct dq_tree *t, int *fdp, uint64_t *objectp);
 void	dq_tree_destroy(struct dq_tree *t);
 int	dq_tree_objects(const struct dq_tree *t);
+/*
+ * Counters of dq_serve_tree (C14): tc_groups_unknown, DAC refusals because
+ * the requester had more supplementary groups than were posted and the
+ * decision depended on one not posted; tc_owner_kept, names created and
+ * left this process's because it could not give them to the requester.
+ */
+struct dq_tree_counts {
+	uint64_t	tc_groups_unknown;
+	uint64_t	tc_owner_kept;
+};
+void	dq_tree_get_counts(const struct dq_tree *t, struct dq_tree_counts *c);
 int	dq_serve_tree(struct dq_tree *t, const struct dq_event *ev,
 	    const void *body, size_t bodylen);
 

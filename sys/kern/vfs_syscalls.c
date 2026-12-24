@@ -3175,6 +3175,8 @@ kern_accessat(struct thread *td, int fd, const char *path,
 	dq_intent_enter_served(td, &dqi, DQ_ROP_ACCESS, DQI_USER,
 	    DQ_RACCEPT(DQ_RESOLVE_ATTR));
 	dqi.di_mode = amode;
+	if ((flag & AT_EACCESS) != 0)
+		dqi.di_flags |= DQI_EACCESS;
 	dq_intent_slot(&dqi, 0, path, pathseg, fd);
 	dqerror = kern_accessat_dqimpl(td, fd, path, pathseg, flag, amode);
 	DQRES_SERVED(td, &dqi, dqerror, kern_accessat_dqserved(td, &dqi, flag, amode));

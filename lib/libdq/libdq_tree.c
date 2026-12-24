@@ -63,6 +63,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -88,6 +89,8 @@ struct dq_tree {
 	struct dq_serve_state	*t_state;
 	struct dq_tree_obj	**t_objs;
 	size_t			 t_nobjs, t_cap;
+	_Atomic uint64_t	 t_groups_unknown;	/* C14 counters */
+	_Atomic uint64_t	 t_owner_kept;
 };
 
 /* The backing tree, confined: every *at below rootfd resolves beneath it. */
@@ -185,12 +188,54 @@ static const struct dq_walk_ops dq_tree_wops = {
 	.wo_dir_local = dq_tree_wdir_local,
 };
 
-/* dq_walk_lookup() over the backing tree (libdq_walk.c says how). */
+/*
+ * The requester's DAC in the backing tree (C14, D196): dq_access() with
+ * the event's credential, a refusal for want of the groups not posted
+ * counted.  Mode bits only (dq(4), libdq(3)).
+ */
 static int
-dq_tree_lookup(struct dq_tree *t, const char *path, const char *start,
-    bool startvalid, bool follow, uint32_t rf, const char *rootv,
-    struct dq_walk_res *res, bool *minep)
+dq_tree_access(struct dq_tree *t, const struct dq_cred *cred,
+    const struct stat *st, int mode)
 {
+	int error, flags;
+
+	error = dq_access(cred, st, mode, &flags);
+	if ((flags & DQ_ACCESS_F_GROUPS_UNKNOWN) != 0)
+		atomic_fetch_add(&t->t_groups_unknown, 1);
+	return (error);
+}
+
+struct dq_tree_srch {
+	struct dq_tree		*s_t;
+	const struct dq_cred	*s_cred;
+};
+
+/* The walker's search check: X_OK on the backing directory rel. */
+static int
+dq_tree_search(void *arg, const char *rel)
+{
+	struct dq_tree_srch *s = arg;
+	struct stat st;
+
+	if (fstatat(s->s_t->t_rootfd, rel[0] != '\0' ? rel : ".", &st,
+	    AT_SYMLINK_NOFOLLOW | DQ_TREE_AT) != 0)
+		return (errno);
+	if (!S_ISDIR(st.st_mode))
+		return (ENOTDIR);
+	return (dq_tree_access(s->s_t, s->s_cred, &st, X_OK));
+}
+
+/*
+ * dq_walk_lookup() over the backing tree (libdq_walk.c says how), with the
+ * requester's search permission on every directory walked (cred NULL:
+ * none checked).
+ */
+static int
+dq_tree_lookup(struct dq_tree *t, const struct dq_cred *cred,
+    const char *path, const char *start, bool startvalid, bool follow,
+    uint32_t rf, const char *rootv, struct dq_walk_res *res, bool *minep)
+{
+	struct dq_tree_srch s;
 	struct dq_walk w;
 
 	w.w_ops = &dq_tree_wops;
@@ -198,6 +243,10 @@ dq_tree_lookup(struct dq_tree *t, const char *path, const char *start,
 	w.w_prefix = t->t_prefix;
 	w.w_prefixlen = t->t_prefixlen;
 	w.w_follow_out = (t->t_flags & DQ_TREE_F_SERVED) != 0;
+	s.s_t = t;
+	s.s_cred = cred;
+	w.w_search = cred != NULL ? dq_tree_search : NULL;
+	w.w_sarg = &s;
 	return (dq_walk_lookup(&w, path, start, startvalid, follow, rf, rootv,
 	    res, minep));
 }
@@ -742,18 +791,188 @@ dq_tree_notes(struct dq_tree *t, const struct dq_resolve_body *rb,
 	}
 }
 
+/* The stat of a backing name's parent directory (C14). */
+static int
+dq_tree_parent_st(struct dq_tree *t, const char *rel, struct stat *pst)
+{
+	char parent[PATH_MAX];
+	const char *slash;
+
+	slash = strrchr(rel, '/');
+	if (slash == NULL)
+		strlcpy(parent, ".", sizeof(parent));
+	else {
+		if ((size_t)(slash - rel) >= sizeof(parent))
+			return (ENAMETOOLONG);
+		memcpy(parent, rel, slash - rel);
+		parent[slash - rel] = '\0';
+	}
+	return (fstatat(t->t_rootfd, parent, pst, AT_SYMLINK_NOFOLLOW |
+	    DQ_TREE_AT) != 0 ? errno : 0);
+}
+
+/* Do two backing names have the same parent directory? */
+static bool
+dq_tree_same_parent(const char *a, const char *b)
+{
+	const char *sa, *sb;
+	size_t la, lb;
+
+	sa = strrchr(a, '/');
+	sb = strrchr(b, '/');
+	la = sa == NULL ? 0 : (size_t)(sa - a);
+	lb = sb == NULL ? 0 : (size_t)(sb - b);
+	return (la == lb && strncmp(a, b, la) == 0);
+}
+
+/*
+ * Creating a name that does not exist (C14): write permission on its
+ * parent, as ufs_lookup asks of CREATE and RENAME at the last component.
+ */
+static int
+dq_tree_dac_create(struct dq_tree *t, const struct dq_cred *cred,
+    const struct dq_walk_res *res, struct stat *pst)
+{
+	int error;
+
+	error = dq_tree_parent_st(t, res->tr_rel, pst);
+	if (error == 0)
+		error = dq_tree_access(t, cred, pst, W_OK);
+	return (error);
+}
+
+/*
+ * Removing (or renaming away, or replacing) an existing name (C14): write
+ * permission on its parent, then the sticky rule: in a S_ISTXT directory
+ * only the owner of the directory or of the file, or a requester with
+ * DQ_SAPRIV_ADMIN, may (ufs_lookup's two VADMIN tests), else EPERM.
+ */
+static int
+dq_tree_dac_remove(struct dq_tree *t, const struct dq_cred *cred,
+    const struct dq_walk_res *res)
+{
+	struct stat pst;
+	int error;
+
+	error = dq_tree_parent_st(t, res->tr_rel, &pst);
+	if (error == 0)
+		error = dq_tree_access(t, cred, &pst, W_OK);
+	if (error == 0 && (pst.st_mode & S_ISTXT) != 0 &&
+	    cred->dcr_uid != pst.st_uid &&
+	    cred->dcr_uid != res->tr_st.st_uid &&
+	    (cred->dcr_priv & DQ_SAPRIV_ADMIN) == 0)
+		error = EPERM;
+	return (error);
+}
+
+/*
+ * A name the tree created becomes the requester's (C14, ufs_makeinode):
+ * its uid and the parent's gid, and S_ISGID cleared unless the requester
+ * is in that group or holds DQ_SAPRIV_SETGID.  The name is fd when
+ * fd >= 0, else name under dfd (not followed).  0 when given, or when
+ * this process cannot change the owner and DQ_TREE_F_OWNER_STRICT is
+ * clear (counted, the name stays this process's); EACCES with the flag,
+ * for the caller to undo the creation.
+ */
+static int
+dq_tree_own(struct dq_tree *t, const struct dq_cred *cred, int fd, int dfd,
+    const char *name, const struct stat *pst)
+{
+	struct stat st;
+	int r;
+
+	if (fd >= 0)
+		r = fchown(fd, cred->dcr_uid, pst->st_gid);
+	else
+		r = fchownat(dfd, name, cred->dcr_uid, pst->st_gid,
+		    AT_SYMLINK_NOFOLLOW);
+	if (r != 0) {
+		if ((t->t_flags & DQ_TREE_F_OWNER_STRICT) != 0)
+			return (EACCES);
+		atomic_fetch_add(&t->t_owner_kept, 1);
+		return (0);
+	}
+	if (dq_cred_groupmember(cred, pst->st_gid) ||
+	    (cred->dcr_priv & DQ_SAPRIV_SETGID) != 0)
+		return (0);
+	r = fd >= 0 ? fstat(fd, &st) : fstatat(dfd, name, &st,
+	    AT_SYMLINK_NOFOLLOW);
+	if (r == 0 && !S_ISLNK(st.st_mode) && (st.st_mode & S_ISGID) != 0)
+		r = fd >= 0 ? fchmod(fd, st.st_mode & ~S_ISGID & ALLPERMS) :
+		    fchmodat(dfd, name, st.st_mode & ~S_ISGID & ALLPERMS,
+		    AT_SYMLINK_NOFOLLOW);
+	return (r != 0 && (t->t_flags & DQ_TREE_F_OWNER_STRICT) != 0 ?
+	    EACCES : 0);
+}
+
+/*
+ * The requester's DAC of a creating or removing operation (C14), in the
+ * order the file system decides: the first name's (a missing name to
+ * remove is the operation's own ENOENT), then the second's, then a
+ * directory moved to another parent needs write permission on itself
+ * (ufs_rename, to rewrite its ".."); an existing name to create is the
+ * operation's EEXIST.  *createp says the operation makes a new name,
+ * whose parent's stat is *pst.
+ */
+static int
+dq_tree_dac_mutate(struct dq_tree *t, const struct dq_cred *cred,
+    const struct dq_resolve_body *rb, const struct dq_walk_res *res,
+    const struct dq_walk_res *res2, struct stat *pst, bool *createp)
+{
+	struct stat pst2;
+	int error;
+
+	*createp = false;
+	switch (rb->drs_op) {
+	case DQ_ROP_MKDIR:
+	case DQ_ROP_MKFIFO:
+	case DQ_ROP_MKNOD:
+	case DQ_ROP_SYMLINK:
+		if (res->tr_exists)
+			return (0);
+		*createp = true;
+		return (dq_tree_dac_create(t, cred, res, pst));
+	case DQ_ROP_UNLINK:
+	case DQ_ROP_RMDIR:
+		return (res->tr_exists ? dq_tree_dac_remove(t, cred, res) : 0);
+	case DQ_ROP_LINK:
+		if (!res->tr_exists || res2->tr_exists)
+			return (0);
+		return (dq_tree_dac_create(t, cred, res2, &pst2));
+	case DQ_ROP_RENAME:
+		if (!res->tr_exists)
+			return (0);
+		error = dq_tree_dac_remove(t, cred, res);
+		if (error == 0)
+			error = res2->tr_exists ?
+			    dq_tree_dac_remove(t, cred, res2) :
+			    dq_tree_dac_create(t, cred, res2, &pst2);
+		if (error == 0 && S_ISDIR(res->tr_st.st_mode) &&
+		    !dq_tree_same_parent(res->tr_rel, res2->tr_rel))
+			error = dq_tree_access(t, cred, &res->tr_st, W_OK);
+		return (error);
+	default:
+		return (0);
+	}
+}
+
 /*
  * A creating or removing operation, performed in the backing tree; on
  * success its notes and the identities it changed are pushed.
  */
 static int
-dq_tree_mutate(struct dq_tree *t, const struct dq_resolve_body *rb,
-    const struct dq_walk_res *res, const struct dq_walk_res *res2,
-    const char *path2)
+dq_tree_mutate(struct dq_tree *t, const struct dq_cred *cred,
+    const struct dq_resolve_body *rb, const struct dq_walk_res *res,
+    const struct dq_walk_res *res2, const char *path2)
 {
 	const char *name, *name2;
+	struct stat pst;
 	int dfd, dfd2, error, r;
+	bool create;
 
+	error = dq_tree_dac_mutate(t, cred, rb, res, res2, &pst, &create);
+	if (error != 0)
+		return (error);
 	/* Each name through its confined parent directory (round 3). */
 	error = dq_tree_parent(t, res->tr_rel, &dfd, &name);
 	if (error != 0)
@@ -800,6 +1019,13 @@ dq_tree_mutate(struct dq_tree *t, const struct dq_resolve_body *rb,
 		break;
 	}
 	error = r != 0 ? errno : 0;
+	/* The new name is the requester's (C14); undone if it cannot be. */
+	if (error == 0 && create) {
+		error = dq_tree_own(t, cred, -1, dfd, name, &pst);
+		if (error != 0)
+			(void)unlinkat(dfd, name, rb->drs_op == DQ_ROP_MKDIR ?
+			    AT_REMOVEDIR : 0);
+	}
 	if (error == 0)
 		dq_tree_notes(t, rb, res, res2, dfd, dfd2);
 	close(dfd);
@@ -881,7 +1107,8 @@ dq_tree_outside(struct dq_tree *t, uint64_t evid,
 /* EXEC_INTERP at the served root: the backing interpreter (iii-c). */
 static int
 dq_tree_interp(struct dq_tree *t, uint64_t evid,
-    const struct dq_resolve_body *rb, const char *path, const char *sp,
+    const struct dq_resolve_body *rb, const struct dq_cred *cred,
+    const char *path, const char *sp,
     bool spvalid, const char *rootv)
 {
 	struct dq_walk_res *res;
@@ -891,7 +1118,7 @@ dq_tree_interp(struct dq_tree *t, uint64_t evid,
 	res = calloc(1, sizeof(*res));
 	if (res == NULL)
 		return (dq_reply_resolve_errno(t->t_q, evid, EIO));
-	error = dq_tree_lookup(t, path, sp, spvalid, true, 0,
+	error = dq_tree_lookup(t, cred, path, sp, spvalid, true, 0,
 	    rootv != NULL ? rootv : "/", res, &mine);
 	if (error == 0 && (!mine || !res->tr_exists))
 		error = ENOENT;
@@ -913,14 +1140,16 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 	struct dq_walk_res *res, *res2;
 	struct dq_ident_file *ident;
 	char tgt[PATH_MAX];
-	struct stat sst;
+	struct stat pst, sst;
+	struct dq_cred cred;
 	uint32_t want, mflags, rf2;
 	ssize_t n;
 	int error, fd, ret, flags, sfd, serr;
 	char rootv[PATH_MAX];
 	bool follow, mine, mine2, served, swap, writable;
 
-	if (dq_event_resolve_ext(ev, &rb, &path, &path2, &sp, &sp2, &sb) != 0)
+	if (dq_event_resolve_ext(ev, &rb, &path, &path2, &sp, &sp2, &sb) != 0 ||
+	    dq_event_cred(ev, &cred) != 0)
 		return (dq_reply_resolve_errno(t->t_q, ev->de_id, EIO));
 	error = dq_tree_rootv(t, ev, rootv, sizeof(rootv));
 	if (error == EIO)
@@ -940,7 +1169,7 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 	    rb->drs_start_kind == DQ_START_SERVED &&
 	    (t->t_flags & DQ_TREE_F_ROOT) != 0 &&
 	    dq_tree_find(t, rb->drs_start, NULL) != NULL)
-		return (dq_tree_interp(t, ev->de_id, rb, path, sp,
+		return (dq_tree_interp(t, ev->de_id, rb, &cred, path, sp,
 		    (rb->drs_rflags & DQ_RF_STARTPATH_VALID) != 0,
 		    rootv[0] != '\0' ? rootv : NULL));
 	/*
@@ -988,14 +1217,14 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 	/* Each path under its own restrictions (round 3). */
 	rf2 = ((rb->drs_rflags & DQ_RF_STRICTREL2) != 0 ? DQ_RF_STRICTREL :
 	    0) | ((rb->drs_rflags & DQ_RF_BENEATH2) != 0 ? DQ_RF_BENEATH : 0);
-	error = dq_tree_lookup(t, path, sp,
+	error = dq_tree_lookup(t, &cred, path, sp,
 	    (rb->drs_rflags & DQ_RF_STARTPATH_VALID) != 0, follow,
 	    rb->drs_rflags & (DQ_RF_STRICTREL | DQ_RF_BENEATH | DQ_RF_RINROOT),
 	    rootv[0] != '\0' && rb->drs_start_kind == DQ_START_SERVED ?
 	    rootv : NULL, res, &mine);
 	if (error == 0 && (rb->drs_op == DQ_ROP_RENAME ||
 	    rb->drs_op == DQ_ROP_LINK) && path2[0] != '\0')
-		error = dq_tree_lookup(t, path2, sp2,
+		error = dq_tree_lookup(t, &cred, path2, sp2,
 		    (rb->drs_rflags & DQ_RF_STARTPATH2_VALID) != 0, false, rf2,
 		    rootv[0] != '\0' && rb->drs_start2_kind == DQ_START_SERVED ?
 		    rootv : NULL, res2, &mine2);
@@ -1105,6 +1334,10 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 				error = EROFS;
 				break;
 			}
+			/* Write permission on the parent (C14). */
+			error = dq_tree_dac_create(t, &cred, res, &pst);
+			if (error != 0)
+				break;
 			/*
 			 * Substituted (C6), the creating open is the file
 			 * handed over, with the request's flags; served, it
@@ -1117,6 +1350,17 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 			    O_CREAT | O_EXCL | O_WRONLY | DQ_TREE_O, rb->drs_cmode);
 			if (fd < 0) {
 				error = errno;
+				break;
+			}
+			/*
+			 * The requester's file (C14): its uid, the parent's
+			 * gid; undone when it cannot be given.
+			 */
+			error = dq_tree_own(t, &cred, fd, -1, NULL, &pst);
+			if (error != 0) {
+				close(fd);
+				(void)unlinkat(t->t_rootfd, res->tr_rel,
+				    DQ_TREE_AT);
 				break;
 			}
 			if (fstat(fd, &res->tr_st) != 0) {
@@ -1263,7 +1507,8 @@ dq_tree_resolve(struct dq_tree *t, const struct dq_event *ev)
 		break;
 	default:
 		/* The creating and removing operations: OK once done. */
-		error = writable ? dq_tree_mutate(t, rb, res, res2, path2) :
+		error = writable ? dq_tree_mutate(t, &cred, rb, res, res2,
+		    path2) :
 		    EROFS;
 		break;
 	}
@@ -1291,7 +1536,8 @@ dq_tree_create(int q, int rootfd, const char *prefix, uint32_t flags)
 	if (prefix == NULL || prefix[0] != '/' ||
 	    (flags & ~(DQ_TREE_F_WRITE | DQ_TREE_F_SERVED |
 	    DQ_TREE_F_EXEC_REAL | DQ_TREE_F_ROOT |
-	    DQ_TREE_F_OUTSIDE_PASS | DQ_TREE_F_SWAP)) != 0 ||
+	    DQ_TREE_F_OUTSIDE_PASS | DQ_TREE_F_SWAP |
+	    DQ_TREE_F_OWNER_STRICT)) != 0 ||
 	    ((flags & DQ_TREE_F_ROOT) != 0 &&
 	    (flags & DQ_TREE_F_SERVED) == 0)) {
 		errno = EINVAL;
@@ -1390,6 +1636,14 @@ dq_tree_objects(const struct dq_tree *t)
 {
 
 	return ((int)t->t_nobjs);
+}
+
+void
+dq_tree_get_counts(const struct dq_tree *t, struct dq_tree_counts *c)
+{
+
+	c->tc_groups_unknown = atomic_load(&t->t_groups_unknown);
+	c->tc_owner_kept = atomic_load(&t->t_owner_kept);
 }
 
 int
