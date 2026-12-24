@@ -3588,6 +3588,9 @@ Its absolute paths, absolute symbolic link targets and start hints are
 relative to that other root, and a controller must not resolve them in
 its own namespace.
 The kernel's own classes never carry the flag.
+A Linux ABI process with an ABI root
+.Pq Pa /compat/linux
+always carries it.
 For a rename or link the second path's own start is described by
 .Va drs_start2_kind
 .Po
@@ -4606,6 +4609,9 @@ A controller that acts on a requester's names itself must do the same:
 check and act on the same directory descriptors, and leave to the kernel
 (a PASS, which runs with the requester's credential) every name it does
 not substitute.
+What the controller performs itself runs with its own credential: the
+requester's mode-bit checks are emulated, but ACLs, MAC policies, OES AUTH
+events and quotas apply as the controller's.
 .Pp
 The supplied open file must present as what the requester's open would
 have produced, and carry no state of its own that the requester's open

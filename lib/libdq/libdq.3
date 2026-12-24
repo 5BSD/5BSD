@@ -2146,6 +2146,17 @@ A walk that fails leaves the event to the caller, whose
 .Dv DQ_RESOLVE_PASS
 makes the kernel fail the same way, with the requester's credential and
 in its order.
+The start hint is a path, walked when the event is read, while the kernel
+looks up from the start directory itself: a requester that replaces its
+start directory at that path (renames it away and puts another there)
+has its name walked from the other directory.
+That gives it nothing it could not name by that absolute path, since every
+directory walked is checked for it.
+A last component that is a symbolic link is never followed: a lookup that
+follows links
+.Pq Xr stat 2 , Xr open 2
+through a link to a mapped name is not matched and reaches the original,
+as another name of the file does.
 .Fn dq_swap_names_add
 maps
 .Fa name ,
@@ -2243,6 +2254,11 @@ a served root, of the kernel's own classes, or restricted (capability
 mode,
 .Dv O_RESOLVE_BENEATH ,
 RESOLVE_IN_ROOT, RESOLVE_NO_XDEV).
+A Linux ABI program has an ABI root
+.Pq Pa /compat/linux
+and is therefore always marked
+.Dv DQ_RF_OTHERROOT :
+its names are never mapped.
 .Pp
 A
 .Dv DQ_RESOLVE_REAL
@@ -2259,6 +2275,13 @@ stat-like operations with
 instead.
 The substitutes' directories must not be writable by the requester: the
 map acts in them at the substitute's name.
+The requester's checks are mode bits only, as
+.Fn dq_access
+makes them, and the unlink, rename and link the map performs run with the
+controller's credential: ACLs, MAC policies (and OES AUTH events, which
+name the controller), and quotas apply as the controller's, not the
+requester's.
+File flags are enforced by the kernel for every credential.
 .Fn dq_swap_names_set_hook
 (tests) has
 .Fa hook
