@@ -3786,6 +3786,7 @@ kern/kern_intr.c		standard
 kern/kern_jail.c		standard
 kern/kern_jaildesc.c		standard
 kern/kern_rdom.c			standard
+net/vnet_desc.c			standard
 kern/kern_rdom_cpu.c		standard
 kern/kern_rdom_faultinj.c	optional rdom_fault_injection
 kern/kern_jailmeta.c		standard

@@ -51,6 +51,8 @@
 
 #include "libservice.h"
 #include "lookup_identity.h"
+#include "identity_wire.h"
+#include "name_result.h"
 #include "service_private.h"
 #include "service_runtime.h"
 #include "service_bootstrap.h"
@@ -72,17 +74,6 @@ _Static_assert(SERVICE_PROTECT_NOFDRECV == CP_SF_NOFDRECV, "capprotect ABI");
 _Static_assert(SERVICE_PROTECT_NOEXEC == CP_SF_NOEXEC, "capprotect ABI");
 _Static_assert(SERVICE_PROTECT_NOSOCK == CP_SF_NOSOCK, "capprotect ABI");
 
-
-/* A resource-ownership id (16 bytes) is valid iff it is not all-zero. */
-static bool
-service_id_nonzero(const uint8_t *id)
-{
-	uint8_t any = 0;
-
-	for (size_t i = 0; i < 16; i++)
-		any |= id[i];
-	return (any != 0);
-}
 
 static int pair_fd = -1;
 static struct channel *service_control_channel;
@@ -120,6 +111,8 @@ static int service_supervisor_pipe[2] = { -1, -1 };
 static void service_after_fork_child(void);
 static int rpc(const void *, uint32_t, int *);
 static int rpc_fds(const void *, uint32_t, int *, size_t);
+static int service_name_result_exchange(const struct svc_name_result_req *,
+    bool *, void *);
 
 struct service_rpc_waiter {
 	pthread_cond_t	cond;
@@ -129,6 +122,7 @@ struct service_rpc_waiter {
 	void		*data;
 	size_t		datalen;
 	bool		done;
+	bool		peer_reply; /* validated broker reply, not a local error */
 };
 
 static void
@@ -639,15 +633,8 @@ struct service_activation_work {
 static int
 service_name_result_rpc(const char *name, int status)
 {
-	struct svc_name_result_req request;
-
-	if (status < 0)
-		status = EIO;
-	memset(&request, 0, sizeof(request));
-	request.op = SVC_OP_NAME_RESULT;
-	request.status = status;
-	strlcpy(request.name, name, sizeof(request.name));
-	return (rpc(&request, sizeof(request), NULL));
+	return (service_name_result_negotiate(name, status,
+	    service_name_result_exchange, NULL));
 }
 
 /*
@@ -891,6 +878,7 @@ service_control_reply(struct channel_request *request,
 		    channel_message_fd_count(message) ==
 		    (reply->status == 0 ? waiter->nfds : 0)) {
 			waiter->status = reply->status;
+			waiter->peer_reply = true;
 			if (reply->status == 0 && waiter->datalen != 0)
 				memcpy(waiter->data, reply + 1, waiter->datalen);
 			if (reply->status == 0)
@@ -906,34 +894,12 @@ service_control_reply(struct channel_request *request,
 	channel_request_release(request);
 }
 
-/*
- * NUL-termination check for the container-model string fields of a queued
- * NEW_CLIENT message.  service_listener_accept() strlcpy()s container and every
- * groups[] entry out at accept time, and strlcpy walks its source to the NUL to
- * compute the return length -- an unterminated final field (groups is the
- * struct's last member) over-reads past it.  The sibling fields (service_name,
- * client_label, resource_owner) are already bounds-checked at enqueue for
- * exactly this reason; validate these too so the copy-out cannot over-read.
- */
-static bool
-svc_new_client_msg_strings_ok(const struct svc_new_client_msg *n)
-{
-	unsigned i;
-
-	if (strnlen(n->container, sizeof(n->container)) >= sizeof(n->container))
-		return (false);
-	for (i = 0; i < SERVICE_GROUPS_MAX; i++)
-		if (strnlen(n->groups[i], sizeof(n->groups[i])) >=
-		    sizeof(n->groups[i]))
-			return (false);
-	return (true);
-}
-
 static void
 service_control_event(struct channel *channel,
     struct channel_message *message, void *unused) __no_lock_analysis
 {
 	const struct svc_activate_name_msg *activate;
+	struct svc_new_client_msg decoded;
 	const struct svc_new_client_msg *notify;
 	const struct svc_quiesce_msg *quiesce;
 	struct service_listener *listener;
@@ -972,22 +938,12 @@ service_control_event(struct channel *channel,
 				reject_error = error;
 			}
 		}
-	} else if (channel_message_length(message) == sizeof(*notify) &&
+	} else if ((channel_message_length(message) == sizeof(*notify) ||
+	    channel_message_length(message) == SVC_NEW_CLIENT_V1_SIZE) &&
 	    channel_message_fd_count(message) == 1) {
-		notify = channel_message_data(message);
-		if (notify->op == SVC_OP_NEW_CLIENT && notify->flags == 0 &&
-		    strnlen(notify->service_name,
-		    sizeof(notify->service_name)) <
-		    sizeof(notify->service_name) &&
-		    strnlen(notify->client_label,
-		    sizeof(notify->client_label)) <
-		    sizeof(notify->client_label) &&
-		    notify->resource_owner[0] != '\0' &&
-		    strnlen(notify->resource_owner,
-		    sizeof(notify->resource_owner)) <
-		    sizeof(notify->resource_owner) &&
-		    svc_new_client_msg_strings_ok(notify) &&
-		    service_id_nonzero(notify->generation)) {
+		notify = &decoded;
+		if (service_identity_decode(channel_message_data(message),
+		    channel_message_length(message), &decoded)) {
 			listener = service_listener_find_locked(
 			    notify->service_name);
 			if (listener != NULL &&
@@ -1174,8 +1130,9 @@ service_start_dispatch(void) __no_lock_analysis
 }
 
 static int
-rpc_data(const void *req, uint32_t reqlen, int *reply_fds, size_t reply_nfds,
-    void *data, size_t datalen, const int *send_fds, size_t send_nfds)
+rpc_data_status(const void *req, uint32_t reqlen, int *reply_fds, size_t reply_nfds,
+    void *data, size_t datalen, const int *send_fds, size_t send_nfds,
+    bool *peer_reply)
     __no_lock_analysis
 {
 	struct channel_request *request;
@@ -1185,6 +1142,8 @@ rpc_data(const void *req, uint32_t reqlen, int *reply_fds, size_t reply_nfds,
 	struct timespec deadline;
 	pthread_condattr_t attr;
 
+	if (peer_reply != NULL)
+		*peer_reply = false;
 	if (service_budget_timeout(&timeout_ms) == -1)
 		return (-1);
 	if (timeout_ms != UINT32_MAX) {
@@ -1292,10 +1251,13 @@ rpc_data(const void *req, uint32_t reqlen, int *reply_fds, size_t reply_nfds,
 			while (!waiter.done)
 				(void)pthread_cond_wait(&waiter.cond, &service_state_lock);
 			waiter.status = wait_error;
+			waiter.peer_reply = false;
 			break;
 		}
 	}
 	error = waiter.status;
+	if (peer_reply != NULL)
+		*peer_reply = waiter.peer_reply;
 	if (error == 0) {
 		for (size_t i = 0; i < reply_nfds; i++)
 			reply_fds[i] = waiter.fds[i];
@@ -1310,6 +1272,23 @@ rpc_data(const void *req, uint32_t reqlen, int *reply_fds, size_t reply_nfds,
 	(void)pthread_setcancelstate(cancel_state, NULL);
 	errno = error;
 	return (result);
+}
+
+static int
+rpc_data(const void *req, uint32_t reqlen, int *reply_fds, size_t reply_nfds,
+    void *data, size_t datalen, const int *send_fds, size_t send_nfds)
+{
+	return (rpc_data_status(req, reqlen, reply_fds, reply_nfds, data,
+	    datalen, send_fds, send_nfds, NULL));
+}
+
+static int
+service_name_result_exchange(const struct svc_name_result_req *req,
+    bool *peer_reply, void *context)
+{
+	(void)context;
+	return (rpc_data_status(req, sizeof(*req), NULL, 0, NULL, 0,
+	    NULL, 0, peer_reply));
 }
 
 static int
@@ -3021,15 +3000,17 @@ service_listener_accept_fd(struct service_listener *listener,
     struct service_identity *identity) __no_lock_analysis
 {
 	struct service_listener_connection connection;
+	size_t identity_size;
 	uint8_t byte;
 	int cancel_state, error;
 	bool registered_waiter;
 
 	if (listener == NULL || listener->owner != getpid() ||
-	    (identity != NULL && identity->size != sizeof(*identity))) {
+	    (identity != NULL && !service_identity_size_valid(identity->size))) {
 		errno = EINVAL;
 		return (-1);
 	}
+	identity_size = identity != NULL ? identity->size : 0;
 	if (service_start_dispatch() == -1)
 		return (-1);
 	error = pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
@@ -3089,47 +3070,10 @@ service_listener_accept_fd(struct service_listener *listener,
 		close(connection.fd);
 		return (errno = error, -1);
 	}
-	if (identity != NULL) {
-		memset(identity, 0, sizeof(*identity));
-		identity->size = sizeof(*identity);
-		strlcpy(identity->service_name, connection.msg.service_name,
-		    sizeof(identity->service_name));
-		strlcpy(identity->client_label, connection.msg.client_label,
-		    sizeof(identity->client_label));
-		/*
-		 * Rights granted to this session, as stamped by switchboard on the
-		 * NEW_CLIENT grant (capability-authority-model.md).  A resolved
-		 * name still grants the full set until a policy scopes it, so a
-		 * service that ignores rights, or checks them, behaves as before.
-		 */
-		identity->rights = connection.msg.rights;
-		strlcpy(identity->resource_owner, connection.msg.resource_owner,
-		    sizeof(identity->resource_owner));
-		memcpy(identity->installation, connection.msg.generation,
-		    sizeof(identity->installation));
-		/*
-		 * Identity: the label above is the persistent identity,
-		 * the image id the running instance, the ABI informational.
-		 */
-		identity->storage_client_id = connection.msg.storage_client_id;
-		identity->client_imageid = connection.msg.client_imageid;
-		identity->client_abi = connection.msg.client_abi;
-		/*
-		 * Container-model identity: the installed bundle this client
-		 * belongs to (empty when it has none).  A storage provider roots
-		 * the client's per-bundle container on it.
-		 */
-		strlcpy(identity->container, connection.msg.container,
-		    sizeof(identity->container));
-		/* Group-container membership. */
-		{
-			unsigned gi;
-
-			for (gi = 0; gi < SERVICE_GROUPS_MAX; gi++)
-				strlcpy(identity->groups[gi],
-				    connection.msg.groups[gi],
-				    sizeof(identity->groups[gi]));
-		}
+	if (identity != NULL && !service_identity_export(identity, identity_size,
+	    &connection.msg)) {
+		close(connection.fd);
+		return (errno = EINVAL, -1);
 	}
 	return (connection.fd);
 }

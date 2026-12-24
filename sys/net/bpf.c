@@ -2777,7 +2777,10 @@ bpf_stats_sysctl(SYSCTL_HANDLER_ARGS)
 	 * if the users who opened the devices were able to retrieve
 	 * the statistics for them, too.
 	 */
-	error = priv_check(req->td, PRIV_NET_BPF);
+	if ((req->flags & SCTL_VNETDESC) != 0)
+		error = priv_check_cred(req->cred, PRIV_NET_BPF);
+	else
+		error = priv_check(req->td, PRIV_NET_BPF);
 	if (error)
 		return (error);
 	/*

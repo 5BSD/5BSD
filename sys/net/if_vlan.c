@@ -184,6 +184,7 @@ struct vlan_mc_entry {
 };
 
 struct ifvlan {
+	bool	ifv_dying;
 	struct	ifvlantrunk *ifv_trunk;
 	struct	ifnet *ifv_ifp;
 #define	TRUNK(ifv)	((ifv)->ifv_trunk)
@@ -318,6 +319,8 @@ static	int vlan_clone_destroy(struct if_clone *, struct ifnet *, uint32_t);
 
 static int vlan_clone_create_nl(struct if_clone *ifc, char *name, size_t len,
     struct ifc_data_nl *ifd);
+static int vlan_parent_config(struct ifnet *, struct ifnet *, uint16_t,
+    uint16_t);
 static int vlan_clone_modify_nl(struct ifnet *ifp, struct ifc_data_nl *ifd);
 static void vlan_clone_dump_nl(struct ifnet *ifp, struct nl_writer *nw);
 
@@ -917,6 +920,7 @@ vlan_modevent(module_t mod, int type, void *data)
 		vlan_input_p = vlan_input;
 		vlan_link_state_p = vlan_link_state;
 		vlan_trunk_cap_p = vlan_trunk_capabilities;
+		vlan_parent_p = vlan_parent_config;
 		vlan_trunkdev_p = vlan_trunkdev;
 		vlan_cookie_p = vlan_cookie;
 		vlan_setcookie_p = vlan_setcookie;
@@ -946,6 +950,7 @@ vlan_modevent(module_t mod, int type, void *data)
 		vlan_input_p = NULL;
 		vlan_link_state_p = NULL;
 		vlan_trunk_cap_p = NULL;
+		vlan_parent_p = NULL;
 		vlan_trunkdev_p = NULL;
 		vlan_tag_p = NULL;
 		vlan_cookie_p = NULL;
@@ -1369,8 +1374,13 @@ vlan_clone_destroy(struct if_clone *ifc, struct ifnet *ifp, uint32_t flags)
 	struct ifvlan *ifv = ifp->if_softc;
 	int unit = ifp->if_dunit;
 
-	if (ifp->if_vlantrunk)
+	VLAN_LOCK();
+	if (ifp->if_vlantrunk) {
+		VLAN_UNLOCK();
 		return (EBUSY);
+	}
+	ifv->ifv_dying = true;
+	VLAN_UNLOCK();
 
 	ether_ifdetach(ifp);	/* first, remove it from system-wide lists */
 	vlan_unconfig(ifp);	/* now it can be unconfigured and freed */
@@ -1830,6 +1840,46 @@ vlan_unconfig(struct ifnet *ifp)
 	VLAN_LOCK();
 	vlan_unconfig_locked(ifp, 0);
 	VLAN_UNLOCK();
+}
+
+/* Pointer form used by interface descriptors; caller holds detach sx shared. */
+static int
+vlan_parent_config(struct ifnet *ifp, struct ifnet *parent, uint16_t tag,
+    uint16_t proto)
+{
+	struct ifvlan *ifv;
+	int oldmtu, error;
+
+	sx_assert(&ifnet_detach_sxlock, SA_SLOCKED);
+	VLAN_LOCK();
+	ifv = ifp->if_softc;
+	if (ifv == NULL || ifv->ifv_dying) {
+		VLAN_UNLOCK();
+		return (ENXIO);
+	}
+	if (parent == NULL) {
+		vlan_unconfig(ifp);
+		VLAN_UNLOCK();
+		return (0);
+	}
+	if (ifp->if_vnet != parent->if_vnet ||
+	    (parent->if_type != IFT_ETHER && parent->if_type != IFT_L2VLAN &&
+	    parent->if_type != IFT_IEEE8023ADLAG)) {
+		VLAN_UNLOCK();
+		return (EINVAL);
+	}
+	if (proto == 0)
+		proto = ETHERTYPE_VLAN;
+	if (proto != ETHERTYPE_VLAN && proto != ETHERTYPE_QINQ) {
+		VLAN_UNLOCK();
+		return (EINVAL);
+	}
+	oldmtu = ifp->if_mtu;
+	error = vlan_config(ifv, parent, tag, proto);
+	if (error == 0 && ifp->if_mtu != oldmtu)
+		if_notifymtu(ifp);
+	VLAN_UNLOCK();
+	return (error);
 }
 
 static void

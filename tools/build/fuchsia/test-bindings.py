@@ -6,7 +6,8 @@
 Every binding set named by a FIDL_BINDINGS entry in a lib/ or usr.sbin/
 Makefile (lib/libfidl/fidl-bindings.mk) is generated twice, into separate
 scratch directories, with the same fidlgen-build.py that the build runs; the
-two trees must be byte-identical (deterministic output).  Each evolution
+two trees must be byte-identical (deterministic output), at each set's
+configured FIDL_AVAILABLE version. Each evolution
 test's next schema (a *_next set compiled at bsd:2) must also compile at
 bsd:1 to exactly its production schema: same declarations, ordinals and
 layouts.
@@ -29,14 +30,13 @@ p.add_argument('--fidlc', type=Path, help='fidlc to use instead of TOOLS/fidlc')
 a = p.parse_args()
 os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
 fidlc = a.fidlc or a.tools / 'fidlc'
-# The build's default platform version (FIDL_AVAILABLE in fidl-bindings.mk):
-# every production library is @available(platform="bsd", added=1).
+# Historical baseline checked independently of each production build version.
 AVAILABLE = ['--available', 'bsd:1']
 a.obj.mkdir(parents=True, exist_ok=True)
 
 
 def binding_sets():
-    """{name: (schemas, library, flags)} from the tree's Makefiles."""
+    """{name: (schemas, library, flags, available)} from Makefile literals."""
     sets = {}
     assign = re.compile(r'^FIDL_(SCHEMAS|LIBRARY|FLAGS)\.([A-Za-z0-9_]+)=\s*'
                         r'((?:[^\n]*\\\n)*[^\n]*)', re.M)
@@ -45,12 +45,18 @@ def binding_sets():
         text = makefile.read_text()
         if 'fidl-bindings.mk' not in text:
             continue
+        versions = re.findall(r'^FIDL_AVAILABLE\s*[:?+]?=\s*([^\n#]+)', text, re.M)
+        if len(versions) > 1:
+            p.exit(1, f'{makefile}: ambiguous FIDL_AVAILABLE assignments\n')
+        available = versions[0].strip() if versions else 'bsd:1'
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*:[0-9]+', available):
+            p.exit(1, f'{makefile}: unsupported FIDL_AVAILABLE {available!r}\n')
         found = {}
         for kind, name, value in assign.findall(text):
             found.setdefault(name, {})[kind] = value.replace('\\\n', ' ').split()
         for name, fields in found.items():
             entry = (tuple(fields['SCHEMAS']), ' '.join(fields['LIBRARY']),
-                     tuple(fields.get('FLAGS', ())))
+                     tuple(fields.get('FLAGS', ())), available)
             if sets.setdefault(name, entry) != entry:
                 p.exit(1, f'{makefile}: binding set {name} differs from '
                        'another Makefile\'s definition\n')
@@ -61,9 +67,9 @@ def schema_paths(schemas):
     return [Path(s) if s.startswith('/') else a.src / s for s in schemas]
 
 
-def generate(schemas, flags, out):
+def generate(schemas, flags, available, out):
     command = [sys.executable, str(a.src / 'tools/build/fuchsia/fidlgen-build.py'),
-               '--fidlc', str(fidlc), '--out', str(out), '--available', AVAILABLE[1],
+               '--fidlc', str(fidlc), '--out', str(out), '--available', available,
                *[f'--fidlc-flag={f}' for f in flags],
                *map(str, schema_paths(schemas))]
     subprocess.run(command, check=True)
@@ -103,9 +109,9 @@ if not sets:
 failures, files, evolutions = [], 0, 0
 with tempfile.TemporaryDirectory(prefix='test-bindings-', dir=a.obj) as temporary:
     work = Path(temporary)
-    for name, (schemas, library, flags) in sorted(sets.items()):
-        first = generate(schemas, flags, work / name / 'first')
-        second = generate(schemas, flags, work / name / 'second')
+    for name, (schemas, library, flags, available) in sorted(sets.items()):
+        first = generate(schemas, flags, available, work / name / 'first')
+        second = generate(schemas, flags, available, work / name / 'second')
         if not any(k.startswith(f'fidl/{library}/') for k in first):
             failures.append(f'{name}: no fidl/{library} output')
         failures += [f'{name}/{item}: differs between two generations'

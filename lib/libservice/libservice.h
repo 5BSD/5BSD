@@ -19,6 +19,7 @@
 
 #include <sys/types.h>
 
+#include <bsm/audit.h>	/* audit_token_t */
 #include <limits.h>	/* PATH_MAX for struct service_namespace_info */
 #include <stdbool.h>
 #include <stdint.h>
@@ -138,6 +139,9 @@ service_epoch_live(service_epoch_t minted, service_epoch_t current)
 #define	SERVICE_CLIENT_ABI_LINUX	3
 #define	SERVICE_CLIENT_ABI_NATIVE	9
 
+#define SERVICE_IDENTITY_V1_SIZE 760u
+#define SERVICE_IDENTITY_F_LAUNCH_MAIN 0x01u
+
 struct service_identity {
 	size_t	size;
 	char	service_name[256];		/* the object this session names */
@@ -148,7 +152,9 @@ struct service_identity {
 	uint64_t client_imageid;		/* running instance: its image id
 					 * (audit_token(3)), 0 if unknown */
 	uint8_t	client_abi;			/* SERVICE_CLIENT_ABI_* */
-	uint8_t	reserved8[7];
+	uint8_t	flags;			/* SERVICE_IDENTITY_F_* */
+	uint8_t	reserved8[2];
+	int32_t client_prison;		/* lookup sender prison */
 	char	container[64];			/* installed bundle for per-bundle
 						 * container storage; "" if none
 						 * (docs/book/src/plane/containers-and-storage.md) */
@@ -156,11 +162,16 @@ struct service_identity {
 	/*
 	 * Group containers the client's bundle declares membership in
 	 * (Bundle.ucl `groups`); "" slots are empty.  `size` must be exactly
-	 * sizeof(struct service_identity) (the accept contract).
+	 * sizeof(struct service_identity), or SERVICE_IDENTITY_V1_SIZE for the
+	 * legacy prefix (new metadata is omitted and old reserved bytes zeroed).
 	 */
 	char	groups[SERVICE_GROUPS_MAX][64];
+	uint64_t client_uniqueid; /* lookup sender, not a coalition identity */
+	uint64_t client_execgen;
 };
-_Static_assert(sizeof(struct service_identity) == 760,
+_Static_assert(__builtin_offsetof(struct service_identity, client_uniqueid) ==
+    SERVICE_IDENTITY_V1_SIZE, "legacy identity prefix");
+_Static_assert(sizeof(struct service_identity) == 776,
     "service_identity size is part of the accept() contract");
 
 /*
@@ -474,6 +485,21 @@ int	service_helper_open(struct service_context *, const char *name,
  */
 int	service_connect_ambient(const char *name, int *session_fd);
 int	service_open(const char *name, int *session_fd);
+
+/*
+ * Whether the process a request's audit token names exactly (uniqueid and
+ * execgen) is supervised by a dq(4) queue: attached to one, or following one
+ * from its next exec (dq-supervision-follows-responsibility.md G-5).  1
+ * supervised (*qgidp, if not NULL, the queue's id), 0 not (*qgidp 0), -1
+ * with errno: EINVAL token is NULL; ECAPMODE the caller is in capability
+ * mode; ESRCH no visible process matches the token (gone, exec'd since, or
+ * invisible to the caller); EPERM visible but its status is not readable by
+ * the caller (procctl(2) PROC_DQ_STATUS).  Treat -1 as supervised unless
+ * errno is ESRCH.  The token comes from the request's stamp
+ * (channel_message_audit_token(3)).
+ */
+int	service_requester_supervised(const audit_token_t *token,
+	    uint64_t *qgidp);
 
 #define	SERVICE_CLIENT_TIMEOUT_INFINITE	UINT32_MAX
 

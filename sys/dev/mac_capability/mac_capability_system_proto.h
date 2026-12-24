@@ -102,7 +102,8 @@
 #define	SYS_GATE_KENV_READ	0x0400	/* kenv get + dump */
 #define	SYS_GATE_SETTIME	0x0800	/* clock step: settimeofday/clock_settime */
 #define	SYS_GATE_JAIL		0x1000	/* jail creation: jail_set(2) */
-#define	SYS_GATE_ALL		0x1ffb	/* all known gates; 0x0004 retired */
+#define	SYS_GATE_NETWORK	0x2000	/* descriptor networking privileges */
+#define	SYS_GATE_ALL		0x3ffb	/* all known gates; 0x0004 retired */
 
 struct sys_request {
 	uint32_t	op;

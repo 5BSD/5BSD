@@ -64,18 +64,38 @@
 #define	IFNR_DESTROY	0x0000000000000400ULL	/* IFNIOC_DESTROY */
 #define	IFNR_DERIVE	0x0000000000000800ULL	/* ifnet_derive(2) */
 #define	IFNR_GROUP	0x0000000000001000ULL	/* SIOC[AD]IFGROUP */
+#define	IFNR_MEMBERS	0x0000000000002000ULL	/* container membership */
+#define	IFNR_SPAWN	0x0000000000010000ULL	/* ifnet_create_child(2) */
+#define	IFNR_JOIN	0x0000000000004000ULL	/* interface may be joined */
+#define	IFNR_DATA	0x0000000000008000ULL	/* derive tun/tap data access */
 #define	IFNR_DRIVER	0x8000000000000000ULL	/* driver requests, opt-in */
 
 #define	IFNR_ALL	(IFNR_INFO | IFNR_FLAGS | IFNR_MTU | IFNR_ADDR |	\
 			 IFNR_ND6 | IFNR_CONFIG | IFNR_HW | IFNR_NAME |		\
 			 IFNR_LABEL | IFNR_VMOVE | IFNR_DESTROY |		\
-			 IFNR_DERIVE | IFNR_GROUP)
+			 IFNR_DERIVE | IFNR_GROUP | IFNR_MEMBERS | IFNR_SPAWN | \
+			 IFNR_JOIN | IFNR_DATA)
 
 /* ifnet_open(2), ifnet_create(2) and ifnet_derive(2) flags. */
 #define	IFNET_F_CLOEXEC		0x00000001	/* close-on-exec */
 #define	IFNET_F_CLOFORK		0x00000002	/* close-on-fork */
 #define	IFNET_F_OWNING		0x00000004	/* ifnet_create: last close destroys */
+#define	IFNET_F_NOPATHOPEN	0x00000008	/* tun/tap: deny device-path opens */
 #define	IFNET_DERIVE_PEER	0x00000100	/* ifnet_derive: the peer */
+#define	IFNET_DERIVE_DATA	0x00000200	/* ifnet_derive: tun/tap data */
+
+struct ifnet_vlan_child {
+	uint16_t	ivc_tag;
+	uint16_t	ivc_proto;
+};
+
+struct ifnet_member_req {
+	int		imr_fd;
+	uint32_t	imr_flags;
+	uint16_t	imr_tag;
+	uint16_t	imr_proto;
+	uint32_t	imr_spare[3];
+};
 
 /* IFNIOC_INFO. */
 struct ifnet_info {
@@ -97,11 +117,26 @@ struct ifnet_info {
 #define	IFNIOC_VMOVE	_IOW('O', 3, int)	/* into a jail descriptor's jail */
 #define	IFNIOC_VRECLAIM	_IOW('O', 4, int)	/* back from a jail descriptor's jail */
 #define	IFNIOC_DESTROY	_IO('O', 5)
+#define	IFNIOC_VLAN_SET	_IOW('O', 8, struct ifnet_member_req)
+#define	IFNIOC_VLAN_CLEAR	_IO('O', 9)
+#define	IFNIOC_LAGG_ADD	_IOW('O', 10, struct ifnet_member_req)
+#define	IFNIOC_LAGG_DEL	_IOW('O', 11, struct ifnet_member_req)
+#define	IFNIOC_LIMIT_VLAN	_IOW('O', 12, struct ifnet_vlan_range)
+
+/* Inclusive VLAN range.  Zero is never a valid tag. */
+struct ifnet_vlan_range {
+	uint16_t	ivr_lo;
+	uint16_t	ivr_hi;
+};
 
 #ifndef _KERNEL
 __BEGIN_DECLS
 int	ifnet_open(const char *, u_int, uint64_t, int);
 int	ifnet_create(const char *, const void *, size_t, uint64_t, int);
+int	ifnet_create_at(int, const char *, const void *, size_t, uint64_t, int);
+int	ifnet_open_at(int, const char *, u_int, uint64_t, int);
+int	ifnet_derive_at(int, int, uint64_t, int);
+int	ifnet_create_child(int, const char *, const void *, size_t, uint64_t, int);
 int	ifnet_derive(int, uint64_t, int);
 __END_DECLS
 #endif

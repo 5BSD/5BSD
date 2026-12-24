@@ -26,7 +26,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd $Mdocdate: July 5 2023 $
+.Dd December 22, 2026
 .Dt PF 4
 .Os
 .Sh NAME
@@ -202,7 +202,52 @@ if the jail is not below the opener's or does not own its vnet, and
 if pf is not running in that vnet.
 .Xr BSDNetwork 8
 uses it to give jailed clients the state table of their own vnet.
+.It Dv DIOCBINDVNET Fa "struct pfioc_bindvnet *bind"
+Bind a fresh descriptor to the network stack identified by
+.Va pbv_vfd ,
+a VNET descriptor with
+.Dv CAP_IOCTL
+and
+.Dv VNR_PF .
+.Va pbv_scope
+is a nonzero combination of
+.Dv PFS_READ , PFS_RULES , PFS_TABLES , PFS_STATES
+and
+.Dv PFS_CONTROL ;
+the spare fields must be zero.
+The scope is immutable, and commands outside it fail with
+.Er EPERM .
+Both bind commands return
+.Er EBUSY
+once either bind succeeds or another ioctl is issued.
+Invalid scope or spare fields return
+.Er EINVAL ;
+a missing source right returns
+.Er ENOTCAPABLE ;
+a removed stack returns
+.Er ESRCH .
+.Pp
+The VNET descriptor supplies write authority for commands within the scope,
+including Ethernet rules, even when
+.Pa /dev/pf
+was opened read-only.
+The stricter of the caller's and target prison's securelevels still applies.
+Jail-match IP rules and operations on global fingerprint or host identity
+state are refused on scoped descriptors.
+The scope covers the whole stack, without anchor confinement.
 .El
+.Pp
+Both bind commands charge one unit to the target prison until close.
+The host-only tunable
+.Va net.pf.bound_units_max
+limits these units per prison; its default is 64, one sixteenth of the
+1024-bit unit map (unit zero is reserved).
+At the limit, a bind returns
+.Er EAGAIN
+and leaves the descriptor fresh for a later retry.
+Unbound descriptors are not charged.
+Closing a bound descriptor releases the charge and rolls back its outstanding
+transactions; committed rules remain in the stack.
 .Sh IOCTL INTERFACE
 .Nm
 supports the following
@@ -1204,6 +1249,15 @@ struct pfioc_src_node_kill {
 };
 .Ed
 .El
+.Sh DEVICE CAPACITY
+The read-only
+.Va net.pf.units_max
+sysctl reports the number of allocatable
+.Pa /dev/pf
+units.
+It excludes reserved minor zero and reports capacity, not current free units.
+Consumers budgeting PF descriptors must retain room for host tools and
+handle allocation failures even when a configured reservation fits.
 .Sh FILES
 .Bl -tag -width /dev/pf -compact
 .It Pa /dev/pf

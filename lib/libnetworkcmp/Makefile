@@ -19,8 +19,25 @@ MLINKS+=libnetworkcmp.3 networkcmp_client_open.3
 MLINKS+=libnetworkcmp.3 networkcmp_client_limits.3
 MLINKS+=libnetworkcmp.3 networkcmp_client_close.3
 MLINKS+=libnetworkcmp.3 networkcmp_pf_open.3
+MLINKS+=libnetworkcmp.3 networkcmp_fabric_client_open.3
+MLINKS+=libnetworkcmp.3 networkcmp_fabric_client_close.3
+MLINKS+=libnetworkcmp.3 networkcmp_fabric_client_info.3
+MLINKS+=libnetworkcmp.3 networkcmp_fabric_plug_port.3
+MLINKS+=libnetworkcmp.3 networkcmp_fabric_unplug_port.3
+MLINKS+=libnetworkcmp.3 networkcmp_fabric_get_port.3
+MLINKS+=libnetworkcmp.3 networkcmp_fabric_snapshot.3
+MLINKS+=libnetworkcmp.3 networkcmp_fabric_snapshot_free.3
+MLINKS+=libnetworkcmp.3 networkcmp_fabric_watch.3
+MLINKS+=libnetworkcmp.3 networkcmp_fabric_open_port_data.3
+MLINKS+=libnetworkcmp.3 networkcmp_fabric_ensure_network.3
+MLINKS+=libnetworkcmp.3 networkcmp_fabric_delete_network.3
+MLINKS+=libnetworkcmp.3 networkcmp_fabric_unbind_port.3
+MLINKS+=libnetworkcmp.3 networkcmp_fabric_update_remote_group.3
+MLINKS+=libnetworkcmp.3 networkcmp_fabric_bind_port.3
+MLINKS+=libnetworkcmp.3 networkcmp_fabric_update_port_policy.3
 
 SRCS=	networkcmp.c networkcmp_legacy.c network_state.c \
+	networkcmp_fabric.c \
 	${FIDLGEN_SRCS.networkcmp}
 CXXSTD= c++20
 WARNS?= 0
@@ -59,6 +76,7 @@ FIDL_BINDINGS+=	networkcmp
 FIDL_SCHEMAS.networkcmp=	lib/libfidl/tests/zx.fidl \
 	lib/libnetworkcmp/networkcmp.fidl
 FIDL_LIBRARY.networkcmp=	bsd.network.v1
+FIDL_AVAILABLE=	bsd:2
 .include "${SRCTOP}/lib/libfidl/fidl-bindings.mk"
 
 .include <bsd.lib.mk>

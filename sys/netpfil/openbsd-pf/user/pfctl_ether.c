@@ -668,6 +668,10 @@ print_eth_rule(struct pf_eth_rule *r, const char *anchor_call,
 	print_fromto(&r->ipsrc, PF_OSFP_ANY, &r->ipdst,
 	    r->proto == ETHERTYPE_IPV6 ? AF_INET6 : AF_INET, 0, 0);
 
+	if (r->arp_spa_set)
+		printf(" arp-spa %s<%s>", r->arp_spa.neg ? "! " : "",
+		    r->arp_spa.addr.v.tblname);
+
 	for (i = 0; i < PF_ETH_LABEL_COUNT && r->label[i][0]; i++)
 		printf(" label \"%s\"", r->label[i]);
 	if (r->ridentifier)

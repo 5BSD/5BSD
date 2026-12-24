@@ -16,16 +16,23 @@
 .Sh DESCRIPTION
 The
 .Fn jail_socket
-system call creates a socket in the VNET owned by the jail named by
+system call creates a socket in a prison's VNET, selected by
 .Fa jfd .
+The descriptor may be a jail descriptor with
+.Dv CAP_JAIL_SOCKET
+or a VNET descriptor with
+.Dv VNR_SOCKET .
+For a VNET descriptor, its
+.Dv CAP_IOCTL
+descriptor right is also required to inspect the descriptor entry.
 The jail must be alive and own a VNET; a jail that shares its parent's
 VNET is not accepted.
-.Fa jfd
-must have the
-.Dv CAP_JAIL_SOCKET
-right, and the credential that minted it must hold
+For a jail descriptor, the credential that minted it must hold
 .Dv PRIV_JAIL_ATTACH .
-The jail must be the calling thread's jail or a descendant.
+For a VNET descriptor, the target must be the calling thread's jail or a
+descendant, and the descriptor's
+.Dv VNR_SOCKET
+right authorizes the operation.
 Jail-entry MAC and descriptor-queue policy also apply.
 .Pp
 The supported domains are
@@ -41,7 +48,7 @@ The
 and
 .Dv SOCK_NONBLOCK
 flags may be combined with the socket type.
-This call is available in capability mode: the jail descriptor authorizes
+This call is available in capability mode: either descriptor authorizes
 selection of the target stack.
 .Pp
 The socket's credential is the caller's credential re-homed to the target
@@ -63,11 +70,11 @@ descriptor has been installed or the call has failed.
 .Pp
 The new descriptor inherits the source entry's Boundary transfer and
 close-on-exec and close-on-fork states.
-A non-default transfer-rights, ioctl, or fcntl ceiling on the jail descriptor
-makes the new socket non-transferable, because a jail-descriptor ceiling
+A non-default transfer-rights, ioctl, or fcntl ceiling on the source descriptor
+makes the new socket non-transferable, because a source-descriptor ceiling
 cannot be interpreted as socket rights.
 The new socket otherwise receives ordinary socket rights; rights on the
-jail descriptor are not copied to a different object type.
+source descriptor are not copied to a different object type.
 .Sh DTRACE PROBES
 The
 .Dq jaildesc:::socket-start
@@ -89,11 +96,12 @@ Otherwise it returns -1 and sets
 .Sh ERRORS
 .Bl -tag -width Er
 .It Bq Er EBADF
-The jail descriptor is invalid or its entry changed during the call.
+The source descriptor is invalid, is neither a jail nor VNET descriptor, or
+its entry changed during the call.
 .It Bq Er ENOTCAPABLE
 The entry lacks the required right.
 .It Bq Er EINVAL
-The descriptor is not a jail descriptor, or the jail does not own a VNET.
+The selected prison does not own a VNET.
 .It Bq Er ENOENT
 The jail is no longer alive.
 .It Bq Er EPERM

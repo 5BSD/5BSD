@@ -19,6 +19,8 @@ int authority_revoke(int, int);
 struct switchboard_state sd;
 struct svc_runtime *svc_by_label_scoped(const char *label __unused, uid_t uid __unused)
 { return (NULL); }
+struct svc_runtime *svc_by_launch_id(uint64_t launch_id __unused)
+{ return (NULL); }
 static int
 owned_fd(void)
 {

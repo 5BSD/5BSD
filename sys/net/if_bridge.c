@@ -321,6 +321,7 @@ struct bridge_softc {
 	struct epoch_context	sc_epoch_ctx;
 	ifbr_flags_t		sc_flags;	/* bridge flags */
 	ether_vlanid_t		sc_defpvid;	/* default PVID */
+	bool			sc_dying;	/* reject new member operations */
 };
 
 VNET_DEFINE_STATIC(struct sx, bridge_list_sx);
@@ -500,12 +501,26 @@ SYSCTL_INT(_net_link_bridge, OID_AUTO, pfil_layer2,
     CTLFLAG_RWTUN | CTLFLAG_VNET, &VNET_NAME(pfil_layer2), 0,
     "Link-layer packet filter on bridged frames leaving a member");
 
+/* Run link-layer pfil on frames received by bridge members, before learning. */
+VNET_DEFINE_STATIC(int, pfil_member_l2);
+#define	V_pfil_member_l2	VNET(pfil_member_l2)
+SYSCTL_INT(_net_link_bridge, OID_AUTO, pfil_member_l2,
+    CTLFLAG_RWTUN | CTLFLAG_VNET, &VNET_NAME(pfil_member_l2), 0,
+    "Link-layer packet filter on frames received by bridge members");
+
 /* run pfil hooks on the physical interface for locally destined packets */
 VNET_DEFINE_STATIC(int, pfil_local_phys);
 #define	V_pfil_local_phys	VNET(pfil_local_phys)
 SYSCTL_INT(_net_link_bridge, OID_AUTO, pfil_local_phys,
     CTLFLAG_RWTUN | CTLFLAG_VNET, &VNET_NAME(pfil_local_phys), 0,
     "Packet filter on the physical interface for locally destined packets");
+
+/* Also filter locally originated/routed output on its destination member. */
+VNET_DEFINE_STATIC(int, pfil_local_phys_out);
+#define	V_pfil_local_phys_out	VNET(pfil_local_phys_out)
+SYSCTL_INT(_net_link_bridge, OID_AUTO, pfil_local_phys_out,
+    CTLFLAG_RWTUN | CTLFLAG_VNET, &VNET_NAME(pfil_local_phys_out), 0,
+    "Packet filter on the physical interface for locally transmitted packets");
 
 /* log STP state changes */
 VNET_DEFINE_STATIC(int, log_stp);
@@ -907,6 +922,7 @@ bridge_clone_destroy(struct if_clone *ifc, struct ifnet *ifp, uint32_t flags)
 	struct bridge_iflist *bif;
 
 	BRIDGE_LOCK(sc);
+	sc->sc_dying = true;
 
 	/*
 	 * Mark the bridge down first: bridge_stop() only stops a bridge that
@@ -1007,6 +1023,10 @@ bridge_ioctl(struct ifnet *ifp, u_long cmd, caddr_t data)
 	}
 
 	BRIDGE_LOCK(sc);
+	if (sc->sc_dying) {
+		BRIDGE_UNLOCK(sc);
+		return (ENXIO);
+	}
 
 	switch (cmd) {
 	case SIOCGDRVSPEC:
@@ -1323,6 +1343,9 @@ bridge_ioctl_add(struct bridge_softc *sc, void *arg)
 	struct bridge_iflist *bif = NULL;
 	struct ifnet *ifs;
 	int error = 0;
+
+	if (sc->sc_dying)
+		return (EXTERROR(ENXIO, "Bridge is being destroyed"));
 
 	ifs = ifunit(req->ifbr_ifsname);
 	if (ifs == NULL)
@@ -2020,6 +2043,9 @@ bridge_ioctl_addspan(struct bridge_softc *sc, void *arg)
 	struct bridge_iflist *bif = NULL;
 	struct ifnet *ifs;
 
+	if (sc->sc_dying)
+		return (EXTERROR(ENXIO, "Bridge is being destroyed"));
+
 	ifs = ifunit(req->ifbr_ifsname);
 	if (ifs == NULL)
 		return (EXTERROR(ENOENT, "No such interface"));
@@ -2577,6 +2603,20 @@ bridge_output(struct ifnet *ifp, struct mbuf *m, struct sockaddr *sa,
 				}
 			}
 
+			if (V_pfil_local_phys_out && PFIL_HOOKED_OUT_46) {
+				if (used == 0) {
+					int i;
+
+					/* Preserve IP header alignment in copied frames. */
+					i = min(mc->m_pkthdr.len, max_protohdr);
+					mc = m_copyup(mc, i, ETHER_ALIGN);
+					if (mc == NULL)
+						continue;
+				}
+				if (bridge_pfil(&mc, NULL, dst_if, PFIL_OUT) != 0 ||
+				    mc == NULL)
+					continue;
+			}
 			bridge_enqueue(sc, dst_if, mc, bif);
 		}
 		if (used == 0)
@@ -2595,6 +2635,9 @@ sendunicast:
 		return (0);
 	}
 
+	if (V_pfil_local_phys_out && PFIL_HOOKED_OUT_46 &&
+	    (bridge_pfil(&m, NULL, dst_if, PFIL_OUT) != 0 || m == NULL))
+		return (0);
 	bridge_enqueue(sc, dst_if, m, NULL);
 	return (0);
 }
@@ -2623,6 +2666,10 @@ bridge_transmit(struct ifnet *ifp, struct mbuf *m)
 
 	if (((m->m_flags & (M_BCAST|M_MCAST)) == 0) &&
 	    (dst_if = bridge_rtlookup(sc, eh->ether_dhost, vlan)) != NULL) {
+		if (V_pfil_local_phys_out && PFIL_HOOKED_OUT_46 &&
+		    (bridge_pfil(&m, NULL, dst_if, PFIL_OUT) != 0 ||
+		    m == NULL))
+			return (0);
 		error = bridge_enqueue(sc, dst_if, m, NULL);
 	} else
 		bridge_broadcast(sc, ifp, m, 0);
@@ -2878,6 +2925,15 @@ bridge_input(struct ifnet *ifp, struct mbuf *m)
 	}
 	/* bridge_vfilter_in() may add a tag */
 	vlan = VLANTAGOF(m);
+	/* Filter every member frame, including ARP, before any MAC learning. */
+	if (bif != NULL && V_pfil_member_l2) {
+		if (PFIL_HOOKED_IN(V_link_pfil_head) &&
+		    (pfil_mbuf_in(V_link_pfil_head, &m, ifp, NULL) != PFIL_PASS ||
+		    m == NULL))
+			return (NULL);
+		eh = mtod(m, struct ether_header *);
+		vlan = VLANTAGOF(m);
+	}
 
 	bridge_span(sc, m);
 
@@ -3164,7 +3220,7 @@ bridge_broadcast(struct bridge_softc *sc, struct ifnet *src_if,
 		 * pointer so we do not redundantly filter on the bridge for
 		 * each interface we broadcast on.
 		 */
-		if (runfilt && PFIL_HOOKED_OUT_46) {
+		if ((runfilt || V_pfil_local_phys_out) && PFIL_HOOKED_OUT_46) {
 			if (used == 0) {
 				/* Keep the layer3 header aligned */
 				i = min(mc->m_pkthdr.len, max_protohdr);
@@ -3883,14 +3939,14 @@ bridge_state_change(struct ifnet *ifp, int state)
 
 /*
  * Send bridge packets through pfil if they are one of the types pfil can deal
- * with, or if they are ARP or REVARP.  (pfil will pass ARP and REVARP without
- * question.) If *bifp or *ifp are NULL then packet filtering is skipped for
- * that interface.
+ * with, or if they are ARP or REVARP.  IP pfil passes ARP and REVARP;
+ * enabled link-layer pfil hooks may filter them. If *bifp or *ifp are NULL
+ * then packet filtering is skipped for that interface.
  */
 static int
 bridge_pfil(struct mbuf **mp, struct ifnet *bifp, struct ifnet *ifp, int dir)
 {
-	int snap, error, i;
+	int snap, error, i, is_arp;
 	struct ether_header *eh1, eh2;
 	struct llc llc1;
 	u_int16_t ether_type;
@@ -3902,6 +3958,7 @@ bridge_pfil(struct mbuf **mp, struct ifnet *bifp, struct ifnet *ifp, int dir)
 #endif
 
 	snap = 0;
+	is_arp = 0;
 	error = -1;	/* Default error if not error == 0 */
 
 #if 0
@@ -3959,13 +4016,14 @@ bridge_pfil(struct mbuf **mp, struct ifnet *bifp, struct ifnet *ifp, int dir)
 	 * lame since if we really wanted, say, an AppleTalk filter, we are
 	 * hosed, but of course we don't have an AppleTalk filter to begin
 	 * with.  (Note that since pfil doesn't understand ARP it will pass
-	 * *ALL* ARP traffic.)
+	 * ARP traffic after link-layer filtering.)
 	 */
 	switch (ether_type) {
 #ifdef INET
 		case ETHERTYPE_ARP:
 		case ETHERTYPE_REVARP:
-			return (0); /* ARP is not an IP pfil protocol. */
+			is_arp = 1;
+			break; /* ARP is not an IP pfil protocol. */
 		case ETHERTYPE_IP:
 #endif
 #ifdef INET6
@@ -3997,7 +4055,7 @@ bridge_pfil(struct mbuf **mp, struct ifnet *bifp, struct ifnet *ifp, int dir)
 			break;
 		}
 	}
-	if (V_pfil_bridge == 0 && V_pfil_member == 0)
+	if (is_arp || (V_pfil_bridge == 0 && V_pfil_member == 0))
 		return (0);
 
 	/* Strip off the Ethernet header and keep a copy. */

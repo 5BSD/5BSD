@@ -226,6 +226,18 @@ ATF_TC_BODY(shipped_network_policy, tc)
 	ATF_CHECK(!sysctlcmp_config_permits(&config, label, "net.inet", false));
 	ATF_CHECK(!sysctlcmp_config_permits(&config, label, "net.routetablex", false));
 	ATF_CHECK(!sysctlcmp_config_permits(&config, label, "kern.maxfiles", true));
+	const char *limits[] = { "kern.smp.cpus", "net.pf.units_max",
+	    "net.pf.bound_units_max" };
+	for (unsigned i = 0; i < 3; i++) {
+		ATF_CHECK(sysctlcmp_config_permits(&config, label, limits[i], false));
+		ATF_CHECK(!sysctlcmp_config_permits(&config, label, limits[i], true));
+		ATF_CHECK(!sysctlcmp_config_permits(&config, "org.unlisted",
+		    limits[i], false));
+	}
+	ATF_CHECK(!sysctlcmp_config_permits(&config, label, "net.pf", false));
+	ATF_CHECK(!sysctlcmp_config_permits(&config, label,
+	    "net.pf.bound_units_maxx", false));
+
 	ATF_CHECK(!sysctlcmp_config_permits(&config, "org.unlisted", "net.routetable", false));
 }
 

@@ -96,11 +96,17 @@
 #include <sys/user.h>
 
 #include <net/if.h>
+#include <net/if_types.h>
 #include <net/if_var.h>
 #include <net/if_clone.h>
 #include <net/if_private.h>
 #include <net/if_desc.h>
+#include <net/if_data.h>
 #include <net/vnet.h>
+#include <net/vnet_desc.h>
+
+extern int (*lagg_port_member_p)(struct ifnet *, struct ifnet *, bool);
+#include <net/if_vlan_var.h>
 
 #include <netinet/in.h>
 #ifdef INET
@@ -114,8 +120,11 @@
 #include <security/audit/audit.h>
 
 struct ifnetdesc {
+	const struct ifnet_data_ops *ifd_data_ops; /* provider reference */
+	void		*ifd_data;	/* provider-owned data handle */
 	struct ifnet	*ifd_ifp;	/* if_ref held */
 	uint64_t	ifd_rights;	/* IFNR_*; only shrinks (atomic) */
+	uint32_t	ifd_vlan_range;	/* packed lo/hi; only narrows */
 	bool		ifd_owning;	/* last close destroys (const) */
 	bool		ifd_hup;	/* destroyed (ifdesc_mtx) */
 	LIST_ENTRY(ifnetdesc) ifd_link;	/* on ifp->if_descs (ifdesc_mtx) */
@@ -129,6 +138,79 @@ CTASSERT(sizeof(((struct ifnet_info *)0)->ifni_name) == IFNAMSIZ);
 
 static struct mtx ifdesc_mtx;
 MTX_SYSINIT(ifdesc_mtx, &ifdesc_mtx, "ifdesc", MTX_DEF);
+
+/*
+ * The registry lives in the core, not in an optional driver module. A final
+ * release happens only after its close callback has returned into the core,
+ * so successful unregister cannot race the callback's return instructions.
+ */
+static struct mtx ifdata_mtx;
+MTX_SYSINIT(ifdata_mtx, &ifdata_mtx, "ifdata provider", MTX_DEF);
+static const struct ifnet_data_ops *ifdata_provider;
+static u_int ifdata_refs;
+
+int
+ifnet_data_register(const struct ifnet_data_ops *ops)
+{
+	int error;
+
+	if (ops == NULL || ops->open == NULL || ops->close == NULL ||
+	    ops->read == NULL || ops->write == NULL || ops->ioctl == NULL ||
+	    ops->poll == NULL || ops->kqfilter == NULL)
+		return (EINVAL);
+	mtx_lock(&ifdata_mtx);
+	error = ifdata_provider != NULL ? EBUSY : 0;
+	if (error == 0)
+		ifdata_provider = ops;
+	mtx_unlock(&ifdata_mtx);
+	return (error);
+}
+
+int
+ifnet_data_unregister(const struct ifnet_data_ops *ops)
+{
+	int error;
+
+	mtx_lock(&ifdata_mtx);
+	if (ops == NULL || ifdata_provider != ops)
+		error = EINVAL;
+	else if (ifdata_refs != 0)
+		error = EBUSY;
+	else {
+		ifdata_provider = NULL;
+		error = 0;
+	}
+	mtx_unlock(&ifdata_mtx);
+	return (error);
+}
+
+const struct ifnet_data_ops *
+ifnet_data_acquire(void)
+{
+	const struct ifnet_data_ops *ops;
+
+	mtx_lock(&ifdata_mtx);
+	ops = ifdata_provider;
+	if (ops != NULL) {
+		if (ifdata_refs == UINT_MAX)
+			ops = NULL;
+		else
+			ifdata_refs++;
+	}
+	mtx_unlock(&ifdata_mtx);
+	return (ops);
+}
+
+void
+ifnet_data_release(const struct ifnet_data_ops *ops)
+{
+
+	mtx_lock(&ifdata_mtx);
+	KASSERT(ops != NULL && ops == ifdata_provider && ifdata_refs > 0,
+	    ("unbalanced interface data provider reference"));
+	ifdata_refs--;
+	mtx_unlock(&ifdata_mtx);
+}
 
 static fo_ioctl_t	ifdesc_ioctl;
 static fo_poll_t	ifdesc_poll;
@@ -145,6 +227,79 @@ static const struct fileops ifdesc_ops = {
 	.fo_ioctl = ifdesc_ioctl,
 	.fo_poll = ifdesc_poll,
 	.fo_kqfilter = ifdesc_kqfilter,
+	.fo_stat = ifdesc_stat,
+	.fo_close = ifdesc_close,
+	.fo_chmod = invfo_chmod,
+	.fo_chown = invfo_chown,
+	.fo_sendfile = invfo_sendfile,
+	.fo_fill_kinfo = ifdesc_fill_kinfo,
+	.fo_cmp = ifdesc_cmp,
+	.fo_flags = DFLAG_PASSABLE,
+};
+
+/* Data operations do not re-enter the minter's network stack. */
+static int
+ifdata_read(struct file *fp, struct uio *uio,
+    struct ucred *active_cred __unused, int flags,
+    struct thread *td __unused)
+{
+	struct ifnetdesc *ifd = fp->f_data;
+	int ioflag;
+
+	ioflag = fp->f_flag;
+	if ((flags & FOF_NBIO) != 0)
+		ioflag |= O_NONBLOCK;
+	return (ifd->ifd_data_ops->read(ifd->ifd_data, uio, ioflag));
+}
+
+static int
+ifdata_write(struct file *fp, struct uio *uio,
+    struct ucred *active_cred __unused, int flags,
+    struct thread *td __unused)
+{
+	struct ifnetdesc *ifd = fp->f_data;
+	int ioflag;
+
+	ioflag = fp->f_flag;
+	if ((flags & FOF_NBIO) != 0)
+		ioflag |= O_NONBLOCK;
+	return (ifd->ifd_data_ops->write(ifd->ifd_data, uio, ioflag));
+}
+
+static int
+ifdata_ioctl(struct file *fp, u_long cmd, void *data,
+    struct ucred *active_cred __unused, struct thread *td)
+{
+	struct ifnetdesc *ifd = fp->f_data;
+
+	return (ifd->ifd_data_ops->ioctl(ifd->ifd_data, cmd, data,
+	    fp->f_flag, td));
+}
+
+static int
+ifdata_poll(struct file *fp, int events,
+    struct ucred *active_cred __unused, struct thread *td)
+{
+	struct ifnetdesc *ifd = fp->f_data;
+
+	return (ifd->ifd_data_ops->poll(ifd->ifd_data, events, td));
+}
+
+static int
+ifdata_kqfilter(struct file *fp, struct knote *kn)
+{
+	struct ifnetdesc *ifd = fp->f_data;
+
+	return (ifd->ifd_data_ops->kqfilter(ifd->ifd_data, kn));
+}
+
+static const struct fileops ifdata_ops = {
+	.fo_read = ifdata_read,
+	.fo_write = ifdata_write,
+	.fo_truncate = invfo_truncate,
+	.fo_ioctl = ifdata_ioctl,
+	.fo_poll = ifdata_poll,
+	.fo_kqfilter = ifdata_kqfilter,
 	.fo_stat = ifdesc_stat,
 	.fo_close = ifdesc_close,
 	.fo_chmod = invfo_chmod,
@@ -172,15 +327,24 @@ static const struct {
 			  PRIV_NET_SETIFMETRIC, PRIV_NET_SETIFCAP,
 			  PRIV_NET_ADDMULTI, PRIV_NET_DELMULTI } },
 	{ IFNR_GROUP,	{ PRIV_NET_ADDIFGROUP, PRIV_NET_DELIFGROUP } },
+	{ IFNR_MEMBERS,	{ PRIV_NET_BRIDGE, PRIV_NET_HWIOCTL, PRIV_NET_LAGG } },
 	{ IFNR_HW,	{ PRIV_NET_HWIOCTL, PRIV_NET_SETIFPHYS,
 			  PRIV_NET_SETLLADDR } },
 	{ IFNR_NAME,	{ PRIV_NET_SETIFNAME } },
 	{ IFNR_LABEL,	{ PRIV_NET_SETIFMAC } },
 	{ IFNR_VMOVE,	{ PRIV_NET_SETIFVNET } },
 	{ IFNR_DESTROY,	{ PRIV_NET_IFDESTROY } },
+	{ IFNR_SPAWN,	{ PRIV_NET_IFCREATE, PRIV_NET_HWIOCTL,
+			  PRIV_NET_BRIDGE } },
+	{ IFNR_JOIN,	{ PRIV_NET_SETIFFLAGS, PRIV_NET_SETIFMTU,
+			  PRIV_NET_SETIFCAP } },
 };
 
 #define	IFNR_KNOWN	(IFNR_ALL | IFNR_DRIVER)
+#define	IFD_VLAN_RANGE(lo, hi)	((uint32_t)(lo) | ((uint32_t)(hi) << 16))
+#define	IFD_VLAN_LO(range)	((uint16_t)(range))
+#define	IFD_VLAN_HI(range)	((uint16_t)((range) >> 16))
+#define	IFD_VLAN_RANGE_DEFAULT	IFD_VLAN_RANGE(1, 4094)
 
 static int
 ifdesc_mint_check(struct ucred *cred, uint64_t rights)
@@ -222,6 +386,10 @@ enum ifdesc_route {
 	IFDR_VMOVE,		/* IFNIOC_VMOVE */
 	IFDR_VRECLAIM,		/* IFNIOC_VRECLAIM */
 	IFDR_DESTROY,		/* IFNIOC_DESTROY */
+	IFDR_VLAN_SET,
+	IFDR_VLAN_CLEAR,
+	IFDR_LAGG_ADD,
+	IFDR_LAGG_DEL,
 	IFDR_UNKNOWN,		/* not in the table */
 };
 
@@ -468,13 +636,15 @@ ifdesc_link(struct ifnetdesc *ifd)
  * linked on ifp's list.
  */
 static struct ifnetdesc *
-ifdesc_alloc(struct ifnet *ifp, uint64_t rights, bool owning)
+ifdesc_alloc(struct ifnet *ifp, uint64_t rights, bool owning,
+    uint32_t vlan_range)
 {
 	struct ifnetdesc *ifd;
 
 	ifd = malloc(sizeof(*ifd), M_IFNETDESC, M_WAITOK | M_ZERO);
 	ifd->ifd_ifp = ifp;
 	ifd->ifd_rights = rights;
+	ifd->ifd_vlan_range = vlan_range;
 	ifd->ifd_owning = owning;
 	knlist_init_mtx(&ifd->ifd_sel.si_note, &ifdesc_mtx);
 	ifdesc_link(ifd);
@@ -510,6 +680,10 @@ ifdesc_close(struct file *fp, struct thread *td __unused)
 	seldrain(&ifd->ifd_sel);
 	knlist_destroy(&ifd->ifd_sel.si_note);
 	error = 0;
+	if (ifd->ifd_data_ops != NULL) {
+		ifd->ifd_data_ops->close(ifd->ifd_data);
+		ifnet_data_release(ifd->ifd_data_ops);
+	}
 	if (ifd->ifd_owning) {
 		error = if_clone_destroy_ifp(ifd->ifd_ifp, NULL);
 		if (error == ENXIO)
@@ -625,6 +799,8 @@ ifdesc_fill_kinfo(struct file *fp, struct kinfo_file *kif,
 	mtx_lock(&ifdesc_mtx);
 	kif->kf_un.kf_ifnet.kf_ifnet_flags = ifd->ifd_hup ?
 	    KF_IFNET_HUP : 0;
+	if (ifd->ifd_data_ops != NULL)
+		kif->kf_un.kf_ifnet.kf_ifnet_flags |= KF_IFNET_DATA;
 	mtx_unlock(&ifdesc_mtx);
 	return (0);
 }
@@ -654,6 +830,26 @@ ifdesc_limit(struct ifnetdesc *ifd, uint64_t rights)
 	return (0);
 }
 
+/* A VLAN range is descriptor-local and can only be narrowed. */
+static int
+ifdesc_limit_vlan(struct ifnetdesc *ifd,
+    const struct ifnet_vlan_range *requested)
+{
+	uint32_t old, next;
+
+	if (requested->ivr_lo == 0 || requested->ivr_lo > requested->ivr_hi ||
+	    requested->ivr_hi > 4094)
+		return (EINVAL);
+	next = IFD_VLAN_RANGE(requested->ivr_lo, requested->ivr_hi);
+	old = atomic_load_acq_32(&ifd->ifd_vlan_range);
+	do {
+		if (requested->ivr_lo < IFD_VLAN_LO(old) ||
+		    requested->ivr_hi > IFD_VLAN_HI(old))
+			return (EPERM);
+	} while (!atomic_fcmpset_32(&ifd->ifd_vlan_range, &old, next));
+	return (0);
+}
+
 static void
 ifdesc_info(struct ifnetdesc *ifd, struct ifnet *ifp, struct ifnet_info *ii)
 {
@@ -675,34 +871,61 @@ ifdesc_info(struct ifnetdesc *ifd, struct ifnet *ifp, struct ifnet_info *ii)
 
 #ifdef VIMAGE
 /*
- * The jail of IFNIOC_VMOVE and IFNIOC_VRECLAIM (2.5): jfd is a jail
- * descriptor with CAP_JAIL_IFMOVE whose minter holds PRIV_NET_SETIFVNET
- * (as jail_attach_jd(2) checks its minter); the jail must be a strict
- * descendant of this descriptor's minter's jail (EPERM), have its own
- * network stack (EINVAL) and be alive (ENOENT).  Returned held.
+ * The target of IFNIOC_VMOVE and IFNIOC_VRECLAIM (2.5) may be a jail
+ * descriptor or a VNET descriptor.  The target must have its own stack and
+ * be a strict descendant of the owner of this interface descriptor's
+ * minter's prison; network-only prisons are transparent to that ancestry.
+ * Returned held.
  */
 static int
 ifdesc_vjail(struct thread *td, struct file *fp, int jfd, struct prison **prp)
 {
+	cap_rights_t caprights;
 	struct prison *pr;
+	struct prison *owner;
+	struct file *jfp;
 	struct ucred *jdcred;
 	int error;
 
-	error = jaildesc_find(td, jfd, &cap_jail_ifmove_rights, &pr, &jdcred);
+	/* First identify the object without consuming either object's authority. */
+	cap_rights_init(&caprights);
+	error = fget(td, jfd, &caprights, &jfp);
 	if (error != 0)
 		return (error);
-	error = priv_check_cred(jdcred, PRIV_NET_SETIFVNET);
-	crfree(jdcred);
-	if (error == 0) {
-		sx_slock(&allprison_lock);
-		if (!prison_ischild(fp->f_cred->cr_prison, pr))
-			error = EPERM;
-		else if ((pr->pr_flags & PR_VNET) == 0)
-			error = EINVAL;
-		else if (!prison_isalive(pr))
-			error = ENOENT;
-		sx_sunlock(&allprison_lock);
+	if (jfp->f_type == DTYPE_VNET) {
+		fdrop(jfp, td);
+		cap_rights_init_one(&caprights, CAP_IOCTL);
+		error = fget(td, jfd, &caprights, &jfp);
+		if (error != 0)
+			return (error);
+		error = vnetdesc_get_prison(jfp, VNR_IFMOVE, &pr);
+		fdrop(jfp, td);
+		if (error != 0)
+			return (error);
+	} else {
+		fdrop(jfp, td);
+		error = jaildesc_find(td, jfd, &cap_jail_ifmove_rights, &pr,
+		    &jdcred);
+		if (error != 0)
+			return (error);
+		error = priv_check_cred(jdcred, PRIV_NET_SETIFVNET);
+		crfree(jdcred);
+		if (error != 0) {
+			prison_free(pr);
+			return (error);
+		}
 	}
+	owner = prison_owner(fp->f_cred->cr_prison);
+	sx_slock(&allprison_lock);
+	if (pr == owner || !prison_ischild(owner, pr))
+		error = EPERM;
+	else if ((pr->pr_flags & PR_VNET) == 0)
+		error = EINVAL;
+	else if (!prison_isalive(pr))
+		error = ENOENT;
+	else
+		error = 0;
+	sx_sunlock(&allprison_lock);
 	if (error != 0) {
 		prison_free(pr);
 		return (error);
@@ -822,6 +1045,24 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
 		switch (cmd) {
 		case IFNIOC_LIMIT:
 			return (ifdesc_limit(ifd, *(uint64_t *)data));
+		case IFNIOC_LIMIT_VLAN:
+			return (ifdesc_limit_vlan(ifd, data));
+		case IFNIOC_VLAN_SET:
+			need = IFNR_MEMBERS;
+			route = IFDR_VLAN_SET;
+			break;
+		case IFNIOC_VLAN_CLEAR:
+			need = IFNR_MEMBERS;
+			route = IFDR_VLAN_CLEAR;
+			break;
+		case IFNIOC_LAGG_ADD:
+			need = IFNR_MEMBERS;
+			route = IFDR_LAGG_ADD;
+			break;
+		case IFNIOC_LAGG_DEL:
+			need = IFNR_MEMBERS;
+			route = IFDR_LAGG_DEL;
+			break;
 		case IFNIOC_INFO:
 			need = IFNR_INFO;
 			route = IFDR_INFO;
@@ -936,6 +1177,125 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
 		/* Re-checked under ifnet_detach_sxlock: still here (2.5). */
 		error = if_clone_destroy_ifp(ifp, curvnet);
 		break;
+	case IFDR_VLAN_SET:
+	case IFDR_VLAN_CLEAR:
+		if (ifp->if_type != IFT_L2VLAN)
+			error = ENOTTY;
+		else if (route == IFDR_VLAN_CLEAR) {
+			sx_slock(&ifnet_detach_sxlock);
+			error = vlan_parent_p == NULL ? ENXIO :
+			    (*vlan_parent_p)(ifp, NULL, 0, 0);
+			sx_sunlock(&ifnet_detach_sxlock);
+		} else {
+			struct ifnet_member_req *req;
+			struct file *mfp;
+			struct ifnetdesc *mifd;
+			cap_rights_t caprights;
+			struct ifnet *parent;
+			int i;
+
+			req = data;
+			if (req->imr_flags != 0 || req->imr_tag == 0 ||
+			    req->imr_tag > 4094) {
+				error = EINVAL;
+				break;
+			}
+			for (i = 0; i < nitems(req->imr_spare); i++)
+				if (req->imr_spare[i] != 0)
+					break;
+			if (i != nitems(req->imr_spare)) {
+				error = EINVAL;
+				break;
+			}
+			cap_rights_init_one(&caprights, CAP_IOCTL);
+			error = fget(td, req->imr_fd, &caprights, &mfp);
+			if (error != 0)
+				break;
+			if (mfp->f_type != DTYPE_IFNET) {
+				error = EINVAL;
+				goto vlan_member_out;
+			}
+			mifd = mfp->f_data;
+			if ((atomic_load_acq_64(&mifd->ifd_rights) & IFNR_JOIN) == 0) {
+				error = ENOTCAPABLE;
+				goto vlan_member_out;
+			}
+			parent = mifd->ifd_ifp;
+			if (CRED_TO_VNET(mfp->f_cred) != curvnet ||
+			    parent->if_vnet != curvnet) {
+				error = EXDEV;
+				goto vlan_member_out;
+			}
+			sx_slock(&ifnet_detach_sxlock);
+			if ((parent->if_flags & IFF_DYING) != 0)
+				error = ENXIO;
+			else if (req->imr_tag < IFD_VLAN_LO(atomic_load_acq_32(
+			    &mifd->ifd_vlan_range)) || req->imr_tag >
+			    IFD_VLAN_HI(atomic_load_acq_32(&mifd->ifd_vlan_range)))
+				error = EPERM;
+			else
+				error = vlan_parent_p == NULL ? ENXIO :
+				    (*vlan_parent_p)(ifp, parent, req->imr_tag,
+				    req->imr_proto);
+			sx_sunlock(&ifnet_detach_sxlock);
+vlan_member_out:
+			fdrop(mfp, td);
+		}
+		break;
+	case IFDR_LAGG_ADD:
+	case IFDR_LAGG_DEL: {
+		struct ifnet_member_req *req;
+		struct file *mfp;
+		struct ifnetdesc *mifd;
+		cap_rights_t caprights;
+		struct ifnet *member;
+		int i;
+
+		req = data;
+		if (req->imr_flags != 0 || req->imr_tag != 0 ||
+		    req->imr_proto != 0) {
+			error = EINVAL;
+			break;
+		}
+		for (i = 0; i < nitems(req->imr_spare); i++)
+			if (req->imr_spare[i] != 0)
+				break;
+		if (i != nitems(req->imr_spare)) {
+			error = EINVAL;
+			break;
+		}
+		cap_rights_init_one(&caprights, CAP_IOCTL);
+		error = fget(td, req->imr_fd, &caprights, &mfp);
+		if (error != 0)
+			break;
+		if (mfp->f_type != DTYPE_IFNET) {
+			error = EINVAL;
+			goto lagg_member_out;
+		}
+		mifd = mfp->f_data;
+		if ((atomic_load_acq_64(&mifd->ifd_rights) & IFNR_JOIN) == 0) {
+			error = ENOTCAPABLE;
+			goto lagg_member_out;
+		}
+		member = mifd->ifd_ifp;
+		if (CRED_TO_VNET(mfp->f_cred) != curvnet ||
+		    member->if_vnet != curvnet) {
+			error = EXDEV;
+			goto lagg_member_out;
+		}
+		sx_slock(&ifnet_detach_sxlock);
+		if ((member->if_flags & IFF_DYING) != 0)
+			error = ENXIO;
+		else if (lagg_port_member_p == NULL)
+			error = ENXIO;
+		else
+			error = (*lagg_port_member_p)(ifp, member,
+			    route == IFDR_LAGG_ADD);
+		sx_sunlock(&ifnet_detach_sxlock);
+lagg_member_out:
+		fdrop(mfp, td);
+		break;
+	}
 	default:
 		MPASS(route == IFDR_INFO);
 		ifdesc_info(ifd, ifp, data);
@@ -964,7 +1324,8 @@ ifdesc_ioctl(struct file *fp, u_long cmd, void *data,
 static int
 ifdesc_install(struct thread *td, struct ifnet *ifp, uint64_t rights,
     bool owning, struct ucred *cred, int oflags, struct filecaps *caps,
-    const struct fdinstall_prop *prop, struct filecaps *xcaps, int *fdp)
+    const struct fdinstall_prop *prop, struct filecaps *xcaps,
+    uint32_t vlan_range, int *fdp)
 {
 	struct ifnetdesc *ifd;
 	struct file *fp;
@@ -979,8 +1340,64 @@ ifdesc_install(struct thread *td, struct ifnet *ifp, uint64_t rights,
 		crfree(fp->f_cred);
 		fp->f_cred = crhold(cred);
 	}
-	ifd = ifdesc_alloc(ifp, rights, owning);
+	ifd = ifdesc_alloc(ifp, rights, owning, vlan_range);
 	finit(fp, FREAD | FWRITE, DTYPE_IFNET, ifd, &ifdesc_ops);
+	error = finstall_refed_gate_xcaps(td, fp, fdp, oflags, caps, prop,
+	    xcaps, NULL);
+	if (error != 0)
+		fdrop(fp, td);
+	return (error);
+}
+
+/*
+ * Open under the detach interlock, but install and unwind outside it: a
+ * provider close may destroy a transient interface and take it exclusively.
+ * The source file remains referenced throughout, preserving ifp and cred.
+ */
+static int
+ifdata_install(struct thread *td, struct ifnet *ifp, struct ucred *cred,
+    int oflags, struct filecaps *caps, const struct fdinstall_prop *prop,
+    struct filecaps *xcaps, int *fdp)
+{
+	const struct ifnet_data_ops *ops;
+	struct ifnetdesc *ifd;
+	struct file *fp;
+	void *handle;
+	int error;
+
+	ops = ifnet_data_acquire();
+	if (ops == NULL)
+		return (EOPNOTSUPP);
+	error = falloc_noinstall(td, &fp);
+	if (error != 0) {
+		ifnet_data_release(ops);
+		return (error);
+	}
+	sx_slock(&ifnet_detach_sxlock);
+	if ((ifp->if_flags & IFF_DYING) != 0 ||
+	    ifp->if_vnet != CRED_TO_VNET(cred))
+		error = ENXIO;
+#ifdef VIMAGE
+	else if (VNET_IS_SHUTTING_DOWN(ifp->if_vnet))
+		error = EBUSY;
+#endif
+	else
+		error = ops->open(ifp, td, &handle);
+	sx_sunlock(&ifnet_detach_sxlock);
+	if (error != 0) {
+		fdrop(fp, td);
+		ifnet_data_release(ops);
+		return (error);
+	}
+	if (cred != fp->f_cred) {
+		crfree(fp->f_cred);
+		fp->f_cred = crhold(cred);
+	}
+	if_ref(ifp);
+	ifd = ifdesc_alloc(ifp, 0, false, IFD_VLAN_RANGE_DEFAULT);
+	ifd->ifd_data_ops = ops;
+	ifd->ifd_data = handle;
+	finit(fp, FREAD | FWRITE, DTYPE_IFNET, ifd, &ifdata_ops);
 	error = finstall_refed_gate_xcaps(td, fp, fdp, oflags, caps, prop,
 	    xcaps, NULL);
 	if (error != 0)
@@ -1047,10 +1464,381 @@ sys_ifnet_open(struct thread *td, struct ifnet_open_args *uap)
 		return (error);
 	}
 	error = ifdesc_install(td, ifp, uap->rights, false, td->td_ucred,
-	    ifdesc_oflags(uap->flags), NULL, NULL, NULL, &fd);
+	    ifdesc_oflags(uap->flags), NULL, NULL, NULL,
+	    IFD_VLAN_RANGE_DEFAULT, &fd);
 	if (error == 0)
 		td->td_retval[0] = fd;
 	return (error);
+}
+
+static struct ucred *
+ifdesc_cred_stack(struct ucred *src, struct prison *pr)
+{
+	struct ucred *cred;
+
+	cred = crdup(src);
+	prison_hold(pr);
+	prison_free(cred->cr_prison);
+	cred->cr_prison = pr;
+	return (cred);
+}
+
+static int
+ifdesc_target_check(struct file *fp, struct prison *pr)
+{
+	struct prison *owner;
+	int error;
+
+	owner = prison_owner(fp->f_cred->cr_prison);
+	sx_slock(&allprison_lock);
+	if (!prison_isalive(pr))
+		error = ENOENT;
+	else if (owner != pr && !prison_ischild(owner, pr))
+		error = EXDEV;
+	else
+		error = 0;
+	sx_sunlock(&allprison_lock);
+	return (error);
+}
+
+int
+sys_ifnet_open_at(struct thread *td, struct ifnet_open_at_args *uap)
+{
+	struct epoch_tracker et;
+	cap_rights_t caprights;
+	struct fdinstall_prop prop = { 0 };
+	struct filecaps caps = { 0 }, xcaps = { 0 };
+	uint8_t fdflags;
+	char name[IFNAMSIZ];
+	struct file *fp;
+	struct ifnet *ifp;
+	struct prison *pr;
+	struct ucred *cred;
+	int error, fd;
+
+	if ((uap->flags & ~(IFNET_F_CLOEXEC | IFNET_F_CLOFORK)) != 0 ||
+	    (uap->rights & ~IFNR_ALL) != 0 ||
+	    (uap->name == NULL) == (uap->index == 0))
+		return (EINVAL);
+	if (uap->name != NULL) {
+		error = copyinstr(uap->name, name, sizeof(name), NULL);
+		if (error != 0)
+			return (error);
+		AUDIT_ARG_TEXT(name);
+	}
+	AUDIT_ARG_FD(uap->vfd);
+	AUDIT_ARG_CMD(uap->index);
+	AUDIT_ARG_VALUE((long)uap->rights);
+	AUDIT_ARG_FFLAGS(uap->flags);
+
+	cap_rights_init_one(&caprights, CAP_IOCTL);
+	error = fget(td, uap->vfd, &caprights, &fp);
+	if (error != 0)
+		return (error);
+	error = vnetdesc_get_prison(fp, VNR_IFOPEN, &pr);
+	if (error != 0)
+		goto out_fp;
+	error = ifdesc_target_check(fp, pr);
+	if (error != 0)
+		goto out_pr;
+	error = fdprop_reopen_snapshot(td->td_proc->p_fd, uap->vfd, fp,
+	    &caprights, &prop, &caps, &xcaps, &fdflags);
+	if (error != 0)
+		goto out_pr;
+	/* The VNET ceiling is not a ceiling for an interface descriptor. */
+	if (!filecaps_full(&xcaps))
+		prop.fip_xfer_state = CAP_XFER_NONE;
+	cred = ifdesc_cred_stack(fp->f_cred, pr);
+	CURVNET_SET(pr->pr_vnet);
+	if (uap->name != NULL)
+		ifp = ifunit_ref(name);
+	else {
+		NET_EPOCH_ENTER(et);
+		ifp = uap->index <= USHRT_MAX ?
+		    ifnet_byindex_ref(uap->index) : NULL;
+		NET_EPOCH_EXIT(et);
+	}
+	CURVNET_RESTORE();
+	if (ifp == NULL)
+		error = ENXIO;
+	else {
+		error = ifdesc_mint_check(cred, uap->rights);
+		if (error == 0)
+			error = ifdesc_install(td, ifp, uap->rights, false, cred,
+			    ifdesc_oflags(uap->flags), NULL, &prop, NULL,
+			    IFD_VLAN_RANGE_DEFAULT, &fd);
+		else
+			if_rele(ifp);
+		if (error == 0)
+			td->td_retval[0] = fd;
+	}
+	crfree(cred);
+out_pr:
+	prison_free(pr);
+out_fp:
+	filecaps_free(&caps);
+	filecaps_free(&xcaps);
+	fdrop(fp, td);
+	return (error);
+}
+
+int
+sys_ifnet_derive_at(struct thread *td, struct ifnet_derive_at_args *uap)
+{
+	struct fdinstall_prop prop, vprop;
+	struct filecaps caps, xcaps, vcaps, vxcaps;
+	struct ifnetdesc *ifd;
+	struct file *fp, *vfp;
+	struct ifnet *ifp;
+	struct prison *pr;
+	struct ucred *cred;
+	cap_rights_t needed;
+	uint64_t held;
+	uint8_t fdflags, vfdflags;
+	int error, fd;
+
+	if ((uap->rights & ~IFNR_ALL) != 0 ||
+	    (uap->flags & ~(IFNET_F_CLOEXEC | IFNET_F_CLOFORK)) != 0)
+		return (EINVAL);
+	AUDIT_ARG_FD(uap->fd);
+	AUDIT_ARG_CMD(uap->vfd);
+	AUDIT_ARG_VALUE((long)uap->rights);
+	AUDIT_ARG_FFLAGS(uap->flags);
+
+	cap_rights_init_one(&needed, CAP_IOCTL);
+	error = fget(td, uap->vfd, &needed, &vfp);
+	if (error != 0)
+		return (error);
+	error = vnetdesc_get_prison(vfp, VNR_IFMINT, &pr);
+	if (error != 0)
+		goto out_vfp;
+	error = fget(td, uap->fd, &needed, &fp);
+	if (error != 0)
+		goto out_pr;
+	if (fp->f_ops != &ifdesc_ops) {
+		error = EINVAL;
+		goto out_fp;
+	}
+	error = ifdesc_target_check(fp, pr);
+	if (error != 0)
+		goto out_fp;
+	ifd = fp->f_data;
+	held = atomic_load_acq_64(&ifd->ifd_rights);
+	if ((held & IFNR_DERIVE) == 0 || (uap->rights & ~held) != 0) {
+		error = ENOTCAPABLE;
+		goto out_fp;
+	}
+
+	filecaps_init(&caps);
+	filecaps_init(&xcaps);
+	filecaps_init(&vcaps);
+	filecaps_init(&vxcaps);
+	bzero(&prop, sizeof(prop));
+	bzero(&vprop, sizeof(vprop));
+	error = fdprop_reopen_snapshot(td->td_proc->p_fd, uap->fd, fp,
+	    &needed, &prop, &caps, &xcaps, &fdflags);
+	if (error != 0)
+		goto out_caps;
+	error = fdprop_reopen_snapshot(td->td_proc->p_fd, uap->vfd, vfp,
+	    &needed, &vprop, &vcaps, &vxcaps, &vfdflags);
+	if (error != 0)
+		goto out_caps;
+	fdinstall_prop_tighten(&prop, &vprop);
+	/* The VNET source has a different type.  Its non-default ceiling
+	 * forbids transfer; the interface's own ceiling remains applicable. */
+	filecaps_free(&vcaps);
+	if (!filecaps_full(&vxcaps))
+		prop.fip_xfer_state = CAP_XFER_NONE;
+	(void)fdflags;
+	(void)vfdflags;
+
+	cred = ifdesc_cred_stack(fp->f_cred, pr);
+	error = ifdesc_mint_check(cred, uap->rights);
+	if (error != 0) {
+		crfree(cred);
+		goto out_caps;
+	}
+	ifp = ifd->ifd_ifp;
+	sx_slock(&ifnet_detach_sxlock);
+	if ((ifp->if_flags & IFF_DYING) != 0 || ifp->if_vnet != pr->pr_vnet) {
+		error = ENXIO;
+		sx_sunlock(&ifnet_detach_sxlock);
+		crfree(cred);
+		goto out_caps;
+	}
+	if_ref(ifp);
+	error = ifdesc_install(td, ifp, uap->rights, false, cred,
+	    ifdesc_oflags(uap->flags), &caps, &prop, &xcaps,
+	    atomic_load_acq_32(&ifd->ifd_vlan_range), &fd);
+	sx_sunlock(&ifnet_detach_sxlock);
+	crfree(cred);
+	if (error == 0)
+		td->td_retval[0] = fd;
+out_caps:
+	filecaps_free(&caps);
+	filecaps_free(&xcaps);
+	filecaps_free(&vcaps);
+	filecaps_free(&vxcaps);
+out_fp:
+	fdrop(fp, td);
+out_pr:
+	prison_free(pr);
+out_vfp:
+	fdrop(vfp, td);
+	return (error);
+}
+
+int
+sys_ifnet_create_child(struct thread *td,
+	struct ifnet_create_child_args *uap)
+{
+	const uint64_t child_rights = IFNR_INFO | IFNR_FLAGS | IFNR_MTU |
+	    IFNR_JOIN | IFNR_DERIVE | IFNR_VMOVE | IFNR_DESTROY;
+	cap_rights_t caprights;
+	struct fdinstall_prop prop = { 0 };
+	struct filecaps caps = { 0 }, xcaps = { 0 };
+	uint8_t fdflags;
+	char cloner[IFNAMSIZ];
+	struct ifc_data ifcd;
+	struct ifnet_vlan_child params;
+	struct ifnetdesc *parent_desc;
+	struct file *fp;
+	struct ucred *cred;
+	struct ifnet *parent, *ifp;
+	struct prison *owner;
+	uint32_t vlan_range;
+	int error, fd, undo;
+	bool created;
+
+	if ((uap->flags & ~(IFNET_F_CLOEXEC | IFNET_F_CLOFORK)) != 0 ||
+	    (uap->params == NULL) != (uap->len == 0))
+		return (EINVAL);
+	error = copyinstr(uap->cloner, cloner, sizeof(cloner), NULL);
+	if (error != 0)
+		return (error);
+	AUDIT_ARG_TEXT(cloner);
+	AUDIT_ARG_FD(uap->pfd);
+	AUDIT_ARG_VALUE((long)uap->rights);
+	AUDIT_ARG_FFLAGS(uap->flags);
+	cap_rights_init_one(&caprights, CAP_IOCTL);
+	error = fget(td, uap->pfd, &caprights, &fp);
+	if (error != 0)
+		return (error);
+	if (fp->f_ops != &ifdesc_ops) {
+		error = EINVAL;
+		goto out_fp;
+	}
+	parent_desc = fp->f_data;
+	if ((atomic_load_acq_64(&parent_desc->ifd_rights) & IFNR_SPAWN) == 0) {
+		error = ENOTCAPABLE;
+		goto out_fp;
+	}
+	parent = parent_desc->ifd_ifp;
+	sx_slock(&ifnet_detach_sxlock);
+	if ((parent->if_flags & IFF_DYING) != 0 ||
+	    parent->if_vnet != CRED_TO_VNET(fp->f_cred))
+		error = ENXIO;
+	else
+		error = 0;
+	sx_sunlock(&ifnet_detach_sxlock);
+	if (error != 0)
+		goto out_fp;
+	owner = prison_owner(td->td_ucred->cr_prison);
+	sx_slock(&allprison_lock);
+	if (owner != fp->f_cred->cr_prison &&
+	    !prison_ischild(owner, fp->f_cred->cr_prison)) {
+		error = EXDEV;
+	} else
+		error = 0;
+	sx_sunlock(&allprison_lock);
+	if (error != 0)
+		goto out_fp;
+	if (strcmp(cloner, "vlan") != 0 ||
+	    (parent->if_type != IFT_ETHER && parent->if_type != IFT_L2VLAN &&
+	    parent->if_type != IFT_IEEE8023ADLAG)) {
+		error = EINVAL;
+		goto out_fp;
+	}
+	if ((uap->rights & ~child_rights) != 0) {
+		error = EINVAL;
+		goto out_fp;
+	}
+	if (uap->params == NULL || uap->len != sizeof(params)) {
+		error = EINVAL;
+		goto out_fp;
+	}
+	error = copyin(uap->params, &params, sizeof(params));
+	if (error != 0)
+		goto out_fp;
+	if (params.ivc_tag == 0 || params.ivc_tag >= 4095) {
+		error = EINVAL;
+		goto out_fp;
+	}
+	vlan_range = atomic_load_acq_32(&parent_desc->ifd_vlan_range);
+	if (params.ivc_tag < IFD_VLAN_LO(vlan_range) ||
+	    params.ivc_tag > IFD_VLAN_HI(vlan_range)) {
+		error = EPERM;
+		goto out_fp;
+	}
+	/* Keep the caller's authority but bind it to the parent's VNET. */
+	cred = ifdesc_cred_stack(td->td_ucred, fp->f_cred->cr_prison);
+	error = ifdesc_mint_check(cred, uap->rights);
+	if (error != 0)
+		goto out_cred;
+
+	error = fdprop_reopen_snapshot(td->td_proc->p_fd, uap->pfd, fp,
+	    &caprights, &prop, &caps, &xcaps, &fdflags);
+	if (error != 0)
+		goto out_cred;
+
+	created = false;
+	ifp = NULL;
+	sx_slock(&ifnet_detach_sxlock);
+	if ((parent->if_flags & IFF_DYING) != 0 ||
+	    parent->if_vnet != CRED_TO_VNET(fp->f_cred)) {
+		error = ENXIO;
+		goto out_sx;
+	}
+	memset(&ifcd, 0, sizeof(ifcd));
+	ifcd.flags = IFC_F_RETREF;
+	/* Clone lookup and creation use the current VNET's cloner registry. */
+	CURVNET_SET(parent->if_vnet);
+	error = ifc_create_ifp_cloner("vlan", &ifcd, &ifp);
+	CURVNET_RESTORE();
+	if (error != 0)
+		goto out_sx;
+	created = true;
+	error = vlan_parent_p == NULL ? ENXIO :
+	    (*vlan_parent_p)(ifp, parent, params.ivc_tag, params.ivc_proto);
+	out_sx:
+	sx_sunlock(&ifnet_detach_sxlock);
+	if (error == 0) {
+		if_ref(ifp);
+		error = ifdesc_install(td, ifp, uap->rights, true, cred,
+		    ifdesc_oflags(uap->flags), &caps, &prop, &xcaps, vlan_range,
+		    &fd);
+	}
+	if (error == 0)
+		td->td_retval[0] = fd;
+	else if (created) {
+		undo = if_clone_destroy_ifp(ifp, parent->if_vnet);
+		if (undo != 0 && undo != ENXIO)
+			log(LOG_WARNING, "ifnet_create_child: %s stays after "
+			    "failed configuration: destroy error %d\n",
+			    ifp->if_xname, undo);
+	}
+	/* Keep the caller's reference until a failed install is undone. */
+	if (created)
+		if_rele(ifp);
+	crfree(cred);
+out_fp:
+	filecaps_free(&caps);
+	filecaps_free(&xcaps);
+	fdrop(fp, td);
+	return (error);
+out_cred:
+	crfree(cred);
+	goto out_fp;
 }
 
 /*
@@ -1078,7 +1866,7 @@ sys_ifnet_create(struct thread *td, struct ifnet_create_args *uap)
 	AUDIT_ARG_VALUE((long)uap->rights);
 	AUDIT_ARG_FFLAGS(uap->flags);
 	if ((uap->flags & ~(IFNET_F_CLOEXEC | IFNET_F_CLOFORK |
-	    IFNET_F_OWNING)) != 0 ||
+	    IFNET_F_OWNING | IFNET_F_NOPATHOPEN)) != 0 ||
 	    (uap->rights & ~IFNR_KNOWN) != 0 ||
 	    (uap->params == NULL) != (uap->len == 0))
 		return (EINVAL);
@@ -1086,6 +1874,10 @@ sys_ifnet_create(struct thread *td, struct ifnet_create_args *uap)
 	error = copyinstr(uap->cloner, cloner, sizeof(cloner), NULL);
 	if (error != 0)
 		return (error);
+	if ((uap->flags & IFNET_F_NOPATHOPEN) != 0 &&
+	    strcmp(cloner, "tun") != 0 && strcmp(cloner, "tap") != 0 &&
+	    strcmp(cloner, "vmnet") != 0)
+		return (EOPNOTSUPP);
 	AUDIT_ARG_TEXT(cloner);
 	error = priv_check(td, PRIV_NET_IFCREATE);
 	if (error == 0 && owning)
@@ -1097,6 +1889,8 @@ sys_ifnet_create(struct thread *td, struct ifnet_create_args *uap)
 
 	memset(&ifcd, 0, sizeof(ifcd));
 	ifcd.flags = IFC_F_RETREF;
+	if ((uap->flags & IFNET_F_NOPATHOPEN) != 0)
+		ifcd.flags |= IFC_F_NOPATHOPEN;
 	ifcd.params = __DECONST(void *, uap->params);
 	CURVNET_SET(TD_TO_VNET(td));
 	error = ifc_create_ifp_cloner(cloner, &ifcd, &ifp);
@@ -1113,7 +1907,8 @@ sys_ifnet_create(struct thread *td, struct ifnet_create_args *uap)
 	 */
 	if_ref(ifp);
 	error = ifdesc_install(td, ifp, uap->rights, owning, td->td_ucred,
-	    ifdesc_oflags(uap->flags), NULL, NULL, NULL, &fd);
+	    ifdesc_oflags(uap->flags), NULL, NULL, NULL,
+	    IFD_VLAN_RANGE_DEFAULT, &fd);
 	if (error == 0)
 		td->td_retval[0] = fd;
 	else {
@@ -1125,6 +1920,128 @@ sys_ifnet_create(struct thread *td, struct ifnet_create_args *uap)
 			    "install: destroy error %d\n", ifp->if_xname, undo);
 	}
 	if_rele(ifp);
+	return (error);
+}
+
+/*
+ * ifnet_create_at(2): create and mint in the stack named by a VNET
+ * descriptor.  The descriptor's credential is re-homed into that stack;
+ * both clone and per-right privilege checks use this credential.
+ */
+int
+sys_ifnet_create_at(struct thread *td, struct ifnet_create_at_args *uap)
+{
+	static const char *const basic_cloners[] = { "bridge", "epair", "lo" };
+	cap_rights_t caprights;
+	struct fdinstall_prop prop = { 0 };
+	struct filecaps caps = { 0 }, xcaps = { 0 };
+	uint8_t fdflags;
+	char cloner[IFNAMSIZ];
+	struct ifc_data ifcd;
+	struct file *fp;
+	struct ifnet *ifp;
+	struct prison *pr, *owner;
+	struct ucred *cred;
+	bool basic, owning;
+	int error, fd, i, undo;
+
+	if ((uap->flags & ~(IFNET_F_CLOEXEC | IFNET_F_CLOFORK |
+	    IFNET_F_OWNING | IFNET_F_NOPATHOPEN)) != 0 || (uap->rights & ~IFNR_ALL) != 0 ||
+	    (uap->params == NULL) != (uap->len == 0))
+		return (EINVAL);
+	if (uap->rights & IFNR_DRIVER)
+		return (EINVAL);
+	owning = (uap->flags & IFNET_F_OWNING) != 0;
+	error = copyinstr(uap->cloner, cloner, sizeof(cloner), NULL);
+	if (error != 0)
+		return (error);
+	if ((uap->flags & IFNET_F_NOPATHOPEN) != 0 &&
+	    strcmp(cloner, "tun") != 0 && strcmp(cloner, "tap") != 0 &&
+	    strcmp(cloner, "vmnet") != 0)
+		return (EOPNOTSUPP);
+	AUDIT_ARG_TEXT(cloner);
+	AUDIT_ARG_FD(uap->vfd);
+	AUDIT_ARG_VALUE((long)uap->rights);
+	AUDIT_ARG_FFLAGS(uap->flags);
+
+	cap_rights_init_one(&caprights, CAP_IOCTL);
+	error = fget(td, uap->vfd, &caprights, &fp);
+	if (error != 0)
+		return (error);
+	basic = false;
+	for (i = 0; i < nitems(basic_cloners); i++)
+		if (strcmp(cloner, basic_cloners[i]) == 0) {
+			basic = true;
+			break;
+		}
+	pr = NULL;
+	error = vnetdesc_get_prison(fp, VNR_IFCREATE, &pr);
+	if (error == ENOTCAPABLE && basic)
+		error = vnetdesc_get_prison(fp, VNR_IFCREATE_BASIC, &pr);
+	if (error != 0)
+		goto out_fp;
+	owner = prison_owner(fp->f_cred->cr_prison);
+	sx_slock(&allprison_lock);
+	if (!prison_isalive(pr))
+		error = ENOENT;
+	else if (owner != pr && !prison_ischild(owner, pr))
+		error = EXDEV;
+	sx_sunlock(&allprison_lock);
+	if (error != 0)
+		goto out_pr;
+
+	error = fdprop_reopen_snapshot(td->td_proc->p_fd, uap->vfd, fp,
+	    &caprights, &prop, &caps, &xcaps, &fdflags);
+	if (error != 0)
+		goto out_pr;
+	/* The VNET ceiling is not a ceiling for an interface descriptor. */
+	if (!filecaps_full(&xcaps))
+		prop.fip_xfer_state = CAP_XFER_NONE;
+	cred = crdup(fp->f_cred);
+	prison_hold(pr);
+	prison_free(cred->cr_prison);
+	cred->cr_prison = pr;
+	error = priv_check_cred(cred, PRIV_NET_IFCREATE);
+	if (error == 0 && owning)
+		error = priv_check_cred(cred, PRIV_NET_IFDESTROY);
+	if (error == 0)
+		error = ifdesc_mint_check(cred, uap->rights);
+	if (error != 0) {
+		crfree(cred);
+		goto out_pr;
+	}
+
+	memset(&ifcd, 0, sizeof(ifcd));
+	ifcd.flags = IFC_F_RETREF;
+	if ((uap->flags & IFNET_F_NOPATHOPEN) != 0)
+		ifcd.flags |= IFC_F_NOPATHOPEN;
+	ifcd.params = __DECONST(void *, uap->params);
+	CURVNET_SET(pr->pr_vnet);
+	error = ifc_create_ifp_cloner(cloner, &ifcd, &ifp);
+	CURVNET_RESTORE();
+	if (error == 0) {
+		if_ref(ifp);
+		error = ifdesc_install(td, ifp, uap->rights, owning, cred,
+		    ifdesc_oflags(uap->flags), NULL, &prop, NULL,
+		    IFD_VLAN_RANGE_DEFAULT, &fd);
+		if (error == 0)
+			td->td_retval[0] = fd;
+		else {
+			undo = if_clone_destroy_ifp(ifp, pr->pr_vnet);
+			if (undo != 0 && undo != ENXIO)
+				log(LOG_WARNING, "ifnet_create_at: %s stays after "
+				    "failed install: destroy error %d\n",
+				    ifp->if_xname, undo);
+		}
+		if_rele(ifp);
+	}
+	crfree(cred);
+out_pr:
+	prison_free(pr);
+out_fp:
+	filecaps_free(&caps);
+	filecaps_free(&xcaps);
+	fdrop(fp, td);
 	return (error);
 }
 
@@ -1167,12 +2084,15 @@ sys_ifnet_derive(struct thread *td, struct ifnet_derive_args *uap)
 	}
 	src = srcfp->f_data;
 	held = atomic_load_acq_64(&src->ifd_rights);
-	if ((held & IFNR_DERIVE) == 0 || (uap->rights & ~held) != 0) {
+	if ((held & ((uap->flags & IFNET_DERIVE_DATA) != 0 ?
+	    IFNR_DATA : IFNR_DERIVE)) == 0 || (uap->rights & ~held) != 0) {
 		error = ENOTCAPABLE;
 		goto out;
 	}
 	if ((uap->flags & ~(IFNET_F_CLOEXEC | IFNET_F_CLOFORK |
-	    IFNET_DERIVE_PEER)) != 0) {
+	    IFNET_DERIVE_PEER | IFNET_DERIVE_DATA)) != 0 ||
+	    ((uap->flags & IFNET_DERIVE_DATA) != 0 &&
+	    (uap->rights != 0 || (uap->flags & IFNET_DERIVE_PEER) != 0))) {
 		error = EINVAL;
 		goto out;
 	}
@@ -1183,6 +2103,13 @@ sys_ifnet_derive(struct thread *td, struct ifnet_derive_args *uap)
 	/* The entry flags carry no lookup constraint for an interface. */
 	(void)fdflags;
 	ifp = src->ifd_ifp;
+	if ((uap->flags & IFNET_DERIVE_DATA) != 0) {
+		error = ifdata_install(td, ifp, srcfp->f_cred,
+		    ifdesc_oflags(uap->flags), &caps, &prop, &xcaps, &fd);
+		if (error == 0)
+			td->td_retval[0] = fd;
+		goto out;
+	}
 	if ((uap->flags & IFNET_DERIVE_PEER) != 0) {
 		error = if_clone_peer_ifp(ifp, &ifp);
 		if (error != 0)
@@ -1193,7 +2120,8 @@ sys_ifnet_derive(struct thread *td, struct ifnet_derive_args *uap)
 	} else
 		if_ref(ifp);
 	error = ifdesc_install(td, ifp, uap->rights, false, srcfp->f_cred,
-	    ifdesc_oflags(uap->flags), &caps, &prop, &xcaps, &fd);
+	    ifdesc_oflags(uap->flags), &caps, &prop, &xcaps,
+	    atomic_load_acq_32(&src->ifd_vlan_range), &fd);
 	if (error == 0)
 		td->td_retval[0] = fd;
 out:

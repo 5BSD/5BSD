@@ -23,7 +23,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd September 28, 2025
+.Dd December 21, 2026
 .Dt SYSCTL 9
 .Os
 .Sh NAME
@@ -914,6 +914,35 @@ Dynamically created OIDs automatically get this flag set.
 .It Dv CTLFLAG_VNET
 OID references a VIMAGE-enabled variable.
 .El
+.Sh VNET DESCRIPTOR REQUESTS
+The
+.Dv VNIOC_SYSCTL
+operation described in
+.Xr vnet_create 2
+uses the kernel-only request flag
+.Dv SCTL_VNETDESC .
+For these requests,
+.Va req->cred
+is the descriptor credential and
+.Va req->vnet
+is the selected virtual network stack.
+.Va req->td
+still identifies the calling thread; it does not supply the descriptor's
+authority or target stack.
+.Pp
+The sysctl dispatcher refuses nodes without
+.Dv CTLFLAG_VNET
+before invoking their handler, selects the requested VNET for dispatch,
+and applies securelevel and MAC checks using
+.Va req->cred .
+A handler performing additional credential checks must likewise use
+.Va req->cred
+when
+.Dv SCTL_VNETDESC
+is set, and the calling thread's credential for ordinary requests.
+The request flag and context are supplied by the kernel descriptor path,
+not by user arguments to
+.Xr sysctl 2 .
 .Sh EXAMPLES
 Sample use of
 .Fn SYSCTL_DECL

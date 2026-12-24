@@ -3587,5 +3587,56 @@
 		    int fd
 		);
 	}
+1041	AUE_VNET_CREATE	STD|CAPENABLED {
+		int vnet_create(
+			int jfd,
+			uint64_t rights,
+			int flags
+		);
+	}
+1042	AUE_VNET_OPEN	STD|CAPENABLED {
+		int vnet_open(
+			int fd,
+			uint64_t rights,
+			int flags
+		);
+	}
+1043	AUE_IFNET_CREATE_AT	STD|CAPENABLED {
+		int ifnet_create_at(
+			int vfd,
+			_In_z_ const char *cloner,
+			_In_reads_bytes_opt_(len) const void *params,
+			size_t len,
+			uint64_t rights,
+			int flags
+		);
+	}
+1044	AUE_IFNET_OPEN_AT	STD|CAPENABLED {
+		int ifnet_open_at(
+			int vfd,
+			_In_z_opt_ const char *name,
+			u_int index,
+			uint64_t rights,
+			int flags
+		);
+	}
+1045	AUE_IFNET_DERIVE_AT	STD|CAPENABLED {
+		int ifnet_derive_at(
+			int fd,
+			int vfd,
+			uint64_t rights,
+			int flags
+		);
+	}
+1046	AUE_IFNET_CREATE_CHILD	STD|CAPENABLED {
+		int ifnet_create_child(
+			int pfd,
+			_In_z_ const char *cloner,
+			_In_reads_bytes_opt_(len) const void *params,
+			size_t len,
+			uint64_t rights,
+			int flags
+		);
+	}
 
 ; vim: syntax=off

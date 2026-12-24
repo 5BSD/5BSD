@@ -52,9 +52,21 @@ struct pending_lookup {
 	uid_t requester_owner_uid;
 	pid_t			 provider_pid;
 	uint64_t		 provider_launch_id;
+	uint64_t		 provider_dq_gid;	/* its instance key then */
 	char			 requester_label[SWITCHBOARD_LABEL_MAX];
 	pid_t			 requester_pid;
 	uint64_t		 requester_launch_id;
+	/*
+	 * The requester unit's instance key (F-3.3): a supervised helper opens
+	 * helpers too, and its label alone names only its key-0 instance.
+	 */
+	uint64_t		 requester_dq_gid;
+	/*
+	 * The domain the request was admitted with, for a requester admitted
+	 * by its launch token (G-1, G-2): such a request carries no authority
+	 * stamp to resolve again when the reply is brokered.
+	 */
+	struct svc_domain	 requester_domain;
 	/*
 	 * An ambient requester (a login-session lookup channel, §21) has no
 	 * svc_runtime: ambient_lc identifies it and ambient_domain carries its
@@ -75,19 +87,25 @@ pending_provider_matches(const struct pending_lookup *pending,
     const struct svc_runtime *provider)
 {
 
-	if (pending == NULL || provider == NULL ||
-	    pending->provider_owner_uid != provider->owner_uid ||
-	    strcmp(pending->provider_label, provider->manifest.label) != 0)
+	if (pending == NULL || provider == NULL)
 		return (false);
 	/*
-	 * A waiter registered while the provider's own launch was still
-	 * deferred has no pid/launch generation to pin; the label alone
-	 * identifies whichever launch eventually satisfies it.
+	 * A launched provider is named by its launch id alone (unique,
+	 * svc_launch_sequence), so a helper re-keyed after its launch
+	 * (dq-supervision-follows-responsibility.md G-3) keeps the waiters
+	 * that caused it.
 	 */
-	if (pending->provider_pid <= 0)
-		return (true);
-	return (pending->provider_pid == provider->pid &&
-	    pending->provider_launch_id == provider->launch_id);
+	if (pending->provider_pid > 0)
+		return (pending->provider_launch_id != 0 &&
+		    pending->provider_launch_id == provider->launch_id);
+	/*
+	 * A waiter registered while the provider's own launch was still
+	 * deferred has no launch generation to pin; the label and the
+	 * instance key identify whichever launch eventually satisfies it.
+	 */
+	return (pending->provider_owner_uid == provider->owner_uid &&
+	    pending->provider_dq_gid == provider->dq_gid &&
+	    strcmp(pending->provider_label, provider->manifest.label) == 0);
 }
 
 static struct svc_runtime *
@@ -95,7 +113,8 @@ pending_requester(const struct pending_lookup *pending)
 {
 	struct svc_runtime *requester;
 
-	requester = svc_by_label_scoped(pending->requester_label, pending->requester_owner_uid);
+	/* By its launch: a re-keyed requester keeps its replies (L4). */
+	requester = svc_by_launch_id(pending->requester_launch_id);
 	if (requester == NULL || requester->pid != pending->requester_pid ||
 	    requester->launch_id != pending->requester_launch_id ||
 	    requester->channel_fd < 0)
@@ -113,7 +132,8 @@ pending_launch_waiter(const struct pending_lookup *pending)
 {
 	struct svc_runtime *waiter;
 
-	waiter = svc_by_label_scoped(pending->requester_label, pending->requester_owner_uid);
+	waiter = svc_by_label_keyed(pending->requester_label,
+	    pending->requester_owner_uid, pending->requester_dq_gid);
 	if (waiter == NULL || waiter->state != SVC_STATE_STOPPED)
 		return (NULL);
 	return (waiter);
@@ -286,29 +306,41 @@ on_demand_name_withdraw(struct svc_runtime *svc, const char *name, int kq)
  * Searches sd.services[] directly by provides name, catching both
  * on-demand launches with pending lookups AND boot/reload services
  * that are already STARTING but have no pending lookup yet.
+ *
+ * Only instances with the instance key dq_gid are considered
+ * (dq-supervision-follows-responsibility.md F-3.3): a supervised requester's
+ * helper never serves an unsupervised one, nor the reverse.  Key 0 has one
+ * instance per label, and the first match is taken as before; with several
+ * instances of one nonzero key (G-3's existing-key rule) the most recently
+ * launched is chosen.
  */
 static struct svc_runtime *
-find_launching_service(const char *name, uid_t owner_uid)
+find_launching_service(const char *name, uid_t owner_uid, uint64_t dq_gid)
 {
+	struct svc_runtime *best, *svc;
 	unsigned i, j;
+	bool match;
 
+	best = NULL;
 	for (i = 0; i < sd.nservices; i++) {
-		if (sd.services[i]->owner_uid != owner_uid)
+		svc = sd.services[i];
+		if (svc->owner_uid != owner_uid || svc->dq_gid != dq_gid)
 			continue;
-		if (sd.services[i]->state != SVC_STATE_STARTING &&
-		    sd.services[i]->state != SVC_STATE_RUNNING)
+		if (svc->state != SVC_STATE_STARTING &&
+		    svc->state != SVC_STATE_RUNNING)
 			continue;
-		/* Check by provides name. */
-		for (j = 0; j < sd.services[i]->manifest.nprovides; j++) {
-			if (strcmp(sd.services[i]->manifest.provides[j],
-			    name) == 0)
-				return (sd.services[i]);
-		}
-		/* Check by label. */
-		if (strcmp(sd.services[i]->manifest.label, name) == 0)
-			return (sd.services[i]);
+		/* By provides name, or by label. */
+		match = strcmp(svc->manifest.label, name) == 0;
+		for (j = 0; !match && j < svc->manifest.nprovides; j++)
+			match = strcmp(svc->manifest.provides[j], name) == 0;
+		if (!match)
+			continue;
+		if (dq_gid == 0)
+			return (svc);
+		if (best == NULL || svc->launch_id > best->launch_id)
+			best = svc;
 	}
-	return (NULL);
+	return (best);
 }
 
 /*
@@ -400,7 +432,8 @@ would_deadlock(const char *name, struct svc_runtime *requester,
 			 * in an unrelated on-demand service (e.g. the audit broker)
 			 * is not circular.
 			 */
-			waiter = svc_by_label_scoped(p->requester_label, p->requester_owner_uid);
+			waiter = svc_by_label_keyed(p->requester_label,
+			    p->requester_owner_uid, p->requester_dq_gid);
 			if (waiter == NULL || waiter->owner_uid != provider_owner_uid)
 				continue;
 			for (j = 0; j < waiter->manifest.nprovides; j++) {
@@ -432,10 +465,13 @@ would_deadlock(const char *name, struct svc_runtime *requester,
  * uses its channel's domain, an ambient requester the domain captured at
  * launch — so activation never widens a caller's authority.
  *
+ * provider_dq_gid is the instance key of the provider whose name became ready
+ * (F-3.3): the requester is connected to an instance of that key.
+ *
  * Returns true if a client fd was delivered.
  */
 static bool
-on_demand_broker(struct pending_lookup *pl, int kq)
+on_demand_broker(struct pending_lookup *pl, uint64_t provider_dq_gid, int kq)
 {
 	struct channel_message *request = pl->request;
 	struct svc_runtime *req_svc = NULL;
@@ -473,13 +509,22 @@ on_demand_broker(struct pending_lookup *pl, int kq)
 		domain = &req_svc->domain;
 	}
 
-	if (svc_authority_resolve(request, &actual, &req_svc) == -1) {
+	if (!ambient && channel_message_authority(request) == NULL) {
+		/*
+		 * A unit admitted by its launch token (G-1): no authority
+		 * stamp to resolve again.  It is answered with the domain it
+		 * was admitted with (G-2), as its own requester.
+		 */
+		domain = &pl->requester_domain;
+		client_fd = naming_lookup_observed_keyed(pl->name, req_svc,
+		    domain, request, provider_dq_gid, &error, &sendable);
+	} else if (svc_authority_resolve(request, &actual, &req_svc) == -1) {
 		error = EACCES;
 		client_fd = -1;
 	} else {
 		domain = &actual;
-		client_fd = naming_lookup_observed(pl->name, req_svc, domain,
-		    request, &error, &sendable);
+		client_fd = naming_lookup_observed_keyed(pl->name, req_svc,
+		    domain, request, provider_dq_gid, &error, &sendable);
 	}
 	if (client_fd >= 0) {
 		status = 0;
@@ -616,11 +661,18 @@ svc_launch_or_await(struct svc_runtime *svc, int kq)
 	return (0);
 }
 
+/*
+ * dq_gid is the instance key (dq-supervision-follows-responsibility.md
+ * F-3.3): the id of the queue the requester is attached to or follows, from a
+ * HELPER_OPEN only, else 0.  It keys only a private helper (a "helper." name):
+ * every other unit stays the one instance of its label (R-D11).
+ */
 static int
 od_launch(const char *name, struct svc_runtime *requester,
     struct svc_lookup_channel *ambient_lc, const struct svc_domain *ambient_domain,
-    struct channel_message *request, int kq)
+    uint64_t dq_gid, struct channel_message *request, int kq)
 {
+	char iname[SVC_INSTANCE_NAME_MAX];
 	unsigned bundle_idx, service_idx;
 	struct capbundle *b;
 	struct capbundle_service *asvc;
@@ -639,6 +691,9 @@ od_launch(const char *name, struct svc_runtime *requester,
 	if (bundle_registry_lookup_for_uid(name, lookup_uid, &bundle_idx,
 	    &service_idx) == -1)
 		return (ENOENT);
+	/* Only a private helper has instances per key. */
+	if (strncmp(name, "helper.", 7) != 0)
+		dq_gid = 0;
 
 	/*
 	 * IPC attributes (docs/book/src/plane/attributes.md): a requester that could
@@ -691,6 +746,9 @@ od_launch(const char *name, struct svc_runtime *requester,
 		    sizeof(pl->requester_label));
 		pl->requester_pid = requester->pid;
 		pl->requester_launch_id = requester->launch_id;
+		pl->requester_dq_gid = requester->dq_gid;
+		if (ambient_domain != NULL)
+			pl->requester_domain = *ambient_domain;
 	} else if (ambient_lc != NULL) {
 		strlcpy(pl->requester_label, "ambient",
 		    sizeof(pl->requester_label));
@@ -712,7 +770,8 @@ od_launch(const char *name, struct svc_runtime *requester,
 	}
 
 	/* Check if this service is already running or being launched. */
-	target = find_launching_service(name, bundle_registry_owner_uid(bundle_idx));
+	target = find_launching_service(name, bundle_registry_owner_uid(bundle_idx),
+	    dq_gid);
 	if (target == NULL) {
 		/* Need to actually launch. */
 		b = bundle_registry_get(bundle_idx);
@@ -729,8 +788,8 @@ od_launch(const char *name, struct svc_runtime *requester,
 		 * launch with this activation and leave one instance losing
 		 * its name claims.  Launch through the existing slot instead.
 		 */
-		target = svc_by_label_scoped(capbundle_svc_label(asvc),
-		    bundle_registry_owner_uid(bundle_idx));
+		target = svc_by_label_keyed(capbundle_svc_label(asvc),
+		    bundle_registry_owner_uid(bundle_idx), dq_gid);
 		if (target != NULL) {
 			if (target->state == SVC_STATE_STOPPED) {
 				if (on_demand_circuit_open(target)) {
@@ -758,8 +817,8 @@ od_launch(const char *name, struct svc_runtime *requester,
 				syslog(LOG_INFO,
 				    "on_demand: launching existing unit '%s' "
 				    "(requested by '%s')",
-				    target->manifest.label,
-				    pl->requester_label);
+				    svc_instance_name(target, iname,
+				    sizeof(iname)), pl->requester_label);
 			} else {
 				SWITCHBOARD_PROBE_ON_DEMAND_COALESCE(name);
 			}
@@ -775,6 +834,7 @@ od_launch(const char *name, struct svc_runtime *requester,
 		}
 		target->bundle_idx = bundle_idx;
 		target->bundle_svc_idx = service_idx;
+		target->dq_gid = dq_gid;
 
 		/* Fill manifest from bundle (includes all capabilities). */
 		if (capbundle_svc_fill_manifest(asvc,
@@ -795,6 +855,27 @@ od_launch(const char *name, struct svc_runtime *requester,
 		 */
 		svc_slot_apply_bundle_policy(target, bundle_idx);
 		target->lookup_activated = true;
+
+		/*
+		 * A role-carrying helper for a supervised requester (F-3.4,
+		 * L8) would run followed, without the roles or attributes it
+		 * declared (D336).  Refused before any process state changes;
+		 * the requester, a unit of the helper's own bundle, is told
+		 * EPERM, unmasked.
+		 */
+		if (dq_gid != 0 && svc_helper_role_carrying(target)) {
+			syslog(LOG_NOTICE, "on_demand: refusing '%s': "
+			    "role-carrying helper '%s' for a supervised "
+			    "requester (queue %ju)", name,
+			    target->manifest.label, (uintmax_t)dq_gid);
+			switchboard_audit(AUE_SWITCHBOARD_ONDEMAND, getuid(),
+			    EPERM, "role-carrying helper refused svc=%s "
+			    "name=%s queue=%ju", target->manifest.label, name,
+			    (uintmax_t)dq_gid);
+			free(target);
+			error = EPERM;
+			goto fail_timer;
+		}
 
 		/* Attribution. */
 		if (requester != NULL)
@@ -831,13 +912,14 @@ od_launch(const char *name, struct svc_runtime *requester,
 			goto fail_timer;
 		}
 
+		(void)svc_instance_name(target, iname, sizeof(iname));
 		syslog(LOG_INFO,
 		    "on_demand: launching '%s' (requested by '%s')",
-		    target->manifest.label, target->launched_by);
+		    iname, target->launched_by);
 		SWITCHBOARD_PROBE_ON_DEMAND_LAUNCH(name, target->launched_by);
 		switchboard_audit(AUE_SWITCHBOARD_ONDEMAND, getuid(), 0,
 		    "on-demand launch svc=%s requested_by=%s",
-		    target->manifest.label, target->launched_by);
+		    iname, target->launched_by);
 	} else {
 		SWITCHBOARD_PROBE_ON_DEMAND_COALESCE(name);
 	}
@@ -847,6 +929,7 @@ have_target:
 	    sizeof(pl->provider_label));
 	pl->provider_pid = target->pid;
 	pl->provider_launch_id = target->launch_id;
+	pl->provider_dq_gid = target->dq_gid;
 	pl->next = pending_list;
 	pending_list = pl;
 	npending++;
@@ -868,22 +951,21 @@ fail_waiter:
 /*
  * Activate an on-demand name for a service-to-service requester.  Returns 0 if
  * the launch was initiated (reply deferred, request retained), otherwise the
- * refusal as an errno value (od_launch()).  A sender whose authority cannot be
- * resolved is refused as out of reach (EACCES).
+ * refusal as an errno value (od_launch()).  requester and domain are what
+ * svc_request() admitted the request as: the unit, and the domain of its
+ * authority stamp or of its launch token
+ * (dq-supervision-follows-responsibility.md G-1, G-2).  The stamp is not
+ * resolved again here: a unit admitted by its launch token has none.  dq_gid
+ * is the requester's instance key (F-3.3), nonzero from a HELPER_OPEN only.
  */
 int
 on_demand_launch(const char *name, struct svc_runtime *requester,
+    const struct svc_domain *domain, uint64_t dq_gid,
     struct channel_message *request, int kq)
 {
 
-	struct svc_runtime *sender;
-	struct svc_domain actual;
-
-	if (request == NULL)
-		return (od_launch(name, requester, NULL, NULL, request, kq));
-	if (svc_authority_resolve(request, &actual, &sender) == -1)
-		return (EACCES);
-	return (od_launch(name, sender, NULL, &actual, request, kq));
+	return (od_launch(name, requester, NULL,
+	    request != NULL ? domain : NULL, dq_gid, request, kq));
 }
 
 /*
@@ -902,7 +984,7 @@ on_demand_launch_ambient(const char *name, struct svc_lookup_channel *lc,
 
 	if (svc_authority_resolve(request, &actual, &sender) == -1)
 		return (EACCES);
-	return (od_launch(name, sender, lc, &actual, request, kq));
+	return (od_launch(name, sender, lc, &actual, 0, request, kq));
 }
 
 /*
@@ -994,7 +1076,7 @@ on_demand_name_ready(struct svc_runtime *svc, const char *name, int kq)
 					    waiter->manifest.label);
 			}
 		} else
-			(void)on_demand_broker(pl, kq);
+			(void)on_demand_broker(pl, svc->dq_gid, kq);
 		EV_SET(&kev, pl->timeout_ident, EVFILT_TIMER,
 		    EV_DELETE, 0, 0, NULL);
 		(void)kevent(kq, &kev, 1, NULL, 0, NULL);
@@ -1255,8 +1337,12 @@ on_demand_timeout(uintptr_t ident, int kq)
 		{
 			struct svc_runtime *target;
 
-			target = svc_by_label_scoped(expired_provider, expired_owner_uid);
+			/* By its launch: a label may name several (G-3, H-4). */
+			target = svc_by_launch_id(expired_launch_id);
 			if (target != NULL && target->lookup_activated &&
+			    target->owner_uid == expired_owner_uid &&
+			    strcmp(target->manifest.label,
+			    expired_provider) == 0 &&
 			    target->state == SVC_STATE_STARTING &&
 			    target->pid == expired_pid &&
 			    target->launch_id == expired_launch_id &&
@@ -1366,4 +1452,34 @@ svc_activate_cleanup_provider(const char *label, int kq)
 		}
 	}
 	return (errno = ENOENT, -1);
+}
+
+/*
+ * The token path's first success for this launch
+ * (dq-supervision-follows-responsibility.md G-3, H-2): the launched process
+ * of svc is attached to, or follows, queue qgid, and its messages carry no
+ * authority stamp.  A private helper still keyed 0 (attached at its exec's
+ * commit by the exec guard, after its launch gate) is re-keyed to qgid before
+ * the message is handled, so its names register under the final key and a
+ * key-0 request never reaches it again; the key-0 waiters that caused its
+ * launch stay matched by launch id.  A role-carrying helper is refused
+ * instead (EPERM, nothing latched): every waiter of this launch is answered
+ * EPERM and the slot is stopped.  Every other unit keeps its key: a shared
+ * unit attached at its commit stays the one instance (R-D11).  0 to latch.
+ */
+int
+svc_launch_token_latch(struct svc_runtime *svc, uint64_t qgid)
+{
+
+	if (!svc->manifest.is_helper || svc->dq_gid != 0)
+		return (0);
+	if (svc_helper_role_carrying(svc)) {
+		syslog(LOG_ERR, "service %s: role-carrying helper attached at "
+		    "its commit; stopped", svc->manifest.label);
+		on_demand_provider_failed(svc, EPERM, switchboard_kq);
+		svc_graceful_stop(svc, switchboard_kq);
+		return (EPERM);
+	}
+	svc_rekey(svc, qgid);
+	return (0);
 }

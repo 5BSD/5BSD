@@ -12,6 +12,7 @@
  */
 
 #include "openbsd_compat.h"
+#include "pf_jail.h"
 
 #include <sys/jail.h>
 #include <sys/osd.h>
@@ -201,6 +202,77 @@ pf_jail_resolve_task(void *arg __unused)
 static struct task pf_jail_task = TASK_INITIALIZER(pf_jail_resolve_task, NULL);
 static int pf_jail_osd_slot;
 
+struct pf_jail_data {
+	u_int bound_units;	/* pf_units_mtx; attachment protected by pr_mtx */
+};
+
+static void
+pf_jail_data_free(void *arg)
+{
+	struct pf_jail_data *jd = arg;
+
+	KASSERT(jd->bound_units == 0, ("PF jail freed with bound units"));
+	free(jd, M_PF);
+}
+
+/* The caller holds a prison reference through acquire and release. */
+int
+pf_jail_unit_acquire(struct prison *pr)
+{
+	struct pf_jail_data *jd, *newjd;
+	void **reserve;
+	int error;
+
+	/* Reserve before taking either mutex: OSD installation cannot sleep. */
+	newjd = malloc(sizeof(*newjd), M_PF, M_WAITOK | M_ZERO);
+	reserve = osd_reserve(pf_jail_osd_slot);
+	mtx_lock(&pr->pr_mtx);
+	if (!prison_isalive(pr)) {
+		error = ESRCH;
+		goto out;
+	}
+	jd = osd_jail_get(pr, pf_jail_osd_slot);
+	if (jd == NULL) {
+		error = osd_jail_set_reserved(pr, pf_jail_osd_slot, reserve,
+		    newjd);
+		reserve = NULL;
+		if (error != 0)
+			goto out;
+		jd = newjd;
+		newjd = NULL;
+	}
+	mtx_lock(&pf_units_mtx);
+	if (jd->bound_units >= pf_bound_units_max)
+		error = EAGAIN;
+	else {
+		jd->bound_units++;
+		error = 0;
+	}
+	mtx_unlock(&pf_units_mtx);
+out:
+	mtx_unlock(&pr->pr_mtx);
+	if (reserve != NULL)
+		osd_free_reserved(reserve);
+	free(newjd, M_PF);
+	return (error);
+}
+
+void
+pf_jail_unit_release(struct prison *pr)
+{
+	struct pf_jail_data *jd;
+
+	mtx_lock(&pr->pr_mtx);
+	jd = osd_jail_get(pr, pf_jail_osd_slot);
+	mtx_lock(&pf_units_mtx);
+	KASSERT(jd != NULL && jd->bound_units > 0,
+	    ("PF bound unit charge missing"));
+	jd->bound_units--;
+	mtx_unlock(&pf_units_mtx);
+	mtx_unlock(&pr->pr_mtx);
+}
+
+
 static int
 pf_jail_changed(void *obj __unused, void *data __unused)
 {
@@ -257,5 +329,5 @@ pf_jail_attach(void)
 		[PR_METHOD_REMOVE] = pf_jail_removed,
 	};
 
-	pf_jail_osd_slot = osd_jail_register(NULL, methods);
+	pf_jail_osd_slot = osd_jail_register(pf_jail_data_free, methods);
 }

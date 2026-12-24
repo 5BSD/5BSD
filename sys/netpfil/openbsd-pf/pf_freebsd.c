@@ -17,11 +17,15 @@
  */
 
 #include "openbsd_compat.h"
+#include "pf_jail.h"
 #include "opt_pf.h"	/* PF_TEST_HOOKS */
 
 #include <sys/module.h>
 #include <sys/bitstring.h>
 #include <sys/jail.h>
+#include <sys/capsicum.h>
+#include <sys/file.h>
+#include <sys/filedesc.h>
 
 #include <vm/vm.h>
 #include <vm/vm_extern.h>
@@ -29,6 +33,7 @@
 #include <net/pfvar.h>
 #include <net/pfvar_priv.h>
 #include <net/if_pflog.h>
+#include <net/vnet_desc.h>
 
 /* OpenBSD entry points (pf_ioctl.c, if_pflog.c, pf_if.c, pf.c). */
 void	pfattach(int);
@@ -1306,20 +1311,51 @@ pf_fbsd_attach_existing(void)
 /* ------------------------------------------------------------------ */
 
 #define	PF_FBSD_UNITS	(CLONE_MAPSZ * NBBY)	/* units 1..1023 */
+/* Minor zero is reserved; export the usable capacity, not the bitmap size. */
+SYSCTL_UINT(_net_pf, OID_AUTO, units_max, CTLFLAG_RD,
+    SYSCTL_NULL_UINT_PTR, PF_FBSD_UNITS - 1, "Total allocatable PF device units");
 static bitstr_t bit_decl(pf_units, PF_FBSD_UNITS);
-static struct mtx pf_units_mtx;
+struct mtx pf_units_mtx;
 MTX_SYSINIT(pf_units_mtx, &pf_units_mtx, "pf units", MTX_DEF);
 static struct cdev *pf_dev;
+u_int pf_bound_units_max = PF_FBSD_UNITS / 16;
+
+static int
+pf_bound_units_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	u_int limit;
+	int error;
+
+	mtx_lock(&pf_units_mtx);
+	limit = pf_bound_units_max;
+	mtx_unlock(&pf_units_mtx);
+	error = sysctl_handle_int(oidp, &limit, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (jailed(req->td->td_ucred))
+		return (EPERM);
+	if (limit == 0 || limit >= PF_FBSD_UNITS)
+		return (EINVAL);
+	mtx_lock(&pf_units_mtx);
+	pf_bound_units_max = limit;
+	mtx_unlock(&pf_units_mtx);
+	return (0);
+}
+SYSCTL_PROC(_net_pf, OID_AUTO, bound_units_max,
+    CTLTYPE_UINT | CTLFLAG_RWTUN | CTLFLAG_MPSAFE, NULL, 0,
+    pf_bound_units_sysctl, "IU", "Maximum PF units bound to one prison");
+
 
 struct pf_fbsd_open {
 	int		 unit;
 	volatile u_int	 state;	/* PF_FBSD_FRESH, _USED or _BINDING */
 	struct vnet	*vnet;	/* the opener's vnet: all ioctls act on it */
 	struct ucred	*cred;	/* holds the prison, and so the vnet */
-	struct prison	*bound;	/* DIOCBINDJAIL: held, its vnet replaces */
+	struct prison	*bound;	/* either bind: held and charged */
+	uint32_t	 scope;	/* nonzero for DIOCBINDVNET only */
 };
 
-#define	PF_FBSD_FRESH	0	/* no ioctl yet: DIOCBINDJAIL is allowed */
+#define	PF_FBSD_FRESH	0	/* no ioctl yet: either bind is allowed */
 #define	PF_FBSD_USED	1
 #define	PF_FBSD_BINDING	2
 
@@ -1337,8 +1373,10 @@ pf_fbsd_dtor(void *arg)
 	CURVNET_SET(po->vnet);
 	(void)pfclose(pf_fbsd_minor(po->unit), 0, 0, curproc);
 	CURVNET_RESTORE();
-	if (po->bound != NULL)
+	if (po->bound != NULL) {
+		pf_jail_unit_release(po->bound);
 		prison_free(po->bound);
+	}
 	crfree(po->cred);
 	mtx_lock(&pf_units_mtx);
 	bit_clear(pf_units, po->unit);
@@ -1432,6 +1470,8 @@ pf_fbsd_bindjail(struct pf_fbsd_open *po, int jid, struct thread *td)
 		if (!V_pf_fbsd_ready)
 			error = ENXIO;
 		CURVNET_RESTORE();
+		if (error == 0)
+			error = pf_jail_unit_acquire(pr);
 		if (error != 0)
 			prison_free(pr);
 	}
@@ -1445,7 +1485,58 @@ pf_fbsd_bindjail(struct pf_fbsd_open *po, int jid, struct thread *td)
 	return (error);
 }
 
-/* Every ioctl but DIOCBINDJAIL ends the descriptor's fresh state. */
+/* A scoped bind takes authority from the VNET descriptor, not the caller. */
+static int
+pf_fbsd_bindvnet(struct pf_fbsd_open *po, const struct pfioc_bindvnet *bind,
+    struct thread *td)
+{
+	cap_rights_t rights;
+	struct prison *pr;
+	struct file *fp;
+	int error;
+
+	if (!atomic_cmpset_acq_int(&po->state, PF_FBSD_FRESH, PF_FBSD_BINDING))
+		return (EBUSY);
+	pr = NULL;
+	if (bind->pbv_scope == 0 || (bind->pbv_scope & ~PFS_ALL) != 0 ||
+	    bind->pbv_spare[0] != 0 || bind->pbv_spare[1] != 0) {
+		error = EINVAL;
+		goto out;
+	}
+	error = fget(td, bind->pbv_vfd, cap_rights_init(&rights, CAP_IOCTL), &fp);
+	if (error != 0)
+		goto out;
+	error = vnetdesc_get_prison(fp, VNR_PF, &pr);
+	fdrop(fp, td);
+	if (error == ENOENT)
+		error = ESRCH;
+	if (error != 0)
+		goto out;
+	mtx_lock(&pr->pr_mtx);
+	error = prison_isalive(pr) ? 0 : ESRCH;
+	mtx_unlock(&pr->pr_mtx);
+	if (error != 0)
+		goto out;
+	CURVNET_SET(pr->pr_vnet);
+	error = V_pf_fbsd_ready ? 0 : ENXIO;
+	CURVNET_RESTORE();
+	if (error == 0)
+		error = pf_jail_unit_acquire(pr);
+	if (error == 0) {
+		po->bound = pr;
+		po->vnet = pr->pr_vnet;
+		po->scope = bind->pbv_scope;
+		pr = NULL;
+	}
+out:
+	if (pr != NULL)
+		prison_free(pr);
+	atomic_store_rel_int(&po->state, error == 0 ? PF_FBSD_USED :
+	    PF_FBSD_FRESH);
+	return (error);
+}
+
+/* Every ioctl except the two binds ends the descriptor's fresh state. */
 static int
 pf_fbsd_use(struct pf_fbsd_open *po)
 {
@@ -1605,6 +1696,100 @@ pf_fbsd_ioctl_wired(dev_t dev, u_long cmd, caddr_t data, int flags,
 	return (error);
 }
 
+/* No class for unknown commands or operations shared across stacks. */
+static uint32_t
+pf_fbsd_scope(u_long cmd)
+{
+
+	switch (cmd) {
+	case DIOCGETRULES:
+	case DIOCGETRULE:
+	case DIOCGETSTATE:
+	case DIOCGETSTATUS:
+	case DIOCNATLOOK:
+	case DIOCGETSTATES:
+	case DIOCGETSTATESEXPORT:
+	case DIOCGETTIMEOUT:
+	case DIOCGETLIMIT:
+	case DIOCGETRULESETS:
+	case DIOCGETRULESET:
+	case DIOCRGETTABLES:
+	case DIOCRGETTSTATS:
+	case DIOCRGETADDRS:
+	case DIOCRGETASTATS:
+	case DIOCRTSTADDRS:
+	case DIOCGETSRCNODES:
+	case DIOCIGETIFACES:
+	case DIOCGETSYNFLWATS:
+	case DIOCGETSTATELIM:
+	case DIOCGETNSTATELIM:
+	case DIOCGETSOURCELIM:
+	case DIOCGETNSOURCELIM:
+	case DIOCGETSOURCE:
+	case DIOCGETNSOURCE:
+	case DIOCGETQUEUES:
+	case DIOCGETQUEUE:
+	case DIOCGETQSTATS:
+	case DIOCGETETHRULES:
+	case DIOCGETETHRULE:
+	case DIOCGETETHRULESETS:
+	case DIOCGETETHRULESET:
+	case DIOCXEND:
+		return (PFS_READ);
+	case DIOCXBEGIN:
+	case DIOCXCOMMIT:
+	case DIOCXROLLBACK:
+	case DIOCADDRULE:
+	case DIOCCHANGERULE:
+	case DIOCADDETHRULE:
+	case DIOCADDSTATELIM:
+	case DIOCADDSOURCELIM:
+		return (PFS_RULES);
+	case DIOCRCLRTABLES:
+	case DIOCRADDTABLES:
+	case DIOCRDELTABLES:
+	case DIOCRCLRTSTATS:
+	case DIOCRCLRADDRS:
+	case DIOCRADDADDRS:
+	case DIOCRDELADDRS:
+	case DIOCRSETADDRS:
+	case DIOCRCLRASTATS:
+	case DIOCRSETTFLAGS:
+	case DIOCRINADEFINE:
+		return (PFS_TABLES);
+	case DIOCCLRSTATES:
+	case DIOCKILLSTATES:
+	case DIOCCLRSRCNODES:
+	case DIOCKILLSRCNODES:
+	case DIOCCLRSOURCE:
+	case DIOCCLRSTATUS:
+	case DIOCUDPSTATECOND:
+		return (PFS_STATES);
+	case DIOCSTART:
+	case DIOCSTOP:
+	case DIOCSETSTATUSIF:
+	case DIOCSETTIMEOUT:
+	case DIOCSETREASS:
+	case DIOCSETSYNFLWATS:
+	case DIOCSETSYNCOOKIES:
+	case DIOCSETIFFLAG:
+	case DIOCCLRIFFLAG:
+	case DIOCSETDEBUG:
+	case DIOCSETLIMIT:
+		return (PFS_CONTROL);
+	case DIOCBINDJAIL:
+	case DIOCBINDVNET:
+	case DIOCADDSTATE:
+	case DIOCSETHOSTID:
+	case DIOCOSFPFLUSH:
+	case DIOCOSFPADD:
+	case DIOCOSFPGET:
+	case DIOCADDQUEUE:
+	default:
+		return (0);
+	}
+}
+
 static int
 pf_fbsd_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int flags,
     struct thread *td)
@@ -1623,9 +1808,33 @@ pf_fbsd_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int flags,
 		SDT_PROBE3(pf, ioctl, ioctl, return, cmd, po->unit, error);
 		return (error);
 	}
+	if (cmd == DIOCBINDVNET) {
+		error = pf_fbsd_bindvnet(po, (struct pfioc_bindvnet *)data, td);
+		SDT_PROBE3(pf, ioctl, ioctl, return, cmd, po->unit, error);
+		return (error);
+	}
 	if ((error = pf_fbsd_use(po)) != 0) {
 		SDT_PROBE3(pf, ioctl, ioctl, return, cmd, po->unit, error);
 		return (error);
+	}
+	if (po->scope != 0) {
+		if ((po->scope & pf_fbsd_scope(cmd)) == 0) {
+			error = EPERM;
+			goto out;
+		}
+		if (cmd == DIOCADDRULE || cmd == DIOCCHANGERULE) {
+			struct pf_rule_jail *jail;
+
+			jail = &((struct pfioc_rule *)data)->rule.jail;
+			if (jail->byname || jail->name[0] != '\0' ||
+			    jail->jid[0] != PF_JAIL_NOJID ||
+			    jail->jid[1] != PF_JAIL_NOJID) {
+				error = EPERM;
+				goto out;
+			}
+		}
+		/* Both IP and ether dispatch below receive this authority. */
+		flags |= FWRITE;
 	}
 	/* The target can be more restrictive than a later descriptor holder. */
 	effective_securelevel = td->td_ucred->cr_prison->pr_securelevel;
@@ -1657,6 +1866,7 @@ pf_fbsd_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int flags,
 			pf_eth_hook_update();
 	}
 	CURVNET_RESTORE();
+out:
 	SDT_PROBE3(pf, ioctl, ioctl, return, cmd, po->unit, error);
 	return (error);
 }

@@ -108,6 +108,8 @@ struct if_clone_addreq_v2 {
  * links it, so the caller's use of it cannot outlive it.
  */
 #define	IFC_F_RETREF	0x40000000
+/* 5BSD: tun/tap cdev must refuse path opens from its first publication. */
+#define	IFC_F_NOPATHOPEN	0x20000000
 
 _Static_assert(offsetof(struct if_clone_addreq, destroy_f) ==
     offsetof(struct if_clone_addreq_v2, destroy_f),

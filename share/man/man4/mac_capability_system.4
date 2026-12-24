@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 15, 2026
+.Dd December 22, 2026
 .Dt MAC_CAPABILITY_SYSTEM 4
 .Os
 .Sh NAME
@@ -65,6 +65,33 @@ These exist for born-in-capability-mode brokers
 which cannot issue the ambient system call at all; the held gate replaces
 the privilege check and capability mode is never loosened for the raw
 system call.
+.Ss Network privilege grant
+The
+.Dq network
+system capability grants the following privileges to a credential whose image
+owns a network claim or has a valid authorization against one:
+.Dv PRIV_NET_VNET ,
+.Dv PRIV_NET_IFCREATE ,
+.Dv PRIV_NET_IFDESTROY ,
+.Dv PRIV_NET_SETIFFLAGS ,
+.Dv PRIV_NET_SETIFMTU ,
+.Dv PRIV_NET_SETIFNAME ,
+.Dv PRIV_NET_SETIFCAP ,
+.Dv PRIV_NET_SETIFVNET ,
+.Dv PRIV_NET_BRIDGE ,
+.Dv PRIV_NET_HWIOCTL ,
+.Dv PRIV_NET_LAGG ,
+.Dv PRIV_NET_ADDIFADDR ,
+and
+.Dv PRIV_NET_DELIFADDR .
+An absent claim grants nothing.
+The checked credential may be the credential retained by a descriptor;
+it need not be the calling thread's current credential.
+Descriptor rights, prison restrictions and other MAC policy denials still apply.
+The grant does not authorize raw sockets, link-layer address changes or
+privileged sysctl writes.
+This gate adds a privilege grant; it does not isolate ordinary networking
+operations performed by other credentials with existing authority.
 .Ss Gated Operations
 Each gate corresponds to a bit in the
 .Fa gates
@@ -85,7 +112,8 @@ Gates are combined with bitwise OR.
 .It Dv SYS_GATE_KENV_READ Ta 0x0400 Ta kernel environment reading (get/dump)
 .It Dv SYS_GATE_SETTIME Ta 0x0800 Ta clock step and slew (perform-only)
 .It Dv SYS_GATE_JAIL Ta 0x1000 Ta jail creation and query (perform-only)
-.It Dv SYS_GATE_ALL Ta 0x1ffb Ta all known gates
+.It Dv SYS_GATE_NETWORK Ta 0x2000 Ta descriptor networking privileges
+.It Dv SYS_GATE_ALL Ta 0x3ffb Ta all known gates
 .El
 .Pp
 Bit 0x0004 formerly gated kernel module enumeration
@@ -120,6 +148,7 @@ The MACF hooks enforced for each gate are:
 .It Dv SYS_GATE_ACCT Ta Fn mpo_system_check_acct
 .It Dv SYS_GATE_AUDIT Ta Fn mpo_system_check_auditon , Fn mpo_system_check_auditctl
 .It Dv SYS_GATE_KENV_READ Ta Fn mpo_kenv_check_get , Fn mpo_kenv_check_dump
+.It Dv SYS_GATE_NETWORK Ta Fn mpo_priv_grant
 .El
 .Pp
 .Dv SYS_GATE_SETTIME

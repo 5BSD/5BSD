@@ -9,22 +9,23 @@ int network_daemon_main(void);
 ATF_TC_WITHOUT_HEAD(label_admission);
 ATF_TC_BODY(label_admission, tc)
 {
-	struct net_worker_ent entries[NETWORKCMP_MAX_LABEL_WORKERS];
-	struct service_process *head = NULL;
+	struct network_session_budget *budget;
+	uint64_t ids[NETWORKCMP_MAX_LABEL_WORKERS], peer, replacement;
 
-	memset(entries, 0, sizeof(entries));
-	for (unsigned i = 0; i < nitems(entries); i++) {
-		ATF_REQUIRE(net_worker_admit(head, "org.test.busy"));
-		strlcpy(entries[i].label, "org.test.busy", sizeof(entries[i].label));
-		entries[i].process.next = head;
-		head = &entries[i].process;
-	}
-	ATF_CHECK(!net_worker_admit(head, "org.test.busy"));
-	ATF_CHECK(net_worker_admit(head, "org.test.peer"));
+	(void)tc;
+	ATF_REQUIRE_EQ(0, network_session_budget_create(&budget));
+	for (unsigned i = 0; i < nitems(ids); i++)
+		ATF_REQUIRE_EQ(0, network_session_budget_reserve(budget,
+		    "org.test.busy", &ids[i]));
+	ATF_CHECK_EQ(ENOSPC, network_session_budget_reserve(budget,
+	    "org.test.busy", &replacement));
+	ATF_REQUIRE_EQ(0, network_session_budget_reserve(budget,
+	    "org.test.peer", &peer));
 	/* Exiting a session returns capacity only for its authenticated label. */
-	head = head->next;
-	ATF_CHECK(net_worker_admit(head, "org.test.busy"));
-	ATF_CHECK(net_worker_admit(head, "org.test.peer"));
+	ATF_REQUIRE_EQ(0, network_session_budget_release(budget, ids[0]));
+	ATF_REQUIRE_EQ(0, network_session_budget_reserve(budget,
+	    "org.test.busy", &replacement));
+	network_session_budget_destroy(budget);
 }
 
 ATF_TC_WITHOUT_HEAD(worker_shutdown);

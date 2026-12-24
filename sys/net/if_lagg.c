@@ -131,6 +131,7 @@ static MALLOC_DEFINE(M_LAGG, laggname, "802.3AD Link Aggregation Interface");
 static void	lagg_capabilities(struct lagg_softc *);
 static int	lagg_port_create(struct lagg_softc *, struct ifnet *);
 static int	lagg_port_destroy(struct lagg_port *, int);
+static int	lagg_port_member(struct ifnet *, struct ifnet *, bool);
 static struct mbuf *lagg_input_ethernet(struct ifnet *, struct mbuf *);
 static struct mbuf *lagg_input_infiniband(struct ifnet *, struct mbuf *);
 static void	lagg_linkstate(struct lagg_softc *);
@@ -333,6 +334,7 @@ lagg_modevent(module_t mod, int type, void *data)
 
 	switch (type) {
 	case MOD_LOAD:
+		lagg_port_member_p = lagg_port_member;
 		lagg_input_ethernet_p = lagg_input_ethernet;
 		lagg_input_infiniband_p = lagg_input_infiniband;
 		lagg_linkstate_p = lagg_port_state;
@@ -341,6 +343,7 @@ lagg_modevent(module_t mod, int type, void *data)
 		    EVENTHANDLER_PRI_ANY);
 		break;
 	case MOD_UNLOAD:
+		lagg_port_member_p = NULL;
 		EVENTHANDLER_DEREGISTER(ifnet_departure_event,
 		    lagg_detach_cookie);
 		lagg_input_ethernet_p = NULL;
@@ -351,6 +354,59 @@ lagg_modevent(module_t mod, int type, void *data)
 		return (EOPNOTSUPP);
 	}
 	return (0);
+}
+
+/*
+ * Descriptor-scoped lagg membership.  The caller pins both interfaces under
+ * ifnet_detach_sxlock; this routine serializes the driver's softc and never
+ * performs a name lookup or privilege check.
+ */
+static int
+lagg_port_member(struct ifnet *laggifp, struct ifnet *portifp, bool add)
+{
+	struct lagg_softc *sc;
+	struct lagg_softc *listed;
+	struct lagg_port *lp;
+	int error;
+
+	if (laggifp->if_vnet != curvnet || portifp->if_vnet != curvnet)
+		return (EXDEV);
+	if (laggifp->if_type != IFT_ETHER || laggifp == portifp)
+		return (EINVAL);
+
+	sc = laggifp->if_softc;
+	LAGG_LIST_LOCK();
+	SLIST_FOREACH(listed, &V_lagg_list, sc_entries)
+		if (listed == sc)
+			break;
+	LAGG_LIST_UNLOCK();
+	if (listed == NULL)
+		return (ENOTTY);
+
+	LAGG_XLOCK(sc);
+	if (sc->sc_destroying) {
+		error = ENXIO;
+		goto out;
+	}
+	if (add) {
+		if (portifp->if_lagg != NULL) {
+			error = EBUSY;
+			goto out;
+		}
+		error = lagg_port_create(sc, portifp);
+	} else {
+		lp = portifp->if_lagg;
+		if (lp == NULL || lp->lp_softc != sc) {
+			error = ENOENT;
+			goto out;
+		}
+		error = lagg_port_destroy(lp, 1);
+	}
+out:
+	LAGG_XUNLOCK(sc);
+	if (error == 0)
+		VLAN_CAPABILITIES(laggifp);
+	return (error);
 }
 
 static moduledata_t lagg_mod = {

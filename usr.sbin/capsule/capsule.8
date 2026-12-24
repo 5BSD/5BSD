@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 19, 2026
+.Dd December 22, 2026
 .Dt CAPSULE 8
 .Os
 .Sh NAME
@@ -536,7 +536,15 @@ Available operations:
 .Dq kenv ,
 .Dq kenv_read ,
 .Dq acct ,
-.Dq audit .
+.Dq audit ,
+.Dq settime ,
+.Dq jail ,
+.Dq network .
+The
+.Dq network
+capability grants a bounded set of networking privileges as described in
+.Xr mac_capability_system 4 ;
+it does not isolate ambient networking operations.
 Default: empty (no system operations gated).
 .El
 .Sh CONTROL SOCKET

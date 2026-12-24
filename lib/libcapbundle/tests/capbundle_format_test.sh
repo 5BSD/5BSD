@@ -436,11 +436,11 @@ capability_contract_body()
 	capabilities {
 	    system = ["kldload", "kldunload", "reboot",
 	        "swapon", "swapoff", "sysctl", "kenv", "acct", "audit",
-	        "kenv_read"];
+	        "kenv_read", "settime", "jail", "network"];
 	}
 	EOF
 	atf_check -s exit:0 \
-	    -o match:'capabilities: system=0x' \
+	    -o match:'capabilities: system=0x3ffb' \
 	    "$(atf_get_srcdir)/switchboardctl" verify "$dir"
 }
 capability_contract_cleanup() { cleanup_work; }

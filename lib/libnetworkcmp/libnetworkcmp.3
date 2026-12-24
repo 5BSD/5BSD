@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd October 22, 2026
+.Dd December 22, 2026
 .Dt LIBNETWORKCMP 3
 .Os
 .Sh NAME
@@ -16,7 +16,23 @@
 .Nm networkcmp_client_open_admin ,
 .Nm networkcmp_client_limits ,
 .Nm networkcmp_client_close ,
-.Nm networkcmp_pf_open
+.Nm networkcmp_pf_open ,
+.Nm networkcmp_fabric_client_open ,
+.Nm networkcmp_fabric_client_close ,
+.Nm networkcmp_fabric_client_info ,
+.Nm networkcmp_fabric_plug_port ,
+.Nm networkcmp_fabric_unplug_port ,
+.Nm networkcmp_fabric_get_port ,
+.Nm networkcmp_fabric_watch ,
+.Nm networkcmp_fabric_snapshot ,
+.Nm networkcmp_fabric_snapshot_free ,
+.Nm networkcmp_fabric_open_port_data ,
+.Nm networkcmp_fabric_ensure_network ,
+.Nm networkcmp_fabric_delete_network ,
+.Nm networkcmp_fabric_unbind_port ,
+.Nm networkcmp_fabric_update_remote_group ,
+.Nm networkcmp_fabric_bind_port ,
+.Nm networkcmp_fabric_update_port_policy
 .Nd public client for the system network broker
 .Sh LIBRARY
 .Li libnetworkcmp
@@ -49,6 +65,38 @@
 .Fn networkcmp_freeaddrinfo "struct addrinfo *result"
 .Ft int
 .Fn networkcmp_pf_open "int *out_fd"
+.Ft int
+.Fn networkcmp_fabric_client_open "struct networkcmp_fabric_client **client"
+.Ft void
+.Fn networkcmp_fabric_client_close "struct networkcmp_fabric_client *client"
+.Ft "const struct networkcmp_fabric_info *"
+.Fn networkcmp_fabric_client_info "const struct networkcmp_fabric_client *client"
+.Ft int
+.Fn networkcmp_fabric_plug_port "struct networkcmp_fabric_client *client" "uint64_t request_id" "const char *port_id" "const char *instance_uuid" "const char *mac" "uint8_t migration" "uint64_t *plug_gen" "char devname[16]"
+.Ft int
+.Fn networkcmp_fabric_unplug_port "struct networkcmp_fabric_client *client" "uint64_t request_id" "const char *port_id" "uint64_t plug_gen"
+.Ft int
+.Fn networkcmp_fabric_get_port "struct networkcmp_fabric_client *client" "uint64_t request_id" "const char *port_id" "struct networkcmp_fabric_port *port"
+.Ft int
+.Fn networkcmp_fabric_snapshot "struct networkcmp_fabric_client *client" "size_t max_networks" "size_t max_ports" "struct networkcmp_fabric_snapshot **out"
+.Ft void
+.Fn networkcmp_fabric_snapshot_free "struct networkcmp_fabric_snapshot *snapshot"
+.Ft int
+.Fn networkcmp_fabric_watch "struct networkcmp_fabric_client *client" "uint64_t after_sequence" "uint32_t timeout_ms" "size_t max_events" "struct networkcmp_fabric_event *events" "size_t *nevents" "uint64_t *high_watermark"
+.Ft int
+.Fn networkcmp_fabric_open_port_data "struct networkcmp_fabric_client *client" "uint64_t request_id" "const char *instance_uuid" "const char *port_id" "uint64_t plug_gen" "int *out_fd"
+.Ft int
+.Fn networkcmp_fabric_ensure_network "struct networkcmp_fabric_client *client" "uint64_t request_id" "const char *net_id" "enum networkcmp_fabric_network_type type" "const char *physnet" "uint16_t segmentation_id" "uint16_t mtu" "enum networkcmp_fabric_isolation isolation" "uint64_t *net_gen"
+.Ft int
+.Fn networkcmp_fabric_delete_network "struct networkcmp_fabric_client *client" "uint64_t request_id" "const char *net_id" "uint64_t net_gen"
+.Ft int
+.Fn networkcmp_fabric_unbind_port "struct networkcmp_fabric_client *client" "uint64_t request_id" "const char *port_id" "uint64_t port_gen"
+.Ft int
+.Fn networkcmp_fabric_update_remote_group "struct networkcmp_fabric_client *client" "uint64_t request_id" "const char *group_id" "const struct networkcmp_fabric_ip_address *prefixes" "size_t nprefixes"
+.Ft int
+.Fn networkcmp_fabric_bind_port "struct networkcmp_fabric_client *client" "uint64_t request_id" "const char *port_id" "const char *net_id" "uint64_t binding_gen" "const struct networkcmp_fabric_port_policy *policy" "uint64_t *port_gen"
+.Ft int
+.Fn networkcmp_fabric_update_port_policy "struct networkcmp_fabric_client *client" "uint64_t request_id" "const char *port_id" "uint64_t port_gen" "const struct networkcmp_fabric_port_policy *policy" "uint64_t *new_port_gen"
 .Sh DESCRIPTION
 The
 .Nm
@@ -353,6 +401,141 @@ Native IPv6 hosts entries take precedence unless
 .Dv AI_ALL
 requests both native and mapped entries.
 A matching hosts entry satisfies the lookup before DNS is attempted.
+.Sh Fabric client
+.Fn networkcmp_fabric_client_open
+opens the
+.Dv system.Network.Fabric
+endpoint and validates its protocol information.
+The returned client is
+separate from a
+.Dv system.Network
+client.
+It must be released with
+.Fn networkcmp_fabric_client_close .
+.Fn networkcmp_fabric_client_info
+returns the immutable feature and physnet snapshot negotiated at open.
+.Pp
+.Fn networkcmp_fabric_plug_port
+and
+.Fn networkcmp_fabric_unplug_port
+perform compute-role port lifecycle operations.
+Each requires a nonzero
+.Fa request_id
+for idempotent replay, canonical UUID strings, and the current
+.Fa plug_gen
+where applicable.
+.Fa migration
+is
+.Dv NETWORKCMP_FABRIC_MIGRATION_NONE
+or
+.Dv NETWORKCMP_FABRIC_MIGRATION_DEST .
+.Fn networkcmp_fabric_get_port
+returns the current state and generation fences in
+.Vt struct networkcmp_fabric_port .
+The state is
+.Dv NETWORKCMP_FABRIC_PORT_QUARANTINED ,
+.Dv NETWORKCMP_FABRIC_PORT_BOUND
+or
+.Dv NETWORKCMP_FABRIC_PORT_FAILED .
+The failure state includes a positive errno in
+.Fa error ;
+the other states set it to zero.
+.Fn networkcmp_fabric_snapshot
+collects every page of one immutable network and port capture.
+The client serializes the entire operation against other calls on that handle.
+Caller-supplied limits bound allocation; counts beyond either limit fail with
+.Er E2BIG .
+On success,
+.Fa *out
+receives an allocated snapshot with UUID-ordered network and port arrays and
+one nonzero event watermark.
+An expected port may have no compute plug yet.
+Use that watermark to resume Watch after consuming the entire capture.
+On failure the output pointer is unchanged and all partial data is discarded.
+Inconsistent IDs, counts, cursors, ordering, or metadata fail with
+.Er EPROTO
+and close the session.
+Provider and transport errors are returned without publishing partial state.
+.Fn networkcmp_fabric_snapshot_free
+releases the capture and accepts NULL.
+.Pp
+.Fn networkcmp_fabric_watch
+performs a bounded long poll for ordered Fabric events.
+The caller supplies its last fully consumed sequence in
+.Fa after_sequence
+and a capacity from one through
+.Dv NETWORKCMP_FABRIC_EVENTS_MAX .
+On success,
+.Fa *nevents
+is the number of copied events and
+.Fa *high_watermark
+is the provider's current event sequence.
+The first call uses a zero cursor to establish a baseline without replaying
+old events; subsequent calls use the last consumed event sequence.
+An expired timeout returns an empty event list and the current high watermark.
+An expired retained cursor fails with
+.Er ESTALE ;
+the caller must obtain every page of the protocol's
+.Dv Snapshot
+and continue from its captured high watermark.
+A zero-cursor baseline supplies no object state and does not close the gap
+between state reads and subsequent events.
+The provider must implement the Snapshot capture contract before this can
+be used for agent restart reconciliation.
+Malformed event data fails with
+.Er EPROTO
+and closes the Fabric session.
+Events identify plug, unplug, data-open, data-close, object failure and
+provider reconciliation transitions.
+Failure events carry a positive errno.
+.Fn networkcmp_fabric_open_port_data
+requires the instance UUID, port UUID and matching plug generation; it returns
+a tap data descriptor in
+.Fa *out_fd .
+The client's received descriptor must have exactly the required rights and
+ioctl allowlist, no fcntls, no further transfer, and unlocked close-on-exec
+and close-on-fork flags.
+The sender's one-shot transfer limit is consumed by
+the delivery.
+.Pp
+.Fn networkcmp_fabric_ensure_network
+requests idempotent creation or reconciliation of a network.
+Flat and VLAN networks require a physnet; flat networks use segmentation ID
+zero, and VLAN IDs must be in 1 through 4094.
+Local networks require no physnet or segmentation ID.
+On success, the nonzero network generation is stored in
+.Fa net_gen .
+.Fn networkcmp_fabric_delete_network
+requests deletion of the matching network generation.
+A stale generation is rejected by the broker.
+Both calls require a nonzero request ID and a canonical 36-character UUID.
+VLAN, isolation and generation checks that
+depend on current fabric state remain the broker's responsibility.
+.Fn networkcmp_fabric_unbind_port
+removes the port's matching network binding generation.
+It requires a nonzero request ID and port generation and a canonical UUID.
+A stale generation is rejected by the broker.
+.Fn networkcmp_fabric_update_remote_group
+replaces a remote security group's prefix set, including clearing it with an
+empty set.
+IPv4 addresses have a prefix length from 0 through 32 and zero bytes in the
+unused twelve-byte tail; IPv6 prefixes range from 0 through 128.
+The count is limited to
+.Dv NETWORKCMP_FABRIC_REMOTE_PREFIXES_MAX .
+.Fn networkcmp_fabric_bind_port
+submits a versioned binding and policy snapshot and stores the returned
+nonzero port generation in
+.Fa port_gen .
+The request ID, port and network UUIDs, binding generation, and bounded policy
+vectors are checked locally.
+The policy validates MAC addresses, address family and prefix lengths, the
+remote CIDR syntax and ethertype, security-rule port ranges, protocol values,
+and remote security-group UUIDs before sending the request.
+.Fn networkcmp_fabric_update_port_policy
+submits a replacement policy against the current nonzero port generation.
+On success, the next nonzero generation is stored in
+.Fa new_port_gen .
+A stale generation is rejected by the broker.
 .Sh SEE ALSO
 .Xr cap_net 3 ,
 .Xr getaddrinfo 3 ,

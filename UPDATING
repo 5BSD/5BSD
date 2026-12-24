@@ -27,6 +27,32 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	world, or to merely disable the most expensive debugging functionality
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
+20261222:
+	5BSD PF Ethernet rules add arp-spa table matching for Ethernet/IPv4
+	ARP and REVARP sender addresses. The pf_eth_rule layout and Ethernet
+	rule ioctl sizes change: rebuild/install matching kernel, pfctl and
+	other PF Ethernet-rule consumers together. Old-layout consumers must
+	not be used to administer Ethernet rules on the new kernel.
+
+	5BSD PF adds DIOCBINDVNET for VNR_PF network-stack descriptors, with
+	immutable PFS_* command scopes and scoped write authority for read-only
+	PF opens. Both DIOCBINDVNET and DIOCBINDJAIL now charge a per-prison
+	bound-unit budget, net.pf.bound_units_max (default 64); a bind at the
+	limit returns EAGAIN and leaves the descriptor fresh. Existing
+	BSDNetwork OpenStates clients can therefore receive EAGAIN.
+
+20261221:
+	Network-stack descriptors add kernel-only cred and vnet fields to
+	struct sysctl_req. This changes the KBI: rebuild out-of-tree kernel
+	modules against the matching headers. VNET sysctl handlers performing
+	credential checks must use req->cred for SCTL_VNETDESC requests;
+	req->td remains the calling thread. See sysctl(9).
+
+	CAP_JAIL_VNET is included in CAP_ALL1. Rebuild and stage the matching
+	kernel and libc together: an older libc's capability-rights validation
+	does not recognize the new bit. Normal buildworld/buildkernel supplies
+	the matching components.
+
 20261220:
 	Kernel identity slice R2: launchers set the responsible process with
 	responsibility_set(2), and the cap_process(2) origin calls are gone.

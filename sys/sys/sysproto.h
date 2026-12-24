@@ -2133,6 +2133,45 @@ struct ifnet_derive_args {
 struct rdom_join_args {
 	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
 };
+struct vnet_create_args {
+	char jfd_l_[PADL_(int)]; int jfd; char jfd_r_[PADR_(int)];
+	char rights_l_[PADL_(uint64_t)]; uint64_t rights; char rights_r_[PADR_(uint64_t)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+};
+struct vnet_open_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+	char rights_l_[PADL_(uint64_t)]; uint64_t rights; char rights_r_[PADR_(uint64_t)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+};
+struct ifnet_create_at_args {
+	char vfd_l_[PADL_(int)]; int vfd; char vfd_r_[PADR_(int)];
+	char cloner_l_[PADL_(const char *)]; const char * cloner; char cloner_r_[PADR_(const char *)];
+	char params_l_[PADL_(const void *)]; const void * params; char params_r_[PADR_(const void *)];
+	char len_l_[PADL_(size_t)]; size_t len; char len_r_[PADR_(size_t)];
+	char rights_l_[PADL_(uint64_t)]; uint64_t rights; char rights_r_[PADR_(uint64_t)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+};
+struct ifnet_open_at_args {
+	char vfd_l_[PADL_(int)]; int vfd; char vfd_r_[PADR_(int)];
+	char name_l_[PADL_(const char *)]; const char * name; char name_r_[PADR_(const char *)];
+	char index_l_[PADL_(u_int)]; u_int index; char index_r_[PADR_(u_int)];
+	char rights_l_[PADL_(uint64_t)]; uint64_t rights; char rights_r_[PADR_(uint64_t)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+};
+struct ifnet_derive_at_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+	char vfd_l_[PADL_(int)]; int vfd; char vfd_r_[PADR_(int)];
+	char rights_l_[PADL_(uint64_t)]; uint64_t rights; char rights_r_[PADR_(uint64_t)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+};
+struct ifnet_create_child_args {
+	char pfd_l_[PADL_(int)]; int pfd; char pfd_r_[PADR_(int)];
+	char cloner_l_[PADL_(const char *)]; const char * cloner; char cloner_r_[PADR_(const char *)];
+	char params_l_[PADL_(const void *)]; const void * params; char params_r_[PADR_(const void *)];
+	char len_l_[PADL_(size_t)]; size_t len; char len_r_[PADR_(size_t)];
+	char rights_l_[PADL_(uint64_t)]; uint64_t rights; char rights_r_[PADR_(uint64_t)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+};
 int	sys__exit(struct thread *, struct _exit_args *);
 int	sys_fork(struct thread *, struct fork_args *);
 int	sys_read(struct thread *, struct read_args *);
@@ -2587,6 +2626,12 @@ int	sys_ifnet_create(struct thread *, struct ifnet_create_args *);
 int	sys_jail_socket(struct thread *, struct jail_socket_args *);
 int	sys_ifnet_derive(struct thread *, struct ifnet_derive_args *);
 int	sys_rdom_join(struct thread *, struct rdom_join_args *);
+int	sys_vnet_create(struct thread *, struct vnet_create_args *);
+int	sys_vnet_open(struct thread *, struct vnet_open_args *);
+int	sys_ifnet_create_at(struct thread *, struct ifnet_create_at_args *);
+int	sys_ifnet_open_at(struct thread *, struct ifnet_open_at_args *);
+int	sys_ifnet_derive_at(struct thread *, struct ifnet_derive_at_args *);
+int	sys_ifnet_create_child(struct thread *, struct ifnet_create_child_args *);
 
 #ifdef COMPAT_43
 
@@ -3459,6 +3504,12 @@ int	freebsd14_setgroups(struct thread *, struct freebsd14_setgroups_args *);
 #define	SYS_AUE_jail_socket	AUE_JAIL_SOCKET
 #define	SYS_AUE_ifnet_derive	AUE_IFNET_DERIVE
 #define	SYS_AUE_rdom_join	AUE_RDOM_JOIN
+#define	SYS_AUE_vnet_create	AUE_VNET_CREATE
+#define	SYS_AUE_vnet_open	AUE_VNET_OPEN
+#define	SYS_AUE_ifnet_create_at	AUE_IFNET_CREATE_AT
+#define	SYS_AUE_ifnet_open_at	AUE_IFNET_OPEN_AT
+#define	SYS_AUE_ifnet_derive_at	AUE_IFNET_DERIVE_AT
+#define	SYS_AUE_ifnet_create_child	AUE_IFNET_CREATE_CHILD
 
 #undef PAD_
 #undef PADL_

@@ -19,3 +19,319 @@ state. It verifies that EINTR does not restart the timeout, timeout and poll
 errors survive cleanup, and both initially blocking and nonblocking sockets
 retain their original flags on failure and successful completion. This is
 control-flow coverage, not a wall-clock latency or real TCP timeout result.
+
+Fabric PF budget (fabric_budget_test): pure arithmetic checks for design 5.3.
+Covers all configured pf_stack labels, exact capacity, host reservation, a
+changed kernel bound, invalid inputs, multiplication/addition overflow and
+unchanged output on failure. No live PF descriptors or Fabric admission are
+exercised. Configuration/startup wiring remains part of NB1.
+
+Fabric budget configuration (config_budget_test): links the production UCL
+parser and reservation helper. Three cases cover exact reservation from
+explicit label grants, CPU-count resolution, changed kernel limits, strict
+scalar/object schema and cleared output on parse failure. startup_gate tests
+the current EOPNOTSUPP refusal of requested Stack/Fabric service. It does not
+exercise main(), kernel-limit discovery, live cap changes or a Fabric worker.
+
+The mappings, invalid_mappings, mapping_capacity and settings cases additionally
+cover all three configured roles, unlisted labels, VLAN/flat mappings, explicit
+VLAN range, duplicate/unknown/NUL-aliased keys and values, table capacities,
+and the accepted section 7.5 example (with an explicit journal bound). The
+lookup helpers return configuration only; they do not replace launch-main or
+request-stamp admission. These cases do not acquire any network descriptors.
+
+Fabric limit reader (fabric_limits_test): replaces only sysctlcmp_get, links
+the production reader, parser and budget calculation. current_limits checks
+read order, current capacity, changed limits and reservation. fail_closed
+checks missing/denied/short/malformed values and unchanged output on error.
+No real Sysctl session or host tuning is used. The kernel units_max export
+and live admission rechecks need guest evidence after integration.
+
+Fabric Snapshot integration (2026-12-22)
+----------------------------------------
+fabric_snapshot_test covers retained capture paging, replacement, failure
+atomicity, request validation and reply field mapping with a fake reader
+and reply sink. fabric_snapshot_transport_test is a real-channel guest test;
+it must not run on the host. Neither is live provider admission/state proof.
+The evolution fixture includes the production Fabric declarations plus its
+Probe method, so its historical bsd:1 comparison remains meaningful.
+
+Fabric descriptor keeper (2026-12-22)
+------------------------------------
+fabric_keeper_test covers ownership transfer, failed-send retention, bounded
+capacity, stable non-reused IDs, ordered enumeration after vacant-slot reuse,
+independent tables and invalid arguments. Pipes stand in for owning objects;
+a fake channel_send_reply checks CHANNEL_SEND_MOVE and failure retention.
+It exercises no vnet/tap lifetime or real channel delivery. The keeper is
+main-event-loop serialized; capacity must come from startup resource accounting.
+No keeper operation closes a descriptor; destruction of a nonempty keeper is
+EBUSY. Unit process exit remains the terminal cleanup, while normal destruction
+returns ownership to a worker. Live control/restart integration is pending.
+
+Fabric committed metadata (2026-12-22)
+------------------------------------
+fabric_store_test uses a mock mapstate boundary for table validation, fixed
+little-endian record layout, canonical UUIDs, boot mismatch and malformed
+records, output/capture preservation, and one-view lifetime. Its simulated
+concurrent commit is not proof of libmapstate MVCC or persistence.
+fabric_store_mapstate_test uses real anonymous libmapstate transactions and
+must run only in a disposable guest, like lib/libmapstate/tests. It checks
+uncommitted/aborted writes remain invisible, committed metadata and watermark
+appear together, deletions and boot mismatch. It is not a disk crash test.
+
+The adapter supplies three CRC-protected LIVE tables (fabric_metadata,
+fabric_networks, fabric_ports) for the worker's full schema. Metadata is 32
+bytes: version u32 at 0, reserved zero u32 at 4, boot ID at 8, watermark u64
+at 24. Network records are 96 bytes: UUID at 0, physnet at 37, reserved zero
+at 69, generation u64 at 72, type/isolation u32 at 80/84, VLAN/MTU u16 at
+88/90, errno u32 at 92. Port records are 144 bytes: UUID fields at 0/37/74,
+reserved zero at 111, plug/binding/port generations u64 at 112/120/128,
+state/errno u32 at 136/140. UUID fields include NUL, keys omit it. All scalar
+fields are little-endian. Encode/decode requires canonical zero padding.
+
+Writes join a caller-owned transaction and never commit independently. The
+operation engine must atomically commit these tables with journal, event,
+policy and slot state and advance the watermark; those remaining tables,
+startup/recovery and the live listener are not implemented by this adapter.
+
+PF OpenStates reservation (2026-12-22)
+-------------------------------------
+The budget/config/limit tests now include revision 1.3a R4-Q2's configured
+OpenStates allowance. fabric_budget_test:openstates checks exact-fit and
+over-capacity sums and uint64 overflow. config_budget_test:openstates_budget
+checks independent per-label contributions, absent and explicit-zero settings,
+large sums and the runtime refusal; reject_invalid checks types, range,
+duplicates and rejection in default policy. No quota enforcement is proved.
+Worker exit is not final close of a descriptor delivered to its client;
+future quota tests must cover that distinct lifetime and restart handling.
+The existing startup gate must remain until full admission is implemented.
+
+Fabric operation queue (2026-12-22)
+---------------------------------
+fabric_queue_test exercises the production serialized queue with no threads,
+channels, timers or kernel operations. ordering verifies that disjoint work
+passes blocked work while multi-object jobs cannot be overtaken through one
+of their other keys. capacity_and_reuse covers the total key bound, result
+backpressure and monotonic IDs across vacant-slot reuse. invalid_and_independent
+covers key validation, distinct object namespaces, bad completion transitions,
+independent queues and output preservation.
+
+Jobs carry complete UUID/kind key sets; callers must include every affected
+network, port and remote group with stable identity across generations. Keys
+are copied on submit. Only the worker event loop may access this queue; pool
+threads must report completions to it. Finish is called after effects/state
+commit or completed unwind, not merely after dispatch or client disconnect.
+It releases ordering keys; take releases the result slot and borrowed cookie.
+Destroy refuses any outstanding job/result. No cancellation on peer loss.
+
+Limits must come from startup resource planning. Selection scans bounded job
+and key arrays; scalability and dispatch latency are not qualified. This is
+the ordering/admission core, not the thread pool, completion transport, live
+request decoding, journal, recovery or proof of NB1-13 on real slow operations.
+
+Fabric thread pool (2026-12-22)
+------------------------------
+fabric_pool_test runs real libthr workers and ordinary pipes, with no network
+or capability-channel operations. parallel_order holds one operation on an
+explicit release event, verifies independent work completes, then releases it
+and verifies same-object ordering. Event waits use the design's 30-second
+Fabric call budget as a deadline, not periodic polling. backpressure_and_errors
+checks retained result capacity, invalid callbacks/errors, reuse and busy
+teardown. partial_startup injects pthread_create failures before any worker and
+after one started worker, then creates/destroys a normal pool. The linker wraps
+only pthread_create; successful calls use real libthr. Queue regressions run
+alongside these cases. No latency/packet/restart or live NB1-13 proof.
+
+All public pool calls belong to one event loop. Worker threads only access
+mailboxes under one mutex; operations execute outside it and may not call
+pool APIs or terminate their thread. Completion pipe drain and mailbox scan
+share the notifier's lock, preventing a completion from being drained without
+being collected. A full pipe already supplies readiness. Unexpected internal
+synchronization/notification failure aborts the worker process; supervisor
+restart/reconciliation must handle it. Startup cleanup joins created idle
+threads; destroy refuses outstanding/unreaped jobs and joins only at teardown.
+
+The borrowed notification descriptor must not be read/closed by callers.
+On readiness, take results until EAGAIN. Cookies remain caller-owned and alive
+until taken, even after peer loss. The operation must return only after commit
+or unwind. This pool does not supply request decoding, persistent journals,
+mapstate transaction coordination, kernel networking operations, startup
+resource planning, service supervision or worker recovery. Those integrations
+and independent review/guest evidence remain required.
+
+Journal bound default (2026-12-22)
+--------------------------------
+config_budget_test:journal_default checks that an absent journal_per_client
+resolves to max_ports, explicit positive overrides survive either key order,
+and the uint32 limit is preserved. This is configuration only, not a journal
+allocation, retention, replay or persistence test. Worker startup must still
+validate the aggregate memory/storage cost and require a state location.
+
+fabric_admission_test uses constructed audit tokens and an in-memory role
+table. role_admission covers all three configured roles, absent/mismatched
+labels, missing launched-main proof, invalid IDs, disabled Fabric and output
+preservation. request_binding checks same-process acceptance and refusals for
+child identity, later exec, another prison, missing token and invalid session;
+restarted sessions remain independent. These pure checks do not test broker
+metadata translation, live channel stamps, method authorization or dispatch.
+
+The method_roles case checks all 13 Fabric methods against all three roles,
+including the common GetProtocolInfo handshake, mismatched/missing tokens,
+unknown methods and an unadmitted role. This is policy-component coverage;
+actual generated handlers still need to invoke the combined check.
+
+original_request_stamp compiles the actual fabric_request.c adapter with mock
+libfidl/libchannel boundaries. It checks absence of the original message,
+missing/unreadable stamps, changing sender between calls, and the role check.
+No real channel operation runs in this case. The imported libchannel
+message_audit_token case is compiled only here; run it in the reviewed guest
+qualification, including native and legacy transports.
+
+fabric_dispatch_test compiles production fabric_dispatch.c with mocked binder,
+authorizer and reply boundaries. It invokes all thirteen bound handlers with
+allow and deny decisions, checks authorization-before-operation, copied state,
+error arms, failed denial delivery and shutdown failure. Binding tests refuse
+each omitted handler, invalid inputs and binder failure; binder failure closes
+the connection before state release. These tests do not exercise real FIDL
+transport, the kernel stamp accessor, a shared worker or any Fabric operation.
+
+broker_identity_translation exercises the actual service_identity adapter:
+correct endpoint/role mapping, old sizes, wrong listener/destination, absent
+or unknown proof flags, invalid identity values, reserved bytes, unknown or
+unterminated labels, argument errors and output preservation. All ordinary
+rights do not replace launched-main proof. This fixture constructs metadata;
+it does not prove that a running SwitchBoard minted it.
+
+fabric_session_test uses ordinary pipe descriptors and mocked admission,
+hardening, FIDL creation and guarded-binding boundaries. It verifies fd closure
+on refusal and setup failure, ownership transfer to the connection, connection
+before guard destruction, two outstanding holds, disconnect idempotence,
+refusal of new holds after disconnect, EBUSY while draining and release
+underflow. It starts no worker and performs no live capability/channel calls.
+
+Session admission budget:
+  session_budget_test has pure in-memory cases for the 64-per-label and
+  4096-total limits, copied labels, reuse after release, stale-ID refusal,
+  failure output preservation, invalid inputs and maximum label length.
+  worker_test:label_admission now uses the production reservation table.
+  Real worker teardown/procdesc cases remain guest-only. Neither these pure
+  cases nor the object build proves Fabric control-channel drain integration.
+
+Fabric worker session table:
+  fabric_session_test also links production fabric_sessions.c. Its three
+  table cases use production hold/drain logic with mocked transport and
+  ordinary pipes: a busy disconnected session does not block another drain;
+  notification retry retains the ID and capacity; failed adoption consumes
+  IDs; stale/duplicate IDs and invalid inputs are refused; all 4096 slots
+  remain occupied through drain until reported. These are component checks,
+  not proof of main/worker control-channel authentication or kernel fd move.
+
+Private Fabric control codec:
+  fabric_control_test includes the production codec and stubs libchannel's
+  transport/message APIs. Ordinary pipes check ownership on failed send,
+  successful move and failed validation. Cases check peer identity, generation,
+  envelope shape, identity fields, descriptor metadata, adoption/drain status,
+  preserved rights and clean string tails. These do not prove kernel channel
+  stamping, CHAN_MOVE or inheritance locks; those require guest qualification.
+
+Main Fabric handoff accounting:
+  fabric_handoffs_test links production admission, broker translation, session
+  budget and registry with mocked control send/decode. Four cases cover send
+  rollback, status correlation, worker generations/exit, and shared per-label
+  and total limits with ordinary reservations. Process exit is simulated;
+  actual procdesc observation, channel queue cleanup and event handlers remain
+  guest/integration qualification work.
+
+Dedicated Fabric worker event loop:
+  fabric_worker.c is compiled into BSDNetwork but not started by main yet.
+  Existing pure fabric_dispatch_test cases cover the shared complete-handler
+  validation extracted for worker startup. They do not exercise worker kqueue
+  dispatch, queue backpressure, peer pin bootstrap, process protection or real
+  job/session concurrency. Those require reactor and guest qualification; helper checks are described below.
+
+Worker reactor helper checks:
+  fabric_worker_test includes production fabric_worker.c and calls its event
+  callback, report_progress, update_watches and complete_jobs helpers directly.
+  The process entry is not called and is removed by linker section collection.
+  Transport, session/pool collaborators and kqueue registration are mocked;
+  ordinary pipes check rejected descriptor ownership. Five cases cover reply
+  backpressure and watch transitions, rejected/stale handoffs and terminal
+  status failures, completion draining/error propagation, recovery READY backpressure and
+  bootstrap control/early-handoff refusal. Actual blocking
+  kevent dispatch, process protection, peer bootstrap and job concurrency still
+  require guest evidence; these helper checks do not establish those claims.
+
+Spawn primitive parent-path checks:
+  fabric_spawn_test links production fabric_spawn.c with mocked native pair,
+  pdfork, pdkill, pdwait, hardening and audit-token calls. Ordinary pipe FDs
+  establish success/failure ownership, partial setup retaining child handles,
+  strict failed-reap retention, interrupted wait retry and pre-fork cleanup.
+  The stub returns only the parent branch; no process is forked by these cases.
+  Child inheritance, libchannel construction, protection and readiness remain
+  guest qualification requirements.
+
+Spawner protocol and reactor helper checks:
+  fabric_spawner_test includes production fabric_spawner.c and exercises
+  original-token/envelope validation, descriptor move/partial-take ownership,
+  retained replies under backpressure, one live worker, replacement after
+  confirmed exit, and terminal setup/exit-observation failures. Six cases use
+  mock channel/process-descriptor/kevent calls and real pipe/dup/close calls.
+  No child is created. The blocking process entry, capmode and protection
+  functions are discarded from this test executable. Initial r1 failed on a
+  fixture FD-number reuse assertion; r2 duplicates both fake attachments before
+  closing either source and passes. This is component smoke evidence only;
+  native one-transfer enforcement, child inheritance, main wiring, readiness
+  and recovery still need independent review and matching guest qualification.
+  The four spawn parent-path cases also require XFER_ONCE on returned handles;
+  the spawner hardens its retained supervision duplicate with transfer disabled.
+
+Main-side supervisor component checks:
+  fabric_supervisor_test calls production creation, dispatch, readiness and
+  teardown with mocked spawner/process/channel/handoff APIs and real pipe FDs.
+  Eight cases cover readiness and worker identity gates, confirmed-exit cleanup
+  before replacement, channel failure retaining reservations until exit, early
+  launch exit, fatal spawner failure, retained teardown handles, failed exit
+  observation/watch setup, write-watch changes, unrelated event routing and repeated/stale READY refusal.
+  The spawn parent-path fixture now requires no PD_DAEMON; the spawner codec
+  fixture has a seventh case retaining both handles after ESRCH during identity
+  read. No host child, process descriptor, native channel or protection action
+  is exercised. Last-close kill semantics and real bootstrap/exit behavior must
+  be qualified in guests after source review. Main wiring remains incomplete.
+
+Authenticated readiness handshake checks:
+  fabric_control_test has four cases including READY roundtrip and nine invalid
+  envelope/identity/attachment scenarios. fabric_worker_test has five cases,
+  covering an unset recovery watermark, retained READY through backpressure,
+  no duplicate readiness emission, original-token checks before extension
+  dispatch and refusal of handoffs before readiness. fabric_supervisor_test has
+  eight cases; readiness now enters through receive_ready instead of a direct
+  main-side mark_ready API. A normal bootstrap return is not readiness. These
+  are mocked component checks, not durable-reconciliation or live IPC proof.
+
+fabric_keeper_inspect_test: three pure mocked-ioctl cases (inventory, refusals,
+arguments). Checks owner/rights validation, identity observations, errors and
+unchanged outputs. No real descriptor or kernel calls; guest inventory proof
+remains required.
+
+Keeper kind/enumeration update: fabric_keeper_test also checks immutable kinds
+and slot-array reuse; fabric_keeper_inspect_test checks admitted-kind mismatch,
+inspected enumeration and ESTALE versus end-of-set. Four table/pipe checks and
+three inventory/mock checks pass; no real kernel-owner inventory was exercised.
+
+fabric_inventory_test: four pure codec tests (roundtrip, envelope,
+item_validation, answer_retry), with mocked authentication, channel events
+and keeper lookup. Tests framing/generation/cursor refusal, unchanged outputs,
+empty error records and send-backpressure retry. Original token extraction is
+covered separately by fabric_control_test; live transport proof remains pending.
+
+fabric_inventory_scan_test: four pure mocked-codec cases cover backpressure,
+one outstanding request, explicit end-of-set, bounded capacity, empty inventory,
+terminal errors, replay/early response and arguments. fabric_worker_test now has
+six cases, including recovery_progress_retry: progress precedes READY and a
+retryable error requires queued control output. No live process/channel proof.
+
+fabric_inventory_server_test: four pure mocked-codec/keeper cases cover cached
+response retry, sequencing, terminal errors and arguments. No real owner
+inspection or IPC is exercised. fabric_supervisor_test now has nine cases;
+recovery_progress_retry checks phase restrictions, queued-output retry,
+write-watch removal and fatal errors without a retry event source.

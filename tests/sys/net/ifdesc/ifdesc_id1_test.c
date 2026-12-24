@@ -122,6 +122,14 @@ d_limit(int fd, uint64_t rights)
 	return (IFD_ERR(ioctl(fd, IFNIOC_LIMIT, &rights)));
 }
 
+static int
+d_limit_vlan(int fd, uint16_t lo, uint16_t hi)
+{
+	struct ifnet_vlan_range range = { .ivr_lo = lo, .ivr_hi = hi };
+
+	return (IFD_ERR(ioctl(fd, IFNIOC_LIMIT_VLAN, &range)));
+}
+
 /* SIOCAIFADDR of a.b.c.d/24 on fd (a descriptor: empty name) or by name. */
 static int
 inet_add(int fd, const char *name, const char *addr)
@@ -817,7 +825,7 @@ c8_body(void *arg __unused)
 {
 	struct ifnet_info ii;
 	char a[IFNAMSIZ];
-	int d1, d2, dup1, fd, mtu, s;
+	int d1, d2, d3, dup1, fd, mtu, s;
 
 	s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s == -1 || ifd_epair_create(s, a, sizeof(a)) != 0)
@@ -849,6 +857,21 @@ c8_body(void *arg __unused)
 		close(d2);
 	T_ERR(EINVAL, ifnet_derive(s, IFNR_INFO, 0));
 	T_ERR(EBADF, ifnet_derive(-1, IFNR_INFO, 0));
+
+	/* VLAN limits narrow atomically and are inherited by derived files. */
+	T_RET(0, d_limit_vlan(fd, 100, 200));
+	T_RET(EINVAL, d_limit_vlan(fd, 0, 200));
+	T_RET(EINVAL, d_limit_vlan(fd, 200, 100));
+	T_RET(EINVAL, d_limit_vlan(fd, 100, 4095));
+	T_RET(EPERM, d_limit_vlan(fd, 99, 200));
+	d3 = ifnet_derive(fd, IFNR_INFO, 0);
+	T(d3 >= 0, "derive VLAN-limited descriptor: %s", strerror(errno));
+	if (d3 >= 0) {
+		T_RET(EPERM, d_limit_vlan(d3, 99, 200));
+		T_RET(EPERM, d_limit_vlan(d3, 100, 201));
+		T_RET(0, d_limit_vlan(d3, 120, 180));
+		close(d3);
+	}
 
 	t_sub(0, c8_capmode, &fd);
 

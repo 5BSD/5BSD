@@ -485,4 +485,10 @@ MIASM =  \
 	ifnet_create.o \
 	jail_socket.o \
 	ifnet_derive.o \
-	rdom_join.o
+	rdom_join.o \
+	vnet_create.o \
+	vnet_open.o \
+	ifnet_create_at.o \
+	ifnet_open_at.o \
+	ifnet_derive_at.o \
+	ifnet_create_child.o

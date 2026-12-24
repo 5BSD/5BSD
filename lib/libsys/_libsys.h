@@ -524,6 +524,12 @@ typedef int (__sys_ifnet_create_t)(const char *, const void *, size_t, uint64_t,
 typedef int (__sys_jail_socket_t)(int, int, int, int);
 typedef int (__sys_ifnet_derive_t)(int, uint64_t, int);
 typedef int (__sys_rdom_join_t)(int);
+typedef int (__sys_vnet_create_t)(int, uint64_t, int);
+typedef int (__sys_vnet_open_t)(int, uint64_t, int);
+typedef int (__sys_ifnet_create_at_t)(int, const char *, const void *, size_t, uint64_t, int);
+typedef int (__sys_ifnet_open_at_t)(int, const char *, u_int, uint64_t, int);
+typedef int (__sys_ifnet_derive_at_t)(int, int, uint64_t, int);
+typedef int (__sys_ifnet_create_child_t)(int, const char *, const void *, size_t, uint64_t, int);
 
 _Noreturn void __sys__exit(int rval);
 int __sys_fork(void);
@@ -978,6 +984,12 @@ int __sys_ifnet_create(const char * cloner, const void * params, size_t len, uin
 int __sys_jail_socket(int jfd, int domain, int type, int protocol);
 int __sys_ifnet_derive(int fd, uint64_t rights, int flags);
 int __sys_rdom_join(int fd);
+int __sys_vnet_create(int jfd, uint64_t rights, int flags);
+int __sys_vnet_open(int fd, uint64_t rights, int flags);
+int __sys_ifnet_create_at(int vfd, const char * cloner, const void * params, size_t len, uint64_t rights, int flags);
+int __sys_ifnet_open_at(int vfd, const char * name, u_int index, uint64_t rights, int flags);
+int __sys_ifnet_derive_at(int fd, int vfd, uint64_t rights, int flags);
+int __sys_ifnet_create_child(int pfd, const char * cloner, const void * params, size_t len, uint64_t rights, int flags);
 __END_DECLS
 
 #endif /* __LIBSYS_H_ */

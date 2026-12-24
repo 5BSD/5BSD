@@ -455,6 +455,19 @@ to additionally filter on the physical interface for locally destined packets.
 Set to
 .Li 0
 to disable this feature.
+.It Va net.link.bridge.pfil_local_phys_out
+Set to
+.Li 1
+to additionally filter locally transmitted packets on each outgoing member.
+This includes packets routed through an IP address on the bridge and packets
+originated by the host.
+The member is selected before filtering, including each copy of flooded frames.
+IP member filtering still requires
+.Va net.link.bridge.pfil_member .
+Set to
+.Li 0
+(the default) to retain the usual local output path.
+This setting does not add another bridge-interface filter invocation.
 .It Va net.link.bridge.pfil_layer2
 Set to
 .Li 1
@@ -480,10 +493,30 @@ and
 and replaces
 .Fx Ns 's
 .Va net.link.bridge.ipfw .
+.It Va net.link.bridge.pfil_member_l2
+Set to
+.Li 1
+to run link-layer filters on frames received by bridge member interfaces,
+before the bridge learns their source MAC addresses.
+This includes ARP, REVARP, and non-IP Ethernet frames.
+A dropped frame is neither learned nor forwarded.
+The default is
+.Li 0 .
+It is independent of
+.Va pfil_member ,
+.Va pfil_bridge ,
+and
+.Va pfil_layer2 .
 .El
 .Pp
-ARP and REVARP packets are forwarded without being filtered and others
-that are not IP nor IPv6 packets are not forwarded when
+ARP and REVARP packets do not pass through IP filtering.
+They can be filtered
+on input by link-layer rules when
+.Va net.link.bridge.pfil_member_l2
+is enabled, and on output by link-layer rules when
+.Va net.link.bridge.pfil_layer2
+is enabled.
+Other packets that are not IP nor IPv6 are not forwarded when
 .Va pfil_onlyip
 is enabled.
 .Pp

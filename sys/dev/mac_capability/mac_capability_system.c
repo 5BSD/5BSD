@@ -1800,16 +1800,39 @@ static const struct mac_capability_ops sys_ops = {
  * An authorized module loader must be able to request firmware during driver
  * attach.  The broker runs as an unprivileged capability user, so the normal
  * superuser privilege check is insufficient.  Require an actual KLDLOAD claim
- * (or authorization), even when no gate is claimed; never grant other privileges.
+ * (or authorization), even when no gate is claimed.
  * firmware_get_flags() retains its separate securelevel check.
+ *
+ * The network gate grants only the privileges needed by the descriptor rights
+ * issued by BSDNetwork.  Use the credential supplied to the hook: descriptors
+ * retain their minter's credential and image identity.  Ordinary MAC denial
+ * (including NOPRIVS) and prison checks precede this grant.  Holding a gate does
+ * not bypass either check or the descriptor's own rights checks.
  */
 static int
 sys_mac_priv_grant(struct ucred *cred, int priv)
 {
 
-	if (priv != PRIV_FIRMWARE_LOAD)
+	switch (priv) {
+	case PRIV_FIRMWARE_LOAD:
+		return (sys_holds_gate(cred, SYS_GATE_KLDLOAD, "firmware-load"));
+	case PRIV_NET_VNET:
+	case PRIV_NET_IFCREATE:
+	case PRIV_NET_IFDESTROY:
+	case PRIV_NET_SETIFFLAGS:
+	case PRIV_NET_SETIFMTU:
+	case PRIV_NET_SETIFNAME:
+	case PRIV_NET_SETIFCAP:
+	case PRIV_NET_SETIFVNET:
+	case PRIV_NET_BRIDGE:
+	case PRIV_NET_HWIOCTL:
+	case PRIV_NET_LAGG:
+	case PRIV_NET_ADDIFADDR:
+	case PRIV_NET_DELIFADDR:
+		return (sys_holds_gate(cred, SYS_GATE_NETWORK, "network"));
+	default:
 		return (EPERM);
-	return (sys_holds_gate(cred, SYS_GATE_KLDLOAD, "firmware-load"));
+	}
 }
 
 /*

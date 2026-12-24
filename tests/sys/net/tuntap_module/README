@@ -1,0 +1,23 @@
+Tuntap module lifetime qualification
+====================================
+
+Run module_lifetime_test:data_pins_module only inside a disposable guest,
+with test_suites.FreeBSD.allow_module_unload=true. It changes the guest's
+loaded modules and must run exclusively. Default runs skip with
+DEFERRED_LOADABLE_TUNTAP; a skip is not qualification evidence.
+
+On amd64, build with the maintained target:
+    make -C /usr/src -j$(sysctl -n hw.ncpu) buildkernel KERNCONF=GENERIC-TUNTAP-MODULE
+Install that kernel and its modules into a separate NO_ROOT guest stage,
+and install this directory's tests through buildenv. GENERIC-TUNTAP-MODULE
+inherits GENERIC but removes its built-in tuntap device. It needs no
+fault-injection or test-issuer options; vm-provider uses KERNEL_TIER=main.
+Never run this test on the development host.
+
+The case checks a live data descriptor and a disconnected (HUP) descriptor
+both prevent module unload, checks both compatibility aliases survive the
+refusal, closes the last descriptor, unloads, verifies all three module
+names are absent, reloads, then repeats creation/derive/close/unload. The
+second cycle proves provider registration and cloning work after reload.
+This does not qualify the separate concurrent-close/unload race, memguard,
+packet traffic, PF rules, or broker integration gates.

@@ -195,9 +195,11 @@ struct svc_req_hdr {
  * endpoint is operational, otherwise a positive errno value.  Publication
  * is authorized only for names reserved by this process's provides[].
  */
+#define SVC_NAME_RESULT_IDENTITY_V2 0x01u
+
 struct svc_name_result_req {
 	uint32_t	op;		/* SVC_OP_NAME_RESULT */
-	uint32_t	flags;		/* reserved, must be 0 */
+	uint32_t	flags;		/* SVC_NAME_RESULT_* */
 	int32_t		status;		/* 0 or positive errno */
 	uint32_t	reserved;
 	char		name[SWITCHBOARD_NAME_MAX + 1];
@@ -309,9 +311,12 @@ struct svc_activate_name_msg {
 #define	SVC_RIGHTS_ALL		(~(uint64_t)0)
 #define	SVC_RIGHTS_ADMIN	((uint64_t)1 << 63)	/* administrative bypass */
 
+#define SVC_NEW_CLIENT_V1_SIZE 760u
+#define SVC_NEW_CLIENT_F_LAUNCH_MAIN 0x01u
+
 struct svc_new_client_msg {
 	uint32_t	op;		/* SVC_OP_NEW_CLIENT */
-	uint32_t	flags;		/* reserved */
+	uint32_t	flags;		/* SVC_NEW_CLIENT_F_* */
 	char		service_name[SWITCHBOARD_NAME_MAX + 1];
 	char		client_label[64]; /* label of the connecting service */
 	uint64_t	rights;		/* rights granted to this session */
@@ -326,7 +331,8 @@ struct svc_new_client_msg {
 	 */
 	uint64_t	client_imageid;
 	uint8_t		client_abi;
-	uint8_t		reserved8[7];	/* must be 0 */
+	uint8_t		reserved8[3];	/* must be 0 */
+	int32_t client_prison;		/* from the same audit token */
 	/*
 	 * Container-model identity (docs/book/src/plane/containers-and-storage.md): the
 	 * installed bundle the connecting unit belongs to, so a storage provider
@@ -343,8 +349,12 @@ struct svc_new_client_msg {
 	 */
 	char		groups[SVC_GROUPS_MAX][64];
 	uint64_t storage_client_id; /* broker association, never bearer authority */
+	uint64_t client_uniqueid; /* lookup sender, from the kernel audit token */
+	uint64_t client_execgen;
 };
-_Static_assert(sizeof(struct svc_new_client_msg) == 760,
+_Static_assert(__builtin_offsetof(struct svc_new_client_msg, client_uniqueid) ==
+    SVC_NEW_CLIENT_V1_SIZE, "legacy notification prefix");
+_Static_assert(sizeof(struct svc_new_client_msg) == 776,
     "svc_new_client_msg wire layout");
 _Static_assert(sizeof(((struct svc_new_client_msg *)0)->client_label) ==
     SVC_ANOINT_NAME_MAX, "anointment names share the bundle-label bound");

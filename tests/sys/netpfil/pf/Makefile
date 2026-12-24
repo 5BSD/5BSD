@@ -5,6 +5,8 @@ TESTS_SUBDIRS+=	ioctl
 TESTS_SUBDIRS+=	openbsd
 
 ATF_TESTS_SH+=	anchor \
+		bridge_output \
+		bridge_arp_test \
 		checksum \
 		counters \
 		debug \
@@ -85,6 +87,9 @@ ATF_TESTS_PYTEST+=	tcp.py
 # Allow tests to run in parallel in their own jails
 TEST_METADATA+= execenv="jail"
 TEST_METADATA+= execenv_jail_params="vnet allow.raw_sockets allow.read_msgbuf"
+
+# Own isolated VNET jails and do not alter host PF state.
+TEST_METADATA.bridge_arp_test+= execenv="" execenv_jail_params="" is_exclusive="true"
 
 # Delay observes global SDT probes and changes the privileged shared pool limit.
 TEST_METADATA.delay+= execenv="" execenv_jail_params="" is_exclusive="true"

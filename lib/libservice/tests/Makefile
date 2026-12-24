@@ -34,6 +34,12 @@ ATF_TESTS_C+=	session_bound_test
 .PATH: ${SRCTOP}/lib/libservice
 ATF_TESTS_C+=	software_identity_test
 
+# service_requester_supervised(3) (dq-supervision-follows-responsibility.md
+# G-5, SB-17): needs dq(4), and debug.dq.unverified_open=1 on a test kernel.
+ATF_TESTS_C+=	requester_supervised_test
+CFLAGS.requester_supervised_test+= -I${SRCTOP}/lib/libservice -I${SRCTOP}/lib/libdq
+LIBADD.requester_supervised_test+= service dq bsm
+
 # A test-local Capsule claims /dev/mac_capability through
 # mac_capability_isolation, which hides the node from every other process,
 # and only one stack can hold the claim.  Programs that start such a stack or

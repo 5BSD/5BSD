@@ -612,6 +612,11 @@ fields identify the network interface descriptor
 .Pq Xr ifnet 2 ;
 .Va fs_path
 is the interface's current name.
+.It Li PS_FST_TYPE_VNET
+No type-specific accessor; the generic
+.Vt filestat
+fields identify the virtual network stack descriptor
+.Pq Xr vnet 2 .
 .El
 .Sh SEE ALSO
 .Xr fstat 1 ,

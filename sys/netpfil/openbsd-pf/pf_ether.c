@@ -459,6 +459,8 @@ pf_free_eth_rule(struct pf_keth_rule *rule)
 	pfi_kif_unref(rule->kif, PFI_KIF_REF_RULE);
 	pf_tbladdr_remove(&rule->r.ipsrc.addr);
 	pf_tbladdr_remove(&rule->r.ipdst.addr);
+	if (rule->r.arp_spa_set)
+		pf_tbladdr_remove(&rule->r.arp_spa.addr);
 	pf_keth_anchor_remove(rule);
 	pf_keth_rule_counters_free(rule);
 	free(rule, M_PF);
@@ -651,6 +653,10 @@ pf_eth_rule_check(struct pfioc_eth_rule *pr)
 		return (EINVAL);
 	if (!pf_eth_addr_valid(&r->ipsrc) || !pf_eth_addr_valid(&r->ipdst))
 		return (EINVAL);
+	if (r->arp_spa_set > 1 || (r->arp_spa_set &&
+	    (r->arp_spa.neg > 1 || r->arp_spa.addr.type != PF_ADDR_TABLE ||
+	    !pf_eth_addr_valid(&r->arp_spa))))
+		return (EINVAL);
 	if (r->bridge_to[0] != '\0' && pr->anchor_call[0] != '\0')
 		return (EINVAL);
 	return (0);
@@ -671,6 +677,10 @@ pf_eth_addrule(struct pfioc_eth_rule *pr)
 	rule->r = pr->rule;
 	rule->r.ipsrc.addr.p.tbl = NULL;
 	rule->r.ipdst.addr.p.tbl = NULL;
+	if (rule->r.arp_spa_set)
+		rule->r.arp_spa.addr.p.tbl = NULL;
+	else
+		memset(&rule->r.arp_spa, 0, sizeof(rule->r.arp_spa));
 	rule->r.tag = rule->r.match_tag = rule->r.qid = 0;
 	rule->r.evaluations = 0;
 	rule->r.packets[0] = rule->r.packets[1] = 0;
@@ -718,6 +728,8 @@ pf_eth_addrule(struct pfioc_eth_rule *pr)
 		error = pf_eth_tbladdr_setup(ruleset, &rule->r.ipsrc.addr);
 	if (error == 0)
 		error = pf_eth_tbladdr_setup(ruleset, &rule->r.ipdst.addr);
+	if (error == 0 && rule->r.arp_spa_set)
+		error = pf_eth_tbladdr_setup(ruleset, &rule->r.arp_spa.addr);
 	if (error == 0 && pf_keth_anchor_setup(rule, ruleset, pr->anchor_call))
 		error = EINVAL;
 	if (error != 0) {
@@ -783,6 +795,8 @@ pf_eth_getrule(struct pfioc_eth_rule *pr)
 	pr->rule = rule->r;
 	pf_addr_copyout(&pr->rule.ipsrc.addr);
 	pf_addr_copyout(&pr->rule.ipdst.addr);
+	if (pr->rule.arp_spa_set)
+		pf_addr_copyout(&pr->rule.arp_spa.addr);
 	pr->rule.evaluations = counter_u64_fetch(rule->evaluations);
 	for (i = 0; i < 2; i++) {
 		pr->rule.packets[i] = counter_u64_fetch(rule->packets[i]);
@@ -1054,6 +1068,9 @@ pf_test_eth_rule(int dir, struct pfi_kif *kif, struct ifnet *ifp,
     struct mbuf **m0)
 {
 	struct ip ip;
+	struct ether_arp arp;
+	struct pf_addr arp_sender = { 0 };
+	bool arp_valid = false;
 #ifdef INET6
 	struct ip6_hdr ip6;
 #endif
@@ -1096,6 +1113,20 @@ pf_test_eth_rule(int dir, struct pfi_kif *kif, struct ifnet *ifp,
 	proto = ntohs(e->ether_type);
 
 	switch (proto) {
+	case ETHERTYPE_ARP:
+	case ETHERTYPE_REVARP:
+		/* Validate the complete Ethernet/IPv4 ARP payload, not just SPA. */
+		if (m_length(m, NULL) < sizeof(struct ether_header) + sizeof(arp))
+			break;
+		m_copydata(m, sizeof(struct ether_header), sizeof(arp),
+		    (caddr_t)&arp);
+		if (ntohs(arp.arp_hrd) != ARPHRD_ETHER ||
+		    ntohs(arp.arp_pro) != ETHERTYPE_IP ||
+		    arp.arp_hln != ETHER_ADDR_LEN || arp.arp_pln != 4)
+			break;
+		memcpy(&arp_sender, arp.arp_spa, sizeof(arp.arp_spa));
+		arp_valid = true;
+		break;
 	case ETHERTYPE_IP:
 		if (m_length(m, NULL) < (sizeof(struct ether_header) +
 		    sizeof(ip)))
@@ -1157,6 +1188,15 @@ pf_test_eth_rule(int dir, struct pfi_kif *kif, struct ifnet *ifp,
 			SDT_PROBE3(pf, eth, test_rule, mismatch, r->r.nr, r,
 			    "ip_dst");
 			r = r->skip[PFE_SKIP_DST_IP_ADDR];
+		} else if (r->r.arp_spa_set &&
+		    ((proto != ETHERTYPE_ARP && proto != ETHERTYPE_REVARP) ||
+		    (!arp_valid ? !r->r.arp_spa.neg :
+		    PF_MISMATCHAW_IFP(&r->r.arp_spa.addr, &arp_sender, AF_INET,
+		    r->r.arp_spa.neg, kif, ifp, M_GETFIB(m))))) {
+			/* Malformed ARP fails positive matches and matches negation. */
+			SDT_PROBE3(pf, eth, test_rule, mismatch, r->r.nr, r,
+			    "arp_spa");
+			r = TAILQ_NEXT(r, entries);
 		} else if (r->r.match_tag && !pf_match_eth_tag(r, &tag,
 		    PF_MTAG_R(m)->tag)) {
 			SDT_PROBE3(pf, eth, test_rule, mismatch, r->r.nr, r,

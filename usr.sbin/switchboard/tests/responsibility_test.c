@@ -87,6 +87,23 @@ mac_cap_create_coalition(void)
 	return (-1);
 }
 
+/* FSB: the re-key (execute.c), reached only by the helper verify. */
+void
+svc_rekey(struct svc_runtime *svc, uint64_t dq_gid)
+{
+
+	svc->dq_gid = dq_gid;
+}
+
+/* FSB: the role rule (unit_token.c), reached only by the helper verify. */
+bool
+svc_helper_role_carrying(const struct svc_runtime *svc)
+{
+
+	(void)svc;
+	return (false);
+}
+
 /*
  * responsibility_set(2): the calls switchboard made (target, whether resp
  * was NULL, and its uniqueid) and, per call, the errno to answer (0 for

@@ -49,6 +49,9 @@ ATF_TESTS_C+=	authority_issuer_probe_test
 PROGS+=		authority_issuer_helper
 ATF_TESTS_C+=	mac_capability_mount_test
 ATF_TESTS_C+=	mac_capability_system_test
+ATF_TESTS_C+=	network_gate_test
+LIBADD.network_gate_test+=	jail sys
+TEST_METADATA.network_gate_test+=	is_exclusive="true"
 ATF_TESTS_C+=	mac_ntpd_delegate_test
 # These programs change or assert on global state, so run each alone (ATF
 # test cases cannot carry is_exclusive; it is program metadata):

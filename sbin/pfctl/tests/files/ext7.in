@@ -1,0 +1,4 @@
+# 5BSD: ARP sender table matching, both forms and REVARP
+ether block in proto 0x0806 arp-spa ! <allowed>
+ether pass quick proto 0x8035 arp-spa <allowed>
+ether pass arp-spa <allowed>

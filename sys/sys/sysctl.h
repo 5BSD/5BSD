@@ -163,12 +163,16 @@
  * controls.
  */
 #define	SCTL_GATED	2
+/* Set only by the VNET descriptor sysctl ioctl; never from syscall input. */
+#define	SCTL_VNETDESC	4
 
 /*
  * This describes the access space for a sysctl request.  This is needed
  * so that we can use the interface from the kernel or from user-space.
  */
 struct thread;
+struct ucred;
+struct vnet;
 struct sysctl_req {
 	struct thread	*td;		/* used for access checking */
 	int		 lock;		/* wiring state */
@@ -182,6 +186,9 @@ struct sysctl_req {
 	int		(*newfunc)(struct sysctl_req *, void *, size_t);
 	size_t		 validlen;
 	int		 flags;
+	/* Kernel-only authority/context supplied by a VNET descriptor ioctl. */
+	struct ucred	*cred;
+	struct vnet	*vnet;
 };
 
 struct sysctl_oid;
@@ -1213,6 +1220,11 @@ int	sysctl_ctx_entry_del(struct sysctl_ctx_list *clist,
 int	kernel_sysctl(struct thread *td, int *name, u_int namelen, void *old,
 	    size_t *oldlenp, void *new, size_t newlen, size_t *retval,
 	    int flags);
+#ifdef VIMAGE
+int	kernel_sysctl_vnetdesc(struct thread *td, struct ucred *cred,
+	    struct vnet *vnet, int *name, u_int namelen, void *old,
+	    size_t *oldlenp, void *new, size_t newlen, size_t *retval);
+#endif
 int	kernel_sysctlbyname(struct thread *td, char *name, void *old,
 	    size_t *oldlenp, void *new, size_t newlen, size_t *retval,
 	    int flags);

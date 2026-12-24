@@ -1,0 +1,3 @@
+ether block in proto 0x0806 l3 all arp-spa ! <allowed>
+ether pass quick proto 0x8035 l3 all arp-spa <allowed>
+ether pass l3 all arp-spa <allowed>

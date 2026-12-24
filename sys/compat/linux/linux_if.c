@@ -129,7 +129,12 @@ linux_ifnet_vnet_uninit(void *arg __unused)
 	clear_unrhdr(V_linux_eth_unr);
 	delete_unrhdr(V_linux_eth_unr);
 }
-VNET_SYSUNINIT(linux_ifnet_vnet_uninit, SI_SUB_INIT_IF, SI_ORDER_ANY,
+/*
+ * VNET destructors run in reverse order.  Keep the allocator alive through
+ * the departure events from cloners torn down at SI_SUB_INIT_IF, including
+ * lagg and vlan; equal priorities depend on module registration order.
+ */
+VNET_SYSUNINIT(linux_ifnet_vnet_uninit, SI_SUB_INIT_IF, SI_ORDER_FIRST,
     linux_ifnet_vnet_uninit, NULL);
 
 /*

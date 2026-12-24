@@ -1303,6 +1303,16 @@ pass in on em0 tagged lan
 .Pp
 An ether rule consists of:
 .Bl -tag -width xxxx
+.It Cm arp-spa Oo Cm \&! Oc Aq Ar table
+Match the sender IPv4 address of an Ethernet ARP or REVARP frame against a
+table in the rule's anchor context.
+The ARP hardware type must be Ethernet, the protocol type IPv4, the hardware
+address length six, and the protocol address length four.
+Malformed or truncated ARP frames fail a positive match and match its
+negation.
+Other EtherTypes match neither form.
+This option does not validate IPv6 Neighbor Discovery targets.
+A default block rule is needed to reject frames that match no pass rule.
 .It Cm pass | block
 Pass or drop the frame.
 .It Cm in | out
@@ -3288,7 +3298,8 @@ etherhosts     = "all" | [ "from" macspec ] [ "to" macspec ]
 macspec        = [ "!" ] mac | "{" mac-list "}"
 mac            = mac-address [ "/" number | "&" mac-address ]
 etherfilteropts = etherfilteropt [ etherfilteropts ]
-etherfilteropt = "tag" string | [ "!" ] "tagged" string |
+etherfilteropt = "arp-spa" [ "!" ] "<" string ">" |
+                 "tag" string | [ "!" ] "tagged" string |
                  "queue" ( string | "(" string ")" ) |
                  "label" string | "ridentifier" number |
                  ( "dnpipe" | "dnqueue" ) number

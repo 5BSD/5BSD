@@ -43,6 +43,7 @@
 #include "resolver.h"
 #include "pf_session.h"
 #include "state.h"
+#include "session_budget.h"
 #include <network_state.h>
 #include <networkcmp_server.h>
 #include <logcmp.h>
@@ -1740,7 +1741,6 @@ start_pf_session(int fd, struct service_context *ctx, const char *label, int *pd
 	return (0);
 }
 
-#define	NETWORKCMP_MAX_WORKERS	4096u
 #define	NETWORKCMP_RESOLVER_TIMER	1
 #define	NETWORKCMP_RESOLVER_REFRESH_SECONDS	5
 
@@ -1748,42 +1748,28 @@ start_pf_session(int fd, struct service_context *ctx, const char *label, int *pd
 struct net_worker_ent {
 	/* First member permits the shared process teardown helper to free it. */
 	struct service_process process;
-	char label[64];
+	uint64_t reservation;
 };
-#define NETWORKCMP_MAX_LABEL_WORKERS 64u
 
-static bool
-net_worker_admit(const struct service_process *workers, const char *label)
-{
-	unsigned count = 0;
-
-	for (; workers != NULL; workers = workers->next) {
-		const struct net_worker_ent *entry = (const void *)workers;
-
-		if (strcmp(entry->label, label) == 0 &&
-		    ++count >= NETWORKCMP_MAX_LABEL_WORKERS)
-			return (false);
-	}
-	return (true);
-}
-
-static void
+static int
 net_worker_remove(struct service_process **head, struct service_process *w,
-    size_t *count)
+    struct network_session_budget *budget)
 {
 	struct service_process **cursor;
-	int status;
+	int error, status;
 
 	for (cursor = head; *cursor != NULL && *cursor != w;
 	    cursor = &(*cursor)->next)
 		;
-	if (*cursor == w)
-		*cursor = w->next;
+	if (*cursor != w)
+		return (ENOENT);
+	*cursor = w->next;
 	(void)pdwait(w->pd, &status, WEXITED | WNOHANG, NULL, NULL);
 	(void)close(w->pd);
+	error = network_session_budget_release(budget,
+	    ((struct net_worker_ent *)(void *)w)->reservation);
 	free(w);
-	if (*count != 0)
-		(*count)--;
+	return (error);
 }
 
 int
@@ -1791,6 +1777,7 @@ main(void)
 {
 	struct service_process *workers = NULL, *w;
 	struct net_worker_ent *entry;
+	struct network_session_budget *budget = NULL;
 	struct networkcmp_config config;
 	struct service_identity identity;
 	struct service_listener *listener, *listeners[4];
@@ -1801,7 +1788,7 @@ main(void)
 	struct service_provider *provider;
 	struct service_context *ctx;
 	struct kevent event, change;
-	size_t nworkers = 0;
+	uint64_t reservation;
 	int error, fd, cfgfd, kq;
 	const char *expected_name;
 
@@ -1817,6 +1804,17 @@ main(void)
 	if (networkcmp_config_load_fd(&config, cfgfd) == -1) {
 		syslog(LOG_ERR, "network policy rejected: %m");
 		return (1);
+	}
+	error = networkcmp_config_runtime_supported(&config);
+	if (error != 0) {
+		syslog(LOG_ERR, "requested Stack/Fabric configuration unavailable: %s",
+		    strerror(error));
+		return (1);
+	}
+	error = network_session_budget_create(&budget);
+	if (error != 0) {
+		errno = error;
+		goto fail;
 	}
 	/*
 	 * Acquire the bootstrap context, then initialize the in-process resolver
@@ -1889,7 +1887,11 @@ main(void)
 			continue;
 		}
 		if (event.filter == EVFILT_PROCDESC) {
-			net_worker_remove(&workers, event.udata, &nworkers);
+			error = net_worker_remove(&workers, event.udata, budget);
+			if (error != 0) {
+				errno = error;
+				goto fail;
+			}
 			continue;
 		}
 		listener = event.udata;
@@ -1902,6 +1904,7 @@ main(void)
 
 				status = service_processes_stop(&workers) == -1 ? errno : 0;
 				network_state_server_destroy(state_server);
+				network_session_budget_destroy(budget);
 				if (status != 0) {
 					errno = status;
 					return (1);
@@ -1942,14 +1945,6 @@ main(void)
 				    identity.client_label);
 			continue;
 		}
-		if (nworkers >= NETWORKCMP_MAX_WORKERS ||
-		    !net_worker_admit(workers, identity.client_label)) {
-			net_log(main_logger(), LOG_WARNING,
-			    "worker limit reached; dropping %s",
-			    identity.client_label);
-			close(fd);
-			continue;
-		}
 		if (listener == listeners[2] &&
 		    !network_pf_admit(identity.rights)) {
 			net_log(main_logger(), LOG_WARNING,
@@ -1958,10 +1953,19 @@ main(void)
 			close(fd);
 			continue;
 		}
+		error = network_session_budget_reserve(budget, identity.client_label,
+		    &reservation);
+		if (error != 0) {
+			net_log(main_logger(), LOG_WARNING,
+			    "session admission for %s: %s", identity.client_label,
+			    strerror(error));
+			close(fd);
+			continue;
+		}
 		entry = calloc(1, sizeof(*entry));
 		w = entry != NULL ? &entry->process : NULL;
 		if (entry != NULL)
-			strlcpy(entry->label, identity.client_label, sizeof(entry->label));
+			entry->reservation = reservation;
 		if (w == NULL || (listener == listeners[2] ?
 		    start_pf_session(fd, ctx, identity.client_label, &w->pd) :
 		    start_session(fd, identity.client_label, identity.rights,
@@ -1969,8 +1973,13 @@ main(void)
 			net_log(main_logger(), LOG_WARNING,
 			    "session for %s rejected: %m",
 			    identity.client_label);
+			error = network_session_budget_release(budget, reservation);
 			free(w);
 			close(fd);
+			if (error != 0) {
+				errno = error;
+				goto fail;
+			}
 			continue;
 		}
 		close(fd);
@@ -1984,25 +1993,36 @@ main(void)
 			 * Cannot watch it.  The child runs under a PD_DAEMON
 			 * descriptor, so close(pd) would NOT kill it -- it would
 			 * keep serving its client as an unwatched, unreapable
-			 * orphan still holding its network capabilities.  KILL,
-			 * reap, then drop our handle.  It is not on the list yet
-			 * and was never counted (nworkers++ is below), so leave
-			 * nworkers untouched (net_worker_remove would decrement it
-			 * and could not kill a live PD_DAEMON child).
+			 * orphan still holding its network capabilities. KILL,
+			 * reap, then drop our handle and admission reservation.
+			 * It is not on the worker list yet.
 			 */
 			net_log(main_logger(), LOG_WARNING,
 			    "procdesc watch for %s: %m", identity.client_label);
-			(void)pdkill(w->pd, SIGKILL);
-			while (pdwait(w->pd, &status, WEXITED, NULL, NULL) == -1 &&
-			    errno == EINTR)
-				;
+			if (pdkill(w->pd, SIGKILL) == -1 && errno != ESRCH) {
+				w->next = workers;
+				workers = w;
+				goto fail;
+			}
+			do {
+				error = pdwait(w->pd, &status, WEXITED, NULL, NULL);
+			} while (error == -1 && errno == EINTR);
+			if (error == -1 && errno != ECHILD && errno != ESRCH) {
+				w->next = workers;
+				workers = w;
+				goto fail;
+			}
 			(void)close(w->pd);
+			error = network_session_budget_release(budget, reservation);
 			free(w);
+			if (error != 0) {
+				errno = error;
+				goto fail;
+			}
 			continue;
 		}
 		w->next = workers;
 		workers = w;
-		nworkers++;
 	}
 
 fail:
@@ -2010,6 +2030,7 @@ fail:
 	if (service_processes_stop(&workers) == -1)
 		net_log(main_logger(), LOG_ERR, "worker shutdown: %m");
 	network_state_server_destroy(state_server);
+	network_session_budget_destroy(budget);
 	return (1);
 }
 #endif

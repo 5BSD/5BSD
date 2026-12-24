@@ -191,6 +191,9 @@ struct lagg_reqopts {
 
 #ifdef _KERNEL
 
+struct ifnet;
+extern int (*lagg_port_member_p)(struct ifnet *, struct ifnet *, bool);
+
 /*
  * Internal kernel part
  */

@@ -73,6 +73,7 @@
 
 #include <net/route.h>
 #include <net/vnet.h>
+#include <net/vnet_desc.h>
 #include <netlink/netlink.h>
 
 #include <security/audit/audit.h>
@@ -313,9 +314,11 @@ jail_socket_check_jail(struct prison *pr, struct thread *td, bool reserve)
 }
 
 /*
- * Draft: create a socket in a jail descriptor's owned VNET.  The held jail
- * file supplies both the prison and the minter credential; the identity-
- * checked snapshot supplies the entry's Boundary state and transfer ceiling.
+ * Create a socket in a prison's owned VNET, selected through either a jail
+ * descriptor or a VNET descriptor.  Jail descriptors require their minter
+ * credential's attach authority; a VNET descriptor's VNR_SOCKET right is
+ * the authority.  The identity-checked snapshot supplies the entry's
+ * Boundary state and transfer ceiling.
  */
 int
 kern_jail_socket(struct thread *td, int jfd, int domain, int type,
@@ -331,7 +334,7 @@ kern_jail_socket(struct thread *td, int jfd, int domain, int type,
 	cap_rights_t rights;
 	uint8_t fdflags;
 	int fd, error, oflag, fflag, jid, posted;
-	bool dq, reserved;
+	bool dq, isvnet, reserved;
 
 	jfp = fp = NULL;
 	pr = NULL;
@@ -356,21 +359,35 @@ kern_jail_socket(struct thread *td, int jfd, int domain, int type,
 		type &= ~SOCK_NONBLOCK;
 		fflag |= FNONBLOCK;
 	}
-	cap_rights_init(&rights, CAP_JAIL_SOCKET);
+	/* Look up the object first; check its type-specific authority below. */
+	cap_rights_init(&rights);
 	error = fget(td, jfd, &rights, &jfp);
 	if (error != 0)
 		goto out;
-	error = jaildesc_get_prison(jfp, &pr);
+	isvnet = false;
+#ifdef VIMAGE
+	if (jfp->f_type == DTYPE_VNET) {
+		isvnet = true;
+		cap_rights_init(&rights, CAP_IOCTL);
+		error = fdprop_reopen_snapshot(td->td_proc->p_fd, jfd, jfp,
+		    &rights, &prop, &caps, &xcaps, &fdflags);
+		if (error == 0)
+			error = vnetdesc_get_prison(jfp, VNR_SOCKET, &pr);
+	} else
+#endif
+	{
+		cap_rights_init(&rights, CAP_JAIL_SOCKET);
+		error = fdprop_reopen_snapshot(td->td_proc->p_fd, jfd, jfp,
+		    &rights, &prop, &caps, &xcaps, &fdflags);
+		if (error == 0)
+			error = jaildesc_get_prison(jfp, &pr);
+	}
 	if (error != 0)
 		goto out;
 	jid = pr->pr_id;
-	error = fdprop_reopen_snapshot(td->td_proc->p_fd, jfd, jfp, &rights,
-	    &prop, &caps, &xcaps, &fdflags);
-	if (error != 0)
-		goto out;
 	if (!filecaps_full(&xcaps))
 		prop.fip_xfer_state = CAP_XFER_NONE;
-	error = priv_check_cred(jfp->f_cred, PRIV_JAIL_ATTACH);
+	error = isvnet ? 0 : priv_check_cred(jfp->f_cred, PRIV_JAIL_ATTACH);
 #ifdef MAC
 	if (error == 0)
 		error = mac_prison_check_attach(td->td_ucred, pr);
@@ -507,7 +524,6 @@ kern_bindat(struct thread *td, int dirfd, int fd, struct sockaddr *sa)
 		if (IN_CAPABILITY_MODE(td))
 			return (ECAPMODE);
 	}
-#endif
 
 	AUDIT_ARG_FD(fd);
 	AUDIT_ARG_SOCKADDR(td, dirfd, sa);
@@ -525,6 +541,7 @@ kern_bindat(struct thread *td, int dirfd, int fd, struct sockaddr *sa)
 #ifdef KTRACE
 	if (KTRPOINT(td, KTR_STRUCT))
 		ktrsockaddr(sa);
+#endif
 #ifdef MAC
 	error = mac_socket_check_bind(td->td_ucred, so, sa);
 	if (error != 0)
@@ -791,7 +808,6 @@ kern_connectat(struct thread *td, int dirfd, int fd, struct sockaddr *sa)
 		if (IN_CAPABILITY_MODE(td))
 			return (ECAPMODE);
 	}
-#endif
 
 	AUDIT_ARG_FD(fd);
 	AUDIT_ARG_SOCKADDR(td, dirfd, sa);
@@ -813,6 +829,7 @@ kern_connectat(struct thread *td, int dirfd, int fd, struct sockaddr *sa)
 #ifdef KTRACE
 	if (KTRPOINT(td, KTR_STRUCT))
 		ktrsockaddr(sa);
+#endif
 #ifdef MAC
 	error = mac_socket_check_connect(td->td_ucred, so, sa);
 	if (error != 0)
@@ -1031,7 +1048,6 @@ sendit(struct thread *td, int s, struct msghdr *mp, int flags)
 			error = ECAPMODE;
 			goto bad;
 		}
-#endif
 	} else {
 		to = NULL;
 	}
@@ -1041,6 +1057,7 @@ sendit(struct thread *td, int s, struct msghdr *mp, int flags)
 #ifdef COMPAT_OLDSOCK
 		    && (mp->msg_flags != MSG_COMPAT ||
 		    !SV_PROC_FLAG(td->td_proc, SV_AOUT))
+#endif
 		) {
 			error = EINVAL;
 			goto bad;

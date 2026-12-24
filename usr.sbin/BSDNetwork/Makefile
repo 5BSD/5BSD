@@ -4,6 +4,11 @@ PACKAGE=	bsdnetwork
 PROG=	BSDNetwork
 MAN=		BSDNetwork.8
 SRCS=		networkcmp.c config.c policy.c resolver.c pf_session.c state.c
+SRCS+=		session_budget.c fabric_control.c fabric_handoffs.c fabric_worker.c fabric_spawn.c fabric_spawner.c fabric_supervisor.c
+SRCS+=		fabric_admission.c fabric_request.c fabric_dispatch.c fabric_broker_identity.c fabric_session.c fabric_sessions.c
+SRCS+=		fabric_budget.c fabric_limits.c fabric_keeper.c fabric_keeper_wire.c fabric_keeper_inspect.c fabric_inventory.c fabric_inventory_scan.c fabric_inventory_server.c
+SRCS+=		fabric_snapshot.c fabric_snapshot_wire.c fabric_store.c fabric_queue.c fabric_pool.c
+CFLAGS+=	-I${SRCTOP}/lib/libmapstate
 
 # Full binding at load (no lazy PLT): everything the linker needs is resolved
 # during exec, before the daemon enters capability mode, so no library work
@@ -22,7 +27,7 @@ CFLAGS+=	-I${SRCTOP}/sys
 LIBADD=		auditcmp channel fidl_bsd filesystemcmp logcmp networkcmp pthread service ucl
 CFLAGS+=	-I${SRCTOP}/lib/libnotify
 CFLAGS+=	-I${SRCTOP}/lib/libsysctlcmp
-LIBADD+=	notify sysctlcmp
+LIBADD+=	notify sysctlcmp mapstate bsm
 CFLAGS+=	-I${SRCTOP}/lib/liblogcmp
 
 DIRS+=		NETWORKCMP_CAP NETWORKCMP_CAP_UNITS NETWORKCMP_CAP_UNIT \
@@ -60,6 +65,7 @@ FIDL_BINDINGS+=	networkcmp
 FIDL_SCHEMAS.networkcmp=	lib/libfidl/tests/zx.fidl \
 	lib/libnetworkcmp/networkcmp.fidl
 FIDL_LIBRARY.networkcmp=	bsd.network.v1
+FIDL_AVAILABLE=	bsd:2
 .include "${SRCTOP}/lib/libfidl/fidl-bindings.mk"
 
 HAS_TESTS=

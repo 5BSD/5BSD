@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# GENERIC with tuntap supplied by if_tuntap.ko, for module lifetime guests.
+# No test-only kernel options are needed for these public API checks.
+include GENERIC
+ident GENERIC-TUNTAP-MODULE
+nodevice tuntap

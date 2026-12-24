@@ -41,6 +41,7 @@ FIDL_BINDINGS+=	networkcmp
 FIDL_SCHEMAS.networkcmp=	lib/libfidl/tests/zx.fidl \
 	lib/libnetworkcmp/networkcmp.fidl
 FIDL_LIBRARY.networkcmp=	bsd.network.v1
+FIDL_AVAILABLE=	bsd:2
 .include "${SRCTOP}/lib/libfidl/fidl-bindings.mk"
 
 # freebsd_test_suite/capability_tier.h: skips that name their VM tier.

@@ -247,6 +247,9 @@ int	kern_jail(struct thread *td, struct jail *j);
 int	kern_jail_get(struct thread *td, struct uio *options, int flags);
 int	kern_jail_set(struct thread *td, struct uio *options, int flags);
 int	kern_jail_set_gated(struct thread *td, struct uio *options, int flags);
+#ifdef VIMAGE
+int	kern_jail_set_netonly(struct thread *td, struct uio *options, int flags);
+#endif
 int	kern_kcmp(struct thread *td, pid_t pid1, pid_t pid2, int type,
 	    uintptr_t idx1, uintptr_t idx2);
 int	kern_kevent(struct thread *td, int fd, int nchanges, int nevents,

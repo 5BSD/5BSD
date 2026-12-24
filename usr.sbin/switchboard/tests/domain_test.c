@@ -2019,3 +2019,27 @@ svc_by_label_scoped(const char *name, uid_t owner)
  struct svc_runtime *svc=svc_by_label(name);
  return svc != NULL && svc->owner_uid == owner ? svc : NULL;
 }
+/* The record owner by launch id (FSB G-4): the fixture units, by label. */
+struct svc_runtime *
+svc_by_launch_id(uint64_t launch_id)
+{
+ unsigned i;
+
+ if (launch_id == 0)
+  return (NULL);
+ for (i = 0; i < sd.nservices; i++)
+  if (sd.services[i] != NULL && sd.services[i]->launch_id == launch_id)
+   return (sd.services[i]);
+ return (NULL);
+}
+
+/* These naming-policy cases supply no kernel audit token; no launch-main bit. */
+bool
+svc_launch_client_identity(struct svc_runtime *svc __unused,
+    const audit_token_t *token __unused, uint64_t imageid __unused,
+    uint64_t *uniqueid, uint64_t *execgen, int32_t *prison)
+{
+	*uniqueid = *execgen = 0;
+	*prison = 0;
+	return (false);
+}

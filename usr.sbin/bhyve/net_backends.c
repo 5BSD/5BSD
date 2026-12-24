@@ -41,6 +41,7 @@
 #include <sys/_mbufid.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/uio.h>
 
 #include <net/if.h>
@@ -53,6 +54,7 @@
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <pthread_np.h>
@@ -136,11 +138,9 @@ tap_cleanup(struct net_backend *be)
 }
 
 static int
-tap_init(struct net_backend *be, const char *devname,
-    nvlist_t *nvl __unused, net_be_rxeof_t cb, void *param)
+tap_init_common(struct net_backend *be, net_be_rxeof_t cb, void *param)
 {
 	struct tap_priv *priv = NET_BE_PRIV(be);
-	char tbuf[80];
 	int opt = 1, up = IFF_UP;
 
 #ifndef WITHOUT_CAPSICUM
@@ -152,19 +152,8 @@ tap_init(struct net_backend *be, const char *devname,
 
 	if (cb == NULL) {
 		EPRINTLN("TAP backend requires non-NULL callback");
+		tap_cleanup(be);
 		return (-1);
-	}
-
-	if (snprintf(tbuf, sizeof(tbuf), "/dev/%s", devname) >=
-	    (int)sizeof(tbuf)) {
-		EPRINTLN("tap device name is too long");
-		return (ENAMETOOLONG);
-	}
-
-	be->fd = open(tbuf, O_RDWR);
-	if (be->fd == -1) {
-		EPRINTLN("open of tap device %s failed", tbuf);
-		goto error;
 	}
 
 	/*
@@ -205,6 +194,71 @@ tap_init(struct net_backend *be, const char *devname,
 error:
 	tap_cleanup(be);
 	return (-1);
+}
+
+static int
+tap_init(struct net_backend *be, const char *devname,
+    nvlist_t *nvl __unused, net_be_rxeof_t cb, void *param)
+{
+	char tbuf[80];
+
+	if (snprintf(tbuf, sizeof(tbuf), "/dev/%s", devname) >=
+	    (int)sizeof(tbuf)) {
+		EPRINTLN("tap device name is too long");
+		return (ENAMETOOLONG);
+	}
+
+	be->fd = open(tbuf, O_RDWR);
+	if (be->fd == -1) {
+		EPRINTLN("tap device open failed");
+		return (-1);
+	}
+	return (tap_init_common(be, cb, param));
+}
+
+/*
+ * Use a tap data descriptor minted by BSDNetwork.  The descriptor is already
+ * authority for one tap; never turn its interface name back into a path.
+ */
+static int
+tapfd_init(struct net_backend *be, const char *devname,
+    nvlist_t *nvl __unused, net_be_rxeof_t cb, void *param)
+{
+	struct stat sb;
+	char *end;
+	const char *fdstr;
+	int error, fd;
+	long parsed;
+	struct ifreq ifr;
+
+	if (strncmp(devname, "tapfd:", 6) != 0)
+		return (EINVAL);
+	fdstr = devname + 6;
+	if (*fdstr == '\0' || *fdstr == '-')
+		return (EINVAL);
+	if (strspn(fdstr, "0123456789") != strlen(fdstr))
+		return (EINVAL);
+	errno = 0;
+	parsed = strtol(fdstr, &end, 10);
+	if (errno != 0 || *end != '\0' || parsed < 0 || parsed > INT_MAX)
+		return (EINVAL);
+	fd = (int)parsed;
+	be->fd = fd;
+	if (fstat(fd, &sb) == -1) {
+		error = errno;
+		goto bad_fd;
+	}
+	memset(&ifr, 0, sizeof(ifr));
+	if (ioctl(fd, TAPGIFNAME, &ifr) == -1) {
+		error = errno;
+		goto bad_fd;
+	}
+
+	return (tap_init_common(be, cb, param));
+
+bad_fd:
+	tap_cleanup(be);
+	return (error);
 }
 
 /* Copy only a complete identifier from the bytes actually in this record. */
@@ -525,6 +579,28 @@ static struct net_backend tap_backend = {
 	.tagging_disable = tap_tagging_disable,
 };
 
+/* Descriptor-only tap backend; keep this before "tap" for prefix lookup. */
+static struct net_backend tapfd_backend = {
+	.prefix = "tapfd:",
+	.priv_size = sizeof(struct tap_priv),
+	.init = tapfd_init,
+	.cleanup = tap_cleanup,
+	.send = tap_send,
+	.peek_recvlen = tap_peek_recvlen,
+	.checkpoint_rx_quiescent = tap_checkpoint_rx_quiescent,
+	.checkpoint_rx_freeze = tap_checkpoint_rx_freeze,
+	.recv = tap_recv,
+	.recv_enable = tap_recv_enable,
+	.recv_disable = tap_recv_disable,
+	.get_cap = tap_get_cap,
+	.set_cap = tap_set_cap,
+	.tagging_supported = tap_tagging_supported,
+	.tagging_bind_vm = tap_tagging_bind_vm,
+	.tagging_enable = tap_tagging_enable,
+	.tagging_enable_v2 = tap_tagging_enable_v2,
+	.tagging_disable = tap_tagging_disable,
+};
+
 /* A clone of the tap backend, with a different prefix. */
 static struct net_backend vmnet_backend = {
 	.prefix = "vmnet",
@@ -564,6 +640,7 @@ static struct net_backend ngd_backend = {
 	.set_cap = tap_set_cap,
 };
 
+DATA_SET(net_backend_set, tapfd_backend);
 DATA_SET(net_backend_set, tap_backend);
 DATA_SET(net_backend_set, vmnet_backend);
 DATA_SET(net_backend_set, ngd_backend);
@@ -663,6 +740,13 @@ netbe_init(struct net_backend **ret, nvlist_t *nvl, net_be_rxeof_t cb,
 	nbe->fe_features = 0;
 	checkpoint_identity = get_config_value_node(nvl,
 	    "checkpoint_identity");
+	if (strcmp(tbe->prefix, "tapfd:") == 0 &&
+	    checkpoint_identity == NULL) {
+		EPRINTLN("tapfd backend requires checkpoint_identity");
+		free(devname);
+		free(nbe);
+		return (EINVAL);
+	}
 	err = netbe_make_checkpoint_identity(nbe->checkpoint_identity,
 	    sizeof(nbe->checkpoint_identity), checkpoint_identity,
 	    tbe->prefix, value);

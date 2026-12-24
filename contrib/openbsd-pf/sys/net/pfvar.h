@@ -1895,6 +1895,7 @@ struct pf_eth_addr {
 
 struct pf_eth_rule {
 	struct pf_rule_addr	 ipsrc, ipdst;	/* "l3": addresses or tables */
+	struct pf_rule_addr	 arp_spa;	/* 5BSD: ARP sender table */
 	struct pf_eth_addr	 src, dst;
 	char			 ifname[IFNAMSIZ];
 	char			 bridge_to[IFNAMSIZ];
@@ -1921,7 +1922,8 @@ struct pf_eth_rule {
 	u_int8_t		 match_tag_not;
 	u_int8_t		 anchor_relative;
 	u_int8_t		 anchor_wildcard;
-	u_int8_t		 pad[6];
+	u_int8_t		 arp_spa_set;
+	u_int8_t		 pad[5];
 };
 
 struct pfioc_eth_rule {
@@ -1945,6 +1947,22 @@ struct pfioc_eth_rule {
  * and the caller's jail (system.Network.PF serves jailed clients with it).
  */
 #define DIOCBINDJAIL		_IOW('D', 235, int)
+
+/* 5BSD: bind a fresh PF open to a VNR_PF descriptor and immutable scope. */
+struct pfioc_bindvnet {
+	int		pbv_vfd;
+	uint32_t	pbv_scope;
+	uint32_t	pbv_spare[2];
+};
+#define DIOCBINDVNET		_IOW('D', 236, struct pfioc_bindvnet)
+#define PFS_READ		0x01U
+#define PFS_RULES		0x02U
+#define PFS_TABLES		0x04U
+#define PFS_STATES		0x08U
+#define PFS_CONTROL		0x10U
+#define PFS_ALL			(PFS_READ | PFS_RULES | PFS_TABLES | \
+				 PFS_STATES | PFS_CONTROL)
+
 
 #ifdef _KERNEL
 

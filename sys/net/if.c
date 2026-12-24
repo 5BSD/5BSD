@@ -2103,6 +2103,8 @@ link_init_sdl(struct ifnet *ifp, struct sockaddr *paddr, u_char iftype)
 
 void	(*vlan_link_state_p)(struct ifnet *);	/* XXX: private from if_vlan */
 void	(*vlan_trunk_cap_p)(struct ifnet *);		/* XXX: private from if_vlan */
+int	(*vlan_parent_p)(struct ifnet *, struct ifnet *, uint16_t, uint16_t);
+int	(*lagg_port_member_p)(struct ifnet *, struct ifnet *, bool);
 struct ifnet *(*vlan_trunkdev_p)(struct ifnet *);
 struct	ifnet *(*vlan_devat_p)(struct ifnet *, uint16_t);
 int	(*vlan_tag_p)(struct ifnet *, uint16_t *);

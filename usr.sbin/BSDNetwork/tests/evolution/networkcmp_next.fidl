@@ -1,8 +1,13 @@
+// bsd:2 evolution fixture: production schema plus Probe.
 // SPDX-License-Identifier: BSD-2-Clause
-// Schema-evolution fixture for system.Network.  At bsd:1 this is exactly
-// lib/libnetworkcmp/networkcmp.fidl (tools/build/fuchsia/test-bindings.py
-// checks it); bsd:2 adds a method, as a future provider release would.  The
-// peer built from bsd:2 is paired with the real bsd:1 client and provider.
+// system.Network, system.Network.Admin, system.Network.State and
+// system.Network.PF (BSDNetwork).  The library name, ordinals and layouts
+// are a stable contract for wire major 1; incompatible changes need a new
+// major.  Additions within the major are versioned under the platform
+// "bsd" (@available(added=N); lib/libfidl/README "Versioning").
+// Identity never travels in a payload: the provider decides every request
+// from the accepted session's label, its immutable per-label policy and the
+// endpoint the session was admitted on.
 @available(platform="bsd", added=1)
 library bsd.network.v1;
 
@@ -78,7 +83,7 @@ closed protocol Network {
     strict Connect(ConnectRequest) -> (Connected) error uint32;
     strict Udp(UdpRequest) -> (Connected) error uint32;
     strict Listen(ListenRequest) -> (Listener) error uint32;
-    // Added in the next revision; unknown to wire-major-1 peers.
+    // Evolution-only method for the compatibility test peer.
     @available(added=2)
     strict Probe() -> (Limits);
 };
@@ -128,4 +133,274 @@ type PfStates = resource struct { pf zx.Handle; };
 closed protocol NetworkPf {
     strict GetProtocolInfo() -> (ProtocolInfo);
     strict OpenStates() -> (PfStates) error uint32;
+};
+
+// A fabric role is resolved only for a configured unit's launched main
+// process.  Identity is supplied by the service audit stamp, never by these
+// payloads.  The protocol is bsd:2 so existing Network clients and ordinals
+// stay wire-compatible.
+type PlugPortRequest = struct {
+    request_id uint64;
+    port_id string:36;
+    instance_uuid string:36;
+    mac string:17;
+    // 0 = ordinary boot, 1 = destination side of live migration.
+    migration uint8;
+};
+type PlugPortReply = struct {
+    plug_gen uint64;
+    devname string:15;
+};
+type UnplugPortRequest = struct {
+    request_id uint64;
+    port_id string:36;
+    plug_gen uint64;
+};
+type FabricPortState = strict enum : uint8 {
+    QUARANTINED = 1;
+    BOUND = 2;
+    FAILED = 3;
+};
+type GetPortRequest = struct {
+    request_id uint64;
+    port_id string:36;
+};
+type GetPortReply = struct {
+    // QUARANTINED is plugged but not a committed bridge member; BOUND has
+    // committed port policy; FAILED carries a positive errno.
+    state FabricPortState;
+    plug_gen uint64;
+    binding_gen uint64;
+    port_gen uint64;
+    // Positive errno when state is FAILED; zero in other states.
+    error uint32;
+};
+type OpenPortDataRequest = struct {
+    request_id uint64;
+    instance_uuid string:36;
+    port_id string:36;
+    plug_gen uint64;
+};
+// The descriptor is a tap data descriptor with the exact rights and
+// XFER_ONCE policy described by NetworkFabric's method contract.
+type PortData = resource struct { tap zx.Handle; };
+type FabricPhysnet = struct {
+    name string:31;
+    vlan_min uint16;
+    vlan_max uint16;
+};
+type FabricProtocolInfo = struct {
+    wire_version uint32;
+    // VLAN, FLAT, LOCAL, MAC_SPOOF, ARP_SPA and MIGRATION feature bits.
+    features uint32;
+    physnets vector<FabricPhysnet>:16;
+};
+
+type FabricNetworkType = strict enum : uint8 {
+    FLAT = 1;
+    VLAN = 2;
+    LOCAL = 3;
+};
+type FabricIsolation = strict enum : uint8 {
+    VNET = 1;
+    RDOMAIN = 2;
+};
+type EnsureNetworkRequest = struct {
+    request_id uint64;
+    net_id string:36;
+    type FabricNetworkType;
+    physnet string:31;
+    segmentation_id uint16;
+    mtu uint16;
+    isolation FabricIsolation;
+};
+type EnsureNetworkReply = struct { net_gen uint64; };
+type DeleteNetworkRequest = struct {
+    request_id uint64;
+    net_id string:36;
+    net_gen uint64;
+};
+type FabricIPAddress = struct {
+    // family 1 = IPv4 and 2 = IPv6; address uses the network-order bytes.
+    family uint8;
+    // Prefix length for a rule/table entry; 32 for IPv4 host addresses and
+    // 128 for IPv6 host addresses.
+    prefix uint8;
+    address array<uint8, 16>;
+};
+type FabricAllowedPair = struct {
+    address FabricIPAddress;
+    mac string:17;
+};
+type FabricSecurityDirection = strict enum : uint8 {
+    INGRESS = 1;
+    EGRESS = 2;
+};
+type FabricEthertype = strict enum : uint8 {
+    IPV4 = 1;
+    IPV6 = 2;
+};
+type FabricSecurityRule = struct {
+    direction FabricSecurityDirection;
+    ethertype FabricEthertype;
+    // 0 = any; otherwise the IP protocol number (for example TCP=6).
+    protocol uint8;
+    // Both zero means any port; otherwise an inclusive TCP/UDP range.
+    port_min uint16;
+    port_max uint16;
+    // Exactly one of remote_prefix and remote_group_id may be nonempty.
+    remote_prefix string:64;
+    remote_group_id string:36;
+};
+type FabricPortRole = strict enum : uint8 {
+    ACTIVE = 1;
+    STANDBY = 2;
+};
+type FabricPortPolicy = struct {
+    mac string:17;
+    fixed_ips vector<FabricIPAddress>:64;
+    allowed_pairs vector<FabricAllowedPair>:64;
+    security_rules vector<FabricSecurityRule>:256;
+    port_security bool;
+    role FabricPortRole;
+    admin_up bool;
+};
+type BindPortRequest = struct {
+    request_id uint64;
+    port_id string:36;
+    net_id string:36;
+    binding_gen uint64;
+    policy FabricPortPolicy;
+};
+type BindPortReply = struct { port_gen uint64; };
+type UpdatePortPolicyRequest = struct {
+    request_id uint64;
+    port_id string:36;
+    port_gen uint64;
+    policy FabricPortPolicy;
+};
+type UpdateRemoteGroupRequest = struct {
+    request_id uint64;
+    group_id string:36;
+    prefixes vector<FabricIPAddress>:256;
+};
+type UnbindPortRequest = struct {
+    request_id uint64;
+    port_id string:36;
+    port_gen uint64;
+};
+
+// Snapshot captures committed network/port metadata at one event watermark.
+// The provider retains one immutable capture per admitted agent session.
+// snapshot_id=0, offset=0 starts/replaces it. Other requests name that capture
+// and a record offset; unknown/session-stale IDs return ESTALE. Offsets beyond
+// the total record count return EINVAL. Repeated offsets return the same page.
+// Records are ordered by UUID: networks first, then ports. A page contains at
+// most 16 records in total; no configured objects are silently truncated.
+// Disconnect or replacement releases the capture. No descriptor is included.
+type FabricSnapshotRequest = struct {
+    snapshot_id uint64;
+    offset uint32;
+};
+type FabricSnapshotNetwork = struct {
+    net_id string:36;
+    net_gen uint64;
+    type FabricNetworkType;
+    physnet string:31;
+    segmentation_id uint16;
+    mtu uint16;
+    isolation FabricIsolation;
+    // Zero for a committed operational network; otherwise positive errno.
+    error uint32;
+};
+type FabricSnapshotPortState = strict enum : uint8 {
+    // Agent expectation exists but compute has not plugged a tap.
+    EXPECTED = 0;
+    QUARANTINED = 1;
+    BOUND = 2;
+    FAILED = 3;
+};
+type FabricSnapshotPort = struct {
+    port_id string:36;
+    // Empty when the port has a plug but no agent binding expectation.
+    net_id string:36;
+    // Empty when an expectation exists without a compute plug.
+    instance_uuid string:36;
+    state FabricSnapshotPortState;
+    plug_gen uint64;
+    binding_gen uint64;
+    port_gen uint64;
+    error uint32;
+};
+type FabricSnapshotReply = struct {
+    snapshot_id uint64;
+    // Nonzero and shared by every page: Watch continues strictly after it.
+    // The empty fabric starts at sequence 1; zero remains Watch baseline.
+    high_watermark uint64;
+    total_networks uint32;
+    total_ports uint32;
+    next_offset uint32;
+    done bool;
+    networks vector<FabricSnapshotNetwork>:16;
+    ports vector<FabricSnapshotPort>:16;
+};
+
+// Fabric state changes are delivered through a cursor-based long poll. The
+// caller supplies its last fully consumed sequence; the provider returns
+// later events in order, or an empty batch when timeout_ms expires. A cursor
+// older than the retained journal is reported as ESTALE so the client can
+// obtain a complete Snapshot and continue after its high_watermark. A zero
+// cursor only returns the current high-water mark and no events: it does not
+// reconstruct state or close a resynchronization gap.
+type FabricEventKind = strict enum : uint8 {
+    PORT_PLUGGED = 1;
+    PORT_UNPLUGGED = 2;
+    PORT_DATA_OPENED = 3;
+    PORT_DATA_CLOSED = 4;
+    PORT_FAILED = 5;
+    NETWORK_FAILED = 6;
+    RECONCILED = 7;
+    PORT_BOUND = 8;
+};
+type FabricEvent = struct {
+    sequence uint64;
+    // audit_token(3) image ID of the session that caused the transition.
+    actor_imageid uint64;
+    kind FabricEventKind;
+    port_id string:36;
+    net_id string:36;
+    plug_gen uint64;
+    binding_gen uint64;
+    port_gen uint64;
+    // Positive errno for PORT_FAILED and NETWORK_FAILED; zero otherwise.
+    error uint32;
+};
+type FabricWatchRequest = struct {
+    after_sequence uint64;
+    timeout_ms uint32;
+    max_events uint16;
+};
+type FabricWatchReply = struct {
+    high_watermark uint64;
+    events vector<FabricEvent>:64;
+};
+
+// system.Network.Fabric's initial compute/hypervisor API.  Network and port
+// agent operations are added here as their implementation slices land.
+// Admission requires system.network.fabric.  FIDL error values are errno.
+@available(added=2)
+closed protocol NetworkFabric {
+    strict GetProtocolInfo() -> (FabricProtocolInfo);
+    strict PlugPort(PlugPortRequest) -> (PlugPortReply) error uint32;
+    strict UnplugPort(UnplugPortRequest) -> () error uint32;
+    strict OpenPortData(OpenPortDataRequest) -> (PortData) error uint32;
+    strict GetPort(GetPortRequest) -> (GetPortReply) error uint32;
+    strict EnsureNetwork(EnsureNetworkRequest) -> (EnsureNetworkReply) error uint32;
+    strict DeleteNetwork(DeleteNetworkRequest) -> () error uint32;
+    strict BindPort(BindPortRequest) -> (BindPortReply) error uint32;
+    strict UpdatePortPolicy(UpdatePortPolicyRequest) -> (BindPortReply) error uint32;
+    strict UpdateRemoteGroup(UpdateRemoteGroupRequest) -> () error uint32;
+    strict UnbindPort(UnbindPortRequest) -> () error uint32;
+    strict Watch(FabricWatchRequest) -> (FabricWatchReply) error uint32;
+    strict Snapshot(FabricSnapshotRequest) -> (FabricSnapshotReply) error uint32;
 };

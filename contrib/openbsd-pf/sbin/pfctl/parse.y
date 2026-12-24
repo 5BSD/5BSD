@@ -476,6 +476,8 @@ struct node_etherproto {
 };
 
 struct ether_opts {
+	char			*arp_spa_table;
+	u_int8_t		 arp_spa_neg;
 	char			*label[PF_ETH_LABEL_COUNT];
 	int			 labelcount;
 	char			*tag;
@@ -597,7 +599,7 @@ int	parseport(char *, struct range *r, int);
 %token	JAIL	/* 5BSD: jail */
 %token	DNPIPE DNQUEUE	/* 5BSD: dummynet */
 %token	ALLOW_RELATED	/* 5BSD: sctp */
-%token	ETHER L3 BRIDGE_TO RIDENTIFIER	/* 5BSD: ether */
+%token	ETHER L3 BRIDGE_TO RIDENTIFIER ARP_SPA	/* 5BSD: ether */
 %token	REASSEMBLE ANCHOR SYNCOOKIES
 %token	SET OPTIMIZATION TIMEOUT LIMIT LOGINTERFACE BLOCKPOLICY RANDOMID
 %token	SYNPROXY FINGERPRINTS NOSYNC DEBUG SKIP HOSTID
@@ -1217,6 +1219,15 @@ etherfilter_opt	: etherqname	{
 				YYERROR;
 			}
 			ether_opts.qname = $1;
+		}
+		| ARP_SPA not '<' STRING '>' {
+			if (ether_opts.arp_spa_table != NULL) {
+				free($4);
+				yyerror("arp-spa cannot be redefined");
+				YYERROR;
+			}
+			ether_opts.arp_spa_table = $4;
+			ether_opts.arp_spa_neg = $2;
 		}
 		| RIDENTIFIER number {
 			if ($2 < 0 || $2 > UINT_MAX) {
@@ -6104,6 +6115,7 @@ lookup(char *s)
 		{ "anchor",		ANCHOR},
 		{ "antispoof",		ANTISPOOF},
 		{ "any",		ANY},
+		{ "arp-spa",		ARP_SPA},	/* 5BSD: ether */
 		{ "bandwidth",		BANDWIDTH},
 		{ "below",		BELOW},
 		{ "binat-to",		BINATTO},
@@ -7183,6 +7195,21 @@ int
 etheropts_to_rule(struct pf_eth_rule *r, struct ether_opts *opts)
 {
 	int i, errs = 0;
+
+	if (opts->arp_spa_table != NULL) {
+		r->arp_spa_set = 1;
+		r->arp_spa.addr.type = PF_ADDR_TABLE;
+		r->arp_spa.neg = opts->arp_spa_neg;
+		if (opts->arp_spa_table[0] == '\0' ||
+		    strlcpy(r->arp_spa.addr.v.tblname, opts->arp_spa_table,
+		    sizeof(r->arp_spa.addr.v.tblname)) >=
+		    sizeof(r->arp_spa.addr.v.tblname)) {
+			yyerror("invalid arp-spa table name");
+			errs++;
+		}
+		free(opts->arp_spa_table);
+	}
+
 
 	for (i = 0; i < opts->labelcount; i++) {
 		if (strlcpy(r->label[i], opts->label[i],

@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd October 22, 2026
+.Dd December 22, 2026
 .Dt BSDNETWORK 8
 .Os
 .Sh NAME
@@ -393,3 +393,344 @@ A matching hosts entry satisfies the lookup before DNS is attempted.
 .Xr pf 4 ,
 .Xr fidl 7 ,
 .Xr switchboard 8
+
+.Sh IMPLEMENTATION STATUS
+The development Fabric budget schema accepts
+.Va stack_max ,
+.Va pf_stack_per_session ,
+and
+.Va fabric.enabled ,
+.Va fabric.threads ,
+and
+.Va fabric.pf_host_reserve .
+The first two are positive 32-bit integers; the thread count and reserve
+are nonnegative 32-bit integers.
+A zero thread count selects the logical CPU count during budget validation.
+The
+.Va stack
+and
+.Va pf_stack
+boolean grants belong only to explicit client labels and are not inherited
+from the default socket policy.
+These settings prepare the reservation check described by the Fabric design.
+Explicit client entries may also set
+.Va pf_states_max ,
+a nonnegative 32-bit integer reserving that label's
+.Cm OpenStates
+allowance independently of its stack PF units.
+This setting is not accepted in the default policy.
+The reservation includes the sum of these allowances; absent entries
+contribute zero to this calculation.
+Issuance enforcement and descriptor-lifetime accounting remain unimplemented.
+To avoid accepting unenforced policy, an explicit
+.Va pf_states_max
+setting, including zero, currently refuses daemon startup.
+Existing configurations without this setting retain their behavior.
+The calculated reservation alone is insufficient to authorize Fabric startup.
+The current daemon refuses startup when Fabric is enabled or a client requests
+either new grant, because the Stack and Fabric handlers are not implemented.
+Existing socket service configuration continues to work.
+
+.Pp
+The Fabric configuration also accepts
+.Va roles ,
+.Va physnets ,
+.Va stack_bridge ,
+.Va max_networks ,
+.Va max_ports ,
+.Va journal_per_client ,
+and
+.Va state .
+Role entries map explicit manifest labels to
+.Li agent ,
+.Li compute ,
+or
+.Li hypervisor ;
+this lookup alone does not authenticate a caller or grant access.
+Admission still requires the launched-main identity and per-request binding.
+Each physical network specifies either an
+.Va interface
+with an explicit
+.Va vlan_range
+of the form
+.Li low-high
+within 1 through 4094, or a
+.Va flat_bridge .
+The two topologies cannot be combined in one entry.
+At most 16 physical networks with names of at most 31 bytes fit the wire protocol.
+Configured names must later resolve to SwitchBoard-delivered descriptors;
+parsing a name does not acquire interface authority.
+.Pp
+Network and port limits default to 256 and 1024, respectively.
+A configured journal limit must be positive; when absent it equals the resolved
+.Va max_ports
+limit, independently of configuration key order.
+The state path must be absolute and is also unset when absent.
+Live startup must require a journal bound and a state location before
+constructing the Fabric worker.
+The state location is accessed through BSDFilesystem, not ambient path authority.
+The startup refusal above remains in effect while this integration is incomplete.
+
+.Pp
+The Fabric implementation also contains a bounded descriptor keeper and
+an internal reply adapter using ownership-transfer channel sends.
+The keeper retains descriptors after a failed transfer and refuses to be
+freed while descriptors remain.
+It performs no descriptor close operation.
+These helpers are not yet connected to the main control loop or worker
+restart handling; they do not establish live Fabric availability.
+
+.Pp
+A libmapstate adapter stores typed committed network and port metadata with
+a boot identifier and event watermark.
+Its Snapshot reader copies all three tables through one read view and ends
+that view before reply serialization.
+Capture refuses any CRC mismatch observed by the open store, including a
+record libmapstate would otherwise treat as absent.
+Failure to read the integrity statistics also prevents a successful capture.
+This detects observed damage; recovery and reconciliation remain required.
+The adapter is not yet connected to the live worker state machine;
+operation journals, persistent policy and slot state, startup recovery,
+and atomic mutation handling remain required.
+
+.Pp
+The development Fabric operation queue bounds outstanding jobs and their
+object keys and preserves submission order for operations sharing an object.
+Independent queued operations may proceed while other work is blocked.
+Completed results retain their slots until collected.
+A bounded thread-pool component runs operations outside its mailbox lock and
+notifies the event loop through a nonblocking completion pipe.
+The event loop alone advances queue state and collects results.
+Operations are not cancelled when a client disappears.
+Live request, journal, startup and recovery integration remain unimplemented.
+
+.Pp
+The development Fabric admission component requires a configured role and
+broker-confirmed launched-main metadata. It binds the session to the lookup
+sender's unique process ID, execution generation and prison, and checks each
+request's original kernel audit token against that binding.
+It has no default role or administrative-rights bypass.
+Listener metadata translation and worker dispatch integration are pending;
+this component does not enable Fabric at runtime.
+
+The combined request check also limits network/policy/watch/snapshot methods
+to the agent, plug/unplug methods to compute, and data-descriptor
+acquisition to the hypervisor. GetPort is readable by agent and compute. Protocol-information negotiation is common to
+all admitted roles. Unknown methods are refused. Dispatch wiring is pending.
+
+The request adapter obtains libfidl's original native message and reads the
+send-time kernel audit token through libchannel before invoking the combined
+sender and method checks. Missing or unreadable tokens are refused with EPERM.
+Generated-handler and worker lifecycle wiring remain pending.
+
+.Pp
+The development Fabric dispatcher wraps all thirteen generated methods with
+original-request authorization before delegating to an operation handler.
+It requires a complete handler table and copies the admitted identity and
+handlers for the session. Denied methods return their application error;
+GetProtocolInfo has no error arm and begins shutdown with an error epitaph.
+Failed denial replies or partial binding failures close the connection.
+The caller owns connection destruction and drains delegated work before
+releasing dispatcher state. Startup, handoff and operation wiring are pending.
+
+.Pp
+The broker-identity adapter requires the provider's own listener name and the
+accepted service_identity destination to both name system.Network.Fabric.
+Only the current identity layout with launched-main proof and nonzero process
+and execution identifiers may select a configured Fabric role. Legacy or
+missing proof is refused even if ordinary service rights are unrestricted.
+The provider-tree broker now includes the FSB launch-token lifecycle and
+exports launched-main proof from the original lookup token for negotiated
+identity notifications. Actual launch-to-provider propagation remains subject
+to guest qualification; importing the implementation does not prove that path.
+
+.Pp
+The development Fabric session lifecycle composes broker identity admission,
+descriptor hardening, explicit transport limits and guarded method binding.
+It consumes the accepted descriptor on every outcome. Operations retain a
+session hold through commit or unwind and their reply attempt. Disconnect
+closes transport without cancelling work or dropping holds; destruction is
+refused while holds remain. The caller destroys sessions outside dispatch,
+after operations drain. Shared-worker handoff and startup are pending.
+
+.Pp
+Ordinary worker admission uses one main-owned reservation table with the
+existing limits of 4096 total reservations and 64 per client label.
+Reservations are acquired before starting a worker and released on startup
+failure or observed worker exit. Each reservation has a monotonically increasing
+identifier; a duplicate release cannot free a later reservation.
+The same table must account for Fabric and Stack handoffs when those paths are
+integrated. A shared-worker reservation must remain held through disconnected
+session work until the worker reports that the session has drained.
+The current runtime still refuses Fabric and Stack configuration.
+
+.Pp
+The development Fabric worker session table retains active sessions,
+disconnected sessions with work holds, and drained session identifiers awaiting
+notification to main. Its capacity is the same 4096-session total as main's
+admission table; main remains responsible for the combined per-label limit.
+Handoff identifiers must increase and cannot be reused after rejection or
+retirement. A drain notification remains pending until its send succeeds.
+This component is not yet connected to the private control channel or startup.
+
+.Pp
+The private Fabric control codec provides handoff, adoption-result and
+session-drained event messages for processes from the same build.
+Receivers require the original kernel token to match a bootstrap-pinned
+peer's process identity, execution generation and prison, and require the
+message's worker generation to match the current incarnation.
+A handoff moves one channel descriptor with inheritance locked, preserves
+ordinary rights, and copies the accepted identity without unused string bytes.
+A failed send leaves the descriptor with its sender. Validation failure leaves
+received attachments owned by the message. Main must still correlate status
+messages with its own handoff registry; the codec does not release reservations.
+Bootstrap peer pinning, private-channel queue limits and event-loop integration
+are not yet wired into startup.
+
+.Pp
+The development main-side Fabric handoff registry composes configured broker
+admission, the shared ordinary-worker session budget and the control codec.
+It reserves before sending, rolls back a failed send, and correlates adoption
+and drain reports with the recorded session state. Unmatched, duplicate and
+out-of-order reports do not release capacity. Confirmed worker exit retires
+only that worker's reservations; main must first stop dispatch and destroy the
+worker's control channel, including queued handoff descriptors. A transport
+error alone is insufficient to release reservations. Startup and the main
+process-descriptor/control event handlers remain to be integrated.
+
+.Pp
+The development dedicated-worker entry point now assembles the private control
+handler, guarded Fabric sessions, bounded job pool and a kqueue event loop.
+It retains adoption and drain replies through outgoing backpressure, enables
+client dispatch after its adoption reply is queued, and reports sessions only
+after their work holds drain. Pool completions run on the event-loop thread;
+operation callbacks receive a per-session context and must retain their own
+requests and session holds. Terminal control or internal errors exit the
+worker so main can reconcile through the keeper and journal.
+.Pp
+The entry point requires a spawner child born before NOPRIVS, a trusted main
+peer pin, bounded native control channel, explicit session/pool limits, complete
+operation table and bootstrap recovery callback. It applies EXTERNAL, NOFORK
+and NOEXEC before starting pool threads and entering its loop. Main startup,
+recovery coordination and complete operation implementations are still pending;
+main does not call this entry point and Fabric runtime remains disabled.
+
+.Pp
+The development spawn primitive creates a native channel pair, forks with a
+process descriptor, hardens parent handles for one transfer and captures the child's kernel
+identity through that descriptor. Each branch closes the other channel end;
+the child constructs its private libchannel endpoint before invoking its entry.
+Private children are created without PD_DAEMON; dropping the last supervising
+file reference kills a live child. Explicit teardown still waits for exit
+before releasing session reservations.
+A failure after fork still returns owned child handles for explicit teardown.
+The stop helper retains those handles if kill or reap fails, and closes them
+only after a successful reap. It may block and belongs in teardown, not the
+main serving loop. A successful spawn does not establish readiness.
+The development spawner now uses this primitive in a dedicated child loop.
+It applies EXTERNAL and NOEXEC and enters capability mode while retaining the
+protection handle that replacement workers need. It accepts one outstanding
+launch request over a bounded private channel, validates the original sender
+against the main-process pin, and requires increasing worker generations.
+.Pp
+The spawner keeps a nontransferable process-descriptor duplicate while moving
+the worker process descriptor and control endpoint to main. It refuses a new
+worker while the old one is alive; an exit event or a nonblocking wait during
+a replacement request confirms retirement. A failed launch after fork or a
+failed exit observation terminates the spawner through child cleanup. Main
+must treat spawner death as a unit failure. Launch replies do not prove worker
+readiness or recovery. Main does not yet create this spawner, and no live
+fork, protection, channel-transfer or replacement qualification is claimed.
+
+.Pp
+The development main-side supervisor composes spawner creation, launch replies,
+process watches and handoff accounting. It withholds access to the handoff
+registry until an explicit readiness transition after recovery. A broken worker
+channel requests termination and disables channel watches, retaining queued
+handoffs and reservations until the process descriptor confirms exit. It then
+destroys the channel, releases only that worker's reservations, notifies the
+recovery coordinator and asks for a replacement. Spawner failure ends the unit.
+.Pp
+A worker that exits before its launch identity can be read still yields owned
+handles; the supervisor confirms exit through the process descriptor before
+replacement. Application callbacks must implement and validate the recovery
+protocol, including its generation, and report readiness. Main does not yet
+call this supervisor; complete operations, keeper recovery and live guest
+qualification are still required before enabling Fabric.
+
+.Pp
+Worker bootstrap completion is now separate from readiness. The event loop
+continues recovery control and pool completion processing but refuses session
+handoffs until the recovery coordinator records a durable Reconciled watermark.
+It retains the READY notification across outgoing queue backpressure. The
+supervisor admits handoffs only after validating that notification's original
+worker identity, current generation, exact framing and nonzero watermark.
+A repeated or stale READY is a protocol failure.
+.Pp
+The readiness message reports the worker's recovery result; it does not itself
+perform or independently verify a durable commit. Recovery and keeper control
+callbacks must validate their full protocol and run owning-descriptor closes
+on the pool. No complete reconciliation implementation or live readiness
+qualification is claimed yet.
+
+.Pp
+The recovery inventory helper reads already-admitted keeper owners through
+.Dv IFNIOC_INFO
+and
+.Dv VNIOC_INFO .
+It reports slot, rights, flags and kernel identity observations without moving,
+deriving or closing the held descriptor.
+The slot and held descriptor anchor identity; interface index/generation and
+jail ID are not globally unique persistent identifiers.
+This helper is not authentication of arbitrary received descriptors and is
+not yet connected to the live recovery protocol.
+
+.Pp
+Keeper acceptance records an immutable interface or stack kind supplied by
+the admission path after descriptor validation.
+Recovery enumeration uses this recorded kind and returns one inspected owner
+at a time in slot order; it does not create an immutable snapshot.
+Keeper mutations must be serialized with the complete recovery inventory.
+Only exhaustion of the keeper table reports
+.Er ENOENT ;
+a missing or dying object in a present slot reports
+.Er ESTALE
+so recovery cannot mistake it for successful end-of-set.
+
+.Pp
+The private recovery inventory codec uses 24-byte NEXT requests and 64-byte
+ITEM responses with no descriptor attachments.
+Receivers authenticate the original sender token and validate the worker
+generation, message family, operation, length and cursor.
+Successful items carry one owner whose slot is strictly after the cursor;
+error items carry no object data.
+The coordinator must allow only one outstanding request, serialize the scan
+with keeper mutations, retain a request across send backpressure, and accept
+inventory requests only in the recovery phase.
+This codec does not transfer operational descriptors, commit recovery state,
+or emit readiness; live coordinator wiring remains incomplete.
+
+.Pp
+The worker inventory scan holds a fixed array bounded by startup keeper
+accounting and permits one outstanding NEXT request.
+It exposes records only after the explicit end response; filling the array
+without that response is not completion.
+Capacity overflow, replay and non-end inventory errors make the scan terminal.
+The worker's optional progress callback runs before readiness/status sends
+and before each wait, allowing pending sends to retry after channel progress.
+Backpressure is retryable only when the channel has queued output to provide
+a writable event; without that event source it is fatal.
+Scan completion alone never sends READY.
+The live recovery coordinator, operational descriptor transfer and durable
+reconciliation remain to be connected.
+
+.Pp
+The main inventory responder retains one inspected response across send
+backpressure rather than inspecting the object again on each retry.
+Duplicate requests, pipelining and cursor rewinds terminate the exchange.
+Its completion result means that an end response was accepted by the channel,
+possibly into its output queue; it does not prove worker receipt or recovery.
+The supervisor's optional progress callback runs in BOOTSTRAP and READY,
+before write watches are updated. Retryable backpressure requires queued
+worker-channel output as its wake source. Callbacks must be bounded,
+nonblocking and must not reenter the supervisor.

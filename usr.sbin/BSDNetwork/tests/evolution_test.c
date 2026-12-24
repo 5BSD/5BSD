@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Copyright (c) 2026 Kory Heard */
 /*
- * Schema evolution for system.Network (evolve:1/evolve:2 pairing).
+ * Strict-method compatibility for the baseline Network protocol.
  * next_peer is built from evolution/networkcmp_next.fidl at bsd:2, which adds
- * a method to the production bsd:1 schema (tools/build/fuchsia/
- * test-bindings.py proves the two agree at bsd:1).  Both directions run over
- * a real capability channel: the bsd:1 libnetworkcmp client (its source,
- * with discovery replaced by the test channel) is served by a bsd:2
- * provider, and a bsd:2 client is served by the real bsd:1 BSDNetwork worker
- * until it calls the added strict method, which ends only that session.
+ * Probe to the production schema (tools/build/fuchsia/test-bindings.py proves
+ * both schemas agree when evaluated at bsd:1).  Both directions run over a
+ * real capability channel: the libnetworkcmp client's baseline Network calls
+ * are served by next_peer, and next_peer's added strict Probe call is sent to
+ * the real BSDNetwork worker, which does not implement Probe and closes that
+ * session.  The test covers wire compatibility and unknown strict-method
+ * handling; it does not claim the production client binary is built at bsd:1.
  */
 #include <sys/param.h>
 #include <sys/wait.h>
@@ -85,12 +86,12 @@ require_plane(void)
 	close(fd);
 }
 
-ATF_TC(v1_client_with_v2_provider);
-ATF_TC_HEAD(v1_client_with_v2_provider, tc)
+ATF_TC(base_client_with_next_peer);
+ATF_TC_HEAD(base_client_with_next_peer, tc)
 {
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(v1_client_with_v2_provider, tc)
+ATF_TC_BODY(base_client_with_next_peer, tc)
 {
 	struct networkcmp_hello_reply limits;
 	struct networkcmp_client *client;
@@ -111,12 +112,12 @@ ATF_TC_BODY(v1_client_with_v2_provider, tc)
 	ATF_CHECK_EQ(0, reap(peer));
 }
 
-ATF_TC(v2_client_with_v1_provider);
-ATF_TC_HEAD(v2_client_with_v1_provider, tc)
+ATF_TC(next_peer_method_rejected);
+ATF_TC_HEAD(next_peer_method_rejected, tc)
 {
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
-ATF_TC_BODY(v2_client_with_v1_provider, tc)
+ATF_TC_BODY(next_peer_method_rejected, tc)
 {
 	struct networkcmp_policy policy;
 	int ends[2];
@@ -141,7 +142,7 @@ ATF_TC_BODY(v2_client_with_v1_provider, tc)
 
 ATF_TP_ADD_TCS(tp)
 {
-	ATF_TP_ADD_TC(tp, v1_client_with_v2_provider);
-	ATF_TP_ADD_TC(tp, v2_client_with_v1_provider);
+	ATF_TP_ADD_TC(tp, base_client_with_next_peer);
+	ATF_TP_ADD_TC(tp, next_peer_method_rejected);
 	return (atf_no_error());
 }

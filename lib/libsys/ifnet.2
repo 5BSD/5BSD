@@ -2,12 +2,16 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
 .\"
-.Dd December 19, 2026
+.Dd December 22, 2026
 .Dt IFNET 2
 .Os
 .Sh NAME
 .Nm ifnet_open ,
 .Nm ifnet_create ,
+.Nm ifnet_create_at ,
+.Nm ifnet_open_at ,
+.Nm ifnet_derive_at ,
+.Nm ifnet_create_child ,
 .Nm ifnet_derive
 .Nd network interface descriptors
 .Sh LIBRARY
@@ -17,6 +21,28 @@
 .In net/if_desc.h
 .Ft int
 .Fn ifnet_open "const char *name" "u_int index" "uint64_t rights" "int flags"
+.Ft int
+.Fo ifnet_create_at
+.Fa "int vfd"
+.Fa "const char *cloner"
+.Fa "const void *params"
+.Fa "size_t len"
+.Fa "uint64_t rights"
+.Fa "int flags"
+.Fc
+.Ft int
+.Fn ifnet_open_at "int vfd" "const char *name" "u_int index" "uint64_t rights" "int flags"
+.Ft int
+.Fn ifnet_derive_at "int fd" "int vfd" "uint64_t rights" "int flags"
+.Ft int
+.Fo ifnet_create_child
+.Fa "int pfd"
+.Fa "const char *cloner"
+.Fa "const void *params"
+.Fa "size_t len"
+.Fa "uint64_t rights"
+.Fa "int flags"
+.Fc
 .Ft int
 .Fo ifnet_create
 .Fa "const char *cloner"
@@ -53,6 +79,40 @@ network stack, named either by
 (with
 .Fa name
 .Dv NULL ) .
+.Pp
+.Fn ifnet_open_at
+performs the same lookup in the stack named by a VNET descriptor with
+.Dv VNR_IFOPEN .
+The returned interface descriptor carries the VNET descriptor's credential
+re-homed into that stack.
+It is available in capability mode; authority to name an interface is
+supplied by the VNET descriptor.
+The transfer and close states of that descriptor carry to the new entry.
+A non-default VNET transfer ceiling makes the result non-transferable.
+The same rules apply to
+.Fn ifnet_create_at .
+.Fn ifnet_create_child
+instead preserves its interface parent's Capsicum limits and transfer
+ceiling, as well as its transfer and close states.
+.Pp
+.Fn ifnet_derive_at
+derives a non-owning descriptor from the interface descriptor
+.Fa fd
+and mints it into the stack named by the VNET descriptor
+.Fa vfd ,
+which must carry
+.Dv VNR_IFMINT .
+The source descriptor must carry
+.Dv IFNR_DERIVE .
+The interface must already be in the target stack; otherwise the call fails
+with
+.Er ENXIO .
+The new descriptor retains the source interface minter's credential, re-homed
+into the target stack.
+Boundary restrictions from both source descriptors are combined.
+The interface source's Capsicum limits and transfer ceiling are preserved.
+A non-default transfer ceiling on the VNET source makes the result
+non-transferable, because that source names an object of a different type.
 .Fa rights
 is the set of rights the descriptor carries.
 .Pp
@@ -88,6 +148,23 @@ stack, as
 .Dv SIOCIFCREATE2
 would, and returns a descriptor for it with
 .Fa rights .
+.Pp
+.Fn ifnet_create_at
+creates the interface in the stack named by the VNET descriptor
+.Fa vfd .
+The descriptor must carry
+.Dv VNR_IFCREATE ;
+the narrower
+.Dv VNR_IFCREATE_BASIC
+authority permits only the
+.Ql bridge , epair ,
+and
+.Ql lo
+cloners.
+The returned interface descriptor carries a copy of the VNET descriptor's
+credential re-homed into the target stack.
+It is available in capability mode and uses no interface name lookup outside
+the selected cloner.
 .Fa cloner
 is the name of an interface cloner
 .Pq Dv SIOCIFGCLONERS ,
@@ -125,6 +202,26 @@ gives the
 .Ql b
 half.
 .Pp
+For
+.Ql tun ,
+.Ql tap
+and
+.Ql vmnet ,
+.Dv IFNET_F_NOPATHOPEN
+creates an interface whose device refuses pathname opens with
+.Er EPERM ,
+including opens by root.
+The restriction is installed before the device is first published and cannot
+be cleared by an ioctl.
+A pre-existing device is not converted and causes
+.Er EEXIST ;
+other cloners reject the flag with
+.Er EOPNOTSUPP .
+This flag is accepted by both
+.Fn ifnet_create
+and
+.Fn ifnet_create_at .
+.Pp
 Creating needs
 .Dv PRIV_NET_IFCREATE ,
 as by name, and every requested right needs its privileges as for
@@ -153,6 +250,55 @@ never owns.
 .Fn ifnet_create
 is not available in capability mode: a cloner's parameters may name
 other interfaces.
+.Pp
+.Fn ifnet_derive
+with
+.Dv IFNET_DERIVE_DATA
+requires
+.Dv IFNR_DATA
+and
+.Dv CAP_IOCTL
+on the source, zero
+.Fa rights ,
+and no
+.Dv IFNET_DERIVE_PEER .
+The returned data descriptor is never owning and has no interface-control
+rights.
+Its Capsicum limits, descriptor properties, transfer ceiling and
+minter credential are inherited from the source.
+The data provider must support the interface; otherwise the call returns
+.Er EOPNOTSUPP .
+The close-on-exec and close-on-fork flags may be specified as usual.
+.Pp
+Tun/tap data opens are exclusive with both pathname and other data opens.
+An existing session causes
+.Er EBUSY .
+An idle data descriptor does not prevent interface destruction.
+After destruction, reads return end of file, writes fail with
+.Er ENXIO ,
+.Xr poll 2
+reports
+.Dv POLLHUP ,
+and read and write kqueue filters report
+.Dv EV_EOF .
+The driver module cannot be unloaded while data descriptors remain open.
+.Pp
+Data ioctls are limited to
+.Dv FIONBIO ,
+.Dv FIONREAD ,
+.Dv VMIO_SIOCSIFFLAGS
+(only the
+.Dv IFF_UP
+bit),
+.Dv TAPSTAGGING ,
+.Dv TAPSBINDVM ,
+.Dv TAPSTAGGINGV2 ,
+.Dv TAPSV2RXFREEZE ,
+.Dv TAPGV2RXQUEUED ,
+and
+.Dv TAPGIFNAME .
+Other requests fail with
+.Er ENOTTY .
 .Ss Rights
 .Bl -tag -width IFNR_CONFIG
 .It Dv IFNR_INFO
@@ -257,6 +403,12 @@ and
 .Dv PRIV_NET_DELIFGROUP .
 Group membership is its own right because a group is a stack-wide name
 that packet filter rules select interfaces by.
+.It Dv IFNR_MEMBERS
+Descriptor membership operations on bridge, VLAN, and lagg containers.
+.Dv PRIV_NET_BRIDGE ,
+.Dv PRIV_NET_HWIOCTL ,
+and
+.Dv PRIV_NET_LAGG .
 .It Dv IFNR_HW
 .Dv SIOCSIFMEDIA ,
 .Dv SIOCSIFPHYADDR ,
@@ -284,6 +436,35 @@ No privilege.
 .It Dv IFNR_DESTROY
 .Dv IFNIOC_DESTROY ;
 .Dv PRIV_NET_IFDESTROY .
+.It Dv IFNR_SPAWN
+.Fn ifnet_create_child ;
+.Dv PRIV_NET_IFCREATE ,
+.Dv PRIV_NET_HWIOCTL ,
+and
+.Dv PRIV_NET_BRIDGE .
+The parent descriptor's interface type constrains the allowed cloner.
+For a VLAN child, pass a
+.Vt struct ifnet_vlan_child
+with a nonzero VLAN tag and protocol (zero selects 802.1Q).
+The kernel checks the tag against the parent's descriptor VLAN range, creates
+and configures the VLAN under the parent interface, and returns an owning
+descriptor.
+The child's credential is copied from the caller and bound to the parent
+interface's VNET prison, so descriptor operations run in the child's stack
+with the caller's uid and MAC label.
+.It Dv IFNR_JOIN
+May be joined to a bridge, VLAN, or lagg through descriptor membership
+requests; its MTU, capabilities, and flags may be changed.
+.Dv PRIV_NET_SETIFMTU ,
+.Dv PRIV_NET_SETIFCAP ,
+and
+.Dv PRIV_NET_SETIFFLAGS .
+.It Dv IFNR_DATA
+May derive a tun/tap data descriptor with
+.Dv IFNET_DERIVE_DATA .
+No additional mint privilege.
+Included in
+.Dv IFNR_ALL .
 .It Dv IFNR_DRIVER
 Driver requests: the driver-private
 .Dv SIOCSIFGENERIC
@@ -374,7 +555,7 @@ the minter's credential on every route (the drivers the address
 requests reach included).
 .El
 .Pp
-Five requests of the descriptor's own have no name field and take no
+Descriptor-specific requests have no name field and take no
 step 3:
 .Bl -tag -width IFNIOC_VRECLAIM
 .It Dv IFNIOC_INFO Pq Vt "struct ifnet_info"
@@ -398,6 +579,65 @@ Because the rights belong to the open descriptor, a process that
 receives it can narrow the sender's own: pass a descriptor made by
 .Fn ifnet_derive
 when the sender keeps using its own.
+.It Dv IFNIOC_LIMIT_VLAN Pq Vt "struct ifnet_vlan_range"
+Narrows the descriptor's inclusive VLAN tag range.
+A range must be within
+1 through 4094 and a subset of the descriptor's current range; an invalid
+range fails with
+.Er EINVAL ,
+and an attempt to widen it fails with
+.Er EPERM .
+New descriptors start with the range 1 through 4094, and
+.Fn ifnet_derive
+copies the source range, so deriving a descriptor cannot widen it.
+This limit is intended for descriptor-scoped child interface creation.
+It does not change existing interfaces or constrain name-based operations.
+The request needs no right and takes steps 1 and 2 only.
+.It Dv IFNIOC_VLAN_SET Pq Vt "struct ifnet_member_req"
+Sets the VLAN parent using the interface descriptor in
+.Fa imr_fd .
+The VLAN descriptor needs
+.Dv IFNR_MEMBERS ;
+the parent descriptor needs
+.Dv IFNR_JOIN .
+Both interfaces must be live in the same network stack.
+The tag must be within the parent descriptor's VLAN range.
+Flags and spare fields must be zero.
+A missing right returns
+.Er ENOTCAPABLE ,
+a stack mismatch returns
+.Er EXDEV ,
+and a tag outside the range returns
+.Er EPERM .
+The operation uses the minter's credential and the VLAN driver's
+configuration path.
+.It Dv IFNIOC_VLAN_CLEAR
+Clears the VLAN parent.
+Needs
+.Dv IFNR_MEMBERS
+and uses the minter's credential.
+.It Dv IFNIOC_LAGG_ADD Pq Vt "struct ifnet_member_req"
+Adds the interface descriptor in
+.Fa imr_fd
+as a port of this lagg interface.
+The lagg descriptor needs
+.Dv IFNR_MEMBERS ;
+the port descriptor needs
+.Dv IFNR_JOIN .
+Both interfaces must be live in the same network stack.
+Flags, tag, protocol, and spare fields must be zero.
+An interface already attached to a lagg fails with
+.Er EBUSY .
+The operation uses the descriptor references directly and does not resolve
+either interface by name.
+.It Dv IFNIOC_LAGG_DEL Pq Vt "struct ifnet_member_req"
+Removes the interface descriptor in
+.Fa imr_fd
+from this lagg.
+It needs the same rights and stack relationship as
+.Dv IFNIOC_LAGG_ADD .
+If the interface is not a port of this lagg, the request fails with
+.Er ENOENT .
 .It Dv IFNIOC_DESTROY
 Destroys the interface, as
 .Dv SIOCIFDESTROY
@@ -415,29 +655,32 @@ and the cloner may refuse with its own error.
 An owning descriptor stays owning; its last close then does nothing more.
 .It Dv IFNIOC_VMOVE Pq Vt int
 Moves the interface from the minter's stack into the stack of the jail
-named by the jail descriptor
-.Xr ( jail 2 )
-given as the argument, as
+named by the descriptor given as the argument, as
 .Dv SIOCSIFVNET
 would.
 Needs
 .Dv IFNR_VMOVE
 and takes step 4.
-The jail descriptor needs
+The argument may be a jail descriptor or a VNET descriptor.
+A jail descriptor needs
 .Dv CAP_JAIL_IFMOVE
 .Pq Xr rights 4
 and must have been made by a process holding
 .Dv PRIV_NET_SETIFVNET ;
-the jail must be a descendant of the minter's jail (not the minter's jail
-itself), have its own network stack, and be alive.
+the target jail must have its own network stack and be alive.
+A VNET descriptor needs
+.Dv VNR_IFMOVE .
+In either case the target must have its own network stack, be alive, and be a
+strict descendant of the owner of the interface descriptor minter's prison.
+Network-only prisons between the owner and target do not change this rule.
 The descriptor then answers
 .Er ENXIO
 until the interface is back in the minter's stack.
 .It Dv IFNIOC_VRECLAIM Pq Vt int
-Moves the interface from the stack of the jail named by the jail
-descriptor back into the minter's stack, as
+Moves the interface from the stack named by the descriptor back into the
+minter's stack, as
 .Dv SIOCSIFRVNET
-would; the same rules for the jail and its descriptor.
+would; the same rules for the target and its descriptor apply.
 Needs
 .Dv IFNR_VMOVE ;
 it acts on an interface outside the minter's stack, so instead of step 4
@@ -445,26 +688,20 @@ the interface must be in the named jail's stack and not being destroyed
 .Pq Er ENXIO .
 .El
 .Pp
-The moves check, in order: the jail descriptor
-.Po
-.Er EBADF ,
-.Er ENOTCAPABLE
-without
-.Dv CAP_JAIL_IFMOVE ,
-.Er EINVAL
-for another kind of descriptor,
-.Er ENOENT
-for a jail gone
-.Pc ,
-its maker's
-.Dv PRIV_NET_SETIFVNET
-.Pq Er EPERM ,
-the jail's place below the minter's jail
-.Pq Er EPERM ,
-its own stack
-.Pq Er EINVAL ,
-that it is alive
-.Pq Er ENOENT ;
+For a VNET descriptor, they check the descriptor's
+.Dv CAP_IOCTL
+right and
+.Dv VNR_IFMOVE ,
+then the same target ancestry, stack, and liveness conditions.
+For a jail descriptor, the jail must also have been made by a process
+holding
+.Dv PRIV_NET_SETIFVNET .
+For either kind of descriptor, the target ancestry check returns
+.Er EPERM ,
+a target without its own network stack returns
+.Er EINVAL ,
+and a target that is no longer alive returns
+.Er ENOENT .
 then, for
 .Dv IFNIOC_VMOVE ,
 a name the interface's already taken in the jail's stack

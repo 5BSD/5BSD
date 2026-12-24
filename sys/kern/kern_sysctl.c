@@ -2133,17 +2133,22 @@ sysctl_new_kernel(struct sysctl_req *req, void *p, size_t l)
 	return (0);
 }
 
-int
-kernel_sysctl(struct thread *td, int *name, u_int namelen, void *old,
-    size_t *oldlenp, void *new, size_t newlen, size_t *retval, int flags)
+static int
+kernel_sysctl_impl(struct thread *td, int *name, u_int namelen, void *old,
+    size_t *oldlenp, void *new, size_t newlen, size_t *retval, int flags,
+    struct ucred *cred, struct vnet *vnet)
 {
 	int error = 0;
 	struct sysctl_req req;
 
+	if ((flags & SCTL_VNETDESC) != 0 && (cred == NULL || vnet == NULL))
+		return (EINVAL);
 	bzero(&req, sizeof req);
 
 	req.td = td;
 	req.flags = flags;
+	req.cred = cred;
+	req.vnet = vnet;
 
 	if (oldlenp) {
 		req.oldlen = *oldlenp;
@@ -2179,6 +2184,27 @@ kernel_sysctl(struct thread *td, int *name, u_int namelen, void *old,
 	}
 	return (error);
 }
+
+int
+kernel_sysctl(struct thread *td, int *name, u_int namelen, void *old,
+    size_t *oldlenp, void *new, size_t newlen, size_t *retval, int flags)
+{
+
+	return (kernel_sysctl_impl(td, name, namelen, old, oldlenp, new,
+	    newlen, retval, flags, NULL, NULL));
+}
+
+#ifdef VIMAGE
+int
+kernel_sysctl_vnetdesc(struct thread *td, struct ucred *cred,
+    struct vnet *vnet, int *name, u_int namelen, void *old,
+    size_t *oldlenp, void *new, size_t newlen, size_t *retval)
+{
+
+	return (kernel_sysctl_impl(td, name, namelen, old, oldlenp, new,
+	    newlen, retval, SCTL_VNETDESC, cred, vnet));
+}
+#endif
 
 int
 kernel_sysctlbyname(struct thread *td, char *name, void *old, size_t *oldlenp,
@@ -2342,13 +2368,37 @@ sysctl_root(SYSCTL_HANDLER_ARGS)
 {
 	struct sysctl_oid *oid;
 	struct rm_priotracker tracker;
+	struct ucred *cred;
+#ifdef VIMAGE
+	struct vnet *saved_vnet;
+	bool vnet_switched;
+#endif
+	bool vnetdesc;
 	int error, indx, lvl;
 
+	vnetdesc = (req->flags & SCTL_VNETDESC) != 0;
+	cred = vnetdesc ? req->cred : req->td->td_ucred;
+#ifdef VIMAGE
+	saved_vnet = NULL;
+	vnet_switched = false;
+#endif
 	SYSCTL_RLOCK(&tracker);
 
 	error = sysctl_find_oid(arg1, arg2, &oid, &indx, req);
 	if (error)
 		goto out;
+#ifndef VIMAGE
+	if (vnetdesc) {
+		error = EOPNOTSUPP;
+		goto out;
+	}
+#endif
+	/* Descriptor authority is limited to VNET OIDs before all other checks. */
+	if (vnetdesc && ((oid->oid_kind & CTLFLAG_VNET) == 0 ||
+	    req->cred == NULL || req->vnet == NULL)) {
+		error = EPERM;
+		goto out;
+	}
 
 	if ((oid->oid_kind & CTLTYPE) == CTLTYPE_NODE) {
 		/*
@@ -2380,19 +2430,19 @@ sysctl_root(SYSCTL_HANDLER_ARGS)
 	 * authority.  The flag is settable only from kernel_sysctl() in-kernel
 	 * callers; no userland sysctl path sets it.
 	 */
-	if (IN_CAPABILITY_MODE(req->td) && (req->flags & SCTL_GATED) == 0) {
+	if (IN_CAPABILITY_MODE(req->td) &&
+	    (req->flags & (SCTL_GATED | SCTL_VNETDESC)) == 0) {
 		if ((req->oldptr && !(oid->oid_kind & CTLFLAG_CAPRD)) ||
 		    (req->newptr && !(oid->oid_kind & CTLFLAG_CAPWR))) {
 			error = ECAPMODE;
 			goto out;
 		}
 	}
-#endif
 
 	/* Is this sysctl sensitive to securelevels? */
 	if (req->newptr && (oid->oid_kind & CTLFLAG_SECURE)) {
 		lvl = (oid->oid_kind & CTLMASK_SECURE) >> CTLSHIFT_SECURE;
-		error = securelevel_gt(req->td->td_ucred, lvl);
+		error = securelevel_gt(cred, lvl);
 		if (error)
 			goto out;
 	}
@@ -2406,7 +2456,7 @@ sysctl_root(SYSCTL_HANDLER_ARGS)
 	 * ops.  securelevel (above) and the MAC hook (below) still run.
 	 */
 	if (req->newptr && !(oid->oid_kind & CTLFLAG_ANYBODY) &&
-	    (req->flags & SCTL_GATED) == 0) {
+	    (req->flags & (SCTL_GATED | SCTL_VNETDESC)) == 0) {
 		int priv;
 
 		if (oid->oid_kind & CTLFLAG_PRISON)
@@ -2435,11 +2485,19 @@ sysctl_root(SYSCTL_HANDLER_ARGS)
 		arg1 = oid->oid_arg1;
 		arg2 = oid->oid_arg2;
 	}
+#ifdef VIMAGE
+	if (vnetdesc) {
+		saved_vnet = curvnet;
+		curvnet = req->vnet;
+		vnet_switched = true;
+	}
+#endif
 #ifdef MAC
-	error = mac_system_check_sysctl(req->td->td_ucred, oid, arg1, arg2,
+	error = mac_system_check_sysctl(cred, oid, arg1, arg2,
 	    req);
 	if (error != 0)
 		goto out;
+#endif
 #ifdef VIMAGE
 	if ((oid->oid_kind & CTLFLAG_VNET) && arg1 != NULL)
 		arg1 = (void *)(curvnet->vnet_data_base + (uintptr_t)arg1);
@@ -2447,6 +2505,10 @@ sysctl_root(SYSCTL_HANDLER_ARGS)
 	error = sysctl_root_handler_locked(oid, arg1, arg2, req, &tracker);
 
 out:
+#ifdef VIMAGE
+	if (vnet_switched)
+		curvnet = saved_vnet;
+#endif
 	SYSCTL_RUNLOCK(&tracker);
 	return (error);
 }

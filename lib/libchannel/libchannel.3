@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd December 19, 2026
+.Dd December 20, 2026
 .Dt LIBCHANNEL 3
 .Os
 .Sh NAME
@@ -767,6 +767,20 @@ A null pointer means the kernel or descriptor rights supplied only legacy
 metadata; callers must not invent attribution from an untrusted payload.
 Responsibility is attribution, not authorization or proof that the
 responsible process approved every subsequent request.
+.It Fn channel_message_audit_token "const struct channel_message *message" "audit_token_t *token"
+Copies the sender's audit token
+.Pq Xr audit_token 3
+as the kernel stamped it at the send into
+.Fa token
+and returns 0.
+The token is the stamp's, never read later by process ID, so an exec of the
+sender after the send does not change it.
+A message without a
+.Xr channel 4
+stamp (a legacy mac_capability channel) fails with
+.Er ENOENT ;
+a null argument fails with
+.Er EINVAL .
 .It Fn channel_message_fd_count
 Returns the exact attachment count.
 .It Fn channel_message_borrow_fd

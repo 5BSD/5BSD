@@ -503,12 +503,14 @@ supervisor_finish_native_exit(struct svc_runtime *svc, int exit_status,
     bool was_stopping, bool reload_pending, bool remove_pending,
     time_t uptime_sec)
 {
+	char iname[SVC_INSTANCE_NAME_MAX];
 	bool resume;
 
 	/* A restart that found this cleanup pending runs now. */
 	resume = svc->cleanup.restart;
 	svc->cleanup.restart = false;
-	svc_run_container_remove(svc->manifest.label, svc->owner_uid);
+	svc_run_container_release(svc);
+	(void)svc_instance_name(svc, iname, sizeof(iname));
 	svc->state = SVC_STATE_STOPPED;
 	activation_source_resume(svc, switchboard_kq);
 	/*
@@ -518,9 +520,20 @@ supervisor_finish_native_exit(struct svc_runtime *svc, int exit_status,
 	 * every native exit logs it, at the state change, before any restart
 	 * decision below.
 	 */
-	syslog(LOG_INFO, "service %s: stopped", svc->manifest.label);
+	syslog(LOG_INFO, "service %s: stopped", iname);
 
 	if (was_stopping && remove_pending) {
+		svc_remove(svc);
+		return;
+	}
+	/*
+	 * A keyed helper instance (dq-supervision-follows-responsibility.md
+	 * F-3.7) ends with its process: never restarted by policy, kept for
+	 * idle relaunch or re-executed on reload.  The next request of a
+	 * requester with that key launches a fresh instance attributed to
+	 * that request's sender.
+	 */
+	if (svc->dq_gid != 0) {
 		svc_remove(svc);
 		return;
 	}

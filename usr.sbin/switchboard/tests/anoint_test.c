@@ -180,6 +180,7 @@ cancel_idle_timer(struct svc_runtime *svc, int kq)
  */
 static struct svc_new_client_msg last_grant;
 static unsigned grant_count;
+static size_t last_grant_length;
 static struct svc_runtime *last_grant_provider;
 
 int
@@ -191,9 +192,11 @@ svc_channel_send_event(struct svc_runtime *svc, const void *data, size_t length,
 	(void)fds;
 	(void)nfds;
 	(void)kq;
-	if (length == sizeof(last_grant)) {
+	if (length == sizeof(last_grant) || length == SVC_NEW_CLIENT_V1_SIZE) {
 		last_grant_provider = svc;
-		memcpy(&last_grant, data, sizeof(last_grant));
+		last_grant_length = length;
+		memset(&last_grant, 0, sizeof(last_grant));
+		memcpy(&last_grant, data, length);
 		grant_count++;
 	}
 	return (0);
@@ -786,6 +789,45 @@ ATF_TC_BODY(user_visibility_of_gated_names, tc)
 /* ------------------------------------------------------------------ */
 /* naming_lookup: units.                                               */
 /* ------------------------------------------------------------------ */
+
+ATF_TC_WITHOUT_HEAD(identity_notification_negotiation);
+ATF_TC_BODY(identity_notification_negotiation, tc)
+{
+	struct svc_runtime provider, unit;
+	struct channel_sender sender = { .imageid = 7, .uid = 1234,
+	    .abi = SVC_CLIENT_ABI_NATIVE };
+	const bool extended[] = { false, true, false };
+	bool sendable;
+	int fd, error;
+
+	(void)tc;
+	audit_reset();
+	provider_register(&provider, "system.Notify/bsdnotify", GATED_NAME,
+	    NOTIFY_ONE, 1);
+	unit_init(&unit, "com.example.pub/pub", NOTIFY_ONE, 1);
+	for (unsigned i = 0; i < nitems(extended); i++) {
+		if (i != 0)
+			ATF_REQUIRE_EQ(0, naming_register_identity(GATED_NAME,
+			    &provider, true, extended[i]));
+		fd = naming_lookup(GATED_NAME, &unit, &unit.domain, &sender,
+		    &error, &sendable);
+		ATF_REQUIRE_MSG(fd >= 0, "lookup error %d", error);
+		ATF_REQUIRE_EQ(0, close(fd));
+		ATF_CHECK_EQ(extended[i] ? sizeof(last_grant) :
+		    SVC_NEW_CLIENT_V1_SIZE, last_grant_length);
+		ATF_CHECK_EQ(i + 1, grant_count);
+		ATF_CHECK_EQ(7, last_grant.client_imageid);
+		ATF_CHECK_EQ(SVC_RIGHTS_ALL &
+		    ~(SVC_RIGHTS_ADMIN | SERVICE_RIGHTS_AUTHENTICATE),
+		    last_grant.rights);
+		/* This wrapper has no full token; it cannot assert launched-main. */
+		ATF_CHECK_EQ(0, last_grant.flags);
+		ATF_CHECK_EQ(0, last_grant.client_uniqueid);
+		ATF_CHECK_EQ(0, last_grant.client_execgen);
+		ATF_CHECK_EQ(0, last_grant.client_prison);
+	}
+	naming_remove_owner(&provider);
+}
 
 ATF_TC_WITHOUT_HEAD(unit_covered_connects_with_identity);
 ATF_TC_BODY(unit_covered_connects_with_identity, tc)
@@ -2909,6 +2951,7 @@ ATF_TC_BODY(launch_roles_need_system_bundle, tc)
 
 ATF_TP_ADD_TCS(tp)
 {
+	ATF_TP_ADD_TC(tp, identity_notification_negotiation);
 	ATF_TP_ADD_TC(tp, launch_roles_need_system_bundle);
 
 	ATF_TP_ADD_TC(tp, personal_namespace_uses_sender);
@@ -2969,4 +3012,28 @@ svc_by_label_scoped(const char *name, uid_t owner)
 {
  struct svc_runtime *svc=svc_by_label(name);
  return svc != NULL && svc->owner_uid == owner ? svc : NULL;
+}
+/* The record owner by launch id (FSB G-4): the fixture units, by label. */
+struct svc_runtime *
+svc_by_launch_id(uint64_t launch_id)
+{
+ unsigned i;
+
+ if (launch_id == 0)
+  return (NULL);
+ for (i = 0; i < sd.nservices; i++)
+  if (sd.services[i] != NULL && sd.services[i]->launch_id == launch_id)
+   return (sd.services[i]);
+ return (NULL);
+}
+
+/* These naming-policy cases supply no kernel audit token; no launch-main bit. */
+bool
+svc_launch_client_identity(struct svc_runtime *svc __unused,
+    const audit_token_t *token __unused, uint64_t imageid __unused,
+    uint64_t *uniqueid, uint64_t *execgen, int32_t *prison)
+{
+	*uniqueid = *execgen = 0;
+	*prison = 0;
+	return (false);
 }

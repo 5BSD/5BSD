@@ -1494,6 +1494,13 @@ considered unconnected.
 .Xc
 .It
 .Xo
+.Cm tapfd: Ar N
+.Op Cm \&,mac= Ar xx:xx:xx:xx:xx:xx
+.Op Cm \&,mtu= Ar N
+.Op Cm \&,queues= Ar N
+.Xc
+.It
+.Xo
 .Cm vmnet Ar N
 .Op Cm \&,mac= Ar xx:xx:xx:xx:xx:xx
 .Op Cm \&,mtu= Ar N
@@ -1521,6 +1528,22 @@ considered unconnected.
 .Xc
 .El
 .Sm on
+.Pp
+The
+.Cm tapfd:
+backend uses an already-open tap data descriptor inherited by
+.Nm .
+The decimal descriptor number follows the colon; the descriptor must be a
+tap data descriptor supporting
+.Dv TAPGIFNAME .
+Unlike
+.Cm tap ,
+this backend does not open a device path.  The backend takes ownership of
+the descriptor and closes it when the network device is destroyed.
+The backend also requires
+.Cm checkpoint_identity
+to be set to a stable identity for the logical port; the descriptor number
+is local to the launching process and cannot identify a port across migration.
 .Pp
 If
 .Cm mac

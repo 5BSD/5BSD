@@ -89,6 +89,7 @@
 #include <net/if.h>
 #include <net/if_var.h>
 #include <net/if_clone.h>
+#include <net/if_data.h>
 #include <net/if_dl.h>
 #include <net/if_media.h>
 #include <net/if_private.h>
@@ -123,6 +124,15 @@ SDT_PROBE_DEFINE2(tuntap, , , read__wait__done, "void *", "int");
 
 
 struct tuntap_driver;
+struct tuntap_softc;
+
+/* The core owns this handle until its file's last close. */
+struct tuntap_data {
+	struct tuntap_softc *td_tp; /* atomic; mutations under TUN_LOCK */
+	LIST_ENTRY(tuntap_data) td_link;
+	struct mtx td_mtx;
+	struct knlist td_dead_notes; /* registrations after committed hang-up */
+};
 
 /*
  * tun_list is protected by global tunmtx.  Other mutable fields are
@@ -130,13 +140,14 @@ struct tuntap_driver;
  * static for the duration of a tunnel interface.
  */
 struct tuntap_softc {
+	LIST_HEAD(, tuntap_data) tun_datadescs;
 	TAILQ_ENTRY(tuntap_softc)	 tun_list;
 	struct cdev			*tun_alias;
 	struct cdev			*tun_dev;
 	u_short				 tun_flags;	/* misc flags */
 #define	TUN_OPEN	0x0001
 #define	TUN_INITED	0x0002
-#define	TUN_UNUSED1	0x0008
+#define	TUN_NOPATHOPEN	0x0008	/* immutable: data descriptors only */
 #define	TUN_UNUSED2	0x0010
 #define	TUN_LMODE	0x0020
 #define	TUN_RWAIT	0x0040
@@ -160,6 +171,7 @@ struct tuntap_softc {
 	bool			 tun_rx_frozen;
 	bool			 tun_rx_freezing;
 	bool			 tun_closing;
+	bool			 tun_hup;	/* committed destroy, under TUN_LOCK */
 	struct epoch_context	 tun_epoch_ctx;
 	struct ifnet		*tun_ifp;	/* the interface */
 	struct sigio		*tun_sigio;	/* async I/O info */
@@ -239,7 +251,7 @@ SYSCTL_INT(_net_link_tap, OID_AUTO, devfs_cloning, CTLFLAG_RWTUN, &tapdclone, 0,
 SYSCTL_INT(_net_link_tap, OID_AUTO, debug, CTLFLAG_RW, &tundebug, 0, "");
 
 static int	tun_create_device(struct tuntap_driver *drv, int unit,
-    struct ucred *cr, struct cdev **dev, const char *name);
+    struct ucred *cr, struct cdev **dev, const char *name, bool nopathopen);
 static int	tun_busy_locked(struct tuntap_softc *tp);
 static void	tun_unbusy_locked(struct tuntap_softc *tp);
 static int	tun_busy(struct tuntap_softc *tp);
@@ -250,6 +262,7 @@ static void	tunclone(void *arg, struct ucred *cred, char *name,
 		    int namelen, struct cdev **dev);
 static void	tuncreate(struct cdev *dev);
 static void	tundtor(void *data);
+static void	tun_close_common(struct tuntap_softc *, bool);
 static void	tunrename(void *arg, struct ifnet *ifp);
 static int	tunifioctl(struct ifnet *, u_long, caddr_t);
 static void	tuninit(struct ifnet *);
@@ -274,6 +287,24 @@ static d_write_t	tunwrite;
 static d_ioctl_t	tunioctl;
 static d_poll_t		tunpoll;
 static d_kqfilter_t	tunkqfilter;
+
+static int tun_data_open(struct ifnet *, struct thread *, void **);
+static void tun_data_close(void *);
+static int tun_data_read(void *, struct uio *, int);
+static int tun_data_write(void *, struct uio *, int);
+static int tun_data_ioctl(void *, u_long, void *, int, struct thread *);
+static int tun_data_poll(void *, int, struct thread *);
+static int tun_data_kqfilter(void *, struct knote *);
+
+static const struct ifnet_data_ops tun_data_ops = {
+	.open = tun_data_open,
+	.close = tun_data_close,
+	.read = tun_data_read,
+	.write = tun_data_write,
+	.ioctl = tun_data_ioctl,
+	.poll = tun_data_poll,
+	.kqfilter = tun_data_kqfilter,
+};
 
 static int		tunkqread(struct knote *, long);
 static int		tunkqwrite(struct knote *, long);
@@ -574,7 +605,13 @@ tun_clone_create(struct if_clone *ifc, char *name, size_t len,
 	i = clone_create(&drv->clones, &drv->cdevsw, &unit, &dev, 0);
 	/* No preexisting struct cdev *, create one */
 	if (i != 0)
-		i = tun_create_device(drv, unit, NULL, &dev, name);
+		i = tun_create_device(drv, unit, NULL, &dev, name,
+		    (ifd->flags & IFC_F_NOPATHOPEN) != 0);
+	else if ((ifd->flags & IFC_F_NOPATHOPEN) != 0) {
+		/* Never retrofit a restriction onto an already published cdev. */
+		free_unr(drv->unrhdr, unit);
+		return (EEXIST);
+	}
 	if (i == 0) {
 		struct tuntap_softc *tp;
 
@@ -642,7 +679,7 @@ tunclone(void *arg, struct ucred *cred, char *name, int namelen,
 			name = devname;
 		}
 
-		i = tun_create_device(drv, u, cred, dev, name);
+		i = tun_create_device(drv, u, cred, dev, name, false);
 	} else {
 		/* Consumed by the dev_clone invoker. */
 		dev_ref(*dev);
@@ -668,6 +705,8 @@ tunfree(struct epoch_context *ctx)
 static int
 tun_destroy(struct tuntap_softc *tp, bool may_intr)
 {
+	struct tuntap_data *data;
+	bool close_session;
 	int error;
 
 	TUN_LOCK(tp);
@@ -678,6 +717,9 @@ tun_destroy(struct tuntap_softc *tp, bool may_intr)
 	 */
 	MPASS((tp->tun_flags & (TUN_DYING | TUN_TRANSIENT)) != TUN_DYING);
 	tp->tun_flags |= TUN_DYING;
+	/* Wake readers so per-call busy references can drain. */
+	tp->tun_flags &= ~TUN_RWAIT;
+	wakeup(tp);
 	error = 0;
 	while (tp->tun_busy != 0) {
 		if (may_intr)
@@ -690,7 +732,21 @@ tun_destroy(struct tuntap_softc *tp, bool may_intr)
 			return (error);
 		}
 	}
+	/* Commit hang-up only after an interruptible drain has succeeded. */
+	while ((data = LIST_FIRST(&tp->tun_datadescs)) != NULL) {
+		LIST_REMOVE(data, td_link);
+		atomic_store_rel_ptr((uintptr_t *)&data->td_tp, 0);
+	}
+	tp->tun_hup = true;
+	selwakeuppri(&tp->tun_rsel, PZERO);
+	KNOTE_LOCKED(&tp->tun_rsel.si_note, 0);
+	/* Data opens have no lifetime busy hold, but still need session cleanup. */
+	close_session = (tp->tun_flags & TUN_OPEN) != 0;
+	if (close_session)
+		tp->tun_busy++;
 	TUN_UNLOCK(tp);
+	if (close_session)
+		tun_close_common(tp, false);
 
 	CURVNET_SET(TUN2IFP(tp)->if_vnet);
 
@@ -841,10 +897,13 @@ static int
 tuntapmodevent(module_t mod, int type, void *data)
 {
 	struct tuntap_driver *drv;
-	int i;
+	int error, i;
 
 	switch (type) {
 	case MOD_LOAD:
+		error = ifnet_data_register(&tun_data_ops);
+		if (error != 0)
+			return (error);
 		mtx_init(&tunmtx, "tunmtx", NULL, MTX_DEF);
 		for (i = 0; i < nitems(tuntap_drivers); ++i) {
 			drv = &tuntap_drivers[i];
@@ -861,8 +920,8 @@ tuntapmodevent(module_t mod, int type, void *data)
 		    EVENTHANDLER_PRI_ANY);
 		break;
 	case MOD_UNLOAD:
-		/* See tun_uninit(). */
-		break;
+		/* The core releases the last pin after close returns here. */
+		return (ifnet_data_unregister(&tun_data_ops));
 	default:
 		return EOPNOTSUPP;
 	}
@@ -875,29 +934,51 @@ static moduledata_t tuntap_mod = {
 	0
 };
 
-/* We'll only ever have these two, so no need for a macro. */
-static moduledata_t tun_mod = { "if_tun", NULL, 0 };
-static moduledata_t tap_mod = { "if_tap", NULL, 0 };
+/*
+ * Resource-free compatibility aliases must allow unload: a NULL handler
+ * selects modevent_nop(), which refuses MOD_UNLOAD. Load aliases first so
+ * the linker (reverse load order) asks the real driver to unload first.
+ * Its provider unregister may refuse EBUSY without losing either alias;
+ * after successful unregister, neither alias can veto the teardown.
+ */
+static int
+tuntap_alias_modevent(module_t mod __unused, int type, void *arg __unused)
+{
+
+	switch (type) {
+	case MOD_LOAD:
+	case MOD_UNLOAD:
+		return (0);
+	default:
+		return (EOPNOTSUPP);
+	}
+}
+
+static moduledata_t tun_mod = { "if_tun", tuntap_alias_modevent, 0 };
+static moduledata_t tap_mod = { "if_tap", tuntap_alias_modevent, 0 };
 
 DECLARE_MODULE(if_tuntap, tuntap_mod, SI_SUB_PSEUDO, SI_ORDER_ANY);
 MODULE_VERSION(if_tuntap, 1);
-DECLARE_MODULE(if_tun, tun_mod, SI_SUB_PSEUDO, SI_ORDER_ANY);
+DECLARE_MODULE(if_tun, tun_mod, SI_SUB_PSEUDO, SI_ORDER_FIRST);
 MODULE_VERSION(if_tun, 1);
-DECLARE_MODULE(if_tap, tap_mod, SI_SUB_PSEUDO, SI_ORDER_ANY);
+DECLARE_MODULE(if_tap, tap_mod, SI_SUB_PSEUDO, SI_ORDER_FIRST);
 MODULE_VERSION(if_tap, 1);
 
 static int
 tun_create_device(struct tuntap_driver *drv, int unit, struct ucred *cr,
-    struct cdev **dev, const char *name)
+    struct cdev **dev, const char *name, bool nopathopen)
 {
 	struct make_dev_args args;
 	struct tuntap_softc *tp;
 	int error;
 
 	tp = malloc(sizeof(*tp), M_TUN, M_WAITOK | M_ZERO);
+	LIST_INIT(&tp->tun_datadescs);
 	mtx_init(&tp->tun_mtx, "tun_mtx", NULL, MTX_DEF);
 	cv_init(&tp->tun_cv, "tun_condvar");
 	tp->tun_flags = drv->ident_flags;
+	if (nopathopen)
+		tp->tun_flags |= TUN_NOPATHOPEN;
 	tp->tun_drv = drv;
 
 	make_dev_args_init(&args);
@@ -1250,6 +1331,12 @@ tunopen(struct cdev *dev, int flag, int mode, struct thread *td)
 	    ("si_drv1 should have been initialized at creation"));
 
 	TUN_LOCK(tp);
+	if ((tp->tun_flags & TUN_NOPATHOPEN) != 0) {
+		TUN_UNLOCK(tp);
+		CURVNET_RESTORE();
+		NET_EPOCH_EXIT(et);
+		return (EPERM);
+	}
 	if ((tp->tun_flags & TUN_INITED) == 0) {
 		TUN_UNLOCK(tp);
 		CURVNET_RESTORE();
@@ -1305,16 +1392,27 @@ tunopen(struct cdev *dev, int flag, int mode, struct thread *td)
 static void
 tundtor(void *data)
 {
+
+	tun_close_common(data, true);
+}
+
+/*
+ * Consume one busy reference after closing the session. Path opens supply
+ * their lifetime reference; data descriptors will supply a temporary close
+ * reference. This routine sleeps and must run outside a network epoch.
+ */
+static void
+tun_close_common(struct tuntap_softc *tp, bool legacy_owner)
+{
 	struct proc *p;
-	struct tuntap_softc *tp;
 	struct ifnet *ifp;
 	bool l2tun;
 
-	tp = data;
 	p = curproc;
 	ifp = TUN2IFP(tp);
 
 	TUN_LOCK(tp);
+	KASSERT(tp->tun_busy != 0, ("closing tunnel without a busy reference"));
 	/* Finish already admitted host-to-guest enqueues before draining. */
 	tp->tun_closing = true;
 	tp->tun_rx_frozen = true;
@@ -1329,7 +1427,7 @@ tundtor(void *data)
 	 * ill-defined transfer of control (e.g., handoff, TUNSIFPID, close in
 	 * parent).
 	 */
-	if (p->p_pid != tp->tun_pid) {
+	if (legacy_owner && p->p_pid != tp->tun_pid) {
 		log(LOG_INFO,
 		    "pid %d (%s), %s: tun/tap protocol violation, non-controlling process closed last.\n",
 		    p->p_pid, p->p_comm, tp->tun_dev->si_name);
@@ -1394,12 +1492,23 @@ out:
 	tun_vnethdr_set(ifp, 0);
 
 	tun_unbusy_locked(tp);
-	if ((tp->tun_flags & TUN_TRANSIENT) != 0) {
+	if ((tp->tun_flags & (TUN_TRANSIENT | TUN_DYING)) ==
+	    TUN_TRANSIENT) {
 		struct if_clone *cloner;
 		int error __diagused;
 
 		/* Mark it busy so that nothing can re-open it. */
 		tp->tun_flags |= TUN_DYING;
+		if (!legacy_owner) {
+			/* Another destroy may win after the busy hold is dropped. */
+			if_ref(ifp);
+			TUN_UNLOCK(tp);
+			error = if_clone_destroy_ifp(ifp, NULL);
+			if_rele(ifp);
+			MPASS(error == 0 || error == ENXIO || error == EINTR ||
+			    error == ERESTART);
+			return;
+		}
 		TUN_UNLOCK(tp);
 
 		CURVNET_SET_QUIET(ifp->if_home_vnet);
@@ -1412,6 +1521,253 @@ out:
 	}
 
 	TUN_UNLOCK(tp);
+}
+
+/*
+ * Core holds ifnet_detach_sxlock shared. No lifetime tun_busy is acquired.
+ * Driver identity is checked before interpreting if_softc.
+ */
+static int
+tun_data_open(struct ifnet *ifp, struct thread *td, void **handle)
+{
+	struct epoch_tracker et;
+	struct tuntap_data *data;
+	struct tuntap_softc *tp;
+	int error;
+
+	if (ifp->if_ioctl != tunifioctl)
+		return (EOPNOTSUPP);
+	data = malloc(sizeof(*data), M_TUN, M_WAITOK | M_ZERO);
+	mtx_init(&data->td_mtx, "tun data", NULL, MTX_DEF);
+	knlist_init_mtx(&data->td_dead_notes, &data->td_mtx);
+	error = ENXIO;
+	NET_EPOCH_ENTER(et);
+	tp = atomic_load_ptr(&ifp->if_softc);
+	if (tp != NULL) {
+		TUN_LOCK(tp);
+		if ((tp->tun_flags & TUN_INITED) == 0)
+			error = ENXIO;
+		else if ((tp->tun_flags & (TUN_OPEN | TUN_DYING)) != 0)
+			error = EBUSY;
+		else {
+			CURVNET_SET(ifp->if_vnet);
+			if ((tp->tun_flags & TUN_L2) != 0) {
+				bcopy(IF_LLADDR(ifp), tp->tun_ether.octet,
+				    sizeof(tp->tun_ether.octet));
+				ifp->if_drv_flags |= IFF_DRV_RUNNING;
+				ifp->if_drv_flags &= ~IFF_DRV_OACTIVE;
+				if (tapuponopen)
+					ifp->if_flags |= IFF_UP;
+			}
+			tp->tun_pid = td->td_proc->p_pid;
+			tp->tun_flags |= TUN_OPEN;
+			atomic_store_rel_ptr((uintptr_t *)&data->td_tp, (uintptr_t)tp);
+			LIST_INSERT_HEAD(&tp->tun_datadescs, data, td_link);
+			if_link_state_change(ifp, LINK_STATE_UP);
+			CURVNET_RESTORE();
+			error = 0;
+		}
+		TUN_UNLOCK(tp);
+	}
+	NET_EPOCH_EXIT(et);
+	if (error != 0) {
+		knlist_destroy(&data->td_dead_notes);
+		mtx_destroy(&data->td_mtx);
+		free(data, M_TUN);
+	} else
+		*handle = data;
+	return (error);
+}
+
+/* ENODEV denotes committed hang-up; ENXIO denotes a drain in progress. */
+static int
+tun_data_enter(struct tuntap_data *data, struct tuntap_softc **tpp)
+{
+	struct epoch_tracker et;
+	struct tuntap_softc *tp;
+	int error;
+
+	error = ENODEV;
+	NET_EPOCH_ENTER(et);
+	tp = (struct tuntap_softc *)atomic_load_acq_ptr(
+	    (uintptr_t *)&data->td_tp);
+	if (tp != NULL) {
+		TUN_LOCK(tp);
+		if ((struct tuntap_softc *)atomic_load_acq_ptr(
+		    (uintptr_t *)&data->td_tp) == tp) {
+			error = tun_busy_locked(tp);
+			if (error != 0)
+				error = ENXIO;
+			else
+				*tpp = tp;
+		}
+		TUN_UNLOCK(tp);
+	}
+	NET_EPOCH_EXIT(et);
+	return (error);
+}
+
+static void
+tun_data_close(void *handle)
+{
+	struct epoch_tracker et;
+	struct tuntap_data *data = handle;
+	struct tuntap_softc *tp, *closing;
+
+	closing = NULL;
+	NET_EPOCH_ENTER(et);
+	tp = (struct tuntap_softc *)atomic_load_acq_ptr(
+	    (uintptr_t *)&data->td_tp);
+	if (tp != NULL) {
+		TUN_LOCK(tp);
+		if ((struct tuntap_softc *)atomic_load_acq_ptr(
+		    (uintptr_t *)&data->td_tp) == tp) {
+			/* Close participates even in an already-started drain. */
+			tp->tun_busy++;
+			LIST_REMOVE(data, td_link);
+			atomic_store_rel_ptr((uintptr_t *)&data->td_tp, 0);
+			closing = tp;
+		}
+		TUN_UNLOCK(tp);
+	}
+	NET_EPOCH_EXIT(et);
+	if (closing != NULL)
+		tun_close_common(closing, false);
+	knlist_clear(&data->td_dead_notes, 0);
+	knlist_destroy(&data->td_dead_notes);
+	mtx_destroy(&data->td_mtx);
+	free(data, M_TUN);
+}
+
+static int
+tun_data_read(void *handle, struct uio *uio, int flag)
+{
+	struct tuntap_softc *tp;
+	int error;
+
+	error = tun_data_enter(handle, &tp);
+	if (error != 0)
+		return (error == ENODEV ? 0 : error);
+	error = tunread(tp->tun_dev, uio, flag);
+	tun_unbusy(tp);
+	return (error);
+}
+
+static int
+tun_data_write(void *handle, struct uio *uio, int flag)
+{
+	struct tuntap_softc *tp;
+	int error;
+
+	error = tun_data_enter(handle, &tp);
+	if (error != 0)
+		return (ENXIO);
+	error = tunwrite(tp->tun_dev, uio, flag);
+	tun_unbusy(tp);
+	return (error);
+}
+
+static int
+tun_data_ioctl(void *handle, u_long cmd, void *arg, int flag,
+    struct thread *td)
+{
+	struct tuntap_softc *tp;
+	int error;
+
+	switch (cmd) {
+	case FIONBIO:
+	case FIONREAD:
+	case VMIO_SIOCSIFFLAGS:
+	case TAPSTAGGING:
+	case TAPSBINDVM:
+	case TAPSTAGGINGV2:
+	case TAPSV2RXFREEZE:
+	case TAPGV2RXQUEUED:
+	case TAPGIFNAME:
+		break;
+	default:
+		return (ENOTTY);
+	}
+	error = tun_data_enter(handle, &tp);
+	if (error != 0)
+		return (ENXIO);
+	if (cmd == VMIO_SIOCSIFFLAGS) {
+		/* This data-path request may only bring the interface up. */
+		if ((*(int *)arg & ~IFF_UP) != 0)
+			error = EINVAL;
+		else if ((tp->tun_flags & TUN_L2) == 0)
+			error = ENOTTY;
+		else {
+			TUN_LOCK(tp);
+			tp->tun_ifp->if_flags |= IFF_UP;
+			TUN_UNLOCK(tp);
+			error = 0;
+		}
+	} else
+		error = tunioctl(tp->tun_dev, cmd, arg, flag, td);
+	tun_unbusy(tp);
+	return (error);
+}
+
+static int
+tun_data_poll(void *handle, int events, struct thread *td)
+{
+	struct tuntap_softc *tp;
+	int error, revents;
+
+	error = tun_data_enter(handle, &tp);
+	if (error != 0)
+		return (error == ENODEV ? POLLHUP : POLLERR);
+	revents = tunpoll(tp->tun_dev, events, td);
+	tun_unbusy(tp);
+	return (revents);
+}
+
+static void
+tun_data_dead_detach(struct knote *kn)
+{
+	struct tuntap_data *data = kn->kn_hook;
+
+	knlist_remove(&data->td_dead_notes, kn, 0);
+}
+
+static int
+tun_data_dead_event(struct knote *kn, long hint __unused)
+{
+
+	kn->kn_flags |= EV_EOF;
+	kn->kn_data = 0;
+	return (1);
+}
+
+static const struct filterops tun_data_dead_ops = {
+	.f_isfd = 1,
+	.f_detach = tun_data_dead_detach,
+	.f_event = tun_data_dead_event,
+	.f_copy = knote_triv_copy,
+};
+
+static int
+tun_data_kqfilter(void *handle, struct knote *kn)
+{
+	struct tuntap_data *data = handle;
+	struct tuntap_softc *tp;
+	int error;
+
+	if (kn->kn_filter != EVFILT_READ && kn->kn_filter != EVFILT_WRITE)
+		return (EINVAL);
+	error = tun_data_enter(data, &tp);
+	if (error == ENODEV) {
+		kn->kn_fop = &tun_data_dead_ops;
+		kn->kn_hook = data;
+		knlist_add(&data->td_dead_notes, kn, 0);
+		return (0);
+	}
+	if (error != 0)
+		return (error);
+	error = tunkqfilter(tp->tun_dev, kn);
+	tun_unbusy(tp);
+	return (error);
 }
 
 static void
@@ -2043,6 +2399,10 @@ tunread(struct cdev *dev, struct uio *uio, int flag)
 	tp->tun_flags &= ~TUN_RWAIT;
 
 	for (;;) {
+		if ((tp->tun_flags & TUN_DYING) != 0) {
+			TUN_UNLOCK(tp);
+			return (0);
+		}
 		IFQ_DEQUEUE(&ifp->if_snd, m);
 		if (m != NULL)
 			break;
@@ -2055,7 +2415,7 @@ tunread(struct cdev *dev, struct uio *uio, int flag)
 		error = mtx_sleep(tp, &tp->tun_mtx, PCATCH | PZERO,
 		    "tunread", 0);
 		SDT_PROBE2(tuntap, , , read__wait__done, tp, error);
-		if (error != 0) {
+		if (error != 0 && (tp->tun_flags & TUN_DYING) == 0) {
 			TUN_UNLOCK(tp);
 			return (error);
 		}
@@ -2537,6 +2897,11 @@ tunkqread(struct knote *kn, long hint)
 	struct cdev		*dev = tp->tun_dev;
 	struct ifnet	*ifp = TUN2IFP(tp);
 
+	if (tp->tun_hup) {
+		kn->kn_flags |= EV_EOF;
+		kn->kn_data = 0;
+		return (1);
+	}
 	if ((kn->kn_data = ifp->if_snd.ifq_len) > 0) {
 		TUNDEBUG(ifp,
 		    "%s have data in the queue.  Len = %d, minor = %#x\n",
@@ -2561,6 +2926,11 @@ tunkqwrite(struct knote *kn, long hint)
 	struct tuntap_softc	*tp = kn->kn_hook;
 	struct ifnet	*ifp = TUN2IFP(tp);
 
+	if (tp->tun_hup) {
+		kn->kn_flags |= EV_EOF;
+		kn->kn_data = 0;
+		return (1);
+	}
 	kn->kn_data = ifp->if_mtu;
 
 	return (1);

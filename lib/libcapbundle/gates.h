@@ -32,6 +32,7 @@ static const struct gate_entry gate_names[] = {
 	{ "kenv_read",	SYS_GATE_KENV_READ },
 	{ "settime",	SYS_GATE_SETTIME },
 	{ "jail",	SYS_GATE_JAIL },
+	{ "network",	SYS_GATE_NETWORK },
 };
 
 #endif /* GATES_H */
