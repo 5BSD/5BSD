@@ -485,13 +485,13 @@ mac_capability_instance_do_sendmsg(struct mac_capability_instance *s,
 	/* Snapshot before taking fd-table or channel locks. */
 	{
 		struct mac_cap_process_info info;
-		struct cap_authority_binding bound;
+		bool bound;
 
-		mtx_lock(&s->ci_mtx);
-		bound = s->ci_binding;
-		mtx_unlock(&s->ci_mtx);
+		/* ci_binding is read in place once ci_bound reads 1. */
+		bound = atomic_load_acq_int(&s->ci_bound) != 0;
 		PROC_LOCK(td->td_proc);
-		error = cap_authority_binding_check_locked(td->td_proc, &bound);
+		error = bound ? cap_authority_binding_check_locked(td->td_proc,
+		    &s->ci_binding) : 0;
 		if (error == 0) {
 			mac_capability_process_info(td->td_proc, &info);
 			cap_authority_stamp_locked(td->td_proc, &msg->cm_auth_stamp);
@@ -934,19 +934,28 @@ mac_capability_instance_ioctl(struct file *fp, u_long cmd, void *data,
     struct ucred *active_cred __unused, struct thread *td)
 {
 	struct mac_capability_instance *s;
-	struct cap_authority_binding bound;
+	bool bound;
 	int error;
 
 	s = fp->f_data;
-	mtx_lock(&s->ci_mtx);
-	bound = s->ci_binding;
-	mtx_unlock(&s->ci_mtx);
-	/* Bindings are immutable and live at least as long as this instance. */
-	PROC_LOCK(td->td_proc);
-	error = cap_authority_binding_check_locked(td->td_proc, &bound);
-	PROC_UNLOCK(td->td_proc);
-	if (error != 0)
-		return (error);
+	/*
+	 * A binding is written once, under ci_mtx, before ci_bound is set with
+	 * a release store (cap_authority_bind_call()), and lives as long as
+	 * this instance: once an acquire load reads 1 it is read in place,
+	 * without ci_mtx.  An unbound instance admits every caller (an empty
+	 * binding's check reads no process state), so it takes neither lock.
+	 * A bind racing this ioctl is ordered either way, as it was when the
+	 * binding was copied under ci_mtx.
+	 */
+	bound = atomic_load_acq_int(&s->ci_bound) != 0;
+	if (bound) {
+		PROC_LOCK(td->td_proc);
+		error = cap_authority_binding_check_locked(td->td_proc,
+		    &s->ci_binding);
+		PROC_UNLOCK(td->td_proc);
+		if (error != 0)
+			return (error);
+	}
 
 	switch (cmd) {
 	case FIONBIO:
@@ -1241,7 +1250,7 @@ mac_capability_instance_ioctl(struct file *fp, u_long cmd, void *data,
 		/* bound: the instance's binding names an authority (M-2). */
 		SDT_PROBE4(mac_capability, , , call,
 		    svc->csvc_name, s->ci_badge, ca->req_len,
-		    (int)(bound.authority != NULL));
+		    (int)bound);
 		error = svc->csvc_ops->co_call(s, req_buf, ca->req_len,
 		    files, call_fcaps, ca->req_nfds,
 		    reply_buf, &rlen,
