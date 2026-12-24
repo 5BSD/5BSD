@@ -1686,6 +1686,7 @@ ATF_TC_CLEANUP(overlapping_writes_pages_by_number, tc)
 #define	RWH_FD2			10
 #define	RWH_MAYSET_FD		11
 #define	RWH_PRESET_FD		12
+#define	RWH_EXE_FD		13	/* the helper's image */
 #define	RWH_NOBODY		65534
 #define	RWH_OTHER		65533	/* neither owner nor privileged */
 
@@ -1700,18 +1701,35 @@ rwhint_run(int exe, int fd, int fd2, enum rwh_as as, bool mayset,
 	gid_t gid;
 	uid_t uid;
 	pid_t pid;
-	int status;
+	int hexe, hfd, hfd2, status;
 
 	pid = fork();
 	ATF_REQUIRE(pid != -1);
 	if (pid == 0) {
-		if (dup2(fd, RWH_FD) != RWH_FD ||
-		    dup2(fd2, RWH_FD2) != RWH_FD2)
+		/*
+		 * The helper reads "may set" and "preset" from whether 11
+		 * and 12 are open, so nothing else may be there (review 1
+		 * R1-L1): the sources and the image first go above 13, so
+		 * no dup2 below replaces another source; then 9 and 10, 11
+		 * and 12 only when the row asks, the image at 13 (close-on-
+		 * exec, for fexecve), and nothing past it.
+		 */
+		hfd = fcntl(fd, F_DUPFD, RWH_EXE_FD + 1);
+		hfd2 = fcntl(fd2, F_DUPFD, RWH_EXE_FD + 1);
+		hexe = fcntl(exe, F_DUPFD, RWH_EXE_FD + 1);
+		if (hfd < 0 || hfd2 < 0 || hexe < 0 ||
+		    dup2(hfd, RWH_FD) != RWH_FD ||
+		    dup2(hfd2, RWH_FD2) != RWH_FD2 ||
+		    dup2(hexe, RWH_EXE_FD) != RWH_EXE_FD ||
+		    fcntl(RWH_EXE_FD, F_SETFD, FD_CLOEXEC) != 0)
 			_exit(124);
-		if (mayset && dup2(exe, RWH_MAYSET_FD) != RWH_MAYSET_FD)
+		(void)close(RWH_MAYSET_FD);
+		(void)close(RWH_PRESET_FD);
+		if (mayset && dup2(hexe, RWH_MAYSET_FD) != RWH_MAYSET_FD)
 			_exit(124);
-		if (preset && dup2(exe, RWH_PRESET_FD) != RWH_PRESET_FD)
+		if (preset && dup2(hexe, RWH_PRESET_FD) != RWH_PRESET_FD)
 			_exit(124);
+		closefrom(RWH_EXE_FD + 1);
 		if (as != RWH_ROOT) {
 			uid = as == RWH_AS_NOBODY ? RWH_NOBODY : RWH_OTHER;
 			gid = (gid_t)uid;
@@ -1719,7 +1737,7 @@ rwhint_run(int exe, int fd, int fd2, enum rwh_as as, bool mayset,
 			    setuid(uid) != 0)
 				_exit(125);
 		}
-		fexecve(exe, argv, envp);
+		fexecve(RWH_EXE_FD, argv, envp);
 		_exit(126);
 	}
 	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
