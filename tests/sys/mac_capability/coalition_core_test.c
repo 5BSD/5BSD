@@ -6,7 +6,7 @@
  * Pins of the coalition core in base (kernel-identity-and-coalitions.md
  * section 5, slice C1; sys/coalition.h).  Each case names the section
  * whose rule it pins.  The two park cases need a test kernel
- * (COALITION_TEST_HOOKS) and skip elsewhere with DEFERRED_DEBUG_KERNEL_TIER.
+ * (COALITION_TEST_HOOKS) and skip elsewhere with DEFERRED_TEST_KERNEL_TIER.
  *
  * Waits end on events: process exit (waitpid, procdesc kevents), pipe EOF
  * (a close-on-exec write end closes at exec), the test hooks' blocking
@@ -19,6 +19,7 @@
 #include <sys/procdesc.h>
 #include <sys/resource.h>
 #include <sys/sysctl.h>
+#include <sys/time.h>
 #include <sys/user.h>
 #include <sys/wait.h>
 
@@ -287,7 +288,7 @@ ATF_TC_BODY(terminate_during_fork_link, tc)
 	char b;
 
 	if (!have_test_hooks())
-		atf_tc_skip("DEFERRED_DEBUG_KERNEL_TIER: needs "
+		atf_tc_skip("DEFERRED_TEST_KERNEL_TIER: needs "
 		    "COALITION_TEST_HOOKS");
 	cfd = co_new();
 	ATF_REQUIRE_EQ(0, co_set_signal(cfd, SIGUSR1));
@@ -452,15 +453,27 @@ ATF_TC_BODY(rusage_includes_exited, tc)
  * A member that forks and reaps a member child: the child's time is
  * counted once, at its own reap, not again inside its parent's (5.2).
  * Counting it twice would give about twice the child's time, so the bound
- * is the reported sum plus half of the child's share.  The 20 ms slack is
- * the rounding of the coalition's user/system split, which is recomputed
- * from summed statclock ticks (at least one tick at stathz 127 or more).
+ * is the reported sum plus half of the child's share.  The slack is three
+ * statclock periods (kern.clockrate's stathz): the coalition sums the two
+ * processes' ticks, interrupt ticks included, where each getrusage(2)
+ * answer is its own process's split under calcru1()'s monotonic clamp.
  */
+static uint64_t
+stat_slack_usec(void)
+{
+	struct clockinfo ci;
+	size_t len = sizeof(ci);
+
+	ATF_REQUIRE_EQ(0, sysctlbyname("kern.clockrate", &ci, &len, NULL, 0));
+	ATF_REQUIRE(ci.stathz > 0);
+	return (3 * (uint64_t)1000000 / (uint64_t)ci.stathz);
+}
+
 ATF_TC_WITHOUT_HEAD(rusage_exited_counted_once);
 ATF_TC_BODY(rusage_exited_counted_once, tc)
 {
 	struct coalition_rusage_reply rr;
-	uint64_t times[2], total;
+	uint64_t times[2], total, slack;
 	int cfd, pd, go[2], rep[2];
 	pid_t m;
 	char b;
@@ -505,10 +518,11 @@ ATF_TC_BODY(rusage_exited_counted_once, tc)
 	co_rusage(cfd, &rr);
 	ATF_CHECK_EQ(2u, rr.tasks_exited);
 	total = rr.user_usec + rr.sys_usec;
-	ATF_CHECK_MSG(total + 20000 >= times[0],
+	slack = stat_slack_usec();
+	ATF_CHECK_MSG(total + slack >= times[0],
 	    "child's time missing: total %ju us, child %ju us",
 	    (uintmax_t)total, (uintmax_t)times[0]);
-	ATF_CHECK_MSG(total <= times[0] + times[0] / 2 + times[1] + 20000,
+	ATF_CHECK_MSG(total <= times[0] + times[0] / 2 + times[1] + slack,
 	    "child's time counted twice: total %ju us, child %ju, member %ju",
 	    (uintmax_t)total, (uintmax_t)times[0], (uintmax_t)times[1]);
 	close(rep[0]);
@@ -606,7 +620,7 @@ ATF_TC_BODY(overlapping_walks_terminate, tc)
 	pid_t a, b;
 
 	if (!have_test_hooks())
-		atf_tc_skip("DEFERRED_DEBUG_KERNEL_TIER: needs "
+		atf_tc_skip("DEFERRED_TEST_KERNEL_TIER: needs "
 		    "COALITION_TEST_HOOKS");
 	cfd = co_new();
 	a = member_spawn(&pda, 1u << SIGTERM);
@@ -873,6 +887,297 @@ ATF_TC_BODY(watchdog_ops_einval, tc)
 	close(cfd);
 }
 
+/*
+ * D-C1-4: the coalition holds no process descriptor, so the enlister's
+ * last close of a non-PD_DAEMON member's descriptor kills it (procdesc(4)),
+ * as for a process in no coalition.  The member holds a pipe's write end:
+ * EOF on the read end is its death.
+ */
+ATF_TC_WITHOUT_HEAD(enlist_then_close_pd_kills);
+ATF_TC_BODY(enlist_then_close_pd_kills, tc)
+{
+	int cfd, pd, life[2];
+	pid_t m;
+	char b;
+
+	cfd = co_new();
+	ATF_REQUIRE_EQ(0, pipe(life));
+	m = pdfork(&pd, 0);
+	ATF_REQUIRE(m >= 0);
+	if (m == 0) {
+		close(life[0]);
+		for (;;)
+			pause();
+	}
+	close(life[1]);
+	enlist_ok(cfd, pd);
+	close(pd);
+	ATF_CHECK_EQ_MSG(0, read(life[0], &b, 1),
+	    "the member outlived its descriptor's last close");
+	close(life[0]);
+	close(cfd);
+}
+
+/*
+ * SwitchBoard's attribution root (5.3): a member-less, self-rooted
+ * coalition with the default signal.  Closing it signals nobody: a process
+ * outside it is neither exiting nor has a signal pending after the close
+ * returns (the walk runs inside the close).
+ */
+ATF_TC_WITHOUT_HEAD(responsibility_root_memberless_close_kills_nobody);
+ATF_TC_BODY(responsibility_root_memberless_close_kills_nobody, tc)
+{
+	struct coalition_set_responsible_req rr = {
+	    .op = COALITION_OP_SET_RESPONSIBLE, .flags = COALITION_RESP_SELF };
+	struct coalition_stat_reply sr;
+	struct coalition_reply rpl;
+	struct kinfo_proc kp;
+	int cfd, pd;
+	pid_t other;
+
+	cfd = co_new();
+	ATF_REQUIRE_EQ(0, co_call(cfd, &rr, sizeof(rr), NULL, 0, &rpl,
+	    sizeof(rpl)));
+	ATF_REQUIRE_EQ(0, rpl.status);
+	co_stat(cfd, &sr);
+	ATF_REQUIRE_EQ(sr.id, sr.responsible_id);
+	ATF_REQUIRE_EQ(0u, sr.process_count);
+	ATF_REQUIRE_EQ(SIGKILL, sr.signal);
+	other = member_spawn(&pd, 0);
+	close(cfd);
+	ATF_REQUIRE_EQ(0, kinfo_of(other, &kp));
+	ATF_CHECK_MSG(kp.ki_stat != SZOMB && (kp.ki_flag & P_WEXIT) == 0 &&
+	    !sigismember(&kp.ki_siglist, SIGKILL),
+	    "closing a member-less coalition signalled a non-member");
+	ATF_CHECK_EQ(0u, kp.ki_coalition);
+	ATF_REQUIRE_EQ(0, pdkill(pd, SIGUSR2));
+	require_killed_by(other, SIGUSR2, "non-member");
+	close(pd);
+}
+
+/* ---------------------------------------------------- DTrace pins */
+
+struct dt {
+	pid_t	pid;
+	int	fd;
+};
+
+/*
+ * Run dtrace(1) with the given D program plus a BEGIN clause that prints
+ * READY; return once it printed READY (a blocking read of its output, no
+ * poll).  The program ends itself with exit().
+ */
+static void
+dt_start(struct dt *d, const char *program)
+{
+	char buf[6];
+	int out[2];
+	size_t got;
+	ssize_t n;
+
+	ATF_REQUIRE_EQ(0, pipe(out));
+	d->pid = fork();
+	ATF_REQUIRE(d->pid >= 0);
+	if (d->pid == 0) {
+		close(out[0]);
+		if (dup2(out[1], STDOUT_FILENO) < 0)
+			_exit(126);
+		execl("/usr/sbin/dtrace", "dtrace", "-q", "-x",
+		    "switchrate=20hz", "-n", "BEGIN { printf(\"READY\\n\"); }",
+		    "-n", program, (char *)NULL);
+		_exit(127);
+	}
+	close(out[1]);
+	d->fd = out[0];
+	for (got = 0; got < sizeof(buf); got += n) {
+		n = read(d->fd, buf + got, sizeof(buf) - got);
+		ATF_REQUIRE_MSG(n > 0, "dtrace ended before tracing");
+	}
+	ATF_REQUIRE_MSG(memcmp(buf, "READY\n", 6) == 0, "dtrace said %.6s",
+	    buf);
+}
+
+/* Everything dtrace printed after READY, read to EOF (its own exit()). */
+static char *
+dt_finish(struct dt *d)
+{
+	char *buf;
+	size_t len, cap;
+	ssize_t n;
+	int st;
+
+	cap = 4096;
+	len = 0;
+	buf = malloc(cap);
+	ATF_REQUIRE(buf != NULL);
+	for (;;) {
+		if (len + 1 == cap) {
+			cap *= 2;
+			buf = realloc(buf, cap);
+			ATF_REQUIRE(buf != NULL);
+		}
+		n = read(d->fd, buf + len, cap - len - 1);
+		ATF_REQUIRE(n >= 0);
+		if (n == 0)
+			break;
+		len += n;
+	}
+	buf[len] = '\0';
+	close(d->fd);
+	st = wait_status(d->pid);
+	ATF_REQUIRE_MSG(WIFEXITED(st) && WEXITSTATUS(st) == 0,
+	    "dtrace status %#x: %s", st, buf);
+	return (buf);
+}
+
+/*
+ * The forker: a pdfork child that waits on go, then forks and reaps
+ * COUNT children, then exits.  COUNT only has to exercise the path: one
+ * acquisition of a coalition lock fails the case.
+ */
+#define	LOCKSTAT_FORKS	100
+
+static pid_t
+forker_spawn(int *pd, int *go)
+{
+	int g[2];
+	pid_t f;
+	char b;
+
+	ATF_REQUIRE_EQ(0, pipe(g));
+	f = pdfork(pd, 0);
+	ATF_REQUIRE(f >= 0);
+	if (f == 0) {
+		close(g[1]);
+		if (read(g[0], &b, 1) != 1)
+			_exit(100);
+		for (int i = 0; i < LOCKSTAT_FORKS; i++) {
+			pid_t c = fork();
+
+			if (c == 0)
+				_exit(0);
+			if (c < 0)
+				_exit(101);
+			(void)waitpid(c, NULL, 0);
+		}
+		_exit(0);
+	}
+	close(g[0]);
+	*go = g[1];
+	return (f);
+}
+
+/* Acquisitions of the coalition core mutex by the forker and its children. */
+static unsigned long
+forker_core_locks(bool member)
+{
+	char program[512], *out, *line;
+	struct dt d;
+	unsigned long n;
+	int cfd, pd, go;
+	pid_t f;
+
+	cfd = co_new();
+	f = forker_spawn(&pd, &go);
+	if (member)
+		enlist_ok(cfd, pd);
+	snprintf(program, sizeof(program),
+	    "lockstat:::adaptive-acquire /(pid == %d || progenyof(%d)) && "
+	    "stringof(args[0]->lock_object.lo_name) == \"coalition core\"/ "
+	    "{ @n = count(); } "
+	    "proc:::exit /pid == %d/ { exit(0); } "
+	    "END { printa(\"N %%@d\\n\", @n); }", (int)f, (int)f, (int)f);
+	dt_start(&d, program);
+	ATF_REQUIRE_EQ(1, write(go, "g", 1));
+	close(go);
+	out = dt_finish(&d);
+	ATF_CHECK(WIFEXITED(wait_status(f)));
+	n = 0;
+	line = strstr(out, "N ");
+	if (line != NULL)
+		n = strtoul(line + 2, NULL, 10);
+	printf("member=%d acquisitions=%lu\n%s", member, n, out);
+	free(out);
+	close(pd);
+	close(cfd);
+	return (n);
+}
+
+/*
+ * 5.7 nonmember_fork_takes_no_coalition_lock: forks of a process in no
+ * coalition take no coalition lock; the member run is the control that
+ * shows the script sees the lock at all.
+ */
+ATF_TC(nonmember_fork_takes_no_coalition_lock);
+ATF_TC_HEAD(nonmember_fork_takes_no_coalition_lock, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.progs", "/usr/sbin/dtrace");
+	atf_tc_set_md_var(tc, "timeout", "300");
+}
+ATF_TC_BODY(nonmember_fork_takes_no_coalition_lock, tc)
+{
+
+	ATF_REQUIRE_MSG(forker_core_locks(true) > 0,
+	    "control: no coalition lock seen for a member's forks");
+	ATF_CHECK_EQ_MSG(0ul, forker_core_locks(false),
+	    "a non-member's forks took the coalition lock");
+}
+
+/*
+ * D-C1-2: the leader's exit terminates the coalition in the leader's own
+ * context: the walk signals the member from the leader's own thread before
+ * that thread's proc:::exit.  A thread-local variable carries the order
+ * (per-CPU buffers do not order lines): a termination deferred to a task
+ * would signal from another thread, and the exit line would read "E 0".
+ */
+ATF_TC(leader_exit_walks_in_leader_context);
+ATF_TC_HEAD(leader_exit_walks_in_leader_context, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.progs", "/usr/sbin/dtrace");
+	atf_tc_set_md_var(tc, "timeout", "120");
+}
+ATF_TC_BODY(leader_exit_walks_in_leader_context, tc)
+{
+	char program[512], *out;
+	struct dt d;
+	int cfd, pdl, pdm;
+	pid_t l, m;
+
+	cfd = co_new();
+	l = member_spawn(&pdl, 0);
+	m = member_spawn(&pdm, (1u << SIGHUP) | (1u << SIGTERM));
+	enlist_ok(cfd, pdl);
+	enlist_ok(cfd, pdm);
+	ATF_REQUIRE_EQ(0, co_op(cfd, COALITION_OP_SET_LEADER, pdl));
+	snprintf(program, sizeof(program),
+	    "coalition:::walk-signal /pid == %d/ { self->w = 1; "
+	    "printf(\"W %%d\\n\", arg0); } "
+	    "proc:::exit /pid == %d/ { printf(\"E %%d\\n\", self->w); "
+	    "exit(0); }", (int)l, (int)l);
+	dt_start(&d, program);
+	ATF_REQUIRE_EQ(0, pdkill(pdl, SIGUSR2));
+	out = dt_finish(&d);
+	printf("%s", out);
+	ATF_REQUIRE_MSG(strstr(out, "E 1\n") != NULL, "the leader's thread "
+	    "exited before (or without) walking its coalition: %s", out);
+	{
+		char want[32];
+
+		snprintf(want, sizeof(want), "W %d\n", (int)m);
+		ATF_CHECK_MSG(strstr(out, want) != NULL,
+		    "the leader's walk did not signal member %d: %s", (int)m,
+		    out);
+	}
+	free(out);
+	require_killed_by(l, SIGUSR2, "leader");
+	require_killed_by(m, SIGKILL, "member");
+	close(pdl);
+	close(pdm);
+	close(cfd);
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, fork_while_terminating_eagain);
@@ -893,5 +1198,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, join_after_exec_ebusy);
 	ATF_TP_ADD_TC(tp, join_rehome_einval);
 	ATF_TP_ADD_TC(tp, watchdog_ops_einval);
+	ATF_TP_ADD_TC(tp, enlist_then_close_pd_kills);
+	ATF_TP_ADD_TC(tp, responsibility_root_memberless_close_kills_nobody);
+	ATF_TP_ADD_TC(tp, nonmember_fork_takes_no_coalition_lock);
+	ATF_TP_ADD_TC(tp, leader_exit_walks_in_leader_context);
 	return (atf_no_error());
 }

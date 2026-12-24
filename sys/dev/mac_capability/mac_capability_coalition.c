@@ -1916,6 +1916,14 @@ coalition_terminate_graceful(struct coalition *co, int sig, u_int timeout_ms)
 	if (co->co_manual_grace_count > 0)
 		co->co_manual_grace_count--;
 	coalition_update_grace_flag_locked(co);
+	/*
+	 * A TERMINATE that ran between the walk and the first count found
+	 * no sleep to end: it already terminated the other members.
+	 */
+	if (co->co_flags & COF_TERMINATING) {
+		sx_xunlock(&co->co_sx);
+		return (coalition_termination_error(co));
+	}
 
 	coalition_collect_external_members_locked(co, &jail_fps,
 	    &jail_count, &mac_capability_cis, &mac_capability_count);
@@ -2562,7 +2570,8 @@ coalition_responsible_leader_pid(struct coalition *co)
 {
 	struct coalition_core *r;
 
-	if (co->co_core.cc_responsible_id == 0)
+	/* Acquire: pairs with the release store of the id (set below). */
+	if (atomic_load_acq_64(&co->co_core.cc_responsible_id) == 0)
 		return (0);
 	r = co->co_core.cc_responsible != NULL ? co->co_core.cc_responsible :
 	    &co->co_core;
@@ -2655,7 +2664,13 @@ coalition_set_responsible_locked(struct coalition *co,
 			coalition_ref(target);
 			co->co_core.cc_responsible = &target->co_core;
 		}
-		co->co_core.cc_responsible_id = target->co_core.cc_id;
+		/*
+		 * The id is published last, with release order, so that a
+		 * reader that sees it (acquire, without the nest lock) sees
+		 * the pointer too.
+		 */
+		atomic_store_rel_64(&co->co_core.cc_responsible_id,
+		    target->co_core.cc_id);
 		co->co_flags |= COF_RESPONSIBLE;
 		error = 0;
 	}
@@ -2850,7 +2865,8 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 		coalition_core_counts(&co->co_core, &counts);
 		if (full) {
 			sr->id = co->co_core.cc_id;
-			sr->responsible_id = co->co_core.cc_responsible_id;
+			sr->responsible_id = atomic_load_acq_64(
+			    &co->co_core.cc_responsible_id);
 			sr->leader_pid = counts.ccc_leader_pid;
 			sr->responsible_leader_pid =
 			    coalition_responsible_leader_pid(co);
@@ -2944,7 +2960,8 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 		}
 
 		sx_xlock(&co->co_sx);
-		if (co->co_flags & COF_TERMINATING) {
+		if ((co->co_flags & COF_TERMINATING) != 0 ||
+		    !coalition_core_active(&co->co_core)) {
 			sx_xunlock(&co->co_sx);
 			rpl->status = ESHUTDOWN;
 			break;
@@ -2958,7 +2975,8 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 			taskqueue_drain(taskqueue_thread,
 			    &co->co_deadline_task);
 			sx_xlock(&co->co_sx);
-			if (co->co_flags & COF_TERMINATING) {
+			if ((co->co_flags & COF_TERMINATING) != 0 ||
+			    !coalition_core_active(&co->co_core)) {
 				sx_xunlock(&co->co_sx);
 				rpl->status = ESHUTDOWN;
 				break;
@@ -3026,8 +3044,9 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 		/*
 		 * A process leader (D-C1-4): the process must be a live member
 		 * of this coalition; the core records its pid and uniqueid and
-		 * terminates the coalition when it exits.  Nothing changes on
-		 * failure.
+		 * terminates the coalition when it exits.  A refused leader
+		 * changes nothing; once recorded, only a termination during
+		 * the monitor drain below undoes it (and answers ESHUTDOWN).
 		 */
 		cm = NULL;
 		if (fds[0]->f_type == DTYPE_PROCDESC) {
@@ -3092,6 +3111,11 @@ leader_commit:
 			    &co->co_leader_task);
 			sx_xlock(&co->co_sx);
 			if (co->co_flags & COF_TERMINATING) {
+				/*
+				 * A process leader set above was cleared by
+				 * the termination itself
+				 * (coalition_terminate_members_locked()).
+				 */
 				sx_xunlock(&co->co_sx);
 				rpl->status = ESHUTDOWN;
 				break;

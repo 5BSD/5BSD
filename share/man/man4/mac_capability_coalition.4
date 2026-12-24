@@ -113,11 +113,20 @@ and
 A
 .Dv DTYPE_MAC_CAPABILITY
 descriptor backed by the coalition service is treated as a nested coalition.
-A process descriptor may replace an inherited membership atomically.
-A rejected move preserves the existing membership.
-The source and destination must both permit admission; a coalition that
-is closing, terminating, or in its grace period rejects a move.
+A process descriptor enlists its process only if the process is in no
+coalition and has not exec'd
+.Pq else Er EBUSY ;
+a process never moves from one coalition to another.
+A coalition that is closing, terminating, or in its grace period rejects
+the enlist.
 A process that has begun exiting cannot be enlisted.
+The coalition does not keep the process descriptor: when the caller closes
+its last descriptor of a process enlisted without
+.Dv PD_DAEMON ,
+.Xr procdesc 4
+kills the process as for any process descriptor, coalition or not.
+(Before the coalition core moved into the base system the coalition held
+the descriptor, and the process lived until the coalition ended.)
 A jail must still be alive when its membership is attached.
 Because terminating the coalition removes its jails with no further check,
 a jail descriptor is accepted only where
@@ -227,7 +236,8 @@ a count of distinct resources.
 .Pp
 The phases are
 .Dv COALITION_CLEANUP_ACTIVE
-(termination is not committed, including a cancellable grace period),
+(the coalition has not been terminated as a whole; a grace period, which
+cannot be cancelled, still reports ACTIVE),
 .Dv COALITION_CLEANUP_DRAINING
 (tracked work remains),
 .Dv COALITION_CLEANUP_COMPLETE
@@ -375,9 +385,9 @@ fails with
 .Er EINVAL :
 a coalition's processes are always signalled when it is terminated or
 closed.
-Graceful and deadline escalation still deliver
+Graceful and deadline escalation deliver
 .Dv SIGKILL
-explicitly.
+whatever the termination signal is.
 .Pp
 Returns
 .Vt struct coalition_reply .
@@ -411,6 +421,10 @@ is nonzero, a grace period follows before
 Setting
 .Fa timeout_ms
 to zero cancels the deadline.
+Once termination was requested (TERMINATE, GRACEFUL, the deadline's own
+grace, the leader's exit or the close) the request fails with
+.Er ESHUTDOWN ,
+a grace included: it cannot be cancelled.
 Setting
 .Fa signal
 to zero causes immediate
@@ -447,6 +461,9 @@ counts exited members not yet reaped;
 and
 .Fa tasks_exited
 count process members linked and exited so far.
+A member's usage is counted live until it exits and again from its reap;
+while it is a zombie it is in neither sum, so successive replies can go
+down.
 Returns:
 .Bd -literal -offset indent
 struct coalition_rusage_reply {
@@ -594,6 +611,7 @@ contains a bitmask of:
 .Bl -tag -width "Va kern.mac_capability_coalition.max_members"
 .It Va kern.mac_capability_coalition.count
 Number of active coalitions (read-only).
+A closed coalition counts until its last zombie process member is reaped.
 .It Va kern.mac_capability_coalition.max
 Maximum number of coalitions; 0 means unlimited.
 Starts at
@@ -786,3 +804,8 @@ when it ends.
 A job that must outlive the session is started as a
 .Xr switchboard 8
 unit.
+This is deliberate: a coalition has no release mode.
+The getty units behaved so before the coalition core moved into the base
+system; the switchboard test
+.Pa getty_test:logout_kills_background
+pins it.

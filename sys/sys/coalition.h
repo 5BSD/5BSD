@@ -134,6 +134,7 @@ void	coalition_core_rel(struct coalition_core *cc);
 int	coalition_core_enlist(struct coalition_core *cc, struct proc *p);
 int	coalition_core_join(struct coalition_core *cc, struct thread *td);
 bool	coalition_core_request_terminate(struct coalition_core *cc);
+bool	coalition_core_active(struct coalition_core *cc);
 void	coalition_core_walk(struct coalition_core *cc, int sig);
 void	coalition_core_counts(struct coalition_core *cc,
 	    struct coalition_core_counts *out);

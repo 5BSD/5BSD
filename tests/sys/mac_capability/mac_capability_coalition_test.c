@@ -2817,7 +2817,7 @@ ATF_TC_HEAD(grace_refuses_fork_for_good, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
 	    "A deadline grace requests termination: fork and pdfork answer "
-	    "EAGAIN, and cancelling the deadline does not reopen the coalition "
+	    "EAGAIN, and a cancel of the deadline is refused with ESHUTDOWN "
 	    "(C1, 5.3)");
 	atf_tc_set_md_var(tc, "require.kmods",
 	    "mac_capability mac_capability_coalition");
@@ -2846,10 +2846,13 @@ ATF_TC_BODY(grace_refuses_fork_for_good, tc)
 	coalition_wait_note(cfd, COALITION_NOTE_GRACE_STARTED);
 	for (int cancelled = 0; cancelled < 2; cancelled++) {
 		if (cancelled) {
+			/* A grace cannot be cancelled: ESHUTDOWN (M5). */
 			req.timeout_ms = 0;
 			ATF_REQUIRE_EQ(0, coalition_call(cfd, &req, sizeof(req),
 			    NULL, 0, &reply, sizeof(reply)));
-			ATF_REQUIRE_EQ(0, reply.status);
+			ATF_CHECK_EQ_MSG(ESHUTDOWN, reply.status,
+			    "SET_DEADLINE cancel in the grace answered %d",
+			    reply.status);
 		}
 		child = fork();
 		if (child == 0)
@@ -2983,6 +2986,11 @@ check_exit_membership_socket_close(bool jailed)
 	close(server); /* Release linger, even when the assertion above fails. */
 	wait_exit(child, &wstatus);
 	ATF_CHECK(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
+	/* The zombie, held by its descriptor, is still a member (D-C1-6). */
+	ATF_REQUIRE_EQ(0, coalition_stat(cfd, &st));
+	ATF_CHECK_EQ(1, st.process_count);
+	close(pd);	/* the last close reaps it */
+	pd = -1;
 	ATF_REQUIRE_EQ(0, coalition_stat(cfd, &st));
 	ATF_CHECK_EQ(0, st.process_count);
 	if (jailed) {
@@ -2997,7 +3005,6 @@ check_exit_membership_socket_close(bool jailed)
 		remove_jail_by_name(jname);
 		close(jfd);
 	}
-	close(pd);
 	close(cfd);
 }
 
@@ -3784,13 +3791,20 @@ ATF_TC_BODY(process_exit_decrements_count, tc)
 	ATF_REQUIRE_EQ(waitpid(pid, &wstatus, 0), pid);
 	ATF_CHECK(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
 
-	/* Exit handler removes member from TAILQ — count should be 0 */
+	/*
+	 * A pdfork child is reaped at its descriptor's last close, not at
+	 * waitpid(2): until then it is a zombie, and a zombie stays a member
+	 * (kernel-identity-and-coalitions.md 5.2, D-C1-6).
+	 */
+	ATF_REQUIRE(coalition_stat(cfd, &sr) == 0);
+	ATF_CHECK_EQ(sr.member_count, 1);
+	ATF_CHECK_EQ(sr.process_count, 1);
+	close(proc_fd);
 	ATF_REQUIRE(coalition_stat(cfd, &sr) == 0);
 	ATF_CHECK_EQ(sr.member_count, 0);
 	ATF_CHECK_EQ(sr.process_count, 0);
 
 	close(cfd);
-	close(proc_fd);
 }
 
 /* ================================================================

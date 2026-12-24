@@ -306,6 +306,18 @@ coalition_core_walk(struct coalition_core *cc, int sig)
 	mtx_unlock(&cc->cc_mtx);
 }
 
+/* Whether the coalition still takes members (no termination requested). */
+bool
+coalition_core_active(struct coalition_core *cc)
+{
+	bool active;
+
+	mtx_lock(&cc->cc_mtx);
+	active = cc->cc_state == COALITION_CORE_ACTIVE;
+	mtx_unlock(&cc->cc_mtx);
+	return (active);
+}
+
 void
 coalition_core_counts(struct coalition_core *cc,
     struct coalition_core_counts *out)
@@ -488,7 +500,8 @@ coalition_proc_info(struct proc *p, struct coalition_info *out)
 	if (cc == NULL)
 		return (false);
 	out->ci_id = cc->cc_id;
-	out->ci_responsible_id = cc->cc_responsible_id;
+	/* Acquire: the edge's pointer is stored before its id (release). */
+	out->ci_responsible_id = atomic_load_acq_64(&cc->cc_responsible_id);
 	out->ci_leader_pid =
 	    (pid_t)atomic_load_int((volatile u_int *)&cc->cc_leader_pid);
 	if (out->ci_responsible_id == 0)
