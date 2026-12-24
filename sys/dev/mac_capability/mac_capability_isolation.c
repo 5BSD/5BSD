@@ -312,11 +312,11 @@ fi_is_authorized(const struct mac_capability_authorization *context,
 	rw_assert(&fi_auth_lock, RA_RLOCKED);
 	LIST_FOREACH(fa, FI_AUTH_BUCKET(owner), fa_link) {
 		if (fa->fa_accessor == accessor && fa->fa_owner == owner &&
-		    mac_capability_instance_authorization_allows(fa->fa_inst,
-		    context, accessor) &&
 		    fa->fa_claim_id == claim_id && !fa->fa_is_net &&
 		    !fa->fa_is_jail &&
-		    (fa->fa_fs_actions & actions) == actions)
+		    (fa->fa_fs_actions & actions) == actions &&
+		    mac_capability_instance_authorization_allows(fa->fa_inst,
+		    context, accessor))
 			return (1);
 	}
 	return (0);
@@ -396,9 +396,9 @@ fi_is_authorized_jail(const struct mac_capability_authorization *context,
 	rw_assert(&fi_auth_lock, RA_RLOCKED);
 	LIST_FOREACH(fa, FI_AUTH_BUCKET(owner), fa_link) {
 		if (fa->fa_accessor == accessor && fa->fa_owner == owner &&
+		    fa->fa_claim_id == claim_id &&
 		    mac_capability_instance_authorization_allows(fa->fa_inst,
 		    context, accessor) &&
-		    fa->fa_claim_id == claim_id &&
 		    fi_auth_jail_matches(fa, req))
 			return (1);
 	}
@@ -496,9 +496,9 @@ fi_is_authorized_net(const struct mac_capability_authorization *context,
 	rw_assert(&fi_auth_lock, RA_RLOCKED);
 	LIST_FOREACH(fa, FI_AUTH_BUCKET(owner), fa_link) {
 		if (fa->fa_accessor == accessor && fa->fa_owner == owner &&
+		    fa->fa_claim_id == claim_id &&
 		    mac_capability_instance_authorization_allows(fa->fa_inst,
 		    context, accessor) &&
-		    fa->fa_claim_id == claim_id &&
 		    fi_auth_net_matches(fa, domain, protocol, sa, direction))
 			return (1);
 	}
@@ -515,9 +515,9 @@ fi_is_authorized_net_socket(const struct mac_capability_authorization *context,
 	rw_assert(&fi_auth_lock, RA_RLOCKED);
 	LIST_FOREACH(fa, FI_AUTH_BUCKET(owner), fa_link) {
 		if (fa->fa_accessor == accessor && fa->fa_owner == owner &&
+		    fa->fa_claim_id == claim_id && fa->fa_is_net &&
 		    mac_capability_instance_authorization_allows(fa->fa_inst,
 		    context, accessor) &&
-		    fa->fa_claim_id == claim_id && fa->fa_is_net &&
 		    (fa->fa_net.domain == 0 || fa->fa_net.domain == domain) &&
 		    (fa->fa_net.protocol == 0 || protocol == 0 ||
 		    fa->fa_net.protocol == protocol))
@@ -556,9 +556,9 @@ fi_is_authorized_net_request(const struct mac_capability_authorization *context,
 	rw_assert(&fi_auth_lock, RA_RLOCKED);
 	LIST_FOREACH(fa, FI_AUTH_BUCKET(owner), fa_link) {
 		if (fa->fa_accessor == accessor && fa->fa_owner == owner &&
+		    fa->fa_claim_id == claim_id &&
 		    mac_capability_instance_authorization_allows(fa->fa_inst,
 		    context, accessor) &&
-		    fa->fa_claim_id == claim_id &&
 		    fi_auth_net_covers_request(fa, nr))
 			return (1);
 	}
@@ -1845,9 +1845,9 @@ fi_is_authorized_vsock(const struct mac_capability_authorization *context,
 	rw_assert(&fi_auth_lock, RA_RLOCKED);
 	LIST_FOREACH(fa, FI_AUTH_BUCKET(owner), fa_link) {
 		if (fa->fa_accessor == accessor && fa->fa_owner == owner &&
+		    fa->fa_claim_id == claim_id &&
 		    mac_capability_instance_authorization_allows(fa->fa_inst,
 		    context, accessor) &&
-		    fa->fa_claim_id == claim_id &&
 		    fi_auth_vsock_matches(fa, cid, port, direction))
 			return (1);
 	}
@@ -1864,9 +1864,9 @@ fi_is_authorized_vsock_claim(const struct mac_capability_authorization *context,
 	rw_assert(&fi_auth_lock, RA_RLOCKED);
 	LIST_FOREACH(fa, FI_AUTH_BUCKET(owner), fa_link) {
 		if (fa->fa_accessor == accessor && fa->fa_owner == owner &&
+		    fa->fa_claim_id == claim_id && fa->fa_is_vsock &&
 		    mac_capability_instance_authorization_allows(fa->fa_inst,
-		    context, accessor) &&
-		    fa->fa_claim_id == claim_id && fa->fa_is_vsock)
+		    context, accessor))
 			return (1);
 	}
 	return (0);
@@ -1898,9 +1898,9 @@ fi_is_authorized_vsock_request(const struct mac_capability_authorization *contex
 	rw_assert(&fi_auth_lock, RA_RLOCKED);
 	LIST_FOREACH(fa, FI_AUTH_BUCKET(owner), fa_link) {
 		if (fa->fa_accessor == accessor && fa->fa_owner == owner &&
+		    fa->fa_claim_id == claim_id &&
 		    mac_capability_instance_authorization_allows(fa->fa_inst,
 		    context, accessor) &&
-		    fa->fa_claim_id == claim_id &&
 		    fi_auth_vsock_covers_request(fa, vr))
 			return (1);
 	}
