@@ -1621,6 +1621,7 @@ ifdesc_test_capture(struct ifdesc_test_softc *sc)
 	td = curthread;
 	if (!IS_DEFAULT_VNET(curvnet))
 		return;
+	/* dq-ledger: kernel (IFDESC_TEST_HOOKS credential capture; I7) */
 	if (socreate(PF_INET, &so, SOCK_DGRAM, IPPROTO_UDP, td->td_ucred,
 	    td) != 0)
 		return;
