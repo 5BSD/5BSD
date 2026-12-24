@@ -503,12 +503,14 @@ int mac_file_check_fcntl(struct ucred *cred, struct file *fp, int fd,
   the command act on a different file from the one the policy checked.
   So a policy may use the hook to refuse commands on a descriptor number
   as it stood at the check, but a per-file decision can be evaded by a
-  process with two threads. The only implementer today is `mac_test`, and
-  the fast-path flag keeps the prologue off on production kernels, so
-  nothing depends on a binding yet. Binding the decision to the file acted
-  on (keep the checked `fp` and fail `EBADF` when a command's own lookup
-  returns a different file) is to be done before a production policy
-  registers the hook (locking-audit item 8, option (b); owner question
+  process with two threads (or two processes sharing a descriptor
+  table). The fast-path flag keeps the prologue off unless a policy
+  that registers the hook is loaded; today only `mac_test` does (built
+  as a module, in no shipped kernel config), so nothing depends on a
+  binding yet. Binding the decision to the file acted on (keep the
+  checked `fp` and fail `EBADF` when a command's own lookup returns a
+  different file) is to be done before a production policy registers
+  the hook (locking-audit item 8, option (b); owner question
   open).
 
 ---
