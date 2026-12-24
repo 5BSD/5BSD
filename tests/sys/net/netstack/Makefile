@@ -21,8 +21,9 @@ BINDIR=		${TESTSDIR}
 #	   descriptors are exclusive the same way)
 #   NS0-9  DIOCBINDJAIL scope and second-bind EBUSY: pinned by
 #	   sys/netpfil/integration/delegated_pf:transaction		K
-#   NS0-10 ether rule on a member sees no bridged input frame	F by OC-1
-#	   item 1 where pfil_member_l2=1 (default 0 keeps it)
+#   NS0-10 ether rule on a member filters no forwarded frame (it	F by OC-1
+#	   sees only a broadcast's local-delivery copy)		item 1
+#	   where pfil_member_l2=1 (default 0 keeps it)
 #   NS0-11 pfil_onlyip=0 bridges non-IP frames from a member	K (OC-1
 #	   item 2 keeps pfil_onlyip's meaning)
 #   NS0-12 a forged source MAC dropped by an IP rule is learned	K on dev's
