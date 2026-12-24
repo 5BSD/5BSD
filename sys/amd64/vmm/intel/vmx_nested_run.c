@@ -38,6 +38,15 @@ vmx_nested_run_select(const struct vmx_nested_run_input *input,
 	    input->refreeze_state == VMX_NESTED_REFREEZE_IDLE &&
 	    !input->plan_valid && !input->thaw_resources_valid) {
 		candidate = VMX_NESTED_RUN_L1;
+	} else if (input->context_phase == VMX_NESTED_CONTEXT_ABORTED &&
+	    input->runtime_state == VMX_NESTED_ENTRY_RUNTIME_IDLE &&
+	    input->continuation_state ==
+	    VMX_NESTED_L0_CONTINUATION_IDLE &&
+	    input->thaw_state == VMX_NESTED_L2_THAW_STAGED_IDLE &&
+	    input->refreeze_state == VMX_NESTED_REFREEZE_IDLE &&
+	    !input->plan_valid && !input->thaw_resources_valid) {
+		/* A VMX abort leaves the vCPU in shutdown (SDM 28.7). */
+		candidate = VMX_NESTED_RUN_SHUTDOWN;
 	} else if (input->context_phase ==
 	    VMX_NESTED_CONTEXT_ENTRY_PENDING &&
 	    input->runtime_state == VMX_NESTED_ENTRY_RUNTIME_RESOURCES &&

@@ -4120,6 +4120,17 @@ vmx_run(void *vcpui, register_t rip, pmap_t pmap, struct vm_eventinfo *evinfo,
 		vmexit->exitcode = VM_EXITCODE_VMM_INTERNAL;
 		goto software_exit;
 	}
+	if (nested_target == VMX_NESTED_RUN_SHUTDOWN) {
+		/*
+		 * L1 took a VMX abort and is in shutdown until RESET (SDM
+		 * 28.7).  Report it like any shutdown of this vCPU, a triple
+		 * fault, so that the VM is reset or ended instead of every
+		 * VM_RUN failing.
+		 */
+		(void)vm_suspend(vmx->vm, VM_SUSPEND_TRIPLEFAULT);
+		vm_exit_suspended(vcpu->vcpu, rip);
+		goto software_exit;
+	}
 	if (nested_target != VMX_NESTED_RUN_L1) {
 		/*
 		 * Do not rely solely on instruction emulation having hidden VMX
@@ -9215,6 +9226,8 @@ vmx_nested_commit_captured_exit(struct vmx_vcpu *vcpu)
 			vmx_nested_cold_reflected_entry_release(vcpu);
 		else
 			vmx_nested_completed_entry_release(vcpu);
+		/* VMX abort: shutdown until RESET (SDM 28.7). */
+		(void)vm_suspend(vcpu->vmx->vm, VM_SUSPEND_TRIPLEFAULT);
 		return (0);
 	}
 	if (error != 0 &&

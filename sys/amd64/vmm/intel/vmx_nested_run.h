@@ -20,6 +20,7 @@ enum vmx_nested_run_target {
 	VMX_NESTED_RUN_L2_INITIAL,
 	VMX_NESTED_RUN_L2_RESUME,
 	VMX_NESTED_RUN_INTERNAL,
+	VMX_NESTED_RUN_SHUTDOWN,	/* VMX abort: shutdown until RESET */
 };
 
 enum vmx_nested_run_unwind_action {

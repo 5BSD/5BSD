@@ -25383,6 +25383,20 @@ ATF_TC_BODY(nested_run_residency_selection, tc)
 	ATF_CHECK_EQ(vmx_nested_run_select(&input, &target), EPROTO);
 	ATF_CHECK_EQ(target, VMX_NESTED_RUN_INTERNAL);
 
+	/*
+	 * After a VMX abort the logical processor is in shutdown until RESET
+	 * (SDM 28.7): a quiescent aborted context selects SHUTDOWN, never an
+	 * error.  An aborted context that still holds entry state does not.
+	 */
+	memset(&input, 0, sizeof(input));
+	input.context_phase = VMX_NESTED_CONTEXT_ABORTED;
+	target = VMX_NESTED_RUN_L2_RESUME;
+	ATF_REQUIRE_EQ(vmx_nested_run_select(&input, &target), 0);
+	ATF_CHECK_EQ(target, VMX_NESTED_RUN_SHUTDOWN);
+	input.plan_valid = true;
+	ATF_CHECK_EQ(vmx_nested_run_select(&input, &target), EPROTO);
+	ATF_CHECK_EQ(target, VMX_NESTED_RUN_SHUTDOWN);
+
 	ATF_CHECK_EQ(vmx_nested_run_select(NULL, &target), EINVAL);
 	ATF_CHECK_EQ(vmx_nested_run_select(&input, NULL), EINVAL);
 	ATF_CHECK_EQ(vmx_nested_run_select(&input,
