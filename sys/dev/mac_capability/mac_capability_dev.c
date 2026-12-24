@@ -59,6 +59,16 @@ SDT_PROBE_DEFINE2(mac_capability, , , native__refuse, "struct file *",
 
 MALLOC_DECLARE(M_MAC_CAPABILITY);
 
+/*
+ * The send, recv and call paths time themselves only for the send-done,
+ * recv-done and call-done probes.  The clock is read at entry only while
+ * some SDT probe is enabled, and a -done probe fires only when its start
+ * was read, so a call already running when tracing began reports no
+ * duration measured from 0.
+ */
+#define	MAC_CAPABILITY_PROBE_START()					\
+	(SDT_PROBES_ENABLED() ? getsbinuptime() : 0)
+
 SDT_PROVIDER_DECLARE(mac_capability);
 SDT_PROBE_DECLARE(mac_capability, , , send);
 SDT_PROBE_DECLARE(mac_capability, , , send__done);
@@ -445,12 +455,12 @@ mac_capability_instance_do_sendmsg(struct mac_capability_instance *s,
 	struct file *moved[MAC_CAPABILITY_MAX_FDS];
 	struct mac_capability_service *svc;
 	struct mac_capability_msg *msg;
-	sbintime_t start __unused;
+	sbintime_t start;
 	const char *svc_name __unused;
 	int fdbuf[MAC_CAPABILITY_MAX_FDS];
 	int error, i;
 
-	start = getsbinuptime();
+	start = MAC_CAPABILITY_PROBE_START();
 	svc_name = "<none>";
 	if (args->flags != 0 || (args->_reserved[0] | args->_reserved[1] |
 	    args->_reserved[2] | args->_reserved[3]) != 0) {
@@ -676,8 +686,10 @@ sendmsg_fd_err:
 		    svc->csvc_name, s->ci_badge, args->payload_len);
 
 out:
-	SDT_PROBE6(mac_capability, , , send__done, svc_name, s->ci_badge,
-	    args->payload_len, args->nfds, error, getsbinuptime() - start);
+	if (start != 0)
+		SDT_PROBE6(mac_capability, , , send__done, svc_name,
+		    s->ci_badge, args->payload_len, args->nfds, error,
+		    getsbinuptime() - start);
 	mac_capability_probe_error(s, MAC_CAPABILITY_SENDMSG, error, td);
 	return (error);
 }
@@ -852,12 +864,12 @@ mac_capability_instance_do_recvmsg(struct mac_capability_instance *s, struct fil
     struct mac_capability_fd_info *uinfo)
 {
 	struct mac_capability_msg *msg;
-	sbintime_t start __unused;
+	sbintime_t start;
 	const char *svc_name __unused;
 	bool drained;
 	int error;
 
-	start = getsbinuptime();
+	start = MAC_CAPABILITY_PROBE_START();
 	svc_name = (s->ci_service != NULL) ? s->ci_service->csvc_name : "<none>";
 	error = 0;
 	if (args->flags != 0 || (args->_reserved[0] | args->_reserved[1] |
@@ -923,8 +935,10 @@ mac_capability_instance_do_recvmsg(struct mac_capability_instance *s, struct fil
 	args->flags = MAC_CAPABILITY_RECV_F_STATUS |
 	    (drained ? MAC_CAPABILITY_RECV_F_EMPTY : 0);
 out:
-	SDT_PROBE6(mac_capability, , , recv__done, svc_name, s->ci_badge,
-	    args->payload_len, args->nfds, error, getsbinuptime() - start);
+	if (start != 0)
+		SDT_PROBE6(mac_capability, , , recv__done, svc_name,
+		    s->ci_badge, args->payload_len, args->nfds, error,
+		    getsbinuptime() - start);
 	mac_capability_probe_error(s, MAC_CAPABILITY_RECVMSG, error, td);
 	return (error);
 }
@@ -1036,7 +1050,7 @@ mac_capability_instance_ioctl(struct file *fp, u_long cmd, void *data,
 	case MAC_CAPABILITY_CALL: {
 		struct mac_capability_call_args *ca = (struct mac_capability_call_args *)data;
 		struct mac_capability_service *svc = s->ci_service;
-		sbintime_t start __unused;
+		sbintime_t start;
 		bool held;
 		const char *svc_name __unused;
 		struct file **files;
@@ -1052,7 +1066,7 @@ mac_capability_instance_ioctl(struct file *fp, u_long cmd, void *data,
 		int out_nfds;
 		int error, i;
 
-		start = getsbinuptime();
+		start = MAC_CAPABILITY_PROBE_START();
 		held = false;
 		svc_name = (svc != NULL) ? svc->csvc_name : "<none>";
 		if (s->ci_restricted & MAC_CAPABILITY_RF_NO_CALL) {
@@ -1427,8 +1441,10 @@ call_out:
 		if (held)
 			mac_capability_instance_rele(s);
 call_done:
-		SDT_PROBE6(mac_capability, , , call__done, svc_name, s->ci_badge,
-		    ca->req_len, ca->reply_len, error, getsbinuptime() - start);
+		if (start != 0)
+			SDT_PROBE6(mac_capability, , , call__done, svc_name,
+			    s->ci_badge, ca->req_len, ca->reply_len, error,
+			    getsbinuptime() - start);
 		mac_capability_probe_error(s, MAC_CAPABILITY_CALL, error, td);
 		return (error);
 	}
