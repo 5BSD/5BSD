@@ -453,10 +453,14 @@ ATF_TC_BODY(rusage_includes_exited, tc)
  * A member that forks and reaps a member child: the child's time is
  * counted once, at its own reap, not again inside its parent's (5.2).
  * Counting it twice would give about twice the child's time, so the bound
- * is the reported sum plus half of the child's share.  The slack is three
- * statclock periods (kern.clockrate's stathz): the coalition sums the two
- * processes' ticks, interrupt ticks included, where each getrusage(2)
- * answer is its own process's split under calcru1()'s monotonic clamp.
+ * is the reported sum plus half of the child's share.  The slack is
+ * derived, not guessed: each process's getrusage(2) user+system is its
+ * runtime split by its own tick ratio under calcru1()'s monotonic clamp,
+ * while the coalition splits the summed runtime by the summed ticks.  Per
+ * process the two differ by less than one statclock period from the
+ * split's tick granularity and by less than one more from the clamp's
+ * carry, so for the two processes here the difference is under four
+ * periods of kern.clockrate's stathz.
  */
 static uint64_t
 stat_slack_usec(void)
@@ -466,7 +470,8 @@ stat_slack_usec(void)
 
 	ATF_REQUIRE_EQ(0, sysctlbyname("kern.clockrate", &ci, &len, NULL, 0));
 	ATF_REQUIRE(ci.stathz > 0);
-	return (3 * (uint64_t)1000000 / (uint64_t)ci.stathz);
+	/* Two processes, two periods each (see above). */
+	return (2 * 2 * (uint64_t)1000000 / (uint64_t)ci.stathz);
 }
 
 ATF_TC_WITHOUT_HEAD(rusage_exited_counted_once);
@@ -982,6 +987,11 @@ dt_start(struct dt *d, const char *program)
 		close(out[0]);
 		if (dup2(out[1], STDOUT_FILENO) < 0)
 			_exit(126);
+		/*
+		 * dtrace must hold no other descriptor of the test (a pipe's
+		 * write end it kept would hide an EOF the test waits for).
+		 */
+		closefrom(STDERR_FILENO + 1);
 		execl("/usr/sbin/dtrace", "dtrace", "-q", "-x",
 		    "switchrate=20hz", "-n", "BEGIN { printf(\"READY\\n\"); }",
 		    "-n", program, (char *)NULL);
