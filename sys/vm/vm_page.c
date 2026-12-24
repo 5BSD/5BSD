@@ -5471,9 +5471,6 @@ retrylookup:
 				 * there, as vm_page_grab_valid_iter() answers
 				 * VM_PAGER_AGAIN.
 				 */
-				if (vm_page_lookup(object, pindex + i) == NULL &&
-				    vm_page_alloc_refused(object, pindex + i))
-					break;
 				goto retrylookup;
 			}
 			ma[i] = m;
