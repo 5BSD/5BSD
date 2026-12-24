@@ -1142,6 +1142,75 @@ ATF_TC_BODY(ready_switch, tc)
 	ATF_CHECK_EQ(0, eg_guard_stop(g));
 }
 
+/*
+ * A configuration over the store's bound of assign rules (store.c,
+ * EG_STORE_ASSIGNS_MAX, 1024): 1025 rules for jails that do not exist, so
+ * no rule names the Broker for the work directory.
+ */
+static char *
+over_bound_config(void)
+{
+	char *buf;
+	size_t len, off;
+	int i, n;
+
+	n = 1025;
+	len = 256 + (size_t)n * 64;
+	buf = malloc(len);
+	ATF_REQUIRE(buf != NULL);
+	off = (size_t)snprintf(buf, len, "consult = \"never\";\n"
+	    "brokers { \"" LABEL "\" { priority = 7; } }\nassign [\n");
+	for (i = 0; i < n; i++)
+		off += (size_t)snprintf(buf + off, len - off,
+		    "{ jail = \"egnone%d\"; broker = \"" LABEL "\"; },\n", i);
+	snprintf(buf + off, len - off, "]\n");
+	return (buf);
+}
+
+ATF_TC(store_failed_fallback);
+ATF_TC_HEAD(store_failed_fallback, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "G1: a reload whose compile fails "
+	    "(over the store's bound of assign rules) makes decisions follow "
+	    "the new parsed configuration, never the stale store; a later "
+	    "reload within the bound makes the store answer again");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "600");
+}
+ATF_TC_BODY(store_failed_fallback, tc)
+{
+	char cfgtext[2048], dir[PATH_MAX], out[256], *big;
+	struct eg_config *cfg;
+	struct eg_store *st;
+	struct eg_guard *g;
+	struct broker b;
+	uint64_t before;
+
+	require_knob_tier();
+	workdir(dir);
+	assign_config(cfgtext, sizeof(cfgtext), dir, "");
+	cfg = load_config(cfgtext);
+	st = compiled_store(cfg, true);
+	ATF_REQUIRE_EQ(0, eg_guard_start_store(cfg, st, &g));
+	broker_start(tc, g, LABEL, -1, &b);
+	ATF_REQUIRE_MSG(strncmp(b.line, "registered", 10) == 0, "%s", b.line);
+	/* The store's rule attaches the exec. */
+	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=1");
+	/* Over the bound: the compile fails, the new parsed form decides. */
+	big = over_bound_config();
+	eg_guard_reload(g, load_config(big));
+	free(big);
+	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=0");
+	/* Within the bound again: compiled, and the store answers. */
+	before = eg_store_lookups(st);
+	eg_guard_reload(g, load_config(cfgtext));
+	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=1");
+	ATF_CHECK_MSG(eg_store_lookups(st) > before, "the store answered no "
+	    "decision after a good compile");
+	broker_stop(&b);
+	ATF_CHECK_EQ(0, eg_guard_stop(g));
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -1163,5 +1232,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, reload_ends_unlisted);
 	ATF_TP_ADD_TC(tp, store_decides_assign);
 	ATF_TP_ADD_TC(tp, ready_switch);
+	ATF_TP_ADD_TC(tp, store_failed_fallback);
 	return (atf_no_error());
 }

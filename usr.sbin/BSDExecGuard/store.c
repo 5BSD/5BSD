@@ -26,9 +26,11 @@
  *
  * The source manifest is a SHA-256 over what the compile reads (every
  * declaration, in order, with its identity; the assign rules; no_taker;
- * the code runners) and the boot environment's identity (the root file
- * system's type and source, statfs(2) of "/", read once per process,
- * before capability mode: eg_store_be()), so a policy
+ * every code runner path, built-in ones included, and identity; the
+ * record versions and sizes the compiler writes) and the boot
+ * environment's identity (the root file system's type, source and fsid,
+ * statfs(2) of "/", read once per process, before capability mode:
+ * eg_store_be()), so a policy
  * change and a boot environment switch both recompile, and a clean
  * restart with the same inputs keeps the tables and the generation.
  * policy_gen lives in the live table ms.gen and is incremented by every
@@ -244,6 +246,10 @@ static const struct mapstate_table eg_tables[EG_T_COUNT] = {
 	},
 };
 
+/* The frozen policy tables: one absent means the store must compile. */
+static const int eg_frozen[] = { EG_T_PROG, EG_T_CONF, EG_T_ASSIGN,
+    EG_T_RUNNER };
+
 /*
  * readers: the workers plus the compiling thread; the store is opened
  * before the workers exist, so the count is set per open (10.1:
@@ -290,8 +296,12 @@ eg_store_tables(struct eg_store *st)
 		if (error != 0)
 			return (error);
 	}
-	st->absent = mapstate_table_state(st->ms, st->t[EG_T_PROG]) !=
-	    MAPSTATE_TS_OK;
+	/* Any frozen policy table absent: the next sync compiles (10.4). */
+	st->absent = false;
+	for (i = 0; i < (int)nitems(eg_frozen); i++)
+		if (mapstate_table_state(st->ms, st->t[eg_frozen[i]]) !=
+		    MAPSTATE_TS_OK)
+			st->absent = true;
 	return (0);
 }
 
@@ -381,15 +391,19 @@ eg_store_rebuilt(const struct eg_store *st)
 }
 
 /*
- * The boot environment's identity: the root file system's type and source
- * ("zfs:zroot/ROOT/default", "ufs:/dev/ada0p2"), what a boot environment
- * switch changes.  Read once per process (statfs(2) of "/" is refused in
+ * The boot environment's identity: the root file system's type, source
+ * and fsid ("zfs:zroot/ROOT/default:<fsid>"), what a boot environment
+ * switch changes.  The fsid also tells apart a boot environment destroyed
+ * and made again under the same name.  On UFS the source is a device
+ * name, which can change with no boot environment change (a disk added, a
+ * driver renamed): that costs one needless compile and verdict clear,
+ * nothing more.  Read once per process (statfs(2) of "/" is refused in
  * capability mode, and nothing but a reroot, which ends this process,
- * changes it); the guard reads it before cap_enter(2).  "" if statfs
- * fails, so every start compiles as if the boot environment changed.
+ * changes it); the guard reads it before cap_enter(2).  If statfs fails
+ * the identity is "", and two such starts in a row see no change.
  */
 static pthread_once_t eg_be_once = PTHREAD_ONCE_INIT;
-static char eg_be_buf[MFSNAMELEN + 1 + MNAMELEN];
+static char eg_be_buf[MFSNAMELEN + 1 + MNAMELEN + 1 + 16];
 
 static void
 eg_be_read(void)
@@ -397,8 +411,9 @@ eg_be_read(void)
 	struct statfs sfs;
 
 	if (statfs("/", &sfs) == 0)
-		(void)snprintf(eg_be_buf, sizeof(eg_be_buf), "%s:%s",
-		    sfs.f_fstypename, sfs.f_mntfromname);
+		(void)snprintf(eg_be_buf, sizeof(eg_be_buf), "%s:%s:%08x%08x",
+		    sfs.f_fstypename, sfs.f_mntfromname,
+		    (unsigned)sfs.f_fsid.val[0], (unsigned)sfs.f_fsid.val[1]);
 }
 
 const char *
@@ -436,13 +451,20 @@ eg_store_manifest(const struct eg_config *cfg, const char *be,
 	const struct eg_program *p;
 	const struct eg_assign *a;
 	SHA256_CTX c;
-	size_t i;
+	size_t i, n;
 
 	if (be == NULL)
 		be = eg_store_be();
 	SHA256_Init(&c);
-	SHA256_Update(&c, "execguard-manifest-2", 20);
+	SHA256_Update(&c, "execguard-manifest-3", 20);
 	eg_sha_str(&c, be);
+	/* The compiler's own inputs: the record layouts it writes. */
+	eg_sha_u64(&c, EG_PROG_VERSION);
+	eg_sha_u64(&c, EG_CONF_VERSION);
+	eg_sha_u64(&c, EG_ASSIGN_VERSION);
+	eg_sha_u64(&c, EG_RUNNER_VERSION);
+	eg_sha_u64(&c, sizeof(struct eg_prog_disk));
+	eg_sha_u64(&c, sizeof(struct eg_assign_disk));
 	eg_sha_u64(&c, cfg->nprograms);
 	for (i = 0; i < cfg->nprograms; i++) {
 		p = &cfg->programs[i];
@@ -463,9 +485,11 @@ eg_store_manifest(const struct eg_config *cfg, const char *be,
 		eg_sha_str(&c, a->path_prefix);
 		eg_sha_str(&c, a->label);
 	}
-	eg_sha_u64(&c, cfg->ncode_runners);
-	for (i = 0; i < cfg->ncode_runners; i++)
-		eg_sha_str(&c, cfg->code_runners[i]);
+	/* Every code runner path, the built-in list included. */
+	n = eg_code_runner_count(cfg);
+	eg_sha_u64(&c, n);
+	for (i = 0; i < n; i++)
+		eg_sha_str(&c, eg_code_runner_path(cfg, i));
 	eg_sha_u64(&c, cfg->nrunner_idents);
 	for (i = 0; i < cfg->nrunner_idents; i++) {
 		eg_sha_u64(&c, cfg->runner_idents[i].dev);
@@ -749,9 +773,14 @@ eg_store_sync_config(struct eg_store *st, const struct eg_config *cfg,
 		return (error);
 	same = error == 0 && len == EG_STORE_MANIFEST_LEN &&
 	    memcmp(have, manifest, EG_STORE_MANIFEST_LEN) == 0;
-	be_changed = error != 0 || len != EG_STORE_MANIFEST_LEN ||
+	/*
+	 * A boot environment change needs a stored manifest to differ from:
+	 * a new or rebuilt store (no manifest, ENOENT) has no verdicts to
+	 * clear.  A manifest of another length is counted as changed.
+	 */
+	be_changed = error == 0 && (len != EG_STORE_MANIFEST_LEN ||
 	    memcmp(have + SHA256_DIGEST_LENGTH,
-	    manifest + SHA256_DIGEST_LENGTH, SHA256_DIGEST_LENGTH) != 0;
+	    manifest + SHA256_DIGEST_LENGTH, SHA256_DIGEST_LENGTH) != 0);
 	if (same && !st->absent && !st->rebuilt)
 		return (0);
 	error = eg_gen_read_txn(st, &g);

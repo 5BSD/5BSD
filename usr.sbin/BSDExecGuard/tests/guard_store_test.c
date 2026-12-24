@@ -17,12 +17,16 @@
 #include <sys/param.h>
 #include <sys/capsicum.h>
 #include <sys/mount.h>
+#include <sys/proc.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -598,12 +602,60 @@ ATF_TC_BODY(store_runner_matches_config, tc)
 	(void)close(dfd);
 }
 
+/*
+ * Whether pid sleeps on a flock(2) lock (wmesg "lockf", kern_lockf.c):
+ * true once it does; false once it has ended without.  A flock sleep posts
+ * no event an outside process can wait on, so this reads the process's
+ * state again after each sched_yield(2): the recorded polling exception of
+ * the dq tests' dqt_wait_wmesg (5bsd-issues
+ * 2026-11-24-capd-test-harness-polling-loops.md), without its deadline:
+ * the process's end is what stops a wait that would never succeed.
+ */
+static bool
+wait_lockf(pid_t pid)
+{
+	struct kinfo_proc *kp;
+	size_t len;
+	int i, mib[4], n;
+	bool alive, found;
+
+	mib[0] = CTL_KERN;
+	mib[1] = KERN_PROC;
+	mib[2] = KERN_PROC_PID | KERN_PROC_INC_THREAD;
+	mib[3] = pid;
+	for (;;) {
+		found = alive = false;
+		len = 0;
+		if (sysctl(mib, nitems(mib), NULL, &len, NULL, 0) == 0 &&
+		    len != 0) {
+			len *= 2;
+			kp = malloc(len);
+			ATF_REQUIRE(kp != NULL);
+			if (sysctl(mib, nitems(mib), kp, &len, NULL, 0) == 0) {
+				n = (int)(len / sizeof(*kp));
+				for (i = 0; i < n; i++) {
+					alive |= kp[i].ki_stat != SZOMB;
+					found |= kp[i].ki_stat == SSLEEP &&
+					    strcmp(kp[i].ki_wmesg, "lockf") == 0;
+				}
+			}
+			free(kp);
+		}
+		if (found)
+			return (true);
+		if (!alive)
+			return (false);
+		(void)sched_yield();
+	}
+}
+
 ATF_TC(store_second_guard_blocks);
 ATF_TC_HEAD(store_second_guard_blocks, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "a second guard's open (without "
 	    "EG_STORE_NOWAIT) waits on the epoch flock until the first guard "
-	    "has closed the store: it never opens while the first holds it");
+	    "has closed the store: it is seen asleep on the flock while the "
+	    "first holds it, and never opens before the first lets go");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 
@@ -639,6 +691,8 @@ ATF_TC_BODY(store_second_guard_blocks, tc)
 	ATF_REQUIRE(a != -1);
 	if (a == 0) {
 		(void)close(eof[0]);
+		(void)close(trying[0]);
+		(void)close(trying[1]);
 		if (eg_store_open(dfd, READERS, 0, &st) != 0)
 			_exit(1);
 		if (write(held[1], "h", 1) != 1 || read(cmd[0], &c, 1) != 1)
@@ -651,15 +705,18 @@ ATF_TC_BODY(store_second_guard_blocks, tc)
 	b = fork();
 	ATF_REQUIRE(b != -1);
 	if (b == 0) {
+		(void)close(trying[0]);
 		flags = fcntl(eof[0], F_GETFL);
 		if (flags == -1 ||
-		    fcntl(eof[0], F_SETFL, flags | O_NONBLOCK) == -1 ||
-		    write(trying[1], "t", 1) != 1)
+		    fcntl(eof[0], F_SETFL, flags | O_NONBLOCK) == -1)
 			_exit(B_PIPE);
-		/* The first holds it: the probe is refused. */
+		/* The first holds it until "g": the probe is refused. */
 		error = eg_store_open(dfd, READERS, EG_STORE_NOWAIT, &st);
 		if (error == 0)
 			_exit(B_NOWAIT_OPENED);
+		/* Only now, the first still holding it, the waiting open. */
+		if (write(trying[1], "t", 1) != 1)
+			_exit(B_PIPE);
 		error = eg_store_open(dfd, READERS, 0, &st);
 		if (error != 0)
 			_exit(B_OPEN_FAILED);
@@ -668,7 +725,16 @@ ATF_TC_BODY(store_second_guard_blocks, tc)
 			_exit(B_OPENED_EARLY);
 		_exit(eg_store_close(st) != 0 ? 3 : 0);
 	}
-	ATF_REQUIRE_EQ(1, read(trying[0], &c, 1));
+	(void)close(trying[1]);
+	/* End of file: the second ended before trying (its status says why). */
+	if (read(trying[0], &c, 1) == 1) {
+		/*
+		 * The second must be asleep on the epoch flock before the
+		 * first is let go: the wait is shown, not assumed.
+		 */
+		ATF_CHECK_MSG(wait_lockf(b), "the second guard did not wait "
+		    "for the held store");
+	}
 	/* Let the first go: its close is the event the second waits on. */
 	ATF_REQUIRE_EQ(1, write(cmd[1], "g", 1));
 	ATF_REQUIRE_EQ(a, waitpid(a, &status, 0));
@@ -704,6 +770,9 @@ make_links(char wd[PATH_MAX])
 	snprintf(target, sizeof(target), "%s/real", wd);
 	ATF_REQUIRE_EQ(0, symlink(target, "abs"));
 	ATF_REQUIRE_EQ(0, symlink("real", "rel"));
+	/* deep -> real/sub: ".." after it names real, not the work dir. */
+	ATF_REQUIRE_EQ(0, mkdir("real/sub", 0755));
+	ATF_REQUIRE_EQ(0, symlink("real/sub", "deep"));
 	ATF_REQUIRE_EQ(0, symlink("loop2", "loop1"));
 	ATF_REQUIRE_EQ(0, symlink("loop1", "loop2"));
 }
@@ -750,6 +819,16 @@ ATF_TC_BODY(store_resolve_follows_links, tc)
 	expect_resolved(rootfd, p, ELOOP, NULL);
 	snprintf(p, sizeof(p), "%s/real/file/x", wd);
 	expect_resolved(rootfd, p, ENOTDIR, NULL);
+	/* ".." after a link is the target's parent, not the link's. */
+	snprintf(p, sizeof(p), "%s/deep/../file", wd);
+	expect_resolved(rootfd, p, 0, real);
+	/* A trailing slash on a file, as the kernel answers it. */
+	snprintf(p, sizeof(p), "%s/real/file/", wd);
+	expect_resolved(rootfd, p, ENOTDIR, NULL);
+	snprintf(p, sizeof(p), "%s/rel/", wd);
+	ATF_REQUIRE(realpath(wd, got) != NULL);
+	strlcat(got, "/real", sizeof(got));
+	expect_resolved(rootfd, p, 0, got);
 	expect_resolved(rootfd, "relative", EINVAL, NULL);
 	/* In capability mode: the absolute link a kernel walk refuses. */
 	snprintf(p, sizeof(p), "%s/abs/file", wd);
@@ -826,20 +905,287 @@ ATF_TC(store_be_identity_real);
 ATF_TC_HEAD(store_be_identity_real, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "the boot environment's identity in "
-	    "the manifest is the root file system's type and source "
+	    "the manifest is the root file system's type, source and fsid "
 	    "(statfs(2) of \"/\"), not empty: a switch of boot environment "
 	    "changes it");
 }
 ATF_TC_BODY(store_be_identity_real, tc)
 {
 	struct statfs sfs;
-	char want[MFSNAMELEN + 1 + MNAMELEN];
+	char want[MFSNAMELEN + 1 + MNAMELEN + 1 + 16];
 
 	ATF_REQUIRE_EQ(0, statfs("/", &sfs));
-	snprintf(want, sizeof(want), "%s:%s", sfs.f_fstypename,
-	    sfs.f_mntfromname);
+	snprintf(want, sizeof(want), "%s:%s:%08x%08x", sfs.f_fstypename,
+	    sfs.f_mntfromname, (unsigned)sfs.f_fsid.val[0],
+	    (unsigned)sfs.f_fsid.val[1]);
 	ATF_CHECK_STREQ_MSG(want, eg_store_be(), "the identity a boot "
 	    "environment switch changes");
+}
+
+/*
+ * The policy inputs, one variant each (M2): the base configuration, then
+ * one input changed.  f1 is declared optional for broker "L"; one assign
+ * rule names "L" for jail "j0"; no_taker is pass; code_runners lists run1.
+ */
+enum {
+	IN_BASE,
+	IN_DECL_POLICY,		/* f1 required */
+	IN_DECL_LABEL,		/* f1 for broker "M" */
+	IN_DECL_IDENT,		/* f1 replaced by another file */
+	IN_ASSIGN,		/* a second rule: jail "j1" to "M" */
+	IN_NO_TAKER,		/* no_taker = "deny" */
+	IN_RUNNERS,		/* code_runners adds run2 */
+	IN_COUNT
+};
+static const char *const in_names[IN_COUNT] = {
+	"base",
+	"declaration policy",
+	"declaration label",
+	"declaration identity",
+	"assign rule",
+	"no_taker",
+	"code_runners",
+};
+static char run1[PATH_MAX], run2[PATH_MAX];
+
+static struct eg_config *
+inputs(int v)
+{
+	char conf[3 * PATH_MAX + 512], decl[PATH_MAX + 256];
+
+	snprintf(conf, sizeof(conf),
+	    "no_taker = \"%s\";\n"
+	    "brokers { \"L\" { priority = 1; } \"M\" { priority = 2; } }\n"
+	    "assign [ { jail = \"j0\"; broker = \"L\"; }%s ]\n"
+	    "code_runners [ \"%s\"%s%s%s ]\n",
+	    v == IN_NO_TAKER ? "deny" : "pass",
+	    v == IN_ASSIGN ? ", { jail = \"j1\"; broker = \"M\"; }" : "",
+	    run1, v == IN_RUNNERS ? ", \"" : "", v == IN_RUNNERS ? run2 : "",
+	    v == IN_RUNNERS ? "\"" : "");
+	write_file("c.ucl", conf, 0644);
+	snprintf(decl, sizeof(decl), "program \"%s\" { broker = \"%s\"; "
+	    "broker_label = \"%s\"; }\n", f1,
+	    v == IN_DECL_POLICY ? "required" : "optional",
+	    v == IN_DECL_LABEL ? "M" : "L");
+	write_file("base/a.ucl", decl, 0644);
+	if (v == IN_DECL_IDENT) {
+		/* Another file under the declared path: a new identity. */
+		ATF_REQUIRE_EQ(0, unlink(f1));
+		write_file("f1", "y\n", 0755);
+	}
+	return (load());
+}
+
+/* The variant's own change shows in the store's answer. */
+static void
+check_variant(struct eg_store *st, int v)
+{
+	struct eg_store_view *sv;
+	struct eg_store_prog sp;
+	struct eg_class c;
+	struct eg_ident i1, none;
+
+	memset(&none, 0, sizeof(none));
+	ident_of(f1, &i1);
+	ATF_REQUIRE_EQ(0, eg_store_view_alloc(st, &sv));
+	switch (v) {
+	case IN_DECL_POLICY:
+	case IN_DECL_LABEL:
+		ATF_REQUIRE_EQ(0, eg_store_program(sv, &none, f1, &sp));
+		if (v == IN_DECL_POLICY)
+			ATF_CHECK_EQ_MSG(EG_POLICY_REQUIRED, sp.policy,
+			    "%s: the old policy answers", in_names[v]);
+		else
+			ATF_CHECK_STREQ_MSG("M", sp.label, "%s: the old label "
+			    "answers", in_names[v]);
+		break;
+	case IN_DECL_IDENT:
+		ATF_CHECK_EQ_MSG(0, eg_store_program(sv, &i1, "/elsewhere",
+		    &sp), "%s: the new file is not known", in_names[v]);
+		break;
+	case IN_ASSIGN:
+		ATF_REQUIRE_EQ(0, eg_store_classify(sv, &none, "/x", "j1", 0,
+		    &c));
+		ATF_CHECK_STREQ_MSG("M", c.label, "%s: the new rule does not "
+		    "answer", in_names[v]);
+		break;
+	case IN_NO_TAKER:
+		ATF_REQUIRE_EQ(0, eg_store_classify(sv, &none, "/x", "", 0,
+		    &c));
+		ATF_CHECK_MSG(c.no_taker_deny, "%s: the old value answers",
+		    in_names[v]);
+		break;
+	case IN_RUNNERS:
+		ATF_CHECK_EQ_MSG(0, eg_store_runner(sv, &none, run2),
+		    "%s: the new runner is not known", in_names[v]);
+		break;
+	}
+	eg_store_view_free(sv);
+}
+
+ATF_TC(store_policy_inputs_recompile);
+ATF_TC_HEAD(store_policy_inputs_recompile, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "every policy input is in the "
+	    "manifest: a declaration's policy, label or file, an assign rule, "
+	    "no_taker or code_runners changed at a restart compiles the store "
+	    "again, and the change answers");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(store_policy_inputs_recompile, tc)
+{
+	struct eg_config *cfg;
+	struct eg_store *st;
+	int dfd, v, what;
+
+	(void)mkdir("base", 0755);
+	(void)mkdir("local", 0755);
+	ATF_REQUIRE_EQ(0, chmod(".", 0755));
+	make_file("f1", f1, sizeof(f1));
+	make_file("run1", run1, sizeof(run1));
+	make_file("run2", run2, sizeof(run2));
+	dfd = open_dir();
+	for (v = IN_DECL_POLICY; v < IN_COUNT; v++) {
+		/* The base, compiled and closed: a clean restart keeps it. */
+		cfg = inputs(IN_BASE);
+		st = store_at(dfd);
+		(void)sync_cfg(st, cfg, BE_A);
+		ATF_REQUIRE_EQ(EG_STORE_KEPT, sync_cfg(st, cfg, BE_A));
+		ATF_REQUIRE_EQ(0, eg_store_close(st));
+		eg_config_free(cfg);
+		/* The restart with one input changed. */
+		cfg = inputs(v);
+		st = store_at(dfd);
+		what = sync_cfg(st, cfg, BE_A);
+		ATF_CHECK_EQ_MSG(EG_STORE_COMPILED, what, "%s: changed, but "
+		    "the store was kept (what %#x)", in_names[v], what);
+		check_variant(st, v);
+		ATF_REQUIRE_EQ(0, eg_store_close(st));
+		eg_config_free(cfg);
+	}
+	(void)close(dfd);
+}
+
+/* Flip one byte of the first copy of marker in the store's data file. */
+static void
+flip_marker(const char *marker)
+{
+	struct stat sb;
+	char *buf, *at;
+	int fd;
+
+	fd = open("store/execguard/data.mdb", O_RDWR);
+	ATF_REQUIRE_MSG(fd != -1, "data.mdb: %s", strerror(errno));
+	ATF_REQUIRE_EQ(0, fstat(fd, &sb));
+	buf = malloc((size_t)sb.st_size);
+	ATF_REQUIRE(buf != NULL);
+	ATF_REQUIRE_EQ(sb.st_size, pread(fd, buf, (size_t)sb.st_size, 0));
+	at = memmem(buf, (size_t)sb.st_size, marker, strlen(marker));
+	ATF_REQUIRE_MSG(at != NULL, "%s is not in data.mdb", marker);
+	*at ^= 0x20;
+	ATF_REQUIRE_EQ(1, pwrite(fd, at, 1, at - buf));
+	ATF_REQUIRE_EQ(0, fsync(fd));
+	ATF_REQUIRE_EQ(0, close(fd));
+	free(buf);
+}
+
+ATF_TC(store_absent_table_recompiles);
+ATF_TC_HEAD(store_absent_table_recompiles, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a frozen policy table other than "
+	    "pol.prog whose digest fails (pol.assign here) makes the next "
+	    "start compile, though the manifest is unchanged, and the rules "
+	    "answer again");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(store_absent_table_recompiles, tc)
+{
+	struct eg_store_view *sv;
+	struct eg_config *cfg;
+	struct eg_store *st;
+	struct eg_ident none;
+	struct eg_class c;
+	char conf[PATH_MAX + 256];
+	int dfd, what;
+
+	(void)mkdir("base", 0755);
+	(void)mkdir("local", 0755);
+	ATF_REQUIRE_EQ(0, chmod(".", 0755));
+	/* A marker only pol.assign's record holds. */
+	snprintf(conf, sizeof(conf), "brokers { \"L\" { priority = 1; } }\n"
+	    "assign [ { path_prefix = \"/EGABSENTMARKER\"; broker = \"L\"; } "
+	    "]\n");
+	write_file("c.ucl", conf, 0644);
+	cfg = load();
+	dfd = open_dir();
+	st = store_at(dfd);
+	ATF_REQUIRE_EQ(EG_STORE_COMPILED, sync_cfg(st, cfg, BE_A));
+	ATF_REQUIRE_EQ(0, eg_store_close(st));
+	flip_marker("EGABSENTMARKER");
+	st = store_at(dfd);
+	what = sync_cfg(st, cfg, BE_A);
+	ATF_CHECK_EQ_MSG(EG_STORE_COMPILED, what, "absent pol.assign: the "
+	    "store was kept (what %#x)", what);
+	memset(&none, 0, sizeof(none));
+	ATF_REQUIRE_EQ(0, eg_store_view_alloc(st, &sv));
+	ATF_CHECK_EQ_MSG(0, eg_store_classify(sv, &none,
+	    "/EGABSENTMARKER/x", "", 0, &c), "the rules do not answer");
+	ATF_CHECK_STREQ("L", c.label);
+	eg_store_view_free(sv);
+	ATF_CHECK_EQ(0, eg_store_close(st));
+	eg_config_free(cfg);
+	(void)close(dfd);
+}
+
+ATF_TC(store_open_in_capmode);
+ATF_TC_HEAD(store_open_in_capmode, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "the READY switch's store work runs "
+	    "in capability mode: a store opened from a directory descriptor "
+	    "after cap_enter(2), and a memory-only one, compile and answer");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(store_open_in_capmode, tc)
+{
+	struct eg_store_view *sv;
+	struct eg_store_prog sp;
+	struct eg_config *cfg;
+	struct eg_store *st, *anon;
+	uint8_t m[EG_STORE_MANIFEST_LEN];
+	pid_t pid;
+	int dfd, status, what;
+
+	cfg = setup(NEVER);
+	dfd = open_dir();
+	pid = fork();
+	ATF_REQUIRE(pid != -1);
+	if (pid == 0) {
+		/* As bsdexecguard: the identity read before capability mode. */
+		eg_store_manifest(cfg, NULL, m);
+		if (cap_enter() != 0)
+			_exit(2);
+		if (eg_store_open(dfd, READERS, 0, &st) != 0)
+			_exit(3);
+		if (eg_store_sync_config(st, cfg, m, &what) != 0 ||
+		    what != EG_STORE_COMPILED)
+			_exit(4);
+		if (eg_store_view_alloc(st, &sv) != 0 ||
+		    eg_store_program(sv, NULL, f2, &sp) != 0 ||
+		    sp.policy != EG_POLICY_REQUIRED)
+			_exit(5);
+		eg_store_view_free(sv);
+		if (eg_store_open_anon(READERS, &anon) != 0 ||
+		    eg_store_sync_config(anon, cfg, m, &what) != 0)
+			_exit(6);
+		_exit(eg_store_close(anon) != 0 || eg_store_close(st) != 0 ?
+		    7 : 0);
+	}
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "in capability mode: status %#x (3: open, 4: compile, 5: answer, "
+	    "6: memory only, 7: close)", status);
+	eg_config_free(cfg);
+	(void)close(dfd);
 }
 
 ATF_TP_ADD_TCS(tp)
@@ -858,5 +1204,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, store_resolve_follows_links);
 	ATF_TP_ADD_TC(tp, store_reload_in_capmode);
 	ATF_TP_ADD_TC(tp, store_be_identity_real);
+	ATF_TP_ADD_TC(tp, store_policy_inputs_recompile);
+	ATF_TP_ADD_TC(tp, store_absent_table_recompiles);
+	ATF_TP_ADD_TC(tp, store_open_in_capmode);
 	return (0);
 }

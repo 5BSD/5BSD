@@ -272,6 +272,7 @@ eg_resolve_at(int rootfd, const char *path, char *buf, size_t len)
 	size_t clen, n, prev, rlen;
 	ssize_t ln;
 	int nlinks;
+	bool slash;
 
 	if (path[0] != '/')
 		return (EINVAL);
@@ -287,6 +288,8 @@ eg_resolve_at(int rootfd, const char *path, char *buf, size_t len)
 			return (ENAMETOOLONG);
 		memcpy(comp, rest, clen);
 		comp[clen] = '\0';
+		/* A component followed by a slash must be a directory. */
+		slash = next != NULL;
 		next = next != NULL ? next + 1 : rest + clen;
 		memmove(rest, next, strlen(next) + 1);
 		if (clen == 0 || strcmp(comp, ".") == 0)
@@ -321,14 +324,17 @@ eg_resolve_at(int rootfd, const char *path, char *buf, size_t len)
 			n = strlen(rest);
 			if ((size_t)ln + 1 + n >= sizeof(rest))
 				return (ENAMETOOLONG);
-			/* The target, then what was left. */
-			memmove(rest + ln + (n != 0 ? 1 : 0), rest, n + 1);
+			/*
+			 * The target, then what was left, with the slash that
+			 * followed the link (a trailing one included).
+			 */
+			memmove(rest + ln + (slash ? 1 : 0), rest, n + 1);
 			memcpy(rest, link, (size_t)ln);
-			if (n != 0)
+			if (slash)
 				rest[ln] = '/';
 			rlen = link[0] == '/' ? 1 : prev;
 			res[rlen] = '\0';
-		} else if (rest[0] != '\0' && !S_ISDIR(sb.st_mode))
+		} else if (slash && !S_ISDIR(sb.st_mode))
 			return (ENOTDIR);
 	}
 	if (strlcpy(buf, res, len) >= len)
@@ -353,8 +359,9 @@ eg_ident_of(const struct eg_config *cfg, const char *path,
 	struct stat sb;
 
 	memset(id, 0, sizeof(*id));
+	/* The resolved file itself, not a link put in its place since. */
 	if (eg_resolve_at(cfg->rootfd, path, res, sizeof(res)) != 0 ||
-	    fstatat(cfg->rootfd, eg_rel(res), &sb, 0) != 0)
+	    fstatat(cfg->rootfd, eg_rel(res), &sb, AT_SYMLINK_NOFOLLOW) != 0)
 		return;
 	id->valid = true;
 	id->dev = (uint64_t)sb.st_dev;

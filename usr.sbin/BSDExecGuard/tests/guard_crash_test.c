@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  * Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
  *
- * The guard's store across crashes and boot environments
+ * The guard's store across crashes
  * (mapped-state-library.md 15.4, G1), on the guest tiers:
  *  - ufs_system_crash_rebuilds: a store on UFS on g_vcache, compiled by a
  *    guard that dies without closing it, then a power cut that lands a
@@ -15,11 +15,9 @@
  *    data file: the next start rebuilds and compiles in one open, so a
  *    damaged store costs one start, not a loop (ZFS root tier,
  *    DEFERRED_ZFS_ROOT_TIER elsewhere);
- *  - be_switch_recompiles: with a second boot environment made by
- *    bectl(8), the manifest of this boot environment keeps the tables and
- *    that of the other recompiles and says so (ZFS root tier).  A real
- *    switch needs a reboot, which a test case cannot make: this case pins
- *    the identities a switch changes, read as eg_store_be() reads them.
+ * A real boot environment switch needs a reboot, which a test case cannot
+ * make: the manifest's boot environment input is pinned by guard_store_test
+ * (store_be_change_recompiles, store_be_identity_real).
  * The g_vcache helpers are libmapstate's test helpers (mapstate_vcache.h,
  * slice T0).
  */
@@ -288,81 +286,10 @@ ATF_TC_CLEANUP(zfs_checksum_restart_bound, tc)
 	(void)fclose(f);
 }
 
-ATF_TC_WITH_CLEANUP(be_switch_recompiles);
-ATF_TC_HEAD(be_switch_recompiles, tc)
-{
-
-	atf_tc_set_md_var(tc, "require.user", "root");
-	atf_tc_set_md_var(tc, "require.progs", "bectl zfs");
-	atf_tc_set_md_var(tc, "is.exclusive", "true");
-}
-ATF_TC_BODY(be_switch_recompiles, tc)
-{
-	struct eg_config *cfg;
-	struct eg_store *st;
-	struct statfs sfs;
-	char here[MFSNAMELEN + 1 + MNAMELEN], other[MFSNAMELEN + MNAMELEN + 64];
-	char beroot[MNAMELEN], *slash;
-	FILE *f;
-	int dfd;
-
-	ATF_REQUIRE(statfs("/", &sfs) == 0);
-	if (strcmp(sfs.f_fstypename, "zfs") != 0)
-		atf_tc_skip("DEFERRED_ZFS_ROOT_TIER: the root is not on ZFS");
-	cfg = gc_config();
-	/* The identity a switch changes: the root dataset's name. */
-	snprintf(here, sizeof(here), "zfs:%s", sfs.f_mntfromname);
-	ATF_REQUIRE_STREQ_MSG(here, eg_store_be(), "eg_store_be() reads "
-	    "another identity than the root file system's");
-	strlcpy(beroot, sfs.f_mntfromname, sizeof(beroot));
-	slash = strrchr(beroot, '/');
-	ATF_REQUIRE_MSG(slash != NULL, "root dataset %s has no parent",
-	    beroot);
-	*slash = '\0';
-	f = fopen("be.resource", "w");
-	ATF_REQUIRE(f != NULL);
-	fprintf(f, "egbe%d\n", (int)getpid());
-	(void)fclose(f);
-	ATF_REQUIRE(vc_sh("bectl create egbe%d", (int)getpid()) == 0);
-	snprintf(other, sizeof(other), "zfs:%s/egbe%d", beroot, (int)getpid());
-	ATF_REQUIRE(vc_sh("zfs list -H -o name %s > /dev/null",
-	    other + 4) == 0);
-	(void)mkdir("store", 0700);
-	dfd = open("store", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	ATF_REQUIRE(dfd != -1);
-	ATF_REQUIRE_EQ(0, eg_store_open(dfd, READERS, 0, &st));
-	ATF_CHECK_EQ(EG_STORE_COMPILED, gc_sync(st, cfg, NULL));
-	ATF_CHECK_EQ_MSG(EG_STORE_KEPT, gc_sync(st, cfg, NULL), "the same "
-	    "boot environment recompiled");
-	ATF_CHECK_EQ(EG_STORE_COMPILED | EG_STORE_BE_CHANGED,
-	    gc_sync(st, cfg, other));
-	ATF_CHECK_EQ(EG_STORE_COMPILED | EG_STORE_BE_CHANGED,
-	    gc_sync(st, cfg, NULL));
-	gc_answers(st);
-	ATF_CHECK_EQ(0, eg_store_close(st));
-	(void)close(dfd);
-	ATF_REQUIRE(vc_sh("bectl destroy -F egbe%d", (int)getpid()) == 0);
-	ATF_REQUIRE_EQ(0, unlink("be.resource"));
-	eg_config_free(cfg);
-}
-ATF_TC_CLEANUP(be_switch_recompiles, tc)
-{
-
-	char name[32];
-	FILE *f;
-
-	if ((f = fopen("be.resource", "r")) == NULL)
-		return;
-	if (fscanf(f, "%31s", name) == 1)
-		(void)vc_sh("bectl destroy -F %s", name);
-	(void)fclose(f);
-}
-
 ATF_TP_ADD_TCS(tp)
 {
 
 	ATF_TP_ADD_TC(tp, ufs_system_crash_rebuilds);
 	ATF_TP_ADD_TC(tp, zfs_checksum_restart_bound);
-	ATF_TP_ADD_TC(tp, be_switch_recompiles);
 	return (atf_no_error());
 }

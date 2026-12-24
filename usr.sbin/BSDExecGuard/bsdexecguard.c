@@ -71,28 +71,39 @@ usage(void)
 }
 
 /*
- * The cache claim's store, opened, not compiled.  NULL with the reason
- * logged (no pool at prio_no_pool): no claim, or a store that cannot be
- * opened.  readers: the workers and the compiling thread (10.1).
+ * The cache claim's store, opened, not compiled, and in *anchorp the
+ * claim's descriptor, which the caller keeps open while it uses the store
+ * (-1 when there is none).  NULL with the reason logged (no pool at
+ * prio_no_pool): no claim, or a store that cannot be opened.  readers: the
+ * workers and the compiling thread (10.1).
  */
 static struct eg_store *
-claim_open(int nworkers, int prio_no_pool)
+claim_open(int nworkers, int prio_no_pool, int *anchorp)
 {
 	struct service_context *ctx;
 	struct eg_store *st;
 	int dirfd, error;
 
+	*anchorp = -1;
 	st = NULL;
 	error = service_acquire(&ctx) != 0 ? errno :
 	    service_storage_open_cache(ctx, "execguard", &dirfd) != 0 ?
 	    errno : 0;
 	if (error == 0) {
 		error = eg_store_open(dirfd, (uint32_t)nworkers + 1, 0, &st);
-		/* The store keeps what it opened; the claim is not passed. */
-		(void)close(dirfd);
-		if (error != 0)
+		/*
+		 * The delivered descriptor is itself a mount anchor of the
+		 * claim (libfilesystemcmp): it stays open for the guard's
+		 * lifetime, so a BSDFilesystem restart, which drops its own
+		 * per-connection anchor, does not unmount the store under
+		 * the guard's mapping.  One descriptor, never used again.
+		 */
+		if (error != 0) {
+			(void)close(dirfd);
 			syslog(LOG_ERR, "store: claim: %s: memory only",
 			    strerror(error));
+		} else
+			*anchorp = dirfd;
 	} else if (error == ENXIO)
 		syslog(prio_no_pool, "store: no pool: memory only");
 	else
@@ -121,9 +132,9 @@ store_open(const struct eg_config *cfg, int nworkers)
 {
 	uint8_t manifest[EG_STORE_MANIFEST_LEN];
 	struct eg_store *st;
-	int error, what;
+	int error, what, anchor;
 
-	st = claim_open(nworkers, LOG_NOTICE);
+	st = claim_open(nworkers, LOG_NOTICE, &anchor);
 	if (st == NULL) {
 		error = eg_store_open_anon((uint32_t)nworkers + 1, &st);
 		if (error != 0) {
@@ -138,6 +149,8 @@ store_open(const struct eg_config *cfg, int nworkers)
 		syslog(LOG_ERR, "store: compile: %s: no store",
 		    strerror(error));
 		(void)eg_store_close(st);
+		if (anchor != -1)
+			(void)close(anchor);
 		return (NULL);
 	}
 	store_log(st, what);
@@ -149,12 +162,12 @@ static void
 store_switch(struct eg_guard *g, int nworkers)
 {
 	struct eg_store *cur, *st;
-	int error, what;
+	int anchor, error, what;
 
 	cur = eg_guard_store(g);
 	if (cur != NULL && !eg_store_anon(cur))
 		return;
-	st = claim_open(nworkers, LOG_INFO);
+	st = claim_open(nworkers, LOG_INFO, &anchor);
 	if (st == NULL)
 		return;
 	error = eg_guard_swap_store(g, st, &what);
@@ -162,6 +175,7 @@ store_switch(struct eg_guard *g, int nworkers)
 		syslog(LOG_ERR, "store: switch to the claim: %s: memory only",
 		    strerror(error));
 		(void)eg_store_close(st);
+		(void)close(anchor);
 		return;
 	}
 	store_log(st, what);

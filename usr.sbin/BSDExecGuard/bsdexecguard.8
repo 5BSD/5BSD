@@ -122,11 +122,13 @@ changed since the last compile, when the store was rebuilt, and at every
 reload that changes them; a compile is synced before the guard answers
 from it.
 A clean restart with the same inputs compiles nothing.
-.Ic SIGTERM
+.Dv SIGTERM
 stops the guard and closes its stores in order, so the next start is a
 clean one.
 .Pp
 The store is a cache: it holds nothing that cannot be compiled again.
+The guard keeps the claim's descriptor open while it runs, so the store
+stays mounted when system.Filesystem restarts.
 It is reachable only through the claim's descriptor
 .Pq no path names it ,
 but it is not protected against host root until slice K1 of the

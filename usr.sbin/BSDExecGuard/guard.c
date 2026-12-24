@@ -46,8 +46,10 @@
  * In capability mode (bsdexecguard.c enters it after the store opens) the
  * jail lookup of offer rule 1 (jail_get(2)) is refused: an exec in a jail
  * below a jailed Broker's own is then not offered to that Broker (fail
- * closed, logged once).  An exec in the Broker's own jail, and any exec
- * for a Broker on the host, need no lookup.
+ * closed, logged at most once a second).  An exec in the Broker's own
+ * jail, and any exec for a Broker on the host, need no lookup.  A known
+ * limit (Q-G1-2): ATTACH and OFFER_CHECK checking the token owner's current
+ * prison in the kernel will make the lookup unneeded.
  *
  * Registration (normative rules of 4.11): the token is checked with
  * TOKEN_INFO before it is kept; it must have been minted by the very
@@ -135,7 +137,6 @@ struct eg_guard {
 	 * read path, for one anonymous store's memory.
 	 */
 	_Atomic(struct eg_pol *)  pol;
-	atomic_bool		 store_failed;	/* a reload's compile failed */
 	pthread_mutex_t		 store_mtx;	/* compiles: reload, switch */
 };
 
@@ -145,6 +146,12 @@ struct eg_pol {
 	struct eg_store_view	**views;
 	int			 nviews;
 	struct eg_pol		*older;		/* retired: freed at stop */
+	/*
+	 * This store's last compile failed (a reload): the parsed form
+	 * decides until one succeeds.  Per store, so a store published by
+	 * the READY switch is never read with an older store's flag.
+	 */
+	atomic_bool		 failed;
 };
 
 /* What a worker hands eg_decide: the guard and its index. */
@@ -722,7 +729,7 @@ eg_classify(struct eg_guard *g, int widx, const struct eg_ident *file,
 	int error;
 
 	pol = atomic_load_explicit(&g->pol, memory_order_acquire);
-	if (pol != NULL && !atomic_load_explicit(&g->store_failed,
+	if (pol != NULL && !atomic_load_explicit(&pol->failed,
 	    memory_order_acquire)) {
 		error = eg_store_classify(pol->views[widx], file, path, jail,
 		    ruid, c);
@@ -915,6 +922,7 @@ eg_pol_new(struct eg_store *st, int nworkers, struct eg_pol **polp)
 		}
 	}
 	pol->nviews = nworkers;
+	atomic_init(&pol->failed, false);
 	pol->st = st;
 	*polp = pol;
 	return (0);
@@ -1018,7 +1026,6 @@ eg_guard_start_store(struct eg_config *cfg, struct eg_store *st,
 		}
 	}
 	atomic_init(&g->pol, pol);
-	atomic_init(&g->store_failed, false);
 	g->q = dq_open();
 	if (g->q == -1) {
 		error = errno;
@@ -1122,8 +1129,6 @@ eg_guard_swap_store(struct eg_guard *g, struct eg_store *st, int *whatp)
 	if (error == 0) {
 		old = atomic_load_explicit(&g->pol, memory_order_relaxed);
 		pol->older = old;
-		atomic_store_explicit(&g->store_failed, false,
-		    memory_order_relaxed);
 		atomic_store_explicit(&g->pol, pol, memory_order_release);
 	}
 	pthread_mutex_unlock(&g->store_mtx);
@@ -1146,7 +1151,7 @@ eg_guard_store(struct eg_guard *g)
  * compiled first, in one commit: decisions read it without a lock and see
  * the old policy or the new one, never a mix.  A store that cannot take
  * the new configuration is not used until a later compile succeeds: the
- * parsed form decides (store_failed).
+ * parsed form decides (the pol's failed flag).
  */
 void
 eg_guard_reload(struct eg_guard *g, struct eg_config *cfg)
@@ -1168,7 +1173,7 @@ eg_guard_reload(struct eg_guard *g, struct eg_config *cfg)
 		error = eg_store_sync_config(pol->st, cfg, manifest, &what);
 		if (error != 0) {
 			/* Before the parsed form changes: no mix either way. */
-			atomic_store_explicit(&g->store_failed, true,
+			atomic_store_explicit(&pol->failed, true,
 			    memory_order_release);
 			syslog(LOG_ERR, "reload: store: %s: deciding from the "
 			    "parsed configuration", eg_strerror(error, ebuf,
@@ -1196,7 +1201,7 @@ eg_guard_reload(struct eg_guard *g, struct eg_config *cfg)
 	pthread_rwlock_unlock(&g->cfg_lock);
 	/* A compile that succeeded makes the store current again. */
 	if (pol != NULL && error == 0)
-		atomic_store_explicit(&g->store_failed, false,
+		atomic_store_explicit(&pol->failed, false,
 		    memory_order_release);
 	pthread_mutex_unlock(&g->store_mtx);
 	eg_config_free(old);

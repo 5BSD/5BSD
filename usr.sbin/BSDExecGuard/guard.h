@@ -141,7 +141,7 @@ int	eg_store_open_anon(uint32_t readers, struct eg_store **stp);
 int	eg_store_close(struct eg_store *st);
 bool	eg_store_anon(const struct eg_store *st);
 bool	eg_store_rebuilt(const struct eg_store *st);
-/* be NULL: this boot environment (vfs.root.mountfrom). */
+/* be NULL: this boot environment (eg_store_be()). */
 void	eg_store_manifest(const struct eg_config *cfg, const char *be,
 	    uint8_t out[EG_STORE_MANIFEST_LEN]);
 int	eg_config_compile(const struct eg_config *cfg, struct eg_store *st,
