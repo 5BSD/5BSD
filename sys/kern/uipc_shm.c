@@ -979,9 +979,14 @@ shm_dotruncate_largepage(struct shmfd *shmfd, off_t length, void *rl_cookie)
 	if ((shmfd->shm_seals & F_SEAL_GROW) != 0)
 		return (EPERM);
 
+	/*
+	 * The allocation never sleeps: each run is charged to the owner of the
+	 * object first (rdom(4)), and a sleep under that charge would refuse
+	 * the other members of the domain for as long.  The wait that the
+	 * NOWAIT policy took inside the allocation (VM_ALLOC_WAITFAIL) is taken
+	 * below, after the charge is given back.
+	 */
 	aflags = VM_ALLOC_NORMAL | VM_ALLOC_ZERO | VM_ALLOC_WIRED;
-	if (shmfd->shm_lp_alloc_policy == SHM_LARGEPAGE_ALLOC_NOWAIT)
-		aflags |= VM_ALLOC_WAITFAIL;
 	try = 0;
 
 	/*
@@ -1013,10 +1018,15 @@ shm_dotruncate_largepage(struct shmfd *shmfd, off_t length, void *rl_cookie)
 				return (error);
 			}
 			if (shmfd->shm_lp_alloc_policy ==
-			    SHM_LARGEPAGE_ALLOC_NOWAIT ||
-			    (shmfd->shm_lp_alloc_policy ==
+			    SHM_LARGEPAGE_ALLOC_NOWAIT) {
+				/* The VM_ALLOC_WAITFAIL wait, without the charge. */
+				vm_wait(object);
+				VM_OBJECT_WLOCK(object);
+				return (ENOMEM);
+			}
+			if (shmfd->shm_lp_alloc_policy ==
 			    SHM_LARGEPAGE_ALLOC_DEFAULT &&
-			    try >= largepage_reclaim_tries)) {
+			    try >= largepage_reclaim_tries) {
 				VM_OBJECT_WLOCK(object);
 				return (ENOMEM);
 			}

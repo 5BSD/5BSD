@@ -59,6 +59,7 @@
 #include <vm/vm_map.h>
 #include <vm/vm_object.h>
 #include <vm/vm_page.h>
+#include <vm/vm_pageout.h>
 #include <vm/vm_pager.h>
 #include <vm/vm_radix.h>
 
@@ -746,6 +747,20 @@ rdom_faultinj_vm_defer_fail(void)
 	return (rdom_faultinj_take(&rdom_faultinj_vm_defer_fail_hits));
 }
 
+static u_int rdom_faultinj_vm_contig_fail_hits;
+SYSCTL_UINT(_debug_rdom, OID_AUTO, vm_contig_fail_hits, CTLFLAG_RW,
+    &rdom_faultinj_vm_contig_fail_hits, 0,
+    "Test kernel only: the next N contiguous allocations of an owned object "
+    "(POSIX SHM_LARGEPAGE, charged by the caller first) fail, as for a "
+    "shortage of physical memory");
+
+bool
+rdom_faultinj_vm_contig_fail(void)
+{
+
+	return (rdom_faultinj_take(&rdom_faultinj_vm_contig_fail_hits));
+}
+
 static int
 rdom_faultinj_nlimited_sysctl(SYSCTL_HANDLER_ARGS)
 {
@@ -828,6 +843,23 @@ rdom_faultinj_vm_walk(struct rdom_test_vm *req)
 	}
 	mtx_unlock(&vm_object_list_mtx);
 	return (0);
+}
+
+/*
+ * The truncation of tmpfs and POSIX shm inside a page: zero the first half
+ * of the page with vm_page_grab_zero_partial(), which pages a swapped page
+ * back in.  Its own row of the site table (class loops: the charge is
+ * forced, the swap interlock excludes a limit).
+ */
+static int
+rdom_faultinj_vm_zero_partial(vm_object_t o, vm_pindex_t pindex)
+{
+	int error;
+
+	VM_OBJECT_WLOCK(o);
+	error = vm_page_grab_zero_partial(o, pindex, 0, PAGE_SIZE / 2);
+	VM_OBJECT_WUNLOCK(o);
+	return (error);
 }
 
 static int
@@ -1028,6 +1060,52 @@ rdom_faultinj_vm_op(struct thread *td, struct rdom_test_vm *req)
 	case RDOM_TEST_VM_SKEW:
 		atomic_add_int(&o->rdom_pages, 1);
 		return (0);
+	case RDOM_TEST_VM_SWAPOUT: {
+		bool eio;
+
+		/*
+		 * Write the page to swap as the laundry does, but
+		 * synchronously, then free it: the swap pager keeps the only
+		 * copy, as after a pageout.  The object lock is dropped
+		 * inside the write, so the page is looked up again after it.
+		 */
+		VM_OBJECT_WLOCK(o);
+		m = vm_page_lookup(o, req->pindex);
+		if (m == NULL) {
+			VM_OBJECT_WUNLOCK(o);
+			return (ENOENT);
+		}
+		if (!vm_page_tryxbusy(m)) {
+			VM_OBJECT_WUNLOCK(o);
+			return (EBUSY);
+		}
+		if (vm_page_wired(m) || !vm_page_all_valid(m)) {
+			vm_page_xunbusy(m);
+			VM_OBJECT_WUNLOCK(o);
+			return (EINVAL);
+		}
+		pmap_remove_write(m);
+		vm_page_dirty(m);
+		(void)vm_pageout_flush(&m, 1, VM_PAGER_PUT_SYNC, &eio);
+		error = 0;
+		if (eio)
+			error = ENOSPC;		/* no swap device or no space */
+		else if (!vm_pager_has_page(o, req->pindex, NULL, NULL))
+			error = EIO;
+		else if ((m = vm_page_lookup(o, req->pindex)) != NULL) {
+			if (!vm_page_tryxbusy(m))
+				error = EBUSY;
+			else if (m->dirty != 0) {
+				vm_page_xunbusy(m);
+				error = EAGAIN;
+			} else
+				vm_page_free(m);
+		}
+		VM_OBJECT_WUNLOCK(o);
+		return (error);
+	}
+	case RDOM_TEST_VM_ZERO_PARTIAL:
+		return (rdom_faultinj_vm_zero_partial(o, req->pindex));
 	case RDOM_TEST_VM_STATE:
 		VM_OBJECT_RLOCK(o);
 		req->out[0] = o->rdom_pages;

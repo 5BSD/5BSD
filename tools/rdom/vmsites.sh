@@ -11,7 +11,7 @@
 #            must charge ahead (pre-flight), defer the charge, or force it
 #   library  the page functions themselves
 #   unowned  it works on objects that no domain owns (a device, the kernel,
-#            a vnode, tmpfs and shared memory until their owners come)
+#            a vnode; tmpfs, POSIX and SysV shared memory have owners)
 #
 # usage: vmsites.sh [-s SRC] list|check [TABLE]
 #   list    print "file function" for every caller, one per line, sorted
@@ -95,15 +95,15 @@ check)
 		if [ "$cl" = exits ]; then
 			case "$text" in
 			*NOWAIT*|*WAITFAIL*|*NOCREAT*) ;;
-			# These helpers always add WAITFAIL internally before they
-			# attempt an allocation.  Keep their implementation contract
-			# explicit here because the call-site flags are indirect.
-			*) case "$call:$fn" in
-				grab_zero_partial:tmpfs_partial_page_invalidate|\
-				grab_valid_iter:uiomove_object_page|\
-				grab_valid_unlocked:uiomove_object_page|\
-				grab_valid_unlocked:exec_map_first_page|\
-				grab_pages_unlocked:sendfile_swapin) ;;
+			# Helpers whose own contract ends on a refusal, whatever
+			# the call passes: the valid grabs add WAITFAIL and answer
+			# VM_PAGER_AGAIN after the room test; grab_pages ends the
+			# range at a page the object cannot have
+			# (vm_page_alloc_refused()).  vm_page_grab_zero_partial is
+			# not one: it loops (forced charge, swap interlock).
+			*) case "$call" in
+				grab_valid|grab_valid_iter|grab_valid_unlocked|\
+				grab_pages|grab_pages_unlocked) ;;
 				*) echo "exits row loops: $f $fn calls vm_page_$call without NOWAIT or WAITFAIL"; fail=1;;
 			   esac ;;
 			esac

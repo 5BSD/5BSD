@@ -795,7 +795,12 @@ shmget_allocate_segment(struct thread *td, key_t key, size_t size, int mode)
 #endif
 		return (ENOMEM);
 	}
-	if (!shm_use_phys)
+	/*
+	 * A swap segment has the creator's domain as its owner; a physical one
+	 * (kern.ipc.shm_use_phys) has none.  Test the object, not the sysctl,
+	 * which root can change after the type was chosen.
+	 */
+	if (shm_object->type == OBJT_SWAP)
 		vm_object_set_rdom_current(shm_object);
 
 	VM_OBJECT_WLOCK(shm_object);

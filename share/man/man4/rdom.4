@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 23, 2026
+.Dd December 24, 2026
 .Dt RDOM 4
 .Os
 .Sh NAME
@@ -477,6 +477,9 @@ The memory of a
 .Xr tmpfs 4
 regular file, of a POSIX shared memory object
 .Pq Xr shm_open 2 , including an anonymous one and Xr memfd_create 2 ,
+of a shared object of
+.Xr _umtx_op 2
+.Dv UMTX_SHM_CREAT ,
 and of a System V shared memory segment
 .Pq Xr shmget 2
 is owned by the domain of the process that created the file, object or
@@ -484,24 +487,52 @@ segment, whichever process writes or maps it later, and whichever domain that
 process moves to afterwards.
 A write of such a file or object that needs a page at the limit fails with
 .Er ENOSPC ;
-a fault in a mapping of it is refused as for anonymous memory
-.Pq Dv SIGBUS , Dv BUS_OOMERR .
-The charge is given back when the page leaves the object, when the file is
-truncated or removed and its last reference goes, and when the object dies; a
-mapping that outlives the descriptor keeps the charge until it is unmapped.
+so does
+.Xr sendfile 2
+at a hole of it, after sending the data before the hole and counting it in
+.Fa *sbytes .
+A fault in a mapping of it is refused as for anonymous memory
+.Pq Dv SIGBUS , Dv BUS_OOMERR ;
+a process of another domain that takes the refused fault counts it in
+.Va mem_oomerr_foreign
+of its own domain.
+An
+.Xr execve 2
+of a sparse
+.Xr tmpfs 4
+file that needs a page for a hole at the limit fails;
+it fails with
+.Er EIO
+when the hole is the first page of the file.
+A page is given back when it leaves the object: when the file or object is
+truncated below it, and when the object dies.
+The object dies when the file is removed, the object unlinked or the segment
+marked for removal, and its last descriptor, mapping and attachment have gone;
+a mapping that outlives the descriptor keeps the object and its charge until
+it is unmapped.
+A file, object or segment left behind by a process of a deleted domain keeps
+that domain allocated until it is removed: it counts in
+.Va kern.rdom.max_per_uid
+and in its prison's count of domains, and a limit it had keeps
+.Va kern.rdom.nlimited
+raised.
 A large-page POSIX shared memory object
 .Pq Dv SHM_LARGEPAGE
-is charged a whole large page before each large page is allocated by
+is charged a whole large page when it grows by one, by
 .Xr ftruncate 2 ,
-which fails with
+.Xr posix_fallocate 2
+or a write past its end, before the large page is allocated; the growth fails
+with
 .Er ENOMEM
-when the domain has no room; the charge lasts as long as the object.
+when the domain has no room, and the large pages allocated before the refusal
+stay in the object.
+The charge of a large-page object lasts as long as the object.
 .Pp
-A page is charged only for memory the kernel can make a process give up by
-failing the fault.
+A page is charged where the kernel can refuse it: at the fault, at a write, at
+the growth of a large-page object.
 Not charged, in this version: pages of files
 .Pq the page cache, including a file system served by Xr dq 4 ,
-System V shared memory while
+System V shared memory segments created while
 .Va kern.ipc.shm_use_phys
 is set, the memory of
 .Xr bhyve 8

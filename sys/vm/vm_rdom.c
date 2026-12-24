@@ -83,9 +83,11 @@ _Static_assert(PGA_RDOMCHG == 0x0400 && (PGA_RDOMCHG & (PGA_SWAP_SPACE |
 /*
  * Give a newly created swap or physical pager object its owner.  The object
  * is private to the caller; `owner` is borrowed (NULL or the root: no owner),
- * the object takes its own pin.  Physical objects are used by POSIX largepage
- * and SysV shm; largepage charges are held in the object's rdom_pages tally
- * without per-page marks.
+ * the object takes its own pin.  The only physical objects that are owned are
+ * the OBJT_PHYS objects of POSIX SHM_LARGEPAGE shared memory: their charge is
+ * held in the object's rdom_pages tally without per-page marks.  A System V
+ * segment made while kern.ipc.shm_use_phys is set is a physical object with
+ * no owner.
  */
 void
 vm_object_set_rdom(vm_object_t object, struct rdom *owner)
@@ -124,6 +126,13 @@ vm_object_set_rdom_current(vm_object_t object)
 	PROC_UNLOCK(p);
 }
 
+/*
+ * A charge of `bytes` to the owner of the object that no page carries yet
+ * (a POSIX SHM_LARGEPAGE run before its contiguous allocation): refused with
+ * an errno at a limit.  The caller either commits it to the tally
+ * (vm_object_rdom_phys_commit()) or gives it back with
+ * vm_object_rdom_uncharge() when the allocation fails.
+ */
 int
 vm_object_rdom_charge(vm_object_t object, uint64_t bytes)
 {
@@ -137,6 +146,9 @@ void
 vm_object_rdom_uncharge(vm_object_t object, uint64_t bytes)
 {
 
+	/* The red twin of the undo after a failed allocation. */
+	if (RDOM_MUT_VM(RDOM_MUT_VM_NO_UNWIND))
+		return;
 	if (object->vm_rdom != NULL && bytes != 0)
 		(void)rdom_mem_sub(object->vm_rdom, bytes);
 }

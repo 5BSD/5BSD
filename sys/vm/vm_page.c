@@ -108,6 +108,7 @@
 #include <vm/vm_pager.h>
 #include <vm/vm_radix.h>
 #include <vm/vm_reserv.h>
+#include <vm/swap_pager.h>
 #include <vm/vm_extern.h>
 #include <vm/vm_dumpset.h>
 #include <vm/uma.h>
@@ -2371,6 +2372,12 @@ vm_page_alloc_contig(vm_object_t object, vm_pindex_t pindex, int req,
 
 	start_segind = -1;
 
+#ifdef RDOM_FAULT_INJECTION
+	/* A physical failure after the caller's charge (SHM_LARGEPAGE). */
+	if (object != NULL && __predict_false(object->vm_rdom != NULL) &&
+	    rdom_faultinj_vm_contig_fail())
+		return (NULL);
+#endif
 	if (vm_domainset_iter_page_init(&di, object, pindex, &domain, &req) != 0)
 		return (NULL);
 
@@ -4910,6 +4917,23 @@ vm_page_grab_pflags(int allocflags)
 }
 
 /*
+ * The object cannot have a new page at pindex: its pager refuses one (the
+ * page limit of a tmpfs(4) mount) or the resource domain that owns it has no
+ * room (rdom(4)).  Both refuse without a sleep, so a grab that loops on a
+ * NULL allocation asks this to tell them from a shortage of free pages, after
+ * which it retries.  The room test is advisory: a racing charge or uncharge
+ * can change the answer, which only costs the caller one more round.
+ */
+bool
+vm_page_alloc_refused(vm_object_t object, vm_pindex_t pindex)
+{
+
+	VM_OBJECT_ASSERT_LOCKED(object);
+	return (!vm_pager_can_alloc_page(object, pindex) ||
+	    !vm_object_rdom_room(object));
+}
+
+/*
  * An allocation of a grab that retries when it gets no page (it passes
  * neither NOWAIT nor WAITFAIL) must not meet a refusal by the domain of an
  * owned object: it would spin at the limit.  Such a caller says what it
@@ -5146,8 +5170,7 @@ retrylookup:
 	} else {
 		m = vm_page_alloc_iter(object, pindex, pflags, pages);
 		if (m == NULL) {
-			if (!vm_pager_can_alloc_page(object, pindex) ||
-			    !vm_object_rdom_room(object)) {
+			if (vm_page_alloc_refused(object, pindex)) {
 				*mp = NULL;
 				return (VM_PAGER_AGAIN);
 			}
@@ -5262,10 +5285,23 @@ vm_page_grab_zero_partial(vm_object_t object, vm_pindex_t pindex, int base,
 	    object, pindex, allocflags, &found, &pages)) == NULL) {
 		if (!vm_pager_has_page(object, pindex, NULL, NULL))
 			return (0);
-		/* Reached only for a page the pager holds: swapped out. */
+		/*
+		 * Reached only for a page the pager holds: it was swapped
+		 * out, so a swap device is configured, and no resource
+		 * domain can have a memory limit while one is (the swap
+		 * interlock, rdom(4)).  The charge of an owned object is
+		 * therefore forced: it cannot pass a limit, and it must not
+		 * be refused, because this loop retries on a NULL.  The
+		 * swap block cannot go while the object lock is held:
+		 * swapoff pages it in under the same lock before the device
+		 * leaves the count.
+		 */
+		KASSERT(object->vm_rdom == NULL || swap_pager_nswapdev() != 0,
+		    ("%s: owned object %p has a swapped page and no swap",
+		    __func__, object));
 		m = vm_page_alloc_iter(object, pindex,
-		    vm_page_grab_rdom_flags(object, 0, vm_page_grab_pflags(
-		    allocflags)), &pages);
+		    vm_page_grab_pflags(allocflags) | VM_ALLOC_RDOM_FORCE,
+		    &pages);
 		if (m != NULL) {
 			vm_object_pip_add(object, 1);
 			VM_OBJECT_WUNLOCK(object);
@@ -5374,7 +5410,11 @@ vm_page_grab_valid_unlocked(vm_page_t *mp, vm_object_t object,
  *	VM_ALLOC_ZERO		zero and validate any invalid pages
  *
  * If VM_ALLOC_NOWAIT is not specified, this routine may sleep.  Otherwise, it
- * may return a partial prefix of the requested range.
+ * may return a partial prefix of the requested range.  Whatever the flags, it
+ * returns the prefix, without sleeping, at a page the object cannot have
+ * (vm_page_alloc_refused()): its pager refuses a new page (a tmpfs(4) at its
+ * size limit) or the resource domain that owns the object has no room
+ * (rdom(4)).  A caller on such an object must handle a short count.
  */
 int
 vm_page_grab_pages(vm_object_t object, vm_pindex_t pindex, int allocflags,
@@ -5421,6 +5461,18 @@ retrylookup:
 			if (m == NULL) {
 				if ((allocflags & (VM_ALLOC_NOWAIT |
 				    VM_ALLOC_WAITFAIL)) != 0)
+					break;
+				/*
+				 * A shortage of free pages slept (WAITFAIL is
+				 * in pflags) and is retried.  A page the
+				 * object cannot have is refused at once,
+				 * without a sleep: retrying would spin until
+				 * someone else made room.  End the range
+				 * there, as vm_page_grab_valid_iter() answers
+				 * VM_PAGER_AGAIN.
+				 */
+				if (vm_page_lookup(object, pindex + i) == NULL &&
+				    vm_page_alloc_refused(object, pindex + i))
 					break;
 				goto retrylookup;
 			}

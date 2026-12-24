@@ -390,19 +390,57 @@ out_with_ref:
 }
 
 /*
+ * The answer of sendfile(2) at a page of the source that the source cannot
+ * have: a hole whose page the resource domain owning the object refuses at
+ * its memory limit (rdom(4)), or a hole of a tmpfs(4) file system that is at
+ * its size limit.  The data sent before that page stays sent and is counted
+ * in *sbytes, as for EBUSY, EAGAIN and EINTR.  ENOSPC is the errno a write(2)
+ * of the same page gets.  Pending the owner's answer (owner questions
+ * 2026-12-23, "Kubernetes 9"); EBUSY, ENOMEM or EIO is a change of this line.
+ */
+#define	SENDFILE_NOPAGE_ERROR	ENOSPC
+
+/*
+ * Why vm_page_grab_pages() stopped before the end of the range.  Without
+ * VM_ALLOC_NOWAIT it waits for busy pages and for free memory, so it stops
+ * only at a page the object cannot have.  With SF_NODISKIO a busy page or a
+ * shortage of free pages stops it too: that is EBUSY, the request to try
+ * again without SF_NODISKIO.  The room test is advisory; a race errs toward
+ * EBUSY.
+ */
+static int
+sendfile_short_grab(vm_object_t obj, vm_pindex_t pindex, bool nowait)
+{
+	bool refused;
+
+	if (!nowait)
+		return (SENDFILE_NOPAGE_ERROR);
+	VM_OBJECT_RLOCK(obj);
+	refused = vm_page_lookup(obj, pindex) == NULL &&
+	    vm_page_alloc_refused(obj, pindex);
+	VM_OBJECT_RUNLOCK(obj);
+	return (refused ? SENDFILE_NOPAGE_ERROR : EBUSY);
+}
+
+/*
  * Iterate through pages vector and request paging for non-valid pages.
+ * When fewer pages than asked could be grabbed, *shorterr says why
+ * (sendfile_short_grab()); it is 0 otherwise.
  */
 static int
 sendfile_swapin(vm_object_t obj, struct sf_io *sfio, int *nios, off_t off,
-    off_t len, int rhpages, int flags)
+    off_t len, int rhpages, int flags, int *shorterr)
 {
 	vm_page_t *pa;
 	int a, count, count1, grabbed, i, j, npages, rv;
+	bool nowait;
 
 	pa = sfio->pa;
 	npages = sfio->npages;
 	*nios = 0;
-	flags = (flags & SF_NODISKIO) ? VM_ALLOC_NOWAIT : 0;
+	*shorterr = 0;
+	nowait = (flags & SF_NODISKIO) != 0;
+	flags = nowait ? VM_ALLOC_NOWAIT : 0;
 	sfio->pindex0 = OFF_TO_IDX(off);
 
 	/*
@@ -412,6 +450,8 @@ sendfile_swapin(vm_object_t obj, struct sf_io *sfio, int *nios, off_t off,
 	grabbed = vm_page_grab_pages_unlocked(obj, OFF_TO_IDX(off),
 	    VM_ALLOC_NORMAL | VM_ALLOC_WIRED | flags, pa, npages);
 	if (grabbed < npages) {
+		*shorterr = sendfile_short_grab(obj, sfio->pindex0 + grabbed,
+		    nowait);
 		for (int i = grabbed; i < npages; i++)
 			pa[i] = NULL;
 		npages = grabbed;
@@ -934,7 +974,7 @@ sendfile_send(struct sendfile_src *ssp, int sockfd, struct uio *hdr_uio,
 		struct sf_io *sfio;
 		vm_page_t *pa;
 		struct mbuf *m0, *mtail;
-		int nios, space, npages, rhpages;
+		int nios, space, npages, rhpages, shorterr;
 
 		mtail = NULL;
 		if ((error = pr->pr_sendfile_wait(so, rem, &space)) != 0)
@@ -1050,7 +1090,7 @@ sendfile_send(struct sendfile_src *ssp, int sockfd, struct uio *hdr_uio,
 #endif
 		vm_object_pip_add(obj, 1);
 		error = sendfile_swapin(obj, sfio, &nios, off, space, rhpages,
-		    flags);
+		    flags, &shorterr);
 		if (error != 0) {
 			sendfile_src_unlock(&ss);
 			sendfile_iodone(sfio, NULL, 0, error);
@@ -1091,13 +1131,20 @@ sendfile_send(struct sendfile_src *ssp, int sockfd, struct uio *hdr_uio,
 		for (int i = 0; i < npages; i++) {
 			/*
 			 * If a page wasn't grabbed successfully, then
-			 * trim the array. Can happen only with SF_NODISKIO.
+			 * trim the array.  With SF_NODISKIO a busy page or
+			 * a memory shortage does it (EBUSY); otherwise only
+			 * a page the source cannot have
+			 * (SENDFILE_NOPAGE_ERROR).
 			 */
 			if (pa[i] == NULL) {
-				SFSTAT_INC(sf_busy);
+				KASSERT(shorterr != 0,
+				    ("%s: page %d not grabbed, no reason",
+				    __func__, i));
+				if (shorterr == EBUSY)
+					SFSTAT_INC(sf_busy);
 				fixspace(npages, i, off, &space);
 				sfio->npages = i;
-				softerr = EBUSY;
+				softerr = shorterr;
 				break;
 			}
 			pga = pa[i];
