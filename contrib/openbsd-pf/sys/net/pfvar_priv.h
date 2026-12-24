@@ -765,6 +765,8 @@ int	pf_eth_commit(u_int32_t, const char *);
 #define	PF_TESTHOOK_STATEITEM	3	/* in pf_counters_inc(), holding an item
 					   of the state's source node or match
 					   rule list */
+#define	PF_TESTHOOK_TABLE	4	/* in pfr_update_stats(), holding a table
+					   entry, under the read hold of pf_lock */
 void	pf_testhook_pause(struct ifnet *, int);
 #endif
 

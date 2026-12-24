@@ -30,6 +30,8 @@
  *
  */
 
+#include "opt_pf.h"	/* 5BSD: PF_TEST_HOOKS */
+
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/socket.h>
@@ -2531,10 +2533,14 @@ pfr_update_stats(struct pfr_ktable *kt, struct pf_addr *a, struct pf_pdesc *pd,
 	PF_SDT4(table, addr, update, kt, a, pd, op);	/* 5BSD: DTrace */
 
 	/*
-	 * 5BSD: rule epoch.  pf_counters_inc() runs after PF_UNLOCK(): the
-	 * rule may have been removed since it matched, and pf_tbladdr_remove()
-	 * has then cleared its table pointer.
+	 * 5BSD: table lock.  pf_counters_inc() runs after PF_UNLOCK(), with a
+	 * read hold of pf_lock that keeps every change of the table (taken
+	 * with PF_LOCK) away (OpenBSD: the shared NET_LOCK).  The rule may
+	 * have been removed since it matched (5BSD: rule epoch), and
+	 * pf_tbladdr_remove() has then cleared its table pointer.  Concurrent
+	 * readers race on the table counters, as on OpenBSD.
 	 */
+	rw_assert_rdlock(&pf_lock);
 	if (kt == NULL)
 		return;
 	kt = pfr_ktable_select_active(kt);
@@ -2561,6 +2567,11 @@ pfr_update_stats(struct pfr_ktable *kt, struct pf_addr *a, struct pf_pdesc *pd,
 	default:
 		unhandled_af(af);
 	}
+#ifdef PF_TEST_HOOKS
+	/* 5BSD: test kernels; holding the entry, under the read hold */
+	if (ke != NULL)
+		pf_testhook_pause(pd->ifp, PF_TESTHOOK_TABLE);
+#endif
 
 	switch (op) {
 	case PF_PASS:
@@ -2586,9 +2597,19 @@ pfr_update_stats(struct pfr_ktable *kt, struct pf_addr *a, struct pf_pdesc *pd,
 	kt->pfrkt_bytes[dir_idx][op_idx] += len;
 	if (ke != NULL && op_idx != PFR_OP_XPASS &&
 	    (kt->pfrkt_flags & PFR_TFLAG_COUNTERS)) {
-		if (ke->pfrke_counters == NULL)
-			ke->pfrke_counters = pool_get(&pfr_kcounters_pl,
-			    PR_NOWAIT | PR_ZERO);
+		if (ke->pfrke_counters == NULL) {
+			/*
+			 * 5BSD: table lock; two packets may both find none
+			 * (also on OpenBSD, which leaked one).
+			 */
+			struct pfr_kcounters *kc;
+
+			kc = pool_get(&pfr_kcounters_pl, PR_NOWAIT | PR_ZERO);
+			if (kc != NULL && !atomic_cmpset_rel_ptr(
+			    (volatile uintptr_t *)&ke->pfrke_counters,
+			    (uintptr_t)NULL, (uintptr_t)kc))
+				pool_put(&pfr_kcounters_pl, kc);
+		}
 		if (ke->pfrke_counters != NULL) {
 			ke->pfrke_counters->pfrkc_packets[dir_idx][op_idx]++;
 			ke->pfrke_counters->pfrkc_bytes[dir_idx][op_idx] += len;

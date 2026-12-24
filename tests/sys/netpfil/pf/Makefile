@@ -65,6 +65,7 @@ ATF_TESTS_SH+=	anchor \
 		stress \
 		synproxy \
 		table \
+		table_lifetime \
 		tcp \
 		tos \
 		transaction \
@@ -105,6 +106,8 @@ TEST_METADATA.kif+= execenv="" execenv_jail_params="" is_exclusive="true"
 TEST_METADATA.rule_lifetime+= execenv="" execenv_jail_params="" is_exclusive="true"
 # state_lifetime stops a packet with the same pause and traces pf with DTrace.
 TEST_METADATA.state_lifetime+= execenv="" execenv_jail_params="" is_exclusive="true"
+# table_lifetime stops a packet holding pf_lock and traces the scheduler.
+TEST_METADATA.table_lifetime+= execenv="" execenv_jail_params="" is_exclusive="true"
 
 ${PACKAGE}FILES+=	\
 			bsnmpd.conf \

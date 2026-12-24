@@ -426,7 +426,7 @@ SYSCTL_BOOL(_net_pf, OID_AUTO, filter_local, CTLFLAG_VNET | CTLFLAG_RW,
  * test-kernel option ledger, sys/conf/test-options, which names this
  * marker and the pf_testhook_ symbol prefix).
  *
- * pf_test() has four points (pfvar_priv.h), chosen by
+ * pf_test() has five points (pfvar_priv.h), chosen by
  * debug.pf.test_pause_point: PF_TESTHOOK_COUNT (0), after filtering and
  * PF_UNLOCK(), just before pf_counters_inc() writes the packet's kif;
  * PF_TESTHOOK_LOCK (1), once the kif is read and before any PF_LOCK, so
@@ -434,12 +434,15 @@ SYSCTL_BOOL(_net_pf, OID_AUTO, filter_local, CTLFLAG_VNET | CTLFLAG_RW,
  * while the packet is stopped; PF_TESTHOOK_UNLOCKED (2), right after
  * filtering and PF_UNLOCK(), before pf_test() first uses the rule, anchor
  * rule and ruleset it matched (scrub, divert, pflog, counters), so that a
- * ruleset change can remove them first; and PF_TESTHOOK_STATEITEM (3), in
+ * ruleset change can remove them first; PF_TESTHOOK_STATEITEM (3), in
  * pf_counters_inc()'s walks of the matched state's source node and match
  * rule items, holding the first item it reached, so that a source node
  * kill or the state's purge can take that item off its list and free it
- * first.  Writing an interface name to debug.pf.test_pause_ifname arms
- * the chosen point: the next packet on that interface to reach it stops
+ * first; and PF_TESTHOOK_TABLE (4), in pfr_update_stats() once it has found
+ * the packet's table entry, under pf_counters_inc()'s read hold of
+ * pf_lock, so that a table change (which takes PF_LOCK) must wait for it.
+ * Writing an interface name to debug.pf.test_pause_ifname arms the chosen
+ * point: the next packet on that interface to reach it stops
  * there, inside the net epoch of the packet path, until
  * debug.pf.test_pause_release is written.  With debug.pf.test_pause_pid
  * not 0, only a packet sent by that process's thread stops (a packet sent
@@ -460,7 +463,9 @@ SYSCTL_BOOL(_net_pf, OID_AUTO, filter_local, CTLFLAG_VNET | CTLFLAG_RW,
  * it has left the point.  The packet the point stops consumes the name;
  * an empty name disarms.  An unarmed packet reads one word at each point.
  * pf_testhook_mtx is a leaf lock (sleep and wakeup interlock).  The stopped
- * thread holds none of pf's locks, but its caller's own locks stay held:
+ * thread holds none of pf's locks (at point 4 it holds pf_lock for
+ * reading: a pf ioctl or a packet that takes PF_LOCK waits until it is
+ * released), but its caller's own locks stay held:
  * an outbound packet may hold its socket's inpcb lock (a raw socket's, for
  * ping), an inbound one from epair's task none.  What a test does while a
  * packet is stopped must not need such a lock.
@@ -549,7 +554,8 @@ pf_testhook_point_sysctl(SYSCTL_HANDLER_ARGS)
 	if (error != 0 || req->newptr == NULL)
 		return (error);
 	if (value != PF_TESTHOOK_COUNT && value != PF_TESTHOOK_LOCK &&
-	    value != PF_TESTHOOK_UNLOCKED && value != PF_TESTHOOK_STATEITEM)
+	    value != PF_TESTHOOK_UNLOCKED && value != PF_TESTHOOK_STATEITEM &&
+	    value != PF_TESTHOOK_TABLE)
 		return (EINVAL);
 	mtx_lock(&pf_testhook_mtx);
 	pf_testhook_point = value;
@@ -562,7 +568,8 @@ SYSCTL_PROC(_debug_pf, OID_AUTO, test_pause_point,
     "Test kernel only: where pf_test() stops the packet: 0 before it "
     "counts on its kif, 1 after reading the kif, before PF_LOCK, 2 after "
     "filtering and PF_UNLOCK, before it uses the rule it matched, 3 while "
-    "it counts on an item of its state's source node or match rule list");
+    "it counts on an item of its state's source node or match rule list, "
+    "4 while it counts on a table entry, holding pf_lock for reading");
 
 static int
 pf_testhook_pid_sysctl(SYSCTL_HANDLER_ARGS)
