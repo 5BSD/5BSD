@@ -157,7 +157,7 @@ ATF_TC_HEAD(sysctl_ule_knobs, tc)
 	    "nodes, or a copy's under kern.sched.<name>).  The nodes kern.sched.<name>.{interact,preempt_thresh,"
 	    "static_boost,steal_idle,steal_thresh,trysteal_limit,"
 	    "always_steal,affinity,balance,idlespins,quantum,slice} "
-	    "exist on the running instance (deferred with DEFERRED_GUEST_SETUP if one is missing); on ULE they have ULE's present defaults (printed, not pinned, elsewhere); slice and quantum are consistent; "
+	    "exist on the running instance (deferred with DEFERRED_GUEST_SETUP if one is missing); on ULE, and on ROLE while it is ULE's copy (slice S1), they have ULE's present defaults (printed, not pinned, elsewhere); slice and quantum are consistent; "
 	    "a write of slice = 0 is EINVAL; a write round-trips and is "
 	    "restored.  catches: a change of ULE's defaults or of the "
 	    "write checks while the instance code is copied or shared.  "
@@ -186,11 +186,12 @@ ATF_TC_BODY(sysctl_ule_knobs, tc)
 	/*
 	 * The knobs are those of the running instance (kern.sched.<name>): a
 	 * copy of ULE publishes the same names.  The defaults are ULE's tuning
-	 * and are pinned only on ULE; elsewhere they are printed, and the
-	 * existence of every node, the slice/quantum relation and the write
-	 * checks are still asserted.
+	 * and are pinned on ULE and on ROLE, which is ULE's copy in slice S1 (S2
+	 * drops ROLE from the pin when it changes the tuning); elsewhere they are
+	 * printed, and the existence of every node, the slice/quantum relation
+	 * and the write checks are still asserted.
 	 */
-	ulep = sched_is_ule();
+	ulep = sched_is_ule() || sched_is_role();
 	for (i = 0; i < sizeof(d) / sizeof(d[0]); i++) {
 		knob_path_require(path, sizeof(path), d[i].name);
 		v = sysctl_get_int(path);

@@ -81,6 +81,7 @@ static u_int active_caps;
  */
 static char sched_requested[sizeof(sched_name)];
 static bool sched_fell_back;
+static bool sched_name_set;	/* the loader set kern.sched.name */
 
 SET_DECLARE(sched_instance_set, struct sched_selection);
 
@@ -106,7 +107,8 @@ sched_instance_select(void)
 	struct sched_selection *s;
 	int i;
 
-	TUNABLE_STR_FETCH("kern.sched.name", sched_name, sizeof(sched_name));
+	sched_name_set = TUNABLE_STR_FETCH("kern.sched.name", sched_name,
+	    sizeof(sched_name)) != 0;
 	s = sched_instance_find(sched_name);
 	if (s == NULL) {
 		/*
@@ -149,8 +151,13 @@ sched_report_fallback(void *arg __unused)
 
 	if (!sched_fell_back)
 		return;
-	printf("WARNING: kern.sched.name \"%s\" names no compiled-in "
-	    "scheduler; using %s (available:", sched_requested, sched_name);
+	if (sched_name_set)
+		printf("WARNING: kern.sched.name \"%s\" names no compiled-in "
+		    "scheduler; using %s (available:", sched_requested,
+		    sched_name);
+	else
+		printf("WARNING: the default scheduler %s is not compiled in; "
+		    "using %s (available:", sched_requested, sched_name);
 	sep = " ";
 	SET_FOREACH(ss, sched_instance_set) {
 		s = *ss;

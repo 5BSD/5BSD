@@ -38,7 +38,8 @@
  * tools/sched/role-diff.sh shows this file against sched_ule.c with the
  * mechanical renames of tools/sched/role-from-ule.sed applied (sched_ule_
  * functions, the kern.sched.ule sysctl node and its description, the setup
- * message, the selector).  The differences it shows are exactly these, and
+ * message, the SCHED_STATS pickcpu_ counters (external per-CPU symbols), the
+ * selector).  The differences it shows are exactly these, and
  * nothing else may differ in S1:
  *
  *  1. This comment, and the Copyright line of the copy.
@@ -1445,12 +1446,12 @@ sched_setcpu(struct thread *td, int cpu, int flags)
 	return (tdq);
 }
 
-SCHED_STAT_DEFINE(pickcpu_intrbind, "Soft interrupt binding");
-SCHED_STAT_DEFINE(pickcpu_idle_affinity, "Picked idle cpu based on affinity");
-SCHED_STAT_DEFINE(pickcpu_affinity, "Picked cpu based on affinity");
-SCHED_STAT_DEFINE(pickcpu_lowest, "Selected lowest load");
-SCHED_STAT_DEFINE(pickcpu_local, "Migrated to current cpu");
-SCHED_STAT_DEFINE(pickcpu_migration, "Selection may have caused migration");
+SCHED_STAT_DEFINE(role_pickcpu_intrbind, "Soft interrupt binding");
+SCHED_STAT_DEFINE(role_pickcpu_idle_affinity, "Picked idle cpu based on affinity");
+SCHED_STAT_DEFINE(role_pickcpu_affinity, "Picked cpu based on affinity");
+SCHED_STAT_DEFINE(role_pickcpu_lowest, "Selected lowest load");
+SCHED_STAT_DEFINE(role_pickcpu_local, "Migrated to current cpu");
+SCHED_STAT_DEFINE(role_pickcpu_migration, "Selection may have caused migration");
 
 static int
 sched_pickcpu(struct thread *td, int flags)
@@ -1480,7 +1481,7 @@ sched_pickcpu(struct thread *td, int flags)
 	    curthread->td_intr_nesting_level) {
 		tdq = TDQ_SELF();
 		if (tdq->tdq_lowpri >= PRI_MIN_IDLE) {
-			SCHED_STAT_INC(pickcpu_idle_affinity);
+			SCHED_STAT_INC(role_pickcpu_idle_affinity);
 			return (self);
 		}
 		ts->ts_cpu = self;
@@ -1509,11 +1510,11 @@ sched_pickcpu(struct thread *td, int flags)
 					break;
 			}
 			if (cpu > cg->cg_last) {
-				SCHED_STAT_INC(pickcpu_idle_affinity);
+				SCHED_STAT_INC(role_pickcpu_idle_affinity);
 				return (ts->ts_cpu);
 			}
 		} else {
-			SCHED_STAT_INC(pickcpu_idle_affinity);
+			SCHED_STAT_INC(role_pickcpu_idle_affinity);
 			return (ts->ts_cpu);
 		}
 	}
@@ -1548,26 +1549,26 @@ llc:
 	if (ccg != NULL && intr) {
 		cpu = sched_lowest(ccg, mask, pri, INT_MAX, ts->ts_cpu, r);
 		if (cpu >= 0)
-			SCHED_STAT_INC(pickcpu_intrbind);
+			SCHED_STAT_INC(role_pickcpu_intrbind);
 	} else
 	/* Search the LLC for the least loaded idle CPU we can run now. */
 	if (ccg != NULL) {
 		cpu = sched_lowest(ccg, mask, max(pri, PRI_MAX_TIMESHARE),
 		    INT_MAX, ts->ts_cpu, r);
 		if (cpu >= 0)
-			SCHED_STAT_INC(pickcpu_affinity);
+			SCHED_STAT_INC(role_pickcpu_affinity);
 	}
 	/* Search globally for the least loaded CPU we can run now. */
 	if (cpu < 0) {
 		cpu = sched_lowest(cpu_top, mask, pri, INT_MAX, ts->ts_cpu, r);
 		if (cpu >= 0)
-			SCHED_STAT_INC(pickcpu_lowest);
+			SCHED_STAT_INC(role_pickcpu_lowest);
 	}
 	/* Search globally for the least loaded CPU. */
 	if (cpu < 0) {
 		cpu = sched_lowest(cpu_top, mask, -1, INT_MAX, ts->ts_cpu, r);
 		if (cpu >= 0)
-			SCHED_STAT_INC(pickcpu_lowest);
+			SCHED_STAT_INC(role_pickcpu_lowest);
 	}
 	KASSERT(cpu >= 0, ("sched_pickcpu: Failed to find a cpu."));
 	KASSERT(!CPU_ABSENT(cpu), ("sched_pickcpu: Picked absent CPU %d.", cpu));
@@ -1578,11 +1579,11 @@ llc:
 	if (THREAD_CAN_SCHED(td, self) && TDQ_SELF()->tdq_lowpri > pri &&
 	    atomic_load_char(&tdq->tdq_lowpri) < PRI_MIN_IDLE &&
 	    TDQ_LOAD(TDQ_SELF()) <= TDQ_LOAD(tdq) + 1) {
-		SCHED_STAT_INC(pickcpu_local);
+		SCHED_STAT_INC(role_pickcpu_local);
 		cpu = self;
 	}
 	if (cpu != ts->ts_cpu)
-		SCHED_STAT_INC(pickcpu_migration);
+		SCHED_STAT_INC(role_pickcpu_migration);
 	return (cpu);
 }
 #endif

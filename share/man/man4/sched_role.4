@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
 .\"
-.Dd December 23, 2026
+.Dd December 24, 2026
 .Dt SCHED_ROLE 4
 .Os
 .Sh NAME
@@ -59,6 +59,19 @@ exist; ROLE's do not affect scheduling while ULE runs (see
 .Sx BUGS
 for ULE's).
 .El
+.Sh NOTES
+In a kernel that carries both instances, each scheduler function of ULE has
+a copy in ROLE with the same name, so
+.Xr dtrace 1
+.Cm fbt
+probes that name one of them enable both; only the active instance's copy
+fires.
+With
+.Cd "options SCHED_STATS" ,
+ROLE's placement counters appear under
+.Va kern.sched.stats
+as
+.Va role_pickcpu_* .
 .Sh SEE ALSO
 .Xr dtrace_sched 4 ,
 .Xr rdom 4 ,

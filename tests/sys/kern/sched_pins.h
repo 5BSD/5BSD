@@ -314,6 +314,17 @@ sched_is_ule(void)
 	    strcmp(name, "ULE") == 0);
 }
 
+/* ROLE, ULE's copy in scheduler slice S1 (sched_role(4)). */
+static bool
+sched_is_role(void)
+{
+	char name[32];
+	size_t nlen = sizeof(name);
+
+	return (sysctlbyname("kern.sched.name", name, &nlen, NULL, 0) == 0 &&
+	    strcmp(name, "ROLE") == 0);
+}
+
 /*
  * Name of the knob `leaf' of the running instance in buf.  A case that needs
  * the knob is deferred, with the tier token, when the instance does not

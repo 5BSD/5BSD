@@ -14,3 +14,7 @@ s/^SYSCTL_NODE(_kern_sched, OID_AUTO, ule,/SYSCTL_NODE(_kern_sched, OID_AUTO, ro
 s/"ULE Scheduler"/"ROLE Scheduler"/
 s/"ULE: setup cpu/"ROLE: setup cpu/
 s/^DECLARE_SCHEDULER_CAPS(ule, "ULE",/DECLARE_SCHEDULER_CAPS(role, "ROLE",/
+# SCHED_STAT_DEFINE() makes an external per-CPU counter (sys/sched.h), so a
+# kernel with options SCHED_STATS needs ROLE's own names; its counters show
+# as kern.sched.stats.role_pickcpu_*.
+s/\([^A-Za-z0-9_]\)pickcpu_/\1role_pickcpu_/g
