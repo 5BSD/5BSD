@@ -1229,3 +1229,94 @@ SYSCTL_PROC(_debug_dq, OID_AUTO, fullpath_under,
     dq_faultinj_fullpath_sysctl, "S",
     "Test kernel only: vn_fullpath_under of a file and a root, by "
     "descriptor (struct dq_faultinj_fullpath)");
+
+/*
+ * stop_all_proc() on demand, for the R2-3 pins (a served wait stopped where
+ * it waits, owner Q9 (a)): the stop ACPI suspend and Xen migration make,
+ * which no test can otherwise reach in a guest.  A write of 1 to
+ * debug.dq.stop_all_proc stops every process but the writer's, counts the
+ * stop (debug.dq.stop_all_proc_wait, struct dq_faultinj_hookwait: sleep
+ * until the count reaches wa_count, at most wa_ms, else ETIMEDOUT), then
+ * sleeps until debug.dq.stop_all_proc_release (or a signal: the stop never
+ * outlives its writer) and resumes everything.  The writer's own process is
+ * not stopped, so another of its threads waits, answers and releases.  One
+ * stop at a time (EBUSY).  stop_all_proc() itself waits for every thread it
+ * stops; a served wait that does not stop holds the writer there, and the
+ * waiting thread's bound reports it.
+ */
+static struct mtx dq_faultinj_sap_mtx;
+MTX_SYSINIT(dq_faultinj_sap, &dq_faultinj_sap_mtx, "dq faultinj sap",
+    MTX_DEF);
+static u_int dq_faultinj_sap_stops;	/* completed stops */
+static bool dq_faultinj_sap_busy;
+static bool dq_faultinj_sap_go;
+
+static int
+dq_faultinj_sap_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, val;
+
+	val = 0;
+	error = sysctl_handle_int(oidp, &val, 0, req);
+	if (error != 0 || req->newptr == NULL || val == 0)
+		return (error);
+	mtx_lock(&dq_faultinj_sap_mtx);
+	if (dq_faultinj_sap_busy) {
+		mtx_unlock(&dq_faultinj_sap_mtx);
+		return (EBUSY);
+	}
+	dq_faultinj_sap_busy = true;
+	dq_faultinj_sap_go = false;
+	mtx_unlock(&dq_faultinj_sap_mtx);
+	stop_all_proc();
+	mtx_lock(&dq_faultinj_sap_mtx);
+	dq_faultinj_sap_stops++;
+	wakeup(&dq_faultinj_sap_stops);
+	error = 0;
+	while (!dq_faultinj_sap_go && error == 0)
+		error = msleep(&dq_faultinj_sap_go, &dq_faultinj_sap_mtx,
+		    PCATCH, "dqsapr", 0);
+	mtx_unlock(&dq_faultinj_sap_mtx);
+	resume_all_proc();
+	mtx_lock(&dq_faultinj_sap_mtx);
+	dq_faultinj_sap_busy = false;
+	mtx_unlock(&dq_faultinj_sap_mtx);
+	return (error);
+}
+SYSCTL_PROC(_debug_dq, OID_AUTO, stop_all_proc,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    dq_faultinj_sap_sysctl, "I",
+    "Test kernel only: stop_all_proc(), then resume_all_proc() at "
+    "stop_all_proc_release");
+
+static int
+dq_faultinj_sap_wait_sysctl(SYSCTL_HANDLER_ARGS)
+{
+
+	return (dq_faultinj_hookwait(req, &dq_faultinj_sap_mtx,
+	    &dq_faultinj_sap_stops, &dq_faultinj_sap_stops, false, "dqsapw"));
+}
+SYSCTL_PROC(_debug_dq, OID_AUTO, stop_all_proc_wait,
+    CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, 0,
+    dq_faultinj_sap_wait_sysctl, "S",
+    "Test kernel only: sleep until stop_all_proc has stopped N times");
+
+static int
+dq_faultinj_sap_release_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	int error, val;
+
+	val = 0;
+	error = sysctl_handle_int(oidp, &val, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	mtx_lock(&dq_faultinj_sap_mtx);
+	dq_faultinj_sap_go = true;
+	wakeup(&dq_faultinj_sap_go);
+	mtx_unlock(&dq_faultinj_sap_mtx);
+	return (0);
+}
+SYSCTL_PROC(_debug_dq, OID_AUTO, stop_all_proc_release,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    dq_faultinj_sap_release_sysctl, "I",
+    "Test kernel only: end the debug.dq.stop_all_proc stop");
