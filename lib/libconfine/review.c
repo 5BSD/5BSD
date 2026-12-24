@@ -316,8 +316,17 @@ uint32_t
 cf_review_classify(const struct cf_review_rules *r,
     const struct cf_change *ch, const struct cf_review_ctx *ctx)
 {
-	static const char *const sysdirs[] = { "/bin", "/sbin", "/usr",
-	    "/lib", "/libexec", "/boot", "/etc" };
+	/*
+	 * System paths for "ownership given to unprivileged users" (5.8.2): the
+	 * base and /usr/local trees, listed by subtree so a home under /usr
+	 * (/usr/home, the realpath of /home) is not one (review 1, M4).
+	 */
+	static const char *const sysdirs[] = { "/bin", "/sbin", "/lib",
+	    "/libexec", "/boot", "/etc", "/usr/bin", "/usr/sbin",
+	    "/usr/lib", "/usr/lib32", "/usr/libexec", "/usr/libdata",
+	    "/usr/share", "/usr/include", "/usr/local/bin",
+	    "/usr/local/sbin", "/usr/local/lib", "/usr/local/libexec",
+	    "/usr/local/etc", "/usr/local/share" };
 	const char *home;
 	uint32_t c;
 	size_t i;
@@ -370,7 +379,8 @@ cf_review_classify(const struct cf_review_rules *r,
 	    ctx->rc_parent_root_owned)
 		c |= CF_AC_PERMISSIONS;
 	if (ch->ch_uid != 0 && (created || (ch->ch_hasbase &&
-	    ch->ch_base.b_uid != ch->ch_uid)))
+	    ch->ch_base.b_uid != ch->ch_uid)) &&
+	    (home == NULL || !cf_under(home, ch->ch_path, NULL)))
 		for (i = 0; i < nitems(sysdirs); i++)
 			if (cf_under(sysdirs[i], ch->ch_path, NULL)) {
 				c |= CF_AC_PERMISSIONS;

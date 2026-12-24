@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
-.Dd December 23, 2026
+.Dd December 24, 2026
 .Dt BSDCONFINE 8
 .Os
 .Sh NAME
@@ -250,6 +250,13 @@ Last it writes
 .Pa meta/SEAL ,
 which names the hash of
 .Pa meta/changes .
+Before the seal the overlay finishes every queued copy and rename and
+stops its copy threads, so nothing changes the staging the change set
+describes; a change still pending then leaves the session unsealed.
+On UFS staging every staged file and every directory holding a change is
+synced before
+.Pa meta/SEAL
+is written.
 Each file is written to a temporary name, synced and renamed.
 A session without
 .Pa meta/SEAL
@@ -264,6 +271,16 @@ the same way: from the
 snapshot on ZFS staging, from the staging directory elsewhere, and only
 the node the change set records.
 Only the session's user and root may read them.
+A staged file is handed out only if the session's user may read it
+.Pq Er EACCES No otherwise ,
+as the kernel decides for that user and the user's login groups.
+On ZFS staging a session dataset a reboot left unmounted is mounted
+again first.
+A session cannot be rejected
+.Pq Er EBUSY
+while a
+.Nm confine Cm shell
+over it runs.
 .Nm confine Cm shell
 starts a session whose upper is the sealed session's frozen upper,
 mounted read-only, over a copy of its overlay index; that session is

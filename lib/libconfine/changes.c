@@ -12,6 +12,7 @@
 
 #include <errno.h>
 #include <inttypes.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -220,6 +221,29 @@ cf_change_write(FILE *fp, const struct cf_change *ch)
 }
 
 /*
+ * Whether raw is exactly how the writer encodes the decoded bytes d
+ * (review 1, L1): one encoding per value, so nothing the writer never
+ * produces is accepted (raw control bytes, other escapes).
+ */
+static bool
+cf_canonical(const char *d, const char *raw)
+{
+	char *buf;
+	size_t len;
+	bool ok;
+
+	if (strcmp(d, "-") == 0)
+		return (strcmp(raw, "\\055") == 0);
+	len = strlen(d);
+	if (len > (SIZE_MAX - 1) / 4 || (buf = malloc(4 * len + 1)) == NULL)
+		return (false);
+	ok = strsnvis(buf, 4 * len + 1, d, CF_VIS_FLAGS, "") >= 0 &&
+	    strcmp(buf, raw) == 0;
+	free(buf);
+	return (ok);
+}
+
+/*
  * Decode one field in place: "-" is absent (*outp NULL); anything else must
  * decode completely to bytes without a NUL.
  */
@@ -236,7 +260,7 @@ cf_get_field(char *f, char **outp)
 	if ((d = malloc(strlen(f) + 1)) == NULL)
 		return (errno);
 	n = strunvis(d, f);
-	if (n < 0 || (size_t)n != strlen(d)) {
+	if (n < 0 || (size_t)n != strlen(d) || n == 0 || !cf_canonical(d, f)) {
 		free(d);
 		return (EFTYPE);
 	}
@@ -253,6 +277,9 @@ cf_num(const char **sp, int base, char sep, uintmax_t max, uintmax_t *vp)
 	uintmax_t v;
 
 	s = *sp;
+	/* No sign, space or 0x prefix: only what the writer prints. */
+	if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+		return (EFTYPE);
 	if (*s < '0' || *s > (base == 8 ? '7' : '9')) {
 		if (base != 16 || !((*s >= 'a' && *s <= 'f')))
 			return (EFTYPE);
@@ -359,6 +386,36 @@ cf_parse_classes(char *s, uint32_t *cp)
 	return (0);
 }
 
+/* An absolute path with no empty, "." or ".." component. */
+static bool
+cf_path_ok(const char *p)
+{
+	const char *c, *e;
+	size_t n;
+
+	if (p == NULL || p[0] != '/')
+		return (false);
+	if (p[1] == '\0')
+		return (true);
+	for (c = p + 1;; c = e + 1) {
+		e = strchrnul(c, '/');
+		n = (size_t)(e - c);
+		if (n == 0 || (n == 1 && c[0] == '.') ||
+		    (n == 2 && c[0] == '.' && c[1] == '.'))
+			return (false);
+		if (*e == '\0')
+			return (true);
+	}
+}
+
+static bool
+cf_notice_ok(const char *n)
+{
+
+	return (strcmp(n, "linux") == 0 || strcmp(n, "unrepresentable") == 0 ||
+	    strcmp(n, "hidden") == 0 || strcmp(n, "flagged") == 0);
+}
+
 static int
 cf_parse_record(char *line, struct cf_change *ch, char *f[CF_CHANGES_NFIELDS])
 {
@@ -384,6 +441,10 @@ cf_parse_record(char *line, struct cf_change *ch, char *f[CF_CHANGES_NFIELDS])
 		return (EFTYPE);
 	ch->ch_path = f[1];
 	ch->ch_origin = f[2];
+	if (!cf_path_ok(ch->ch_path) || (ch->ch_kind == CF_CH_REDIRECT &&
+	    !cf_path_ok(ch->ch_origin)) || (ch->ch_kind == CF_CH_NOTICE &&
+	    f[2] != NULL && !cf_notice_ok(f[2])))
+		return (EFTYPE);
 	if ((ch->ch_kind == CF_CH_REDIRECT || ch->ch_kind == CF_CH_NOTICE) !=
 	    (f[2] != NULL))
 		return (EFTYPE);
@@ -428,6 +489,12 @@ cf_parse_record(char *line, struct cf_change *ch, char *f[CF_CHANGES_NFIELDS])
 	if (f[10] != NULL &&
 	    (error = cf_parse_classes(f[10], &ch->ch_classes)) != 0)
 		return (error);
+	/* Field mixes the writer never makes. */
+	if ((ch->ch_kind == CF_CH_DELETED || ch->ch_kind == CF_CH_NOTICE) &&
+	    (ch->ch_hasstaged || ch->ch_hashed || ch->ch_hasattr))
+		return (EFTYPE);
+	if (ch->ch_kind == CF_CH_NOTICE && ch->ch_hasbase)
+		return (EFTYPE);
 	return (0);
 }
 
@@ -451,8 +518,8 @@ cf_changes_read(FILE *fp, int (*cb)(void *, const struct cf_change *),
 		free(line);
 		return (error);
 	}
-	if (n < 1 || line[n - 1] != '\n' || (line[n - 1] = '\0',
-	    strcmp(line, hdr) != 0)) {
+	if (n < 1 || line[n - 1] != '\n' || strlen(line) != (size_t)n ||
+	    (line[n - 1] = '\0', strcmp(line, hdr) != 0)) {
 		free(line);
 		return (EFTYPE);
 	}

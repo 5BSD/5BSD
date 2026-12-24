@@ -199,7 +199,7 @@ ATF_TC_BODY(hostile_names, tc)
 {
 	static const char *const names[] = {
 		"/home/u/-a b\tc\nd\033[2Je#f\\g*h",
-		"-",
+		"/-",
 		"/tmp/\nconfine-changes 1\ncreated /etc/x",
 	};
 	struct cf_change r[nitems(names)];
@@ -286,6 +286,22 @@ ATF_TC_BODY(refused, tc)
 	expect_refused("confine-changes 1\ncreated /a - - - abc 644 0 0 0 -\n");
 	expect_refused("confine-changes 1\n"
 	    "created /a - - 1:2:3:4.1000000000:5.0 - 644 0 0 0 -\n");
+	/* Not the writer's encoding, or values it never writes (review 1, L1). */
+	expect_refused("confine-changes 1\ncreated /a\001b - - - - 644 0 0 0 -\n");
+	expect_refused("confine-changes 1\ncreated /a\\x41 - - - - 644 0 0 0 -\n");
+	expect_refused("confine-changes 1\ncreated /a - - - - 644 0 0 0x1 -\n");
+	expect_refused("confine-changes 1\ncreated \\055 - - - - 644 0 0 0 -\n");
+	expect_refused("confine-changes 1\ncreated a/b - - - - 644 0 0 0 -\n");
+	expect_refused("confine-changes 1\ncreated /a/../b - - - - 644 0 0 0 -\n");
+	expect_refused("confine-changes 1\ncreated /a//b - - - - 644 0 0 0 -\n");
+	expect_refused("confine-changes 1\nnotice /a nosuch - - - - - - - -\n");
+	expect_refused("confine-changes 1\ndeleted /a - - - - 644 0 0 0 -\n");
+	{
+		static const char nul[] = "confine-changes 1\000x\n";
+
+		ATF_CHECK_EQ_MSG(EFTYPE, read_buf(nul, sizeof(nul) - 1, &g),
+		    "a header with a NUL accepted");
+	}
 	/* An origin only for redirect and notice, and always for them. */
 	expect_refused("confine-changes 1\ncreated /a /b - - - - - - - -\n");
 	expect_refused("confine-changes 1\nredirect /a - - - - - - - - -\n");
@@ -386,6 +402,16 @@ ATF_TC_BODY(classes, tc)
 	/* Permissions: a non-root owner under a system path. */
 	ATF_CHECK_EQ(CF_AC_PERMISSIONS, classify(r, CF_CH_CREATED,
 	    "/usr/share/x", S_IFREG | 0644, 1001, &ctx));
+	/* A home under /usr is not a system path (review 1, M4). */
+	{
+		struct cf_review_ctx uh = ctx;
+
+		uh.rc_home = "/usr/home/u";
+		ATF_CHECK_EQ(0u, classify(r, CF_CH_CREATED, "/usr/home/u/f",
+		    S_IFREG | 0644, 1001, &uh));
+		ATF_CHECK_EQ(0u, classify(r, CF_CH_CREATED, "/usr/home/v/f",
+		    S_IFREG | 0644, 1001, &uh));
+	}
 	/* PATH shadowing. */
 	ATF_CHECK_EQ(CF_AC_PATH_SHADOWING, classify(r, CF_CH_CREATED,
 	    "/home/u/.local/bin/ls", S_IFREG | 0755, 1001, &ctx));

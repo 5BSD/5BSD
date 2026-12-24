@@ -243,7 +243,9 @@ static bool
 cf_attention(const struct cf_change *ch)
 {
 
-	return ((ch->ch_classes & CF_AC_ATTENTION) != 0);
+	/* Accept never applies an ephemeral name: no item (review 1, L4). */
+	return ((ch->ch_classes & CF_AC_ATTENTION) != 0 &&
+	    (ch->ch_classes & CF_AC_EPHEMERAL) == 0);
 }
 
 static bool
@@ -585,7 +587,8 @@ cf_print_text(const char *sid, uint32_t state, bool sealed,
 		if (ch->ch_kind == CF_CH_NOTICE ||
 		    (cf_ephemeral(ch) && !all))
 			continue;
-		slash = strrchr(ch->ch_path, '/');
+		if ((slash = strrchr(ch->ch_path, '/')) == NULL)
+			continue;	/* the reader refuses these */
 		(void)snprintf(dir, sizeof(dir), "%.*s",
 		    slash == ch->ch_path ? 1 : (int)(slash - ch->ch_path),
 		    ch->ch_path);
@@ -605,10 +608,35 @@ cf_print_text(const char *sid, uint32_t state, bool sealed,
 	}
 }
 
+/* The summary counts (text and JSON). */
+struct cf_counts {
+	size_t	created, modified, deleted, renamed, attention;
+};
+
+static void
+cf_count(const struct cf_set *set, struct cf_counts *n)
+{
+	const struct cf_change *ch;
+	size_t i;
+
+	memset(n, 0, sizeof(*n));
+	for (i = 0; i < set->s_n; i++) {
+		ch = &set->s_v[i].r_ch;
+		n->attention += cf_attention(ch);
+		if (cf_ephemeral(ch) || ch->ch_kind == CF_CH_NOTICE)
+			continue;
+		n->created += cf_is_created(ch);
+		n->modified += cf_is_modified(ch);
+		n->deleted += ch->ch_kind == CF_CH_DELETED;
+		n->renamed += ch->ch_kind == CF_CH_REDIRECT;
+	}
+}
+
 static void
 cf_print_json(const char *sid, uint32_t state, bool sealed,
     const struct cf_set *set, const struct cf_lines *ug, bool all)
 {
+	struct cf_counts cnt;
 	const struct cf_change *ch;
 	uint32_t bit;
 	size_t i, k;
@@ -617,9 +645,13 @@ cf_print_json(const char *sid, uint32_t state, bool sealed,
 
 	printf("{\"sid\":");
 	cf_json_str(stdout, sid);
+	cf_count(set, &cnt);
 	printf(",\"state\":\"%s\",\"sealed\":%s,\"encoding\":\"vis\","
-	    "\"changes\":[", state < nitems(cf_state_names) ?
-	    cf_state_names[state] : "unknown", sealed ? "true" : "false");
+	    "\"summary\":{\"created\":%zu,\"modified\":%zu,\"deleted\":%zu,"
+	    "\"renamed\":%zu,\"attention\":%zu},\"changes\":[",
+	    state < nitems(cf_state_names) ? cf_state_names[state] : "unknown",
+	    sealed ? "true" : "false", cnt.created, cnt.modified, cnt.deleted,
+	    cnt.renamed, cnt.attention);
 	first = true;
 	for (i = 0; i < set->s_n; i++) {
 		ch = &set->s_v[i].r_ch;
@@ -673,7 +705,7 @@ cf_file_type(int fd, char *out, size_t len)
 	ssize_t n;
 	size_t got;
 	pid_t pid;
-	int p[2], status;
+	int p[2], status, dn;
 
 	(void)strlcpy(out, "unknown", len);
 	if (pipe2(p, O_CLOEXEC) != 0)
@@ -684,18 +716,38 @@ cf_file_type(int fd, char *out, size_t len)
 		return;
 	}
 	if (pid == 0) {
-		(void)close(p[0]);
+		/*
+		 * Only the staged file (3) and the answer pipe (4) stay: not
+		 * the connection to BSDConfine, the terminal or any other
+		 * descriptor the CLI holds (review 1, M2).
+		 */
+		int a, b;
+
+		/* Above 4 first, so neither dup2 below overwrites the other. */
+		if ((a = fcntl(fd, F_DUPFD, 5)) < 0 ||
+		    (b = fcntl(p[1], F_DUPFD, 5)) < 0 ||
+		    (dn = open(_PATH_DEVNULL, O_RDWR)) < 0 ||
+		    (dn = fcntl(dn, F_DUPFD, 5)) < 0 ||
+		    dup2(a, 3) < 0 || dup2(b, 4) < 0 ||
+		    dup2(dn, STDIN_FILENO) < 0 || dup2(dn, STDOUT_FILENO) < 0 ||
+		    dup2(dn, STDERR_FILENO) < 0)
+			_exit(1);
+		closefrom(5);
 		if ((m = magic_open(MAGIC_NONE)) == NULL ||
 		    magic_load(m, NULL) != 0)
 			_exit(1);
-		if (cap_rights_limit(fd, cap_rights_init(&rights, CAP_READ,
-		    CAP_SEEK, CAP_FSTAT)) != 0 || cap_rights_limit(p[1],
+		if (cap_rights_limit(3, cap_rights_init(&rights, CAP_READ,
+		    CAP_SEEK, CAP_FSTAT)) != 0 || cap_rights_limit(4,
 		    cap_rights_init(&rights, CAP_WRITE)) != 0 ||
-		    cap_enter() != 0)
+		    cap_rights_limit(STDIN_FILENO, cap_rights_init(&rights)) !=
+		    0 || cap_rights_limit(STDOUT_FILENO,
+		    cap_rights_init(&rights)) != 0 ||
+		    cap_rights_limit(STDERR_FILENO, cap_rights_init(&rights)) !=
+		    0 || cap_enter() != 0)
 			_exit(1);
-		if ((t = magic_descriptor(m, fd)) == NULL)
+		if ((t = magic_descriptor(m, 3)) == NULL)
 			_exit(1);
-		(void)write(p[1], t, strlen(t));
+		(void)write(4, t, strlen(t));
 		_exit(0);
 	}
 	(void)close(p[1]);
@@ -773,8 +825,9 @@ cf_diff_text(const char *path, bool created, const char *tmp)
 	pid_t pid;
 	int p[2], status, error;
 
-	(void)snprintf(la, sizeof(la), "host %s", cf_enc(path));
-	(void)snprintf(lb, sizeof(lb), "staged %s", cf_enc(path));
+	/* Raw here: every line diff prints is encoded below (review 1, L6). */
+	(void)snprintf(la, sizeof(la), "host %s", path);
+	(void)snprintf(lb, sizeof(lb), "staged %s", path);
 	args[0] = __DECONST(char *, "diff");
 	args[1] = __DECONST(char *, "-u");
 	args[2] = __DECONST(char *, "-L");
@@ -848,8 +901,14 @@ cf_diff_one(const char *sid, const struct cf_change *ch)
 		printf("    staged file: %s\n", strerror(errno));
 		return;
 	}
+	/* The host's file: no link followed, and only a regular file (L7). */
 	hfd = created ? -1 : open(ch->ch_path, O_RDONLY | O_NONBLOCK |
-	    O_CLOEXEC);
+	    O_NOFOLLOW | O_CLOEXEC);
+	if (hfd >= 0 && (fstat(hfd, &hst) != 0 || !S_ISREG(hst.st_mode))) {
+		(void)close(hfd);
+		hfd = -1;
+		errno = EFTYPE;
+	}
 	if (cf_is_text(fd) && (hfd < 0 ? created : cf_is_text(hfd))) {
 		if ((error = cf_copy_tmp(fd, tmp, sizeof(tmp))) != 0)
 			printf("    staged copy: %s\n", strerror(error));

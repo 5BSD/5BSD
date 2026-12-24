@@ -242,6 +242,13 @@ bool	cf_test_kernel(void);
 void	cf_test_pause_at(const char *base, const char *what);
 /* The staging pause point: after the session dataset, before the header. */
 #define	CF_TEST_PAUSE_STAGING	CF_TEST_PAUSE_DIR "/staging"
+/*
+ * The teardown pause point (CF2c review 1, H1): "quiesce" before
+ * dq_overlay_quiesce(), "seal" when cf_seal() starts.  The copy-job pause
+ * point: a copy thread about to run a job (DQ_OVERLAY_CP_COPY_JOB).
+ */
+#define	CF_TEST_PAUSE_TEARDOWN	CF_TEST_PAUSE_DIR "/teardown"
+#define	CF_TEST_PAUSE_COPYJOB	CF_TEST_PAUSE_DIR "/copyjob"
 int	cf_mirrors_jails_refresh(struct cf_mirrors *m);
 int	cf_mirrors_hidden(struct cf_mirrors *m, const char *path,
 	    char *jroot, size_t jlen);

@@ -6,9 +6,12 @@
  * the change set meta/changes (format in confine_changes.h), the ZFS
  * snapshot <ds>@seal on ZFS staging, then meta/SEAL.  The controller calls
  * cf_seal() at the end of a session that ran, once its workers have
- * stopped and its jail is gone, so no request reaches the overlay any more
- * and nothing writes under upper (trap TC0), and before the overlay is
- * destroyed (it holds the index).
+ * stopped, its jail is gone and dq_overlay_quiesce() has let every queued
+ * copy and rename fill finish and stopped the copy threads, so nothing
+ * writes under upper or the index any more (trap TC0, review 1 H1), and
+ * before the overlay is destroyed (it holds the index).  A change still
+ * pending after the quiesce makes dq_overlay_changes() fail with EBUSY,
+ * and the session is not sealed.
  *
  * Every created, modified and SQLite regular file is hashed (SHA-256) on
  * every staging file system: accept (CF3) compares the hash and the staged
@@ -66,6 +69,7 @@ struct cf_seal_run {
 	char			*r_reason;
 	size_t			 r_rlen;
 	size_t			 r_count;
+	char			 r_synced[PATH_MAX];	/* the last directory synced */
 };
 
 static int
@@ -80,6 +84,42 @@ cf_seal_fail(struct cf_seal_run *r, int error, const char *what,
 		    strerror(error));
 	}
 	return (error);
+}
+
+static int	cf_seal_split(const char *path, char *dir, size_t dlen,
+	    const char **namep);
+
+/*
+ * UFS staging (review 1, M5): the upper directory holding a change is
+ * synced before SEAL, so a crash after SEAL cannot leave its names
+ * behind.  Records come sorted by path, so one directory is synced once
+ * for a run of its entries.
+ */
+static int
+cf_seal_sync_parent(struct cf_seal_run *r, const char *path)
+{
+	char dir[PATH_MAX];
+	const char *name;
+	int dfd, error;
+
+	if (r->r_s->s_ds != NULL && r->r_s->s_ds[0] != '\0')
+		return (0);	/* the ZFS snapshot commits it */
+	if ((error = cf_seal_split(path, dir, sizeof(dir), &name)) != 0)
+		return (cf_seal_fail(r, error, "staged name", path));
+	if (strcmp(dir, r->r_synced) == 0)
+		return (0);
+	if ((dfd = cf_walk_nofollow(r->r_s->s_upperfd, dir)) < 0) {
+		/* A deleted or redirected-away name has no directory left. */
+		return (errno == ENOENT ? 0 :
+		    cf_seal_fail(r, errno, "staged directory of", path));
+	}
+	error = fsync(dfd) != 0 ? errno : 0;
+	(void)close(dfd);
+	if (error != 0)
+		return (cf_seal_fail(r, error, "syncing the directory of",
+		    path));
+	(void)strlcpy(r->r_synced, dir, sizeof(r->r_synced));
+	return (0);
 }
 
 /* Whether path is at or under one of the ephemeral names (5.8.1). */
@@ -119,6 +159,19 @@ cf_seal_split(const char *path, char *dir, size_t dlen, const char **namep)
 	return (0);
 }
 
+/* The staged node the overlay reported, with the same size and times. */
+static bool
+cf_seal_same(const struct stat *a, const struct stat *b)
+{
+
+	return (a->st_dev == b->st_dev && a->st_ino == b->st_ino &&
+	    a->st_size == b->st_size &&
+	    a->st_mtim.tv_sec == b->st_mtim.tv_sec &&
+	    a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
+	    a->st_ctim.tv_sec == b->st_ctim.tv_sec &&
+	    a->st_ctim.tv_nsec == b->st_ctim.tv_nsec);
+}
+
 /*
  * Hash the staged regular file path (whose upper stat the overlay gave as
  * ust), and learn whether it starts with the SQLite magic and whether its
@@ -151,7 +204,7 @@ cf_seal_hash(struct cf_seal_run *r, const char *path, const struct stat *ust,
 		error = errno;
 	else if (!S_ISREG(st.st_mode))
 		error = EFTYPE;
-	else if (st.st_dev != ust->st_dev || st.st_ino != ust->st_ino)
+	else if (!cf_seal_same(&st, ust))
 		error = ESTALE;
 	else
 		error = 0;
@@ -188,7 +241,23 @@ cf_seal_hash(struct cf_seal_run *r, const char *path, const struct stat *ust,
 		} else
 			keep += (size_t)n;
 	}
+	/*
+	 * The bytes hashed are the node the record names, unchanged during
+	 * the read (review 1, L2).  On UFS staging the data is made durable
+	 * before SEAL says it is sealed (M5); on ZFS the snapshot commits it.
+	 */
+	error = 0;
+	if (fstat(fd, &st) != 0)
+		error = errno;
+	else if (!cf_seal_same(&st, ust))
+		error = ESTALE;
+	else if ((r->r_s->s_ds == NULL || r->r_s->s_ds[0] == '\0') &&
+	    fsync(fd) != 0)
+		error = errno;
 	(void)close(fd);
+	if (error != 0)
+		return (cf_seal_fail(r, error, "staged file changed or not "
+		    "synced", path));
 	SHA256_Final(h, &ctx);
 	return (0);
 }
@@ -357,6 +426,9 @@ cf_seal_change(void *arg, const struct dq_overlay_change *c)
 			ctx.rc_shadows_base = cf_seal_shadows_base(s,
 			    c->c_path);
 	}
+	if (ch.ch_kind != CF_CH_NOTICE && ch.ch_kind != CF_CH_DELETED &&
+	    (error = cf_seal_sync_parent(r, c->c_path)) != 0)
+		return (error);
 	ch.ch_classes = cf_review_classify(s->s_rules, &ch, &ctx);
 	if ((error = cf_change_write(r->r_fp, &ch)) != 0)
 		return (cf_seal_fail(r, error, "meta/changes record for",
@@ -425,6 +497,8 @@ cf_seal(const struct cf_seal *s, char *reason, size_t rlen)
 	char hex[65], line[128];
 	int fd, error;
 
+	if (cf_test_kernel())
+		cf_test_pause_at(CF_TEST_PAUSE_TEARDOWN, "seal");
 	memset(&r, 0, sizeof(r));
 	r.r_s = s;
 	r.r_reason = reason;

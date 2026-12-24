@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
-.Dd December 23, 2026
+.Dd December 24, 2026
 .Dt CONFINE 1
 .Os
 .Sh NAME
@@ -132,6 +132,9 @@ as a unified
 against the host's file, anything else as sizes, SHA-256 and the
 .Xr file 1
 type, which a child computes in capability mode.
+A staged file the session's user could not read on the host (one it
+may only write) is not shown:
+.Er EACCES .
 Every name and line the session wrote is printed through
 .Xr vis 3 ,
 in the JSON output too.
@@ -145,12 +148,18 @@ with no network: every change is refused with
 It records nothing and leaves no session behind.
 .It Cm stop Ar session
 Abort a running session.
+A stopped session is not sealed: it has no change set to review.
 Its lookups fail with
 .Er EIO ,
 its jail and its processes are removed, and it ends
 .Cm aborted .
 .It Cm reject Ar session
 Remove an ended session's staging.
+It fails with
+.Er EBUSY
+while a
+.Cm shell
+over that session runs.
 .El
 .Ss Descriptors and the terminal
 The caller's descriptors 0, 1 and 2 are given to the session's first

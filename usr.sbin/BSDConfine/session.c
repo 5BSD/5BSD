@@ -727,12 +727,20 @@ cf_teardown(char *sealerr, size_t sealerrlen)
 	cf.c_sigsock = cf.c_sigpd = -1;
 	/*
 	 * Seal steps 7 and 8 (5.7), here rather than after step 5: the change
-	 * set needs the overlay's index, which goes with the overlay below.
-	 * The workers have stopped and the jail is gone, so no request reaches
-	 * the overlay and nothing writes under upper (TC0); the unmounts of
-	 * step 5 do not touch the staging tree the seal reads.
+	 * set needs the overlay's index, which goes with the overlay below;
+	 * the unmounts of step 5 do not touch the staging tree the seal reads.
+	 * TC0: the workers have stopped and the jail is gone, so no request
+	 * reaches the overlay; dq_overlay_quiesce() then lets every queued
+	 * copy and rename fill finish (the actor is still alive for them) and
+	 * stops the copy threads, so nothing writes under upper or the index
+	 * once the seal reads them (review 1, H1).
 	 */
 	sealerr[0] = '\0';
+	if (cf.c_o != NULL) {
+		if (cf_test_kernel())
+			cf_test_pause_at(CF_TEST_PAUSE_TEARDOWN, "quiesce");
+		dq_overlay_quiesce(cf.c_o);
+	}
 	if (!cf.c_shell && cf.c_o != NULL && cf.c_rules != NULL &&
 	    cf.c_metafd >= 0 && cf.c_upperfd >= 0) {
 		memset(&sl, 0, sizeof(sl));
@@ -1135,6 +1143,19 @@ cf_shell_index(void)
 }
 
 /*
+ * A test kernel's copy-job pause point (CF2c review 1, H1): a copy thread
+ * about to run a job stops while $CF_TEST_PAUSE_COPYJOB.at exists.  It is
+ * called on the overlay's copy threads; every other crash point passes.
+ */
+static void
+cf_copyjob_hook(void *arg __unused, int point)
+{
+
+	if (point == DQ_OVERLAY_CP_COPY_JOB)
+		cf_test_pause_at(CF_TEST_PAUSE_COPYJOB, "copyjob");
+}
+
+/*
  * The overlay: it starts the index appender and the copy threads, so every
  * child of the controller is forked before it (M13, 5.2.3; review 1, H2).
  */
@@ -1162,6 +1183,9 @@ cf_overlay_make(void)
 	if (cf.c_o == NULL)
 		return (errno);
 	cf_glue_set_overlay(cf.c_o);
+	if (cf_test_kernel() &&
+	    dq_overlay_set_crashhook(cf.c_o, cf_copyjob_hook, NULL) != 0)
+		return (errno);
 	if (dq_overlay_set_actor(cf.c_o, cf_actor_call, NULL) != 0 ||
 	    dq_overlay_set_policy(cf.c_o, cf_glue_policy, NULL) != 0 ||
 	    dq_overlay_set_mirror(cf.c_o, cf_mirror_ensure, cf.c_ms) != 0 ||
