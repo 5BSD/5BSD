@@ -154,10 +154,15 @@ ATF_TC_WITH_CLEANUP(sysctl_ule_knobs);
 ATF_TC_HEAD(sysctl_ule_knobs, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "class: may-differ (ULE's own "
-	    "nodes, or a copy's under kern.sched.<name>).  The nodes kern.sched.<name>.{interact,preempt_thresh,"
+	    "nodes, or a copy's under kern.sched.<name>).  The nodes "
+	    "kern.sched.<name>.{interact,preempt_thresh,"
 	    "static_boost,steal_idle,steal_thresh,trysteal_limit,"
 	    "always_steal,affinity,balance,idlespins,quantum,slice} "
-	    "exist on the running instance (deferred with DEFERRED_GUEST_SETUP if one is missing); on ULE they have ULE's present defaults (printed, not pinned, elsewhere); slice and quantum are consistent; "
+	    "exist on the running instance (on ULE a missing node fails; "
+	    "on another instance, whose node set is its own choice, it is "
+	    "deferred with DEFERRED_GUEST_SETUP); on ULE they have ULE's "
+	    "present defaults (printed, not pinned, elsewhere); slice and "
+	    "quantum are consistent; "
 	    "a write of slice = 0 is EINVAL; a write round-trips and is "
 	    "restored.  catches: a change of ULE's defaults or of the "
 	    "write checks while the instance code is copied or shared.  "
@@ -174,9 +179,17 @@ ATF_TC_BODY(sysctl_ule_knobs, tc)
 		{ "always_steal", 0 }, { "affinity", 1 }, { "balance", 1 },
 		{ "idlespins", 10000 },
 	};
+	static const char *const required[] = {
+		"interact", "preempt_thresh", "static_boost", "steal_idle",
+		"steal_thresh", "trysteal_limit", "always_steal", "affinity",
+		"balance", "idlespins", "quantum", "slice",
+	};
 	struct knob k = { 0 };
-	char path[96], spath[96], qpath[96];
+	char path[96], spath[96], qpath[96], node[64], missing[512] = "";
+	char absent[96];
+	int mib[CTL_MAXNAME];
 	size_t i;
+	size_t mlen;
 	bool ulep;
 	int slice, quantum, v, stathz;
 	size_t len;
@@ -187,10 +200,27 @@ ATF_TC_BODY(sysctl_ule_knobs, tc)
 	 * The knobs are those of the running instance (kern.sched.<name>): a
 	 * copy of ULE publishes the same names.  The defaults are ULE's tuning
 	 * and are pinned only on ULE; elsewhere they are printed, and the
-	 * existence of every node, the slice/quantum relation and the write
-	 * checks are still asserted.
+	 * slice/quantum relation and the write checks are still asserted.
+	 * On ULE every node is ULE's own, so a missing one is the regression
+	 * this case catches and fails.  Another instance chooses its own node
+	 * set; a gap there is deferred, which is not a pass.
 	 */
 	ulep = sched_is_ule();
+	sched_node(node, sizeof(node));
+	for (i = 0; i < sizeof(required) / sizeof(required[0]); i++) {
+		snprintf(absent, sizeof(absent), "%s.%s", node, required[i]);
+		mlen = CTL_MAXNAME;
+		if (sysctlnametomib(absent, mib, &mlen) != 0) {
+			if (missing[0] != '\0')
+				strlcat(missing, ", ", sizeof(missing));
+			strlcat(missing, absent, sizeof(missing));
+		}
+	}
+	if (missing[0] != '\0' && ulep)
+		atf_tc_fail("ULE lacks required knobs: %s", missing);
+	if (missing[0] != '\0')
+		atf_tc_skip("DEFERRED_GUEST_SETUP: scheduler instance lacks "
+		    "required knobs: %s", missing);
 	for (i = 0; i < sizeof(d) / sizeof(d[0]); i++) {
 		knob_path_require(path, sizeof(path), d[i].name);
 		v = sysctl_get_int(path);
@@ -253,6 +283,9 @@ ATF_TC_HEAD(sched_name_selection, tc)
 	    "tunable kern.sched.name selects the instance when it names one "
 	    "that is compiled in: kern.sched.name reads back the tunable.  "
 	    "When the tunable is unset the name is ULE, the default.  "
+	    "A qualification run must set the Kyua test-suite variable "
+	    "test_suites.FreeBSD.sched_expected_instance (ULE or ROLE); "
+	    "missing or mismatched expectations cannot count as a pass.  "
 	    "catches: a shim change that stops honouring the tunable.  "
 	    "control: the second half of the check "
 	    "(sched_name_unknown_falls_back) runs on a boot with an "
@@ -263,12 +296,23 @@ ATF_TC_HEAD(sched_name_selection, tc)
 ATF_TC_BODY(sched_name_selection, tc)
 {
 	char *avail, *name, *want;
+	const char *expected;
 
 	avail = sysctl_str("kern.sched.available");
 	name = sysctl_str("kern.sched.name");
 	want = kenv_name();
 	printf("sysctl_name_selection: kenv %s, name '%s', available '%s'\n",
 	    want == NULL ? "(unset)" : want, name, avail);
+	if (!atf_tc_has_config_var(tc, "sched_expected_instance"))
+		atf_tc_skip("DEFERRED_GUEST_SETUP: set kyua -v "
+		    "test_suites.FreeBSD.sched_expected_instance=ULE or ROLE "
+		    "for a scheduler gate run");
+	expected = atf_tc_get_config_var(tc, "sched_expected_instance");
+	printf("sysctl_name_selection: qualification expects '%s'\n", expected);
+	ATF_REQUIRE_MSG(in_list(avail, expected), "expected scheduler '%s' "
+	    "is not compiled in (available: %s)", expected, avail);
+	ATF_REQUIRE_STREQ_MSG(expected, name, "booted scheduler does not "
+	    "match sched_expected_instance");
 	if (want == NULL) {
 		ATF_CHECK_STREQ("ULE", name);
 		ATF_CHECK(in_list(avail, "ULE"));
