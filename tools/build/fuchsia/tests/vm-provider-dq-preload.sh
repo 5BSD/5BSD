@@ -2,9 +2,10 @@
 # The dq suites' modules: with sys/dq, or a program under it, among the
 # suites, vm-provider.sh preloads imgact_binmisc and dtraceall, which the
 # plane would refuse to load late and without which those suites fail.
-# sys/mac_capability and its cap_exclusion_test also get filemon (T1); the
-# lists add up.  Other suites get nothing extra.  Runs the actual block of
-# vm-provider.sh.
+# sys/mac_capability and its cap_exclusion_test also get filemon (T1);
+# sys/mac and the mac_do programs get mac_do, which loads at boot only
+# (mac_do(4)); the lists add up.  Other suites get nothing extra.  Runs the
+# actual block of vm-provider.sh.
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
@@ -43,7 +44,14 @@ dtraceall_load="YES"
 filemon_load="YES"'
 [ "$(loader "sys/mac_capability/cap_exclusion_test sys/dq/dq_attach_test")" = "$all" ] ||
     { echo "FAIL: dq and cap_exclusion modules do not add up"; exit 1; }
-[ "$(loader "sys")" = "$all" ] ||
+for s in "sys/mac" "sys/mac/do" "sys/mac/do/regression" \
+    "sys/mac/mac_do_lifecycle_test" "sys/mac/mac_do_node_test" \
+    "sys/mac/mac_do_node_test:node_set_cred_mac_do_not_armed"; do
+	[ "$(loader "$s")" = 'mac_do_load="YES"' ] ||
+	    { echo "FAIL: no mac_do alone for \"$s\""; exit 1; }
+done
+[ "$(loader "sys")" = "$all
+mac_do_load=\"YES\"" ] ||
     { echo "FAIL: a run of all of sys does not get every module"; exit 1; }
 for s in "sys/file" "lib/libdq" "sys/dq_regress" "usr.sbin/BSDTime" \
     "lib/libservice/runtime_test" \
@@ -55,4 +63,4 @@ for s in "sys/file" "lib/libdq" "sys/dq_regress" "usr.sbin/BSDTime" \
 done
 # Written to the image's loader.conf ahead of LOADER_EXTRA.
 grep -q '^\[ -z "\$dq_loader" \] || printf .*"\$x/loader.conf"$' "$root/vm-provider.sh"
-echo 'PASS the dq suites get imgact_binmisc and dtraceall, the issuer-decision probe programs and the sched:::sleep tests dtraceall, sys/mac_capability and cap_exclusion_test dtraceall and filemon, all of sys all three, the lists add up, others nothing'
+echo 'PASS the dq suites get imgact_binmisc and dtraceall, the issuer-decision probe programs and the sched:::sleep tests dtraceall, sys/mac_capability and cap_exclusion_test dtraceall and filemon, sys/mac and the mac_do programs mac_do, all of sys all four, the lists add up, others nothing'
