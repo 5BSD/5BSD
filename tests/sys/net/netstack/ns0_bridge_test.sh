@@ -116,7 +116,7 @@ ns0_bridge_setup()
 atf_test_case ns0_10_member_ether_rule_not_evaluated cleanup
 ns0_10_member_ether_rule_not_evaluated_head()
 {
-	atf_set descr 'NS0-10: an ether rule on a bridge member sees no bridged IPv4 or ARP input frame'
+	atf_set descr 'NS0-10: an ether rule on a bridge member filters no forwarded frame; it sees only the local copy of a broadcast'
 	atf_set require.user root
 }
 ns0_10_member_ether_rule_not_evaluated_body()
@@ -125,14 +125,36 @@ ns0_10_member_ether_rule_not_evaluated_body()
 	ns0_rules ns0_router \
 	    "ether block drop in quick on ${left}a label ns0-10-member" \
 	    'ether pass all' 'pass all no state'
-	# The left station's ARP request and its echo request both enter the
-	# bridge on the member the rule names.
+	# The left station's ARP request (broadcast) and its echo request
+	# (unicast) both enter the bridge on the member the rule names, and
+	# both are bridged although the rule blocks: the ping and the ARP
+	# entry succeed.  The only link-layer input hook is the pfil call in
+	# ether_demux() (if_ethersubr.c), which a frame reaches only when
+	# bridge_input() returns it for local delivery.  A forwarded frame
+	# never gets there: bridge_forward() runs the link hook only outward,
+	# and only with pfil_layer2=1 (bridge_pfil()).
 	atf_check -s exit:0 -o ignore jexec ns0_left ping -c 1 -t 5 192.0.2.2
 	atf_check -s exit:0 -o match:"192.0.2.2.*expires" \
 	    jexec ns0_left arp -n 192.0.2.2
+	# For a broadcast, bridge_input() forwards a copy and returns the
+	# original, still received on the member, for local processing; that
+	# original passes ether_demux() on the member, where the rule counts
+	# and drops it.  So each ARP request is counted once (one, or more if
+	# the station retransmitted under load) and still reaches the right
+	# station.  FreeBSD main has the same bridge_input()/ether_demux()
+	# code; this is not a 5BSD change.
 	ns0_label_packets ns0_router ns0-10-member
-	[ "${ns0_packets}" = 0 ] ||
-	    atf_fail "the member's ether rule counted ${ns0_packets} packets"
+	[ "${ns0_packets}" -ge 1 ] ||
+	    atf_fail "the member's ether rule saw no ARP request (${ns0_packets} packets)"
+	arp_packets=${ns0_packets}
+	# A unicast frame for another station is forwarded and never handed
+	# up, so the rule does not see it: with ARP resolved on both stations
+	# a second ping is only the bridged echo request (on the member) and
+	# reply (on the other member), and the counter stays where it was.
+	atf_check -s exit:0 -o ignore jexec ns0_left ping -c 1 -t 5 192.0.2.2
+	ns0_label_packets ns0_router ns0-10-member
+	[ "${ns0_packets}" = "${arp_packets}" ] ||
+	    atf_fail "the member's ether rule saw a bridged unicast frame (${arp_packets} to ${ns0_packets} packets)"
 	# Control: the same rule acts on the interface once it is not a
 	# member, so it was loaded and matches this traffic.  The watcher on
 	# the interface sees the marker only after the epair's queue has run
@@ -146,8 +168,8 @@ ns0_10_member_ether_rule_not_evaluated_body()
 	    ff:ff:ff:ff:ff:ff 88b6
 	ns0_watch_count
 	ns0_label_packets ns0_router ns0-10-member
-	[ "${ns0_packets}" -gt 0 ] ||
-	    atf_fail "control: rule on a non-member counted ${ns0_packets} packets"
+	[ "${ns0_packets}" -gt "${arp_packets}" ] ||
+	    atf_fail "control: rule on a non-member counted no new packet (${arp_packets} to ${ns0_packets})"
 }
 ns0_10_member_ether_rule_not_evaluated_cleanup()
 {
