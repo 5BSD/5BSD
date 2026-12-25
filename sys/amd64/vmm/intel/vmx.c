@@ -13860,6 +13860,38 @@ vmx_nested_cold_device_emul_publish(struct vmx_vcpu *vcpu,
 	vie_init(&vmexit->u.inst_emul.vie, NULL, 0);
 }
 
+/*
+ * L0 resolved an EPT violation that interrupted event delivery in L2, so L1
+ * never sees the IDT-vectoring information.  Queue the event for the next L2
+ * entry, as vmx_exit_process() does for every other exit L0 handles.
+ */
+static int
+vmx_nested_cold_requeue_event(struct vmx_vcpu *vcpu)
+{
+	struct vmx_nested_l2_portable_state *portable;
+	uint64_t exitintinfo;
+	uint32_t info, type;
+
+	portable = &vcpu->nested_l2_portable;
+	info = portable->exit.idt_vectoring_info;
+	if ((info & VMCS_IDT_VEC_VALID) == 0)
+		return (0);
+	exitintinfo = info & ~VM_INTINFO_RSVD;
+	if ((info & VMCS_IDT_VEC_ERRCODE_VALID) != 0)
+		exitintinfo |= (uint64_t)portable->exit.idt_vectoring_error <<
+		    32;
+	type = info & VMCS_INTR_T_MASK;
+	if (type == VMCS_INTR_T_NMI)
+		portable->runtime.arch.interruptibility &=
+		    ~VMCS_INTERRUPTIBILITY_NMI_BLOCKING;
+	else if (type == VMCS_INTR_T_SWINTR ||
+	    type == VMCS_INTR_T_PRIV_SWEXCEPTION ||
+	    type == VMCS_INTR_T_SWEXCEPTION)
+		portable->entry_instruction_length =
+		    portable->exit.exit_instruction_length;
+	return (vm_exit_intinfo(vcpu->vcpu, exitintinfo));
+}
+
 static int
 vmx_handle_internal_exit(void *vcpui)
 {
@@ -13980,6 +14012,9 @@ vmx_handle_internal_exit(void *vcpui)
 			if (ept_disposition ==
 			    VMX_NESTED_COLD_EPT_REFLECTED)
 				return (vmx_nested_commit_captured_exit(vcpu));
+			error = vmx_nested_cold_requeue_event(vcpu);
+			if (error != 0)
+				return (error);
 			if (ept_disposition == VMX_NESTED_COLD_EPT_DEVICE) {
 				vmx_nested_cold_device_emul_publish(vcpu,
 				    &device_exit);
