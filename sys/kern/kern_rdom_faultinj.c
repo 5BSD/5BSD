@@ -48,6 +48,9 @@
 #include <sys/sysctl.h>
 #include <sys/file.h>
 #include <sys/filedesc.h>
+#include <sys/caprights.h>
+#include <sys/selinfo.h>
+#include <sys/pipe.h>
 
 #include <sys/sx.h>
 
@@ -57,6 +60,7 @@
 #include <vm/vm_param.h>
 #include <vm/pmap.h>
 #include <vm/vm_map.h>
+#include <vm/vm_kern.h>
 #include <vm/vm_object.h>
 #include <vm/vm_page.h>
 #include <vm/vm_pager.h>
@@ -763,6 +767,8 @@ static vm_object_t rdom_faultinj_vmobj[RDOM_TEST_VM_SLOTS];
 static vm_page_t rdom_faultinj_vmsurvivor[RDOM_TEST_VM_SLOTS];
 static struct sx rdom_faultinj_vmsx;
 SX_SYSINIT(rdom_faultinj_vmsx, &rdom_faultinj_vmsx, "rdom vm test");
+/* RDOM_TEST_VM_KMAPOWNER's vmspace-shaped kernel map, under the sx above. */
+static struct vmspace rdom_faultinj_kmapvm;
 
 /* Count the resident pages of an object by their mark. */
 static void
@@ -874,6 +880,91 @@ rdom_faultinj_vm_op(struct thread *td, struct rdom_test_vm *req)
 		req->out[1] = rdom_id(p->p_rdom);
 		PROC_UNLOCK(p);
 		return (0);
+	}
+	case RDOM_TEST_VM_KMAPOWNER: {
+		vm_map_t kmap;
+
+		error = rdom_faultinj_fget(td, req->fd, &fp, &rd);
+		if (error != 0)
+			return (error);
+		/*
+		 * A pageable kernel map as kmem_subinit() makes one (kernel_pmap,
+		 * not a system map), here inside a vmspace whose owner word
+		 * holds a pin of the domain: the unrelated word that
+		 * __containerof() read for pipe_map before the fix, made
+		 * non-zero on purpose.  The map is never linked into kernel_map
+		 * and has no entries.
+		 */
+		bzero(&rdom_faultinj_kmapvm, sizeof(rdom_faultinj_kmapvm));
+		kmap = &rdom_faultinj_kmapvm.vm_map;
+		vm_map_init(kmap, kernel_pmap, vm_map_min(pipe_map),
+		    vm_map_max(pipe_map));
+		rdom_faultinj_kmapvm.vm_rdom = rdom_mem_pin(rd);
+		fdrop(fp, td);
+		if (rdom_faultinj_kmapvm.vm_rdom == NULL) {
+			/* The root domain pins nothing. */
+			error = ENXIO;
+		} else {
+			vm_map_lock_read(kmap);
+			req->out[0] = rdom_id(vm_map_owner(kmap));
+			vm_map_unlock_read(kmap);
+			req->out[1] = rdom_id(rdom_faultinj_kmapvm.vm_rdom);
+			rdom_mem_unpin(rdom_faultinj_kmapvm.vm_rdom);
+			rdom_faultinj_kmapvm.vm_rdom = NULL;
+		}
+		sx_destroy(&kmap->lock);
+		if (error != 0)
+			return (error);
+		/*
+		 * The real submaps: only whether they have an owner, since the
+		 * word a broken vm_map_owner() reads for them is not a domain.
+		 */
+		vm_map_lock_read(pipe_map);
+		req->out[2] = vm_map_owner(pipe_map) != NULL;
+		vm_map_unlock_read(pipe_map);
+		vm_map_lock_read(exec_map);
+		req->out[3] = vm_map_owner(exec_map) != NULL;
+		vm_map_unlock_read(exec_map);
+		return (0);
+	}
+	case RDOM_TEST_VM_PIPEOWNER: {
+		struct pipe *cpipe;
+		vm_map_entry_t entry;
+		vm_object_t obj;
+		vm_offset_t va;
+
+		error = fget(td, req->fd, &cap_no_rights, &fp);
+		if (error != 0)
+			return (error);
+		if (fp->f_type != DTYPE_PIPE) {
+			fdrop(fp, td);
+			return (EINVAL);
+		}
+		/*
+		 * The buffer of this end, the one data written on the other
+		 * end lands in.  The pipe lock is a mutex and the map lock an
+		 * sx, so the address is read under the first and looked up
+		 * under the second; the file reference keeps the pipe.
+		 */
+		cpipe = fp->f_data;
+		PIPE_LOCK(cpipe);
+		va = (vm_offset_t)cpipe->pipe_buffer.buffer;
+		PIPE_UNLOCK(cpipe);
+		error = ENOENT;
+		vm_map_lock_read(pipe_map);
+		if (va != 0 && vm_map_lookup_entry(pipe_map, va, &entry)) {
+			obj = entry->object.vm_object;
+			req->out[0] = obj != NULL;
+			/*
+			 * The owner is set when the object is made and stays;
+			 * only its presence is reported, never dereferenced.
+			 */
+			req->out[1] = obj != NULL && obj->vm_rdom != NULL;
+			error = 0;
+		}
+		vm_map_unlock_read(pipe_map);
+		fdrop(fp, td);
+		return (error);
 	}
 	case RDOM_TEST_VM_WITHIN:
 		error = rdom_faultinj_fget(td, req->fd, &fp, &rd);
