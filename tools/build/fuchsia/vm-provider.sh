@@ -1321,6 +1321,76 @@ echo "ROOT_DF_BEFORE: $(df -k / | awk 'NR == 2 { print $2 "K total, " $4 "K free
 cd /usr/tests
 suites=$(cat /root/kyua-planeon.suites)
 vars=; for v in $KYUA_VARS; do vars="$vars -v $v"; done
+# --- guest stall, guest (tests/vm-provider-guest-stall.sh runs this block)
+# A guest-wide stall (the guest does not schedule anything for a while: no
+# vCPU getting host CPU under TCG on a loaded host, or the guest's own CPUs
+# saturated) makes a case slow for a reason outside it.  During the kyua
+# step one iostat(8) prints a CPU line every GUEST_STALL_PERIOD seconds; it
+# reads only counters (kern.cp_time, devstat), never a walk of the process
+# or VM object lists.  An awk stamps each line with the guest clock (srand()
+# returns the seed it replaces: the time of the call before) and a second
+# awk appends "<end epoch> <gap seconds> <idle %>" to $R/guest-stalls for
+# each data line that came late.  Nothing is forked per tick.  The stamps
+# are whole seconds, so a line on time is P or P+1 seconds after the one
+# before (it can cross one more second boundary); a gap of P+2 or more cannot
+# come from rounding and means the line was over a second late, which is the
+# threshold.  The idle column is the guest's own CPU split over that late
+# interval.  High idle means the guest had spare CPU, so the host starved it;
+# low idle does not decide, because the ticks a descheduled vCPU missed are
+# charged at its next interrupt to whatever ran then.
+# The stamps are CLOCK_REALTIME (awk has no monotonic clock): a case that
+# steps the clock can invent or hide a gap, and the host's attribution then
+# names that case.  $R/guest-stalls.status says how the recording ended.
+GUEST_STALL_PERIOD=1
+guest_stall_gaps() {	# stdin: "<epoch> <iostat line>"; stdout: the record
+	exec awk -v min=$((GUEST_STALL_PERIOD + 2)) '
+	    $NF !~ /^[0-9]+$/ { next }
+	    prev != "" && $1 - prev >= min {
+		printf "%d %d %d\n", $1, $1 - prev, $NF; fflush() }
+	    { prev = $1 }'
+}
+guest_stall_start() {
+	guest_stall_pid=
+	if ! command -v iostat > /dev/null 2>&1; then
+		echo "GUEST_STALL_UNAVAILABLE: no iostat"
+		return 0
+	fi
+	: > "$R/guest-stalls"
+	echo running > "$R/guest-stalls.status"
+	# guest_stall_gaps execs its awk, so $! is that awk: killing it ends
+	# the stamping awk and then iostat with SIGPIPE at their next line (a
+	# shell started with SIGPIPE ignored would leave iostat writing to the
+	# closed pipe until poweroff; it costs nothing).
+	iostat -C -n 0 -w "$GUEST_STALL_PERIOD" 2> /dev/null |
+	    awk '{ srand(); print srand(), $0; fflush() }' |
+	    guest_stall_gaps >> "$R/guest-stalls" &
+	guest_stall_pid=$!
+}
+guest_stall_stop() {
+	[ -n "$guest_stall_pid" ] || return 0
+	# A recorder that is no longer running (killed by a test, or an awk
+	# error) left a record that does not cover the whole step.  Its pid
+	# may then name another process (kyua forks heavily and pids wrap), so
+	# only this shell's child is the recorder: the awk, or the subshell
+	# that has not exec'd it yet.  By now this shell's only other children
+	# are the recorder's own stages (the kyua pipeline has ended).
+	case $(ps -o ppid= -o comm= -p "$guest_stall_pid" 2> /dev/null |
+	    awk '{ print $1, $2 }') in
+	"$$ awk"|"$$ sh") guest_stall_ours=yes ;;
+	*) guest_stall_ours=no ;;
+	esac
+	if [ "$guest_stall_ours" = yes ]; then
+		kill "$guest_stall_pid" 2> /dev/null || true
+		wait "$guest_stall_pid" 2> /dev/null || true
+		echo stopped > "$R/guest-stalls.status"
+	else
+		echo died > "$R/guest-stalls.status"
+		echo "GUEST_STALL_RECORDER_DIED"
+	fi
+	echo "GUEST_STALL_RECORDED=$(wc -l < "$R/guest-stalls" | tr -d ' ')"
+}
+# --- end of the guest stall, guest
+guest_stall_start
 # Preserve test progress on the serial console as well as the results disk.
 # Suite failures are summarized below; they must not prevent artifact export.
 # Preserve the actual test status across tee without depending on pipefail.
@@ -1332,6 +1402,7 @@ vars=; for v in $KYUA_VARS; do vars="$vars -v $v"; done
     run_step kyua env TMPDIR=/var/tmp kyua -v parallelism="$PARALLELISM" $vars test -r "$R/results.db" $suites 2>&1 || test_status=$?
     printf '%s\n' "$test_status" > "$R/kyua-test.status"
 } | tee "$R/kyua-test.out" || true
+guest_stall_stop
 echo "KYUA_TEST_STATUS=$(cat "$R/kyua-test.status")"
 # A ZFS pool a test left suspended (the g_vcache cases leave one when it
 # cannot resume after a cut) stays for the cases after it, which share the
@@ -1819,6 +1890,56 @@ if [ -s "$work/progress.txt" ]; then
 	awk '$1 == "PROGRESS" { l = $0 } END { if (l != "") { sub(/^PROGRESS /, "", l); print "LAST_PROGRESS at=" l } }' \
 	    "$work/progress.txt"
 fi
+# --- guest stall, host (tests/vm-provider-guest-stall.sh runs this block)
+# The guest's stall record (guest stall, guest), next to HOST_LOAD: one
+# GUEST_STALL line, then a GUEST_STALL_GAP line per stall.  gap= is the
+# interval between the sampler's lines (the stall itself is about one period
+# shorter), idle= the guest's idle CPU over it, cases= the cases running
+# during it from results.db: "unattributed" without sqlite3 here or with no
+# committed result (kyua commits at its end, so an expired step has none),
+# "between cases" when none was running.  recorder= says how the recording
+# ended: stopped, died (the record stops early) or unfinished (the guest
+# never reached the stop, as after an expiry).  Evidence, not a verdict: a
+# timeout under host load is rerun at low load before it counts
+# (process.md).
+gs=$work/results/kyua-results/guest-stalls
+if [ -f "$gs" ]; then
+	gs_rec=$(cat "$gs.status" 2> /dev/null || true)
+	case $gs_rec in
+	stopped|died) ;;
+	*) gs_rec=unfinished ;;
+	esac
+	read -r gs_n gs_max gs_at <<-GS
+	$(awk 'NR == 1 || $2 > max { max = $2; at = $1 } END { print NR + 0, max + 0, at + 0 }' "$gs")
+	GS
+	if [ "$gs_n" -eq 0 ]; then
+		echo "GUEST_STALL count=0 recorder=$gs_rec"
+	else
+		echo "GUEST_STALL count=$gs_n max=${gs_max}s at=$(date -u -r "$gs_at" +%Y-%m-%dT%H:%M:%SZ) recorder=$gs_rec"
+		db=$work/results/kyua-results/results.db
+		gs_attr=no
+		if [ -s "$db" ] && command -v sqlite3 > /dev/null 2>&1 &&
+		    [ "$(sqlite3 -readonly "$db" 'SELECT count(*) FROM test_results' 2> /dev/null)" -gt 0 ] 2> /dev/null; then
+			gs_attr=yes
+		fi
+		while read -r gs_end gs_gap gs_idle; do
+			gs_cases=unattributed
+			if [ "$gs_attr" = yes ]; then
+				gs_cases=$(sqlite3 -readonly "$db" \
+				    "SELECT group_concat(p.relative_path || ':' || c.name, ',')
+				    FROM test_results r
+				    JOIN test_cases c ON r.test_case_id = c.test_case_id
+				    JOIN test_programs p ON c.test_program_id = p.test_program_id
+				    WHERE r.start_time <= $((gs_end * 1000000))
+				    AND r.end_time >= $(((gs_end - gs_gap) * 1000000))" 2> /dev/null) ||
+				    gs_cases=unattributed
+				[ -n "$gs_cases" ] || gs_cases="between cases"
+			fi
+			echo "GUEST_STALL_GAP gap=${gs_gap}s idle=${gs_idle:-?}% end=$(date -u -r "$gs_end" +%Y-%m-%dT%H:%M:%SZ) cases=$gs_cases"
+		done < "$gs"
+	fi
+fi
+# --- end of the guest stall, host
 # --- deferred tiers (tests/vm-provider-deferred-tiers.sh runs this block)
 nskip=$(LC_ALL=C tr -d '\r' < "$log" | sed -n '/^KYUA_SKIPPED_LIST_BEGIN$/,/^KYUA_SKIPPED_LIST_END$/p' | grep -c ' -> ' || true)
 echo "skipped=$nskip (a skip in a plane-on suite is not a pass; see KYUA_SKIPPED_LIST in $log)"
