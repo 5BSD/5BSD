@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 22, 2026
+.Dd December 23, 2026
 .Dt MAC_CAPABILITY_COALITION 4
 .Os
 .Sh NAME
@@ -138,6 +138,10 @@ References used only to retain the jail hierarchy are excluded: an unreaped
 process's credential can keep a prison allocation alive after resource cleanup.
 This retains coalition state after control closure without keeping a jail
 user reference itself; it is not an exposed completion-wait operation.
+A network-only prison made by
+.Xr vnet_create 2
+cannot be enlisted; the operation fails with
+.Er EPERM .
 Returns
 .Vt struct coalition_reply .
 .It Dv COALITION_OP_JOIN
@@ -790,6 +794,7 @@ is gone.
 .Xr ps 1 ,
 .Xr jail 2 ,
 .Xr kqueue 2 ,
+.Xr vnet_create 2 ,
 .Xr mac_capability 4 ,
 .Xr mac_capability_capprotect 4 ,
 .Xr mac_capability_system 4 ,

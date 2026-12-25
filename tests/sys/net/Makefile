@@ -20,6 +20,7 @@ TEST_METADATA+=	execenv_jail_params="vnet allow.raw_sockets"
 
 TESTS_SUBDIRS+=	bpf
 TESTS_SUBDIRS+=	ifdesc
+TESTS_SUBDIRS+=	netstack
 TESTS_SUBDIRS+=	if_ovpn
 TESTS_SUBDIRS+=	wg
 TESTS_SUBDIRS+=	routing

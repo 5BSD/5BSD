@@ -112,6 +112,22 @@ can be called, but not
 The complete list of the capability rights can be found in the
 .Xr rights 4
 manual page.
+.Pp
+A VNET descriptor from
+.Xr vnet_create 2
+or
+.Xr vnet_open 2
+also carries object rights from the
+.Dv VNR_*
+set.
+Its descriptor operations require
+.Dv CAP_IOCTL ;
+the object rights select the permitted network-stack operations and can be
+narrowed using
+.Dv VNIOC_LIMIT .
+Opening a VNET descriptor from a jail descriptor instead requires
+.Dv CAP_JAIL_VNET .
+Capsicum rights and object rights are separate checks.
 .It transfer state
 Control whether a descriptor can be passed to another process via
 .Xr sendmsg 2

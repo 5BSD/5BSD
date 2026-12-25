@@ -1046,4 +1046,6 @@ const char *syscallnames[] = {
 	"jail_socket",			/* 1038 = jail_socket */
 	"ifnet_derive",			/* 1039 = ifnet_derive */
 	"rdom_join",			/* 1040 = rdom_join */
+	"vnet_create",			/* 1041 = vnet_create */
+	"vnet_open",			/* 1042 = vnet_open */
 };

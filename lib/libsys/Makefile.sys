@@ -417,6 +417,7 @@ MAN+=	abort2.2 \
 	utimes.2 \
 	utrace.2 \
 	uuidgen.2 \
+	vnet_create.2 \
 	vfork.2 \
 	wait.2 \
 	write.2 \
@@ -448,6 +449,7 @@ MLINKS+=cap_cloexec_limit.2 cap_cloexec_get.2 \
 MLINKS+=cap_xfer_rights_limit.2 cap_xfer_ioctls_limit.2 \
 	cap_xfer_rights_limit.2 cap_xfer_fcntls_limit.2
 MLINKS+=chdir.2 fchdir.2
+MLINKS+=vnet_create.2 vnet_open.2
 MLINKS+=chflags.2 chflagsat.2 \
 	chflags.2 fchflags.2 \
 	chflags.2 lchflags.2

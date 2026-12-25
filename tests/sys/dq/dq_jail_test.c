@@ -28,6 +28,8 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 
+#include <net/vnet_desc.h>
+
 #include <atf-c.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -2672,7 +2674,7 @@ ATF_TC_BODY(jail_socket_binding, tc)
 	struct jt_socket_result r;
 	struct dqt_resolve_seen seen;
 	struct bound b;
-	int i, matches, n, other, other_jid, s;
+	int i, matches, n, other, other_jid, s, vfd;
 
 	dqt_require_plane();
 	bound_init(&b, "dqjt_socket_bound", 0, vnet);
@@ -2692,6 +2694,19 @@ ATF_TC_BODY(jail_socket_binding, tc)
 	memset(&r, 0, sizeof(r));
 	dqt_attach_run(&b.c, child_jail_socket, &other, &r, sizeof(r));
 	ATF_CHECK_EQ(EPERM, r.error);
+	/*
+	 * NS1-10: nor an unbound stack through a vnet descriptor, which needs
+	 * no privilege of the caller; one outside every binding can.
+	 */
+	vfd = (int)vnet_create(-1, VNR_INFO | VNR_SOCKET, 0);
+	ATF_REQUIRE_MSG(vfd >= 0, "vnet_create: %s", strerror(errno));
+	memset(&r, 0, sizeof(r));
+	dqt_run_child(child_jail_socket, &vfd, &r, sizeof(r));
+	ATF_CHECK_EQ_MSG(0, r.error, "unattached: %s", strerror(r.error));
+	memset(&r, 0, sizeof(r));
+	dqt_attach_run(&b.c, child_jail_socket, &vfd, &r, sizeof(r));
+	ATF_CHECK_EQ(EPERM, r.error);
+	close(vfd);
 	/* The same binding is allowed and sees a socket consultation. */
 	memset(&r, 0, sizeof(r));
 	dqt_attach_run(&b.c, child_jail_socket, &b.jd, &r, sizeof(r));

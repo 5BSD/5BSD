@@ -98,6 +98,16 @@ struct ifnet_info {
 #define	IFNIOC_VRECLAIM	_IOW('O', 4, int)	/* back from a jail descriptor's jail */
 #define	IFNIOC_DESTROY	_IO('O', 5)
 
+/*
+ * debug.ifdesc.test_fd_descmint (options IFDESC_TEST_HOOKS, test kernels
+ * only): whether a descriptor's credential is a mint credential, and
+ * whether a copy of it is.
+ */
+struct ifdesc_test_descmint {
+	int32_t		itd_marked;
+	int32_t		itd_copy_marked;
+};
+
 #ifndef _KERNEL
 __BEGIN_DECLS
 int	ifnet_open(const char *, u_int, uint64_t, int);
