@@ -195,6 +195,9 @@ abac_rules_check(struct ucred *cred, struct abac_label *subj,
 	int locks;
 #endif
 
+	/* An empty request would be covered by every allow rule. */
+	KASSERT(op != 0 && (op & ~ABAC_OP_ALL) == 0,
+	    ("abac: bad operation %#x", op));
 	atomic_add_64(&abac_checks, 1);
 
 	/* Safety checks */

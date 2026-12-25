@@ -74,7 +74,11 @@ Rules live in numbered sets (0 to 65535) evaluated in ascending order, and
 within a set in insertion order; the first match wins, exactly as pf(4)
 evaluates its ruleset. If nothing matches, `default_policy` applies. The
 table holds at most 4096 rules, and each rule uses about 1.6 KB of kernel
-memory.
+memory. A UCL rule must name its operations (`["all"]` for every one); a
+rule without them is refused. A request for more than one operation (a
+read-write `shmat`) matches an `allow` only when the rule names all of
+them, and a `deny` when it names any; see mac_abac(4), "Compound
+operations".
 
 | Action | Effect |
 |---|---|

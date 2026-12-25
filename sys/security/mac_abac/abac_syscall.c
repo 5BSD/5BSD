@@ -650,7 +650,7 @@ abac_rules_test_access(const char *subject, size_t subject_len,
 		for (i = 0; i < abac_rule_end; i++) {
 			rule = abac_rules[i];
 			if (rule == NULL || rule->vr_set != set ||
-			    (rule->vr_operations & operation) == 0)
+			    !abac_rule_covers_op(rule, operation))
 				continue;
 
 			/* The dry-run ABI has no process context to evaluate. */
