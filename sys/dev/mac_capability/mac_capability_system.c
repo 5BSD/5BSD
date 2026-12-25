@@ -609,7 +609,7 @@ sys_claim_isolates_oid(const struct sys_claim *sc, const int *mib, u_int depth)
  */
 static int
 sys_check_sysctl(struct ucred *cred, const int *mib, u_int depth,
-    const char *name)
+    const char *name, bool vnetdesc)
 {
 	struct mac_capability_authorization context;
 	struct sys_claim *sc;
@@ -617,7 +617,15 @@ sys_check_sysctl(struct ucred *cred, const int *mib, u_int depth,
 	uint64_t caller_imageid;
 	bool capmode;
 
-	capmode = (cred->cr_flags & CRED_FLAG_CAPMODE) != 0;
+	/*
+	 * A VNIOC_SYSCTL write (vnetdesc) gets only the isolate-set test: a
+	 * claimed OID stays refused to a foreign image, but the capability-
+	 * mode refusals do not apply.  The request reaches only CTLFLAG_VNET
+	 * OIDs of the descriptor's stack and VNR_SYSCTL authorized it, so a
+	 * capability-mode minter's descriptor can write
+	 * (network-stacks-and-broker.md 2.4 item 4).
+	 */
+	capmode = !vnetdesc && (cred->cr_flags & CRED_FLAG_CAPMODE) != 0;
 	if (sys_no_claims() && !capmode)
 		return (0);
 
@@ -989,7 +997,8 @@ sys_mac_system_check_sysctl(struct ucred *cred,
 			rev[depth++] = o->oid_number;
 		for (i = 0; i < depth; i++)
 			mib[i] = rev[depth - 1 - i];
-		return (sys_check_sysctl(cred, mib, depth, "sysctl"));
+		return (sys_check_sysctl(cred, mib, depth, "sysctl",
+		    (req->flags & SCTL_VNETDESC) != 0));
 	}
 }
 

@@ -357,6 +357,7 @@
 #define	PRIV_NET_ME		423	/* Administer ME interface. */
 #define	PRIV_NET_WG		424	/* Administer WireGuard interface. */
 #define	PRIV_NET_GENEVE		425	/* Administer geneve. */
+#define	PRIV_NET_VNET		426	/* Create or administer VNET stacks. */
 
 /*
  * 802.11-related privileges.

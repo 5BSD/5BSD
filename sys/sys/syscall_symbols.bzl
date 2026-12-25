@@ -486,4 +486,6 @@ SYSCALL_SYMBOLS = [
     "jail_socket",
     "ifnet_derive",
     "rdom_join",
+    "vnet_create",
+    "vnet_open",
 ]

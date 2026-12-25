@@ -218,6 +218,7 @@ int	if_vmove_ifp(struct ifnet *ifp, struct vnet *dst);
 #define	IFDESC_TEST_PARK_PEER	2	/* peer referenced, not yet installed */
 #define	IFDESC_TEST_PARK_VRECLAIM 3	/* reclaim's jail held, not yet moved */
 #define	IFDESC_TEST_PARK_DESTROY 4	/* IFNIOC_DESTROY past step 4 */
+#define	IFDESC_TEST_PARK_VNET_CREATE 5	/* parent checked, no prison yet */
 void	ifdesc_test_park(int point);
 
 #endif	/* _KERNEL */

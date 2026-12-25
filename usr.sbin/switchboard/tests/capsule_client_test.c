@@ -548,8 +548,7 @@ ATF_TC_BODY(release_matches_token, tc)
  * (channel-ipc-promotion.md S3): no device, no factory fd, no Capsule round
  * trip, so no wait or poll at all.  Both ends are channel(4) ends of their
  * own: they talk with the native calls and refuse the mac_capability(4)
- * commands (ENOTTY), and both are close-on-exec.  Until S2 it minted from
- * the delegated channel service and waited for CHANNEL_OP_CREATE's reply.
+ * commands (ENOTTY), and both are close-on-exec.
  */
 ATF_TC_WITHOUT_HEAD(create_channel_direct);
 ATF_TC_BODY(create_channel_direct, tc)

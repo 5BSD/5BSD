@@ -13,7 +13,6 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 
-#include <dev/mac_capability/mac_capability_channel_proto.h>
 #include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <errno.h>
@@ -83,7 +82,7 @@ test_session_call(struct service_session *session, const void *request,
 
 
 static void
-capability_channel_pair(int *first, int *second)
+session_channel_pair(int *first, int *second)
 {
 	int pair[2], error;
 
@@ -443,7 +442,7 @@ ATF_TC(crypto_control_bootstrap_type);
 ATF_TC_HEAD(crypto_control_bootstrap_type, tc)
 {
 	atf_tc_set_md_var(tc, "require.user", "root");
-	atf_tc_set_md_var(tc, "require.kmods", "cryptodev mac_capability mac_capability_channel");
+	atf_tc_set_md_var(tc, "require.kmods", "cryptodev mac_capability");
 }
 ATF_TC_BODY(crypto_control_bootstrap_type, tc)
 {
@@ -455,7 +454,7 @@ ATF_TC_BODY(crypto_control_bootstrap_type, tc)
 		int channel[2], status;
 		pid_t pid;
 
-		capability_channel_pair(&channel[0], &channel[1]);
+		session_channel_pair(&channel[0], &channel[1]);
 		pid = fork();
 		ATF_REQUIRE(pid >= 0);
 		if (pid == 0) {
@@ -536,8 +535,7 @@ ATF_TC_HEAD(shared_context, tc)
 	atf_tc_set_md_var(tc, "descr",
 	    "service contexts initialize once, support independent library borrows, and reject inherited authority after fork");
 	atf_tc_set_md_var(tc, "require.user", "root");
-	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_capability");
 }
 ATF_TC_BODY(shared_context, tc)
 {
@@ -548,7 +546,7 @@ ATF_TC_BODY(shared_context, tc)
 	int channel[2], status;
 
 	(void)tc;
-	capability_channel_pair(&channel[0], &channel[1]);
+	session_channel_pair(&channel[0], &channel[1]);
 	child = fork();
 	ATF_REQUIRE(child >= 0);
 	if (child == 0) {
@@ -610,7 +608,7 @@ run_named_directory_bootstrap(bool excessive_rights)
 	pid_t child;
 	int channel[2], dirfd, fd, status;
 
-	capability_channel_pair(&channel[0], &channel[1]);
+	session_channel_pair(&channel[0], &channel[1]);
 	dirfd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	ATF_REQUIRE(dirfd >= 0);
 	/* Keep both sources outside the protocol's fixed descriptor slots. */
@@ -683,8 +681,7 @@ ATF_TC_HEAD(named_directory_bootstrap, tc)
 	atf_tc_set_md_var(tc, "descr",
 	    "Long named storage directories are type checked and excess rights are rejected");
 	atf_tc_set_md_var(tc, "require.user", "root");
-	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_capability");
 }
 ATF_TC_BODY(named_directory_bootstrap, tc)
 {
@@ -837,8 +834,7 @@ ATF_TC_HEAD(service_session_lifecycle, tc)
 	atf_tc_set_md_var(tc, "descr",
 	    "multiplexed client owns its channel, rejects invalid calls, and fails closed after fork");
 	atf_tc_set_md_var(tc, "require.user", "root");
-	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_capability");
 }
 
 ATF_TC_BODY(service_session_lifecycle, tc)
@@ -858,7 +854,7 @@ ATF_TC_BODY(service_session_lifecycle, tc)
 	errno = 0;
 	ATF_CHECK_ERRNO(EINVAL, service_session_create(-1, &client) == -1);
 	service_session_close(NULL);
-	capability_channel_pair(&fd, &peer);
+	session_channel_pair(&fd, &peer);
 	ATF_REQUIRE_EQ(0, service_session_create(fd, &client));
 	memset(&outgoing, 0, sizeof(outgoing));
 	outgoing.size = sizeof(outgoing);
@@ -884,7 +880,7 @@ ATF_TC_BODY(service_session_lifecycle, tc)
 	    NULL) == -1);
 	service_session_close(client);
 	close(peer);
-	capability_channel_pair(&fd, &peer);
+	session_channel_pair(&fd, &peer);
 	ATF_REQUIRE_EQ(0, service_session_create(fd, &client));
 	errno = 0;
 	ATF_REQUIRE_ERRNO(EBADF, fcntl(fd, F_GETFD) == -1);
@@ -925,8 +921,7 @@ ATF_TC_HEAD(service_session_payload_and_attachment_lifecycle, tc)
 	atf_tc_set_md_var(tc, "descr",
 	    "managed sessions report reply sizes, retain retryable events, discard late replies, and close unclaimed descriptors");
 	atf_tc_set_md_var(tc, "require.user", "root");
-	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_capability");
 	atf_tc_set_md_var(tc, "timeout", "15");
 }
 
@@ -948,7 +943,7 @@ ATF_TC_BODY(service_session_payload_and_attachment_lifecycle, tc)
 	size_t received;
 
 	(void)tc;
-	capability_channel_pair(&channel[0], &channel[1]);
+	session_channel_pair(&channel[0], &channel[1]);
 	ATF_REQUIRE(pipe(event_pipe) == 0);
 	ATF_REQUIRE(pipe(large_pipe) == 0);
 	ATF_REQUIRE(pipe(late_pipe) == 0);
@@ -1082,8 +1077,7 @@ ATF_TC_HEAD(service_session_close_cancels_event, tc)
 	atf_tc_set_md_var(tc, "descr",
 	    "closing a managed channel safely cancels and joins an active event waiter");
 	atf_tc_set_md_var(tc, "require.user", "root");
-	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_capability");
 }
 
 ATF_TC_BODY(service_session_close_cancels_event, tc)
@@ -1094,7 +1088,7 @@ ATF_TC_BODY(service_session_close_cancels_event, tc)
 	int channel[2];
 
 	(void)tc;
-	capability_channel_pair(&channel[0], &channel[1]);
+	session_channel_pair(&channel[0], &channel[1]);
 	ATF_REQUIRE_EQ(0, service_session_create(channel[0], &client));
 	memset(&context, 0, sizeof(context));
 	context.client = client;
@@ -1228,8 +1222,7 @@ ATF_TC_HEAD(service_idle_shutdown_wire, tc)
 	    "requested timeout (arm and cancel forms) and fails cleanly on a "
 	    "dead channel");
 	atf_tc_set_md_var(tc, "require.user", "root");
-	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel");
+	atf_tc_set_md_var(tc, "require.kmods", "mac_capability");
 	atf_tc_set_md_var(tc, "timeout", "30");
 }
 ATF_TC_BODY(service_idle_shutdown_wire, tc)
@@ -1241,7 +1234,7 @@ ATF_TC_BODY(service_idle_shutdown_wire, tc)
 	(void)tc;
 
 	/* Arm form: seconds == 30 travels on the wire verbatim. */
-	capability_channel_pair(&channel[0], &channel[1]);
+	session_channel_pair(&channel[0], &channel[1]);
 	child = idle_shutdown_child(channel[0], channel[1], 30, true, 0);
 	close(channel[0]);
 	memset(&capture, 0, sizeof(capture));
@@ -1256,7 +1249,7 @@ ATF_TC_BODY(service_idle_shutdown_wire, tc)
 	close(channel[1]);
 
 	/* Cancel form: seconds == 0. */
-	capability_channel_pair(&channel[0], &channel[1]);
+	session_channel_pair(&channel[0], &channel[1]);
 	child = idle_shutdown_child(channel[0], channel[1], 0, true, 0);
 	close(channel[0]);
 	memset(&capture, 0, sizeof(capture));
@@ -1271,7 +1264,7 @@ ATF_TC_BODY(service_idle_shutdown_wire, tc)
 	close(channel[1]);
 
 	/* Dead channel: the switchboard end is closed before the request lands. */
-	capability_channel_pair(&channel[0], &channel[1]);
+	session_channel_pair(&channel[0], &channel[1]);
 	child = idle_shutdown_child(channel[0], channel[1], 30, false, 0);
 	close(channel[0]);
 	close(channel[1]);
@@ -1293,7 +1286,7 @@ ATF_TC_BODY(service_budget_wire, tc)
  int pair[2], status;
  pid_t child;
  uint64_t start;
- capability_channel_pair(&pair[0], &pair[1]);
+ session_channel_pair(&pair[0], &pair[1]);
  ATF_REQUIRE_EQ(0, service_session_create(pair[0], &client));
  ATF_REQUIRE_EQ(0, service_budget_begin(25));
  start = service_monotime_ms();
@@ -1304,7 +1297,7 @@ ATF_TC_BODY(service_budget_wire, tc)
  service_session_close(client);
  close(pair[1]);
  /* Bootstrap discovery/lifecycle RPCs use a different dispatcher. */
- capability_channel_pair(&pair[0], &pair[1]);
+ session_channel_pair(&pair[0], &pair[1]);
  child = idle_shutdown_child(pair[0], pair[1], 30, false, 25);
  close(pair[0]);
  ATF_REQUIRE_EQ(child, waitpid(child, &status, 0));

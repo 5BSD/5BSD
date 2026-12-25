@@ -15,6 +15,7 @@
  */
 
 #include <sys/types.h>
+#include <sys/channel.h>
 #include <sys/wait.h>
 
 #include <errno.h>
@@ -148,13 +149,13 @@ main(int argc, char **argv)
 	use_call = strcmp(argv[1], "call") == 0;
 	calls = strtoul(argv[2], NULL, 10);
 	length = argc == 4 ? strtoul(argv[3], NULL, 10) : 64;
-	if (length == 0 || length > 14336)
+	if (length == 0 || length > CHAN_MAX_MSG)
 		length = 64;
 	payload = malloc(length);
 	if (payload == NULL)
 		die("malloc");
 	memset(payload, 'x', length);
-	if (mac_capability_channel_create(ends) != 0)
+	if (chan_pair(ends, 0, -1) != 0)
 		die("channel pair");
 	child = fork();
 	if (child == -1)
@@ -168,7 +169,7 @@ main(int argc, char **argv)
 		die("client");
 	struct channel_outgoing out = CHANNEL_OUTGOING_INITIALIZER(payload,
 	    length);
-	/* Warm up: the first call probes kernel support and sizes blocks. */
+	/* Warm up: the first call decides the call path and sizes blocks. */
 	if (use_call) {
 		if (channel_call(client, &out, &reply, 5000) != 0)
 			die("call");

@@ -121,14 +121,16 @@ ATF_TC_BODY(wrong_type_preserves_request_descriptors, tc)
 	close(fd);
 }
 
-ATF_TC(live_channel_metadata);
-ATF_TC_HEAD(live_channel_metadata, tc)
+ATF_TC(live_service_metadata);
+ATF_TC_HEAD(live_service_metadata, tc)
 {
 	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_capprotect");
 	atf_tc_set_md_var(tc, "descr",
-	    "GETINFO returns validated metadata for a live kernel channel service");
+	    "GETINFO returns validated metadata for a live kernel service");
 }
-ATF_TC_BODY(live_channel_metadata, tc)
+ATF_TC_BODY(live_service_metadata, tc)
 {
 	struct mac_capability_connect_args connect;
 	struct capability_info information;
@@ -138,14 +140,14 @@ ATF_TC_BODY(live_channel_metadata, tc)
 	ATF_REQUIRE_MSG(control >= 0, "open mac_capability: %s",
 	    strerror(errno));
 	memset(&connect, 0, sizeof(connect));
-	strlcpy(connect.name, "channel", sizeof(connect.name));
+	strlcpy(connect.name, "capprotect", sizeof(connect.name));
 	ATF_REQUIRE_EQ_MSG(0, ioctl(control, MAC_CAPABILITY_CONNECT, &connect),
-	    "connect channel: %s", strerror(errno));
+	    "connect capprotect: %s", strerror(errno));
 	close(control);
 	memset(&information, 0, sizeof(information));
 	information.size = sizeof(information);
 	ATF_REQUIRE_EQ(0, capability_get_info(connect.fd, &information));
-	ATF_CHECK_STREQ("channel", information.name);
+	ATF_CHECK_STREQ("capprotect", information.name);
 	ATF_CHECK_EQ(sizeof(information), information.size);
 	ATF_CHECK(information.message_limit > 0);
 	ATF_CHECK(information.queue_depth > 0);
@@ -285,7 +287,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, get_info_arguments);
 	ATF_TP_ADD_TC(tp, kernel_call_arguments_and_cleanup);
 	ATF_TP_ADD_TC(tp, wrong_type_preserves_request_descriptors);
-	ATF_TP_ADD_TC(tp, live_channel_metadata);
+	ATF_TP_ADD_TC(tp, live_service_metadata);
 	ATF_TP_ADD_TC(tp, live_zero_length_kernel_call);
 	return (atf_no_error());
 }

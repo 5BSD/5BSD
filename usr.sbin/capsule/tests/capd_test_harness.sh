@@ -123,8 +123,7 @@ capd_require_stack_kmods()
 	local kmods
 
 	kmods="mac_capability mac_capability_isolation mac_capability_system"
-	kmods="$kmods mac_capability_capprotect mac_capability_channel"
-	kmods="$kmods mac_capability_coalition"
+	kmods="$kmods mac_capability_capprotect mac_capability_coalition"
 	if [ "$#" -gt 0 ]; then
 		kmods="$kmods $*"
 	fi

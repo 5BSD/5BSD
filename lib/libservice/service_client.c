@@ -11,9 +11,6 @@
 #include <sys/channel.h>
 #include <sys/socket.h>
 #include <sys/un.h>
-#include <sys/ioctl.h>
-
-#include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -380,55 +377,30 @@ service_event(struct channel *channel, struct channel_message *message,
 
 /*
  * End the session's channel so that a thread asleep in the kernel on it (the
- * receiver, or a sender waiting for room) wakes at once: a channel(4) end is
- * shut down (CHAN_CTL_SHUTDOWN), a mac_capability(4) instance terminated.
- * The session has failed or is closing.
+ * receiver, or a sender waiting for room) wakes at once: the end is shut
+ * down (CHAN_CTL_SHUTDOWN).  The session has failed or is closing.
  */
 static void
 terminate_channel(struct service_client *client)
 {
-	int fd;
 
 	/* Allowed (checked at creation); a channel already dead needs none. */
 	if (client->channel == NULL)
 		return;
-	fd = channel_fd(client->channel);
-	if (service_fd_native(fd))
-		(void)chan_ctl(fd, CHAN_CTL_SHUTDOWN, NULL);
-	else
-		(void)ioctl(fd, MAC_CAPABILITY_TERMINATE, NULL);
+	(void)chan_ctl(channel_fd(client->channel), CHAN_CTL_SHUTDOWN, NULL);
 }
 
 /*
  * Whether the descriptor may end the session as terminate_channel() does:
- * CAP_SHUTDOWN on a channel(4) end of its own; MAC_CAPABILITY_TERMINATE in
- * the ioctl rights of a mac_capability(4) instance or transition end.
+ * CAP_SHUTDOWN.
  */
 static bool
 terminate_allowed(int fd)
 {
-	unsigned long *cmds;
 	cap_rights_t rights;
-	ssize_t i, n;
-	bool allowed;
 
-	if (service_fd_native(fd))
-		return (cap_rights_get(fd, &rights) == 0 &&
-		    cap_rights_is_set(&rights, CAP_SHUTDOWN));
-	n = cap_ioctls_get(fd, NULL, 0);
-	if (n == CAP_IOCTLS_ALL || (n == -1 && errno == ENOSYS))
-		return (true);
-	if (n <= 0)
-		return (false);
-	cmds = calloc((size_t)n, sizeof(*cmds));
-	if (cmds == NULL)
-		return (false);
-	allowed = false;
-	if (cap_ioctls_get(fd, cmds, (size_t)n) == n)
-		for (i = 0; i < n && !allowed; i++)
-			allowed = cmds[i] == MAC_CAPABILITY_TERMINATE;
-	free(cmds);
-	return (allowed);
+	return (cap_rights_get(fd, &rights) == 0 &&
+	    cap_rights_is_set(&rights, CAP_SHUTDOWN));
 }
 
 static void
@@ -581,8 +553,8 @@ service_client_create_internal(int fd, struct service_client **clientp)
 	}
 	/*
 	 * Closing or failing the session wakes a thread asleep in the kernel
-	 * on it by terminating the channel: a descriptor whose ioctls are
-	 * limited without MAC_CAPABILITY_TERMINATE could leave it asleep.
+	 * on it by shutting the end down: a descriptor without CAP_SHUTDOWN
+	 * could leave it asleep.
 	 */
 	if (!terminate_allowed(fd)) {
 		(void)close(fd);

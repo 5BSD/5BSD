@@ -14,8 +14,8 @@
  *	process's grant and identity on it), then block on GATEFD until
  *	the test has acted on what it observed.  Write a report: this
  *	process's auth_self(2), issetugid(2), PROC_PDEATHSIG_STATUS, and
- *	on CHANFD the GETINFO answer here, from a fork child, from a fork
- *	child that cleared its grant, and one send; and the open of /dev/dq.
+ *	on CHANFD the chan_ctl(2) CHAN_CTL_INFO answer here, from a fork
+ *	child, from a fork child that cleared its grant, and one send; and the open of /dev/dq.
  *	Then, with the parent death signal set to SIGUSR1, execute NEXT (a
  *	path; "-" for none) as "bound REPORTFD ANNOUNCEFD GATEFD CHANFD -",
  *	so the next image announces, waits and reports the same way.  An
@@ -37,13 +37,11 @@
 #include <sys/param.h>
 #include <sys/cap_authority.h>
 #include <sys/capsicum.h>
-#include <sys/ioctl.h>
+#include <sys/channel.h>
 #include <sys/procctl.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
-
-#include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -79,14 +77,13 @@ write_all(int fd, const void *buf, size_t len)
 	}
 }
 
-/* GETINFO goes through the endpoint's binding check before anything else. */
+/* CHAN_CTL_INFO goes through the end's binding check before anything else. */
 static int
 probe(int fd)
 {
-	struct mac_capability_info_args info;
+	struct chan_info ci;
 
-	memset(&info, 0, sizeof(info));
-	return (ioctl(fd, MAC_CAPABILITY_GETINFO, &info) == -1 ? errno : 0);
+	return (chan_ctl(fd, CHAN_CTL_INFO, &ci) == -1 ? errno : 0);
 }
 
 /* probe(fd) in a fork child, after auth_clear(2) there when clear. */
@@ -133,13 +130,13 @@ dq_open(void)
 static int
 send_byte(int fd)
 {
-	struct mac_capability_sendmsg_args sa;
+	struct chan_msg m;
 	char byte = 'a';
 
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = &byte;
-	sa.payload_len = 1;
-	return (ioctl(fd, MAC_CAPABILITY_SENDMSG, &sa) == -1 ? errno : 0);
+	memset(&m, 0, sizeof(m));
+	m.cm_data = &byte;
+	m.cm_len = 1;
+	return (chan_send(fd, &m, 0, NULL) == -1 ? errno : 0);
 }
 
 static void

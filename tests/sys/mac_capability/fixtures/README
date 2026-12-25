@@ -24,3 +24,10 @@ mac_capability_test_cleanup themselves.  A missing or refused fixture fails
 the case.  The fixtures register test services: run the suite only in a
 disposable test guest, never on a host whose capability plane is in
 production use.
+
+The keystore can hold one request in its handler (KS_OP_HOLD_FETCH) so that
+a case can close the sender's copy of a carried descriptor while the message
+still holds it: debug.capability_keystore_test.wait_entered sleeps until the
+handler is held and a write to debug.capability_keystore_test.release lets
+it go.  Neither wait has a timeout; a case that uses the hold releases it
+from its cleanup.

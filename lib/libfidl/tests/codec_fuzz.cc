@@ -1,10 +1,8 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Copyright (c) 2026 Kory Heard */
 /* Coverage-guided native transport/codec fuzzing; never run clock gates. */
-#include <sys/ioctl.h>
+#include <sys/channel.h>
 #include <sys/resource.h>
-
-#include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <array>
 #include <cstdlib>
@@ -65,7 +63,7 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	}
 	{
 		int ends[2];
-		Require(mac_capability_channel_create(ends) == 0);
+		Require(chan_pair(ends, 0, -1) == 0);
 		Descriptor sender(ends[0]);
 		auto receiver = Connection::Create(ends[1],
 		    CHANNEL_ROLE_PROVIDER);
@@ -117,14 +115,14 @@ LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		};
 		receiver.value()->SetEventHandler(decode);
 		receiver.value()->SetRequestHandler(decode);
-		mac_capability_sendmsg_args request {};
-		request.payload = data + 2;
-		request.payload_len = size - 2;
-		request.fds = attachments.data();
-		request.nfds = count;
-		int result = ioctl(sender.get(), MAC_CAPABILITY_SENDMSG,
-		    &request);
-		Require(result == 0 || (size == 2 && errno == EINVAL));
+		chan_msg request {};
+		request.cm_data = const_cast<uint8_t *>(data + 2);
+		request.cm_len = size - 2;
+		request.cm_fds = attachments.data();
+		request.cm_nfds = count;
+		// An empty payload is a message too (channel(4)).
+		int result = chan_send(sender.get(), &request, 0, nullptr);
+		Require(result == 0);
 		writers.clear();
 		// Delivery is checked with a bounded wait, not one zero-timeout
 		// poll, so a loaded host cannot skip decoding an accepted send.

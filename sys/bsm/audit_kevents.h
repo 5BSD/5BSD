@@ -727,6 +727,8 @@
 #define	AUE_JAIL_SOCKET		43990	/* 5BSD: jail_socket(2) */
 #define	AUE_IFNET_DERIVE	43991	/* 5BSD: ifnet_derive(2) */
 #define	AUE_RDOM_JOIN		43992	/* 5BSD: rdom_join(2) */
+#define	AUE_VNET_CREATE		43993	/* 5BSD: vnet_create(2) */
+#define	AUE_VNET_OPEN		43994	/* 5BSD: vnet_open(2) */
 
 /*
  * Darwin BSM uses a number of AUE_O_* definitions, which are aliased to the

@@ -8,6 +8,7 @@
  * skip.  Also the schema-evolution pairing with next_peer (bsd:2).
  */
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
@@ -109,7 +110,7 @@ admit(struct fixture *f, const char *label, uint32_t tier, uint64_t rights)
 	int ends[2];
 
 	strlcpy(control.label, label, sizeof(control.label));
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	pthread_mutex_lock(&f->lock);
 	ATF_REQUIRE_EQ(0, router_add_session(&f->router, &control, ends[1]));
 	pthread_mutex_unlock(&f->lock);
@@ -423,7 +424,7 @@ ATF_TC_BODY(evolution_v1_client_with_v2_provider, tc)
 	pid_t peer;
 
 	require_plane();
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	peer = launch_peer(tc, "serve", ends[1]);
 	ATF_REQUIRE_EQ(0, notify_client_adopt(ends[0], &client));
 	ATF_REQUIRE_EQ(0, notify_stats(client, &stats));

@@ -288,59 +288,6 @@ mac_capability_msg_free_deferred(struct mac_capability_msg *msg)
 }
 
 /*
- * A reply for a thread sleeping in MAC_CAPABILITY_CHANNEL_CALL bypasses the
- * TX queue: the caller cannot drain that queue while it sleeps, so counting
- * the reply against the queue limits could deadlock the peer's reply behind
- * the caller's own unread events.  The late reply to a call that timed out
- * is discarded instead, as fidl_bsd_sync_wait_txid() would discard it.
- * Only messages with a token can be replies; events (token 0) always queue.
- */
-int
-mac_capability_call_intercept_locked(struct mac_capability_instance *s,
-    struct mac_capability_msg *msg)
-{
-	struct mac_capability_call_waiter *cw;
-	u_int i;
-
-	mtx_assert(&s->ci_mtx, MA_OWNED);
-	if (msg->cm_reply_token == 0)
-		return (MAC_CAPABILITY_TX_QUEUE);
-	LIST_FOREACH(cw, &s->ci_callers, cw_link) {
-		if (cw->cw_token == msg->cm_reply_token) {
-			LIST_REMOVE(cw, cw_link);
-			cw->cw_msg = msg;
-			wakeup(&s->ci_txq);
-			return (MAC_CAPABILITY_TX_TAKEN);
-		}
-	}
-	if (s->ci_call_ncancelled == 0)
-		return (MAC_CAPABILITY_TX_QUEUE);
-	for (i = 0; i < MAC_CAPABILITY_CALL_CANCELLED; i++) {
-		if (s->ci_call_cancelled[i] == msg->cm_reply_token) {
-			s->ci_call_cancelled[i] = 0;
-			s->ci_call_ncancelled--;
-			return (MAC_CAPABILITY_TX_DISCARD);
-		}
-	}
-	return (MAC_CAPABILITY_TX_QUEUE);
-}
-
-/* Remember a timed-out call token; the oldest entry makes room. */
-void
-mac_capability_call_cancel_locked(struct mac_capability_instance *s,
-    uint64_t token)
-{
-	u_int slot;
-
-	mtx_assert(&s->ci_mtx, MA_OWNED);
-	slot = s->ci_call_cancel_next;
-	s->ci_call_cancel_next = (slot + 1) % MAC_CAPABILITY_CALL_CANCELLED;
-	if (s->ci_call_cancelled[slot] == 0)
-		s->ci_call_ncancelled++;
-	s->ci_call_cancelled[slot] = token;
-}
-
-/*
  * Enqueue a message on an instance's TX queue.  Caller must hold ci_mtx.
  *
  * If 'force' is true the message bypasses the soft limit (used by
@@ -351,11 +298,9 @@ mac_capability_call_cancel_locked(struct mac_capability_instance *s,
  * Hard limit: prevents a client that never reads from growing
  * kernel memory without bound.  Set to 4× queue_depth.
  *
- * A message taken by a sleeping CHANNEL_CALL caller, or discarded as the
- * late reply to a timed-out call, is accepted without being queued.  The
- * discarded reply, and a message refused with an error, are returned on
- * *discard for the caller to free after dropping ci_mtx: freeing a message
- * drops the descriptors it carries, which may run a last close.
+ * A message refused with an error is returned on *discard for the caller to
+ * free after dropping ci_mtx: freeing a message drops the descriptors it
+ * carries, which may run a last close.
  */
 static int
 mac_capability_instance_enqueue_tx(struct mac_capability_instance *s, struct mac_capability_msg *msg,
@@ -368,13 +313,6 @@ mac_capability_instance_enqueue_tx(struct mac_capability_instance *s, struct mac
 	if ((s->ci_flags & MAC_CAPABILITY_SF_DEAD) || s->ci_service == NULL) {
 		*discard = msg;
 		return (ECONNRESET);
-	}
-	switch (mac_capability_call_intercept_locked(s, msg)) {
-	case MAC_CAPABILITY_TX_TAKEN:
-		return (0);
-	case MAC_CAPABILITY_TX_DISCARD:
-		*discard = msg;
-		return (0);
 	}
 	hard_limit = (int)s->ci_service->csvc_queue_depth * MAC_CAPABILITY_TX_HARD_MULT;
 	if (!force && s->ci_txqlen >= (int)s->ci_service->csvc_tx_limit) {
@@ -746,7 +684,6 @@ mac_capability_dispatch_task(void *context, int pending __unused)
 				STAILQ_INSERT_TAIL(&deadq, msg, cm_link);
 			/* SENDMSG capacity was genuinely released. */
 			KNOTE_LOCKED(&s->ci_wknotes, 0);
-			wakeup(&s->ci_wknotes);	/* SEND_F_WAIT */
 		}
 		if (s->ci_inflight == 0 && (s->ci_flags & MAC_CAPABILITY_SF_DEAD)) {
 			wakeup(&s->ci_inflight);
@@ -835,8 +772,6 @@ mac_capability_service_create(const struct mac_capability_service_params *p,
 	svc->csvc_ops = p->ops;
 	svc->csvc_has_handler = p->ops->co_handler != NULL;
 	svc->csvc_has_call = p->ops->co_call != NULL;
-	svc->csvc_has_direct_peer = p->ops->co_direct_peer != NULL;
-	svc->csvc_has_txdrain = p->ops->co_txdrain != NULL;
 	svc->csvc_arg = p->arg;
 	svc->csvc_instance_limit = instance_limit;
 	svc->csvc_tx_limit = p->tx_limit > 0 ? p->tx_limit :
@@ -912,7 +847,6 @@ mac_capability_instance_revoke_reason(struct mac_capability_instance *s,
 	wakeup(&s->ci_txq);
 	KNOTE_LOCKED(&s->ci_rknotes, 0);
 	KNOTE_LOCKED(&s->ci_wknotes, 0);
-	wakeup(&s->ci_wknotes);	/* SEND_F_WAIT */
 
 	/*
 	 * If the current thread IS the handler (self-revoke from
@@ -1044,7 +978,6 @@ mac_capability_service_destroy(struct mac_capability_service *svc)
 			wakeup(&s->ci_txq);
 			KNOTE_LOCKED(&s->ci_rknotes, 0);
 			KNOTE_LOCKED(&s->ci_wknotes, 0);
-			wakeup(&s->ci_wknotes);	/* SEND_F_WAIT */
 		}
 		mtx_unlock(&s->ci_mtx);
 	}
@@ -1056,15 +989,15 @@ mac_capability_service_destroy(struct mac_capability_service *svc)
 		taskqueue_drain_all(svc->csvc_taskq);
 
 	/*
-	 * Wait for in-flight work run in user threads to complete: co_call,
-	 * and the op-bracketed callbacks (co_fdclose, co_txdrain,
-	 * co_direct_peer).  After taskqueue drain, any remaining inflight
-	 * count is theirs.  Sleep on the busy instance's own count, under
-	 * ci_mtx: every path that brings ci_inflight to 0 on a revoked
-	 * instance wakes &ci_inflight with ci_mtx held.  A held reference
-	 * keeps the instance while the registry lock is dropped; one that
-	 * is in flight always has a reference (CALL holds one, the others
-	 * run under a file reference before close drops the last).
+	 * Wait for in-flight work run in user threads to complete: co_call
+	 * and the op-bracketed callback co_fdclose.  After taskqueue drain,
+	 * any remaining inflight count is theirs.  Sleep on the busy
+	 * instance's own count, under ci_mtx: every path that brings
+	 * ci_inflight to 0 on a revoked instance wakes &ci_inflight with
+	 * ci_mtx held.  A held reference keeps the instance while the
+	 * registry lock is dropped; one that is in flight always has a
+	 * reference (CALL holds one, co_fdclose runs under a file reference
+	 * before close drops the last).
 	 */
 	for (;;) {
 		struct mac_capability_instance *busy = NULL;

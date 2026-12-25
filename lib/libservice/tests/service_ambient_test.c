@@ -79,8 +79,8 @@ ATF_TC_BODY(descriptor_cannot_grant_discovery, tc)
 }
 
 /*
- * Only a connector is a route (channel S4b): a pipe, a channel(4) end, a
- * mac_capability instance and a listener are EINVAL.
+ * Only a connector is a route (channel S4b): a pipe, a channel(4) end and a
+ * listener are EINVAL.
  */
 ATF_TC_WITHOUT_HEAD(non_channel_install_rejected);
 ATF_TC_BODY(non_channel_install_rejected, tc)
@@ -97,12 +97,6 @@ ATF_TC_BODY(non_channel_install_rejected, tc)
 	ATF_REQUIRE_EQ(0, chan_pair(pair, 0, -1));
 	ATF_CHECK_EQ(-1, service_install_ambient_lookup(pair[0]));
 	ATF_CHECK_EQ_MSG(EINVAL, errno, "channel end: %s", strerror(errno));
-	close(pair[0]);
-	close(pair[1]);
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(pair));
-	ATF_CHECK_EQ(-1, service_install_ambient_lookup(pair[0]));
-	ATF_CHECK_EQ_MSG(EINVAL, errno, "mac_capability instance: %s",
-	    strerror(errno));
 	close(pair[0]);
 	close(pair[1]);
 	ATF_REQUIRE_EQ(0, chan_listen(pair, 0, 0, -1));

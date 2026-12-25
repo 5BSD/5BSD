@@ -2,7 +2,6 @@
 /* Copyright (c) 2026 Kory Heard */
 #include <sys/capsicum.h>
 #include <sys/channel.h>
-#include <sys/ioctl.h>
 #include <sys/stat.h>
 
 #include <dev/mac_capability/mac_capability_ioctl.h>
@@ -166,21 +165,11 @@ ValidateDescriptor(int fd, uint32_t type, uint32_t rights)
 		break;
 	}
 	case ZX_OBJ_TYPE_CHANNEL: {
-		// A channel(4) end, or a mac_capability "channel" instance.
+		// A channel(4) end; any other descriptor is not a channel.
 		struct chan_info ci {};
-		if (chan_ctl(fd, CHAN_CTL_INFO, &ci) == 0) {
-			if (ci.ci_kind != CHAN_END)
-				return EFTYPE;
-			break;
-		}
-		// Not a channel(4) descriptor, or one without CAP_FSTAT,
-		// which cannot say: a mac_capability instance answers GETINFO.
-		if (errno != EINVAL && errno != ENOTCAPABLE)
-			return errno;
-		mac_capability_info_args info {};
-		if (ioctl(fd, MAC_CAPABILITY_GETINFO, &info) != 0)
-			return errno;
-		if (strncmp(info.name, "channel", sizeof(info.name)) != 0)
+		if (chan_ctl(fd, CHAN_CTL_INFO, &ci) != 0)
+			return errno == EINVAL ? EFTYPE : errno;
+		if (ci.ci_kind != CHAN_END)
 			return EFTYPE;
 		break;
 	}

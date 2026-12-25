@@ -2,7 +2,7 @@
 /* Copyright (c) 2026 Kory Heard */
 /*
  * latency_bench [N]: N tracecmp_open() calls against BSDTrace's real
- * per-session server over a capability channel (see
+ * per-session server over a channel(4) pair (see
  * tools/build/fuchsia/daemon_bench.h).  libtracecmp opens one session per
  * call (feature negotiation, then Open delivering a consumer descriptor), so
  * each sample is the complete client operation, including the session fork
@@ -30,7 +30,7 @@ bench_service_open(const char *name, int *fdp)
 	pid_t child;
 
 	(void)name;
-	if (mac_capability_channel_create(ends) != 0)
+	if (chan_pair(ends, 0, -1) != 0)
 		return (-1);
 	child = fork();
 	if (child == -1)

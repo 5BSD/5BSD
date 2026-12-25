@@ -449,8 +449,7 @@ All are counted on their own lines, not as passes.
 `options QUOTA`, which GENERIC and MINIMAL have, and skip on a kernel
 configured without it with `DEFERRED_QUOTA_KERNEL_TIER`.  A case that sees its
 defect only through WITNESS or INVARIANTS
-(`mac_capability_channel_test:refused_forward_frees_outside_mutex`,
-`ufs_suspend_atime:closed_at_resume`, `ufs_quota_lock_order`) skips on a
+(`ufs_suspend_atime:closed_at_resume`, `ufs_quota_lock_order`) skips on a
 kernel without them (GENERIC-NODEBUG) with `DEFERRED_DEBUG_KERNEL_TIER`.
 
 A `tests/sys/dq` case that needs a fault knob of `options DQ_FAULT_INJECTION`
@@ -620,6 +619,30 @@ slots held, `lockf(1)` processes on the heavy-build lock; read-only) at the
 start, at every progress line and at the end; the run's output ends with
 `HOST_LOAD samples=... start= peak= end= max_qemus= max_slots=
 max_heavy_build_lockf=` and `LAST_PROGRESS at=EPOCH LINE`.
+During the kyua step (only there: the BSDTime phase and extra scripts are
+not covered) the guest records guest-wide stalls, times when the guest
+schedules nothing, as under TCG on a loaded host. One `iostat -C -n 0 -w 1`
+(counters only) stamped by awk, nothing forked per tick, writes
+`<end epoch> <gap> <idle>` to `kyua-results/guest-stalls` for every CPU line
+at least 3 s after the one before (the stamps are whole seconds, so a line
+on time is 1 or 2 s after the last; 3 s or more means it was over a second
+late). The stamps are the guest's realtime clock: a case that steps the
+clock can invent or hide a gap, and is then the case named. After
+`HOST_LOAD` the run prints `GUEST_STALL count=N max=Ns at=TIME recorder=R`
+(or `GUEST_STALL count=0 recorder=R`), where R is `stopped`, `died` (the
+recorder ended early, so the record does not cover the whole step) or
+`unfinished` (the guest never reached the stop, as after an expiry), and
+one `GUEST_STALL_GAP gap= idle= end= cases=` line per stall. `gap=` is the
+interval between the sampler's lines, so the stall itself is about a second
+shorter; `idle=` is the guest's idle CPU over that interval (high: the guest
+had spare CPU, so the host starved it; low does not decide, because a
+descheduled vCPU's missed ticks are charged to whatever ran next); `cases=`
+names the cases running
+during it from `results.db`, `between cases` when none was, and
+`unattributed` when the host has no sqlite3 or the store has no committed
+result (kyua commits at its end, so an expired step has none). A stall is
+evidence, not a verdict: a case that timed out under host load is rerun
+once at low load before it counts against a branch (the branch process).
 `known-lor.txt` holds Python regular expressions matched against a whole
 report, through the end of its "attempted at" stack (a multi-hop report
 lists every hop first, so there is no line cap), each entry naming the

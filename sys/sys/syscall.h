@@ -585,4 +585,6 @@
 #define	SYS_jail_socket	1038
 #define	SYS_ifnet_derive	1039
 #define	SYS_rdom_join	1040
-#define	SYS_MAXSYSCALL	1041
+#define	SYS_vnet_create	1041
+#define	SYS_vnet_open	1042
+#define	SYS_MAXSYSCALL	1043

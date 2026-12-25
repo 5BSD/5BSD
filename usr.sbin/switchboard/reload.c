@@ -99,6 +99,9 @@ svc_by_label(const char *label)
 void
 svc_remove(struct svc_runtime *svc)
 {
+	char label[SWITCHBOARD_LABEL_MAX];
+	uint64_t dq_gid;
+	uid_t owner_uid;
 	unsigned idx;
 
 	for (idx = 0; idx < sd.nservices && sd.services[idx] != svc; idx++)
@@ -131,11 +134,16 @@ svc_remove(struct svc_runtime *svc)
 		(void)close(svc->coalition_fd);
 	svc_responsibility_clear(svc);
 
+	strlcpy(label, svc->manifest.label, sizeof(label));
+	owner_uid = svc->owner_uid;
+	dq_gid = svc->dq_gid;
 	memmove(&sd.services[idx], &sd.services[idx + 1],
 	    (sd.nservices - idx - 1) * sizeof(sd.services[0]));
 	sd.nservices--;
 	sd.services[sd.nservices] = NULL;
 	free(svc);
+	/* Waiters kept for this unit's restart get no restart now. */
+	on_demand_restart_check(label, owner_uid, dq_gid, switchboard_kq);
 }
 
 /* Compare and queue the policy that launch actually enforces. */

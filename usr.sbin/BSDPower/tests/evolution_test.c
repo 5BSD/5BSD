@@ -12,10 +12,10 @@
  *   bsd:1 methods, and the added strict method closes only that session.
  */
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
-#include <channel.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <powercmp.h>
@@ -83,7 +83,7 @@ ATF_TC_BODY(v1_client_with_v2_provider, tc)
 	pid_t peer;
 
 	require_plane();
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	peer = launch_peer(tc, "serve", ends[1]);
 	ATF_REQUIRE_EQ(0, powercmp_client_create(ends[0], &client));
 	ATF_CHECK_EQ(0, powercmp_states(client, &supported));
@@ -107,7 +107,7 @@ ATF_TC_BODY(v2_client_with_v1_provider, tc)
 
 	require_plane();
 	powercmp_config_defaults(&config);
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	provider = fork();
 	ATF_REQUIRE(provider >= 0);
 	if (provider == 0) {

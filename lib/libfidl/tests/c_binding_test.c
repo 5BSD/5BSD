@@ -2,9 +2,9 @@
 /* Copyright (c) 2026 Kory Heard */
 /* This translation unit must compile as ISO C, not C++. */
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/event.h>
 
-#include <channel.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <fidl/bsd.runtime.test/c/bsd.h>
@@ -286,7 +286,7 @@ test_collections(void)
 	uint32_t txid;
 	struct fidl_bsd_connection *client, *server;
 	struct collection_state state = { .taken = -1 };
-	CHECK(mac_capability_channel_create(ends) == 0);
+	CHECK(chan_pair(ends, 0, -1) == 0);
 	CHECK(
 	    fidl_bsd_connection_create(ends[0], FIDL_BSD_CLIENT, &client) == 0);
 	CHECK(
@@ -540,7 +540,7 @@ test_flexible(void)
 	uint32_t txid;
 	struct fidl_bsd_connection *client, *server;
 	struct flexible_state state = { 0 };
-	CHECK(mac_capability_channel_create(ends) == 0);
+	CHECK(chan_pair(ends, 0, -1) == 0);
 	CHECK(
 	    fidl_bsd_connection_create(ends[0], FIDL_BSD_CLIENT, &client) == 0);
 	CHECK(
@@ -692,7 +692,7 @@ test_owned_descriptors(void)
 	struct owned_state state = { 0 };
 	CHECK(fidl_bsd_fd_owned(-1) == FIDL_BSD_FD_ABSENT);
 	CHECK(fidl_bsd_fd_owned(0) == -2 && fidl_bsd_fd_owned(7) == -9);
-	CHECK(mac_capability_channel_create(ends) == 0);
+	CHECK(chan_pair(ends, 0, -1) == 0);
 	struct fidl_bsd_options options = FIDL_BSD_OPTIONS_INITIALIZER;
 	options.max_pending_requests = 1;
 	CHECK(fidl_bsd_connection_create_with_options(ends[0], FIDL_BSD_CLIENT,
@@ -705,7 +705,7 @@ test_owned_descriptors(void)
 	 * Collections cases use a second pair. */
 	int ends2[2];
 	struct fidl_bsd_connection *client2, *server2;
-	CHECK(mac_capability_channel_create(ends2) == 0);
+	CHECK(chan_pair(ends2, 0, -1) == 0);
 	CHECK(fidl_bsd_connection_create(ends2[0], FIDL_BSD_CLIENT, &client2) ==
 	    0);
 	CHECK(fidl_bsd_connection_create(ends2[1], FIDL_BSD_SERVER, &server2) ==
@@ -872,7 +872,7 @@ test_destroy_with_pending_call(void)
 	int ends[2];
 	uint32_t txid;
 	struct fidl_bsd_connection *server;
-	CHECK(mac_capability_channel_create(ends) == 0);
+	CHECK(chan_pair(ends, 0, -1) == 0);
 	CHECK(fidl_bsd_connection_create(ends[0], FIDL_BSD_CLIENT,
 		  &destroying) == 0);
 	CHECK(fidl_bsd_connection_create(ends[1], FIDL_BSD_SERVER, &server) ==
@@ -887,8 +887,9 @@ test_destroy_with_pending_call(void)
 	fidl_bsd_connection_destroy(NULL);
 }
 /*
- * fidl_bsd_connection_call: one synchronous call per system call where the
- * kernel offers MAC_CAPABILITY_CHANNEL_CALL, the ordinary path otherwise.
+ * fidl_bsd_connection_call: one synchronous call per system call (chan_call(2)
+ * on the channel(4) end) when no output is queued, the ordinary path
+ * otherwise.
  * The caller blocks in the kernel, so the server is a forked process.
  */
 static void
@@ -1006,7 +1007,7 @@ test_sync_call(void)
 	struct sync_state s;
 	struct fidl_bsd_connection *other_server;
 	memset(&s, 0, sizeof(s));
-	CHECK(mac_capability_channel_create(ends) == 0);
+	CHECK(chan_pair(ends, 0, -1) == 0);
 	pid_t child = sync_server_fork(ends[1], ends[0]);
 	close(ends[1]);
 	CHECK(fidl_bsd_connection_create(ends[0], FIDL_BSD_CLIENT, &s.client)
@@ -1062,7 +1063,7 @@ test_sync_call(void)
 	CHECK(fidl_bsd_connection_call(s.client, 5000, sync_issue, &s) == 0);
 	CHECK(s.replies == 104);
 	int other[2];
-	CHECK(mac_capability_channel_create(other) == 0);
+	CHECK(chan_pair(other, 0, -1) == 0);
 	CHECK(fidl_bsd_connection_create(other[1], FIDL_BSD_SERVER,
 		  &other_server) == 0);
 	struct sync_state role = { .client = other_server,
@@ -1109,7 +1110,7 @@ main(void)
 	CHECK(fcntl(pipefd[0], F_GETFD) >= 0);
 	close(pipefd[0]);
 	close(pipefd[1]);
-	CHECK(mac_capability_channel_create(ends) == 0);
+	CHECK(chan_pair(ends, 0, -1) == 0);
 	CHECK(fidl_bsd_runtime_abi_version() == FIDL_BSD_ABI_VERSION);
 	struct fidl_bsd_options options = FIDL_BSD_OPTIONS_INITIALIZER;
 	--options.size;
@@ -1247,7 +1248,7 @@ main(void)
 	CHECK(bsd_runtime_test_EndpointExchange_bind(server, &endpoint_handlers,
 		  NULL) == 0);
 	int endpoint_fds[2], received_endpoint = -1;
-	CHECK(mac_capability_channel_create(endpoint_fds) == 0);
+	CHECK(chan_pair(endpoint_fds, 0, -1) == 0);
 	struct bsd_runtime_test_EndpointRequest endpoint_value = {
 		endpoint_fds[0]
 	};

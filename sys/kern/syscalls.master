@@ -3587,5 +3587,19 @@
 		    int fd
 		);
 	}
+1041	AUE_VNET_CREATE	STD|CAPENABLED {
+		int vnet_create(
+			int jfd,
+			uint64_t rights,
+			int flags
+		);
+	}
+1042	AUE_VNET_OPEN	STD|CAPENABLED {
+		int vnet_open(
+			int fd,
+			uint64_t rights,
+			int flags
+		);
+	}
 
 ; vim: syntax=off

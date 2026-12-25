@@ -6,8 +6,8 @@
  * Software identity: wire and identity
  * contract between the kernel stamp, libchannel, libservice, and SwitchBoard.
  *
- * Layout cases need no live capability plane.  The sender-ABI cases build a
- * real channel pair over /dev/mac_capability and skip when it is absent.
+ * Layout cases need no live capability plane.  The sender-ABI case builds a
+ * real chan_pair(2) pair.
  */
 
 #include <sys/types.h>
@@ -16,7 +16,6 @@
 #include <sys/wait.h>
 #include <lookup_identity.h>
 
-#include <dev/mac_capability/mac_capability_channel_proto.h>
 #include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <errno.h>
@@ -86,7 +85,7 @@ ATF_TC_BODY(wire_layout, tc)
 }
 
 static void
-capability_channel_pair(int *first, int *second)
+session_channel_pair(int *first, int *second)
 {
 	int pair[2], error;
 
@@ -181,7 +180,7 @@ ATF_TC_BODY(sender_abi_round_trip, tc)
 
 	(void)tc;
 	memset(&provider, 0, sizeof(provider));
-	capability_channel_pair(&client_fd, &provider_fd);
+	session_channel_pair(&client_fd, &provider_fd);
 	ATF_REQUIRE_EQ(0, channel_create(provider_fd, &provider_options,
 	    &provider.channel));
 	ATF_REQUIRE_EQ(0, channel_set_request_handler(provider.channel,

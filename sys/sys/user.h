@@ -290,6 +290,7 @@ struct user {
 #define	KF_TYPE_CHANNEL		133
 #define	KF_TYPE_RDOM		134
 #define	KF_TYPE_IFNET		135
+#define	KF_TYPE_VNET		136
 #define	KF_TYPE_UNKNOWN	255
 
 #define	KF_VTYPE_VNON	0
@@ -344,6 +345,11 @@ struct user {
 
 /* kf_ifnet_flags: the interface was destroyed (ifnet(2)). */
 #define	KF_IFNET_HUP		0x00000001
+
+/* kf_vnet_flags: network-stack descriptor state (vnet(2)). */
+#define	KF_VNET_NETONLY		0x00000001
+#define	KF_VNET_OWNING		0x00000002
+#define	KF_VNET_HUP		0x00000004
 
 /*
  * Old format.  Has variable hidden padding due to alignment.
@@ -553,6 +559,11 @@ struct kinfo_file {
 				int32_t		kf_ifnet_jid;	/* minter's */
 				uint32_t	kf_ifnet_flags;	/* KF_IFNET_* */
 			} kf_ifnet;
+			struct {
+				int32_t		kf_vnet_jid;
+				uint32_t	kf_vnet_flags;
+				uint64_t	kf_vnet_rights;
+			} kf_vnet;
 			struct {
 				uint32_t	kf_ntsync_type;
 				uint64_t	kf_ntsync_dev;

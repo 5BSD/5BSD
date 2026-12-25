@@ -354,6 +354,8 @@
 #define	CAP_JAIL_REMOVE		CAPRIGHT(1, 0x0080000000000000ULL)
 /* Allows for jail_set(2) with JAIL_USE_DESC. */
 #define	CAP_JAIL_SET		CAPRIGHT(1, 0x0040000000000000ULL)
+/* Allows vnet_open(2) on a full VNET jail descriptor. */
+#define	CAP_JAIL_VNET		CAPRIGHT(1, 0x0000080000000000ULL)
 
 /* Timer file descriptor operations. */
 /* Allows for timerfd_gettime(2). */
@@ -388,7 +390,7 @@
 #define	CAP_JAIL_IFMOVE		CAPRIGHT(1, 0x0000100000000000ULL)
 
 /* All used bits for index 1. */
-#define	CAP_ALL1		CAPRIGHT(1, 0x01FFF00001FFFFFFULL)
+#define	CAP_ALL1		CAPRIGHT(1, 0x01FFF80001FFFFFFULL)
 
 /* Available bits for index 1. */
 #define	CAP_UNUSED1_26		CAPRIGHT(1, 0x0000000002000000ULL)
@@ -409,7 +411,6 @@
 #define	CAP_UNUSED1_41		CAPRIGHT(1, 0x0000010000000000ULL)
 #define	CAP_UNUSED1_42		CAPRIGHT(1, 0x0000020000000000ULL)
 #define	CAP_UNUSED1_43		CAPRIGHT(1, 0x0000040000000000ULL)
-#define	CAP_UNUSED1_44		CAPRIGHT(1, 0x0000080000000000ULL)
 
 /* Backward compatibility. */
 #define	CAP_POLL_EVENT		CAP_EVENT

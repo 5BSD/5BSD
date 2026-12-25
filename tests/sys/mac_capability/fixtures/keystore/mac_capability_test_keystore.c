@@ -11,6 +11,15 @@
  * Protocol (async via SENDMSG/RECVMSG):
  *   Request:  { uint32_t op; uint32_t keyid; uint8_t data[]; }
  *   Reply:    { uint32_t status; uint8_t data[]; }
+ *
+ * KS_OP_HOLD_FETCH keeps its request, and what the request carries, in the
+ * handler until a test lets it go: the handler records that it was entered
+ * and sleeps, with no timeout, until debug.capability_keystore_test.release
+ * is nonzero.  A test sets release to 0 before it sends, reads wait_entered
+ * (which sleeps, interruptibly, until the handler wakes it) and writes 1 to
+ * release; a release written before the handler is entered lets it straight
+ * through, so a test's cleanup can always free it.  One hold at a time.
+ * wait_entered blocks, so it is CTLFLAG_SKIP (sysctl -a does not read it).
  */
 
 #include <sys/param.h>
@@ -20,8 +29,13 @@
 #include <sys/malloc.h>
 #include <sys/module.h>
 #include <sys/mutex.h>
+#include <sys/proc.h>
 #include <sys/queue.h>
+#include <sys/sleepqueue.h>
+#include <sys/sysctl.h>
 #include <sys/ucred.h>
+
+#include <machine/atomic.h>
 
 #include "mac_capability.h"
 #include "mac_capability_test_keystore_proto.h"
@@ -44,6 +58,72 @@ static struct mtx ks_mtx;
 static LIST_HEAD(, ks_entry) ks_entries = LIST_HEAD_INITIALIZER(ks_entries);
 static int ks_nentries;
 static volatile uint64_t ks_next_badge = 1;
+static u_int ks_hold_entered, ks_hold_release;
+
+SYSCTL_NODE(_debug, OID_AUTO, capability_keystore_test, CTLFLAG_RD, 0,
+    "Test keystore fixture");
+
+/* Write: set the release variable and wake a held handler. */
+static int
+ks_hold_release_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	u_int value;
+	int error;
+
+	value = atomic_load_acq_int(&ks_hold_release);
+	error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	atomic_store_rel_int(&ks_hold_release, value);
+	wakeup(&ks_hold_release);
+	return (0);
+}
+SYSCTL_PROC(_debug_capability_keystore_test, OID_AUTO, release,
+    CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
+    ks_hold_release_sysctl, "IU", "Release a held KS_OP_HOLD_FETCH");
+
+/* Read: sleep until a handler is held, return 1.  A signal ends it. */
+static int
+ks_hold_wait_sysctl(SYSCTL_HANDLER_ARGS)
+{
+	u_int value;
+	int error;
+
+	for (;;) {
+		sleepq_lock(&ks_hold_entered);
+		if ((value = atomic_load_acq_int(&ks_hold_entered)) != 0) {
+			sleepq_release(&ks_hold_entered);
+			break;
+		}
+		sleepq_add(&ks_hold_entered, NULL, "macksw", SLEEPQ_SLEEP |
+		    SLEEPQ_INTERRUPTIBLE, 0);
+		if ((error = sleepq_wait_sig(&ks_hold_entered, 0)) != 0)
+			return (error);
+	}
+	return (sysctl_handle_int(oidp, &value, 0, req));
+}
+SYSCTL_PROC(_debug_capability_keystore_test, OID_AUTO, wait_entered,
+    CTLTYPE_UINT | CTLFLAG_RD | CTLFLAG_MPSAFE | CTLFLAG_SKIP, NULL, 0,
+    ks_hold_wait_sysctl, "IU", "Wait for a held KS_OP_HOLD_FETCH");
+
+/* The dispatch task calls the handler with no lock held: it may sleep. */
+static void
+ks_hold(void)
+{
+
+	atomic_store_rel_int(&ks_hold_entered, 1);
+	wakeup(&ks_hold_entered);
+	for (;;) {
+		sleepq_lock(&ks_hold_release);
+		if (atomic_load_acq_int(&ks_hold_release) != 0) {
+			sleepq_release(&ks_hold_release);
+			break;
+		}
+		sleepq_add(&ks_hold_release, NULL, "macksh", SLEEPQ_SLEEP, 0);
+		sleepq_wait(&ks_hold_release, 0);
+	}
+	atomic_store_rel_int(&ks_hold_entered, 0);
+}
 
 static struct ks_entry *
 ks_find(uid_t uid, uint32_t keyid)
@@ -152,9 +232,13 @@ keystore_handler(struct mac_capability_instance *s, const struct mac_capability_
 		 */
 		pause("macksd", MAX(1, hz / 10));
 		/* FALLTHROUGH */
+	case KS_OP_HOLD_FETCH:
 	case KS_OP_FETCH: {
 		char *valbuf, *reply_buf;
 		size_t vallen, reply_len;
+
+		if (req->op == KS_OP_HOLD_FETCH)
+			ks_hold();
 
 		mtx_lock(&ks_mtx);
 		ke = ks_find(uid, req->keyid);

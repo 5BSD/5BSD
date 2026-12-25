@@ -6,21 +6,17 @@
  * connector come from chan_listen(2), and GET gives the process's own line
  * through it, connected on first use, which nobody here accepts (a line
  * waits on its listener).  Anything else offered to SET, a channel end or a
- * mac_capability instance included, is EINVAL.
+ * listener included, is EINVAL.
  */
 #include <sys/types.h>
 #include <sys/cap_process.h>
 #include <sys/capsicum.h>
 #include <sys/channel.h>
-#include <sys/ioctl.h>
 #include <sys/procdesc.h>
 #include <sys/wait.h>
 
 #include <bsm/audit.h>
 
-#include <dev/mac_capability/mac_capability_ioctl.h>
-
-#include <channel.h>
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -195,15 +191,9 @@ main(int argc, char **argv)
 	    errno == EINVAL);
 	close(fd);
 	/*
-	 * Since channel S4b only a connector routes: a mac_capability
-	 * "channel" instance, a channel(4) end and a listener are all
-	 * EINVAL (the own line is ENOTCAPABLE, above).
+	 * Since channel S4b only a connector routes: a channel(4) end and a
+	 * listener are EINVAL (the own line is ENOTCAPABLE, above).
 	 */
-	CHECK(mac_capability_channel_create(g) == 0);
-	CHECK(call(MAC_CAP_PROCESS_SET, g[0], getuid(), NULL) < 0 &&
-	    errno == EINVAL);
-	close(g[0]);
-	close(g[1]);
 	CHECK(chan_pair(g, 0, -1) == 0);
 	CHECK(call(MAC_CAP_PROCESS_SET, g[0], getuid(), NULL) < 0 &&
 	    errno == EINVAL);

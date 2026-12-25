@@ -863,8 +863,7 @@
         "required": "Nested handlers, destroy-from-callback, cancel/peer death, queued sends; positive user/kernel timing samples."
       },
       "scripts": [
-        "channel-observe",
-        "bsdchannel-kernel"
+        "channel-observe"
       ]
     },
     {

@@ -37,7 +37,6 @@ mac_capability_system:::state { @sysstate[copyinstr(arg0)] = count(); }
 mac_capability_isolation:::state { @fistate[copyinstr(arg0)] = count(); }
 mac_capability_node:::call-done { @nodeops[arg0] = count(); }
 mac_capability_node:::deny { @nodedeny[copyinstr(arg0)] = count(); }
-mac_capability_channel:::state { @channelstate[copyinstr(arg0)] = count(); }
 mac_capability_mount:::state { @mountstate[copyinstr(arg0), copyinstr(arg1)] = count(); }
 mac_capability_mount:::deny { @mountdeny[copyinstr(arg0), copyinstr(arg1)] = count(); }
 mac_capability_acct:::state { @acctstate[copyinstr(arg0), arg1] = count(); }
@@ -55,8 +54,6 @@ mac_capability_system:::allow { @sysallow[copyinstr(arg0)] = count(); }
 mac_capability_isolation:::allow-action { @fiallow[copyinstr(arg0)] = count(); }
 mac_capability_isolation:::allow-net { @fiallow["net"] = count(); }
 mac_capability_isolation:::allow-jail { @fiallow["jail"] = count(); }
-mac_capability_channel:::create { @channelstate["create"] = count(); }
-mac_capability_channel:::forward { @channelstate["forward"] = count(); }
 mac_capability_coalition:::signal-set { @costate["signal-set"] = count(); }
 mac_capability_coalition:::deadline-set { @costate["deadline-set"] = count(); }
 mac_capability_coalition:::watchdog-set { @costate["watchdog-set"] = count(); }
@@ -116,9 +113,6 @@ dtrace:::END
 
 	printf("\n--- Node denials ---\n");
 	printa("  %-16s %@d\n", @nodedeny);
-
-	printf("\n--- Channel state ---\n");
-	printa("  %-16s %@d\n", @channelstate);
 
 	printf("\n--- Mount service ---\n");
 	printa("  %-10s %-20s %@d\n", @mountstate);

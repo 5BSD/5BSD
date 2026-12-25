@@ -26,7 +26,8 @@ Committed on dev:
   with JSON output and ktrace syscall counts, `check-bench-compare`.
 - `2ee2c71c7a4` kernel: `MAC_CAPABILITY_CHANNEL_CALL` (send, sleep for the
   reply token, receive in one system call; late reply discarded after
-  timeout; `MAC_CAPABILITY_INFO_F_CHANNEL_CALL` in GETINFO).
+  timeout; `MAC_CAPABILITY_INFO_F_CHANNEL_CALL` in GETINFO).  Both were
+  retired by channel S5 (2026-12-22); the one call is `chan_call(2)`.
 - `b5bf397ad30` schemas `@available(platform="bsd", added=1)` compiled at
   `FIDL_AVAILABLE` (default `bsd:1`); system.Network.PF served as
   `NetworkPf` with `networkcmp_pf_open(3)`; `pf_protocol.h` retired;

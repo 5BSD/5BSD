@@ -442,6 +442,8 @@ FBSD_1.9 {
 	pdself;
 	rdom_join;
 	responsibility_set;
+	vnet_create;
+	vnet_open;
 };
 
 FBSDprivate_1.0 {

@@ -157,6 +157,7 @@ enum prison_state {
 #endif
 #if !defined(_KERNEL) || defined(VIMAGE)
 #define	JAIL_PARAM_VNET			"vnet"
+#define	JAIL_PARAM_NETONLY		"netonly"
 #endif
 
 #define	JAIL_PARAM_ALLOW_SET_HOSTNAME	"allow.set_hostname"
@@ -276,6 +277,7 @@ typedef enum {
  *   (n) read access granted with the network epoch
  */
 struct rdom;
+struct vnetdesc;
 
 struct prison {
 	TAILQ_ENTRY(prison) pr_list;			/* (a) all prisons */
@@ -298,6 +300,9 @@ struct prison {
 	struct knlist	*pr_klist;			/* (m) attached knotes */
 	struct label	*pr_label;			/* (m) MAC label */
 	LIST_HEAD(, jaildesc) pr_descs;			/* (a) attached descriptors */
+#ifdef VIMAGE
+	LIST_HEAD(, vnetdesc) pr_vnetdescs;		/* (m) vnet descriptors */
+#endif
 	void		*pr_sparep;
 	int		 pr_childcount;			/* (a) number of child jails */
 	int		 pr_childmax;			/* (p) maximum child jails */
@@ -351,6 +356,7 @@ struct prison_racct {
 					/* by this jail or an ancestor */
 #define PR_COMPLETE_PROC 0x08000000	/* prison_complete called from */
 					/* prison_proc_free, releases uref */
+#define	PR_NETONLY	0x10000000	/* Network-only prison, cannot attach */
 
 /*
  * Flags for pr_allow

@@ -100,6 +100,27 @@ New label (transition rules only): label assigned after exec
 .El
 .Pp
 If no rule matches, the default policy applies (configurable as allow or deny).
+.Ss Compound operations
+Some checks ask for more than one operation at once:
+.Xr shmat 2
+without
+.Dv SHM_RDONLY
+asks for read and write.
+An allow rule matches such a request only when it names every operation
+asked for; a deny rule matches when it names any of them.
+So a rule allowing read alone does not admit a read-write attach, which
+falls through to the next rule or the default policy, and a rule denying
+write refuses it.
+Two rules allowing read and write separately do not together admit a
+read-write attach.
+For a single operation the two tests are the same.
+The
+.Cm test
+command of
+.Xr mac_abac_ctl 8
+checks one operation only, so it cannot simulate a compound request:
+such a request is admitted by an allow rule only if the dry run reports
+that same rule for each of its operations.
 .Ss Context Constraints
 Rules can include constraints on process attributes beyond labels:
 .Bl -bullet -compact

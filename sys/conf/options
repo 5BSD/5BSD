@@ -319,8 +319,9 @@ CHAN_TEST_HOOKS	opt_channel.h
 VFS_TEST_HOOKS	opt_vfs.h
 
 # IFDESC_TEST_HOOKS makes a test kernel that is never published (interface
-# descriptors, ifnet(2): park a clone create before the cloner links it, or a
-# peer derive before its install; a row of the test-kernel option ledger,
+# descriptors, ifnet(2) and vnet_create(2): park a clone create before the
+# cloner links it, a peer derive before its install, or a stack create after
+# its parent is checked; a row of the test-kernel option ledger,
 # sys/conf/test-options).  It is deliberately not in NOTES: LINT must not
 # build it.
 IFDESC_TEST_HOOKS	opt_ifdesc.h

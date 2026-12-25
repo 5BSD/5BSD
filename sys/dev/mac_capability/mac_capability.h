@@ -130,12 +130,6 @@ enum mac_capability_revoke_reason {
  *     Counted as in-flight work; revoke and service unload wait for it.
  *     Must not synchronously revoke its own instance.
  *     NULL → no notification.
- *
- * co_txdrain(instance, arg)
- *     Called after userspace removes one message from the instance TX queue.
- *     No mac_capability locks are held.  Bearer services use this to kick a
- *     peer whose RX head is waiting to forward into this queue.
- *     NULL → no notification.
  */
 #define	MAC_CAPABILITY_HANDLER_RETRY	(-1)
 
@@ -149,15 +143,6 @@ struct mac_capability_ops {
 		    enum mac_capability_revoke_reason reason, void *arg);
 	void	(*co_fdclose)(struct mac_capability_instance *s, int fd,
 		    struct thread *td, void *arg);
-	void	(*co_txdrain)(struct mac_capability_instance *s, void *arg);
-	/*
-	 * Optional: return a held instance that may receive this instance's
-	 * next message directly on its TX queue, bypassing co_handler and the
-	 * service taskqueue, or NULL to use the normal path.  Called only
-	 * when no earlier message from this instance is queued or in flight.
-	 */
-	struct mac_capability_instance *(*co_direct_peer)(
-		    struct mac_capability_instance *s, void *arg);
 	int	(*co_call)(struct mac_capability_instance *s,
 		    const void *req, size_t reqlen,
 		    struct file **fds, struct filecaps *fcaps, int nfds,
@@ -196,9 +181,6 @@ struct mac_capability_service_params {
 /* ----------------------------------------------------------------
  * Public kernel API.
  * ---------------------------------------------------------------- */
-
-/* Direct channel identity, used to constrain lifetime binding. */
-bool mac_capability_channel_is_service(const struct mac_capability_service *);
 
 /* Service lifecycle. */
 int	mac_capability_service_create(const struct mac_capability_service_params *params,

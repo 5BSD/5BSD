@@ -3381,11 +3381,11 @@ ATF_TC_BODY(fdinfo_unlimited_and_limited, tc)
 }
 
 /*
- * S2 (channel-ipc-promotion.md 13.1, review 1 M1): the mac_capability(4)
- * channel commands are answered only on the ends that
- * mac_capability_channel_create(2) makes.  Any other channel(4) end
- * answers each of them with ENOTTY, as on dev, so its holders' CAP_SEND,
- * CAP_RECV and CAP_SHUTDOWN limits and its charge stand.
+ * No channel(4) end answers a mac_capability(4) command (S5 deleted the S2
+ * transition shim, channel-ipc-promotion.md 13.1): each is ENOTTY, so an
+ * end's holders' CAP_SEND, CAP_RECV and CAP_SHUTDOWN limits and its charge
+ * stand.  The commands are those the shim once answered that the device
+ * still defines.
  */
 static const struct {
 	u_long		cmd;
@@ -3397,7 +3397,6 @@ static const struct {
 	{ MAC_CAPABILITY_RECVMSG_V2, "RECVMSG_V2" },
 	{ MAC_CAPABILITY_RECVMSG_V3, "RECVMSG_V3" },
 	{ MAC_CAPABILITY_RECVMSG_V4, "RECVMSG_V4" },
-	{ MAC_CAPABILITY_CHANNEL_CALL, "CHANNEL_CALL" },
 	{ MAC_CAPABILITY_CALL, "CALL" },
 	{ MAC_CAPABILITY_GETINFO, "GETINFO" },
 	{ MAC_CAPABILITY_REVOKE_SEND, "REVOKE_SEND" },
@@ -3408,7 +3407,7 @@ static const struct {
 	{ MAC_CAPABILITY_MINT_INSTANCE, "MINT_INSTANCE" },
 };
 
-/* Every shim command on fd is ENOTTY; fd and its peer still talk. */
+/* Every command of shim_cmds on fd is ENOTTY; fd and its peer still talk. */
 static void
 check_no_shim(int fd, int peer, const char *what)
 {
@@ -3418,7 +3417,7 @@ check_no_shim(int fd, int peer, const char *what)
 	int fl;
 
 	/*
-	 * Non-blocking, so that on a kernel whose shim answered here the
+	 * Non-blocking, so that on a kernel that answered them here the
 	 * receive commands fail at once, naming the command, instead of
 	 * waiting on an empty queue until the body times out.
 	 */
@@ -3468,8 +3467,8 @@ ATF_TC_BODY(shim_commands_enotty_on_native_ends, tc)
 /*
  * The same with Capsicum: an end limited to CAP_RECV, CAP_EVENT and
  * CAP_IOCTL (CAP_IOCTL kept for FIONREAD) can neither send nor shut the
- * pair down, by chan_send(2), chan_ctl(2) or the shim's SENDMSG and
- * TERMINATE.
+ * pair down, by chan_send(2) or chan_ctl(2); the device's SENDMSG and
+ * TERMINATE are ENOTTY on it.
  */
 ATF_TC_WITHOUT_HEAD(shim_cap_ioctl_no_send_or_shutdown);
 ATF_TC_BODY(shim_cap_ioctl_no_send_or_shutdown, tc)

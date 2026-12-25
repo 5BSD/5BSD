@@ -3,6 +3,7 @@
 /* The actual provider and C client over kernel channels; gate writes are
  * mocked. */
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 
@@ -127,7 +128,7 @@ fixture_create(struct fixture *f, int policy, bool token, int fake)
 		config.clients[0].may_set = true;
 	}
 	*f = (struct fixture) { .fd = -1 };
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	f->child = fork();
 	ATF_REQUIRE(f->child >= 0);
 	if (!f->child) {
@@ -537,7 +538,7 @@ ATF_TC_BODY(reactor_capacity_and_expiry, tc)
 	timecmp_config_defaults(&config);
 	ATF_REQUIRE_EQ(0, bsdtime_test_server_create(100, &server));
 	for (unsigned i = 0; i < 32; ++i) {
-		ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+		ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 		clients[i] = ends[0];
 		char label[64];
 		snprintf(label, sizeof(label), "org.capacity.%u", i);
@@ -545,7 +546,7 @@ ATF_TC_BODY(reactor_capacity_and_expiry, tc)
 		    bsdtime_test_server_add(server, ends[1], label, &config));
 	}
 	ATF_REQUIRE_EQ(32, bsdtime_test_server_count(server));
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	ATF_REQUIRE_EQ(ENOBUFS,
 	    bsdtime_test_server_add(server, ends[1], TEST_LABEL, &config));
 	ATF_REQUIRE_ERRNO(EBADF, fcntl(ends[1], F_GETFD) == -1);
@@ -556,7 +557,7 @@ ATF_TC_BODY(reactor_capacity_and_expiry, tc)
 	ATF_REQUIRE_EQ(0, bsdtime_test_server_count(server));
 	for (unsigned i = 0; i < 32; ++i)
 		close(clients[i]);
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	ATF_REQUIRE_EQ(0,
 	    bsdtime_test_server_add(server, ends[1], TEST_LABEL, &config));
 	close(ends[0]);
@@ -575,7 +576,7 @@ ATF_TC_BODY(reactor_reuses_slots_without_fd_growth, tc)
 	ATF_REQUIRE_EQ(0, bsdtime_test_server_create(1000, &server));
 	for (unsigned i = 0; i < 512; ++i) {
 		int ends[2];
-		ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+		ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 		ATF_REQUIRE_EQ(0,
 		    bsdtime_test_server_add(server, ends[1], TEST_LABEL,
 			&config));
@@ -593,7 +594,7 @@ multi_server(int clients[3])
 {
 	int ends[3][2];
 	for (unsigned i = 0; i < 3; ++i)
-		ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends[i]));
+		ATF_REQUIRE_EQ(0, chan_pair(ends[i], 0, -1));
 	pid_t child = fork();
 	ATF_REQUIRE(child >= 0);
 	if (!child) {
@@ -737,18 +738,18 @@ ATF_TC_BODY(reactor_label_quota_isolated, tc)
 	timecmp_config_defaults(&config);
 	ATF_REQUIRE_EQ(0, bsdtime_test_server_create(30000, &server));
 	for (unsigned i = 0; i < 8; ++i) {
-		ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+		ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 		clients[i] = ends[0];
 		ATF_REQUIRE_EQ(0,
 		    bsdtime_test_server_add(server, ends[1], TEST_LABEL,
 			&config));
 	}
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	ATF_REQUIRE_EQ(ENOBUFS,
 	    bsdtime_test_server_add(server, ends[1], TEST_LABEL, &config));
 	ATF_REQUIRE_ERRNO(EBADF, fcntl(ends[1], F_GETFD) == -1);
 	close(ends[0]);
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	clients[8] = ends[0];
 	ATF_REQUIRE_EQ(0,
 	    bsdtime_test_server_add(server, ends[1], "org.other", &config));

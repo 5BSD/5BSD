@@ -13,10 +13,10 @@
  *   List, and the added strict method closes only that session.
  */
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
-#include <channel.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -66,11 +66,8 @@ reap(pid_t child)
 static void
 channel_pair(int ends[2])
 {
-	if (mac_capability_channel_create(ends) == -1) {
-		if (errno == ENOSYS)
-			atf_tc_skip("capability channel syscall unavailable");
-		atf_tc_fail("channel creation: %s", strerror(errno));
-	}
+	ATF_REQUIRE_MSG(chan_pair(ends, 0, -1) == 0, "chan_pair: %s",
+	    strerror(errno));
 }
 
 ATF_TC_WITHOUT_HEAD(v1_client_with_v2_provider);

@@ -248,7 +248,7 @@ abac_rule_matches(const struct abac_rule *rule,
 {
 
 	/* Check if operation is covered by this rule */
-	if ((rule->vr_operations & op) == 0)
+	if (!abac_rule_covers_op(rule, op))
 		return (false);
 
 	/* Check subject pattern (uses compact rule pattern) */

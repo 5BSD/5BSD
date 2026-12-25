@@ -10,6 +10,7 @@
  * ("call").  Prints the wall time per call; run under ktrace -t c to count
  * system calls per call.  Installed for in-VM use (not a Kyua test).
  */
+#include <sys/channel.h>
 #include <sys/wait.h>
 
 #include <errno.h>
@@ -22,8 +23,6 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-
-#include <channel.h>
 
 static void
 die(const char *what, int error)
@@ -90,7 +89,7 @@ main(int argc, char **argv)
 	char text[64];
 	memset(text, 'x', sizeof(text));
 	int ends[2];
-	if (mac_capability_channel_create(ends) != 0)
+	if (chan_pair(ends, 0, -1) != 0)
 		die("channel pair", errno);
 	pid_t child = fork();
 	if (child == -1)

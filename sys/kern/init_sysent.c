@@ -1089,4 +1089,6 @@ struct sysent sysent[] = {
 	{ .sy_narg = AS(jail_socket_args), .sy_call = (sy_call_t *)sys_jail_socket, .sy_auevent = AUE_JAIL_SOCKET, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1038 = jail_socket */
 	{ .sy_narg = AS(ifnet_derive_args), .sy_call = (sy_call_t *)sys_ifnet_derive, .sy_auevent = AUE_IFNET_DERIVE, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1039 = ifnet_derive */
 	{ .sy_narg = AS(rdom_join_args), .sy_call = (sy_call_t *)sys_rdom_join, .sy_auevent = AUE_RDOM_JOIN, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1040 = rdom_join */
+	{ .sy_narg = AS(vnet_create_args), .sy_call = (sy_call_t *)sys_vnet_create, .sy_auevent = AUE_VNET_CREATE, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1041 = vnet_create */
+	{ .sy_narg = AS(vnet_open_args), .sy_call = (sy_call_t *)sys_vnet_open, .sy_auevent = AUE_VNET_OPEN, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1042 = vnet_open */
 };

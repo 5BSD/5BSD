@@ -5,7 +5,7 @@
  *
  * Plane tests for BSDPower(8)'s per-session request handler.
  *
- * A real capability channel is created through /dev/mac_capability; BSDPower's
+ * A real channel(4) pair is created with chan_pair(2); BSDPower's
  * per-session FIDL server (bsdpower_test_serve_session) runs the provider end
  * in a forked child while the test drives the client end with the real
  * libpowercmp client (bsd.power.v1 bindings), exactly as it would over a held
@@ -25,13 +25,10 @@
  * /dev/mac_capability cannot be opened.
  */
 
-#include <sys/ioctl.h>
+#include <sys/channel.h>
 #include <sys/param.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
-
-#include <dev/mac_capability/mac_capability_channel_proto.h>
-#include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <atf-c.h>
 #include <errno.h>
@@ -72,27 +69,6 @@ _Static_assert(sizeof(struct wire_header) == 16, "FIDL header");
 #define ORD_SUSPEND	UINT64_C(0x77e5c25be901e930)
 
 /* Open a capability endpoint by well-known name, or -1 (errno preserved). */
-static int
-capability_connect(const char *name)
-{
-	struct mac_capability_connect_args connect;
-	int control, error;
-
-	control = open("/dev/mac_capability", O_RDWR | O_CLOEXEC);
-	if (control < 0)
-		return (-1);
-	memset(&connect, 0, sizeof(connect));
-	strlcpy(connect.name, name, sizeof(connect.name));
-	if (ioctl(control, MAC_CAPABILITY_CONNECT, &connect) == -1) {
-		error = errno;
-		close(control);
-		errno = error;
-		return (-1);
-	}
-	close(control);
-	return (connect.fd);
-}
-
 static void
 require_plane(void)
 {
@@ -107,22 +83,12 @@ require_plane(void)
 static void
 channel_pair(int *client, int *provider)
 {
-	struct mac_capability_recvmsg_args receive;
-	struct mac_capability_sendmsg_args send;
-	uint32_t operation;
+	int ends[2];
 
-	*client = capability_connect("channel");
-	ATF_REQUIRE_MSG(*client >= 0, "connect channel: %s", strerror(errno));
-	operation = CHANNEL_OP_CREATE;
-	memset(&send, 0, sizeof(send));
-	send.payload = &operation;
-	send.payload_len = sizeof(operation);
-	ATF_REQUIRE_EQ(0, ioctl(*client, MAC_CAPABILITY_SENDMSG, &send));
-	memset(&receive, 0, sizeof(receive));
-	receive.fds = provider;
-	receive.nfds = 1;
-	ATF_REQUIRE_EQ(0, ioctl(*client, MAC_CAPABILITY_RECVMSG, &receive));
-	ATF_REQUIRE_EQ(1, receive.nfds);
+	ATF_REQUIRE_MSG(chan_pair(ends, 0, -1) == 0, "chan_pair: %s",
+	    strerror(errno));
+	*client = ends[0];
+	*provider = ends[1];
 }
 
 /*

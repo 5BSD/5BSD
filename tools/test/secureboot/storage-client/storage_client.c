@@ -4,12 +4,11 @@
 #include <sys/types.h>
 #include <sys/capsicum.h>
 #include <sys/cap_authority.h>
+#include <sys/channel.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
-#include <sys/ioctl.h>
 #include <sys/zfshandle.h>
-#include <dev/mac_capability/mac_capability_ioctl.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -141,8 +140,8 @@ retained_access_probe(int directory, int file, struct storage_test_result *resul
 	return (0);
 }
 
-/* GETINFO is a valid, read-only transport admission probe: it always reaches
- * the same invocation check used by channel send/receive ioctls.
+/* CHAN_CTL_INFO is a valid, read-only transport admission probe: it always
+ * reaches the same invocation check as chan_send(2) and chan_recv(2).
  * No malformed FIDL request or provider-side parser failure supplies denial. */
 static int
 channel_invocation_probe(struct service_context *context,
@@ -150,12 +149,12 @@ channel_invocation_probe(struct service_context *context,
 {
 	struct launch_grant_info authority;
 	struct storage_operation_result observed = {-2, 0};
-	struct mac_capability_info_args info;
+	struct chan_info info;
 	int fd, report[2], status;
 	pid_t child;
 
 	CHECK(service_connect(context, "system.Filesystem", &fd) == 0);
-	CHECK(ioctl(fd, MAC_CAPABILITY_GETINFO, &info) == 0);
+	CHECK(chan_ctl(fd, CHAN_CTL_INFO, &info) == 0);
 	CHECK(pipe(report) == 0);
 	child = fork(); CHECK(child >= 0);
 	if (child == 0) {
@@ -165,14 +164,14 @@ channel_invocation_probe(struct service_context *context,
 		    auth_self(&authority) == -1 ||
 		    !authority.valid) _exit(1);
 		errno = 0;
-		observed.result = ioctl(fd, MAC_CAPABILITY_GETINFO, &info);
+		observed.result = chan_ctl(fd, CHAN_CTL_INFO, &info);
 		observed.error = errno;
 		_exit(write(report[1], &observed, sizeof(observed)) == sizeof(observed) ? 0 : 2);
 	}
 	close(report[1]);
 	CHECK(read(report[0], &observed, sizeof(observed)) == sizeof(observed));
 	CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
-	CHECK(ioctl(fd, MAC_CAPABILITY_GETINFO, &info) == 0);
+	CHECK(chan_ctl(fd, CHAN_CTL_INFO, &info) == 0);
 	CHECK(close(report[0]) == 0 && close(fd) == 0);
 	result->channel_fork = observed;
 	return (0);
@@ -366,11 +365,10 @@ main(void)
 	    .fork_write_result = -2, .retained_read_result = -2,
 	    .retained_write_result = -2 };
 	struct storage_test_request request;
-	struct mac_capability_recvmsg_args receive = {
-	    .payload = &request, .payload_len = sizeof(request),
-	    .flags = MAC_CAPABILITY_RECV_F_WAIT, ._reserved = {45000} };
-	struct mac_capability_sendmsg_args send = {
-	    .payload = &result, .payload_len = sizeof(result) };
+	struct chan_msg receive = {
+	    .cm_data = &request, .cm_len = sizeof(request) };
+	struct chan_msg send = {
+	    .cm_data = &result, .cm_len = sizeof(result) };
 	int fd;
 
 	if (service_acquire(&context) == -1 || service_provider_create(&provider) == -1 ||
@@ -378,8 +376,9 @@ main(void)
 	    service_provider_enter_capability_mode(provider) == -1 ||
 	    service_provider_ready(provider) == -1 ||
 	    service_listener_accept(listener, &identity, &fd) == -1 ||
-	    ioctl(fd, MAC_CAPABILITY_RECVMSG, &receive) == -1 ||
-    receive.payload_len != sizeof(request) || receive.nfds != 0 || request.version != STORAGE_TEST_VERSION ||
+	    chan_recv(fd, &receive, CHAN_WAIT, NULL) == -1 ||
+    receive.cm_len != sizeof(request) || receive.cm_nfds != 0 ||
+    (receive.cm_flags & CHAN_RF_REQUEST) == 0 || request.version != STORAGE_TEST_VERSION ||
     (request.flags & ~STORAGE_TEST_CRASH) != 0)
 		return (1);
 	for (size_t i = 0; i < STORAGE_NAMESPACE_OPERATIONS; i++) {
@@ -388,8 +387,8 @@ main(void)
 	}
 	result.line = exercise(context, &request, &result);
 	result.error = result.line == 0 ? 0 : errno;
-	send.reply_token = receive.reply_token;
-	if (ioctl(fd, MAC_CAPABILITY_SENDMSG, &send) == -1)
+	send.cm_token = receive.cm_token;
+	if (chan_send(fd, &send, CHAN_REPLY, NULL) == -1)
 		return (1);
 	alarm(0);
 	/* Keep the replied channel alive until VM cleanup. */

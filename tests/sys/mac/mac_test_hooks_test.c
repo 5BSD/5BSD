@@ -5,6 +5,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/extattr.h>
 #include <sys/linker.h>
 #include <sys/file.h>
@@ -21,8 +22,6 @@
 #include <sys/wait.h>
 
 #include <atf-c.h>
-
-#include <channel.h>
 
 #include "mac_capability_ioctl.h"
 #include "mac_capability_capprotect_proto.h"
@@ -983,59 +982,65 @@ lowest_free_fd(void)
 ATF_TC(channel_attachment_receive_checked);
 ATF_TC_HEAD(channel_attachment_receive_checked, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "A descriptor attached to a capability "
-	    "channel message passes file_check_receive; a refusal installs "
-	    "nothing");
+	atf_tc_set_md_var(tc, "descr", "A descriptor attached to a channel(4) "
+	    "message passes file_check_receive; a refusal installs nothing");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(channel_attachment_receive_checked, tc)
 {
-	struct mac_capability_recvmsg_args ra;
-	struct mac_capability_sendmsg_args sa;
+	struct chan_msg m;
 	char payload;
 	int before, ch[2], pipefd[2], received, lowest;
 
 	reset_denies();
-	if (mac_capability_channel_create(ch) == -1)
-		atf_tc_skip("no capability channels: %s", strerror(errno));
+	ATF_REQUIRE_MSG(chan_pair(ch, 0, -1) == 0, "chan_pair: %s",
+	    strerror(errno));
 	ATF_REQUIRE(pipe(pipefd) == 0);
 
 	for (int deny = 0; deny <= 1; deny++) {
 		payload = 'c';
-		memset(&sa, 0, sizeof(sa));
-		sa.payload = &payload;
-		sa.payload_len = sizeof(payload);
-		sa.fds = &pipefd[0];
-		sa.nfds = 1;
-		ATF_REQUIRE(ioctl(ch[0], MAC_CAPABILITY_SENDMSG, &sa) == 0);
+		memset(&m, 0, sizeof(m));
+		m.cm_data = &payload;
+		m.cm_len = sizeof(payload);
+		m.cm_fds = &pipefd[0];
+		m.cm_nfds = 1;
+		ATF_REQUIRE(chan_send(ch[0], &m, 0, NULL) == 0);
 		received = -1;
-		memset(&ra, 0, sizeof(ra));
-		ra.payload = &payload;
-		ra.payload_len = sizeof(payload);
-		ra.fds = &received;
-		ra.nfds = 1;
+		memset(&m, 0, sizeof(m));
+		m.cm_data = &payload;
+		m.cm_len = sizeof(payload);
+		m.cm_fds = &received;
+		m.cm_nfds = 1;
 		lowest = lowest_free_fd();
 		before = counter("file_check_receive");
 		if (!deny) {
-			ATF_REQUIRE(ioctl(ch[1], MAC_CAPABILITY_RECVMSG,
-			    &ra) == 0);
-			ATF_REQUIRE_EQ(1, ra.nfds);
+			ATF_REQUIRE(chan_recv(ch[1], &m, 0, NULL) == 0);
+			ATF_REQUIRE_EQ(1, m.cm_nfds);
 			ATF_REQUIRE(received >= 0);
 			ATF_REQUIRE(close(received) == 0);
 		} else {
 			write_deny_value("file_check_receive", EPERM);
-			ATF_REQUIRE_ERRNO(EPERM, ioctl(ch[1],
-			    MAC_CAPABILITY_RECVMSG, &ra) == -1);
+			ATF_REQUIRE_ERRNO(EPERM,
+			    chan_recv(ch[1], &m, 0, NULL) == -1);
 			write_deny_value("file_check_receive", 0);
 			/*
-			 * ioctl(2) copies an argument back only on success,
-			 * so ra.nfds is not reported; the descriptor array
-			 * and the table are the evidence.
+			 * The refused message stays queued; the descriptor
+			 * array, left as the test set it, and the table are
+			 * the evidence that nothing was installed.
 			 */
 			ATF_CHECK_EQ(-1, received);
 			ATF_CHECK_EQ(lowest, lowest_free_fd());
 		}
 		require_counter_bump("file_check_receive", before);
+		if (deny) {
+			/* Once admitted, the kept message is delivered whole. */
+			ATF_REQUIRE_MSG(chan_recv(ch[1], &m, 0, NULL) == 0,
+			    "the refused message was not kept: %s",
+			    strerror(errno));
+			ATF_REQUIRE_EQ(1, m.cm_nfds);
+			ATF_REQUIRE(received >= 0);
+			ATF_REQUIRE(close(received) == 0);
+		}
 	}
 	close(pipefd[0]);
 	close(pipefd[1]);

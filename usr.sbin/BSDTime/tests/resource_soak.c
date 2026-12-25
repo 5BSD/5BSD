@@ -3,11 +3,11 @@
 /* Opt-in, host-safe soak of the actual C client and provider session reactor.
  */
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/procctl.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 
-#include <channel.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -221,7 +221,7 @@ main(int argc, char **argv)
 		int idle[IDLE_CLIENTS];
 		for (unsigned i = 0; i < IDLE_CLIENTS; ++i) {
 			int ends[2];
-			if (mac_capability_channel_create(ends) ||
+			if (chan_pair(ends, 0, -1) ||
 			    bsdtime_test_server_add(server, ends[1],
 				"org.soak.idle", &config))
 				fail("idle admission");
@@ -230,7 +230,7 @@ main(int argc, char **argv)
 		for (unsigned i = 0; i < CLIENTS; ++i) {
 			int ends[2];
 			workers[i].allowed = i % 2 == 0;
-			if (mac_capability_channel_create(ends) ||
+			if (chan_pair(ends, 0, -1) ||
 			    bsdtime_test_server_add(server, ends[1],
 				workers[i].allowed ? "org.soak.allowed" :
 						     "org.soak.denied",

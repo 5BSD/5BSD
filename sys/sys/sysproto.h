@@ -2133,6 +2133,16 @@ struct ifnet_derive_args {
 struct rdom_join_args {
 	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
 };
+struct vnet_create_args {
+	char jfd_l_[PADL_(int)]; int jfd; char jfd_r_[PADR_(int)];
+	char rights_l_[PADL_(uint64_t)]; uint64_t rights; char rights_r_[PADR_(uint64_t)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+};
+struct vnet_open_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+	char rights_l_[PADL_(uint64_t)]; uint64_t rights; char rights_r_[PADR_(uint64_t)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+};
 int	sys__exit(struct thread *, struct _exit_args *);
 int	sys_fork(struct thread *, struct fork_args *);
 int	sys_read(struct thread *, struct read_args *);
@@ -2587,6 +2597,8 @@ int	sys_ifnet_create(struct thread *, struct ifnet_create_args *);
 int	sys_jail_socket(struct thread *, struct jail_socket_args *);
 int	sys_ifnet_derive(struct thread *, struct ifnet_derive_args *);
 int	sys_rdom_join(struct thread *, struct rdom_join_args *);
+int	sys_vnet_create(struct thread *, struct vnet_create_args *);
+int	sys_vnet_open(struct thread *, struct vnet_open_args *);
 
 #ifdef COMPAT_43
 
@@ -3459,6 +3471,8 @@ int	freebsd14_setgroups(struct thread *, struct freebsd14_setgroups_args *);
 #define	SYS_AUE_jail_socket	AUE_JAIL_SOCKET
 #define	SYS_AUE_ifnet_derive	AUE_IFNET_DERIVE
 #define	SYS_AUE_rdom_join	AUE_RDOM_JOIN
+#define	SYS_AUE_vnet_create	AUE_VNET_CREATE
+#define	SYS_AUE_vnet_open	AUE_VNET_OPEN
 
 #undef PAD_
 #undef PADL_

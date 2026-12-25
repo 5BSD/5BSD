@@ -89,6 +89,8 @@ const cap_rights_t cap_jail_remove_rights =
     CAP_RIGHTS_INITIALIZER(CAP_JAIL_REMOVE);
 const cap_rights_t cap_jail_set_rights =
     CAP_RIGHTS_INITIALIZER(CAP_JAIL_SET);
+const cap_rights_t cap_jail_vnet_rights =
+    CAP_RIGHTS_INITIALIZER(CAP_JAIL_VNET);
 const cap_rights_t cap_rdom_configure_rights =
     CAP_RIGHTS_INITIALIZER(CAP_RDOM_CONFIGURE);
 const cap_rights_t cap_rdom_observe_rights =

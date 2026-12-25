@@ -106,6 +106,13 @@
  * for SYSCTL_PROC and SYSCTL_NODE.
  */
 #define	CTLFLAG_NEEDGIANT 0x00000800	/* Handler require Giant */
+/*
+ * 5BSD: a CTLFLAG_VNET OID whose custom handler may be reached through a
+ * VNET descriptor (VNIOC_SYSCTL, vnet_create(2)); standard value handlers
+ * need no opt-in.  Give it only to a handler that decides no authority
+ * from req->td and touches only per-vnet state.
+ */
+#define	CTLFLAG_VNETDESC 0x00000400
 
 /*
  * Secure level.   Note that CTLFLAG_SECURE == CTLFLAG_SECURE1.
@@ -163,12 +170,16 @@
  * controls.
  */
 #define	SCTL_GATED	2
+/* Set only by the VNET descriptor sysctl ioctl; never from syscall input. */
+#define	SCTL_VNETDESC	4
 
 /*
  * This describes the access space for a sysctl request.  This is needed
  * so that we can use the interface from the kernel or from user-space.
  */
 struct thread;
+struct ucred;
+struct vnet;
 struct sysctl_req {
 	struct thread	*td;		/* used for access checking */
 	int		 lock;		/* wiring state */
@@ -182,6 +193,12 @@ struct sysctl_req {
 	int		(*newfunc)(struct sysctl_req *, void *, size_t);
 	size_t		 validlen;
 	int		 flags;
+	/*
+	 * Kernel-only, VNIOC_SYSCTL (SCTL_VNETDESC): the descriptor's
+	 * credential for a write (NULL for a read), and its stack.
+	 */
+	struct ucred	*cred;
+	struct vnet	*vnet;
 };
 
 struct sysctl_oid;
@@ -1219,6 +1236,11 @@ int	kernel_sysctlbyname(struct thread *td, char *name, void *old,
 int	userland_sysctl(struct thread *td, int *name, u_int namelen, void *old,
 	    size_t *oldlenp, int inkernel, const void *new, size_t newlen,
 	    size_t *retval, int flags);
+#ifdef VIMAGE
+int	userland_sysctl_vnetdesc(struct thread *td, struct ucred *cred,
+	    struct vnet *vnet, int *name, u_int namelen, void *old,
+	    size_t *oldlenp, const void *new, size_t newlen, size_t *retval);
+#endif
 int	sysctl_find_oid(int *name, u_int namelen, struct sysctl_oid **noid,
 	    int *nindx, struct sysctl_req *req);
 void	sysctl_wlock(void);

@@ -661,6 +661,10 @@ procstat_getfiles_kvm(struct procstat *procstat, struct kinfo_proc *kp, int mmap
 			type = PS_FST_TYPE_IFNET;
 			data = file.f_data;
 			break;
+		case DTYPE_VNET:
+			type = PS_FST_TYPE_VNET;
+			data = file.f_data;
+			break;
 		case DTYPE_ZFSHANDLE:
 			type = PS_FST_TYPE_ZFSHANDLE;
 			data = file.f_data;
@@ -768,6 +772,7 @@ kinfo_type2fst(int kftype)
 		{ KF_TYPE_CHANNEL, PS_FST_TYPE_CHANNEL },
 		{ KF_TYPE_RDOM, PS_FST_TYPE_RDOM },
 		{ KF_TYPE_IFNET, PS_FST_TYPE_IFNET },
+		{ KF_TYPE_VNET, PS_FST_TYPE_VNET },
 		{ KF_TYPE_UNKNOWN, PS_FST_TYPE_UNKNOWN }
 	};
 #define NKFTYPES	(sizeof(kftypes2fst) / sizeof(*kftypes2fst))

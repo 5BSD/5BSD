@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Copyright (c) 2026 Kory Heard */
-#include <channel.h>
+#include <sys/channel.h>
+
 #include <errno.h>
 #include <fcntl.h>
 #include <fidl/cross.app/c/bsd.h>
@@ -97,7 +98,7 @@ main(void)
 	struct fidl_bsd_connection *client, *server;
 	struct state state = { .taken = -1 };
 	alarm(20);
-	CHECK(mac_capability_channel_create(ends) == 0);
+	CHECK(chan_pair(ends, 0, -1) == 0);
 	CHECK(pipe(pipefd) == 0);
 	CHECK(
 	    fidl_bsd_connection_create(ends[0], FIDL_BSD_CLIENT, &client) == 0);

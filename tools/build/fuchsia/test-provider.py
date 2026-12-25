@@ -105,7 +105,7 @@ for relative in ['lib/libchannel','lib/libfidl','lib/libtimecmp']:
                  'MK_DEBUG_FILES=no','MK_TESTS=no','MK_MAN=no','install','installincludes'],check=True)
 probe=work/'api.c'
 probe.write_text("""#include <timecmp.h>
-#include <channel.h>
+#include <sys/channel.h>
 #include <unistd.h>
 #include <errno.h>
 int main(void) {
@@ -118,7 +118,7 @@ int main(void) {
  if (timecmp_adjust(0, 0, 0) != -1 || errno != EINVAL) return 5;
  timecmp_client_close(0);
  int ends[2];
- if (mac_capability_channel_create(ends)) return 6;
+ if (chan_pair(ends, 0, -1)) return 6;
  if (timecmp_client_create(ends[0], &client)) return 7;
  timecmp_client_close(client);
  close(ends[1]);

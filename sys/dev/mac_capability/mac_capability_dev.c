@@ -23,7 +23,6 @@
 #include <sys/systm.h>
 #include <sys/sdt.h>
 #include <sys/capsicum.h>
-#include <sys/channelvar.h>
 #include <sys/event.h>
 #include <sys/fcntl.h>
 #include <sys/file.h>
@@ -53,15 +52,7 @@
 #include "mac_capability_label.h"
 
 SDT_PROVIDER_DECLARE(mac_capability);
-SDT_PROBE_DEFINE4(mac_capability, , , direct__accept, "void *", "uint64_t",
-    "int", "uint64_t");
-SDT_PROBE_DEFINE3(mac_capability, , , direct__fallback, "void *", "uint64_t",
-    "int");
 SDT_PROBE_DEFINE2(mac_capability, , , message__receive, "void *", "uint64_t");
-SDT_PROBE_DEFINE4(mac_capability, , , channel__call, "const char *",
-    "uint64_t", "uint64_t", "uint32_t");
-SDT_PROBE_DEFINE6(mac_capability, , , channel__call__done, "const char *",
-    "uint64_t", "uint64_t", "uint32_t", "int", "sbintime_t");
 /* A native channel(4) end or listener offered to the device (channel 5.8b). */
 SDT_PROBE_DEFINE2(mac_capability, , , native__refuse, "struct file *",
     "int");
@@ -208,26 +199,6 @@ mac_capability_probe_rights_change(struct mac_capability_instance *s, u_long cmd
 	    td->td_ucred->cr_imageid);
 }
 
-/*
- * An absolute CLOCK_MONOTONIC deadline in nanoseconds (RECV_F_DEADLINE,
- * SEND_F_DEADLINE) as an sbinuptime() deadline: both count from boot.  Zero
- * (or a time already past) still makes a sleep end at once.  A time beyond
- * what sbintime_t can hold is the latest one it can (tstosbt() would wrap,
- * from 2^31 s on, to a deadline in the past).
- */
-static sbintime_t
-mac_capability_abs_deadline(uint32_t low, uint32_t high)
-{
-	uint64_t ns;
-	struct timespec ts;
-
-	ns = (uint64_t)high << 32 | low;
-	ts.tv_sec = (time_t)(ns / 1000000000);
-	ts.tv_nsec = (long)(ns % 1000000000);
-	/* An absolute deadline of 0 would mean "none" to msleep_sbt(). */
-	return (ns == 0 ? 1 : tstosbt_sat(ts));
-}
-
 static int
 mac_capability_instance_rx_ready(struct mac_capability_instance *s)
 {
@@ -313,21 +284,6 @@ mac_capability_fd_repeated(const int *fds, int n)
 }
 
 /*
- * Direct delivery.  A service such as the channel bearer, whose handler only
- * forwards each message unchanged to a peer, may name that peer so a send
- * lands on the peer's TX queue in the sender's context: no taskqueue wakeup,
- * no second message, payload copy or descriptor re-hold.  Anything unusual
- * (earlier messages queued or in flight, peer dead or at its TX limit) uses
- * the normal RX path, which keeps its ordering, retry and revoke semantics.
- * Only one instance mutex is held at a time.
- */
-SYSCTL_DECL(_kern_mac_capability);
-static int mac_capability_direct_delivery = 1;
-SYSCTL_INT(_kern_mac_capability, OID_AUTO, direct_delivery, CTLFLAG_RWTUN,
-    &mac_capability_direct_delivery, 0,
-    "Deliver forwarding-service messages directly to the peer queue");
-
-/*
  * Bracket a service op called from a user thread.  co_revoke may free the
  * op's private state, and revocation waits for in-flight work before firing
  * it, so an op that runs only while counted in flight, and only before any
@@ -354,93 +310,24 @@ mac_capability_op_enter_locked(struct mac_capability_instance *s)
 	return (true);
 }
 
-static struct mac_capability_instance *
-mac_capability_direct_peer(struct mac_capability_instance *s)
-{
-	struct mac_capability_instance *peer;
-	struct mac_capability_service *svc;
-	bool idle;
-
-	svc = s->ci_service;
-	if (svc == NULL || !svc->csvc_has_direct_peer ||
-	    atomic_load_int(&mac_capability_direct_delivery) == 0)
-		return (NULL);
-	mtx_lock(&s->ci_mtx);
-	idle = STAILQ_EMPTY(&s->ci_rxq) && !s->ci_dispatching &&
-	    s->ci_inflight == 0 && mac_capability_op_enter_locked(s);
-	mtx_unlock(&s->ci_mtx);
-	if (!idle)
-		return (NULL);
-	peer = svc->csvc_ops->co_direct_peer(s, svc->csvc_arg);
-	mac_capability_op_exit(s);
-	return (peer);
-}
-
-/* The same acceptance test mac_capability_forward() applies (soft limit). */
-static bool
-mac_capability_direct_room(struct mac_capability_instance *peer)
-{
-
-	mtx_assert(&peer->ci_mtx, MA_OWNED);
-	return ((peer->ci_flags & MAC_CAPABILITY_SF_DEAD) == 0 &&
-	    peer->ci_service != NULL &&
-	    peer->ci_txqlen < (int)peer->ci_service->csvc_tx_limit);
-}
-
-static void
-mac_capability_direct_insert(struct mac_capability_instance *peer,
-    struct mac_capability_msg *msg)
-{
-
-	mtx_assert(&peer->ci_mtx, MA_OWNED);
-	STAILQ_INSERT_TAIL(&peer->ci_txq, msg, cm_link);
-	peer->ci_txqlen++;
-	SDT_PROBE4(mac_capability, , , direct__accept, msg, peer->ci_badge,
-	    peer->ci_txqlen, msg->cm_reply_token);
-	KNOTE_LOCKED(&peer->ci_rknotes, 0);
-	wakeup(&peer->ci_txq);
-}
-
-/*
- * A directly delivered message may be the reply a CHANNEL_CALL caller on the
- * peer sleeps for, or the late reply to one that timed out; either is
- * accepted without touching the peer's queue (see
- * mac_capability_call_intercept_locked()).  A dead peer takes the normal
- * path, whose revoke semantics apply.
- */
-static int
-mac_capability_direct_intercept(struct mac_capability_instance *peer,
-    struct mac_capability_msg *msg)
-{
-
-	mtx_assert(&peer->ci_mtx, MA_OWNED);
-	if ((peer->ci_flags & MAC_CAPABILITY_SF_DEAD) != 0 ||
-	    peer->ci_service == NULL)
-		return (MAC_CAPABILITY_TX_QUEUE);
-	return (mac_capability_call_intercept_locked(peer, msg));
-}
-
 /*
  * Record per-descriptor transfer state and consume one-hop transfer
  * authority.  Caller holds FILEDESC_XLOCK and the lock of the queue that is
  * accepting the message, so authority is consumed only on acceptance.
  */
-/* Classify a descriptor for SENDMSG_V2 expectations and RECVMSG_V4 info. */
+/*
+ * Classify a descriptor for SENDMSG_V2 expectations and RECVMSG_V4 info.  A
+ * device queue never carries a channel: SENDMSG refuses a channel(4) end
+ * (channel 5.8b step 9), so no descriptor is MAC_CAPABILITY_FD_TYPE_CHANNEL.
+ */
 static uint32_t
 mac_capability_fd_type(struct file *fp)
 {
-	struct mac_capability_instance *other;
 
-	/* A channel(4) end is a channel too (S2). */
-	if (chan_file_end(fp) != NULL)
-		return (MAC_CAPABILITY_FD_TYPE_CHANNEL);
+	KASSERT(fp->f_type != DTYPE_CHANNEL,
+	    ("mac_capability_fd_type: a channel(4) end on a device queue"));
 	if (fp->f_type == DTYPE_SOCKET)
 		return (MAC_CAPABILITY_FD_TYPE_SOCKET);
-	if (fp->f_type == DTYPE_MAC_CAPABILITY &&
-	    fp->f_ops == &mac_capability_instance_ops &&
-	    (other = fp->f_data) != NULL && other->ci_service != NULL &&
-	    strcmp(other->ci_service->csvc_name, "channel") == 0)
-		return (MAC_CAPABILITY_FD_TYPE_CHANNEL);
 	return (MAC_CAPABILITY_FD_TYPE_OTHER);
 }
 
@@ -557,12 +444,11 @@ mac_capability_instance_do_sendmsg(struct mac_capability_instance *s,
 	struct mac_capability_fd_spec specs[MAC_CAPABILITY_MAX_FDS];
 	struct file *moved[MAC_CAPABILITY_MAX_FDS];
 	struct mac_capability_service *svc;
-	struct mac_capability_instance *peer;
 	struct mac_capability_msg *msg;
 	sbintime_t start __unused;
 	const char *svc_name __unused;
 	int fdbuf[MAC_CAPABILITY_MAX_FDS];
-	int error, how, i;
+	int error, i;
 
 	start = getsbinuptime();
 	svc_name = "<none>";
@@ -744,35 +630,6 @@ mac_capability_instance_do_sendmsg(struct mac_capability_instance *s,
 			msg->cm_cred = crhold(td->td_ucred);
 			msg->cm_abi = SV_PROC_ABI(td->td_proc);
 
-			peer = mac_capability_direct_peer(s);
-			if (peer != NULL) {
-				mtx_lock(&peer->ci_mtx);
-				how = mac_capability_direct_intercept(peer, msg);
-				if (how != MAC_CAPABILITY_TX_QUEUE ||
-				    mac_capability_direct_room(peer)) {
-					mac_capability_commit_fds(fdesc, fdbuf,
-					    (int)args->nfds, svc, msg, send_flags,
-					    uspecs != NULL ? specs : NULL);
-					if (how == MAC_CAPABILITY_TX_QUEUE)
-						mac_capability_direct_insert(peer,
-						    msg);
-					mtx_unlock(&peer->ci_mtx);
-					FILEDESC_XUNLOCK(fdesc);
-					mac_capability_instance_rele(peer);
-					if (how == MAC_CAPABILITY_TX_DISCARD)
-						mac_capability_msg_free(msg);
-					goto fd_sent;
-				}
-				SDT_PROBE3(mac_capability, , , direct__fallback,
-				    msg, peer->ci_badge,
-				    (peer->ci_flags & MAC_CAPABILITY_SF_DEAD) !=
-					    0 ?
-					1 :
-					(peer->ci_service == NULL ? 2 : 3));
-				mtx_unlock(&peer->ci_mtx);
-				mac_capability_instance_rele(peer);
-			}
-
 			mtx_lock(&s->ci_mtx);
 			error = mac_capability_instance_rx_ready(s);
 			if (error != 0) {
@@ -785,7 +642,6 @@ mac_capability_instance_do_sendmsg(struct mac_capability_instance *s,
 			mac_capability_instance_enqueue_rx_committed(s, msg);
 			mtx_unlock(&s->ci_mtx);
 			FILEDESC_XUNLOCK(fdesc);
-fd_sent:
 			/*
 			 * Accepted.  With SEND_F_MOVE, close the sender's
 			 * descriptors (only if each index still names the file
@@ -810,32 +666,6 @@ sendmsg_fd_err:
 	msg->cm_reply_token = args->reply_token;
 	msg->cm_cred = crhold(td->td_ucred);
 	msg->cm_abi = SV_PROC_ABI(td->td_proc);
-
-	peer = mac_capability_direct_peer(s);
-	if (peer != NULL) {
-		mtx_lock(&peer->ci_mtx);
-		how = mac_capability_direct_intercept(peer, msg);
-		if (how != MAC_CAPABILITY_TX_QUEUE ||
-		    mac_capability_direct_room(peer)) {
-			if (how == MAC_CAPABILITY_TX_QUEUE)
-				mac_capability_direct_insert(peer, msg);
-			mtx_unlock(&peer->ci_mtx);
-			mac_capability_instance_rele(peer);
-			if (how == MAC_CAPABILITY_TX_DISCARD)
-				mac_capability_msg_free(msg);
-			SDT_PROBE3(mac_capability, , , send,
-			    svc->csvc_name, s->ci_badge, args->payload_len);
-			error = 0;
-			goto out;
-		}
-		SDT_PROBE3(mac_capability, , , direct__fallback, msg,
-		    peer->ci_badge,
-		    (peer->ci_flags & MAC_CAPABILITY_SF_DEAD) != 0 ?
-			1 :
-			(peer->ci_service == NULL ? 2 : 3));
-		mtx_unlock(&peer->ci_mtx);
-		mac_capability_instance_rele(peer);
-	}
 
 	mtx_lock(&s->ci_mtx);
 	error = mac_capability_instance_enqueue_rx(s, msg);
@@ -876,8 +706,7 @@ mac_capability_msg_fits(const struct mac_capability_msg *msg,
 
 /*
  * Deliver a dequeued message to the caller: payload, metadata and installed
- * descriptors.  Consumes msg.  Shared by the receive and channel-call paths;
- * the caller fills args->flags.
+ * descriptors.  Consumes msg.  The caller fills args->flags.
  */
 static int
 mac_capability_msg_deliver(struct mac_capability_instance *s,
@@ -1023,39 +852,22 @@ mac_capability_instance_do_recvmsg(struct mac_capability_instance *s, struct fil
     struct mac_capability_fd_info *uinfo)
 {
 	struct mac_capability_msg *msg;
-	sbintime_t start __unused, deadline;
+	sbintime_t start __unused;
 	const char *svc_name __unused;
-	bool absolute, drained, txdrain, wait;
-	uint32_t wait_ms;
+	bool drained;
 	int error;
 
 	start = getsbinuptime();
 	svc_name = (s->ci_service != NULL) ? s->ci_service->csvc_name : "<none>";
 	error = 0;
-	wait = (args->flags & MAC_CAPABILITY_RECV_F_WAIT) != 0;
-	absolute = (args->flags & MAC_CAPABILITY_RECV_F_DEADLINE) != 0;
-	wait_ms = args->_reserved[0];
-	if ((args->flags & ~(MAC_CAPABILITY_RECV_F_WAIT |
-	    MAC_CAPABILITY_RECV_F_DEADLINE)) != 0 || (absolute && !wait) ||
-	    (!wait && wait_ms != 0) ||
-	    ((absolute ? 0 : args->_reserved[1]) | args->_reserved[2] |
-	    args->_reserved[3]) != 0) {
+	if (args->flags != 0 || (args->_reserved[0] | args->_reserved[1] |
+	    args->_reserved[2] | args->_reserved[3]) != 0) {
 		error = EINVAL;
 		goto out;
 	}
-	if (absolute) {
-		/* One deadline that a restarted receive keeps. */
-		deadline = mac_capability_abs_deadline(args->_reserved[0],
-		    args->_reserved[1]);
-	} else
-		deadline = wait && wait_ms != 0 &&
-		    wait_ms != MAC_CAPABILITY_RECV_WAIT_FOREVER ?
-		    sbinuptime() + (sbintime_t)wait_ms * SBT_1MS : 0;
 
 	mtx_lock(&s->ci_mtx);
-	for (;;) {
-		if (!STAILQ_EMPTY(&s->ci_txq))
-			break;
+	while (STAILQ_EMPTY(&s->ci_txq)) {
 		if (s->ci_flags & MAC_CAPABILITY_SF_REVOKED) {
 			mtx_unlock(&s->ci_mtx);
 			error = ECONNRESET;
@@ -1071,19 +883,15 @@ mac_capability_instance_do_recvmsg(struct mac_capability_instance *s, struct fil
 			error = 0;
 			goto out;
 		}
-		if (((fp->f_flag & FNONBLOCK) && !wait) ||
-		    (wait && !absolute && wait_ms == 0)) {
+		if (fp->f_flag & FNONBLOCK) {
 			mtx_unlock(&s->ci_mtx);
 			error = EAGAIN;
 			goto out;
 		}
-		/* Repeated wakeups cannot restart a finite receive budget. */
-		error = msleep_sbt(&s->ci_txq, &s->ci_mtx, PCATCH,
-		    "mac_capabilityrv", deadline, 0, C_ABSOLUTE);
+		error = msleep(&s->ci_txq, &s->ci_mtx, PCATCH,
+		    "mac_capabilityrv", 0);
 		if (error != 0) {
 			mtx_unlock(&s->ci_mtx);
-			if (error == EWOULDBLOCK)
-				error = ETIMEDOUT;
 			goto out;
 		}
 	}
@@ -1106,21 +914,7 @@ mac_capability_instance_do_recvmsg(struct mac_capability_instance *s, struct fil
 	STAILQ_REMOVE_HEAD(&s->ci_txq, cm_link);
 	s->ci_txqlen--;
 	drained = STAILQ_EMPTY(&s->ci_txq);
-	/*
-	 * Notify a bearer after capacity is genuinely released.  The callback
-	 * may schedule a peer whose accepted RX head is waiting to forward.
-	 * A revoked instance may already have lost its bearer state.
-	 */
-	txdrain = s->ci_service != NULL &&
-	    s->ci_service->csvc_has_txdrain &&
-	    mac_capability_op_enter_locked(s);
 	mtx_unlock(&s->ci_mtx);
-
-	if (txdrain) {
-		s->ci_service->csvc_ops->co_txdrain(s,
-		    s->ci_service->csvc_arg);
-		mac_capability_op_exit(s);
-	}
 
 	error = mac_capability_msg_deliver(s, msg, args, td, process,
 	    authority, uinfo);
@@ -1133,232 +927,6 @@ out:
 	    args->payload_len, args->nfds, error, getsbinuptime() - start);
 	mac_capability_probe_error(s, MAC_CAPABILITY_RECVMSG, error, td);
 	return (error);
-}
-
-/*
- * MAC_CAPABILITY_CHANNEL_CALL: SENDMSG_V2 of the request, then sleep for the
- * message carrying its token and deliver it as RECVMSG_V4 would.  The waiter
- * is registered before the send so a reply that arrives in the sender's
- * context (direct delivery) cannot slip past it.  The request's acceptance
- * rules are exactly those of the send path, which is reused as is.
- */
-static int
-mac_capability_instance_do_channel_call(struct mac_capability_instance *s,
-    struct mac_capability_channel_call_args *args, struct thread *td)
-{
-	struct mac_capability_call_waiter cw;
-	struct mac_capability_sendmsg_args message;
-	struct mac_capability_recvmsg_args *reply;
-	struct mac_capability_msg *msg;
-	sbintime_t start __unused, deadline;
-	const char *svc_name __unused;
-	uint32_t send_flags;
-	int error;
-	bool drained;
-
-	start = getsbinuptime();
-	svc_name = (s->ci_service != NULL) ? s->ci_service->csvc_name : "<none>";
-	reply = &args->reply.v3.message;
-	bzero(&args->reply.v3.process, sizeof(args->reply.v3.process));
-	bzero(&args->reply.v3.authority, sizeof(args->reply.v3.authority));
-	msg = NULL;
-	if (s->ci_restricted & (MAC_CAPABILITY_RF_NO_SEND |
-	    MAC_CAPABILITY_RF_NO_RECV)) {
-		error = EACCES;
-		goto out;
-	}
-	send_flags = args->request.message.flags;
-	if (args->flags != 0 || (args->_reserved[0] | args->_reserved[1] |
-	    args->_reserved[2] | args->_reserved[3]) != 0 ||
-	    (send_flags & ~(MAC_CAPABILITY_SEND_F_MOVE |
-	    MAC_CAPABILITY_SEND_F_LOCK_INHERIT)) != 0 ||
-	    (args->request._reserved2[0] | args->request._reserved2[1]) != 0 ||
-	    (args->reply._reserved2[0] | args->reply._reserved2[1]) != 0 ||
-	    reply->flags != 0 || (reply->_reserved[0] | reply->_reserved[1] |
-	    reply->_reserved[2] | reply->_reserved[3]) != 0 ||
-	    args->request.message.reply_token == 0) {
-		error = EINVAL;
-		goto out;
-	}
-	if (s->ci_service == NULL || !s->ci_service->csvc_has_handler) {
-		error = EOPNOTSUPP;
-		goto out;
-	}
-	message = args->request.message;
-	message.flags = 0;
-	deadline = args->timeout_ms != MAC_CAPABILITY_RECV_WAIT_FOREVER ?
-	    sbinuptime() + (sbintime_t)args->timeout_ms * SBT_1MS : 0;
-	SDT_PROBE4(mac_capability, , , channel__call, svc_name, s->ci_badge,
-	    message.reply_token, message.payload_len);
-
-	cw.cw_token = message.reply_token;
-	cw.cw_msg = NULL;
-	mtx_lock(&s->ci_mtx);
-	if (s->ci_flags & MAC_CAPABILITY_SF_DEAD) {
-		mtx_unlock(&s->ci_mtx);
-		error = EPIPE;
-		goto out;
-	}
-	LIST_INSERT_HEAD(&s->ci_callers, &cw, cw_link);
-	mtx_unlock(&s->ci_mtx);
-
-	error = mac_capability_instance_do_sendmsg(s, &message, td,
-	    args->request.fd_specs, send_flags);
-	mtx_lock(&s->ci_mtx);
-	if (error != 0) {
-		/* Nothing was sent; a token collision with queued traffic
-		 * cannot be told from a reply, so release what was taken. */
-		if (cw.cw_msg == NULL)
-			LIST_REMOVE(&cw, cw_link);
-		else
-			msg = cw.cw_msg;
-		mtx_unlock(&s->ci_mtx);
-		if (msg != NULL)
-			mac_capability_msg_free(msg);
-		goto out;
-	}
-	for (;;) {
-		if (cw.cw_msg != NULL) {
-			error = 0;
-			break;
-		}
-		if (s->ci_flags & MAC_CAPABILITY_SF_DEAD) {
-			error = ECONNRESET;
-			break;
-		}
-		if (args->timeout_ms == 0) {
-			error = ETIMEDOUT;
-			break;
-		}
-		/* One absolute deadline: wakeups do not restart the budget. */
-		error = msleep_sbt(&s->ci_txq, &s->ci_mtx, PCATCH,
-		    "mac_capabilitycl", deadline, 0, C_ABSOLUTE);
-		if (error != 0) {
-			if (cw.cw_msg != NULL) {
-				error = 0;	/* The reply raced the wakeup. */
-				break;
-			}
-			if (error == EWOULDBLOCK)
-				error = ETIMEDOUT;
-			else if (error == ERESTART)
-				error = EINTR;	/* Never resend the request. */
-			break;
-		}
-	}
-	if (cw.cw_msg == NULL) {
-		LIST_REMOVE(&cw, cw_link);
-		/*
-		 * The request stays outstanding.  A timed-out call's late
-		 * reply is discarded (the token is remembered); after a
-		 * signal, or once the descriptor is dead, it is left to the
-		 * receive path so the caller can still match it.
-		 */
-		if (error == ETIMEDOUT)
-			mac_capability_call_cancel_locked(s, cw.cw_token);
-		mtx_unlock(&s->ci_mtx);
-		goto out;
-	}
-	msg = cw.cw_msg;
-	if (!mac_capability_msg_fits(msg, reply)) {
-		/*
-		 * As for a receive, the reply must not be lost: it becomes
-		 * the next message of the receive path.
-		 */
-		STAILQ_INSERT_HEAD(&s->ci_txq, msg, cm_link);
-		s->ci_txqlen++;
-		KNOTE_LOCKED(&s->ci_rknotes, 0);
-		wakeup(&s->ci_txq);
-		mtx_unlock(&s->ci_mtx);
-		error = EMSGSIZE;
-		goto out;
-	}
-	drained = STAILQ_EMPTY(&s->ci_txq);
-	mtx_unlock(&s->ci_mtx);
-	SDT_PROBE2(mac_capability, , , message__receive, msg, s->ci_badge);
-	error = mac_capability_msg_deliver(s, msg, reply, td,
-	    &args->reply.v3.process, &args->reply.v3.authority,
-	    args->reply.fd_info);
-	if (error == 0)
-		reply->flags = MAC_CAPABILITY_RECV_F_STATUS |
-		    (drained ? MAC_CAPABILITY_RECV_F_EMPTY : 0);
-out:
-	SDT_PROBE6(mac_capability, , , channel__call__done, svc_name,
-	    s->ci_badge, args->request.message.reply_token, reply->payload_len,
-	    error, getsbinuptime() - start);
-	mac_capability_probe_error(s, MAC_CAPABILITY_CHANNEL_CALL, error, td);
-	return (error);
-}
-
-/*
- * MAC_CAPABILITY_SEND_F_WAIT: sleep until the send queue has room.  The
- * condition is mac_capability_instance_rx_ready()'s, checked under ci_mtx;
- * every path that frees room or kills the instance wakes &ci_wknotes under
- * the same mutex (next to the EVFILT_WRITE note), so no wakeup is lost.  A
- * dead instance ends the wait with EPIPE, as the send would, without a retry
- * that would look at its service (which a destroy may have unloaded);
- * `deadline` (sbinuptime, 0: none) ends it with ETIMEDOUT.
- */
-static int
-mac_capability_instance_wait_room(struct mac_capability_instance *s,
-    sbintime_t deadline)
-{
-	int error;
-
-	error = 0;
-	mtx_lock(&s->ci_mtx);
-	while (s->ci_rxqlen + s->ci_rxheld >= s->ci_rxqlimit) {
-		if (s->ci_flags & MAC_CAPABILITY_SF_DEAD) {
-			error = EPIPE;
-			break;
-		}
-		error = msleep_sbt(&s->ci_wknotes, &s->ci_mtx, PCATCH,
-		    "mcapsnd", deadline, 0, C_ABSOLUTE);
-		if (error == EWOULDBLOCK)
-			error = ETIMEDOUT;
-		if (error != 0)
-			break;
-	}
-	/* Woken by a death that also drained the queue. */
-	if (error == 0 && (s->ci_flags & MAC_CAPABILITY_SF_DEAD) != 0)
-		error = EPIPE;
-	mtx_unlock(&s->ci_mtx);
-	return (error);
-}
-
-/*
- * SENDMSG/SENDMSG_V2 with optional SEND_F_WAIT: a send refused for a full
- * queue (EAGAIN) consumed nothing, so it is repeated once there is room.  A
- * signal ends the sleep with ERESTART (SA_RESTART: the ioctl is restarted
- * whole) or EINTR, as for write(2).  With SEND_F_DEADLINE the arguments'
- * _reserved[0..1] hold an absolute deadline (a restart keeps it); they are
- * cleared before the send, which requires them zero.
- */
-static int
-mac_capability_instance_sendmsg_wait(struct mac_capability_instance *s,
-    struct mac_capability_sendmsg_args *args, struct thread *td,
-    const struct mac_capability_fd_spec *uspecs, uint32_t flags)
-{
-	sbintime_t deadline;
-	int error;
-
-	deadline = 0;
-	if ((flags & MAC_CAPABILITY_SEND_F_DEADLINE) != 0) {
-		if ((flags & MAC_CAPABILITY_SEND_F_WAIT) == 0)
-			return (EINVAL);
-		deadline = mac_capability_abs_deadline(args->_reserved[0],
-		    args->_reserved[1]);
-		args->_reserved[0] = args->_reserved[1] = 0;
-	}
-	for (;;) {
-		error = mac_capability_instance_do_sendmsg(s, args, td, uspecs,
-		    flags & ~(MAC_CAPABILITY_SEND_F_WAIT |
-		    MAC_CAPABILITY_SEND_F_DEADLINE));
-		if (error != EAGAIN || (flags & MAC_CAPABILITY_SEND_F_WAIT) == 0)
-			return (error);
-		error = mac_capability_instance_wait_room(s, deadline);
-		if (error != 0)
-			return (error);
-	}
 }
 
 static int
@@ -1389,23 +957,12 @@ mac_capability_instance_ioctl(struct file *fp, u_long cmd, void *data,
 		 * successful return lets the generic layer update f_flag.
 		 */
 		return (0);
-	case MAC_CAPABILITY_SENDMSG: {
-		struct mac_capability_sendmsg_args message;
-		uint32_t flags;
-
+	case MAC_CAPABILITY_SENDMSG:
 		if (s->ci_restricted & MAC_CAPABILITY_RF_NO_SEND) {
 			mac_capability_probe_error(s, cmd, EACCES, td);
 			return (EACCES);
 		}
-		message = *(struct mac_capability_sendmsg_args *)data;
-		if ((message.flags & ~(MAC_CAPABILITY_SEND_F_WAIT |
-		    MAC_CAPABILITY_SEND_F_DEADLINE)) != 0)
-			return (EINVAL);
-		flags = message.flags;
-		message.flags = 0;
-		return (mac_capability_instance_sendmsg_wait(s, &message, td,
-		    NULL, flags));
-	}
+		return (mac_capability_instance_do_sendmsg(s, data, td, NULL, 0));
 	case MAC_CAPABILITY_SENDMSG_V2: {
 		struct mac_capability_sendmsg_v2_args *args = data;
 		struct mac_capability_sendmsg_args message;
@@ -1417,14 +974,12 @@ mac_capability_instance_ioctl(struct file *fp, u_long cmd, void *data,
 		}
 		flags = args->message.flags;
 		if ((flags & ~(MAC_CAPABILITY_SEND_F_MOVE |
-		    MAC_CAPABILITY_SEND_F_LOCK_INHERIT |
-		    MAC_CAPABILITY_SEND_F_WAIT |
-		    MAC_CAPABILITY_SEND_F_DEADLINE)) != 0 ||
+		    MAC_CAPABILITY_SEND_F_LOCK_INHERIT)) != 0 ||
 		    (args->_reserved2[0] | args->_reserved2[1]) != 0)
 			return (EINVAL);
 		message = args->message;
 		message.flags = 0;
-		return (mac_capability_instance_sendmsg_wait(s, &message, td,
+		return (mac_capability_instance_do_sendmsg(s, &message, td,
 		    args->fd_specs, flags));
 	}
 	case MAC_CAPABILITY_RECVMSG:
@@ -1448,8 +1003,6 @@ mac_capability_instance_ioctl(struct file *fp, u_long cmd, void *data,
 		    &args->v3.message, td, &args->v3.process,
 		    &args->v3.authority, args->fd_info));
 	}
-	case MAC_CAPABILITY_CHANNEL_CALL:
-		return (mac_capability_instance_do_channel_call(s, data, td));
 	case MAC_CAPABILITY_RECVMSG_V3: {
 		struct mac_capability_recvmsg_v3_args *args = data;
 
@@ -1883,8 +1436,6 @@ call_done:
 				info->features |= MAC_CAPABILITY_INFO_F_SENDMSG;
 				info->features |= MAC_CAPABILITY_INFO_F_RECVMSG;
 				info->features |= MAC_CAPABILITY_INFO_F_KQUEUE;
-				info->features |=
-				    MAC_CAPABILITY_INFO_F_CHANNEL_CALL;
 			}
 			if ((svc->csvc_svc_flags & MAC_CAPABILITY_SVC_NOTIFY) != 0) {
 				info->features |= MAC_CAPABILITY_INFO_F_RECVMSG;
@@ -2165,7 +1716,7 @@ mac_capability_instance_close(struct file *fp, struct thread *td __unused)
 	 * messages in the RX queue are dispatched to their handler
 	 * before we discard them.  Without this, a close that wins
 	 * the mutex race against the taskqueue destroys messages the
-	 * handler would have forwarded (e.g., mac_capability_channel).
+	 * handler would have consumed.
 	 */
 	if (svc != NULL && svc->csvc_taskq != NULL)
 		taskqueue_drain(svc->csvc_taskq, &s->ci_task);
@@ -2195,7 +1746,6 @@ mac_capability_instance_close(struct file *fp, struct thread *td __unused)
 	wakeup(&s->ci_txq);
 	KNOTE_LOCKED(&s->ci_rknotes, 0);
 	KNOTE_LOCKED(&s->ci_wknotes, 0);
-	wakeup(&s->ci_wknotes);	/* SEND_F_WAIT */
 
 	mtx_unlock(&s->ci_mtx);
 

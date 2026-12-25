@@ -777,6 +777,24 @@ bool abac_rule_matches(const struct abac_rule *rule,
     const struct abac_label *subj, const struct abac_label *obj,
     uint32_t op, const struct abac_ctx_attrs *subj_attrs,
     const struct abac_ctx_attrs *obj_attrs);
+
+/*
+ * Whether a rule's operations take part in a request for 'op', which may
+ * carry more than one bit (a read-write shmat asks for READ|WRITE).  An
+ * ALLOW rule must cover every requested bit, so "allow read" never admits
+ * a request that also writes; a DENY rule applies when it names any
+ * requested bit, so a denied bit is never admitted by being asked for
+ * together with another.  For a single bit the two are the same.
+ */
+static __inline bool
+abac_rule_covers_op(const struct abac_rule *rule, uint32_t op)
+{
+
+	if (rule->vr_action == ABAC_ACTION_ALLOW)
+		return ((rule->vr_operations & op) == op);
+	return ((rule->vr_operations & op) != 0);
+}
+
 size_t abac_rule_pattern_to_string(const struct abac_rule_pattern *pattern,
     char *buf, size_t buflen);
 int abac_convert_label_format(const char *src, char *dst, size_t dstlen);

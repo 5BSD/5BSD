@@ -166,28 +166,6 @@ mac_capability_acct:::deny
 	@denies["accounting", copyinstr(arg0)] = count();
 }
 
-mac_capability_channel:::state
-{
-	printf("%-6d %-6s %-6s %-18s %-14s %-16s %-10s op=%d badge=%d err=%d\n",
-	    pid, "-", "-", "-", copyinstr(arg0), "channel", "-",
-	    arg1, arg2, arg3);
-	@subsys["channel", copyinstr(arg0)] = count();
-}
-
-mac_capability_channel:::create
-{
-	printf("%-6d %-6s %-6s %-18s %-14s %-16s %-10d peer=%d\n",
-	    pid, "-", "-", "-", "channel-create", "channel", arg0, arg1);
-	@events["channel-create"] = count();
-}
-
-mac_capability_channel:::forward
-{
-	printf("%-6d %-6s %-6s %-18s %-14s %-16s %-10d dst=%d len=%d\n",
-	    pid, "-", "-", "-", "channel-fwd", "channel", arg0, arg1, arg2);
-	@events["channel-forward"] = count();
-}
-
 mac_capability_coalition:::deny
 {
 	printf("%-6d %-6s %-6s %-18s %-14s %-16s %-10s errno=%d\n",

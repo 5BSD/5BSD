@@ -22,12 +22,10 @@ int	service_private_control_fd(struct service_context *);
 
 /*
  * Channel helpers of the ambient lookup (service_ambient.c).  No time
- * limit: see service_runtime(3) on EINTR.  service_fd_native(): a channel(4)
- * end of its own (the native calls), not a mac_capability(4) instance or
- * transition end.  service_wait_call(): chan_call(2) as a cancellation point.
+ * limit: see service_runtime(3) on EINTR.  service_wait_call(): chan_call(2)
+ * as a cancellation point.
  */
 struct chan_msg;
-__hidden bool	service_fd_native(int fd);
 __hidden int	service_wait_call(int fd, struct chan_msg *request,
 		    struct chan_msg *reply);
 

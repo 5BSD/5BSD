@@ -4,18 +4,18 @@
 #include <sys/types.h>
 #include <sys/cap_authority.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/event.h>
 #include <sys/procdesc.h>
-#include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
-#include <dev/mac_capability/mac_capability_ioctl.h>
-#include <channel.h>
+#include <bsm/libbsm.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include "invocation_test.h"
 
@@ -36,32 +36,54 @@ op(int command, int fd, void *data)
 static int
 send_byte(int fd, char value)
 {
-	struct mac_capability_sendmsg_args args = { .payload = &value, .payload_len = 1 };
+	struct chan_msg msg = { .cm_data = &value, .cm_len = 1 };
 
-	return (ioctl(fd, MAC_CAPABILITY_SENDMSG, &args));
+	return (chan_send(fd, &msg, 0, NULL));
 }
 
 static int
 get_info(int fd)
 {
-	struct mac_capability_info_args args;
+	struct chan_info info;
 
-	return (ioctl(fd, MAC_CAPABILITY_GETINFO, &args));
+	return (chan_ctl(fd, CHAN_CTL_INFO, &info));
 }
 
+/*
+ * Receive without waiting: a deadline already passed makes chan_recv(2)
+ * answer ETIMEDOUT rather than wait, after the end's binding check.
+ */
 static int
-receive_byte(int fd, char expected, struct mac_capability_recvmsg_v3_args *args)
+receive_now(int fd)
 {
+	static const struct timespec passed = { 0, 0 };
+	struct chan_msg msg;
+	char value;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.cm_data = &value;
+	msg.cm_len = 1;
+	return (chan_recv(fd, &msg, CHAN_WAIT, &passed));
+}
+
+/* The 5 s bound is the one this fixture always had for the peer's byte. */
+static int
+receive_byte(int fd, char expected, struct chan_stamp *stamp)
+{
+	struct timespec deadline;
+	struct chan_msg msg;
 	char value = 0;
 
-	memset(args, 0, sizeof(*args));
-	args->message.payload = &value;
-	args->message.payload_len = 1;
-	args->message.flags = MAC_CAPABILITY_RECV_F_WAIT;
-	args->message._reserved[0] = 5000;
-	if (ioctl(fd, MAC_CAPABILITY_RECVMSG_V3, args) == -1)
+	if (clock_gettime(CLOCK_MONOTONIC, &deadline) == -1)
 		return (-1);
-	return (args->message.payload_len == 1 && args->message.nfds == 0 &&
+	deadline.tv_sec += 5;
+	memset(&msg, 0, sizeof(msg));
+	msg.cm_data = &value;
+	msg.cm_len = 1;
+	msg.cm_stamp = stamp;
+	if (chan_recv(fd, &msg, CHAN_WAIT, &deadline) == -1)
+		return (-1);
+	return (msg.cm_len == 1 && msg.cm_nfds == 0 &&
 	    value == expected ? 0 : (errno = EPROTO, -1));
 }
 
@@ -69,7 +91,6 @@ int
 invocation_child(int argc, char **argv)
 {
 	struct launch_grant_info authority;
-	struct mac_capability_recvmsg_args recv = {0};
 	int route, bound, broad, gate, status, duplicate;
 	char byte;
 	pid_t child;
@@ -111,7 +132,7 @@ invocation_child(int argc, char **argv)
 		CHECK(get_info(broad) == 0);
 		CHECK(get_info(bound) == -1 && errno == EPERM);
 		CHECK(send_byte(bound, 'x') == -1 && errno == EPERM);
-		CHECK(ioctl(bound, MAC_CAPABILITY_RECVMSG, &recv) == -1 && errno == EPERM);
+		CHECK(receive_now(bound) == -1 && errno == EPERM);
 		CHECK(seteuid(65534) == 0 && seteuid(0) == 0);
 		CHECK(get_info(bound) == -1 && errno == EPERM);
 		return (0);
@@ -128,7 +149,7 @@ int
 invocation_test(int issuer, int grant)
 {
 	struct launch_grant_info info;
-	struct mac_capability_recvmsg_v3_args received;
+	struct chan_stamp received;
 	struct cap_authority_bind software = { .token_fd = grant };
 	struct cap_authority_bind_invocation binding;
 	int pd, bound[2], broad[2], route[2], gate[2], status, other_issuer;
@@ -145,9 +166,9 @@ invocation_test(int issuer, int grant)
 	other_issuer = auth_issuer(0);
 	CHECK(other_issuer >= 0);
 	for (unsigned phase = 0; phase < 2; phase++) {
-		CHECK(mac_capability_channel_create(bound) == 0);
-		CHECK(mac_capability_channel_create(broad) == 0);
-		CHECK(mac_capability_channel_create(route) == 0);
+		CHECK(chan_pair(bound, 0, -1) == 0);
+		CHECK(chan_pair(broad, 0, -1) == 0);
+		CHECK(chan_pair(route, 0, -1) == 0);
 		CHECK(pipe(gate) == 0);
 		software.capability_fd = broad[0];
 		CHECK(op(CAP_AUTH_BIND, issuer, &software) == 0);
@@ -166,13 +187,13 @@ invocation_test(int issuer, int grant)
 		}
 		close(route[0]); close(gate[0]);
 		CHECK(receive_byte(route[1], 'H', &received) == 0);
-		CHECK(received.authority.valid && received.authority.issuer == info.issuer &&
-		    received.authority.identity == info.identity);
+		CHECK(received.cs_authority.valid && received.cs_authority.issuer == info.issuer &&
+		    received.cs_authority.identity == info.identity);
 		memset(&binding, 0, sizeof(binding));
 		binding.token_fd = grant;
 		binding.capability_fd = bound[0];
-		binding.process_uniqueid = received.process.uniqueid;
-		binding.process_imageid = received.message.trailer.imageid;
+		binding.process_uniqueid = audit_token_to_uniqueid(received.cs_token);
+		binding.process_imageid = audit_token_to_imageid(received.cs_token);
 		CHECK(binding.process_uniqueid != 0 && binding.process_imageid != 0);
 		CHECK(op(CAP_AUTH_BIND_INVOCATION, other_issuer, &binding) == -1 && errno == EPERM);
 		binding.flags = 1;
@@ -181,10 +202,10 @@ invocation_test(int issuer, int grant)
 		CHECK(op(CAP_AUTH_BIND_INVOCATION, issuer, &binding) == -1 && errno == EINVAL);
 		binding.reserved = 0; binding.process_uniqueid = 0;
 		CHECK(op(CAP_AUTH_BIND_INVOCATION, issuer, &binding) == -1 && errno == EINVAL);
-		binding.process_uniqueid = received.process.uniqueid;
+		binding.process_uniqueid = audit_token_to_uniqueid(received.cs_token);
 		binding.process_imageid = 0;
 		CHECK(op(CAP_AUTH_BIND_INVOCATION, issuer, &binding) == -1 && errno == EINVAL);
-		binding.process_imageid = received.message.trailer.imageid;
+		binding.process_imageid = audit_token_to_imageid(received.cs_token);
 		CHECK(op(CAP_AUTH_BIND_INVOCATION, issuer, &binding) == 0);
 		CHECK(op(CAP_AUTH_BIND_INVOCATION, issuer, &binding) == -1 && errno == EALREADY);
 		software.capability_fd = bound[0];

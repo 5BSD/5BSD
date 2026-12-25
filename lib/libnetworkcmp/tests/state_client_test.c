@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Copyright (c) 2026 Kory Heard */
 #include <sys/types.h>
+#include <sys/channel.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 
@@ -13,7 +14,6 @@
 #include <unistd.h>
 
 #include <assert.h>
-#include <channel.h>
 #include <fcntl.h>
 #include <pthread.h>
 
@@ -145,7 +145,7 @@ service_open(const char *name, int *fd)
 	int ends[2];
 
 	ATF_REQUIRE_STREQ(NETWORK_STATE_INTERFACE, name);
-	if (mac_capability_channel_create(ends) != 0)
+	if (chan_pair(ends, 0, -1) != 0)
 		return (-1);
 	assert(pthread_create(&thread, NULL, serve,
 	    (void *)(intptr_t)ends[1]) == 0);

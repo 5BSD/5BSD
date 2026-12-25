@@ -8,13 +8,11 @@
 #include <sys/capsicum.h>
 #include <sys/channel.h>
 #include <sys/event.h>
-#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 
 #include <bsm/libbsm.h>
-#include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -30,18 +28,6 @@
 #include "channel_probes.h"
 #include "trace_pressure.h"
 
-_Static_assert(sizeof(struct channel_fd_spec) ==
-    sizeof(struct mac_capability_fd_spec) &&
-    CHANNEL_FD_LOCK_INHERIT == MAC_CAPABILITY_FD_SPEC_LOCK_INHERIT &&
-    CHANNEL_FD_TYPE_SOCKET == MAC_CAPABILITY_FD_TYPE_SOCKET &&
-    CHANNEL_FD_TYPE_CHANNEL == MAC_CAPABILITY_FD_TYPE_CHANNEL &&
-    CHANNEL_FD_RIGHT_READ == MAC_CAPABILITY_FD_RIGHT_READ &&
-    CHANNEL_FD_RIGHT_WRITE == MAC_CAPABILITY_FD_RIGHT_WRITE,
-    "descriptor specs are passed to the kernel unchanged");
-_Static_assert(sizeof(struct channel_fd_info) ==
-    sizeof(struct mac_capability_fd_info),
-    "descriptor info is received from the kernel unchanged");
-/* The same for channel(4) ends (the native calls). */
 _Static_assert(sizeof(struct channel_fd_spec) == sizeof(struct chan_fdspec) &&
     CHANNEL_FD_LOCK_INHERIT == CHAN_FD_LOCK_INHERIT &&
     CHANNEL_FD_TYPE_ANY == CHAN_FD_TYPE_ANY &&
@@ -56,10 +42,6 @@ _Static_assert(sizeof(struct channel_fd_spec) == sizeof(struct chan_fdspec) &&
     "descriptor specs are passed to chan_send(2) unchanged");
 _Static_assert(sizeof(struct channel_fd_info) == sizeof(struct chan_fdinfo),
     "descriptor info is received from chan_recv(2) unchanged");
-_Static_assert(MAC_CAPABILITY_MAX_MSG == CHAN_MAX_MSG &&
-    MAC_CAPABILITY_MAX_FDS == CHAN_MAX_FDS,
-    "both backends carry the same message sizes");
-
 #define	CHANNEL_DISPATCH_BATCH	64
 
 struct channel_request {
@@ -108,8 +90,6 @@ struct channel_queue_entry {
 	(((_n) + CHANNEL_TX_ALIGN - 1) & ~(size_t)(CHANNEL_TX_ALIGN - 1))
 
 struct channel {
-	int receive_version;
-	int			 send_version;	/* 0 unknown, 2, or 1 (no V2) */
 	int			 fd;
 	int			 kqueue_fd;	/* lazy kqueue for channel_wait */
 	pid_t			 owner;
@@ -143,25 +123,23 @@ struct channel {
 	uint64_t		 sent_flushed;
 	bool			 write_filter;	/* EVFILT_WRITE registered */
 	bool			 rx_drained;	/* kernel reported an empty queue */
-	bool			 rx_wait_unsupported; /* kernel lacks RECV_F_WAIT */
 	struct channel_message	*rx_prefetched;	/* received by channel_wait */
 	bool			 rx_prefetched_unref; /* holds no channel reference */
 	size_t			 rx_hint;	/* last received payload length */
 	int			 call_version;	/* CHANNEL_CALL_* (channel_call.c) */
 	/*
-	 * A channel(4) end (chan_send(2) and the other native calls) rather
-	 * than a mac_capability(4) instance (its ioctls).  On a native end the
-	 * kernel sets each message's kind and assigns a request's token when
-	 * it is sent.  In a split send (channel_request_start()) the token
-	 * reaches the sender after the request is queued at the peer, so the
-	 * reply can be received first: until every split send has recorded
-	 * its token (channel_request_sent()) a reply to an unknown token waits
-	 * in `orphans`, at most one per such send (`norphans` <= `nsending`).
+	 * The descriptor is a channel(4) end: the kernel sets each message's
+	 * kind and assigns a request's token when it is sent.  In a split
+	 * send (channel_request_start()) the token reaches the sender after
+	 * the request is queued at the peer, so the reply can be received
+	 * first: until every split send has recorded its token
+	 * (channel_request_sent()) a reply to an unknown token waits in
+	 * `orphans`, at most one per such send (`norphans` <= `nsending`).
 	 *
-	 * Every native request sent holds a kernel call record, which takes
-	 * its size of this end's own bound until its reply is received or it
-	 * is cancelled (CHAN_CTL_CANCEL), so a request this channel gives up
-	 * on is cancelled in the kernel too.  A cancel that comes after the
+	 * Every request sent holds a kernel call record, which takes its size
+	 * of this end's own bound until its reply is received or it is
+	 * cancelled (CHAN_CTL_CANCEL), so a request this channel gives up on
+	 * is cancelled in the kernel too.  A cancel that comes after the
 	 * reply was queued here leaves the reply to come: its token waits in
 	 * `dropped` and the reply is discarded when it is received.
 	 *
@@ -170,7 +148,6 @@ struct channel {
 	 * the peer's room only: what makes the room is this end's receives
 	 * and cancels, and those send the queue again.
 	 */
-	bool			 native;
 	bool			 own_full;	/* queued head waits for own room */
 	size_t			 nsending;	/* requests in a split send */
 	struct channel_message	*orphans;
@@ -197,9 +174,8 @@ struct channel_message {
 	uint64_t		 token;
 	bool			 responded;
 	size_t			 capacity;	/* payload bytes in this block */
-	bool			 has_fd_info;	/* fd_info filled by the kernel */
-	int			 inline_fds[MAC_CAPABILITY_MAX_FDS];
-	struct channel_fd_info	 fd_info[MAC_CAPABILITY_MAX_FDS];
+	int			 inline_fds[CHAN_MAX_FDS];
+	struct channel_fd_info	 fd_info[CHAN_MAX_FDS];
 	/* payload storage follows, CHANNEL_RX_ALIGN-aligned */
 };
 
@@ -367,7 +343,7 @@ channel_terminal_error(const struct channel *channel, int error)
 	if (error == EBADF || error == ECONNRESET || error == ENOTCONN ||
 	    error == ENXIO || error == EPIPE)
 		return (true);
-	return (error == EPERM && channel->native && channel->fd >= 0 &&
+	return (error == EPERM && channel->fd >= 0 &&
 	    chan_ctl(channel->fd, CHAN_CTL_INFO, &ci) == 0 &&
 	    ci.ci_state == CHAN_S_REVOKED);
 }
@@ -396,7 +372,7 @@ channel_tx_capacity(size_t length)
 	if (length < CHANNEL_TX_MIN)
 		length = CHANNEL_TX_MIN;
 	length = CHANNEL_TX_ROUND(length);
-	return (length > MAC_CAPABILITY_MAX_MSG ? MAC_CAPABILITY_MAX_MSG :
+	return (length > CHAN_MAX_MSG ? CHAN_MAX_MSG :
 	    length);
 }
 
@@ -501,18 +477,6 @@ channel_request_find(struct channel *channel, uint64_t token,
 	return (NULL);
 }
 
-static uint64_t
-channel_new_token(struct channel *channel)
-{
-	uint64_t token;
-
-	do {
-		arc4random_buf(&token, sizeof(token));
-	} while (token == 0 || channel_request_find(channel, token, NULL) !=
-	    NULL);
-	return (token);
-}
-
 static void
 channel_request_complete(struct channel_request *request,
     struct channel_message *message, int error)
@@ -604,7 +568,7 @@ static bool
 channel_record_cancel(struct channel *channel, uint64_t token, bool keep)
 {
 
-	if (!channel->native || channel->fd < 0 || token == 0)
+	if (channel->fd < 0 || token == 0)
 		return (false);
 	if (chan_ctl(channel->fd, CHAN_CTL_CANCEL, &token) == 0)
 		return (true);
@@ -709,20 +673,17 @@ channel_fd_is_end(int fd)
 }
 
 /*
- * Userland equivalent of the kernel's per-descriptor expectation check,
- * used only on kernels without MAC_CAPABILITY_SENDMSG_V2.  On success *fdp
- * is the descriptor to send: the caller's, or a narrowed duplicate.
+ * The kernel's check of one descriptor against its expectation
+ * (chan_send(2)), made here for a message queued behind others, so that a
+ * bad descriptor is reported by the call that names it: the type, then the
+ * rights the expectation asks for (FSTAT too for a socket).
  */
 static int
-channel_compat_prepare(int fd, const struct channel_fd_spec *spec, bool lock,
-    int *fdp)
+channel_spec_check(int fd, const struct channel_fd_spec *spec)
 {
-	struct mac_capability_info_args info;
 	cap_rights_t actual, needed;
 	struct stat st;
-	int copy, type;
 
-	*fdp = fd;
 	if (spec->type > CHANNEL_FD_TYPE_CHANNEL ||
 	    (spec->rights & ~(CHANNEL_FD_RIGHT_READ |
 	    CHANNEL_FD_RIGHT_WRITE)) != 0 ||
@@ -735,48 +696,22 @@ channel_compat_prepare(int fd, const struct channel_fd_spec *spec, bool lock,
 			return (errno);
 		if (!S_ISSOCK(st.st_mode))
 			return (EFTYPE);
-	} else if (spec->type == CHANNEL_FD_TYPE_CHANNEL) {
-		memset(&info, 0, sizeof(info));
-		if (ioctl(fd, MAC_CAPABILITY_GETINFO, &info) == 0) {
-			if (strncmp(info.name, "channel", sizeof(info.name)) != 0)
-				return (EFTYPE);
-		} else if (errno != ENOTTY)
-			return (errno);
-		else if (!channel_fd_is_end(fd))
-			return (EFTYPE);
-	}
-	type = spec->type;
-	if (spec->rights != 0) {
-		if (cap_rights_get(fd, &actual) != 0)
-			return (errno);
-		cap_rights_init(&needed);
-		if (type == CHANNEL_FD_TYPE_SOCKET)
-			cap_rights_set(&needed, CAP_FSTAT);
-		if (spec->rights & CHANNEL_FD_RIGHT_READ)
-			cap_rights_set(&needed, CAP_READ);
-		if (spec->rights & CHANNEL_FD_RIGHT_WRITE)
-			cap_rights_set(&needed, CAP_WRITE);
-		if (!cap_rights_contains(&actual, &needed))
-			return (ENOTCAPABLE);
-	}
-	if ((spec->flags & CHANNEL_FD_LOCK_INHERIT) != 0)
-		lock = true;
-	if (spec->rights == 0 && !lock)
+	} else if (spec->type == CHANNEL_FD_TYPE_CHANNEL &&
+	    !channel_fd_is_end(fd))
+		return (EFTYPE);
+	if (spec->rights == 0)
 		return (0);
-	/* Narrow or lock a private duplicate, never the caller's descriptor. */
-	copy = fcntl(fd, F_DUPFD_CLOEXEC, 0);
-	if (copy == -1)
+	if (cap_rights_get(fd, &actual) != 0)
 		return (errno);
-	if ((spec->rights != 0 && cap_rights_limit(copy, &needed) != 0) ||
-	    (lock &&
-	    (cap_clofork_limit(copy, CAP_CLOFORK_LOCKED) != 0 ||
-	    cap_cloexec_limit(copy, CAP_CLOEXEC_LOCKED) != 0))) {
-		int error = errno;
-
-		(void)close(copy);
-		return (error);
-	}
-	*fdp = copy;
+	cap_rights_init(&needed);
+	if (spec->type == CHANNEL_FD_TYPE_SOCKET)
+		cap_rights_set(&needed, CAP_FSTAT);
+	if (spec->rights & CHANNEL_FD_RIGHT_READ)
+		cap_rights_set(&needed, CAP_READ);
+	if (spec->rights & CHANNEL_FD_RIGHT_WRITE)
+		cap_rights_set(&needed, CAP_WRITE);
+	if (!cap_rights_contains(&actual, &needed))
+		return (ENOTCAPABLE);
 	return (0);
 }
 
@@ -786,61 +721,15 @@ channel_check_specs(const int *fds, size_t nfds,
     const struct channel_fd_spec *specs)
 {
 	size_t i;
-	int error, fd;
+	int error;
 
 	for (i = 0; i < nfds; i++) {
-		error = channel_compat_prepare(fds[i], &specs[i], false, &fd);
-		if (fd != fds[i])
-			(void)close(fd);
+		error = channel_spec_check(fds[i], &specs[i]);
 		if (error != 0) {
 			errno = error;
 			return (-1);
 		}
 	}
-	return (0);
-}
-
-static int
-channel_send_compat(struct channel *channel, const void *data, size_t length,
-    const int *fds, size_t nfds, uint64_t token,
-    const struct channel_fd_spec *specs, uint32_t flags)
-{
-	struct mac_capability_sendmsg_args send;
-	int sent[MAC_CAPABILITY_MAX_FDS];
-	struct channel_fd_spec none;
-	const struct channel_fd_spec *spec;
-	size_t i, prepared;
-	int error;
-
-	memset(&none, 0, sizeof(none));
-	error = 0;
-	for (prepared = 0; prepared < nfds; prepared++) {
-		spec = specs != NULL ? &specs[prepared] : &none;
-		error = channel_compat_prepare(fds[prepared], spec,
-		    (flags & CHANNEL_SEND_LOCK_INHERIT) != 0, &sent[prepared]);
-		if (error != 0)
-			break;
-	}
-	if (error == 0) {
-		memset(&send, 0, sizeof(send));
-		send.payload = data;
-		send.payload_len = (uint32_t)length;
-		send.fds = sent;
-		send.nfds = (uint32_t)nfds;
-		send.reply_token = token;
-		if (ioctl(channel->fd, MAC_CAPABILITY_SENDMSG, &send) != 0)
-			error = errno;
-	}
-	for (i = 0; i < prepared; i++)
-		if (sent[i] != fds[i])
-			(void)close(sent[i]);
-	if (error != 0) {
-		errno = error;
-		return (-1);
-	}
-	if (flags & CHANNEL_SEND_MOVE)
-		for (i = 0; i < nfds; i++)
-			(void)close(fds[i]);
 	return (0);
 }
 
@@ -911,7 +800,7 @@ channel_send_native(struct channel *channel, const void *data, size_t length,
  * One system call for the message and all of its descriptors.  With
  * CHANNEL_SEND_MOVE the descriptors are closed once the kernel accepts the
  * message; on failure they are untouched.  A request is the message of
- * `request`: on a channel(4) end its token is the kernel's, recorded here.
+ * `request`: its token is the kernel's, recorded here.
  */
 static int
 channel_send_now(struct channel *channel, const void *data, size_t length,
@@ -919,55 +808,14 @@ channel_send_now(struct channel *channel, const void *data, size_t length,
     struct channel_request *request, const struct channel_fd_spec *specs,
     uint32_t flags)
 {
-	struct mac_capability_sendmsg_v2_args send2;
-	struct mac_capability_sendmsg_args send;
 	uint64_t assigned;
 	int error;
 
-	if (channel->native) {
-		error = channel_send_native(channel, data, length, fds, nfds,
-		    token, request != NULL, specs, flags, false, NULL,
-		    &assigned) == 0 ? 0 : errno;
-		if (error == 0 && request != NULL)
-			token = request->token = assigned;
-		LIBCHANNEL_PROBE_SEND(token, length, nfds, error);
-		if (error != 0) {
-			errno = error;
-			return (-1);
-		}
-		return (0);
-	}
-	memset(&send, 0, sizeof(send));
-	send.payload = data;
-	send.payload_len = (uint32_t)length;
-	send.fds = fds;
-	send.nfds = (uint32_t)nfds;
-	send.reply_token = token;
-	if (nfds == 0 || (specs == NULL && flags == 0)) {
-		error = ioctl(channel->fd, MAC_CAPABILITY_SENDMSG, &send) == 0 ?
-		    0 : errno;
-	} else if (channel->send_version != 1) {
-		memset(&send2, 0, sizeof(send2));
-		send2.message = send;
-		if (flags & CHANNEL_SEND_MOVE)
-			send2.message.flags |= MAC_CAPABILITY_SEND_F_MOVE;
-		if (flags & CHANNEL_SEND_LOCK_INHERIT)
-			send2.message.flags |=
-			    MAC_CAPABILITY_SEND_F_LOCK_INHERIT;
-		send2.fd_specs = (const struct mac_capability_fd_spec *)specs;
-		error = ioctl(channel->fd, MAC_CAPABILITY_SENDMSG_V2, &send2) ==
-		    0 ? 0 : errno;
-		if (error == ENOTTY && channel->send_version == 0) {
-			channel->send_version = 1;
-			return (channel_send_now(channel, data, length, fds,
-			    nfds, token, request, specs, flags));
-		}
-		if (error != ENOTTY)
-			channel->send_version = 2;
-	} else {
-		error = channel_send_compat(channel, data, length, fds, nfds,
-		    token, specs, flags) == 0 ? 0 : errno;
-	}
+	error = channel_send_native(channel, data, length, fds, nfds, token,
+	    request != NULL, specs, flags, false, NULL, &assigned) == 0 ? 0 :
+	    errno;
+	if (error == 0 && request != NULL)
+		token = request->token = assigned;
 	LIBCHANNEL_PROBE_SEND(token, length, nfds, error);
 	if (error != 0) {
 		errno = error;
@@ -1144,78 +992,14 @@ channel_send_or_queue(struct channel *channel, const void *data,
 	    request, specs, flags));
 }
 
-/*
- * A descriptor limited by cap_ioctls_limit(2) to the older commands would
- * fail the newer ones with ENOTCAPABLE, which a send cannot tell apart from
- * a descriptor expectation failure; decide once, here.
- */
-static void
-channel_ioctl_allowlist(int fd, struct channel *channel)
-{
-	cap_ioctl_t *cmds;
-	ssize_t count, i;
-	bool send2, recv4;
-
-	count = channel_ioctl_allowlist_count(fd);
-	if (count < 0)
-		return;
-	send2 = recv4 = false;
-	cmds = count > 0 ? calloc((size_t)count, sizeof(*cmds)) : NULL;
-	if (cmds != NULL && cap_ioctls_get(fd, cmds, (size_t)count) == count)
-		for (i = 0; i < count; i++) {
-			if (cmds[i] == MAC_CAPABILITY_SENDMSG_V2)
-				send2 = true;
-			else if (cmds[i] == MAC_CAPABILITY_RECVMSG_V4)
-				recv4 = true;
-		}
-	free(cmds);
-	if (!send2)
-		channel->send_version = 1;
-	if (!recv4)
-		channel->receive_version = 3;
-}
-
-/*
- * The backend a descriptor gets (channel_create()): 0 for a
- * mac_capability(4) instance or an end of a transition pair (channel(4)
- * S2-S5), which answer GETINFO and are driven by the device's ioctls, its
- * answer in *info if not NULL; 1 for any other channel(4) end, which
- * answers ENOTTY (ENOTCAPABLE without CAP_IOCTL) and is driven by the
- * native calls; -1 otherwise, with errno (EPROTONOSUPPORT for another
- * channel(4) descriptor).  Private to base: libservice classifies with it.
- */
-int
-channel_fd_native(int fd, struct mac_capability_info_args *info)
-{
-	struct mac_capability_info_args scratch;
-	struct chan_info ci;
-
-	if (info == NULL)
-		info = &scratch;
-	memset(info, 0, sizeof(*info));
-	if (ioctl(fd, MAC_CAPABILITY_GETINFO, info) == 0)
-		return (0);
-	if (errno != ENOTTY && errno != ENOTCAPABLE)
-		return (-1);
-	if (chan_ctl(fd, CHAN_CTL_INFO, &ci) == -1)
-		return (-1);
-	if (ci.ci_kind != CHAN_END) {
-		errno = EPROTONOSUPPORT;
-		return (-1);
-	}
-	return (1);
-}
-
 int
 channel_create(int fd, const struct channel_options *options,
     struct channel **channelp)
 {
-	struct mac_capability_info_args info;
+	struct chan_info ci;
 	cap_rights_t rights;
 	struct channel *channel;
 	int flags, owned;
-	int backend;
-	bool native;
 
 	if (fd < 0 || options == NULL || channelp == NULL ||
 	    options->size < sizeof(*options) ||
@@ -1228,35 +1012,28 @@ channel_create(int fd, const struct channel_options *options,
 		return (-1);
 	}
 	*channelp = NULL;
-	/* The backend follows the descriptor. */
-	backend = channel_fd_native(fd, &info);
-	if (backend == -1)
+	/* A channel(4) end; a listener or connector carries no messages. */
+	if (chan_ctl(fd, CHAN_CTL_INFO, &ci) == -1)
 		return (-1);
-	native = backend == 1;
-	/*
-	 * A channel(4) end must let this library end the kernel record of a
-	 * request it gives up on (CHAN_CTL_CANCEL needs CAP_SHUTDOWN); without
-	 * it every cancelled request would keep its reservation in the end's
-	 * bound until the bound refused every request (libchannel.3 BACKENDS).
-	 */
-	if (native && cap_rights_get(fd, &rights) == 0 &&
-	    !cap_rights_is_set(&rights, CAP_SHUTDOWN)) {
-		errno = ENOTCAPABLE;
+	if (ci.ci_kind != CHAN_END) {
+		errno = EPROTONOSUPPORT;
 		return (-1);
 	}
-	if (!native && (info.features & (MAC_CAPABILITY_INFO_F_SENDMSG |
-	    MAC_CAPABILITY_INFO_F_RECVMSG | MAC_CAPABILITY_INFO_F_KQUEUE)) !=
-	    (MAC_CAPABILITY_INFO_F_SENDMSG | MAC_CAPABILITY_INFO_F_RECVMSG |
-	    MAC_CAPABILITY_INFO_F_KQUEUE)) {
-		errno = EPROTONOSUPPORT;
+	/*
+	 * The end must let this library end the kernel record of a request
+	 * it gives up on (CHAN_CTL_CANCEL needs CAP_SHUTDOWN); without it
+	 * every cancelled request would keep its reservation in the end's
+	 * bound until the bound refused every request (libchannel.3 CHANNEL
+	 * ENDS).
+	 */
+	if (cap_rights_get(fd, &rights) == 0 &&
+	    !cap_rights_is_set(&rights, CAP_SHUTDOWN)) {
+		errno = ENOTCAPABLE;
 		return (-1);
 	}
 	channel = calloc(1, sizeof(*channel));
 	if (channel == NULL)
 		return (-1);
-	channel->native = native;
-	if (!native)
-		channel_ioctl_allowlist(fd, channel);
 	/*
 	 * Configure a private duplicate so any failure leaves the caller's
 	 * descriptor untouched, as required by the ownership contract.
@@ -1411,12 +1188,11 @@ channel_fd(const struct channel *channel)
 }
 
 /*
- * Wait for the channel to become ready via kqueue.  Kernel-service instances
- * are kqueue-only (they answer poll(2) with POLLNVAL; channel(4) ends do not
- * since channel S2), so this is
- * the sole readiness primitive.  A lazily-created kqueue is cached on the
- * channel with a persistent EVFILT_READ registration; EVFILT_WRITE is toggled
- * per call to match want_write.  timeout_ms < 0 blocks indefinitely, 0 polls
+ * Wait for the channel to become ready.  A read-only wait is a receive that
+ * waits in the kernel (the message is kept for channel_dispatch()); a wait
+ * for writability uses a lazily-created kqueue, cached on the channel with
+ * a persistent EVFILT_READ registration; EVFILT_WRITE is toggled per call
+ * to match want_write.  timeout_ms < 0 blocks indefinitely, 0 polls
  * once.  Returns a CHANNEL_WAIT_READ|CHANNEL_WAIT_WRITE bitmask of ready
  * filters (0 on timeout), or -1 with errno set on error.  A dead/EOF channel
  * reports CHANNEL_WAIT_READ ready so the caller's dispatch observes the error.
@@ -1461,9 +1237,9 @@ channel_wait(struct channel *channel, int want_write, int timeout_ms)
 	/*
 	 * Read-only waits receive in the same system call: the kernel waits
 	 * for a message and returns it, and channel_dispatch() handles it
-	 * first.  Kernels without RECV_F_WAIT use kqueue below.
+	 * first.
 	 */
-	if (!want_write && !channel->rx_wait_unsupported) {
+	if (!want_write) {
 		if (channel->rx_prefetched != NULL)
 			return (CHANNEL_WAIT_READ);
 		attempted = false;
@@ -1489,10 +1265,6 @@ channel_wait(struct channel *channel, int want_write, int timeout_ms)
 				continue;
 			if (errno == ETIMEDOUT || errno == EAGAIN)
 				return (0);
-			if (errno == EINVAL) {
-				channel->rx_wait_unsupported = true;
-				break;
-			}
 			/* Dead or failing: channel_dispatch() reports it. */
 			return (CHANNEL_WAIT_READ);
 		}
@@ -1637,8 +1409,8 @@ channel_request_begin(struct channel *channel, channel_reply_handler handler,
 	request->channel = channel;
 	request->handler = handler;
 	request->context = context;
-	/* On a channel(4) end the kernel assigns it when the request is sent. */
-	request->token = channel->native ? 0 : channel_new_token(channel);
+	/* The kernel assigns its token when the request is sent. */
+	request->token = 0;
 	request->status = EINPROGRESS;
 	request->pending = true;
 	request->next = channel->requests;
@@ -1700,7 +1472,7 @@ channel_send_request(struct channel *channel,
 	if (!channel_owned(channel))
 		return (-1);
 	if (data == NULL || length == 0 ||
-	    length > MAC_CAPABILITY_MAX_MSG || nfds > MAC_CAPABILITY_MAX_FDS ||
+	    length > CHAN_MAX_MSG || nfds > CHAN_MAX_FDS ||
 	    (nfds != 0 && fds == NULL) || handler == NULL ||
 	    requestp == NULL || channel->destroy_pending ||
 	    channel->role != CHANNEL_ROLE_CLIENT) {
@@ -1742,7 +1514,7 @@ channel_send_event(struct channel *channel,
 	if (!channel_owned(channel))
 		return (-1);
 	if (data == NULL || length == 0 ||
-	    length > MAC_CAPABILITY_MAX_MSG || nfds > MAC_CAPABILITY_MAX_FDS ||
+	    length > CHAN_MAX_MSG || nfds > CHAN_MAX_FDS ||
 	    (nfds != 0 && fds == NULL) || channel->destroy_pending) {
 		errno = EINVAL;
 		return (-1);
@@ -1878,7 +1650,7 @@ channel_rx_capacity(size_t length)
 		length = CHANNEL_RX_MIN;
 	length = (length + CHANNEL_RX_ALIGN - 1) &
 	    ~(size_t)(CHANNEL_RX_ALIGN - 1);
-	return (length > MAC_CAPABILITY_MAX_MSG ? MAC_CAPABILITY_MAX_MSG :
+	return (length > CHAN_MAX_MSG ? CHAN_MAX_MSG :
 	    length);
 }
 
@@ -1943,7 +1715,6 @@ channel_message_stamped(struct channel_message *message,
 	message->authority = stamp->cs_authority;
 	message->audit_token = stamp->cs_token;
 	message->has_audit_token = true;
-	message->has_fd_info = true;
 }
 
 /* The kind the kernel recorded at the send (chan_recv(2) cm_flags). */
@@ -1961,12 +1732,16 @@ channel_native_kind(uint32_t flags)
 /*
  * chan_recv(2) into the receive block: one message, its descriptors (with
  * their type and rights) and its stamp.  wait_ms < -1 never waits (the end
- * is non-blocking); otherwise the call waits until `deadline`, or wait_ms
- * milliseconds from now (-1: forever).  A message larger than the block
- * stays queued with its size reported (EMSGSIZE): the block grows to it.
+ * is non-blocking); otherwise the call waits until `deadline` (absolute,
+ * CLOCK_MONOTONIC: the kernel keeps that one deadline across a restart
+ * after a signal), or wait_ms milliseconds from now (-1: forever).  A
+ * message larger than the block stays queued with its size reported
+ * (EMSGSIZE): the block grows to it.  Without `retain` the message takes no
+ * channel reference (the caller adds it later, under its lock:
+ * channel_receive_wait()).
  */
 static struct channel_message *
-channel_message_receive_native(struct channel *channel, int wait_ms,
+channel_message_receive_wait_ref(struct channel *channel, int wait_ms,
     const struct timespec *deadline, bool retain)
 {
 	struct channel_message *message;
@@ -2034,179 +1809,17 @@ channel_message_receive_native(struct channel *channel, int wait_ms,
 }
 
 /*
- * As above; with `deadline` (absolute, CLOCK_MONOTONIC) instead of wait_ms
- * the kernel keeps that one deadline across a restart after a signal
- * (MAC_CAPABILITY_RECV_F_DEADLINE).  Without `retain` the message takes no
- * channel reference (the caller adds it later, under its lock:
- * channel_receive_wait()).
- */
-static struct channel_message *
-channel_message_receive_wait_ref(struct channel *channel, int wait_ms,
-    const struct timespec *deadline, bool retain)
-{
-	struct mac_capability_recvmsg_args receive;
-	struct mac_capability_recvmsg_v4_args described;
-	struct mac_capability_recvmsg_v3_args current;
-	struct mac_capability_recvmsg_v2_args extended;
-	struct channel_process_identity process;
-	struct cap_authority_stamp authority;
-	struct channel_message *message;
-	void *data;
-	int error;
-	size_t i;
-
-	if (channel->native)
-		return (channel_message_receive_native(channel, wait_ms, deadline,
-		    retain));
-	if (channel_rx_reserve(channel, channel_rx_capacity(channel->rx_hint))
-	    == -1)
-		return (NULL);
-retry:
-	message = channel->rx_spare;
-	data = (char *)message + CHANNEL_RX_HEADER;
-	/* The kernel installs descriptors only into slots it reports. */
-	for (i = 0; i < MAC_CAPABILITY_MAX_FDS; i++)
-		message->inline_fds[i] = -1;
-	memset(&process, 0, sizeof(process));
-	memset(&authority, 0, sizeof(authority));
-	memset(&receive, 0, sizeof(receive));
-	receive.payload = data;
-	receive.payload_len = message->capacity;
-	receive.fds = message->inline_fds;
-	receive.nfds = MAC_CAPABILITY_MAX_FDS;
-	if (deadline != NULL) {
-		uint64_t ns;
-
-		ns = (uint64_t)deadline->tv_sec * 1000000000 +
-		    (uint64_t)deadline->tv_nsec;
-		receive.flags = MAC_CAPABILITY_RECV_F_WAIT |
-		    MAC_CAPABILITY_RECV_F_DEADLINE;
-		receive._reserved[0] = (uint32_t)ns;
-		receive._reserved[1] = (uint32_t)(ns >> 32);
-	} else if (wait_ms >= -1) {
-		receive.flags = MAC_CAPABILITY_RECV_F_WAIT;
-		receive._reserved[0] = wait_ms < 0 ?
-		    MAC_CAPABILITY_RECV_WAIT_FOREVER : (uint32_t)wait_ms;
-	}
-	error = 0;
-	message->has_fd_info = false;
-	if (channel->receive_version == 0 || channel->receive_version == 4) {
-		memset(&described, 0, sizeof(described));
-		described.v3.message = receive;
-		described.fd_info = (struct mac_capability_fd_info *)
-		    message->fd_info;
-		if (ioctl(channel->fd, MAC_CAPABILITY_RECVMSG_V4,
-		    &described) == 0) {
-			channel->receive_version = 4;
-			message->has_fd_info = true;
-			receive = described.v3.message;
-			process.uniqueid = described.v3.process.uniqueid;
-			process.responsible_uniqueid =
-			    described.v3.process.responsible_uniqueid;
-			process.pid = described.v3.process.pid;
-			process.responsible_pid =
-			    described.v3.process.responsible_pid;
-			authority = described.v3.authority;
-		} else if (errno == ENOTTY || errno == ENOTCAPABLE) {
-			channel->receive_version = 3;
-		} else {
-			error = errno;
-		}
-	}
-	if (error == 0 && channel->receive_version == 3 &&
-	    !message->has_fd_info) {
-		memset(&current, 0, sizeof(current));
-		current.message = receive;
-		if (ioctl(channel->fd, MAC_CAPABILITY_RECVMSG_V3, &current) == 0) {
-			receive = current.message;
-			process.uniqueid = current.process.uniqueid;
-			process.responsible_uniqueid = current.process.responsible_uniqueid;
-			process.pid = current.process.pid;
-			process.responsible_pid = current.process.responsible_pid;
-			authority = current.authority;
-		} else if (errno == ENOTTY || errno == ENOTCAPABLE) {
-			channel->receive_version = 2;
-		} else {
-			error = errno;
-		}
-	}
-	if (error == 0 && channel->receive_version == 2) {
-		memset(&extended, 0, sizeof(extended));
-		extended.message = receive;
-		if (ioctl(channel->fd, MAC_CAPABILITY_RECVMSG_V2, &extended) == 0) {
-			receive = extended.message;
-			process.uniqueid = extended.process.uniqueid;
-			process.responsible_uniqueid = extended.process.responsible_uniqueid;
-			process.pid = extended.process.pid;
-			process.responsible_pid = extended.process.responsible_pid;
-		} else if (errno == ENOTTY || errno == ENOTCAPABLE) {
-			/* Compatibility never fabricates missing sender attribution. */
-			channel->receive_version = -1;
-		} else {
-			error = errno;
-		}
-	}
-	if (error == 0 && channel->receive_version == -1 &&
-	    ioctl(channel->fd, MAC_CAPABILITY_RECVMSG, &receive) == -1)
-		error = errno;
-	if (error == EMSGSIZE && message->capacity < MAC_CAPABILITY_MAX_MSG) {
-		/*
-		 * Still queued.  The ioctl does not copy out the required size
-		 * on failure, so grow to the maximum and receive it; the next
-		 * block is sized from this message.
-		 */
-		if (channel_rx_reserve(channel, MAC_CAPABILITY_MAX_MSG) == -1)
-			return (NULL);
-		goto retry;
-	}
-	if (error != 0) {
-		errno = error;
-		return (NULL);
-	}
-	channel->rx_spare = NULL;
-	channel->rx_hint = receive.payload_len;
-	/* Kernels that report queue state let dispatch skip an EAGAIN receive. */
-	channel->rx_drained = (receive.flags & MAC_CAPABILITY_RECV_F_STATUS) &&
-	    (receive.flags & MAC_CAPABILITY_RECV_F_EMPTY);
-	message->process = process;
-	message->authority = authority;
-	/* A legacy mac_capability stamp carries no audit token. */
-	memset(&message->audit_token, 0, sizeof(message->audit_token));
-	message->has_audit_token = false;
-	message->channel = channel;
-	message->owner = channel_self_pid();
-	message->kind = 0;
-	message->responded = false;
-	if (retain)
-		channel_retain(channel);
-	message->data = data;
-	message->length = receive.payload_len;
-	message->fds = message->inline_fds;
-	message->nfds = receive.nfds;
-	message->token = receive.reply_token;
-	memset(&message->sender, 0, sizeof(message->sender));
-	message->sender.badge = receive.badge;
-	message->sender.uid = receive.trailer.uid;
-	message->sender.gid = receive.trailer.gid;
-	message->sender.prison_id = receive.trailer.prison_id;
-	message->sender.imageid = receive.trailer.imageid;
-	message->sender.abi = receive.trailer.abi;
-	return (message);
-}
-
-/*
  * Private to base (libservice): wait for one message with no lock held by a
  * caller that otherwise serialises the channel, while other threads send
  * with channel_request_send_wait().  It touches only the receive side (the
- * receive block, the prefetch slot, the receive version) and takes no
- * channel reference, so the caller must let one thread at a time receive,
- * and run channel_dispatch() (which consumes the prefetched message) under
- * its lock.  `deadline` is absolute (CLOCK_MONOTONIC), NULL for none; a
- * restart after a signal keeps it.  Returns 1 with a message prefetched, 0
+ * receive block and the prefetch slot) and takes no channel reference, so
+ * the caller must let one thread at a time receive, and run
+ * channel_dispatch() (which consumes the prefetched message) under its
+ * lock.  `deadline` is absolute (CLOCK_MONOTONIC), NULL for none; a restart
+ * after a signal keeps it.  Returns 1 with a message prefetched, 0
  * once the deadline has passed, or -1 with errno: EINTR when a signal whose
  * handler lacks SA_RESTART interrupted the wait (SA_RESTART restarts it in
- * the kernel), or the receive's error (ECONNRESET when the peer is gone).  A
- * kernel without RECV_F_WAIT fails it with EINVAL (base only).
+ * the kernel), or the receive's error (ECONNRESET when the peer is gone).
  */
 int
 channel_receive_wait(struct channel *channel, const struct timespec *deadline)
@@ -2237,13 +1850,12 @@ channel_receive_wait(struct channel *channel, const struct timespec *deadline)
  * EINTR) until `deadline` (absolute CLOCK_MONOTONIC, NULL for none:
  * ETIMEDOUT).  It never touches the request: once started, the request can
  * be completed and freed by another thread (a reply, or the channel failing)
- * before the send returns.  *tokenp carries the request's token: on a
- * mac_capability(4) instance start chooses it and the send carries it; on a
- * channel(4) end the kernel assigns it at the send, which stores it in
- * *tokenp, and the caller records it with channel_request_sent() (under its
- * lock) if the request is still pending.  If the send fails and the
- * request is still pending, channel_request_unsend() (under the caller's
- * lock) forgets it without calling its handler.
+ * before the send returns.  The kernel assigns the request's token at the
+ * send, which stores it in *tokenp, and the caller records it with
+ * channel_request_sent() (under its lock) if the request is still pending.
+ * If the send fails and the request is still pending,
+ * channel_request_unsend() (under the caller's lock) forgets it without
+ * calling its handler.
  */
 int
 channel_request_start(struct channel *channel,
@@ -2259,8 +1871,8 @@ channel_request_start(struct channel *channel,
 	if (!channel_owned(channel))
 		return (-1);
 	if (outgoing->data == NULL || outgoing->length == 0 ||
-	    outgoing->length > MAC_CAPABILITY_MAX_MSG ||
-	    outgoing->nfds > MAC_CAPABILITY_MAX_FDS ||
+	    outgoing->length > CHAN_MAX_MSG ||
+	    outgoing->nfds > CHAN_MAX_FDS ||
 	    (outgoing->nfds != 0 && outgoing->fds == NULL) ||
 	    specs != NULL || flags != 0 || handler == NULL ||
 	    requestp == NULL || tokenp == NULL || channel->destroy_pending ||
@@ -2272,12 +1884,10 @@ channel_request_start(struct channel *channel,
 	    outgoing->length, outgoing->nfds);
 	if (request == NULL)
 		return (-1);
-	if (channel->native) {
-		request->sending = true;
-		channel->nsending++;
-	}
+	request->sending = true;
+	channel->nsending++;
 	*requestp = request;
-	*tokenp = request->token;
+	*tokenp = 0;
 	return (0);
 }
 
@@ -2285,46 +1895,17 @@ int
 channel_request_send_wait(struct channel *channel, uint64_t *tokenp,
     const struct channel_outgoing *outgoing, const struct timespec *deadline)
 {
-	struct mac_capability_sendmsg_args send;
 	int error;
 
-	if (!channel_owned(channel) || tokenp == NULL ||
-	    (!channel->native && *tokenp == 0)) {
+	if (!channel_owned(channel) || tokenp == NULL) {
 		errno = EINVAL;
 		return (-1);
 	}
-	if (channel->native) {
-		error = channel_send_native(channel, outgoing->data,
-		    outgoing->length, outgoing->fds, outgoing->nfds, 0, true,
-		    NULL, 0, true, deadline, tokenp) == 0 ? 0 : errno;
-		LIBCHANNEL_PROBE_SEND(error == 0 ? *tokenp : 0,
-		    outgoing->length, outgoing->nfds, error);
-		if (error != 0) {
-			errno = error;
-			return (-1);
-		}
-		return (0);
-	}
-	memset(&send, 0, sizeof(send));
-	send.payload = outgoing->data;
-	send.payload_len = (uint32_t)outgoing->length;
-	send.fds = outgoing->fds;
-	send.nfds = (uint32_t)outgoing->nfds;
-	send.reply_token = *tokenp;
-	send.flags = MAC_CAPABILITY_SEND_F_WAIT;
-	if (deadline != NULL) {
-		uint64_t ns;
-
-		ns = (uint64_t)deadline->tv_sec * 1000000000 +
-		    (uint64_t)deadline->tv_nsec;
-		send.flags |= MAC_CAPABILITY_SEND_F_DEADLINE;
-		send._reserved[0] = (uint32_t)ns;
-		send._reserved[1] = (uint32_t)(ns >> 32);
-	}
-	error = ioctl(channel->fd, MAC_CAPABILITY_SENDMSG, &send) == 0 ? 0 :
-	    errno;
-	LIBCHANNEL_PROBE_SEND(*tokenp, outgoing->length, outgoing->nfds,
-	    error);
+	error = channel_send_native(channel, outgoing->data, outgoing->length,
+	    outgoing->fds, outgoing->nfds, 0, true, NULL, 0, true, deadline,
+	    tokenp) == 0 ? 0 : errno;
+	LIBCHANNEL_PROBE_SEND(error == 0 ? *tokenp : 0, outgoing->length,
+	    outgoing->nfds, error);
 	if (error != 0) {
 		errno = error;
 		return (-1);
@@ -2334,8 +1915,7 @@ channel_request_send_wait(struct channel *channel, uint64_t *tokenp,
 
 /*
  * Private to base (libservice): record the token a split send's kernel
- * assigned (channel(4) ends; nothing to do on a mac_capability(4)
- * instance), under the caller's lock, while the request is pending.  A
+ * assigned, under the caller's lock, while the request is pending.  A
  * reply that came first completes the request now, its handler running
  * here.
  */
@@ -2381,8 +1961,7 @@ channel_request_sent(struct channel_request *request, uint64_t token)
 /*
  * Private to base (libservice): a split send sent its request, but the
  * request completed meanwhile (the channel failed), so no reply is awaited:
- * end the kernel record its token names (channel(4) ends; nothing on a
- * mac_capability(4) instance), under the caller's lock.
+ * end the kernel record its token names, under the caller's lock.
  */
 void
 channel_request_sent_forget(struct channel *channel, uint64_t token)
@@ -2452,23 +2031,11 @@ channel_dispatch(struct channel *channel)
 		}
 		dispatched++;
 		trace_token = message->token;
-		/*
-		 * A channel(4) end's kernel recorded each message's kind; a
-		 * mac_capability(4) instance's is told by the token and this
-		 * side's role.
-		 */
+		/* The kernel recorded each message's kind at its send. */
 		request = NULL;
-		if (channel->native) {
-			if (message->kind == CHANNEL_MESSAGE_REPLY)
-				request = channel_request_find(channel,
-				    message->token, &link);
-		} else if (message->token == 0)
-			message->kind = CHANNEL_MESSAGE_EVENT;
-		else if ((request = channel_request_find(channel,
-		    message->token, &link)) != NULL)
-			message->kind = CHANNEL_MESSAGE_REPLY;
-		else if (channel->role == CHANNEL_ROLE_PROVIDER)
-			message->kind = CHANNEL_MESSAGE_REQUEST;
+		if (message->kind == CHANNEL_MESSAGE_REPLY)
+			request = channel_request_find(channel, message->token,
+			    &link);
 		if (message->kind == CHANNEL_MESSAGE_EVENT) {
 			LIBCHANNEL_PROBE_RECEIVE(message->kind, message->token,
 			    message->length, message->nfds);
@@ -2574,8 +2141,8 @@ channel_send_reply(struct channel_message *request,
 	length = outgoing->length;
 	fds = outgoing->fds;
 	nfds = outgoing->nfds;
-	if (data == NULL || length == 0 || length > MAC_CAPABILITY_MAX_MSG ||
-	    nfds > MAC_CAPABILITY_MAX_FDS || (nfds != 0 && fds == NULL)) {
+	if (data == NULL || length == 0 || length > CHAN_MAX_MSG ||
+	    nfds > CHAN_MAX_FDS || (nfds != 0 && fds == NULL)) {
 		errno = EINVAL;
 		return (-1);
 	}
@@ -2719,10 +2286,6 @@ channel_message_fd_info(const struct channel_message *message, size_t slot,
 
 	if (message == NULL || info == NULL || slot >= message->nfds) {
 		errno = EINVAL;
-		return (-1);
-	}
-	if (!message->has_fd_info) {
-		errno = ENOTSUP;
 		return (-1);
 	}
 	*info = message->fd_info[slot];
@@ -2877,8 +2440,8 @@ channel_outgoing_reserve(struct channel *channel, size_t max_length,
 	if (!channel_owned(channel))
 		return (-1);
 	if (channel->destroy_pending || max_length == 0 ||
-	    max_length > MAC_CAPABILITY_MAX_MSG ||
-	    nfds > MAC_CAPABILITY_MAX_FDS) {
+	    max_length > CHAN_MAX_MSG ||
+	    nfds > CHAN_MAX_FDS) {
 		errno = EINVAL;
 		return (-1);
 	}
@@ -3118,8 +2681,8 @@ channel_call_prepare(struct channel *channel,
 	if (!channel_owned(channel))
 		return (-1);
 	if (outgoing->data == NULL || outgoing->length == 0 ||
-	    outgoing->length > MAC_CAPABILITY_MAX_MSG ||
-	    outgoing->nfds > MAC_CAPABILITY_MAX_FDS ||
+	    outgoing->length > CHAN_MAX_MSG ||
+	    outgoing->nfds > CHAN_MAX_FDS ||
 	    (outgoing->nfds != 0 && outgoing->fds == NULL) || handler == NULL ||
 	    channel->destroy_pending || channel->role != CHANNEL_ROLE_CLIENT) {
 		errno = EINVAL;
@@ -3135,9 +2698,7 @@ channel_call_prepare(struct channel *channel,
 		return (-1);
 	*requestp = request;
 	fast->fd = channel->fd;
-	fast->token = request->token;
 	fast->specs = specs;
-	fast->native = channel->native;
 	fast->flags = flags;
 	/* Queued output must go first; the kernel path cannot order behind it. */
 	if (channel->call_version == CHANNEL_CALL_ABSENT ||
@@ -3149,7 +2710,7 @@ channel_call_prepare(struct channel *channel,
 	block = channel->rx_spare;
 	channel->rx_spare = NULL;
 	/* The kernel installs descriptors only into slots it reports. */
-	for (i = 0; i < MAC_CAPABILITY_MAX_FDS; i++)
+	for (i = 0; i < CHAN_MAX_FDS; i++)
 		block->inline_fds[i] = -1;
 	fast->block = block;
 	fast->data = (char *)block + CHANNEL_RX_HEADER;
@@ -3271,7 +2832,6 @@ channel_call_reply(struct channel *channel, struct channel_message *block,
 	message->owner = channel_self_pid();
 	message->kind = CHANNEL_MESSAGE_REPLY;
 	message->responded = false;
-	message->has_fd_info = true;
 	channel_retain(channel);
 	message->data = (char *)block + CHANNEL_RX_HEADER;
 	message->length = length;
@@ -3281,57 +2841,15 @@ channel_call_reply(struct channel *channel, struct channel_message *block,
 	return (message);
 }
 
-void
-channel_call_complete(struct channel *channel, struct channel_request *request,
-    struct channel_message *block,
-    const struct mac_capability_recvmsg_v4_args *args, int error)
-{
-	struct channel_message *message;
-	const struct mac_capability_recvmsg_args *receive;
-
-	message = NULL;
-	if (error == 0) {
-		/*
-		 * The reply arrived in the detached block; describe it as
-		 * channel_message_receive_wait() describes a RECVMSG_V4
-		 * result, with the kernel's descriptor report present.
-		 */
-		receive = &args->v3.message;
-		message = channel_call_reply(channel, block,
-		    receive->payload_len, receive->nfds, receive->reply_token);
-		channel->rx_drained =
-		    (receive->flags & MAC_CAPABILITY_RECV_F_STATUS) &&
-		    (receive->flags & MAC_CAPABILITY_RECV_F_EMPTY);
-		message->process.uniqueid = args->v3.process.uniqueid;
-		message->process.responsible_uniqueid =
-		    args->v3.process.responsible_uniqueid;
-		message->process.pid = args->v3.process.pid;
-		message->process.responsible_pid =
-		    args->v3.process.responsible_pid;
-		message->authority = args->v3.authority;
-		memset(&message->audit_token, 0,
-		    sizeof(message->audit_token));
-		message->has_audit_token = false;
-		memset(&message->sender, 0, sizeof(message->sender));
-		message->sender.badge = receive->badge;
-		message->sender.uid = receive->trailer.uid;
-		message->sender.gid = receive->trailer.gid;
-		message->sender.prison_id = receive->trailer.prison_id;
-		message->sender.imageid = receive->trailer.imageid;
-		message->sender.abi = receive->trailer.abi;
-	}
-	channel_call_finish(channel, request, message, block, error);
-}
-
 /*
- * As channel_call_complete(), for chan_call(2) on a channel(4) end: the reply
- * (error 0) as the call returned it, with its stamp; token is the one the
- * kernel assigned the request (0 if it was not sent).  The kernel matched it
- * to the request's record, never through the receive queue, so the queue's
- * state is not known from it.
+ * Complete a chan_call(2): with the reply (error 0) as the call returned it,
+ * with its stamp; token is the one the kernel assigned the request (0 if it
+ * was not sent).  The kernel matched the reply to the request's record,
+ * never through the receive queue, so the queue's state is not known from
+ * it.
  */
 void
-channel_call_complete_native(struct channel *channel,
+channel_call_complete(struct channel *channel,
     struct channel_request *request, struct channel_message *block,
     const struct chan_msg *reply, const struct chan_stamp *stamp,
     uint64_t token, int error)

@@ -652,6 +652,8 @@
 43990:AUE_JAIL_SOCKET:jail_socket(2):nt
 43991:AUE_IFNET_DERIVE:ifnet_derive(2):nt
 43992:AUE_RDOM_JOIN:rdom_join(2):ad
+43993:AUE_VNET_CREATE:vnet_create(2):nt
+43994:AUE_VNET_OPEN:vnet_open(2):nt
 #
 # Solaris userspace events.
 #

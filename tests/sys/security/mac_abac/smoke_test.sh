@@ -214,11 +214,31 @@ define_invalid_ucl_case unknown_operation "unknown operations are rejected" \
 define_invalid_ucl_case unknown_rule_key "unknown rule keys are rejected" \
     'rules = [{ action="allow"; mystery=true; }];'
 define_invalid_ucl_case bad_context "invalid context types are rejected" \
-    'rules = [{ action="allow"; subj_ctx={ uid="root"; }; }];'
+    'rules = [{ action="allow"; operations=["read"]; subj_ctx={ uid="root"; }; }];'
 define_invalid_ucl_case removed_transition "transition actions are unsupported" \
     'rules = [{ action="transition"; operations=["read"]; newlabel="type=x"; }];'
 define_invalid_ucl_case append "non-atomic append policies are rejected" \
     'append = true; rules = [];'
+
+# A rule without "operations" is refused by both compilers, with the reason;
+# it used to be read as every operation.
+atf_test_case ucl_reject_missing_operations
+ucl_reject_missing_operations_head()
+{
+	atf_set "descr" "a UCL rule without operations is refused, not read as all"
+}
+ucl_reject_missing_operations_body()
+{
+	cat >bad.ucl <<'EOF'
+rules = [{ action = "allow"; subject = { type = "user"; };
+    object = { type = "program"; }; }];
+EOF
+	atf_check -s exit:1 -e match:"rule [0-9]+: missing 'operations'" \
+	    mac_abacd -t -c bad.ucl
+	atf_check -s exit:1 -o match:'ERROR: invalid policy' \
+	    -e match:"rule [0-9]+: missing 'operations'" \
+	    mac_abac_ctl rule validate -f bad.ucl
+}
 
 # The rules below name labels nobody carries and are loaded in permissive mode.
 # They are read back, never applied.
@@ -343,6 +363,7 @@ atf_init_test_cases()
 	atf_add_test_case ucl_reject_bad_context
 	atf_add_test_case ucl_reject_removed_transition
 	atf_add_test_case ucl_reject_append
+	atf_add_test_case ucl_reject_missing_operations
 	atf_add_test_case rule_list_context
 	atf_add_test_case rule_list_many_operations
 	atf_add_test_case limits_every_operation

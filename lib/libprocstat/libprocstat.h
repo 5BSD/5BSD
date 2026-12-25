@@ -80,6 +80,7 @@
 #define	PS_FST_TYPE_CHANNEL			22
 #define	PS_FST_TYPE_RDOM			23
 #define	PS_FST_TYPE_IFNET			24
+#define	PS_FST_TYPE_VNET			25
 
 /*
  * Special descriptor numbers.

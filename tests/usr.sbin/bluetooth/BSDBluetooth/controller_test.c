@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Copyright (c) 2026 Kory Heard */
+#include <sys/channel.h>
+
 #define main controller_main_unused
 #include "controller/controller.c"
 #undef main
@@ -42,7 +44,7 @@ controller_test_exchange(service_rights_t rights, int expected, bool timeout)
 
 	queue = kqueue();
 	ATF_REQUIRE(queue >= 0);
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(pair));
+	ATF_REQUIRE_EQ(0, chan_pair(pair, 0, -1));
 	ATF_REQUIRE_EQ(0, channel_create(pair[0], &options, &server.channel));
 	options.role = CHANNEL_ROLE_CLIENT;
 	ATF_REQUIRE_EQ(0, channel_create(pair[1], &options, &client));

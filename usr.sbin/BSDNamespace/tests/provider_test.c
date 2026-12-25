@@ -5,7 +5,7 @@
  *
  * Plane tests for bsdnamespace(8)'s per-client bsd.namespace.v1 server.
  *
- * A real capability channel is created through /dev/mac_capability; bsdnamespace's
+ * A real channel(4) pair is created with chan_pair(2); bsdnamespace's
  * worker (bsdnamespace_test_worker) runs the provider end in a forked child while the
  * test drives the client end with the generated bsd.namespace.v1 client bindings
  * (the encoder libnamespacecmp uses), exactly as it would in production over a
@@ -14,23 +14,24 @@
  *
  * The message-validation cases (malformed frames, unexpected descriptor, unknown
  * method or flag bits, relative path, embedded NUL) are decided before any jail
- * is touched, so they need only the channel plane (root + the mac_capability
- * device).  The live-jail cases (definition-mismatch reuse -> EEXIST, a second
- * ephemeral Enter on one session -> EALREADY) additionally require the privilege
- * to run jail_set(2) against a real root path; where that is not available under
- * the harness they SKIP with a clear reason rather than fail.
+ * is touched, so they need only root and the mac_capability device (for the
+ * worker's jail gate token).  The live-jail cases (definition-mismatch reuse
+ * -> EEXIST, a second ephemeral Enter on one session -> EALREADY) additionally
+ * require the privilege to run jail_set(2) against a real root path; where
+ * that is not available under the harness they SKIP with a clear reason
+ * rather than fail.
  *
  * NOTE: in a non-root or plane-less environment (e.g. an unprivileged build
- * jail) every case here SKIPs at the channel-setup step.  The injectivity and
+ * jail) every case here SKIPs at the plane check.  The injectivity and
  * validation logic itself is covered without the plane by jailname_test.
  */
 
+#include <sys/channel.h>
 #include <sys/ioctl.h>
 #include <sys/param.h>
 #include <sys/jail.h>
 #include <sys/wait.h>
 
-#include <dev/mac_capability/mac_capability_channel_proto.h>
 #include <dev/mac_capability/mac_capability_ioctl.h>
 #include <dev/mac_capability/mac_capability_system_proto.h>
 
@@ -105,8 +106,8 @@ capability_connect(const char *name)
 }
 
 /*
- * The whole suite depends on being able to mint a channel pair through the
- * capability device.  When that is not possible (device absent, or no
+ * The worker's jail gate token is minted through the capability device's
+ * "system" service.  When the device cannot be opened (absent, or no
  * permission because the test is unprivileged) the plane cases cannot run.
  */
 static void
@@ -123,22 +124,12 @@ require_plane(void)
 static void
 channel_pair(int *client, int *provider)
 {
-	struct mac_capability_recvmsg_args receive;
-	struct mac_capability_sendmsg_args send;
-	uint32_t operation;
+	int ends[2];
 
-	*client = capability_connect("channel");
-	ATF_REQUIRE_MSG(*client >= 0, "connect channel: %s", strerror(errno));
-	operation = CHANNEL_OP_CREATE;
-	memset(&send, 0, sizeof(send));
-	send.payload = &operation;
-	send.payload_len = sizeof(operation);
-	ATF_REQUIRE_EQ(0, ioctl(*client, MAC_CAPABILITY_SENDMSG, &send));
-	memset(&receive, 0, sizeof(receive));
-	receive.fds = provider;
-	receive.nfds = 1;
-	ATF_REQUIRE_EQ(0, ioctl(*client, MAC_CAPABILITY_RECVMSG, &receive));
-	ATF_REQUIRE_EQ(1, receive.nfds);
+	ATF_REQUIRE_MSG(chan_pair(ends, 0, -1) == 0, "chan_pair: %s",
+	    strerror(errno));
+	*client = ends[0];
+	*provider = ends[1];
 }
 
 /*

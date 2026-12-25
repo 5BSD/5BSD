@@ -5,9 +5,9 @@
  * of evolution.fidl. "peer launch ROLE OTHER" creates a channel,
  * runs OTHER with the opposite role on descriptor 3, and runs ROLE locally.
  */
+#include <sys/channel.h>
 #include <sys/wait.h>
 
-#include <channel.h>
 #include <errno.h>
 #include <fidl/bsd.evolution/c/bsd.h>
 #include <stdio.h>
@@ -312,8 +312,8 @@ main(int argc, char **argv)
 	char version[16];
 	snprintf(version, sizeof(version), "%d", EVOLVE_VERSION);
 	peer_version = atoi(argv[4]);
-	if (mac_capability_channel_create(ends) != 0) {
-		perror("mac_capability_channel_create");
+	if (chan_pair(ends, 0, -1) != 0) {
+		perror("chan_pair");
 		return 1;
 	}
 	pid_t child = fork();

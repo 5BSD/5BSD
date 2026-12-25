@@ -61,10 +61,11 @@ carries `syscall_trace_error` and a `ktrace`/`kdump` command to run by hand.
 
 Synchronous scenarios (window 1) issue each request through the one-call
 path: `channel_call_request(3)` in `raw`, `fidl_bsd_connection_call(3)` in
-`c` and `Connection::CallSync` in `cpp`.  On kernels with
-`MAC_CAPABILITY_CHANNEL_CALL` the request and its reply then cost the client
-one system call; older kernels, and `IPC_BENCH_NO_CALL=1` (mode suffix
-`-nocall`), take the send/wait/receive sequence the baseline measured.
+`c` and `Connection::CallSync` in `cpp`.  The request and its reply then
+cost the client one system call, `chan_call(2)` (the mac_capability(4)
+command `MAC_CAPABILITY_CHANNEL_CALL` when these numbers were taken; channel
+S5 retired it); `IPC_BENCH_NO_CALL=1` (mode suffix `-nocall`) takes the
+send/wait/receive sequence the baseline measured.
 Pipelined scenarios are unchanged: with a window above one the call path is
 not used.
 

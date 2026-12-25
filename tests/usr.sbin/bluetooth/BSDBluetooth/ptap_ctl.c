@@ -4,6 +4,8 @@
  * Copyright (c) 2026 Kory Heard
  */
 
+#include <sys/channel.h>
+
 /* White-box build of ctl.c for defensive registry/worker coverage. */
 #include "ctl.c"
 
@@ -49,7 +51,7 @@ ptap_plane_attach(void)
 	blued_g.kq = kqueue();
 	blued_ctl_plane_batch_begin();
 	strlcpy(id.container, "org.5bsd.Test/gui", sizeof(id.container));
-	if (blued_g.kq < 0 || mac_capability_channel_create(sv) != 0)
+	if (blued_g.kq < 0 || chan_pair(sv, 0, -1) != 0)
 		return (1);
 	if (channel_create(sv[0], &options, &client) != 0 || plane_start(sv[1], &id) != 0)
 		return (2);
@@ -93,7 +95,7 @@ ptap_plane_stalled(void)
 	blued_ctl_plane_batch_begin();
 	clock_gettime(CLOCK_MONOTONIC, &start);
 	for (i = 0; i < BLUED_MAX_CTL; i++) {
-		if (mac_capability_channel_create(sv) != 0)
+		if (chan_pair(sv, 0, -1) != 0)
 			return (2);
 		peers[i] = sv[0];
 		if (plane_start(sv[1], &id) != 0)
@@ -103,7 +105,7 @@ ptap_plane_stalled(void)
 	if ((end.tv_sec - start.tv_sec) * 1000000000LL +
 	    end.tv_nsec - start.tv_nsec > 1000000000LL)
 		rc = 4;
-	if (mac_capability_channel_create(sv) != 0)
+	if (chan_pair(sv, 0, -1) != 0)
 		return (5);
 	if (plane_start(sv[1], &id) != -1 || errno != EBUSY)
 		rc = 6;
@@ -117,7 +119,7 @@ ptap_plane_stalled(void)
 		close(peers[i]);
 	}
 	blued_ctl_plane_batch_begin();
-	if (mac_capability_channel_create(sv) != 0)
+	if (chan_pair(sv, 0, -1) != 0)
 		return (8);
 	if (plane_start(sv[1], &id) != 0)
 		rc = 9;

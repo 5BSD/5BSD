@@ -11,7 +11,6 @@ SCRIPTS=	capability-observe \
 		fidl-observe \
 		oes-observe \
 		linuxulator-observe \
-		bsdchannel-kernel \
 		bsdmemory-observe \
 		matter-idl-observe \
 		dn-observe \

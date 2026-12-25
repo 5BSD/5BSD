@@ -10,12 +10,12 @@
  *     another tenant's namespace as a dataset key.  This is the primary
  *     isolation guard and always runs.
  *
- *   - Fail-closed message framing/validation over a real mac_capability
- *     channel: an attached descriptor, a wrong-length payload, a nonzero
+ *   - Fail-closed message framing/validation over a real channel(4)
+ *     pair: an attached descriptor, a wrong-length payload, a nonzero
  *     reserved field, and a non-canonical is_dir are each rejected without
  *     touching any ZFS machinery, and a bare PING round-trips.  This needs the
- *     capability plane (mac_capability + mac_capability_channel) and runs as
- *     root; it is skipped where the device is unavailable.
+ *     capability plane (mac_capability) and runs as root; it is skipped
+ *     where the device is unavailable.
  *
  * The full storage-grant path (BSDFILESYSTEM_OP_REQUEST minting a live TrustedZFS
  * handle) needs an imported ZFS pool and the trustedzfs kernel API, which the
@@ -24,11 +24,8 @@
  */
 
 #include <sys/types.h>
-#include <sys/ioctl.h>
+#include <sys/channel.h>
 #include <sys/wait.h>
-
-#include <dev/mac_capability/mac_capability_channel_proto.h>
-#include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <atf-c.h>
 #include <errno.h>
@@ -95,46 +92,15 @@ plane_available(void)
 	return (true);
 }
 
-static int
-capability_connect(const char *name)
-{
-	struct mac_capability_connect_args connect;
-	int control, error;
-
-	control = open("/dev/mac_capability", O_RDWR | O_CLOEXEC);
-	ATF_REQUIRE_MSG(control >= 0, "open mac_capability: %s",
-	    strerror(errno));
-	memset(&connect, 0, sizeof(connect));
-	strlcpy(connect.name, name, sizeof(connect.name));
-	if (ioctl(control, MAC_CAPABILITY_CONNECT, &connect) == -1) {
-		error = errno;
-		close(control);
-		errno = error;
-		return (-1);
-	}
-	close(control);
-	return (connect.fd);
-}
-
 static void
 channel_pair(int *client, int *provider)
 {
-	struct mac_capability_recvmsg_args receive;
-	struct mac_capability_sendmsg_args send;
-	uint32_t operation;
+	int ends[2];
 
-	*client = capability_connect("channel");
-	ATF_REQUIRE(*client >= 0);
-	operation = CHANNEL_OP_CREATE;
-	memset(&send, 0, sizeof(send));
-	send.payload = &operation;
-	send.payload_len = sizeof(operation);
-	ATF_REQUIRE_EQ(0, ioctl(*client, MAC_CAPABILITY_SENDMSG, &send));
-	memset(&receive, 0, sizeof(receive));
-	receive.fds = provider;
-	receive.nfds = 1;
-	ATF_REQUIRE_EQ(0, ioctl(*client, MAC_CAPABILITY_RECVMSG, &receive));
-	ATF_REQUIRE_EQ(1, receive.nfds);
+	ATF_REQUIRE_MSG(chan_pair(ends, 0, -1) == 0, "chan_pair: %s",
+	    strerror(errno));
+	*client = ends[0];
+	*provider = ends[1];
 }
 
 struct provider_fixture {
@@ -392,7 +358,7 @@ ATF_TC_HEAD(channel_validation_is_fail_closed, tc)
 {
 	atf_tc_set_md_var(tc, "require.user", "root");
 	atf_tc_set_md_var(tc, "require.kmods",
-	    "mac_capability mac_capability_channel");
+	    "mac_capability");
 	atf_tc_set_md_var(tc, "descr",
 	    "bsdfilesystem rejects malformed requests fail-closed over the plane");
 }

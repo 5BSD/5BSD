@@ -16,8 +16,7 @@ CFLAGS.channel_test+=	-I${SRCTOP}/sys
 LDFLAGS.channel_test+=	-Wl,--wrap=malloc,--wrap=calloc
 
 # The client end's receive bound (S3 review 1 H1, L2): libchannel's public
-# calls only, and linked dynamically, so the program also runs against a
-# libchannel without the native backend (a stage of dev).
+# calls only, linked dynamically against the installed libchannel.
 ATF_TESTS_C+=	channel_bound_test
 NO_SHARED.channel_bound_test=	no
 LIBADD.channel_bound_test+=	channel
@@ -35,7 +34,7 @@ ATF_TESTS_SH+=	ipc_soak_test
 PROGS+=		ipc_soak
 BINDIR_ipc_soak=	${TESTSDIR}
 MAN.ipc_soak=
-LIBADD.ipc_soak+=	channel
+LIBADD.ipc_soak+=	channel memstat
 CFLAGS.ipc_soak+=	-I${SRCTOP}/lib/libchannel -I${SRCTOP}/sys
 
 .include <bsd.test.mk>
