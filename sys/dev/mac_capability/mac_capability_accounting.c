@@ -85,6 +85,18 @@ acct_kernel_released(int resource)
 
 	return (resource == RACCT_NPROC || resource == RACCT_NTHR);
 }
+
+/*
+ * Whether the resource is a total of time that only grows.  racctd sets it to
+ * the measured value about once a second; a lower value would give the process
+ * room under its limits until then.
+ */
+static bool
+acct_time_total(int resource)
+{
+
+	return (resource == RACCT_CPU || resource == RACCT_WALLCLOCK);
+}
 #endif
 
 static int
@@ -186,14 +198,16 @@ acct_op_charge(struct proc *p, const void *req, size_t reqlen,
 		break;
 	case ACCT_OP_SET:
 		cur = acct_usage(p, cr->resource);
-		if (cr->amount < cur && acct_kernel_released(cr->resource)) {
+		if (cr->amount < cur && (acct_kernel_released(cr->resource) ||
+		    acct_time_total(cr->resource))) {
 			rp->status = ACCT_STATUS_DENIED;
 			SDT_PROBE6(mac_capability_acct, , , state,
 			    (uintptr_t)"set", cr->resource, cr->amount,
 			    rp->status, p->p_pid, EINVAL);
 			SDT_PROBE3(mac_capability_acct, , , deny,
-			    (uintptr_t)"racct-kernel", p->p_ucred->cr_uid,
-			    EINVAL);
+			    (uintptr_t)(acct_time_total(cr->resource) ?
+			    "racct-nondrop" : "racct-kernel"),
+			    p->p_ucred->cr_uid, EINVAL);
 			break;
 		}
 		if (cr->amount > cur && cr->amount > ACCT_USAGE_MAX)
