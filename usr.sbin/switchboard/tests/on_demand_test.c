@@ -8,6 +8,7 @@
 #include <sys/channel.h>
 #include <sys/event.h>
 #include <sys/mman.h>
+#include <sys/procdesc.h>
 #include <sys/sysctl.h>
 #include <dev/mac_capability/mac_capability_coalition_proto.h>
 #include <dev/mac_capability/mac_capability_ioctl.h>
@@ -15,6 +16,8 @@
 #include <atf-c.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -510,9 +513,105 @@ ATF_TC_BODY(ambient_unlive_channel_answered, tc)
 	/* The broker, once the provider is up. */
 	pending.request = NULL;
 	answered_count = 0;
-	(void)on_demand_broker(&pending, 0, -1);
+	ATF_CHECK_EQ(OD_BROKER_ANSWERED,
+	    on_demand_broker(&pending, &provider, -1));
 	ATF_CHECK_EQ(1, answered_count);
 	ATF_CHECK_EQ(ECONNRESET, answered_status);
+}
+
+/*
+ * A provider that reports READY and dies before SwitchBoard sends its
+ * activation: the send finds the channel closed, and the waiter stays pinned
+ * with the name INACTIVE, for the exit to fail or keep (owner decision
+ * 2026-12-23).  No liveness test decides it: a dying process closes its
+ * descriptors before its process descriptor reports the exit, and kill(2)
+ * still finds the zombie that descriptor keeps, as the exited pdfork child
+ * here shows.  A channel that is open but refuses the send fails the waiter
+ * at once.
+ */
+static struct pending_lookup *
+dead_provider_fixture(struct svc_runtime *provider, pid_t pid)
+{
+	struct pending_lookup *pending;
+
+	runtime_init(provider, "org.test.provider", pid, pid > 0 ? 7 : 0);
+	provider->channel_fd = -1;
+	provider->state = SVC_STATE_RUNNING;
+	provider->protocol_ready = true;
+	provider->manifest.nprovides = 1;
+	strlcpy(provider->manifest.provides[0], "org.test.endpoint",
+	    sizeof(provider->manifest.provides[0]));
+	provider->name_state[0] = SVC_NAME_INACTIVE;
+	pending = calloc(1, sizeof(*pending));
+	ATF_REQUIRE(pending != NULL);
+	pending_init(pending, provider, "org.test.endpoint");
+	pending_list = pending;
+	npending = 1;
+	return (pending);
+}
+
+ATF_TC(activation_to_dead_provider_keeps_waiter);
+ATF_TC_HEAD(activation_to_dead_provider_keeps_waiter, tc)
+{
+	atf_tc_set_md_var(tc, "descr",
+	    "a failed activation send whose channel is closed keeps the "
+	    "waiter for the exit, also for an exited process still held by "
+	    "its process descriptor; an open channel's refusal fails it");
+}
+ATF_TC_BODY(activation_to_dead_provider_keeps_waiter, tc)
+{
+	struct svc_runtime provider;
+	struct pending_lookup *pending;
+	struct pollfd pfd;
+	pid_t child;
+	int pd;
+
+	/* No process recorded. */
+	pending = dead_provider_fixture(&provider, 0);
+	on_demand_check_ready(&provider, -1);
+	ATF_CHECK(pending_list == pending);
+	ATF_CHECK_EQ(1, npending);
+	ATF_CHECK_EQ(SVC_NAME_INACTIVE, provider.name_state[0]);
+	/* Freed here only if kept; old code freed it when failing it. */
+	if (pending_list == pending)
+		free(pending);
+	pending_list = NULL;
+	npending = 0;
+
+	/* An exited child whose process descriptor is still open. */
+	child = pdfork(&pd, 0);
+	ATF_REQUIRE(child != -1);
+	if (child == 0)
+		_exit(1);
+	pfd.fd = pd;
+	pfd.events = POLLHUP;
+	ATF_REQUIRE_EQ(1, poll(&pfd, 1, INFTIM));
+	ATF_REQUIRE(kill(child, 0) == 0);	/* kill(2) finds the zombie */
+	pending = dead_provider_fixture(&provider, child);
+	on_demand_check_ready(&provider, -1);
+	ATF_CHECK(pending_list == pending);
+	ATF_CHECK_EQ(1, npending);
+	ATF_CHECK_EQ(SVC_NAME_INACTIVE, provider.name_state[0]);
+	/* Freed here only if kept; old code freed it when failing it. */
+	if (pending_list == pending)
+		free(pending);
+	pending_list = NULL;
+	npending = 0;
+	(void)close(pd);
+
+	/*
+	 * An open channel that refuses the send (no control channel here:
+	 * svc_channel_send_event() answers ECONNRESET and keeps the fd).
+	 */
+	pending = dead_provider_fixture(&provider, getpid());
+	provider.channel_fd = open("/dev/null", O_RDONLY);
+	ATF_REQUIRE(provider.channel_fd >= 0);
+	on_demand_check_ready(&provider, -1);
+	ATF_CHECK(pending_list == NULL);
+	ATF_CHECK_EQ(0, npending);
+	(void)close(provider.channel_fd);
+	pending_list = NULL;
+	npending = 0;
 }
 
 ATF_TC(timer_identifiers);
@@ -2058,6 +2157,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, provider_name_filter);
 	ATF_TP_ADD_TC(tp, ambient_requester_gone_answered);
 	ATF_TP_ADD_TC(tp, ambient_unlive_channel_answered);
+	ATF_TP_ADD_TC(tp, activation_to_dead_provider_keeps_waiter);
 	ATF_TP_ADD_TC(tp, timer_identifiers);
 	ATF_TP_ADD_TC(tp, timer_registration_failure);
 	ATF_TP_ADD_TC(tp, circuit_breaker_blocks_on_demand_relaunch);

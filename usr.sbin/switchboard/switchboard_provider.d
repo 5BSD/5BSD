@@ -135,6 +135,8 @@ provider switchboard {
 	probe on__demand__deny(const char *name, const char *label,
 	    const char *responsible);
 	probe on__demand__ready(const char *name, unsigned int nwaiters);
+	/* Waiters kept for the restart of the provider that exited */
+	probe on__demand__park(const char *label, unsigned int nwaiters);
 	probe on__demand__fail(const char *name, int error_code,
 		    unsigned int nwaiters);
 	probe on__demand__cancel(const char *requester, pid_t pid,
