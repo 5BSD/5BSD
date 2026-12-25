@@ -1,12 +1,10 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Copyright (c) 2026 Kory Heard */
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/event.h>
-#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
-
-#include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <algorithm>
 #include <fcntl.h>
@@ -35,7 +33,7 @@ struct Pair {
 	explicit Pair(const channel_options *options = nullptr)
 	{
 		int fds[2];
-		if (mac_capability_channel_create(fds))
+		if (chan_pair(fds, 0, -1))
 			throw std::runtime_error("native channel create");
 		auto c = Connection::Create(fds[0], CHANNEL_ROLE_CLIENT,
 		    options);
@@ -75,13 +73,15 @@ static int
 RawSend(Connection &from, const std::vector<uint8_t> &bytes,
     const std::vector<int> &fds = {}, uint64_t token = 0)
 {
-	mac_capability_sendmsg_args send {};
-	send.payload = bytes.data();
-	send.payload_len = bytes.size();
-	send.fds = fds.data();
-	send.nfds = fds.size();
-	send.reply_token = token;
-	return ioctl(from.fd(), MAC_CAPABILITY_SENDMSG, &send);
+	chan_msg send {};
+	send.cm_data = const_cast<uint8_t *>(bytes.data());
+	send.cm_len = bytes.size();
+	send.cm_fds = const_cast<int *>(fds.data());
+	send.cm_nfds = fds.size();
+	send.cm_token = token;
+	// A nonzero token answers the request the kernel gave it to.
+	return chan_send(from.fd(), &send, token != 0 ? CHAN_REPLY : 0,
+	    nullptr);
 }
 static std::unique_ptr<Incoming>
 Receive(Pair &pair)
@@ -255,7 +255,7 @@ TEST(Codec, SocketAndChannelTypes)
 	ASSERT_TRUE(message);
 	EXPECT_TRUE(message->Decode<types::SocketResource>().is_ok());
 	int channels[2];
-	ASSERT_EQ(mac_capability_channel_create(channels), 0);
+	ASSERT_EQ(chan_pair(channels, 0, -1), 0);
 	Descriptor other(channels[1]);
 	ASSERT_EQ(pair.client->Send(ordinal,
 		      types::ChannelResource(Descriptor(channels[0]))),
@@ -724,9 +724,14 @@ TEST(Lifecycle, QueueBoundsAndAttachmentCleanup)
 	Pair pair(&options);
 	Pipe pipe;
 	bool bounded = false;
-	for (unsigned i = 0; i < MAC_CAPABILITY_DEFAULT_QUEUE_DEPTH +
-		MAC_CAPABILITY_DEFAULT_TX_LIMIT + 32;
-	    ++i) {
+	chan_info info {};
+	ASSERT_EQ(chan_ctl(pair.client->fd(), CHAN_CTL_INFO, &info), 0);
+	// Each message charges the peer's queue at least one byte, and an
+	// empty queue always takes one: past this many sends only the
+	// client's own queue bound can have taken them.
+	const unsigned limit = info.ci_peer_space + 1 +
+	    options.max_queued_messages + 1;
+	for (unsigned i = 0; i < limit; ++i) {
 		int fd = dup(pipe.write.get());
 		ASSERT_GE(fd, 0);
 		int e = pair.client->Send(ordinal,
@@ -746,7 +751,7 @@ TEST(Lifecycle, QueueBoundsAndAttachmentCleanup)
 TEST(Lifecycle, ForkCapabilityModeGeneratedDescriptorCall)
 {
 	int ends[2];
-	ASSERT_EQ(mac_capability_channel_create(ends), 0);
+	ASSERT_EQ(chan_pair(ends, 0, -1), 0);
 	Pipe pipe;
 	ASSERT_EQ(write(pipe.write.get(), "F", 1), 1);
 	pipe.write.reset();
@@ -1381,7 +1386,7 @@ TEST(Protocol, TypedEndpointRoundTripIsUsable)
 		server.Dispatch(*pair.server, std::move(request));
 	});
 	int ends[2];
-	ASSERT_EQ(mac_capability_channel_create(ends), 0);
+	ASSERT_EQ(chan_pair(ends, 0, -1), 0);
 	auto receiving = Connection::Create(ends[1], CHANNEL_ROLE_PROVIDER);
 	ASSERT_TRUE(receiving.is_ok());
 	bool received = false;
@@ -1428,7 +1433,7 @@ TEST(Codec, OptionalEndpointAndServerEndpoint)
 	EXPECT_TRUE(
 	    Outgoing::Encode(types::EndpointRequest {}, 0, ordinal).is_error());
 	int ends[2];
-	ASSERT_EQ(mac_capability_channel_create(ends), 0);
+	ASSERT_EQ(chan_pair(ends, 0, -1), 0);
 	Descriptor peer(ends[0]);
 	auto packet = Outgoing::Encode(types::ServerEndpointRequest(
 					   ServerEnd<types::Shapes>(
@@ -1810,7 +1815,7 @@ struct CPair {
 	explicit CPair(const fidl_bsd_options *client_options = nullptr)
 	{
 		int fds[2];
-		if (mac_capability_channel_create(fds))
+		if (chan_pair(fds, 0, -1))
 			throw std::runtime_error("native channel create");
 		if (fidl_bsd_connection_create_with_options(fds[0],
 			FIDL_BSD_CLIENT, client_options, &client) ||
@@ -2082,7 +2087,7 @@ TEST(Allocation, SlabHoldsOutstandingCallsToTheBoundAndRejectsBeyond)
 TEST(Allocation, IncomingSlabFallsBackToHeapBeyondItsBound)
 {
 	int fds[2];
-	ASSERT_EQ(mac_capability_channel_create(fds), 0);
+	ASSERT_EQ(chan_pair(fds, 0, -1), 0);
 	channel_options options = CHANNEL_OPTIONS_INITIALIZER(
 	    CHANNEL_ROLE_PROVIDER);
 	options.max_pending_requests = 16;
@@ -2410,7 +2415,7 @@ TEST(COwned, ImmediateFailureClosesOwnedDescriptors)
 			      &handlers, nullptr),
 		    0);
 		int ends[2];
-		ASSERT_EQ(mac_capability_channel_create(ends), 0);
+		ASSERT_EQ(chan_pair(ends, 0, -1), 0);
 		bsd_runtime_test_EndpointRequest value { ends[0] };
 		uint32_t txid;
 		ASSERT_EQ(bsd_runtime_test_EndpointExchange_RoundTrip(

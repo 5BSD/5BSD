@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd October 22, 2026
+.Dd December 22, 2026
 .Dt FIDL 7
 .Os
 .Sh NAME
@@ -115,9 +115,12 @@ Importing FIDL does not supply Fuchsia's Component Manager or service namespace.
 Measured on October 22, 2026: FIDL C makes no heap allocations per call on
 either side, matching raw
 .Xr libchannel 3 ,
-and a synchronous call makes one system call on a kernel that reports
-.Dv MAC_CAPABILITY_INFO_F_CHANNEL_CALL
-(two for split send and receive on that kernel, four on older kernels).
+and a synchronous call made one system call where the kernel offered a
+call operation (two for split send and receive, four without one).
+On
+.Xr channel 4
+ends that call is
+.Xr chan_call 2 .
 No wall-clock advantage over the hand-written protocols has been measured on
 a quiet host; see
 .Pa /usr/src/tools/build/fuchsia/BENCH.md .
@@ -208,10 +211,11 @@ Comparison with current IPC, runtime explanation, and migration status.
 .Xr fidlgen-bsd 1 ,
 .Xr cap_rights_limit 2 ,
 .Xr cap_xfer_limit 2 ,
+.Xr chan_call 2 ,
 .Xr libchannel 3 ,
 .Xr libfidl_bsd 3 ,
 .Xr libservice 3 ,
 .Xr capsicum 4 ,
-.Xr mac_capability_channel 4 ,
+.Xr channel 4 ,
 .Xr component 7 ,
 .Xr switchboard 8

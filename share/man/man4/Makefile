@@ -109,7 +109,6 @@ MAN=	aac.4 \
 	mac_capability_isolation.4 \
 	mac_capability_mount.4 \
 	mac_capability_node.4 \
-	mac_capability_channel.4 \
 	mac_capability_system.4 \
 	cc_cdg.4 \
 	cc_chd.4 \

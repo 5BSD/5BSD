@@ -420,8 +420,8 @@ fixture_create(struct fixture *f)
 {
         int fds[2];
 
-        if (mac_capability_channel_create(fds) == -1)
-                atf_tc_skip("mac_capability channels unavailable: %s", strerror(errno));
+        ATF_REQUIRE_MSG(chan_pair(fds, 0, -1) == 0, "chan_pair: %s",
+            strerror(errno));
         f->child = fork();
         if (f->child == 0) {
                 close(fds[0]);
@@ -432,8 +432,8 @@ fixture_create(struct fixture *f)
 }
 ```
 
-`mac_capability_channel_create()` makes a self-owned pair of connected
-channel endpoints with no switchboard involved, so the test needs no plane
+`chan_pair(2)` makes a self-owned pair of connected
+channel(4) ends with no switchboard involved, so the test needs no plane
 and no root. The cases then cover the protocol the way `usr.sbin/BSDTime/tests/provider_test.c`
 does: `HELLO` reports the ABI; an echo round-trips; an unknown opcode, a
 short frame and an attached descriptor are each refused with `EPROTO` or a

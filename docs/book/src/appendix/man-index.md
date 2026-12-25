@@ -20,12 +20,7 @@ Read the page with `man name` on an installed system, or from the tree with
 
 ## Section 2: system calls
 
-All of these are in `lib/libsys` and ship in `clibs`. The
-`mac_capability_channel_create` system call (a `SYSCALL_MODULE` whose number
-is assigned at load) has no page of its own; the wrapper is
-`lib/libchannel/channel_syscall.c` and
-[Discovery and the Lookup Channel](../plane/discovery-and-lookup.md)
-describes it.
+All of these are in `lib/libsys` and ship in `clibs`.
 
 | Page | Description | Also documents |
 |---|---|---|
@@ -101,17 +96,16 @@ describes it.
 
 ### The capability framework
 
-All ten pages ship in `kernel-man`. They were renamed twice during the
+All eight pages ship in `kernel-man`. They were renamed twice during the
 fork: first from `cmi*.4` to `cap_rt*.4`, then from `cap_rt*.4` to
-`mac_capability*.4`; `mac_capability_channel.4` was `cap_rt_pair.4` before
-that.
+`mac_capability*.4`.  `mac_capability_channel.4` (once `cap_rt_pair.4`)
+was retired with the channel service in channel S5; see channel(4).
 
 | Page | Description |
 |---|---|
 | mac_capability(4) | Capability Message Interface |
 | mac_capability_accounting(4) | MAC_CAPABILITY per-process resource accounting and enforcement |
 | mac_capability_capprotect(4) | MAC_CAPABILITY capability protection service |
-| mac_capability_channel(4) | MAC_CAPABILITY bidirectional capability channel |
 | mac_capability_coalition(4) | capability-based resource group management |
 | mac_capability_isolation(4) | MAC_CAPABILITY resource isolation service |
 | mac_capability_mount(4) | MAC_CAPABILITY capability-based filesystem mounting |

@@ -8,6 +8,7 @@
  * exercised over the native transport.
  */
 #include <sys/types.h>
+#include <sys/channel.h>
 
 #include <assert.h>
 #include <channel.h>
@@ -238,7 +239,7 @@ service_open(const char *name, int *fdp)
 	pthread_mutex_unlock(&lock);
 	if (error != 0)
 		return (errno = error, -1);
-	if (mac_capability_channel_create(ends) != 0)
+	if (chan_pair(ends, 0, -1) != 0)
 		return (-1);
 	s = calloc(1, sizeof(*s));
 	assert(s != NULL);

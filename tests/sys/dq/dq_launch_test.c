@@ -29,6 +29,7 @@
 
 #include <sys/param.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/event.h>
 #include <sys/ioctl.h>
 #include <sys/procctl.h>
@@ -41,7 +42,6 @@
 
 #include <dev/mac_capability/mac_capability_ioctl.h>
 #include <dev/mac_capability/mac_capability_capprotect_proto.h>
-#include <dev/mac_capability/mac_capability_channel_proto.h>
 
 #include <atf-c.h>
 #include <errno.h>
@@ -134,64 +134,36 @@ cp_shield(int procdesc, uint32_t flags)
 	return (fd);
 }
 
-static int
-chan_create(int pair[2])
-{
-	struct mac_capability_sendmsg_args sa;
-	struct mac_capability_recvmsg_args ra;
-	uint32_t op;
-	int fd, peer, saved;
-
-	fd = cp_connect("channel");
-	if (fd == -1)
-		return (-1);
-	op = CHANNEL_OP_CREATE;
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = &op;
-	sa.payload_len = sizeof(op);
-	memset(&ra, 0, sizeof(ra));
-	ra.fds = &peer;
-	ra.nfds = 1;
-	if (ioctl(fd, MAC_CAPABILITY_SENDMSG, &sa) != 0 ||
-	    ioctl(fd, MAC_CAPABILITY_RECVMSG, &ra) != 0 || ra.nfds != 1) {
-		saved = errno;
-		(void)close(fd);
-		errno = saved != 0 ? saved : EPROTO;
-		return (-1);
-	}
-	pair[0] = fd;
-	pair[1] = peer;
-	return (0);
-}
-
+/* One message carrying fd on a channel(4) end. */
 static int
 chan_send_fd(int chan, int fd)
 {
-	struct mac_capability_sendmsg_args sa;
+	struct chan_msg m;
+	char payload[] = "fd";
 
-	memset(&sa, 0, sizeof(sa));
-	sa.payload = "fd";
-	sa.payload_len = 2;
-	sa.fds = &fd;
-	sa.nfds = 1;
-	return (ioctl(chan, MAC_CAPABILITY_SENDMSG, &sa));
+	memset(&m, 0, sizeof(m));
+	m.cm_data = payload;
+	m.cm_len = 2;
+	m.cm_fds = &fd;
+	m.cm_nfds = 1;
+	return (chan_send(chan, &m, 0, NULL));
 }
 
 /* The message is already queued: no wait. */
 static int
 chan_recv_fd(int chan, int *fd)
 {
-	struct mac_capability_recvmsg_args ra;
+	struct chan_msg m;
 	char buf[8];
 
-	memset(&ra, 0, sizeof(ra));
-	ra.payload = buf;
-	ra.payload_len = sizeof(buf);
-	ra.fds = fd;
-	ra.nfds = 1;
-	if (ioctl(chan, MAC_CAPABILITY_RECVMSG, &ra) != 0)
+	memset(&m, 0, sizeof(m));
+	m.cm_data = buf;
+	m.cm_len = sizeof(buf);
+	m.cm_fds = fd;
+	m.cm_nfds = 1;
+	if (chan_recv(chan, &m, 0, NULL) != 0)
 		return (-1);
-	if (ra.nfds != 1) {
+	if (m.cm_nfds != 1) {
 		errno = EPROTO;
 		return (-1);
 	}
@@ -713,7 +685,7 @@ ATF_TC_BODY(token_attach, tc)
 	dqt_idle_spawn(&s, 0, 0, NULL, "30", NULL, NULL);
 	shield = cp_shield(s.pd, CP_SF_PTRACE);
 	ATF_REQUIRE_MSG(shield != -1, "CP_OP_PROTECT: %s", strerror(errno));
-	ATF_REQUIRE_MSG(chan_create(chan) == 0, "channel: %s",
+	ATF_REQUIRE_MSG(chan_pair(chan, 0, -1) == 0, "chan_pair: %s",
 	    strerror(errno));
 
 	/* No token. */
@@ -745,7 +717,7 @@ ATF_TC_BODY(token_attach, tc)
 	/* A fresh pair: the probes above left tokens queued in the old one. */
 	(void)close(chan[0]);
 	(void)close(chan[1]);
-	ATF_REQUIRE_MSG(chan_create(chan) == 0, "channel: %s",
+	ATF_REQUIRE_MSG(chan_pair(chan, 0, -1) == 0, "chan_pair: %s",
 	    strerror(errno));
 
 	/* Activated, then closed: the grant goes with the token. */

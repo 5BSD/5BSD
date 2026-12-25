@@ -13,6 +13,7 @@
  * without /dev/mac_capability they skip.
  */
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 
@@ -110,7 +111,7 @@ run_router(int32_t *statusp, int *exitp, uint64_t *elapsedp)
 	*audit_calls = 0;
 	memset(&db, 0, sizeof(db));
 	ATF_REQUIRE_EQ(0, notify_policy_db_parse("{}", &db));
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	start = now_ms();
 	pid = fork();
 	ATF_REQUIRE(pid != -1);

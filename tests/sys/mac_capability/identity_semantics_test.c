@@ -29,6 +29,7 @@
 
 #include <sys/param.h>
 #include <sys/cap_authority.h>
+#include <sys/channel.h>
 #include <sys/event.h>
 #include <sys/ioctl.h>
 #include <sys/kenv.h>
@@ -40,6 +41,8 @@
 #include <sys/uio.h>
 #include <sys/user.h>
 #include <sys/wait.h>
+
+#include <bsm/libbsm.h>
 
 #include <errno.h>
 #include <fcntl.h>
@@ -54,7 +57,6 @@
 
 #include <atf-c.h>
 
-#include "channel.h"
 #include "mac_capability_ioctl.h"
 #include "mac_capability_test_helpers.h"
 #include "mac_capability_isolation_proto.h"
@@ -644,7 +646,7 @@ static int
 bind_child(enum bind_mode mode, int authority, int token, int spare,
     int announce, int gate, int result)
 {
-	struct mac_capability_sendmsg_args tx;
+	struct chan_msg tx;
 	struct cap_authority_bind_invocation inv;
 	struct bind_values v;
 	int answer[2], status;
@@ -654,9 +656,9 @@ bind_child(enum bind_mode mode, int authority, int token, int spare,
 	if (auth_install(authority) != 0)
 		return (HELPER_BROKEN);
 	memset(&tx, 0, sizeof(tx));
-	tx.payload = &byte;
-	tx.payload_len = sizeof(byte);
-	if (ioctl(announce, MAC_CAPABILITY_SENDMSG, &tx) != 0)
+	tx.cm_data = &byte;
+	tx.cm_len = sizeof(byte);
+	if (chan_send(announce, &tx, 0, NULL) != 0)
 		return (HELPER_BROKEN);
 	if (read(gate, &v, sizeof(v)) != sizeof(v))
 		return (HELPER_BROKEN);
@@ -713,7 +715,8 @@ bind_child(enum bind_mode mode, int authority, int token, int spare,
 static int
 bind_case(const atf_tc_t *tc, enum bind_mode mode, int *guess)
 {
-	struct mac_capability_recvmsg_v3_args rx;
+	struct chan_stamp stamp;
+	struct chan_msg rx;
 	struct cap_authority_bind_invocation inv;
 	struct bind_values v;
 	int authority, ch[2], gate[2], issuer, res[2], spare, svc, target;
@@ -733,8 +736,8 @@ bind_case(const atf_tc_t *tc, enum bind_mode mode, int *guess)
 	ATF_REQUIRE_EQ(0, fi_op(svc, FI_OP_MINT, target, FI_FS_READ, NULL,
 	    &spare));
 	ATF_REQUIRE(token >= 0 && spare >= 0);
-	ATF_REQUIRE_EQ_MSG(0, mac_capability_channel_create(ch),
-	    "channel: %s", strerror(errno));
+	ATF_REQUIRE_EQ_MSG(0, chan_pair(ch, CHAN_CLOEXEC, -1),
+	    "chan_pair: %s", strerror(errno));
 	ATF_REQUIRE_EQ(0, pipe(gate));
 	ATF_REQUIRE_EQ(0, pipe(res));
 
@@ -752,17 +755,20 @@ bind_case(const atf_tc_t *tc, enum bind_mode mode, int *guess)
 	close(gate[0]);
 	close(res[1]);
 
-	/* The kernel's stamp of the sender, as an issuer receives it. */
+	/*
+	 * The kernel's stamp of the sender, as an issuer receives it: a
+	 * blocking receive, which ends with the message or, should the bound
+	 * process die first, with ECONNRESET.
+	 */
 	memset(&rx, 0, sizeof(rx));
-	rx.message.payload = &byte;
-	rx.message.payload_len = sizeof(byte);
-	rx.message.flags = MAC_CAPABILITY_RECV_F_WAIT;
-	rx.message._reserved[0] = MAC_CAPABILITY_RECV_WAIT_FOREVER;
-	ATF_REQUIRE_MSG(ioctl(ch[1], MAC_CAPABILITY_RECVMSG_V3, &rx) == 0,
+	rx.cm_data = &byte;
+	rx.cm_len = sizeof(byte);
+	rx.cm_stamp = &stamp;
+	ATF_REQUIRE_MSG(chan_recv(ch[1], &rx, 0, NULL) == 0,
 	    "receive: %s", strerror(errno));
-	ATF_REQUIRE_EQ(pid, rx.process.pid);
-	v.uniqueid = rx.process.uniqueid;
-	v.imageid = rx.message.trailer.imageid;
+	ATF_REQUIRE_EQ(pid, audit_token_to_pid(stamp.cs_token));
+	v.uniqueid = audit_token_to_uniqueid(stamp.cs_token);
+	v.imageid = audit_token_to_imageid(stamp.cs_token);
 	ATF_REQUIRE(v.uniqueid != 0 && v.imageid != 0);
 
 	memset(&inv, 0, sizeof(inv));

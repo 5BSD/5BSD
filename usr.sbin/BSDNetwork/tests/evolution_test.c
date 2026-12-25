@@ -11,10 +11,10 @@
  * until it calls the added strict method, which ends only that session.
  */
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
-#include <channel.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -98,7 +98,7 @@ ATF_TC_BODY(v1_client_with_v2_provider, tc)
 	pid_t peer;
 
 	require_plane();
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	peer = launch_peer(tc, "serve", ends[1]);
 	test_client_fd = ends[0];
 	ATF_REQUIRE_EQ(0, networkcmp_client_open(&client));
@@ -124,7 +124,7 @@ ATF_TC_BODY(v2_client_with_v1_provider, tc)
 
 	require_plane();
 	ATF_REQUIRE_EQ(0, networkcmp_policy_default(&policy));
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	provider = fork();
 	ATF_REQUIRE(provider >= 0);
 	if (provider == 0) {

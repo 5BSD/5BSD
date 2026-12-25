@@ -15,6 +15,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/procctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -31,7 +32,6 @@
 #include <string.h>
 #include <unistd.h>
 
-#include <channel.h>
 #include <libdq.h>
 
 #include "guard.h"
@@ -175,7 +175,7 @@ broker_start(const atf_tc_t *tc, struct eg_guard *g, const char *label,
 
 	snprintf(path, sizeof(path), "%s/exec_broker",
 	    atf_tc_get_config_var(tc, "srcdir"));
-	ATF_REQUIRE_MSG(mac_capability_channel_create(ends) == 0,
+	ATF_REQUIRE_MSG(chan_pair(ends, 0, -1) == 0,
 	    "a capability channel: %s", strerror(errno));
 	ATF_REQUIRE_EQ(0, eg_guard_serve_session(g, ends[0], label));
 	ATF_REQUIRE_EQ(0, pipe(in));
@@ -404,7 +404,7 @@ ATF_TC_BODY(unlisted_broker, tc)
 	workdir(dir);
 	assign_config(cfgtext, sizeof(cfgtext), dir, "");
 	guard_start(cfgtext, &cfg, &g);
-	ATF_REQUIRE_MSG(mac_capability_channel_create(ends) == 0,
+	ATF_REQUIRE_MSG(chan_pair(ends, 0, -1) == 0,
 	    "a capability channel: %s", strerror(errno));
 	ATF_CHECK_EQ(EPERM, eg_guard_serve_session(g, ends[0],
 	    "org.example.other"));

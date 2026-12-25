@@ -11,20 +11,20 @@
  * received descriptor, and sends events with descriptors back.  Every
  * payload carries a checksum; every descriptor is proven by its marker.  At
  * each epoch end the client checks that its descriptor count returned to the
- * baseline and reports live heap and kernel message-zone usage, which must
+ * baseline and reports live heap and kernel channel allocations, which must
  * not grow over the run.  Output is one JSON object per epoch.
  */
 #include <sys/types.h>
+#include <sys/channel.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
-
-#include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <channel.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <malloc_np.h>
+#include <memstat.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -71,7 +71,7 @@ rng(void)
 	return ((uint32_t)rng_state);
 }
 
-/* Payload sizes spanning the small/large kernel zones and receive growth. */
+/* Payload sizes up to the maximum, spanning receive-block growth. */
 static size_t
 pick_length(void)
 {
@@ -83,7 +83,7 @@ pick_length(void)
 		return (sizeof(struct header) + 200 + rng() % 900);
 	if (r < 95)
 		return (sizeof(struct header) + 1100 + rng() % 6000);
-	return (MAC_CAPABILITY_MAX_MSG - (rng() % 2 ? 0 : rng() % 64));
+	return (CHAN_MAX_MSG - (rng() % 2 ? 0 : rng() % 64));
 }
 
 static uint32_t
@@ -149,18 +149,16 @@ mark_descriptors(struct channel_message *m, uint32_t seq, bool write_marker)
 		struct channel_fd_info info;
 
 		/* Pipes; narrowed sends deliver exactly write. */
-		if (channel_message_fd_info(m, i, &info) == 0) {
-			if (info.type != CHANNEL_FD_TYPE_OTHER)
-				failx("descriptor type", info.type,
-				    CHANNEL_FD_TYPE_OTHER);
-			if ((info.rights & CHANNEL_FD_RIGHTS_EXACT) != 0 &&
-			    info.rights != (CHANNEL_FD_RIGHT_WRITE |
-			    CHANNEL_FD_RIGHTS_EXACT))
-				failx("narrowed rights", info.rights,
-				    CHANNEL_FD_RIGHT_WRITE);
-		} else if (errno != ENOTSUP) {
+		if (channel_message_fd_info(m, i, &info) != 0)
 			fail("descriptor info");
-		}
+		if (info.type != CHANNEL_FD_TYPE_OTHER)
+			failx("descriptor type", info.type,
+			    CHANNEL_FD_TYPE_OTHER);
+		if ((info.rights & CHANNEL_FD_RIGHTS_EXACT) != 0 &&
+		    info.rights != (CHANNEL_FD_RIGHT_WRITE |
+		    CHANNEL_FD_RIGHTS_EXACT))
+			failx("narrowed rights", info.rights,
+			    CHANNEL_FD_RIGHT_WRITE);
 		fd = channel_message_take_fd(m, i);
 		if (fd < 0)
 			fail("take descriptor");
@@ -179,7 +177,7 @@ mark_descriptors(struct channel_message *m, uint32_t seq, bool write_marker)
 static struct channel_message *held[8];
 static unsigned nheld;
 static uint32_t provider_seq;
-static uint8_t provider_buf[MAC_CAPABILITY_MAX_MSG];
+static uint8_t provider_buf[CHAN_MAX_MSG];
 
 static void
 provider_reply(struct channel_message *request)
@@ -191,9 +189,11 @@ provider_reply(struct channel_message *request)
 	fill(provider_buf, length, KIND_REPLY, h.seq, 0);
 	struct channel_outgoing out = CHANNEL_OUTGOING_INITIALIZER(provider_buf,
 	    length);
-	/* A cancelled request's reply is legitimately dropped by the client. */
-	if (channel_send_reply(request, &out) != 0 && errno != EPIPE &&
-	    errno != ECONNRESET)
+	/*
+	 * The kernel discards a cancelled request's reply with success; a
+	 * client gone at the end of an epoch is ECONNRESET.
+	 */
+	if (channel_send_reply(request, &out) != 0 && errno != ECONNRESET)
 		fail("send reply");
 	channel_message_free(request);
 }
@@ -235,8 +235,7 @@ provider_request(struct channel *channel, struct channel_message *request,
 			.flags = move ? CHANNEL_SEND_MOVE : 0,
 		};
 		if (channel_send_event(channel, &out) != 0) {
-			if (errno != EPIPE && errno != ECONNRESET &&
-			    errno != ENOBUFS)
+			if (errno != ECONNRESET && errno != ENOBUFS)
 				fail("send event");
 			move = false;	/* Still ours after a failed send. */
 		}
@@ -295,7 +294,7 @@ struct slot {
 
 static struct slot slots[WINDOW];
 static uint64_t replies, cancels, events, descriptors, moved, bytes;
-static uint8_t client_buf[MAC_CAPABILITY_MAX_MSG];
+static uint8_t client_buf[CHAN_MAX_MSG];
 
 static void
 check_markers(struct slot *slot)
@@ -379,17 +378,34 @@ heap_allocated(void)
 	return (allocated);
 }
 
+/*
+ * Live kernel allocations of channel(4) ends and messages (malloc type
+ * "channel", sys_channel.c).  Every end of an epoch is closed when it is
+ * sampled, so the count must not grow over the run.
+ */
 static uint64_t
-zone_items(const char *zone)
+kernel_channel_allocations(void)
 {
-	char name[96];
-	uint64_t value = 0;
-	size_t len = sizeof(value);
+	struct memory_type_list *list;
+	struct memory_type *type;
+	uint64_t count;
 
-	snprintf(name, sizeof(name), "vm.uma.%s.stats.current", zone);
-	if (sysctlbyname(name, &value, &len, NULL, 0) != 0)
-		return (0);
-	return (value);
+	list = memstat_mtl_alloc();
+	if (list == NULL)
+		fail("memstat_mtl_alloc");
+	if (memstat_sysctl_malloc(list, 0) != 0) {
+		fprintf(stderr, "ipc_soak: FAIL memstat_sysctl_malloc: %s\n",
+		    memstat_strerror(memstat_mtl_geterror(list)));
+		exit(1);
+	}
+	type = memstat_mtl_find(list, ALLOCATOR_MALLOC, "channel");
+	if (type == NULL) {
+		fprintf(stderr, "ipc_soak: FAIL no malloc type \"channel\"\n");
+		exit(1);
+	}
+	count = memstat_get_count(type);
+	memstat_mtl_free(list);
+	return (count);
 }
 
 static uint32_t client_seq;
@@ -456,7 +472,7 @@ run_epoch(uint64_t seed, double seconds)
 	int ends[2], status, i;
 	pid_t child;
 
-	if (mac_capability_channel_create(ends) != 0)
+	if (chan_pair(ends, 0, -1) != 0)
 		fail("channel pair");
 	child = fork();
 	if (child < 0)
@@ -517,7 +533,7 @@ main(int argc, char **argv)
 	struct timespec start, now;
 	uint64_t seed;
 	int baseline_fds, fds, epoch = 0;
-	uint64_t heap0 = 0, small0 = 0, large0 = 0;
+	uint64_t heap0 = 0, kernel0 = 0;
 
 	if (argc < 2 || argc > 3) {
 		fprintf(stderr, "usage: ipc_soak seconds [seed]\n");
@@ -538,21 +554,19 @@ main(int argc, char **argv)
 		    (now.tv_nsec - start.tv_nsec) / 1e9;
 		fds = open_descriptors();
 		uint64_t heap = heap_allocated();
-		uint64_t small = zone_items("mac_capability_msg_small");
-		uint64_t large = zone_items("mac_capability_msg");
+		uint64_t kernel = kernel_channel_allocations();
 		if (epoch == 0) {
 			heap0 = heap;
-			small0 = small;
-			large0 = large;
+			kernel0 = kernel;
 		}
 		printf("{\"epoch\":%d,\"seconds\":%.1f,\"replies\":%ju,"
 		       "\"cancels\":%ju,\"events\":%ju,\"descriptors\":%ju,"
 		       "\"moved\":%ju,\"bytes\":%ju,\"open_fds\":%d,\"heap_allocated\":%ju,"
-		       "\"kernel_small_msgs\":%ju,\"kernel_large_msgs\":%ju}\n",
+		       "\"kernel_channel_allocs\":%ju}\n",
 		    epoch, elapsed, (uintmax_t)replies, (uintmax_t)cancels,
 		    (uintmax_t)events, (uintmax_t)descriptors,
-		    (uintmax_t)moved, (uintmax_t)bytes, fds, (uintmax_t)heap, (uintmax_t)small,
-		    (uintmax_t)large);
+		    (uintmax_t)moved, (uintmax_t)bytes, fds, (uintmax_t)heap,
+		    (uintmax_t)kernel);
 		fflush(stdout);
 		if (fds != baseline_fds)
 			failx("descriptor leak", (uint64_t)fds,
@@ -560,10 +574,9 @@ main(int argc, char **argv)
 		/* Allow allocator caches to settle; reject steady growth. */
 		if (epoch > 0 && heap > heap0 + 4 * 1024 * 1024)
 			failx("heap growth", heap, heap0);
-		if (epoch > 0 && small > small0 + 64)
-			failx("kernel small message growth", small, small0);
-		if (epoch > 0 && large > large0 + 64)
-			failx("kernel large message growth", large, large0);
+		if (epoch > 0 && kernel > kernel0 + 64)
+			failx("kernel channel allocation growth", kernel,
+			    kernel0);
 		epoch++;
 	}
 	if (replies == 0 || descriptors == 0 || events == 0)

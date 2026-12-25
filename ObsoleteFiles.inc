@@ -1,3 +1,11 @@
+# 20261222: channel S5.  The mac_capability(4) channel service, its pair
+# system call (mac_capability_channel_create()) and the transition shim on
+# channel(4) ends are retired: channels are channel(4) ends only.
+OLD_FILES+= usr/share/man/man4/mac_capability_channel.4.gz
+OLD_FILES+= usr/share/dtrace/bsdchannel-kernel
+OLD_FILES+= usr/tests/sys/mac_capability/mac_capability_channel_test
+OLD_FILES+= usr/tests/sys/mac_capability/mac_capability_channel_helper
+
 # 20261219: channel S4b.  Every process has its own line to SwitchBoard, so
 # SVC_OP_REGISTER_LOOKUP is retired and its admission gate goes with it.
 OLD_FILES+= usr/tests/usr.sbin/switchboard/register_lookup_gate_test

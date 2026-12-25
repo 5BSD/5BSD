@@ -2,11 +2,11 @@
 /* Copyright (c) 2026 Kory Heard */
 #include <sys/types.h>
 #include <sys/capsicum.h>
+#include <sys/channel.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
-#include <channel.h>
 #include <fidl/bsd.oes.v1/c/bsd.h>
 #include <fidl/bsd/sync_c.h>
 #include <errno.h>
@@ -25,7 +25,7 @@ start_factory(int *clientfd)
 {
 	int pair[2], rootfd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	ATF_REQUIRE(rootfd >= 0);
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(pair));
+	ATF_REQUIRE_EQ(0, chan_pair(pair, 0, -1));
 	pid_t child = fork();
 	ATF_REQUIRE(child >= 0);
 	if (child == 0) {

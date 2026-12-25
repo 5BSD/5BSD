@@ -10,10 +10,10 @@
  * the added strict method, which closes only that session.
  */
 #include <sys/param.h>
+#include <sys/channel.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
-#include <channel.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -83,7 +83,7 @@ ATF_TC_BODY(v1_client_with_v2_provider, tc)
 	pid_t peer;
 
 	require_plane();
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	peer = launch_peer(tc, "serve", ends[1]);
 	ATF_REQUIRE_EQ(0, sysctlcmp_client_create(ends[0], &client));
 	ATF_REQUIRE_EQ(0, sysctlcmp_get(client, "kern.ostype", value, &length));
@@ -109,7 +109,7 @@ ATF_TC_BODY(v2_client_with_v1_provider, tc)
 	strlcpy(config.default_acl.read[0], "kern.ostype",
 	    sizeof(config.default_acl.read[0]));
 	config.default_acl.nread = 1;
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(ends));
+	ATF_REQUIRE_EQ(0, chan_pair(ends, 0, -1));
 	provider = fork();
 	ATF_REQUIRE(provider >= 0);
 	if (provider == 0) {

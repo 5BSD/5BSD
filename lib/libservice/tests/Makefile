@@ -28,8 +28,8 @@ ATF_TESTS_C+=	libservice_api_test
 ATF_TESTS_C+=	service_ambient_test
 ATF_TESTS_C+=	session_wait_test
 # The session end's own bound (S3 review 1 M1, L2): public calls only,
-# linked dynamically, so it also runs against a libservice without the
-# native backend (a stage of dev).
+# linked dynamically so its channel_request_send_wait() hook interposes on
+# libchannel's.
 ATF_TESTS_C+=	session_bound_test
 .PATH: ${SRCTOP}/lib/libservice
 ATF_TESTS_C+=	software_identity_test

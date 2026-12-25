@@ -6,10 +6,10 @@
  * libsysctlcmp clients: per-session policy isolation, a malformed peer that
  * cannot stall the others, idle expiry, and admission bounds with slot reuse.
  */
+#include <sys/channel.h>
 #include <sys/wait.h>
 
 #include <atf-c.h>
-#include <channel.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -80,7 +80,7 @@ ATF_TC_BODY(idle_and_policy_isolation, tc)
 	strlcpy(config.clients[0].acl.read[0], "kern.ostype",
 	    SYSCTLCMP_MAX_PREFIX);
 	for (unsigned i = 0; i < 3; i++) {
-		ATF_REQUIRE_EQ(0, mac_capability_channel_create(pairs[i]));
+		ATF_REQUIRE_EQ(0, chan_pair(pairs[i], 0, -1));
 		providers[i] = pairs[i][1];
 	}
 	child = fork();
@@ -133,7 +133,7 @@ ATF_TC_BODY(open_silent_peer_still_expires, tc)
 	pid_t child;
 
 	require_plane();
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(pair));
+	ATF_REQUIRE_EQ(0, chan_pair(pair, 0, -1));
 	child = fork();
 	ATF_REQUIRE(child >= 0);
 	if (child == 0) {
@@ -166,13 +166,13 @@ ATF_TC_BODY(admission_bounds_and_reuse, tc)
 	for (unsigned i = 0; i < BSDSYSCTL_MAX_SESSIONS; i++) {
 		snprintf(label, sizeof(label), "label.%u",
 		    i / BSDSYSCTL_MAX_LABEL_SESSIONS);
-		ATF_REQUIRE_EQ(0, mac_capability_channel_create(pair));
+		ATF_REQUIRE_EQ(0, chan_pair(pair, 0, -1));
 		peers[i] = pair[0];
 		ATF_REQUIRE_EQ(0,
 		    sessions_admit(sessions, nitems(sessions), pair[1], label,
 			&config));
 		if (i == BSDSYSCTL_MAX_LABEL_SESSIONS - 1) {
-			ATF_REQUIRE_EQ(0, mac_capability_channel_create(pair));
+			ATF_REQUIRE_EQ(0, chan_pair(pair, 0, -1));
 			ATF_CHECK_ERRNO(ENOSPC,
 			    sessions_admit(sessions, nitems(sessions), pair[1],
 				label, &config) == -1);
@@ -180,7 +180,7 @@ ATF_TC_BODY(admission_bounds_and_reuse, tc)
 			close(pair[0]);
 		}
 	}
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(pair));
+	ATF_REQUIRE_EQ(0, chan_pair(pair, 0, -1));
 	ATF_CHECK_ERRNO(ENOSPC,
 	    sessions_admit(sessions, nitems(sessions), pair[1], "new.label",
 		&config) == -1);
@@ -188,7 +188,7 @@ ATF_TC_BODY(admission_bounds_and_reuse, tc)
 	close(pair[0]);
 	session_close(&sessions[0]);
 	close(peers[0]);
-	ATF_REQUIRE_EQ(0, mac_capability_channel_create(pair));
+	ATF_REQUIRE_EQ(0, chan_pair(pair, 0, -1));
 	peers[0] = pair[0];
 	ATF_REQUIRE_EQ(0,
 	    sessions_admit(sessions, nitems(sessions), pair[1], "new.label",
