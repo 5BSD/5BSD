@@ -11696,12 +11696,18 @@ vmx_nested_entry_event_intel_plan(struct vmx_vcpu *vcpu,
 		 * when the virtual IA32_VMX_MISC[30] capability says so.
 	 */
 		if (event->snapshot.entry == event->snapshot.exitintinfo) {
-			error =
-			    vmx_nested_vmcs02_intel_capture_vmcs01_entry_instruction_length(
-			    &vcpu->nested_vmcs02_intel,
-			    &instruction_length);
-			if (error != 0)
-				goto fail;
+			if (vcpu->nested_vmcs02_intel.launch.current) {
+				/* A re-entry: the L2 exit recorded it here. */
+				instruction_length =
+				    vmcs_read(VMCS_ENTRY_INST_LENGTH);
+			} else {
+				error =
+				    vmx_nested_vmcs02_intel_capture_vmcs01_entry_instruction_length(
+				    &vcpu->nested_vmcs02_intel,
+				    &instruction_length);
+				if (error != 0)
+					goto fail;
+			}
 		}
 	}
 	input.l0_intinfo = event->snapshot.entry;
@@ -13514,7 +13520,9 @@ refreeze_first:
 			int entry_error;
 
 			entry_error = error;
-		vmx_nested_entry_event_intel_abort(&event);
+		/* A failed event plan leaves no transaction to abort. */
+		if (event.active)
+			vmx_nested_entry_event_intel_abort(&event);
 		error = vmx_nested_l0_refreeze_unentered_intel(vcpu);
 		if (error != 0)
 			goto fail_intr;
@@ -13538,6 +13546,11 @@ refreeze_first:
 			goto out_error;
 		}
 		enable_intr();
+		if (entry_owner == NULL && entry_error != EAGAIN) {
+			/* The same cold image would fail again: report it. */
+			error = entry_error;
+			goto out_error;
+		}
 		vmexit->rip = rip;
 		vmexit->inst_length = 0;
 		vmexit->exitcode = VM_EXITCODE_VMM_INTERNAL;
