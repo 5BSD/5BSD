@@ -222,6 +222,16 @@ extra_script=${EXTRA_SCRIPT:-}
 [ -z "$extra_script" ] || [ -f "$extra_script" ] || die "no such EXTRA_SCRIPT: $extra_script"
 extra_dir=${EXTRA_DIR:-}
 [ -z "$extra_dir" ] || [ -d "$extra_dir" ] || die "no such EXTRA_DIR: $extra_dir"
+# --- extra files (tests/vm-provider-extra-files.sh runs this block)
+# Checked here: the manifest is written in a subshell, where die() would end
+# only the manifest.  Package names have "," "+" and "~".
+if [ -n "$extra_dir" ]; then
+	for f in "$extra_dir"/*; do
+		[ -f "$f" ] || continue
+		case ${f##*/} in *[!A-Za-z0-9_.,+~-]*) die "EXTRA_DIR file name: ${f##*/}";; esac
+	done
+fi
+# --- end of the extra files
 shutdown_script=${SHUTDOWN_SCRIPT:-}
 [ -z "$shutdown_script" ] || [ -f "$shutdown_script" ] || die "no such SHUTDOWN_SCRIPT: $shutdown_script"
 # --- reroot request (tests/vm-provider-reroot.sh runs this block)
@@ -1485,7 +1495,6 @@ re=$(for p in $over; do printf '%s|' "$p"; done | sed -e 's/|$//' -e 's/\./\\./g
 		for f in "$extra_dir"/*; do
 			[ -f "$f" ] || continue
 			b=$(basename "$f")
-			case $b in *[!A-Za-z0-9_.-]*) die "EXTRA_DIR file name: $b";; esac
 			echo "./root/vm-extra.d/$b type=file uname=root gname=wheel mode=0555 contents=$(cd "$extra_dir" && pwd)/$b"
 		done
 	fi
