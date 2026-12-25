@@ -2121,10 +2121,18 @@ alloc_data(void *const data, const size_t size)
 	return (hdr);
 }
 
-/* Destructor for 'osd_thread_slot'. */
+/*
+ * Destructor for 'osd_thread_slot'.  A block still in use (between the
+ * setcred() enter and exit hooks) holds a configuration reference, which
+ * clear_data() would have dropped.
+ */
 static void
 dealloc_thread_osd(void *const value)
 {
+	struct mac_do_data_header *const hdr = value;
+
+	if (hdr->priv != 0)
+		clear_data(hdr);
 	free(value, M_MAC_DO);
 }
 
@@ -2672,5 +2680,14 @@ static struct mac_policy_ops do_ops = {
 	.mpo_priv_grant = mac_do_priv_grant,
 };
 
-MAC_POLICY_SET(&do_ops, mac_do, "MAC/do", MPC_LOADTIME_FLAG_UNLOADOK, NULL);
+/*
+ * 5BSD: loaded at boot only and never unloaded, as mac_capability and
+ * mac_abac are.  mac_do_init() and mac_do_destroy() sleep (M_WAITOK,
+ * allprison_lock, OSD registration), which the framework's writer lock
+ * forbids once booted; a boot-time registration takes no lock.  A late
+ * kldload fails with ENOEXEC (the modevent's EBUSY is only printed, and the
+ * linker unloads a file whose every module failed); kldunload fails with
+ * EBUSY.
+ */
+MAC_POLICY_SET(&do_ops, mac_do, "MAC/do", MPC_LOADTIME_FLAG_NOTLATE, NULL);
 MODULE_VERSION(mac_do, 1);
