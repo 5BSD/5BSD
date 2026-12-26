@@ -427,6 +427,119 @@ fuse_ohead_audit(struct fuse_out_header *ohead, struct uio *uio)
 	return (0);
 }
 
+/*
+ * A notification that met an unmount in progress (vfs_busy() failed).  The
+ * notifier never waits for the unmount: until it decides, the unmount may
+ * itself wait for this daemon (FUSE_WRITE of dirty pages in
+ * vfs_periodic(), FUSE_RELEASE in vflush(), FUSE_DESTROY).  Once
+ * fuse_vfsop_unmount() has passed vflush() the mount is going and the answer
+ * is ENOENT.  Before that, an invalidation is consumed, recorded in
+ * inval_deferred and answered 0; it is applied if the unmount fails, by
+ * vfs_unmount_failed (fuse_internal_unmount_failed()) or by the second busy
+ * attempt below, whichever clears the flag.  The store precedes that
+ * attempt's mount interlock: if the attempt still sees MNTK_UNMOUNT, the
+ * unmount clears it later under the interlock and its handler then sees the
+ * flag.  Other notifications are refused with ENOENT: a lost STORE only
+ * loses a cache fill, while a late one could install data older than the
+ * daemon's next answer.  mp is referenced by the caller.
+ */
+static int
+fdata_notify_unmounting(struct fuse_data *data, struct mount *mp, int code,
+    struct uio *uio)
+{
+	bool defer;
+	int error;
+
+	if (code != FUSE_NOTIFY_INVAL_ENTRY && code != FUSE_NOTIFY_INVAL_INODE)
+		return (ENOENT);
+	error = fuse_internal_notify_consume(code, uio);
+	if (error != 0)
+		return (error);
+	FUSE_LOCK();
+	defer = data->mp == mp && !fdata_get_dead(data) &&
+	    !data->unmount_commit;
+	if (defer)
+		atomic_store_rel_int(&data->inval_deferred, 1);
+	FUSE_UNLOCK();
+	if (!defer)
+		return (ENOENT);
+	if (vfs_busy(mp, MBF_NOWAIT) == 0) {
+		fuse_internal_invalidate_deferred(data, mp);
+		vfs_unbusy(mp);
+	}
+	return (0);
+}
+
+/*
+ * Dispatch an unsolicited notification from either FUSE transport.  The
+ * caller must hold its session reference for the duration of this call.
+ * Notification processing can sleep and issue FUSE requests; callers must
+ * neither hold transport locks nor block the delivery of ordinary replies.
+ * A session that is not mounted, or is marked dead while still mounted (the
+ * daemon timeout), is refused with ENODEV (fusefs(4) CACHE NOTIFICATIONS).
+ */
+int
+fdata_notify(struct fuse_data *data, int code, struct uio *uio)
+{
+	struct mount *mp;
+	int error;
+
+	/* Pair the mount capture/reference with mount and unmount publication. */
+	FUSE_LOCK();
+	mp = data->mp;
+	if (mp != NULL)
+		vfs_ref(mp);
+	FUSE_UNLOCK();
+	if (mp == NULL)
+		return (EXTERROR(ENODEV, "This FUSE session is not mounted"));
+
+	/* Never wait for an unmount; see fdata_notify_unmounting(). */
+	error = vfs_busy(mp, MBF_NOWAIT);
+	if (error != 0) {
+		error = fdata_notify_unmounting(data, mp, code, uio);
+		vfs_rel(mp);
+		return (error);
+	}
+	vfs_rel(mp);
+	FUSE_LOCK();
+	if (data->mp != mp || fdata_get_dead(data))
+		error = ENODEV;
+	FUSE_UNLOCK();
+	if (error != 0)
+		goto out;
+
+	switch (code) {
+	case FUSE_NOTIFY_INVAL_ENTRY:
+		error = fuse_internal_invalidate_entry(mp, uio);
+		break;
+	case FUSE_NOTIFY_INVAL_INODE:
+		error = fuse_internal_invalidate_inode(mp, uio);
+		break;
+	case FUSE_NOTIFY_STORE:
+		error = fuse_internal_store(mp, uio);
+		break;
+	case FUSE_NOTIFY_RETRIEVE:
+		/*
+		 * Unimplemented.  I don't know of any file systems that use
+		 * them, and the protocol isn't sound anyway, since the
+		 * notification messages don't include the inode's generation
+		 * number.  Without that, it's possible to manipulate the cache
+		 * of the wrong vnode.  Finally, it's not defined what this
+		 * message should do for a file with dirty cache.
+		 */
+	case FUSE_NOTIFY_POLL:
+		/* Unimplemented.  See comments in fuse_vnops */
+	default:
+		/* Not implemented */
+		error = EXTERROR(ENOSYS, "Unimplemented FUSE notification code",
+		    code);
+		break;
+	}
+out:
+	vfs_unbusy(mp);
+	return (error);
+}
+
 SDT_PROBE_DEFINE1(fusefs, , device, fuse_device_write_notify,
 	"struct fuse_out_header*");
 SDT_PROBE_DEFINE1(fusefs, , device, fuse_device_write_missing_ticket,
@@ -445,7 +558,6 @@ fuse_device_write(struct cdev *dev, struct uio *uio, int ioflag)
 	struct fuse_out_header ohead;
 	int err = 0;
 	struct fuse_data *data;
-	struct mount *mp;
 	struct fuse_ticket *tick, *itick, *x_tick;
 	int found = 0;
 
@@ -557,48 +669,7 @@ fuse_device_write(struct cdev *dev, struct uio *uio, int ioflag)
 	} else if (ohead.unique == 0){
 		/* unique == 0 means asynchronous notification */
 		SDT_PROBE1(fusefs, , device, fuse_device_write_notify, &ohead);
-		if (data->mp == NULL) {
-			SDT_PROBE2(fusefs, , device, trace, 1,
-				"asynchronous notification before mount"
-				" or after unmount");
-			return (EXTERROR(ENODEV,
-				"This FUSE session is not mounted"));
-		}
-		mp = data->mp;
-		vfs_ref(mp);
-		err = vfs_busy(mp, 0);
-		vfs_rel(mp);
-		if (err)
-			return (err);
-
-		switch (ohead.error) {
-		case FUSE_NOTIFY_INVAL_ENTRY:
-			err = fuse_internal_invalidate_entry(mp, uio);
-			break;
-		case FUSE_NOTIFY_INVAL_INODE:
-			err = fuse_internal_invalidate_inode(mp, uio);
-			break;
-		case FUSE_NOTIFY_STORE:
-			err = fuse_internal_store(mp, uio);
-			break;
-		case FUSE_NOTIFY_RETRIEVE:
-			/*
-			 * Unimplemented.  I don't know of any file systems
-			 * that use them, and the protocol isn't sound anyway,
-			 * since the notification messages don't include the
-			 * inode's generation number.  Without that, it's
-			 * possible to manipulate the cache of the wrong vnode.
-			 * Finally, it's not defined what this message should
-			 * do for a file with dirty cache.
-			 */
-		case FUSE_NOTIFY_POLL:
-			/* Unimplemented.  See comments in fuse_vnops */
-		default:
-			/* Not implemented */
-			err = EXTERROR(ENOSYS, "Unimplemented FUSE notification code",
-				ohead.error);
-		}
-		vfs_unbusy(mp);
+		err = fdata_notify(data, ohead.error, uio);
 	} else {
 		/* no callback at all! */
 		SDT_PROBE1(fusefs, , device, fuse_device_write_missing_ticket, 

@@ -53,7 +53,7 @@ code()		# set errno cite...
 #	zap's internal sentinel: consumed by every caller, review 2 (b));
 #	ENOLCK outside LOCK (ncl_flush consumes it and retries; softdep);
 #	fusefs EAGAIN from fuse_vnode_alloc (LK_NOWAIT only for the
-#	readdir prefetch, which consumes it: fuse_internal.c:719); ZFS
+#	readdir prefetch, which consumes it: fuse_internal.c:837); ZFS
 #	common-code EAGAIN (dsl_dir_tempreserve_space turns it into
 #	ERESTART, dsl_dir.c:1450, which dmu_tx_assign waits out; zap_fat
 #	handles its own, zap_fat.c:905/965);
@@ -273,7 +273,7 @@ cat <<'EOF'
 # nfsclient's own errnos) are in every set whose operations they
 # implement.  An errno a fusefs daemon or an NFS server chooses is not in
 # these sets, but FreeBSD passes it through (audit 2026-12-02 1b): fusefs
-# gives the program any daemon errno 1..ELAST (fuse_device.c:532-540; EIO
+# gives the program any daemon errno 1..ELAST (fuse_device.c:642-650; EIO
 # only out of range), and the NFS client an NFSv2/v3 status below 10000 as
 # the errno itself (nfscl_maperr, nfs_clport.c:1132-1133).  So an object
 # presented on such a file system ("presented", by ds_fstypename) has a
@@ -327,7 +327,7 @@ kernelonly	ENOTTY	LOCK	fcntl(2)'s errno for a terminal command, no lock's
 kernelonly	EBUSY	LOCK	fcntl(2)'s F_SETOWN errno, no lock's
 kernelonly	EPERM	LOCK	fcntl(2)'s F_SETOWN errno, no lock's
 
-presented	fusefs	fuse_device.c:532-540: a daemon's errno 1..ELAST is passed through
+presented	fusefs	fuse_device.c:642-650: a daemon's errno 1..ELAST is passed through
 presented	nfs	nfs_clport.c:1132-1133 nfscl_maperr: an NFSv2/v3 status below 10000 is the errno
 nfsrow	EPERM	RFC 1813 2.6 NFS3ERR_PERM
 nfsrow	ENOENT	RFC 1813 2.6 NFS3ERR_NOENT

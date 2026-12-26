@@ -240,6 +240,9 @@ int fuse_internal_getattr(struct vnode *vp, struct vattr *vap,
 int fuse_internal_invalidate_entry(struct mount *mp, struct uio *uio);
 int fuse_internal_invalidate_inode(struct mount *mp, struct uio *uio);
 int fuse_internal_store(struct mount *mp, struct uio *uio);
+int fuse_internal_notify_consume(int code, struct uio *uio);
+void fuse_internal_invalidate_deferred(struct fuse_data *data,
+    struct mount *mp);
 
 /* mknod */
 int fuse_internal_mknod(struct vnode *dvp, struct vnode **vpp,
