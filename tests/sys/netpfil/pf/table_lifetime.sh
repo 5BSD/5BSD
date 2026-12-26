@@ -181,8 +181,10 @@ EOF
 	wait ${pinger}
 
 	atf_check -o not-match:"192.0.2.1" jexec alcatraz pfctl -t t -T show
-	# pf goes on counting on the table.
-	atf_check -s exit:0 -o ignore jexec alcatraz pfctl -t t -T add 192.0.2.1
+	# pf goes on counting on the table.  pfctl reports the add on stderr;
+	# "1/1" also says the delete removed the address.
+	atf_check -s exit:0 -o ignore -e inline:"1/1 addresses added.\n" \
+	    jexec alcatraz pfctl -t t -T add 192.0.2.1
 	atf_check -s exit:0 -o ignore jexec alcatraz ping -c 1 192.0.2.1
 	atf_check -o match:"Out/Pass:[[:space:]]+\[ Packets: [1-9]" \
 	    jexec alcatraz pfctl -t t -T show -v
