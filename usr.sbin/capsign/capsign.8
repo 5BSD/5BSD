@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd October 11, 2026
+.Dd December 23, 2026
 .Dt CAPSIGN 8
 .Os
 .Sh NAME
@@ -270,6 +270,35 @@ Without an output path, scratch space uses TMPDIR or /tmp.
 Ordinary failures also clean up the private copy; forced process termination
 can leave a private scratch directory requiring removal.
 A successful dry run does not activate code or install trust keys.
+.Ss Kernel checks of mapped images
+A kernel with
+.Cd options MAC_VERIEXEC_CAPIMAGE
+checks a signed image when it is executed and when a regular file is mapped
+with
+.Xr mmap 2
+under a maximum protection that includes
+.Dv PROT_EXEC ,
+which is the default unless the file system is mounted noexec or the caller
+leaves
+.Dv PROT_EXEC
+out of
+.Dv PROT_MAX() .
+A file without a recognized signature maps as usual.
+A signed image that verifies stays unwritable
+.Pq Er ETXTBSY
+while it is mapped.
+When the check fails, because the signature does not verify, the signature
+trailer is damaged or short, the file cannot be read or its read is
+interrupted, or the image cannot be kept unwritable (it is open for writing
+or mapped shared and writable, or its file system is not UFS or ZFS),
+a mapping that asks for
+.Dv PROT_EXEC
+fails.
+Any other mapping succeeds with
+.Dv PROT_EXEC
+removed from its maximum protection, so
+.Xr mprotect 2
+cannot make it executable.
 .Sh EXAMPLES
 .Bd -literal -offset indent
 openssl genpkey -algorithm ed25519 -out private.pem
@@ -287,7 +316,8 @@ capsign sign -r -k private.pem -o Signed.cap Input.cap
 capsign verify -r -p public.pem Signed.cap
 .Ed
 .Sh SEE ALSO
-.Xr libcapimage 3 ,
+.Xr mmap 2 ,
+.Xr libcapimage 3
 .Sh SECURITY CONSIDERATIONS
 Private signing keys belong in the release signing environment.
 Do not ship them in a package or guest image.
