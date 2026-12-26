@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 24, 2026
+.Dd December 26, 2026
 .Dt LIBDQ 3
 .Os
 .Sh NAME
@@ -2166,6 +2166,14 @@ made canonical with
 .Xr realpath 3 ;
 the file's identity is kept, and a substitute removed or replaced by
 anyone but the map ends its mapping.
+The map holds the name's directory and the substitute's directory open
+.Pq Dv O_PATH ,
+close-on-exec and close-on-fork, as every descriptor its walks open: a
+child of the caller inherits none of them (a process holding an open
+directory cannot
+.Xr jail_attach 2
+or
+.Xr chroot 2 ) .
 .Fn dq_swap_answer
 answers an open with
 .Fa fd

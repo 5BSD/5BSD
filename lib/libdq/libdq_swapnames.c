@@ -127,6 +127,23 @@ sn_rele(struct sn_ent *e)
 }
 
 /*
+ * A duplicate of a directory descriptor this library holds, close-on-fork
+ * and close-on-exec, as every descriptor it opens: the caller's children
+ * (dqswap's pdfork child, which enters a jail) must not inherit the held
+ * directories (jail_attach(2) and chroot(2) refuse a process with an open
+ * directory).  One reopen of the same directory (O_EMPTY_PATH) sets both
+ * flags at once, so no concurrent fork or exec sees the new descriptor
+ * without them.
+ */
+static int
+sn_dup(int fd)
+{
+
+	return (openat(fd, "", O_PATH | O_EMPTY_PATH | O_DIRECTORY |
+	    O_CLOEXEC | O_CLOFORK));
+}
+
+/*
  * A new whiteout entry (one reference, not installed): base in the
  * directory pfd of identity (pdev, pino), its substitute's place sbase in
  * the directory sdfd, whose path is subst.  The descriptors are
@@ -142,8 +159,8 @@ sn_ent_new(const char *base, int pfd, dev_t pdev, ino_t pino, int sdfd,
 	if (e == NULL)
 		return (NULL);
 	atomic_init(&e->e_ref, 1);
-	e->e_pfd = fcntl(pfd, F_DUPFD_CLOEXEC, 0);
-	e->e_sdfd = fcntl(sdfd, F_DUPFD_CLOEXEC, 0);
+	e->e_pfd = sn_dup(pfd);		/* both are directories */
+	e->e_sdfd = sn_dup(sdfd);
 	e->e_base = strdup(base);
 	e->e_sbase = strdup(sbase);
 	e->e_subst = strdup(subst);
@@ -326,7 +343,7 @@ static int
 sn_open_root(void)
 {
 
-	return (open("/", O_PATH | O_DIRECTORY | O_CLOEXEC));
+	return (open("/", O_PATH | O_DIRECTORY | O_CLOEXEC | O_CLOFORK));
 }
 
 /*
@@ -359,7 +376,7 @@ sn_open_start(const char *sp)
 		comp[n] = '\0';
 		p += n;
 		nfd = openat(dfd, comp, O_PATH | O_DIRECTORY | O_NOFOLLOW |
-		    O_CLOEXEC);
+		    O_CLOEXEC | O_CLOFORK);
 		(void)close(dfd);
 		dfd = nfd;
 	}
@@ -441,7 +458,7 @@ sn_walk(const struct dq_cred *cred, const char *path, const char *sp,
 		if (strcmp(comp, "..") == 0) {
 			/* The physical parent; "/" stays (the process root). */
 			nfd = openat(dfd, "..", O_PATH | O_DIRECTORY |
-			    O_CLOEXEC);
+			    O_CLOEXEC | O_CLOFORK);
 			if (nfd == -1) {
 				error = errno;
 				break;
@@ -493,7 +510,7 @@ sn_walk(const struct dq_cred *cred, const char *path, const char *sp,
 			break;
 		}
 		nfd = openat(dfd, comp, O_PATH | O_DIRECTORY | O_NOFOLLOW |
-		    O_CLOEXEC);
+		    O_CLOEXEC | O_CLOFORK);
 		if (nfd == -1) {
 			error = errno;
 			/*
@@ -613,7 +630,7 @@ sn_open_parent(const char *path, char *base, size_t len)
 		slash[1] = '\0';
 	else
 		*slash = '\0';
-	return (open(dir, O_PATH | O_DIRECTORY | O_CLOEXEC));
+	return (open(dir, O_PATH | O_DIRECTORY | O_CLOEXEC | O_CLOFORK));
 }
 
 /*
@@ -837,7 +854,8 @@ sn_unlink(struct dq_swap_names *sn, const struct dq_event *ev,
 		return (sn_reply(sn, ev->de_id, rb, ENOTDIR));
 	if (!dq_resolve_accepts(rb, DQ_RESOLVE_OK))
 		return (sn_reply(sn, ev->de_id, rb, EIO));
-	sfd = openat(e->e_sdfd, e->e_sbase, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+	sfd = openat(e->e_sdfd, e->e_sbase, O_PATH | O_NOFOLLOW | O_CLOEXEC |
+	    O_CLOFORK);
 	if (sfd == -1)
 		return (sn_reply(sn, ev->de_id, rb, EIO));
 	error = fstat(sfd, &st) != 0 || st.st_dev != e->e_dev ||
@@ -938,7 +956,8 @@ sn_drop_unchecked(int dfd, const char *name, const struct stat *checked)
 	struct stat st;
 	int fd;
 
-	fd = openat(dfd, name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
+	fd = openat(dfd, name, O_PATH | O_NOFOLLOW | O_CLOEXEC |
+	    O_CLOFORK);
 	if (fd == -1)
 		return;
 	if (fstat(fd, &st) == 0 && (st.st_dev != checked->st_dev ||
