@@ -3299,8 +3299,6 @@ ATF_TC_BODY(deadline_cancel, tc)
 	close(fd);
 }
 
-static uint32_t coalition_wait_note(int cfd, uint32_t want);
-
 ATF_TC(deadline_cancel_during_grace_refused);
 ATF_TC_HEAD(deadline_cancel_during_grace_refused, tc)
 {
@@ -3901,7 +3899,8 @@ ATF_TC(graceful_terminate_clears_grace);
 ATF_TC_HEAD(graceful_terminate_clears_grace, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Successful graceful terminate clears grace state");
+	    "A graceful terminate whose members all left clears the grace "
+	    "and ends the coalition (C1 D-C1-3)");
 	atf_tc_set_md_var(tc, "require.kmods", "mac_capability mac_capability_coalition");
 }
 ATF_TC_BODY(graceful_terminate_clears_grace, tc)
@@ -3939,10 +3938,14 @@ ATF_TC_BODY(graceful_terminate_clears_grace, tc)
 
 	ATF_REQUIRE(coalition_stat(cfd, &sr) == 0);
 	ATF_CHECK_EQ(sr.flags & COF_GRACE_ACTIVE, 0);
+	/* GRACEFUL requested termination: the coalition takes no member. */
+	ATF_CHECK_MSG((sr.flags & COF_TERMINATING) != 0,
+	    "coalition still open after GRACEFUL (flags %#x)", sr.flags);
 
 	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
 	ATF_REQUIRE(coalition_enlist(cfd, sv[0], &status) == 0);
-	ATF_CHECK_EQ(status, 0);
+	ATF_CHECK_EQ_MSG(ESHUTDOWN, status,
+	    "ENLIST after GRACEFUL answered %d", status);
 
 	close(sv[0]);
 	close(sv[1]);
