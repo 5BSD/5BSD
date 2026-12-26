@@ -120,9 +120,10 @@ rts_flags()
 	ifconfig -j ${RTS_JAIL} $1 | head -n 1
 }
 
+# 5BSD's ifconfig prints the nd6 options line only with -v (af_nd6.c).
 rts_nd6()
 {
-	ifconfig -j ${RTS_JAIL} $1 | grep 'nd6 options'
+	ifconfig -v -j ${RTS_JAIL} $1 | grep 'nd6 options'
 }
 
 rts_require_up()
