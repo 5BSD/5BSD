@@ -542,11 +542,16 @@ record no source path and are not checked.
   in sessions started afterwards), plus `bhyve`, `bhyvectl`, the UEFI
   firmware of the `edk2-bhyve` package (`BHYVE_UEFI`, default
   `/usr/local/share/uefi-firmware/BHYVE_UEFI.fd`), and no comma in the
-  work directory or firmware path (below). The guest kernel must carry
-  fix/hwpmc-amd-v2-bhyve (FreeBSD 0efaebd5ab8 and 8fb539b081d): an older
-  kernel panics at boot in hwpmc's `amd_pcpu_init` on an AMD PerfMonV2
-  host. `VM_BACKEND=bhyve` on a host where bhyve cannot run stops the run
-  rather than falling back.
+  work directory or firmware path (below). On an AMD host the stage
+  kernel must carry the hwpmc PerfMonV2 fix (FreeBSD 0efaebd5ab8, 5BSD
+  c242e5ae8d2): while the host's vmm passes CPUID leaf 0x80000022 through
+  (a host kernel without FreeBSD 8fb539b081d, as this host runs today), a
+  kernel without it panics at boot in hwpmc's `amd_pcpu_init`. The runner
+  tells by the text in the kernel and `hwpmc.ko` (the fix renamed
+  "PerfMonV2 EVSEL read failed" to "PerfMonV2 MSR read failed") and treats
+  such a stage as one bhyve cannot run. `VM_BACKEND=bhyve` where bhyve
+  cannot run, for any of these reasons, stops the run rather than falling
+  back.
 - **qemu**: TCG with `-cpu max`, the backend of the evidence before
   2026-12-26. Without `VM_BACKEND` a run uses it when bhyve cannot run
   here and when it needs 57-bit user addresses (`NEED_LA57=1`, below);
@@ -558,9 +563,9 @@ bhyve=` line records which one ran, why (`default`: bhyve chosen by
 default; `bhyve-unusable`: QEMU by default because bhyve cannot run here;
 `NEED_LA57`; or `VM_BACKEND`) and whether bhyve could have run here
 (`bhyve=usable` or the reason it cannot). A run that took the default also
-prints `VM_BACKEND_DEFAULT: bhyve: usable here ...` or `VM_BACKEND_DEFAULT:
-qemu: ...` with the reason in words. `WORK/vm.backend` holds the backend, and the summary's
-exit line (`bhyve_exit=N (meaning) ... backend=` or `qemu_exit=N ...`) and
+prints `VM_BACKEND_DEFAULT: bhyve: usable here ...` or
+`VM_BACKEND_DEFAULT: qemu: ...` with the reason in words.
+`WORK/vm.backend` holds the backend, and the summary's exit line (`bhyve_exit=N (meaning) ... backend=` or `qemu_exit=N ...`) and
 `HOST_LOAD ... backend=` repeat it. The two sides of a pair run on one
 backend. The queue gives both sides `PAIR_BACKEND=qemu|bhyve` (it only
 checks: a QEMU pair also sets `VM_BACKEND=qemu`), and a side
@@ -586,18 +591,22 @@ serials, and a virtio NIC with no backend, as QEMU's lone hub port. No
 path that bhyve's comma-separated options name (the work directory, the
 firmware, `SRC_IMAGE`, `PORTS_IMAGE`) may contain a comma.
 
-A bhyve guest has no AMD SVM unless `BHYVE_NESTED_SVM=1` (or `auto`: on
-when the host's `hw.vmm.svm.nested` reads 1) passes `-o
-x86.nested_svm=true`. Without it the guest's vmm(4) fails to load ("SVM:
+A bhyve guest has no AMD SVM unless `BHYVE_NESTED_SVM=1` passes `-o
+x86.nested_svm=true` (refused before the image build when the host's
+`hw.vmm.svm.nested` is not 1; reported as ignored under QEMU). Without it the guest's vmm(4) fails to load ("SVM:
 not available") and every `tests/sys/vmm` live case fails at `vm_create`;
 under QEMU the same happens ("SVM: NRIP Save feature not available": TCG's
-SVM lacks it). It stays off by
-default because with it a 5BSD guest's vmm panics at its first nested
+SVM lacks it). It stays off by default, with no automatic setting,
+because with it a 5BSD guest's vmm panics at its first nested
 VMRUN (a general protection fault reading `MSR_DEBUGCTLMSR` in
 `svm_dr_enter_guest`, which the host's vmm does not emulate), which ends
 the run; cases that only create a VM and read its state
 (`vmm_run_live_test:amd_perfmon_leaf_hidden`) run with it. The header's
-`BHYVE_NESTED_SVM:` line says which and why.
+`BHYVE_NESTED_SVM:` line says which and why. A run that includes
+`tests/sys/vmm` is therefore not clean on either backend today: its live
+cases fail at `vm_create`, because `require.kmods vmm` is met by a vmm.ko
+whose load failed (recorded in
+`2026-12-26-nested-svm-l1-debugctl-rdmsr-gp-panics-guest.md`).
 
 bhyve runs with the RTC in UTC (`-u`: the guest's clock must agree with the
 host's `RUN_DEADLINE`), HLT and PAUSE exits (`-H -P`) and in monitor mode
@@ -685,13 +694,15 @@ slots stay right for a quiet host running 8 GB guests.
 **bhyve as the default.** The parity runs planned on 2026-12-23 (QEMU
 against bhyve on one stage, case by case) were dropped by the owner on
 2026-12-26: the goal is only that guest runs work on bhyve, and the default
-changed in a commit of its own once bhyve runs of a dev stage that
-carries the hwpmc fix were clean.
-What is known to differ: AMD performance counters are not virtualized, so
+changed in a commit of its own after bhyve runs of
+int/2026-12-26-bhyvenow (dev 358ce34bb1f plus the hwpmc fix, then merged
+to dev as d106f6794db) booted, ran and powered off by themselves; the one
+VM_CLEAN run limited `tests/sys/vmm` to `amd_perfmon_leaf_hidden`, and the
+runs with the whole vmm program were not clean only for the vmm cases
+above. What is known to differ: AMD performance counters are not virtualized, so
 the guest's hwpmc falls back to its software class and cases that need
-hardware PMCs, IBS or LBR skip or fail differently than under TCG; cases
-that probe VMX or SVM may run (the host has nested SVM enabled) where they
-skip under TCG; LA57 cases need `NEED_LA57=1` (QEMU); upstream tests with
+hardware PMCs, IBS or LBR skip or fail differently than under TCG; the
+`tests/sys/vmm` live cases fail under both (above); LA57 cases need `NEED_LA57=1` (QEMU); upstream tests with
 tight wall-clock bounds can fail at build-level host load on either
 backend (process rule 2's low-load rerun applies). A result that differs
 from an older QEMU run of the same case is root-caused before it counts,

@@ -12,8 +12,10 @@
 #     in the work or firmware path) or with NEED_LA57=1, with the reason in
 #     words (VM_BACKEND_DEFAULT); VM_BACKEND=qemu always QEMU;
 #     VM_BACKEND=bhyve refused when bhyve cannot run or with NEED_LA57=1;
-#     BHYVE_NESTED_SVM off by default, auto follows the host's
-#     hw.vmm.svm.nested, 0/1 as given, anything else refused; PAIR_BACKEND refuses another backend;
+#     a stage kernel without the hwpmc PerfMonV2 fix (by its message text)
+#     is not bhyve's on an AMD host; BHYVE_NESTED_SVM off by default, 0/1
+#     as given, 1 refused where hw.vmm.svm.nested is not 1, anything else
+#     refused, reported as ignored under QEMU; PAIR_BACKEND refuses another backend;
 #     PAIR_WITH refuses a pair whose other side recorded another backend,
 #     at the start and, for sides started together, after the run.
 #  2. the VM name names the fair-slot slot an ancestor holds and this pid; a
@@ -237,8 +239,28 @@ EOF
 waitline() { python3.12 -I "$work/waitline.py" "$1" "$2" "$STUB_LIFE"; }
 
 # 1. Backend selection.
+# Stand-in sysctl: hw.vmm.svm.nested prints STUB_NESTED (absent when
+# empty); hw.vmm.svm.features exists unless STUB_AMD=0 (an Intel host).
+cat > "$work/sysctl" <<'EOF2'
+#!/bin/sh
+case "$*" in
+*hw.vmm.svm.nested*) [ -n "${STUB_NESTED:-}" ] || exit 1; echo "$STUB_NESTED" ;;
+*hw.vmm.svm.features*) [ "${STUB_AMD:-1}" = 1 ] || exit 1; echo 515841279 ;;
+*) exit 1 ;;
+esac
+EOF2
+chmod +x "$work/sysctl"
+# Stand-in stages: the hwpmc message text is the marker of the PerfMonV2
+# fix (0efaebd5ab8): fix = the new text; old = the old text in the kernel;
+# oldmod = the old text in hwpmc.ko only; none = no PerfMonV2 path.
+for st in fix:kernel:MSR old:kernel:EVSEL oldmod:hwpmc.ko:EVSEL none:kernel:; do
+	n=${st%%:*} f=${st#*:}; f=${f%%:*} m=${st##*:}
+	mkdir -p "$work/stage-$n/boot/kernel"
+	printf 'ELF\0junk\0' > "$work/stage-$n/boot/kernel/kernel"
+	[ -z "$m" ] || printf '\0hwpmc: AMD PerfMonV2 %s read failed on one or more CPUs!\n\0' "$m" >> "$work/stage-$n/boot/kernel/$f"
+done
 sel() {	# env...: prints "backend reason|bhyve state" or "DIE message"
-	env "$@" sh -c '. "$1"; work=${SEL_WORK:-$2}; cpus=4 mem=8192
+	env "$@" sh -c '. "$1"; work=${SEL_WORK:-$2}; cpus=4 mem=8192; stage=${SEL_STAGE:-$2/stage-fix}
 	. "$3" 2> "$2/sel.err" || exit $?
 	echo "$vm_backend $backend_reason|$bhyve_state"
 	[ -z "$backend_note" ] || echo "$backend_note" > "$2/sel.note"' sh "$work/die.sh" "$work" "$work/backend-selection.sh" 2>&1 ||
@@ -246,7 +268,7 @@ sel() {	# env...: prints "backend reason|bhyve state" or "DIE message"
 }
 # note env...: the VM_BACKEND_DEFAULT text of that selection (empty: none).
 note() { rm -f "$work/sel.note"; sel "$@" > /dev/null; cat "$work/sel.note" 2> /dev/null || :; }
-ok="BHYVE=$bin/bhyve BHYVECTL=$bin/bhyvectl BHYVE_UEFI=$work/firmware.fd VMMCTL=$work/vmmctl"
+ok="BHYVE=$bin/bhyve BHYVECTL=$bin/bhyvectl BHYVE_UEFI=$work/firmware.fd VMMCTL=$work/vmmctl SYSCTL=$work/sysctl"
 : > "$work/vmmctl"; chmod 600 "$work/vmmctl"
 [ "$(sel $ok)" = "bhyve default|usable" ] || fail "the default is not bhyve with bhyve usable: $(sel $ok)"
 [ "$(note $ok)" = "bhyve: usable here (VM_BACKEND=qemu selects QEMU)" ] || fail "default bhyve note: $(note $ok)"
@@ -293,22 +315,42 @@ for c in "VMMCTL=$work/none:vmm(4) is not loaded" "BHYVE_UEFI=$work/nofw.fd:no U
 	sel $ok "${c%%:*}" VM_BACKEND=bhyve | grep -q "^DIE .*${c#*:}" ||
 	    fail "${c%%:*}: VM_BACKEND=bhyve not refused with '${c#*:}': $(sel $ok "${c%%:*}" VM_BACKEND=bhyve)"
 done
-# BHYVE_NESTED_SVM: off by default; auto follows hw.vmm.svm.nested (a
-# stand-in sysctl), 0 and 1 are taken as given, anything else stops the run.
-printf '#!/bin/sh\necho "$STUB_NESTED"\n' > "$work/sysctl"; chmod +x "$work/sysctl"
+# The stage kernel's hwpmc PerfMonV2 fix (M1): a stage without it is not
+# bhyve's on an AMD host (default QEMU, VM_BACKEND=bhyve refused), with the
+# file named; with it, or with no PerfMonV2 path, or on an Intel host, bhyve.
+for c in "old:the stage's kernel lacks the hwpmc PerfMonV2 fix" "oldmod:the stage's hwpmc.ko lacks the hwpmc PerfMonV2 fix"; do
+	st=${c%%:*} why=${c#*:}
+	sel $ok SEL_STAGE=$work/stage-$st | grep -qF "qemu bhyve-unusable|$why (FreeBSD 0efaebd5ab8)" ||
+	    fail "stage-$st: not qemu with the hwpmc reason: $(sel $ok SEL_STAGE=$work/stage-$st)"
+	note $ok SEL_STAGE=$work/stage-$st | grep -qF "qemu: bhyve cannot run here: $why" ||
+	    fail "stage-$st note: $(note $ok SEL_STAGE=$work/stage-$st)"
+	sel $ok SEL_STAGE=$work/stage-$st VM_BACKEND=bhyve | grep -qF "DIE vm-provider: VM_BACKEND=bhyve: $why" ||
+	    fail "stage-$st: VM_BACKEND=bhyve not refused: $(sel $ok SEL_STAGE=$work/stage-$st VM_BACKEND=bhyve)"
+	sel $ok SEL_STAGE=$work/stage-$st VM_BACKEND=qemu | grep -q '^qemu VM_BACKEND|' ||
+	    fail "stage-$st: VM_BACKEND=qemu refused"
+done
+[ "$(sel $ok SEL_STAGE=$work/stage-none)" = "bhyve default|usable" ] || fail "a stage with no PerfMonV2 path: $(sel $ok SEL_STAGE=$work/stage-none)"
+[ "$(sel $ok SEL_STAGE=$work/stage-old STUB_AMD=0)" = "bhyve default|usable" ] || fail "an Intel host refused a stage without the fix: $(sel $ok SEL_STAGE=$work/stage-old STUB_AMD=0)"
+# BHYVE_NESTED_SVM: off by default; 0 and 1 are taken as given (1 only where
+# hw.vmm.svm.nested reads 1), anything else (auto included) stops the run.
 nsvm() {	# env...: "nested why" of the selection
-	env "$@" SYSCTL=$work/sysctl sh -c '. "$1"; work=$2; cpus=4 mem=8192
+	env "$@" sh -c '. "$1"; work=$2; cpus=4 mem=8192; stage=$2/stage-fix
 	. "$3" 2> "$2/sel.err" || exit $?
 	echo "$bhyve_nested_svm $nested_svm_why"' sh "$work/die.sh" "$work" "$work/backend-selection.sh" ||
 	    echo "DIE $(cat "$work/sel.err")"
 }
-[ "$(nsvm $ok STUB_NESTED=1)" = "0 off by default (BHYVE_NESTED_SVM=1 or auto turns it on)" ] || fail "nested SVM is not off by default: $(nsvm $ok STUB_NESTED=1)"
-[ "$(nsvm $ok STUB_NESTED=1 BHYVE_NESTED_SVM=auto)" = "1 auto: hw.vmm.svm.nested=1" ] || fail "nested SVM auto on: $(nsvm $ok STUB_NESTED=1 BHYVE_NESTED_SVM=auto)"
-nsvm $ok STUB_NESTED=0 BHYVE_NESTED_SVM=auto | grep -q '^0 auto: the host vmm permits no nested SVM' || fail "nested SVM auto off: $(nsvm $ok STUB_NESTED=0 BHYVE_NESTED_SVM=auto)"
-nsvm $ok STUB_NESTED= BHYVE_NESTED_SVM=auto | grep -q '^0 auto: ' || fail "nested SVM auto, no sysctl: $(nsvm $ok STUB_NESTED= BHYVE_NESTED_SVM=auto)"
+[ "$(nsvm $ok STUB_NESTED=1)" = "0 off by default (BHYVE_NESTED_SVM=1 turns it on)" ] || fail "nested SVM is not off by default: $(nsvm $ok STUB_NESTED=1)"
 [ "$(nsvm $ok STUB_NESTED=1 BHYVE_NESTED_SVM=0)" = "0 BHYVE_NESTED_SVM=0" ] || fail 'BHYVE_NESTED_SVM=0 not taken'
-[ "$(nsvm $ok STUB_NESTED=0 BHYVE_NESTED_SVM=1)" = "1 BHYVE_NESTED_SVM=1" ] || fail 'BHYVE_NESTED_SVM=1 not taken'
-nsvm $ok BHYVE_NESTED_SVM=yes | grep -q '^DIE .*BHYVE_NESTED_SVM must be' || fail 'BHYVE_NESTED_SVM=yes accepted'
+[ "$(nsvm $ok STUB_NESTED=1 BHYVE_NESTED_SVM=1)" = "1 BHYVE_NESTED_SVM=1" ] || fail 'BHYVE_NESTED_SVM=1 not taken'
+for n in 0 ''; do
+	nsvm $ok STUB_NESTED=$n BHYVE_NESTED_SVM=1 | grep -q '^DIE .*BHYVE_NESTED_SVM=1: the host.s vmm permits no nested SVM' ||
+	    fail "BHYVE_NESTED_SVM=1 accepted with hw.vmm.svm.nested '$n': $(nsvm $ok STUB_NESTED=$n BHYVE_NESTED_SVM=1)"
+done
+[ "$(nsvm $ok STUB_NESTED=0 BHYVE_NESTED_SVM=1 VM_BACKEND=qemu)" = "1 BHYVE_NESTED_SVM=1" ] ||
+    fail 'BHYVE_NESTED_SVM=1 under VM_BACKEND=qemu stopped the run (it is only ignored there)'
+for v in auto yes; do
+	nsvm $ok BHYVE_NESTED_SVM=$v | grep -q '^DIE .*BHYVE_NESTED_SVM must be 0 or 1' || fail "BHYVE_NESTED_SVM=$v accepted"
+done
 # PAIR_BACKEND: both sides declare it.
 [ "$(sel $ok VM_BACKEND=qemu PAIR_BACKEND=qemu)" = "qemu VM_BACKEND|usable" ] || fail 'PAIR_BACKEND=qemu refused for qemu'
 [ "$(sel $ok PAIR_BACKEND=bhyve)" = "bhyve default|usable" ] || fail 'PAIR_BACKEND=bhyve refused for the bhyve default'
@@ -374,6 +416,17 @@ echo "$out" | grep -q 'reason=default bhyve=usable$' &&
     echo "$out" | grep -qx 'VM_BACKEND_DEFAULT: bhyve: usable here (VM_BACKEND=qemu selects QEMU)' ||
     fail "the default's reason line is not printed: $out"
 rm -f "$work/vm.name" "$vmm"/*
+# Under QEMU a set BHYVE_NESTED_SVM is reported as ignored; unset, nothing.
+for v in 1 ''; do
+	out=$(BHYVE_NESTED_SVM=$v sh -c '. "$1"; work=$2 vm_backend=qemu vmm_devdir=$3
+	cpus=4 mem=8192 backend_reason=default bhyve_state=usable backend_note=
+	bhyve_nested_svm=0 nested_svm_why=x
+	. "$4"' sh "$work/die.sh" "$work" "$vmm" "$work/vm-name.sh") || fail "qemu name block: $out"
+	case $v in
+	1) echo "$out" | grep -qx 'BHYVE_NESTED_SVM: ignored (backend qemu)' || fail "BHYVE_NESTED_SVM=1 under qemu not reported: $out" ;;
+	*) ! echo "$out" | grep -q '^BHYVE_NESTED_SVM' || fail "an unset BHYVE_NESTED_SVM reported under qemu: $out" ;;
+	esac
+done
 rm -f "$slots/slot3/pid"
 out=$(name_run)
 echo "$out" | grep -q '^NAME kyua-noslot-' || fail "no slot: $out"

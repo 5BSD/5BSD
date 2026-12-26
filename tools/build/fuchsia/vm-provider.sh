@@ -113,7 +113,9 @@
 #   VM_BACKEND (qemu or bhyve; default bhyve where it can run): the
 #   hypervisor.  bhyve needs /dev/vmmctl readable and writable by this user
 #   (a member of group vmm in this login session), bhyve, bhyvectl, the UEFI
-#   firmware, and no comma in the paths its options name.  Without
+#   firmware, no comma in the paths its options name, and, on an AMD host,
+#   a stage kernel with the hwpmc PerfMonV2 fix (FreeBSD 0efaebd5ab8; a
+#   kernel without it panics at boot under this host's bhyve).  Without
 #   VM_BACKEND the run uses bhyve when all of that holds and the run does
 #   not need 57-bit addresses (NEED_LA57=1), and QEMU otherwise (owner
 #   decision 2026-12-26; docs/book/src/develop/testing.md).  VM_BACKEND=qemu
@@ -122,9 +124,10 @@
 #   (reason=default, bhyve-unusable, NEED_LA57 or VM_BACKEND) and whether
 #   bhyve could run here (bhyve=usable or the reason it cannot); a run that
 #   took the default also prints VM_BACKEND_DEFAULT with the reason in
-#   words.  WORK_DIR/vm.backend records the backend.  Pairs: PAIR_BACKEND (qemu or bhyve), given to both sides
-#   by the queue, stops a run whose backend differs (PAIR_BACKEND_MISMATCH),
-#   so sides started together agree without reading each other; PAIR_WITH
+#   words.  WORK_DIR/vm.backend records the backend.  Pairs: PAIR_BACKEND
+#   (qemu or bhyve), given to both sides by the queue, stops a run whose
+#   backend differs (PAIR_BACKEND_MISMATCH), so sides started together
+#   agree without reading each other; PAIR_WITH
 #   (the other side's work directory) compares with that run's recorded
 #   backend (vm.backend; a run without the file and with a qemu.pid was
 #   QEMU): at the start when it is recorded already (a mismatch stops the
@@ -147,7 +150,7 @@
 #   /usr/local/share/uefi-firmware/BHYVE_UEFI.fd), VMMCTL and VMM_DEVDIR
 #   (/dev/vmmctl, /dev/vmm) name the tools, firmware and device paths; none
 #   of the paths bhyve's options name may contain a comma.
-#   BHYVE_NESTED_SVM (0, 1 or auto; default 0): give a bhyve guest AMD SVM
+#   BHYVE_NESTED_SVM (0 or 1; default 0): give a bhyve guest AMD SVM
 #   (bhyve -o x86.nested_svm=true), so the guest's vmm(4) loads and the
 #   tests/sys/vmm live cases can create VMs (without it, and under QEMU,
 #   whose TCG SVM lacks NRIP save, vmm's load fails and they fail at
@@ -156,10 +159,10 @@
 #   general protection fault at its first VMRUN (svm_dr_enter_guest reads
 #   MSR_DEBUGCTLMSR, which the host's vmm does not emulate; issue
 #   2026-12-26-nested-svm-l1-debugctl-rdmsr-gp-panics-guest), which panics
-#   the guest and ends the run.  auto turns it on when the host's
-#   hw.vmm.svm.nested reads 1; 1 on a host that refuses it makes bhyve exit
-#   with an error at start.  The header's BHYVE_NESTED_SVM line says which
-#   and why.
+#   the guest and ends the run; there is no automatic setting while that
+#   issue is open.  1 on a host whose hw.vmm.svm.nested is not 1 stops the
+#   run before the image build.  The header's BHYVE_NESTED_SVM line says
+#   which and why, or that the setting was ignored under QEMU.
 #   NEED_LA57=1: the run needs 57-bit user addresses (R-VMEM-style runs:
 #   mac_capability_accounting_test:acct_vmem_overflow_refuses_nobody).  A
 #   bhyve guest has them only on an LA57 host CPU and this runner does not
@@ -546,6 +549,25 @@ else
 		case $_o in *,*) bhyve_why="a path in bhyve's options has a comma: $_o"; break ;; esac
 	done
 fi
+# A stage kernel without the hwpmc PerfMonV2 fix (FreeBSD 0efaebd5ab8,
+# 5BSD c242e5ae8d2) panics at boot in amd_pcpu_init under bhyve on an AMD
+# host whose vmm passes CPUID leaf 0x80000022 through (any host kernel
+# without FreeBSD 8fb539b081d, 5BSD 8c49f87238a; issue
+# 2026-12-24-hwpmc-amd-perfmon-v2-gp-under-bhyve.md).  The marker is in the
+# binary: the fix renamed hwpmc's "PerfMonV2 EVSEL read failed" message to
+# "PerfMonV2 MSR read failed", so a kernel or hwpmc.ko with the old text has
+# the PerfMonV2 path without the fix (one with neither text has no PerfMonV2
+# path).  hw.vmm.svm.* exists only on an AMD (SVM) host.  Remove this check
+# once no host runs a vmm without 8fb539b081d.
+if [ -z "$bhyve_why" ] && ${SYSCTL:-sysctl} -n hw.vmm.svm.features > /dev/null 2>&1; then
+	for _k in "$stage/boot/kernel/kernel" "$stage/boot/kernel/hwpmc.ko"; do
+		[ -f "$_k" ] || continue
+		if grep -q -a -F 'hwpmc: AMD PerfMonV2 EVSEL read failed' "$_k"; then
+			bhyve_why="the stage's ${_k##*/} lacks the hwpmc PerfMonV2 fix (FreeBSD 0efaebd5ab8): under bhyve on this AMD host it panics at boot in amd_pcpu_init"
+			break
+		fi
+	done
+fi
 backend_note=
 case ${VM_BACKEND:-} in
 '')
@@ -568,24 +590,25 @@ qemu)	vm_backend=qemu backend_reason=VM_BACKEND ;;
 *)	die "VM_BACKEND must be qemu or bhyve" ;;
 esac
 bhyve_state=${bhyve_why:-usable}
-# Nested SVM for a bhyve guest (BHYVE_NESTED_SVM, header; off by default):
-# auto gives the guest AMD SVM when the host's vmm
-# permits it (hw.vmm.svm.nested reads 1; the sysctl exists only on an SVM
-# host).
+# Nested SVM for a bhyve guest (BHYVE_NESTED_SVM, header; off by default).
+# 1 needs the host's vmm to permit it (hw.vmm.svm.nested reads 1; the sysctl
+# exists only on an SVM host), checked here so the run stops before the
+# image build instead of at bhyve's start.  There is no automatic setting
+# while the DEBUGCTL issue below is open: on this host it would turn nested
+# SVM on for every run and panic any guest that runs a VM.
 case ${BHYVE_NESTED_SVM:-0} in
-auto)	if [ "$(${SYSCTL:-sysctl} -n hw.vmm.svm.nested 2> /dev/null)" = 1 ]; then
-		bhyve_nested_svm=1 nested_svm_why="auto: hw.vmm.svm.nested=1"
-	else
-		bhyve_nested_svm=0 nested_svm_why="auto: the host vmm permits no nested SVM (hw.vmm.svm.nested is not 1)"
-	fi ;;
 0|1)	bhyve_nested_svm=${BHYVE_NESTED_SVM:-0}
 	if [ -n "${BHYVE_NESTED_SVM:-}" ]; then
 		nested_svm_why="BHYVE_NESTED_SVM=$BHYVE_NESTED_SVM"
 	else
-		nested_svm_why="off by default (BHYVE_NESTED_SVM=1 or auto turns it on)"
+		nested_svm_why="off by default (BHYVE_NESTED_SVM=1 turns it on)"
 	fi ;;
-*)	die "BHYVE_NESTED_SVM must be auto, 0 or 1" ;;
+*)	die "BHYVE_NESTED_SVM must be 0 or 1" ;;
 esac
+if [ "$vm_backend" = bhyve ] && [ "$bhyve_nested_svm" = 1 ] &&
+    [ "$(${SYSCTL:-sysctl} -n hw.vmm.svm.nested 2> /dev/null)" != 1 ]; then
+	die "BHYVE_NESTED_SVM=1: the host's vmm permits no nested SVM (hw.vmm.svm.nested is not 1, or not an AMD host)"
+fi
 # Pairs run on one backend: the one both sides declare (PAIR_BACKEND), and
 # the other side's, when it has recorded it already (PAIR_WITH; checked
 # again after the run, pair_check).
@@ -652,7 +675,11 @@ fi
 echo "$vm_backend" > "$work/vm.backend"
 echo "VM_BACKEND_HOST: backend=$vm_backend${vm_name:+ vm=$vm_name} cpus=$cpus mem_mb=$mem reason=$backend_reason bhyve=$bhyve_state"
 [ -z "$backend_note" ] || echo "VM_BACKEND_DEFAULT: $backend_note"
-[ "$vm_backend" != bhyve ] || echo "BHYVE_NESTED_SVM: $bhyve_nested_svm ($nested_svm_why)"
+if [ "$vm_backend" = bhyve ]; then
+	echo "BHYVE_NESTED_SVM: $bhyve_nested_svm ($nested_svm_why)"
+elif [ -n "${BHYVE_NESTED_SVM:-}" ]; then
+	echo "BHYVE_NESTED_SVM: ignored (backend qemu)"
+fi
 # --- end of the vm name
 
 # ------------------------------------------------------------ kernel tier ---
