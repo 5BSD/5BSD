@@ -1433,6 +1433,8 @@
         ..
         locale
         ..
+        localedef
+        ..
         lockf
         ..
         lorder
