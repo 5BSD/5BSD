@@ -17,8 +17,10 @@
  *      itself so that it stops on its way back to user mode, at the user
  *      boundary: PT_SC_REMOTE refuses a thread stopped anywhere else with
  *      EBUSY, and a signal sent from here as the tracee enters its read(2)
- *      stops it inside that system call (sleepq_catch_signals());
- *   2. runs rt_sigprocmask(SIG_BLOCK, {SIGUSR1}) in the tracee (PT_SC_REMOTE);
+ *      can stop it inside that system call (sleepq_catch_signals());
+ *   2. runs rt_sigprocmask(SIG_BLOCK, {SIGUSR1}) in the tracee (PT_SC_REMOTE,
+ *      and, as after every remote call, waits for the stop the tracee
+ *      reports again: until then every request answers EBUSY);
  *   3. runs epoll_wait(ep, ev, 1, 0) in the tracee: the signal is out of the
  *      pending set, so it answers 0 and the registration is no longer active;
  *   4. detaches, handing SIGUSR1 back: the signal is now blocked, so the
@@ -87,7 +89,7 @@ remote(int sc, syscallarg_t *args, u_int nargs)
 	struct ptrace_sc_remote r;
 	struct ptrace_lwpinfo pl;
 	char what[96];
-	int error;
+	int error, status;
 
 	r.pscr_syscall = sc;
 	r.pscr_nargs = nargs;
@@ -104,6 +106,16 @@ remote(int sc, syscallarg_t *args, u_int nargs)
 			    sc);
 		fail(what, error);
 	}
+	/*
+	 * The tracee reports its stop again once the call is done
+	 * (thread_stopped() clears P_WAITED), and every request before the
+	 * next waitpid(2) answers EBUSY: wait for it, as ptrace_test's
+	 * pt_sc_remote() does.
+	 */
+	if (waitpid(tracee, &status, 0) != tracee)
+		fail("waitpid (after PT_SC_REMOTE)", errno);
+	if (!WIFSTOPPED(status) || WSTOPSIG(status) != SIGUSR1)
+		fail("the tracee did not stop again after PT_SC_REMOTE", 0);
 	if (r.pscr_ret.sr_error != 0)
 		fail("a remote call failed in the tracee",
 		    r.pscr_ret.sr_error);
