@@ -887,7 +887,9 @@ pts_alloc(int fflags, struct thread *td, struct file *fp)
 		if (!cold)
 			DTRACE_PROBE1(pts__allocation__limit,
 			    int, (3));
+		PROC_LOCK(p);
 		racct_sub(p, RACCT_NPTS, 1);
+		PROC_UNLOCK(p);
 		chgptscnt(cred->cr_ruidinfo, -1, 0);
 		return (EAGAIN);
 	}
