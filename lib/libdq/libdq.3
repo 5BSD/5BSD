@@ -382,7 +382,7 @@ DescriptorQueue controller library
 .Ft int
 .Fo dq_swap_answer
 .Fa "struct dq_swap_names *sn" "const struct dq_event *ev" "int fd"
-.Fa "uint32_t flags" "const struct dq_limits *lim"
+.Fa "const char *subst" "uint32_t flags" "const struct dq_limits *lim"
 .Fc
 .Ft int
 .Fo dq_swap_names_resolve
@@ -2190,6 +2190,60 @@ for a mapped name under
 and write on the parent to create a name that does not exist.
 Whether a name the map does not hold exists is the caller's own open,
 as for any swap.
+When
+.Fa fd
+is a regular file on a vnode
+.Pq Dv KF_TYPE_VNODE ,
+the name is mapped to the file at
+.Fa subst ,
+an absolute path
+(made canonical with
+.Xr realpath 3 ;
+a relative one fails with
+.Er EINVAL ) ,
+or, when
+.Fa subst
+is
+.Dv NULL ,
+at the path the kernel gives
+.Fa fd
+.Pq Dv F_KINFO ;
+the file is found there again by identity before the reply.
+Such a file the kernel cannot name (a file just created with
+.Dv O_CREAT
+on UFS has no name-cache entry, and the kernel does not search a
+directory for a file; an unlinked file has no name) and no
+.Fa subst
+fails with
+.Er ENOENT ,
+and a
+.Fa subst
+that is not
+.Fa fd Ns 's
+file with
+.Er ESTALE ;
+the errors of
+.Xr fstat 2 ,
+.Dv F_KINFO ,
+.Xr realpath 3 ,
+.Xr open 2
+of the substitute's directory, and
+.Er ENOMEM ,
+also come before the reply.
+After any of them the event is unanswered and still the caller's to
+answer.
+A substitute that is no vnode (a
+.Xr shm_open 2
+or
+.Xr memfd_create 2
+object) is not mapped: the kernel takes only vnode files as a SWAP
+answer and refuses it with
+.Er EOPNOTSUPP ,
+which is returned with the event still the caller's
+.Pq Xr dq 4 .
+.Fa subst
+is not used for such a substitute, for a file that is not regular, or
+for a name the map cannot place (the program's own open answers it).
 It returns 0 when the file was taken (and maps the name to it), 1 when
 the checks refused (the event was answered with their errno, and
 .Fa fd
@@ -3680,6 +3734,12 @@ library first appeared in 5BSD 16.0.
 .Sh AUTHORS
 .An Kory Heard Aq Mt koryheard@icloud.com
 .Sh BUGS
+.Fn dq_swap_answer
+makes the name's map entry before its reply, but installing a name the
+map does not hold yet can still fail with
+.Er ENOMEM
+after the reply: the swap is taken and the name stays unmapped.
+.Pp
 .Fn dq_swap_names_resolve
 refuses
 .Xr mkdir 2 ,

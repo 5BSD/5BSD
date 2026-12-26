@@ -3042,8 +3042,9 @@ a_names(struct sw *x, const struct dq_event *ev,
 {
 	int fd;
 
+	/* An existing file opened by name: F_KINFO names it (subst NULL). */
 	fd = sw_open("subst", O_RDWR);
-	ATF_CHECK_EQ(0, dq_swap_answer(x->names, ev, fd, 0, NULL));
+	ATF_CHECK_EQ(0, dq_swap_answer(x->names, ev, fd, NULL, 0, NULL));
 }
 
 static void
@@ -3141,14 +3142,22 @@ a_names_removed(struct sw *x, const struct dq_event *ev,
 	int fd, rv;
 
 	if (((int)rb->drs_mode & O_CREAT) != 0) {
-		fd = open("fresh", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC |
+		char fresh[PATH_MAX];
+
+		/*
+		 * Just created: on UFS the kernel cannot name it (no
+		 * name-cache entry after O_CREAT), so its path is given.
+		 */
+		snprintf(fresh, sizeof(fresh), "%s/fresh", x->cwd);
+		fd = open(fresh, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC |
 		    O_CLOFORK, 0644);
 		ATF_REQUIRE_MSG(fd != -1, "fresh: %s", strerror(errno));
-		ATF_CHECK_EQ(0, dq_swap_answer(x->names, ev, fd, 0, NULL));
+		ATF_CHECK_EQ(0, dq_swap_answer(x->names, ev, fd, fresh, 0,
+		    NULL));
 		return;
 	}
 	fd = sw_open("spare", O_RDONLY);
-	rv = dq_swap_answer(x->names, ev, fd, 0, NULL);
+	rv = dq_swap_answer(x->names, ev, fd, NULL, 0, NULL);
 	ATF_CHECK_EQ_MSG(1, rv, "dq_swap_answer %d: a removed name was "
 	    "opened", rv);
 	if (rv != 0)
@@ -3226,6 +3235,152 @@ ATF_TC_BODY(swap_name_unlink, tc)
 	dqt_fini(&x.c);
 }
 
+/*
+ * dq_swap_answer()'s refusals before the reply (review 1 M1): the
+ * caller's own answer is the one the requester sees.  Each answer
+ * function makes one refused dq_swap_answer() call, records its result
+ * and errno, then answers the event itself with EACCES.
+ */
+static int sa_rv, sa_errno;
+
+static void
+sa_answer_eacces(struct sw *x, const struct dq_event *ev)
+{
+
+	ATF_REQUIRE_MSG(dq_reply_resolve_errno(x->c.q, ev->de_id, EACCES) == 0,
+	    "the caller's own answer after the refusal: %s", strerror(errno));
+}
+
+/* A vnode substitute with no name: unlinked, subst NULL. */
+static void
+a_swap_unnamed(struct sw *x, const struct dq_event *ev,
+    const struct dq_resolve_body *rb __unused)
+{
+	int fd;
+
+	fd = sw_open("gone", O_RDONLY);
+	ATF_REQUIRE_EQ(0, unlink("gone"));
+	errno = 0;
+	sa_rv = dq_swap_answer(x->names, ev, fd, NULL, 0, NULL);
+	sa_errno = errno;
+	(void)close(fd);
+	sa_answer_eacces(x, ev);
+}
+
+/* subst names another file than fd's. */
+static void
+a_swap_wrong_subst(struct sw *x, const struct dq_event *ev,
+    const struct dq_resolve_body *rb __unused)
+{
+	char spare[PATH_MAX];
+	int fd;
+
+	snprintf(spare, sizeof(spare), "%s/spare", x->cwd);
+	fd = sw_open("subst", O_RDONLY);
+	errno = 0;
+	sa_rv = dq_swap_answer(x->names, ev, fd, spare, 0, NULL);
+	sa_errno = errno;
+	(void)close(fd);
+	sa_answer_eacces(x, ev);
+}
+
+/*
+ * A memfd substitute: no vnode.  The kernel's SWAP refuses it
+ * (EOPNOTSUPP, open_swap_admit()) and nothing is mapped first.
+ */
+static void
+a_swap_memfd(struct sw *x, const struct dq_event *ev,
+    const struct dq_resolve_body *rb __unused)
+{
+	int fd;
+
+	fd = memfd_create("dq_swap_memfd", MFD_CLOEXEC);
+	ATF_REQUIRE_MSG(fd != -1, "memfd_create: %s", strerror(errno));
+	ATF_REQUIRE_EQ(5, write(fd, "MEMFD", 5));
+	errno = 0;
+	sa_rv = dq_swap_answer(x->names, ev, fd, NULL, 0, NULL);
+	sa_errno = errno;
+	(void)close(fd);
+	sa_answer_eacces(x, ev);
+}
+
+/* The program: open orig, read it, then stat it. */
+static void
+p_open_read_stat(void *arg __unused, void *result)
+{
+	struct sw_res *r = result;
+	struct stat st;
+	ssize_t n;
+	int fd;
+
+	memset(r, 0, sizeof(*r));
+	fd = open("orig", O_RDONLY | O_CLOEXEC);
+	r->r[0].rv = fd;
+	r->r[0].err = fd < 0 ? errno : 0;
+	if (fd >= 0) {
+		n = read(fd, r->data, sizeof(r->data) - 1);
+		r->r[1].rv = n;
+		r->r[1].err = n < 0 ? errno : 0;
+		(void)close(fd);
+	}
+	r->r[2].rv = stat("orig", &st);
+	r->r[2].err = r->r[2].rv == -1 ? errno : 0;
+	r->ino = st.st_ino;
+}
+
+static void
+sa_refused_case(sw_answer_t *answer, int want, const char *what)
+{
+	struct sw x;
+	struct sw_res r;
+
+	sw_write_file("orig", "ORIGINAL", 0644);
+	sw_write_file("subst", "SUBSTITUTE", 0644);
+	sw_write_file("spare", "SPARE", 0644);
+	sw_write_file("gone", "GONE", 0644);
+	sa_rv = 0;
+	sa_errno = 0;
+	sw_init(&x, "orig", answer);
+	x.names = dq_swap_names_create(x.c.q);
+	ATF_REQUIRE(x.names != NULL);
+	sw_run(&x, p_open_read_stat, NULL, &r);
+	ATF_REQUIRE_EQ_MSG(1, x.answered, "the open was not posted once");
+	ATF_CHECK_EQ_MSG(-1, sa_rv, "%s: dq_swap_answer returned %d", what,
+	    sa_rv);
+	ATF_CHECK_EQ_MSG(want, sa_errno, "%s: errno %d, want %d", what,
+	    sa_errno, want);
+	/* The event was the caller's: its EACCES is what the program got. */
+	DQT_CHECK_ERRNO(EACCES, r.r[0].err, "the program's open");
+	dq_swap_names_destroy(x.names);
+	dqt_fini(&x.c);
+}
+
+ATF_TC_WITHOUT_HEAD(swap_answer_unnamed_enoent);
+ATF_TC_BODY(swap_answer_unnamed_enoent, tc)
+{
+
+	sa_refused_case(a_swap_unnamed, ENOENT, "unlinked substitute");
+}
+
+ATF_TC_WITHOUT_HEAD(swap_answer_wrong_subst_estale);
+ATF_TC_BODY(swap_answer_wrong_subst_estale, tc)
+{
+
+	sa_refused_case(a_swap_wrong_subst, ESTALE, "subst of another file");
+}
+
+/*
+ * swap_answer_memfd_refused (review 1 M3): a substitute that is no vnode
+ * reaches the kernel's own refusal (EOPNOTSUPP), not a mapping error, and
+ * the event is still the caller's.
+ */
+ATF_TC_WITHOUT_HEAD(swap_answer_memfd_refused);
+ATF_TC_BODY(swap_answer_memfd_refused, tc)
+{
+
+	sa_refused_case(a_swap_memfd, EOPNOTSUPP, "memfd substitute");
+}
+
 static void
 p_names_nohint(void *arg __unused, void *result)
 {
@@ -3294,7 +3449,7 @@ a_names_dac(struct sw *x, const struct dq_event *ev,
 	int fd, rv;
 
 	fd = sw_open("subst", O_RDONLY);
-	rv = dq_swap_answer(x->names, ev, fd, 0, NULL);
+	rv = dq_swap_answer(x->names, ev, fd, NULL, 0, NULL);
 	ATF_CHECK_EQ_MSG(1, rv, "dq_swap_answer %d: the name check did not "
 	    "refuse", rv);
 	if (rv != 0)
@@ -3815,6 +3970,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, swap_regular);
 	ATF_TP_ADD_TC(tp, swap_name_consistency);
 	ATF_TP_ADD_TC(tp, swap_name_unlink);
+	ATF_TP_ADD_TC(tp, swap_answer_unnamed_enoent);
+	ATF_TP_ADD_TC(tp, swap_answer_wrong_subst_estale);
+	ATF_TP_ADD_TC(tp, swap_answer_memfd_refused);
 	ATF_TP_ADD_TC(tp, swap_names_pass_without_hint);
 	ATF_TP_ADD_TC(tp, swap_names_requester_dac);
 	ATF_TP_ADD_TC(tp, swap_names_rename_link);
