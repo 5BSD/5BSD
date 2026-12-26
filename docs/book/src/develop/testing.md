@@ -588,7 +588,11 @@ guest's writes (the `capsule_pid1_sb_crash_core`, `sb_kill` and
 exits only when the guest stops: 1 is a power-off, the only clean bhyve
 exit; 2 is halted, 3 a triple fault, 4 an error or a destroyed VM, 5
 suspended, 126 and 127 the start wrapper's own failures (`wrapper-failed`:
-bhyve never ran), and 128+N a signal. bhyve has no disk snapshot: the
+bhyve never ran), and 128+N a signal. A bhyve guest boots through UEFI, so
+the runner sets `hw.efi.poweroff="0"`: the guest then powers off through
+ACPI, as under QEMU, and prints the `Powering system off` line the verdict
+requires (the firmware's ResetSystem would power off before that line).
+bhyve has no disk snapshot: the
 run's own `guest.img` is written. The console is com1 on bhyve's stdio,
 stdout appended to `serial.log` and stdin the named pipe `console.fifo`,
 through which `SINGLE_USER_SHELL` and `SINGLE_USER_PASSWORDS` are typed.

@@ -733,6 +733,14 @@ case ${RACCT_TUNABLE_ZERO:-0} in
 1) printf 'kern.racct.enable="0"\n' >> "$x/loader.conf" ;;
 *) die "RACCT_TUNABLE_ZERO must be 0 or 1" ;;
 esac
+# bhyve boots the guest through UEFI, so efirt(4) registers its shutdown_final
+# handler (SHUTDOWN_PRI_LAST - 1), which powers off through the firmware's
+# ResetSystem before acpi_shutdown_final() runs and prints "Powering system
+# off...", the console line the verdict takes as the guest's own clean
+# power-off.  hw.efi.poweroff=0 leaves the power-off to ACPI, as under QEMU's
+# BIOS boot, so both backends power off by the same path and print the same
+# line.  LOADER_EXTRA, read later, may set it back.
+[ "$vm_backend" != bhyve ] || printf 'hw.efi.poweroff="0"\n' >> "$x/loader.conf"
 [ -z "${LOADER_EXTRA:-}" ] || printf '%s\n' "$LOADER_EXTRA" >> "$x/loader.conf"
 if [ -n "$extra_script" ]; then cp "$extra_script" "$x/extra.sh"; else : > "$x/extra.sh"; fi
 if [ -n "$shutdown_script" ]; then cp "$shutdown_script" "$x/shutdown.sh"; else : > "$x/shutdown.sh"; fi
