@@ -1,0 +1,26 @@
+tzcode (time zone code), from the IANA tz project
+
+Upstream:  https://www.iana.org/time-zones, https://github.com/eggert/tz
+Vendor branch vendor/tzcode, tags vendor/tzcode/tzcode<version>.
+
+5BSD takes tzcode updates through the FreeBSD upstream sync: FreeBSD
+imports each release on vendor/tzcode and merges it into contrib/tzcode
+with its own local changes (namespace.h, the libc build, the manuals).
+Those FreeBSD changes are not listed here; FreeBSD's merge carries them.
+
+5BSD local changes, each marked "5BSD local" in the source.  At every
+sync that brings a new tzcode, check whether upstream fixed the same
+defect; if it did, take upstream's form and remove the entry here.
+
+W1	localtime.c timesub(): the weekday sum is reduced modulo
+	DAYSPERWEEK in time_t before it is assigned to the int tm_wday.
+	When localsub() extrapolates POSIX rules past the transition
+	table it passes a year that is not range-checked, so
+	leaps_thru_end_of(y - 1) can exceed int; upstream assigns the sum
+	first and reduces afterwards, so the truncation (mod 2^32, not a
+	multiple of 7) gave a wrong weekday with a correct date (TZ=UTC0UTC,
+	EST5EDT,M3.2.0/2,M11.1.0/2).  Pinned by
+	lib/libc/tests/stdtime/localtime_test (posix_tz_weekday,
+	posix_tz_calendar).  Issue 2026-12-14-posix-tz-weekday-mismatch.
+	Upstream tzcode2026f (vendor/tzcode/tzcode2026f) still has the
+	old form.
