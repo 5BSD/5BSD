@@ -27,6 +27,17 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	world, or to merely disable the most expensive debugging functionality
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
+20261224:
+	On kernels with MAC_VERIEXEC_CAPIMAGE (amd64 GENERIC), an mmap(2)
+	without PROT_EXEC of a file whose embedded-signature check fails no
+	longer fails: it maps with PROT_EXEC removed from its maximum
+	protection, even when PROT_MAX() named it, so a later mprotect(2)
+	adding PROT_EXEC fails with EACCES.  A PROT_EXEC mapping still fails
+	with the check's error.  A MAC policy's mpo_vnode_check_mmap_image
+	refusal now means "not executable" for data mappings, and the KPI
+	mac_vnode_prepare_mmap() takes the protection and returns the
+	maximum protection.  See mmap(2) and capsign(8).
+
 20261223:
 	mac_do(4) can be loaded only at boot (from loader.conf) and cannot be
 	unloaded: a late kldload fails with ENOEXEC and kldunload with EBUSY.
