@@ -10,7 +10,7 @@
 
 PACKAGE=	confine
 PROG=		BSDConfine
-MAN=		BSDConfine.8 confine.ucl.5
+MAN=		BSDConfine.8 confine.7 confine.ucl.5
 SRCS=		actor.c bsdconfine.c config.c cred.c mirror.c overlay_glue.c \
 		pty.c session.c spawner.c staging.c zfs.c
 
