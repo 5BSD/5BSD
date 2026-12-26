@@ -1307,9 +1307,17 @@ proc_td_siginfo_capture(struct thread *td, siginfo_t *si)
 	}
 }
 
-int
-kern_sigtimedwait(struct thread *td, sigset_t waitset, ksiginfo_t *ksi,
-	struct timespec *timeout)
+/*
+ * kern_sigtimedwait() and kern_sigtake().  With waitset_fn, the wait set is
+ * read by waitset_fn(arg, &waitset) under the process lock.  With nosleep,
+ * no sleep is made: EAGAIN when no signal of the wait set is pending.  (A
+ * zero timeout does not do that: its deadline is the coarse uptime plus
+ * tc_tick_sbt, so it sleeps until about the next tick.)
+ */
+static int
+kern_sigtimedwait1(struct thread *td, sigset_t waitset,
+    void (*waitset_fn)(void *, sigset_t *), void *arg, ksiginfo_t *ksi,
+    struct timespec *timeout, bool nosleep)
 {
 	struct sigacts *ps;
 	sigset_t saved_mask, new_block;
@@ -1343,10 +1351,12 @@ kern_sigtimedwait(struct thread *td, sigset_t waitset, ksiginfo_t *ksi,
 	} else
 		precision = sbt = 0;
 	ksiginfo_init(ksi);
-	/* Some signals can not be waited for. */
-	SIG_CANTMASK(waitset);
 	ps = p->p_sigacts;
 	PROC_LOCK(p);
+	if (waitset_fn != NULL)
+		waitset_fn(arg, &waitset);
+	/* Some signals can not be waited for. */
+	SIG_CANTMASK(waitset);
 	saved_mask = td->td_sigmask;
 	SIGSETNAND(td->td_sigmask, waitset);
 	if ((p->p_sysent->sv_flags & SV_SIG_DISCIGN) != 0 ||
@@ -1382,6 +1392,11 @@ kern_sigtimedwait(struct thread *td, sigset_t waitset, ksiginfo_t *ksi,
 
 		if (traced) {
 			error = EINTR;
+			break;
+		}
+
+		if (nosleep) {
+			error = EAGAIN;
 			break;
 		}
 
@@ -1439,6 +1454,35 @@ kern_sigtimedwait(struct thread *td, sigset_t waitset, ksiginfo_t *ksi,
 	}
 	PROC_UNLOCK(p);
 	return (error);
+}
+
+int
+kern_sigtimedwait(struct thread *td, sigset_t waitset, ksiginfo_t *ksi,
+	struct timespec *timeout)
+{
+
+	return (kern_sigtimedwait1(td, waitset, NULL, NULL, ksi, timeout,
+	    false));
+}
+
+/*
+ * Take one pending signal of a wait set as sigtimedwait(2) takes it, but
+ * never sleep: EAGAIN if none is pending.  waitset_fn(arg, &set) supplies
+ * the wait set; it is called with the process lock held and must not sleep.
+ * The take keeps that lock from the call until it has looked at the
+ * queues, unless cursig() drops it to stop for a debugger or a stop signal.
+ * A caller that replaces its wait set under a lock waitset_fn takes therefore
+ * never has a signal queued after the replacement taken with the old set.
+ */
+int
+kern_sigtake(struct thread *td, void (*waitset_fn)(void *, sigset_t *),
+    void *arg, ksiginfo_t *ksi)
+{
+	sigset_t none;
+
+	SIGEMPTYSET(none);
+	return (kern_sigtimedwait1(td, none, waitset_fn, arg, ksi, NULL,
+	    true));
 }
 
 #ifndef _SYS_SYSPROTO_H_

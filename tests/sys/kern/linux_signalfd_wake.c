@@ -483,8 +483,14 @@ mask_poll(void)
  * that holds both, and then SIGUSR2 is sent, which ends the read on any
  * kernel.  A reader that follows the new mask returns SIGUSR1, the lower
  * signal number of the two pending ones; one that kept the old mask returns
- * SIGUSR2.  As in mask_poll, a replacement made before the read started
- * passes on any kernel.
+ * SIGUSR2.  On Linux the read reads the mask under siglock as it dequeues,
+ * so SIGUSR2, sent after the replacement returned, is never taken with the
+ * old mask.  Red on a read that waits with a fixed wait set: in
+ * kern_sigtimedwait() (the kernel before the branch), or in its zero-timeout
+ * form, which sleeps until the next tick with the old mask (the first
+ * version of the branch; every run).  A kernel without the replacement's
+ * wakeup passes: SIGUSR2 wakes the read, which then reads the new mask, so
+ * this case does not pin that wakeup (mask_epoll does).
  */
 static int
 mask_read_waiter(void *arg)

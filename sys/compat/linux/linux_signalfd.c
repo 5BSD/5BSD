@@ -50,8 +50,9 @@
  * poller, knote and reader of the descriptor, and each tests the pending set
  * again against the new mask.  A blocked read therefore sleeps on the
  * descriptor, not in kern_sigtimedwait(), whose wait set is fixed when it
- * starts: it takes signals with a zero-timeout kern_sigtimedwait() and
- * sleeps until the hook or a mask replacement moves lsf_gen.  Like a Linux
+ * starts: it takes signals with kern_sigtake(), which never sleeps and reads
+ * the mask under the process lock it takes with, and sleeps until the hook
+ * or a mask replacement moves lsf_gen.  Like a Linux
  * signalfd read, it leaves the signals of the mask blocked while it waits.
  * A signal of the mask that is unblocked in the reading thread ends the
  * sleep; the read then takes it once more and returns it, so it is not
@@ -260,16 +261,32 @@ linux_signalfd_fill(const ksiginfo_t *ksi, struct l_signalfd_siginfo *ssi)
 	}
 }
 
+/* A read's take: the mask and lsf_gen, read under the process lock. */
+struct linux_signalfd_take {
+	struct linux_signalfd	*lt_lsf;
+	u_int			lt_gen;
+};
+
+/* kern_sigtake() wait set; lock order: process lock, then lsf_mtx. */
+static void
+linux_signalfd_take_mask(void *arg, sigset_t *set)
+{
+	struct linux_signalfd_take *lt = arg;
+
+	LSF_LOCK(lt->lt_lsf);
+	*set = lt->lt_lsf->lsf_mask;
+	lt->lt_gen = lt->lt_lsf->lsf_gen;
+	LSF_UNLOCK(lt->lt_lsf);
+}
+
 static int
 linux_signalfd_read(struct file *fp, struct uio *uio, struct ucred *cred,
     int flags, struct thread *td)
 {
 	struct linux_signalfd *lsf;
+	struct linux_signalfd_take lt;
 	struct l_signalfd_siginfo ssi;
-	struct timespec zero;
 	ksiginfo_t ksi;
-	sigset_t mask;
-	u_int gen;
 	int error, intr, n;
 	bool nonblock;
 
@@ -280,29 +297,33 @@ linux_signalfd_read(struct file *fp, struct uio *uio, struct ucred *cred,
 	nonblock = (lsf->lsf_flags & LSF_NONBLOCK) != 0 ||
 	    (fp->f_flag & FNONBLOCK) != 0;
 	LSF_UNLOCK(lsf);
-	zero.tv_sec = 0;
-	zero.tv_nsec = 0;
+	lt.lt_lsf = lsf;
 	n = 0;
 	intr = 0;
 	error = 0;
 	while (uio->uio_resid >= (ssize_t)sizeof(ssi)) {
-		LSF_LOCK(lsf);
-		mask = lsf->lsf_mask;
-		gen = lsf->lsf_gen;
-		LSF_UNLOCK(lsf);
+		/*
+		 * Take without sleeping, the mask read under the process lock
+		 * that the take holds (kern_sigtake()): a replacement either
+		 * precedes the take or moves lsf_gen after it, so a signal
+		 * sent after a replacement is never taken with the old mask.
+		 * Linux's signalfd_dequeue() reads ctx->sigmask under siglock
+		 * in the same way.  A zero-timeout kern_sigtimedwait() would
+		 * sleep until the next tick, waiting with the old mask.
+		 */
 		ksiginfo_init(&ksi);
-		error = kern_sigtimedwait(td, mask, &ksi, &zero);
+		error = kern_sigtake(td, linux_signalfd_take_mask, &lt, &ksi);
 		/*
 		 * The first record blocks unless the descriptor is
 		 * non-blocking; further records are taken only if already
 		 * pending, as Linux does.  A signal queued after the take
 		 * looked moves lsf_gen once it is queued (the hook), and so
 		 * does a mask replacement, both under lsf_mtx: sleep only if
-		 * neither happened since the mask was read.
+		 * neither happened since the take read the mask.
 		 */
 		if (error == EAGAIN && n == 0 && !nonblock && intr == 0) {
 			LSF_LOCK(lsf);
-			if (lsf->lsf_gen == gen)
+			if (lsf->lsf_gen == lt.lt_gen)
 				error = msleep(&lsf->lsf_gen, &lsf->lsf_mtx,
 				    PSOCK | PCATCH, "lsfread", 0);
 			else

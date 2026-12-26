@@ -205,9 +205,12 @@ read_unblocked_order_body()
 {
 	# raise() posts the signal to the sleeping reader at its next signal
 	# check (the sleep queue checks again), once: the read must then take
-	# it.  "sigwait" is the sleep of a kernel that waits in
-	# kern_sigtimedwait().
-	signalfd_order_run read_unblocked "raise: reader asleep" '
+	# it.  The read sleeps only in "lsfread".  "sigwait" is the sleep of
+	# kern_sigtimedwait(), where the signal is waited for and taken
+	# whatever the read does next: a read that sleeps there first (the
+	# zero-timeout take of the branch's first version, or the kernel
+	# before the branch) passes the program and fails the order line.
+	signalfd_order_run read_unblocked "raise: reader asleep in lsfread" '
 int raised;
 
 sched:::sleep
@@ -217,7 +220,7 @@ sched:::sleep
 {
 	raised = 1;
 	raise(SIGUSR1);
-	printf("raise: reader asleep\n");
+	printf("raise: reader asleep in %s\n", stringof(curthread->td_wmesg));
 }'
 }
 atf_init_test_cases()
