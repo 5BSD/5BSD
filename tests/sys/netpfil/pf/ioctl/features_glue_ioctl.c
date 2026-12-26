@@ -935,6 +935,13 @@ ATF_TC_CLEANUP(pfsync_parent, tc)
  * a kernel that checks the version alone copies the freed rule out
  * (with vm.memguard.desc="pfrule", or INVARIANTS' trash in its anchor and
  * skip pointers, the copy faults).
+ *
+ * The commits must reach the snapshot's own anchor.  The snapshot's
+ * reference (pf_anchor_take(), anchor->ref) keeps the anchor's memory, not
+ * its place: pf_remove_if_empty_ruleset() unlinks an anchor left without
+ * rules, children, tables or rule references (refcnt), and the next
+ * DIOCXBEGIN of the name makes a new anchor whose versions start again.
+ * A child anchor with a rule keeps "fgv" linked through both commits.
  */
 ATF_TC_WITH_CLEANUP(getrule_version_reuse);
 GLUE_HEAD(getrule_version_reuse)
@@ -949,6 +956,8 @@ ATF_TC_BODY(getrule_version_reuse, tc)
 
 	COMMON_HEAD();
 
+	/* fgv stays in the anchor tree while it is empty (see above). */
+	run("echo 'pass in proto icmp' | pfctl -q -a fgv/keep -f -");
 	/* active.version == inactive.version == V */
 	run("printf 'pass in proto tcp\\npass out proto udp\\n' | "
 	    "pfctl -q -a fgv -f -");
@@ -961,9 +970,9 @@ ATF_TC_BODY(getrule_version_reuse, tc)
 	ATF_REQUIRE_EQ(rule_count(dev, "fgv", &ticket), 2);
 
 	/*
-	 * Two empty commits: the first frees both rules and sets the
-	 * version to V + 1, the second to V + 2 again.  The snapshot's
-	 * anchor reference keeps the emptied anchor.
+	 * Two empty commits of fgv: the first frees both rules and sets the
+	 * version to V + 1, the second to V + 2 again.  fgv/keep keeps the
+	 * emptied anchor in the tree, so both commits are fgv's own.
 	 */
 	for (i = 0; i < 2; i++) {
 		trans_one(&io, &ioe, "fgv");
@@ -973,6 +982,7 @@ ATF_TC_BODY(getrule_version_reuse, tc)
 		    "DIOCXCOMMIT: %s", strerror(errno));
 	}
 	ATF_REQUIRE_EQ(rule_count(dev, "fgv", NULL), 0);
+	ATF_REQUIRE_EQ(rule_count(dev, "fgv/keep", NULL), 1);
 
 	if (get_rule(dev, "fgv", ticket, &pr) == 0)
 		atf_tc_fail("DIOCGETRULE answered a snapshot of replaced "
@@ -982,6 +992,7 @@ ATF_TC_BODY(getrule_version_reuse, tc)
 
 ATF_TC_CLEANUP(getrule_version_reuse, tc)
 {
+	quiet("pfctl -q -a fgv/keep -Fr");
 	quiet("pfctl -q -a fgv -Fr");
 	COMMON_CLEANUP();
 }
