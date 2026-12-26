@@ -1388,6 +1388,16 @@ amd_v2_hwcheck_cpu(void *arg)
 	int error, i;
 
 	state = arg;
+
+	/*
+	 * A buggy hypervisor can advertise the PerfMonV2 CPUID bit without
+	 * implementing GLOBAL_CTL.
+	 */
+	if (rdmsr_safe(AMD_PMC_GLOBAL_CTL, &reg) != 0) {
+		atomic_set_int(&state->avh_read_error, 1);
+		return;
+	}
+
 	if (amd_lbr_depth != 0 &&
 	    (rdmsr_safe(AMD_DEBUG_EXTN_CTL, &reg) != 0 ||
 	    (reg & AMD_LBR_V2_ENABLE) != 0 ||
@@ -1396,6 +1406,7 @@ amd_v2_hwcheck_cpu(void *arg)
 	    rdmsr_safe(AMD_LBR_SELECT, &reg) != 0 ||
 	    rdmsr_safe(AMD_LBR_FROM + 2 * amd_lbr_depth - 1, &reg) != 0))
 		atomic_set_int(&state->avh_lbr_unavailable, 1);
+
 	for (i = 0; i < amd_core_npmcs; i++) {
 		error = rdmsr_safe(amd_pmcdesc[i].pm_evsel, &reg);
 		if (error != 0) {
@@ -1430,7 +1441,7 @@ amd_hwcheck(void)
 			amd_lbr_depth = 0;
 		amd_lbr_filter_mask = amd_lbr_depth ? AMD_LBR_BRANCH_MASK : 0;
 		if (state.avh_read_error != 0) {
-			printf("hwpmc: AMD PerfMonV2 EVSEL read failed on one "
+			printf("hwpmc: AMD PerfMonV2 MSR read failed on one "
 			    "or more CPUs!\n");
 			return (-1);
 		}
@@ -1570,8 +1581,12 @@ pmc_amd_initialize(void)
 			pmcs_per_umc = amd_umc_npmcs / popcntq(regs[2]);
 		}
 
-		/* EAX bit 0 holds the PerfMonV2 flag. */
-		if (EXTPERFMON_PERFMONV2(regs[0]) && family >= 0x19)
+		/*
+		 * EAX bit 0 holds the PerfMonV2 flag.  PerfMonV2 requires
+		 * PerfCtrExtCore; reject inconsistent CPUID (e.g. bhyve).
+		 */
+		if (EXTPERFMON_PERFMONV2(regs[0]) && family >= 0x19 &&
+		    (amd_feature2 & AMDID2_PCXC) != 0)
 			amd_perfmon_v2 = true;
 #ifdef __amd64__
 		/* Require architectural PMI freeze as well as the LBR stack. */
