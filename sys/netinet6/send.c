@@ -113,9 +113,10 @@ send_output(struct mbuf *m, struct ifnet *ifp, int direction)
 	struct ip6_hdr *ip6;
 	struct sockaddr_in6 dst;
 	struct icmp6_hdr *icmp6;
-	struct epoch_tracker et;
 	int icmp6len;
 	int error;
+
+	NET_EPOCH_ASSERT();
 
 	/*
 	 * Receive incoming (SeND-protected) or outgoing traffic
@@ -149,7 +150,6 @@ send_output(struct mbuf *m, struct ifnet *ifp, int direction)
 		 * The mbuf is always consumed, so we do not have to
 		 * care about that.
 		 */
-		NET_EPOCH_ENTER(et);
 		switch (icmp6->icmp6_type) {
 		case ND_NEIGHBOR_SOLICIT:
 			nd6_ns_input(m, sizeof(struct ip6_hdr), icmp6len);
@@ -170,7 +170,6 @@ send_output(struct mbuf *m, struct ifnet *ifp, int direction)
 			m_freem(m);
 			error = ENOSYS;
 		}
-		NET_EPOCH_EXIT(et);
 
 		return (error);
 
@@ -221,6 +220,7 @@ static int
 send_send(struct socket *so, int flags, struct mbuf *m, struct sockaddr *nam,
     struct mbuf *control, struct thread *td)
 {
+	struct epoch_tracker et;
 	struct sockaddr_send *sendsrc;
 	struct ifnet *ifp;
 	int error;
@@ -237,14 +237,27 @@ send_send(struct socket *so, int flags, struct mbuf *m, struct sockaddr *nam,
 		error = EINVAL;
 		goto err;
 	}
+	if (sendsrc->send_direction != SND_IN &&
+	    sendsrc->send_direction != SND_OUT) {
+		error = EINVAL;
+		goto err;
+	}
+
+	/*
+	 * The interface lookup, and the input and output routines that
+	 * send_output() hands the packet to, run in the network epoch.
+	 */
+	NET_EPOCH_ENTER(et);
 	ifp = ifnet_byindex_ref(sendsrc->send_ifidx);
 	if (ifp == NULL) {
+		NET_EPOCH_EXIT(et);
 		error = ENETUNREACH;
 		goto err;
 	}
 
 	error = send_output(m, ifp, sendsrc->send_direction);
 	if_rele(ifp);
+	NET_EPOCH_EXIT(et);
 	m = NULL;
 
 err:
