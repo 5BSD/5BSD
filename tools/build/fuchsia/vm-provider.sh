@@ -110,16 +110,19 @@
 #   STAGE_SRC (default: this runner's tree): the source tree the stage was
 #   built from; its sys/conf/test-options is the knob ledger the test-kernel
 #   proof checks, so a dev control run by a branch's runner reads its own.
-#   VM_BACKEND (qemu or bhyve; default qemu): the hypervisor.  bhyve is used
-#   only when asked for (owner decision 2026-12-23: QEMU stays the default
-#   until the qemu/bhyve parity runs are recorded,
-#   docs/book/src/develop/testing.md), and needs /dev/vmmctl readable and
-#   writable by this user (a member of group vmm in this login session) and
-#   bhyve, bhyvectl and the UEFI firmware; VM_BACKEND=bhyve that cannot run
-#   stops the run.  The run header's VM_BACKEND_HOST line names the backend,
-#   why (reason=default, VM_BACKEND or NEED_LA57) and whether bhyve could
-#   run here (bhyve=usable or the reason it cannot); WORK_DIR/vm.backend
-#   records it.  Pairs: PAIR_BACKEND (qemu or bhyve), given to both sides
+#   VM_BACKEND (qemu or bhyve; default bhyve where it can run): the
+#   hypervisor.  bhyve needs /dev/vmmctl readable and writable by this user
+#   (a member of group vmm in this login session), bhyve, bhyvectl, the UEFI
+#   firmware, and no comma in the paths its options name.  Without
+#   VM_BACKEND the run uses bhyve when all of that holds and the run does
+#   not need 57-bit addresses (NEED_LA57=1), and QEMU otherwise (owner
+#   decision 2026-12-26; docs/book/src/develop/testing.md).  VM_BACKEND=qemu
+#   always selects QEMU; VM_BACKEND=bhyve that cannot run stops the run.
+#   The run header's VM_BACKEND_HOST line names the backend, why
+#   (reason=default, bhyve-unusable, NEED_LA57 or VM_BACKEND) and whether
+#   bhyve could run here (bhyve=usable or the reason it cannot); a run that
+#   took the default also prints VM_BACKEND_DEFAULT with the reason in
+#   words.  WORK_DIR/vm.backend records the backend.  Pairs: PAIR_BACKEND (qemu or bhyve), given to both sides
 #   by the queue, stops a run whose backend differs (PAIR_BACKEND_MISMATCH),
 #   so sides started together agree without reading each other; PAIR_WITH
 #   (the other side's work directory) compares with that run's recorded
@@ -502,8 +505,10 @@ esac
 # VM_BACKEND, NEED_LA57, PAIR_BACKEND and PAIR_WITH (header).  bhyve can
 # run when the vmm(4) control device is readable and writable by this user
 # (eaccess: group vmm counts only in a login session started after the
-# membership) and bhyve, bhyvectl and the UEFI firmware exist.  QEMU is the default
-# whether or not bhyve can run; the header says which (bhyve=).
+# membership), bhyve, bhyvectl and the UEFI firmware exist and no path its
+# options name has a comma.  Without VM_BACKEND, bhyve is the default where
+# it can run and the run does not need LA57; otherwise QEMU, and
+# backend_note says why (VM_BACKEND_DEFAULT line).
 need_la57=${NEED_LA57:-0}
 case $need_la57 in 0|1) ;; *) die "NEED_LA57 must be 0 or 1";; esac
 bhyve=${BHYVE:-/usr/sbin/bhyve} bhyvectl=${BHYVECTL:-/usr/sbin/bhyvectl}
@@ -520,13 +525,26 @@ elif [ ! -x "$bhyvectl" ]; then
 	bhyve_why="no executable $bhyvectl"
 elif [ ! -f "$bhyve_uefi" ]; then
 	bhyve_why="no UEFI firmware $bhyve_uefi (edk2-bhyve; BHYVE_UEFI)"
+else
+	# The work directory as the path checks will see it (made absolute
+	# below); SRC_IMAGE and PORTS_IMAGE refuse a comma themselves.
+	case $work in /*) _bw=$work ;; *) _bw=$(pwd)/$work ;; esac
+	for _o in "$_bw" "$bhyve_uefi"; do
+		case $_o in *,*) bhyve_why="a path in bhyve's options has a comma: $_o"; break ;; esac
+	done
 fi
+backend_note=
 case ${VM_BACKEND:-} in
 '')
 	if [ "$need_la57" = 1 ]; then
 		vm_backend=qemu backend_reason=NEED_LA57
+		backend_note="qemu: NEED_LA57=1 (this runner gives a bhyve guest no 57-bit addresses)"
+	elif [ -n "$bhyve_why" ]; then
+		vm_backend=qemu backend_reason=bhyve-unusable
+		backend_note="qemu: bhyve cannot run here: $bhyve_why"
 	else
-		vm_backend=qemu backend_reason=default
+		vm_backend=bhyve backend_reason=default
+		backend_note="bhyve: usable here (VM_BACKEND=qemu selects QEMU)"
 	fi ;;
 bhyve)
 	[ "$need_la57" = 0 ] ||
@@ -602,6 +620,7 @@ if [ "$vm_backend" = bhyve ]; then
 fi
 echo "$vm_backend" > "$work/vm.backend"
 echo "VM_BACKEND_HOST: backend=$vm_backend${vm_name:+ vm=$vm_name} cpus=$cpus mem_mb=$mem reason=$backend_reason bhyve=$bhyve_state"
+[ -z "$backend_note" ] || echo "VM_BACKEND_DEFAULT: $backend_note"
 # --- end of the vm name
 
 # ------------------------------------------------------------ kernel tier ---

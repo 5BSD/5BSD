@@ -534,26 +534,36 @@ record no source path and are not checked.
 `vm-provider.sh` boots the guest under one of two hypervisors, chosen by
 `VM_BACKEND`:
 
-- **qemu** (the default): TCG with `-cpu max`, the backend of all evidence
-  so far. It stays the default until the parity runs below are recorded
-  (owner decision, 2026-12-23), and `NEED_LA57=1` always runs it.
-- **bhyve**, only with `VM_BACKEND=bhyve`: hardware virtualization, several
-  times faster than TCG. It needs `/dev/vmmctl` readable and writable by
-  the user running the runner, which means membership in group `vmm` in
-  the current login session (root adds it once with `pw groupmod vmm -m
-  USER`; the membership counts only in sessions started afterwards), plus
-  `bhyve`, `bhyvectl` and the UEFI firmware of the `edk2-bhyve` package
-  (`BHYVE_UEFI`, default `/usr/local/share/uefi-firmware/BHYVE_UEFI.fd`).
-  `VM_BACKEND=bhyve` on a host where bhyve cannot run stops the run rather
-  than falling back.
+- **bhyve** (the default where it can run; owner decision, 2026-12-26):
+  hardware virtualization, several times faster than TCG. It needs
+  `/dev/vmmctl` readable and writable by the user running the runner,
+  which means membership in group `vmm` in the current login session (root
+  adds it once with `pw groupmod vmm -m USER`; the membership counts only
+  in sessions started afterwards), plus `bhyve`, `bhyvectl`, the UEFI
+  firmware of the `edk2-bhyve` package (`BHYVE_UEFI`, default
+  `/usr/local/share/uefi-firmware/BHYVE_UEFI.fd`), and no comma in the
+  work directory or firmware path (below). The guest kernel must carry
+  fix/hwpmc-amd-v2-bhyve (FreeBSD 0efaebd5ab8 and 8fb539b081d): an older
+  kernel panics at boot in hwpmc's `amd_pcpu_init` on an AMD PerfMonV2
+  host. `VM_BACKEND=bhyve` on a host where bhyve cannot run stops the run
+  rather than falling back.
+- **qemu**: TCG with `-cpu max`, the backend of the evidence before
+  2026-12-26. Without `VM_BACKEND` a run uses it when bhyve cannot run
+  here and when it needs 57-bit user addresses (`NEED_LA57=1`, below);
+  `VM_BACKEND=qemu` selects it everywhere, for example to repeat an older
+  QEMU run or for a pair whose other side ran on QEMU.
 
 The run header's `VM_BACKEND_HOST: backend= [vm=] cpus= mem_mb= reason=
-bhyve=` line records which one ran, why (`default`, `VM_BACKEND` or
-`NEED_LA57`) and whether bhyve could have run here (`bhyve=usable` or the
-reason it cannot); `WORK/vm.backend` holds the backend, and the summary's
+bhyve=` line records which one ran, why (`default`: bhyve chosen by
+default; `bhyve-unusable`: QEMU by default because bhyve cannot run here;
+`NEED_LA57`; or `VM_BACKEND`) and whether bhyve could have run here
+(`bhyve=usable` or the reason it cannot). A run that took the default also
+prints `VM_BACKEND_DEFAULT: bhyve: usable here ...` or `VM_BACKEND_DEFAULT:
+qemu: ...` with the reason in words. `WORK/vm.backend` holds the backend, and the summary's
 exit line (`bhyve_exit=N (meaning) ... backend=` or `qemu_exit=N ...`) and
 `HOST_LOAD ... backend=` repeat it. The two sides of a pair run on one
-backend. The queue gives both sides `PAIR_BACKEND=qemu|bhyve`, and a side
+backend. The queue gives both sides `PAIR_BACKEND=qemu|bhyve` (it only
+checks: a QEMU pair also sets `VM_BACKEND=qemu`), and a side
 whose backend differs stops at once with `PAIR_BACKEND_MISMATCH`; sides
 started together agree that way without reading each other. Each side can
 also name the other's work directory in `PAIR_WITH=`: the runner compares
@@ -644,8 +654,10 @@ A case that needs 57-bit user addresses
 (`mac_capability_accounting_test:acct_vmem_overflow_refuses_nobody`) runs
 with `NEED_LA57=1`, which runs QEMU (TCG `-cpu max` emulates LA57; the
 runner does not assume an LA57 host CPU for bhyve) and refuses
-`VM_BACKEND=bhyve`. Elsewhere it skips with `DEFERRED_LA57_TIER`, counted as
-`DEFERRED_TO_LA57_TIER=N`, not a pass.
+`VM_BACKEND=bhyve`. Elsewhere, including every run that takes the bhyve
+default, it skips with `DEFERRED_LA57_TIER`, counted as
+`DEFERRED_TO_LA57_TIER=N`, not a pass: a queue that names that case runs
+it in a run of its own with `NEED_LA57=1`.
 
 bhyve's vCPUs are ordinary host threads that run at hardware speed and
 yield on HLT (`-H`), where a TCG vCPU spends host CPU translating. A busy
@@ -657,42 +669,20 @@ memory (8 GB each, 12 GB with `sys/posixshm`, allocated on touch, not
 wired) inside the host's 46 GB, which four 12 GB guests would not be. Four
 slots stay right for a quiet host running 8 GB guests.
 
-**Parity before bhyve counts as evidence.** Once the runner's user can run
-bhyve, run each of these on one stage under both backends (`VM_BACKEND=qemu`
-and `VM_BACKEND=bhyve`; no `PAIR_BACKEND` or `PAIR_WITH` here, since
-these runs compare the backends on purpose), back to
-back on a quiet host (one guest at a time) unless stated:
-
-1. The q1 sets `S3-STK` (`KERNEL_TIER=test PLANE_OFF=1 STACK_TIER=1`),
-   `S4-Z-OFF` (`ROOT_FS=zfs PLANE_OFF=1`) and `S1-T-ON` (plane on).
-2. A guest reboot inside one run: `capsule_pid1_sb_crash_core.sh` (pass 2
-   after the reboot) and `capsule_pid1_sb_crash_loop.sh` (five boots, the
-   state kept in `/var/db` across them, then the authenticated single-user
-   with `SINGLE_USER_SHELL` and `SINGLE_USER_PASSWORDS`).
-3. The disk layout: one run with `SRC_IMAGE`, `PORTS_IMAGE` and
-   `SCRATCH_DISK=1` running `usr.sbin/bsd-build` and
-   `usr.sbin/capsule/storage_test:disk_import_and_binding` (the `/usr/src`
-   and ports mounts, the scratch disk found by its ident).
-4. The other boot and shutdown paths: one `REROOT=1` run
-   (`authority_test_issuer_reroot.sh`) and one `SHUTDOWN_SCRIPT` run.
-5. CPU-feature suites, where bhyve's CPUID and vPMU differ from TCG's:
-   `sys/hwpmc` and the bsdtrace AMD IBS and LBR tests, `tests/sys/vmm` and
-   every case that probes VMX or SVM (cases that skip under TCG may run, or
-   fail, under bhyve; the host has nested SVM enabled), and, on an LA57
-   host only, `acct_vmem_overflow_refuses_nobody` under bhyve.
-6. A forced deadline (`TIMEOUT_S` shorter than the boot), for the NMI
-   capture and the destroy, and one `kill -9` of the runner during a run,
-   each followed by `ls /dev/vmm` to show that the VM is gone; `ls
-   /dev/vmm` after every other run too.
-7. One pair of set 1 at the normal queue load (two or more guests running),
-   besides the quiet pairs: bounds that held only under TCG's timing, and
-   the reverse, show there.
-
-Compare the pass, fail and skip sets case by case and the wall times (the
-`VM_BACKEND_HOST`, `HOST_LOAD` and `KYUA_SUMMARY` lines). Every case whose
-result differs is root-caused (a timing bound that only held under TCG, a
-CPU feature, a device) before bhyve is used for evidence. Only then does
-the default change, in a commit of its own.
+**bhyve as the default.** The parity runs planned on 2026-12-23 (QEMU
+against bhyve on one stage, case by case) were dropped by the owner on
+2026-12-26: the goal is only that guest runs work on bhyve, and the default
+changed in a commit of its own once bhyve runs of a dev stage that
+carries the hwpmc fix were clean.
+What is known to differ: AMD performance counters are not virtualized, so
+the guest's hwpmc falls back to its software class and cases that need
+hardware PMCs, IBS or LBR skip or fail differently than under TCG; cases
+that probe VMX or SVM may run (the host has nested SVM enabled) where they
+skip under TCG; LA57 cases need `NEED_LA57=1` (QEMU); upstream tests with
+tight wall-clock bounds can fail at build-level host load on either
+backend (process rule 2's low-load rerun applies). A result that differs
+from an older QEMU run of the same case is root-caused before it counts,
+as any branch-versus-dev difference is.
 
 The runner watches the guest without polling: `tools/build/fuchsia/vm-monitor.py`
 waits on one kqueue for the hypervisor's exit (QEMU, or bhyve's

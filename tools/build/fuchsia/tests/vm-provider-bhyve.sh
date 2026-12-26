@@ -7,9 +7,12 @@
 # vm-provider.sh's bhyve backend on the actual blocks, with a stand-in
 # bhyve and bhyvectl (shell scripts) and a stand-in /dev/vmm directory; no
 # guest and no vmm(4) access needed.
-#  1. backend selection: QEMU by default whether or not bhyve can run (the
-#     header says which); bhyve only with VM_BACKEND=bhyve, refused when it
-#     cannot run or with NEED_LA57=1; PAIR_BACKEND refuses another backend;
+#  1. backend selection: bhyve by default where it can run, QEMU by default
+#     where it cannot (each reason named: device, tools, firmware, a comma
+#     in the work or firmware path) or with NEED_LA57=1, with the reason in
+#     words (VM_BACKEND_DEFAULT); VM_BACKEND=qemu always QEMU;
+#     VM_BACKEND=bhyve refused when bhyve cannot run or with NEED_LA57=1;
+#     PAIR_BACKEND refuses another backend;
 #     PAIR_WITH refuses a pair whose other side recorded another backend,
 #     at the start and, for sides started together, after the run.
 #  2. the VM name names the fair-slot slot an ancestor holds and this pid; a
@@ -233,54 +236,88 @@ waitline() { python3.12 -I "$work/waitline.py" "$1" "$2" "$STUB_LIFE"; }
 
 # 1. Backend selection.
 sel() {	# env...: prints "backend reason|bhyve state" or "DIE message"
-	env "$@" sh -c '. "$1"; work=$2; cpus=4 mem=8192
+	env "$@" sh -c '. "$1"; work=${SEL_WORK:-$2}; cpus=4 mem=8192
 	. "$3" 2> "$2/sel.err" || exit $?
-	echo "$vm_backend $backend_reason|$bhyve_state"' sh "$work/die.sh" "$work" "$work/backend-selection.sh" 2>&1 ||
+	echo "$vm_backend $backend_reason|$bhyve_state"
+	[ -z "$backend_note" ] || echo "$backend_note" > "$2/sel.note"' sh "$work/die.sh" "$work" "$work/backend-selection.sh" 2>&1 ||
 	    echo "DIE $(cat "$work/sel.err")"
 }
+# note env...: the VM_BACKEND_DEFAULT text of that selection (empty: none).
+note() { rm -f "$work/sel.note"; sel "$@" > /dev/null; cat "$work/sel.note" 2> /dev/null || :; }
 ok="BHYVE=$bin/bhyve BHYVECTL=$bin/bhyvectl BHYVE_UEFI=$work/firmware.fd VMMCTL=$work/vmmctl"
 : > "$work/vmmctl"; chmod 600 "$work/vmmctl"
-[ "$(sel $ok)" = "qemu default|usable" ] || fail "the default is not qemu with bhyve usable: $(sel $ok)"
+[ "$(sel $ok)" = "bhyve default|usable" ] || fail "the default is not bhyve with bhyve usable: $(sel $ok)"
+[ "$(note $ok)" = "bhyve: usable here (VM_BACKEND=qemu selects QEMU)" ] || fail "default bhyve note: $(note $ok)"
 [ "$(sel $ok VM_BACKEND=bhyve)" = "bhyve VM_BACKEND|usable" ] || fail "VM_BACKEND=bhyve: $(sel $ok VM_BACKEND=bhyve)"
 [ "$(sel $ok VM_BACKEND=qemu)" = "qemu VM_BACKEND|usable" ] || fail "VM_BACKEND=qemu: $(sel $ok VM_BACKEND=qemu)"
+[ -z "$(note $ok VM_BACKEND=qemu)" ] && [ -z "$(note $ok VM_BACKEND=bhyve)" ] ||
+    fail 'a VM_BACKEND choice printed a default note'
 [ "$(sel $ok NEED_LA57=1)" = "qemu NEED_LA57|usable" ] || fail "NEED_LA57=1: $(sel $ok NEED_LA57=1)"
+note $ok NEED_LA57=1 | grep -qx 'qemu: NEED_LA57=1 (this runner gives a bhyve guest no 57-bit addresses)' ||
+    fail "NEED_LA57=1 note: $(note $ok NEED_LA57=1)"
+[ "$(sel $ok NEED_LA57=1 VM_BACKEND=qemu)" = "qemu VM_BACKEND|usable" ] || fail 'NEED_LA57=1 VM_BACKEND=qemu refused'
+# A comma in the work directory (as given, or the cwd of a relative one) or
+# the firmware path: bhyve cannot run, the default is QEMU, VM_BACKEND=bhyve
+# is refused.
+mkdir -p "$work/c,d"
+: > "$work/f,w.fd"
+for c in "SEL_WORK=$work/c,d/w:$work/c,d/w" "BHYVE_UEFI=$work/f,w.fd:$work/f,w.fd"; do
+	[ "$(sel $ok "${c%%:*}")" = "qemu bhyve-unusable|a path in bhyve's options has a comma: ${c#*:}" ] ||
+	    fail "${c%%:*}: $(sel $ok "${c%%:*}")"
+	note $ok "${c%%:*}" | grep -qxF "qemu: bhyve cannot run here: a path in bhyve's options has a comma: ${c#*:}" ||
+	    fail "${c%%:*} note: $(note $ok "${c%%:*}")"
+	sel $ok "${c%%:*}" VM_BACKEND=bhyve | grep -q '^DIE .*has a comma' || fail "${c%%:*}: VM_BACKEND=bhyve accepted"
+done
+r=$(cd "$work/c,d" && env $ok SEL_WORK=rel sh -c '. "$1"; work=$SEL_WORK; cpus=4 mem=8192; . "$3"
+	echo "$vm_backend $backend_reason"' sh "$work/die.sh" "$work" "$work/backend-selection.sh")
+[ "$r" = "qemu bhyve-unusable" ] || fail "a relative work directory under a comma: $r"
 sel $ok NEED_LA57=1 VM_BACKEND=bhyve | grep -q '^DIE .*NEED_LA57=1' || fail 'NEED_LA57=1 VM_BACKEND=bhyve accepted'
 sel $ok VM_BACKEND=xen | grep -q '^DIE .*must be qemu or bhyve' || fail 'VM_BACKEND=xen accepted'
 sel $ok NEED_LA57=2 | grep -q '^DIE ' || fail 'NEED_LA57=2 accepted'
 if [ "$(id -u)" != 0 ]; then
 	# Root reads any file: the permission case needs an ordinary user.
 	chmod 000 "$work/vmmctl"
-	sel $ok | grep -q '^qemu default|.*not readable and writable' || fail "unreadable device: $(sel $ok)"
+	sel $ok | grep -q '^qemu bhyve-unusable|.*not readable and writable' || fail "unreadable device: $(sel $ok)"
+	note $ok | grep -q '^qemu: bhyve cannot run here: .*not readable and writable' || fail "unreadable device note: $(note $ok)"
 	sel $ok VM_BACKEND=bhyve | grep -q '^DIE .*not readable and writable' || fail 'VM_BACKEND=bhyve on an unreadable device accepted'
 	chmod 600 "$work/vmmctl"
 fi
 for c in "VMMCTL=$work/none:vmm(4) is not loaded" "BHYVE_UEFI=$work/nofw.fd:no UEFI firmware" \
     "BHYVE=$work/nobhyve:no executable $work/nobhyve" "BHYVECTL=$work/noctl:no executable $work/noctl"; do
-	sel $ok "${c%%:*}" | grep -qF "qemu default|" || fail "${c%%:*}: not qemu: $(sel $ok "${c%%:*}")"
+	sel $ok "${c%%:*}" | grep -qF "qemu bhyve-unusable|" || fail "${c%%:*}: not qemu: $(sel $ok "${c%%:*}")"
+	note $ok "${c%%:*}" | grep -qF "qemu: bhyve cannot run here: " || fail "${c%%:*}: no note: $(note $ok "${c%%:*}")"
+	[ "$(sel $ok "${c%%:*}" VM_BACKEND=qemu)" = "qemu VM_BACKEND|$(sel $ok "${c%%:*}" | sed 's/^[^|]*|//')" ] ||
+	    fail "${c%%:*}: VM_BACKEND=qemu: $(sel $ok "${c%%:*}" VM_BACKEND=qemu)"
 	sel $ok "${c%%:*}" VM_BACKEND=bhyve | grep -q "^DIE .*${c#*:}" ||
 	    fail "${c%%:*}: VM_BACKEND=bhyve not refused with '${c#*:}': $(sel $ok "${c%%:*}" VM_BACKEND=bhyve)"
 done
 # PAIR_BACKEND: both sides declare it.
-[ "$(sel $ok PAIR_BACKEND=qemu)" = "qemu default|usable" ] || fail 'PAIR_BACKEND=qemu refused for qemu'
-sel $ok PAIR_BACKEND=bhyve | grep -q '^DIE .*PAIR_BACKEND_MISMATCH: this run would use qemu, its pair declares bhyve' ||
+[ "$(sel $ok VM_BACKEND=qemu PAIR_BACKEND=qemu)" = "qemu VM_BACKEND|usable" ] || fail 'PAIR_BACKEND=qemu refused for qemu'
+[ "$(sel $ok PAIR_BACKEND=bhyve)" = "bhyve default|usable" ] || fail 'PAIR_BACKEND=bhyve refused for the bhyve default'
+sel $ok PAIR_BACKEND=qemu | grep -q '^DIE .*PAIR_BACKEND_MISMATCH: this run would use bhyve, its pair declares qemu' ||
+    fail 'a default bhyve run with PAIR_BACKEND=qemu accepted'
+sel $ok VM_BACKEND=qemu PAIR_BACKEND=bhyve | grep -q '^DIE .*PAIR_BACKEND_MISMATCH: this run would use qemu, its pair declares bhyve' ||
     fail 'a qemu run with PAIR_BACKEND=bhyve accepted'
 [ "$(sel $ok VM_BACKEND=bhyve PAIR_BACKEND=bhyve)" = "bhyve VM_BACKEND|usable" ] || fail 'PAIR_BACKEND=bhyve refused for bhyve'
 sel $ok PAIR_BACKEND=xen | grep -q '^DIE .*PAIR_BACKEND must be' || fail 'PAIR_BACKEND=xen accepted'
 # PAIR_WITH: the other side's vm.backend, or a pre-backend QEMU run (qemu.pid).
 mkdir -p "$work/pq" "$work/pb" "$work/pold" "$work/pnone"
 echo qemu > "$work/pq/vm.backend"; echo bhyve > "$work/pb/vm.backend"; echo 1 > "$work/pold/qemu.pid"
-[ "$(sel $ok PAIR_WITH=$work/pq)" = "qemu default|usable" ] || fail 'a qemu pair of a qemu run refused'
-[ "$(sel $ok PAIR_WITH=$work/pold)" = "qemu default|usable" ] || fail 'a pre-backend QEMU run is not qemu'
+[ "$(sel $ok VM_BACKEND=qemu PAIR_WITH=$work/pq)" = "qemu VM_BACKEND|usable" ] || fail 'a qemu pair of a qemu run refused'
+[ "$(sel $ok VM_BACKEND=qemu PAIR_WITH=$work/pold)" = "qemu VM_BACKEND|usable" ] || fail 'a pre-backend QEMU run is not qemu'
+[ "$(sel $ok PAIR_WITH=$work/pb)" = "bhyve default|usable" ] || fail 'a bhyve pair of a default bhyve run refused'
+sel $ok PAIR_WITH=$work/pold | grep -q '^DIE .*PAIR_BACKEND_MISMATCH: this run would use bhyve' ||
+    fail 'a default bhyve run paired with a pre-backend QEMU run accepted'
 [ "$(sel $ok VM_BACKEND=bhyve PAIR_WITH=$work/pb)" = "bhyve VM_BACKEND|usable" ] || fail 'a bhyve pair of a bhyve run refused'
 sel $ok VM_BACKEND=bhyve PAIR_WITH=$work/pq | grep -q '^DIE .*PAIR_BACKEND_MISMATCH: this run would use bhyve, its pair .* ran on qemu' ||
     fail 'a bhyve run paired with a qemu run accepted'
-sel $ok PAIR_WITH=$work/pb | grep -q '^DIE .*PAIR_BACKEND_MISMATCH' || fail 'a qemu run paired with a bhyve run accepted'
-[ "$(sel $ok PAIR_WITH=$work/pnone)" = "qemu default|usable" ] || fail 'a pair not started yet refused at the start'
+sel $ok VM_BACKEND=qemu PAIR_WITH=$work/pb | grep -q '^DIE .*PAIR_BACKEND_MISMATCH' || fail 'a qemu run paired with a bhyve run accepted'
+[ "$(sel $ok PAIR_WITH=$work/pnone)" = "bhyve default|usable" ] || fail 'a pair not started yet refused at the start'
 # After the run: the other side, started together, has recorded its backend
 # since (the pair-check block, with the selection's pair_check).
 pair_end() {	# OTHER_BACKEND (none: not started): prints mismatch and output
 	rm -f "$work/pnone/vm.backend"
-	PAIR_WITH=$work/pnone sh -c '. "$1"; work=$2; cpus=4 mem=8192; . "$3"
+	PAIR_WITH=$work/pnone VM_BACKEND=qemu sh -c '. "$1"; work=$2; cpus=4 mem=8192; . "$3"
 	[ "$5" = none ] || echo "$5" > "$PAIR_WITH/vm.backend"
 	. "$4"
 	echo "MISMATCH $pair_mismatch"' sh "$work/die.sh" "$work" "$work/backend-selection.sh" "$work/pair-check.sh" "$1" 2>&1
@@ -291,7 +328,7 @@ pair_end qemu | grep -qx 'MISMATCH 0' || fail "a qemu pair after the run: $(pair
 pair_end bhyve | grep -qx 'MISMATCH 1' && pair_end bhyve | grep -q '^PAIR_BACKEND_MISMATCH: this run used qemu, its pair .* used bhyve' ||
     fail "a mixed pair found after the run: $(pair_end bhyve)"
 grep -q '^    \[ "\$pair_mismatch" = 0 \] &&$' "$vp" || fail 'the verdict does not read pair_mismatch'
-echo 'PASS backend: qemu by default, bhyve only when asked for and able to run, NEED_LA57 refuses bhyve, a mixed pair is refused (declared, recorded, or found after the run)'
+echo 'PASS backend: bhyve by default where it can run, qemu by default where it cannot or with NEED_LA57 (reason named), VM_BACKEND=qemu always qemu, VM_BACKEND=bhyve only when able to run and not with NEED_LA57, a mixed pair is refused (declared, recorded, or found after the run)'
 
 # 2. The VM name.
 slots=$work/slots
@@ -299,8 +336,9 @@ mkdir -p "$slots/slot1" "$slots/slot3"
 echo 999999999 > "$slots/slot1/pid"
 echo $$ > "$slots/slot3/pid"
 name_run() {
-	GUEST_SLOTS=$slots sh -c '. "$1"; work=$2 vm_backend=bhyve vmm_devdir=$3
-	cpus=4 mem=8192 backend_reason=VM_BACKEND bhyve_state=usable bhyve=b bhyve_uefi=f
+	GUEST_SLOTS=$slots NR_REASON=${NR_REASON:-} NR_NOTE=${NR_NOTE:-} sh -c '. "$1"; work=$2 vm_backend=bhyve vmm_devdir=$3
+	cpus=4 mem=8192 backend_reason=${NR_REASON:-VM_BACKEND} bhyve_state=usable bhyve=b bhyve_uefi=f
+	backend_note=${NR_NOTE:-}
 	. "$4"; echo "NAME $vm_name $$"' sh "$work/die.sh" "$work" "$vmm" "$work/vm-name.sh"
 }
 out=$(name_run) || fail "name block failed: $out"
@@ -311,6 +349,12 @@ set -- $n
 [ "$(cat "$work/vm.backend")" = bhyve ] || fail 'vm.backend not written'
 echo "$out" | grep -q "^VM_BACKEND_HOST: backend=bhyve vm=$1 cpus=4 mem_mb=8192 reason=VM_BACKEND bhyve=usable$" ||
     fail "no VM_BACKEND_HOST line: $out"
+! echo "$out" | grep -q '^VM_BACKEND_DEFAULT' || fail "a VM_BACKEND choice printed VM_BACKEND_DEFAULT: $out"
+out=$(NR_REASON=default NR_NOTE='bhyve: usable here (VM_BACKEND=qemu selects QEMU)' name_run) || fail "name block failed: $out"
+echo "$out" | grep -q 'reason=default bhyve=usable$' &&
+    echo "$out" | grep -qx 'VM_BACKEND_DEFAULT: bhyve: usable here (VM_BACKEND=qemu selects QEMU)' ||
+    fail "the default's reason line is not printed: $out"
+rm -f "$work/vm.name" "$vmm"/*
 rm -f "$slots/slot3/pid"
 out=$(name_run)
 echo "$out" | grep -q '^NAME kyua-noslot-' || fail "no slot: $out"
