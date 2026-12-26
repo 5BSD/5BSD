@@ -308,8 +308,9 @@ linux_signalfd_read(struct file *fp, struct uio *uio, struct ucred *cred,
 		 * precedes the take or moves lsf_gen after it, so a signal
 		 * sent after a replacement is never taken with the old mask.
 		 * Linux's signalfd_dequeue() reads ctx->sigmask under siglock
-		 * in the same way.  A zero-timeout kern_sigtimedwait() would
-		 * sleep until the next tick, waiting with the old mask.
+		 * in the same way.  A zero-timeout kern_sigtimedwait() always
+		 * sleeps once, with an expired absolute deadline, until the
+		 * callout runs: waiting with the old mask.
 		 */
 		ksiginfo_init(&ksi);
 		error = kern_sigtake(td, linux_signalfd_take_mask, &lt, &ksi);

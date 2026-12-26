@@ -1311,8 +1311,10 @@ proc_td_siginfo_capture(struct thread *td, siginfo_t *si)
  * kern_sigtimedwait() and kern_sigtake().  With waitset_fn, the wait set is
  * read by waitset_fn(arg, &waitset) under the process lock.  With nosleep,
  * no sleep is made: EAGAIN when no signal of the wait set is pending.  (A
- * zero timeout does not do that: its deadline is the coarse uptime plus
- * tc_tick_sbt, so it sleeps until about the next tick.)
+ * zero timeout does not do that: its absolute deadline is already expired
+ * (TIMESEL() takes sbinuptime() for 0 and adds no tick), but the loop has no
+ * expiry check before msleep_sbt(), so it always sleeps once in "sigwait",
+ * until the callout runs.)
  */
 static int
 kern_sigtimedwait1(struct thread *td, sigset_t waitset,

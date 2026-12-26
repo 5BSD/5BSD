@@ -487,8 +487,10 @@ mask_poll(void)
  * so SIGUSR2, sent after the replacement returned, is never taken with the
  * old mask.  Red on a read that waits with a fixed wait set: in
  * kern_sigtimedwait() (the kernel before the branch), or in its zero-timeout
- * form, which sleeps until the next tick with the old mask (the first
- * version of the branch; every run).  A kernel without the replacement's
+ * form, which always sleeps once, with an expired absolute deadline, until
+ * the callout runs, with the old mask (the first version of the branch; red
+ * in every observed run, not guaranteed: a replacement made before the
+ * waiter's first take passes there).  A kernel without the replacement's
  * wakeup passes: SIGUSR2 wakes the read, which then reads the new mask, so
  * this case does not pin that wakeup (mask_epoll does).
  */
@@ -552,7 +554,11 @@ mask_read(void)
  * read_unblocked: a thread with SIGUSR1 unblocked and a handler blocks in
  * read(2) on a blocking signalfd whose mask holds SIGUSR1.  The wrapper's D
  * clause raises SIGUSR1 in that thread once it is asleep in the read
- * ("lsfread", or "sigwait" on a kernel that waits in kern_sigtimedwait()).
+ * ("lsfread").  On a kernel whose read sleeps in "sigwait" first
+ * (kern_sigtimedwait(), the kernel before the branch or its zero-timeout
+ * take) the clause fires there, kern_sigtimedwait() takes the signal
+ * whatever the read does next, and the case fails its order line: a
+ * precondition (the retake is not reached), not a lost signal.
  * Linux takes a pending signal of the mask before it looks for an
  * interruption, so the read returns the record and the handler does not
  * run.  A read that gave up the signal on the interruption returns EINTR and
