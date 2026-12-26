@@ -27,7 +27,13 @@
 #define	RGID	1001
 #define	SGID0	2000		/* its supplementary groups */
 #define	SGID1	2001
-#define	OGID	3000		/* a group it is not in */
+/*
+ * A group the requester is not in: above every supplementary range these
+ * cases build (SGID0 up to SGID0 + NG_TRUNC - 1; asserted there).  3000
+ * was inside groups_ngroups_max's SGID0..SGID0 + 1022, so that case's
+ * requester was a member of o's group.
+ */
+#define	OGID	5000
 
 /* ------------------------------------------------------- credentials --- */
 
@@ -293,6 +299,8 @@ ATF_TC_BODY(groups_ngroups_max, tc)
  * group #10 is decided from the posted list.
  */
 #define	NG_TRUNC	2000
+_Static_assert(OGID >= SGID0 + NG_TRUNC && OGID >= SGID0 + DQ_NGROUPS_MAX,
+    "OGID is inside a supplementary group range");
 
 DQT_TREE_TC(groups_truncated);
 ATF_TC_BODY(groups_truncated, tc)
