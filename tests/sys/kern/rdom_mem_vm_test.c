@@ -1285,6 +1285,43 @@ ATF_TC_BODY(ru14_store_bypass, tc)
 	ATF_CHECK_EQ(n0, get_uint("kern.rdom.nlimited"));
 }
 
+/*
+ * u15: a kernel map owns nothing.  The pageable kernel submaps (pipe_map,
+ * exec_map) are neither system maps nor part of a vmspace; vm_map_owner()
+ * read a word of unrelated kernel memory for them, and the first write to
+ * every new pipe pinned it as a domain (issue 2026-12-24 vm_object_set_rdom
+ * fault).  The driver holds such a map in a vmspace whose owner word pins
+ * the domain, so the old read answers the domain instead of nothing.
+ */
+VM_TC(u15_kernel_map_owns_nothing);
+ATF_TC_BODY(u15_kernel_map_owns_nothing, tc)
+{
+	struct rdom_test_vm r;
+	uint64_t id;
+	int rfd, d;
+
+	need_driver();
+	rfd = root_fd();
+	d = open_key(rfd, "u15", RDOM_CREATE, &id);
+	ATF_REQUIRE_MSG(d >= 0, "create u15: %s", strerror(errno));
+	ATF_REQUIRE(ndoms < 64);
+	doms[ndoms++] = d;
+	memset(&r, 0, sizeof(r));
+	r.op = RDOM_TEST_VM_KMAPOWNER;
+	r.fd = d;
+	ATF_REQUIRE_EQ_MSG(0, vmop(&r), "KMAPOWNER: %s", strerror(errno));
+	/* The word the old code read holds the domain. */
+	ATF_REQUIRE_EQ_MSG(id, r.out[1], "the vmspace holds %ju, not %ju",
+	    (uintmax_t)r.out[1], (uintmax_t)id);
+	ATF_CHECK_EQ_MSG(0U, r.out[0], "a kernel map is owned by domain %ju",
+	    (uintmax_t)r.out[0]);
+	ATF_CHECK_EQ_MSG(0U, r.out[2], "pipe_map has an owner");
+	ATF_CHECK_EQ_MSG(0U, r.out[3], "exec_map has an owner");
+	/* The root domain pins nothing. */
+	r.fd = rfd;
+	ATF_CHECK_EQ(ENXIO, vmop(&r));
+}
+
 /* ======================================================  process cases --- */
 
 /* V1: exactly the pages under the limit are kept, the next is refused. */
@@ -2851,6 +2888,83 @@ ATF_TC_BODY(p22_madv_free_keeps_the_charge, tc)
 	child_wait(&c, 0);
 }
 
+/*
+ * A domain member makes a pipe, writes to it and asks the driver about the
+ * buffer the byte landed in: the buffer is an entry of pipe_map, a kernel map,
+ * and the object under it must exist after the write and be owned by nobody.
+ * One round per 'G'; 'X' ends the child.
+ */
+static void
+child_pipe(int rd, int wr, void *argv __unused)
+{
+	struct rdom_test_vm r;
+	struct result res;
+	int c, p[2];
+
+	/* spawn() closed the parent's handle; the child asks with its own. */
+	c = open("/dev/rdom", O_RDWR | O_CLOEXEC);
+	while (hear(rd) == 'G') {
+		memset(&res, 0, sizeof(res));
+		memset(&r, 0, sizeof(r));
+		r.op = RDOM_TEST_VM_PIPEOWNER;
+		if (c < 0 || pipe(p) != 0 || write(p[1], "p", 1) != 1) {
+			res.err = errno;
+			send_result(wr, &res);
+			continue;
+		}
+		/* The byte written on p[1] is in p[0]'s buffer. */
+		r.fd = p[0];
+		if (ioctl(c, RDOM_TEST_VM, &r) != 0)
+			res.err = errno;
+		else {
+			res.ok = 1;
+			res.extra[0] = (int)r.out[0];
+			res.extra[1] = (int)r.out[1];
+		}
+		send_result(wr, &res);
+	}
+}
+
+/*
+ * p23: a domain member's pipe buffer is owned by nobody, also with the
+ * mutation that names curproc's domain the owner of a vmspace's objects: a
+ * kernel map is decided before that rule (on a kernel without the fix the
+ * mutated round makes the buffer's object at the write, owned by the domain).
+ * The first round is the plain route; without the fix its answer is whatever
+ * word follows pipe_map_store, so only the second round is red for certain.
+ */
+VM_TC(p23_pipe_buffer_owned_by_nobody);
+ATF_TC_BODY(p23_pipe_buffer_owned_by_nobody, tc)
+{
+	struct child c;
+	struct result res;
+	int rfd, d;
+
+	need_driver();
+	rfd = root_fd();
+	d = mkdom(rfd, "p23");
+	c = spawn(d, child_pipe, NULL);
+	child_say(&c, 'G');
+	res = child_result(&c);
+	ATF_REQUIRE_EQ_MSG(1, res.ok, "pipe write in the domain: %s",
+	    strerror(res.err));
+	ATF_CHECK_EQ_MSG(1, res.extra[0], "no object under the written buffer");
+	ATF_CHECK_EQ_MSG(0, res.extra[1], "the pipe buffer's object has an owner");
+	mutate(M_OWNER_CURPROC);
+	child_say(&c, 'G');
+	res = child_result(&c);
+	mutate(0);
+	ATF_REQUIRE_EQ_MSG(1, res.ok, "pipe write in the domain (mutated): %s",
+	    strerror(res.err));
+	ATF_CHECK_EQ_MSG(1, res.extra[0], "no object under the written buffer "
+	    "(mutated)");
+	ATF_CHECK_EQ_MSG(0, res.extra[1], "with the curproc-owner mutation the "
+	    "pipe buffer's object has an owner");
+	child_say(&c, 'X');
+	child_wait(&c, 0);
+	walk_clean();
+}
+
 /* ---- swap and limits exclude each other. */
 
 static bool
@@ -3098,6 +3212,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, u13_rename_same_owner);
 	ATF_TP_ADD_TC(tp, u14_nlimited);
 	ATF_TP_ADD_TC(tp, ru14_store_bypass);
+	ATF_TP_ADD_TC(tp, u15_kernel_map_owns_nothing);
 	ATF_TP_ADD_TC(tp, p1_limit_boundary);
 	ATF_TP_ADD_TC(tp, rp1_no_limit_check);
 	ATF_TP_ADD_TC(tp, p2_limit_zero);
@@ -3130,6 +3245,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, p15b_coalesced_mapping_is_charged);
 	ATF_TP_ADD_TC(tp, rp15b_coalescing_across_owners);
 	ATF_TP_ADD_TC(tp, p22_madv_free_keeps_the_charge);
+	ATF_TP_ADD_TC(tp, p23_pipe_buffer_owned_by_nobody);
 	ATF_TP_ADD_TC(tp, p19_upgrade_only_mprotect);
 	ATF_TP_ADD_TC(tp, s1_swap_and_limits_exclude);
 	ATF_TP_ADD_TC(tp, s2_swapon_first_then_setter);
