@@ -44,6 +44,7 @@
 #include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "utils.h"
@@ -1603,12 +1604,13 @@ ATF_TC_CLEANUP(cap_getmode_failure, tc)
  */
 static char pdregex[256];
 
+/* A pdfork child that waits; pdflags as pdfork(2)'s. */
 static pid_t
-pd_child(int *pdp)
+pd_child(int *pdp, int pdflags)
 {
 	pid_t child;
 
-	child = pdfork(pdp, 0);
+	child = pdfork(pdp, pdflags);
 	ATF_REQUIRE(child != -1);
 	if (child == 0) {
 		for (;;)
@@ -1628,7 +1630,7 @@ ATF_TC_BODY(pdkill_success, tc)
 {
 	int pd;
 
-	pid = pd_child(&pd);
+	pid = pd_child(&pd, 0);
 	snprintf(pdregex, sizeof(pdregex), "pdkill\\(2\\),([^,]*,){3}"
 	    "argument,1,0x%x,fd,argument,2,0x%x,signal,"
 	    "process_ex,([^,]*,){5}%d,([^,]*,){3}subject,.*return,success,0",
@@ -1675,7 +1677,9 @@ ATF_TC_CLEANUP(pdkill_failure, tc)
  * pdptrace(2) records (FreeBSD 318895df272): the request, the process
  * descriptor and the data as arguments 1, 2 and 5, then the target's
  * process token; the event name comes from audit_event (951dcca4b40).
- * Without the converter the call leaves no record at all.
+ * Without the converter the call leaves no record at all.  pdptrace needs
+ * CAP_PTRACE on the descriptor, which pdfork(2) grants only with
+ * PD_PTRACE_CAP (without it the call is ENOTCAPABLE).
  */
 ATF_TC_WITH_CLEANUP(pdptrace_success);
 ATF_TC_HEAD(pdptrace_success, tc)
@@ -1688,14 +1692,15 @@ ATF_TC_BODY(pdptrace_success, tc)
 {
 	int pd;
 
-	pid = pd_child(&pd);
+	pid = pd_child(&pd, PD_PTRACE_CAP);
 	snprintf(pdregex, sizeof(pdregex), "pdptrace\\(2\\),([^,]*,){3}"
 	    "argument,1,0x%x,request,argument,2,0x%x,fd,argument,5,0x0,data,"
 	    "process_ex,([^,]*,){5}%d,.*return,success,0",
 	    PT_ATTACH, pd, pid);
 
 	FILE *pipefd = setup(fds, auclass);
-	ATF_REQUIRE_EQ(0, pdptrace(PT_ATTACH, pd, -1, NULL, 0));
+	ATF_REQUIRE_MSG(pdptrace(PT_ATTACH, pd, -1, NULL, 0) == 0,
+	    "pdptrace(PT_ATTACH): %s", strerror(errno));
 	check_audit(fds, pdregex, pipefd);
 	/* Closing the only process descriptor kills the stopped child. */
 	close(pd);
@@ -1743,7 +1748,7 @@ ATF_TC_BODY(pdwait_success, tc)
 {
 	int pd;
 
-	pid = pd_child(&pd);
+	pid = pd_child(&pd, 0);
 	snprintf(pdregex, sizeof(pdregex), "pdwait\\(2\\),([^,]*,){3}"
 	    "argument,1,0x%x,fd,argument,1,0x%x,fd,"
 	    "subject,.*return,success,0", pd, pd);
