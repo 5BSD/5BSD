@@ -9,8 +9,8 @@
 
 int main(int argc, char *argv[])
 {
-    if (argc < 5) {
-        fprintf(stderr, "Usage: %s family host protocol port\n", argv[0]);
+    if (argc < 5 || argc > 6) {
+        fprintf(stderr, "Usage: %s family host protocol port [length]\n", argv[0]);
         return 1;
     }
     int family = atoi(argv[1]);
@@ -43,7 +43,20 @@ int main(int argc, char *argv[])
     }
     int opt = 1;
     setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-    if (bind(sock, res->ai_addr, res->ai_addrlen) < 0) {
+    /* An optional length passes only the first bytes of the address. */
+    socklen_t addrlen = res->ai_addrlen;
+    if (argc == 6) {
+        char *end;
+        unsigned long len = strtoul(argv[5], &end, 10);
+        if (*end != '\0' || len > res->ai_addrlen) {
+            fprintf(stderr, "Bad length: %s\n", argv[5]);
+            close(sock);
+            freeaddrinfo(res);
+            return 1;
+        }
+        addrlen = (socklen_t)len;
+    }
+    if (bind(sock, res->ai_addr, addrlen) < 0) {
         if (errno == EACCES || errno == EPERM)
             printf("bind_error: permission denied.\n");
         else
