@@ -1964,9 +1964,20 @@ ATF_TC_BODY(cf0_19_linux_path_no_abi, tc)
 	ATF_REQUIRE_MSG(i >= 0, "the Linux open did not post /etc/cf0");
 	sr_ev_at(&s, i, &lx);
 	ATF_CHECK_STREQ("/etc/cf0", lx.path);
-	/* Nothing in the event tells the ABI: the same flags and kind. */
-	ATF_CHECK_EQ_MSG(native.rflags, lx.rflags, "rflags %#x native, "
-	    "%#x Linux", native.rflags, lx.rflags);
+	/*
+	 * The path is not translated (no /compat/linux lookup is posted,
+	 * below).  The one difference is DQ_RF_OTHERROOT: since C16 review 1
+	 * (H2) a Linux ABI process, which has an ABI root, always carries it
+	 * (dq.4, libdq.3), and the native requester, whose root is the
+	 * owner's, never does.  Every other flag, the start kind and the
+	 * class are the same.
+	 */
+	ATF_CHECK_MSG((native.rflags & DQ_RF_OTHERROOT) == 0,
+	    "native rflags %#x carry DQ_RF_OTHERROOT", native.rflags);
+	ATF_CHECK_MSG((lx.rflags & DQ_RF_OTHERROOT) != 0,
+	    "Linux rflags %#x lack DQ_RF_OTHERROOT", lx.rflags);
+	ATF_CHECK_EQ_MSG(native.rflags, lx.rflags & ~DQ_RF_OTHERROOT,
+	    "rflags %#x native, %#x Linux", native.rflags, lx.rflags);
 	ATF_CHECK_EQ(native.start_kind, lx.start_kind);
 	ATF_CHECK_EQ(native.rclass, lx.rclass);
 	ATF_CHECK_EQ(native.caller.dc_flags, lx.caller.dc_flags);
