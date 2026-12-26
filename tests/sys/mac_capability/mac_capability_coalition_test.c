@@ -2884,6 +2884,8 @@ check_exit_membership_socket_close(bool jailed)
 	struct sockaddr_in address = { .sin_len = sizeof(address),
 	    .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
 	struct linger linger = { .l_onoff = 1, .l_linger = 20 };
+	struct coalition_req_hdr leader_hdr = { .op = COALITION_OP_SET_LEADER };
+	struct coalition_reply leader_rpl;
 	struct coalition_stat_reply st;
 	struct kinfo_proc kp = { 0 };
 	socklen_t length = sizeof(address);
@@ -2976,6 +2978,13 @@ check_exit_membership_socket_close(bool jailed)
 		ATF_REQUIRE_EQ(0, coalition_enlist(other, pd, &status));
 		ATF_CHECK_EQ(ESRCH, status);
 		close(other);
+		/* An exiting member cannot become the leader either. */
+		ATF_REQUIRE_EQ(0, coalition_call(cfd, &leader_hdr,
+		    sizeof(leader_hdr), &pd, 1, &leader_rpl,
+		    sizeof(leader_rpl)));
+		ATF_CHECK_EQ_MSG(ESRCH, leader_rpl.status,
+		    "SET_LEADER of an exiting member answered %d",
+		    leader_rpl.status);
 		ATF_REQUIRE_EQ(0, coalition_stat(cfd, &st));
 		ATF_CHECK_EQ(1, st.process_count);
 		ATF_CHECK_EQ(0, waitpid(child, &wstatus, WNOHANG));
