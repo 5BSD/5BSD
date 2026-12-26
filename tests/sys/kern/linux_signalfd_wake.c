@@ -640,12 +640,13 @@ read_unblocked(void)
 /*
  * The tracee of linux_signalfd_ptrace.c (the wrapper's ptrace_requeue case);
  * not a subtest, since it needs its debugger.  It reports the addresses that
- * the debugger's remote calls use, then waits for the debugger's byte.  By
- * then the debugger has stopped it on SIGUSR1 and, during the stop, while
- * the signal was out of the pending set, blocked SIGUSR1 and drained the
- * epoll registration by remote calls, then detached, handing SIGUSR1 back.  The
- * kernel put the signal back in the pending set, blocked (issignal()'s
- * "became masked" case); that must activate the registration again.
+ * the debugger's remote calls use, sends itself SIGUSR1, and then waits for
+ * the debugger's byte.  By then it has stopped for SIGUSR1, and during the
+ * stop, while the signal was out of the pending set, the debugger blocked
+ * SIGUSR1 and drained the epoll registration by remote calls, then
+ * detached, handing SIGUSR1 back.  The kernel put the signal back in the
+ * pending set, blocked (issignal()'s "became masked" case); that must
+ * activate the registration again.
  */
 static unsigned long tracee_block = M(SIGUSR1);
 static struct epoll_event tracee_ev;
@@ -691,6 +692,12 @@ ptrace_tracee(long readyfd, long ctlfd)
 	rep.ep = (u64)ep;
 	if (sys3(SYS_write, readyfd, &rep, sizeof(rep)) != (long)sizeof(rep))
 		return (23);
+	/*
+	 * The stop comes on the way back from kill(2), at the user boundary,
+	 * where PT_SC_REMOTE is accepted (see linux_signalfd_ptrace.c).
+	 */
+	if (sys2(SYS_kill, sys0(SYS_getpid), SIGUSR1) != 0)
+		return (28);
 	/* The debugger's byte, or end of file if it died. */
 	do
 		r = sys3(SYS_read, ctlfd, &c, 1);
