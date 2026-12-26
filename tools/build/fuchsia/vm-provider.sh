@@ -147,6 +147,19 @@
 #   /usr/local/share/uefi-firmware/BHYVE_UEFI.fd), VMMCTL and VMM_DEVDIR
 #   (/dev/vmmctl, /dev/vmm) name the tools, firmware and device paths; none
 #   of the paths bhyve's options name may contain a comma.
+#   BHYVE_NESTED_SVM (0, 1 or auto; default 0): give a bhyve guest AMD SVM
+#   (bhyve -o x86.nested_svm=true), so the guest's vmm(4) loads and the
+#   tests/sys/vmm live cases can create VMs (without it, and under QEMU,
+#   whose TCG SVM lacks NRIP save, vmm's load fails and they fail at
+#   vm_create).  Off by default:
+#   a 5BSD guest's vmm running its own guest under nested SVM takes a
+#   general protection fault at its first VMRUN (svm_dr_enter_guest reads
+#   MSR_DEBUGCTLMSR, which the host's vmm does not emulate; issue
+#   2026-12-26-nested-svm-l1-debugctl-rdmsr-gp-panics-guest), which panics
+#   the guest and ends the run.  auto turns it on when the host's
+#   hw.vmm.svm.nested reads 1; 1 on a host that refuses it makes bhyve exit
+#   with an error at start.  The header's BHYVE_NESTED_SVM line says which
+#   and why.
 #   NEED_LA57=1: the run needs 57-bit user addresses (R-VMEM-style runs:
 #   mac_capability_accounting_test:acct_vmem_overflow_refuses_nobody).  A
 #   bhyve guest has them only on an LA57 host CPU and this runner does not
@@ -555,6 +568,24 @@ qemu)	vm_backend=qemu backend_reason=VM_BACKEND ;;
 *)	die "VM_BACKEND must be qemu or bhyve" ;;
 esac
 bhyve_state=${bhyve_why:-usable}
+# Nested SVM for a bhyve guest (BHYVE_NESTED_SVM, header; off by default):
+# auto gives the guest AMD SVM when the host's vmm
+# permits it (hw.vmm.svm.nested reads 1; the sysctl exists only on an SVM
+# host).
+case ${BHYVE_NESTED_SVM:-0} in
+auto)	if [ "$(${SYSCTL:-sysctl} -n hw.vmm.svm.nested 2> /dev/null)" = 1 ]; then
+		bhyve_nested_svm=1 nested_svm_why="auto: hw.vmm.svm.nested=1"
+	else
+		bhyve_nested_svm=0 nested_svm_why="auto: the host vmm permits no nested SVM (hw.vmm.svm.nested is not 1)"
+	fi ;;
+0|1)	bhyve_nested_svm=${BHYVE_NESTED_SVM:-0}
+	if [ -n "${BHYVE_NESTED_SVM:-}" ]; then
+		nested_svm_why="BHYVE_NESTED_SVM=$BHYVE_NESTED_SVM"
+	else
+		nested_svm_why="off by default (BHYVE_NESTED_SVM=1 or auto turns it on)"
+	fi ;;
+*)	die "BHYVE_NESTED_SVM must be auto, 0 or 1" ;;
+esac
 # Pairs run on one backend: the one both sides declare (PAIR_BACKEND), and
 # the other side's, when it has recorded it already (PAIR_WITH; checked
 # again after the run, pair_check).
@@ -621,6 +652,7 @@ fi
 echo "$vm_backend" > "$work/vm.backend"
 echo "VM_BACKEND_HOST: backend=$vm_backend${vm_name:+ vm=$vm_name} cpus=$cpus mem_mb=$mem reason=$backend_reason bhyve=$bhyve_state"
 [ -z "$backend_note" ] || echo "VM_BACKEND_DEFAULT: $backend_note"
+[ "$vm_backend" != bhyve ] || echo "BHYVE_NESTED_SVM: $bhyve_nested_svm ($nested_svm_why)"
 # --- end of the vm name
 
 # ------------------------------------------------------------ kernel tier ---
@@ -2019,6 +2051,7 @@ set -- "$bhyve" -c "$cpus" -m "${mem}M" -H -P -u -M \
 [ -z "$src_image" ] || set -- "$@" -s "5,virtio-blk,$src_image,ro,ser=usr-src"
 [ -z "$ports_image" ] || set -- "$@" -s "6,virtio-blk,$ports_image,ro,ser=usr-ports"
 [ "$scratch_disk" = 0 ] || set -- "$@" -s "7,virtio-blk,$work/scratch.img,ser=kyua-scratch"
+[ "${bhyve_nested_svm:-0}" = 0 ] || set -- "$@" -o x86.nested_svm=true
 set -- "$@" "$vm_name"
 printf '%s\n' "$@" > "$work/command.txt"
 vm_traps

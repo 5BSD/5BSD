@@ -586,6 +586,19 @@ serials, and a virtio NIC with no backend, as QEMU's lone hub port. No
 path that bhyve's comma-separated options name (the work directory, the
 firmware, `SRC_IMAGE`, `PORTS_IMAGE`) may contain a comma.
 
+A bhyve guest has no AMD SVM unless `BHYVE_NESTED_SVM=1` (or `auto`: on
+when the host's `hw.vmm.svm.nested` reads 1) passes `-o
+x86.nested_svm=true`. Without it the guest's vmm(4) fails to load ("SVM:
+not available") and every `tests/sys/vmm` live case fails at `vm_create`;
+under QEMU the same happens ("SVM: NRIP Save feature not available": TCG's
+SVM lacks it). It stays off by
+default because with it a 5BSD guest's vmm panics at its first nested
+VMRUN (a general protection fault reading `MSR_DEBUGCTLMSR` in
+`svm_dr_enter_guest`, which the host's vmm does not emulate), which ends
+the run; cases that only create a VM and read its state
+(`vmm_run_live_test:amd_perfmon_leaf_hidden`) run with it. The header's
+`BHYVE_NESTED_SVM:` line says which and why.
+
 bhyve runs with the RTC in UTC (`-u`: the guest's clock must agree with the
 host's `RUN_DEADLINE`), HLT and PAUSE exits (`-H -P`) and in monitor mode
 (`-M`): the kernel destroys a monitor-mode VM when bhyve exits or is
