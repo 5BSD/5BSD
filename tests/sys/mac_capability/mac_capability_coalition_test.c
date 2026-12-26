@@ -1939,12 +1939,18 @@ ATF_TC_BODY(closed_coalition_rejects_fork, tc)
 		if (signal(SIGTERM, SIG_IGN) == SIG_ERR ||
 		    write(ready[1], "r", 1) != 1 || read(gate[0], &byte, 1) != 1)
 			_exit(1);
+		/*
+		 * The close requested termination, so the coalition takes no
+		 * member: the fork is refused with EAGAIN at admission (C1,
+		 * D-C1-5), before any child exists.
+		 */
 		descendant = fork();
 		if (descendant == 0)
 			_exit(77); /* Rejected fork must never reach user code. */
-		if (descendant < 0 || waitpid(descendant, &result, 0) != descendant)
-			_exit(2);
-		_exit(WIFSIGNALED(result) && WTERMSIG(result) == SIGKILL ? 0 : 3);
+		if (descendant < 0)
+			_exit(errno == EAGAIN ? 0 : 2);
+		(void)waitpid(descendant, &result, 0);
+		_exit(3);
 	}
 	close(ready[1]);
 	close(gate[0]);
@@ -1963,7 +1969,9 @@ ATF_TC_BODY(closed_coalition_rejects_fork, tc)
 	wait_exit(child, &wstatus);
 	ATF_CHECK(WIFEXITED(wstatus));
 	if (WIFEXITED(wstatus))
-		ATF_CHECK_EQ(0, WEXITSTATUS(wstatus));
+		ATF_CHECK_EQ_MSG(0, WEXITSTATUS(wstatus),
+		    "member's fork after the close: status %d (2 other errno, "
+		    "3 fork succeeded)", WEXITSTATUS(wstatus));
 	close(pd);
 	for (unsigned i = 0; i < 500 && coalition_count() != base; i++)
 		usleep(10000);
@@ -3291,15 +3299,18 @@ ATF_TC_BODY(deadline_cancel, tc)
 	close(fd);
 }
 
-ATF_TC(deadline_cancel_clears_grace);
-ATF_TC_HEAD(deadline_cancel_clears_grace, tc)
+static uint32_t coalition_wait_note(int cfd, uint32_t want);
+
+ATF_TC(deadline_cancel_during_grace_refused);
+ATF_TC_HEAD(deadline_cancel_during_grace_refused, tc)
 {
 	atf_tc_set_md_var(tc, "descr",
-	    "Canceling a deadline during grace clears grace state");
+	    "Cancelling a deadline in its grace is refused and changes nothing "
+	    "(C1 D-C1-3, D-C1-13)");
 	atf_tc_set_md_var(tc, "require.kmods", "mac_capability mac_capability_coalition");
 	atf_tc_set_md_var(tc, "timeout", "10");
 }
-ATF_TC_BODY(deadline_cancel_clears_grace, tc)
+ATF_TC_BODY(deadline_cancel_during_grace_refused, tc)
 {
 	struct coalition_set_deadline_req dr;
 	struct coalition_stat_reply sr;
@@ -3323,35 +3334,40 @@ ATF_TC_BODY(deadline_cancel_clears_grace, tc)
 	ATF_REQUIRE(coalition_enlist(cfd, proc_fd, &status) == 0);
 	ATF_CHECK_EQ(status, 0);
 
+	/* A grace long enough that only its cancellation could end it here. */
 	dr.op = COALITION_OP_SET_DEADLINE;
 	dr.timeout_ms = 100;
 	dr.signal = SIGTERM;
-	dr.grace_ms = 5000;
+	dr.grace_ms = 600000;
 	ATF_REQUIRE(coalition_call(cfd, &dr, sizeof(dr), NULL, 0,
 	    &rpl, sizeof(rpl)) == 0);
 	ATF_CHECK_EQ(rpl.status, 0);
 
-	/* The deadline task enters grace after the 100 ms callout. */
-	WAIT_UNTIL((coalition_flags(cfd) & COF_DEADLINE_GRACE) != 0);
+	/* Grace begins with the deadline's signal: its event, not a poll. */
+	coalition_wait_note(cfd, COALITION_NOTE_GRACE_STARTED);
 
 	ATF_REQUIRE(coalition_stat(cfd, &sr) == 0);
 	ATF_CHECK(sr.flags & COF_DEADLINE_ACTIVE);
 	ATF_CHECK(sr.flags & COF_DEADLINE_GRACE);
 	ATF_CHECK(sr.flags & COF_GRACE_ACTIVE);
 
+	/* The grace cannot be cancelled: ESHUTDOWN, flags unchanged. */
 	dr.timeout_ms = 0;
 	ATF_REQUIRE(coalition_call(cfd, &dr, sizeof(dr), NULL, 0,
 	    &rpl, sizeof(rpl)) == 0);
-	ATF_CHECK_EQ(rpl.status, 0);
+	ATF_CHECK_EQ_MSG(ESHUTDOWN, rpl.status,
+	    "SET_DEADLINE cancel in the grace answered %d", rpl.status);
 
 	ATF_REQUIRE(coalition_stat(cfd, &sr) == 0);
-	ATF_CHECK_EQ(sr.flags & COF_DEADLINE_ACTIVE, 0);
-	ATF_CHECK_EQ(sr.flags & COF_DEADLINE_GRACE, 0);
-	ATF_CHECK_EQ(sr.flags & COF_GRACE_ACTIVE, 0);
+	ATF_CHECK(sr.flags & COF_DEADLINE_ACTIVE);
+	ATF_CHECK(sr.flags & COF_DEADLINE_GRACE);
+	ATF_CHECK(sr.flags & COF_GRACE_ACTIVE);
 
+	/* A coalition whose termination was requested takes no member. */
 	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
 	ATF_REQUIRE(coalition_enlist(cfd, sv[0], &status) == 0);
-	ATF_CHECK_EQ(status, 0);
+	ATF_CHECK_EQ_MSG(ESHUTDOWN, status,
+	    "ENLIST in the grace answered %d", status);
 
 	(void)kill(pid, SIGKILL);
 	ATF_REQUIRE(waitpid(pid, NULL, 0) == pid);
@@ -6115,7 +6131,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, set_signal);
 	ATF_TP_ADD_TC(tp, large_timeouts_do_not_fire);
 	ATF_TP_ADD_TC(tp, deadline_cancel);
-	ATF_TP_ADD_TC(tp, deadline_cancel_clears_grace);
+	ATF_TP_ADD_TC(tp, deadline_cancel_during_grace_refused);
 
 	/* Leader */
 	ATF_TP_ADD_TC(tp, set_leader_socket);

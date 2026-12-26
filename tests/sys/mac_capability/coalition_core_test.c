@@ -166,6 +166,24 @@ require_killed_by(pid_t pid, int sig, const char *what)
 }
 
 /*
+ * The last close of a coalition walks its members inside close(2), so when
+ * the close returns each member is dead, exiting, or has SIGKILL pending.
+ * Checked before waiting, so a close that signalled nobody fails here, not
+ * by the ATF timeout.
+ */
+static void
+require_close_signalled(pid_t pid, const char *what)
+{
+	struct kinfo_proc kp;
+
+	ATF_REQUIRE_EQ(0, kinfo_of(pid, &kp));
+	ATF_REQUIRE_MSG(kp.ki_stat == SZOMB || (kp.ki_flag & P_WEXIT) != 0 ||
+	    (kp.ki_flag2 & P2_WEXIT) != 0 ||
+	    sigismember(&kp.ki_siglist, SIGKILL),
+	    "%s: the coalition's close did not signal it", what);
+}
+
+/*
  * JOIN and ENLIST take only a process that has not exec'd (5.4), and the
  * test program has: the rest of the body runs in a fork child that returns
  * to ATF and writes the result; this process passes its status through.
@@ -188,9 +206,24 @@ continue_in_unexeced_child(void)
 }
 
 /*
+ * In a fork child: close every descriptor above stderr except fd.  A member
+ * must not keep the copies it inherited of the test's coalition and process
+ * descriptors: a coalition ends at its last close, and the parent's close is
+ * the last one only if no child holds a copy.
+ */
+static void
+keep_only_fd(int fd)
+{
+
+	if (fd > 3)
+		(void)close_range(3, fd - 1, 0);
+	(void)close_range(fd + 1, ~0U, 0);
+}
+
+/*
  * A pdfork child that ignores the signals in ign (a mask of SIGHUP, SIGTERM
- * and SIGUSR1 bits as 1 << sig), reports on ready[1] that it is set up, and
- * then pauses until it is killed.
+ * and SIGUSR1 bits as 1 << sig), keeps none of the parent's descriptors,
+ * reports on ready[1] that it is set up, and then pauses until it is killed.
  */
 static pid_t
 member_spawn(int *pd, unsigned ign)
@@ -203,7 +236,7 @@ member_spawn(int *pd, unsigned ign)
 	pid = pdfork(pd, 0);
 	ATF_REQUIRE(pid >= 0);
 	if (pid == 0) {
-		close(ready[0]);
+		keep_only_fd(ready[1]);
 		for (int s = 1; s < 32; s++)
 			if ((ign & (1u << s)) != 0)
 				signal(s, SIG_IGN);
@@ -376,14 +409,20 @@ ATF_TC_BODY(zombie_keeps_coalition_until_reap, tc)
 	ATF_CHECK_EQ(1u, rr.zombies);
 	ATF_CHECK_EQ(0u, rr.nprocs);
 	ATF_CHECK_EQ(1u, rr.tasks_exited);
-	/* Reap: the membership ends. */
+	/*
+	 * waitpid(2) collects the status, but the process descriptor still
+	 * holds the zombie (PZOMBIEREF_PROCDESC): not reaped, still a member.
+	 */
 	ATF_CHECK(WIFEXITED(wait_status(m)));
+	co_stat(cfd, &sr);
+	ATF_CHECK_EQ(1u, sr.process_count);
+	/* The descriptor's last close reaps it: the membership ends. */
+	close(pd);
 	co_stat(cfd, &sr);
 	ATF_CHECK_EQ(0u, sr.process_count);
 	co_rusage(cfd, &rr);
 	ATF_CHECK_EQ(0u, rr.zombies);
 	close(kq);
-	close(pd);
 	close(cfd);
 }
 
@@ -438,14 +477,16 @@ ATF_TC_BODY(rusage_includes_exited, tc)
 	enlist_ok(cfd, pd);
 	close(go[1]);
 	ATF_CHECK(WIFEXITED(wait_status(m)));
+	/* The process descriptor holds the zombie; its last close reaps it. */
+	close(pd);
 	co_rusage(cfd, &rr);
 	ATF_CHECK_EQ(0u, rr.nprocs);
+	ATF_CHECK_EQ(0u, rr.zombies);
 	ATF_CHECK_EQ(1u, rr.tasks_started);
 	ATF_CHECK_EQ(1u, rr.tasks_exited);
 	ATF_CHECK_MSG(rr.user_usec + rr.sys_usec >= 50000,
 	    "reaped member's CPU time lost: %ju us",
 	    (uintmax_t)(rr.user_usec + rr.sys_usec));
-	close(pd);
 	close(cfd);
 }
 
@@ -660,6 +701,7 @@ ATF_TC_BODY(close_always_kills, tc)
 	m = member_spawn(&pd, (1u << SIGHUP) | (1u << SIGTERM));
 	enlist_ok(cfd, pd);
 	close(cfd);
+	require_close_signalled(m, "member at close");
 	require_killed_by(m, SIGKILL, "member at close");
 	close(pd);
 }
@@ -719,7 +761,7 @@ ATF_TC_BODY(nohup_job_dies_at_session_close, tc)
 	m = pdfork(&pd, 0);
 	ATF_REQUIRE(m >= 0);
 	if (m == 0) {
-		close(ready[0]);
+		keep_only_fd(ready[1]);
 		signal(SIGHUP, SIG_IGN);
 		(void)setsid();
 		(void)write(ready[1], "r", 1);
@@ -730,6 +772,7 @@ ATF_TC_BODY(nohup_job_dies_at_session_close, tc)
 	ATF_REQUIRE_EQ(1, read(ready[0], &b, 1));
 	enlist_ok(cfd, pd);
 	close(cfd);
+	require_close_signalled(m, "nohup job");
 	require_killed_by(m, SIGKILL, "nohup job");
 	close(ready[0]);
 	close(pd);
@@ -771,6 +814,7 @@ ATF_TC_BODY(enlist_member_ebusy, tc)
 	ATF_CHECK_EQ(EBUSY, co_op(a, COALITION_OP_ENLIST, pd));
 	ATF_CHECK_EQ(EBUSY, co_op(b, COALITION_OP_ENLIST, pd));
 	close(a);
+	require_close_signalled(m, "member");
 	require_killed_by(m, SIGKILL, "member");
 	close(b);
 	close(pd);
