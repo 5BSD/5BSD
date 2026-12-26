@@ -440,6 +440,7 @@ dump_ctype(void)
 		if (ctn->tolower == 0) {
 			last_lo = NULL;
 		} else if ((last_lo != NULL) &&
+		    ((uint32_t)last_lo->wc + 1 == (uint32_t)wc) &&
 		    (last_lo->tolower + 1 == ctn->tolower)) {
 			lo[maplower_ext_nranges - 1].max = htote(wc);
 			last_lo = ctn;
@@ -456,6 +457,7 @@ dump_ctype(void)
 		if (ctn->toupper == 0) {
 			last_up = NULL;
 		} else if ((last_up != NULL) &&
+		    ((uint32_t)last_up->wc + 1 == (uint32_t)wc) &&
 		    (last_up->toupper + 1 == ctn->toupper)) {
 			up[mapupper_ext_nranges-1].max = htote(wc);
 			last_up = ctn;
