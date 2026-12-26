@@ -676,6 +676,15 @@ TEST_P(NotifyFailedUnmount, notification_during_failed_unmount)
 	ASSERT_EQ(0, fstat(fd, &sb)) << strerror(errno);
 	ASSERT_EQ(size0, sb.st_size);
 
+	/* statfs(2) asks the daemon; the case only needs the mount's f_fsid. */
+	EXPECT_CALL(*m_mock, process(
+		ResultOf([](auto in) {
+			return (in.header.opcode == FUSE_STATFS);
+		}, Eq(true)),
+		_)
+	).WillOnce(Invoke(ReturnImmediate([](auto in __unused, auto& out) {
+		SET_OUT_HEADER_LEN(out, statfs);
+	})));
 	ASSERT_EQ(0, statfs("mountpoint", &sfs)) << strerror(errno);
 	ASSERT_EQ(0, sysctlbyname(HOLD_FSID, NULL, NULL, &sfs.f_fsid,
 	    sizeof(sfs.f_fsid))) << strerror(errno);
