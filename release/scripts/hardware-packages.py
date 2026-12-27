@@ -539,9 +539,10 @@ def add_bootstrap_package(source, expected, candidate, info):
     # 5BSD's pkg writes package database schema 1000, which a stock FreeBSD
     # pkg refuses to open, and pkg's self-upgrade takes the highest version
     # in any enabled repository regardless of priority.  5BSD's port carries
-    # PORTEPOCH so that no FreeBSD pkg ever compares newer; a bootstrap
-    # without an epoch is a stock pkg or a 5BSD pkg that a FreeBSD release
-    # would replace.
+    # PORTEPOCH so that no FreeBSD pkg ever compares newer.  A bootstrap
+    # without an epoch is either a stock pkg or 5BSD's pkg from before the
+    # epoch (2.9.4), which the next FreeBSD release would replace.  This
+    # proves "has an epoch", not "is 5BSD's pkg".
     if not re.fullmatch(r'[^,]+,[1-9][0-9]*', str(meta.get('version', ''))):
         raise ValueError('bootstrap pkg must be 5BSD\'s pkg with a port epoch '
                          '(version X,N); a stock FreeBSD pkg cannot open the '

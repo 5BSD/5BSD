@@ -12,7 +12,8 @@ the base publication refuses a bootstrap pkg without an epoch.
 
 The cases install synthetic packages named pkg into a scratch root with the
 real pkg solver (PKG_SELF_UPGRADE_PKG, default /usr/local/sbin/pkg-static;
-use 5BSD's pkg-static), so they need no network and no root.  The control
+use 5BSD's pkg-static), so they need no network and no root.  bsd_build_test
+runs this file (case pkg_self_upgrade); a missing pkg-static fails the run.  The control
 case shows the upstream selection that made the epoch necessary.
 """
 import json
@@ -20,6 +21,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -30,14 +32,20 @@ FREEBSD_PKG = '2.10.0'
 PATH = os.path.dirname(os.path.abspath(PKG)) + ':' + os.environ.get('PATH', '')
 
 
-def pkg_available():
-    return os.access(PKG, os.X_OK)
-
-
 class SelfUpgrade(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # A missing pkg-static is a failure, not a skip: without it nothing
+        # here is tested.  Name the pkg-static used, so a run shows whether
+        # it exercised 5BSD's libpkg or a stock one.
+        if not os.access(PKG, os.X_OK):
+            raise RuntimeError('pkg-static required: %s is not executable '
+                               '(set PKG_SELF_UPGRADE_PKG)' % PKG)
+        version = subprocess.run([PKG, '-v'], capture_output=True, text=True,
+                                 timeout=30, check=True).stdout.strip()
+        print('pkg under test: %s %s' % (PKG, version), file=sys.stderr)
+
     def setUp(self):
-        if not pkg_available():
-            self.skipTest('pkg-static required: set PKG_SELF_UPGRADE_PKG')
         self.base = Path(tempfile.mkdtemp(prefix='pkg-self-upgrade-'))
         self.addCleanup(shutil.rmtree, self.base, ignore_errors=True)
         self.abi = self.run_pkg('-C', '/dev/null', 'config', 'ABI').strip()

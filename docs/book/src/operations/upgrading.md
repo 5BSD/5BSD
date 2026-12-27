@@ -313,16 +313,33 @@ interchangeable with FreeBSD's: it keeps its package database at schema
 version 42"). The 5BSD port therefore carries a port epoch (for example
 `pkg-2.9.4,1`), so that no FreeBSD pkg compares newer, and `bsd-build`
 refuses a `--pkg-package` without one. Never install pkg from
-`FreeBSD-ports`. If a stock pkg was installed anyway, the database is
-unchanged (the stock pkg refuses to open it); reinstall 5BSD's pkg with its
-own static binary:
+`FreeBSD-ports`, and never run `pkg upgrade -f` with `FreeBSD-ports` enabled
+unless pkg is locked: a forced reinstall takes FreeBSD's pkg whenever no
+enabled 5BSD repository carries pkg. Systems installed from the 2026-12 sticks
+have a 5BSD-base copy with the unepoched `pkg-2.9.4`, so until a 5BSD
+repository carries the epoch pkg, keep pkg locked (`pkg lock -y pkg`) or keep
+`FreeBSD-ports` disabled.
+
+If a stock pkg was installed anyway, every pkg command fails with the message
+above. The database is unchanged (the stock pkg refuses to open it). Reinstall
+5BSD's pkg with its own static binary. On a system installed from a 5BSD
+stick the archive is in the copied 5BSD-base publication,
+`/usr/obj/usr/src/repo/${ABI}/latest/pkg-*.pkg` (for example
+`FreeBSD:16:amd64`), and on the stick at the same path:
 
 ```sh
+P=/usr/obj/usr/src/repo/FreeBSD:16:amd64/latest/pkg-2.9.4.pkg
 mkdir -p /tmp/pkgfix
-tar -xf /path/to/5BSD/pkg-VERSION.pkg -C /tmp/pkgfix /usr/local/sbin/pkg-static
-/tmp/pkgfix/usr/local/sbin/pkg-static add -f /path/to/5BSD/pkg-VERSION.pkg
-pkg -v; pkg info pkg
+tar -xf $P -C /tmp/pkgfix /usr/local/sbin/pkg-static
+/tmp/pkgfix/usr/local/sbin/pkg-static add -f $P
+# If it reports "Missing shlib ... required by pkg", rerun with -M:
+#   /tmp/pkgfix/usr/local/sbin/pkg-static add -f -M $P
+pkg -v; pkg info pkg; pkg check -s pkg
+pkg lock -y pkg                   # or set FreeBSD-ports to enabled: no
 ```
+
+Unlock pkg (`pkg unlock -y pkg`) once a 5BSD repository carries the epoch
+pkg; that upgrade selects 5BSD's pkg over a newer FreeBSD one.
 
 Lock the 5BSD-ports packages for every FreeBSD-ports step, and limit the step
 to packages that came from FreeBSD-ports:

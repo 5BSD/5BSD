@@ -37,8 +37,12 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	5BSD port now carries a port epoch (pkg-2.9.4,1) and bsd-build
 	--pkg-package refuses a pkg without one.  A machine that installed
 	FreeBSD's pkg keeps its database unchanged; reinstall 5BSD's pkg with
-	the pkg-static extracted from its package (see the Upgrading chapter
-	of the 5BSD book, "Third-party packages").
+	the pkg-static extracted from its package (on stick installs
+	/usr/obj/usr/src/repo/${ABI}/latest/pkg-*.pkg; add -M if pkg add
+	reports "Missing shlib"), then "pkg lock -y pkg" or disable
+	FreeBSD-ports until a 5BSD repository carries the epoch pkg.  Do not
+	run "pkg upgrade -f" with FreeBSD-ports enabled unless pkg is locked.
+	See the Upgrading chapter of the 5BSD book, "Third-party packages".
 
 20261224:
 	On kernels with MAC_VERIEXEC_CAPIMAGE (amd64 GENERIC), an mmap(2)
