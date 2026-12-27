@@ -463,6 +463,8 @@ Validation:
 
 ```sh
 python3 release/tests/hardware_packages_test.py
+# With 5BSD's pkg-static (from the bootstrap archive, not a stock pkg):
+PKG_SELF_UPGRADE_PKG=/path/to/5BSD/pkg-static python3 release/tests/pkg_self_upgrade_test.py
 make -C usr.sbin/bsdinstall/tests obj all
 # Run firmware_fetch_test with kyua from the resulting object directory.
 ```
@@ -471,7 +473,10 @@ The tests use real pkg archives and an isolated package database to exercise
 matching and mismatched kernels, dependency closure, firmware classification,
 media staging and coordinated updates. Installer tests cover PCI graphics plus
 USB Wi-Fi selection, offline persistence, rejected mismatches and missing
-dependencies, and catalogue retry with revalidation. Device initialization still
+dependencies, and catalogue retry with revalidation. The self-upgrade test
+installs pkg from three repositories at the installed media's priorities and
+checks that a newer FreeBSD pkg never replaces 5BSD's (and, as a control,
+that it does without the port epoch). Device initialization still
 requires boot tests on the supported hardware before publishing a release.
 
 

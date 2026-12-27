@@ -536,6 +536,16 @@ def add_bootstrap_package(source, expected, candidate, info):
     meta = manifest(target)
     if meta.get('name') != 'pkg':
         raise ValueError('bootstrap archive is not the pkg package')
+    # 5BSD's pkg writes package database schema 1000, which a stock FreeBSD
+    # pkg refuses to open, and pkg's self-upgrade takes the highest version
+    # in any enabled repository regardless of priority.  5BSD's port carries
+    # PORTEPOCH so that no FreeBSD pkg ever compares newer; a bootstrap
+    # without an epoch is a stock pkg or a 5BSD pkg that a FreeBSD release
+    # would replace.
+    if not re.fullmatch(r'[^,]+,[1-9][0-9]*', str(meta.get('version', ''))):
+        raise ValueError('bootstrap pkg must be 5BSD\'s pkg with a port epoch '
+                         '(version X,N); a stock FreeBSD pkg cannot open the '
+                         '5BSD package database')
     if meta.get('abi') != info['abi']:
         raise ValueError('bootstrap pkg architecture mismatch')
     version = meta.get('annotations', {}).get('FreeBSD_version')

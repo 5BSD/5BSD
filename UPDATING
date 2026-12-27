@@ -27,6 +27,19 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	world, or to merely disable the most expensive debugging functionality
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
+20261227:
+	pkg must come from a 5BSD repository.  5BSD's pkg keeps its package
+	database at schema 1000, which a stock FreeBSD pkg refuses to open
+	("database version 1000 is newer than and incompatible with
+	libpkg(3) version 42"), and pkg's self-upgrade check takes the newest
+	pkg in any enabled repository regardless of priority, so an enabled
+	FreeBSD-ports repository offering a newer pkg replaced 5BSD's.  The
+	5BSD port now carries a port epoch (pkg-2.9.4,1) and bsd-build
+	--pkg-package refuses a pkg without one.  A machine that installed
+	FreeBSD's pkg keeps its database unchanged; reinstall 5BSD's pkg with
+	the pkg-static extracted from its package (see the Upgrading chapter
+	of the 5BSD book, "Third-party packages").
+
 20261224:
 	On kernels with MAC_VERIEXEC_CAPIMAGE (amd64 GENERIC), an mmap(2)
 	without PROT_EXEC of a file whose embedded-signature check fails no

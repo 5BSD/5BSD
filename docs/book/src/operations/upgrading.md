@@ -303,6 +303,27 @@ directory and publish it at `/usr/5bsd-packages/ports`.
   applies: `pkg upgrade -r FreeBSD-ports` or `pkg install -f -r
   FreeBSD-ports NAME` replaces a 5BSD-ports package with the FreeBSD build.
 
+pkg itself is the exception to the first two rules. Before any other
+work, `pkg install` and `pkg upgrade` look for a newer pkg and install it
+first, and that check takes the highest version in any enabled repository,
+ignoring priority and the repository pkg came from. 5BSD's pkg is not
+interchangeable with FreeBSD's: it keeps its package database at schema
+1000 (ordered Lua scripts), which a stock FreeBSD pkg refuses to open
+("database version 1000 is newer than and incompatible with libpkg(3)
+version 42"). The 5BSD port therefore carries a port epoch (for example
+`pkg-2.9.4,1`), so that no FreeBSD pkg compares newer, and `bsd-build`
+refuses a `--pkg-package` without one. Never install pkg from
+`FreeBSD-ports`. If a stock pkg was installed anyway, the database is
+unchanged (the stock pkg refuses to open it); reinstall 5BSD's pkg with its
+own static binary:
+
+```sh
+mkdir -p /tmp/pkgfix
+tar -xf /path/to/5BSD/pkg-VERSION.pkg -C /tmp/pkgfix /usr/local/sbin/pkg-static
+/tmp/pkgfix/usr/local/sbin/pkg-static add -f /path/to/5BSD/pkg-VERSION.pkg
+pkg -v; pkg info pkg
+```
+
 Lock the 5BSD-ports packages for every FreeBSD-ports step, and limit the step
 to packages that came from FreeBSD-ports:
 
