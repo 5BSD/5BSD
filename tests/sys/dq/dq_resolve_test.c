@@ -1043,15 +1043,12 @@ child_i5(void *arg, void *result)
 	int status, v;
 
 	run_id(r->idout, sizeof(r->idout));
-	memset(&wc, 0, sizeof(wc));
-	r->setcred.rv = setcred(0, &wc, sizeof(wc));
-	r->setcred.err = r->setcred.rv == -1 ? errno : 0;
-	if (a->jid > 0) {
-		r->jail_attach.rv = jail_attach(a->jid);
-		r->jail_attach.err = r->jail_attach.rv == -1 ? errno : 0;
-	}
-	r->nnp.rv = procctl(P_PID, getpid(), PROC_NO_NEW_PRIVS_STATUS, &v);
-	r->nnp.err = v;
+	/*
+	 * The crash first: the unattached oracle's jail_attach below
+	 * succeeds and marks it P_SUGID (setsugid() in do_jail_attach()),
+	 * and kern.sugid_coredump then stops its core.  Before any
+	 * credential or jail change both processes are comparable.
+	 */
 	if (a->coredir) {
 		pid = fork();
 		if (pid == 0) {
@@ -1063,6 +1060,15 @@ child_i5(void *arg, void *result)
 		(void)waitpid(pid, &status, 0);
 		r->core_status = status;
 	}
+	memset(&wc, 0, sizeof(wc));
+	r->setcred.rv = setcred(0, &wc, sizeof(wc));
+	r->setcred.err = r->setcred.rv == -1 ? errno : 0;
+	if (a->jid > 0) {
+		r->jail_attach.rv = jail_attach(a->jid);
+		r->jail_attach.err = r->jail_attach.rv == -1 ? errno : 0;
+	}
+	r->nnp.rv = procctl(P_PID, getpid(), PROC_NO_NEW_PRIVS_STATUS, &v);
+	r->nnp.err = v;
 }
 
 static void
@@ -1092,7 +1098,8 @@ ATF_TC_HEAD(i5_no_new_privileges, tc)
 	atf_tc_set_md_var(tc, "descr", "I5: a set-user-id image exec'd "
 	    "attached runs with the unchanged uid (unattached: the owner's); "
 	    "setcred(2) and jail_attach(2) are EPERM; P2_NO_NEW_PRIVS is "
-	    "visible through procctl; a crash dumps no core");
+	    "visible through procctl; a crash dumps a core exactly when the "
+	    "unattached oracle does (C18, D202)");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(i5_no_new_privileges, tc)
@@ -1126,9 +1133,18 @@ ATF_TC_BODY(i5_no_new_privileges, tc)
 	ATF_CHECK_EQ(0, jail_remove(a.jid));
 	ATF_CHECK_EQ(0, r.nnp.rv);
 	ATF_CHECK_EQ(PROC_NO_NEW_PRIVS_ENABLE, r.nnp.err);
+	/*
+	 * Core files: C18 (D202) removed the D153 refusal, so an attached
+	 * process dumps its core as an unattached one does (its name
+	 * consulted, PASSed here).  Before C18 no core was dumped.  The
+	 * oracle must dump one, or the row proves nothing.
+	 */
+	ATF_CHECK_MSG(WIFSIGNALED(o.core_status) &&
+	    WCOREDUMP(o.core_status), "the unattached oracle dumped no core: "
+	    "the core row cannot be taken");
 	ATF_CHECK(WIFSIGNALED(r.core_status));
-	ATF_CHECK_MSG(!WCOREDUMP(r.core_status), "an attached process dumped "
-	    "core");
+	ATF_CHECK_MSG(WCOREDUMP(r.core_status), "an attached process dumped "
+	    "no core where the unattached one did");
 	dqt_fini(&c);
 }
 ATF_TC_CLEANUP(i5_no_new_privileges, tc)
