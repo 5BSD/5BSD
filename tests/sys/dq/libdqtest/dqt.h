@@ -461,15 +461,22 @@ struct dqt_object *dqt_object_by_id(struct dqt_ctl *c, uint64_t id)
 	    __requires_exclusive(c->mtx);
 
 /*
- * Requesters.  fn runs in a forked child and fills result (resultlen bytes,
- * at most DQT_RESULT_MAX), which the parent receives over a pipe whose
- * write end only the child holds: a child that dies is seen at once, never
- * as a timeout.  A result is trusted only whole; dqt_wait zeroes a short
- * one, and fails when a child exited 0 without sending it.
+ * Requesters.  fn runs in a forked child and fills result (resultlen bytes),
+ * which the parent receives over a pipe whose write end only the child
+ * holds: a child that dies is seen at once, never as a timeout.  A result
+ * is trusted only whole; dqt_wait zeroes a short one, and fails when a
+ * child exited 0 without sending it.
  *
  * dqt_run_child spawns and collects; dqt_collect requires a clean exit
  * (status 0).  dqt_wait returns the wait status for a test that expects
  * the child to die, and must check it.
+ *
+ * The child's result buffer is the size the spawn names, and never less
+ * than DQT_RESULT_MAX (what every child had before; a requester's fn may
+ * fill that much whatever its caller collects): dqt_spawn_n and
+ * dqt_attach_spawn_n take the caller's sizeof its result, the _run
+ * helpers pass theirs, dqt_spawn and dqt_attach_spawn name none.  A wait
+ * whose resultlen is larger than the spawn's buffer fails.
  */
 #define	DQT_RESULT_MAX		4096
 #define	DQT_EXIT_NORESULT	3	/* the result could not be sent */
@@ -478,8 +485,11 @@ typedef void (*dqt_child_fn)(void *arg, void *result);
 struct dqt_child {
 	pid_t		 pid;
 	int		 pipefd;
+	size_t		 resultlen;	/* the child's result buffer */
 };
 void	dqt_spawn(struct dqt_child *ch, dqt_child_fn fn, void *arg);
+void	dqt_spawn_n(struct dqt_child *ch, dqt_child_fn fn, void *arg,
+	    size_t resultlen);
 int	dqt_wait(struct dqt_child *ch, void *result, size_t resultlen);
 void	dqt_collect(struct dqt_child *ch, void *result, size_t resultlen);
 void	dqt_run_child(dqt_child_fn fn, void *arg, void *result,
@@ -799,9 +809,13 @@ struct dqt_achild {
 	pid_t		 pid;
 	int		 pd;
 	int		 pipefd;
+	size_t		 resultlen;	/* the child's result buffer */
 };
 void	dqt_attach_spawn(struct dqt_ctl *c, struct dqt_achild *ch,
 	    dqt_child_fn fn, void *arg)
+	    __requires_unlocked(c->mtx);
+void	dqt_attach_spawn_n(struct dqt_ctl *c, struct dqt_achild *ch,
+	    dqt_child_fn fn, void *arg, size_t resultlen)
 	    __requires_unlocked(c->mtx);
 int	dqt_attach_wait(struct dqt_achild *ch, void *result, size_t resultlen);
 void	dqt_attach_collect(struct dqt_achild *ch, void *result,

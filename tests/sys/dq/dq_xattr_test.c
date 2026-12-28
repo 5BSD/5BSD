@@ -629,7 +629,7 @@ ATF_TC_BODY(acl_get_served, tc)
 	a.fd = o->fd;
 	dqt_hold(&c, true);
 
-	dqt_spawn(&ch, acl_get_fn, &a);
+	dqt_spawn_n(&ch, acl_get_fn, &a, sizeof(r));
 	eid = hold_one(&c, 0);
 	memset(&ans, 0, sizeof(ans));
 	ans.acl_maxcnt = ACL_MAX_ENTRIES;	/* no entry: not an ACL */
@@ -651,7 +651,7 @@ ATF_TC_BODY(acl_get_served, tc)
 	ATF_CHECK_EQ_MSG(1, dqt_events(&c, DQ_OP_ACL),
 	    "the POSIX.1e request was posted");
 
-	dqt_spawn(&ch, acl_set_fn, &a);
+	dqt_spawn_n(&ch, acl_set_fn, &a, sizeof(r));
 	eid = hold_one(&c, 1);
 	DQT_CHECK_ERRNO(0, DQT_ERRNO_OF(dq_reply(c.q, eid, 0, NULL, 0)),
 	    "set reply");
