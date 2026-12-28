@@ -252,14 +252,116 @@ eg_in(char *const *v, size_t n, const char *s)
 	return (false);
 }
 
+/*
+ * path, absolute, with every symbolic link resolved beneath rootfd (a
+ * descriptor of "/"), as realpath(3) does by name: each component is
+ * looked up from rootfd with fstatat(AT_SYMLINK_NOFOLLOW), a link's target
+ * is read and walked in its place (an absolute one from "/"), and ".."
+ * removes the component before it, which is a directory already resolved.
+ * Capability mode refuses an absolute link target and a ".." above the
+ * descriptor in a kernel walk (ENOTCAPABLE); this walk follows them itself,
+ * so a declared program behind such a link keeps its identity after
+ * cap_enter(2), and loading behaves the same in and out of it.
+ */
+int
+eg_resolve_at(int rootfd, const char *path, char *buf, size_t len)
+{
+	char rest[PATH_MAX], link[PATH_MAX], res[PATH_MAX], comp[NAME_MAX + 1];
+	struct stat sb;
+	const char *next;
+	size_t clen, n, prev, rlen;
+	ssize_t ln;
+	int nlinks;
+	bool slash;
+
+	if (path[0] != '/')
+		return (EINVAL);
+	if (strlcpy(rest, path + 1, sizeof(rest)) >= sizeof(rest))
+		return (ENAMETOOLONG);
+	strlcpy(res, "/", sizeof(res));
+	rlen = 1;
+	nlinks = 0;
+	while (rest[0] != '\0') {
+		next = strchr(rest, '/');
+		clen = next != NULL ? (size_t)(next - rest) : strlen(rest);
+		if (clen >= sizeof(comp))
+			return (ENAMETOOLONG);
+		memcpy(comp, rest, clen);
+		comp[clen] = '\0';
+		/* A component followed by a slash must be a directory. */
+		slash = next != NULL;
+		next = next != NULL ? next + 1 : rest + clen;
+		memmove(rest, next, strlen(next) + 1);
+		if (clen == 0 || strcmp(comp, ".") == 0)
+			continue;
+		if (strcmp(comp, "..") == 0) {
+			if (rlen > 1) {
+				rlen = (size_t)(strrchr(res, '/') - res);
+				if (rlen == 0)
+					rlen = 1;
+				res[rlen] = '\0';
+			}
+			continue;
+		}
+		prev = rlen;
+		if (rlen + 1 + clen >= sizeof(res))
+			return (ENAMETOOLONG);
+		if (rlen > 1)
+			res[rlen++] = '/';
+		memcpy(res + rlen, comp, clen + 1);
+		rlen += clen;
+		if (fstatat(rootfd, res + 1, &sb, AT_SYMLINK_NOFOLLOW) != 0)
+			return (errno);
+		if (S_ISLNK(sb.st_mode)) {
+			if (++nlinks > MAXSYMLINKS)
+				return (ELOOP);
+			ln = readlinkat(rootfd, res + 1, link, sizeof(link) - 1);
+			if (ln < 0)
+				return (errno);
+			if (ln == 0)
+				return (ENOENT);
+			link[ln] = '\0';
+			n = strlen(rest);
+			if ((size_t)ln + 1 + n >= sizeof(rest))
+				return (ENAMETOOLONG);
+			/*
+			 * The target, then what was left, with the slash that
+			 * followed the link (a trailing one included).
+			 */
+			memmove(rest + ln + (slash ? 1 : 0), rest, n + 1);
+			memcpy(rest, link, (size_t)ln);
+			if (slash)
+				rest[ln] = '/';
+			rlen = link[0] == '/' ? 1 : prev;
+			res[rlen] = '\0';
+		} else if (slash && !S_ISDIR(sb.st_mode))
+			return (ENOTDIR);
+	}
+	if (strlcpy(buf, res, len) >= len)
+		return (ENAMETOOLONG);
+	return (0);
+}
+
+/* A resolved absolute path as rootfd's relative name ("/" is "."). */
+static const char *
+eg_rel(const char *res)
+{
+
+	return (res[1] != '\0' ? res + 1 : ".");
+}
+
 /* The file path names now (following links), or none. */
 static void
-eg_ident_of(const char *path, struct eg_ident *id)
+eg_ident_of(const struct eg_config *cfg, const char *path,
+    struct eg_ident *id)
 {
+	char res[PATH_MAX];
 	struct stat sb;
 
 	memset(id, 0, sizeof(*id));
-	if (stat(path, &sb) != 0)
+	/* The resolved file itself, not a link put in its place since. */
+	if (eg_resolve_at(cfg->rootfd, path, res, sizeof(res)) != 0 ||
+	    fstatat(cfg->rootfd, eg_rel(res), &sb, AT_SYMLINK_NOFOLLOW) != 0)
 		return;
 	id->valid = true;
 	id->dev = (uint64_t)sb.st_dev;
@@ -297,6 +399,23 @@ eg_code_runner(const struct eg_config *cfg, const char *path)
 		if (strcmp(eg_builtin_runners[i], path) == 0)
 			return (true);
 	return (eg_in(cfg->code_runners, cfg->ncode_runners, path));
+}
+
+size_t
+eg_code_runner_count(const struct eg_config *cfg)
+{
+
+	return (nitems(eg_builtin_runners) + cfg->ncode_runners);
+}
+
+const char *
+eg_code_runner_path(const struct eg_config *cfg, size_t i)
+{
+
+	if (i < nitems(eg_builtin_runners))
+		return (eg_builtin_runners[i]);
+	i -= nitems(eg_builtin_runners);
+	return (i < cfg->ncode_runners ? cfg->code_runners[i] : NULL);
 }
 
 /* A declaration of a code runner, by path or by the file. */
@@ -495,7 +614,7 @@ eg_dropin(struct eg_config *cfg, int fd, const char *name, bool local,
 				break;
 			}
 			ndecls++;
-			eg_ident_of(prog->path, &prog->ident);
+			eg_ident_of(cfg, prog->path, &prog->ident);
 			o = ucl_object_lookup(p, "broker");
 			s = o != NULL && ucl_object_type(o) == UCL_STRING ?
 			    ucl_object_tostring(o) : "";
@@ -557,10 +676,15 @@ eg_policy_dir(struct eg_config *cfg, const char *dir, bool local, char *err,
 	struct dirent **names;
 	struct stat sb;
 	char derr[256];
+	char res[PATH_MAX];
 	size_t len;
 	int dfd, error, fd, i, n;
 
-	dfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	error = eg_resolve_at(cfg->rootfd, dir, res, sizeof(res));
+	if (error != 0)
+		return (error == ENOENT ? 0 : error);
+	dfd = openat(cfg->rootfd, eg_rel(res), O_RDONLY | O_DIRECTORY |
+	    O_CLOEXEC);
 	if (dfd == -1)
 		return (errno == ENOENT ? 0 : errno);
 	if (fstat(dfd, &sb) != 0 || !eg_root_only(&sb)) {
@@ -793,7 +917,7 @@ eg_config_runners(struct eg_config *cfg)
 	if (cfg->runner_idents == NULL)
 		return (ENOMEM);
 	for (i = 0; i < n; i++) {
-		eg_ident_of(i < nitems(eg_builtin_runners) ?
+		eg_ident_of(cfg, i < nitems(eg_builtin_runners) ?
 		    eg_builtin_runners[i] :
 		    cfg->code_runners[i - nitems(eg_builtin_runners)], &id);
 		if (id.valid)
@@ -875,8 +999,41 @@ eg_config_top(struct eg_config *cfg, const ucl_object_t *root, char *err,
 	return (error);
 }
 
+/*
+ * The configuration file: its directory resolved (eg_resolve_at), the
+ * file itself opened without following a link, as open(O_NOFOLLOW) did.
+ */
+static int
+eg_config_open_at(int rootfd, const char *path, int *fdp)
+{
+	char dir[PATH_MAX], res[PATH_MAX], rel[PATH_MAX];
+	const char *base;
+	size_t dlen;
+	int error;
+
+	base = strrchr(path, '/');
+	dlen = (size_t)(base - path);
+	base++;
+	if (base[0] == '\0' || dlen >= sizeof(dir))
+		return (EINVAL);
+	if (dlen == 0)
+		strlcpy(dir, "/", sizeof(dir));
+	else {
+		memcpy(dir, path, dlen);
+		dir[dlen] = '\0';
+	}
+	error = eg_resolve_at(rootfd, dir, res, sizeof(res));
+	if (error != 0)
+		return (error);
+	if (snprintf(rel, sizeof(rel), "%s%s%s", res[1] != '\0' ? res + 1 :
+	    "", res[1] != '\0' ? "/" : "", base) >= (int)sizeof(rel))
+		return (ENAMETOOLONG);
+	*fdp = openat(rootfd, rel, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	return (*fdp == -1 ? errno : 0);
+}
+
 int
-eg_config_load(const char *path, const char *policy_base,
+eg_config_load_at(int rootfd, const char *path, const char *policy_base,
     const char *policy_local, struct eg_config **cfgp, char *err,
     size_t errlen)
 {
@@ -887,9 +1044,14 @@ eg_config_load(const char *path, const char *policy_base,
 	int error, fd;
 
 	*cfgp = NULL;
-	fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-	if (fd == -1) {
-		error = errno;
+	if (path[0] != '/' || policy_base[0] != '/' ||
+	    policy_local[0] != '/') {
+		eg_err(err, errlen, "%s: not an absolute path", path[0] != '/' ?
+		    path : policy_base[0] != '/' ? policy_base : policy_local);
+		return (EINVAL);
+	}
+	error = eg_config_open_at(rootfd, path, &fd);
+	if (error != 0) {
 		eg_err(err, errlen, "%s: %s", path, strerror(error));
 		return (error);
 	}
@@ -908,6 +1070,7 @@ eg_config_load(const char *path, const char *policy_base,
 		(void)close(fd);
 		return (ENOMEM);
 	}
+	cfg->rootfd = rootfd;
 	if (!ucl_parser_add_fd(parser, fd) ||
 	    ucl_parser_get_error(parser) != NULL) {
 		eg_err(err, errlen, "%s: %s", path, eg_ucl_error(parser));
@@ -925,10 +1088,57 @@ eg_config_load(const char *path, const char *policy_base,
 		error = eg_policy_dir(cfg, policy_base, false, err, errlen);
 	if (error == 0)
 		error = eg_policy_dir(cfg, policy_local, true, err, errlen);
+	/* The descriptor is the caller's: not kept past the load. */
+	cfg->rootfd = -1;
 	if (error != 0) {
 		eg_config_free(cfg);
 		return (error);
 	}
 	*cfgp = cfg;
 	return (0);
+}
+
+/* A relative path made absolute against the working directory. */
+static int
+eg_absolute(const char *path, char *buf, size_t len)
+{
+	char cwd[PATH_MAX];
+
+	if (path[0] == '/')
+		return (strlcpy(buf, path, len) < len ? 0 : ENAMETOOLONG);
+	if (getcwd(cwd, sizeof(cwd)) == NULL)
+		return (errno);
+	return (snprintf(buf, len, "%s/%s", cwd, path) < (int)len ? 0 :
+	    ENAMETOOLONG);
+}
+
+/*
+ * The load from a process outside capability mode (the tests, the start
+ * of bsdexecguard): the paths made absolute, "/" opened for the load.
+ */
+int
+eg_config_load(const char *path, const char *policy_base,
+    const char *policy_local, struct eg_config **cfgp, char *err,
+    size_t errlen)
+{
+	char apath[PATH_MAX], abase[PATH_MAX], alocal[PATH_MAX];
+	int error, rootfd;
+
+	*cfgp = NULL;
+	if ((error = eg_absolute(path, apath, sizeof(apath))) != 0 ||
+	    (error = eg_absolute(policy_base, abase, sizeof(abase))) != 0 ||
+	    (error = eg_absolute(policy_local, alocal, sizeof(alocal))) != 0) {
+		eg_err(err, errlen, "%s: %s", path, strerror(error));
+		return (error);
+	}
+	rootfd = open("/", O_SEARCH | O_DIRECTORY | O_CLOEXEC);
+	if (rootfd == -1) {
+		error = errno;
+		eg_err(err, errlen, "/: %s", strerror(error));
+		return (error);
+	}
+	error = eg_config_load_at(rootfd, apath, abase, alocal, cfgp, err,
+	    errlen);
+	(void)close(rootfd);
+	return (error);
 }

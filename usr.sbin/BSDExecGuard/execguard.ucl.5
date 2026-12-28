@@ -123,6 +123,20 @@ to
 .Xr bsdexecguard 8
 after a declared program was replaced, so a link to the new file matches
 too.
+.Pp
+The guard compiles the configuration into its store
+.Pq Xr bsdexecguard 8 ,
+which holds at most 16384 program declarations, 1024
+.Ic assign
+rules and 1024 code runners, built-in ones included.
+A configuration with more is decided from its parsed form, and the guard
+logs why.
+The guard reads the configuration again in capability mode, from a
+descriptor of
+.Pa / ;
+it follows the symbolic links of a declared program's path itself, absolute
+ones included, so a program is matched as it would be by
+.Xr realpath 3 .
 .Sh FILES
 .Bl -tag -width "/usr/local/share/execguard/policy.d" -compact
 .It Pa /etc/execguard.ucl

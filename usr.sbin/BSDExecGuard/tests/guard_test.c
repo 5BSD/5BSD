@@ -1007,6 +1007,210 @@ ATF_TC_BODY(reload_ends_unlisted, tc)
 	guard_stop(cfg2, g);
 }
 
+/* A configuration text loaded as the guard's (guard_start's files). */
+static struct eg_config *
+load_config(const char *text)
+{
+	struct eg_config *cfg;
+	char err[512];
+
+	(void)mkdir("base", 0755);
+	(void)mkdir("local", 0755);
+	write_file("execguard.ucl", text, 0644);
+	err[0] = '\0';
+	ATF_REQUIRE_EQ_MSG(0, eg_config_load("execguard.ucl", "base", "local",
+	    &cfg, err, sizeof(err)), "configuration: %s", err);
+	return (cfg);
+}
+
+/* A store compiled from cfg: anonymous, or in the directory "store". */
+static struct eg_store *
+compiled_store(const struct eg_config *cfg, bool anon)
+{
+	uint8_t m[EG_STORE_MANIFEST_LEN];
+	struct eg_store *st;
+	int dfd, error, n, what;
+
+	ATF_REQUIRE_EQ(0, eg_guard_workers(cfg, &n));
+	if (anon)
+		error = eg_store_open_anon((uint32_t)n + 1, &st);
+	else {
+		(void)mkdir("store", 0700);
+		dfd = open("store", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		ATF_REQUIRE(dfd != -1);
+		error = eg_store_open(dfd, (uint32_t)n + 1, 0, &st);
+		(void)close(dfd);
+	}
+	ATF_REQUIRE_MSG(error == 0, "store: %s", strerror(error));
+	eg_store_manifest(cfg, NULL, m);
+	ATF_REQUIRE_EQ(0, eg_store_sync_config(st, cfg, m, &what));
+	return (st);
+}
+
+ATF_TC(store_decides_assign);
+ATF_TC_HEAD(store_decides_assign, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "G1: a decision takes the assign "
+	    "rules from the compiled store, not the parsed configuration: a "
+	    "store with a rule for the work directory attaches the exec to "
+	    "the Broker though the parsed form has no rule");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(store_decides_assign, tc)
+{
+	char cfgtext[2048], dir[PATH_MAX], out[256];
+	struct eg_config *cfg, *parsed;
+	struct eg_store *st;
+	struct eg_guard *g;
+	struct broker b;
+
+	require_knob_tier();
+	workdir(dir);
+	assign_config(cfgtext, sizeof(cfgtext), dir, "");
+	cfg = load_config(cfgtext);
+	st = compiled_store(cfg, true);
+	eg_config_free(cfg);
+	/* The guard's parsed form lists the Broker and assigns nothing. */
+	parsed = load_config("consult = \"never\";\n"
+	    "brokers { \"" LABEL "\" { priority = 7; } }\n");
+	ATF_REQUIRE_EQ(0, eg_guard_start_store(parsed, st, &g));
+	broker_start(tc, g, LABEL, -1, &b);
+	ATF_REQUIRE_MSG(strncmp(b.line, "registered", 10) == 0, "%s", b.line);
+	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=1");
+	ATF_CHECK_MSG(eg_store_lookups(st) >= 1, "the store answered no "
+	    "decision");
+	broker_stop(&b);
+	ATF_CHECK_EQ(0, eg_guard_stop(g));
+}
+
+ATF_TC(ready_switch);
+ATF_TC_HEAD(ready_switch, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "7.5 L7: a guard started memory only "
+	    "switches to a claim store (eg_guard_swap_store): the next exec "
+	    "is decided from it, attached as before, and a reload compiles "
+	    "into it");
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(ready_switch, tc)
+{
+	char cfgtext[2048], dir[PATH_MAX], out[256];
+	struct eg_config *cfg, *cfg2;
+	struct eg_store *anon, *claim;
+	struct eg_guard *g;
+	struct broker b;
+	uint64_t gen;
+	int what;
+
+	require_knob_tier();
+	workdir(dir);
+	assign_config(cfgtext, sizeof(cfgtext), dir, "");
+	cfg = load_config(cfgtext);
+	anon = compiled_store(cfg, true);
+	ATF_REQUIRE_EQ(0, eg_guard_start_store(cfg, anon, &g));
+	broker_start(tc, g, LABEL, -1, &b);
+	ATF_REQUIRE_MSG(strncmp(b.line, "registered", 10) == 0, "%s", b.line);
+	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=1");
+	ATF_CHECK(eg_store_lookups(anon) >= 1);
+	/* The claim: a store of its own directory, compiled by the switch. */
+	(void)mkdir("store", 0700);
+	{
+		int dfd, n;
+
+		ATF_REQUIRE_EQ(0, eg_guard_workers(cfg, &n));
+		dfd = open("store", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		ATF_REQUIRE(dfd != -1);
+		ATF_REQUIRE_EQ(0, eg_store_open(dfd, (uint32_t)n + 1, 0,
+		    &claim));
+		(void)close(dfd);
+	}
+	ATF_REQUIRE_EQ(0, eg_guard_swap_store(g, claim, &what));
+	ATF_CHECK_EQ(EG_STORE_COMPILED, what & EG_STORE_COMPILED);
+	ATF_CHECK(eg_guard_store(g) == claim);
+	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=1");
+	ATF_CHECK_MSG(eg_store_lookups(claim) >= 1, "no decision read the "
+	    "store switched to");
+	/* A reload compiles into the store decisions read now. */
+	cfg2 = load_config("consult = \"never\";\n"
+	    "brokers { \"" LABEL "\" { priority = 7; } }\n");
+	eg_guard_reload(g, cfg2);
+	ATF_REQUIRE_EQ(0, eg_store_generations(claim, &gen, NULL));
+	ATF_CHECK_EQ_MSG(2, gen, "policy_gen %ju after the reload",
+	    (uintmax_t)gen);
+	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=0");
+	broker_stop(&b);
+	ATF_CHECK_EQ(0, eg_guard_stop(g));
+}
+
+/*
+ * A configuration over the store's bound of assign rules (store.c,
+ * EG_STORE_ASSIGNS_MAX, 1024): 1025 rules for jails that do not exist, so
+ * no rule names the Broker for the work directory.
+ */
+static char *
+over_bound_config(void)
+{
+	char *buf;
+	size_t len, off;
+	int i, n;
+
+	n = 1025;
+	len = 256 + (size_t)n * 64;
+	buf = malloc(len);
+	ATF_REQUIRE(buf != NULL);
+	off = (size_t)snprintf(buf, len, "consult = \"never\";\n"
+	    "brokers { \"" LABEL "\" { priority = 7; } }\nassign [\n");
+	for (i = 0; i < n; i++)
+		off += (size_t)snprintf(buf + off, len - off,
+		    "{ jail = \"egnone%d\"; broker = \"" LABEL "\"; },\n", i);
+	snprintf(buf + off, len - off, "]\n");
+	return (buf);
+}
+
+ATF_TC(store_failed_fallback);
+ATF_TC_HEAD(store_failed_fallback, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "G1: a reload whose compile fails "
+	    "(over the store's bound of assign rules) makes decisions follow "
+	    "the new parsed configuration, never the stale store; a later "
+	    "reload within the bound makes the store answer again");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "600");
+}
+ATF_TC_BODY(store_failed_fallback, tc)
+{
+	char cfgtext[2048], dir[PATH_MAX], out[256], *big;
+	struct eg_config *cfg;
+	struct eg_store *st;
+	struct eg_guard *g;
+	struct broker b;
+	uint64_t before;
+
+	require_knob_tier();
+	workdir(dir);
+	assign_config(cfgtext, sizeof(cfgtext), dir, "");
+	cfg = load_config(cfgtext);
+	st = compiled_store(cfg, true);
+	ATF_REQUIRE_EQ(0, eg_guard_start_store(cfg, st, &g));
+	broker_start(tc, g, LABEL, -1, &b);
+	ATF_REQUIRE_MSG(strncmp(b.line, "registered", 10) == 0, "%s", b.line);
+	/* The store's rule attaches the exec. */
+	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=1");
+	/* Over the bound: the compile fails, the new parsed form decides. */
+	big = over_bound_config();
+	eg_guard_reload(g, load_config(big));
+	free(big);
+	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=0");
+	/* Within the bound again: compiled, and the store answers. */
+	before = eg_store_lookups(st);
+	eg_guard_reload(g, load_config(cfgtext));
+	check_ran(run_image(tc, out, sizeof(out)), out, "nnp=1");
+	ATF_CHECK_MSG(eg_store_lookups(st) > before, "the store answered no "
+	    "decision after a good compile");
+	broker_stop(&b);
+	ATF_CHECK_EQ(0, eg_guard_stop(g));
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -1026,5 +1230,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, path_prefix_components);
 	ATF_TP_ADD_TC(tp, config_permissions);
 	ATF_TP_ADD_TC(tp, reload_ends_unlisted);
+	ATF_TP_ADD_TC(tp, store_decides_assign);
+	ATF_TP_ADD_TC(tp, ready_switch);
+	ATF_TP_ADD_TC(tp, store_failed_fallback);
 	return (atf_no_error());
 }
