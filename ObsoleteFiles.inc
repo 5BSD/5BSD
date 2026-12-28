@@ -1,3 +1,9 @@
+# 20261227: Retire the mac_capability accounting service and its tests.
+# The RACCT boot check now lives in sys/kern/racct_boot_test.
+OLD_FILES+= usr/share/man/man4/mac_capability_accounting.4.gz
+OLD_FILES+= usr/tests/sys/mac_capability/mac_capability_accounting_test
+OLD_FILES+= usr/tests/sys/mac_capability/mac_capability_accounting_racct_test
+
 # 20261222: channel S5.  The mac_capability(4) channel service, its pair
 # system call (mac_capability_channel_create()) and the transition shim on
 # channel(4) ends are retired: channels are channel(4) ends only.
