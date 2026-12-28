@@ -40,6 +40,7 @@ BOOK_FILES = [
     "develop/device-driver-bundle.md",
     "develop/fidl.md",
     "develop/kernel-extension.md",
+    "develop/library-interfaces.md",
     "develop/linux-application.md",
     "develop/migrating-an-rc-daemon.md",
     "develop/packaging.md",

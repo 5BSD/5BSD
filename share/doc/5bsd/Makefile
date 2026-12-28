@@ -69,6 +69,7 @@ BOOK_DEVELOP=	${BOOKSRC}/develop/choosing.md \
 		${BOOKSRC}/develop/device-driver-bundle.md \
 		${BOOKSRC}/develop/fidl.md \
 		${BOOKSRC}/develop/kernel-extension.md \
+		${BOOKSRC}/develop/library-interfaces.md \
 		${BOOKSRC}/develop/linux-application.md \
 		${BOOKSRC}/develop/migrating-an-rc-daemon.md \
 		${BOOKSRC}/develop/packaging.md \
