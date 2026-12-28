@@ -821,12 +821,15 @@ sw_open(struct sw_res *r, int i, int dirfd, const char *name, int flags,
 /*
  * tree_swap_root: a root controller and a root requester.  Read-class
  * opens are substituted: O_RDONLY (the backing inode, its data, "/a" in
- * F_KINFO, Q1 = (b)) and O_PATH.  Write-class and creating opens stay
- * served (review 1 M1): equal euid 0 is not equal privilege, and a
- * substituted file would write and create with the controller's.  The
- * rule covers every euid-0 requester, so plain root pins it; rows for a
- * restricted root (NOPRIVS, jailed, MAC-restricted) are needed only if
- * the euid-0 rule is ever relaxed.
+ * F_KINFO, Q1 = (b)).  An O_PATH open stays served: it names the file to
+ * *at(2) calls, which a served root answers for a served object only
+ * (row 4: faccessat(AT_EMPTY_PATH) from it succeeds; substituted it was
+ * EACCES, p6s suites_swap path_test:path_empty).  Write-class and
+ * creating opens stay served (review 1 M1): equal euid 0 is not equal
+ * privilege, and a substituted file would write and create with the
+ * controller's.  The rule covers every euid-0 requester, so plain root
+ * pins it; rows for a restricted root (NOPRIVS, jailed, MAC-restricted)
+ * are needed only if the euid-0 rule is ever relaxed.
  */
 static void
 sw_root_fn(void *arg __unused, void *out)
@@ -842,8 +845,11 @@ sw_root_fn(void *arg __unused, void *out)
 		close(fd);
 	}
 	fd = sw_open(r, 1, AT_FDCWD, "/a", O_PATH, 0);
-	if (fd >= 0)
+	if (fd >= 0) {
+		r->err[4] = faccessat(fd, "", F_OK, AT_EMPTY_PATH) == 0 ? 0 :
+		    errno;
 		close(fd);
+	}
 	fd = sw_open(r, 2, AT_FDCWD, "/d/f", O_WRONLY | O_APPEND, 0);
 	if (fd >= 0) {
 		if (write(fd, "x", 1) != 1)
@@ -880,8 +886,9 @@ ATF_TC_BODY(tree_swap_root, tc)
 	ATF_CHECK_STREQ("tree\n", r->data);
 	ATF_CHECK_STREQ("/a", r->path[0]);
 	DQT_CHECK_ERRNO(0, r->err[1], "open /a O_PATH");
-	ATF_CHECK_EQ_MSG(CAP_XFER_UNLIMITED, r->xfer[1], "O_PATH /a not "
+	ATF_CHECK_EQ_MSG(CAP_XFER_NONE, r->xfer[1], "O_PATH /a was "
 	    "substituted (transfer state %d)", r->xfer[1]);
+	DQT_CHECK_ERRNO(0, r->err[4], "faccessat(O_PATH /a, AT_EMPTY_PATH)");
 	DQT_CHECK_ERRNO(0, r->err[2], "open /d/f O_APPEND as root, write");
 	ATF_CHECK_EQ_MSG(CAP_XFER_NONE, r->xfer[2], "a root write open was "
 	    "substituted (transfer state %d)", r->xfer[2]);

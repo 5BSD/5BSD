@@ -2707,8 +2707,6 @@ uses: whether a write keeps set-id bits, and the owner of a file the
 creating open makes, are the controller's.
 So a read-class open (no write access, no
 .Dv O_TRUNC ;
-.Dv O_PATH
-and
 .Dv O_EXEC
 included) of an existing file is substituted for any requester, and a
 write-class or creating open only for a requester whose effective uid is
@@ -2722,6 +2720,18 @@ same file is live in the tree: writes past the controller would leave
 that object's presented size, times and pages stale.
 A served open made later beside a live substituted writer still sees
 only what the controller restates.
+An
+.Dv O_PATH
+open is never substituted: it reads and writes nothing, and what it is
+used for (an
+.Dv AT_EMPTY_PATH
+start, the descriptor
+.Xr funlinkat 2
+checks,
+.Xr fstatfs 2 ,
+the release of the process's POSIX locks at its
+.Xr close 2 )
+a served root answers for a served object only.
 This is the limit of
 .Xr dq 4 Ns 's
 duty for a swapping controller (restrict yourself before you open what
