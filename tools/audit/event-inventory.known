@@ -87,6 +87,3 @@ AUE_USELIB                       convert  upstream
 AUE_UTIME                        convert  upstream
 
 # Sync gaps (FreeBSD main has the fix).
-AUE_PDOPENPID                    name     sync 951dcca4b40
-AUE_PDPTRACE                     convert  sync 318895df272
-AUE_PDPTRACE                     name     sync 951dcca4b40
