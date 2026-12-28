@@ -1,0 +1,92 @@
+# Known audit event gaps, read by tools/audit/event-inventory.sh.
+#
+# Format: EVENT CHECK REASON...
+#   CHECK convert: kaudit_to_bsm() has no case, so the event makes no
+#	record (BSM_NOAUDIT, console "BSM conversion requested for unknown
+#	event").
+#   CHECK name: contrib/openbsm/etc/audit_event has no line for its number.
+# Not listed: the msgctl and semctl targets (AUE_MSGCTL_*, AUE_SEMCTL_*),
+#	remapped inside kaudit_to_bsm() after the AUE_MSGCTL/AUE_SEMCTL case
+#	matched; they make records and the script does not count them.
+# REASON "upstream": FreeBSD main (freebsd/main, checked 2026-12-23) has
+#	the same gap; a fix is an upstream-shaped change or a sync.
+# REASON "sync <hash>": FreeBSD main has fixed it in <hash>, which 5BSD
+#	has not picked up; recorded in
+#	5bsd-issues/2026-12-23-pdptrace-pdopenpid-audit-sync-gaps.md.
+#
+# Remove an entry when its gap is fixed: the script fails on stale
+# entries.  Add one only with a reason.
+
+AUE_AIO_CANCEL                   convert  upstream
+AUE_AIO_ERROR                    convert  upstream
+AUE_AIO_FSYNC                    convert  upstream
+AUE_AIO_MLOCK                    convert  upstream
+AUE_AIO_READ                     convert  upstream
+AUE_AIO_READV                    convert  upstream
+AUE_AIO_READV                    name     upstream
+AUE_AIO_RETURN                   convert  upstream
+AUE_AIO_SUSPEND                  convert  upstream
+AUE_AIO_WAITCOMPLETE             convert  upstream
+AUE_AIO_WRITE                    convert  upstream
+AUE_AIO_WRITEV                   convert  upstream
+AUE_AIO_WRITEV                   name     upstream
+AUE_CAPGET                       convert  upstream
+AUE_CAPSET                       convert  upstream
+AUE_FSPACECTL                    name     upstream
+AUE_GETLOGINCLASS                convert  upstream
+AUE_GETPMSG                      convert  upstream
+AUE_INOTIFY                      convert  upstream
+AUE_INOTIFY                      name     upstream
+AUE_KEVENT                       convert  upstream
+AUE_LIO_LISTIO                   convert  upstream
+AUE_MLOCKALL                     convert  upstream
+AUE_MQ_NOTIFY                    convert  upstream
+AUE_MQ_OPEN                      convert  upstream
+AUE_MQ_SETATTR                   convert  upstream
+AUE_MQ_TIMEDRECEIVE              convert  upstream
+AUE_MQ_TIMEDSEND                 convert  upstream
+AUE_MQ_UNLINK                    convert  upstream
+AUE_MUNLOCKALL                   convert  upstream
+AUE_OPEN                         convert  upstream; fallback of audit_flags_and_error_to_openevent() for an access mode not in its table (O_WRONLY|O_RDWR, which fails EINVAL): only that failed open is not recorded
+AUE_OPENAT                       convert  upstream; fallback of audit_flags_and_error_to_openatevent(), as for AUE_OPEN
+AUE_PERSONALITY                  convert  upstream
+AUE_PIVOT_ROOT                   convert  upstream
+AUE_POSIX_FADVISE                convert  upstream
+AUE_PRCTL                        convert  upstream
+AUE_PREADV                       convert  upstream
+AUE_PUTPMSG                      convert  upstream
+AUE_PWRITEV                      convert  upstream
+AUE_SCHED_GETPARAM               convert  upstream
+AUE_SCHED_GETSCHEDULER           convert  upstream
+AUE_SCHED_GET_PRIORITY_MAX       convert  upstream
+AUE_SCHED_GET_PRIORITY_MIN       convert  upstream
+AUE_SCHED_RR_GET_INTERVAL        convert  upstream
+AUE_SCHED_SETPARAM               convert  upstream
+AUE_SCHED_SETSCHEDULER           convert  upstream
+AUE_SCTP_GENERIC_RECVMSG         convert  upstream
+AUE_SCTP_GENERIC_SENDMSG         convert  upstream
+AUE_SCTP_GENERIC_SENDMSG_IOV     convert  upstream
+AUE_SCTP_PEELOFF                 convert  upstream
+AUE_SEMDESTROY                   convert  upstream
+AUE_SEMGETVALUE                  convert  upstream
+AUE_SEMINIT                      convert  upstream
+AUE_SEMPOST                      convert  upstream
+AUE_SEMTRYWAIT                   convert  upstream
+AUE_SEMWAIT                      convert  upstream
+AUE_SETCRED                      convert  upstream
+AUE_SETCRED                      name     upstream
+AUE_SETFSGID                     convert  upstream
+AUE_SETFSUID                     convert  upstream
+AUE_SETUGID                      convert  upstream
+AUE_SPECIALFD                    name     upstream
+AUE_THR_CREATE                   convert  upstream
+AUE_THR_KILL2                    convert  upstream
+AUE_TIMERFD                      convert  upstream
+AUE_TIMERFD                      name     upstream
+AUE_USELIB                       convert  upstream
+AUE_UTIME                        convert  upstream
+
+# Sync gaps (FreeBSD main has the fix).
+AUE_PDOPENPID                    name     sync 951dcca4b40
+AUE_PDPTRACE                     convert  sync 318895df272
+AUE_PDPTRACE                     name     sync 951dcca4b40

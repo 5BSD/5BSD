@@ -643,6 +643,180 @@ ATF_TC_BODY(check_exec_and_exit, tc)
 	ATF_REQUIRE_EQ(0, close(out[0]));
 }
 
+/*
+ * audit_token_check(2) contract pins (locking-audit triage part 2,
+ * section 2): today's behaviour, documented in audit_token_get(2).
+ *
+ * The check names a process by its pid, lifetime id and exec generation
+ * only.  The image id, jail, user, group and audit ids and the reserved
+ * word are what the process had when the token was taken; the check does
+ * not compare them, so a token is not a credential and a check is not a
+ * fresh authorization.
+ */
+ATF_TC_WITHOUT_HEAD(check_compares_identity_only);
+ATF_TC_BODY(check_compares_identity_only, tc)
+{
+	/* Raw word indices; the layout is in bsm/audit_token_internal.h. */
+	static const int other[] = { 2, 4, 5, 6, 7 };
+	audit_token_t self, t;
+	size_t i;
+
+	pins_init();
+	tok_self(&self);
+
+	for (i = 0; i < nitems(other); i++) {
+		t = self;
+		t.__at_w[other[i]] ^= ~(uint64_t)0;
+		ATF_CHECK_EQ_MSG(0, pin_audit_token_check(&t, 0),
+		    "a change to word %d made the check fail: %s", other[i],
+		    strerror(errno));
+	}
+	t = self;
+	t.__at_w[3] ^= (uint64_t)0xffffffff << 32;	/* the jail half */
+	ATF_CHECK_EQ(0, pin_audit_token_check(&t, 0));
+
+	t = self;
+	t.__at_w[0] ^= 1;				/* lifetime id */
+	ATF_CHECK_EQ(ESRCH, fails(pin_audit_token_check(&t,
+	    AUDIT_TOKEN_MAY_EXEC | AUDIT_TOKEN_MAY_EXIT)));
+	t = self;
+	t.__at_w[1] ^= 1;				/* exec generation */
+	ATF_CHECK_EQ(ESRCH, fails(pin_audit_token_check(&t, 0)));
+	ATF_CHECK_EQ(0, pin_audit_token_check(&t, AUDIT_TOKEN_MAY_EXEC));
+	t = self;
+	/*
+	 * The pid half: the lookup is by pid, so this pins only that a
+	 * token with another pid names no process (the flipped pid is past
+	 * PID_MAX and is refused before any match), not the match itself.
+	 */
+	t.__at_w[3] ^= 0x7fffffff;
+	ATF_CHECK_EQ(ESRCH, fails(pin_audit_token_check(&t,
+	    AUDIT_TOKEN_MAY_EXEC | AUDIT_TOKEN_MAY_EXIT)));
+}
+
+/*
+ * A token taken before a credential change still matches after it, while
+ * a fresh token shows the new ids: the check does not revalidate them.
+ */
+ATF_TC(check_across_credential_change);
+ATF_TC_HEAD(check_across_credential_change, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(check_across_credential_change, tc)
+{
+	audit_token_t pre, post;
+	int tokp[2], go[2], status;
+	pid_t pid;
+	char c;
+
+	pins_init();
+	ATF_REQUIRE_EQ(0, pipe(tokp));
+	ATF_REQUIRE_EQ(0, pipe(go));
+	pid = fork();
+	ATF_REQUIRE(pid != -1);
+	if (pid == 0) {
+		audit_token_t t;
+
+		(void)close(tokp[0]);
+		(void)close(go[1]);
+		if (pin_audit_token_get(-1, 0, 0, &t) != 0)
+			_exit(1);
+		if (setgid(UNPRIV_GID) != 0 || setuid(UNPRIV_UID) != 0)
+			_exit(2);
+		/* The token is sent only once the ids have changed. */
+		if (write(tokp[1], &t, sizeof(t)) != sizeof(t))
+			_exit(1);
+		/* Stay until the parent is done. */
+		while (read(go[0], &c, 1) > 0)
+			;
+		_exit(0);
+	}
+	ATF_REQUIRE_EQ(0, close(tokp[1]));
+	ATF_REQUIRE_EQ(0, close(go[0]));
+	tok_read(tokp[0], &pre);
+	ATF_CHECK_EQ((uid_t)0, audit_token_to_euid(pre));
+	ATF_CHECK_EQ(0, pin_audit_token_check(&pre, 0));
+	tok_get(-1, pid, 0, &post);
+	ATF_CHECK_EQ((uid_t)UNPRIV_UID, audit_token_to_euid(post));
+	tok_same_process(pre, post);
+	ATF_REQUIRE_EQ(0, close(go[1]));
+	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
+	ATF_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+	ATF_REQUIRE_EQ(0, close(tokp[0]));
+}
+
+/*
+ * A process the caller may not see is reported as not existing, whatever
+ * the flags: the looker is jailed after it took the token of a process
+ * outside the jail, which is still alive throughout.
+ */
+ATF_TC(check_invisible_is_esrch);
+ATF_TC_HEAD(check_invisible_is_esrch, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(check_invisible_is_esrch, tc)
+{
+	struct iovec iov[2];
+	audit_token_t target, self;
+	pid_t tpid, looker;
+	int wfd, status, err;
+
+	pins_init();
+	tpid = child_waiting(&wfd, 0);
+	tok_get(-1, tpid, 0, &target);
+	ATF_REQUIRE_EQ(0, pin_audit_token_check(&target, 0));
+
+	looker = fork();
+	ATF_REQUIRE(looker != -1);
+	if (looker == 0) {
+		if (pin_audit_token_get(-1, 0, 0, &self) != 0)
+			_exit(10);
+		iov[0].iov_base = __DECONST(char *, "path");
+		iov[0].iov_len = sizeof("path");
+		iov[1].iov_base = __DECONST(char *, "/");
+		iov[1].iov_len = sizeof("/");
+		if (jail_set(iov, nitems(iov), JAIL_CREATE | JAIL_ATTACH) == -1)
+			_exit(11);
+		err = fails(pin_audit_token_check(&target, 0));
+		if (err == ENOSYS)
+			_exit(12);
+		if (err != ESRCH)
+			_exit(13);
+		if (fails(pin_audit_token_check(&target,
+		    AUDIT_TOKEN_MAY_EXEC | AUDIT_TOKEN_MAY_EXIT)) != ESRCH)
+			_exit(15);
+		/* The looker still matches itself. */
+		if (pin_audit_token_check(&self, 0) != 0)
+			_exit(14);
+		_exit(0);
+	}
+	ATF_REQUIRE_EQ(looker, waitpid(looker, &status, 0));
+	ATF_REQUIRE(WIFEXITED(status));
+	/* The target was alive all along. */
+	ATF_CHECK_EQ(0, pin_audit_token_check(&target, 0));
+	child_release(tpid, wfd, 0);
+	switch (WEXITSTATUS(status)) {
+	case 0:
+		break;
+	case 12:
+		atf_tc_fail("audit_token_check: %s", strerror(ENOSYS));
+	case 13:
+		atf_tc_fail("an invisible, live process was not ESRCH with "
+		    "flags 0");
+	case 14:
+		atf_tc_fail("the jailed looker's own token did not match");
+	case 15:
+		atf_tc_fail("an invisible, live process was not ESRCH with "
+		    "AUDIT_TOKEN_MAY_EXEC | AUDIT_TOKEN_MAY_EXIT");
+	default:
+		atf_tc_fail("looker setup failed: exit %d",
+		    WEXITSTATUS(status));
+	}
+}
+
 /* pdopentoken(2) opens the process the token names, and only it. */
 ATF_TC_WITHOUT_HEAD(pdopentoken_basic);
 ATF_TC_BODY(pdopentoken_basic, tc)
@@ -987,6 +1161,9 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, pd_get_needs_no_cansee);
 	ATF_TP_ADD_TC(tp, check_capmode);
 	ATF_TP_ADD_TC(tp, check_exec_and_exit);
+	ATF_TP_ADD_TC(tp, check_compares_identity_only);
+	ATF_TP_ADD_TC(tp, check_across_credential_change);
+	ATF_TP_ADD_TC(tp, check_invisible_is_esrch);
 	ATF_TP_ADD_TC(tp, pdopentoken_basic);
 	ATF_TP_ADD_TC(tp, pdopentoken_zombie);
 	ATF_TP_ADD_TC(tp, bad_arguments);
