@@ -784,11 +784,21 @@ cf_copy_fd(int fd, int out)
 
 	if (lseek(fd, 0, SEEK_SET) != 0)
 		return (errno);
-	while ((n = read(fd, buf, sizeof(buf))) > 0)
+	for (;;) {
+		if ((n = read(fd, buf, sizeof(buf))) < 0) {
+			if (errno == EINTR)
+				continue;
+			return (errno);
+		}
+		if (n == 0)
+			return (0);
 		for (off = 0; off < n; off += w)
-			if ((w = write(out, buf + off, (size_t)(n - off))) < 0)
-				return (errno);
-	return (n < 0 ? errno : 0);
+			if ((w = write(out, buf + off, (size_t)(n - off))) < 0) {
+				if (errno != EINTR)
+					return (errno);
+				w = 0;
+			}
+	}
 }
 
 /* Copy fd to a new temporary file; its name in path. */
