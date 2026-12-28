@@ -22,7 +22,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 22, 2026
+.Dd December 27, 2026
 .Dt LIBPROCSTAT 3
 .Os
 .Sh NAME
@@ -569,6 +569,26 @@ argument indicates an actual error message in case of failure.
 .Nm procstat_get_sem_info
 .It Li PS_FST_TYPE_SHM
 .Nm procstat_get_shm_info
+.It Li PS_FST_TYPE_PGRPDESC , Li PS_FST_TYPE_SESSDESC
+The
+.Va fs_path
+field from live inspection or a process core contains
+.Li pgid=
+or
+.Li sid=
+followed by the captured ID.
+.It Li PS_FST_TYPE_PROCDESC , Li PS_FST_TYPE_JAILDESC
+Process or jail descriptor.
+.It Li PS_FST_TYPE_KQUEUE , Li PS_FST_TYPE_MQUEUE
+Event queue or POSIX message queue.
+.It Li PS_FST_TYPE_INOTIFY , Li PS_FST_TYPE_EVENTFD , Li PS_FST_TYPE_TIMERFD
+Inotify, event or timer descriptor.
+.It Li PS_FST_TYPE_NTSYNC , Li PS_FST_TYPE_LINUXSIGNALFD , Li PS_FST_TYPE_LINUXPERF
+NT synchronization, Linux signal or Linux performance event descriptor.
+.It Li PS_FST_TYPE_DEV
+Generic device descriptor.
+.It Li PS_FST_TYPE_DQ
+DescriptorQueue object reported by the kernel memory reader.
 .It Li PS_FST_TYPE_CRYPTO
 No type-specific accessor; the generic
 .Vt filestat

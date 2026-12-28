@@ -23,7 +23,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd December 22, 2026
+.Dd December 27, 2026
 .Dt PROCSTAT 1
 .Os
 .Sh NAME
@@ -217,6 +217,14 @@ subcommand flag is used then additional capability information is printed.
 Display the events registered in the process kqueues.
 The filter name, filter-specific identifier, flags, filter-specific flags,
 system and user data, and event status are displayed.
+For process group and session descriptors, the filter is
+.Li PROCDESC
+and the identifier is the watched file descriptor.
+An
+.Li EXIT
+event reports destruction of the group or session.
+See
+.Xr jobdesc 2 .
 If the
 .Fl v
 verbose flag is provided to the subcommand, the values of the ext array
