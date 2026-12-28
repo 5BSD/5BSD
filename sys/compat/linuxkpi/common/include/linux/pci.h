@@ -416,7 +416,18 @@ int _lkpi_pci_enable_msi_range(struct pci_dev *pdev, int minvec, int maxvec);
 static inline bool
 dev_is_pci(struct device *dev)
 {
-	return (is_pci_device(dev->bsddev));
+	device_t parent;
+	devclass_t vgapci;
+
+	if (dev->bsddev == NULL)
+		return (false);
+	if (is_pci_device(dev->bsddev))
+		return (true);
+	/* DRM attaches under the vgapci wrapper for its PCI function. */
+	parent = device_get_parent(dev->bsddev);
+	vgapci = devclass_find("vgapci");
+	return (parent != NULL && vgapci != NULL &&
+	    device_get_devclass(parent) == vgapci && is_pci_device(parent));
 }
 
 static inline uint16_t
