@@ -1,0 +1,587 @@
+From b519fa8e0220a1871a861fa4a56be271e9fee2d5 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:33:22 -0600
+Subject: [PATCH 13/29] Document how the descriptor types are observed
+
+The pages of the descriptor types did not say how their descriptors
+show up in the tools.  Add an OBSERVABILITY section to envfd(2),
+ifnet(2), vnet_create(2), jail(2), procdesc(4), ntsync(4),
+mac_capability(4) and trustedzfs(3): the procstat(1) type letter and
+libxo name, the fstat(1) name and what follows it, the rights names of
+procstat -C where the type has its own rights, what kdump(1) and
+truss(1) decode, and the DTrace provider; and refer to the tools.
+
+crypto(4) never mentioned crypto descriptors, which only
+libcryptodesc(3) described: add a section on the descriptors and the
+control descriptor, the requests that mint, narrow and revoke them, their
+kqueue filter, and how the tools show them.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ lib/libsys/envfd.2              | 37 ++++++++++++++++++-
+ lib/libsys/ifnet.2              | 33 ++++++++++++++++-
+ lib/libsys/jail.2               | 53 ++++++++++++++++++++++++++-
+ lib/libsys/vnet_create.2        | 28 ++++++++++++++-
+ lib/libtrustedzfs/trustedzfs.3  | 24 ++++++++++++-
+ share/man/man4/crypto.4         | 63 ++++++++++++++++++++++++++++++++-
+ share/man/man4/mac_capability.4 | 29 ++++++++++++++-
+ share/man/man4/ntsync.4         | 30 +++++++++++++++-
+ share/man/man4/procdesc.4       | 49 ++++++++++++++++++++++++-
+ 9 files changed, 337 insertions(+), 9 deletions(-)
+
+diff --git a/lib/libsys/envfd.2 b/lib/libsys/envfd.2
+index f83018a885..035df4e041 100644
+--- a/lib/libsys/envfd.2
++++ b/lib/libsys/envfd.2
+@@ -3,7 +3,7 @@
+ .\"
+ .\" Copyright (c) 2026 Kory Heard
+ .\"
+-.Dd July 24, 2026
++.Dd December 26, 2026
+ .Dt ENVFD_CREATE 2
+ .Os
+ .Sh NAME
+@@ -256,6 +256,39 @@ probes.
+ The installed
+ .Pa /usr/share/dtrace/envfd-events
+ script provides a lifecycle view without tracing names or value contents.
++.Sh OBSERVABILITY
++An environment descriptor is shown by
++.Xr procstat 1
++.Fl f
++with the type letter
++.Sq N
++.Pq libxo Va fd_type No envfd ,
++and by
++.Xr fstat 1
++as
++.Ql [envfd] ,
++both with its name as
++.Ql envfd: Ns Ar name .
++.Xr kdump 1
++and
++.Xr truss 1
++decode the
++.Dv SPECIALFD_ENVFD
++request of
++.Fn envfd_create ,
++truss with the name, and name the
++.Dv ENVFD_GETINFO
++request and the
++.Dv NOTE_ENVFD_*
++flags of
++.Dv EVFILT_ENVFD
++events, which
++.Xr procstat 1
++.Fl k
++also shows.
++The
++.Va envfd
++DTrace provider traces the descriptors' life and writes.
+ .Sh RETURN VALUES
+ On success,
+ .Fn envfd_create
+@@ -300,6 +333,8 @@ The generation cannot be advanced.
+ The shared object is write-sealed.
+ .El
+ .Sh SEE ALSO
++.Xr fstat 1 ,
++.Xr procstat 1 ,
+ .Xr cap_enter 2 ,
+ .Xr cap_ioctls_limit 2 ,
+ .Xr cap_rights_limit 2 ,
+diff --git a/lib/libsys/ifnet.2 b/lib/libsys/ifnet.2
+index 35b54c3c99..96fc1d56bb 100644
+--- a/lib/libsys/ifnet.2
++++ b/lib/libsys/ifnet.2
+@@ -2,7 +2,7 @@
+ .\"
+ .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+ .\"
+-.Dd December 20, 2026
++.Dd December 26, 2026
+ .Dt IFNET 2
+ .Os
+ .Sh NAME
+@@ -597,6 +597,33 @@ is
+ since no
+ .Dv SIGIO
+ is ever sent.
++.Sh OBSERVABILITY
++An interface descriptor is shown by
++.Xr procstat 1
++.Fl f
++with the type letter
++.Sq I
++.Pq libxo Va fd_type No ifnet ,
++and by
++.Xr fstat 1
++as
++.Ql [ifnet] ,
++both with the interface's current name.
++.Xr kdump 1
++and
++.Xr truss 1
++decode the
++.Dv IFNR_*
++rights and the
++.Dv IFNET_*
++flags of
++.Fn ifnet_open ,
++.Fn ifnet_create
++and
++.Fn ifnet_derive .
++The
++.Va ifdesc
++DTrace provider traces the descriptors.
+ .Sh RETURN VALUES
+ .Fn ifnet_open ,
+ .Fn ifnet_create
+@@ -711,6 +738,10 @@ was given and the interface is being destroyed.
+ No descriptor is available.
+ .El
+ .Sh SEE ALSO
++.Xr fstat 1 ,
++.Xr kdump 1 ,
++.Xr procstat 1 ,
++.Xr truss 1 ,
+ .Xr cap_ioctls_limit 2 ,
+ .Xr cap_xfer_limit 2 ,
+ .Xr ioctl 2 ,
+diff --git a/lib/libsys/jail.2 b/lib/libsys/jail.2
+index 20f3c6e35c..8a272f405a 100644
+--- a/lib/libsys/jail.2
++++ b/lib/libsys/jail.2
+@@ -23,7 +23,7 @@
+ .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ .\" SUCH DAMAGE.
+ .\"
+-.Dd December 23, 2026
++.Dd December 26, 2026
+ .Dt JAIL 2
+ .Os
+ .Sh NAME
+@@ -347,6 +347,54 @@ work the same as
+ and
+ .Fn jail_remove ,
+ except that they operate on the jail referred to by the passed descriptor.
++.Sh OBSERVABILITY
++A jail descriptor is shown by
++.Xr procstat 1
++.Fl f
++with the type letter
++.Sq J
++.Pq libxo Va fd_type No jaildesc ,
++and by
++.Xr fstat 1
++as
++.Ql [jaildesc] .
++.Xr procstat 1
++.Fl C
++names its rights
++.Dv CAP_JAIL_ATTACH
++.Pq ja ,
++.Dv CAP_JAIL_REMOVE
++.Pq jr ,
++.Dv CAP_JAIL_SET
++.Pq js ,
++.Dv CAP_JAIL_VNET
++.Pq jv ,
++.Dv CAP_JAIL_SOCKET
++.Pq jso
++and
++.Dv CAP_JAIL_IFMOVE
++.Pq jim .
++.Xr procstat 1
++.Fl k ,
++.Xr kdump 1
++and
++.Xr truss 1
++name the
++.Dv NOTE_JAIL_*
++flags of
++.Dv EVFILT_JAIL
++and
++.Dv EVFILT_JAILDESC
++events, and
++.Xr truss 1
++decodes
++.Fn jail_attach_jd ,
++.Fn jail_remove_jd
++and
++.Fn jail_socket .
++The
++.Va jaildesc
++DTrace provider traces the descriptors.
+ .Sh RETURN VALUES
+ If successful,
+ .Fn jail ,
+@@ -643,8 +691,11 @@ is given as 0 beneath a supervised or bound jail, and with
+ when the supervisor's queue is full
+ .Pq Xr dq 4 , Dq Served jails .
+ .Sh SEE ALSO
++.Xr fstat 1 ,
++.Xr procstat 1 ,
+ .Xr chdir 2 ,
+ .Xr chroot 2 ,
++.Xr kqueue 2 ,
+ .Xr vnet_create 2 ,
+ .Xr jail 8
+ .Sh HISTORY
+diff --git a/lib/libsys/vnet_create.2 b/lib/libsys/vnet_create.2
+index 90b0a712ac..29e7a25c1b 100644
+--- a/lib/libsys/vnet_create.2
++++ b/lib/libsys/vnet_create.2
+@@ -1,6 +1,6 @@
+ .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+ .\" SPDX-License-Identifier: BSD-2-Clause
+-.Dd December 23, 2026
++.Dd December 26, 2026
+ .Dt VNET_CREATE 2
+ .Os
+ .Sh NAME
+@@ -179,6 +179,28 @@ and an
+ .Dv EVFILT_READ
+ kqueue event with
+ .Dv EV_EOF .
++.Sh OBSERVABILITY
++A virtual network stack descriptor is shown by
++.Xr procstat 1
++.Fl f
++with the type letter
++.Sq V
++.Pq libxo Va fd_type No vnet ,
++and by
++.Xr fstat 1
++as
++.Ql [vnet] .
++.Xr kdump 1
++and
++.Xr truss 1
++decode the
++.Dv VNR_*
++rights and the
++.Dv VNET_*
++flags of
++.Fn vnet_create
++and
++.Fn vnet_open .
+ .Sh RETURN VALUES
+ .Rv -std
+ .Sh ERRORS
+@@ -206,6 +228,10 @@ The target prison is dying or no longer exists.
+ The kernel was built without VIMAGE.
+ .El
+ .Sh SEE ALSO
++.Xr fstat 1 ,
++.Xr kdump 1 ,
++.Xr procstat 1 ,
++.Xr truss 1 ,
+ .Xr jail 2 ,
+ .Xr jail_socket 2 ,
+ .Xr sysctl 3 ,
+diff --git a/lib/libtrustedzfs/trustedzfs.3 b/lib/libtrustedzfs/trustedzfs.3
+index efefe9fa75..42b98dcb5a 100644
+--- a/lib/libtrustedzfs/trustedzfs.3
++++ b/lib/libtrustedzfs/trustedzfs.3
+@@ -1,6 +1,6 @@
+ .\" SPDX-License-Identifier: BSD-2-Clause
+ .\" Copyright (c) 2026 Kory Heard
+-.Dd December 22, 2026
++.Dd December 26, 2026
+ .Dt TRUSTEDZFS 3
+ .Os
+ .Sh NAME
+@@ -453,6 +453,26 @@ If that cleanup also fails, a kernel warning identifies the dataset and both
+ errors; the dataset may remain and requires reconciliation before retrying.
+ An unsuccessful create or clone therefore does not guarantee absence of the
+ requested dataset.
++.Sh OBSERVABILITY
++A dataset handle is shown by
++.Xr procstat 1
++.Fl f
++with the type letter
++.Sq Z
++.Pq libxo Va fd_type No zfshandle ,
++and by
++.Xr fstat 1
++as
++.Ql [zfshandle] ,
++both with the dataset name.
++.Xr kdump 1
++and
++.Xr truss 1
++name the
++.Dv ZFD_*
++requests.
++The DTrace probes are described in
++.Sx DTRACE .
+ .Sh RETURN VALUES
+ Functions documented as returning a handle or file descriptor return a
+ non-negative descriptor on success.
+@@ -517,6 +537,8 @@ and
+ take no namespace lock and fire none of these probes.
+ These measurements include the overhead of enabled tracing.
+ .Sh SEE ALSO
++.Xr fstat 1 ,
++.Xr procstat 1 ,
+ .Xr cap_ioctls_limit 2 ,
+ .Xr cap_rights_limit 2 ,
+ .Xr kqueue 2 ,
+diff --git a/share/man/man4/crypto.4 b/share/man/man4/crypto.4
+index bd50863ffa..f8d1267403 100644
+--- a/share/man/man4/crypto.4
++++ b/share/man/man4/crypto.4
+@@ -64,7 +64,7 @@
+ .\" ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+ .\" THE POSSIBILITY OF SUCH DAMAGE.
+ .\"
+-.Dd May 17, 2026
++.Dd December 26, 2026
+ .Dt CRYPTO 4
+ .Os
+ .Sh NAME
+@@ -347,7 +347,68 @@ to include in the authentication mode.
+ Destroys the session identified by
+ .Fa ses_id .
+ .El
++.Sh CRYPTO DESCRIPTORS
++A
++.Pa /dev/crypto
++descriptor can also mint
++.Em crypto descriptors ,
++file descriptors of type
++.Dv DTYPE_CRYPTO
++that each wrap one session or one kernel-resident key, with a rights mask
++.Pq Dv CRYPTODESC_RIGHT_*
++and an optional lifetime fixed at mint time:
++.Dv CIOCGCRYPTODESC
++mints one from caller key material,
++.Dv CIOCGCRYPTODESCGENERATE
++from a key the kernel generates,
++.Dv CIOCSCRYPTODESCRIGHTS
++narrows the rights of a descriptor,
++.Dv CIOCCRYPTODESCREVOKE
++revokes it,
++.Dv CIOCCRYPTODESCDERIVE
++mints a descriptor for a child session derived from a descriptor's secret,
++and
++.Dv CIOCGCRYPTOKEYDESC
++mints one for an asymmetric key.
++.Dv CIOCGCRYPTOCONTROL
++returns a narrowed control descriptor
++.Pq a Dq cryptoctl
++with a scope and rights of its own.
++These requests are declared in
++.In sys/cryptodesc.h ,
++and
++.Xr libcryptodesc 3
++wraps them.
++A crypto descriptor reports the
++.Dv EVFILT_CRYPTODESC
++kqueue filter
++.Pq see Xr kqueue 2 .
++.Pp
++.Xr procstat 1
++.Fl f
++shows crypto and control descriptors with the type letter
++.Sq C
++.Pq libxo Va fd_type No crypto ,
++and
++.Xr fstat 1
++as
++.Ql [crypto] ,
++both followed by the descriptor's mode, algorithms, rights, state and
++generation, or the control descriptor's scope and rights; never key
++material.
++.Xr procstat 1
++.Fl k ,
++.Xr kdump 1
++and
++.Xr truss 1
++name the
++.Dv NOTE_CRYPTODESC_*
++flags.
+ .Sh SEE ALSO
++.Xr fstat 1 ,
++.Xr procstat 1 ,
++.Xr kqueue 2 ,
++.Xr libcryptodesc 3 ,
+ .Xr aesni 4 ,
+ .Xr armv8crypto 4 ,
+ .Xr ccr 4 ,
+diff --git a/share/man/man4/mac_capability.4 b/share/man/man4/mac_capability.4
+index 73ea9679d7..83c345a7ea 100644
+--- a/share/man/man4/mac_capability.4
++++ b/share/man/man4/mac_capability.4
+@@ -23,7 +23,7 @@
+ .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ .\" SUCH DAMAGE.
+ .\"
+-.Dd December 23, 2026
++.Dd December 26, 2026
+ .Dt MAC_CAPABILITY 4
+ .Os
+ .Sh NAME
+@@ -492,6 +492,29 @@ Its peer reads end of file, its
+ .Xr flock 2
+ locks are released, and its file system can be unmounted, only once that
+ close has run.
++.Sh OBSERVABILITY
++A capability descriptor is shown by
++.Xr procstat 1
++.Fl f
++with the type letter
++.Sq M
++.Pq libxo Va fd_type No mac_capability ,
++and by
++.Xr fstat 1
++as
++.Ql [mac_capability] ,
++both with the descriptor's identity.
++The request structures and numbers are installed as
++.In dev/mac_capability/mac_capability_ioctl.h ,
++so
++.Xr kdump 1
++and
++.Xr truss 1
++name the
++.Dv MAC_CAPABILITY_*
++requests.
++The DTrace providers are listed in
++.Sx DTRACE PROBES .
+ .Sh SYSCTL VARIABLES
+ .Bl -tag -width kern.mac_capability.service_details
+ .It Va kern.mac_capability.services
+@@ -909,6 +932,10 @@ if (kevent(kq, NULL, 0, &ev, 1, NULL) > 0) {
+ }
+ .Ed
+ .Sh SEE ALSO
++.Xr fstat 1 ,
++.Xr kdump 1 ,
++.Xr procstat 1 ,
++.Xr truss 1 ,
+ .Xr audit_token 3 ,
+ .Xr capsicum 4 ,
+ .Xr mac 4 ,
+diff --git a/share/man/man4/ntsync.4 b/share/man/man4/ntsync.4
+index c808dfdac3..d86219a94c 100644
+--- a/share/man/man4/ntsync.4
++++ b/share/man/man4/ntsync.4
+@@ -6,7 +6,7 @@
+ .\" This documentation was written by Konstantin Belousov <kib@FreeBSD.org>
+ .\" under sponsorship from the FreeBSD Foundation.
+ .\"
+-.Dd June 19, 2026
++.Dd December 26, 2026
+ .Dt NTSYNC 4
+ .Os
+ .Sh NAME
+@@ -296,7 +296,35 @@ object is not allowed to be listed in the
+ .Dv objs
+ array.
+ .El
++.Sh OBSERVABILITY
++A semaphore, mutex or event descriptor is shown by
++.Xr procstat 1
++.Fl f
++with the type letter
++.Sq S
++.Pq libxo Va fd_type No ntsync ,
++and by
++.Xr fstat 1
++as
++.Ql [ntsync] ;
++the
++.Pa /dev/ntsync
++descriptor itself is a vnode.
++.Xr kdump 1
++and
++.Xr truss 1
++name the
++.Dv NTSYNC_IOC_*
++requests.
++The
++.Va ntsync
++DTrace provider traces the objects.
+ .Sh SEE ALSO
++.Xr fstat 1 ,
++.Xr kdump 1 ,
++.Xr procstat 1 ,
++.Xr truss 1
++.Pp
+ Refer to the file
+ .Pa Documentation/userspace-api/ntsync.rst
+ in the Linux kernel sources for the Linux API reference,
+diff --git a/share/man/man4/procdesc.4 b/share/man/man4/procdesc.4
+index c91d16842d..f0f13ec8ae 100644
+--- a/share/man/man4/procdesc.4
++++ b/share/man/man4/procdesc.4
+@@ -27,7 +27,7 @@
+ .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ .\" SUCH DAMAGE.
+ .\"
+-.Dd May 15, 2020
++.Dd December 26, 2026
+ .Dt PROCDESC 4
+ .Os
+ .Sh NAME
+@@ -67,7 +67,54 @@ or identify the process without requiring PIDs.
+ Two process descriptors can be compared using
+ .Xr pdcmp 2
+ to determine whether they refer to the same process.
++.Sh OBSERVABILITY
++A process descriptor is shown by
++.Xr procstat 1
++.Fl f
++with the type letter
++.Sq P
++.Pq libxo Va fd_type No procdesc ,
++and by
++.Xr fstat 1
++as
++.Ql [procdesc] .
++.Xr procstat 1
++.Fl C
++names its rights
++.Dv CAP_PDGETPID
++.Pq pg ,
++.Dv CAP_PDWAIT
++.Pq pw ,
++.Dv CAP_PDKILL
++.Pq pk ,
++.Dv CAP_PDDUPFD
++.Pq pd
++and
++.Dv CAP_PTRACE
++.Pq pt .
++.Xr kdump 1
++and
++.Xr truss 1
++decode the
++.Dv PD_*
++flags of
++.Xr pdfork 2 ,
++.Fn pdopenpid
++and
++.Fn pdrfork ,
++and the arguments of
++.Fn pdwait ,
++.Fn pddupfd
++and
++.Fn pdptrace .
++The
++.Va procdescriptor
++DTrace provider traces the descriptors.
+ .Sh SEE ALSO
++.Xr fstat 1 ,
++.Xr kdump 1 ,
++.Xr procstat 1 ,
++.Xr truss 1 ,
+ .Xr fork 2 ,
+ .Xr kill 2 ,
+ .Xr kqueue 2 ,
+-- 
+2.98.0
+

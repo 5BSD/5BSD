@@ -1,0 +1,66 @@
+From fc63ab0da2b1ab4e0c9f506f88600b95b49008de Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:49:53 -0600
+Subject: [PATCH 5/5] coalition: correct the jail OSD comment and the jails
+ chapter
+
+The coalition's jail OSD points from an enlisted prison back to its
+membership and drives the member's cleanup when the jail dies.  It is
+not consulted at fork: coalition_process_fork() follows the parent's
+process membership only, and no jail-attach hook exists.  The comment
+above the OSD slot and docs/book/src/compat/jails.md said that a process
+forked inside an enlisted jail joins the coalition through the OSD.
+Say what happens instead.
+
+The man page index now gives mac_capability_coalition(4) the
+description its page has.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ docs/book/src/appendix/man-index.md               | 2 +-
+ docs/book/src/compat/jails.md                     | 2 +-
+ sys/dev/mac_capability/mac_capability_coalition.c | 2 +-
+ 3 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/docs/book/src/appendix/man-index.md b/docs/book/src/appendix/man-index.md
+index 9e66ff2c56..318dae53ed 100644
+--- a/docs/book/src/appendix/man-index.md
++++ b/docs/book/src/appendix/man-index.md
+@@ -105,7 +105,7 @@ was retired with the channel service in channel S5; see channel(4).
+ |---|---|
+ | mac_capability(4) | Capability Message Interface |
+ | mac_capability_capprotect(4) | MAC_CAPABILITY capability protection service |
+-| mac_capability_coalition(4) | capability-based resource group management |
++| mac_capability_coalition(4) | process and resource group lifecycle |
+ | mac_capability_isolation(4) | MAC_CAPABILITY resource isolation service |
+ | mac_capability_mount(4) | MAC_CAPABILITY capability-based filesystem mounting |
+ | mac_capability_node(4) | MAC_CAPABILITY per-process inspection and control service |
+diff --git a/docs/book/src/compat/jails.md b/docs/book/src/compat/jails.md
+index 5f8bae4aff..6c1b02730a 100644
+--- a/docs/book/src/compat/jails.md
++++ b/docs/book/src/compat/jails.md
+@@ -60,7 +60,7 @@ mac_capability_system(4) bounds the request: at most `SYS_JAIL_MAXPARAMS` (16) p
+ 
+ A coalition (mac_capability_coalition, see [Coalitions and Accounting](../capability/coalitions-and-accounting.md)) groups processes, channels, sockets and jails so that terminating the group revokes everything in it. A jail joins a coalition by enlisting its jail descriptor (`COALITION_OP_ENLIST`); the descriptor must carry `CAP_JAIL_REMOVE`, and a dead or invalid prison is refused with `ENOENT`. Termination of the coalition then calls `prison_remove()` on each enlisted jail, alongside `SIGKILL` for processes, `soshutdown(SHUT_RDWR)` for sockets and revocation for channels.
+ 
+-The other direction is handled too. The coalition attaches jail OSD to the prison when it enlists it; if the jail dies first, through `jail -r` or `jail_remove_jd`, the OSD destructor queues a cleanup task that removes the member from the coalition, drops the prison reference, and emits `COALITION_NOTE_MEMBER_REMOVED`. If that jail was the coalition's designated leader, its death terminates the coalition (`COALITION_OP_SET_LEADER`). Jail membership is inherited across fork through the same OSD, so a process forked inside an enlisted jail is accounted to the coalition. `kern.mac_capability_coalition.count` and `members` report use. The jail-death race and churn cases are exercised by the coalition tests under `INVARIANTS` and `WITNESS`.
++The other direction is handled too. The coalition attaches jail OSD to the prison when it enlists it; if the jail dies first, through `jail -r` or `jail_remove_jd`, the OSD destructor queues a cleanup task that removes the member from the coalition, drops the prison reference, and emits `COALITION_NOTE_MEMBER_REMOVED`. If that jail was the coalition's designated leader, its death terminates the coalition (`COALITION_OP_SET_LEADER`). Enlisting a jail does not enlist its processes: a process that attaches to the jail, or is forked inside it, keeps the coalition membership it inherited from its parent, if any. `kern.mac_capability_coalition.count` and `members` report use. The jail-death race and churn cases are exercised by the coalition tests under `INVARIANTS` and `WITNESS`.
+ 
+ ## Jails and the packet filter
+ 
+diff --git a/sys/dev/mac_capability/mac_capability_coalition.c b/sys/dev/mac_capability/mac_capability_coalition.c
+index 2bd38bf7d9..647d588686 100644
+--- a/sys/dev/mac_capability/mac_capability_coalition.c
++++ b/sys/dev/mac_capability/mac_capability_coalition.c
+@@ -282,7 +282,7 @@ coalition_proc_hash_idx(struct proc *p)
+ 	    (COALITION_PROC_HASH_SIZE - 1));
+ }
+ 
+-/* Jail OSD for fork inheritance */
++/* Jail OSD: membership back-pointer and cleanup */
+ static u_int coalition_jail_osd_slot;
+ 
+ struct coalition_jail_osd {
+-- 
+2.98.0
+

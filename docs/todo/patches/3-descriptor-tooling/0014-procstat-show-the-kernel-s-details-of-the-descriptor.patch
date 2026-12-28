@@ -1,0 +1,352 @@
+From 5bd5501df141351a15dec9049815f312e6f205a3 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:36:32 -0600
+Subject: [PATCH 14/29] procstat: show the kernel's details of the descriptor
+ types
+
+procstat -f printed only the name for the 5BSD descriptor types, or "-",
+although the kernel fills a type-specific record for most of them.
+After the name, show from procstat_get_kinfo_file():
+
+- channel: kind, state, and for an end the peer's pid and the messages
+  and bytes queued, otherwise the pending connections;
+- envfd: value size and limit, generation and state;
+- ifnet: index, generation, rights, and whether it was destroyed;
+- vnet: jail ID, rights and flags (netonly, owning, gone);
+- TrustedZFS handle: rights, and whether it was invalidated;
+- jail descriptor: jail ID; process descriptor: pid;
+- ntsync: object kind and counts.
+
+In text they are key=value words after the name, in structured output
+keys of their own.  Other types keep their padded name column.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ usr.bin/procstat/procstat.1             |  39 ++++++
+ usr.bin/procstat/procstat_files.c       | 177 +++++++++++++++++++++++-
+ usr.bin/procstat/tests/procstat_test.sh |  44 ++++++
+ 3 files changed, 258 insertions(+), 2 deletions(-)
+
+diff --git a/usr.bin/procstat/procstat.1 b/usr.bin/procstat/procstat.1
+index 12dd8e9bc7..0f48e01c8d 100644
+--- a/usr.bin/procstat/procstat.1
++++ b/usr.bin/procstat/procstat.1
+@@ -401,6 +401,45 @@ network protocol
+ file path or socket addresses (if available)
+ .El
+ .Pp
++For some descriptor types the name is followed by the kernel's details of
++the object, as
++.Ar key Ns = Ns Ar value
++words in text and as keys of their own in structured output:
++.Bl -tag -width X -compact
++.It c
++kind
++.Pq end, listener or connector ,
++state, and for an end the peer's process ID and the messages and bytes
++queued for receipt, otherwise the connections pending
++.It I
++interface index, generation and
++.Dv IFNR_*
++rights, and
++.Dq destroyed
++once the interface is gone
++.It J
++jail ID
++.It N
++value size and limit, generation, and state
++.Pq unwritten, ready or sealed
++.It P
++process ID
++.It S
++object kind and its counts
++.It V
++jail ID and
++.Dv VNR_*
++rights, and
++.Dq netonly ,
++.Dq owning
++or
++.Dq gone
++.It Z
++dataset handle rights, and
++.Dq invalid
++once the handle is
++.El
++.Pp
+ The following file descriptor types may be displayed:
+ .Pp
+ .Bl -tag -width X -compact
+diff --git a/usr.bin/procstat/procstat_files.c b/usr.bin/procstat/procstat_files.c
+index 34cdab2cbd..964b6209aa 100644
+--- a/usr.bin/procstat/procstat_files.c
++++ b/usr.bin/procstat/procstat_files.c
+@@ -29,6 +29,8 @@
+ 
+ #include <sys/param.h>
+ #include <sys/capsicum.h>
++#include <sys/channel.h>
++#include <sys/envfd.h>
+ #include <sys/socket.h>
+ #include <sys/sysctl.h>
+ #include <sys/un.h>
+@@ -42,6 +44,7 @@
+ #include <err.h>
+ #include <libprocstat.h>
+ #include <inttypes.h>
++#include <stdbool.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -403,6 +406,171 @@ print_capability(cap_rights_t *rightsp, u_int capwidth)
+ 	xo_close_list("capabilities");
+ }
+ 
++static bool
++has_file_details(int type)
++{
++
++	switch (type) {
++	case PS_FST_TYPE_CHANNEL:
++	case PS_FST_TYPE_ENVFD:
++	case PS_FST_TYPE_IFNET:
++	case PS_FST_TYPE_JAILDESC:
++	case PS_FST_TYPE_NTSYNC:
++	case PS_FST_TYPE_PROCDESC:
++	case PS_FST_TYPE_VNET:
++	case PS_FST_TYPE_ZFSHANDLE:
++		return (true);
++	default:
++		return (false);
++	}
++}
++
++/*
++ * The kernel's details of a descriptor of the types that have them, after
++ * the name: in text as " key=value" words, in structured output as keys of
++ * their own.  Returns false if the type has none to show.
++ */
++static bool
++print_file_details(struct procstat *procstat, struct filestat *fst)
++{
++	struct kinfo_file kif;
++	const char *str;
++	__typeof__(kif.kf_un.kf_ntsync) *nt;
++
++	if (procstat_get_kinfo_file(procstat, fst, &kif, NULL) != 0)
++		return (false);
++	switch (fst->fs_type) {
++	case PS_FST_TYPE_PROCDESC:
++		xo_emit(" pid={:pd_pid/%d}", kif.kf_un.kf_proc.kf_pid);
++		return (true);
++
++	case PS_FST_TYPE_JAILDESC:
++		xo_emit(" jid={:jail_id/%d}", kif.kf_un.kf_jail.kf_jid);
++		return (true);
++
++	case PS_FST_TYPE_CHANNEL:
++		switch (kif.kf_un.kf_channel.kf_chan_kind) {
++		case CHAN_END:		str = "end"; break;
++		case CHAN_LISTENER:	str = "listener"; break;
++		case CHAN_CONNECTOR:	str = "connector"; break;
++		default:		str = NULL; break;
++		}
++		if (str != NULL)
++			xo_emit(" {:channel_kind/%s}", str);
++		else
++			xo_emit(" kind={:channel_kind/%u}",
++			    kif.kf_un.kf_channel.kf_chan_kind);
++		switch (kif.kf_un.kf_channel.kf_chan_state) {
++		case CHAN_S_CONNECTED:	str = "connected"; break;
++		case CHAN_S_PEER_CLOSED: str = "peer_closed"; break;
++		case CHAN_S_SHUTDOWN:	str = "shutdown"; break;
++		case CHAN_S_REVOKED:	str = "revoked"; break;
++		case CHAN_S_LISTENING:	str = "listening"; break;
++		case CHAN_S_DEAD:	str = "dead"; break;
++		default:		str = NULL; break;
++		}
++		if (str != NULL)
++			xo_emit(" {:channel_state/%s}", str);
++		else
++			xo_emit(" state={:channel_state/%u}",
++			    kif.kf_un.kf_channel.kf_chan_state);
++		if (kif.kf_un.kf_channel.kf_chan_kind == CHAN_END)
++			xo_emit(" peer={:channel_peer_pid/%d}"
++			    " queued={:channel_queued_messages/%u}"
++			    "/{:channel_queued_bytes/%u}",
++			    kif.kf_un.kf_channel.kf_chan_peer_pid,
++			    kif.kf_un.kf_channel.kf_chan_rcv_msgs,
++			    kif.kf_un.kf_channel.kf_chan_rcv_bytes);
++		else
++			xo_emit(" pending={:channel_pending/%u}",
++			    kif.kf_un.kf_channel.kf_chan_pending);
++		return (true);
++
++	case PS_FST_TYPE_ENVFD:
++		xo_emit(" size={:envfd_size/%ju}/{:envfd_max_size/%ju}"
++		    " gen={:envfd_generation/%ju}",
++		    (uintmax_t)kif.kf_un.kf_envfd.kf_envfd_value_size,
++		    (uintmax_t)kif.kf_un.kf_envfd.kf_envfd_max_size,
++		    (uintmax_t)kif.kf_un.kf_envfd.kf_envfd_generation);
++		switch (kif.kf_un.kf_envfd.kf_envfd_state) {
++		case ENVFD_STATE_UNWRITTEN:	str = "unwritten"; break;
++		case ENVFD_STATE_READY:		str = "ready"; break;
++		case ENVFD_STATE_SEALED:	str = "sealed"; break;
++		default:			str = NULL; break;
++		}
++		if (str != NULL)
++			xo_emit(" {:envfd_state/%s}", str);
++		else
++			xo_emit(" state={:envfd_state/%u}",
++			    kif.kf_un.kf_envfd.kf_envfd_state);
++		return (true);
++
++	case PS_FST_TYPE_ZFSHANDLE:
++		xo_emit(" rights={q:zfshandle_rights/%#jx}"
++		    "{e:zfshandle_valid/%u}",
++		    (uintmax_t)kif.kf_un.kf_zfshandle.kf_zh_rights,
++		    kif.kf_un.kf_zfshandle.kf_zh_valid);
++		if (kif.kf_un.kf_zfshandle.kf_zh_valid == 0)
++			xo_emit(" invalid");
++		return (true);
++
++	case PS_FST_TYPE_IFNET:
++		xo_emit(" index={:ifnet_index/%u} gen={:ifnet_generation/%u}"
++		    " rights={q:ifnet_rights/%#jx}",
++		    kif.kf_un.kf_ifnet.kf_ifnet_index,
++		    kif.kf_un.kf_ifnet.kf_ifnet_gen,
++		    (uintmax_t)kif.kf_un.kf_ifnet.kf_ifnet_rights);
++		if ((kif.kf_un.kf_ifnet.kf_ifnet_flags & KF_IFNET_HUP) != 0)
++			xo_emit(" {:ifnet_state/destroyed}");
++		return (true);
++
++	case PS_FST_TYPE_VNET:
++		xo_emit(" jid={:vnet_jail_id/%d} rights={q:vnet_rights/%#jx}",
++		    kif.kf_un.kf_vnet.kf_vnet_jid,
++		    (uintmax_t)kif.kf_un.kf_vnet.kf_vnet_rights);
++		xo_open_list("vnet_flags");
++		if ((kif.kf_un.kf_vnet.kf_vnet_flags & KF_VNET_NETONLY) != 0)
++			xo_emit(" {l:vnet_flags/netonly}");
++		if ((kif.kf_un.kf_vnet.kf_vnet_flags & KF_VNET_OWNING) != 0)
++			xo_emit(" {l:vnet_flags/owning}");
++		if ((kif.kf_un.kf_vnet.kf_vnet_flags & KF_VNET_HUP) != 0)
++			xo_emit(" {l:vnet_flags/gone}");
++		xo_close_list("vnet_flags");
++		return (true);
++
++	case PS_FST_TYPE_NTSYNC:
++		nt = &kif.kf_un.kf_ntsync;
++		switch (nt->kf_ntsync_type) {
++		case KF_NTSYNC_TYPE_SEM:
++			xo_emit(" {:ntsync_kind/sem}"
++			    " count={:ntsync_count/%u}/{:ntsync_max/%u}",
++			    nt->kf_ntsync_un.kf_ntsync_sem.count,
++			    nt->kf_ntsync_un.kf_ntsync_sem.max);
++			break;
++		case KF_NTSYNC_TYPE_MUTEX:
++			xo_emit(" {:ntsync_kind/mutex}"
++			    " owner={:ntsync_owner/%u} count={:ntsync_count/%u}",
++			    nt->kf_ntsync_un.kf_ntsync_mutex.owner,
++			    nt->kf_ntsync_un.kf_ntsync_mutex.count);
++			break;
++		case KF_NTSYNC_TYPE_EVENT:
++			xo_emit(" {:ntsync_kind/event}"
++			    " signaled={:ntsync_signaled/%u}"
++			    " manual={:ntsync_manual/%u}",
++			    nt->kf_ntsync_un.kf_ntsync_event.signaled,
++			    nt->kf_ntsync_un.kf_ntsync_event.manual);
++			break;
++		default:
++			xo_emit(" kind={:ntsync_kind/%u}", nt->kf_ntsync_type);
++			break;
++		}
++		return (true);
++
++	default:
++		return (false);
++	}
++}
++
+ void
+ procstat_files(struct procstat *procstat, struct kinfo_proc *kipp)
+ {
+@@ -789,8 +957,13 @@ procstat_files(struct procstat *procstat, struct kinfo_proc *kipp)
+ 
+ 		default:
+ 			xo_emit("{:protocol/%-3s/%s} ", "-");
+-			xo_emit("{:path/%-18s/%s}", fst->fs_path != NULL ?
+-			    fst->fs_path : "-");
++			if (has_file_details(fst->fs_type)) {
++				xo_emit("{:path/%s}", fst->fs_path != NULL ?
++				    fst->fs_path : "-");
++				print_file_details(procstat, fst);
++			} else
++				xo_emit("{:path/%-18s/%s}",
++				    fst->fs_path != NULL ? fst->fs_path : "-");
+ 		}
+ 
+ 		xo_emit("\n");
+diff --git a/usr.bin/procstat/tests/procstat_test.sh b/usr.bin/procstat/tests/procstat_test.sh
+index 54c0df05fc..3756aa0f12 100755
+--- a/usr.bin/procstat/tests/procstat_test.sh
++++ b/usr.bin/procstat/tests/procstat_test.sh
+@@ -471,6 +471,49 @@ kqueue_filters_cleanup()
+ 	stop_holder
+ }
+ 
++# check_fd_details TYPE RE: the structured procstat -f record of the
++# descriptor of TYPE matches the extended regular expression RE.
++check_fd_details()
++{
++	local fd
++
++	start_holder "$1"
++	fd=$(holder_fd "$1")
++	atf_check -o save:procstat.json procstat --libxo json -f $HOLDER_PID
++	atf_check -o match:"$2" \
++	    grep -oE "\"fd\":$fd,\"fd_type\":[^}]*" procstat.json
++	stop_holder
++}
++
++atf_test_case file_details cleanup
++file_details_head()
++{
++	atf_set "descr" "procstat -f shows the kernel's details of the" \
++	    "descriptor types that have them"
++	atf_set "require.user" "root"
++	atf_set "require.kmods" "ntsync"
++}
++file_details_body()
++{
++	check_fd_details procdesc '"pd_pid":[1-9][0-9]*'
++	check_fd_details jaildesc '"jail_id":[1-9][0-9]*'
++	check_fd_details channel '"channel_kind":"end","channel_state":"connected","channel_peer_pid":[1-9][0-9]*,"channel_queued_messages":0,"channel_queued_bytes":0'
++	check_fd_details envfd '"path":"envfd:FDHOLD","envfd_size":0,"envfd_max_size":64,"envfd_generation":[0-9]+,"envfd_state":"unwritten"'
++	check_fd_details ifnet '"path":"lo0","ifnet_index":[1-9][0-9]*,"ifnet_generation":[0-9]+,"ifnet_rights":"0x1fff"'
++	check_fd_details vnet '"vnet_jail_id":[1-9][0-9]*,"vnet_rights":"0x7ff", "vnet_flags": \["netonly","owning"\]'
++	check_fd_details ntsync '"ntsync_kind":"sem","ntsync_count":1,"ntsync_max":2'
++
++	# The text form: the words after the name.
++	start_holder channel
++	atf_check -o save:procstat.out procstat -f $HOLDER_PID
++	atf_check -o match:' end connected peer=[0-9]+ queued=0/0$' \
++	    awk -v fd=$(holder_fd channel) '$3 == fd' procstat.out
++}
++file_details_cleanup()
++{
++	stop_holder
++}
++
+ atf_test_case kernel_stacks
+ kernel_stacks_head()
+ {
+@@ -584,5 +627,6 @@ atf_init_test_cases()
+ 	atf_add_test_case capabilities_all_named
+ 	atf_add_test_case capabilities_unknown
+ 	atf_add_test_case kqueue_filters
++	atf_add_test_case file_details
+ 	atf_add_test_case kernel_stacks
+ }
+-- 
+2.98.0
+

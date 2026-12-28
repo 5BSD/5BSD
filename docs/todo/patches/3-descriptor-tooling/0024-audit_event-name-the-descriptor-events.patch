@@ -1,0 +1,297 @@
+From 2886dc6a97f94d23a7bd8df59e62e596cb415ad6 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 23:00:46 -0600
+Subject: [PATCH 24/29] audit_event: name the descriptor events
+
+audit_event(5) had no line for AUE_SPECIALFD, AUE_AIO_WRITEV,
+AUE_AIO_READV, AUE_FSPACECTL, AUE_TIMERFD, AUE_SETCRED, AUE_INOTIFY,
+AUE_PDOPENPID and AUE_PDPTRACE, so praudit(1) printed their records'
+events as numbers and no class could select them.  Add them, in the
+classes of the calls they resemble (kqueue(2) and aio for the first
+five, process control for setcred, pdopenpid and pdptrace, file access
+for inotify), and the new AUE_CAP_XFER_*_LIMIT (fm), AUE_CAP_PROCESS and
+AUE_PDDUPFD (pc).
+
+Tests: records of pdopenpid(2), pddupfd(2), cap_process(2) and the
+three cap_xfer_*_limit(2) calls are written, in their classes, with
+their arguments, and are named.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ contrib/openbsm/etc/audit_event     |  14 ++
+ tests/sys/audit/BUILD.bazel         |   2 +-
+ tests/sys/audit/Makefile            |   5 +
+ tests/sys/audit/descriptor_events.c | 192 ++++++++++++++++++++++++++++
+ 4 files changed, 212 insertions(+), 1 deletion(-)
+ create mode 100644 tests/sys/audit/descriptor_events.c
+
+diff --git a/contrib/openbsm/etc/audit_event b/contrib/openbsm/etc/audit_event
+index 0945fbb2e2..afe7740388 100644
+--- a/contrib/openbsm/etc/audit_event
++++ b/contrib/openbsm/etc/audit_event
+@@ -613,7 +613,16 @@
+ 43263:AUE_SHMRENAME:shm_rename(2):ip
+ 43264:AUE_REALPATHAT:realpathat(2):fa
+ 43265:AUE_CLOSERANGE:close_range(2):cl
++43266:AUE_SPECIALFD:__specialfd(2):no
++43267:AUE_AIO_WRITEV:aio_writev(2):no
++43268:AUE_AIO_READV:aio_readv(2):no
++43269:AUE_FSPACECTL:fspacectl(2):no
++43270:AUE_TIMERFD:timerfd(2):no
++43271:AUE_SETCRED:setcred(2):pc
++43272:AUE_INOTIFY:inotify(2):fa
+ 43273:AUE_PDRFORK:pdrfork(2):pc
++43274:AUE_PDOPENPID:pdopenpid(2):pc
++43275:AUE_PDPTRACE:pdptrace(2):pc
+ 43900:AUE_CAP_XFER_LIMIT:cap_xfer_limit(2):fm
+ 43901:AUE_CAP_CLOEXEC_LIMIT:cap_cloexec_limit(2):fm
+ 43902:AUE_CAP_CLOFORK_LIMIT:cap_clofork_limit(2):fm
+@@ -654,6 +663,11 @@
+ 43992:AUE_RDOM_JOIN:rdom_join(2):ad
+ 43993:AUE_VNET_CREATE:vnet_create(2):nt
+ 43994:AUE_VNET_OPEN:vnet_open(2):nt
++43995:AUE_CAP_XFER_RIGHTS_LIMIT:cap_xfer_rights_limit(2):fm
++43996:AUE_CAP_XFER_IOCTLS_LIMIT:cap_xfer_ioctls_limit(2):fm
++43997:AUE_CAP_XFER_FCNTLS_LIMIT:cap_xfer_fcntls_limit(2):fm
++43998:AUE_CAP_PROCESS:cap_process(2):pc
++43999:AUE_PDDUPFD:pddupfd(2):pc
+ #
+ # Solaris userspace events.
+ #
+diff --git a/tests/sys/audit/BUILD.bazel b/tests/sys/audit/BUILD.bazel
+index 3636e03502..0be86e9cdd 100644
+--- a/tests/sys/audit/BUILD.bazel
++++ b/tests/sys/audit/BUILD.bazel
+@@ -10,7 +10,7 @@ _PLATFORM = ["@platforms//os:freebsd", "@platforms//cpu:x86_64"]
+ # Keep header dependencies separate from link inputs to preserve Make link order.
+ cc_library(name = "headers", hdrs = ["utils.h"],
+     deps = ["//contrib/openbsm:headers", "//tests:suite_macros"])
+-_PROGRAMS = ['file-attribute-access', 'file-attribute-modify', 'file-create', 'file-delete', 'file-close', 'file-write', 'file-read', 'open', 'ioctl', 'network', 'inter-process', 'administrative', 'process-control', 'miscellaneous', 'dq_served']
++_PROGRAMS = ['file-attribute-access', 'file-attribute-modify', 'file-create', 'file-delete', 'file-close', 'file-write', 'file-read', 'open', 'ioctl', 'network', 'inter-process', 'administrative', 'process-control', 'miscellaneous', 'dq_served', 'descriptor_events']
+ _DIRECTORY = "/usr/tests/sys/audit"
+ _METADATA = {"is_exclusive": "true", "required_files": "/etc/rc.d/auditd /dev/auditpipe", "required_user": "root", "timeout": "30"}
+ 
+diff --git a/tests/sys/audit/Makefile b/tests/sys/audit/Makefile
+index e13fa62f9b..59ee22c363 100644
+--- a/tests/sys/audit/Makefile
++++ b/tests/sys/audit/Makefile
+@@ -29,6 +29,9 @@ ATF_TESTS_C+=	mount_anon
+ ATF_TESTS_C+=	jail_socket
+ # VNET descriptor records (AUE_VNET_CREATE, AUE_VNET_OPEN).
+ ATF_TESTS_C+=	vnet_desc
++# Descriptor system calls newly audited or named (pdopenpid, pddupfd,
++# cap_process, cap_xfer_*_limit).
++ATF_TESTS_C+=	descriptor_events
+ 
+ SRCS.file-attribute-access+=	file-attribute-access.c
+ SRCS.file-attribute-access+=	utils.c
+@@ -71,6 +74,8 @@ SRCS.jail_socket+=		jail_socket.c
+ SRCS.jail_socket+=		utils.c
+ SRCS.vnet_desc+=		vnet_desc.c
+ SRCS.vnet_desc+=		utils.c
++SRCS.descriptor_events+=	descriptor_events.c
++SRCS.descriptor_events+=	utils.c
+ SRCS.dq_served+=		dq_served.c
+ SRCS.dq_served+=		utils.c
+ CFLAGS.dq_served.c+=		-I${SRCTOP}/sys -I${SRCTOP}/lib/libdq
+diff --git a/tests/sys/audit/descriptor_events.c b/tests/sys/audit/descriptor_events.c
+new file mode 100644
+index 0000000000..f1caad1c7c
+--- /dev/null
++++ b/tests/sys/audit/descriptor_events.c
+@@ -0,0 +1,192 @@
++/*-
++ * SPDX-License-Identifier: BSD-2-Clause
++ *
++ * Copyright (c) 2026 Kory Heard
++ */
++
++/*
++ * Descriptor system calls that were not audited, or whose events had no
++ * name in audit_event(5): their records exist and praudit(1) names them.
++ * Class pc: pdopenpid(2), pddupfd(2), cap_process(2).  Class fm:
++ * cap_xfer_rights_limit(2), cap_xfer_ioctls_limit(2),
++ * cap_xfer_fcntls_limit(2).
++ */
++
++#include <sys/param.h>
++#include <sys/capsicum.h>
++#include <sys/cap_process.h>
++#include <sys/procdesc.h>
++
++#include <atf-c.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <stdio.h>
++#include <unistd.h>
++
++#include "utils.h"
++
++static struct pollfd fds[1];
++static char regex[80];
++
++ATF_TC_WITH_CLEANUP(pdopenpid_success);
++ATF_TC_HEAD(pdopenpid_success, tc)
++{
++	atf_tc_set_md_var(tc, "descr", "Tests the audit of a successful "
++	    "pdopenpid(2) call");
++}
++
++ATF_TC_BODY(pdopenpid_success, tc)
++{
++	FILE *pipefd;
++	pid_t pid;
++
++	pid = getpid();
++	snprintf(regex, sizeof(regex), "pdopenpid.*%d.*return,success", pid);
++	pipefd = setup(fds, "pc");
++	ATF_REQUIRE(pdopenpid(pid, PD_CLOEXEC) != -1);
++	check_audit(fds, regex, pipefd);
++}
++
++ATF_TC_CLEANUP(pdopenpid_success, tc)
++{
++	cleanup();
++}
++
++ATF_TC_WITH_CLEANUP(pddupfd_failure);
++ATF_TC_HEAD(pddupfd_failure, tc)
++{
++	atf_tc_set_md_var(tc, "descr", "Tests the audit of an unsuccessful "
++	    "pddupfd(2) call");
++}
++
++ATF_TC_BODY(pddupfd_failure, tc)
++{
++	FILE *pipefd;
++
++	snprintf(regex, sizeof(regex), "pddupfd.*argument,1,0xffffffff,pd.*"
++	    "return,failure : Bad file descriptor");
++	pipefd = setup(fds, "pc");
++	ATF_REQUIRE_ERRNO(EBADF, pddupfd(-1, 0, 0) == -1);
++	check_audit(fds, regex, pipefd);
++}
++
++ATF_TC_CLEANUP(pddupfd_failure, tc)
++{
++	cleanup();
++}
++
++ATF_TC_WITH_CLEANUP(cap_process_failure);
++ATF_TC_HEAD(cap_process_failure, tc)
++{
++	atf_tc_set_md_var(tc, "descr", "Tests the audit of an unsuccessful "
++	    "cap_process(2) call");
++}
++
++ATF_TC_BODY(cap_process_failure, tc)
++{
++	FILE *pipefd;
++
++	snprintf(regex, sizeof(regex), "cap_process.*return,failure");
++	pipefd = setup(fds, "pc");
++	ATF_REQUIRE(cap_process(999, -1, 0, NULL) == -1);
++	check_audit(fds, regex, pipefd);
++}
++
++ATF_TC_CLEANUP(cap_process_failure, tc)
++{
++	cleanup();
++}
++
++ATF_TC_WITH_CLEANUP(cap_xfer_rights_limit_success);
++ATF_TC_HEAD(cap_xfer_rights_limit_success, tc)
++{
++	atf_tc_set_md_var(tc, "descr", "Tests the audit of a successful "
++	    "cap_xfer_rights_limit(2) call");
++}
++
++ATF_TC_BODY(cap_xfer_rights_limit_success, tc)
++{
++	cap_rights_t rights;
++	FILE *pipefd;
++	int fd;
++
++	ATF_REQUIRE((fd = open("/dev/null", O_RDONLY)) != -1);
++	snprintf(regex, sizeof(regex),
++	    "cap_xfer_rights_limit.*0x%x,.*fd.*return,success", fd);
++	pipefd = setup(fds, "fm");
++	ATF_REQUIRE_EQ(0, cap_xfer_rights_limit(fd,
++	    cap_rights_init(&rights, CAP_READ)));
++	check_audit(fds, regex, pipefd);
++	close(fd);
++}
++
++ATF_TC_CLEANUP(cap_xfer_rights_limit_success, tc)
++{
++	cleanup();
++}
++
++ATF_TC_WITH_CLEANUP(cap_xfer_ioctls_limit_success);
++ATF_TC_HEAD(cap_xfer_ioctls_limit_success, tc)
++{
++	atf_tc_set_md_var(tc, "descr", "Tests the audit of a successful "
++	    "cap_xfer_ioctls_limit(2) call");
++}
++
++ATF_TC_BODY(cap_xfer_ioctls_limit_success, tc)
++{
++	FILE *pipefd;
++	int fd;
++
++	ATF_REQUIRE((fd = open("/dev/null", O_RDONLY)) != -1);
++	snprintf(regex, sizeof(regex),
++	    "cap_xfer_ioctls_limit.*argument,1,0x%x,fd.*return,success", fd);
++	pipefd = setup(fds, "fm");
++	ATF_REQUIRE_EQ(0, cap_xfer_ioctls_limit(fd, NULL, 0));
++	check_audit(fds, regex, pipefd);
++	close(fd);
++}
++
++ATF_TC_CLEANUP(cap_xfer_ioctls_limit_success, tc)
++{
++	cleanup();
++}
++
++ATF_TC_WITH_CLEANUP(cap_xfer_fcntls_limit_success);
++ATF_TC_HEAD(cap_xfer_fcntls_limit_success, tc)
++{
++	atf_tc_set_md_var(tc, "descr", "Tests the audit of a successful "
++	    "cap_xfer_fcntls_limit(2) call");
++}
++
++ATF_TC_BODY(cap_xfer_fcntls_limit_success, tc)
++{
++	FILE *pipefd;
++	int fd;
++
++	ATF_REQUIRE((fd = open("/dev/null", O_RDONLY)) != -1);
++	snprintf(regex, sizeof(regex),
++	    "cap_xfer_fcntls_limit.*argument,2,0x%x,fcntlrights.*"
++	    "return,success", CAP_FCNTL_GETFL);
++	pipefd = setup(fds, "fm");
++	ATF_REQUIRE_EQ(0, cap_xfer_fcntls_limit(fd, CAP_FCNTL_GETFL));
++	check_audit(fds, regex, pipefd);
++	close(fd);
++}
++
++ATF_TC_CLEANUP(cap_xfer_fcntls_limit_success, tc)
++{
++	cleanup();
++}
++
++ATF_TP_ADD_TCS(tp)
++{
++	ATF_TP_ADD_TC(tp, pdopenpid_success);
++	ATF_TP_ADD_TC(tp, pddupfd_failure);
++	ATF_TP_ADD_TC(tp, cap_process_failure);
++	ATF_TP_ADD_TC(tp, cap_xfer_rights_limit_success);
++	ATF_TP_ADD_TC(tp, cap_xfer_ioctls_limit_success);
++	ATF_TP_ADD_TC(tp, cap_xfer_fcntls_limit_success);
++
++	return (atf_no_error());
++}
+-- 
+2.98.0
+

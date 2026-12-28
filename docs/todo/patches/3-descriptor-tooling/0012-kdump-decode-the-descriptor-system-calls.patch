@@ -1,0 +1,366 @@
+From ab38e9dcfcf47b3ee027d905efe9f1a63f15f04b Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:30:45 -0600
+Subject: [PATCH 12/29] kdump: decode the descriptor system calls
+
+Decode the arguments of __specialfd (the SPECIALFD_* type),
+timerfd_create and timerfd_settime (TFD_* flags), pdfork, pdopenpid and
+pdrfork (PD_* and RF* flags), pdwait (wait options), pdptrace (the
+request), pdkill (the signal), ifnet_open, ifnet_create and
+ifnet_derive (IFNR_* rights and IFNET_* flags), vnet_create and
+vnet_open (VNR_* rights and VNET_* flags), jail_socket (domain, type and
+protocol, as for socket(2)) and cap_xfer_fcntls_limit (CAP_FCNTL_*).
+
+The 64-bit rights take two slots in a 32-bit process; print_mask64()
+reads them as print_number64() does.
+
+kdump had no tests.  Add a tests directory with a case that traces the
+truss tests' helper and checks each decoded call; a mask with an unknown
+bit keeps its value in the output.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ etc/mtree/BSD.tests.dist            |   2 +
+ usr.bin/kdump/BUILD.bazel           |   5 +-
+ usr.bin/kdump/Makefile              |   3 +
+ usr.bin/kdump/kdump.c               | 153 ++++++++++++++++++++++++++++
+ usr.bin/kdump/tests/BUILD.bazel     |  14 +++
+ usr.bin/kdump/tests/Makefile        |  10 ++
+ usr.bin/kdump/tests/Makefile.depend |  15 +++
+ usr.bin/kdump/tests/kdump_test.sh   |  44 ++++++++
+ 8 files changed, 244 insertions(+), 2 deletions(-)
+ create mode 100644 usr.bin/kdump/tests/BUILD.bazel
+ create mode 100644 usr.bin/kdump/tests/Makefile
+ create mode 100644 usr.bin/kdump/tests/Makefile.depend
+ create mode 100644 usr.bin/kdump/tests/kdump_test.sh
+
+diff --git a/etc/mtree/BSD.tests.dist b/etc/mtree/BSD.tests.dist
+index 4df46b29fe..dc8b4df087 100644
+--- a/etc/mtree/BSD.tests.dist
++++ b/etc/mtree/BSD.tests.dist
+@@ -1427,6 +1427,8 @@
+         ..
+         jot
+         ..
++        kdump
++        ..
+         lam
+         ..
+         lastcomm
+diff --git a/usr.bin/kdump/BUILD.bazel b/usr.bin/kdump/BUILD.bazel
+index 223993c131..885f048e05 100644
+--- a/usr.bin/kdump/BUILD.bazel
++++ b/usr.bin/kdump/BUILD.bazel
+@@ -30,9 +30,10 @@ load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
+ # Aggregate installation candidate; pkgbase subpackage construction is separate.
+ bsd_install_archive(
+     name = "install_archive", visibility = ["//usr.bin:__pkg__"],
+-    manifests = [":install_manifest"],
+-    directories = {d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=utilities","dbg"]}' for d in ["/usr/lib/debug/usr", "/usr/lib/debug/usr/bin"]},
++    manifests = [":install_manifest"] + select({"//tools/build/bazel/config:tests_enabled": ["//usr.bin/kdump/tests:install_manifest"], "//conditions:default": []}),
++    directories = select({"//tools/build/bazel/config:tests_enabled": {'/usr/lib/debug/usr': '{"owner": "root", "group": "wheel", "mode": "0755", "tags": ["package=tests", "dbg"]}', '/usr/lib/debug/usr/bin': '{"owner": "root", "group": "wheel", "mode": "0755", "tags": ["package=utilities", "dbg"]}', '/usr/lib/debug/usr/tests': '{"owner": "root", "group": "wheel", "mode": "0755", "tags": ["package=tests", "dbg"]}', '/usr/lib/debug/usr/tests/usr.bin': '{"owner": "root", "group": "wheel", "mode": "0755", "tags": ["package=tests", "dbg"]}', '/usr/lib/debug/usr/tests/usr.bin/kdump': '{"owner": "root", "group": "wheel", "mode": "0755", "tags": ["package=tests", "dbg"]}', '/usr/tests/usr.bin/kdump': '{"owner": "root", "group": "wheel", "mode": "0755", "tags": ["package=tests"]}'}, "//conditions:default": {d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=utilities","dbg"]}' for d in ["/usr/lib/debug/usr", "/usr/lib/debug/usr/bin"]}}),
+     mtree_specs = {
++        "//etc/mtree:BSD.tests.dist": "/usr/tests",
+         "//etc/mtree:BSD.root.dist": "/",
+         "//etc/mtree:BSD.usr.dist": "/usr",
+         "//etc/mtree:BSD.include.dist": "/usr/include",
+diff --git a/usr.bin/kdump/Makefile b/usr.bin/kdump/Makefile
+index 6c0c9678c2..06157fe362 100644
+--- a/usr.bin/kdump/Makefile
++++ b/usr.bin/kdump/Makefile
+@@ -21,4 +21,7 @@ SRCS+=		linux.c
+ 
+ CFLAGS.linux.c+= -I${SRCTOP}/sys
+ 
++HAS_TESTS=
++SUBDIR.${MK_TESTS}+= tests
++
+ .include <bsd.prog.mk>
+diff --git a/usr.bin/kdump/kdump.c b/usr.bin/kdump/kdump.c
+index 1ffa3e2fa0..44d19cf055 100644
+--- a/usr.bin/kdump/kdump.c
++++ b/usr.bin/kdump/kdump.c
+@@ -332,6 +332,46 @@ print_mask_argul(bool (*decoder)(FILE *, u_long, u_long *), u_long value)
+ 		printf("<invalid>%lu", rem);
+ }
+ 
++static void
++print_mask_arg64(bool (*decoder)(FILE *, uint64_t, uint64_t *), uint64_t value)
++{
++	bool invalid;
++	uint64_t rem;
++
++	if (value == 0) {
++		printf("0");
++		return;
++	}
++	printf("%#jx<", (uintmax_t)value);
++	invalid = !decoder(stdout, value, &rem);
++	printf(">");
++	if (invalid)
++		printf("<invalid>%ju", (uintmax_t)rem);
++}
++
++/*
++ * A 64-bit mask argument, which takes two slots in a 32-bit process; the
++ * counterpart of print_number64().
++ */
++#define	print_mask64(first, i, n, c, decoder) do {			\
++	uint64_t __v;							\
++									\
++	if (quad_align && (((ptrdiff_t)((i) - (first))) & 1) == 1) {	\
++		(i)++;							\
++		(n)--;							\
++	}								\
++	if (quad_slots == 2)						\
++		__v = (uint64_t)(uint32_t)(i)[0] |			\
++		    ((uint64_t)(uint32_t)(i)[1]) << 32;			\
++	else								\
++		__v = (uint64_t)*(i);					\
++	putchar(c);							\
++	print_mask_arg64((decoder), __v);				\
++	(i) += quad_slots;						\
++	(n) -= quad_slots;						\
++	(c) = ',';							\
++} while (0)
++
+ int
+ main(int argc, char *argv[])
+ {
+@@ -1518,6 +1558,7 @@ ktrsyscall_freebsd(struct ktr_syscall *ktr, register_t **resip,
+ 				print_number(ip, narg, c);
+ 				break;
+ 			case SYS_cap_fcntls_limit:
++			case SYS_cap_xfer_fcntls_limit:
+ 				print_number(ip, narg, c);
+ 				putchar(',');
+ 				arg = *ip;
+@@ -1525,6 +1566,118 @@ ktrsyscall_freebsd(struct ktr_syscall *ktr, register_t **resip,
+ 				narg--;
+ 				print_mask_arg32(sysdecode_cap_fcntlrights, arg);
+ 				break;
++			case SYS___specialfd:
++				putchar('(');
++				print_integer_arg(sysdecode_specialfd_type, *ip);
++				c = ',';
++				ip++;
++				narg--;
++				break;
++			case SYS_timerfd_create:
++				print_number(ip, narg, c);
++				putchar(',');
++				print_mask_arg0(sysdecode_timerfd_flags, *ip);
++				ip++;
++				narg--;
++				break;
++			case SYS_timerfd_settime:
++				print_number(ip, narg, c);
++				putchar(',');
++				print_mask_arg0(sysdecode_timerfd_settime_flags,
++				    *ip);
++				ip++;
++				narg--;
++				break;
++			case SYS_pdfork:
++			case SYS_pdopenpid:
++				print_number(ip, narg, c);
++				putchar(',');
++				print_mask_arg0(sysdecode_pdflags, *ip);
++				ip++;
++				narg--;
++				break;
++			case SYS_pdrfork:
++				print_number(ip, narg, c);
++				putchar(',');
++				print_mask_arg0(sysdecode_pdflags, *ip);
++				ip++;
++				narg--;
++				putchar(',');
++				print_mask_arg(sysdecode_rfork_flags, *ip);
++				ip++;
++				narg--;
++				break;
++			case SYS_pdwait:
++				print_number(ip, narg, c);
++				print_number(ip, narg, c);
++				putchar(',');
++				print_mask_arg(sysdecode_wait6_options, *ip);
++				ip++;
++				narg--;
++				break;
++			case SYS_pdptrace:
++				putchar('(');
++				print_integer_arg(sysdecode_ptrace_request, *ip);
++				c = ',';
++				ip++;
++				narg--;
++				break;
++			case SYS_pdkill:
++				print_number(ip, narg, c);
++				putchar(',');
++				print_signal(*ip);
++				ip++;
++				narg--;
++				break;
++			case SYS_ifnet_create:	/* cloner, params, len */
++				print_number(ip, narg, c);
++				/* FALLTHROUGH */
++			case SYS_ifnet_open:	/* name, index */
++				print_number(ip, narg, c);
++				/* FALLTHROUGH */
++			case SYS_ifnet_derive:	/* fd */
++				print_number(ip, narg, c);
++				print_mask64(first, ip, narg, c,
++				    sysdecode_ifnet_rights);
++				putchar(',');
++				print_mask_arg0(sysdecode_ifnet_flags, *ip);
++				ip++;
++				narg--;
++				break;
++			case SYS_vnet_create:
++			case SYS_vnet_open:
++				print_number(ip, narg, c);
++				print_mask64(first, ip, narg, c,
++				    sysdecode_vnet_rights);
++				putchar(',');
++				print_mask_arg0(sysdecode_vnet_flags, *ip);
++				ip++;
++				narg--;
++				break;
++			case SYS_jail_socket: {
++				int sockdomain;
++
++				print_number(ip, narg, c);
++				putchar(',');
++				sockdomain = *ip;
++				print_integer_arg(sysdecode_socketdomain,
++				    sockdomain);
++				ip++;
++				narg--;
++				putchar(',');
++				print_mask_arg(sysdecode_socket_type, *ip);
++				ip++;
++				narg--;
++				if (sockdomain == PF_INET ||
++				    sockdomain == PF_INET6) {
++					putchar(',');
++					print_integer_arg(sysdecode_ipproto,
++					    *ip);
++					ip++;
++					narg--;
++				}
++				break;
++			}
+ 			case SYS_posix_fadvise:
+ 				print_number(ip, narg, c);
+ 				print_number(ip, narg, c);
+diff --git a/usr.bin/kdump/tests/BUILD.bazel b/usr.bin/kdump/tests/BUILD.bazel
+new file mode 100644
+index 0000000000..48697bd9eb
+--- /dev/null
++++ b/usr.bin/kdump/tests/BUILD.bazel
+@@ -0,0 +1,14 @@
++# SPDX-License-Identifier: BSD-2-Clause
++load("//tools/build/bazel:bsd_artifacts.bzl", "bsd_script_wrapper")
++load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_kyuafile")
++load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
++# descsys, the system call maker, is the truss tests' helper.
++utility_installation(name = "descsys_install", program = "descsys", binary = "//usr.bin/truss/tests:descsys", manual = None, package = "tests", bindir = "/usr/tests/usr.bin/kdump")
++bsd_script_wrapper(name = "kdump_test", body = "kdump_test.sh", interpreter = "/usr/libexec/atf-sh",
++    cat = "@bsd_sdk//toolchain:cat", cat_runtime = ["@bsd_sdk//toolchain:cat_runtime"], redirect = "@bsd_sdk//toolchain:stdout_redirect")
++bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = ["kdump_test"], interfaces = {"kdump_test": "atf"})
++bsd_install_file(name = "install_shell", src = ":kdump_test", destination = "/usr/tests/usr.bin/kdump/kdump_test",
++    owner = "root", group = "wheel", mode = "0555", install_tags = ["package=tests"])
++bsd_install_file(name = "install_kyuafile", src = ":kyuafile", destination = "/usr/tests/usr.bin/kdump/Kyuafile",
++    owner = "root", group = "wheel", mode = "0444", install_tags = ["package=tests"])
++bsd_install_manifest(name = "install_manifest", entries = [":install_shell", ":install_kyuafile", ":descsys_install_binary", ":descsys_install_symbols_file"], visibility = ["//visibility:public"])
+diff --git a/usr.bin/kdump/tests/Makefile b/usr.bin/kdump/tests/Makefile
+new file mode 100644
+index 0000000000..694843b914
+--- /dev/null
++++ b/usr.bin/kdump/tests/Makefile
+@@ -0,0 +1,10 @@
++# descsys, the system call maker, is the truss tests' helper.
++.PATH:		${SRCTOP}/usr.bin/truss/tests
++
++ATF_TESTS_SH=	kdump_test
++
++PROGS=		descsys
++
++BINDIR=		${TESTSDIR}
++
++.include <bsd.test.mk>
+diff --git a/usr.bin/kdump/tests/Makefile.depend b/usr.bin/kdump/tests/Makefile.depend
+new file mode 100644
+index 0000000000..d80b3a4991
+--- /dev/null
++++ b/usr.bin/kdump/tests/Makefile.depend
+@@ -0,0 +1,15 @@
++# Autogenerated - do NOT edit!
++
++DIRDEPS = \
++	gnu/lib/csu \
++	include \
++	lib/${CSU_DIR} \
++	lib/libc \
++	lib/libcompiler_rt \
++
++
++.include <dirdeps.mk>
++
++.if ${DEP_RELDIR} == ${_DEP_RELDIR}
++# local dependencies - needed for -jN in clean tree
++.endif
+diff --git a/usr.bin/kdump/tests/kdump_test.sh b/usr.bin/kdump/tests/kdump_test.sh
+new file mode 100644
+index 0000000000..be19f367a7
+--- /dev/null
++++ b/usr.bin/kdump/tests/kdump_test.sh
+@@ -0,0 +1,44 @@
++#
++# SPDX-License-Identifier: BSD-2-Clause
++#
++# Copyright (c) 2026 Kory Heard
++#
++
++# descsys makes the descriptor system calls with known arguments; each
++# expected line is an extended regular expression for the system call and
++# arguments of one CALL record.  kdump shows a mask as its value and the
++# names of the bits it knows, so a bit without a name stays visible.
++atf_test_case descriptor_syscalls
++descriptor_syscalls_head()
++{
++	atf_set descr "kdump decodes the arguments of the descriptor system calls"
++	atf_set require.progs ktrace
++}
++descriptor_syscalls_body()
++{
++	atf_check ktrace -f ktrace.out -t c "$(atf_get_srcdir)/descsys"
++	atf_check -o save:kdump.out kdump -f ktrace.out
++	sed -n 's/^ *[0-9]* descsys  CALL  //p' kdump.out > calls.out
++	while read -r re; do
++		grep -Eq "^$re\$" calls.out ||
++		    atf_fail "no record matches $re: $(grep -E "^${re%%\\(*}" \
++		    calls.out)"
++	done <<'END'
++timerfd_create\(0x4,0x100004<TFD_CLOEXEC\|TFD_NONBLOCK>\)
++timerfd_settime\(0x[0-9a-f]+,0x1<TFD_TIMER_ABSTIME>,0x[0-9a-f]+,0\)
++cap_xfer_fcntls_limit\(0x[0-9a-f]+,0x8<CAP_FCNTL_GETFL>\)
++__specialfd\(SPECIALFD_ENVFD,0x[0-9a-f]+,0x80\)
++pdopenpid\(0x[0-9a-f]+,0x2<PD_CLOEXEC>\)
++pdopenpid\(0x[0-9a-f]+,0x1000<><invalid>4096\)
++pdwait\(0xffffffff,0x[0-9a-f]+,0x10<WEXITED>,0,0\)
++ifnet_open\(0x[0-9a-f]+,0,0x5<IFNR_INFO\|IFNR_MTU>,0x1<IFNET_F_CLOEXEC>\)
++ifnet_open\(0x[0-9a-f]+,0,0x10000000001<IFNR_INFO>,0\)
++vnet_open\(0xffffffff,0x5<VNR_INFO\|VNR_SOCKET>,0x1<VNET_F_CLOEXEC>\)
++jail_socket\(0xffffffff,PF_INET,0x1<SOCK_STREAM>,IPPROTO_TCP\)
++END
++}
++
++atf_init_test_cases()
++{
++	atf_add_test_case descriptor_syscalls
++}
+-- 
+2.98.0
+

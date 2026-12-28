@@ -1,0 +1,68 @@
+rdom lifecycle: design note (rdom-impl, 2026-12-26).  Status: proposal for the owner; not implemented.
+
+Today (dev, kern_rdom.c header and rdom.4 RDOM_RETIRE)
+- ALIVE stays registered with no reference at all until RDOM_RETIRE (or reboot).
+- RETIRE is recursive, removes the key, fences new members/children/bindings/opens (ESTALE).
+- Freed (unlinked + free) when prisons + handles + children + members (reaped) + charges(tokens, object pins)
+  [+ stock_refs since S1a, never held by a retired domain past the retire] reach 0, under rdom_lock.
+- Gaps: a creator that dies without retiring leaks the domain until reboot (it still counts in
+  kern.rdom.max_per_uid / max_per_prison); a "retire if nobody is in it" needs two calls (race with a join).
+
+(1) Owned domains: auto-retire when the owner descriptor goes
+- New RDOM_OPEN flag RDOM_OWNED, only together with RDOM_CREATE (EEXIST if the key exists: ownership is
+  given at birth only).  The struct file returned is the owner file (a flag on the file, f_data's handle
+  is marked); dup(2), fork and SCM_RIGHTS share that file, so ownership is "any reference to the owner
+  file", as with a process descriptor.  Other RDOM_OPENs of the key give ordinary handles.
+- rd->owner_files counts open owner files (0 or 1).  rdom_close() of the owner file, with
+  prisons == 0: rdom_retire_locked(rd) in the same rdom_lock section (no window).  If a jail is bound,
+  the retire happens in rdom_prison_release() when the last binding goes and owner_files == 0.
+- Members alive at that point keep the (retired) domain allocated until they are reaped, as after a
+  RETIRE today.  A later flag RDOM_OWNED_KILL (needs RDOM_KILL, slice S2c2) kills the subtree's members
+  at the owner close: the procdesc "close kills" variant for sandboxes.  Not in the first change.
+- Fits: agent sandboxes and BSDConfine (the supervisor holds the owner fd), switchboard units, poudriere
+  builders.  For an OCI runtime the domain must outlive "ocijail create"; there the holder is conmon or
+  the runtime's state directory, so ocijail keeps explicit retire (2) unless conmon holds the fd.
+- Rights: no new right; the owner file carries every right like any RDOM_OPEN result.
+
+(2) RDOM_RETIRE with RDOM_RETIRE_IFEMPTY (atomic)
+- rdom_retire.flags (today reserved0 must be 0: the field becomes flags; no compatibility kept).
+- Under rdom_lock: refuse with EBUSY if any domain of the subtree has members != 0 or prisons != 0;
+  otherwise retire as today.  Charges (objects, tokens) do not count: they only pin.
+- Atomic: a join or attach takes its member count in the same rdom_lock section as its state check
+  (rdom_move_prepare), and fork can add a member only to a domain that already has one, so after a
+  successful check no process can enter the retired subtree.  The walk is bounded by kern.rdom.max.
+- Fixes ocijail's delete race (check-then-retire in two calls).
+
+(3) What happens to charged objects and pinned memory (owner decision D25: stat only)
+- A retired domain keeps its charges.  They stay in mem_committed/mem_counted of the domain and of every
+  ancestor, so the parent's usage and billing stay right without moving anything.  Its own limit stays
+  enforced on its objects (a tmpfs file of a retired domain still gets ENOSPC at that limit), which is
+  the creator-pays rule.
+- The struct stays until the last object dies (a "retired-pinned" domain), still counted in
+  kern.rdom.count and in the creator's max_per_uid / max_per_prison.  New: kern.rdom.retired_pinned
+  (retired domains alive only because of charges), and RDOM_NEXT keeps listing them (state RETIRED) so an
+  operator can find the tmpfs/shm that holds them.
+- Not done (D25): reparenting charges to the parent (Linux moves dead-memcg charges via obj_cgroup).  The
+  per-object owner pin would have to be swapped under the object lock for every object of the domain;
+  worth it only if retired_pinned shows a real leak.  It would also change creator-pays (the parent
+  would start enforcing on those pages), so it needs its own decision.
+- Since S1a: a retired domain is never kept in a charge stock (retire detaches the subtree's stocks).
+
+(4) Events
+- kqueue, EVFILT_RDOM on a domain descriptor (S1b skeleton): NOTE_RDOM_RETIRED (the domain or an ancestor
+  was retired, including by an owner close), NOTE_RDOM_EMPTY (the subtree's last member was reaped;
+  cgroup "populated 0"), NOTE_RDOM_UNPINNED (only descriptors keep it: no member, binding, child or
+  charge left).  A knote holds a descriptor, so it cannot report the free itself.
+- The free is reported out of band: OES notify RDOM_EXIT {boot, id, key path, parent id, final counters}
+  from the unlink (S4; the record is built under rdom_lock, sent after the unlock), devctl
+  system=RDOM type=EXIT, and the audit record (7.9 of DESIGN).  OES RDOM_RETIRE carries who retired it
+  (explicit, owner close, ifempty).
+
+Users to change together (no ABI compatibility kept)
+- ocijail: delete uses RDOM_RETIRE_IFEMPTY; the per-root parent domain is created RDOM_OWNED only if a
+  long-lived holder exists, else stays explicit; `ocijail features` reports the flags.
+- CRI-O: no change for (1)-(3); a watcher for NOTE_RDOM_EMPTY can replace polling in the stats path later.
+- rdomexec(8): an -o (owned) mode that creates RDOM_OWNED and keeps the fd for the child's life.
+
+Slices: (2) and kern.rdom.retired_pinned are small and fit S1b (ABI).  (1) fits S1b too.  (4) kqueue part
+in S1b, OES part in S4.  None of it touches S2b/S2c code paths.

@@ -1,0 +1,326 @@
+From a1b2ff38ecc874fcf57b7c4b145ef46e704d0816 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sun, 27 Dec 2026 11:43:48 -0600
+Subject: [PATCH 29/29] tests/audit: pair the descriptor event cases and check
+ their arguments
+
+Each of pdopenpid(2), pddupfd(2), cap_process(2) and the three
+cap_xfer_*_limit(2) calls now has a success and a failure case, and the
+records are checked for their argument tokens (the process descriptor
+and remote descriptor of pddupfd, the operation and descriptor of
+cap_process, the descriptor or fcntl rights of the limits), including
+the descriptor of a cap_xfer_rights_limit(2) that fails before reading
+its rights.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ tests/sys/audit/descriptor_events.c | 201 ++++++++++++++++++++++++++--
+ 1 file changed, 189 insertions(+), 12 deletions(-)
+
+diff --git a/tests/sys/audit/descriptor_events.c b/tests/sys/audit/descriptor_events.c
+index f1caad1c7c..14c89a7c12 100644
+--- a/tests/sys/audit/descriptor_events.c
++++ b/tests/sys/audit/descriptor_events.c
+@@ -6,7 +6,8 @@
+ 
+ /*
+  * Descriptor system calls that were not audited, or whose events had no
+- * name in audit_event(5): their records exist and praudit(1) names them.
++ * name in audit_event(5): a successful and a failed call of each is
++ * recorded, in its class, named, and with its argument tokens.
+  * Class pc: pdopenpid(2), pddupfd(2), cap_process(2).  Class fm:
+  * cap_xfer_rights_limit(2), cap_xfer_ioctls_limit(2),
+  * cap_xfer_fcntls_limit(2).
+@@ -21,13 +22,38 @@
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <poll.h>
++#include <signal.h>
+ #include <stdio.h>
+ #include <unistd.h>
+ 
+ #include "utils.h"
+ 
+ static struct pollfd fds[1];
+-static char regex[80];
++static char regex[160];
++static pid_t child = -1;
++
++/* A child to take descriptors from. */
++static int
++start_child(void)
++{
++	int pd;
++
++	child = pdfork(&pd, PD_DAEMON);
++	ATF_REQUIRE(child != -1);
++	if (child == 0) {
++		for (;;)
++			pause();
++	}
++	return (pd);
++}
++
++static void
++stop_child(void)
++{
++
++	if (child > 0)
++		(void)kill(child, SIGKILL);
++}
+ 
+ ATF_TC_WITH_CLEANUP(pdopenpid_success);
+ ATF_TC_HEAD(pdopenpid_success, tc)
+@@ -53,6 +79,56 @@ ATF_TC_CLEANUP(pdopenpid_success, tc)
+ 	cleanup();
+ }
+ 
++ATF_TC_WITH_CLEANUP(pdopenpid_failure);
++ATF_TC_HEAD(pdopenpid_failure, tc)
++{
++	atf_tc_set_md_var(tc, "descr", "Tests the audit of an unsuccessful "
++	    "pdopenpid(2) call");
++}
++
++ATF_TC_BODY(pdopenpid_failure, tc)
++{
++	FILE *pipefd;
++
++	snprintf(regex, sizeof(regex),
++	    "pdopenpid.*return,failure : Invalid argument");
++	pipefd = setup(fds, "pc");
++	/* Failure reason: a flag pdopenpid(2) does not take. */
++	ATF_REQUIRE_ERRNO(EINVAL, pdopenpid(getpid(), 0x1000) == -1);
++	check_audit(fds, regex, pipefd);
++}
++
++ATF_TC_CLEANUP(pdopenpid_failure, tc)
++{
++	cleanup();
++}
++
++ATF_TC_WITH_CLEANUP(pddupfd_success);
++ATF_TC_HEAD(pddupfd_success, tc)
++{
++	atf_tc_set_md_var(tc, "descr", "Tests the audit of a successful "
++	    "pddupfd(2) call");
++}
++
++ATF_TC_BODY(pddupfd_success, tc)
++{
++	FILE *pipefd;
++	int pd;
++
++	pd = start_child();
++	snprintf(regex, sizeof(regex), "pddupfd.*argument,1,0x%x,pd.*"
++	    "argument,2,0x0,fd.*return,success", pd);
++	pipefd = setup(fds, "pc");
++	ATF_REQUIRE(pddupfd(pd, 0, 0) != -1);
++	check_audit(fds, regex, pipefd);
++	stop_child();
++}
++
++ATF_TC_CLEANUP(pddupfd_success, tc)
++{
++	cleanup();
++}
++
+ ATF_TC_WITH_CLEANUP(pddupfd_failure);
+ ATF_TC_HEAD(pddupfd_failure, tc)
+ {
+@@ -65,7 +141,7 @@ ATF_TC_BODY(pddupfd_failure, tc)
+ 	FILE *pipefd;
+ 
+ 	snprintf(regex, sizeof(regex), "pddupfd.*argument,1,0xffffffff,pd.*"
+-	    "return,failure : Bad file descriptor");
++	    "argument,2,0x0,fd.*return,failure : Bad file descriptor");
+ 	pipefd = setup(fds, "pc");
+ 	ATF_REQUIRE_ERRNO(EBADF, pddupfd(-1, 0, 0) == -1);
+ 	check_audit(fds, regex, pipefd);
+@@ -76,6 +152,30 @@ ATF_TC_CLEANUP(pddupfd_failure, tc)
+ 	cleanup();
+ }
+ 
++ATF_TC_WITH_CLEANUP(cap_process_success);
++ATF_TC_HEAD(cap_process_success, tc)
++{
++	atf_tc_set_md_var(tc, "descr", "Tests the audit of a successful "
++	    "cap_process(2) call");
++}
++
++ATF_TC_BODY(cap_process_success, tc)
++{
++	FILE *pipefd;
++
++	snprintf(regex, sizeof(regex), "cap_process.*argument,1,0x%x,op.*"
++	    "argument,2,0xffffffff,fd.*return,success", MAC_CAP_PROCESS_CLEAR);
++	pipefd = setup(fds, "pc");
++	/* Back to the default route, which this process already has. */
++	ATF_REQUIRE_EQ(0, cap_process(MAC_CAP_PROCESS_CLEAR, -1, 0, NULL));
++	check_audit(fds, regex, pipefd);
++}
++
++ATF_TC_CLEANUP(cap_process_success, tc)
++{
++	cleanup();
++}
++
+ ATF_TC_WITH_CLEANUP(cap_process_failure);
+ ATF_TC_HEAD(cap_process_failure, tc)
+ {
+@@ -87,9 +187,11 @@ ATF_TC_BODY(cap_process_failure, tc)
+ {
+ 	FILE *pipefd;
+ 
+-	snprintf(regex, sizeof(regex), "cap_process.*return,failure");
++	snprintf(regex, sizeof(regex), "cap_process.*argument,1,0x3e7,op.*"
++	    "argument,2,0xffffffff,fd.*return,failure : Invalid argument");
+ 	pipefd = setup(fds, "pc");
+-	ATF_REQUIRE(cap_process(999, -1, 0, NULL) == -1);
++	/* Failure reason: no such operation. */
++	ATF_REQUIRE_ERRNO(EINVAL, cap_process(999, -1, 0, NULL) == -1);
+ 	check_audit(fds, regex, pipefd);
+ }
+ 
+@@ -112,8 +214,8 @@ ATF_TC_BODY(cap_xfer_rights_limit_success, tc)
+ 	int fd;
+ 
+ 	ATF_REQUIRE((fd = open("/dev/null", O_RDONLY)) != -1);
+-	snprintf(regex, sizeof(regex),
+-	    "cap_xfer_rights_limit.*0x%x,.*fd.*return,success", fd);
++	snprintf(regex, sizeof(regex), "cap_xfer_rights_limit.*"
++	    "argument,1,0x%x,[a-z: -]*fd.*return,success", fd);
+ 	pipefd = setup(fds, "fm");
+ 	ATF_REQUIRE_EQ(0, cap_xfer_rights_limit(fd,
+ 	    cap_rights_init(&rights, CAP_READ)));
+@@ -126,6 +228,30 @@ ATF_TC_CLEANUP(cap_xfer_rights_limit_success, tc)
+ 	cleanup();
+ }
+ 
++ATF_TC_WITH_CLEANUP(cap_xfer_rights_limit_failure);
++ATF_TC_HEAD(cap_xfer_rights_limit_failure, tc)
++{
++	atf_tc_set_md_var(tc, "descr", "Tests the audit of an unsuccessful "
++	    "cap_xfer_rights_limit(2) call");
++}
++
++ATF_TC_BODY(cap_xfer_rights_limit_failure, tc)
++{
++	FILE *pipefd;
++
++	/* The descriptor is recorded although the rights cannot be read. */
++	snprintf(regex, sizeof(regex), "cap_xfer_rights_limit.*"
++	    "argument,1,0x0,[a-z: -]*fd.*return,failure : Bad address");
++	pipefd = setup(fds, "fm");
++	ATF_REQUIRE_ERRNO(EFAULT, cap_xfer_rights_limit(0, NULL) == -1);
++	check_audit(fds, regex, pipefd);
++}
++
++ATF_TC_CLEANUP(cap_xfer_rights_limit_failure, tc)
++{
++	cleanup();
++}
++
+ ATF_TC_WITH_CLEANUP(cap_xfer_ioctls_limit_success);
+ ATF_TC_HEAD(cap_xfer_ioctls_limit_success, tc)
+ {
+@@ -139,8 +265,8 @@ ATF_TC_BODY(cap_xfer_ioctls_limit_success, tc)
+ 	int fd;
+ 
+ 	ATF_REQUIRE((fd = open("/dev/null", O_RDONLY)) != -1);
+-	snprintf(regex, sizeof(regex),
+-	    "cap_xfer_ioctls_limit.*argument,1,0x%x,fd.*return,success", fd);
++	snprintf(regex, sizeof(regex), "cap_xfer_ioctls_limit.*"
++	    "argument,1,0x%x,fd.*return,success", fd);
+ 	pipefd = setup(fds, "fm");
+ 	ATF_REQUIRE_EQ(0, cap_xfer_ioctls_limit(fd, NULL, 0));
+ 	check_audit(fds, regex, pipefd);
+@@ -152,6 +278,29 @@ ATF_TC_CLEANUP(cap_xfer_ioctls_limit_success, tc)
+ 	cleanup();
+ }
+ 
++ATF_TC_WITH_CLEANUP(cap_xfer_ioctls_limit_failure);
++ATF_TC_HEAD(cap_xfer_ioctls_limit_failure, tc)
++{
++	atf_tc_set_md_var(tc, "descr", "Tests the audit of an unsuccessful "
++	    "cap_xfer_ioctls_limit(2) call");
++}
++
++ATF_TC_BODY(cap_xfer_ioctls_limit_failure, tc)
++{
++	FILE *pipefd;
++
++	snprintf(regex, sizeof(regex), "cap_xfer_ioctls_limit.*"
++	    "argument,1,0xffffffff,fd.*return,failure");
++	pipefd = setup(fds, "fm");
++	ATF_REQUIRE(cap_xfer_ioctls_limit(-1, NULL, 0) == -1);
++	check_audit(fds, regex, pipefd);
++}
++
++ATF_TC_CLEANUP(cap_xfer_ioctls_limit_failure, tc)
++{
++	cleanup();
++}
++
+ ATF_TC_WITH_CLEANUP(cap_xfer_fcntls_limit_success);
+ ATF_TC_HEAD(cap_xfer_fcntls_limit_success, tc)
+ {
+@@ -165,9 +314,8 @@ ATF_TC_BODY(cap_xfer_fcntls_limit_success, tc)
+ 	int fd;
+ 
+ 	ATF_REQUIRE((fd = open("/dev/null", O_RDONLY)) != -1);
+-	snprintf(regex, sizeof(regex),
+-	    "cap_xfer_fcntls_limit.*argument,2,0x%x,fcntlrights.*"
+-	    "return,success", CAP_FCNTL_GETFL);
++	snprintf(regex, sizeof(regex), "cap_xfer_fcntls_limit.*"
++	    "argument,2,0x%x,fcntlrights.*return,success", CAP_FCNTL_GETFL);
+ 	pipefd = setup(fds, "fm");
+ 	ATF_REQUIRE_EQ(0, cap_xfer_fcntls_limit(fd, CAP_FCNTL_GETFL));
+ 	check_audit(fds, regex, pipefd);
+@@ -179,14 +327,43 @@ ATF_TC_CLEANUP(cap_xfer_fcntls_limit_success, tc)
+ 	cleanup();
+ }
+ 
++ATF_TC_WITH_CLEANUP(cap_xfer_fcntls_limit_failure);
++ATF_TC_HEAD(cap_xfer_fcntls_limit_failure, tc)
++{
++	atf_tc_set_md_var(tc, "descr", "Tests the audit of an unsuccessful "
++	    "cap_xfer_fcntls_limit(2) call");
++}
++
++ATF_TC_BODY(cap_xfer_fcntls_limit_failure, tc)
++{
++	FILE *pipefd;
++
++	snprintf(regex, sizeof(regex), "cap_xfer_fcntls_limit.*"
++	    "argument,2,0x%x,fcntlrights.*return,failure", CAP_FCNTL_GETFL);
++	pipefd = setup(fds, "fm");
++	ATF_REQUIRE(cap_xfer_fcntls_limit(-1, CAP_FCNTL_GETFL) == -1);
++	check_audit(fds, regex, pipefd);
++}
++
++ATF_TC_CLEANUP(cap_xfer_fcntls_limit_failure, tc)
++{
++	cleanup();
++}
++
+ ATF_TP_ADD_TCS(tp)
+ {
+ 	ATF_TP_ADD_TC(tp, pdopenpid_success);
++	ATF_TP_ADD_TC(tp, pdopenpid_failure);
++	ATF_TP_ADD_TC(tp, pddupfd_success);
+ 	ATF_TP_ADD_TC(tp, pddupfd_failure);
++	ATF_TP_ADD_TC(tp, cap_process_success);
+ 	ATF_TP_ADD_TC(tp, cap_process_failure);
+ 	ATF_TP_ADD_TC(tp, cap_xfer_rights_limit_success);
++	ATF_TP_ADD_TC(tp, cap_xfer_rights_limit_failure);
+ 	ATF_TP_ADD_TC(tp, cap_xfer_ioctls_limit_success);
++	ATF_TP_ADD_TC(tp, cap_xfer_ioctls_limit_failure);
+ 	ATF_TP_ADD_TC(tp, cap_xfer_fcntls_limit_success);
++	ATF_TP_ADD_TC(tp, cap_xfer_fcntls_limit_failure);
+ 
+ 	return (atf_no_error());
+ }
+-- 
+2.98.0
+

@@ -1,0 +1,197 @@
+From 415f8983750093cf4de340c45c52afdf0508b0ca Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:52:03 -0600
+Subject: [PATCH 20/29] kinfo: report the Linux descriptors as types of their
+ own; name all in ddb
+
+The Linux compatibility descriptors were reported misleadingly: a pidfd
+as KF_TYPE_PROCDESC, indistinguishable from a native process descriptor;
+a signalfd as KF_TYPE_UNKNOWN although it filled kf_signalfd, which no
+reader could therefore trust; a perf_event_open(2) counter as
+KF_TYPE_UNKNOWN with nothing else.
+
+Give them 5BSD-local types, KF_TYPE_LINUXPIDFD (pid in kf_proc),
+KF_TYPE_LINUXSIGNALFD (mask in kf_signalfd) and KF_TYPE_LINUXPERF, which
+fills a new kf_perf (event config and target pid) and the name
+"perf_event".
+
+ddb's file_type_to_name() printed "unkn" for inotify, ntsync, the three
+Linux types and ifnet descriptors; name them.  linprocfs names pidfd
+and perf_event descriptors as Linux does, and gives a pidfd's fdinfo its
+"Pid:" line.  <sys/file.h> lists what a new descriptor type must
+update.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ sys/compat/linprocfs/linprocfs.c  |  7 ++++++-
+ sys/compat/linux/linux_perf.c     |  8 +++++++-
+ sys/compat/linux/linux_pidfd.c    |  2 +-
+ sys/compat/linux/linux_signalfd.c |  2 +-
+ sys/kern/kern_descrip.c           | 12 ++++++++++++
+ sys/sys/file.h                    |  7 ++++++-
+ sys/sys/user.h                    |  9 +++++++++
+ 7 files changed, 42 insertions(+), 5 deletions(-)
+
+diff --git a/sys/compat/linprocfs/linprocfs.c b/sys/compat/linprocfs/linprocfs.c
+index fd2a70e373..e6590ded26 100644
+--- a/sys/compat/linprocfs/linprocfs.c
++++ b/sys/compat/linprocfs/linprocfs.c
+@@ -2622,6 +2622,8 @@ linprocfs_dofd(PFS_FILL_ARGS, int fd)
+ 		case DTYPE_EVENTFD: name = "eventfd"; break;
+ 		case DTYPE_TIMERFD: name = "timerfd"; break;
+ 		case DTYPE_LINUXSIGNALFD: name = "signalfd"; break;
++		case DTYPE_LINUXPIDFD: name = "pidfd"; break;
++		case DTYPE_LINUXPERF: name = "perf_event"; break;
+ 		case DTYPE_KQUEUE: name = "eventpoll"; break;
+ 		case DTYPE_INOTIFY: name = "inotify"; break;
+ 		default: name = "unknown"; break;
+@@ -2674,7 +2676,7 @@ linprocfs_fdinfo_extra(struct file *fp, struct sbuf *sb)
+ 		return (0);
+ 	}
+ 	if (fp->f_type != DTYPE_EVENTFD && fp->f_type != DTYPE_TIMERFD &&
+-	    fp->f_type != DTYPE_LINUXSIGNALFD)
++	    fp->f_type != DTYPE_LINUXSIGNALFD && fp->f_type != DTYPE_LINUXPIDFD)
+ 		return (0);
+ 	kif = malloc(sizeof(*kif), M_TEMP, M_WAITOK | M_ZERO);
+ 	error = fo_fill_kinfo(fp, kif, NULL);
+@@ -2702,6 +2704,9 @@ linprocfs_fdinfo_extra(struct file *fp, struct sbuf *sb)
+ 		bsd_to_linux_sigset(&kif->kf_un.kf_signalfd.kf_signalfd_mask, &mask);
+ 		sbuf_printf(sb, "sigmask: %016jx\n", (uintmax_t)mask.__mask);
+ 		break;
++	case DTYPE_LINUXPIDFD:
++		sbuf_printf(sb, "Pid:\t%d\n", kif->kf_un.kf_proc.kf_pid);
++		break;
+ 	}
+ out:
+ 	free(kif, M_TEMP);
+diff --git a/sys/compat/linux/linux_perf.c b/sys/compat/linux/linux_perf.c
+index e23359833f..8d96886a89 100644
+--- a/sys/compat/linux/linux_perf.c
++++ b/sys/compat/linux/linux_perf.c
+@@ -379,7 +379,13 @@ static int
+ linux_perf_fill_kinfo(struct file *fp, struct kinfo_file *kif,
+     struct filedesc *fdp)
+ {
+-	kif->kf_type = KF_TYPE_UNKNOWN;
++	struct linux_perf_event *pe;
++
++	pe = fp->f_data;
++	kif->kf_type = KF_TYPE_LINUXPERF;
++	kif->kf_un.kf_perf.kf_perf_config = pe->config;
++	kif->kf_un.kf_perf.kf_perf_pid = pe->pid;
++	strlcpy(kif->kf_path, "perf_event", sizeof(kif->kf_path));
+ 	return (0);
+ }
+ 
+diff --git a/sys/compat/linux/linux_pidfd.c b/sys/compat/linux/linux_pidfd.c
+index 7185fcba27..d3c2c0bf68 100644
+--- a/sys/compat/linux/linux_pidfd.c
++++ b/sys/compat/linux/linux_pidfd.c
+@@ -717,7 +717,7 @@ linux_pidfd_fill_kinfo(struct file *fp, struct kinfo_file *kif,
+ 	struct linux_pidfd *lpf;
+ 
+ 	lpf = fp->f_data;
+-	kif->kf_type = KF_TYPE_PROCDESC;
++	kif->kf_type = KF_TYPE_LINUXPIDFD;
+ 	kif->kf_un.kf_proc.kf_pid = lpf->lpf_pid;
+ 	return (0);
+ }
+diff --git a/sys/compat/linux/linux_signalfd.c b/sys/compat/linux/linux_signalfd.c
+index ce981174fe..1e5b5432e1 100644
+--- a/sys/compat/linux/linux_signalfd.c
++++ b/sys/compat/linux/linux_signalfd.c
+@@ -487,7 +487,7 @@ linux_signalfd_fill_kinfo(struct file *fp, struct kinfo_file *kif,
+ 	LSF_LOCK(lsf);
+ 	kif->kf_un.kf_signalfd.kf_signalfd_mask = lsf->lsf_mask;
+ 	LSF_UNLOCK(lsf);
+-	kif->kf_type = KF_TYPE_UNKNOWN;
++	kif->kf_type = KF_TYPE_LINUXSIGNALFD;
+ 	return (0);
+ }
+ 
+diff --git a/sys/kern/kern_descrip.c b/sys/kern/kern_descrip.c
+index 9fb5faaf8d..42f87545a3 100644
+--- a/sys/kern/kern_descrip.c
++++ b/sys/kern/kern_descrip.c
+@@ -7038,14 +7038,24 @@ file_type_to_name(short type)
+ 		return ("eventfd");
+ 	case DTYPE_TIMERFD:
+ 		return ("timerfd");
++	case DTYPE_INOTIFY:
++		return ("inotify");
+ 	case DTYPE_JAILDESC:
+ 		return ("jail");
++	case DTYPE_NTSYNC:
++		return ("ntsync");
+ 	case DTYPE_MAC_CAPABILITY:
+ 		return ("mac_capability");
+ 	case DTYPE_ENVFD:
+ 		return ("envfd");
+ 	case DTYPE_ZFSHANDLE:
+ 		return ("zfshandle");
++	case DTYPE_LINUXPIDFD:
++		return ("linux_pidfd");
++	case DTYPE_LINUXSIGNALFD:
++		return ("linux_signalfd");
++	case DTYPE_LINUXPERF:
++		return ("linux_perf");
+ 	case DTYPE_AUTHISSUER:
+ 		return ("authissuer");
+ 	case DTYPE_LAUNCHGRANT:
+@@ -7056,6 +7066,8 @@ file_type_to_name(short type)
+ 		return ("dq");
+ 	case DTYPE_RDOM:
+ 		return ("rdom");
++	case DTYPE_IFNET:
++		return ("ifnet");
+ 	case DTYPE_VNET:
+ 		return ("vnet");
+ 	default:
+diff --git a/sys/sys/file.h b/sys/sys/file.h
+index 531d97484f..a9dcac16a6 100644
+--- a/sys/sys/file.h
++++ b/sys/sys/file.h
+@@ -74,7 +74,12 @@ struct nameidata;
+ #define	DTYPE_INOTIFY	15	/* inotify descriptor */
+ #define	DTYPE_JAILDESC	16	/* jail descriptor */
+ #define	DTYPE_NTSYNC	17	/* /dev/ntsync */
+-/* 5BSD-local types start at 128 so new FreeBSD types cannot collide. */
++/*
++ * 5BSD-local types start at 128 so new FreeBSD types cannot collide.
++ * A new type is named by file_type_to_name() for ddb and by
++ * cddl/lib/libdtrace/dtype.d, and reported through a KF_TYPE_* of
++ * <sys/user.h> that libprocstat, procstat(1) and fstat(1) know.
++ */
+ #define	DTYPE_MAC_CAPABILITY	128	/* mac_capability capability descriptor */
+ #define	DTYPE_ENVFD	129	/* environment value descriptor */
+ #define	DTYPE_ZFSHANDLE	130	/* TrustedZFS dataset handle */
+diff --git a/sys/sys/user.h b/sys/sys/user.h
+index d2907f9384..1b2794273d 100644
+--- a/sys/sys/user.h
++++ b/sys/sys/user.h
+@@ -291,6 +291,9 @@ struct user {
+ #define	KF_TYPE_RDOM		134
+ #define	KF_TYPE_IFNET		135
+ #define	KF_TYPE_VNET		136
++#define	KF_TYPE_LINUXPIDFD	137
++#define	KF_TYPE_LINUXSIGNALFD	138
++#define	KF_TYPE_LINUXPERF	139
+ #define	KF_TYPE_UNKNOWN	255
+ 
+ #define	KF_VTYPE_VNON	0
+@@ -579,6 +582,12 @@ struct kinfo_file {
+ 				uint32_t	kf_auth_nimages;
+ 				uint32_t	kf_auth_nlibdirs;
+ 			} kf_authority;
++			/* Linux perf_event_open(2) counter. */
++			struct {
++				uint64_t	kf_perf_config;
++				int32_t		kf_perf_pid;	/* target */
++				uint32_t	kf_perf_pad;
++			} kf_perf;
+ 			struct {
+ 				uint32_t	kf_ntsync_type;
+ 				uint64_t	kf_ntsync_dev;
+-- 
+2.98.0
+

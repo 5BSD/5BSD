@@ -1,0 +1,83 @@
+From c932e7b2b02e913734bd4eecfbb0f7a7e2a2275b Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:06:53 -0600
+Subject: [PATCH 01/29] libprocstat: number the 5BSD descriptor types as the
+ kernel does
+
+The 5BSD-local PS_FST_TYPE values ran on from FreeBSD's (17 to 25), so
+the next type FreeBSD adds to libprocstat would collide with one of
+them.  Give them the kernel's numbers instead, KF_TYPE_* 128 and up,
+which <sys/user.h> keeps clear of FreeBSD's range for the same reason.
+
+This changes the value of nine constants of libprocstat.h.  Their only
+consumers, procstat(1) and fstat(1), compare against the names and are
+rebuilt with the library.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ lib/libprocstat/libprocstat.3 |  8 +++++++-
+ lib/libprocstat/libprocstat.h | 22 +++++++++++++---------
+ 2 files changed, 20 insertions(+), 10 deletions(-)
+
+diff --git a/lib/libprocstat/libprocstat.3 b/lib/libprocstat/libprocstat.3
+index 9506e234db..88f44b62a4 100644
+--- a/lib/libprocstat/libprocstat.3
++++ b/lib/libprocstat/libprocstat.3
+@@ -22,7 +22,7 @@
+ .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ .\" SUCH DAMAGE.
+ .\"
+-.Dd December 22, 2026
++.Dd December 26, 2026
+ .Dt LIBPROCSTAT 3
+ .Os
+ .Sh NAME
+@@ -618,6 +618,12 @@ No type-specific accessor; the generic
+ fields identify the virtual network stack descriptor
+ .Pq Xr vnet_create 2 .
+ .El
++.Pp
++The types numbered 128 and above are 5BSD's own and have the numbers of the
++kernel's
++.Dv KF_TYPE_*
++constants in
++.In sys/user.h .
+ .Sh SEE ALSO
+ .Xr fstat 1 ,
+ .Xr fuser 1 ,
+diff --git a/lib/libprocstat/libprocstat.h b/lib/libprocstat/libprocstat.h
+index 0dada80686..104842eae0 100644
+--- a/lib/libprocstat/libprocstat.h
++++ b/lib/libprocstat/libprocstat.h
+@@ -72,15 +72,19 @@
+ #define	PS_FST_TYPE_DEV		14
+ #define	PS_FST_TYPE_EVENTFD	15
+ #define	PS_FST_TYPE_INOTIFY	16
+-#define	PS_FST_TYPE_MAC_CAPABILITY		17
+-#define	PS_FST_TYPE_ENVFD			18
+-#define	PS_FST_TYPE_ZFSHANDLE			19
+-#define	PS_FST_TYPE_AUTHISSUER			20
+-#define	PS_FST_TYPE_LAUNCHGRANT			21
+-#define	PS_FST_TYPE_CHANNEL			22
+-#define	PS_FST_TYPE_RDOM			23
+-#define	PS_FST_TYPE_IFNET			24
+-#define	PS_FST_TYPE_VNET			25
++/*
++ * 5BSD-local types use the kernel's numbers (KF_TYPE_*, 128 and up), so
++ * that new FreeBSD types cannot collide with them.
++ */
++#define	PS_FST_TYPE_MAC_CAPABILITY	128
++#define	PS_FST_TYPE_ENVFD	129
++#define	PS_FST_TYPE_ZFSHANDLE	130
++#define	PS_FST_TYPE_AUTHISSUER	131
++#define	PS_FST_TYPE_LAUNCHGRANT	132
++#define	PS_FST_TYPE_CHANNEL	133
++#define	PS_FST_TYPE_RDOM	134
++#define	PS_FST_TYPE_IFNET	135
++#define	PS_FST_TYPE_VNET	136
+ 
+ /*
+  * Special descriptor numbers.
+-- 
+2.98.0
+

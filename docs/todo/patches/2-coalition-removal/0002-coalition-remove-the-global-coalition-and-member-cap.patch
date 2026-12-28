@@ -1,0 +1,639 @@
+From 200343f23ca178ec6e593c2065b463fb8be3e820 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:26:52 -0600
+Subject: [PATCH 2/5] coalition: remove the global coalition and member caps
+
+kern.mac_capability_coalition.max and .max_members capped the number of
+coalitions and the total number of members across all of them.  They are
+removed with coalition_check_limits() and its three callers: connect,
+enlist and join no longer fail with ENOMEM, and a fork by a member is no
+longer refused for the global member count.
+
+The caps bounded nothing that is not bounded otherwise.  A process
+member is bounded by kern.maxproc and the per-process limits; a member
+that holds another kind of file needs PRIV_MAXFILES to enlist (previous
+commit); and the number of coalitions is bounded by the instance limit of
+the mac_capability service (1024 by default), which answers EAGAIN.  Per-unit limits belong to the unit's resource domain
+(rdom).
+
+The read-only count and members sysctls stay.  A child forked while its
+coalition is closing, terminating or in grace is still rejected as
+before.
+
+Tests: the cases for the caps are replaced by limit_sysctls_removed and
+many_members_fork (8300 members, past the former default cap; enlist
+succeeds and forked children run and exit normally).  The man page loses
+the two sysctls and the ENOMEM error; its description now says what the
+facility is, a lifecycle group.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ UPDATING                                      |  10 +
+ docs/5bsd-inventory.md                        |   1 -
+ .../book/src/appendix/syscalls-and-sysctls.md |   2 -
+ .../capability/coalitions-and-accounting.md   |  26 +-
+ docs/book/src/capability/mac-capability.md    |   2 +-
+ docs/book/src/compat/jails.md                 |   2 +-
+ share/man/man4/mac_capability_coalition.4     |  21 +-
+ .../mac_capability/mac_capability_coalition.c |  71 +-----
+ .../mac_capability_coalition_test.c           | 227 ++++++------------
+ 9 files changed, 115 insertions(+), 247 deletions(-)
+
+diff --git a/UPDATING b/UPDATING
+index d5820040b6..9c41460298 100644
+--- a/UPDATING
++++ b/UPDATING
+@@ -48,6 +48,16 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
+ 	COALITION_OP_ENLIST and COALITION_OP_ENLIST_SET answer EPERM.  Process
+ 	descriptors need no privilege.  See mac_capability_coalition(4).
+ 
++20261226:
++	mac_capability_coalition(4) no longer has global caps.  The sysctls
++	kern.mac_capability_coalition.max and .max_members are gone, and
++	connect, enlist and join no longer fail with ENOMEM.  Process members
++	are bounded by the process limits, other members need PRIV_MAXFILES
++	(20261227), and the number of coalitions stays bounded by the
++	instance limit of the mac_capability(4) service; resource limits for
++	a unit belong to its resource domain, see rdom(4).  Remove the two
++	sysctls from sysctl.conf.
++
+ 20261223:
+ 	mac_do(4) can be loaded only at boot (from loader.conf) and cannot be
+ 	unloaded: a late kldload fails with ENOEXEC and kldunload with EBUSY.
+diff --git a/docs/5bsd-inventory.md b/docs/5bsd-inventory.md
+index d0f2f51d33..9f29044234 100644
+--- a/docs/5bsd-inventory.md
++++ b/docs/5bsd-inventory.md
+@@ -122,7 +122,6 @@ BSDTime/libtimecmp source migration now uses FIDL; installed-plane and real-gate
+ ### Policy points
+ - `kern.mac_capability_isolation.enforce` (RDTUN, default 1) -> enforce or only trace resource-access denials (ownership denials always enforced) -> loader.conf.
+ - `kern.mac_capability_{isolation,capprotect}.max_auth` (RDTUN), `kern.mac_capability_system.max_auth` (RW) -> cap on outstanding tokens -> loader.conf/sysctl.
+-- `kern.mac_capability_coalition.max`, `.max_members` -> coalition limits -> sysctl.
+ - `kern.elf{32,64}.capmode_interp` (RWTUN, default 1) -> may a capmode process exec a dynamic image via the brand interpreter -> loader.conf/sysctl.
+ - `kern.envfd.max_{objects,bytes,user_objects,user_bytes,value_size}` -> envfd resource caps -> sysctl.
+ - Isolation claims/tokens (FI_OP_CLAIM*/MINT*/AUTHORIZE with FI_NET_{BIND,CONNECT}, FI_JAIL_{CREATE,ATTACH,SET,GET,REMOVE}, FI_VSOCK_* masks) -> who may touch a claimed vnode/endpoint/jail -> minted at runtime by capsule/switchboard from bundle claims.
+diff --git a/docs/book/src/appendix/syscalls-and-sysctls.md b/docs/book/src/appendix/syscalls-and-sysctls.md
+index 69e3d19922..29dd15bbb9 100644
+--- a/docs/book/src/appendix/syscalls-and-sysctls.md
++++ b/docs/book/src/appendix/syscalls-and-sysctls.md
+@@ -112,8 +112,6 @@ the end rather than listed one by one.
+ | `kern.mac_capability_capprotect.max_auth` | uint RDTUN | 4096 | Cap on outstanding capprotect authorizations (0 = unlimited) | `mac_capability_capprotect.c` |
+ | `kern.mac_capability_capprotect.auth_count` | uint RD | | Current authorizations | same |
+ | `kern.mac_capability_coalition.count` | uint RD | | Active coalitions | `mac_capability_coalition.c` |
+-| `kern.mac_capability_coalition.max` | uint RW | 1024 | Maximum coalitions (0 = unlimited) | same |
+-| `kern.mac_capability_coalition.max_members` | uint RW | 8192 | Maximum members across all coalitions (0 = unlimited) | same |
+ | `kern.mac_capability_coalition.members` | uint RD | | Members across all coalitions | same |
+ | `kern.mac_capability_isolation.max_auth` | uint RDTUN | 4096 | Cap on outstanding isolation tokens (0 = unlimited) | `mac_capability_isolation.c` |
+ | `kern.mac_capability_isolation.auth_count` | uint RD | | Current tokens | same |
+diff --git a/docs/book/src/capability/coalitions-and-accounting.md b/docs/book/src/capability/coalitions-and-accounting.md
+index aca2a42a30..8c2b618bd1 100644
+--- a/docs/book/src/capability/coalitions-and-accounting.md
++++ b/docs/book/src/capability/coalitions-and-accounting.md
+@@ -85,18 +85,16 @@ inventory records the one use-after-free found in this path as fixed in
+ 44fb4ada4b0b, and the churn and jail-death-race tests in
+ `tests/sys/mac_capability/mac_capability_coalition_test.c` exercise it.
+ 
+-## Limits
+-
+-Two sysctls bound the whole facility, and both are soft:
+-`kern.mac_capability_coalition.max` (default 1024 coalitions) and
+-`kern.mac_capability_coalition.max_members` (default 8192 members across all
+-coalitions); zero disables either. Concurrent connect, enlist and fork can
+-overshoot by the number of racing callers, which is why they are documented
+-as best effort. An explicit enlist over the limit fails; a `fork(2)` by a
+-member over the limit still succeeds, but the child is left outside the
+-coalition, a warning is logged and the `deny` probe fires with reason
+-`fork-limit`. `kern.mac_capability_coalition.count` and `.members` report
+-the live totals.
++## Counters
++
++`kern.mac_capability_coalition.count` and `.members` report the live number
++of coalitions and of members across all of them. Coalitions have no caps of
++their own: a process member is bounded by the process limits, a member
++that holds another kind of file can be enlisted only with `PRIV_MAXFILES`
++(see mac_capability_coalition(4)), the number of coalitions is bounded by
++the instance limit every mac_capability(4) service has (see
++`kern.mac_capability.service_details`), and resource limits for a unit
++belong to its resource domain (rdom(4)).
+ 
+ ## How the plane uses coalitions
+ 
+@@ -301,8 +299,8 @@ rule, or a supervisor must use the accounting service, today.
+ 
+ `tests/sys/mac_capability/mac_capability_coalition_test.c` covers enlist by
+ type, nesting and cycle rejection, deadline, watchdog, leader death,
+-graceful termination, fork inheritance, jail members, limit exhaustion,
+-permanent ids, the responsible edge (set-once, self-root, caller and
++graceful termination, fork inheritance, jail members, many coalitions and
++members, permanent ids, the responsible edge (set-once, self-root, caller and
+ procdesc naming, cycle and depth refusal, survival of the parent's close),
+ the kinfo export, and the release signal;
+ `usr.sbin/switchboard/tests/responsibility_test.c` pins the parent decision
+diff --git a/docs/book/src/capability/mac-capability.md b/docs/book/src/capability/mac-capability.md
+index ca077df856..ee7784c78f 100644
+--- a/docs/book/src/capability/mac-capability.md
++++ b/docs/book/src/capability/mac-capability.md
+@@ -324,7 +324,7 @@ Sysctls: `kern.mac_capability.services`, `.instances`, `.service_names` and
+ per service). Each policy service adds its own node
+ (`kern.mac_capability_capprotect.max_auth`, `kern.mac_capability_system.max_auth`,
+ `kern.mac_capability_isolation.{enforce,max_auth}`,
+-`kern.mac_capability_coalition.{max,max_members,count,members}`); see
++`kern.mac_capability_coalition.{count,members}`); see
+ [Policy Points](policy-points.md) for what each decides.
+ 
+ DTrace providers, one per module:
+diff --git a/docs/book/src/compat/jails.md b/docs/book/src/compat/jails.md
+index d8e94e5bb9..5f8bae4aff 100644
+--- a/docs/book/src/compat/jails.md
++++ b/docs/book/src/compat/jails.md
+@@ -60,7 +60,7 @@ mac_capability_system(4) bounds the request: at most `SYS_JAIL_MAXPARAMS` (16) p
+ 
+ A coalition (mac_capability_coalition, see [Coalitions and Accounting](../capability/coalitions-and-accounting.md)) groups processes, channels, sockets and jails so that terminating the group revokes everything in it. A jail joins a coalition by enlisting its jail descriptor (`COALITION_OP_ENLIST`); the descriptor must carry `CAP_JAIL_REMOVE`, and a dead or invalid prison is refused with `ENOENT`. Termination of the coalition then calls `prison_remove()` on each enlisted jail, alongside `SIGKILL` for processes, `soshutdown(SHUT_RDWR)` for sockets and revocation for channels.
+ 
+-The other direction is handled too. The coalition attaches jail OSD to the prison when it enlists it; if the jail dies first, through `jail -r` or `jail_remove_jd`, the OSD destructor queues a cleanup task that removes the member from the coalition, drops the prison reference, and emits `COALITION_NOTE_MEMBER_REMOVED`. If that jail was the coalition's designated leader, its death terminates the coalition (`COALITION_OP_SET_LEADER`). Jail membership is inherited across fork through the same OSD, so a process forked inside an enlisted jail is accounted to the coalition. Limits are soft and best-effort: `kern.mac_capability_coalition.max` (1024 coalitions) and `max_members` (8192 total members) bound the tables, and `kern.mac_capability_coalition.count` and `members` report use. The exhaustion, jail-death race and churn cases are exercised by the coalition tests under `INVARIANTS` and `WITNESS`.
++The other direction is handled too. The coalition attaches jail OSD to the prison when it enlists it; if the jail dies first, through `jail -r` or `jail_remove_jd`, the OSD destructor queues a cleanup task that removes the member from the coalition, drops the prison reference, and emits `COALITION_NOTE_MEMBER_REMOVED`. If that jail was the coalition's designated leader, its death terminates the coalition (`COALITION_OP_SET_LEADER`). Jail membership is inherited across fork through the same OSD, so a process forked inside an enlisted jail is accounted to the coalition. `kern.mac_capability_coalition.count` and `members` report use. The jail-death race and churn cases are exercised by the coalition tests under `INVARIANTS` and `WITNESS`.
+ 
+ ## Jails and the packet filter
+ 
+diff --git a/share/man/man4/mac_capability_coalition.4 b/share/man/man4/mac_capability_coalition.4
+index e58d66e747..15effac9ea 100644
+--- a/share/man/man4/mac_capability_coalition.4
++++ b/share/man/man4/mac_capability_coalition.4
+@@ -8,7 +8,7 @@
+ .Os
+ .Sh NAME
+ .Nm mac_capability_coalition
+-.Nd capability-based resource group management
++.Nd process and resource group lifecycle
+ .Sh SYNOPSIS
+ To load at boot:
+ .Bd -literal -offset indent
+@@ -599,14 +599,13 @@ member has exited or released its resources.
+ Neither this event nor successful termination signalling is a descendant
+ exit barrier for a supervisor preparing to restart a service.
+ .Pp
+-A child whose coalition inheritance is rejected during termination, grace,
+-or member-limit exhaustion is sent SIGKILL before it can execute user code.
++A child whose coalition inheritance is rejected during termination or
++grace is sent SIGKILL before it can execute user code.
+ At this stage the fork has already succeeded, so the parent may receive a
+ child PID and must reap the child normally.
+ A successful fork return does not imply the child completed initialization.
+ While the coalition remains open, these rejected children are still counted
+ as members until their file tables and address spaces have been released.
+-This cleanup accounting can temporarily exceed the soft member limit.
+ Closing or revoking the coalition discards its membership tracking; retain
+ the handle while observing cleanup.
+ .Ss Coalition Flags
+@@ -626,18 +625,10 @@ contains a bitmask of:
+ .It Dv COF_GRACE_ACTIVE Ta 0x0040 Ta Grace period active, new members rejected
+ .It Dv COF_RESPONSIBLE Ta 0x0100 Ta Responsible parent has been set
+ .El
+-.Ss Sysctl Tunables
+-.Bl -tag -width "Va kern.mac_capability_coalition.max_members"
++.Ss Sysctl Variables
++.Bl -tag -width "Va kern.mac_capability_coalition.members"
+ .It Va kern.mac_capability_coalition.count
+ Number of active coalitions (read-only).
+-.It Va kern.mac_capability_coalition.max
+-Maximum number of coalitions; 0 means unlimited.
+-Soft limit, best-effort enforcement.
+-.It Va kern.mac_capability_coalition.max_members
+-Maximum total members across all coalitions; 0 means unlimited.
+-Soft limit, best-effort enforcement.
+-Rejected fork children remain accounted for during resource cleanup even
+-when this limit is reached.
+ .It Va kern.mac_capability_coalition.members
+ Total members across all coalitions (read-only).
+ .El
+@@ -783,8 +774,6 @@ descriptor does not hold the privilege to remove jails.
+ Enlisting a nested coalition would exceed
+ .Dv COALITION_MAX_NESTING
+ or create a cycle.
+-.It Bq Er ENOMEM
+-Insufficient memory for a new member.
+ .It Bq Er EBUSY
+ The process already has an explicit process-descriptor membership.
+ .It Bq Er ESHUTDOWN
+diff --git a/sys/dev/mac_capability/mac_capability_coalition.c b/sys/dev/mac_capability/mac_capability_coalition.c
+index 47882fa224..e9ee14c760 100644
+--- a/sys/dev/mac_capability/mac_capability_coalition.c
++++ b/sys/dev/mac_capability/mac_capability_coalition.c
+@@ -317,25 +317,13 @@ static eventhandler_tag coalition_exit_tag;
+ static eventhandler_tag coalition_resources_tag;
+ 
+ /*
+- * Sysctl tunables — soft limits, best-effort enforcement.
+- * Concurrent connect/enlist/fork can overshoot by the number
+- * of racing threads.  This is acceptable for resource control;
+- * hard enforcement would require a global lock on every admission.
++ * Read-only counters.  count also guards module unload.
+  */
+-static u_int coalition_max = 1024;
+-static u_int coalition_max_members = 8192;
+-
+ SYSCTL_NODE(_kern, OID_AUTO, mac_capability_coalition,
+     CTLFLAG_RW | CTLFLAG_MPSAFE, 0, "mac_capability coalition");
+ SYSCTL_UINT(_kern_mac_capability_coalition, OID_AUTO, count, CTLFLAG_RD,
+     __DEVOLATILE(u_int *, &coalition_count), 0,
+     "Number of active coalitions");
+-SYSCTL_UINT(_kern_mac_capability_coalition, OID_AUTO, max, CTLFLAG_RW,
+-    &coalition_max, 0,
+-    "Maximum coalitions (0 = unlimited)");
+-SYSCTL_UINT(_kern_mac_capability_coalition, OID_AUTO, max_members, CTLFLAG_RW,
+-    &coalition_max_members, 0,
+-    "Maximum total members (0 = unlimited)");
+ SYSCTL_UINT(_kern_mac_capability_coalition, OID_AUTO, members, CTLFLAG_RD,
+     __DEVOLATILE(u_int *, &coalition_total_members), 0,
+     "Total members across all coalitions");
+@@ -832,24 +820,6 @@ coalition_jail_terminate(struct file *fp)
+ 	return (0);
+ }
+ 
+-/* ----------------------------------------------------------------
+- * Member limit checks
+- * ---------------------------------------------------------------- */
+-
+-static int
+-coalition_check_limits(void)
+-{
+-	u_int max, cur;
+-
+-	max = coalition_max_members;
+-	if (max != 0) {
+-		cur = atomic_load_acq_int(&coalition_total_members);
+-		if (cur >= max)
+-			return (ENOMEM);
+-	}
+-	return (0);
+-}
+-
+ /* ----------------------------------------------------------------
+  * Process hash
+  * ---------------------------------------------------------------- */
+@@ -1149,13 +1119,6 @@ coalition_enlist(struct coalition *co, struct thread *td, struct ucred *cred,
+ 	 * opposite enlists (A←B and B←A) from both passing.
+ 	 */
+ 
+-	error = coalition_check_limits();
+-	if (error != 0) {
+-		SDT_PROBE3(mac_capability_coalition, , , deny, (uintptr_t)"enlist-limit",
+-		    ENOMEM, curthread->td_proc->p_pid);
+-		return (error);
+-	}
+-
+ 	if (!fhold(fp))
+ 		return (EBADF);
+ 
+@@ -1454,14 +1417,6 @@ coalition_join(struct coalition *co, struct thread *td)
+ {
+ 	struct coalition_member *cm;
+ 	struct proc *p;
+-	int error;
+-
+-	error = coalition_check_limits();
+-	if (error != 0) {
+-		SDT_PROBE3(mac_capability_coalition, , , deny, (uintptr_t)"join-limit",
+-		    ENOMEM, td->td_proc->p_pid);
+-		return (error);
+-	}
+ 
+ 	p = td->td_proc;
+ 	cm = uma_zalloc(coalition_member_zone, M_WAITOK | M_ZERO);
+@@ -2863,20 +2818,14 @@ coalition_process_fork(void *arg __unused, struct proc *parent,
+ 	sx_xlock(&co->co_sx);
+ 
+ 	/*
+-	 * The child already owns inherited resources.  Even when admission is
+-	 * rejected, retain its membership until the resource-exit hook runs.
+-	 * The member limit is soft: cleanup accounting must not disappear when
+-	 * the limit is reached.  No rejected child can execute user code.
++	 * A coalition that is closing, terminating or in its grace period
++	 * admits no new member.  The child already owns inherited resources,
++	 * so even then retain its membership until the resource-exit hook
++	 * runs: cleanup must still see it.  No rejected child can execute
++	 * user code.
+ 	 */
+ 	rejected = (co->co_flags &
+ 	    (COF_CLOSING | COF_TERMINATING | COF_GRACE_ACTIVE)) != 0;
+-	if (!rejected && coalition_check_limits() != 0) {
+-		SDT_PROBE3(mac_capability_coalition, , , deny, (uintptr_t)"fork-limit",
+-		    ENOMEM, child->p_pid);
+-		log(LOG_WARNING,
+-		    "mac_capability_coalition: fork child killed by member limit\n");
+-		rejected = true;
+-	}
+ 
+ 	ccm->cm_data = child;
+ 	ccm->cm_fp = NULL;
+@@ -3320,14 +3269,6 @@ static int
+ coalition_connect(struct ucred *cred __unused, void *arg __unused,
+     uint64_t *badge_out)
+ {
+-	u_int max, cur;
+-
+-	max = coalition_max;
+-	if (max != 0) {
+-		cur = atomic_load_acq_int(&coalition_count);
+-		if (cur >= max)
+-			return (ENOMEM);
+-	}
+ 
+ 	return (MAC_CAPABILITY_CONNECT_BADGE(coalition_next_badge, badge_out));
+ }
+diff --git a/tests/sys/mac_capability/mac_capability_coalition_test.c b/tests/sys/mac_capability/mac_capability_coalition_test.c
+index 11e5fba872..55fd4a2200 100644
+--- a/tests/sys/mac_capability/mac_capability_coalition_test.c
++++ b/tests/sys/mac_capability/mac_capability_coalition_test.c
+@@ -2775,57 +2775,6 @@ ATF_TC_BODY(terminated_coalition_cannot_fork_escape, tc)
+ 	close(cfd);
+ }
+ 
+-ATF_TC(member_limit_cannot_fork_escape);
+-ATF_TC_HEAD(member_limit_cannot_fork_escape, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "Member limit exhaustion cannot create an uncontained fork child");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_coalition");
+-}
+-ATF_TC_BODY(member_limit_cannot_fork_escape, tc)
+-{
+-	unsigned original, members;
+-	size_t size;
+-	int cfd, pd, wstatus, restored;
+-	struct coalition_stat_reply remaining;
+-	int32_t status;
+-	pid_t child;
+-	const char *limit = "kern.mac_capability_coalition.max_members";
+-
+-	cfd = mac_capability_connect("coalition");
+-	ATF_REQUIRE(cfd >= 0);
+-	ATF_REQUIRE_EQ(0, coalition_op(cfd, COALITION_OP_JOIN, &status));
+-	ATF_REQUIRE_EQ(0, status);
+-	(void)coalition_drain_event_flags(cfd);
+-	size = sizeof(original);
+-	ATF_REQUIRE_EQ(0, sysctlbyname(limit, &original, &size, NULL, 0));
+-	size = sizeof(members);
+-	ATF_REQUIRE_EQ(0, sysctlbyname("kern.mac_capability_coalition.members",
+-	    &members, &size, NULL, 0));
+-	ATF_REQUIRE(members > 0);
+-	ATF_REQUIRE_EQ(0, sysctlbyname(limit, NULL, NULL, &members, sizeof(members)));
+-	child = pdfork(&pd, PD_DAEMON);
+-	if (child == 0)
+-		_exit(42);
+-	/* Restore the system limit before any assertion or wait. */
+-	restored = sysctlbyname(limit, NULL, NULL, &original, sizeof(original));
+-	ATF_REQUIRE_EQ(0, restored);
+-	ATF_REQUIRE(child >= 0);
+-	wait_exit(child, &wstatus);
+-	ATF_CHECK_MSG(WIFSIGNALED(wstatus), "child escaped member limit: %d",
+-	    wstatus);
+-	if (WIFSIGNALED(wstatus))
+-		ATF_CHECK_EQ(SIGKILL, WTERMSIG(wstatus));
+-	ATF_CHECK_EQ(COALITION_NOTE_MEMBER_ADDED | COALITION_NOTE_MEMBER_REMOVED,
+-	    coalition_drain_event_flags(cfd));
+-	ATF_REQUIRE_EQ(0, coalition_stat(cfd, &remaining));
+-	ATF_CHECK_EQ(1, remaining.process_count);
+-	close(pd);
+-	close(cfd);
+-}
+-
+ ATF_TC(grace_fork_containment_and_cancel);
+ ATF_TC_HEAD(grace_fork_containment_and_cancel, tc)
+ {
+@@ -5696,7 +5645,7 @@ ATF_TC_BODY(concurrent_enlist, tc)
+ }
+ 
+ /* ================================================================
+- * Resource exhaustion + teardown-race stress
++ * Scale and teardown-race stress
+  * ================================================================ */
+ 
+ static u_int
+@@ -5710,124 +5659,109 @@ coalition_sysctl_get(const char *name)
+ 	return (v);
+ }
+ 
+-static int
+-coalition_sysctl_set(const char *name, u_int v)
+-{
+-
+-	return (sysctlbyname(name, NULL, NULL, &v, sizeof(v)));
+-}
+-
+ /*
+- * Opening more coalitions than kern.mac_capability_coalition.max must fail
+- * gracefully with ENOMEM at the cap -- never panic or allocate unbounded.  We
+- * lower the cap to baseline+N so the test is fast and deterministic regardless
+- * of any coalitions other tests leaked, and restore it unconditionally.
++ * The coalition module has no global caps: the former tunables are gone and
++ * the read-only counters remain.
+  */
+-ATF_TC(exhaust_coalition_max);
+-ATF_TC_HEAD(exhaust_coalition_max, tc)
++ATF_TC(limit_sysctls_removed);
++ATF_TC_HEAD(limit_sysctls_removed, tc)
+ {
+ 	atf_tc_set_md_var(tc, "descr",
+-	    "Coalition create cap is enforced with ENOMEM, no panic, no leak");
+-	atf_tc_set_md_var(tc, "require.user", "root");
++	    "kern.mac_capability_coalition.max and .max_members do not exist");
+ 	atf_tc_set_md_var(tc, "require.kmods", "mac_capability mac_capability_coalition");
+ }
+-ATF_TC_BODY(exhaust_coalition_max, tc)
++ATF_TC_BODY(limit_sysctls_removed, tc)
+ {
+-#define	EXH_N	16
+-	u_int orig, base;
+-	int fds[EXH_N], extra, i, opened;
+-
+-	orig = coalition_sysctl_get("kern.mac_capability_coalition.max");
+-	base = coalition_sysctl_get("kern.mac_capability_coalition.count");
+-	ATF_REQUIRE_MSG(coalition_sysctl_set(
+-	    "kern.mac_capability_coalition.max", base + EXH_N) == 0,
+-	    "set max: %s", strerror(errno));
++	static const char *const gone[] = {
++	    "kern.mac_capability_coalition.max",
++	    "kern.mac_capability_coalition.max_members",
++	};
++	static const char *const kept[] = {
++	    "kern.mac_capability_coalition.count",
++	    "kern.mac_capability_coalition.members",
++	};
++	u_int v;
++	size_t len;
++	u_int i;
+ 
+-	/* Fill exactly to the cap. */
+-	opened = 0;
+-	for (i = 0; i < EXH_N; i++) {
+-		fds[i] = mac_capability_connect("coalition");
+-		if (fds[i] < 0)
+-			break;
+-		opened++;
++	for (i = 0; i < nitems(gone); i++) {
++		len = sizeof(v);
++		ATF_CHECK_ERRNO(ENOENT, sysctlbyname(gone[i], &v, &len, NULL, 0));
++	}
++	for (i = 0; i < nitems(kept); i++) {
++		len = sizeof(v);
++		ATF_CHECK_MSG(sysctlbyname(kept[i], &v, &len, NULL, 0) == 0 &&
++		    len == sizeof(v), "%s: %s", kept[i], strerror(errno));
+ 	}
+-	ATF_CHECK_EQ_MSG(opened, EXH_N, "opened %d of %d before the cap",
+-	    opened, EXH_N);
+-
+-	/* One past the cap must fail with ENOMEM, not succeed and not panic. */
+-	extra = mac_capability_connect("coalition");
+-	ATF_CHECK_MSG(extra < 0 && errno == ENOMEM,
+-	    "connect past cap: fd=%d errno=%d (want ENOMEM)", extra, errno);
+-	if (extra >= 0)
+-		close(extra);
+-
+-	for (i = 0; i < opened; i++)
+-		close(fds[i]);
+-	(void)coalition_sysctl_set("kern.mac_capability_coalition.max", orig);
+-
+-	/* Count returns to baseline -- no leaked coalitions. */
+-	ATF_CHECK_EQ_MSG(coalition_sysctl_get("kern.mac_capability_coalition.count"),
+-	    base, "coalition count did not return to baseline");
+-#undef EXH_N
+ }
+ 
+ /*
+- * Enlisting more members than kern.mac_capability_coalition.max_members must be
+- * refused with a non-zero status (ENOMEM), never panic or leak.
++ * A coalition with more members than the former default member cap (8192)
++ * still admits members, and a child forked by a member runs normally and
++ * inherits the membership.  The coalition holds each enlisted socket, so the
++ * test closes its own descriptor after each enlist.
+  */
+-ATF_TC(exhaust_member_max);
+-ATF_TC_HEAD(exhaust_member_max, tc)
++ATF_TC(many_members_fork);
++ATF_TC_HEAD(many_members_fork, tc)
+ {
+ 	atf_tc_set_md_var(tc, "descr",
+-	    "Member cap is enforced with ENOMEM; count returns to baseline");
+-	atf_tc_set_md_var(tc, "require.user", "root");
++	    "8300 members: enlist succeeds, fork children run and exit normally");
+ 	atf_tc_set_md_var(tc, "require.kmods", "mac_capability mac_capability_coalition");
++	atf_tc_set_md_var(tc, "timeout", "600");
+ }
+-ATF_TC_BODY(exhaust_member_max, tc)
++ATF_TC_BODY(many_members_fork, tc)
+ {
+-#define	MEM_N	24
+-	u_int orig, base;
+-	int cfd, sv[MEM_N][2], extra[2], i, enlisted;
++#define	MANY_MEM	8300
++#define	MANY_FORKS	8
++	struct coalition_set_signal_req req = {
++	    .op = COALITION_OP_SET_SIGNAL, .signal = 0 };
++	struct coalition_reply reply;
++	struct coalition_stat_reply sr;
++	u_int base;
++	int cfd, i, pd[MANY_FORKS], sfd, wstatus;
+ 	int32_t status;
++	pid_t child[MANY_FORKS];
+ 
+-	orig = coalition_sysctl_get("kern.mac_capability_coalition.max_members");
+ 	base = coalition_sysctl_get("kern.mac_capability_coalition.members");
+-	ATF_REQUIRE(coalition_sysctl_set(
+-	    "kern.mac_capability_coalition.max_members", base + MEM_N) == 0);
+-
+ 	cfd = mac_capability_connect("coalition");
+ 	ATF_REQUIRE(cfd >= 0);
+-
+-	enlisted = 0;
+-	for (i = 0; i < MEM_N; i++) {
+-		if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv[i]) != 0)
+-			break;
+-		status = 0;
+-		if (coalition_enlist(cfd, sv[i][0], &status) != 0 || status != 0) {
+-			close(sv[i][0]); close(sv[i][1]);
+-			break;
+-		}
+-		enlisted++;
++	/* Signal zero: closing the coalition releases this process. */
++	ATF_REQUIRE_EQ(0, coalition_call(cfd, &req, sizeof(req), NULL, 0,
++	    &reply, sizeof(reply)));
++	ATF_REQUIRE_EQ(0, reply.status);
++	for (i = 0; i < MANY_MEM; i++) {
++		sfd = socket(AF_UNIX, SOCK_DGRAM, 0);
++		ATF_REQUIRE_MSG(sfd >= 0, "socket %d: %s", i, strerror(errno));
++		status = -1;
++		ATF_REQUIRE_EQ(0, coalition_enlist(cfd, sfd, &status));
++		ATF_REQUIRE_EQ_MSG(0, status, "enlist %d: status %d", i, status);
++		close(sfd);
+ 	}
+-	ATF_CHECK_EQ_MSG(enlisted, MEM_N, "enlisted %d of %d before the cap",
+-	    enlisted, MEM_N);
+-
+-	/* One past the cap: enlist must report ENOMEM in status, not panic. */
+-	ATF_REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, extra) == 0);
+-	status = 0;
+-	(void)coalition_enlist(cfd, extra[0], &status);
+-	ATF_CHECK_MSG(status == ENOMEM, "enlist past cap: status=%d (want ENOMEM)",
+-	    status);
+-	close(extra[0]); close(extra[1]);
+-
++	ATF_REQUIRE_EQ(0, coalition_op(cfd, COALITION_OP_JOIN, &status));
++	ATF_REQUIRE_EQ(0, status);
++	ATF_CHECK(coalition_sysctl_get("kern.mac_capability_coalition.members") >=
++	    base + MANY_MEM + 1);
++
++	for (i = 0; i < MANY_FORKS; i++) {
++		child[i] = pdfork(&pd[i], 0);
++		ATF_REQUIRE(child[i] >= 0);
++		if (child[i] == 0)
++			_exit(7);
++	}
++	for (i = 0; i < MANY_FORKS; i++) {
++		wait_exit(child[i], &wstatus);
++		ATF_CHECK_MSG(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 7,
++		    "child %d: status %#x", i, wstatus);
++		close(pd[i]);
++	}
++	ATF_REQUIRE_EQ(0, coalition_stat(cfd, &sr));
++	ATF_CHECK_EQ(MANY_MEM + 1, sr.member_count);
++	ATF_CHECK_EQ(1, sr.process_count);
+ 	close(cfd);
+-	for (i = 0; i < enlisted; i++) { close(sv[i][0]); close(sv[i][1]); }
+-	(void)coalition_sysctl_set(
+-	    "kern.mac_capability_coalition.max_members", orig);
+-
+ 	ATF_CHECK_EQ_MSG(coalition_sysctl_get("kern.mac_capability_coalition.members"),
+ 	    base, "member count did not return to baseline");
+-#undef MEM_N
++#undef MANY_FORKS
++#undef MANY_MEM
+ }
+ 
+ /*
+@@ -6674,7 +6608,6 @@ ATF_TP_ADD_TCS(tp)
+ 	ATF_TP_ADD_TC(tp, close_terminates_orphan_descendant);
+ 	ATF_TP_ADD_TC(tp, close_terminates_shielded_orphan);
+ 	ATF_TP_ADD_TC(tp, terminated_coalition_cannot_fork_escape);
+-	ATF_TP_ADD_TC(tp, member_limit_cannot_fork_escape);
+ 	ATF_TP_ADD_TC(tp, grace_fork_containment_and_cancel);
+ 	ATF_TP_ADD_TC(tp, exit_membership_waits_for_socket_close);
+ 	ATF_TP_ADD_TC(tp, jailed_exit_membership_waits_for_socket_close);
+@@ -6682,9 +6615,9 @@ ATF_TP_ADD_TCS(tp)
+ 	ATF_TP_ADD_TC(tp, refattach_confined_descriptors);
+ 	ATF_TP_ADD_TC(tp, set_signal_zero_releases_joined);
+ 
+-	/* Resource exhaustion + teardown-race stress */
+-	ATF_TP_ADD_TC(tp, exhaust_coalition_max);
+-	ATF_TP_ADD_TC(tp, exhaust_member_max);
++	/* Scale and teardown-race stress */
++	ATF_TP_ADD_TC(tp, limit_sysctls_removed);
++	ATF_TP_ADD_TC(tp, many_members_fork);
+ 	ATF_TP_ADD_TC(tp, removed_jail_retires_membership);
+ 	ATF_TP_ADD_TC(tp, jail_teardown_race);
+ 	ATF_TP_ADD_TC(tp, coalition_churn_no_leak);
+-- 
+2.98.0
+

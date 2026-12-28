@@ -1,0 +1,32 @@
+From c2a30bc53417767a2b8cc1775ac22c465c603376 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sun, 27 Dec 2026 11:39:27 -0600
+Subject: [PATCH 27/29] net: correct the ifdesc probe comment
+
+ifdesc::close passes whether the descriptor owns its interface as arg1,
+not its rights.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ sys/net/if_desc.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/sys/net/if_desc.c b/sys/net/if_desc.c
+index 7c95ab96dd..e58cbdef1e 100644
+--- a/sys/net/if_desc.c
++++ b/sys/net/if_desc.c
+@@ -144,8 +144,9 @@ SDT_PROBE_DEFINE2(ifdesc, , mint, check, "struct ucred *", "struct ucred *");
+ /*
+  * ifdesc::install: a descriptor was installed (arg0 the interface, arg1
+  * its rights, arg2 whether it owns the interface, arg3 the descriptor);
+- * ifdesc::close: its last close (arg0, arg1 as above, arg2 the destroy's
+- * error for an owning one); ifdesc::hup: its interface was destroyed.
++ * ifdesc::close: its last close (arg0 the interface, arg1 whether it owns
++ * the interface, arg2 the destroy's error for an owning one); ifdesc::hup:
++ * its interface was destroyed (arg0).
+  */
+ SDT_PROBE_DEFINE4(ifdesc, , , install, "struct ifnet *", "uint64_t", "int",
+     "int");
+-- 
+2.98.0
+

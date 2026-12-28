@@ -1,0 +1,641 @@
+From 6eb28c03305f5b24f54b42a44a5ce7a819f52c49 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sun, 27 Dec 2026 01:27:42 -0600
+Subject: [PATCH 1/2] Bazel GENERIC kernel catalogs: match config -J again, add
+ a check
+
+The amd64 and arm64 input catalogs, which the Bazel kernel build checks
+against config -J, had fallen behind sys/conf/files: net/if_desc.c,
+net/vnet_desc.c and vm/vm_rdom.c were selected but missing, and the
+removed mac_capability_identity.c and mac_capability_channel.c were still
+listed.  The Bazel kernel validation would refuse both catalogs.
+
+Add the three rows in config -J order and drop the two.  Give the new
+objects producers: amd64 targets generic_net_if_desc, generic_net_vnet_desc
+and generic_vm_rdom, with their header closures (taken from the make
+build's dependency files) and opt_ifdesc.h; on arm64, the sources join the
+generic_network and generic_vm groups, with if_desc.h, vnet_desc.h,
+opt_ifdesc.h, opt_mac.h and opt_rdom.h.  Drop the identity and channel
+built-in and module targets, and the dead sys/modules directories for them
+(the mac_capability_identity Makefile was no longer in SUBDIR).  The arm64
+catalog selects its MMCCAM rows by row index: move the two indices past the
+new rows.
+
+The catalogs are maintained by hand and the drift went unnoticed because
+only a Bazel kernel build compares them.  Add kernel-inputs-catalog-check.py:
+it runs config -J for amd64 GENERIC (ZSTDIO, NFS_ROOT, UFS_ACL on and off)
+and arm64 GENERIC (MMCCAM off and on), evaluates each catalog's selection
+as Bazel would, and reports the first differing row; it needs no Bazel.
+So that a mismatch fails loudly, buildkernel of GENERIC on amd64 and arm64
+runs it after configuring the kernel (stage 1.1; NO_KERNEL_INPUTS_CHECK
+skips it), and "make check-kernel-inputs" runs it alone.  The catalog
+headers say to run it with any change that moves a kernel input.
+
+Test: "make check-kernel-inputs": all seven selections match (before: all
+seven drifted); with a catalog row removed it fails.  if_desc.o,
+vnet_desc.o and vm_rdom.o build in a make GENERIC-TEST kernel.
+Not built: the Bazel producer targets added or removed here.  There is no
+src Bazel toolchain on this host, so neither Bazel analysis nor a Bazel
+kernel build ran; the targets and their header closures are unverified.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ Makefile                                      |   4 +-
+ Makefile.inc1                                 |  28 ++++
+ sys/amd64/conf/BUILD.bazel                    |   4 +-
+ sys/arm64/conf/BUILD.bazel                    |   3 +
+ sys/dev/mac_capability/BUILD.bazel            |   8 +-
+ .../mac_capability_channel/BUILD.bazel        |   3 -
+ .../mac_capability_identity/BUILD.bazel       |   3 -
+ sys/modules/mac_capability_identity/Makefile  |   7 -
+ sys/net/BUILD.bazel                           |  22 ++++
+ sys/netinet/BUILD.bazel                       |   2 +
+ sys/netinet6/BUILD.bazel                      |   2 +
+ sys/vm/BUILD.bazel                            |   4 +
+ .../bazel/amd64_generic_kernel_inputs.bzl     |  15 ++-
+ .../bazel/arm64_generic_kernel_inputs.bzl     |  16 ++-
+ .../bazel/kernel-inputs-catalog-check.py      | 124 ++++++++++++++++++
+ 15 files changed, 214 insertions(+), 31 deletions(-)
+ delete mode 100644 sys/modules/mac_capability_channel/BUILD.bazel
+ delete mode 100644 sys/modules/mac_capability_identity/BUILD.bazel
+ delete mode 100644 sys/modules/mac_capability_identity/Makefile
+ create mode 100644 tools/build/bazel/kernel-inputs-catalog-check.py
+
+diff --git a/Makefile b/Makefile
+index 4c2514b762..bc75490203 100644
+--- a/Makefile
++++ b/Makefile
+@@ -24,6 +24,7 @@
+ # kernel-toolchains   - Build kernel-toolchain for all universe targets.
+ # doxygen             - Build API documentation of the kernel, needs doxygen, TeX, and graphviz.
+ # checkworld          - Run test suite on installed world.
++# check-kernel-inputs - Check the Bazel GENERIC kernel catalogs against config(8).
+ # check-old           - List obsolete directories/files/libraries.
+ # check-old-dirs      - List obsolete directories.
+ # check-old-files     - List obsolete files.
+@@ -154,7 +155,8 @@ __DO_KERNELS?=yes
+ .include "${.CURDIR}/share/mk/bsd.compat.pre.mk"
+ 
+ TGTS=	all all-man buildenv buildenvvars buildetc buildkernel buildworld \
+-	check check-old check-old-dirs check-old-files check-old-libs \
++	check check-kernel-inputs check-old check-old-dirs check-old-files \
++	check-old-libs \
+ 	checkdpadd checkworld clean cleandepend cleandir cleankernel \
+ 	cleanworld cleanuniverse \
+ 	delete-old delete-old-dirs delete-old-files delete-old-libs \
+diff --git a/Makefile.inc1 b/Makefile.inc1
+index e6f8b71f1f..e1cc962172 100644
+--- a/Makefile.inc1
++++ b/Makefile.inc1
+@@ -1881,6 +1881,24 @@ _BUILDKERNEL_START!= date '+%s'
+ #
+ # buildkernel
+ #
++# The Bazel GENERIC kernel catalogs (tools/build/bazel/*_generic_kernel_inputs.bzl)
++# must list the inputs config(8) selects; only a Bazel kernel build would
++# otherwise notice drift.  buildkernel of GENERIC on amd64 and arm64 checks
++# them after configuring (NO_KERNEL_INPUTS_CHECK skips it);
++# check-kernel-inputs runs the same check alone.
++.if empty(_PYTHON_CMD)
++_KERNEL_INPUTS_CHECK=	{ echo "*** The kernel input catalog check needs ${PYTHON}" \
++			    "(or set NO_KERNEL_INPUTS_CHECK)."; false; }
++.else
++_KERNEL_INPUTS_CHECK=	${_PYTHON_CMD} -B \
++			    ${.CURDIR}/tools/build/bazel/kernel-inputs-catalog-check.py \
++			    --source-root ${.CURDIR}
++.endif
++
++check-kernel-inputs: .PHONY
++	rm -rf ${OBJTOP}/kernel-inputs-check
++	${_KERNEL_INPUTS_CHECK} --output ${OBJTOP}/kernel-inputs-check
++
+ # Builds all kernels defined by BUILDKERNELS.
+ #
+ buildkernel: .MAKE .PHONY
+@@ -1905,6 +1923,16 @@ buildkernel: .MAKE .PHONY
+ 		    config ${CONFIGARGS} -d ${KRNLOBJDIR}/${_kernel} \
+ 			-I '${KERNCONFDIR}' -I '${KRNLCONFDIR}' \
+ 			'${KERNCONFDIR}/${_kernel}'
++.if ${_kernel} == "GENERIC" && !defined(NO_KERNEL_INPUTS_CHECK) && \
++    (${TARGET} == "amd64" || ${TARGET} == "arm64")
++	@echo
++	@echo "--------------------------------------------------------------"
++	@echo ">>> stage 1.1: checking the Bazel kernel input catalogs"
++	@echo "--------------------------------------------------------------"
++	rm -rf ${KRNLOBJDIR}/${_kernel}/kernel-inputs-check
++	PATH=${TMPPATH:Q} ${_KERNEL_INPUTS_CHECK} \
++	    --output ${KRNLOBJDIR}/${_kernel}/kernel-inputs-check
++.endif
+ .endif
+ .if ${MK_CLEAN} == "yes" && !defined(NO_KERNELCLEAN)
+ 	@echo
+diff --git a/sys/amd64/conf/BUILD.bazel b/sys/amd64/conf/BUILD.bazel
+index 57a2adf19e..e190721080 100644
+--- a/sys/amd64/conf/BUILD.bazel
++++ b/sys/amd64/conf/BUILD.bazel
+@@ -25,7 +25,7 @@ load("//tools/build/bazel:bsd_tree_file.bzl", "bsd_tree_file")
+     python = "@bsd_sdk//toolchain:extra_python",
+     python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
+     runtime = ["@bsd_sdk//toolchain:python_stdlib"])
+- for name in ["opt_global", "opt_hwpmc_hooks", "opt_kstack_pages", "opt_config", "opt_tmpfs", "opt_ddb", "opt_pseudofs", "opt_geom", "opt_zstdio", "opt_capsicum", "opt_mac", "opt_veriexec", "opt_posix", "opt_sysvipc", "opt_ktrace", "opt_adaptive_mutexes", "opt_no_adaptive_rwlocks", "opt_no_adaptive_sx", "opt_sched", "opt_sleepqueue_profiling", "opt_turnstile_profiling", "opt_stack", "opt_callout_profiling", "opt_ffclock", "opt_ntp", "opt_rss", "opt_kqueue", "opt_inet", "opt_inet6", "opt_ipsec", "opt_kern_tls", "opt_netgraph", "opt_sctp", "opt_param", "opt_hwt_hooks", "opt_vm", "opt_witness", "opt_umtx_profiling", "opt_sysctl", "opt_kld", "opt_gdb", "opt_kdb", "opt_init_path", "opt_verbose_sysinit", "opt_device_polling", "opt_watchdog", "opt_printf", "opt_rootdevname", "opt_debug_lockf", "opt_acpi", "opt_bus", "opt_iommu", "opt_snd"]]
++ for name in ["opt_global", "opt_hwpmc_hooks", "opt_kstack_pages", "opt_config", "opt_tmpfs", "opt_ddb", "opt_pseudofs", "opt_geom", "opt_zstdio", "opt_capsicum", "opt_mac", "opt_veriexec", "opt_posix", "opt_sysvipc", "opt_ktrace", "opt_adaptive_mutexes", "opt_no_adaptive_rwlocks", "opt_no_adaptive_sx", "opt_sched", "opt_sleepqueue_profiling", "opt_turnstile_profiling", "opt_stack", "opt_callout_profiling", "opt_ffclock", "opt_ntp", "opt_rss", "opt_kqueue", "opt_inet", "opt_inet6", "opt_ipsec", "opt_kern_tls", "opt_netgraph", "opt_sctp", "opt_param", "opt_hwt_hooks", "opt_vm", "opt_witness", "opt_umtx_profiling", "opt_sysctl", "opt_kld", "opt_gdb", "opt_kdb", "opt_init_path", "opt_verbose_sysinit", "opt_device_polling", "opt_watchdog", "opt_printf", "opt_rootdevname", "opt_debug_lockf", "opt_acpi", "opt_bus", "opt_iommu", "opt_snd", "opt_ifdesc"]]
+ cc_library(name = "generic_global_headers", hdrs = [":opt_global"],
+     strip_include_prefix = "generic_options", visibility = ["//visibility:public"])
+ cc_library(name = "generic_assym_headers", hdrs = [":opt_hwpmc_hooks", ":opt_kstack_pages"],
+@@ -42,7 +42,7 @@ filegroup(name = "generic_identity", srcs = [":generic_config"], output_group =
+ 
+ [cc_library(name = "generic_" + name + "_header", hdrs = [":" + name],
+     strip_include_prefix = "generic_options", visibility = ["//visibility:public"])
+- for name in ["opt_tmpfs", "opt_ddb", "opt_pseudofs", "opt_geom", "opt_zstdio", "opt_capsicum", "opt_mac", "opt_veriexec", "opt_posix", "opt_sysvipc", "opt_ktrace", "opt_adaptive_mutexes", "opt_no_adaptive_rwlocks", "opt_no_adaptive_sx", "opt_sched", "opt_sleepqueue_profiling", "opt_turnstile_profiling", "opt_stack", "opt_callout_profiling", "opt_ffclock", "opt_ntp", "opt_rss", "opt_kqueue", "opt_inet", "opt_inet6", "opt_ipsec", "opt_kern_tls", "opt_netgraph", "opt_sctp", "opt_param", "opt_hwt_hooks", "opt_vm", "opt_witness", "opt_umtx_profiling", "opt_sysctl", "opt_kld", "opt_gdb", "opt_kdb", "opt_init_path", "opt_verbose_sysinit", "opt_device_polling", "opt_watchdog", "opt_printf", "opt_rootdevname", "opt_debug_lockf", "opt_acpi", "opt_bus", "opt_iommu", "opt_snd"]]
++ for name in ["opt_tmpfs", "opt_ddb", "opt_pseudofs", "opt_geom", "opt_zstdio", "opt_capsicum", "opt_mac", "opt_veriexec", "opt_posix", "opt_sysvipc", "opt_ktrace", "opt_adaptive_mutexes", "opt_no_adaptive_rwlocks", "opt_no_adaptive_sx", "opt_sched", "opt_sleepqueue_profiling", "opt_turnstile_profiling", "opt_stack", "opt_callout_profiling", "opt_ffclock", "opt_ntp", "opt_rss", "opt_kqueue", "opt_inet", "opt_inet6", "opt_ipsec", "opt_kern_tls", "opt_netgraph", "opt_sctp", "opt_param", "opt_hwt_hooks", "opt_vm", "opt_witness", "opt_umtx_profiling", "opt_sysctl", "opt_kld", "opt_gdb", "opt_kdb", "opt_init_path", "opt_verbose_sysinit", "opt_device_polling", "opt_watchdog", "opt_printf", "opt_rootdevname", "opt_debug_lockf", "opt_acpi", "opt_bus", "opt_iommu", "opt_snd", "opt_ifdesc"]]
+ 
+ cc_library(name = "generic_opt_hwpmc_hooks_header", hdrs = [":opt_hwpmc_hooks"], strip_include_prefix = "generic_options", visibility = ["//visibility:public"])
+ 
+diff --git a/sys/arm64/conf/BUILD.bazel b/sys/arm64/conf/BUILD.bazel
+index 8512007bdc..547ea71e5c 100644
+--- a/sys/arm64/conf/BUILD.bazel
++++ b/sys/arm64/conf/BUILD.bazel
+@@ -475,6 +475,7 @@ _VM_BUILTIN_OPTION_HEADERS = [
+     "opt_kstack_usage_prof.h",
+     "opt_ktrace.h",
+     "opt_param.h",
++    "opt_rdom.h",
+     "opt_vm.h",
+ ]
+ [bsd_tree_file(name = "vm_builtin_" + name, tree = ":generic_config", member = name,
+@@ -496,10 +497,12 @@ _NETWORK_BUILTIN_OPTION_HEADERS = [
+     "opt_ifmedia.h",
+     "opt_inet.h",
+     "opt_inet6.h",
++    "opt_ifdesc.h",
+     "opt_ipsec.h",
+     "opt_ipstealth.h",
+     "opt_kdb.h",
+     "opt_kern_tls.h",
++    "opt_mac.h",
+     "opt_mbuf_profiling.h",
+     "opt_mbuf_stress_test.h",
+     "opt_mrouting.h",
+diff --git a/sys/dev/mac_capability/BUILD.bazel b/sys/dev/mac_capability/BUILD.bazel
+index 8ae8d51147..65db76a0fe 100644
+--- a/sys/dev/mac_capability/BUILD.bazel
++++ b/sys/dev/mac_capability/BUILD.bazel
+@@ -12,7 +12,7 @@ cc_library(name = "isolation_headers", hdrs = ["mac_capability_isolation_proto.h
+ 
+ cc_library(name = "system_headers", hdrs = ["mac_capability_system_proto.h"], strip_include_prefix = "/sys", visibility = ["//visibility:public"])
+ 
+-cc_library(name = "shield_test_headers", hdrs = ["mac_capability_ioctl.h", "mac_capability_capprotect_proto.h", "mac_capability_identity_proto.h"],
++cc_library(name = "shield_test_headers", hdrs = ["mac_capability_ioctl.h", "mac_capability_capprotect_proto.h"],
+     strip_include_prefix = ".", deps = ["//sys/sys:cap_authority_header"], visibility = ["//tests/sys/mac_capability:__pkg__"])
+ 
+ load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module_objects")
+@@ -21,14 +21,10 @@ cc_library(name = "kernel_headers", includes = ["../.."], hdrs = ["mac_capabilit
+ cc_library(name = "internal_headers", hdrs = ["mac_capability_internal.h"], deps = [":kernel_headers"])
+ cc_library(name = "accounting_module_headers", hdrs = ["mac_capability_accounting_proto.h"], deps = [":kernel_headers"])
+ 
+-cc_library(name = "identity_module_headers", hdrs = ["mac_capability_identity_proto.h"], deps = [":kernel_headers"])
+-
+ cc_library(name = "coalition_module_headers", hdrs = ["mac_capability_coalition_proto.h"], deps = [":internal_headers"])
+ 
+ cc_library(name = "node_module_headers", hdrs = ["mac_capability_node_proto.h"], deps = [":kernel_headers"])
+ 
+-cc_library(name = "channel_module_headers", hdrs = ["mac_capability_channel_proto.h"], deps = [":kernel_headers"])
+-
+ cc_library(name = "isolation_module_headers", hdrs = ["mac_capability_isolation_proto.h"], includes = ["../.."], deps = [":kernel_headers"])
+ 
+ cc_library(name = "mount_module_headers", hdrs = ["mac_capability_mount_proto.h"], includes = ["../.."], deps = [":kernel_headers"])
+@@ -51,10 +47,8 @@ cc_library(name = "label_headers", hdrs = ["mac_capability_label.h"], includes =
+ # Explicit GENERIC source groups, shared by the built-in and module variants.
+ _CAPABILITY_GROUPS = [
+     ("accounting_module", ["mac_capability_accounting.c"], [":accounting_module_headers"]),
+-    ("identity_module", ["mac_capability_identity.c"], [":identity_module_headers"]),
+     ("coalition_module", ["mac_capability_coalition.c"], [":coalition_module_headers"]),
+     ("node_module", ["mac_capability_node.c"], [":node_module_headers"]),
+-    ("channel_module", ["mac_capability_channel.c"], [":channel_module_headers"]),
+     ("isolation_module", ["mac_capability_isolation.c"], [":isolation_module_headers", "//sys/security/mac:policy_headers", "//sys/netinet:address_headers", "//sys/netgraph/bluetooth/include:socket_headers"]),
+     ("mount_module", ["mac_capability_mount.c"], [":mount_module_headers"]),
+     ("system_module", ["mac_capability_system.c"], [":system_module_headers", "//sys/security/mac:policy_headers", "//sys/net:network_headers"]),
+diff --git a/sys/modules/mac_capability_channel/BUILD.bazel b/sys/modules/mac_capability_channel/BUILD.bazel
+deleted file mode 100644
+index 2353fe1046..0000000000
+--- a/sys/modules/mac_capability_channel/BUILD.bazel
++++ /dev/null
+@@ -1,3 +0,0 @@
+-# SPDX-License-Identifier: BSD-2-Clause
+-load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
+-amd64_generic_module(module = "mac_capability_channel", objects = ["//sys/dev/mac_capability:channel_module_object_files"], package = "mac-capability")
+diff --git a/sys/modules/mac_capability_identity/BUILD.bazel b/sys/modules/mac_capability_identity/BUILD.bazel
+deleted file mode 100644
+index 9e49852a2b..0000000000
+--- a/sys/modules/mac_capability_identity/BUILD.bazel
++++ /dev/null
+@@ -1,3 +0,0 @@
+-# SPDX-License-Identifier: BSD-2-Clause
+-load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
+-amd64_generic_module(module = "mac_capability_identity", objects = ["//sys/dev/mac_capability:identity_module_object_files"], package = "mac-capability")
+diff --git a/sys/modules/mac_capability_identity/Makefile b/sys/modules/mac_capability_identity/Makefile
+deleted file mode 100644
+index eb6a2e8b12..0000000000
+--- a/sys/modules/mac_capability_identity/Makefile
++++ /dev/null
+@@ -1,7 +0,0 @@
+-PACKAGE=	mac-capability
+-.PATH: ${SRCTOP}/sys/dev/mac_capability
+-
+-KMOD=	mac_capability_identity
+-SRCS=	mac_capability_identity.c
+-
+-.include <bsd.kmod.mk>
+diff --git a/sys/net/BUILD.bazel b/sys/net/BUILD.bazel
+index bbca19f541..fe42cabc84 100644
+--- a/sys/net/BUILD.bazel
++++ b/sys/net/BUILD.bazel
+@@ -966,6 +966,24 @@ amd64_generic_kernel_objects(name = "generic_net_rtsock", srcs = ["rtsock.c"],
+ amd64_generic_kernel_objects(name = "generic_net_toeplitz", srcs = ["toeplitz.c"],
+     deps = ["//sys/net:net_kernel_toeplitz_headers", "//sys/netinet:net_kernel_toeplitz_headers", "//sys/netinet6:net_kernel_toeplitz_headers"],
+     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
++# Interface and vnet descriptors (if_desc.c, vnet_desc.c).
++bsd_source_headers(name = "net_kernel_if_desc_headers",
++    hdrs = ["if.h", "if_clone.h", "if_desc.h", "if_private.h", "if_var.h", "ifq.h", "vnet.h"])
++bsd_source_headers(name = "net_kernel_vnet_desc_headers",
++    hdrs = ["if.h", "if_private.h", "if_var.h", "ifq.h", "vnet.h", "vnet_desc.h"])
++amd64_generic_kernel_objects(name = "generic_net_if_desc", srcs = ["if_desc.c"],
++    deps = ["//sys/contrib/ck:kernel_headers", "//sys/net:net_kernel_if_desc_headers",
++        "//sys/netinet:net_kernel_if_desc_headers", "//sys/netinet6:net_kernel_if_desc_headers",
++        "//sys/security/audit:kernel_headers", "//sys/vm:kernel_headers",
++        "//sys/amd64/conf:generic_opt_ifdesc_header", "//sys/amd64/conf:generic_opt_inet_header",
++        "//sys/amd64/conf:generic_opt_inet6_header", "//sys/amd64/conf:generic_opt_mac_header"],
++    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
++amd64_generic_kernel_objects(name = "generic_net_vnet_desc", srcs = ["vnet_desc.c"],
++    deps = ["//sys/contrib/ck:kernel_headers", "//sys/ddb:net_kernel_vnet_headers",
++        "//sys/net:net_kernel_vnet_desc_headers", "//sys/security/audit:kernel_headers",
++        "//sys/security/mac:framework_headers", "//sys/vm:kernel_headers",
++        "//sys/amd64/conf:generic_opt_ifdesc_header"],
++    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+ amd64_generic_kernel_objects(name = "generic_net_vnet", srcs = ["vnet.c"],
+     deps = ["//sys/contrib/ck:net_kernel_vnet_headers", "//sys/ddb:net_kernel_vnet_headers", "//sys/net:net_kernel_vnet_headers", "//sys/vm:net_kernel_vnet_headers", "//sys/amd64/conf:net_kernel_opt_ddb_header", "//sys/amd64/conf:net_kernel_opt_kdb_header"],
+     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+@@ -1812,6 +1830,7 @@ bsd_source_headers(name = "cross_network_builtin_headers", hdrs = [
+         "if_arp.h",
+         "if_bridgevar.h",
+         "if_clone.h",
++        "if_desc.h",
+         "if_dl.h",
+         "if_gif.h",
+         "if_lagg.h",
+@@ -1849,6 +1868,7 @@ bsd_source_headers(name = "cross_network_builtin_headers", hdrs = [
+         "rss_config.h",
+         "toeplitz.h",
+         "vnet.h",
++        "vnet_desc.h",
+     ],
+     includes = [], visibility = ["//sys/net:__pkg__", "//sys/netinet:__pkg__"])
+ 
+@@ -1865,6 +1885,7 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_network",
+         "if.c",
+         "if_clone.c",
+         "if_dead.c",
++        "if_desc.c",
+         "if_egress.c",
+         "if_ethersubr.c",
+         "if_gif.c",
+@@ -1901,6 +1922,7 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_network",
+         "rtsock.c",
+         "toeplitz.c",
+         "vnet.c",
++        "vnet_desc.c",
+     ],
+     deps = [
+         "//sys/contrib/ck:cross_network_builtin_headers",
+diff --git a/sys/netinet/BUILD.bazel b/sys/netinet/BUILD.bazel
+index 04c2dc87d9..9eec03bff7 100644
+--- a/sys/netinet/BUILD.bazel
++++ b/sys/netinet/BUILD.bazel
+@@ -505,6 +505,8 @@ bsd_source_headers(name = "net_kernel_if_bridge_headers", hdrs = ["if_ether.h",
+     visibility = ["//sys/net:__pkg__"])
+ bsd_source_headers(name = "net_kernel_if_clone_headers", hdrs = ["in.h"],
+     visibility = ["//sys/net:__pkg__"])
++bsd_source_headers(name = "net_kernel_if_desc_headers", hdrs = ["in.h", "in_var.h"],
++    visibility = ["//sys/net:__pkg__"])
+ bsd_source_headers(name = "net_kernel_if_egress_headers", hdrs = ["in.h"],
+     visibility = ["//sys/net:__pkg__"])
+ bsd_source_headers(name = "net_kernel_if_ethersubr_headers", hdrs = ["if_ether.h", "in.h", "in_kdtrace.h", "in_var.h", "ip_carp.h", "ip_var.h"],
+diff --git a/sys/netinet6/BUILD.bazel b/sys/netinet6/BUILD.bazel
+index 380a0babc6..7b6f76338a 100644
+--- a/sys/netinet6/BUILD.bazel
++++ b/sys/netinet6/BUILD.bazel
+@@ -388,6 +388,8 @@ bsd_source_headers(name = "net_kernel_if_bridge_headers", hdrs = ["in6.h", "in6_
+     visibility = ["//sys/net:__pkg__"])
+ bsd_source_headers(name = "net_kernel_if_clone_headers", hdrs = ["in6.h"],
+     visibility = ["//sys/net:__pkg__"])
++bsd_source_headers(name = "net_kernel_if_desc_headers", hdrs = ["in6.h", "in6_var.h", "nd6.h"],
++    visibility = ["//sys/net:__pkg__"])
+ bsd_source_headers(name = "net_kernel_if_egress_headers", hdrs = ["in6.h"],
+     visibility = ["//sys/net:__pkg__"])
+ bsd_source_headers(name = "net_kernel_if_ethersubr_headers", hdrs = ["in6.h", "in6_var.h", "nd6.h"],
+diff --git a/sys/vm/BUILD.bazel b/sys/vm/BUILD.bazel
+index 0771aa4dfe..cb7fb5fa11 100644
+--- a/sys/vm/BUILD.bazel
++++ b/sys/vm/BUILD.bazel
+@@ -442,6 +442,9 @@ amd64_generic_kernel_objects(name = "generic_vm_phys", srcs = ["vm_phys.c"],
+ amd64_generic_kernel_objects(name = "generic_vm_radix", srcs = ["vm_radix.c"],
+     deps = ["//sys/vm:vm_kernel_vm_radix_headers", "//sys/amd64/conf:vm_kernel_opt_ddb_header"],
+     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
++amd64_generic_kernel_objects(name = "generic_vm_rdom", srcs = ["vm_rdom.c"],
++    deps = ["//sys/vm:kernel_headers", "//sys/amd64/conf:generic_opt_rdom_header"],
++    warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+ amd64_generic_kernel_objects(name = "generic_vm_reserv", srcs = ["vm_reserv.c"],
+     deps = ["//sys/vm:vm_kernel_vm_reserv_headers", "//sys/amd64/conf:vm_kernel_opt_vm_header"],
+     warning_flags = KERNEL_BUILTIN_WARNING_FLAGS)
+@@ -1288,6 +1291,7 @@ cross_generic_kernel_objects(arch = "arm64", name = "generic_vm",
+         "vm_pager.c",
+         "vm_phys.c",
+         "vm_radix.c",
++        "vm_rdom.c",
+         "vm_reserv.c",
+         "vm_swapout.c",
+         "vm_unix.c",
+diff --git a/tools/build/bazel/amd64_generic_kernel_inputs.bzl b/tools/build/bazel/amd64_generic_kernel_inputs.bzl
+index e1b9124aa2..58fef32ab8 100644
+--- a/tools/build/bazel/amd64_generic_kernel_inputs.bzl
++++ b/tools/build/bazel/amd64_generic_kernel_inputs.bzl
+@@ -4,6 +4,11 @@
+ This is migrated build metadata, not runtime Make discovery. Parser selection
+ or recipe changes must be reconciled with native producers before this catalog
+ is updated. Startup and backend-generated objects remain explicit below.
++
++Maintained by hand, in config -J order.  A change to sys/conf/files or to
++GENERIC that selects, drops or reorders a kernel input must update this
++catalog and its producer targets in the same commit; check it with
++tools/build/bazel/kernel-inputs-catalog-check.py, which needs no Bazel.
+ """
+ load("//tools/build/bazel:bsd_kernel_inputs.bzl", "bsd_kernel_inputs")
+ 
+@@ -1551,6 +1556,7 @@ _INPUT_ROWS = [
+     ('', '{"source":"net/if_bridge.c","origin":"kernel","object":"if_bridge.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"net/if_clone.c","origin":"kernel","object":"if_clone.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"net/if_dead.c","origin":"kernel","object":"if_dead.o","flags":0,"compile_with":null,"depends":null}'),
++    ('', '{"source":"net/if_desc.c","origin":"kernel","object":"if_desc.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"net/if_egress.c","origin":"kernel","object":"if_egress.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"net/if_epair.c","origin":"kernel","object":"if_epair.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"net/if_ethersubr.c","origin":"kernel","object":"if_ethersubr.o","flags":0,"compile_with":null,"depends":null}'),
+@@ -1590,6 +1596,7 @@ _INPUT_ROWS = [
+     ('', '{"source":"net/rtsock.c","origin":"kernel","object":"rtsock.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"net/toeplitz.c","origin":"kernel","object":"toeplitz.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"net/vnet.c","origin":"kernel","object":"vnet.o","flags":0,"compile_with":null,"depends":null}'),
++    ('', '{"source":"net/vnet_desc.c","origin":"kernel","object":"vnet_desc.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"net80211/ieee80211.c","origin":"kernel","object":"ieee80211.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"net80211/ieee80211_action.c","origin":"kernel","object":"ieee80211_action.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"net80211/ieee80211_adhoc.c","origin":"kernel","object":"ieee80211_adhoc.o","flags":0,"compile_with":"${NORMAL_C} -Wno-unused-function","depends":null}'),
+@@ -2021,8 +2028,6 @@ _INPUT_ROWS = [
+     ('', '{"source":"dev/mac_capability/mac_capability_process.c","origin":"kernel","object":"mac_capability_process.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"dev/mac_capability/mac_capability_authority.c","origin":"kernel","object":"mac_capability_authority.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"dev/mac_capability/mac_capability_system.c","origin":"kernel","object":"mac_capability_system.o","flags":0,"compile_with":null,"depends":null}'),
+-    ('', '{"source":"dev/mac_capability/mac_capability_identity.c","origin":"kernel","object":"mac_capability_identity.o","flags":0,"compile_with":null,"depends":null}'),
+-    ('', '{"source":"dev/mac_capability/mac_capability_channel.c","origin":"kernel","object":"mac_capability_channel.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"dev/mac_capability/mac_capability_mount.c","origin":"kernel","object":"mac_capability_mount.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"dev/mac_capability/mac_capability_capprotect.c","origin":"kernel","object":"mac_capability_capprotect.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"dev/mac_capability/mac_capability_accounting.c","origin":"kernel","object":"mac_capability_accounting.o","flags":0,"compile_with":null,"depends":null}'),
+@@ -2081,6 +2086,7 @@ _INPUT_ROWS = [
+     ('', '{"source":"vm/vm_pager.c","origin":"kernel","object":"vm_pager.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"vm/vm_phys.c","origin":"kernel","object":"vm_phys.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"vm/vm_radix.c","origin":"kernel","object":"vm_radix.o","flags":0,"compile_with":null,"depends":null}'),
++    ('', '{"source":"vm/vm_rdom.c","origin":"kernel","object":"vm_rdom.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"vm/vm_reserv.c","origin":"kernel","object":"vm_reserv.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"vm/vm_swapout.c","origin":"kernel","object":"vm_swapout.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"vm/vm_unix.c","origin":"kernel","object":"vm_unix.o","flags":0,"compile_with":null,"depends":null}'),
+@@ -3698,11 +3704,9 @@ _GROUP_ROWS = [
+     ('', '//sys/dev/led:generic_peripheral_devices_led_object_files'),
+     ('', '//sys/dev/mac_capability:accounting_module_builtin_object_files'),
+     ('', '//sys/dev/mac_capability:capprotect_module_builtin_object_files'),
+-    ('', '//sys/dev/mac_capability:channel_module_builtin_object_files'),
+     ('', '//sys/dev/mac_capability:coalition_module_builtin_object_files'),
+     ('', '//sys/dev/mac_capability:core_module_builtin_object_files'),
+     ('', '//sys/dev/mac_capability:generic_builtin_object_files'),
+-    ('', '//sys/dev/mac_capability:identity_module_builtin_object_files'),
+     ('', '//sys/dev/mac_capability:isolation_module_builtin_object_files'),
+     ('', '//sys/dev/mac_capability:mount_module_builtin_object_files'),
+     ('', '//sys/dev/mac_capability:node_module_builtin_object_files'),
+@@ -4425,6 +4429,7 @@ _GROUP_ROWS = [
+     ('', '//sys/net:generic_net_if_bridge_object_files'),
+     ('', '//sys/net:generic_net_if_clone_object_files'),
+     ('', '//sys/net:generic_net_if_dead_object_files'),
++    ('', '//sys/net:generic_net_if_desc_object_files'),
+     ('', '//sys/net:generic_net_if_egress_object_files'),
+     ('', '//sys/net:generic_net_if_epair_object_files'),
+     ('', '//sys/net:generic_net_if_ethersubr_object_files'),
+@@ -4445,6 +4450,7 @@ _GROUP_ROWS = [
+     ('', '//sys/net:generic_net_rss_config_object_files'),
+     ('', '//sys/net:generic_net_rtsock_object_files'),
+     ('', '//sys/net:generic_net_toeplitz_object_files'),
++    ('', '//sys/net:generic_net_vnet_desc_object_files'),
+     ('', '//sys/net:generic_net_vnet_object_files'),
+     ('', '//sys/net:generic_network_policy_fib_algo_object_files'),
+     ('', '//sys/net:generic_network_policy_nhgrp_ctl_object_files'),
+@@ -4719,6 +4725,7 @@ _GROUP_ROWS = [
+     ('', '//sys/vm:generic_vm_pager_object_files'),
+     ('', '//sys/vm:generic_vm_phys_object_files'),
+     ('', '//sys/vm:generic_vm_radix_object_files'),
++    ('', '//sys/vm:generic_vm_rdom_object_files'),
+     ('', '//sys/vm:generic_vm_reserv_object_files'),
+     ('', '//sys/vm:generic_vm_swapout_object_files'),
+     ('', '//sys/vm:generic_vm_unix_object_files'),
+diff --git a/tools/build/bazel/arm64_generic_kernel_inputs.bzl b/tools/build/bazel/arm64_generic_kernel_inputs.bzl
+index 201759dbbb..dd2d1c1957 100644
+--- a/tools/build/bazel/arm64_generic_kernel_inputs.bzl
++++ b/tools/build/bazel/arm64_generic_kernel_inputs.bzl
+@@ -5,6 +5,13 @@ This catalog captures the default configuration only. Other configurations fail
+ the manifest validation until their conditional selections are represented.
+ The validation checks selected metadata and object names, not source provenance
+ or command-line equivalence of each producer.
++
++Maintained by hand, in config -J order.  A change to sys/conf/files or to
++GENERIC that selects, drops or reorders a kernel input must update this
++catalog and its producer targets in the same commit; check it with
++tools/build/bazel/kernel-inputs-catalog-check.py, which needs no Bazel.
++The select() slices of _INPUT_ROWS below are row indices: a row added or
++removed before one of them moves it.
+ """
+ load("//tools/build/bazel:bsd_kernel_inputs.bzl", "bsd_kernel_inputs")
+ 
+@@ -1133,6 +1140,7 @@ _INPUT_ROWS = [
+     "{\"source\":\"net/if.c\",\"origin\":\"kernel\",\"object\":\"if.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"net/if_clone.c\",\"origin\":\"kernel\",\"object\":\"if_clone.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"net/if_dead.c\",\"origin\":\"kernel\",\"object\":\"if_dead.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
++    "{\"source\":\"net/if_desc.c\",\"origin\":\"kernel\",\"object\":\"if_desc.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"net/if_egress.c\",\"origin\":\"kernel\",\"object\":\"if_egress.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"net/if_ethersubr.c\",\"origin\":\"kernel\",\"object\":\"if_ethersubr.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"net/if_gif.c\",\"origin\":\"kernel\",\"object\":\"if_gif.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+@@ -1170,6 +1178,7 @@ _INPUT_ROWS = [
+     "{\"source\":\"net/rtsock.c\",\"origin\":\"kernel\",\"object\":\"rtsock.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"net/toeplitz.c\",\"origin\":\"kernel\",\"object\":\"toeplitz.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"net/vnet.c\",\"origin\":\"kernel\",\"object\":\"vnet.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
++    "{\"source\":\"net/vnet_desc.c\",\"origin\":\"kernel\",\"object\":\"vnet_desc.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"netinet/if_ether.c\",\"origin\":\"kernel\",\"object\":\"if_ether.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"netinet/igmp.c\",\"origin\":\"kernel\",\"object\":\"igmp.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"netinet/in.c\",\"origin\":\"kernel\",\"object\":\"in.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+@@ -1494,8 +1503,6 @@ _INPUT_ROWS = [
+     "{\"source\":\"dev/mac_capability/mac_capability_process.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_process.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"dev/mac_capability/mac_capability_authority.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_authority.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"dev/mac_capability/mac_capability_system.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_system.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+-    "{\"source\":\"dev/mac_capability/mac_capability_identity.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_identity.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+-    "{\"source\":\"dev/mac_capability/mac_capability_channel.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_channel.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"dev/mac_capability/mac_capability_mount.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_mount.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"dev/mac_capability/mac_capability_capprotect.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_capprotect.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"dev/mac_capability/mac_capability_accounting.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_accounting.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+@@ -1552,6 +1559,7 @@ _INPUT_ROWS = [
+     "{\"source\":\"vm/vm_pager.c\",\"origin\":\"kernel\",\"object\":\"vm_pager.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"vm/vm_phys.c\",\"origin\":\"kernel\",\"object\":\"vm_phys.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"vm/vm_radix.c\",\"origin\":\"kernel\",\"object\":\"vm_radix.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
++    "{\"source\":\"vm/vm_rdom.c\",\"origin\":\"kernel\",\"object\":\"vm_rdom.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"vm/vm_reserv.c\",\"origin\":\"kernel\",\"object\":\"vm_reserv.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"vm/vm_swapout.c\",\"origin\":\"kernel\",\"object\":\"vm_swapout.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"vm/vm_unix.c\",\"origin\":\"kernel\",\"object\":\"vm_unix.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+@@ -2388,12 +2396,12 @@ def arm64_generic_kernel_inputs(name):
+         }) + _INPUT_ROWS[516:605] + select({
+             "//tools/build/bazel/config:kernel_mmccam_enabled": _MMCCAM_SDIO_INPUT_ROWS[2:],
+             "//conditions:default": [],
+-        }) + _INPUT_ROWS[605:1269] + select({
++        }) + _INPUT_ROWS[605:1271] + select({
+             "//tools/build/bazel/config:kernel_mmccam_enabled": [
+                 "{\"source\":\"compat/linuxkpi/common/src/linux_sdio.c\",\"origin\":\"kernel\",\"object\":\"linux_sdio.o\",\"flags\":0,\"compile_with\":\"${LINUXKPI_C}\",\"depends\":null}",
+             ],
+             "//conditions:default": [],
+-        }) + _INPUT_ROWS[1269:],
++        }) + _INPUT_ROWS[1271:],
+         prefix = ["locore.o"],
+         suffix = ["config.o", "env.o", "hints.o", "vnode_if.o", "force-dynamic-hack.pico", "vers.o"],
+         manifest = "//sys/arm64/conf:generic_input_manifest",
+diff --git a/tools/build/bazel/kernel-inputs-catalog-check.py b/tools/build/bazel/kernel-inputs-catalog-check.py
+new file mode 100644
+index 0000000000..25929323dd
+--- /dev/null
++++ b/tools/build/bazel/kernel-inputs-catalog-check.py
+@@ -0,0 +1,124 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: BSD-2-Clause
++# Copyright (c) 2026 Kory Heard
++"""Check the GENERIC kernel input catalogs against config -J, without Bazel.
++
++amd64_generic_kernel_inputs.bzl and arm64_generic_kernel_inputs.bzl are
++maintained by hand.  The native build validates them against config -J only
++when a Bazel kernel build runs, so a change to sys/conf/files or a GENERIC
++configuration that leaves them behind goes unnoticed in a make(1) build.  Run
++this after any such change:
++
++    python3 tools/build/bazel/kernel-inputs-catalog-check.py \\
++        --source-root . --output /tmp/kernel-inputs-check
++
++For every supported selection (amd64: ZSTDIO, NFS_ROOT and UFS_ACL on or
++off; arm64: MMCCAM off or on) it runs config -J on GENERIC, evaluates the
++catalog's inventory the way Bazel selects it, and reports the first row that
++differs.  With --fix-hint it also prints the parser rows, in the catalog's
++spelling, around each difference.  It does not check the object groups that
++produce the rows: a new selected source still needs its producer target, and
++a removed one loses its own.
++"""
++import argparse
++import json
++from pathlib import Path
++import subprocess
++import sys
++
++CASES = {
++    'amd64': [((), ()), (('ZSTDIO',), ()), (('NFS_ROOT',), ()),
++              (('ZSTDIO', 'NFS_ROOT'), ()), (('UFS_ACL',), ())],
++    'arm64': [((), ()), ((), ('MMCCAM',))],
++}
++# Off unless a selection turns them on (as the Bazel option setting does:
++# the option alone, without GENERIC-MMCCAM's nodevice lines).
++DEFAULT_OFF = {'MMCCAM'}
++
++
++def evaluate(catalog, arch, disabled, enabled):
++    """Evaluate the catalog's inventory for one selection."""
++    captured = {}
++
++    def select(branches):
++        for key, value in branches.items():
++            prefix = '//tools/build/bazel/config:kernel_'
++            if key.startswith(prefix) and key.endswith('_enabled'):
++                option = key[len(prefix):-len('_enabled')].upper()
++                on = (option in enabled) or (option not in DEFAULT_OFF and option not in disabled)
++                if on:
++                    return value
++        return branches['//conditions:default']
++
++    def capture(**kwargs):
++        captured.update(kwargs)
++
++    scope = {'load': lambda *a, **k: None, 'select': select,
++             'bsd_kernel_inputs': capture}
++    exec(compile(catalog.read_text(), str(catalog), 'exec'), scope)
++    scope[arch + '_generic_kernel_inputs']('check')
++    return [json.loads(row) for row in captured['inventory']]
++
++
++def parser_inputs(config, source, out, arch, disabled, enabled):
++    name = arch + '-' + '-'.join(['no' + o for o in disabled] + list(enabled) or ['default'])
++    dest = out / name
++    dest.mkdir(parents=True)
++    conf = source / 'sys' / arch / 'conf'
++    text = 'include "GENERIC"\n' + ''.join('nooptions ' + o + '\n' for o in disabled)
++    text += ''.join('options ' + o + '\n' for o in enabled)
++    path = out / (name + '.conf')
++    path.write_text(text)
++    argv = [str(config), '-J', '-d', str(dest), '-s', str(source / 'sys'),
++            '-I', str(conf), str(path)]
++    result = subprocess.run(argv, cwd=conf, capture_output=True, text=True)
++    if result.returncode != 0:
++        raise SystemExit('%s: config failed:\n%s' % (name, result.stderr))
++    return name, json.loads((dest / 'kernel-inputs.json').read_text())['inputs']
++
++
++def spell(row):
++    return json.dumps(row, separators=(',', ':'))
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__,
++                                     formatter_class=argparse.RawDescriptionHelpFormatter)
++    parser.add_argument('--source-root', required=True, type=Path)
++    parser.add_argument('--output', required=True, type=Path)
++    parser.add_argument('--config', default='config', help='config(8) to run')
++    parser.add_argument('--fix-hint', action='store_true')
++    args = parser.parse_args()
++    source = args.source_root.resolve(strict=True)
++    out = args.output.resolve()
++    out.mkdir(parents=True, exist_ok=False)
++    failed = 0
++    for arch, cases in CASES.items():
++        catalog = source / 'tools/build/bazel' / (arch + '_generic_kernel_inputs.bzl')
++        for disabled, enabled in cases:
++            name, actual = parser_inputs(args.config, source, out, arch, disabled, enabled)
++            native = evaluate(catalog, arch, disabled, enabled)
++            if actual == native:
++                print('%s: %d inputs match' % (name, len(actual)))
++                continue
++            failed += 1
++            index = next((i for i, (a, b) in enumerate(zip(actual, native)) if a != b),
++                         min(len(actual), len(native)))
++            print('%s: drift at input %d (parser %d inputs, catalog %d)' %
++                  (name, index, len(actual), len(native)))
++            print('  parser:  %s' % (spell(actual[index]) if index < len(actual) else '(end)'))
++            print('  catalog: %s' % (spell(native[index]) if index < len(native) else '(end)'))
++            if args.fix_hint:
++                known = {spell(r) for r in native}
++                for row in actual:
++                    if spell(row) not in known:
++                        print('  missing from catalog: %s' % spell(row))
++                present = {spell(r) for r in actual}
++                for row in native:
++                    if spell(row) not in present:
++                        print('  not selected by config: %s' % spell(row))
++    sys.exit(1 if failed else 0)
++
++
++if __name__ == '__main__':
++    main()
+-- 
+2.98.0
+

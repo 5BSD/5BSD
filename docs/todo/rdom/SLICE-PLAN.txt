@@ -1,0 +1,22 @@
+rdom slice plan with the users each slice unlocks (rdom-impl, 2026-12-26)
+Conversions are done by those ports' workers, tested in a guest on the slice's kernel, and land with the slice.
+
+| Slice | Content | Status | Users it unlocks |
+|---|---|---|---|
+| S0 | stale text | committed 36518a06b0 | none |
+| S2a (D1) | E4a-1b owners: tmpfs, POSIX/memfd, SysV shm, largepage | committed, guest job rdom-impl-1 | none yet (counting only); poudriere/k8s emptyDir become chargeable at S2e |
+| S1a | per-CPU charge stocks | committed f09a0eedbd, job rdom-impl-2 | none (performance); no ABI change |
+| S1b | ABI v2 (POLICY2, INFO2/NEXT2, RDOM_SELF), CAP_RDOM_LIMIT, RDOM_OWNED(+KILL later), RETIRE_IFEMPTY, EVFILT_RDOM, retired_pinned; hard prerequisite of S2e | next | ocijail (IFEMPTY delete, delegation without LIMIT, features); CRI-O (INFO2 readback, stats); OpenShell sandboxes and BSDConfine (RDOM_OWNED supervisor fd, no-LIMIT delegation); switchboard units (owned domain per unit); rdomexec -o |
+| S1c | rdom(8) list/stat/set/watch, rctl-import (D24) | after S1b | operators; poudriere hooks; switchboardctl status |
+| S2b | swap slots charged per owner (object tally), SWAP_MAX, SWAP_HIGH, zero-page elision, lift the swap/limit exclusion | after S1a/S2a | prerequisite only (limits on hosts with swap, this host) |
+| S2c1 | domain reclaim: owned-object list, own laundering, RECLAIM ioctl, MEMORY_HIGH penalty | after S2b | CRI-O memory.high-like QoS for Burstable; poudriere builders slowing before a kill |
+| S2c2 | OOM action in the domain: member list, victim in flight, bounded wait then refuse (D22), group kill for the kernel OOM only (owner hold on RDOM_KILL) | after S2c1 | k8s OOMKilled semantics (CRI-O exit reason) |
+| S2d | bhyve guest memory owner, MEMORY_LOCKED_MAX | after S2c | bhyve / vm-bhyve; OpenStack Nova bhyve instances (domain per instance, flavor memory); OpenShell VM sandboxes |
+| S2e | the flip: RDOM_KNOB_MEMORY accepted, RDOM_CAP_MEMORY advertised (owner) | needs S1b, S2a-d | ocijail/CRI-O linux.resources.memory.limit, reservation->LOW later, swap->SWAP_MAX = swap - limit (C12); poudriere MAX_MEMORY per builder incl. tmpfs; OpenStack flavor RAM; switchboard memory_max; OpenShell memory limit |
+| S3 | count engine: pids, threads, files, ptys, IPC, sockets, kqueues, core, domains; fallible inherit | after S1a | CRI-O pids.limit; OpenShell fork-bomb/files caps; poudriere MAX_FILES; Neutron/router jails socket caps |
+| S4 | billing (page-seconds, boot id), CPU usage for every domain, kern.rdom.stat, OES/audit, end-of-life records | after S1b | OpenStack metering (ceilometer-style), OpenShell per-agent cost line, CRI-O stats CPU for unlimited pods |
+| S5a/b/c | PSI + triggers; MEMORY_LOW/MIN (budgeted skip, D21); CPU weight | after S1b/S2c | kubelet eviction on pressure; CRI-O cpu.shares->weight; switchboard OOM daemon input; OpenStack CPU shares |
+| S6a/b | IO_MAX by debt + AST (D23); socket owner, pf rdom match | after S1b | CRI-O blockIO throttle; OpenStack flavor I/O quotas; Neutron/router jail shaping via pf |
+| S7 | rctl compat + tool columns | after S2e/S3/S4 | existing rctl users, top/ps/procstat/jls |
+| S8a/b/c | reaper, host OOM bands (domain band, D16), switchboard daemon | after S2c/S5a | switchboard units with oom_policy; k8s QoS -> bands |
+| S9 | zero-page elision done in S2b; compressed RAM GEOM later (D11) | later | 32 GB/2 GB hosts |

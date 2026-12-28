@@ -1,0 +1,570 @@
+From 341078a703568844a30154ef0325dccab1135e7a Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:30:44 -0600
+Subject: [PATCH 11/29] truss: decode the descriptor system calls
+
+truss had no entries for the system calls of the 5BSD descriptor types
+and of the process descriptor, timerfd and jail descriptor ones, and
+printed their arguments as bare numbers.  Add entries with typed
+arguments for __specialfd, cap_xfer_get, cap_cloexec_get,
+cap_clofork_get, cap_xfer_rights_limit, cap_xfer_ioctls_limit,
+cap_xfer_fcntls_limit, ifnet_open, ifnet_create, ifnet_derive,
+vnet_create, vnet_open, jail_socket, jail_attach_jd, jail_remove_jd,
+mount_anon, pdfork, pdgetpid, pdkill, pdopenpid, pddupfd, pdptrace,
+pdrfork, pdwait and timerfd_create, timerfd_gettime and timerfd_settime.
+
+New argument types decode the PD_*, TFD_*, IFNET_* and VNET_* flags, the
+64-bit IFNR_* and VNR_* rights (two slots in a 32-bit process, like
+Quad, through a new quad_arg() that the Quad case now uses too), a
+struct itimerspec, and the __specialfd() type and its request, with the
+name of an envfd.
+
+Test: a helper that makes these calls with known arguments, including
+unknown flags, which must be shown in hexadecimal.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ usr.bin/truss/syscall.h           |  10 ++
+ usr.bin/truss/syscalls.c          | 200 ++++++++++++++++++++++++++++--
+ usr.bin/truss/tests/BUILD.bazel   |   7 +-
+ usr.bin/truss/tests/Makefile      |   3 +
+ usr.bin/truss/tests/descsys.c     |  62 +++++++++
+ usr.bin/truss/tests/truss_test.sh |  39 ++++++
+ 6 files changed, 307 insertions(+), 14 deletions(-)
+ create mode 100644 usr.bin/truss/tests/descsys.c
+
+diff --git a/usr.bin/truss/syscall.h b/usr.bin/truss/syscall.h
+index f0a100e4ad..fec00b1541 100644
+--- a/usr.bin/truss/syscall.h
++++ b/usr.bin/truss/syscall.h
+@@ -101,6 +101,8 @@ enum Argtype {
+ 	Flockop,
+ 	Getfsstatmode,
+ 	Idtype,
++	IfnetFlags,
++	IfnetRights,
+ 	Ioctl,
+ 	Inotifyflags,
+ 	Itimerwhich,
+@@ -117,6 +119,7 @@ enum Argtype {
+ 	Msync,
+ 	Open,
+ 	Pathconf,
++	Pdflags,
+ 	Pipe2,
+ 	Procctl,
+ 	Priowhich,
+@@ -135,13 +138,18 @@ enum Argtype {
+ 	Signal,
+ 	Sigprocmask,
+ 	Sockdomain,
++	Specialfd,
+ 	Sockoptlevel,
+ 	Sockoptname,
+ 	Sockprotocol,
+ 	Socktype,
+ 	Sysarch,
+ 	Sysctl,
++	TimerfdFlags,
++	TimerfdSettimeFlags,
+ 	Umtxop,
++	VnetFlags,
++	VnetRights,
+ 	Waitoptions,
+ 	Whence,
+ 
+@@ -168,6 +176,7 @@ enum Argtype {
+ 
+ 	/* Pointers to structures. */
+ 	Aiocb,
++	Itimerspec,
+ 	Itimerval,
+ 	Kevent,
+ 	Kevent11,
+@@ -183,6 +192,7 @@ enum Argtype {
+ 	Siginfo,
+ 	Sigset,
+ 	Sockaddr,
++	SpecialfdReq,
+ 	Stat,
+ 	Stat11,
+ 	StatFs,
+diff --git a/usr.bin/truss/syscalls.c b/usr.bin/truss/syscalls.c
+index c6d0b37151..1eb5ccc6b6 100644
+--- a/usr.bin/truss/syscalls.c
++++ b/usr.bin/truss/syscalls.c
+@@ -50,6 +50,7 @@
+ #include <sys/resource.h>
+ #include <sys/sched.h>
+ #include <sys/socket.h>
++#include <sys/specialfd.h>
+ #define _WANT_FREEBSD11_STAT
+ #include <sys/stat.h>
+ #include <sys/sysctl.h>
+@@ -57,6 +58,8 @@
+ #include <sys/un.h>
+ #include <sys/vsock.h>
+ #include <sys/wait.h>
++#include <net/if_desc.h>
++#include <net/vnet_desc.h>
+ #include <netinet/in.h>
+ #include <netinet/sctp.h>
+ #include <netlink/netlink.h>
+@@ -123,6 +126,8 @@ static const struct syscall_decode decoded_syscalls[] = {
+ 	{ .name = "__realpathat", .ret_type = 1, .nargs = 5,
+ 	  .args = { { Atfd, 0 }, { Name | IN, 1 }, { Name | OUT, 2 },
+ 		    { Sizet, 3 }, { Int, 4} } },
++	{ .name = "__specialfd", .ret_type = 1, .nargs = 3,
++	  .args = { { Specialfd, 0 }, { SpecialfdReq | IN, 1 }, { Sizet, 2 } } },
+ 	{ .name = "_umtx_op", .ret_type = 1, .nargs = 5,
+ 	  .args = { { Ptr, 0 }, { Umtxop, 1 }, { LongHex, 2 }, { Ptr, 3 },
+ 		    { Ptr, 4 } } },
+@@ -178,6 +183,10 @@ static const struct syscall_decode decoded_syscalls[] = {
+ 	  .args = { { Int, 0 }, { Int, 1 } } },
+ 	{ .name = "cap_clofork_limit", .ret_type = 1, .nargs = 2,
+ 	  .args = { { Int, 0 }, { Int, 1 } } },
++	{ .name = "cap_cloexec_get", .ret_type = 1, .nargs = 2,
++	  .args = { { Int, 0 }, { PUInt | OUT, 1 } } },
++	{ .name = "cap_clofork_get", .ret_type = 1, .nargs = 2,
++	  .args = { { Int, 0 }, { PUInt | OUT, 1 } } },
+ 	{ .name = "cap_fcntls_get", .ret_type = 1, .nargs = 2,
+ 	  .args = { { Int, 0 }, { CapFcntlRights | OUT, 1 } } },
+ 	{ .name = "cap_fcntls_limit", .ret_type = 1, .nargs = 2,
+@@ -197,6 +206,14 @@ static const struct syscall_decode decoded_syscalls[] = {
+ 	  .args = { { Int, 0 }, { CapRights, 1 } } },
+ 	{ .name = "cap_xfer_limit", .ret_type = 1, .nargs = 2,
+ 	  .args = { { Int, 0 }, { Int, 1 } } },
++	{ .name = "cap_xfer_fcntls_limit", .ret_type = 1, .nargs = 2,
++	  .args = { { Int, 0 }, { CapFcntlRights, 1 } } },
++	{ .name = "cap_xfer_get", .ret_type = 1, .nargs = 2,
++	  .args = { { Int, 0 }, { PUInt | OUT, 1 } } },
++	{ .name = "cap_xfer_ioctls_limit", .ret_type = 1, .nargs = 3,
++	  .args = { { Int, 0 }, { Ptr | IN, 1 }, { Sizet, 2 } } },
++	{ .name = "cap_xfer_rights_limit", .ret_type = 1, .nargs = 2,
++	  .args = { { Int, 0 }, { CapRights, 1 } } },
+ 	{ .name = "chan_accept", .ret_type = 1, .nargs = 3,
+ 	  .args = { { Int, 0 }, { ChanFdFlags, 1 }, { Ptr | OUT, 2 } } },
+ 	{ .name = "chan_call", .ret_type = 1, .nargs = 5,
+@@ -371,11 +388,26 @@ static const struct syscall_decode decoded_syscalls[] = {
+ 		    { Ptr | OUT, 3 }, { Ptr | OUT, 4 } } },
+ 	{ .name = "gettimeofday", .ret_type = 1, .nargs = 2,
+ 	  .args = { { Timeval | OUT, 0 }, { Ptr, 1 } } },
++	{ .name = "ifnet_create", .ret_type = 1, .nargs = 5,
++	  .args = { { Name | IN, 0 }, { Ptr | IN, 1 }, { Sizet, 2 },
++		    { IfnetRights, 3 }, { IfnetFlags, 4 } } },
++	{ .name = "ifnet_derive", .ret_type = 1, .nargs = 3,
++	  .args = { { Int, 0 }, { IfnetRights, 1 }, { IfnetFlags, 2 } } },
++	{ .name = "ifnet_open", .ret_type = 1, .nargs = 4,
++	  .args = { { Name | IN, 0 }, { UInt, 1 }, { IfnetRights, 2 },
++		    { IfnetFlags, 3 } } },
+ 	{ .name = "inotify_add_watch_at", .ret_type = 1, .nargs = 4,
+ 	  .args = { { Int, 0 }, { Atfd, 1 }, { Name | IN, 2 },
+ 	            { Inotifyflags, 3 } } },
+ 	{ .name = "ioctl", .ret_type = 1, .nargs = 3,
+ 	  .args = { { Int, 0 }, { Ioctl, 1 }, { Ptr, 2 } } },
++	{ .name = "jail_attach_jd", .ret_type = 1, .nargs = 1,
++	  .args = { { Int, 0 } } },
++	{ .name = "jail_remove_jd", .ret_type = 1, .nargs = 1,
++	  .args = { { Int, 0 } } },
++	{ .name = "jail_socket", .ret_type = 1, .nargs = 4,
++	  .args = { { Int, 0 }, { Sockdomain, 1 }, { Socktype, 2 },
++		    { Sockprotocol, 3 } } },
+ 	{ .name = "kevent", .ret_type = 1, .nargs = 6,
+ 	  .args = { { Int, 0 }, { Kevent, 1 }, { Int, 2 }, { Kevent | OUT, 3 },
+ 		    { Int, 4 }, { Timespec, 5 } } },
+@@ -448,6 +480,9 @@ static const struct syscall_decode decoded_syscalls[] = {
+ 	  .args = { { Name | IN, 0 } } },
+ 	{ .name = "mount", .ret_type = 1, .nargs = 4,
+ 	  .args = { { Name, 0 }, { Name, 1 }, { Mountflags, 2 }, { Ptr, 3 } } },
++	{ .name = "mount_anon", .ret_type = 1, .nargs = 5,
++	  .args = { { Name | IN, 0 }, { Iovec | IN, 1 }, { UInt, 2 },
++		    { Int, 3 }, { Hex, 4 } } },
+ 	{ .name = "mprotect", .ret_type = 1, .nargs = 3,
+ 	  .args = { { Ptr, 0 }, { Sizet, 1 }, { Mprot, 2 } } },
+ 	{ .name = "msync", .ret_type = 1, .nargs = 3,
+@@ -469,12 +504,30 @@ static const struct syscall_decode decoded_syscalls[] = {
+ 	  .args = { { Name | IN, 0 }, { Pathconf, 1 } } },
+ 	{ .name = "pdcmp", .ret_type = 1, .nargs = 3,
+ 	  .args = { { Int, 0 }, { Int, 1 }, { PUInt | OUT, 2 } } },
++	{ .name = "pddupfd", .ret_type = 1, .nargs = 3,
++	  .args = { { Int, 0 }, { Int, 1 }, { Hex, 2 } } },
++	{ .name = "pdfork", .ret_type = 1, .nargs = 2,
++	  .args = { { PUInt | OUT, 0 }, { Pdflags, 1 } } },
++	{ .name = "pdgetpid", .ret_type = 1, .nargs = 2,
++	  .args = { { Int, 0 }, { PUInt | OUT, 1 } } },
+ 	{ .name = "pdincapmode", .ret_type = 1, .nargs = 1,
+ 	  .args = { { Int, 0 } } },
++	{ .name = "pdkill", .ret_type = 1, .nargs = 2,
++	  .args = { { Int, 0 }, { Signal, 1 } } },
++	{ .name = "pdopenpid", .ret_type = 1, .nargs = 2,
++	  .args = { { Int, 0 }, { Pdflags, 1 } } },
+ 	{ .name = "pdopentoken", .ret_type = 1, .nargs = 2,
+ 	  .args = { { Ptr | IN, 0 }, { Hex, 1 } } },
++	{ .name = "pdptrace", .ret_type = 1, .nargs = 5,
++	  .args = { { Ptraceop, 0 }, { Int, 1 }, { Int, 2 }, { Ptr, 3 },
++		    { Int, 4 } } },
++	{ .name = "pdrfork", .ret_type = 1, .nargs = 3,
++	  .args = { { PUInt | OUT, 0 }, { Pdflags, 1 }, { Rforkflags, 2 } } },
+ 	{ .name = "pdself", .ret_type = 1, .nargs = 2,
+ 	  .args = { { PUInt | OUT, 0 }, { Hex, 1 } } },
++	{ .name = "pdwait", .ret_type = 1, .nargs = 5,
++	  .args = { { Int, 0 }, { ExitStatus | OUT, 1 }, { Waitoptions, 2 },
++		    { Ptr, 3 }, { Ptr, 4 } } },
+ 	{ .name = "pipe", .ret_type = 1, .nargs = 1,
+ 	  .args = { { PipeFds | OUT, 0 } } },
+ 	{ .name = "pipe2", .ret_type = 1, .nargs = 2,
+@@ -644,6 +697,13 @@ static const struct syscall_decode decoded_syscalls[] = {
+ 	  .args = { { Ptr, 0 } } },
+ 	{ .name = "thr_set_name", .ret_type = 1, .nargs = 2,
+ 	  .args = { { Long, 0 }, { Name, 1 } } },
++	{ .name = "timerfd_create", .ret_type = 1, .nargs = 2,
++	  .args = { { Int, 0 }, { TimerfdFlags, 1 } } },
++	{ .name = "timerfd_gettime", .ret_type = 1, .nargs = 2,
++	  .args = { { Int, 0 }, { Itimerspec | OUT, 1 } } },
++	{ .name = "timerfd_settime", .ret_type = 1, .nargs = 4,
++	  .args = { { Int, 0 }, { TimerfdSettimeFlags, 1 },
++		    { Itimerspec | IN, 2 }, { Itimerspec | OUT, 3 } } },
+ 	{ .name = "truncate", .ret_type = 1, .nargs = 2,
+ 	  .args = { { Name | IN, 0 }, { QuadHex | IN, 1 } } },
+ 	{ .name = "unlink", .ret_type = 1, .nargs = 1,
+@@ -659,6 +719,10 @@ static const struct syscall_decode decoded_syscalls[] = {
+ 	  .args = { { Name | IN, 0 }, { Timeval2 | IN, 1 } } },
+ 	{ .name = "utrace", .ret_type = 1, .nargs = 1,
+ 	  .args = { { Utrace, 0 } } },
++	{ .name = "vnet_create", .ret_type = 1, .nargs = 3,
++	  .args = { { Int, 0 }, { VnetRights, 1 }, { VnetFlags, 2 } } },
++	{ .name = "vnet_open", .ret_type = 1, .nargs = 3,
++	  .args = { { Int, 0 }, { VnetRights, 1 }, { VnetFlags, 2 } } },
+ 	{ .name = "wait4", .ret_type = 1, .nargs = 4,
+ 	  .args = { { Int, 0 }, { ExitStatus | OUT, 1 }, { Waitoptions, 2 },
+ 		    { Rusage | OUT, 3 } } },
+@@ -951,6 +1015,8 @@ quad_fixup(struct syscall_decode *sc)
+ 		switch (sc->args[i].type & ARG_MASK) {
+ 		case Quad:
+ 		case QuadHex:
++		case IfnetRights:
++		case VnetRights:
+ #if defined(__powerpc__) || defined(__arm__) || defined(__aarch64__)
+ 			/*
+ 			 * 64-bit arguments on 32-bit powerpc and arm must be
+@@ -1778,6 +1844,36 @@ print_netlink(FILE *fp, struct trussinfo *trussinfo, void *msg, size_t len,
+  * a pointer to the syscall description (see above); args is
+  * an array of all of the system call arguments.
+  */
++/*
++ * A 64-bit argument, which takes two slots in a 32-bit process (see
++ * quad_fixup()).
++ */
++static uint64_t
++quad_arg(struct trussinfo *trussinfo, syscallarg_t *args, int offset)
++{
++
++	if (trussinfo->curthread->proc->abi->pointer_size == 4) {
++#if _BYTE_ORDER == _LITTLE_ENDIAN
++		return ((uint64_t)args[offset + 1] << 32 | args[offset]);
++#else
++		return ((uint64_t)args[offset] << 32 | args[offset + 1]);
++#endif
++	}
++	return ((uint64_t)args[offset]);
++}
++
++static void
++print_mask_arg64(bool (*decoder)(FILE *, uint64_t, uint64_t *), FILE *fp,
++    uint64_t value)
++{
++	uint64_t rem;
++
++	if (!decoder(fp, value, &rem))
++		fprintf(fp, "%#jx", (uintmax_t)rem);
++	else if (rem != 0)
++		fprintf(fp, "|%#jx", (uintmax_t)rem);
++}
++
+ char *
+ print_arg(struct syscall_arg *sc, syscallarg_t *args, syscallarg_t *retval,
+     struct trussinfo *trussinfo, struct syscall_decode *decode)
+@@ -1978,20 +2074,8 @@ print_arg(struct syscall_arg *sc, syscallarg_t *args, syscallarg_t *retval,
+ 	case Quad:
+ 	case QuadHex: {
+ 		uint64_t value;
+-		size_t pointer_size =
+-		    trussinfo->curthread->proc->abi->pointer_size;
+ 
+-		if (pointer_size == 4) {
+-#if _BYTE_ORDER == _LITTLE_ENDIAN
+-			value = (uint64_t)args[sc->offset + 1] << 32 |
+-			    args[sc->offset];
+-#else
+-			value = (uint64_t)args[sc->offset] << 32 |
+-			    args[sc->offset + 1];
+-#endif
+-		} else {
+-			value = (uint64_t)args[sc->offset];
+-		}
++		value = quad_arg(trussinfo, args, sc->offset);
+ 		if ((sc->type & ARG_MASK) == Quad)
+ 			fprintf(fp, "%jd", (intmax_t)value);
+ 		else
+@@ -2103,6 +2187,20 @@ print_arg(struct syscall_arg *sc, syscallarg_t *args, syscallarg_t *retval,
+ 			print_pointer(fp, args[sc->offset]);
+ 		break;
+ 	}
++	case Itimerspec: {
++		struct itimerspec its;
++
++		if (get_struct(trussinfo, p, args[sc->offset], &its,
++		    sizeof(its)) != -1)
++			fprintf(fp, "{ %jd.%09ld, %jd.%09ld }",
++			    (intmax_t)its.it_interval.tv_sec,
++			    its.it_interval.tv_nsec,
++			    (intmax_t)its.it_value.tv_sec,
++			    its.it_value.tv_nsec);
++		else
++			print_pointer(fp, args[sc->offset]);
++		break;
++	}
+ 	case Itimerval: {
+ 		struct itimerval itv;
+ 
+@@ -2652,6 +2750,82 @@ print_arg(struct syscall_arg *sc, syscallarg_t *args, syscallarg_t *retval,
+ 	case ChanCtlOp:
+ 		print_integer_arg(sysdecode_chan_ctl_op, fp, args[sc->offset]);
+ 		break;
++	case IfnetFlags:
++		print_mask_arg(sysdecode_ifnet_flags, fp, args[sc->offset]);
++		break;
++	case IfnetRights:
++		print_mask_arg64(sysdecode_ifnet_rights, fp,
++		    quad_arg(trussinfo, args, sc->offset));
++		break;
++	case VnetFlags:
++		print_mask_arg(sysdecode_vnet_flags, fp, args[sc->offset]);
++		break;
++	case VnetRights:
++		print_mask_arg64(sysdecode_vnet_rights, fp,
++		    quad_arg(trussinfo, args, sc->offset));
++		break;
++	case Pdflags:
++		print_mask_arg(sysdecode_pdflags, fp, args[sc->offset]);
++		break;
++	case TimerfdFlags:
++		print_mask_arg(sysdecode_timerfd_flags, fp, args[sc->offset]);
++		break;
++	case TimerfdSettimeFlags:
++		print_mask_arg(sysdecode_timerfd_settime_flags, fp,
++		    args[sc->offset]);
++		break;
++	case Specialfd:
++		print_integer_arg(sysdecode_specialfd_type, fp,
++		    args[sc->offset]);
++		break;
++	case SpecialfdReq: {
++		/* The request named by the type, the argument before. */
++		union {
++			struct specialfd_eventfd eventfd;
++			struct specialfd_inotify inotify;
++			struct specialfd_envfd envfd;
++		} req;
++		char name[4 * sizeof(req.envfd.name) + 1];
++		size_t len;
++
++		switch ((int)args[sc->offset - 1]) {
++		case SPECIALFD_EVENTFD:
++			len = sizeof(req.eventfd);
++			break;
++		case SPECIALFD_INOTIFY:
++			len = sizeof(req.inotify);
++			break;
++		case SPECIALFD_ENVFD:
++			len = sizeof(req.envfd);
++			break;
++		default:
++			len = 0;
++			break;
++		}
++		if (len == 0 || (size_t)args[sc->offset + 1] != len ||
++		    get_struct(trussinfo, p, args[sc->offset], &req, len) ==
++		    -1) {
++			print_pointer(fp, args[sc->offset]);
++			break;
++		}
++		switch ((int)args[sc->offset - 1]) {
++		case SPECIALFD_EVENTFD:
++			fprintf(fp, "{ initval=%u, flags=%#x }",
++			    req.eventfd.initval, req.eventfd.flags);
++			break;
++		case SPECIALFD_INOTIFY:
++			fprintf(fp, "{ flags=%#x }", req.inotify.flags);
++			break;
++		case SPECIALFD_ENVFD:
++			strvisx(name, req.envfd.name, strnlen(req.envfd.name,
++			    sizeof(req.envfd.name)), VIS_CSTYLE | VIS_TAB |
++			    VIS_NL | VIS_DQ);
++			fprintf(fp, "{ name=\"%s\", max_value_size=%ju }", name,
++			    (uintmax_t)req.envfd.options.eco_max_value_size);
++			break;
++		}
++		break;
++	}
+ 	case CapFcntlRights: {
+ 		uint32_t rights;
+ 
+diff --git a/usr.bin/truss/tests/BUILD.bazel b/usr.bin/truss/tests/BUILD.bazel
+index df348e504b..57f738758c 100644
+--- a/usr.bin/truss/tests/BUILD.bazel
++++ b/usr.bin/truss/tests/BUILD.bazel
+@@ -7,7 +7,12 @@ bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = ["truss_test"], inter
+ [bsd_install_file(name = "install_" + name, src = src, destination = "/usr/tests/usr.bin/truss/" + name,
+     owner = "root", group = "wheel", mode = mode, install_tags = ["package=tests"])
+  for name, src, mode in [("truss_test", ":truss_test", "0555"), ("Kyuafile", ":kyuafile", "0444")]]
+-bsd_install_manifest(name = "install_manifest", entries = [":install_truss_test", ":install_Kyuafile"])
++# descsys, the descriptor system call maker, is shared with the kdump tests.
++load("@rules_cc//cc:defs.bzl", "cc_binary")
++load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
++cc_binary(name = "descsys", srcs = ["descsys.c"], copts = ["-fPIE"], linkopts = ["-pie"], visibility = ["//usr.bin/kdump/tests:__pkg__"])
++utility_installation(name = "descsys_install", program = "descsys", manual = None, package = "tests", bindir = "/usr/tests/usr.bin/truss")
++bsd_install_manifest(name = "install_manifest", entries = [":install_truss_test", ":install_Kyuafile", ":descsys_install_binary", ":descsys_install_symbols_file"])
+ load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
+ 
+ # Aggregate installation candidate; pkgbase subpackage construction is separate.
+diff --git a/usr.bin/truss/tests/Makefile b/usr.bin/truss/tests/Makefile
+index da9f06cac0..a446a49f28 100644
+--- a/usr.bin/truss/tests/Makefile
++++ b/usr.bin/truss/tests/Makefile
+@@ -2,6 +2,9 @@ PACKAGE=	tests
+ 
+ ATF_TESTS_SH=	truss_test
+ 
++PROGS=		descsys
++BINDIR=		${TESTSDIR}
++
+ DIRS+=		TESTSDIR
+ beforeinstall:	installdirs-TESTSDIR
+ 
+diff --git a/usr.bin/truss/tests/descsys.c b/usr.bin/truss/tests/descsys.c
+new file mode 100644
+index 0000000000..e231568a58
+--- /dev/null
++++ b/usr.bin/truss/tests/descsys.c
+@@ -0,0 +1,62 @@
++/*-
++ * SPDX-License-Identifier: BSD-2-Clause
++ *
++ * Copyright (c) 2026 Kory Heard
++ */
++
++/*
++ * Make the descriptor system calls with arguments whose decoding the
++ * truss(1) and kdump(1) tests check.  Most of them fail (a bad descriptor,
++ * an unknown flag), which is enough: the arguments are what is decoded.
++ * The unknown flags are there to see that a bit without a name is shown.
++ */
++
++#include <sys/param.h>
++#include <sys/capsicum.h>
++#include <sys/envfd.h>
++#include <sys/jail.h>
++#include <sys/procdesc.h>
++#include <sys/socket.h>
++#include <sys/timerfd.h>
++#include <sys/wait.h>
++
++#include <net/if_desc.h>
++#include <net/vnet_desc.h>
++#include <netinet/in.h>
++
++#include <time.h>
++#include <unistd.h>
++
++int
++main(void)
++{
++	struct envfd_create_options opts =
++	    ENVFD_CREATE_OPTIONS_INITIALIZER(64);
++	struct itimerspec its = { .it_value = { .tv_sec = 1000 } };
++	cap_rights_t rights;
++	int fd, state, status;
++
++	fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
++	(void)timerfd_settime(fd, TFD_TIMER_ABSTIME, &its, NULL);
++	(void)timerfd_gettime(fd, &its);
++	(void)cap_xfer_rights_limit(fd, cap_rights_init(&rights, CAP_READ));
++	(void)cap_xfer_fcntls_limit(fd, CAP_FCNTL_GETFL);
++	(void)cap_xfer_get(fd, &state);
++
++	/* __specialfd(SPECIALFD_ENVFD). */
++	(void)envfd_create("DESCSYS", &opts);
++
++	(void)pdopenpid(getpid(), PD_CLOEXEC);
++	(void)pdopenpid(getpid(), 0x1000);
++	(void)pdwait(-1, &status, WEXITED, NULL, NULL);
++	(void)pddupfd(-1, 0, 0);
++
++	(void)ifnet_open("lo0", 0, IFNR_INFO | IFNR_MTU, IFNET_F_CLOEXEC);
++	(void)ifnet_open("lo0", 0, IFNR_INFO | (1ULL << 40), 0);
++	(void)vnet_open(-1, VNR_INFO | VNR_SOCKET, VNET_F_CLOEXEC);
++
++	(void)jail_socket(-1, PF_INET, SOCK_STREAM, IPPROTO_TCP);
++	(void)jail_attach_jd(-1);
++	(void)jail_remove_jd(-1);
++	return (0);
++}
+diff --git a/usr.bin/truss/tests/truss_test.sh b/usr.bin/truss/tests/truss_test.sh
+index a7eac0ae22..2dc5686f8c 100644
+--- a/usr.bin/truss/tests/truss_test.sh
++++ b/usr.bin/truss/tests/truss_test.sh
+@@ -406,6 +406,44 @@ count_body()
+ 	atf_check -s exit:1 -o empty grep -q '^openat' out
+ }
+ 
++# descsys makes the descriptor system calls with known arguments; each
++# expected line is an extended regular expression for the start of one
++# line of truss output.  The unknown flags must be shown in hexadecimal.
++atf_test_case descriptor_syscalls
++descriptor_syscalls_head()
++{
++	atf_set descr "truss decodes the arguments of the descriptor system calls"
++}
++descriptor_syscalls_body()
++{
++	require_truss
++	atf_check -o ignore -e ignore truss -o truss.out \
++	    "$(atf_get_srcdir)/descsys"
++	while read -r re; do
++		grep -Eq "^$re" truss.out ||
++		    atf_fail "no line matches $re: $(grep -E "^${re%%\\(*}" \
++		    truss.out)"
++	done <<'END'
++timerfd_create\(4,TFD_CLOEXEC\|TFD_NONBLOCK\)
++timerfd_settime\([0-9]+,TFD_TIMER_ABSTIME,\{ 0\.000000000, 1000\.000000000 \},0x0\)
++timerfd_gettime\([0-9]+,\{ [0-9]+\.[0-9]{9}, [0-9]+\.[0-9]{9} \}\)
++cap_xfer_rights_limit\([0-9]+,\{ CAP_READ \}\)
++cap_xfer_fcntls_limit\([0-9]+,CAP_FCNTL_GETFL\)
++cap_xfer_get\([0-9]+,\{ [0-9]+ \}\)
++__specialfd\(SPECIALFD_ENVFD,\{ name="DESCSYS", max_value_size=64 \},[0-9]+\)
++pdopenpid\([0-9]+,PD_CLOEXEC\)
++pdopenpid\([0-9]+,0x1000\)
++pdwait\(-1,0x[0-9a-f]+,WEXITED,0x0,0x0\)
++pddupfd\(-1,0,0x0\)
++ifnet_open\("lo0",0,IFNR_INFO\|IFNR_MTU,IFNET_F_CLOEXEC\)
++ifnet_open\("lo0",0,IFNR_INFO\|0x10000000000,0\)
++vnet_open\(-1,VNR_INFO\|VNR_SOCKET,VNET_F_CLOEXEC\)
++jail_socket\(-1,PF_INET,SOCK_STREAM,IPPROTO_TCP\)
++jail_attach_jd\(-1\)
++jail_remove_jd\(-1\)
++END
++}
++
+ atf_init_test_cases()
+ {
+ 	atf_add_test_case list
+@@ -425,4 +463,5 @@ atf_init_test_cases()
+ 	atf_add_test_case order
+ 	atf_add_test_case accumulate
+ 	atf_add_test_case count
++	atf_add_test_case descriptor_syscalls
+ }
+-- 
+2.98.0
+

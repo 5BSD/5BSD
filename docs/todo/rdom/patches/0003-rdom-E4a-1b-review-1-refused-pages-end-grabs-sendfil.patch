@@ -1,0 +1,751 @@
+From 0312006b7b897d7dc61768f963a2c1fc3ef15d33 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Thu, 24 Dec 2026 06:12:47 +0000
+Subject: [PATCH 3/9] rdom E4a-1b review 1: refused pages end grabs; sendfile
+ ENOSPC; zero_partial forced
+
+H1: vm_page_grab_pages() retried a page the object cannot have without a
+sleep, so sendfile(2) of a hole of an owned tmpfs/shm/memfd object at its
+domain's limit spun in the kernel, unkillable.  The grab now ends its range
+there (vm_page_alloc_refused(): the pager refuses, as a full tmpfs does, or
+the owning domain has no room), as vm_page_grab_valid_iter() answers
+VM_PAGER_AGAIN.  This also ends FreeBSD's spin on a hole of a size-limited
+tmpfs that is full.  sendfile returns SENDFILE_NOPAGE_ERROR (ENOSPC, pending
+owner question "Kubernetes 9") after sending the data before the hole; with
+SF_NODISKIO a busy page or a memory shortage stays EBUSY.  sendfile.2 and
+rdom.4 document it.
+
+H2: vm_page_grab_zero_partial() went through the unclassified valve for an
+owned object (INVARIANTS panic on a tmpfs/shm truncate of a swapped page).
+It forces the charge: a swapped page means a swap device, and no limit can
+exist while one is configured (swap interlock, KASSERTed).
+
+Site table: tmpfs/shm partial invalidate are "loops", sendfile_swapin and
+vm_imgact_hold_page "exits" with their real contracts (M1); vmsites.sh knows
+the helpers that exit by their own contract instead of per-caller entries.
+
+L1: a SysV segment is owned by its object type, not a second sysctl read.
+L2: the largepage allocation no longer sleeps under its charge; the NOWAIT
+policy's wait is vm_wait() after the uncharge.  L3: comment.  L6: rdom.4.
+
+Test hooks (RDOM_FAULT_INJECTION): debug.rdom.vm_contig_fail_hits (a
+largepage run fails after its charge), NO_UNWIND honoured by
+vm_object_rdom_uncharge(), driver ops RDOM_TEST_VM_SWAPOUT and
+RDOM_TEST_VM_ZERO_PARTIAL.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ lib/libsys/sendfile.2         | 14 ++++++-
+ share/man/man4/rdom.4         | 53 +++++++++++++++++++-----
+ sys/conf/test-options         |  2 +-
+ sys/kern/kern_rdom_faultinj.c | 78 +++++++++++++++++++++++++++++++++++
+ sys/kern/kern_sendfile.c      | 61 +++++++++++++++++++++++----
+ sys/kern/sysv_shm.c           |  7 +++-
+ sys/kern/uipc_shm.c           | 20 ++++++---
+ sys/sys/rdom.h                |  2 +
+ sys/sys/rdom_faultinj.h       |  5 +++
+ sys/vm/rdom_sites.txt         | 17 ++++----
+ sys/vm/vm_page.c              | 64 +++++++++++++++++++++++++---
+ sys/vm/vm_page.h              |  1 +
+ sys/vm/vm_rdom.c              | 18 ++++++--
+ tools/rdom/vmsites.sh         | 20 ++++-----
+ 14 files changed, 309 insertions(+), 53 deletions(-)
+
+diff --git a/lib/libsys/sendfile.2 b/lib/libsys/sendfile.2
+index 6000e3e982..395bd1fc35 100644
+--- a/lib/libsys/sendfile.2
++++ b/lib/libsys/sendfile.2
+@@ -23,7 +23,7 @@
+ .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ .\" SUCH DAMAGE.
+ .\"
+-.Dd June 24, 2025
++.Dd December 24, 2026
+ .Dt SENDFILE 2
+ .Os
+ .Sh NAME
+@@ -354,6 +354,18 @@ or the
+ argument has insufficient rights.
+ .It Bq Er ENOBUFS
+ The system was unable to allocate an internal buffer.
++.It Bq Er ENOSPC
++The file has a hole that
++.Fn sendfile
++has to fill with a page, and the file cannot have one: the resource domain
++that owns the file is at its memory limit
++.Pq Xr rdom 4 ,
++or the
++.Xr tmpfs 4
++file system that holds it is full.
++The data before the hole has been sent; if specified, the number of bytes
++sent is returned in
++.Fa *sbytes .
+ .It Bq Er ENOTCONN
+ The
+ .Fa s
+diff --git a/share/man/man4/rdom.4 b/share/man/man4/rdom.4
+index 979b62fc20..c95f5d8d41 100644
+--- a/share/man/man4/rdom.4
++++ b/share/man/man4/rdom.4
+@@ -477,6 +477,9 @@ The memory of a
+ .Xr tmpfs 4
+ regular file, of a POSIX shared memory object
+ .Pq Xr shm_open 2 , including an anonymous one and Xr memfd_create 2 ,
++of a shared object of
++.Xr _umtx_op 2
++.Dv UMTX_SHM_CREAT ,
+ and of a System V shared memory segment
+ .Pq Xr shmget 2
+ is owned by the domain of the process that created the file, object or
+@@ -484,24 +487,52 @@ segment, whichever process writes or maps it later, and whichever domain that
+ process moves to afterwards.
+ A write of such a file or object that needs a page at the limit fails with
+ .Er ENOSPC ;
+-a fault in a mapping of it is refused as for anonymous memory
+-.Pq Dv SIGBUS , Dv BUS_OOMERR .
+-The charge is given back when the page leaves the object, when the file is
+-truncated or removed and its last reference goes, and when the object dies; a
+-mapping that outlives the descriptor keeps the charge until it is unmapped.
++so does
++.Xr sendfile 2
++at a hole of it, after sending the data before the hole and counting it in
++.Fa *sbytes .
++A fault in a mapping of it is refused as for anonymous memory
++.Pq Dv SIGBUS , Dv BUS_OOMERR ;
++a process of another domain that takes the refused fault counts it in
++.Va mem_oomerr_foreign
++of its own domain.
++An
++.Xr execve 2
++of a sparse
++.Xr tmpfs 4
++file that needs a page for a hole at the limit fails;
++it fails with
++.Er EIO
++when the hole is the first page of the file.
++A page is given back when it leaves the object: when the file or object is
++truncated below it, and when the object dies.
++The object dies when the file is removed, the object unlinked or the segment
++marked for removal, and its last descriptor, mapping and attachment have gone;
++a mapping that outlives the descriptor keeps the object and its charge until
++it is unmapped.
++A file, object or segment left behind by a process of a deleted domain keeps
++that domain allocated until it is removed: it counts in
++.Va kern.rdom.max_per_uid
++and in its prison's count of domains, and a limit it had keeps
++.Va kern.rdom.nlimited
++raised.
+ A large-page POSIX shared memory object
+ .Pq Dv SHM_LARGEPAGE
+-is charged a whole large page before each large page is allocated by
++is charged a whole large page when it grows by one, by
+ .Xr ftruncate 2 ,
+-which fails with
++.Xr posix_fallocate 2
++or a write past its end, before the large page is allocated; the growth fails
++with
+ .Er ENOMEM
+-when the domain has no room; the charge lasts as long as the object.
++when the domain has no room, and the large pages allocated before the refusal
++stay in the object.
++The charge of a large-page object lasts as long as the object.
+ .Pp
+-A page is charged only for memory the kernel can make a process give up by
+-failing the fault.
++A page is charged where the kernel can refuse it: at the fault, at a write, at
++the growth of a large-page object.
+ Not charged, in this version: pages of files
+ .Pq the page cache, including a file system served by Xr dq 4 ,
+-System V shared memory while
++System V shared memory segments created while
+ .Va kern.ipc.shm_use_phys
+ is set, the memory of
+ .Xr bhyve 8
+diff --git a/sys/conf/test-options b/sys/conf/test-options
+index 46993d24cb..1f01216f23 100644
+--- a/sys/conf/test-options
++++ b/sys/conf/test-options
+@@ -43,7 +43,7 @@ DQ_FAULT_INJECTION|live|GENERIC-TEST|dq_faultinj_|@(#)5BSD DQ_FAULT_INJECTION te
+ CAPPROTECT_TEST_ALLOW_TRACED|live|GENERIC-TEST|capprotect_test_|@(#)5BSD CAPPROTECT_TEST_ALLOW_TRACED test kernel: not for publication|debug.capprotect.active_shields,debug.capprotect.exec_park
+ CAPABILITY_BROKER_TEST_PERMISSIVE|live|GENERIC-TEST|execguard_test_|@(#)5BSD CAPABILITY_BROKER_TEST_PERMISSIVE test kernel: not for publication|security.execguard.enforce
+ FFS_TEST_HOOKS|live|GENERIC-TEST|ffs_test_hold_|@(#)5BSD FFS_TEST_HOOKS test kernel: not for publication|debug.ffs.test_hold_fsid,debug.ffs.test_hold_wait,debug.ffs.test_hold_release
+-RDOM_FAULT_INJECTION|live|GENERIC-TEST|rdom_faultinj_|@(#)5BSD RDOM_FAULT_INJECTION test kernel: not for publication|debug.rdom.attach_after_acquire_pause,debug.rdom.attach_after_acquire_pause_wait,debug.rdom.attach_after_acquire_pause_release,debug.rdom.attach_before_commit_pause,debug.rdom.attach_before_commit_pause_wait,debug.rdom.attach_before_commit_pause_release,debug.rdom.attach_after_commit_pause,debug.rdom.attach_after_commit_pause_wait,debug.rdom.attach_after_commit_pause_release,debug.rdom.join_after_acquire_pause,debug.rdom.join_after_acquire_pause_wait,debug.rdom.join_after_acquire_pause_release,debug.rdom.join_before_store_pause,debug.rdom.join_before_store_pause_wait,debug.rdom.join_before_store_pause_release,debug.rdom.release_before_lock_pause,debug.rdom.release_before_lock_pause_wait,debug.rdom.release_before_lock_pause_release,debug.rdom.reap_before_release_pause,debug.rdom.reap_before_release_pause_wait,debug.rdom.reap_before_release_pause_release,debug.rdom.fail_attach_at,debug.rdom.fail_attach_hits,debug.rdom.commit_mismatch_hits,debug.rdom.mem_before_cas_pause,debug.rdom.mem_before_cas_pause_wait,debug.rdom.mem_before_cas_pause_release,debug.rdom.mem_after_cas_pause,debug.rdom.mem_after_cas_pause_wait,debug.rdom.mem_after_cas_pause_release,debug.rdom.mem_misuse_survive,debug.rdom.mem_mutate,debug.rdom.mem_rmw_pause,debug.rdom.mem_rmw_pause_wait,debug.rdom.mem_rmw_pause_release,debug.rdom.cpu_mutate,debug.rdom.cpu_expiry_hold,debug.rdom.cpu_period_hold,debug.rdom.cpu_parks,debug.rdom.cpu_parks_wait,debug.rdom.cpu_park_seen,debug.rdom.cpu_park_gate,debug.rdom.cpu_destroy_nosleep,debug.rdom.vm_mutate,debug.rdom.vm_alloc_fail_hits,debug.rdom.vm_defer_fail_hits,debug.rdom.nlimited_recount,debug.rdom.swapon_after_pending_pause,debug.rdom.swapon_after_pending_pause_wait,debug.rdom.swapon_after_pending_pause_release,debug.rdom.setter_after_nlimited_pause,debug.rdom.setter_after_nlimited_pause_wait,debug.rdom.setter_after_nlimited_pause_release
++RDOM_FAULT_INJECTION|live|GENERIC-TEST|rdom_faultinj_|@(#)5BSD RDOM_FAULT_INJECTION test kernel: not for publication|debug.rdom.attach_after_acquire_pause,debug.rdom.attach_after_acquire_pause_wait,debug.rdom.attach_after_acquire_pause_release,debug.rdom.attach_before_commit_pause,debug.rdom.attach_before_commit_pause_wait,debug.rdom.attach_before_commit_pause_release,debug.rdom.attach_after_commit_pause,debug.rdom.attach_after_commit_pause_wait,debug.rdom.attach_after_commit_pause_release,debug.rdom.join_after_acquire_pause,debug.rdom.join_after_acquire_pause_wait,debug.rdom.join_after_acquire_pause_release,debug.rdom.join_before_store_pause,debug.rdom.join_before_store_pause_wait,debug.rdom.join_before_store_pause_release,debug.rdom.release_before_lock_pause,debug.rdom.release_before_lock_pause_wait,debug.rdom.release_before_lock_pause_release,debug.rdom.reap_before_release_pause,debug.rdom.reap_before_release_pause_wait,debug.rdom.reap_before_release_pause_release,debug.rdom.fail_attach_at,debug.rdom.fail_attach_hits,debug.rdom.commit_mismatch_hits,debug.rdom.mem_before_cas_pause,debug.rdom.mem_before_cas_pause_wait,debug.rdom.mem_before_cas_pause_release,debug.rdom.mem_after_cas_pause,debug.rdom.mem_after_cas_pause_wait,debug.rdom.mem_after_cas_pause_release,debug.rdom.mem_misuse_survive,debug.rdom.mem_mutate,debug.rdom.mem_rmw_pause,debug.rdom.mem_rmw_pause_wait,debug.rdom.mem_rmw_pause_release,debug.rdom.cpu_mutate,debug.rdom.cpu_expiry_hold,debug.rdom.cpu_period_hold,debug.rdom.cpu_parks,debug.rdom.cpu_parks_wait,debug.rdom.cpu_park_seen,debug.rdom.cpu_park_gate,debug.rdom.cpu_destroy_nosleep,debug.rdom.vm_mutate,debug.rdom.vm_alloc_fail_hits,debug.rdom.vm_defer_fail_hits,debug.rdom.vm_contig_fail_hits,debug.rdom.nlimited_recount,debug.rdom.swapon_after_pending_pause,debug.rdom.swapon_after_pending_pause_wait,debug.rdom.swapon_after_pending_pause_release,debug.rdom.setter_after_nlimited_pause,debug.rdom.setter_after_nlimited_pause_wait,debug.rdom.setter_after_nlimited_pause_release
+ CHAN_TEST_HOOKS|live|GENERIC-TEST|chan_test_|@(#)5BSD CHAN_TEST_HOOKS test kernel: not for publication|debug.chan.test_revoke,debug.chan.test_refuse_recv,debug.chan.test_hold_recv,debug.chan.test_hold_wait,debug.chan.test_hold_release,debug.chan.test_gc_hold,debug.chan.test_gc_wait,debug.chan.test_gc_release,debug.chan.test_hold_line,debug.chan.test_hold_line_wait,debug.chan.test_hold_line_release,debug.chan.test_line_waiters,debug.chan.test_hold_live,debug.chan.test_hold_live_wait,debug.chan.test_hold_live_release
+ VFS_TEST_HOOKS|live|GENERIC-TEST|vfs_test_unmount_|@(#)5BSD VFS_TEST_HOOKS test kernel: not for publication|debug.vfs.test_unmount_hold_fsid,debug.vfs.test_unmount_hold_wait,debug.vfs.test_unmount_hold_release,debug.vfs.test_unmount_fail_fsid,debug.vfs.test_unmount_drop_hold_fsid,debug.vfs.test_unmount_drop_hold_wait,debug.vfs.test_unmount_drop_hold_release,debug.vfs.test_unmount_drop_hold_pid,debug.vfs.test_unmount_drop_hold_late
+ # PF_TEST_HOOKS: the stopped packet yields in a loop that ends on the release
+diff --git a/sys/kern/kern_rdom_faultinj.c b/sys/kern/kern_rdom_faultinj.c
+index c54fb9295d..29b0de7d6f 100644
+--- a/sys/kern/kern_rdom_faultinj.c
++++ b/sys/kern/kern_rdom_faultinj.c
+@@ -59,6 +59,7 @@
+ #include <vm/vm_map.h>
+ #include <vm/vm_object.h>
+ #include <vm/vm_page.h>
++#include <vm/vm_pageout.h>
+ #include <vm/vm_pager.h>
+ #include <vm/vm_radix.h>
+ 
+@@ -746,6 +747,20 @@ rdom_faultinj_vm_defer_fail(void)
+ 	return (rdom_faultinj_take(&rdom_faultinj_vm_defer_fail_hits));
+ }
+ 
++static u_int rdom_faultinj_vm_contig_fail_hits;
++SYSCTL_UINT(_debug_rdom, OID_AUTO, vm_contig_fail_hits, CTLFLAG_RW,
++    &rdom_faultinj_vm_contig_fail_hits, 0,
++    "Test kernel only: the next N contiguous allocations of an owned object "
++    "(POSIX SHM_LARGEPAGE, charged by the caller first) fail, as for a "
++    "shortage of physical memory");
++
++bool
++rdom_faultinj_vm_contig_fail(void)
++{
++
++	return (rdom_faultinj_take(&rdom_faultinj_vm_contig_fail_hits));
++}
++
+ static int
+ rdom_faultinj_nlimited_sysctl(SYSCTL_HANDLER_ARGS)
+ {
+@@ -830,6 +845,23 @@ rdom_faultinj_vm_walk(struct rdom_test_vm *req)
+ 	return (0);
+ }
+ 
++/*
++ * The truncation of tmpfs and POSIX shm inside a page: zero the first half
++ * of the page with vm_page_grab_zero_partial(), which pages a swapped page
++ * back in.  Its own row of the site table (class loops: the charge is
++ * forced, the swap interlock excludes a limit).
++ */
++static int
++rdom_faultinj_vm_zero_partial(vm_object_t o, vm_pindex_t pindex)
++{
++	int error;
++
++	VM_OBJECT_WLOCK(o);
++	error = vm_page_grab_zero_partial(o, pindex, 0, PAGE_SIZE / 2);
++	VM_OBJECT_WUNLOCK(o);
++	return (error);
++}
++
+ static int
+ rdom_faultinj_vm_op(struct thread *td, struct rdom_test_vm *req)
+ {
+@@ -1028,6 +1060,52 @@ rdom_faultinj_vm_op(struct thread *td, struct rdom_test_vm *req)
+ 	case RDOM_TEST_VM_SKEW:
+ 		atomic_add_int(&o->rdom_pages, 1);
+ 		return (0);
++	case RDOM_TEST_VM_SWAPOUT: {
++		bool eio;
++
++		/*
++		 * Write the page to swap as the laundry does, but
++		 * synchronously, then free it: the swap pager keeps the only
++		 * copy, as after a pageout.  The object lock is dropped
++		 * inside the write, so the page is looked up again after it.
++		 */
++		VM_OBJECT_WLOCK(o);
++		m = vm_page_lookup(o, req->pindex);
++		if (m == NULL) {
++			VM_OBJECT_WUNLOCK(o);
++			return (ENOENT);
++		}
++		if (!vm_page_tryxbusy(m)) {
++			VM_OBJECT_WUNLOCK(o);
++			return (EBUSY);
++		}
++		if (vm_page_wired(m) || !vm_page_all_valid(m)) {
++			vm_page_xunbusy(m);
++			VM_OBJECT_WUNLOCK(o);
++			return (EINVAL);
++		}
++		pmap_remove_write(m);
++		vm_page_dirty(m);
++		(void)vm_pageout_flush(&m, 1, VM_PAGER_PUT_SYNC, &eio);
++		error = 0;
++		if (eio)
++			error = ENOSPC;		/* no swap device or no space */
++		else if (!vm_pager_has_page(o, req->pindex, NULL, NULL))
++			error = EIO;
++		else if ((m = vm_page_lookup(o, req->pindex)) != NULL) {
++			if (!vm_page_tryxbusy(m))
++				error = EBUSY;
++			else if (m->dirty != 0) {
++				vm_page_xunbusy(m);
++				error = EAGAIN;
++			} else
++				vm_page_free(m);
++		}
++		VM_OBJECT_WUNLOCK(o);
++		return (error);
++	}
++	case RDOM_TEST_VM_ZERO_PARTIAL:
++		return (rdom_faultinj_vm_zero_partial(o, req->pindex));
+ 	case RDOM_TEST_VM_STATE:
+ 		VM_OBJECT_RLOCK(o);
+ 		req->out[0] = o->rdom_pages;
+diff --git a/sys/kern/kern_sendfile.c b/sys/kern/kern_sendfile.c
+index 305180f746..2e008f07b8 100644
+--- a/sys/kern/kern_sendfile.c
++++ b/sys/kern/kern_sendfile.c
+@@ -389,20 +389,58 @@ sendfile_iodone(void *arg, vm_page_t *pa, int count, int error)
+ 	free(sfio, M_SENDFILE);
+ }
+ 
++/*
++ * The answer of sendfile(2) at a page of the source that the source cannot
++ * have: a hole whose page the resource domain owning the object refuses at
++ * its memory limit (rdom(4)), or a hole of a tmpfs(4) file system that is at
++ * its size limit.  The data sent before that page stays sent and is counted
++ * in *sbytes, as for EBUSY, EAGAIN and EINTR.  ENOSPC is the errno a write(2)
++ * of the same page gets.  Pending the owner's answer (owner questions
++ * 2026-12-23, "Kubernetes 9"); EBUSY, ENOMEM or EIO is a change of this line.
++ */
++#define	SENDFILE_NOPAGE_ERROR	ENOSPC
++
++/*
++ * Why vm_page_grab_pages() stopped before the end of the range.  Without
++ * VM_ALLOC_NOWAIT it waits for busy pages and for free memory, so it stops
++ * only at a page the object cannot have.  With SF_NODISKIO a busy page or a
++ * shortage of free pages stops it too: that is EBUSY, the request to try
++ * again without SF_NODISKIO.  The room test is advisory; a race errs toward
++ * EBUSY.
++ */
++static int
++sendfile_short_grab(vm_object_t obj, vm_pindex_t pindex, bool nowait)
++{
++	bool refused;
++
++	if (!nowait)
++		return (SENDFILE_NOPAGE_ERROR);
++	VM_OBJECT_RLOCK(obj);
++	refused = vm_page_lookup(obj, pindex) == NULL &&
++	    vm_page_alloc_refused(obj, pindex);
++	VM_OBJECT_RUNLOCK(obj);
++	return (refused ? SENDFILE_NOPAGE_ERROR : EBUSY);
++}
++
+ /*
+  * Iterate through pages vector and request paging for non-valid pages.
++ * When fewer pages than asked could be grabbed, *shorterr says why
++ * (sendfile_short_grab()); it is 0 otherwise.
+  */
+ static int
+ sendfile_swapin(vm_object_t obj, struct sf_io *sfio, int *nios, off_t off,
+-    off_t len, int rhpages, int flags)
++    off_t len, int rhpages, int flags, int *shorterr)
+ {
+ 	vm_page_t *pa;
+ 	int a, count, count1, grabbed, i, j, npages, rv;
++	bool nowait;
+ 
+ 	pa = sfio->pa;
+ 	npages = sfio->npages;
+ 	*nios = 0;
+-	flags = (flags & SF_NODISKIO) ? VM_ALLOC_NOWAIT : 0;
++	*shorterr = 0;
++	nowait = (flags & SF_NODISKIO) != 0;
++	flags = nowait ? VM_ALLOC_NOWAIT : 0;
+ 	sfio->pindex0 = OFF_TO_IDX(off);
+ 
+ 	/*
+@@ -412,6 +450,8 @@ sendfile_swapin(vm_object_t obj, struct sf_io *sfio, int *nios, off_t off,
+ 	grabbed = vm_page_grab_pages_unlocked(obj, OFF_TO_IDX(off),
+ 	    VM_ALLOC_NORMAL | VM_ALLOC_WIRED | flags, pa, npages);
+ 	if (grabbed < npages) {
++		*shorterr = sendfile_short_grab(obj, sfio->pindex0 + grabbed,
++		    nowait);
+ 		for (int i = grabbed; i < npages; i++)
+ 			pa[i] = NULL;
+ 		npages = grabbed;
+@@ -934,7 +974,7 @@ sendfile_send(struct sendfile_src *ssp, int sockfd, struct uio *hdr_uio,
+ 		struct sf_io *sfio;
+ 		vm_page_t *pa;
+ 		struct mbuf *m0, *mtail;
+-		int nios, space, npages, rhpages;
++		int nios, space, npages, rhpages, shorterr;
+ 
+ 		mtail = NULL;
+ 		if ((error = pr->pr_sendfile_wait(so, rem, &space)) != 0)
+@@ -1050,7 +1090,7 @@ sendfile_send(struct sendfile_src *ssp, int sockfd, struct uio *hdr_uio,
+ #endif
+ 		vm_object_pip_add(obj, 1);
+ 		error = sendfile_swapin(obj, sfio, &nios, off, space, rhpages,
+-		    flags);
++		    flags, &shorterr);
+ 		if (error != 0) {
+ 			sendfile_src_unlock(&ss);
+ 			sendfile_iodone(sfio, NULL, 0, error);
+@@ -1091,13 +1131,20 @@ sendfile_send(struct sendfile_src *ssp, int sockfd, struct uio *hdr_uio,
+ 		for (int i = 0; i < npages; i++) {
+ 			/*
+ 			 * If a page wasn't grabbed successfully, then
+-			 * trim the array. Can happen only with SF_NODISKIO.
++			 * trim the array.  With SF_NODISKIO a busy page or
++			 * a memory shortage does it (EBUSY); otherwise only
++			 * a page the source cannot have
++			 * (SENDFILE_NOPAGE_ERROR).
+ 			 */
+ 			if (pa[i] == NULL) {
+-				SFSTAT_INC(sf_busy);
++				KASSERT(shorterr != 0,
++				    ("%s: page %d not grabbed, no reason",
++				    __func__, i));
++				if (shorterr == EBUSY)
++					SFSTAT_INC(sf_busy);
+ 				fixspace(npages, i, off, &space);
+ 				sfio->npages = i;
+-				softerr = EBUSY;
++				softerr = shorterr;
+ 				break;
+ 			}
+ 			pga = pa[i];
+diff --git a/sys/kern/sysv_shm.c b/sys/kern/sysv_shm.c
+index 3258f0980d..c631bb57d0 100644
+--- a/sys/kern/sysv_shm.c
++++ b/sys/kern/sysv_shm.c
+@@ -795,7 +795,12 @@ shmget_allocate_segment(struct thread *td, key_t key, size_t size, int mode)
+ #endif
+ 		return (ENOMEM);
+ 	}
+-	if (!shm_use_phys)
++	/*
++	 * A swap segment has the creator's domain as its owner; a physical one
++	 * (kern.ipc.shm_use_phys) has none.  Test the object, not the sysctl,
++	 * which root can change after the type was chosen.
++	 */
++	if (shm_object->type == OBJT_SWAP)
+ 		vm_object_set_rdom_current(shm_object);
+ 
+ 	VM_OBJECT_WLOCK(shm_object);
+diff --git a/sys/kern/uipc_shm.c b/sys/kern/uipc_shm.c
+index f57c2ff064..2a1e0195f6 100644
+--- a/sys/kern/uipc_shm.c
++++ b/sys/kern/uipc_shm.c
+@@ -979,9 +979,14 @@ shm_dotruncate_largepage(struct shmfd *shmfd, off_t length, void *rl_cookie)
+ 	if ((shmfd->shm_seals & F_SEAL_GROW) != 0)
+ 		return (EPERM);
+ 
++	/*
++	 * The allocation never sleeps: each run is charged to the owner of the
++	 * object first (rdom(4)), and a sleep under that charge would refuse
++	 * the other members of the domain for as long.  The wait that the
++	 * NOWAIT policy took inside the allocation (VM_ALLOC_WAITFAIL) is taken
++	 * below, after the charge is given back.
++	 */
+ 	aflags = VM_ALLOC_NORMAL | VM_ALLOC_ZERO | VM_ALLOC_WIRED;
+-	if (shmfd->shm_lp_alloc_policy == SHM_LARGEPAGE_ALLOC_NOWAIT)
+-		aflags |= VM_ALLOC_WAITFAIL;
+ 	try = 0;
+ 
+ 	/*
+@@ -1013,10 +1018,15 @@ shm_dotruncate_largepage(struct shmfd *shmfd, off_t length, void *rl_cookie)
+ 				return (error);
+ 			}
+ 			if (shmfd->shm_lp_alloc_policy ==
+-			    SHM_LARGEPAGE_ALLOC_NOWAIT ||
+-			    (shmfd->shm_lp_alloc_policy ==
++			    SHM_LARGEPAGE_ALLOC_NOWAIT) {
++				/* The VM_ALLOC_WAITFAIL wait, without the charge. */
++				vm_wait(object);
++				VM_OBJECT_WLOCK(object);
++				return (ENOMEM);
++			}
++			if (shmfd->shm_lp_alloc_policy ==
+ 			    SHM_LARGEPAGE_ALLOC_DEFAULT &&
+-			    try >= largepage_reclaim_tries)) {
++			    try >= largepage_reclaim_tries) {
+ 				VM_OBJECT_WLOCK(object);
+ 				return (ENOMEM);
+ 			}
+diff --git a/sys/sys/rdom.h b/sys/sys/rdom.h
+index cae8b7793f..cab2fca064 100644
+--- a/sys/sys/rdom.h
++++ b/sys/sys/rdom.h
+@@ -516,6 +516,8 @@ extern u_int rdom_faultinj_vmutate;	/* RDOM_MUT_VM_* */
+ void	rdom_faultinj_mem_repair(struct rdom *rd);
+ bool	rdom_faultinj_vm_alloc_fail(void);	/* the next owned allocation fails */
+ bool	rdom_faultinj_vm_defer_fail(void);	/* ... a deferred one: physical shortage */
++bool	rdom_faultinj_vm_contig_fail(void);	/* ... a contiguous run of an owned
++						   object, after its charge */
+ int	rdom_faultinj_vm_ioctl(struct thread *td, caddr_t data);
+ u_int	rdom_faultinj_nlimited_recount(bool fix);
+ void	rdom_faultinj_cpu_destroy(void);
+diff --git a/sys/sys/rdom_faultinj.h b/sys/sys/rdom_faultinj.h
+index e6f23641fe..e80b96cd6c 100644
+--- a/sys/sys/rdom_faultinj.h
++++ b/sys/sys/rdom_faultinj.h
+@@ -199,6 +199,11 @@ struct rdom_test_cpu {
+ 				   its address space, [1] of its domain (0: none) */
+ #define	RDOM_TEST_VM_WITHIN	16	/* fd: out[0]: the calling process is in
+ 				   the domain or below (the foreign test) */
++#define	RDOM_TEST_VM_SWAPOUT	18	/* slot, pindex: write the page to swap
++				   synchronously and free it; ENOSPC without
++				   swap */
++#define	RDOM_TEST_VM_ZERO_PARTIAL 19	/* slot, pindex: zero the first half of
++				   the page with vm_page_grab_zero_partial() */
+ 
+ /* STATE: out[0] rdom_pages, [1] resident, [2] marked, [3] unmarked, [4] has a
+    backing object, [5] owner id (0: none). */
+diff --git a/sys/vm/rdom_sites.txt b/sys/vm/rdom_sites.txt
+index 06ee8f433f..ff1238c37e 100644
+--- a/sys/vm/rdom_sites.txt
++++ b/sys/vm/rdom_sites.txt
+@@ -15,9 +15,9 @@
+ #   loops    the function retries: a refusal must not reach it (pre-flight,
+ #            deferred or forced charge, or no limit can exist there)
+ #   library  the page functions themselves
+-#   unowned  the objects it works on have no owner in 1a: nothing is charged
+-#            (a device, the kernel, a vnode; large-page objects and other
+-#            kernel-owned objects that deliberately have no rdom owner)
++#   unowned  the objects it works on have no owner: nothing is charged (a
++#            device, the kernel, a vnode, a System V segment made while
++#            kern.ipc.shm_use_phys is set)
+ #
+ # Most objects made outside a vmspace have no owner.  E4a-1b assigns an owner
+ # at creation to tmpfs regular files, POSIX/memfd shared memory and SysV shm;
+@@ -44,16 +44,17 @@ dev/spibus/spigen.c		spigen_mmap_single	unowned	spigen object
+ dev/xen/gntdev/gntdev.c		*			unowned	xen device object
+ dev/xen/privcmd/privcmd.c	privcmd_pg_fault	unowned	device pager object
+ fs/fuse/fuse_internal.c		fuse_internal_store	unowned	vnode object
+-fs/tmpfs/tmpfs_subr.c		tmpfs_partial_page_invalidate	exits	tmpfs regular-file object owner is fixed at creation
+-kern/kern_exec.c		exec_map_first_page	exits	tmpfs object; grab_valid_unlocked uses WAITFAIL and returns VM_PAGER_FAIL on refusal
++fs/tmpfs/tmpfs_subr.c		tmpfs_partial_page_invalidate	loops	vm_page_grab_zero_partial allocates only for a swapped page and forces its charge (VM_ALLOC_RDOM_FORCE); swap configured means no limit can exist (swap interlock)
++kern/kern_exec.c		exec_map_first_page	exits	tmpfs image object: grab_valid_unlocked answers VM_PAGER_AGAIN on refusal (WAITFAIL, then the room test); exec fails with EIO
+ kern/kern_kcov.c		kcov_alloc		unowned	kcov object
+ kern/kern_kexec.c		kern_kexec_load		unowned	kernel object
+ kern/kern_rdom_faultinj.c	rdom_faultinj_vm_op	exits	test driver (options RDOM_FAULT_INJECTION): owned objects on purpose
+-kern/kern_sendfile.c		sendfile_swapin		exits	tmpfs object; grab_pages returns a bounded prefix on refusal, which sendfile returns
++kern/kern_rdom_faultinj.c	rdom_faultinj_vm_zero_partial	loops	test driver: vm_page_grab_zero_partial of a swapped page, charge forced (swap interlock)
++kern/kern_sendfile.c		sendfile_swapin		exits	tmpfs/shm object: grab_pages ends the range at a refused page (vm_page_alloc_refused); sendfile returns SENDFILE_NOPAGE_ERROR (ENOSPC) with the prefix sent
+ kern/kern_sharedpage.c		shared_page_init	unowned	shared page object
+ kern/uipc_shm.c			shm_dotruncate_largepage	exits	charge before each contiguous run; refusal or physical failure returns ENOMEM
+ kern/uipc_shm.c			shm_largepage_phys_populate	exits	NOCREAT lookup of an already charged largepage run
+-kern/uipc_shm.c			shm_partial_page_invalidate	loops	POSIX shm object; swapped pages only; swap interlock excludes limits
++kern/uipc_shm.c			shm_partial_page_invalidate	loops	POSIX shm object; vm_page_grab_zero_partial forces the charge of a swapped page; swap configured means no limit can exist (swap interlock)
+ kern/uipc_shm.c			uiomove_object_page	exits	POSIX/memfd object owner fixed at creation; ENOSPC via vm_object_rdom_room
+ kern/vfs_bio.c			vfs_bio_getpages	unowned	standard vnode-pager object; tmpfs uses its own pager object
+ kern/vfs_bio.c			vfs_vmio_extend		unowned	standard vnode-pager object; tmpfs uses its own pager object
+@@ -65,7 +66,7 @@ vm/swap_pager.c			swap_pager_swapoff_object	loops	charged by the allocation; no
+ vm/vm_fault.c			vm_fault_allocate	exits	the placeholder of the first object is deferred (charged where it is kept); a refusal in another owned object is FAULT_RDOM_REFUSED
+ vm/vm_fault.c			vm_fault_copy_entry	loops	pre-flight: the pages are charged before the copy starts (vm_rdom_credit_*)
+ vm/vm_fault.c			vm_fault_cow		exits	the rename moves the charge (same owner) or charges the new owner first; a refusal takes the copy branch, which refuses the fault
+-vm/vm_glue.c			vm_imgact_hold_page	unowned	kernel object
++vm/vm_glue.c			vm_imgact_hold_page	exits	image object (an owned tmpfs object for an executable on tmpfs): grab_valid_unlocked answers VM_PAGER_AGAIN on refusal, the page is NULL, the activator fails (EIO or EINVAL)
+ vm/vm_glue.c			vm_thread_stack_back	unowned	kernel object
+ vm/vm_kern.c			*			unowned	kernel object
+ vm/vm_object.c			vm_object_collapse_scan	exits	renames only between objects of one owner (collapse refuses otherwise)
+diff --git a/sys/vm/vm_page.c b/sys/vm/vm_page.c
+index da22fa7cbe..9b9e1adb89 100644
+--- a/sys/vm/vm_page.c
++++ b/sys/vm/vm_page.c
+@@ -108,6 +108,7 @@
+ #include <vm/vm_pager.h>
+ #include <vm/vm_radix.h>
+ #include <vm/vm_reserv.h>
++#include <vm/swap_pager.h>
+ #include <vm/vm_extern.h>
+ #include <vm/vm_dumpset.h>
+ #include <vm/uma.h>
+@@ -2371,6 +2372,12 @@ vm_page_alloc_contig(vm_object_t object, vm_pindex_t pindex, int req,
+ 
+ 	start_segind = -1;
+ 
++#ifdef RDOM_FAULT_INJECTION
++	/* A physical failure after the caller's charge (SHM_LARGEPAGE). */
++	if (object != NULL && __predict_false(object->vm_rdom != NULL) &&
++	    rdom_faultinj_vm_contig_fail())
++		return (NULL);
++#endif
+ 	if (vm_domainset_iter_page_init(&di, object, pindex, &domain, &req) != 0)
+ 		return (NULL);
+ 
+@@ -4909,6 +4916,23 @@ vm_page_grab_pflags(int allocflags)
+ 	return (pflags);
+ }
+ 
++/*
++ * The object cannot have a new page at pindex: its pager refuses one (the
++ * page limit of a tmpfs(4) mount) or the resource domain that owns it has no
++ * room (rdom(4)).  Both refuse without a sleep, so a grab that loops on a
++ * NULL allocation asks this to tell them from a shortage of free pages, after
++ * which it retries.  The room test is advisory: a racing charge or uncharge
++ * can change the answer, which only costs the caller one more round.
++ */
++bool
++vm_page_alloc_refused(vm_object_t object, vm_pindex_t pindex)
++{
++
++	VM_OBJECT_ASSERT_LOCKED(object);
++	return (!vm_pager_can_alloc_page(object, pindex) ||
++	    !vm_object_rdom_room(object));
++}
++
+ /*
+  * An allocation of a grab that retries when it gets no page (it passes
+  * neither NOWAIT nor WAITFAIL) must not meet a refusal by the domain of an
+@@ -5146,8 +5170,7 @@ vm_page_grab_valid_iter(vm_page_t *mp, vm_object_t object, vm_pindex_t pindex,
+ 	} else {
+ 		m = vm_page_alloc_iter(object, pindex, pflags, pages);
+ 		if (m == NULL) {
+-			if (!vm_pager_can_alloc_page(object, pindex) ||
+-			    !vm_object_rdom_room(object)) {
++			if (vm_page_alloc_refused(object, pindex)) {
+ 				*mp = NULL;
+ 				return (VM_PAGER_AGAIN);
+ 			}
+@@ -5262,10 +5285,23 @@ vm_page_grab_zero_partial(vm_object_t object, vm_pindex_t pindex, int base,
+ 	    object, pindex, allocflags, &found, &pages)) == NULL) {
+ 		if (!vm_pager_has_page(object, pindex, NULL, NULL))
+ 			return (0);
+-		/* Reached only for a page the pager holds: swapped out. */
++		/*
++		 * Reached only for a page the pager holds: it was swapped
++		 * out, so a swap device is configured, and no resource
++		 * domain can have a memory limit while one is (the swap
++		 * interlock, rdom(4)).  The charge of an owned object is
++		 * therefore forced: it cannot pass a limit, and it must not
++		 * be refused, because this loop retries on a NULL.  The
++		 * swap block cannot go while the object lock is held:
++		 * swapoff pages it in under the same lock before the device
++		 * leaves the count.
++		 */
++		KASSERT(object->vm_rdom == NULL || swap_pager_nswapdev() != 0,
++		    ("%s: owned object %p has a swapped page and no swap",
++		    __func__, object));
+ 		m = vm_page_alloc_iter(object, pindex,
+-		    vm_page_grab_rdom_flags(object, 0, vm_page_grab_pflags(
+-		    allocflags)), &pages);
++		    vm_page_grab_pflags(allocflags) | VM_ALLOC_RDOM_FORCE,
++		    &pages);
+ 		if (m != NULL) {
+ 			vm_object_pip_add(object, 1);
+ 			VM_OBJECT_WUNLOCK(object);
+@@ -5374,7 +5410,11 @@ vm_page_grab_valid_unlocked(vm_page_t *mp, vm_object_t object,
+  *	VM_ALLOC_ZERO		zero and validate any invalid pages
+  *
+  * If VM_ALLOC_NOWAIT is not specified, this routine may sleep.  Otherwise, it
+- * may return a partial prefix of the requested range.
++ * may return a partial prefix of the requested range.  Whatever the flags, it
++ * returns the prefix, without sleeping, at a page the object cannot have
++ * (vm_page_alloc_refused()): its pager refuses a new page (a tmpfs(4) at its
++ * size limit) or the resource domain that owns the object has no room
++ * (rdom(4)).  A caller on such an object must handle a short count.
+  */
+ int
+ vm_page_grab_pages(vm_object_t object, vm_pindex_t pindex, int allocflags,
+@@ -5422,6 +5462,18 @@ vm_page_grab_pages(vm_object_t object, vm_pindex_t pindex, int allocflags,
+ 				if ((allocflags & (VM_ALLOC_NOWAIT |
+ 				    VM_ALLOC_WAITFAIL)) != 0)
+ 					break;
++				/*
++				 * A shortage of free pages slept (WAITFAIL is
++				 * in pflags) and is retried.  A page the
++				 * object cannot have is refused at once,
++				 * without a sleep: retrying would spin until
++				 * someone else made room.  End the range
++				 * there, as vm_page_grab_valid_iter() answers
++				 * VM_PAGER_AGAIN.
++				 */
++				if (vm_page_lookup(object, pindex + i) == NULL &&
++				    vm_page_alloc_refused(object, pindex + i))
++					break;
+ 				goto retrylookup;
+ 			}
+ 			ma[i] = m;
+diff --git a/sys/vm/vm_page.h b/sys/vm/vm_page.h
+index c4522b7df0..6a9d38a6f0 100644
+--- a/sys/vm/vm_page.h
++++ b/sys/vm/vm_page.h
+@@ -595,6 +595,7 @@ void vm_page_free_zero(vm_page_t m);
+ vm_page_t vm_page_getfake(vm_paddr_t paddr, vm_memattr_t memattr);
+ int vm_page_grab_zero_partial(vm_object_t object, vm_pindex_t pindex, int base,
+     int end);
++bool vm_page_alloc_refused(vm_object_t object, vm_pindex_t pindex);
+ vm_page_t vm_page_grab(vm_object_t, vm_pindex_t, int);
+ vm_page_t vm_page_grab_iter(vm_object_t object, vm_pindex_t pindex,
+     int allocflags, struct pctrie_iter *pages);
+diff --git a/sys/vm/vm_rdom.c b/sys/vm/vm_rdom.c
+index e448d79239..e85ed97714 100644
+--- a/sys/vm/vm_rdom.c
++++ b/sys/vm/vm_rdom.c
+@@ -83,9 +83,11 @@ _Static_assert(PGA_RDOMCHG == 0x0400 && (PGA_RDOMCHG & (PGA_SWAP_SPACE |
+ /*
+  * Give a newly created swap or physical pager object its owner.  The object
+  * is private to the caller; `owner` is borrowed (NULL or the root: no owner),
+- * the object takes its own pin.  Physical objects are used by POSIX largepage
+- * and SysV shm; largepage charges are held in the object's rdom_pages tally
+- * without per-page marks.
++ * the object takes its own pin.  The only physical objects that are owned are
++ * the OBJT_PHYS objects of POSIX SHM_LARGEPAGE shared memory: their charge is
++ * held in the object's rdom_pages tally without per-page marks.  A System V
++ * segment made while kern.ipc.shm_use_phys is set is a physical object with
++ * no owner.
+  */
+ void
+ vm_object_set_rdom(vm_object_t object, struct rdom *owner)
+@@ -124,6 +126,13 @@ vm_object_set_rdom_current(vm_object_t object)
+ 	PROC_UNLOCK(p);
+ }
+ 
++/*
++ * A charge of `bytes` to the owner of the object that no page carries yet
++ * (a POSIX SHM_LARGEPAGE run before its contiguous allocation): refused with
++ * an errno at a limit.  The caller either commits it to the tally
++ * (vm_object_rdom_phys_commit()) or gives it back with
++ * vm_object_rdom_uncharge() when the allocation fails.
++ */
+ int
+ vm_object_rdom_charge(vm_object_t object, uint64_t bytes)
+ {
+@@ -137,6 +146,9 @@ void
+ vm_object_rdom_uncharge(vm_object_t object, uint64_t bytes)
+ {
+ 
++	/* The red twin of the undo after a failed allocation. */
++	if (RDOM_MUT_VM(RDOM_MUT_VM_NO_UNWIND))
++		return;
+ 	if (object->vm_rdom != NULL && bytes != 0)
+ 		(void)rdom_mem_sub(object->vm_rdom, bytes);
+ }
+diff --git a/tools/rdom/vmsites.sh b/tools/rdom/vmsites.sh
+index ae6dbf3f6d..153f6052db 100755
+--- a/tools/rdom/vmsites.sh
++++ b/tools/rdom/vmsites.sh
+@@ -11,7 +11,7 @@
+ #            must charge ahead (pre-flight), defer the charge, or force it
+ #   library  the page functions themselves
+ #   unowned  it works on objects that no domain owns (a device, the kernel,
+-#            a vnode, tmpfs and shared memory until their owners come)
++#            a vnode; tmpfs, POSIX and SysV shared memory have owners)
+ #
+ # usage: vmsites.sh [-s SRC] list|check [TABLE]
+ #   list    print "file function" for every caller, one per line, sorted
+@@ -95,15 +95,15 @@ check)
+ 		if [ "$cl" = exits ]; then
+ 			case "$text" in
+ 			*NOWAIT*|*WAITFAIL*|*NOCREAT*) ;;
+-			# These helpers always add WAITFAIL internally before they
+-			# attempt an allocation.  Keep their implementation contract
+-			# explicit here because the call-site flags are indirect.
+-			*) case "$call:$fn" in
+-				grab_zero_partial:tmpfs_partial_page_invalidate|\
+-				grab_valid_iter:uiomove_object_page|\
+-				grab_valid_unlocked:uiomove_object_page|\
+-				grab_valid_unlocked:exec_map_first_page|\
+-				grab_pages_unlocked:sendfile_swapin) ;;
++			# Helpers whose own contract ends on a refusal, whatever
++			# the call passes: the valid grabs add WAITFAIL and answer
++			# VM_PAGER_AGAIN after the room test; grab_pages ends the
++			# range at a page the object cannot have
++			# (vm_page_alloc_refused()).  vm_page_grab_zero_partial is
++			# not one: it loops (forced charge, swap interlock).
++			*) case "$call" in
++				grab_valid|grab_valid_iter|grab_valid_unlocked|\
++				grab_pages|grab_pages_unlocked) ;;
+ 				*) echo "exits row loops: $f $fn calls vm_page_$call without NOWAIT or WAITFAIL"; fail=1;;
+ 			   esac ;;
+ 			esac
+-- 
+2.98.0
+

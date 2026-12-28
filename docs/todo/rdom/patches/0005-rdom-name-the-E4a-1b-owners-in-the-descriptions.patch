@@ -1,0 +1,73 @@
+From d71d9d46795260af5caf53f4761703cf9a9cd9b4 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 21:42:04 -0600
+Subject: [PATCH 5/9] rdom: name the E4a-1b owners in the descriptions
+
+rdom.4, rdom.h and the policy comment of kern_rdom.c said that only
+anonymous memory is charged.  Since the owners for tmpfs files, POSIX
+and System V shared memory, the counter also charges their pages; say
+so, and give the reasons the memory knob stays refused.
+
+Documentation and comments only.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ share/man/man4/rdom.4 | 4 +++-
+ sys/kern/kern_rdom.c  | 7 ++++---
+ sys/sys/rdom.h        | 7 ++++---
+ 3 files changed, 11 insertions(+), 7 deletions(-)
+
+diff --git a/share/man/man4/rdom.4 b/share/man/man4/rdom.4
+index c95f5d8d41..21b51a8832 100644
+--- a/share/man/man4/rdom.4
++++ b/share/man/man4/rdom.4
+@@ -17,7 +17,9 @@ Domains form a tree below the root domain.
+ Processes are members of a domain, for life, and a domain is freed only when
+ nothing refers to it.
+ This version tracks identity, lifetime and membership, counts the anonymous
+-memory of its member processes
++memory of its member processes and the shared memory and
++.Xr tmpfs 4
++files they create
+ .Pq see Sx Memory counter and Sx Memory in the virtual-memory system ,
+ and enforces a CPU bandwidth quota
+ .Pq see Sx CPU bandwidth .
+diff --git a/sys/kern/kern_rdom.c b/sys/kern/kern_rdom.c
+index bd194757ee..e0630b2fcd 100644
+--- a/sys/kern/kern_rdom.c
++++ b/sys/kern/kern_rdom.c
+@@ -1018,9 +1018,10 @@ rdom_op_policy(struct thread *td, struct rdom_policy *req)
+ 		}
+ 		/*
+ 		 * A policy that is accepted must be enforced.  There is no CPU
+-		 * weight controller, and the VM integration (E4a) charges
+-		 * anonymous memory only: the memory knob stays refused until
+-		 * every kind of memory a domain can use is charged (rdom(4)).
++		 * weight controller, and the VM integration (E4a) does not
++		 * charge every kind of memory a domain can use (bhyve guests,
++		 * swap) and has no reclaim: the memory knob stays refused
++		 * (rdom(4)).
+ 		 */
+ 		error = EOPNOTSUPP;
+ 		break;
+diff --git a/sys/sys/rdom.h b/sys/sys/rdom.h
+index cab2fca064..77932ff17a 100644
+--- a/sys/sys/rdom.h
++++ b/sys/sys/rdom.h
+@@ -115,9 +115,10 @@ struct rdom_state {
+ 	/*
+ 	 * Memory counter (slice E1).  Bytes, inclusive of descendants.  The
+ 	 * numbers are separate atomic loads, exact at quiescence.  The VM
+-	 * integration (E4a) charges the anonymous memory of the objects a
+-	 * domain owns.  mem_limit is RDOM_MEM_UNLIMITED outside a test kernel:
+-	 * RDOM_KNOB_MEMORY is refused.
++	 * integration (E4a) charges the pages of the objects a domain owns:
++	 * anonymous memory, tmpfs files and shared memory.  mem_limit is
++	 * RDOM_MEM_UNLIMITED outside a test kernel: RDOM_KNOB_MEMORY is
++	 * refused.
+ 	 */
+ 	uint64_t	mem_limit;	/* RDOM_MEM_UNLIMITED if none */
+ 	uint64_t	mem_committed;
+-- 
+2.98.0
+

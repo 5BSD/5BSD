@@ -1,0 +1,482 @@
+From f9197dd4025623b07f91cdb621bd3d96a37a1b8a Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:55:17 -0600
+Subject: [PATCH 22/29] procstat, fstat: show the Linux pidfd, signalfd and
+ perf descriptors
+
+procstat -f showed a Linux pidfd as a native process descriptor and a
+signalfd or perf_event descriptor as "?"; fstat showed the pidfd as
+[procdesc] and nothing for the others.  procstat now shows all three
+with the letter L, the libxo fd_type linux_pidfd, linux_signalfd or
+linux_perf, and their details: the pid, the mask of signals 1 to 32, or
+the event's config and target pid.  fstat shows [linux_pidfd],
+[linux_signalfd] and [linux_perf].  linux(4) describes them.
+
+Tests: linux_fdhold, a freestanding Linux program built by the test with
+tests/sys/kern/linux_test.h as the Linux tests there are, holds one
+descriptor of each type; the procstat and fstat cases check what each
+tool prints for it.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ share/man/man4/linux.4                  | 37 ++++++++++++-
+ usr.bin/fstat/fstat.1                   |  7 +++
+ usr.bin/fstat/fstat.c                   |  9 ++++
+ usr.bin/fstat/tests/fstat_test.sh       | 41 ++++++++++++++-
+ usr.bin/procstat/procstat.1             | 10 ++++
+ usr.bin/procstat/procstat_files.c       | 34 ++++++++++++
+ usr.bin/procstat/tests/BUILD.bazel      |  5 +-
+ usr.bin/procstat/tests/Makefile         |  5 ++
+ usr.bin/procstat/tests/linux_fdhold.c   | 70 +++++++++++++++++++++++++
+ usr.bin/procstat/tests/procstat_test.sh | 55 ++++++++++++++++++-
+ 10 files changed, 269 insertions(+), 4 deletions(-)
+ create mode 100644 usr.bin/procstat/tests/linux_fdhold.c
+
+diff --git a/share/man/man4/linux.4 b/share/man/man4/linux.4
+index 5d054d60a6..7b1083830c 100644
+--- a/share/man/man4/linux.4
++++ b/share/man/man4/linux.4
+@@ -22,7 +22,7 @@
+ .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ .\" SUCH DAMAGE.
+ .\"
+-.Dd December 23, 2026
++.Dd December 26, 2026
+ .Dt LINUX 4
+ .Os
+ .Sh NAME
+@@ -73,6 +73,39 @@ instead of their similarly-named FreeBSD counterparts, and also
+ to provide alternative versions of certain other files and virtual
+ file systems.
+ .Pp
++Three Linux descriptor types have no native counterpart: process
++descriptors
++.Pq Fn pidfd_open ,
++signal descriptors
++.Pq Fn signalfd
++and software performance counters
++.Pq Fn perf_event_open .
++.Xr procstat 1
++.Fl f
++shows them with the type letter
++.Sq L
++and the libxo
++.Va fd_type
++linux_pidfd, linux_signalfd or linux_perf, followed by the process ID, the
++mask of signals 1 to 32, or the counter's configuration and target process
++ID;
++.Xr fstat 1
++shows them as
++.Ql [linux_pidfd] ,
++.Ql [linux_signalfd]
++and
++.Ql [linux_perf] ,
++and
++.Xr linprocfs 4
++names them as Linux does.
++Their DTrace probes are in the
++.Va linuxulator
++provider, modules
++.Va pidfd ,
++.Va signalfd
++and
++.Va perf .
++.Pp
+ The ioctl commands of a Linux performance event descriptor
+ .Pq Fn perf_event_open
+ have no native equivalents.
+@@ -217,6 +250,8 @@ Linux kernel objects file system, see
+ .El
+ .Sh SEE ALSO
+ .Xr brandelf 1 ,
++.Xr fstat 1 ,
++.Xr procstat 1 ,
+ .Xr cap_ioctls_limit 2 ,
+ .Xr dtrace_syscall 4 ,
+ .Xr fdescfs 4 ,
+diff --git a/usr.bin/fstat/fstat.1 b/usr.bin/fstat/fstat.1
+index c28c7512be..e532969a15 100644
+--- a/usr.bin/fstat/fstat.1
++++ b/usr.bin/fstat/fstat.1
+@@ -172,6 +172,13 @@ kernel event queue
+ .It Ql [launchgrant]
+ launch grant
+ .Pq Xr auth_grant 2
++.It Ql [linux_perf]
++Linux perf_event descriptor
++.Pq Xr linux 4
++.It Ql [linux_pidfd]
++Linux process descriptor
++.It Ql [linux_signalfd]
++Linux signal descriptor
+ .It Ql [mac_capability]
+ MAC capability descriptor
+ .Pq Xr mac_capability 4
+diff --git a/usr.bin/fstat/fstat.c b/usr.bin/fstat/fstat.c
+index 3ffddf11d1..4dbf3b9d0d 100644
+--- a/usr.bin/fstat/fstat.c
++++ b/usr.bin/fstat/fstat.c
+@@ -364,6 +364,15 @@ print_file_info(struct procstat *procstat, struct filestat *fst,
+ 	case PS_FST_TYPE_VNET:
+ 		print_named_info(fst, "vnet");
+ 		break;
++	case PS_FST_TYPE_LINUXPIDFD:
++		print_named_info(fst, "linux_pidfd");
++		break;
++	case PS_FST_TYPE_LINUXSIGNALFD:
++		print_named_info(fst, "linux_signalfd");
++		break;
++	case PS_FST_TYPE_LINUXPERF:
++		print_named_info(fst, "linux_perf");
++		break;
+ 	default:
+ 		/*
+ 		 * A type this fstat does not know: show the kernel's
+diff --git a/usr.bin/fstat/tests/fstat_test.sh b/usr.bin/fstat/tests/fstat_test.sh
+index 18a1c06335..7dd5ea1209 100644
+--- a/usr.bin/fstat/tests/fstat_test.sh
++++ b/usr.bin/fstat/tests/fstat_test.sh
+@@ -9,7 +9,7 @@
+ start_holder()
+ {
+ 	mkfifo holder.fifo || atf_fail "mkfifo"
+-	$(atf_get_srcdir)/fdhold "$@" >holder.fifo &
++	${HOLDER_PROG:-$(atf_get_srcdir)/fdhold} "$@" >holder.fifo &
+ 	echo $! >holder.pid
+ 	: >holder.out
+ 	while read -r type fd rest; do
+@@ -150,6 +150,44 @@ type_freebsd_cleanup()
+ 	stop_holder
+ }
+ 
++# The procstat tests' Linux descriptor holder, built as the Linux tests of
++# tests/sys/kern build theirs.
++atf_test_case type_linux cleanup
++type_linux_head()
++{
++	atf_set "descr" "fstat names the Linux pidfd, signalfd and perf_event" \
++	    "descriptors"
++	atf_set "require.arch" "amd64"
++	atf_set "require.progs" "clang"
++	atf_set "require.kmods" "linux64"
++}
++type_linux_body()
++{
++	local inc src
++
++	src=/usr/tests/usr.bin/procstat
++	[ -f "$(atf_get_srcdir)/linux_fdhold.c" ] && src=$(atf_get_srcdir)
++	inc=$(atf_get_srcdir)
++	[ -f "$inc/linux_test.h" ] || inc=/usr/tests/sys/kern
++	atf_check -o empty -e empty clang --target=x86_64-linux-gnu \
++	    -fuse-ld=lld -nostdlib -static -fno-stack-protector -fno-builtin \
++	    -O2 -Wall -Werror -I"$inc" -o linux_fdhold "$src/linux_fdhold.c"
++	HOLDER_PROG=$PWD/linux_fdhold
++	start_holder
++	atf_check -o save:fstat.out fstat -p $HOLDER_PID
++	for t in linux_pidfd linux_signalfd linux_perf; do
++		re="\\[$t\\]"
++		[ $t = linux_perf ] && re="$re perf_event"
++		atf_check -o match:"^$re\$" awk -v fd=$(holder_fd $t) \
++		    '$4 == fd { $1 = $2 = $3 = $4 = ""; sub(/^ +/, ""); print }' \
++		    fstat.out
++	done
++}
++type_linux_cleanup()
++{
++	stop_holder
++}
++
+ atf_init_test_cases()
+ {
+ 	atf_add_test_case type_timerfd
+@@ -158,4 +196,5 @@ atf_init_test_cases()
+ 	atf_add_test_case type_ntsync
+ 	atf_add_test_case type_5bsd
+ 	atf_add_test_case type_freebsd
++	atf_add_test_case type_linux
+ }
+diff --git a/usr.bin/procstat/procstat.1 b/usr.bin/procstat/procstat.1
+index 5d98c6c599..bbd1394a59 100644
+--- a/usr.bin/procstat/procstat.1
++++ b/usr.bin/procstat/procstat.1
+@@ -430,6 +430,12 @@ rights, and
+ once the interface is gone
+ .It J
+ jail ID
++.It L
++.Dq pidfd
++and the process ID,
++.Dq signalfd
++and the mask of signals 1 to 32, or the perf event's configuration and
++target process ID
+ .It N
+ value size and limit, generation, and state
+ .Pq unwritten, ready or sealed
+@@ -478,6 +484,9 @@ network interface
+ .It J
+ jail descriptor
+ .Pq Xr jail 2
++.It L
++Linux pidfd, signalfd or perf_event descriptor
++.Pq Xr linux 4
+ .It S
+ NT synchronization object
+ .Pq Xr ntsync 4
+@@ -1046,6 +1055,7 @@ procstat: procstat_getprocs()
+ .Xr divert 4 ,
+ .Xr icmp 4 ,
+ .Xr ip 4 ,
++.Xr linux 4 ,
+ .Xr mac_capability 4 ,
+ .Xr ntsync 4 ,
+ .Xr rdom 4 ,
+diff --git a/usr.bin/procstat/procstat_files.c b/usr.bin/procstat/procstat_files.c
+index aa5d855519..ebf844a84a 100644
+--- a/usr.bin/procstat/procstat_files.c
++++ b/usr.bin/procstat/procstat_files.c
+@@ -418,6 +418,9 @@ has_file_details(int type)
+ 	case PS_FST_TYPE_ENVFD:
+ 	case PS_FST_TYPE_IFNET:
+ 	case PS_FST_TYPE_JAILDESC:
++	case PS_FST_TYPE_LINUXPERF:
++	case PS_FST_TYPE_LINUXPIDFD:
++	case PS_FST_TYPE_LINUXSIGNALFD:
+ 	case PS_FST_TYPE_NTSYNC:
+ 	case PS_FST_TYPE_PROCDESC:
+ 	case PS_FST_TYPE_VNET:
+@@ -452,6 +455,22 @@ print_file_details(struct procstat *procstat, struct filestat *fst)
+ 		xo_emit(" jid={:jail_id/%d}", kif.kf_un.kf_jail.kf_jid);
+ 		return (true);
+ 
++	case PS_FST_TYPE_LINUXPIDFD:
++		xo_emit(" pidfd pid={:pd_pid/%d}", kif.kf_un.kf_proc.kf_pid);
++		return (true);
++
++	case PS_FST_TYPE_LINUXSIGNALFD:
++		/* The mask of the native signals 1 to 32. */
++		xo_emit(" signalfd mask={q:signalfd_mask/%#x}",
++		    kif.kf_un.kf_signalfd.kf_signalfd_mask.__bits[0]);
++		return (true);
++
++	case PS_FST_TYPE_LINUXPERF:
++		xo_emit(" config={q:perf_config/%#jx} pid={:perf_pid/%d}",
++		    (uintmax_t)kif.kf_un.kf_perf.kf_perf_config,
++		    kif.kf_un.kf_perf.kf_perf_pid);
++		return (true);
++
+ 	case PS_FST_TYPE_LAUNCHGRANT:
+ 		switch (kif.kf_un.kf_authority.kf_auth_mode) {
+ 		case LG_SINGLE_USE:	str = "single_use"; break;
+@@ -804,6 +823,21 @@ procstat_files(struct procstat *procstat, struct kinfo_proc *kipp)
+ 			xo_emit("{eq:fd_type/ntsync}");
+ 			break;
+ 
++		case PS_FST_TYPE_LINUXPIDFD:
++			str = "L";
++			xo_emit("{eq:fd_type/linux_pidfd}");
++			break;
++
++		case PS_FST_TYPE_LINUXSIGNALFD:
++			str = "L";
++			xo_emit("{eq:fd_type/linux_signalfd}");
++			break;
++
++		case PS_FST_TYPE_LINUXPERF:
++			str = "L";
++			xo_emit("{eq:fd_type/linux_perf}");
++			break;
++
+ 		case PS_FST_TYPE_NONE:
+ 			str = "?";
+ 			xo_emit("{eq:fd_type/none}");
+diff --git a/usr.bin/procstat/tests/BUILD.bazel b/usr.bin/procstat/tests/BUILD.bazel
+index cd96cf64c7..7bff26475c 100644
+--- a/usr.bin/procstat/tests/BUILD.bazel
++++ b/usr.bin/procstat/tests/BUILD.bazel
+@@ -14,4 +14,7 @@ bsd_install_file(name = "install_shell", src = ":procstat_test", destination = "
+     owner = "root", group = "wheel", mode = "0555", install_tags = ["package=tests"])
+ bsd_install_file(name = "install_kyuafile", src = ":kyuafile", destination = "/usr/tests/usr.bin/procstat/Kyuafile",
+     owner = "root", group = "wheel", mode = "0444", install_tags = ["package=tests"])
+-bsd_install_manifest(name = "install_manifest", entries = [":install_shell", ":install_kyuafile", ":arch_install_binary", ":arch_install_symbols_file", ":fdhold_install_binary", ":fdhold_install_symbols_file"], visibility = ["//visibility:public"])
++# Built by the test, for Linux, with tests/sys/kern/linux_test.h.
++bsd_install_file(name = "install_linux_fdhold", src = "linux_fdhold.c", destination = "/usr/tests/usr.bin/procstat/linux_fdhold.c",
++    owner = "root", group = "wheel", mode = "0444", install_tags = ["package=tests"])
++bsd_install_manifest(name = "install_manifest", entries = [":install_linux_fdhold", ":install_shell", ":install_kyuafile", ":arch_install_binary", ":arch_install_symbols_file", ":fdhold_install_binary", ":fdhold_install_symbols_file"], visibility = ["//visibility:public"])
+diff --git a/usr.bin/procstat/tests/Makefile b/usr.bin/procstat/tests/Makefile
+index 856ad8d249..0fb64520b3 100644
+--- a/usr.bin/procstat/tests/Makefile
++++ b/usr.bin/procstat/tests/Makefile
+@@ -1,3 +1,5 @@
++PACKAGE=	tests
++
+ ATF_TESTS_SH+=	procstat_test
+ 
+ PROGS+=		fdhold
+@@ -5,4 +7,7 @@ PROGS+=		while1
+ 
+ BINDIR=		${TESTSDIR}
+ 
++# Built by the test, for Linux, with tests/sys/kern/linux_test.h.
++${PACKAGE}FILES+=	linux_fdhold.c
++
+ .include <bsd.test.mk>
+diff --git a/usr.bin/procstat/tests/linux_fdhold.c b/usr.bin/procstat/tests/linux_fdhold.c
+new file mode 100644
+index 0000000000..d9c7e1d08c
+--- /dev/null
++++ b/usr.bin/procstat/tests/linux_fdhold.c
+@@ -0,0 +1,70 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Copyright (c) 2026 Kory Heard */
++/*
++ * Freestanding amd64 Linux program for the procstat and fstat tests: it
++ * opens a pidfd for itself, a signalfd for SIGUSR1 and a software
++ * perf_event_open(2) counter, prints "TYPE FD" for each and "ready" on
++ * stdout, as fdhold does, and sleeps until it is killed.  Built by the
++ * test with clang --target=x86_64-linux-gnu against linux_test.h.
++ */
++#include "linux_test.h"
++
++#if !defined(__x86_64__)
++#error "linux_fdhold is an amd64 Linux program"
++#endif
++
++#define	SYS_signalfd4		289
++#define	SYS_perf_event_open	298
++#define	LINUX_SIGUSR1		10
++#define	PERF_TYPE_SOFTWARE	1
++#define	PERF_COUNT_SW_TASK_CLOCK 1
++
++struct perf_attr {
++	u32 type, size;
++	u64 config, sample_period, sample_type, read_format, bits;
++	u32 wakeup_events, bp_type;
++	u64 config1, config2;
++};
++
++static void
++report(const char *type, long fd)
++{
++	char buf[32];
++	int i = 31;
++	unsigned long u;
++
++	wr1(type);
++	if (fd < 0) {
++		wr1(" skip\n");
++		return;
++	}
++	buf[i] = '\0';
++	u = (unsigned long)fd;
++	do {
++		buf[--i] = '0' + u % 10;
++		u /= 10;
++	} while (u != 0);
++	wr1(" ");
++	wr1(&buf[i]);
++	wr1("\n");
++}
++
++static int
++test(int argc, char **argv, char **envp)
++{
++	struct perf_attr attr;
++	unsigned long mask;
++
++	(void)argc; (void)argv; (void)envp;
++	report("linux_pidfd", sys2(SYS_pidfd_open, sys0(SYS_getpid), 0));
++	mask = 1UL << (LINUX_SIGUSR1 - 1);
++	report("linux_signalfd", sys4(SYS_signalfd4, -1, &mask, 8, 0));
++	xmemset(&attr, 0, sizeof(attr));
++	attr.type = PERF_TYPE_SOFTWARE;
++	attr.size = 64;
++	attr.config = PERF_COUNT_SW_TASK_CLOCK;
++	report("linux_perf", sys5(SYS_perf_event_open, &attr, 0, -1, -1, 0));
++	wr1("ready\n");
++	for (;;)
++		sleep_ms(1000);
++}
+diff --git a/usr.bin/procstat/tests/procstat_test.sh b/usr.bin/procstat/tests/procstat_test.sh
+index b4fb003571..38b5cb99a4 100755
+--- a/usr.bin/procstat/tests/procstat_test.sh
++++ b/usr.bin/procstat/tests/procstat_test.sh
+@@ -180,7 +180,7 @@ file_descriptor_body()
+ start_holder()
+ {
+ 	mkfifo holder.fifo || atf_fail "mkfifo"
+-	$(atf_get_srcdir)/fdhold "$@" >holder.fifo &
++	${HOLDER_PROG:-$(atf_get_srcdir)/fdhold} "$@" >holder.fifo &
+ 	echo $! >holder.pid
+ 	: >holder.out
+ 	while read -r type fd rest; do
+@@ -543,6 +543,58 @@ file_details_authissuer_cleanup()
+ 	stop_holder
+ }
+ 
++# Build linux_fdhold, the Linux descriptor holder, as the Linux tests of
++# tests/sys/kern build theirs.
++build_linux_fdhold()
++{
++	local inc
++
++	inc=$(atf_get_srcdir)
++	[ -f "$inc/linux_test.h" ] || inc=/usr/tests/sys/kern
++	atf_check -o empty -e empty clang --target=x86_64-linux-gnu \
++	    -fuse-ld=lld -nostdlib -static -fno-stack-protector -fno-builtin \
++	    -O2 -Wall -Werror -I"$inc" -o linux_fdhold \
++	    "$(atf_get_srcdir)/linux_fdhold.c"
++	HOLDER_PROG=$PWD/linux_fdhold
++}
++
++atf_test_case file_type_linux cleanup
++file_type_linux_head()
++{
++	atf_set "descr" "procstat -f names the Linux pidfd, signalfd and" \
++	    "perf_event descriptors, with their details"
++	atf_set "require.arch" "amd64"
++	atf_set "require.progs" "clang"
++	atf_set "require.kmods" "linux64"
++}
++file_type_linux_body()
++{
++	local fd
++
++	build_linux_fdhold
++	start_holder
++	atf_check -o save:procstat.out procstat -f $HOLDER_PID
++	atf_check -o save:procstat.json procstat --libxo json -f $HOLDER_PID
++	for t in linux_pidfd linux_signalfd linux_perf; do
++		fd=$(holder_fd $t)
++		atf_check -o inline:"L\n" \
++		    awk -v fd=$fd '$3 == fd { print $4 }' procstat.out
++		atf_check -o match:"\"fd\":$fd,\"fd_type\":\"$t\"" \
++		    cat procstat.json
++	done
++	atf_check -o match:" pidfd pid=$HOLDER_PID\$" \
++	    awk -v fd=$(holder_fd linux_pidfd) '$3 == fd' procstat.out
++	# Linux SIGUSR1 is the native SIGUSR1, 30.
++	atf_check -o match:" signalfd mask=0x20000000\$" \
++	    awk -v fd=$(holder_fd linux_signalfd) '$3 == fd' procstat.out
++	atf_check -o match:"perf_event config=0x1 pid=$HOLDER_PID\$" \
++	    awk -v fd=$(holder_fd linux_perf) '$3 == fd' procstat.out
++}
++file_type_linux_cleanup()
++{
++	stop_holder
++}
++
+ atf_test_case kernel_stacks
+ kernel_stacks_head()
+ {
+@@ -651,6 +703,7 @@ atf_init_test_cases()
+ 	atf_add_test_case file_type_ntsync
+ 	atf_add_test_case file_type_5bsd
+ 	atf_add_test_case file_type_freebsd
++	atf_add_test_case file_type_linux
+ 	atf_add_test_case file_type_unknown
+ 	atf_add_test_case capabilities_names
+ 	atf_add_test_case capabilities_all_named
+-- 
+2.98.0
+

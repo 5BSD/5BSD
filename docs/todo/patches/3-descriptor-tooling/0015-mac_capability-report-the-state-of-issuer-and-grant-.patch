@@ -1,0 +1,102 @@
+From 7e93e5f2a43d7cdd6b7ac4d98b460794a6ff7057 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:38:06 -0600
+Subject: [PATCH 15/29] mac_capability: report the state of issuer and grant
+ descriptors
+
+The authority issuer and launch grant descriptors filled only kf_type, so
+procstat(1) could show no more than their letter.  Add kf_authority to
+kinfo_file and fill it: for both whether the object (or a grant's
+issuer) is revoked, and for a grant its mode, roles, numbers of images
+and library directories and whether a single-use grant was installed.
+
+The issuer and grant identities are not reported: they are for the
+holder of the descriptor, through auth_grant_info(2).
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ .../mac_capability/mac_capability_authority.c | 21 +++++++++++++++++--
+ sys/sys/user.h                                | 15 +++++++++++++
+ 2 files changed, 34 insertions(+), 2 deletions(-)
+
+diff --git a/sys/dev/mac_capability/mac_capability_authority.c b/sys/dev/mac_capability/mac_capability_authority.c
+index 38259c5925..f4caee3513 100644
+--- a/sys/dev/mac_capability/mac_capability_authority.c
++++ b/sys/dev/mac_capability/mac_capability_authority.c
+@@ -1307,21 +1307,38 @@ authority_stat(struct file *fp __unused, struct stat *st,
+ 	return (0);
+ }
+ 
++/*
++ * procstat(1) and fstat(1) see the state of an issuer or grant, not its
++ * identities: those are for the holder, through auth_grant_info(2).
++ */
+ static int
+-issuer_fill_kinfo(struct file *fp __unused, struct kinfo_file *kif,
++issuer_fill_kinfo(struct file *fp, struct kinfo_file *kif,
+     struct filedesc *fdp __unused)
+ {
++	const struct authority_issuer *is = fp->f_data;
+ 
+ 	kif->kf_type = KF_TYPE_AUTHISSUER;
++	if (atomic_load_acq_int(&is->revoked))
++		kif->kf_un.kf_authority.kf_auth_flags |= KF_AUTH_REVOKED;
+ 	return (0);
+ }
+ 
+ static int
+-grant_fill_kinfo(struct file *fp __unused, struct kinfo_file *kif,
++grant_fill_kinfo(struct file *fp, struct kinfo_file *kif,
+     struct filedesc *fdp __unused)
+ {
++	struct launch_grant_info info;
+ 
+ 	kif->kf_type = KF_TYPE_LAUNCHGRANT;
++	grant_describe(fp->f_data, &info);
++	if (info.revoked)
++		kif->kf_un.kf_authority.kf_auth_flags |= KF_AUTH_REVOKED;
++	if (info.installed)
++		kif->kf_un.kf_authority.kf_auth_flags |= KF_AUTH_INSTALLED;
++	kif->kf_un.kf_authority.kf_auth_mode = info.mode;
++	kif->kf_un.kf_authority.kf_auth_roles = info.role;
++	kif->kf_un.kf_authority.kf_auth_nimages = info.nimages;
++	kif->kf_un.kf_authority.kf_auth_nlibdirs = info.nlibdirs;
+ 	return (0);
+ }
+ 
+diff --git a/sys/sys/user.h b/sys/sys/user.h
+index c051b2669e..d2907f9384 100644
+--- a/sys/sys/user.h
++++ b/sys/sys/user.h
+@@ -351,6 +351,10 @@ struct user {
+ #define	KF_VNET_OWNING		0x00000002
+ #define	KF_VNET_HUP		0x00000004
+ 
++/* kf_auth_flags: launch authority state (auth_issuer(2), auth_grant(2)). */
++#define	KF_AUTH_REVOKED		0x00000001	/* it or its issuer revoked */
++#define	KF_AUTH_INSTALLED	0x00000002	/* LG_SINGLE_USE grant taken */
++
+ /*
+  * Old format.  Has variable hidden padding due to alignment.
+  * This is a compatibility hack for pre-build 7.1 packages.
+@@ -564,6 +568,17 @@ struct kinfo_file {
+ 				uint32_t	kf_vnet_flags;
+ 				uint64_t	kf_vnet_rights;
+ 			} kf_vnet;
++			/*
++			 * Launch authority issuer and grant: their state,
++			 * never their identities.
++			 */
++			struct {
++				uint32_t	kf_auth_flags;	/* KF_AUTH_* */
++				uint32_t	kf_auth_mode;	/* grant: LG_* */
++				uint32_t	kf_auth_roles;
++				uint32_t	kf_auth_nimages;
++				uint32_t	kf_auth_nlibdirs;
++			} kf_authority;
+ 			struct {
+ 				uint32_t	kf_ntsync_type;
+ 				uint64_t	kf_ntsync_dev;
+-- 
+2.98.0
+
