@@ -59,6 +59,16 @@ SDT_PROBE_DEFINE2(mac_capability, , , native__refuse, "struct file *",
 
 MALLOC_DECLARE(M_MAC_CAPABILITY);
 
+/*
+ * The send, recv and call paths time themselves only for the send-done,
+ * recv-done and call-done probes.  The clock is read at entry only while
+ * some SDT probe is enabled, and a -done probe fires only when its start
+ * was read, so a call already running when tracing began reports no
+ * duration measured from 0.
+ */
+#define	MAC_CAPABILITY_PROBE_START()					\
+	(SDT_PROBES_ENABLED() ? getsbinuptime() : 0)
+
 SDT_PROVIDER_DECLARE(mac_capability);
 SDT_PROBE_DECLARE(mac_capability, , , send);
 SDT_PROBE_DECLARE(mac_capability, , , send__done);
@@ -445,12 +455,12 @@ mac_capability_instance_do_sendmsg(struct mac_capability_instance *s,
 	struct file *moved[MAC_CAPABILITY_MAX_FDS];
 	struct mac_capability_service *svc;
 	struct mac_capability_msg *msg;
-	sbintime_t start __unused;
+	sbintime_t start;
 	const char *svc_name __unused;
 	int fdbuf[MAC_CAPABILITY_MAX_FDS];
 	int error, i;
 
-	start = getsbinuptime();
+	start = MAC_CAPABILITY_PROBE_START();
 	svc_name = "<none>";
 	if (args->flags != 0 || (args->_reserved[0] | args->_reserved[1] |
 	    args->_reserved[2] | args->_reserved[3]) != 0) {
@@ -485,13 +495,13 @@ mac_capability_instance_do_sendmsg(struct mac_capability_instance *s,
 	/* Snapshot before taking fd-table or channel locks. */
 	{
 		struct mac_cap_process_info info;
-		struct cap_authority_binding bound;
+		bool bound;
 
-		mtx_lock(&s->ci_mtx);
-		bound = s->ci_binding;
-		mtx_unlock(&s->ci_mtx);
+		/* ci_binding is read in place once ci_bound reads 1. */
+		bound = atomic_load_acq_int(&s->ci_bound) != 0;
 		PROC_LOCK(td->td_proc);
-		error = cap_authority_binding_check_locked(td->td_proc, &bound);
+		error = bound ? cap_authority_binding_check_locked(td->td_proc,
+		    &s->ci_binding) : 0;
 		if (error == 0) {
 			mac_capability_process_info(td->td_proc, &info);
 			cap_authority_stamp_locked(td->td_proc, &msg->cm_auth_stamp);
@@ -676,8 +686,10 @@ sendmsg_fd_err:
 		    svc->csvc_name, s->ci_badge, args->payload_len);
 
 out:
-	SDT_PROBE6(mac_capability, , , send__done, svc_name, s->ci_badge,
-	    args->payload_len, args->nfds, error, getsbinuptime() - start);
+	if (start != 0)
+		SDT_PROBE6(mac_capability, , , send__done, svc_name,
+		    s->ci_badge, args->payload_len, args->nfds, error,
+		    getsbinuptime() - start);
 	mac_capability_probe_error(s, MAC_CAPABILITY_SENDMSG, error, td);
 	return (error);
 }
@@ -852,12 +864,12 @@ mac_capability_instance_do_recvmsg(struct mac_capability_instance *s, struct fil
     struct mac_capability_fd_info *uinfo)
 {
 	struct mac_capability_msg *msg;
-	sbintime_t start __unused;
+	sbintime_t start;
 	const char *svc_name __unused;
 	bool drained;
 	int error;
 
-	start = getsbinuptime();
+	start = MAC_CAPABILITY_PROBE_START();
 	svc_name = (s->ci_service != NULL) ? s->ci_service->csvc_name : "<none>";
 	error = 0;
 	if (args->flags != 0 || (args->_reserved[0] | args->_reserved[1] |
@@ -923,8 +935,10 @@ mac_capability_instance_do_recvmsg(struct mac_capability_instance *s, struct fil
 	args->flags = MAC_CAPABILITY_RECV_F_STATUS |
 	    (drained ? MAC_CAPABILITY_RECV_F_EMPTY : 0);
 out:
-	SDT_PROBE6(mac_capability, , , recv__done, svc_name, s->ci_badge,
-	    args->payload_len, args->nfds, error, getsbinuptime() - start);
+	if (start != 0)
+		SDT_PROBE6(mac_capability, , , recv__done, svc_name,
+		    s->ci_badge, args->payload_len, args->nfds, error,
+		    getsbinuptime() - start);
 	mac_capability_probe_error(s, MAC_CAPABILITY_RECVMSG, error, td);
 	return (error);
 }
@@ -934,19 +948,28 @@ mac_capability_instance_ioctl(struct file *fp, u_long cmd, void *data,
     struct ucred *active_cred __unused, struct thread *td)
 {
 	struct mac_capability_instance *s;
-	struct cap_authority_binding bound;
+	bool bound;
 	int error;
 
 	s = fp->f_data;
-	mtx_lock(&s->ci_mtx);
-	bound = s->ci_binding;
-	mtx_unlock(&s->ci_mtx);
-	/* Bindings are immutable and live at least as long as this instance. */
-	PROC_LOCK(td->td_proc);
-	error = cap_authority_binding_check_locked(td->td_proc, &bound);
-	PROC_UNLOCK(td->td_proc);
-	if (error != 0)
-		return (error);
+	/*
+	 * A binding is written once, under ci_mtx, before ci_bound is set with
+	 * a release store (cap_authority_bind_call()), and lives as long as
+	 * this instance: once an acquire load reads 1 it is read in place,
+	 * without ci_mtx.  An unbound instance admits every caller (an empty
+	 * binding's check reads no process state), so it takes neither lock.
+	 * A bind racing this ioctl is ordered either way, as it was when the
+	 * binding was copied under ci_mtx.
+	 */
+	bound = atomic_load_acq_int(&s->ci_bound) != 0;
+	if (bound) {
+		PROC_LOCK(td->td_proc);
+		error = cap_authority_binding_check_locked(td->td_proc,
+		    &s->ci_binding);
+		PROC_UNLOCK(td->td_proc);
+		if (error != 0)
+			return (error);
+	}
 
 	switch (cmd) {
 	case FIONBIO:
@@ -1027,7 +1050,7 @@ mac_capability_instance_ioctl(struct file *fp, u_long cmd, void *data,
 	case MAC_CAPABILITY_CALL: {
 		struct mac_capability_call_args *ca = (struct mac_capability_call_args *)data;
 		struct mac_capability_service *svc = s->ci_service;
-		sbintime_t start __unused;
+		sbintime_t start;
 		bool held;
 		const char *svc_name __unused;
 		struct file **files;
@@ -1043,7 +1066,7 @@ mac_capability_instance_ioctl(struct file *fp, u_long cmd, void *data,
 		int out_nfds;
 		int error, i;
 
-		start = getsbinuptime();
+		start = MAC_CAPABILITY_PROBE_START();
 		held = false;
 		svc_name = (svc != NULL) ? svc->csvc_name : "<none>";
 		if (s->ci_restricted & MAC_CAPABILITY_RF_NO_CALL) {
@@ -1241,7 +1264,7 @@ mac_capability_instance_ioctl(struct file *fp, u_long cmd, void *data,
 		/* bound: the instance's binding names an authority (M-2). */
 		SDT_PROBE4(mac_capability, , , call,
 		    svc->csvc_name, s->ci_badge, ca->req_len,
-		    (int)(bound.authority != NULL));
+		    (int)bound);
 		error = svc->csvc_ops->co_call(s, req_buf, ca->req_len,
 		    files, call_fcaps, ca->req_nfds,
 		    reply_buf, &rlen,
@@ -1418,8 +1441,10 @@ call_out:
 		if (held)
 			mac_capability_instance_rele(s);
 call_done:
-		SDT_PROBE6(mac_capability, , , call__done, svc_name, s->ci_badge,
-		    ca->req_len, ca->reply_len, error, getsbinuptime() - start);
+		if (start != 0)
+			SDT_PROBE6(mac_capability, , , call__done, svc_name,
+			    s->ci_badge, ca->req_len, ca->reply_len, error,
+			    getsbinuptime() - start);
 		mac_capability_probe_error(s, MAC_CAPABILITY_CALL, error, td);
 		return (error);
 	}

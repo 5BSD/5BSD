@@ -703,6 +703,9 @@ The call probe's fourth argument is 1 when the instance is bound to a launch
 grant
 .Pq Dv CAP_AUTH_BIND ,
 0 otherwise.
+The send-done, recv-done and call-done probes report a duration only for a
+call that began while some SDT probe was enabled; a call already running when
+tracing starts fires no -done probe.
 .Ss FD lifecycle
 fd-install, fd-close, fd-receive, fd-mint.
 .Ss Control

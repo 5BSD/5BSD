@@ -133,8 +133,16 @@ struct mac_capability_instance {
 	struct mac_capability_callback_state *ci_callback_state; /* (M) lazy */
 	LIST_HEAD(, mac_capability_death_watch) ci_death_watches; /* (M) */
 	void		*ci_priv;		/* (I) service-private data */
-	/* (M) Published once, immutable; owns its software-authority reference. */
+	/* (M) Written once, then immutable; owns its software-authority
+	 * reference.  Read without ci_mtx once ci_bound reads 1. */
 	struct cap_authority_binding ci_binding;
+	/*
+	 * (A) 1 once ci_binding is set: stored with a release after the
+	 * assignment, under ci_mtx (cap_authority_bind_call()), and never
+	 * cleared.  After an acquire load reads 1, ci_binding may be read
+	 * without ci_mtx; it lives until the instance is freed.
+	 */
+	u_int		ci_bound;
 	uint64_t	ci_badge;		/* (I) connection badge */
 
 	struct mac_capability_msgq ci_txq;	/* (M) outbound queue */
