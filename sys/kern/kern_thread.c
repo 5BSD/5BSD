@@ -1384,6 +1384,25 @@ thread_suspend_check_needed(void)
 }
 
 /*
+ * Is a stop_all_proc() (SINGLE_ALLPROC) in effect on p, and nothing else:
+ * no signal or debugger stop mixed in, no SINGLE_EXIT or SINGLE_BOUNDARY,
+ * not exiting?  PROC_LOCK held.  thread_suspend_allproc_inplace() acts
+ * exactly then, and thread_suspend_check() refuses an opted-in deferred
+ * sleep exactly then, so a refused sleep is always followed by a stop.
+ */
+static bool
+thread_allproc_inplace_pending(struct proc *p)
+{
+
+	PROC_LOCK_ASSERT(p, MA_OWNED);
+	return ((p->p_flag & (P_TOTAL_STOP | P_STOPPED_SINGLE)) ==
+	    (P_TOTAL_STOP | P_STOPPED_SINGLE) &&
+	    P_SHOULDSTOP(p) == P_STOPPED_SINGLE &&
+	    (p->p_flag & (P_SINGLE_EXIT | P_SINGLE_BOUNDARY)) == 0 &&
+	    (p->p_flag2 & P2_WEXIT) == 0);
+}
+
+/*
  * Called in from locations that can safely check to see
  * whether we have to suspend or at least throttle for a
  * single-thread event (e.g. fork).
@@ -1458,6 +1477,17 @@ thread_suspend_check(int return_instead)
 			KASSERT((td->td_flags & (TDF_SEINTR | TDF_SERESTART)) !=
 			    (TDF_SEINTR | TDF_SERESTART),
 			    ("both TDF_SEINTR and TDF_SERESTART"));
+			/*
+			 * A sleep that defers stops but asked not to defer an
+			 * ALLPROC stop (TDP2_ALLPROC_INPLACE: dq R2-3, whose
+			 * answerer the same stop stops) is refused, so its
+			 * caller stops in place
+			 * (thread_suspend_allproc_inplace()).  Every other
+			 * caller of this branch is unchanged.
+			 */
+			if ((td->td_pflags2 & TDP2_ALLPROC_INPLACE) != 0 &&
+			    thread_allproc_inplace_pending(p))
+				return (ERESTART);
 			return (TD_SBDRY_INTR(td) ? TD_SBDRY_ERRNO(td) : 0);
 		}
 
@@ -1528,6 +1558,78 @@ thread_suspend_check(int return_instead)
 		PROC_LOCK(p);
 	}
 	return (0);
+}
+
+/*
+ * Stop the calling thread where it is for a stop_all_proc() (SINGLE_ALLPROC,
+ * P_TOTAL_STOP), and return when resume_all_proc() ends it.  For a kernel
+ * wait whose state must survive the stop and that the stop must not wait
+ * for: dq(4)'s wait for a supervisor's answer (dq-transparency round 2
+ * R2-3, owner Q9 (a)), whose supervisor is stopped too.  weed_inhib()
+ * aborted the wait's interruptible sleep with ERESTART and set
+ * TDF_ALLPROCSUSP; a thread returning to the user boundary would be
+ * suspended there by thread_suspend_check(0), which this caller cannot
+ * reach without giving its wait up.  Instead the thread is suspended here,
+ * counted as weed_inhib() and thread_suspend_check() count it (p_suspcount,
+ * the stopper woken when it was the last), but not at the boundary
+ * (TDF_BOUNDARY stays clear: an ALLPROC stop counts suspended threads, not
+ * boundary ones).  TDF_ALLPROCSUSP is set so that another pass of the
+ * stopper does not resume it; thread_single_end() clears it.
+ *
+ * A caller whose sleeps defer stops (SIGDEFERSTOP_SILENT) sets
+ * TDP2_ALLPROC_INPLACE around them: a stop requested while it is on its
+ * way into a sleep, which weed_inhib() found running and cannot abort,
+ * then makes that sleep refuse to start (thread_suspend_check(), ERESTART)
+ * instead of being deferred to its next wake, and the caller comes here.
+ *
+ * Any other stop or single-threading is not this function's: a
+ * SINGLE_EXIT, SINGLE_BOUNDARY or SINGLE_NO_EXIT stopper is a thread of
+ * this process that waits for this thread's exit or boundary, and a
+ * signal or debugger stop (P_STOPPED_SIG, P_STOPPED_TRACE) is taken at the
+ * boundary as before.  Then, and when no stop is pending, it returns false
+ * at once.  The caller holds no lock (under WITNESS a held one is reported
+ * and the thread is not stopped) and nothing a stopped system needs.
+ * Returns true after the thread was suspended and resumed.
+ */
+bool
+thread_suspend_allproc_inplace(struct thread *td)
+{
+	struct proc *p;
+
+	KASSERT(td == curthread, ("%s: not curthread", __func__));
+	/*
+	 * A held lock is a caller's bug: not stopped, reported (WITNESS),
+	 * and the opt-in dropped so its sleeps defer the stop again instead
+	 * of refusing to start while it lasts.
+	 */
+#ifdef WITNESS
+	if (WITNESS_WARN(0, NULL, "%s", __func__) != 0) {
+		td->td_pflags2 &= ~TDP2_ALLPROC_INPLACE;
+		return (false);
+	}
+#endif
+	mtx_assert(&Giant, MA_NOTOWNED);
+	p = td->td_proc;
+	PROC_LOCK(p);
+	if (!thread_allproc_inplace_pending(p)) {
+		PROC_UNLOCK(p);
+		return (false);
+	}
+	KASSERT(p->p_singlethread != NULL && p->p_singlethread->td_proc != p,
+	    ("%s: ALLPROC stop of %p by its own thread", __func__, p));
+	PROC_SLOCK(p);
+	/* As thread_suspend_check(): the last one to stop wakes the stopper. */
+	if (p->p_numthreads == p->p_suspcount + 1) {
+		thread_lock(p->p_singlethread);
+		thread_unsuspend_one(p->p_singlethread, p, false);
+	}
+	PROC_UNLOCK(p);
+	thread_lock(td);
+	thread_suspend_one(td);
+	td->td_flags |= TDF_ALLPROCSUSP;
+	PROC_SUNLOCK(p);
+	mi_switch(SW_INVOL | SWT_SUSPEND);
+	return (true);
 }
 
 /*

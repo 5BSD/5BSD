@@ -97,6 +97,9 @@ SDT_PROBE_DEFINE4(dq, , , quota__wait, "struct dq_queue *",
 /* A waited post's wait for a slot of a full queue ended (D205). */
 SDT_PROBE_DEFINE3(dq, , , wait__full, "struct dq_queue *",
     "struct dq_event_k *", "int");
+/* A wait stopped where it waits by stop_all_proc() (R2-3), then resumed. */
+SDT_PROBE_DEFINE2(dq, , , wait__allproc, "struct dq_queue *",
+    "struct dq_event_k *");
 /* A wait that catches no signal ended because the process is dying. */
 SDT_PROBE_DEFINE2(dq, , , wait__abandon, "struct dq_queue *",
     "struct dq_event_k *");

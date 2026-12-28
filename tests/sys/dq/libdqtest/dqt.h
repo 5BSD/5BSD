@@ -343,6 +343,8 @@ void	dqt_quota_sleep_wait(u_int quota, uint64_t count);
  * copied out and not yet copied (R2-2b).
  */
 #define	DQT_HOOK_READ_COPY	"debug.dq.read_copy_pause"
+/* A waited post before its first sleep for the answer (R2-3 M1 pin). */
+#define	DQT_HOOK_WAIT_ENTER	"debug.dq.wait_enter_pause"
 void	dqt_hook_arm(const char *knob, u_int point);
 bool	dqt_hook_wait(const char *knob, uint64_t parked, int ms);
 void	dqt_hook_release(const char *knob);

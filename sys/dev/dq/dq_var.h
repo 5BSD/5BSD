@@ -151,6 +151,7 @@ SDT_PROBE_DECLARE(dq, , , room__sleep__done);
 SDT_PROBE_DECLARE(dq, , , quota__wait);
 SDT_PROBE_DECLARE(dq, , , wait__full);
 SDT_PROBE_DECLARE(dq, , , wait__abandon);
+SDT_PROBE_DECLARE(dq, , , wait__allproc);
 SDT_PROBE_DECLARE(dq, , , postop__attr);
 /*
  * C10: dq:::ident-apply-start(object, number) at the entry of an answer's
@@ -312,6 +313,9 @@ struct dq_event_k {
 						   once delivered, not given up
 						   at a user-boundary
 						   single-threading */
+	bool			 ev_inplace;	/* its waiter holds no lock: a
+						   stop_all_proc() stops it where
+						   it waits (R2-3, D-R1) */
 	struct dq_mutwait	*ev_mutwait;	/* q_mtx: its waiter's wait for
 						   the answer while the process
 						   single-threads */
@@ -868,11 +872,13 @@ void	dq_reply_free(struct dq_data *reply);
  * A queue-level event (RESOLVE) waited for by a requester with no object:
  * the per-requester quota, the EDEADLK scan, the depth, the deadline (0 =
  * none) and INTERRUPT as for any waited event; it catches signals only
- * when catching (DQ_QF_INTR).
+ * when catching (DQ_QF_INTR).  inplace: the requester holds no lock (a
+ * class-1 lookup expecting none), so a stop_all_proc() stops it where it
+ * waits (R2-3).
  */
 int	dq_event_post_wait_q(struct dq_queue *q, uint32_t op, const void *body,
 	    size_t bodylen, struct thread *td, sbintime_t deadline,
-	    bool catching, struct dq_data **replyp, int *errnop,
+	    bool catching, bool inplace, struct dq_data **replyp, int *errnop,
 	    struct dq_object **robjp, struct fdswap *rswapp);
 /*
  * The exec guard's EXEC_DECIDE (dq_exec.c): a queue-level event of an
@@ -1219,6 +1225,11 @@ bool	dq_faultinj_standing_refuse_writes(void);
  *   DQ_FI_READ_COPY        the controller's read(2) of the queue between
  *                          marking the head event as being copied and
  *                          copying it out (point 1; R2-2b).
+ *   DQ_FI_WAIT_ENTER       a waited post's first look at its answer, after
+ *                          the post and before its first sleep, q_mtx
+ *                          dropped (point 1): a stop_all_proc() that
+ *                          aborts the park leaves the thread entering its
+ *                          sleep with the stop pending (R2-3 review 1 M1).
  * No lock is held at any point, except the observer's reader lock (an
  * sx(9), which only another read of that observer waits for) at
  * DQ_FI_OBSERVER_COPY and the queue's reader lock (q_rdsx, which only
@@ -1241,7 +1252,8 @@ bool	dq_faultinj_standing_refuse_writes(void);
 #define	DQ_FI_USABLE		14
 #define	DQ_FI_OBSERVER_COPY	15
 #define	DQ_FI_READ_COPY		16
-#define	DQ_FI_NHOLDS		17
+#define	DQ_FI_WAIT_ENTER	17
+#define	DQ_FI_NHOLDS		18
 #define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */
@@ -1261,6 +1273,7 @@ bool	dq_faultinj_standing_refuse_writes(void);
 #define	DQ_FI_NGAUGES		2
 #ifdef DQ_FAULT_INJECTION
 void	dq_faultinj_pause_at(u_int knob, u_int point);
+bool	dq_faultinj_armed(u_int knob, u_int point);
 void	dq_faultinj_count(u_int counter);
 void	dq_faultinj_gauge(u_int gauge, int delta);
 #define	DQ_FI_PAUSE(knob, point)	dq_faultinj_pause_at((knob), (point))

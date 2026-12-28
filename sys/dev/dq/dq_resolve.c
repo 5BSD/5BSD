@@ -379,7 +379,8 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 	 */
 	catching = rq->rq_class == 1 && (qflags & DQ_QF_INTR) != 0;
 	error = dq_event_post_wait_q(q, DQ_OP_RESOLVE, rb, bodylen, td,
-	    deadline, catching, &reply, &rerror, &robj, &rswap);
+	    deadline, catching, rq->rq_class == 1 && rq->rq_expected_locks == 0,
+	    &reply, &rerror, &robj, &rswap);
 	mutates = dq_op_mutates(DQ_OP_RESOLVE, rb, bodylen);
 	free(rb, M_DQ);
 	DQ_LOCK(q);
