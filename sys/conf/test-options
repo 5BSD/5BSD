@@ -60,3 +60,7 @@ NETLINK_TEST_HOOKS|live|GENERIC-TEST|nltest_hook_|@(#)5BSD NETLINK_TEST_HOOKS te
 # COALITION_TEST_HOOKS: both parks sleep interruptibly, so a test that dies
 # ends the hold (kern_coalition.c).
 COALITION_TEST_HOOKS|live|GENERIC-TEST|coalition_test_|@(#)5BSD COALITION_TEST_HOOKS test kernel: not for publication|debug.coalition.test_park_link,debug.coalition.test_park_walk,debug.coalition.test_park_wait,debug.coalition.test_park_release
+# SCHED_ROLE is a test-kernel option until the owner promotes the ROLE
+# instance (sched-instance-scope.md, decision D9); its knobs are ULE's under
+# the instance's own node.
+SCHED_ROLE|live|GENERIC-TEST|sched_role_|@(#)5BSD SCHED_ROLE test kernel: not for publication|kern.sched.role.quantum,kern.sched.role.slice,kern.sched.role.interact,kern.sched.role.preempt_thresh,kern.sched.role.static_boost,kern.sched.role.idlespins,kern.sched.role.idlespinthresh,kern.sched.role.affinity,kern.sched.role.balance,kern.sched.role.balance_interval,kern.sched.role.steal_idle,kern.sched.role.steal_thresh,kern.sched.role.trysteal_limit,kern.sched.role.always_steal

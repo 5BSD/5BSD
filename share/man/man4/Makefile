@@ -511,6 +511,7 @@ MAN=	aac.4 \
 	sbp.4 \
 	sbp_targ.4 \
 	scc.4 \
+	sched_role.4 \
 	sched_ule.4 \
 	screen.4 \
 	scsi.4 \

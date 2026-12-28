@@ -1107,7 +1107,7 @@ rdom_cpu_set(struct rdom *rd, uint64_t quota, uint64_t period)
 	    period > RDOM_CPU_PERIOD_MAX || quota < RDOM_CPU_QUOTA_MIN ||
 	    quota > RDOM_CPU_QUOTA_MAX)
 		return (EINVAL);
-	if (!sched_is_ule()
+	if ((sched_capabilities() & SCHED_CAP_RDOM_CPU) == 0
 #ifdef RDOM_FAULT_INJECTION
 	    || RDC_MUT(RDOM_CMUT_PRETEND_4BSD)
 #endif

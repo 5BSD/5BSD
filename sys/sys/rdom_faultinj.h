@@ -131,7 +131,7 @@ struct rdom_test_mem {
 #define	RDOM_CMUT_NO_INTR_PARK		0x10	/* the park sleeps deaf */
 #define	RDOM_CMUT_CLEAR_NO_WAKE		0x20	/* clearing wakes nobody */
 #define	RDOM_CMUT_NO_CLASS_GATE		0x40	/* no class gate */
-#define	RDOM_CMUT_PRETEND_4BSD		0x80	/* not ULE: set refuses */
+#define	RDOM_CMUT_PRETEND_4BSD		0x80	/* no SCHED_CAP_RDOM_CPU: set refuses */
 #define	RDOM_CMUT_NO_RETURN_WAKE	0x100	/* a returned credit wakes nobody */
 #define	RDOM_CMUT_PARK_CHECK_FIRST	0x200	/* park looks, then publishes */
 #define	RDOM_CMUT_HALF_CHARGE		0x400	/* a run is charged half */

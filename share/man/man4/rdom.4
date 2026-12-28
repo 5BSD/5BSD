@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 14, 2026
+.Dd December 23, 2026
 .Dt RDOM 4
 .Os
 .Sh NAME
@@ -563,7 +563,12 @@ with
 0 removes the quota; setting the pair a domain has is a successful no-op.
 A change applies to the period in progress, so the domain never has the old
 and the new budget together; a new period moves the boundary.
-Without the ULE scheduler the knob fails with
+On a scheduler instance that does not run the CPU bandwidth hooks (every
+instance but
+.Xr sched_ule 4
+and
+.Xr sched_role 4 )
+the knob fails with
 .Er EOPNOTSUPP .
 .Pp
 The quota bounds the CPU time the timeshare threads of all member processes

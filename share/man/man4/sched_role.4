@@ -1,0 +1,97 @@
+.\"-
+.\" SPDX-License-Identifier: BSD-2-Clause
+.\"
+.\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
+.\"
+.Dd December 24, 2026
+.Dt SCHED_ROLE 4
+.Os
+.Sh NAME
+.Nm sched_role
+.Nd ROLE scheduler instance
+.Sh SYNOPSIS
+.Cd "options SCHED_ROLE"
+.Pp
+In
+.Xr loader.conf 5 :
+.Bd -literal -offset indent
+kern.sched.name="ROLE"
+.Ed
+.Sh DESCRIPTION
+ROLE is a second scheduler instance behind the kernel's scheduler
+interface, beside
+.Xr sched_ule 4 .
+It is where 5BSD's own scheduler is built; in this version it is a copy of
+ULE and behaves as ULE does: the same run queues, priorities, time slices,
+interactivity scoring, CPU affinity, load balancing and idle stealing.
+.Pp
+A kernel may carry both instances.
+The loader tunable
+.Va kern.sched.name
+selects the one that runs, once, at boot; it cannot change while the system
+runs.
+When the tunable is unset the kernel runs ULE.
+When it names an instance that is not compiled in, the kernel runs ULE if it
+is compiled in, otherwise the first instance it has, and prints a warning
+naming the requested and the chosen instance on the console and in the
+message buffer.
+.Pp
+ROLE runs the
+.Xr rdom 4
+CPU bandwidth controls as ULE does, and fires the
+.Xr dtrace_sched 4
+probes at the same points.
+.Sh SYSCTL VARIABLES
+.Bl -tag -width indent
+.It Va kern.sched.name
+The active instance:
+.Dq ROLE
+when ROLE runs.
+.It Va kern.sched.available
+The compiled-in instances, separated by commas.
+.It Va kern.sched.role.*
+ROLE's tunables.
+They have the names, meanings and defaults of ULE's
+.Va kern.sched.ule.*
+variables and act only while ROLE is the active instance.
+In a kernel that carries both instances the inactive instance's variables
+exist; ROLE's do not affect scheduling while ULE runs (see
+.Sx BUGS
+for ULE's).
+.El
+.Sh NOTES
+In a kernel that carries both instances, each scheduler function of ULE has
+a copy in ROLE with the same name, so
+.Xr dtrace 1
+.Cm fbt
+probes that name one of them enable both; only the active instance's copy
+fires.
+With
+.Cd "options SCHED_STATS" ,
+ROLE's placement counters appear under
+.Va kern.sched.stats
+as
+.Va role_pickcpu_* .
+.Sh SEE ALSO
+.Xr dtrace_sched 4 ,
+.Xr rdom 4 ,
+.Xr sched_ule 4 ,
+.Xr loader.conf 5 ,
+.Xr tuning 7
+.Sh HISTORY
+The ROLE instance first appeared in 5BSD.
+.Sh CAVEATS
+.Cd "options SCHED_ROLE"
+makes a test kernel: such a kernel and its modules are never packaged,
+published or placed on release media.
+Only the
+.Pa GENERIC-TEST
+configuration carries the option.
+.Sh BUGS
+While ROLE runs, a write to ULE's
+.Va kern.sched.ule.quantum
+or
+.Va kern.sched.ule.slice
+still recomputes the interval after which long kernel loops yield the CPU,
+from ULE's own values, which were never set up on that boot.
+ULE is kept unchanged as the reference, so ROLE alone guards its copy.

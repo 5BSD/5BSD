@@ -158,11 +158,12 @@ ATF_TC_HEAD(sysctl_ule_knobs, tc)
 	    "kern.sched.<name>.{interact,preempt_thresh,"
 	    "static_boost,steal_idle,steal_thresh,trysteal_limit,"
 	    "always_steal,affinity,balance,idlespins,quantum,slice} "
-	    "exist on the running instance (on ULE a missing node fails; "
-	    "on another instance, whose node set is its own choice, it is "
-	    "deferred with DEFERRED_GUEST_SETUP); on ULE they have ULE's "
-	    "present defaults (printed, not pinned, elsewhere); slice and "
-	    "quantum are consistent; "
+	    "exist on the running instance (on ULE, and on ROLE while it "
+	    "is ULE's copy (slice S1), a missing node fails; on another "
+	    "instance, whose node set is its own choice, it is deferred "
+	    "with DEFERRED_GUEST_SETUP); on ULE and on ROLE they have "
+	    "ULE's present defaults (printed, not pinned, elsewhere); "
+	    "slice and quantum are consistent; "
 	    "a write of slice = 0 is EINVAL; a write round-trips and is "
 	    "restored.  catches: a change of ULE's defaults or of the "
 	    "write checks while the instance code is copied or shared.  "
@@ -199,13 +200,15 @@ ATF_TC_BODY(sysctl_ule_knobs, tc)
 	/*
 	 * The knobs are those of the running instance (kern.sched.<name>): a
 	 * copy of ULE publishes the same names.  The defaults are ULE's tuning
-	 * and are pinned only on ULE; elsewhere they are printed, and the
-	 * slice/quantum relation and the write checks are still asserted.
-	 * On ULE every node is ULE's own, so a missing one is the regression
-	 * this case catches and fails.  Another instance chooses its own node
-	 * set; a gap there is deferred, which is not a pass.
+	 * and are pinned on ULE and on ROLE, which is ULE's copy in slice S1 (S2
+	 * drops ROLE from the pin when it changes the tuning); elsewhere they are
+	 * printed, and the slice/quantum relation and the write checks are still
+	 * asserted.  On ULE every node is ULE's own, and ROLE in S1 publishes
+	 * the same nodes, so a missing one is the regression this case catches
+	 * and fails.  Another instance chooses its own node set; a gap there is
+	 * deferred, which is not a pass.
 	 */
-	ulep = sched_is_ule();
+	ulep = sched_is_ule() || sched_is_role();
 	sched_node(node, sizeof(node));
 	for (i = 0; i < sizeof(required) / sizeof(required[0]); i++) {
 		snprintf(absent, sizeof(absent), "%s.%s", node, required[i]);
@@ -217,7 +220,8 @@ ATF_TC_BODY(sysctl_ule_knobs, tc)
 		}
 	}
 	if (missing[0] != '\0' && ulep)
-		atf_tc_fail("ULE lacks required knobs: %s", missing);
+		atf_tc_fail("ULE or its copy ROLE lacks required knobs: %s",
+		    missing);
 	if (missing[0] != '\0')
 		atf_tc_skip("DEFERRED_GUEST_SETUP: scheduler instance lacks "
 		    "required knobs: %s", missing);
@@ -324,27 +328,64 @@ ATF_TC_BODY(sched_name_selection, tc)
 	}
 }
 
+/*
+ * The kernel's sched_name buffer: a longer tunable is cut to this length
+ * minus one before the kernel prints it (sys/kern/sched_shim.c).
+ */
+#define	SCHED_NAME_KERNEL_LEN	32
+
+/*
+ * Whether the boot messages hold `line': /var/run/dmesg.boot, which rc
+ * writes once at boot, or else the message buffer (which a long run of
+ * suites may have wrapped past the boot).  `where' names the source read.
+ */
+static bool
+boot_messages_have(const char *line, const char **where)
+{
+	FILE *f;
+	char *buf = NULL, *msgbuf;
+	size_t cap = 0;
+	bool found = false;
+
+	f = fopen("/var/run/dmesg.boot", "r");
+	if (f != NULL) {
+		*where = "/var/run/dmesg.boot";
+		while (!found && getline(&buf, &cap, f) > 0)
+			found = strstr(buf, line) != NULL;
+		free(buf);
+		fclose(f);
+		return (found);
+	}
+	*where = "kern.msgbuf (no /var/run/dmesg.boot)";
+	msgbuf = sysctl_str("kern.msgbuf");
+	found = strstr(msgbuf, line) != NULL;
+	free(msgbuf);
+	return (found);
+}
+
 ATF_TC(sched_name_unknown_falls_back);
 ATF_TC_HEAD(sched_name_unknown_falls_back, tc)
 {
-	atf_tc_set_md_var(tc, "descr", "class: KNOWN DEFECT, pinned as "
-	    "current behaviour; slice S1 changes it (design "
-	    "sched-instance-scope.md section 1: a typo in loader.conf "
-	    "boots an arbitrary instance silently).  When "
-	    "kern.sched.name names no compiled-in instance, "
-	    "sched_instance_select() takes the first instance of the linker "
-	    "set and rewrites the name to it, without a message: "
-	    "kern.sched.name reads as the first entry of "
-	    "kern.sched.available, and the tunable in the kernel "
-	    "environment keeps the unknown value.  catches: the "
-	    "behaviour changing without S1 (the case then has to change "
-	    "with it).  control: run only on a boot whose loader.conf sets "
-	    "kern.sched.name to a name that is not available; elsewhere it "
-	    "skips with DEFERRED_GUEST_SETUP.");
+	atf_tc_set_md_var(tc, "descr", "class: must-keep (slice S1; S0 "
+	    "pinned the silent fallback as a known defect).  When "
+	    "kern.sched.name names no compiled-in instance, the kernel "
+	    "boots the default instance ULE if it is compiled in, else the "
+	    "first of kern.sched.available, and says so in the boot "
+	    "messages: 'WARNING: kern.sched.name \"<tunable>\" names no "
+	    "compiled-in scheduler; using <name> (available: <list>)'.  "
+	    "kern.sched.name reads the instance booted, and the tunable in "
+	    "the kernel environment keeps the unknown value.  catches: a "
+	    "typo in loader.conf booting an arbitrary instance silently "
+	    "(sched-instance-scope.md section 1, decision D14).  control: "
+	    "run only on a boot whose loader sets kern.sched.name to a name "
+	    "that is not available (LOADER_EXTRA); elsewhere it skips with "
+	    "DEFERRED_GUEST_SETUP.  Red: red/sched-s1-silent-fallback.");
+	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(sched_name_unknown_falls_back, tc)
 {
-	char *avail, *name, *want, *first, *comma;
+	char *avail, *name, *want, *expect, *comma, line[512], cut[64];
+	const char *where;
 
 	avail = sysctl_str("kern.sched.available");
 	name = sysctl_str("kern.sched.name");
@@ -353,15 +394,27 @@ ATF_TC_BODY(sched_name_unknown_falls_back, tc)
 		atf_tc_skip("DEFERRED_GUEST_SETUP: boot with "
 		    "kern.sched.name set to a name that is not in "
 		    "kern.sched.available (LOADER_EXTRA)");
-	first = strdup(avail);
-	ATF_REQUIRE(first != NULL);
-	comma = strchr(first, ',');
-	if (comma != NULL)
-		*comma = '\0';
 	printf("sched_name_unknown_falls_back: tunable '%s', name '%s', "
 	    "available '%s'\n", want, name, avail);
-	ATF_CHECK_STREQ(first, name);
+	if (in_list(avail, "ULE")) {
+		expect = strdup("ULE");
+	} else {
+		expect = strdup(avail);
+		ATF_REQUIRE(expect != NULL);
+		comma = strchr(expect, ',');
+		if (comma != NULL)
+			*comma = '\0';
+	}
+	ATF_REQUIRE(expect != NULL);
+	ATF_CHECK_STREQ(expect, name);
 	ATF_CHECK(strcmp(want, name) != 0);
+
+	snprintf(cut, sizeof(cut), "%.*s", SCHED_NAME_KERNEL_LEN - 1, want);
+	snprintf(line, sizeof(line), "WARNING: kern.sched.name \"%s\" names "
+	    "no compiled-in scheduler; using %s (available: %s)", cut, name,
+	    avail);
+	ATF_CHECK_MSG(boot_messages_have(line, &where),
+	    "no fallback report in %s: wanted '%s'", where, line);
 }
 
 /* ------------------------------------------------------------------------ */
