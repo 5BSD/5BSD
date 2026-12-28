@@ -21,6 +21,13 @@
 # I5: no set-user-id or set-group-id transition while attached
 # (P2_NO_NEW_PRIVS), no authority installation.
 ^procnet/procnet_exec_test:(setgid_by_unpriv|setuid_by_root|setuid_by_unpriv|setuid_clears_pdeathsig)[[:space:]]  # by-design D137: I5, no set-id transition while attached
+# The same refusal decides core_sugid's set-uid helper: it runs with the
+# caller's ids, so it is not P_SUGID and dumps as any program of that user
+# (kern.sugid_coredump does not apply, the core is the caller's, and it
+# replaces the caller's own core file).  Since C18 an attached process
+# dumps a core (D202); before it the D153 row left the case out.  Only a
+# pass unattached and a failure attached are left out.
+^procnet/procnet_core_test:core_sugid[[:space:]](passed|failed)$  # by-design D137: I5, the set-uid helper keeps the caller's ids, so no set-id core rule applies
 ^procnet/procnet_boundary_test:no_new_privs_fork[[:space:]]  # by-design D150: ATTACH sets P2_NO_NEW_PRIVS
 # P2_NO_NEW_PRIVS (set at ATTACH, D150): execve_nosetid() keeps the old
 # credential, so an exec does not reset the saved ids to the effective
