@@ -1291,6 +1291,11 @@ _linux_pci_register_driver(struct pci_driver *pdrv, devclass_t dc)
 	bus_topo_lock();
 	error = devclass_add_driver(dc, &pdrv->bsddriver,
 	    BUS_PASS_DEFAULT, &pdrv->bsdclass);
+	if (error != 0) {
+		spin_lock(&pci_lock);
+		list_del_init(&pdrv->node);
+		spin_unlock(&pci_lock);
+	}
 	bus_topo_unlock();
 	return (-error);
 }
