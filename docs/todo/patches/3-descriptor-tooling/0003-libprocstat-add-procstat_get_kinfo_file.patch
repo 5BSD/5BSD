@@ -1,0 +1,192 @@
+From e4c2bdfe17ad4ddc25e9bbb0c1d5cae1651581b1 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:07:17 -0600
+Subject: [PATCH 03/29] libprocstat: add procstat_get_kinfo_file()
+
+The kernel's kinfo_file record carries more than struct filestat does:
+the per-type details in kf_un, for which libprocstat has accessors only
+for pipes, ptys, semaphores, shared memory, sockets and vnodes, and, for
+a type the library does not know, the kernel's kf_type, which
+kinfo_type2fst() folds into PS_FST_TYPE_UNKNOWN.  The record is already
+kept as fs_typedep by the sysctl and core interfaces.
+
+procstat_get_kinfo_file() copies it out, so that a tool can print an
+unknown type by its number and show the details of the other types
+without one accessor per type.  The kvm(3) interface has no such record,
+nor has a memory mapping entry; the function fails for them.
+
+It is a 5BSD interface, so it is in the 5BSD_1.0 version.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ lib/libprocstat/Makefile              |  1 +
+ lib/libprocstat/Symbol.map            |  6 ++++-
+ lib/libprocstat/installation_data.bzl |  1 +
+ lib/libprocstat/libprocstat.3         | 39 +++++++++++++++++++++++++++
+ lib/libprocstat/libprocstat.c         | 25 +++++++++++++++++
+ lib/libprocstat/libprocstat.h         |  3 +++
+ 6 files changed, 74 insertions(+), 1 deletion(-)
+
+diff --git a/lib/libprocstat/Makefile b/lib/libprocstat/Makefile
+index 527c957e72..2622fb27be 100644
+--- a/lib/libprocstat/Makefile
++++ b/lib/libprocstat/Makefile
+@@ -28,6 +28,7 @@ MLINKS+=libprocstat.3 procstat_close.3 \
+ 		libprocstat.3 procstat_freekstack.3 \
+ 		libprocstat.3 procstat_freeprocs.3 \
+ 		libprocstat.3 procstat_freevmmap.3 \
++		libprocstat.3 procstat_get_kinfo_file.3 \
+ 		libprocstat.3 procstat_get_pipe_info.3 \
+ 		libprocstat.3 procstat_get_pts_info.3 \
+ 		libprocstat.3 procstat_get_sem_info.3 \
+diff --git a/lib/libprocstat/Symbol.map b/lib/libprocstat/Symbol.map
+index 3d71c3eaae..14b7a22cde 100644
+--- a/lib/libprocstat/Symbol.map
++++ b/lib/libprocstat/Symbol.map
+@@ -54,4 +54,8 @@ FBSD_1.8 {
+ 	 procstat_getrlimitusage;
+ 	 procstat_freekqinfo;
+ 	 procstat_freerlimitusage;
+-};
+\ No newline at end of file
++};
++
++5BSD_1.0 {
++	procstat_get_kinfo_file;
++};
+diff --git a/lib/libprocstat/installation_data.bzl b/lib/libprocstat/installation_data.bzl
+index 015c523ba7..451c557500 100644
+--- a/lib/libprocstat/installation_data.bzl
++++ b/lib/libprocstat/installation_data.bzl
+@@ -16,6 +16,7 @@ MANUAL_LINKS = [
+     ('libprocstat.3', 'procstat_freekstack.3'),
+     ('libprocstat.3', 'procstat_freeprocs.3'),
+     ('libprocstat.3', 'procstat_freevmmap.3'),
++    ('libprocstat.3', 'procstat_get_kinfo_file.3'),
+     ('libprocstat.3', 'procstat_get_pipe_info.3'),
+     ('libprocstat.3', 'procstat_get_pts_info.3'),
+     ('libprocstat.3', 'procstat_get_sem_info.3'),
+diff --git a/lib/libprocstat/libprocstat.3 b/lib/libprocstat/libprocstat.3
+index 190c056eba..2781e1f711 100644
+--- a/lib/libprocstat/libprocstat.3
++++ b/lib/libprocstat/libprocstat.3
+@@ -37,6 +37,7 @@
+ .Nm procstat_freeprocs ,
+ .Nm procstat_freeptlwpinfo ,
+ .Nm procstat_freevmmap ,
++.Nm procstat_get_kinfo_file ,
+ .Nm procstat_get_pipe_info ,
+ .Nm procstat_get_pts_info ,
+ .Nm procstat_get_sem_info ,
+@@ -113,6 +114,13 @@
+ .Fa "struct ptrace_lwpinfo *pl"
+ .Fc
+ .Ft int
++.Fo procstat_get_kinfo_file
++.Fa "struct procstat *procstat"
++.Fa "struct filestat *fst"
++.Fa "struct kinfo_file *kif"
++.Fa "char *errbuf"
++.Fc
++.Ft int
+ .Fo procstat_get_pipe_info
+ .Fa "struct procstat *procstat"
+ .Fa "struct filestat *fst"
+@@ -639,6 +647,37 @@ kernel's
+ .Dv KF_TYPE_*
+ constants in
+ .In sys/user.h .
++A descriptor of a type this library does not know has the type
++.Dv PS_FST_TYPE_UNKNOWN .
++.Pp
++The
++.Fn procstat_get_kinfo_file
++function copies the kernel's record of the descriptor
++.Fa fst ,
++a
++.Vt struct kinfo_file
++as described in
++.Xr sysctl 3
++for
++.Dv KERN_PROC_FILEDESC ,
++to
++.Fa kif .
++It gives the type-specific fields of
++.Va kf_un
++for which no other accessor exists, and the kernel's
++.Va kf_type
++of a descriptor of the type
++.Dv PS_FST_TYPE_UNKNOWN .
++It is available for the
++.Fn procstat_open_sysctl
++and
++.Fn procstat_open_core
++interfaces only, and not for memory-mapped files
++.Pq Dv PS_FST_UFLAG_MMAP .
++It returns 0 on success, and 1 otherwise, with a message in
++.Fa errbuf
++if that is not
++.Dv NULL .
+ .Sh SEE ALSO
+ .Xr fstat 1 ,
+ .Xr fuser 1 ,
+diff --git a/lib/libprocstat/libprocstat.c b/lib/libprocstat/libprocstat.c
+index bf3c86556d..cce6c3b9b8 100644
+--- a/lib/libprocstat/libprocstat.c
++++ b/lib/libprocstat/libprocstat.c
+@@ -1083,6 +1083,31 @@ procstat_get_pipe_info_sysctl(struct filestat *fst, struct pipestat *ps,
+ 	return (0);
+ }
+ 
++/*
++ * The kernel's record of a descriptor, for the fields no other accessor
++ * covers (kf_type for a type this library does not know, kf_un).  Only the
++ * sysctl and core interfaces have one: kvm(3) reads kernel structures, and
++ * a memory mapping entry is not a descriptor.
++ */
++int
++procstat_get_kinfo_file(struct procstat *procstat, struct filestat *fst,
++    struct kinfo_file *kif, char *errbuf)
++{
++
++	assert(procstat);
++	assert(fst);
++	assert(kif);
++	if ((procstat->type == PROCSTAT_SYSCTL ||
++	    procstat->type == PROCSTAT_CORE) && fst->fs_typedep != NULL &&
++	    (fst->fs_uflags & PS_FST_UFLAG_MMAP) == 0) {
++		*kif = *(struct kinfo_file *)fst->fs_typedep;
++		return (0);
++	}
++	if (errbuf != NULL)
++		snprintf(errbuf, _POSIX2_LINE_MAX, "unsupported");
++	return (1);
++}
++
+ int
+ procstat_get_pts_info(struct procstat *procstat, struct filestat *fst,
+     struct ptsstat *pts, char *errbuf)
+diff --git a/lib/libprocstat/libprocstat.h b/lib/libprocstat/libprocstat.h
+index 7e987c190a..a4d1f008fc 100644
+--- a/lib/libprocstat/libprocstat.h
++++ b/lib/libprocstat/libprocstat.h
+@@ -133,6 +133,7 @@
+ #define	PS_ARCH_HAS_FREEBSD32	1
+ #endif
+ 
++struct kinfo_file;
+ struct kinfo_kstack;
+ struct kinfo_proc;
+ struct kinfo_vmentry;
+@@ -248,6 +249,8 @@ struct filestat_list	*procstat_getfiles(struct procstat *procstat,
+     struct kinfo_proc *kp, int mmapped);
+ struct kinfo_proc	*procstat_getprocs(struct procstat *procstat,
+     int what, int arg, unsigned int *count);
++int	procstat_get_kinfo_file(struct procstat *procstat, struct filestat *fst,
++    struct kinfo_file *kif, char *errbuf);
+ struct kinfo_knote	*procstat_get_kqueue_info(struct procstat *procstat,
+     struct kinfo_proc *kp, int kqfd, unsigned int *count, char *errbuf);
+ int	procstat_get_pipe_info(struct procstat *procstat, struct filestat *fst,
+-- 
+2.98.0
+

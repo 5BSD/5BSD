@@ -20,6 +20,7 @@ files beside it are the ones that are not prose.
 | `protected-authority-context.md` | Discovery and software authority |
 | `trusted-embedded-compute.md` | What 5BSD must modernize for trusted embedded compute |
 | `capability-plane-work-list.md`, `linuxulator-missing-syscalls-handoff.md`, `rpi5-bringup-plan.md` | Live work lists |
+| `todo/` | Designs, plans and unlanded patch series waiting to be picked up; index in `todo/README.md` |
 | `pkg/` | Sample pkg repository configurations |
 
 Add a document here only when it is a specification the book cannot

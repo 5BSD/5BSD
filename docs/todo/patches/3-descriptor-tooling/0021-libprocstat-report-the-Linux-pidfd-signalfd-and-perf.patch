@@ -1,0 +1,83 @@
+From cfcac0e2d477e59552742847149e70cf6b0ae730 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:55:16 -0600
+Subject: [PATCH 21/29] libprocstat: report the Linux pidfd, signalfd and perf
+ descriptors
+
+Map the kernel's new KF_TYPE_LINUXPIDFD, KF_TYPE_LINUXSIGNALFD and
+KF_TYPE_LINUXPERF, and the matching DTYPEs of the kvm(3) interface, to
+PS_FST_TYPE_LINUXPIDFD, PS_FST_TYPE_LINUXSIGNALFD and
+PS_FST_TYPE_LINUXPERF (137 to 139, the kernel's numbers).
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ lib/libprocstat/libprocstat.3 |  4 ++++
+ lib/libprocstat/libprocstat.c | 15 +++++++++++++++
+ lib/libprocstat/libprocstat.h |  3 +++
+ 3 files changed, 22 insertions(+)
+
+diff --git a/lib/libprocstat/libprocstat.3 b/lib/libprocstat/libprocstat.3
+index 2781e1f711..1d87d9baf0 100644
+--- a/lib/libprocstat/libprocstat.3
++++ b/lib/libprocstat/libprocstat.3
+@@ -640,6 +640,10 @@ No type-specific accessor; the generic
+ .Vt filestat
+ fields identify the NT synchronization object
+ .Pq Xr ntsync 4 .
++.It Li PS_FST_TYPE_LINUXPIDFD , PS_FST_TYPE_LINUXSIGNALFD , PS_FST_TYPE_LINUXPERF
++No type-specific accessor; the Linux process, signal and performance
++counter descriptors
++.Pq Xr linux 4 .
+ .El
+ .Pp
+ The types numbered 128 and above are 5BSD's own and have the numbers of the
+diff --git a/lib/libprocstat/libprocstat.c b/lib/libprocstat/libprocstat.c
+index cce6c3b9b8..69e1ddac0d 100644
+--- a/lib/libprocstat/libprocstat.c
++++ b/lib/libprocstat/libprocstat.c
+@@ -681,6 +681,18 @@ procstat_getfiles_kvm(struct procstat *procstat, struct kinfo_proc *kp, int mmap
+ 			type = PS_FST_TYPE_ZFSHANDLE;
+ 			data = file.f_data;
+ 			break;
++		case DTYPE_LINUXPIDFD:
++			type = PS_FST_TYPE_LINUXPIDFD;
++			data = file.f_data;
++			break;
++		case DTYPE_LINUXSIGNALFD:
++			type = PS_FST_TYPE_LINUXSIGNALFD;
++			data = file.f_data;
++			break;
++		case DTYPE_LINUXPERF:
++			type = PS_FST_TYPE_LINUXPERF;
++			data = file.f_data;
++			break;
+ 		default:
+ 			continue;
+ 		}
+@@ -787,6 +799,9 @@ kinfo_type2fst(int kftype)
+ 		{ KF_TYPE_RDOM, PS_FST_TYPE_RDOM },
+ 		{ KF_TYPE_IFNET, PS_FST_TYPE_IFNET },
+ 		{ KF_TYPE_VNET, PS_FST_TYPE_VNET },
++		{ KF_TYPE_LINUXPIDFD, PS_FST_TYPE_LINUXPIDFD },
++		{ KF_TYPE_LINUXSIGNALFD, PS_FST_TYPE_LINUXSIGNALFD },
++		{ KF_TYPE_LINUXPERF, PS_FST_TYPE_LINUXPERF },
+ 		{ KF_TYPE_UNKNOWN, PS_FST_TYPE_UNKNOWN }
+ 	};
+ #define NKFTYPES	(sizeof(kftypes2fst) / sizeof(*kftypes2fst))
+diff --git a/lib/libprocstat/libprocstat.h b/lib/libprocstat/libprocstat.h
+index a4d1f008fc..f49e7cb0da 100644
+--- a/lib/libprocstat/libprocstat.h
++++ b/lib/libprocstat/libprocstat.h
+@@ -88,6 +88,9 @@
+ #define	PS_FST_TYPE_RDOM	134
+ #define	PS_FST_TYPE_IFNET	135
+ #define	PS_FST_TYPE_VNET	136
++#define	PS_FST_TYPE_LINUXPIDFD	137
++#define	PS_FST_TYPE_LINUXSIGNALFD	138
++#define	PS_FST_TYPE_LINUXPERF	139
+ 
+ /*
+  * Special descriptor numbers.
+-- 
+2.98.0
+

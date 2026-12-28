@@ -1,0 +1,228 @@
+From ad5ca43da291373b96f7724d661f568d2297be2d Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sun, 27 Dec 2026 11:43:29 -0600
+Subject: [PATCH 28/29] tests: descriptor DTrace probes without sleeps; hup and
+ perf cases
+
+probes_fire waited two seconds for the descriptor holder.  Read its
+"ready" line instead: dtrace -c starts a script that waits for it before
+the holder is killed.  The case now also has its negative half: the
+truss tests' descsys makes one ifnet descriptor, refuses a second
+ifnet_open(2) and a vnet_open(2), and must produce exactly one ifdesc
+install and close, no vnetdesc probe and no hup.
+
+New cases: ifdesc::hup fires, with the interface's name, when a cloned
+interface that the holder names (fdhold "ifnet=NAME") is destroyed, before
+the holder's close; the linuxulator perf open and close probes fire for
+the Linux descriptor holder's counter, with its config.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ tests/sys/kern/descriptor_dtrace_test.sh | 121 ++++++++++++++++++++---
+ usr.bin/procstat/tests/fdhold.c          |  10 +-
+ 2 files changed, 116 insertions(+), 15 deletions(-)
+
+diff --git a/tests/sys/kern/descriptor_dtrace_test.sh b/tests/sys/kern/descriptor_dtrace_test.sh
+index 6fd9370cca..c2cd9784fa 100644
+--- a/tests/sys/kern/descriptor_dtrace_test.sh
++++ b/tests/sys/kern/descriptor_dtrace_test.sh
+@@ -4,19 +4,37 @@
+ # Copyright (c) 2026 Kory Heard
+ #
+ # DTrace for the descriptor types: the dtype.d names, the scripts that use
+-# them or the descriptor providers, and the ifdesc and vnetdesc probes.
++# them or the descriptor providers, and the ifdesc, vnetdesc and Linux perf
++# probes.
+ #
+ 
+-# The procstat tests' descriptor holder.
+-fdhold()
++# A helper of another tests directory: next to this test (as in a flat
++# test directory) or where it is installed.
++helper()
+ {
+-	if [ -x "$(atf_get_srcdir)/fdhold" ]; then
+-		echo "$(atf_get_srcdir)/fdhold"
++	if [ -e "$(atf_get_srcdir)/$1" ]; then
++		echo "$(atf_get_srcdir)/$1"
+ 	else
+-		echo /usr/tests/usr.bin/procstat/fdhold
++		echo "/usr/tests/$2/$1"
+ 	fi
+ }
+ 
++# Write run.sh, the command for dtrace -c: run the descriptor holder
++# "$@", wait for its "ready" line, run $ACTION, then kill the holder.
++# The probes are enabled before run.sh starts, and the holder has made its
++# descriptors when "ready" is read: no sleep is needed.
++write_run()
++{
++	mkfifo holder.fifo || atf_fail "mkfifo"
++	{
++		echo "$*"' >holder.fifo &'
++		echo 'p=$!'
++		echo 'while read -r l; do [ "$l" = ready ] && break; done <holder.fifo'
++		echo "${ACTION:-:}"
++		echo 'kill $p; wait $p; true'
++	} >run.sh
++}
++
+ atf_test_case dtype_names
+ dtype_names_head()
+ {
+@@ -52,30 +70,105 @@ scripts_compile_body()
+ 	done
+ }
+ 
++# descsys opens lo0 once, fails a second ifnet_open(2) (an unknown right)
++# and a vnet_open(2) on a bad descriptor, and exits: exactly one ifdesc
++# install and close, no vnetdesc probe, no hup.  fdhold holds a vnet
++# descriptor until it is killed: one vnetdesc install and close.
+ atf_test_case probes_fire
+ probes_fire_head()
+ {
+-	atf_set descr "ifdesc and vnetdesc install and close fire"
++	atf_set descr "ifdesc and vnetdesc install and close fire, and only" \
++	    "for descriptors made"
+ 	atf_set require.progs dtrace
+ 	atf_set require.user root
+ }
+ probes_fire_body()
+ {
++	write_run "$(helper fdhold usr.bin/procstat) vnet"
+ 	atf_check -o save:probes.out dtrace -q -n '
+-	    ifdesc:::install, ifdesc:::close, vnetdesc:::install,
+-	    vnetdesc:::close
+-	    /execname == "fdhold"/
++	    ifdesc:::install, ifdesc:::close, ifdesc:::hup,
++	    vnetdesc:::install, vnetdesc:::close, vnetdesc:::hup
++	    /execname == "descsys" || execname == "fdhold"/
+ 	    {
+-		printf("%s:%s\n", probeprov, probename);
+-	    }' -c "sh -c '$(fdhold) ifnet vnet >/dev/null & p=\$!; sleep 2;
+-	    kill \$p; wait \$p; true'"
+-	atf_check -o inline:"ifdesc:close\nifdesc:install\nvnetdesc:close\nvnetdesc:install\n" \
++		printf("%s:%s:%s\n", execname, probeprov, probename);
++	    }' -c "sh -c '$(helper descsys usr.bin/truss); sh run.sh'"
++	atf_check -o inline:"descsys:ifdesc:close\ndescsys:ifdesc:install\nfdhold:vnetdesc:close\nfdhold:vnetdesc:install\n" \
+ 	    sh -c 'grep . probes.out | sort'
+ }
+ 
++# Destroying an interface that a descriptor names fires ifdesc::hup for
++# it, then the holder's close.
++atf_test_case ifdesc_hup cleanup
++ifdesc_hup_head()
++{
++	atf_set descr "ifdesc::hup fires when a named interface is destroyed"
++	atf_set require.progs dtrace
++	atf_set require.user root
++}
++ifdesc_hup_body()
++{
++	local ifname
++
++	ifname=$(ifconfig lo create) || atf_fail "ifconfig lo create"
++	echo "$ifname" >ifname
++	ACTION="ifconfig $ifname destroy"
++	write_run "$(helper fdhold usr.bin/procstat) ifnet=$ifname"
++	atf_check -o save:probes.out dtrace -q -n '
++	    ifdesc:::hup
++	    {
++		printf("hup %s\n", stringof(args[0]->if_xname));
++	    }
++	    ifdesc:::close
++	    /execname == "fdhold"/
++	    {
++		printf("close owning=%d\n", args[1]);
++	    }' -c "sh run.sh"
++	atf_check -o inline:"hup $ifname\nclose owning=0\n" grep . probes.out
++}
++ifdesc_hup_cleanup()
++{
++	[ -f ifname ] && ifconfig $(cat ifname) destroy 2>/dev/null
++	true
++}
++
++# The Linux descriptor holder opens a task-clock counter (config 1).
++atf_test_case linux_perf_probes
++linux_perf_probes_head()
++{
++	atf_set descr "linuxulator perf open and close fire"
++	atf_set require.arch amd64
++	atf_set require.progs "clang dtrace"
++	atf_set require.kmods linux64
++	atf_set require.user root
++}
++linux_perf_probes_body()
++{
++	local inc src
++
++	src=$(helper linux_fdhold.c usr.bin/procstat)
++	inc=$(atf_get_srcdir)
++	[ -f "$inc/linux_test.h" ] || inc=/usr/tests/sys/kern
++	atf_check -o empty -e empty clang --target=x86_64-linux-gnu \
++	    -fuse-ld=lld -nostdlib -static -fno-stack-protector -fno-builtin \
++	    -O2 -Wall -Werror -I"$inc" -o linux_fdhold "$src"
++	write_run "$PWD/linux_fdhold"
++	atf_check -o save:probes.out dtrace -q -n '
++	    linuxulator:perf::open
++	    {
++		printf("open config=%d\n", args[1]);
++	    }
++	    linuxulator:perf::close
++	    {
++		printf("close config=%d\n", args[0]);
++	    }' -c "sh run.sh"
++	atf_check -o inline:"open config=1\nclose config=1\n" grep . probes.out
++}
++
+ atf_init_test_cases()
+ {
+ 	atf_add_test_case dtype_names
+ 	atf_add_test_case scripts_compile
+ 	atf_add_test_case probes_fire
++	atf_add_test_case ifdesc_hup
++	atf_add_test_case linux_perf_probes
+ }
+diff --git a/usr.bin/procstat/tests/fdhold.c b/usr.bin/procstat/tests/fdhold.c
+index 76b80889ad..96bd984656 100644
+--- a/usr.bin/procstat/tests/fdhold.c
++++ b/usr.bin/procstat/tests/fdhold.c
+@@ -13,6 +13,7 @@
+  *	and wait to be killed, so that procstat(1) and fstat(1) can be run
+  *	on the process.  TYPE may end in "_limited": the descriptor's
+  *	rights are then limited to the type's test set, see limit_rights().
++ *	"ifnet=NAME" opens interface NAME rather than lo0.
+  *
+  *   fdhold patch CORE FD FIELD VALUE
+  *	In the descriptor table note of the core file CORE, set FIELD of
+@@ -202,11 +203,14 @@ make_eventfd(void)
+ 	return (eventfd(0, 0));
+ }
+ 
++/* "ifnet=NAME" names another interface. */
++static const char *ifnet_name = "lo0";
++
+ static int
+ make_ifnet(void)
+ {
+ 
+-	return (ifnet_open("lo0", 0, IFNR_ALL, 0));
++	return (ifnet_open(ifnet_name, 0, IFNR_ALL, 0));
+ }
+ 
+ /* Only init, or any process on a test kernel booted with a test issuer. */
+@@ -351,6 +355,10 @@ hold(int argc, char **argv)
+ 	for (; argc > 0; argc--, argv++) {
+ 		if (strlcpy(type, *argv, sizeof(type)) >= sizeof(type))
+ 			errx(1, "type name too long: %s", *argv);
++		if (strncmp(type, "ifnet=", sizeof("ifnet=") - 1) == 0) {
++			ifnet_name = *argv + sizeof("ifnet=") - 1;
++			type[sizeof("ifnet") - 1] = '\0';
++		}
+ 		limited = 0;
+ 		p = strstr(type, "_limited");
+ 		if (p != NULL && p[sizeof("_limited") - 1] == '\0') {
+-- 
+2.98.0
+

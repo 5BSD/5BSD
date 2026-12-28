@@ -1,0 +1,59 @@
+From f6d3cd17bc1964fb5074a389e798e181f1a9e5d0 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sun, 27 Dec 2026 11:39:21 -0600
+Subject: [PATCH 26/29] audit: record cap_xfer_rights_limit's descriptor before
+ validation
+
+cap_xfer_rights_limit(2) recorded the descriptor only after the rights
+were copied in and validated, so the record of an EINVAL or EFAULT
+failure named no descriptor; record it first, as
+cap_xfer_ioctls_limit(2) and cap_xfer_fcntls_limit(2) do.
+
+audit_kevents.h: the 5BSD block 43900-43999 is full; say where the next
+one starts.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ sys/bsm/audit_kevents.h   | 5 +++++
+ sys/kern/sys_capability.c | 2 +-
+ 2 files changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/sys/bsm/audit_kevents.h b/sys/bsm/audit_kevents.h
+index 829e282ace..310574efac 100644
+--- a/sys/bsm/audit_kevents.h
++++ b/sys/bsm/audit_kevents.h
+@@ -734,6 +734,11 @@
+ #define	AUE_CAP_XFER_FCNTLS_LIMIT	43997	/* 5BSD: cap_xfer_fcntls_limit(2) */
+ #define	AUE_CAP_PROCESS		43998	/* 5BSD: cap_process(2) */
+ #define	AUE_PDDUPFD		43999	/* pddupfd(2) */
++/*
++ * The 5BSD block 43900-43999 is full.  Further 5BSD kernel events take the
++ * block 44900-44999, leaving 44000-44899 to FreeBSD; kernel events stay
++ * below 45000 (AUE_IS_A_KEVENT).
++ */
+ 
+ /*
+  * Darwin BSM uses a number of AUE_O_* definitions, which are aliased to the
+diff --git a/sys/kern/sys_capability.c b/sys/kern/sys_capability.c
+index a519f241d1..d94d347032 100644
+--- a/sys/kern/sys_capability.c
++++ b/sys/kern/sys_capability.c
+@@ -937,6 +937,7 @@ sys_cap_xfer_rights_limit_impl(struct thread *td,
+ 	cap_rights_t rights;
+ 	int error, version;
+ 
++	AUDIT_ARG_FD(uap->fd);
+ 	cap_rights_init_zero(&rights);
+ 	error = copyin(uap->rightsp, &rights, sizeof(rights.cr_rights[0]));
+ 	if (error != 0)
+@@ -954,7 +955,6 @@ sys_cap_xfer_rights_limit_impl(struct thread *td,
+ 		rights.cr_rights[0] &= ~(0x3ULL << 62);
+ 		rights.cr_rights[0] |= ((uint64_t)CAP_RIGHTS_VERSION << 62);
+ 	}
+-	AUDIT_ARG_FD(uap->fd);
+ 	AUDIT_ARG_RIGHTS(&rights);
+ 	return (kern_cap_xfer_rights_limit(td, uap->fd, &rights));
+ }
+-- 
+2.98.0
+

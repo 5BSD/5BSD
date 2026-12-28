@@ -1,0 +1,111 @@
+From 354ce70a3803c7a1f2a3b3db46d2fdcc2082e71b Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sun, 27 Dec 2026 11:47:36 -0600
+Subject: [PATCH 8/9] rdom E4a-1b: red twin of a grab that retries a refused
+ page
+
+A test kernel switch (debug.rdom.vm_mutate RDOM_MUT_VM_GRAB_RETRY) makes
+vm_page_grab_pages() retry a page the object cannot have, as before the
+H1 fix.  rp26 shows that sendfile(2) of a hole at the domain's limit
+then does not return until the limit is lifted, so p26 fails for the
+right reason when the fix is missing.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ sys/sys/rdom_faultinj.h           |  4 ++-
+ sys/vm/vm_page.c                  |  3 ++-
+ tests/sys/kern/rdom_mem_vm_test.c | 42 +++++++++++++++++++++++++++++++
+ 3 files changed, 47 insertions(+), 2 deletions(-)
+
+diff --git a/sys/sys/rdom_faultinj.h b/sys/sys/rdom_faultinj.h
+index e80b96cd6c..8510779cd5 100644
+--- a/sys/sys/rdom_faultinj.h
++++ b/sys/sys/rdom_faultinj.h
+@@ -65,7 +65,9 @@
+ #define	RDOM_MUT_VM_COALESCE_ANY	0x10000	/* a new mapping extends an
+ 						   adjacent object of another
+ 						   owner (the old behaviour) */
+-#define	RDOM_MUT_VM_ANY			0x1ffff
++#define	RDOM_MUT_VM_GRAB_RETRY		0x20000	/* grab_pages retries a page the
++						   object cannot have (spins) */
++#define	RDOM_MUT_VM_ANY			0x3ffff
+ 
+ #define	RDOM_TEST_MEM_RESERVE	1	/* fd, slot, bytes; out: seen */
+ #define	RDOM_TEST_MEM_COMMIT	2	/* slot */
+diff --git a/sys/vm/vm_page.c b/sys/vm/vm_page.c
+index 9b9e1adb89..45a5c65420 100644
+--- a/sys/vm/vm_page.c
++++ b/sys/vm/vm_page.c
+@@ -5471,7 +5471,8 @@ vm_page_grab_pages(vm_object_t object, vm_pindex_t pindex, int allocflags,
+ 				 * there, as vm_page_grab_valid_iter() answers
+ 				 * VM_PAGER_AGAIN.
+ 				 */
+-				if (vm_page_lookup(object, pindex + i) == NULL &&
++				if (!RDOM_MUT_VM(RDOM_MUT_VM_GRAB_RETRY) &&
++				    vm_page_lookup(object, pindex + i) == NULL &&
+ 				    vm_page_alloc_refused(object, pindex + i))
+ 					break;
+ 				goto retrylookup;
+diff --git a/tests/sys/kern/rdom_mem_vm_test.c b/tests/sys/kern/rdom_mem_vm_test.c
+index f5256a2282..2c0e365a75 100644
+--- a/tests/sys/kern/rdom_mem_vm_test.c
++++ b/tests/sys/kern/rdom_mem_vm_test.c
+@@ -4209,6 +4209,47 @@ ATF_TC_BODY(s3_setter_first_then_swapon, tc)
+ 	md_swap_down(dev);
+ }
+ 
++/*
++ * E4a-1b H1 twin: with grab_pages retrying a page the object cannot have,
++ * sendfile of a hole of a shm object at its domain's limit does not return
++ * until the limit is lifted.
++ */
++VM_TC(rp26_grab_retries_refused_page);
++ATF_TC_BODY(rp26_grab_retries_refused_page, tc)
++{
++	struct pollfd pfd;
++	struct sfres res[3];
++	struct child c;
++	uint64_t base;
++	int rfd, d, n;
++
++	need_driver();
++	rfd = root_fd();
++	d = mkdom(rfd, "rp26");
++	tmpfs_mount(NULL);
++	c = spawn(d, child_sendfile_holes, NULL);
++	ATF_REQUIRE_EQ_MSG('R', child_hear(&c), "sendfile child setup failed");
++	base = counted(d);
++	set_limit_ok(d, base);
++	mutate(RDOM_MUT_VM_GRAB_RETRY);
++	child_say(&c, 'G');
++	pfd.fd = c.from;
++	pfd.events = POLLIN;
++	n = poll(&pfd, 1, 3000);
++	/* Lift the cause: the spinning grab gets its page. */
++	set_limit_ok(d, UNLIM);
++	mutate(0);
++	ATF_CHECK_EQ_MSG(0, n, "the twin's sendfile returned at the limit");
++	ATF_REQUIRE_EQ('S', child_hear(&c));
++	ATF_REQUIRE_EQ((ssize_t)sizeof(res), read(c.from, res, sizeof(res)));
++	child_say(&c, 'U');
++	ATF_REQUIRE_EQ((ssize_t)sizeof(res[0]), read(c.from, res,
++	    sizeof(res[0])));
++	child_say(&c, 'X');
++	child_wait(&c, 0);
++}
++
++
+ /*
+  * The gate of the whole boot: no page was charged by a caller the site table
+  * does not know.  Meaningful when this program runs last of a run (its name
+@@ -4298,6 +4339,7 @@ ATF_TP_ADD_TCS(tp)
+ 	ATF_TP_ADD_TC(tp, s2_swapon_first_then_setter);
+ 	ATF_TP_ADD_TC(tp, rs2_no_pending);
+ 	ATF_TP_ADD_TC(tp, s3_setter_first_then_swapon);
++	ATF_TP_ADD_TC(tp, rp26_grab_retries_refused_page);
+ 	ATF_TP_ADD_TC(tp, zz_gate_mem_unclassified);
+ 	return (atf_no_error());
+ }
+-- 
+2.98.0
+

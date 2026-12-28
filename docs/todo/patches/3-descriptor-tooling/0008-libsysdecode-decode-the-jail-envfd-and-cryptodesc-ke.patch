@@ -1,0 +1,186 @@
+From 1c4b5db8adfc294956a77c24d250e777f3a8ea59 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:19:58 -0600
+Subject: [PATCH 08/29] libsysdecode: decode the jail, envfd and cryptodesc
+ kevent fflags
+
+sysdecode_kevent_fflags() knew the NOTE_* flags of the FreeBSD filters
+up to EVFILT_USER only, so kdump(1) and truss(1) printed the fflags of
+EVFILT_JAIL, EVFILT_JAILDESC, EVFILT_ENVFD and EVFILT_CRYPTODESC events
+as bare numbers.  Name them; a bit without a name is still shown in
+hexadecimal after the names.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ lib/libsysdecode/flags.c                | 34 +++++++++++++++++++
+ lib/libsysdecode/sysdecode_kevent.3     |  8 +++--
+ lib/libsysdecode/tests/BUILD.bazel      |  8 ++++-
+ lib/libsysdecode/tests/sysdecode_test.c | 43 +++++++++++++++++++++++++
+ 4 files changed, 90 insertions(+), 3 deletions(-)
+
+diff --git a/lib/libsysdecode/flags.c b/lib/libsysdecode/flags.c
+index a43ef4a9b8..69ff09d34e 100644
+--- a/lib/libsysdecode/flags.c
++++ b/lib/libsysdecode/flags.c
+@@ -398,6 +398,21 @@ static struct name_table kevent_timer_fflags[] = {
+ 	X(NOTE_ABSTIME) XEND
+ };
+ 
++static struct name_table kevent_jail_fflags[] = {
++	X(NOTE_JAIL_CHILD) X(NOTE_JAIL_SET) X(NOTE_JAIL_ATTACH)
++	X(NOTE_JAIL_REMOVE) X(NOTE_JAIL_MULTI) XEND
++};
++
++static struct name_table kevent_envfd_fflags[] = {
++	X(NOTE_ENVFD_WRITE) X(NOTE_ENVFD_SEALED) XEND
++};
++
++static struct name_table kevent_cryptodesc_fflags[] = {
++	X(NOTE_CRYPTODESC_RIGHTS) X(NOTE_CRYPTODESC_REVOKE)
++	X(NOTE_CRYPTODESC_EXPIRE) X(NOTE_CRYPTODESC_KEY_ROTATE)
++	X(NOTE_CRYPTODESC_KEY_DELETE) XEND
++};
++
+ void
+ sysdecode_kevent_fflags(FILE *fp, short filter, int fflags, int base)
+ {
+@@ -435,6 +450,25 @@ sysdecode_kevent_fflags(FILE *fp, short filter, int fflags, int base)
+ 		else if (rem != 0)
+ 			fprintf(fp, "|%#x", rem);
+ 		break;
++	case EVFILT_JAIL:
++	case EVFILT_JAILDESC:
++		if (!print_mask_int(fp, kevent_jail_fflags, fflags, &rem))
++			fprintf(fp, "%#x", rem);
++		else if (rem != 0)
++			fprintf(fp, "|%#x", rem);
++		break;
++	case EVFILT_ENVFD:
++		if (!print_mask_int(fp, kevent_envfd_fflags, fflags, &rem))
++			fprintf(fp, "%#x", rem);
++		else if (rem != 0)
++			fprintf(fp, "|%#x", rem);
++		break;
++	case EVFILT_CRYPTODESC:
++		if (!print_mask_int(fp, kevent_cryptodesc_fflags, fflags, &rem))
++			fprintf(fp, "%#x", rem);
++		else if (rem != 0)
++			fprintf(fp, "|%#x", rem);
++		break;
+ 	case EVFILT_USER: {
+ 		unsigned int ctrl, data;
+ 
+diff --git a/lib/libsysdecode/sysdecode_kevent.3 b/lib/libsysdecode/sysdecode_kevent.3
+index b96bcf12e4..6f5d204f64 100644
+--- a/lib/libsysdecode/sysdecode_kevent.3
++++ b/lib/libsysdecode/sysdecode_kevent.3
+@@ -22,7 +22,7 @@
+ .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ .\" SUCH DAMAGE.
+ .\"
+-.Dd November 24, 2017
++.Dd December 26, 2026
+ .Dt sysdecode_kevent 3
+ .Os
+ .Sh NAME
+@@ -61,8 +61,12 @@ For the
+ .Dv EVFILT_PROC ,
+ .Dv EVFILT_PROCDESC ,
+ .Dv EVFILT_TIMER ,
++.Dv EVFILT_USER ,
++.Dv EVFILT_JAIL ,
++.Dv EVFILT_JAILDESC ,
++.Dv EVFILT_ENVFD ,
+ and
+-.Dv EVFILT_USER
++.Dv EVFILT_CRYPTODESC
+ filters,
+ .Fn sysdecode_kevent_fflags
+ outputs a bitmask of filter-specific
+diff --git a/lib/libsysdecode/tests/BUILD.bazel b/lib/libsysdecode/tests/BUILD.bazel
+index a9dd3ec548..bae40debbf 100644
+--- a/lib/libsysdecode/tests/BUILD.bazel
++++ b/lib/libsysdecode/tests/BUILD.bazel
+@@ -21,7 +21,13 @@ bsd_atf_test(name = "native_ioctlname", case_name = "ioctlname",
+         "//lib/libc:c_shared", "//lib/libsys:sys_shared"],
+     test_environment = {"DTRACE_DOF_INIT_DISABLE": "1"},
+     runner = "//tools/build/bazel:atf_runner", size = "small")
+-test_suite(name = "tests", tests = [":native_cap_rights", ":native_ioctlname"], visibility = ["//visibility:public"])
++bsd_atf_test(name = "native_kevent_fflags", case_name = "kevent_fflags",
++    interface = "program", body = ":install_manifest_stripped",
++    runtime_lib = ["//lib/libsysdecode:sysdecode_shared", "//lib/atf/libatf-c:atf_c_shared",
++        "//lib/libc:c_shared", "//lib/libsys:sys_shared"],
++    test_environment = {"DTRACE_DOF_INIT_DISABLE": "1"},
++    runner = "//tools/build/bazel:atf_runner", size = "small")
++test_suite(name = "tests", tests = [":native_cap_rights", ":native_ioctlname", ":native_kevent_fflags"], visibility = ["//visibility:public"])
+ 
+ load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_kyuafile")
+ load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
+diff --git a/lib/libsysdecode/tests/sysdecode_test.c b/lib/libsysdecode/tests/sysdecode_test.c
+index 417cf2ba2f..d116de6f8f 100644
+--- a/lib/libsysdecode/tests/sysdecode_test.c
++++ b/lib/libsysdecode/tests/sysdecode_test.c
+@@ -31,6 +31,7 @@
+ #include <sys/param.h>
+ #include <sys/capsicum.h>
+ #include <sys/envfd.h>
++#include <sys/event.h>
+ #include <sys/ioctl.h>
+ #include <sys/rdom.h>
+ #include <dev/mac_capability/mac_capability_ioctl.h>
+@@ -183,10 +184,52 @@ ATF_TC_BODY(ioctlname, tc)
+ 	ATF_CHECK(sysdecode_ioctlname(_IO('Y', 255)) == NULL);
+ }
+ 
++static void
++check_kevent_fflags(short filter, int fflags, const char *expect)
++{
++	char *buf;
++	size_t sz;
++	FILE *fp;
++
++	fp = open_memstream(&buf, &sz);
++	ATF_REQUIRE(fp != NULL);
++	sysdecode_kevent_fflags(fp, filter, fflags, 16);
++	ATF_REQUIRE(fclose(fp) == 0);
++	ATF_CHECK_MSG(strcmp(buf, expect) == 0, "filter %d fflags %#x: "
++	    "expected \"%s\", got \"%s\"", filter, fflags, expect, buf);
++	free(buf);
++}
++
++/*
++ * sysdecode_kevent_fflags(3) names the NOTE_* flags of the jail, jail
++ * descriptor, envfd and cryptodesc filters; a bit without a name is shown
++ * in hexadecimal.
++ */
++ATF_TC_WITHOUT_HEAD(kevent_fflags);
++ATF_TC_BODY(kevent_fflags, tc)
++{
++
++	check_kevent_fflags(EVFILT_JAIL, NOTE_JAIL_SET | NOTE_JAIL_REMOVE,
++	    "NOTE_JAIL_SET|NOTE_JAIL_REMOVE");
++	check_kevent_fflags(EVFILT_JAILDESC,
++	    NOTE_JAIL_CHILD | NOTE_JAIL_ATTACH | NOTE_JAIL_MULTI,
++	    "NOTE_JAIL_CHILD|NOTE_JAIL_ATTACH|NOTE_JAIL_MULTI");
++	check_kevent_fflags(EVFILT_ENVFD, NOTE_ENVFD_WRITE | NOTE_ENVFD_SEALED,
++	    "NOTE_ENVFD_WRITE|NOTE_ENVFD_SEALED");
++	check_kevent_fflags(EVFILT_CRYPTODESC,
++	    NOTE_CRYPTODESC_REVOKE | NOTE_CRYPTODESC_KEY_ROTATE,
++	    "NOTE_CRYPTODESC_REVOKE|NOTE_CRYPTODESC_KEY_ROTATE");
++	check_kevent_fflags(EVFILT_ENVFD, NOTE_ENVFD_WRITE | 0x100,
++	    "NOTE_ENVFD_WRITE|0x100");
++	check_kevent_fflags(EVFILT_CRYPTODESC, 0x100, "0x100");
++	check_kevent_fflags(EVFILT_JAIL, 0, "0");
++}
++
+ ATF_TP_ADD_TCS(tp)
+ {
+ 	ATF_TP_ADD_TC(tp, cap_rights);
+ 	ATF_TP_ADD_TC(tp, ioctlname);
++	ATF_TP_ADD_TC(tp, kevent_fflags);
+ 
+ 	return (atf_no_error());
+ }
+-- 
+2.98.0
+

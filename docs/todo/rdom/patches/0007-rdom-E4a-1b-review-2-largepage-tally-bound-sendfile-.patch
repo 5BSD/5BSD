@@ -1,0 +1,68 @@
+From da6543f1c8345d84551dabbb0bea21de43025736 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sun, 27 Dec 2026 11:44:04 -0600
+Subject: [PATCH 7/9] rdom E4a-1b review 2: largepage tally bound, sendfile and
+ nfsd notes
+
+The tally of a POSIX SHM_LARGEPAGE object is an u_int of pages, and its
+overflow was only asserted: refuse a charge that would overflow it
+(more than 16 TiB in one object) with ENOMEM before charging.  Give the
+technical reason for SENDFILE_NOPAGE_ERROR instead of a pointer to a
+planning question.  rdom.4: a tmpfs file created through nfsd belongs
+to nfsd's domain.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ share/man/man4/rdom.4    | 5 +++++
+ sys/kern/kern_sendfile.c | 4 ++--
+ sys/vm/vm_rdom.c         | 3 +++
+ 3 files changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/share/man/man4/rdom.4 b/share/man/man4/rdom.4
+index 02fddf9b36..3e2f1adba2 100644
+--- a/share/man/man4/rdom.4
++++ b/share/man/man4/rdom.4
+@@ -489,6 +489,11 @@ segment, whichever process writes or maps it later, and whichever domain that
+ process moves to afterwards.
+ A domain that gives a process of another domain write access to such a file,
+ object or segment therefore pays for the pages that process adds to it.
++A file created through
++.Xr nfsd 8
++belongs to the domain of the
++.Nm nfsd
++process.
+ A write of such a file or object that needs a page at the limit fails with
+ .Er ENOSPC ;
+ so does
+diff --git a/sys/kern/kern_sendfile.c b/sys/kern/kern_sendfile.c
+index 2e008f07b8..b7ebafbcb1 100644
+--- a/sys/kern/kern_sendfile.c
++++ b/sys/kern/kern_sendfile.c
+@@ -395,8 +395,8 @@ sendfile_iodone(void *arg, vm_page_t *pa, int count, int error)
+  * its memory limit (rdom(4)), or a hole of a tmpfs(4) file system that is at
+  * its size limit.  The data sent before that page stays sent and is counted
+  * in *sbytes, as for EBUSY, EAGAIN and EINTR.  ENOSPC is the errno a write(2)
+- * of the same page gets.  Pending the owner's answer (owner questions
+- * 2026-12-23, "Kubernetes 9"); EBUSY, ENOMEM or EIO is a change of this line.
++ * of the same page gets, and it is not EBUSY: retrying without SF_NODISKIO
++ * cannot help while the limit or the file system stays full.
+  */
+ #define	SENDFILE_NOPAGE_ERROR	ENOSPC
+ 
+diff --git a/sys/vm/vm_rdom.c b/sys/vm/vm_rdom.c
+index e85ed97714..5b2ec8171d 100644
+--- a/sys/vm/vm_rdom.c
++++ b/sys/vm/vm_rdom.c
+@@ -139,6 +139,9 @@ vm_object_rdom_charge(vm_object_t object, uint64_t bytes)
+ 
+ 	if (object->vm_rdom == NULL || bytes == 0)
+ 		return (0);
++	/* The tally of a physical object counts pages in an u_int. */
++	if (atop(bytes) > UINT_MAX - atomic_load_int(&object->rdom_pages))
++		return (ENOMEM);
+ 	return (vm_rdom_add(object->vm_rdom, bytes));
+ }
+ 
+-- 
+2.98.0
+

@@ -1,0 +1,633 @@
+From b763035b18eed4d91b48c8de5558a12725c1611d Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:50:01 -0600
+Subject: [PATCH 19/29] dtrace: name descriptor types; observers for ifnet,
+ vnet and ntsync
+
+Scripts that report descriptors printed f_type as a bare number.  Add
+dtype.d to the D library: DTYPE_* constants and dtype_string[], which
+names each type as procstat(1) does in structured output and gives
+"unknown" for one it does not know.  capflow, capsicum-xfer, fdpass,
+mac_capability-coalitions and mac_capability-denials now print the name
+and the number, type=name(N).
+
+New scripts: ifnet-observe and vnet-observe trace the descriptors'
+install, close and hup probes; ntsync-observe traces object creation and
+waits with their duration.
+
+Tests: dtype_string[] names the types and calls an unknown one
+"unknown", the changed and new scripts compile, and the ifdesc and
+vnetdesc install and close probes fire for the procstat tests'
+descriptor holder.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ cddl/lib/libdtrace/Makefile              |   1 +
+ cddl/lib/libdtrace/dtype.d               | 139 +++++++++++++++++++++++
+ cddl/lib/libdtrace/installation_data.bzl |   2 +-
+ share/dtrace/Makefile                    |   3 +
+ share/dtrace/capflow                     |  24 ++--
+ share/dtrace/capsicum-xfer               |   8 +-
+ share/dtrace/fdpass                      |  12 +-
+ share/dtrace/ifnet-observe               |  37 ++++++
+ share/dtrace/installation_data.bzl       |   3 +
+ share/dtrace/mac_capability-coalitions   |   4 +-
+ share/dtrace/mac_capability-denials      |   5 +-
+ share/dtrace/ntsync-observe              |  39 +++++++
+ share/dtrace/vnet-observe                |  35 ++++++
+ tests/sys/kern/Makefile                  |   1 +
+ tests/sys/kern/descriptor_dtrace_test.sh |  81 +++++++++++++
+ 15 files changed, 367 insertions(+), 27 deletions(-)
+ create mode 100644 cddl/lib/libdtrace/dtype.d
+ create mode 100755 share/dtrace/ifnet-observe
+ create mode 100755 share/dtrace/ntsync-observe
+ create mode 100755 share/dtrace/vnet-observe
+ create mode 100644 tests/sys/kern/descriptor_dtrace_test.sh
+
+diff --git a/cddl/lib/libdtrace/Makefile b/cddl/lib/libdtrace/Makefile
+index b1718228bb..d65d18ac96 100644
+--- a/cddl/lib/libdtrace/Makefile
++++ b/cddl/lib/libdtrace/Makefile
+@@ -87,6 +87,7 @@ SRCS=		dt_aggregate.c \
+ CXXSTD=	c++20
+ 
+ DSRCS=		cam.d			\
++		dtype.d			\
+ 		errno.d			\
+ 		io.d			\
+ 		ip.d			\
+diff --git a/cddl/lib/libdtrace/dtype.d b/cddl/lib/libdtrace/dtype.d
+new file mode 100644
+index 0000000000..97228067e1
+--- /dev/null
++++ b/cddl/lib/libdtrace/dtype.d
+@@ -0,0 +1,139 @@
++/*-
++ * SPDX-License-Identifier: BSD-2-Clause
++ *
++ * Copyright (c) 2026 Kory Heard
++ */
++
++/*
++ * Descriptor types: the f_type of a struct file (DTYPE_* in <sys/file.h>)
++ * and a name for each, the names procstat(1) uses in structured output.
++ * A type not listed here is named "unknown": print its number with it.
++ */
++
++inline int DTYPE_NONE = 0;
++#pragma D binding "1.13" DTYPE_NONE
++
++inline int DTYPE_VNODE = 1;
++#pragma D binding "1.13" DTYPE_VNODE
++
++inline int DTYPE_SOCKET = 2;
++#pragma D binding "1.13" DTYPE_SOCKET
++
++inline int DTYPE_PIPE = 3;
++#pragma D binding "1.13" DTYPE_PIPE
++
++inline int DTYPE_FIFO = 4;
++#pragma D binding "1.13" DTYPE_FIFO
++
++inline int DTYPE_KQUEUE = 5;
++#pragma D binding "1.13" DTYPE_KQUEUE
++
++inline int DTYPE_CRYPTO = 6;
++#pragma D binding "1.13" DTYPE_CRYPTO
++
++inline int DTYPE_MQUEUE = 7;
++#pragma D binding "1.13" DTYPE_MQUEUE
++
++inline int DTYPE_SHM = 8;
++#pragma D binding "1.13" DTYPE_SHM
++
++inline int DTYPE_SEM = 9;
++#pragma D binding "1.13" DTYPE_SEM
++
++inline int DTYPE_PTS = 10;
++#pragma D binding "1.13" DTYPE_PTS
++
++inline int DTYPE_DEV = 11;
++#pragma D binding "1.13" DTYPE_DEV
++
++inline int DTYPE_PROCDESC = 12;
++#pragma D binding "1.13" DTYPE_PROCDESC
++
++inline int DTYPE_EVENTFD = 13;
++#pragma D binding "1.13" DTYPE_EVENTFD
++
++inline int DTYPE_TIMERFD = 14;
++#pragma D binding "1.13" DTYPE_TIMERFD
++
++inline int DTYPE_INOTIFY = 15;
++#pragma D binding "1.13" DTYPE_INOTIFY
++
++inline int DTYPE_JAILDESC = 16;
++#pragma D binding "1.13" DTYPE_JAILDESC
++
++inline int DTYPE_NTSYNC = 17;
++#pragma D binding "1.13" DTYPE_NTSYNC
++
++inline int DTYPE_MAC_CAPABILITY = 128;
++#pragma D binding "1.13" DTYPE_MAC_CAPABILITY
++
++inline int DTYPE_ENVFD = 129;
++#pragma D binding "1.13" DTYPE_ENVFD
++
++inline int DTYPE_ZFSHANDLE = 130;
++#pragma D binding "1.13" DTYPE_ZFSHANDLE
++
++inline int DTYPE_LINUXPIDFD = 131;
++#pragma D binding "1.13" DTYPE_LINUXPIDFD
++
++inline int DTYPE_LINUXSIGNALFD = 132;
++#pragma D binding "1.13" DTYPE_LINUXSIGNALFD
++
++inline int DTYPE_LINUXPERF = 133;
++#pragma D binding "1.13" DTYPE_LINUXPERF
++
++inline int DTYPE_DQ = 134;
++#pragma D binding "1.13" DTYPE_DQ
++
++inline int DTYPE_RDOM = 135;
++#pragma D binding "1.13" DTYPE_RDOM
++
++inline int DTYPE_AUTHISSUER = 136;
++#pragma D binding "1.13" DTYPE_AUTHISSUER
++
++inline int DTYPE_LAUNCHGRANT = 137;
++#pragma D binding "1.13" DTYPE_LAUNCHGRANT
++
++inline int DTYPE_CHANNEL = 138;
++#pragma D binding "1.13" DTYPE_CHANNEL
++
++inline int DTYPE_IFNET = 139;
++#pragma D binding "1.13" DTYPE_IFNET
++
++inline int DTYPE_VNET = 140;
++#pragma D binding "1.13" DTYPE_VNET
++
++#pragma D binding "1.13" dtype_string
++inline string dtype_string[int type] =
++	type == DTYPE_NONE ?		"none" :
++	type == DTYPE_VNODE ?		"vnode" :
++	type == DTYPE_SOCKET ?		"socket" :
++	type == DTYPE_PIPE ?		"pipe" :
++	type == DTYPE_FIFO ?		"fifo" :
++	type == DTYPE_KQUEUE ?		"kqueue" :
++	type == DTYPE_CRYPTO ?		"crypto" :
++	type == DTYPE_MQUEUE ?		"mqueue" :
++	type == DTYPE_SHM ?		"shm" :
++	type == DTYPE_SEM ?		"sem" :
++	type == DTYPE_PTS ?		"pts" :
++	type == DTYPE_DEV ?		"dev" :
++	type == DTYPE_PROCDESC ?		"procdesc" :
++	type == DTYPE_EVENTFD ?		"eventfd" :
++	type == DTYPE_TIMERFD ?		"timerfd" :
++	type == DTYPE_INOTIFY ?		"inotify" :
++	type == DTYPE_JAILDESC ?		"jaildesc" :
++	type == DTYPE_NTSYNC ?		"ntsync" :
++	type == DTYPE_MAC_CAPABILITY ?	"mac_capability" :
++	type == DTYPE_ENVFD ?		"envfd" :
++	type == DTYPE_ZFSHANDLE ?	"zfshandle" :
++	type == DTYPE_LINUXPIDFD ?	"linux_pidfd" :
++	type == DTYPE_LINUXSIGNALFD ?	"linux_signalfd" :
++	type == DTYPE_LINUXPERF ?	"linux_perf" :
++	type == DTYPE_DQ ?		"dq" :
++	type == DTYPE_RDOM ?		"rdom" :
++	type == DTYPE_AUTHISSUER ?	"authissuer" :
++	type == DTYPE_LAUNCHGRANT ?	"launchgrant" :
++	type == DTYPE_CHANNEL ?		"channel" :
++	type == DTYPE_IFNET ?		"ifnet" :
++	type == DTYPE_VNET ?		"vnet" :
++	"unknown";
+diff --git a/cddl/lib/libdtrace/installation_data.bzl b/cddl/lib/libdtrace/installation_data.bzl
+index b297b9ca57..3b18972e19 100644
+--- a/cddl/lib/libdtrace/installation_data.bzl
++++ b/cddl/lib/libdtrace/installation_data.bzl
+@@ -1,3 +1,3 @@
+ # SPDX-License-Identifier: BSD-2-Clause
+ # Maintained amd64 D library inventory.
+-D_SCRIPTS = ['cam.d', 'errno.d', 'io.d', 'ip.d', 'psinfo.d', 'sctp.d', 'siftr.d', 'signal.d', 'tcp.d', 'socket.d', 'udp.d', 'udplite.d', 'unistd.d', 'regs_x86.d']
++D_SCRIPTS = ['cam.d', 'dtype.d', 'errno.d', 'io.d', 'ip.d', 'psinfo.d', 'sctp.d', 'siftr.d', 'signal.d', 'tcp.d', 'socket.d', 'udp.d', 'udplite.d', 'unistd.d', 'regs_x86.d']
+diff --git a/share/dtrace/Makefile b/share/dtrace/Makefile
+index 2a1030712c..01fffe6d60 100644
+--- a/share/dtrace/Makefile
++++ b/share/dtrace/Makefile
+@@ -43,6 +43,9 @@ SCRIPTS=	capability-observe \
+ 		disklatency \
+ 		disklatencycmd \
+ 		envfd-events \
++		ifnet-observe \
++		ntsync-observe \
++		vnet-observe \
+ 		hotopen \
+ 		nfsattrstats \
+ 		nfsclienttime \
+diff --git a/share/dtrace/capflow b/share/dtrace/capflow
+index 2fd098edc7..d9c2625a56 100755
+--- a/share/dtrace/capflow
++++ b/share/dtrace/capflow
+@@ -90,17 +90,17 @@ capsicum:::syscall-deny
+ 
+ fd:::install
+ {
+-	printf("%-20Y %-6d %-16s %-18s fd=%d pid=%d type=%d\n",
++	printf("%-20Y %-6d %-16s %-18s fd=%d pid=%d type=%s(%d)\n",
+ 	    walltimestamp, uid, execname, "fd-install",
+-	    args[1], args[2], args[4]);
++	    args[1], args[2], dtype_string[args[4]], args[4]);
+ 	@ops[execname, "fd-install"] = count();
+ }
+ 
+ fd:::dup
+ {
+-	printf("%-20Y %-6d %-16s %-18s oldfd=%d newfd=%d pid=%d type=%d\n",
++	printf("%-20Y %-6d %-16s %-18s oldfd=%d newfd=%d pid=%d type=%s(%d)\n",
+ 	    walltimestamp, uid, execname, "fd-dup",
+-	    args[1], args[2], args[3], args[5]);
++	    args[1], args[2], args[3], dtype_string[args[5]], args[5]);
+ 	@ops[execname, "fd-dup"] = count();
+ }
+ 
+@@ -146,35 +146,35 @@ unpcb:::scm-creds
+ /* Per-descriptor pass send/recv. */
+ fd:::scm-rights-send
+ {
+-	printf("%-20Y %-6d %-16s %-18s fd=%d pid=%d type=%d\n",
++	printf("%-20Y %-6d %-16s %-18s fd=%d pid=%d type=%s(%d)\n",
+ 	    walltimestamp, uid, execname, "scm-fd-send",
+-	    args[1], args[2], args[4]);
++	    args[1], args[2], dtype_string[args[4]], args[4]);
+ 	@ops[execname, "scm-fd-send"] = count();
+ }
+ 
+ fd:::scm-rights-recv
+ {
+-	printf("%-20Y %-6d %-16s %-18s fd=%d pid=%d type=%d\n",
++	printf("%-20Y %-6d %-16s %-18s fd=%d pid=%d type=%s(%d)\n",
+ 	    walltimestamp, uid, execname, "scm-fd-recv",
+-	    args[1], args[2], args[4]);
++	    args[1], args[2], dtype_string[args[4]], args[4]);
+ 	@ops[execname, "scm-fd-recv"] = count();
+ }
+ 
+ /* A descriptor-pass or in-flight transfer was refused. */
+ fd:::pass-deny
+ {
+-	printf("%-20Y %-6d %-16s %-18s fd=%d pid=%d type=%d  DENIED\n",
++	printf("%-20Y %-6d %-16s %-18s fd=%d pid=%d type=%s(%d)  DENIED\n",
+ 	    walltimestamp, uid, execname, "scm-pass-deny",
+-	    args[1], args[2], args[4]);
++	    args[1], args[2], dtype_string[args[4]], args[4]);
+ 	@ops[execname, "scm-pass-deny"] = count();
+ 	@denies["fd:pass-deny"] = count();
+ }
+ 
+ fd:::xfer-deny
+ {
+-	printf("%-20Y %-6d %-16s %-18s fd=%d pid=%d type=%d  DENIED\n",
++	printf("%-20Y %-6d %-16s %-18s fd=%d pid=%d type=%s(%d)  DENIED\n",
+ 	    walltimestamp, uid, execname, "scm-xfer-deny",
+-	    args[1], args[2], args[4]);
++	    args[1], args[2], dtype_string[args[4]], args[4]);
+ 	@ops[execname, "scm-xfer-deny"] = count();
+ 	@denies["fd:xfer-deny"] = count();
+ }
+diff --git a/share/dtrace/capsicum-xfer b/share/dtrace/capsicum-xfer
+index 698f0f63b6..cb64dc79b6 100755
+--- a/share/dtrace/capsicum-xfer
++++ b/share/dtrace/capsicum-xfer
+@@ -48,16 +48,16 @@ capsicum:::lookup__capmode
+ 
+ fd:::scm__rights__send
+ {
+-	printf("%-6d %-6d %-6d %-8d %-24s type=%d count=%d\n",
++	printf("%-6d %-6d %-6d %-8d %-24s type=%s(%d) count=%d\n",
+ 	    arg2, ((struct ucred *)arg3)->cr_uid,
+ 	    ((struct ucred *)arg3)->cr_gid, arg1,
+-	    "SCM-RIGHTS-SEND", arg4, arg5);
++	    "SCM-RIGHTS-SEND", dtype_string[arg4], arg4, arg5);
+ }
+ 
+ fd:::scm__rights__recv
+ {
+-	printf("%-6d %-6d %-6d %-8d %-24s type=%d count=%d\n",
++	printf("%-6d %-6d %-6d %-8d %-24s type=%s(%d) count=%d\n",
+ 	    arg2, ((struct ucred *)arg3)->cr_uid,
+ 	    ((struct ucred *)arg3)->cr_gid, arg1,
+-	    "SCM-RIGHTS-RECV", arg4, arg5);
++	    "SCM-RIGHTS-RECV", dtype_string[arg4], arg4, arg5);
+ }
+diff --git a/share/dtrace/fdpass b/share/dtrace/fdpass
+index 995f75d0f3..6d1b336b51 100755
+--- a/share/dtrace/fdpass
++++ b/share/dtrace/fdpass
+@@ -86,25 +86,25 @@ unpcb:::scm-creds
+ 
+ fd:::install
+ {
+-	printf("%-20Y %-6d %-16s %-16s fd=%d pid=%d type=%d flags=0x%x\n",
++	printf("%-20Y %-6d %-16s %-16s fd=%d pid=%d type=%s(%d) flags=0x%x\n",
+ 	    walltimestamp, uid, execname, "fd_install",
+-	    args[1], args[2], args[4], args[5]);
++	    args[1], args[2], dtype_string[args[4]], args[4], args[5]);
+ 	@ops[execname, "fd_install"] = count();
+ }
+ 
+ fd:::dup
+ {
+-	printf("%-20Y %-6d %-16s %-16s oldfd=%d newfd=%d pid=%d type=%d\n",
++	printf("%-20Y %-6d %-16s %-16s oldfd=%d newfd=%d pid=%d type=%s(%d)\n",
+ 	    walltimestamp, uid, execname, "fd_dup",
+-	    args[1], args[2], args[3], args[5]);
++	    args[1], args[2], args[3], dtype_string[args[5]], args[5]);
+ 	@ops[execname, "fd_dup"] = count();
+ }
+ 
+ fd:::close
+ {
+-	printf("%-20Y %-6d %-16s %-16s fd=%d pid=%d type=%d refs=%u\n",
++	printf("%-20Y %-6d %-16s %-16s fd=%d pid=%d type=%s(%d) refs=%u\n",
+ 	    walltimestamp, uid, execname, "fd_close",
+-	    args[1], args[2], args[4], (unsigned)args[5]);
++	    args[1], args[2], dtype_string[args[4]], args[4], (unsigned)args[5]);
+ 	@ops[execname, "fd_close"] = count();
+ }
+ 
+diff --git a/share/dtrace/ifnet-observe b/share/dtrace/ifnet-observe
+new file mode 100755
+index 0000000000..19b51ac92d
+--- /dev/null
++++ b/share/dtrace/ifnet-observe
+@@ -0,0 +1,37 @@
++#!/usr/sbin/dtrace -s
++/*
++ * SPDX-License-Identifier: BSD-2-Clause
++ *
++ * Copyright (c) 2026 Kory Heard
++ *
++ * Trace network interface descriptors (ifnet(2)): installs with their
++ * rights, last closes (an owning one destroys its interface), and the
++ * destruction of an interface that descriptors still name.
++ */
++
++#pragma D option quiet
++
++dtrace:::BEGIN
++{
++	printf("%-6s %-16s %-8s %-16s %s\n", "PID", "COMM", "EVENT", "IFNET",
++	    "DETAIL");
++}
++
++ifdesc:::install
++{
++	printf("%-6d %-16s %-8s %-16s fd=%d rights=%#x owning=%d\n", pid,
++	    execname, "install", stringof(args[0]->if_xname), args[3],
++	    args[1], args[2]);
++}
++
++ifdesc:::close
++{
++	printf("%-6d %-16s %-8s %-16s owning=%d error=%d\n", pid, execname,
++	    "close", stringof(args[0]->if_xname), args[1], args[2]);
++}
++
++ifdesc:::hup
++{
++	printf("%-6d %-16s %-8s %-16s\n", pid, execname, "hup",
++	    stringof(args[0]->if_xname));
++}
+diff --git a/share/dtrace/installation_data.bzl b/share/dtrace/installation_data.bzl
+index 8dfe4ad39f..74a73ac295 100644
+--- a/share/dtrace/installation_data.bzl
++++ b/share/dtrace/installation_data.bzl
+@@ -40,6 +40,9 @@ SCRIPTS = [
+     "disklatency",
+     "disklatencycmd",
+     "envfd-events",
++    "ifnet-observe",
++    "ntsync-observe",
++    "vnet-observe",
+     "hotopen",
+     "nfsattrstats",
+     "nfsclienttime",
+diff --git a/share/dtrace/mac_capability-coalitions b/share/dtrace/mac_capability-coalitions
+index fe08d9ec91..8dc92d72cb 100755
+--- a/share/dtrace/mac_capability-coalitions
++++ b/share/dtrace/mac_capability-coalitions
+@@ -31,8 +31,8 @@ mac_capability_coalition:::create
+ 
+ mac_capability_coalition:::enlist
+ {
+-	printf("%-6d %-16s %-18s dtype=%d error=%d\n",
+-	    pid, execname, "enlist", arg0, arg1);
++	printf("%-6d %-16s %-18s dtype=%s(%d) error=%d\n",
++	    pid, execname, "enlist", dtype_string[arg0], arg0, arg1);
+ 	@events["enlist"] = count();
+ }
+ 
+diff --git a/share/dtrace/mac_capability-denials b/share/dtrace/mac_capability-denials
+index 0f25bba894..617d8f1fbb 100755
+--- a/share/dtrace/mac_capability-denials
++++ b/share/dtrace/mac_capability-denials
+@@ -36,8 +36,9 @@ capsicum:::fcntl-deny
+ 
+ fd:::pass-deny
+ {
+-	printf("%-6d %-18s %-20s fd=%-10d %-18s %-18s type=%d errno=%d uid=%d gid=%d\n",
+-	    arg2, "fd", "pass-deny", arg1, "-", "-", arg4, arg5,
++	printf("%-6d %-18s %-20s fd=%-10d %-18s %-18s type=%s(%d) errno=%d uid=%d gid=%d\n",
++	    arg2, "fd", "pass-deny", arg1, "-", "-", dtype_string[arg4], arg4,
++	    arg5,
+ 	    ((struct ucred *)arg3)->cr_uid, ((struct ucred *)arg3)->cr_gid);
+ 	@denies["fd", "pass-deny"] = count();
+ }
+diff --git a/share/dtrace/ntsync-observe b/share/dtrace/ntsync-observe
+new file mode 100755
+index 0000000000..eab664ea20
+--- /dev/null
++++ b/share/dtrace/ntsync-observe
+@@ -0,0 +1,39 @@
++#!/usr/sbin/dtrace -s
++/*
++ * SPDX-License-Identifier: BSD-2-Clause
++ *
++ * Copyright (c) 2026 Kory Heard
++ *
++ * Trace ntsync(4) objects: creation, and waits with their duration and
++ * result.
++ */
++
++#pragma D option quiet
++
++dtrace:::BEGIN
++{
++	printf("%-6s %-16s %-10s %-18s %s\n", "PID", "COMM", "EVENT",
++	    "OBJECT", "DETAIL");
++}
++
++ntsync:::create
++{
++	printf("%-6d %-16s %-10s %-18p fd=%d errno=%d\n", pid, execname,
++	    "create", arg0, arg1, arg2);
++}
++
++ntsync:::wait-start
++{
++	ntsync_start[tid, arg0] = timestamp;
++	printf("%-6d %-16s %-10s %-18p objects=%d all=%d\n", pid, execname,
++	    "wait", arg0, arg1, arg2);
++}
++
++ntsync:::wait-done
++/ntsync_start[tid, arg0] != 0/
++{
++	printf("%-6d %-16s %-10s %-18p errno=%d result=%d index=%d us=%d\n",
++	    pid, execname, "wait-done", arg0, arg1, arg2, arg3,
++	    (timestamp - ntsync_start[tid, arg0]) / 1000);
++	ntsync_start[tid, arg0] = 0;
++}
+diff --git a/share/dtrace/vnet-observe b/share/dtrace/vnet-observe
+new file mode 100755
+index 0000000000..4f8542522b
+--- /dev/null
++++ b/share/dtrace/vnet-observe
+@@ -0,0 +1,35 @@
++#!/usr/sbin/dtrace -s
++/*
++ * SPDX-License-Identifier: BSD-2-Clause
++ *
++ * Copyright (c) 2026 Kory Heard
++ *
++ * Trace virtual network stack descriptors (vnet_create(2)): installs with
++ * their rights, last closes (an owning one removes its prison), and the
++ * removal of a prison that descriptors still name.
++ */
++
++#pragma D option quiet
++
++dtrace:::BEGIN
++{
++	printf("%-6s %-16s %-8s %-6s %s\n", "PID", "COMM", "EVENT", "JID",
++	    "DETAIL");
++}
++
++vnetdesc:::install
++{
++	printf("%-6d %-16s %-8s %-6d fd=%d rights=%#x owning=%d\n", pid,
++	    execname, "install", args[0], args[3], args[1], args[2]);
++}
++
++vnetdesc:::close
++{
++	printf("%-6d %-16s %-8s %-6d owning=%d\n", pid, execname, "close",
++	    args[0], args[1]);
++}
++
++vnetdesc:::hup
++{
++	printf("%-6d %-16s %-8s %-6d\n", pid, execname, "hup", args[0]);
++}
+diff --git a/tests/sys/kern/Makefile b/tests/sys/kern/Makefile
+index f1eb86903b..3c42b61ac7 100644
+--- a/tests/sys/kern/Makefile
++++ b/tests/sys/kern/Makefile
+@@ -359,6 +359,7 @@ TEST_METADATA.sigsys+=	is_exclusive="true"
+ 
+ ATF_TESTS_SH+=	coredump_phnum_test
+ ATF_TESTS_SH+=	dtrace_catalog_test
++ATF_TESTS_SH+=	descriptor_dtrace_test
+ ATF_TESTS_SH+=	dtrace_fbt_exclusion_test
+ TEST_METADATA.dtrace_fbt_exclusion_test+=	is_exclusive="true"
+ ATF_TESTS_SH+=	dtrace_signal_actions_test
+diff --git a/tests/sys/kern/descriptor_dtrace_test.sh b/tests/sys/kern/descriptor_dtrace_test.sh
+new file mode 100644
+index 0000000000..6fd9370cca
+--- /dev/null
++++ b/tests/sys/kern/descriptor_dtrace_test.sh
+@@ -0,0 +1,81 @@
++#
++# SPDX-License-Identifier: BSD-2-Clause
++#
++# Copyright (c) 2026 Kory Heard
++#
++# DTrace for the descriptor types: the dtype.d names, the scripts that use
++# them or the descriptor providers, and the ifdesc and vnetdesc probes.
++#
++
++# The procstat tests' descriptor holder.
++fdhold()
++{
++	if [ -x "$(atf_get_srcdir)/fdhold" ]; then
++		echo "$(atf_get_srcdir)/fdhold"
++	else
++		echo /usr/tests/usr.bin/procstat/fdhold
++	fi
++}
++
++atf_test_case dtype_names
++dtype_names_head()
++{
++	atf_set descr "dtype.d names the descriptor types; others are unknown"
++	atf_set require.progs dtrace
++	atf_set require.user root
++}
++dtype_names_body()
++{
++	atf_check -o inline:"vnode timerfd jaildesc ntsync channel vnet unknown\n" \
++	    dtrace -q -n 'BEGIN {
++		printf("%s %s %s %s %s %s %s\n", dtype_string[DTYPE_VNODE],
++		    dtype_string[DTYPE_TIMERFD], dtype_string[DTYPE_JAILDESC],
++		    dtype_string[DTYPE_NTSYNC], dtype_string[DTYPE_CHANNEL],
++		    dtype_string[DTYPE_VNET], dtype_string[999]);
++		exit(0);
++	    }'
++}
++
++atf_test_case scripts_compile
++scripts_compile_head()
++{
++	atf_set descr "the descriptor DTrace scripts compile"
++	atf_set require.progs dtrace
++	atf_set require.user root
++	atf_set require.kmods ntsync
++}
++scripts_compile_body()
++{
++	for s in capflow capsicum-xfer fdpass mac_capability-coalitions \
++	    mac_capability-denials ifnet-observe ntsync-observe vnet-observe; do
++		atf_check -o empty -e empty dtrace -Z -e -s /usr/share/dtrace/$s
++	done
++}
++
++atf_test_case probes_fire
++probes_fire_head()
++{
++	atf_set descr "ifdesc and vnetdesc install and close fire"
++	atf_set require.progs dtrace
++	atf_set require.user root
++}
++probes_fire_body()
++{
++	atf_check -o save:probes.out dtrace -q -n '
++	    ifdesc:::install, ifdesc:::close, vnetdesc:::install,
++	    vnetdesc:::close
++	    /execname == "fdhold"/
++	    {
++		printf("%s:%s\n", probeprov, probename);
++	    }' -c "sh -c '$(fdhold) ifnet vnet >/dev/null & p=\$!; sleep 2;
++	    kill \$p; wait \$p; true'"
++	atf_check -o inline:"ifdesc:close\nifdesc:install\nvnetdesc:close\nvnetdesc:install\n" \
++	    sh -c 'grep . probes.out | sort'
++}
++
++atf_init_test_cases()
++{
++	atf_add_test_case dtype_names
++	atf_add_test_case scripts_compile
++	atf_add_test_case probes_fire
++}
+-- 
+2.98.0
+

@@ -1,0 +1,187 @@
+From 44b3d5925b90f8a42ac77074059a61bdd1d24e41 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sun, 27 Dec 2026 11:37:54 -0600
+Subject: [PATCH 25/29] libprocstat: keep FreeBSD's ABI of procstat_getfiles();
+ renumber 17-19
+
+Renumbering the 5BSD descriptor types changed the meaning of numbers
+that programs built against the old header had compiled in, and
+PS_FST_TYPE_TIMERFD, _JAILDESC and _NTSYNC took 17-19, inside the range
+where FreeBSD will number the types its libprocstat does not have yet
+(it has none of the three).
+
+Give procstat_getfiles() a new symbol version, 5BSD_1.0, that reports
+the 5BSD numbers, and keep the FBSD_1.2 one for programs built for the
+FreeBSD ABI: it reports every type above PS_FST_TYPE_INOTIFY as
+PS_FST_TYPE_UNKNOWN, so no such program can take a 5BSD type for
+something else, now or after FreeBSD assigns more numbers.  Move the
+three FreeBSD kernel types FreeBSD's libprocstat does not number to
+200-202, to be renumbered to FreeBSD's values when it assigns them.
+
+UPDATING tells which ports to rebuild.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ UPDATING                             | 11 +++++++++++
+ lib/libprocstat/Symbol.map           |  2 +-
+ lib/libprocstat/libprocstat.3        | 19 +++++++++++++++++--
+ lib/libprocstat/libprocstat.h        | 11 ++++++++---
+ lib/libprocstat/libprocstat_compat.c | 26 ++++++++++++++++++++++++++
+ 5 files changed, 63 insertions(+), 6 deletions(-)
+
+diff --git a/UPDATING b/UPDATING
+index 78ee4687cf..d0beb48a55 100644
+--- a/UPDATING
++++ b/UPDATING
+@@ -27,6 +27,17 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
+ 	world, or to merely disable the most expensive debugging functionality
+ 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
+ 
++20261227:
++	libprocstat(3) numbers its 5BSD descriptor types as the kernel does:
++	PS_FST_TYPE_MAC_CAPABILITY to PS_FST_TYPE_VNET moved from 17-25 to
++	128-136, the Linux types are 137-139, and timerfd, jail and ntsync
++	descriptors, which FreeBSD's libprocstat does not number yet, are
++	200-202.  procstat_getfiles(3) has a new symbol version (5BSD_1.0)
++	that reports these numbers; programs linked against the old one, the
++	FreeBSD ABI (FBSD_1.2), get PS_FST_TYPE_UNKNOWN for every type above
++	PS_FST_TYPE_INOTIFY.  Rebuild ports that use libprocstat.h and look at
++	the 5BSD descriptor types.
++
+ 20261223:
+ 	mac_do(4) can be loaded only at boot (from loader.conf) and cannot be
+ 	unloaded: a late kldload fails with ENOEXEC and kldunload with EBUSY.
+diff --git a/lib/libprocstat/Symbol.map b/lib/libprocstat/Symbol.map
+index 14b7a22cde..44d72b81f0 100644
+--- a/lib/libprocstat/Symbol.map
++++ b/lib/libprocstat/Symbol.map
+@@ -5,7 +5,6 @@ FBSD_1.2 {
+ 	procstat_freefiles;
+ 	procstat_freeprocs;
+ 	procstat_get_pipe_info;
+-	procstat_getfiles;
+ 	procstat_getprocs;
+ 	procstat_open_kvm;
+ 	procstat_open_sysctl;
+@@ -58,4 +57,5 @@ FBSD_1.8 {
+ 
+ 5BSD_1.0 {
+ 	procstat_get_kinfo_file;
++	procstat_getfiles;
+ };
+diff --git a/lib/libprocstat/libprocstat.3 b/lib/libprocstat/libprocstat.3
+index 1d87d9baf0..ad26b1491f 100644
+--- a/lib/libprocstat/libprocstat.3
++++ b/lib/libprocstat/libprocstat.3
+@@ -646,11 +646,26 @@ counter descriptors
+ .Pq Xr linux 4 .
+ .El
+ .Pp
+-The types numbered 128 and above are 5BSD's own and have the numbers of the
++The types numbered 128 to 199 are 5BSD's own and have the numbers of the
+ kernel's
+ .Dv KF_TYPE_*
+ constants in
+-.In sys/user.h .
++.In sys/user.h ;
++those from 200 are kernel types of
++.Fx
++that its
++.Nm
++has no number for yet.
++A program built for
++.Fx
++uses the
++.Dv FBSD_1.2
++version of
++.Fn procstat_getfiles ,
++which gives
++.Dv PS_FST_TYPE_UNKNOWN
++for every type above
++.Dv PS_FST_TYPE_INOTIFY .
+ A descriptor of a type this library does not know has the type
+ .Dv PS_FST_TYPE_UNKNOWN .
+ .Pp
+diff --git a/lib/libprocstat/libprocstat.h b/lib/libprocstat/libprocstat.h
+index f49e7cb0da..6dc47820e0 100644
+--- a/lib/libprocstat/libprocstat.h
++++ b/lib/libprocstat/libprocstat.h
+@@ -72,9 +72,6 @@
+ #define	PS_FST_TYPE_DEV		14
+ #define	PS_FST_TYPE_EVENTFD	15
+ #define	PS_FST_TYPE_INOTIFY	16
+-#define	PS_FST_TYPE_TIMERFD	17
+-#define	PS_FST_TYPE_JAILDESC	18
+-#define	PS_FST_TYPE_NTSYNC	19
+ /*
+  * 5BSD-local types use the kernel's numbers (KF_TYPE_*, 128 and up), so
+  * that new FreeBSD types cannot collide with them.
+@@ -91,6 +88,14 @@
+ #define	PS_FST_TYPE_LINUXPIDFD	137
+ #define	PS_FST_TYPE_LINUXSIGNALFD	138
+ #define	PS_FST_TYPE_LINUXPERF	139
++/*
++ * FreeBSD kernel types that FreeBSD's libprocstat has no number for yet.
++ * They stay out of FreeBSD's range so that its numbers can be taken when
++ * it assigns them.
++ */
++#define	PS_FST_TYPE_TIMERFD	200
++#define	PS_FST_TYPE_JAILDESC	201
++#define	PS_FST_TYPE_NTSYNC	202
+ 
+ /*
+  * Special descriptor numbers.
+diff --git a/lib/libprocstat/libprocstat_compat.c b/lib/libprocstat/libprocstat_compat.c
+index 63eb356787..802911671e 100644
+--- a/lib/libprocstat/libprocstat_compat.c
++++ b/lib/libprocstat/libprocstat_compat.c
+@@ -25,6 +25,7 @@
+  */
+ 
+ #include <sys/param.h>
++#include <sys/queue.h>
+ #include <sys/user.h>
+ #include <sys/socket.h>
+ #include <string.h>
+@@ -101,6 +102,8 @@ int	freebsd11_procstat_get_vnode_info(struct procstat *procstat,
+     struct filestat *fst, struct freebsd11_vnstat *vn, char *errbuf);
+ int	freebsd12_procstat_get_vnode_info(struct procstat *procstat,
+     struct filestat *fst, struct freebsd12_vnstat *vn_compat, char *errbuf);
++struct filestat_list *freebsd_procstat_getfiles(struct procstat *procstat,
++    struct kinfo_proc *kp, int mmapped);
+ 
+ static const char trunc_name[] = "<TRUNCATED>";
+ 
+@@ -247,6 +250,29 @@ freebsd12_procstat_get_vnode_info(struct procstat *procstat,
+ 	return (0);
+ }
+ 
++/*
++ * procstat_getfiles() of the FreeBSD ABI: a program built for FreeBSD knows
++ * the descriptor types of FreeBSD's libprocstat.h only, 1 to 16, so every
++ * other type is PS_FST_TYPE_UNKNOWN to it rather than a number that means
++ * something else to it, or will once FreeBSD assigns that number.
++ */
++struct filestat_list *
++freebsd_procstat_getfiles(struct procstat *procstat, struct kinfo_proc *kp,
++    int mmapped)
++{
++	struct filestat_list *head;
++	struct filestat *fst;
++
++	head = procstat_getfiles(procstat, kp, mmapped);
++	if (head == NULL)
++		return (NULL);
++	STAILQ_FOREACH(fst, head, next)
++		if (fst->fs_type > PS_FST_TYPE_INOTIFY)
++			fst->fs_type = PS_FST_TYPE_UNKNOWN;
++	return (head);
++}
++
++__sym_compat(procstat_getfiles, freebsd_procstat_getfiles, FBSD_1.2);
+ __sym_compat(procstat_get_pts_info, freebsd11_procstat_get_pts_info, FBSD_1.2);
+ __sym_compat(procstat_get_socket_info, freebsd11_procstat_get_socket_info,
+     FBSD_1.2);
+-- 
+2.98.0
+

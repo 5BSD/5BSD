@@ -1,0 +1,194 @@
+From 85cc0761552bd2e2d772f27274ee5aeec57f9783 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:38:06 -0600
+Subject: [PATCH 16/29] procstat: show the state of issuer and grant
+ descriptors
+
+From the new kf_authority record, procstat -f shows "revoked" for an
+issuer or grant that is revoked, and for a grant its mode, roles,
+numbers of images and library directories and "installed" once a
+single-use grant was taken.
+
+Test: an issuer's record has the state and no identity.  An issuer can
+be made only by init or on a test kernel with a test issuer, so the test
+skips elsewhere.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ usr.bin/procstat/procstat.1             | 11 +++++++++
+ usr.bin/procstat/procstat_files.c       | 32 +++++++++++++++++++++++++
+ usr.bin/procstat/tests/fdhold.c         | 10 ++++++++
+ usr.bin/procstat/tests/procstat_test.sh | 30 +++++++++++++++++++++++
+ 4 files changed, 83 insertions(+)
+
+diff --git a/usr.bin/procstat/procstat.1 b/usr.bin/procstat/procstat.1
+index 0f48e01c8d..5d98c6c599 100644
+--- a/usr.bin/procstat/procstat.1
++++ b/usr.bin/procstat/procstat.1
+@@ -406,6 +406,17 @@ the object, as
+ .Ar key Ns = Ns Ar value
+ words in text and as keys of their own in structured output:
+ .Bl -tag -width X -compact
++.It A
++.Dq revoked
++once the issuer is revoked
++.It G
++mode
++.Pq single_use or registered ,
++roles, numbers of images and library directories,
++.Dq installed
++once a single-use grant was taken, and
++.Dq revoked
++once it or its issuer is revoked; never the identities
+ .It c
+ kind
+ .Pq end, listener or connector ,
+diff --git a/usr.bin/procstat/procstat_files.c b/usr.bin/procstat/procstat_files.c
+index 964b6209aa..aa5d855519 100644
+--- a/usr.bin/procstat/procstat_files.c
++++ b/usr.bin/procstat/procstat_files.c
+@@ -29,6 +29,7 @@
+ 
+ #include <sys/param.h>
+ #include <sys/capsicum.h>
++#include <sys/cap_authority.h>
+ #include <sys/channel.h>
+ #include <sys/envfd.h>
+ #include <sys/socket.h>
+@@ -411,6 +412,8 @@ has_file_details(int type)
+ {
+ 
+ 	switch (type) {
++	case PS_FST_TYPE_AUTHISSUER:
++	case PS_FST_TYPE_LAUNCHGRANT:
+ 	case PS_FST_TYPE_CHANNEL:
+ 	case PS_FST_TYPE_ENVFD:
+ 	case PS_FST_TYPE_IFNET:
+@@ -436,6 +439,7 @@ print_file_details(struct procstat *procstat, struct filestat *fst)
+ 	struct kinfo_file kif;
+ 	const char *str;
+ 	__typeof__(kif.kf_un.kf_ntsync) *nt;
++	bool revoked;
+ 
+ 	if (procstat_get_kinfo_file(procstat, fst, &kif, NULL) != 0)
+ 		return (false);
+@@ -448,6 +452,34 @@ print_file_details(struct procstat *procstat, struct filestat *fst)
+ 		xo_emit(" jid={:jail_id/%d}", kif.kf_un.kf_jail.kf_jid);
+ 		return (true);
+ 
++	case PS_FST_TYPE_LAUNCHGRANT:
++		switch (kif.kf_un.kf_authority.kf_auth_mode) {
++		case LG_SINGLE_USE:	str = "single_use"; break;
++		case LG_REGISTERED:	str = "registered"; break;
++		default:		str = NULL; break;
++		}
++		if (str != NULL)
++			xo_emit(" {:grant_mode/%s}", str);
++		else
++			xo_emit(" mode={:grant_mode/%u}",
++			    kif.kf_un.kf_authority.kf_auth_mode);
++		xo_emit(" roles={q:grant_roles/%#x} images={:grant_images/%u}"
++		    " libdirs={:grant_libdirs/%u}",
++		    kif.kf_un.kf_authority.kf_auth_roles,
++		    kif.kf_un.kf_authority.kf_auth_nimages,
++		    kif.kf_un.kf_authority.kf_auth_nlibdirs);
++		if ((kif.kf_un.kf_authority.kf_auth_flags &
++		    KF_AUTH_INSTALLED) != 0)
++			xo_emit(" {:grant_state/installed}");
++		/* FALLTHROUGH */
++	case PS_FST_TYPE_AUTHISSUER:
++		revoked = (kif.kf_un.kf_authority.kf_auth_flags &
++		    KF_AUTH_REVOKED) != 0;
++		xo_emit("{e:revoked/%u}", revoked ? 1U : 0U);
++		if (revoked)
++			xo_emit(" revoked");
++		return (true);
++
+ 	case PS_FST_TYPE_CHANNEL:
+ 		switch (kif.kf_un.kf_channel.kf_chan_kind) {
+ 		case CHAN_END:		str = "end"; break;
+diff --git a/usr.bin/procstat/tests/fdhold.c b/usr.bin/procstat/tests/fdhold.c
+index a63920dd88..76b80889ad 100644
+--- a/usr.bin/procstat/tests/fdhold.c
++++ b/usr.bin/procstat/tests/fdhold.c
+@@ -24,6 +24,7 @@
+ 
+ #include <sys/param.h>
+ #include <sys/capsicum.h>
++#include <sys/cap_authority.h>
+ #include <sys/channel.h>
+ #include <sys/cryptodesc.h>
+ #include <sys/envfd.h>
+@@ -208,6 +209,14 @@ make_ifnet(void)
+ 	return (ifnet_open("lo0", 0, IFNR_ALL, 0));
+ }
+ 
++/* Only init, or any process on a test kernel booted with a test issuer. */
++static int
++make_authissuer(void)
++{
++
++	return (auth_issuer(0));
++}
++
+ static int
+ make_vnet(void)
+ {
+@@ -283,6 +292,7 @@ static const struct {
+ 	const char	*name;
+ 	int		(*make)(void);
+ } types[] = {
++	{ "authissuer", make_authissuer },
+ 	{ "channel", make_channel },
+ 	{ "crypto", make_crypto },
+ 	{ "envfd", make_envfd },
+diff --git a/usr.bin/procstat/tests/procstat_test.sh b/usr.bin/procstat/tests/procstat_test.sh
+index 3756aa0f12..b4fb003571 100755
+--- a/usr.bin/procstat/tests/procstat_test.sh
++++ b/usr.bin/procstat/tests/procstat_test.sh
+@@ -514,6 +514,35 @@ file_details_cleanup()
+ 	stop_holder
+ }
+ 
++# An issuer can be made only by init, or on a test kernel booted with
++# kern.mac_capability.test_issuer=1.
++atf_test_case file_details_authissuer cleanup
++file_details_authissuer_head()
++{
++	atf_set "descr" "procstat -f shows the state of an issuer, not its" \
++	    "identity"
++	atf_set "require.user" "root"
++}
++file_details_authissuer_body()
++{
++	local fd
++
++	start_holder authissuer
++	fd=$(awk '$1 == "authissuer" { print $2 }' holder.out)
++	case "$fd" in
++	[0-9]*)	;;
++	*)	atf_skip "no issuer here: $(cat holder.out)" ;;
++	esac
++	atf_check -o save:procstat.json procstat --libxo json -f $HOLDER_PID
++	atf_check -o match:'"fd_type":"authissuer".*"revoked":0' \
++	    grep -oE "\"fd\":$fd,\"fd_type\":[^}]*" procstat.json
++	atf_check -s exit:1 grep -i 'identity' procstat.json
++}
++file_details_authissuer_cleanup()
++{
++	stop_holder
++}
++
+ atf_test_case kernel_stacks
+ kernel_stacks_head()
+ {
+@@ -628,5 +657,6 @@ atf_init_test_cases()
+ 	atf_add_test_case capabilities_unknown
+ 	atf_add_test_case kqueue_filters
+ 	atf_add_test_case file_details
++	atf_add_test_case file_details_authissuer
+ 	atf_add_test_case kernel_stacks
+ }
+-- 
+2.98.0
+

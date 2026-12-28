@@ -1,0 +1,516 @@
+From 7c9557b526f6f77600b718f7ff75e722e4b9086c Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:07:51 -0600
+Subject: [PATCH 05/29] fstat: name every descriptor type
+
+fstat printed nothing at all after the descriptor number for timerfd,
+inotify, jail and ntsync descriptors, and nothing for a type it does not
+know unless -v was given.  Print [timerfd], [inotify], [jaildesc] and
+[ntsync], and [type N] with the kernel's number for an unknown type.
+
+For the 5BSD types, print the name the kernel gives the object whenever
+it gives one: envfd and rdom descriptors now show theirs, as the crypto,
+MAC capability, TrustedZFS and ifnet descriptors already did, and those
+no longer print "-" when they have none.
+
+fstat.1 lists every bracketed name.  New tests, using the procstat tests'
+descriptor holder, check what fstat prints for each type the test system
+can make.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ etc/mtree/BSD.tests.dist            |   2 +
+ usr.bin/fstat/BUILD.bazel           |   5 +-
+ usr.bin/fstat/Makefile              |   5 +
+ usr.bin/fstat/fstat.1               |  75 +++++++++++--
+ usr.bin/fstat/fstat.c               |  59 +++++++---
+ usr.bin/fstat/tests/BUILD.bazel     |  14 +++
+ usr.bin/fstat/tests/Makefile        |  10 ++
+ usr.bin/fstat/tests/Makefile.depend |  15 +++
+ usr.bin/fstat/tests/fstat_test.sh   | 161 ++++++++++++++++++++++++++++
+ 9 files changed, 321 insertions(+), 25 deletions(-)
+ create mode 100644 usr.bin/fstat/tests/BUILD.bazel
+ create mode 100644 usr.bin/fstat/tests/Makefile
+ create mode 100644 usr.bin/fstat/tests/Makefile.depend
+ create mode 100644 usr.bin/fstat/tests/fstat_test.sh
+
+diff --git a/etc/mtree/BSD.tests.dist b/etc/mtree/BSD.tests.dist
+index 546b8a2e4e..4df46b29fe 100644
+--- a/etc/mtree/BSD.tests.dist
++++ b/etc/mtree/BSD.tests.dist
+@@ -1389,6 +1389,8 @@
+         ..
+         fold
+         ..
++        fstat
++        ..
+         getconf
+         ..
+         gh-bc
+diff --git a/usr.bin/fstat/BUILD.bazel b/usr.bin/fstat/BUILD.bazel
+index bfc6625976..c4787d198b 100644
+--- a/usr.bin/fstat/BUILD.bazel
++++ b/usr.bin/fstat/BUILD.bazel
+@@ -22,9 +22,10 @@ load("//tools/build/bazel:bsd_install_archive.bzl", "bsd_install_archive")
+ # Aggregate installation candidate; pkgbase subpackage construction is separate.
+ bsd_install_archive(
+     name = "install_archive", visibility = ["//usr.bin:__pkg__"],
+-    manifests = [":install_manifest"],
+-    directories = {d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=utilities","dbg"]}' for d in ["/usr/lib/debug/usr", "/usr/lib/debug/usr/bin"]},
++    manifests = [":install_manifest"] + select({"//tools/build/bazel/config:tests_enabled": ["//usr.bin/fstat/tests:install_manifest"], "//conditions:default": []}),
++    directories = select({"//tools/build/bazel/config:tests_enabled": {'/usr/lib/debug/usr': '{"owner": "root", "group": "wheel", "mode": "0755", "tags": ["package=tests", "dbg"]}', '/usr/lib/debug/usr/bin': '{"owner": "root", "group": "wheel", "mode": "0755", "tags": ["package=utilities", "dbg"]}', '/usr/lib/debug/usr/tests': '{"owner": "root", "group": "wheel", "mode": "0755", "tags": ["package=tests", "dbg"]}', '/usr/lib/debug/usr/tests/usr.bin': '{"owner": "root", "group": "wheel", "mode": "0755", "tags": ["package=tests", "dbg"]}', '/usr/lib/debug/usr/tests/usr.bin/fstat': '{"owner": "root", "group": "wheel", "mode": "0755", "tags": ["package=tests", "dbg"]}', '/usr/tests/usr.bin/fstat': '{"owner": "root", "group": "wheel", "mode": "0755", "tags": ["package=tests"]}'}, "//conditions:default": {d: '{"owner":"root","group":"wheel","mode":"0755","tags":["package=utilities","dbg"]}' for d in ["/usr/lib/debug/usr", "/usr/lib/debug/usr/bin"]}}),
+     mtree_specs = {
++        "//etc/mtree:BSD.tests.dist": "/usr/tests",
+         "//etc/mtree:BSD.root.dist": "/",
+         "//etc/mtree:BSD.usr.dist": "/usr",
+         "//etc/mtree:BSD.include.dist": "/usr/include",
+diff --git a/usr.bin/fstat/Makefile b/usr.bin/fstat/Makefile
+index f8617fd0c6..8889754874 100644
+--- a/usr.bin/fstat/Makefile
++++ b/usr.bin/fstat/Makefile
+@@ -1,3 +1,5 @@
++.include <src.opts.mk>
++
+ PROG=	fstat
+ SRCS=	fstat.c fuser.c main.c
+ LINKS=	${BINDIR}/fstat ${BINDIR}/fuser
+@@ -5,4 +7,7 @@ LIBADD=	procstat
+ 
+ MAN=	fuser.1 fstat.1
+ 
++HAS_TESTS=
++SUBDIR.${MK_TESTS}+= tests
++
+ .include <bsd.prog.mk>
+diff --git a/usr.bin/fstat/fstat.1 b/usr.bin/fstat/fstat.1
+index d69466f974..c28c7512be 100644
+--- a/usr.bin/fstat/fstat.1
++++ b/usr.bin/fstat/fstat.1
+@@ -25,7 +25,7 @@
+ .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ .\" SUCH DAMAGE.
+ .\"
+-.Dd August 16, 2026
++.Dd December 26, 2026
+ .Dt FSTAT 1
+ .Os
+ .Sh NAME
+@@ -139,14 +139,71 @@ correspond to the remaining headers\(em the format of the line
+ is described later under
+ .Sx SOCKETS .
+ .Pp
+-Non-vnode capability descriptors are identified by a bracketed type name.
+-Cryptographic capabilities, MAC capabilities, and TrustedZFS dataset handles
+-are shown as
+-.Ql [crypto] ,
+-.Ql [mac_capability] ,
+-and
+-.Ql [zfshandle] ,
+-respectively, followed by safe descriptor identity metadata when available.
++Other descriptors are identified by a bracketed type name:
++.Pp
++.Bl -tag -width ".Ql [mac_capability]" -compact
++.It Ql [authissuer]
++launch authority issuer
++.Pq Xr auth_issuer 2
++.It Ql [channel]
++channel end, listener or connector
++.Pq Xr channel 4
++.It Ql [crypto]
++cryptographic capability descriptor
++.Pq Xr crypto 4
++.It Ql [envfd]
++environment descriptor
++.Pq Xr envfd 2
++.It Ql [eventfd]
++event descriptor
++.Pq Xr eventfd 2
++.It Ql [ifnet]
++network interface
++.Pq Xr ifnet 2
++.It Ql [inotify]
++inotify descriptor
++.Pq Xr inotify 2
++.It Ql [jaildesc]
++jail descriptor
++.Pq Xr jail 2
++.It Ql [kqueue]
++kernel event queue
++.Pq Xr kqueue 2
++.It Ql [launchgrant]
++launch grant
++.Pq Xr auth_grant 2
++.It Ql [mac_capability]
++MAC capability descriptor
++.Pq Xr mac_capability 4
++.It Ql [mqueue]
++POSIX message queue
++.It Ql [ntsync]
++NT synchronization object
++.Pq Xr ntsync 4
++.It Ql [procdesc]
++process descriptor
++.Pq Xr procdesc 4
++.It Ql [rdom]
++resource domain
++.Pq Xr rdom 4
++.It Ql [timerfd]
++timer descriptor
++.Pq Xr timerfd 2
++.It Ql [vnet]
++virtual network stack
++.Pq Xr vnet_create 2
++.It Ql [zfshandle]
++TrustedZFS dataset handle
++.It Ql "[type N]"
++a type that
++.Nm
++does not know;
++.Ar N
++is the kernel's number for it
++.El
++.Pp
++The 5BSD types are followed by the name the kernel gives the object, when it
++gives one.
+ .It Sy MOUNT
+ If the
+ .Fl n
+diff --git a/usr.bin/fstat/fstat.c b/usr.bin/fstat/fstat.c
+index e662c70870..3ffddf11d1 100644
+--- a/usr.bin/fstat/fstat.c
++++ b/usr.bin/fstat/fstat.c
+@@ -84,6 +84,7 @@ static void	dofiles(struct procstat *procstat, struct kinfo_proc *p);
+ static void	print_access_flags(int flags);
+ static void	print_file_info(struct procstat *procstat,
+     struct filestat *fst, const char *uname, const char *cmd, int pid);
++static void	print_named_info(struct filestat *fst, const char *name);
+ static void	print_pipe_info(struct procstat *procstat,
+     struct filestat *fst);
+ static void	print_pts_info(struct procstat *procstat,
+@@ -235,6 +236,7 @@ static void
+ print_file_info(struct procstat *procstat, struct filestat *fst,
+     const char *uname, const char *cmd, int pid)
+ {
++	struct kinfo_file kif;
+ 	struct vnstat vn;
+ 	DEVS *d;
+ 	const char *filename;
+@@ -320,41 +322,57 @@ print_file_info(struct procstat *procstat, struct filestat *fst,
+ 	case PS_FST_TYPE_EVENTFD:
+ 		printf(" [eventfd]");
+ 		break;
++	case PS_FST_TYPE_TIMERFD:
++		printf(" [timerfd]");
++		break;
++	case PS_FST_TYPE_INOTIFY:
++		printf(" [inotify]");
++		break;
++	case PS_FST_TYPE_JAILDESC:
++		printf(" [jaildesc]");
++		break;
++	case PS_FST_TYPE_NTSYNC:
++		printf(" [ntsync]");
++		break;
+ 	case PS_FST_TYPE_MAC_CAPABILITY:
+-		printf(" [mac_capability] %s",
+-		    fst->fs_path != NULL ? fst->fs_path : "-");
++		print_named_info(fst, "mac_capability");
+ 		break;
+ 	case PS_FST_TYPE_ENVFD:
+-		printf(" [envfd]");
++		print_named_info(fst, "envfd");
+ 		break;
+ 	case PS_FST_TYPE_CRYPTO:
+-		printf(" [crypto] %s",
+-		    fst->fs_path != NULL ? fst->fs_path : "-");
++		print_named_info(fst, "crypto");
+ 		break;
+ 	case PS_FST_TYPE_ZFSHANDLE:
+-		printf(" [zfshandle] %s",
+-		    fst->fs_path != NULL ? fst->fs_path : "-");
++		print_named_info(fst, "zfshandle");
+ 		break;
+ 	case PS_FST_TYPE_AUTHISSUER:
+-		printf(" [authissuer]");
++		print_named_info(fst, "authissuer");
+ 		break;
+ 	case PS_FST_TYPE_LAUNCHGRANT:
+-		printf(" [launchgrant]");
++		print_named_info(fst, "launchgrant");
+ 		break;
+ 	case PS_FST_TYPE_CHANNEL:
+-		printf(" [channel]");
++		print_named_info(fst, "channel");
+ 		break;
+ 	case PS_FST_TYPE_RDOM:
+-		printf(" [rdom]");
++		print_named_info(fst, "rdom");
+ 		break;
+ 	case PS_FST_TYPE_IFNET:
+-		printf(" [ifnet] %s",
+-		    fst->fs_path != NULL ? fst->fs_path : "-");
++		print_named_info(fst, "ifnet");
+ 		break;
+ 	case PS_FST_TYPE_VNET:
+-		printf(" [vnet]");
++		print_named_info(fst, "vnet");
+ 		break;
+ 	default:
++		/*
++		 * A type this fstat does not know: show the kernel's
++		 * number for it rather than nothing.
++		 */
++		if (procstat_get_kinfo_file(procstat, fst, &kif, NULL) == 0)
++			printf(" [type %d]", kif.kf_type);
++		else
++			printf(" [unknown]");
+ 		if (vflg)
+ 			fprintf(stderr,
+ 			    "unknown file type %d for file %d of pid %d\n",
+@@ -530,6 +548,19 @@ print_socket_info(struct procstat *procstat, struct filestat *fst)
+ 	}
+ }
+ 
++/*
++ * A descriptor without a type-specific accessor: its bracketed type name,
++ * then the name the kernel gives the object, if any.
++ */
++static void
++print_named_info(struct filestat *fst, const char *name)
++{
++
++	printf(" [%s]", name);
++	if (fst->fs_path != NULL)
++		printf(" %s", fst->fs_path);
++}
++
+ static void
+ print_pipe_info(struct procstat *procstat, struct filestat *fst)
+ {
+diff --git a/usr.bin/fstat/tests/BUILD.bazel b/usr.bin/fstat/tests/BUILD.bazel
+new file mode 100644
+index 0000000000..b6b576fb27
+--- /dev/null
++++ b/usr.bin/fstat/tests/BUILD.bazel
+@@ -0,0 +1,14 @@
++# SPDX-License-Identifier: BSD-2-Clause
++load("//tools/build/bazel:bsd_artifacts.bzl", "bsd_script_wrapper")
++load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_kyuafile")
++load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
++# fdhold, the descriptor holder, is the procstat tests' helper.
++utility_installation(name = "fdhold_install", program = "fdhold", binary = "//usr.bin/procstat/tests:fdhold", manual = None, package = "tests", bindir = "/usr/tests/usr.bin/fstat")
++bsd_script_wrapper(name = "fstat_test", body = "fstat_test.sh", interpreter = "/usr/libexec/atf-sh",
++    cat = "@bsd_sdk//toolchain:cat", cat_runtime = ["@bsd_sdk//toolchain:cat_runtime"], redirect = "@bsd_sdk//toolchain:stdout_redirect")
++bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = ["fstat_test"], interfaces = {"fstat_test": "atf"})
++bsd_install_file(name = "install_shell", src = ":fstat_test", destination = "/usr/tests/usr.bin/fstat/fstat_test",
++    owner = "root", group = "wheel", mode = "0555", install_tags = ["package=tests"])
++bsd_install_file(name = "install_kyuafile", src = ":kyuafile", destination = "/usr/tests/usr.bin/fstat/Kyuafile",
++    owner = "root", group = "wheel", mode = "0444", install_tags = ["package=tests"])
++bsd_install_manifest(name = "install_manifest", entries = [":install_shell", ":install_kyuafile", ":fdhold_install_binary", ":fdhold_install_symbols_file"], visibility = ["//visibility:public"])
+diff --git a/usr.bin/fstat/tests/Makefile b/usr.bin/fstat/tests/Makefile
+new file mode 100644
+index 0000000000..8ab9ad54c9
+--- /dev/null
++++ b/usr.bin/fstat/tests/Makefile
+@@ -0,0 +1,10 @@
++# fdhold, the descriptor holder, is the procstat tests' helper.
++.PATH:		${SRCTOP}/usr.bin/procstat/tests
++
++ATF_TESTS_SH+=	fstat_test
++
++PROGS+=		fdhold
++
++BINDIR=		${TESTSDIR}
++
++.include <bsd.test.mk>
+diff --git a/usr.bin/fstat/tests/Makefile.depend b/usr.bin/fstat/tests/Makefile.depend
+new file mode 100644
+index 0000000000..d80b3a4991
+--- /dev/null
++++ b/usr.bin/fstat/tests/Makefile.depend
+@@ -0,0 +1,15 @@
++# Autogenerated - do NOT edit!
++
++DIRDEPS = \
++	gnu/lib/csu \
++	include \
++	lib/${CSU_DIR} \
++	lib/libc \
++	lib/libcompiler_rt \
++
++
++.include <dirdeps.mk>
++
++.if ${DEP_RELDIR} == ${_DEP_RELDIR}
++# local dependencies - needed for -jN in clean tree
++.endif
+diff --git a/usr.bin/fstat/tests/fstat_test.sh b/usr.bin/fstat/tests/fstat_test.sh
+new file mode 100644
+index 0000000000..18a1c06335
+--- /dev/null
++++ b/usr.bin/fstat/tests/fstat_test.sh
+@@ -0,0 +1,161 @@
++#
++# SPDX-License-Identifier: BSD-2-Clause
++#
++# Copyright (c) 2026 Kory Heard
++#
++
++# fdhold opens one descriptor of each type it is given and waits; its pid
++# is kept in a file for the cleanup routine.
++start_holder()
++{
++	mkfifo holder.fifo || atf_fail "mkfifo"
++	$(atf_get_srcdir)/fdhold "$@" >holder.fifo &
++	echo $! >holder.pid
++	: >holder.out
++	while read -r type fd rest; do
++		[ "$type" = ready ] && break
++		echo "$type $fd $rest" >>holder.out
++	done <holder.fifo
++	rm holder.fifo
++	[ "$type" = ready ] || atf_fail "fdhold did not start: $(cat holder.out)"
++	HOLDER_PID=$(cat holder.pid)
++}
++
++stop_holder()
++{
++	if [ -f holder.pid ]; then
++		kill $(cat holder.pid) 2>/dev/null
++		rm -f holder.pid
++	fi
++}
++
++holder_fd()
++{
++	local fd
++
++	fd=$(awk -v t="$1" '$1 == t { print $2 }' holder.out)
++	case "$fd" in
++	[0-9]*)	echo "$fd" ;;
++	*)	atf_fail "fdhold could not open $1: $(grep "^$1 " holder.out)" ;;
++	esac
++}
++
++# check_fstat_type TYPE RE: what fstat prints after the descriptor number
++# of the descriptor of TYPE matches the extended regular expression ^RE$.
++check_fstat_type()
++{
++	local fd
++
++	start_holder "$1"
++	fd=$(holder_fd "$1")
++	atf_check -o save:fstat.out fstat -p $HOLDER_PID
++	atf_check -o match:"^$2\$" awk -v fd=$fd \
++	    '$4 == fd { $1 = $2 = $3 = $4 = ""; sub(/^ +/, ""); print }' \
++	    fstat.out
++	stop_holder
++}
++
++atf_test_case type_timerfd cleanup
++type_timerfd_head()
++{
++	atf_set "descr" "fstat names a timerfd descriptor"
++}
++type_timerfd_body()
++{
++	check_fstat_type timerfd '\[timerfd\]'
++}
++type_timerfd_cleanup()
++{
++	stop_holder
++}
++
++atf_test_case type_inotify cleanup
++type_inotify_head()
++{
++	atf_set "descr" "fstat names an inotify descriptor"
++}
++type_inotify_body()
++{
++	check_fstat_type inotify '\[inotify\]'
++}
++type_inotify_cleanup()
++{
++	stop_holder
++}
++
++atf_test_case type_jaildesc cleanup
++type_jaildesc_head()
++{
++	atf_set "descr" "fstat names a jail descriptor"
++	atf_set "require.user" "root"
++}
++type_jaildesc_body()
++{
++	check_fstat_type jaildesc '\[jaildesc\]'
++}
++type_jaildesc_cleanup()
++{
++	stop_holder
++}
++
++atf_test_case type_ntsync cleanup
++type_ntsync_head()
++{
++	atf_set "descr" "fstat names an ntsync object"
++	atf_set "require.kmods" "ntsync"
++}
++type_ntsync_body()
++{
++	check_fstat_type ntsync '\[ntsync\]'
++}
++type_ntsync_cleanup()
++{
++	stop_holder
++}
++
++atf_test_case type_5bsd cleanup
++type_5bsd_head()
++{
++	atf_set "descr" "fstat names each 5BSD descriptor type, with the" \
++	    "kernel's name for the object where it has one"
++	atf_set "require.user" "root"
++}
++type_5bsd_body()
++{
++	check_fstat_type channel '\[channel\]'
++	check_fstat_type crypto '\[crypto\] crypto:.*:rights=0x[0-9a-f]+:.*'
++	check_fstat_type envfd '\[envfd\] envfd:FDHOLD'
++	check_fstat_type ifnet '\[ifnet\] lo0'
++	check_fstat_type rdom '\[rdom\] rdom:[0-9]+'
++	check_fstat_type vnet '\[vnet\]'
++}
++type_5bsd_cleanup()
++{
++	stop_holder
++}
++
++atf_test_case type_freebsd cleanup
++type_freebsd_head()
++{
++	atf_set "descr" "fstat names the other FreeBSD descriptor types"
++}
++type_freebsd_body()
++{
++	check_fstat_type eventfd '\[eventfd\]'
++	check_fstat_type kqueue '\[kqueue\]'
++	check_fstat_type procdesc '\[procdesc\]'
++}
++type_freebsd_cleanup()
++{
++	stop_holder
++}
++
++atf_init_test_cases()
++{
++	atf_add_test_case type_timerfd
++	atf_add_test_case type_inotify
++	atf_add_test_case type_jaildesc
++	atf_add_test_case type_ntsync
++	atf_add_test_case type_5bsd
++	atf_add_test_case type_freebsd
++}
+-- 
+2.98.0
+

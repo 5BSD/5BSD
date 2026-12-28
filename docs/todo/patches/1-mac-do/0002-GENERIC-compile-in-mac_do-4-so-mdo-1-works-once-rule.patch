@@ -1,0 +1,444 @@
+From f2fd6f0f72b7a141ced6ce5c5436f3deab3569f7 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sun, 27 Dec 2026 01:18:03 -0600
+Subject: [PATCH 2/2] GENERIC: compile in mac_do(4) so mdo(1) works once rules
+ are set
+
+mac_do can only be loaded at boot, so a system that wanted mdo(1) had to
+add mac_do_load="YES" and reboot first.  Compile it into the amd64, arm64
+and riscv GENERIC kernels next to the other MAC policies.  The defaults
+are unchanged: no rules, so no credential change is allowed until an
+administrator sets security.mac.do.rules, and only /usr/bin/mdo may use
+them.  New jails still have mac_do disabled unless given mac.do.rules.
+
+The Bazel GENERIC kernels get mac_do.o: a built-in object target for
+amd64 and arm64 and its row in both input catalogs, at the place config -J
+puts it (before mac_ntpd on amd64, before mac_veriexec on arm64).
+
+mac_do(4), mdo(1), the sessions chapter of the book and UPDATING say how
+to enable a rule: uid=N>uid=0 allows "mdo -i"; a plain "mdo" also asks
+for root's login groups, which uid=N>uid=0,gid=*,+gid=* (or, for wheel,
+gid=0>uid=0,gid=*,+gid=*) allows.  They say how jails differ, and to delegate one
+command through a whitelisted helper instead of mdo.  The lifecycle test
+accepts a compiled-in policy, which kldunload cannot find as a file.
+
+Test: GENERIC-TEST guest MACDO-1: defaults, rules (per user, wheel,
+joined), exec_paths and per-jail rules; sys/mac/do and mac_do_node_test.
+kernel-inputs-catalog-check.py passes.
+Not run: Bazel kernel build, arm64 and riscv kernels.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ UPDATING                                      | 15 ++++
+ docs/book/src/compat/sessions.md              | 35 ++++++++++
+ share/man/man4/mac_do.4                       | 70 ++++++++++++++++++-
+ stand/defaults/loader.conf                    |  8 +--
+ sys/amd64/conf/GENERIC                        |  5 ++
+ sys/arm64/conf/GENERIC                        |  5 ++
+ sys/riscv/conf/GENERIC                        |  1 +
+ sys/security/mac_do/BUILD.bazel               | 18 +++--
+ tests/sys/mac/mac_do_lifecycle_test.sh        | 17 +++--
+ .../bazel/amd64_generic_kernel_inputs.bzl     |  2 +
+ .../bazel/arm64_generic_kernel_inputs.bzl     |  2 +
+ usr.bin/mdo/mdo.1                             | 31 +++++++-
+ 12 files changed, 192 insertions(+), 17 deletions(-)
+
+diff --git a/UPDATING b/UPDATING
+index 78ee4687cf..e9319739b4 100644
+--- a/UPDATING
++++ b/UPDATING
+@@ -27,6 +27,21 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
+ 	world, or to merely disable the most expensive debugging functionality
+ 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
+ 
++20261227:
++	The GENERIC kernels compile in mac_do(4) (options MAC_DO), so mdo(1)
++	works for an unprivileged user once an administrator sets a rule, for
++	example in sysctl.conf(5):
++		security.mac.do.rules=uid=1001>uid=0
++	lets user 1001 run "mdo -i command" as root, keeping its groups; for
++	a plain "mdo command" the rule must also allow root's login groups:
++		security.mac.do.rules=uid=1001>uid=0,gid=*,+gid=*
++	(gid=0>uid=0,gid=*,+gid=* does the same for the members of wheel).
++	There are no rules by default, and mac_do allows no credential change
++	until one is set.  Jails need their own mac.do.rules jail parameter.
++	A mac_do_load="YES" line in loader.conf(5) is no longer needed with
++	GENERIC; the loader's copy of mac_do.ko is then refused as already
++	present.  See mac_do(4) and mdo(1).
++
+ 20261223:
+ 	mac_do(4) can be loaded only at boot (from loader.conf) and cannot be
+ 	unloaded: a late kldload fails with ENOEXEC and kldunload with EBUSY.
+diff --git a/docs/book/src/compat/sessions.md b/docs/book/src/compat/sessions.md
+index 15fae61986..713df52d9a 100644
+--- a/docs/book/src/compat/sessions.md
++++ b/docs/book/src/compat/sessions.md
+@@ -66,6 +66,41 @@ A capability-aware client must report when it cannot reach a required service.
+ Kernel-held references do not recreate server-side state after SwitchBoard dies;
+ route recovery needs separate handling and must not grant stale authority.
+ 
++## Delegating root: mdo
++
++The GENERIC kernels compile in mac_do(4), so `mdo(1)` works as soon as an
++administrator gives a user a rule. There are no rules by default: until then
++mac_do allows no credential change. A rule set in sysctl.conf(5) applies at
++every boot:
++
++```
++security.mac.do.rules=uid=1001>uid=0
++```
++
++User 1001 can then run `mdo -i command` as root, keeping its groups. A plain
++`mdo command` also asks for root's login groups, so its rule must allow any
++groups, for one user or for every member of `wheel` (group 0):
++
++```
++security.mac.do.rules=uid=1001>uid=0,gid=*,+gid=*
++security.mac.do.rules=gid=0>uid=0,gid=*,+gid=*
++```
++
++Several rules are joined with `;`. Host rules do not reach jails: a jail uses mac_do only
++with its own `mac.do.rules` jail parameter. mac_do(4) gives the rule syntax.
++
++mdo differs from `doas` or `sudo` from ports. The kernel decides: mac_do checks
++each setcred(2) against the rules, and mdo is an ordinary program without the
++setuid bit, so a fault in it cannot grant more than the rules allow. It asks
++for no password and keeps no per-command policy: a rule lets the user become
++the target, whatever mdo then runs. Rules apply to every executable in
++`security.mac.do.exec_paths` (by default only `/usr/bin/mdo`). To delegate a
++single command, whitelist a small helper that changes its credentials and
++performs only that command, in place of mdo.
++
++Changing UID through mdo is a UNIX identity change like `su`: as the table
++above shows, it changes no software attributes.
++
+ ## Verification and remaining boundaries
+ 
+ Development QEMU tests exercise stock console login, `su`, and SSH password,
+diff --git a/share/man/man4/mac_do.4 b/share/man/man4/mac_do.4
+index 96385d950f..3a00b69cbc 100644
+--- a/share/man/man4/mac_do.4
++++ b/share/man/man4/mac_do.4
+@@ -8,7 +8,7 @@
+ .\" <olce@FreeBSD.org> at Kumacom SARL under sponsorship from the FreeBSD
+ .\" Foundation.
+ .\"
+-.Dd December 23, 2026
++.Dd December 27, 2026
+ .Dt MAC_DO 4
+ .Os
+ .Sh NAME
+@@ -24,6 +24,8 @@ file:
+ .Cd "options MAC_DO"
+ .Ed
+ .Pp
++The 5BSD GENERIC kernels include both lines.
++.Pp
+ Alternately, to load this policy module at boot time, place the following line
+ in your kernel configuration file:
+ .Bd -ragged -offset indent
+@@ -451,6 +453,70 @@ a read or a modification, are sequentially consistent.
+ In other words, they appear to be atomic, and all threads see them happening in
+ the same order.
+ .Sh EXAMPLES
++.Ss Enabling Rules
++With no rules
++.Nm
++allows no credentials transition.
++To let the user with user ID 1001 become root with
++.Xr mdo 1
++at every boot, add to
++.Xr sysctl.conf 5 :
++.Bd -literal -offset indent
++security.mac.do.rules=uid=1001>uid=0
++.Ed
++.Pp
++and to apply it at once:
++.Bd -literal -offset indent
++sysctl security.mac.do.rules='uid=1001>uid=0'
++.Ed
++.Pp
++This rule allows user ID 0 but keeps the user's groups
++.Pq see Sx Defaults for the Ao to Ac Part ,
++so
++.Ql mdo -i command
++runs
++.Ar command
++as root, while a plain
++.Ql mdo command ,
++which asks for root's login groups, is refused.
++For a plain
++.Ql mdo command
++to work, the rule must allow any groups as well:
++.Bd -literal -offset indent
++security.mac.do.rules=uid=1001>uid=0,gid=*,+gid=*
++.Ed
++.Pp
++or, for every member of the
++.Ql wheel
++group
++.Pq group ID 0 :
++.Bd -literal -offset indent
++security.mac.do.rules=gid=0>uid=0,gid=*,+gid=*
++.Ed
++.Pp
++Several rules are separated by semicolons.
++.Pp
++Rules set on the host do not apply inside jails, where
++.Nm
++is disabled unless the jail has its own rules
++.Pq see Sx Jail Parameters .
++For example, in
++.Xr jail.conf 5 :
++.Bd -literal -offset indent
++mac.do.rules = "uid=1001>uid=0";
++.Ed
++.Pp
++Rules are not tied to an executable: any whitelisted executable can use any
++rule.
++To delegate a single command rather than a root shell, install a small helper
++executable that changes its credentials with
++.Xr setcred 2
++and then performs only that command, and set
++.Va security.mac.do.exec_paths
++to the helper's path in place of
++.Pa /usr/bin/mdo ,
++which would otherwise run any command under the same rule.
++.Ss Rule Examples
+ Here are several examples of single rules matching processes having a real user
+ ID of 10001:
+ .Bl -tag -width indent
+@@ -505,6 +571,8 @@ current supplementary groups must be kept.
+ .Xr mdo 1 ,
+ .Xr setcred 2 ,
+ .Xr mac 4 ,
++.Xr jail.conf 5 ,
++.Xr sysctl.conf 5 ,
+ .Xr jail 8 ,
+ .Xr sysctl 8
+ .Sh AUTHORS
+diff --git a/stand/defaults/loader.conf b/stand/defaults/loader.conf
+index 1cdc9d115c..befd11e586 100644
+--- a/stand/defaults/loader.conf
++++ b/stand/defaults/loader.conf
+@@ -193,10 +193,10 @@ iwm9000fw_type="firmware"
+ 
+ ###  5BSD always-present subsystems  ########################
+ # DTrace (framework and kernel providers), hwt, hwpmc, ZFS, pf, dummynet,
+-# nullfs, fdescfs, mqueuefs, if_bridge, epair, cuse, mac_ntpd, the base USB,
+-# HID and Bluetooth drivers, smbus(4) and iic(4) are compiled into GENERIC
+-# (the SMBus controller drivers stay modules that devmatch(8) loads).  The
+-# loader loads the modules that are not -- linux_common, linux64, linprocfs,
++# nullfs, fdescfs, mqueuefs, if_bridge, epair, cuse, mac_ntpd, mac_do, the
++# base USB, HID and Bluetooth drivers, smbus(4) and iic(4) are compiled into
++# GENERIC (the SMBus controller drivers stay modules that devmatch(8) loads).
++# The loader loads the modules that are not -- linux_common, linux64, linprocfs,
+ # linsysfs, vmm, hypertrace, kinst, fasttrap and uvideo -- on every boot
+ # (stand/lua/config.lua); there are no *_load lines for them.  One of them
+ # set to NO here or named in module_blacklist is left out (uvideo_load="NO"
+diff --git a/sys/amd64/conf/GENERIC b/sys/amd64/conf/GENERIC
+index b81b172d85..e7770af946 100644
+--- a/sys/amd64/conf/GENERIC
++++ b/sys/amd64/conf/GENERIC
+@@ -365,6 +365,11 @@ options 	OES			# OpenEndpointSecurity
+ options 	MAC_ABAC		# Attribute-based access control MAC policy
+ device		dq			# DescriptorQueue: controller-served descriptors
+ 
++# mac_do(4) loads at boot only, so it is compiled in: mdo(1) works as soon as
++# an administrator sets security.mac.do.rules.  There are no rules by
++# default, so it grants no credential change until then.
++options 	MAC_DO			# Rule-based credential changes for mdo(1)
++
+ # Verified-execution enforcement compiled into the trusted kernel rather than a
+ # late-loadable policy.  Inactive unless a verified manifest is supplied and
+ # enforcement is explicitly entered.
+diff --git a/sys/arm64/conf/GENERIC b/sys/arm64/conf/GENERIC
+index 1618cd01b1..0b5b301895 100644
+--- a/sys/arm64/conf/GENERIC
++++ b/sys/arm64/conf/GENERIC
+@@ -57,4 +57,9 @@ options 	MAC_VERIEXEC
+ options 	MAC_VERIEXEC_SHA256
+ device		mac_veriexec_parser
+ 
++# mac_do(4) loads at boot only, so it is compiled in: mdo(1) works as soon as
++# an administrator sets security.mac.do.rules.  There are no rules by
++# default, so it grants no credential change until then.
++options 	MAC_DO			# Rule-based credential changes for mdo(1)
++
+ device		virtio_dtrace		# HyperTrace VirtIO guest frontend
+diff --git a/sys/riscv/conf/GENERIC b/sys/riscv/conf/GENERIC
+index 6a2f79c288..f5bc8f244b 100644
+--- a/sys/riscv/conf/GENERIC
++++ b/sys/riscv/conf/GENERIC
+@@ -71,6 +71,7 @@ options 	AUDIT			# Security event auditing
+ options 	CAPABILITY_MODE		# Capsicum capability mode
+ options 	CAPABILITIES		# Capsicum capabilities
+ options 	MAC			# TrustedBSD MAC Framework
++options 	MAC_DO			# Rule-based credential changes for mdo(1)
+ options 	KDTRACE_FRAME		# Ensure frames are compiled in
+ options 	KDTRACE_HOOKS		# Kernel DTrace hooks
+ options 	DDB_CTF			# Kernel ELF linker loads CTF data
+diff --git a/sys/security/mac_do/BUILD.bazel b/sys/security/mac_do/BUILD.bazel
+index b9ddaed18c..ee040f6e80 100644
+--- a/sys/security/mac_do/BUILD.bazel
++++ b/sys/security/mac_do/BUILD.bazel
+@@ -1,16 +1,20 @@
+ # SPDX-License-Identifier: BSD-2-Clause
+ load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module_objects")
+-amd64_generic_module_objects(srcs = ["mac_do.c"],
+-    deps = ["//sys/security/mac:policy_headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"])
++_DEPS = ["//sys/security/mac:policy_headers", "//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"]
++amd64_generic_module_objects(srcs = ["mac_do.c"], deps = _DEPS)
++
++# GENERIC compiles mac_do in (options MAC_DO); the module remains for other
++# configurations.
++load("//tools/build/bazel:amd64_generic_kernel.bzl", "amd64_generic_kernel_objects")
++amd64_generic_kernel_objects(name = "generic_builtin", srcs = ["mac_do.c"], deps = _DEPS)
++
++load("//tools/build/bazel:cross_generic_kernel.bzl", "cross_generic_kernel_objects")
++cross_generic_kernel_objects(arch = "arm64", name = "generic_builtin", srcs = ["mac_do.c"], deps = _DEPS)
+ 
+ load("//tools/build/bazel:cross_generic_module.bzl", "cross_generic_module_objects")
+ 
+ [cross_generic_module_objects(
+     arch = arch,
+     srcs = ["mac_do.c"],
+-    deps = [
+-        "//sys/security/mac:policy_headers",
+-        "//sys/contrib/ck:kernel_headers",
+-        "//sys/vm:kernel_headers",
+-    ],
++    deps = _DEPS,
+ ) for arch in ["arm64", "riscv"]]
+diff --git a/tests/sys/mac/mac_do_lifecycle_test.sh b/tests/sys/mac/mac_do_lifecycle_test.sh
+index aa4d5bacd3..04725ede88 100644
+--- a/tests/sys/mac/mac_do_lifecycle_test.sh
++++ b/tests/sys/mac/mac_do_lifecycle_test.sh
+@@ -3,18 +3,27 @@
+ #
+ # mac_do(4) is loaded at boot only and is never unloaded on 5BSD (owner
+ # decision 2026-12-23, locking audit item 25): its init and destroy sleep,
+-# which the MAC framework's writer lock forbids once booted.
++# which the MAC framework's writer lock forbids once booted.  GENERIC
++# compiles it in (options MAC_DO); other kernels load mac_do.ko from the
++# loader.
+ #
+ 
+ atf_test_case unload_refused
+ unload_refused_head()
+ {
+-	atf_set descr "kldunload of mac_do fails with EBUSY and the policy stays loaded"
++	atf_set descr "kldunload of mac_do fails and the policy stays loaded"
+ }
+ unload_refused_body()
+ {
+-	atf_check -s not-exit:0 -o empty -e match:"Device busy" \
+-	    kldunload mac_do
++	if kldstat -q -n mac_do.ko; then
++		# Loaded from mac_do.ko: the policy refuses with EBUSY.
++		atf_check -s not-exit:0 -o empty -e match:"Device busy" \
++		    kldunload mac_do
++	else
++		# Compiled into the kernel: there is no file to unload.
++		atf_check -s not-exit:0 -o empty -e match:"No such file" \
++		    kldunload mac_do
++	fi
+ 	atf_check -s exit:0 -o ignore kldstat -q -m mac_do
+ 	atf_check -s exit:0 -o ignore sysctl security.mac.do.enabled
+ }
+diff --git a/tools/build/bazel/amd64_generic_kernel_inputs.bzl b/tools/build/bazel/amd64_generic_kernel_inputs.bzl
+index 58fef32ab8..dedbef6f36 100644
+--- a/tools/build/bazel/amd64_generic_kernel_inputs.bzl
++++ b/tools/build/bazel/amd64_generic_kernel_inputs.bzl
+@@ -2034,6 +2034,7 @@ _INPUT_ROWS = [
+     ('', '{"source":"dev/mac_capability/mac_capability_coalition.c","origin":"kernel","object":"mac_capability_coalition.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"dev/mac_capability/mac_capability_node.c","origin":"kernel","object":"mac_capability_node.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"dev/mac_capability/mac_capability_isolation.c","origin":"kernel","object":"mac_capability_isolation.o","flags":0,"compile_with":null,"depends":null}'),
++    ('', '{"source":"security/mac_do/mac_do.c","origin":"kernel","object":"mac_do.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"security/mac_ntpd/mac_ntpd.c","origin":"kernel","object":"mac_ntpd.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"security/mac_veriexec/mac_veriexec.c","origin":"kernel","object":"mac_veriexec.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"security/mac_veriexec/veriexec_capimage.c","origin":"kernel","object":"veriexec_capimage.o","flags":0,"compile_with":null,"depends":null}'),
+@@ -4681,6 +4682,7 @@ _GROUP_ROWS = [
+     ('', '//sys/security/mac:generic_network_object_files'),
+     ('', '//sys/security/mac:generic_vfs_object_files'),
+     ('', '//sys/security/mac_abac:generic_builtin_object_files'),
++    ('', '//sys/security/mac_do:generic_builtin_object_files'),
+     ('', '//sys/security/mac_ntpd:generic_monitoring_devices_mac_ntpd_object_files'),
+     ('', '//sys/security/mac_veriexec:generic_builtin_object_files'),
+     ('', '//sys/security/mac_veriexec_parser:generic_builtin_object_files'),
+diff --git a/tools/build/bazel/arm64_generic_kernel_inputs.bzl b/tools/build/bazel/arm64_generic_kernel_inputs.bzl
+index dd2d1c1957..9844d8bf87 100644
+--- a/tools/build/bazel/arm64_generic_kernel_inputs.bzl
++++ b/tools/build/bazel/arm64_generic_kernel_inputs.bzl
+@@ -1509,6 +1509,7 @@ _INPUT_ROWS = [
+     "{\"source\":\"dev/mac_capability/mac_capability_coalition.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_coalition.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"dev/mac_capability/mac_capability_node.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_node.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"dev/mac_capability/mac_capability_isolation.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_isolation.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
++    "{\"source\":\"security/mac_do/mac_do.c\",\"origin\":\"kernel\",\"object\":\"mac_do.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"security/mac_veriexec/mac_veriexec.c\",\"origin\":\"kernel\",\"object\":\"mac_veriexec.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"security/mac_veriexec/veriexec_fingerprint.c\",\"origin\":\"kernel\",\"object\":\"veriexec_fingerprint.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"security/mac_veriexec/veriexec_metadata.c\",\"origin\":\"kernel\",\"object\":\"veriexec_metadata.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+@@ -2134,6 +2135,7 @@ _OBJECT_GROUPS = [
+     "//sys/security/mac:arm64_generic_object_files",
+     "//sys/security/oes:arm64_generic_builtin_object_files",
+     "//sys/security/mac_abac:arm64_generic_builtin_object_files",
++    "//sys/security/mac_do:arm64_generic_builtin_object_files",
+     "//sys/security/mac_veriexec:arm64_generic_builtin_object_files",
+     "//sys/security/mac_veriexec_parser:arm64_generic_builtin_object_files",
+     "//sys/dev/mii:arm64_generic_builtin_object_files",
+diff --git a/usr.bin/mdo/mdo.1 b/usr.bin/mdo/mdo.1
+index c1a0295535..2dd579d90b 100644
+--- a/usr.bin/mdo/mdo.1
++++ b/usr.bin/mdo/mdo.1
+@@ -9,7 +9,7 @@
+ .\" <olce@FreeBSD.org> at Kumacom SARL under sponsorship from the FreeBSD
+ .\" Foundation.
+ .\"
+-.Dd March 22, 2026
++.Dd December 27, 2026
+ .Dt MDO 1
+ .Os
+ .Sh NAME
+@@ -233,6 +233,7 @@ mdo -k --euid root --svuid root id
+ .Xr su 1 ,
+ .Xr setcred 2 ,
+ .Xr mac_do 4 ,
++.Xr sysctl.conf 5 ,
+ .Xr security 7
+ .Sh HISTORY
+ The
+@@ -269,3 +270,31 @@ solely on the requester's credentials for this purpose.
+ Specific unprivileged uses may be enabled by using the
+ .Xr mac_do 4
+ security policy.
++The 5BSD GENERIC kernels include it, with no rules: an unprivileged user can use
++.Nm
++only after an administrator sets a rule for that user, for example in
++.Xr sysctl.conf 5 :
++.Bd -literal -offset indent
++security.mac.do.rules=uid=1001>uid=0
++.Ed
++.Pp
++This rule lets user ID 1001 run
++.Ql mdo -i command
++as root, keeping its groups.
++A plain
++.Ql mdo command
++also asks for root's login groups, which the rule must allow, here for user
++ID 1001 and for the members of group
++.Ql wheel :
++.Bd -literal -offset indent
++security.mac.do.rules=uid=1001>uid=0,gid=*,+gid=*;gid=0>uid=0,gid=*,+gid=*
++.Ed
++.Pp
++A jail needs its own
++.Va mac.do.rules
++jail parameter.
++See
++.Xr mac_do 4
++for the rule syntax and for delegating a single command through a helper
++executable instead of
++.Nm .
+-- 
+2.98.0
+

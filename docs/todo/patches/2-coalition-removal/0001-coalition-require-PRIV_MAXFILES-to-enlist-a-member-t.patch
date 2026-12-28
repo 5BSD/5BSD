@@ -1,0 +1,270 @@
+From 18a9fea451988809c8c62a894b8869860a7ceb1b Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sun, 27 Dec 2026 11:46:15 -0600
+Subject: [PATCH 1/5] coalition: require PRIV_MAXFILES to enlist a member that
+ is not a process
+
+A coalition holds a reference on the file of every member it enlists, so
+a socket, shared memory object, jail descriptor or capability instance
+stays open after the enlisting process has closed its own descriptor.
+Such a file is counted against no process's RLIMIT_NOFILE.  Holding
+files beyond the limits of unprivileged users is what PRIV_MAXFILES
+grants (falloc_noinstall()), so enlisting a member other than a process
+descriptor now needs it in the requester's credential; a request
+that names no process is refused, as for jails.  A process descriptor
+needs no privilege: a process has one membership, bounded by the
+process limits.
+
+Charging the held files to the enlisting user instead would need a new
+per-user counter and limit: the kernel counts open files per descriptor
+table and system-wide, not per user.  Per-unit limits belong to resource
+domains (rdom).  No base program enlists a member other than a process
+descriptor: switchboard enlists the process descriptors of the units it
+starts.
+
+Test: enlist_nonprocess_unprivileged_refused.  A requester dropped to
+uid 65534 is refused with EPERM by COALITION_OP_ENLIST (64 rounds),
+COALITION_OP_ENLIST_SET and an asynchronous enlist, leaves no member,
+and still enlists a process descriptor; root still enlists a socket.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ UPDATING                                      |   6 +
+ share/man/man4/mac_capability_coalition.4     |  17 ++-
+ .../mac_capability/mac_capability_coalition.c |  19 +++
+ .../mac_capability_coalition_test.c           | 123 ++++++++++++++++++
+ 4 files changed, 162 insertions(+), 3 deletions(-)
+
+diff --git a/UPDATING b/UPDATING
+index e9319739b4..d5820040b6 100644
+--- a/UPDATING
++++ b/UPDATING
+@@ -42,6 +42,12 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
+ 	GENERIC; the loader's copy of mac_do.ko is then refused as already
+ 	present.  See mac_do(4) and mdo(1).
+ 
++	Enlisting a coalition member other than a process descriptor
++	(a socket, shared memory object, jail or capability instance) needs
++	PRIV_MAXFILES in the enlisting process's credential; without it
++	COALITION_OP_ENLIST and COALITION_OP_ENLIST_SET answer EPERM.  Process
++	descriptors need no privilege.  See mac_capability_coalition(4).
++
+ 20261223:
+ 	mac_do(4) can be loaded only at boot (from loader.conf) and cannot be
+ 	unloaded: a late kldload fails with ENOEXEC and kldunload with EBUSY.
+diff --git a/share/man/man4/mac_capability_coalition.4 b/share/man/man4/mac_capability_coalition.4
+index 4bfcdcbc0b..e58d66e747 100644
+--- a/share/man/man4/mac_capability_coalition.4
++++ b/share/man/man4/mac_capability_coalition.4
+@@ -3,7 +3,7 @@
+ .\"
+ .\" Copyright (c) 2026 Kory Heard
+ .\"
+-.Dd December 23, 2026
++.Dd December 27, 2026
+ .Dt MAC_CAPABILITY_COALITION 4
+ .Os
+ .Sh NAME
+@@ -100,6 +100,15 @@ and
+ A
+ .Dv DTYPE_MAC_CAPABILITY
+ descriptor backed by the coalition service is treated as a nested coalition.
++A member other than a process descriptor keeps its file open after the
++enlisting process closes its own descriptor, so enlisting one requires the
++privilege to exceed the open-file limits of unprivileged users
++.Pq Dv PRIV_MAXFILES
++in the credential of the enlisting process, which for
++.Dv MAC_CAPABILITY_SENDMSG
++is the sender; without it the request fails with
++.Er EPERM .
++A process descriptor needs no privilege.
+ A process descriptor may replace an inherited membership atomically.
+ A rejected move preserves the existing membership.
+ The source and destination must both permit admission; a coalition that
+@@ -766,8 +775,10 @@ For
+ .Dv COALITION_OP_ENLIST
+ and
+ .Dv COALITION_OP_ENLIST_SET ,
+-the credential of a jail descriptor does not hold the privilege to remove
+-jails.
++the enlisting process lacks
++.Dv PRIV_MAXFILES
++for a member other than a process descriptor, or the credential of a jail
++descriptor does not hold the privilege to remove jails.
+ .It Bq Er ELOOP
+ Enlisting a nested coalition would exceed
+ .Dv COALITION_MAX_NESTING
+diff --git a/sys/dev/mac_capability/mac_capability_coalition.c b/sys/dev/mac_capability/mac_capability_coalition.c
+index c25a280a3b..47882fa224 100644
+--- a/sys/dev/mac_capability/mac_capability_coalition.c
++++ b/sys/dev/mac_capability/mac_capability_coalition.c
+@@ -1119,6 +1119,25 @@ coalition_enlist(struct coalition *co, struct thread *td, struct ucred *cred,
+ 		return (EOPNOTSUPP);
+ 	is_nested = coalition_is_nested(fp);
+ 
++	/*
++	 * A member other than a process keeps its file open after the
++	 * requester has closed its own descriptor, where no process's
++	 * RLIMIT_NOFILE counts it.  Only PRIV_MAXFILES may hold files beyond
++	 * the limits of unprivileged users (falloc_noinstall()), so only a
++	 * requester with it may enlist such a member.  A process member needs
++	 * no privilege: a process has one membership.  A request that names
++	 * no process is refused.
++	 */
++	if (dtype != DTYPE_PROCDESC) {
++		error = cred == NULL ? EPERM :
++		    priv_check_cred(cred, PRIV_MAXFILES);
++		if (error != 0) {
++			SDT_PROBE3(mac_capability_coalition, , , deny,
++			    "enlist-priv", error, curthread->td_proc->p_pid);
++			return (error);
++		}
++	}
++
+ 	error = coalition_validate_member_rights(dtype, fcaps);
+ 	if (error != 0)
+ 		return (error);
+diff --git a/tests/sys/mac_capability/mac_capability_coalition_test.c b/tests/sys/mac_capability/mac_capability_coalition_test.c
+index 57498c89ef..11e5fba872 100644
+--- a/tests/sys/mac_capability/mac_capability_coalition_test.c
++++ b/tests/sys/mac_capability/mac_capability_coalition_test.c
+@@ -4639,6 +4639,128 @@ ATF_TC_CLEANUP(enlist_jaildesc_unprivileged_refused, tc)
+ 	remove_jail_by_name(COALITION_TEST_JAIL_NAME);
+ }
+ 
++/*
++ * The body of enlist_nonprocess_unprivileged_refused's child: an
++ * unprivileged holder of the coalition descriptor cfd.  Returns 0, or the
++ * number of the first check that failed.
++ */
++static u_int	coalition_sysctl_get(const char *name);
++
++#define	UNPRIV_ASYNC_TOKEN	0x756e707269766e70ULL
++#define	UNPRIV_ROUNDS		64
++static int
++unpriv_enlist_child(int cfd)
++{
++	struct coalition_enlist_set_reply esr;
++	struct coalition_req_hdr hdr;
++	struct coalition_reply rpl;
++	uint64_t token;
++	uint32_t replylen;
++	int i, pd, s;
++	int32_t status;
++	pid_t pid;
++
++	if (setgid(65534) != 0 || setuid(65534) != 0)
++		return (10);
++	/* Every round refused: the socket stays the child's alone. */
++	for (i = 0; i < UNPRIV_ROUNDS; i++) {
++		s = socket(AF_UNIX, SOCK_DGRAM, 0);
++		if (s < 0)
++			return (11);
++		status = -1;
++		if (coalition_enlist(cfd, s, &status) != 0 || status != EPERM)
++			return (12);
++		close(s);
++	}
++	s = socket(AF_UNIX, SOCK_DGRAM, 0);
++	if (s < 0)
++		return (11);
++	memset(&esr, 0xff, sizeof(esr));
++	if (coalition_enlist_set(cfd, &s, 1, &esr) != 0 ||
++	    esr.status != EPERM || esr.enlisted != 0)
++		return (13);
++	memset(&hdr, 0, sizeof(hdr));
++	hdr.op = COALITION_OP_ENLIST;
++	if (coalition_sendmsg(cfd, &hdr, sizeof(hdr), &s, 1,
++	    UNPRIV_ASYNC_TOKEN) != 0)
++		return (14);
++	do {
++		memset(&rpl, 0, sizeof(rpl));
++		replylen = sizeof(rpl);
++		token = 0;
++		if (coalition_recvmsg(cfd, &rpl, &replylen, &token) != 0 ||
++		    replylen == 0)
++			return (15);
++	} while (token != UNPRIV_ASYNC_TOKEN);
++	if (replylen != sizeof(rpl) || rpl.status != EPERM)
++		return (16);
++	close(s);
++	/* The control: a process descriptor needs no privilege. */
++	pid = pdfork(&pd, 0);
++	if (pid < 0)
++		return (17);
++	if (pid == 0) {
++		pause();
++		_exit(0);
++	}
++	status = -1;
++	if (coalition_enlist(cfd, pd, &status) != 0 || status != 0)
++		return (18);
++	close(pd);	/* Kills the grandchild. */
++	return (0);
++}
++
++ATF_TC(enlist_nonprocess_unprivileged_refused);
++ATF_TC_HEAD(enlist_nonprocess_unprivileged_refused, tc)
++{
++	atf_tc_set_md_var(tc, "descr",
++	    "Enlisting a member other than a process needs PRIV_MAXFILES: an "
++	    "unprivileged requester is refused with EPERM by every enlist "
++	    "route, and still enlists a process descriptor");
++	atf_tc_set_md_var(tc, "require.kmods",
++	    "mac_capability mac_capability_coalition");
++	atf_tc_set_md_var(tc, "require.user", "root");
++}
++ATF_TC_BODY(enlist_nonprocess_unprivileged_refused, tc)
++{
++	struct coalition_stat_reply sr;
++	u_int base;
++	int cfd, s, wstatus;
++	int32_t status;
++	pid_t pid;
++
++	cfd = mac_capability_connect("coalition");
++	ATF_REQUIRE(cfd >= 0);
++	base = coalition_sysctl_get("kern.mac_capability_coalition.members");
++
++	pid = fork();
++	ATF_REQUIRE(pid >= 0);
++	if (pid == 0)
++		_exit(unpriv_enlist_child(cfd));
++	wait_exit(pid, &wstatus);
++	ATF_CHECK_MSG(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0,
++	    "unprivileged child: wait status %#x (exit 10 drop, 11 socket, "
++	    "12 ENLIST not EPERM, 13 ENLIST_SET not EPERM, 14 SENDMSG, "
++	    "15 RECVMSG, 16 async reply not EPERM, 17 pdfork, "
++	    "18 procdesc enlist refused)", wstatus);
++	ATF_REQUIRE_EQ(0, coalition_stat(cfd, &sr));
++	ATF_CHECK_EQ_MSG(0, sr.other_count,
++	    "an unprivileged enlist left %u socket members", sr.other_count);
++	ATF_CHECK(coalition_sysctl_get("kern.mac_capability_coalition.members")
++	    <= base + 1);
++
++	/* The control: a privileged requester enlists a socket. */
++	s = socket(AF_UNIX, SOCK_DGRAM, 0);
++	ATF_REQUIRE(s >= 0);
++	status = -1;
++	ATF_REQUIRE_EQ(0, coalition_enlist(cfd, s, &status));
++	ATF_CHECK_EQ(0, status);
++	ATF_REQUIRE_EQ(0, coalition_stat(cfd, &sr));
++	ATF_CHECK_EQ(1, sr.other_count);
++	close(s);
++	close(cfd);
++}
++
+ ATF_TC_WITH_CLEANUP(enlist_owning_jaildesc_terminate_removes);
+ ATF_TC_HEAD(enlist_owning_jaildesc_terminate_removes, tc)
+ {
+@@ -6488,6 +6610,7 @@ ATF_TP_ADD_TCS(tp)
+ 		ATF_TP_ADD_TC(tp, close_removes_jaildesc_member);
+ 	ATF_TP_ADD_TC(tp, removed_jail_ignores_zombie_descendant);
+ 	ATF_TP_ADD_TC(tp, enlist_jaildesc_unprivileged_refused);
++	ATF_TP_ADD_TC(tp, enlist_nonprocess_unprivileged_refused);
+ 	ATF_TP_ADD_TC(tp, enlist_owning_jaildesc_terminate_removes);
+ 	ATF_TP_ADD_TC(tp, enlist_jaildesc_async_privileged);
+ 
+-- 
+2.98.0
+
