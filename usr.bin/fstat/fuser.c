@@ -284,7 +284,8 @@ dofiles(struct procstat *procstat, struct kinfo_proc *kp,
 	if (head == NULL)
 		return;
 	STAILQ_FOREACH(fst, head, next) {
-		if (fst->fs_type != PS_FST_TYPE_VNODE)
+		if (fst->fs_type != PS_FST_TYPE_VNODE &&
+		    fst->fs_type != PS_FST_TYPE_FIFO)
 			continue;
 		error = procstat_get_vnode_info(procstat, fst, &vn, errbuf);
 		if (error != 0)

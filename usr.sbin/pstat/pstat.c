@@ -207,13 +207,47 @@ usage(void)
 	exit (1);
 }
 
+static const char *const dtypes[] = {
+	[DTYPE_NONE] = "???",
+	[DTYPE_VNODE] = "inode",
+	[DTYPE_SOCKET] = "socket",
+	[DTYPE_PIPE] = "pipe",
+	[DTYPE_FIFO] = "fifo",
+	[DTYPE_KQUEUE] = "kqueue",
+	[DTYPE_CRYPTO] = "crypto",
+	[DTYPE_MQUEUE] = "mqueue",
+	[DTYPE_SHM] = "shm",
+	[DTYPE_SEM] = "sem",
+	[DTYPE_PTS] = "pts",
+	[DTYPE_DEV] = "dev",
+	[DTYPE_PROCDESC] = "procdesc",
+	[DTYPE_EVENTFD] = "eventfd",
+	[DTYPE_TIMERFD] = "timerfd",
+	[DTYPE_INOTIFY] = "inotify",
+	[DTYPE_JAILDESC] = "jaildesc",
+	[DTYPE_NTSYNC] = "ntsync",
+	[DTYPE_MAC_CAPABILITY] = "mac_capability",
+	[DTYPE_ENVFD] = "envfd",
+	[DTYPE_ZFSHANDLE] = "zfshandle",
+	[DTYPE_LINUXPIDFD] = "linux-pidfd",
+	[DTYPE_LINUXSIGNALFD] = "linux-signalfd",
+	[DTYPE_LINUXPERF] = "linux-perf",
+	[DTYPE_DQ] = "dq",
+	[DTYPE_RDOM] = "rdom",
+	[DTYPE_AUTHISSUER] = "authissuer",
+	[DTYPE_LAUNCHGRANT] = "launchgrant",
+	[DTYPE_CHANNEL] = "channel",
+	[DTYPE_IFNET] = "ifnet",
+	[DTYPE_VNET] = "vnet",
+	[DTYPE_PGRPDESC] = "pgrpdesc",
+	[DTYPE_SESSDESC] = "sessdesc",
+};
+
 static const char fhdr32[] =
-  "   LOC   TYPE   FLG  CNT MSG   DATA        OFFSET\n";
-/* c0000000 ------ RWAI 123 123 c0000000 1000000000000000 */
+  "   LOC   TYPE              FLG  CNT MSG   DATA        OFFSET\n";
 
 static const char fhdr64[] =
-  "       LOC       TYPE   FLG  CNT MSG       DATA            OFFSET\n";
-/* c000000000000000 ------ RWAI 123 123 c000000000000000 1000000000000000 */
+  "       LOC       TYPE              FLG  CNT MSG       DATA            OFFSET\n";
 
 static const char hdr[] =
 "      LINE   INQ  CAN  LIN  LOW  OUTQ  USE  LOW   COL  SESS  PGID STATE\n";
@@ -358,8 +392,6 @@ filemode(void)
 	char flagbuf[16], *fbp;
 	int maxf, openf;
 	size_t len;
-	static char const * const dtypes[] = { "???", "inode", "socket",
-	    "pipe", "fifo", "kqueue", "crypto" };
 	int i;
 	int wid;
 
@@ -388,10 +420,12 @@ filemode(void)
 	printf(sizeof(uintptr_t) == 4 ? fhdr32 : fhdr64);
 	wid = (int)sizeof(uintptr_t) * 2;
 	for (fp = (struct xfile *)buf, i = 0; i < openf; ++fp, ++i) {
-		if ((size_t)fp->xf_type >= nitems(dtypes))
-			continue;
 		(void)printf("%*jx", wid, (uintmax_t)(uintptr_t)fp->xf_file);
-		(void)printf(" %-6.6s", dtypes[fp->xf_type]);
+		if ((size_t)fp->xf_type < nitems(dtypes) &&
+		    dtypes[fp->xf_type] != NULL)
+			(void)printf(" %-17s", dtypes[fp->xf_type]);
+		else
+			(void)printf(" %-17d", fp->xf_type);
 		fbp = flagbuf;
 		if (fp->xf_flag & FREAD)
 			*fbp++ = 'R';

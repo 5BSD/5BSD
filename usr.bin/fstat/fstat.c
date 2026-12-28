@@ -345,6 +345,7 @@ print_file_info(struct procstat *procstat, struct filestat *fst,
 		printf(" [procdesc]");
 		break;
 	case PS_FST_TYPE_DEV:
+		printf(" [dev]");
 		break;
 	case PS_FST_TYPE_EVENTFD:
 		printf(" [eventfd]");
