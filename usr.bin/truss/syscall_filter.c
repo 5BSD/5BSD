@@ -150,6 +150,8 @@ static const char *const group_proc[] = {
 	"procctl", "prctl", "arch_prctl", "ptrace",
 	"thr_*", "_umtx_*", "futex*", "sys_futex*", "membarrier",
 	"pdgetpid", "pdkill", "pdopenpid", "pdopentoken", "pidfd_open",
+	"pdgetpgrp", "pdgetsid", "pdsetpgid", "pgdcreate", "pgdgetid",
+	"pgdkill", "pgdwait", "sdcreate", "sdgetid", "sdwait",
 	"pidfd_getfd", "audit_token_*", "auth_*",
 	"jail*", "kcmp", "getcontext", "setcontext", "swapcontext", "yield",
 	"getrusage", "getrlimit", "setrlimit", "getrlimitusage",
@@ -161,7 +163,7 @@ static const char *const group_proc[] = {
 
 static const char *const group_signal[] = {
 	"sig*", "rt_sig*", "rt_tgsigqueueinfo",
-	"kill", "killpg", "thr_kill*", "pdkill",
+	"kill", "killpg", "thr_kill*", "pdkill", "pgdkill",
 	"tkill", "tgkill", "pidfd_send_signal",
 	"sgetmask", "ssetmask", "pause",
 	NULL

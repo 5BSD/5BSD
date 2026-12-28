@@ -613,6 +613,47 @@ procstat_getfiles_kvm(struct procstat *procstat, struct kinfo_proc *kp, int mmap
 			type = PS_FST_TYPE_SHM;
 			data = file.f_data;
 			break;
+		case DTYPE_TIMERFD:
+			type = PS_FST_TYPE_TIMERFD;
+			data = file.f_data;
+			break;
+		case DTYPE_JAILDESC:
+			type = PS_FST_TYPE_JAILDESC;
+			data = file.f_data;
+			break;
+		case DTYPE_NTSYNC:
+			type = PS_FST_TYPE_NTSYNC;
+			data = file.f_data;
+			break;
+		case DTYPE_PGRPDESC:
+			type = PS_FST_TYPE_PGRPDESC;
+			data = file.f_data;
+			break;
+		case DTYPE_SESSDESC:
+			type = PS_FST_TYPE_SESSDESC;
+			data = file.f_data;
+			break;
+		case DTYPE_KQUEUE:
+			type = PS_FST_TYPE_KQUEUE;
+			data = file.f_data;
+			break;
+		case DTYPE_MQUEUE:
+			type = PS_FST_TYPE_MQUEUE;
+			data = file.f_data;
+			break;
+		case DTYPE_LINUXSIGNALFD:
+			type = PS_FST_TYPE_LINUXSIGNALFD;
+			data = file.f_data;
+			break;
+		case DTYPE_LINUXPERF:
+			type = PS_FST_TYPE_LINUXPERF;
+			data = file.f_data;
+			break;
+		case DTYPE_DQ:
+			type = PS_FST_TYPE_DQ;
+			data = file.f_data;
+			break;
+		case DTYPE_LINUXPIDFD:
 		case DTYPE_PROCDESC:
 			type = PS_FST_TYPE_PROCDESC;
 			data = file.f_data;
@@ -668,7 +709,6 @@ procstat_getfiles_kvm(struct procstat *procstat, struct kinfo_proc *kp, int mmap
 		case DTYPE_ZFSHANDLE:
 			type = PS_FST_TYPE_ZFSHANDLE;
 			data = file.f_data;
-			break;
 			break;
 		default:
 			continue;
@@ -749,6 +789,13 @@ kinfo_type2fst(int kftype)
 		int	kf_type;
 		int	fst_type;
 	} kftypes2fst[] = {
+		{ KF_TYPE_TIMERFD, PS_FST_TYPE_TIMERFD },
+		{ KF_TYPE_JAILDESC, PS_FST_TYPE_JAILDESC },
+		{ KF_TYPE_NTSYNC, PS_FST_TYPE_NTSYNC },
+		{ KF_TYPE_PGRPDESC, PS_FST_TYPE_PGRPDESC },
+		{ KF_TYPE_SESSDESC, PS_FST_TYPE_SESSDESC },
+		{ KF_TYPE_LINUXSIGNALFD, PS_FST_TYPE_LINUXSIGNALFD },
+		{ KF_TYPE_LINUXPERF, PS_FST_TYPE_LINUXPERF },
 		{ KF_TYPE_PROCDESC, PS_FST_TYPE_PROCDESC },
 		{ KF_TYPE_DEV, PS_FST_TYPE_DEV },
 		{ KF_TYPE_FIFO, PS_FST_TYPE_FIFO },
@@ -956,7 +1003,12 @@ procstat_getfiles_sysctl(struct procstat *procstat, struct kinfo_proc *kp,
 		uflags = kinfo_uflags2fst(kif->kf_fd);
 		refcount = kif->kf_ref_count;
 		offset = kif->kf_offset;
-		if (*kif->kf_path != '\0')
+		if (type == PS_FST_TYPE_PGRPDESC || type == PS_FST_TYPE_SESSDESC) {
+			if (asprintf(&path, "%s=%d",
+			    type == PS_FST_TYPE_PGRPDESC ? "pgid" : "sid",
+			    kif->kf_un.kf_proc.kf_pid) == -1)
+				path = NULL;
+		} else if (*kif->kf_path != '\0')
 			path = strdup(kif->kf_path);
 		else
 			path = NULL;

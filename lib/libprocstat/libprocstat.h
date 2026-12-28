@@ -81,6 +81,14 @@
 #define	PS_FST_TYPE_RDOM			23
 #define	PS_FST_TYPE_IFNET			24
 #define	PS_FST_TYPE_VNET			25
+#define	PS_FST_TYPE_TIMERFD			26
+#define	PS_FST_TYPE_JAILDESC			27
+#define	PS_FST_TYPE_NTSYNC			28
+#define	PS_FST_TYPE_PGRPDESC			29
+#define	PS_FST_TYPE_SESSDESC			30
+#define	PS_FST_TYPE_LINUXSIGNALFD		31
+#define	PS_FST_TYPE_LINUXPERF		32
+#define	PS_FST_TYPE_DQ		33
 
 /*
  * Special descriptor numbers.

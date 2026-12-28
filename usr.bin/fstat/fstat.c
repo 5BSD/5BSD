@@ -312,6 +312,35 @@ print_file_info(struct procstat *procstat, struct filestat *fst,
 	case PS_FST_TYPE_SEM:
 		print_sem_info(procstat, fst);
 		break;
+	case PS_FST_TYPE_TIMERFD:
+		printf(" [timerfd]");
+		break;
+	case PS_FST_TYPE_JAILDESC:
+		printf(" [jaildesc]");
+		break;
+	case PS_FST_TYPE_NTSYNC:
+		printf(" [ntsync]");
+		break;
+	case PS_FST_TYPE_PGRPDESC:
+		printf(" [pgrpdesc] %s",
+		    fst->fs_path != NULL ? fst->fs_path : "-");
+		break;
+	case PS_FST_TYPE_SESSDESC:
+		printf(" [sessdesc] %s",
+		    fst->fs_path != NULL ? fst->fs_path : "-");
+		break;
+	case PS_FST_TYPE_INOTIFY:
+		printf(" [inotify]");
+		break;
+	case PS_FST_TYPE_LINUXSIGNALFD:
+		printf(" [signalfd]");
+		break;
+	case PS_FST_TYPE_LINUXPERF:
+		printf(" [perf]");
+		break;
+	case PS_FST_TYPE_DQ:
+		printf(" [dq]");
+		break;
 	case PS_FST_TYPE_PROCDESC:
 		printf(" [procdesc]");
 		break;

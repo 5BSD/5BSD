@@ -366,7 +366,7 @@ static int
 linux_perf_fill_kinfo(struct file *fp, struct kinfo_file *kif,
     struct filedesc *fdp)
 {
-	kif->kf_type = KF_TYPE_UNKNOWN;
+	kif->kf_type = KF_TYPE_LINUXPERF;
 	return (0);
 }
 

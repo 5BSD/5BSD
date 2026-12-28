@@ -29,6 +29,7 @@
  */
 
 #include <sys/capsicum.h>
+#include <sys/event.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -102,6 +103,12 @@ ATF_TC_BODY(cap_rights, tc)
 	    (const char *[]){ "CAP_NONE", NULL, });
 
 	check_sysdecode_cap_rights(fp, &buf, &sz,
+	    cap_rights_init(&rights, CAP_PDSETPGRP, CAP_PGJOIN,
+	    CAP_PGFOREGROUND, CAP_JOB_TERMINATE),
+	    (const char *[]){ "CAP_PDSETPGRP", "CAP_PGJOIN",
+	    "CAP_PGFOREGROUND", "CAP_JOB_TERMINATE", NULL });
+
+	check_sysdecode_cap_rights(fp, &buf, &sz,
 	    cap_rights_init(&rights, CAP_READ, CAP_SEEK),
 	    (const char *[]){ "CAP_PREAD", NULL, });
 
@@ -144,9 +151,40 @@ ATF_TC_BODY(cap_rights, tc)
 	free(buf);
 }
 
+ATF_TC_WITHOUT_HEAD(descriptor_notes);
+ATF_TC_BODY(descriptor_notes, tc)
+{
+	static const struct {
+		short filter;
+		int note;
+		const char *name;
+	} cases[] = {
+		{ EVFILT_PROCDESC, NOTE_EXIT, "NOTE_EXIT" },
+		{ EVFILT_PROCDESC, NOTE_REAP, "NOTE_REAP" },
+		{ EVFILT_JAILDESC, NOTE_JAIL_REMOVE, "NOTE_JAIL_REMOVE" },
+		{ EVFILT_ENVFD, NOTE_ENVFD_SEALED, "NOTE_ENVFD_SEALED" },
+		{ EVFILT_CRYPTODESC, NOTE_CRYPTODESC_EXPIRE,
+		    "NOTE_CRYPTODESC_EXPIRE" },
+	};
+	char *buf;
+	FILE *fp;
+	size_t i, sz;
+
+	for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		ATF_REQUIRE(sysdecode_kevent_filter(cases[i].filter) != NULL);
+		fp = open_memstream(&buf, &sz);
+		ATF_REQUIRE(fp != NULL);
+		sysdecode_kevent_fflags(fp, cases[i].filter, cases[i].note, 16);
+		ATF_REQUIRE_EQ(0, fclose(fp));
+		ATF_CHECK_STREQ(cases[i].name, buf);
+		free(buf);
+	}
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 	ATF_TP_ADD_TC(tp, cap_rights);
+	ATF_TP_ADD_TC(tp, descriptor_notes);
 
 	return (atf_no_error());
 }

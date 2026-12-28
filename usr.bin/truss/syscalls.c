@@ -1171,6 +1171,10 @@ print_kevent(FILE *fp, struct kevent *ke)
 	case EVFILT_VNODE:
 	case EVFILT_PROC:
 	case EVFILT_TIMER:
+	case EVFILT_JAIL:
+	case EVFILT_JAILDESC:
+	case EVFILT_ENVFD:
+	case EVFILT_CRYPTODESC:
 	case EVFILT_PROCDESC:
 	case EVFILT_EMPTY:
 		fprintf(fp, "%ju", (uintmax_t)ke->ident);

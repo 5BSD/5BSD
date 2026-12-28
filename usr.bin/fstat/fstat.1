@@ -207,6 +207,14 @@ the same file (via
 the name printed may not be the actual
 name that the process originally used to open that file.
 .El
+.Sh JOB DESCRIPTORS
+Process group and session descriptors appear as
+.Li [pgrpdesc]
+and
+.Li [sessdesc] .
+Live inspection includes the captured group or session ID.
+See
+.Xr jobdesc 2 .
 .Sh SOCKETS
 The formatting of open sockets depends on the protocol domain.
 In all cases the first field is the domain name, the second field

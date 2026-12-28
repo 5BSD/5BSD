@@ -571,7 +571,7 @@ linux_signalfd_fill_kinfo(struct file *fp, struct kinfo_file *kif,
 	LSF_LOCK(lsf);
 	kif->kf_un.kf_signalfd.kf_signalfd_mask = lsf->lsf_mask;
 	LSF_UNLOCK(lsf);
-	kif->kf_type = KF_TYPE_UNKNOWN;
+	kif->kf_type = KF_TYPE_LINUXSIGNALFD;
 	return (0);
 }
 

@@ -7054,6 +7054,22 @@ file_type_to_name(short type)
 		return ("pts");
 	case DTYPE_DEV:
 		return ("dev");
+	case DTYPE_PGRPDESC:
+		return ("pgrpdesc");
+	case DTYPE_SESSDESC:
+		return ("sessdesc");
+	case DTYPE_IFNET:
+		return ("ifnet");
+	case DTYPE_INOTIFY:
+		return ("inotify");
+	case DTYPE_NTSYNC:
+		return ("ntsync");
+	case DTYPE_LINUXPIDFD:
+		return ("pidfd");
+	case DTYPE_LINUXSIGNALFD:
+		return ("signalfd");
+	case DTYPE_LINUXPERF:
+		return ("perf");
 	case DTYPE_PROCDESC:
 		return ("proc");
 	case DTYPE_EVENTFD:

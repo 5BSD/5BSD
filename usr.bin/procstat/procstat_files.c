@@ -231,6 +231,28 @@ static struct cap_desc {
 	{ CAP_BINDAT,		"ba" },
 	{ CAP_CONNECTAT,	"ca" },
 
+	{ CAP_PDDUPFD,	"pddupfd" },
+	{ CAP_PTRACE,	"ptrace" },
+	{ CAP_PDSETPGRP,	"pdsetpgrp" },
+	{ CAP_PGJOIN,	"pgjoin" },
+	{ CAP_PGFOREGROUND,	"pgforeground" },
+	{ CAP_JOB_TERMINATE,	"job_terminate" },
+	{ CAP_JAIL_ATTACH,	"jail_attach" },
+	{ CAP_JAIL_REMOVE,	"jail_remove" },
+	{ CAP_JAIL_SET,	"jail_set" },
+	{ CAP_JAIL_VNET,	"jail_vnet" },
+	{ CAP_JAIL_SOCKET,	"jail_socket" },
+	{ CAP_JAIL_IFMOVE,	"jail_ifmove" },
+	{ CAP_RDOM_CONFIGURE,	"rdom_configure" },
+	{ CAP_RDOM_OBSERVE,	"rdom_observe" },
+	{ CAP_RDOM_ATTACH,	"rdom_attach" },
+	{ CAP_RDOM_DELETE,	"rdom_delete" },
+	{ CAP_TIMERFD_GETTIME,	"timerfd_gettime" },
+	{ CAP_TIMERFD_SETTIME,	"timerfd_settime" },
+	{ CAP_FCNTL_READAHEAD,	"fcntl_readahead" },
+	{ CAP_POSIX_FADVISE,	"posix_fadvise" },
+	{ CAP_SEEK_TELL,	"seek_tell" },
+
 	/* Inotify descriptor rights. */
 	{ CAP_INOTIFY_ADD,	"ina" },
 	{ CAP_INOTIFY_RM,	"inr" },
@@ -441,6 +463,46 @@ procstat_files(struct procstat *procstat, struct kinfo_proc *kipp)
 		case PS_FST_TYPE_SEM:
 			str = "e";
 			xo_emit("{eq:fd_type/sem}");
+			break;
+
+		case PS_FST_TYPE_TIMERFD:
+			str = "T";
+			xo_emit("{eq:fd_type/timerfd}");
+			break;
+
+		case PS_FST_TYPE_JAILDESC:
+			str = "J";
+			xo_emit("{eq:fd_type/jaildesc}");
+			break;
+
+		case PS_FST_TYPE_NTSYNC:
+			str = "W";
+			xo_emit("{eq:fd_type/ntsync}");
+			break;
+
+		case PS_FST_TYPE_PGRPDESC:
+			str = "g";
+			xo_emit("{eq:fd_type/pgrpdesc}");
+			break;
+
+		case PS_FST_TYPE_SESSDESC:
+			str = "S";
+			xo_emit("{eq:fd_type/sessdesc}");
+			break;
+
+		case PS_FST_TYPE_LINUXSIGNALFD:
+			str = "L";
+			xo_emit("{eq:fd_type/signalfd}");
+			break;
+
+		case PS_FST_TYPE_LINUXPERF:
+			str = "F";
+			xo_emit("{eq:fd_type/perf}");
+			break;
+
+		case PS_FST_TYPE_DQ:
+			str = "Q";
+			xo_emit("{eq:fd_type/dq}");
 			break;
 
 		case PS_FST_TYPE_PROCDESC:

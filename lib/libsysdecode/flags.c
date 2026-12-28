@@ -390,7 +390,31 @@ static struct name_table kevent_vnode_fflags[] = {
 static struct name_table kevent_proc_fflags[] = {
 	X(NOTE_EXIT) X(NOTE_FORK) X(NOTE_EXEC) X(NOTE_PDSIGCHLD) X(NOTE_REAP)
 	X(NOTE_TRACK) X(NOTE_TRACKERR) X(NOTE_CHILD) X(NOTE_CAPMODE)
-	X(NOTE_JAILED) X(NOTE_SETUID) X(NOTE_CHROOT) XEND
+	X(NOTE_JAILED) X(NOTE_SETUID) X(NOTE_CHROOT) X(NOTE_SIGNAL) XEND
+};
+
+static struct name_table kevent_jail_fflags[] = {
+	X(NOTE_JAIL_CHILD)
+	X(NOTE_JAIL_SET)
+	X(NOTE_JAIL_ATTACH)
+	X(NOTE_JAIL_REMOVE)
+	X(NOTE_JAIL_MULTI)
+	XEND
+};
+
+static struct name_table kevent_envfd_fflags[] = {
+	X(NOTE_ENVFD_WRITE)
+	X(NOTE_ENVFD_SEALED)
+	XEND
+};
+
+static struct name_table kevent_cryptodesc_fflags[] = {
+	X(NOTE_CRYPTODESC_RIGHTS)
+	X(NOTE_CRYPTODESC_REVOKE)
+	X(NOTE_CRYPTODESC_EXPIRE)
+	X(NOTE_CRYPTODESC_KEY_ROTATE)
+	X(NOTE_CRYPTODESC_KEY_DELETE)
+	XEND
 };
 
 static struct name_table kevent_timer_fflags[] = {
@@ -425,6 +449,25 @@ sysdecode_kevent_fflags(FILE *fp, short filter, int fflags, int base)
 	case EVFILT_PROC:
 	case EVFILT_PROCDESC:
 		if (!print_mask_int(fp, kevent_proc_fflags, fflags, &rem))
+			fprintf(fp, "%#x", rem);
+		else if (rem != 0)
+			fprintf(fp, "|%#x", rem);
+		break;
+	case EVFILT_JAIL:
+	case EVFILT_JAILDESC:
+		if (!print_mask_int(fp, kevent_jail_fflags, fflags, &rem))
+			fprintf(fp, "%#x", rem);
+		else if (rem != 0)
+			fprintf(fp, "|%#x", rem);
+		break;
+	case EVFILT_ENVFD:
+		if (!print_mask_int(fp, kevent_envfd_fflags, fflags, &rem))
+			fprintf(fp, "%#x", rem);
+		else if (rem != 0)
+			fprintf(fp, "|%#x", rem);
+		break;
+	case EVFILT_CRYPTODESC:
+		if (!print_mask_int(fp, kevent_cryptodesc_fflags, fflags, &rem))
 			fprintf(fp, "%#x", rem);
 		else if (rem != 0)
 			fprintf(fp, "|%#x", rem);

@@ -63,6 +63,10 @@ static const char *const filter_names[] = {
 	FILT_ELEM(USER)
 	FILT_ELEM(SENDFILE)
 	FILT_ELEM(EMPTY)
+	FILT_ELEM(JAIL)
+	FILT_ELEM(JAILDESC)
+	FILT_ELEM(ENVFD)
+	FILT_ELEM(CRYPTODESC)
 };
 #undef FILT_ELEM
 
@@ -174,9 +178,40 @@ static const struct pk_elem proc_filter_names[] = {
 	PK_NAME_ELEM(NOTE_, EXIT),
 	PK_NAME_ELEM(NOTE_, FORK),
 	PK_NAME_ELEM(NOTE_, EXEC),
+	PK_NAME_ELEM(NOTE_, PDSIGCHLD),
+	PK_NAME_ELEM(NOTE_, REAP),
+	PK_NAME_ELEM(NOTE_, SIGNAL),
+	PK_NAME_ELEM(NOTE_, CAPMODE),
+	PK_NAME_ELEM(NOTE_, JAILED),
+	PK_NAME_ELEM(NOTE_, SETUID),
+	PK_NAME_ELEM(NOTE_, CHROOT),
 	PK_NAME_ELEM(NOTE_, TRACK),
 	PK_NAME_ELEM(NOTE_, TRACKERR),
 	PK_NAME_ELEM(NOTE_, CHILD),
+	PK_FLAG_LAST_ELEM(),
+};
+
+static const struct pk_elem jail_filter_names[] = {
+	PK_NAME_ELEM(NOTE_, JAIL_CHILD),
+	PK_NAME_ELEM(NOTE_, JAIL_SET),
+	PK_NAME_ELEM(NOTE_, JAIL_ATTACH),
+	PK_NAME_ELEM(NOTE_, JAIL_REMOVE),
+	PK_NAME_ELEM(NOTE_, JAIL_MULTI),
+	PK_FLAG_LAST_ELEM(),
+};
+
+static const struct pk_elem envfd_filter_names[] = {
+	PK_NAME_ELEM(NOTE_, ENVFD_WRITE),
+	PK_NAME_ELEM(NOTE_, ENVFD_SEALED),
+	PK_FLAG_LAST_ELEM(),
+};
+
+static const struct pk_elem cryptodesc_filter_names[] = {
+	PK_NAME_ELEM(NOTE_, CRYPTODESC_RIGHTS),
+	PK_NAME_ELEM(NOTE_, CRYPTODESC_REVOKE),
+	PK_NAME_ELEM(NOTE_, CRYPTODESC_EXPIRE),
+	PK_NAME_ELEM(NOTE_, CRYPTODESC_KEY_ROTATE),
+	PK_NAME_ELEM(NOTE_, CRYPTODESC_KEY_DELETE),
 	PK_FLAG_LAST_ELEM(),
 };
 
@@ -204,6 +239,10 @@ static const struct pk_elem *const filter_pk_names[] = {
 	[-EVFILT_LIO] =		rw_filter_names,
 	[-EVFILT_USER] =	user_filter_names,
 	[-EVFILT_SENDFILE] =	NULL,
+	[-EVFILT_JAIL] =	jail_filter_names,
+	[-EVFILT_JAILDESC] =	jail_filter_names,
+	[-EVFILT_ENVFD] =	envfd_filter_names,
+	[-EVFILT_CRYPTODESC] =	cryptodesc_filter_names,
 	[-EVFILT_EMPTY] =	NULL,
 };
 
