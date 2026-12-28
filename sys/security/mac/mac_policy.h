@@ -833,6 +833,7 @@ typedef int	(*mpo_file_check_mmap_t)(struct ucred *cred,
 		    vm_offset_t addr, vm_size_t size);
 typedef void	(*mpo_file_notify_close_t)(struct ucred *cred,
 		    struct file *fp, int fd);
+/* Advisory per descriptor number: see kern_fcntl(). */
 typedef int	(*mpo_file_check_fcntl_t)(struct ucred *cred,
 		    struct file *fp, int fd, int cmd, intptr_t arg);
 typedef int	(*mpo_file_check_lock_t)(struct ucred *cred,
