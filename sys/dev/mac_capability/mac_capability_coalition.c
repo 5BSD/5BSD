@@ -934,14 +934,26 @@ coalition_enlist_process(struct coalition *co, struct file *fp)
 	struct proc *p;
 	int error;
 
-	/* Hold the process through the core's checks. */
+	/*
+	 * Hold the process through the core's checks.  pd_proc stays set
+	 * until the zombie is reaped, and a hold may not be taken once
+	 * exit1() has set P_WEXIT (it drains holds after that), so an
+	 * exiting process is refused here, under its lock.
+	 */
 	sx_slock(&proctree_lock);
 	p = pd->pd_proc;
 	if (p == NULL) {
 		sx_sunlock(&proctree_lock);
 		return (ESRCH);
 	}
-	PHOLD(p);
+	PROC_LOCK(p);
+	if ((p->p_flag & P_WEXIT) != 0) {
+		PROC_UNLOCK(p);
+		sx_sunlock(&proctree_lock);
+		return (ESRCH);
+	}
+	_PHOLD(p);
+	PROC_UNLOCK(p);
 	sx_sunlock(&proctree_lock);
 
 	sx_xlock(&co->co_sx);
@@ -3053,6 +3065,7 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 			struct procdesc *pd = fds[0]->f_data;
 			struct proc *p;
 
+			/* As for ENLIST: no hold on an exiting process. */
 			sx_slock(&proctree_lock);
 			p = pd->pd_proc;
 			if (p == NULL) {
@@ -3061,7 +3074,16 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 				rpl->status = ESRCH;
 				break;
 			}
-			PHOLD(p);
+			PROC_LOCK(p);
+			if ((p->p_flag & P_WEXIT) != 0) {
+				PROC_UNLOCK(p);
+				sx_sunlock(&proctree_lock);
+				sx_xunlock(&co->co_sx);
+				rpl->status = ESRCH;
+				break;
+			}
+			_PHOLD(p);
+			PROC_UNLOCK(p);
 			sx_sunlock(&proctree_lock);
 			rpl->status = coalition_core_set_leader(&co->co_core,
 			    p);
