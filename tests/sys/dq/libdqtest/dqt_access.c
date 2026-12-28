@@ -267,6 +267,7 @@ static const char *const dqt_hook_knobs[] = {
 	DQT_HOOK_JAIL_SOCKET,
 	DQT_HOOK_USABLE,
 	DQT_HOOK_OBSERVER_COPY,
+	DQT_HOOK_READ_COPY,
 };
 
 void
@@ -349,4 +350,11 @@ dqt_park_wait(uint64_t parks, int ms)
 {
 
 	return (dqt_hookwait("debug.dq.destroy_park_wait", parks, ms));
+}
+
+bool
+dqt_woken_wait(uint64_t count, int ms)
+{
+
+	return (dqt_hookwait("debug.dq.waits_woken_wait", count, ms));
 }

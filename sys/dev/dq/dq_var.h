@@ -292,6 +292,15 @@ struct dq_event_k {
 	bool			 ev_force;	/* enqueued over the depth (a
 						   served jail's bind CHILDs) */
 	bool			 ev_linked;	/* on q_pending or in q_inflight */
+	bool			 ev_copying;	/* q_mtx: dq_queue_read is copying
+						   it out, still PENDING
+						   (R2-2b) */
+	bool			 ev_abandoned;	/* q_mtx: given up by its waiter
+						   under copy: dq_queue_read
+						   settles it (R2-2b) */
+	bool			 ev_settle_interrupt; /* q_mtx: settled read;
+						   the reader posts its
+						   INTERRUPT */
 	struct cv		 ev_cv;
 	int			 ev_errno;	/* reply errno or failure */
 	struct dq_data		*ev_reply;	/* reply data; the waiter takes
@@ -1202,9 +1211,13 @@ bool	dq_faultinj_standing_refuse_writes(void);
  *                          (point 1).
  *   DQ_FI_OBSERVER_COPY    an observer's read(2) between taking a record
  *                          off its queue and copying it out (point 1).
+ *   DQ_FI_READ_COPY        the controller's read(2) of the queue between
+ *                          marking the head event as being copied and
+ *                          copying it out (point 1; R2-2b).
  * No lock is held at any point, except the observer's reader lock (an
  * sx(9), which only another read of that observer waits for) at
- * DQ_FI_OBSERVER_COPY.
+ * DQ_FI_OBSERVER_COPY and the queue's reader lock (q_rdsx, which only
+ * another read of that queue waits for) at DQ_FI_READ_COPY.
  */
 #define	DQ_FI_VM_HOLD		0
 #define	DQ_FI_DESTROY_PASS	1
@@ -1222,13 +1235,15 @@ bool	dq_faultinj_standing_refuse_writes(void);
 #define	DQ_FI_JAIL_SOCKET	13
 #define	DQ_FI_USABLE		14
 #define	DQ_FI_OBSERVER_COPY	15
-#define	DQ_FI_NHOLDS		16
+#define	DQ_FI_READ_COPY		16
+#define	DQ_FI_NHOLDS		17
 #define	DQ_FI_DESTROY_PASSES	0	/* debug.dq.destroy_passes */
 #define	DQ_FI_DEADLINE_KICKS	1	/* debug.dq.destroy_deadline_kicks */
 #define	DQ_FI_DESTROY_PARKS	2	/* debug.dq.destroy_parks */
 #define	DQ_FI_FLUSH_REQUESTS	3	/* debug.dq.flush_requests */
 #define	DQ_FI_IDENT_WALKS	4	/* debug.dq.ident_walks */
-#define	DQ_FI_NCOUNTS		5
+#define	DQ_FI_WAITS_WOKEN	5	/* debug.dq.waits_woken */
+#define	DQ_FI_NCOUNTS		6
 /*
  * Gauges (C10): debug.dq.proofs_live, the size proofs kept on every
  * object's o_proofs; debug.dq.owner_pwd_refs, the references dq holds on

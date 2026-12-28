@@ -1879,6 +1879,8 @@ dq_wait_delivered(struct dq_queue *q, struct dq_event_k *ev,
 	int error;
 
 	DQ_LOCK_ASSERT(q);
+	/* debug.dq.waits_woken: the decision to wait on through the boundary. */
+	DQ_FI_COUNT(DQ_FI_WAITS_WOKEN);
 	mw.mw_proc = td->td_proc;
 	mw.mw_wake = false;
 	mtx_lock(&dq_mutwait_mtx);
@@ -2132,9 +2134,21 @@ dq_queue_slot_passed(struct dq_queue *q)
 }
 
 /*
+ * Whether ev is read for a wait's decisions (R2-2b): marked delivered, or
+ * being copied out by the controller's read(2) (ev_copying).  An event
+ * under copy is not unread: given up as unread, a restart would post it
+ * again while the controller receives this copy.  No wait sleeps for the
+ * copy, which can block on anything the controller's buffer faults on;
+ * an event under copy that its waiter gives up is handed to the reader,
+ * which settles it when the copy ends (dq_event_abandon_locked).
+ */
+#define	DQ_EV_READ(ev)							\
+	((ev)->ev_state == DQ_EV_DELIVERED || (ev)->ev_copying)
+
+/*
  * Wait for ev's answer, q_mtx held and kept (D192).  DQ_WAIT_CATCH: a
  * signal ends the wait (EINTR or ERESTART), as an NFS intr mount's does;
- * for a mutation marked delivered, always EINTR, and a boundary
+ * for a mutation read (DQ_EV_READ), always EINTR, and a boundary
  * single-threading does not end that wait at all.
  * DQ_WAIT_UNINTR and DQ_WAIT_FAULT: no signal does, as a local file
  * system's disk wait: with the signals blocked (dq_wait_mask_enter) the
@@ -2169,20 +2183,21 @@ dq_wait_event(struct dq_queue *q, struct dq_event_k *ev, struct thread *td,
 			if (error == 0)
 				continue;
 			if (error != ERESTART || !ev->ev_mutates ||
-			    ev->ev_state != DQ_EV_DELIVERED)
+			    !DQ_EV_READ(ev))
 				break;
 			/*
-			 * A delivered mutation is not restarted (owner,
-			 * 2026-11-23): posted again, the controller would
-			 * apply it twice.  ERESTART is a signal or the
-			 * process stopped at the user boundary (a single-
-			 * threading, or stop_all_proc()'s abort of this
-			 * sleep).  At the boundary the thread received no
-			 * signal the call could fail with, so it waits as
-			 * the other modes do; a signal pending as well is
-			 * delivered when the call returns with its answer.
-			 * Otherwise the signal ends the wait with EINTR.
-			 * The stop_all_proc() arm (TDF_ALLPROCSUSP) is from
+			 * A read mutation is not restarted (owner,
+			 * 2026-11-23; under copy, coordinator 2026-12-24):
+			 * posted again, the controller would apply it twice.
+			 * ERESTART is a signal or the process stopped at the
+			 * user boundary (a single-threading, or
+			 * stop_all_proc()'s abort of this sleep).  At the
+			 * boundary the thread received no signal the call
+			 * could fail with, so it waits as the other modes
+			 * do; a signal pending as well is delivered when the
+			 * call returns with its answer.  Otherwise the
+			 * signal ends the wait with EINTR.  The
+			 * stop_all_proc() arm (TDF_ALLPROCSUSP) is from
 			 * source reading and has no test: only a reroot
 			 * reaches it.
 			 */
@@ -2197,17 +2212,17 @@ dq_wait_event(struct dq_queue *q, struct dq_event_k *ev, struct thread *td,
 		/* A wake (or an abort) with no answer: dying, or sleep on. */
 		error = dq_wait_woken(q, ev, td);
 		if (error == ERESTART && (mode == DQ_WAIT_FAULT ||
-		    (ev->ev_mutates && ev->ev_state == DQ_EV_DELIVERED))) {
+		    (ev->ev_mutates && DQ_EV_READ(ev)))) {
 			/*
 			 * Not given up at the boundary (owner, 2026-11-20):
 			 * a fault cannot be restarted (vm_fault has no retry
 			 * answer from a pager: VM_PAGER_FAIL would zero-fill
-			 * the page, VM_PAGER_ERROR is SIGBUS), and a
-			 * delivered mutation restarted would be applied
-			 * twice (an O_APPEND write lands twice, an O_EXCL
-			 * create fails EEXIST).  Wait for the answer, the
-			 * deadline or the process dying; the single-
-			 * threading waits as it waits for a disk.
+			 * the page, VM_PAGER_ERROR is SIGBUS), and a read
+			 * mutation restarted would be applied twice (an
+			 * O_APPEND write lands twice, an O_EXCL create fails
+			 * EEXIST).  Wait for the answer, the deadline or the
+			 * process dying; the single-threading waits as it
+			 * waits for a disk.
 			 */
 			error = dq_wait_delivered(q, ev, td, deadline);
 			break;
@@ -2238,10 +2253,42 @@ struct dq_post_answer {
 };
 
 /*
+ * Give up an event under copy (R2-2b): its waiter stopped waiting (the
+ * deadline, a signal, the boundary for an event that only reads, the
+ * process dying) while the controller's read(2) is copying it out.  The
+ * event stays linked and is marked ev_abandoned; the waiter returns at
+ * once, so no requester waits for the controller's copy, which can block
+ * on anything its buffer faults on.  The reader settles it when the copy
+ * ends (dq_queue_read): copied, it is read, so it is unlinked and the
+ * INTERRUPT that says the answer is no longer wanted is posted; a failed
+ * copy leaves it unread, and it is unlinked with no record, the
+ * controller's read(2) reporting the fault.  The list reference stays with
+ * the queue until then.  Returns the waiter's errno, EIO at the deadline,
+ * as dq_event_withdraw_locked.
+ */
+static int
+dq_event_abandon_locked(struct dq_queue *q, struct dq_event_k *ev, int error)
+{
+
+	DQ_LOCK_ASSERT(q);
+	KASSERT(ev->ev_copying && ev->ev_linked &&
+	    ev->ev_state == DQ_EV_PENDING,
+	    ("dq: abandoning event %p not under copy", ev));
+	ev->ev_abandoned = true;
+	if (error == EWOULDBLOCK) {
+		q->q_stats.ds2_deadline_misses++;
+		SDT_PROBE2(dq, , , event__deadline, q, ev);
+		return (EIO);
+	}
+	return (error);
+}
+
+/*
  * Give up a waited event its waiter stopped waiting for (H4): the wait
  * ended with error (the deadline's EWOULDBLOCK, a caught signal, or
- * dq_wait_abandon's EINTR or ERESTART) and no answer came.  Pending, the controller
- * never read it: it is withdrawn with no record.  Delivered, the
+ * dq_wait_abandon's EINTR or ERESTART) and no answer came.  Pending, the
+ * controller never read it (one under copy goes to dq_event_abandon_locked):
+ * it is withdrawn with no record.  Delivered, the
  * controller has it: *interruptp asks the caller to post the INTERRUPT
  * that says the answer is no longer wanted, once q_mtx is dropped.
  * Returns the waiter's errno, EIO at the deadline.  The caller drops the
@@ -2255,6 +2302,8 @@ dq_event_withdraw_locked(struct dq_queue *q, struct dq_event_k *ev, int error,
 
 	DQ_LOCK_ASSERT(q);
 	KASSERT(error != 0, ("dq: withdrawing event %p with no error", ev));
+	KASSERT(!ev->ev_copying,
+	    ("dq: withdrawing event %p while it is copied out", ev));
 	delivered = ev->ev_state == DQ_EV_DELIVERED;
 	dq_event_unlink_locked(q, ev);
 	*interruptp = delivered;
@@ -2417,8 +2466,17 @@ dq_event_post_wait_ev(struct dq_queue *q, struct dq_object *o,
 		break;
 	case DQ_EV_PENDING:
 	case DQ_EV_DELIVERED:
-		/* Unanswered at the deadline: dq_event_withdraw_locked's EIO. */
+		/*
+		 * Unanswered: given up (EIO at the deadline), counted in the
+		 * q_mtx hold of the decision (debug.dq.waits_woken).  An event
+		 * under copy goes to the reader (dq_event_abandon_locked).
+		 */
+		DQ_FI_COUNT(DQ_FI_WAITS_WOKEN);
 		pw.pw_missed = error == EWOULDBLOCK;
+		if (ev->ev_copying) {
+			error = dq_event_abandon_locked(q, ev, error);
+			break;
+		}
 		error = dq_event_withdraw_locked(q, ev, error, &interrupt);
 		drop_list_ref = true;
 		break;
@@ -2727,6 +2785,7 @@ dq_queue_read(struct dq_queue *q, struct uio *uio, int ioflag)
 {
 	struct dq_event_list freed;
 	struct dq_event_k *ev, *evtmp;
+	struct dq_interrupt_body ib;
 	struct iovec *iovsave, *iovbase;
 	ssize_t resid;
 	off_t offset;
@@ -2791,7 +2850,14 @@ dq_queue_read(struct dq_queue *q, struct uio *uio, int ioflag)
 			break;
 		}
 		dq_event_hold(ev);
+		/*
+		 * Still PENDING until the copy succeeded, but no longer
+		 * unread: a waiter that gives it up meanwhile hands it to
+		 * this read (dq_event_abandon_locked, R2-2b).
+		 */
+		ev->ev_copying = true;
 		DQ_UNLOCK(q);
+		DQ_FI_PAUSE(DQ_FI_READ_COPY, 1);
 		iovbase = uio->uio_iov;
 		iovcnt = uio->uio_iovcnt;
 		resid = uio->uio_resid;
@@ -2806,6 +2872,27 @@ dq_queue_read(struct dq_queue *q, struct uio *uio, int ioflag)
 			uio->uio_offset = offset;
 		}
 		DQ_LOCK(q);
+		/*
+		 * An event its waiter gave up during the copy is settled
+		 * here (R2-2b): copied, it was read, so it leaves the queue
+		 * and an INTERRUPT is posted once the locks are dropped; a
+		 * failed copy leaves it unread, and it leaves with no
+		 * record.  The list reference goes with it to freed.
+		 */
+		ev->ev_copying = false;
+		if (ev->ev_abandoned && ev->ev_linked &&
+		    ev->ev_state == DQ_EV_PENDING) {
+			dq_event_unlink_locked(q, ev);
+			ev->ev_state = DQ_EV_INTERRUPTED;
+			if (error == 0) {
+				q->q_stats.ds2_events_delivered++;
+				q->q_stats.ds2_interrupts++;
+				SDT_PROBE2(dq, , , event__deliver, q, ev);
+				SDT_PROBE2(dq, , , event__interrupt, q, ev);
+				ev->ev_settle_interrupt = true;
+			}
+			TAILQ_INSERT_TAIL(&freed, ev, ev_link);
+		}
 		if (error != 0) {
 			dq_event_rele(ev);
 			if (copied)
@@ -2841,8 +2928,15 @@ dq_queue_read(struct dq_queue *q, struct uio *uio, int ioflag)
 	DQ_UNLOCK(q);
 	sx_xunlock(&q->q_rdsx);
 	free(iovsave, M_DQ);
-	TAILQ_FOREACH_SAFE(ev, &freed, ev_link, evtmp)
+	TAILQ_FOREACH_SAFE(ev, &freed, ev_link, evtmp) {
+		if (ev->ev_settle_interrupt) {
+			/* The caller fields are the reader's (recorded). */
+			ib.din_id = ev->ev_hdr.de_id;
+			dq_event_post_nowait(q, ev->ev_object, DQ_OP_INTERRUPT,
+			    &ib, sizeof(ib), curthread);
+		}
 		dq_event_rele(ev);
+	}
 	return (error);
 }
 

@@ -1106,6 +1106,21 @@ deadline, or the process starting to die
 an exit, a core dump
 .Pc ,
 and the single-threading thread waits for it as for a disk.
+An event counts as read from the moment the controller's
+.Xr read 2
+of the queue starts copying it out.
+No wait waits for that copy, which can block on whatever the
+controller's buffer faults on: a wait that ends while the copy is under
+way (the deadline, the process dying, the boundary for an operation that
+only reads) returns at once, and the
+.Xr read 2
+settles the event when its copy ends.
+Copied, the controller has it, so the INTERRUPT follows it; a copy that
+failed (the controller's buffer faulted, and its
+.Xr read 2
+reports the fault) drops the event unread, with no record.
+An operation that changes something under copy is read for the boundary
+rule above and waits on for its answer.
 A
 .Dv SIGKILL
 counts from the moment it is sent: if a tracer then discards it, the
@@ -1195,15 +1210,18 @@ mount: a caught signal ends the wait with
 (a lookup with the restart described in
 .Sx Attachment and resolution ) .
 An operation that changes something is not restarted once its event is
-marked delivered, which happens when the controller's
+read, which starts when the controller's
 .Xr read 2
-of the queue has copied it out, whatever
+of the queue starts copying it out, whatever
 .Dv SA_RESTART
 says: the call fails with
 .Er EINTR ,
-since posted again it would be applied twice.
-An event given up before that, one still being copied to the controller
-included, counts as unread and keeps the restart.
+since posted again it would be applied twice (also while the copy is
+under way, and when that copy then fails and the event is dropped unread:
+the controller's buffer faulting costs the program an
+.Er EINTR
+where an unread event would be restarted).
+An event given up before that counts as unread and keeps the restart.
 Another thread single-threading the process to the user boundary is not
 a signal and never fails the call: as in an uninterruptible wait, an
 unread event and an operation that only reads are given up and
@@ -8243,6 +8261,11 @@ go:
 between its activation reference and its queue lock),
 .Va debug.dq.owner_pwd_pause
 (a read of a queue owner's root from another thread),
+.Va debug.dq.read_copy_pause
+(the controller's
+.Xr read 2
+of the queue with the head event marked as being copied and not yet
+copied, point 1),
 .Va debug.dq.usable_pause
 (a
 .Xr read 2
@@ -8258,6 +8281,11 @@ an exec the guard decides, after its post ended without an answer and
 before the outcome is counted, point 4;
 a supervised exec, attached or followed, after its decision's record was
 built and before it is posted, point 5).
+.Va debug.dq.waits_woken
+counts the decisions of waits for an answer on an unanswered event (given
+up, or waiting on through the boundary), each counted as it is made;
+.Va debug.dq.waits_woken_wait
+sleeps until that count reaches a number, as the pause points' waits do.
 The gauge
 .Va debug.dq.owner_pwd_refs
 reads the references

@@ -24,6 +24,7 @@
 #include <atf-c.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -1050,6 +1051,501 @@ ATF_TC_BODY(intr_pending_write_restarts, tc)
 	(void)close(a.tell[0]);
 	(void)close(a.tell[1]);
 	dqt_fixture_fini(&f);
+}
+
+/*
+ * The read-copy window (R2-2b): the controller's read(2) of the queue
+ * copies the head event out with q_mtx dropped, and the event is marked
+ * delivered only after the copy.  An SA_RESTART signal that ends the wait
+ * in that window found it still pending: it was withdrawn as unread and
+ * the write restarted, while the controller got the copy, so a controller
+ * that applied it applied the write twice.  The read is held in the window
+ * at debug.dq.read_copy_pause; debug.dq.waits_woken says the waiter has
+ * decided before the copy is let go.  The write under copy counts as
+ * read: the wait ends with EINTR (DQ_PF_INTR, as
+ * intr_delivered_write_no_restart, coordinator 2026-12-24) without
+ * waiting for the copy, and once the copy succeeds the read posts one
+ * INTERRUPT naming it.
+ */
+ATF_TC_WITH_CLEANUP(readcopy_withdraw_not_restarted);
+ATF_TC_HEAD(readcopy_withdraw_not_restarted, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "DQ_PF_INTR: an SA_RESTART signal "
+	    "while the controller's read copies the write out: the write is "
+	    "decided as delivered (EINTR, one INTERRUPT), never given up "
+	    "unread and restarted (R2-2b)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(readcopy_withdraw_not_restarted, tc)
+{
+	struct dqt_fixture f;
+	struct dqt_child ch;
+	struct dq_policy pol;
+	struct intr_res r;
+	uint64_t first, woken;
+	unsigned nwrites;
+	bool interrupted;
+
+	dqt_require_fault_knob(DQT_HOOK_READ_COPY);
+	dqt_fill(data, sizeof(data), 47);
+	dqt_policy_write(&pol);
+	/*
+	 * The signal ends the wait long before the suite's bound; the
+	 * deadline is there so a regressed kernel fails instead of hanging:
+	 * its restarted WRITE, which nothing answers, ends at the deadline
+	 * with EIO, and the case reports two WRITE records (review 1 R1-M1).
+	 * A stall past the bound before the signal is a false failure only,
+	 * as for readcopy_deadline_interrupt.
+	 */
+	pol.dp_deadline_ms = DQT_WAIT_MS;
+	pol.dp_flags = DQ_PF_INTR;
+	dqt_fixture_init(&f, data, sizeof(data), backing_path, oracle_path,
+	    &pol, DQ_MINT_F_WRITE);
+	ATF_REQUIRE_EQ(0, fcntl(f.o->fd, F_SETFL, O_APPEND));
+	dqt_hold(&f.c, true);
+	dqt_hook_arm(DQT_HOOK_READ_COPY, 1);
+	dqt_spawn(&ch, child_append_restart, &f.o->fd);
+	/*
+	 * The reader parks with the WRITE marked: the waiter is already
+	 * asleep, since the post and its sleep are one q_mtx hold.
+	 */
+	ATF_REQUIRE(dqt_hook_wait(DQT_HOOK_READ_COPY, 1, DQT_WAIT_MS));
+	woken = dqt_counter("debug.dq.waits_woken");
+	ATF_REQUIRE_EQ(0, kill(ch.pid, SIGUSR1));
+	ATF_REQUIRE(dqt_woken_wait(woken + 1, DQT_WAIT_MS));
+	dqt_hook_release(DQT_HOOK_READ_COPY);
+	interrupted = dqt_wait_interrupts(&f.c, 1, DQT_WAIT_MS);
+	memset(&r, 0, sizeof(r));
+	dqt_collect(&ch, &r, sizeof(r));
+	nwrites = dqt_events(&f.c, DQ_OP_WRITE);
+	ATF_CHECK_EQ_MSG(1u, nwrites, "%u WRITE records for one write(2): "
+	    "the copied write was given up unread and restarted", nwrites);
+	ATF_CHECK_MSG(interrupted, "no INTERRUPT for the copied write");
+	ATF_CHECK_EQ_MSG(-1, r.rr.rv, "write returned %ld", r.rr.rv);
+	ATF_CHECK_EQ(EINTR, r.rr.err);
+	ATF_CHECK_EQ(1, r.signals);
+	dqt_lock(&f.c);
+	first = f.c.held[0].id;
+	if (interrupted)
+		ATF_CHECK_EQ(first, f.c.interrupted[0]);
+	dqt_unlock(&f.c);
+	errno = 0;
+	ATF_CHECK_EQ(-1, dq_reply_write(f.c.q, first, 1, DATA_LEN));
+	ATF_CHECK_EQ(ESRCH, errno);
+	dqt_hold(&f.c, false);
+	dqt_fixture_fini(&f);
+}
+ATF_TC_CLEANUP(readcopy_withdraw_not_restarted, tc)
+{
+
+	dqt_hooks_cleanup();
+}
+
+/*
+ * The same window when the copy fails (the controller's buffer is made
+ * inaccessible while its read is parked): the waiter does not wait for
+ * the copy; the signal ends the call with EINTR, as for a read mutation
+ * (coordinator 2026-12-24), and hands the event to the read, which finds
+ * the copy failed and drops it unread: the controller's read returns
+ * EFAULT and gets no record of it, and no INTERRUPT follows.  This pins
+ * the reader's settlement of a failed copy; it passes without the
+ * hand-off too (a silent withdrawal answers the same).
+ */
+struct rc_reader {
+	int		 q;
+	void		*buf;
+	size_t		 len;
+	ssize_t		 n;
+	int		 err;
+};
+
+static void *
+rc_read(void *arg)
+{
+	struct rc_reader *rd = arg;
+
+	rd->n = read(rd->q, rd->buf, rd->len);
+	rd->err = rd->n == -1 ? errno : 0;
+	return (NULL);
+}
+
+ATF_TC_WITH_CLEANUP(readcopy_failed_copy_eintr);
+ATF_TC_HEAD(readcopy_failed_copy_eintr, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "DQ_PF_INTR: an SA_RESTART signal "
+	    "while the controller's read copies the write out, and the copy "
+	    "fails: EINTR, the write is dropped unread, no record and no "
+	    "INTERRUPT reach the controller (R2-2b)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(readcopy_failed_copy_eintr, tc)
+{
+	struct dqt_ctl c;
+	struct dqt_child ch;
+	struct dq_ident_file ident;
+	struct dq_policy pol;
+	struct dqt_object *o;
+	struct rc_reader rd;
+	struct intr_res r;
+	struct dq_stats ds;
+	struct statfs sfs;
+	struct stat st;
+	pthread_t thr;
+	uint64_t woken;
+	char buf[4096];
+	long pagesz;
+	int oracle, flags;
+
+	dqt_require_fault_knob(DQT_HOOK_READ_COPY);
+	dqt_fill(data, sizeof(data), 48);
+	oracle = dqt_make_oracle("oracle", data, sizeof(data), oracle_path,
+	    sizeof(oracle_path));
+	dqt_ident_of(oracle, oracle_path, &ident, &st, &sfs);
+	dqt_init_manual(&c);
+	dqt_policy_write(&pol);
+	/* As readcopy_withdraw_not_restarted: fail, never hang (R1-M1). */
+	pol.dp_deadline_ms = DQT_WAIT_MS;
+	pol.dp_flags = DQ_PF_INTR;
+	o = dqt_mint_ident_flags(&c, &ident, &pol, DQ_MINT_F_WRITE, data,
+	    sizeof(data));
+	pagesz = sysconf(_SC_PAGESIZE);
+	ATF_REQUIRE(pagesz > 0);
+	memset(&rd, 0, sizeof(rd));
+	rd.q = c.q;
+	rd.len = (size_t)pagesz;
+	rd.buf = mmap(NULL, rd.len, PROT_READ | PROT_WRITE, MAP_ANON, -1, 0);
+	ATF_REQUIRE(rd.buf != MAP_FAILED);
+	dqt_hook_arm(DQT_HOOK_READ_COPY, 1);
+	dqt_spawn(&ch, child_append_restart, &o->fd);
+	ATF_REQUIRE_EQ(0, pthread_create(&thr, NULL, rc_read, &rd));
+	ATF_REQUIRE(dqt_hook_wait(DQT_HOOK_READ_COPY, 1, DQT_WAIT_MS));
+	woken = dqt_counter("debug.dq.waits_woken");
+	ATF_REQUIRE_EQ(0, kill(ch.pid, SIGUSR1));
+	ATF_REQUIRE(dqt_woken_wait(woken + 1, DQT_WAIT_MS));
+	/*
+	 * The parked read has not copied yet: its buffer becomes
+	 * inaccessible now, the range kept reserved so nothing else can
+	 * be mapped there before the copy runs.
+	 */
+	ATF_REQUIRE_EQ(0, mprotect(rd.buf, rd.len, PROT_NONE));
+	dqt_hook_release(DQT_HOOK_READ_COPY);
+	ATF_REQUIRE_EQ(0, pthread_join(thr, NULL));
+	ATF_CHECK_EQ_MSG(-1, rd.n, "the copy into an inaccessible buffer "
+	    "read %zd", rd.n);
+	ATF_CHECK_EQ(EFAULT, rd.err);
+	memset(&r, 0, sizeof(r));
+	dqt_collect(&ch, &r, sizeof(r));
+	ATF_CHECK_EQ_MSG(-1, r.rr.rv, "write returned %ld", r.rr.rv);
+	ATF_CHECK_EQ(EINTR, r.rr.err);
+	ATF_CHECK_EQ(1, r.signals);
+	/* The failed copy left it unread: nothing more, no INTERRUPT. */
+	flags = fcntl(c.q, F_GETFL);
+	ATF_REQUIRE(flags != -1);
+	ATF_REQUIRE_EQ(0, fcntl(c.q, F_SETFL, flags | O_NONBLOCK));
+	errno = 0;
+	ATF_CHECK_EQ(-1, read(c.q, buf, sizeof(buf)));
+	ATF_CHECK_EQ(EAGAIN, errno);
+	dqt_stats(&c, &ds);
+	ATF_CHECK_EQ(0u, ds.ds_interrupts);
+	ATF_CHECK_EQ(0, ds.ds_queue_current);
+	dqt_fini(&c);
+	(void)close(oracle);
+}
+ATF_TC_CLEANUP(readcopy_failed_copy_eintr, tc)
+{
+
+	dqt_hooks_cleanup();
+}
+
+/*
+ * The other ends of a wait whose event is under copy (R2-2b, review 1
+ * M1), each with the read parked at debug.dq.read_copy_pause and
+ * debug.dq.waits_woken telling the test the waiter has decided before the
+ * copy is let go.  The default policy (no DQ_PF_INTR): signals do not end
+ * the wait.  A wait given up during the copy returns at once, and the read
+ * settles the event when its copy succeeds: the controller gets the record
+ * and then one INTERRUPT naming it, as for a delivered event.  Without the
+ * hand-off the event was withdrawn as unread: no INTERRUPT for a record
+ * the controller read.
+ */
+static void
+rc_start(struct dqt_fixture *f, unsigned seed, int deadline_ms,
+    struct dqt_child *ch, uint64_t *wokenp)
+{
+	struct dq_policy pol;
+
+	dqt_require_fault_knob(DQT_HOOK_READ_COPY);
+	dqt_fill(data, sizeof(data), seed);
+	dqt_policy_write(&pol);
+	pol.dp_deadline_ms = deadline_ms;
+	dqt_fixture_init(f, data, sizeof(data), backing_path, oracle_path,
+	    &pol, DQ_MINT_F_WRITE);
+	dqt_hold(&f->c, true);
+	dqt_hook_arm(DQT_HOOK_READ_COPY, 1);
+	*wokenp = dqt_counter("debug.dq.waits_woken");
+	dqt_spawn(ch, child_append_restart, &f->o->fd);
+	ATF_REQUIRE(dqt_hook_wait(DQT_HOOK_READ_COPY, 1, DQT_WAIT_MS));
+}
+
+/* After the release: the WRITE record, then one INTERRUPT naming it. */
+static void
+rc_check_settled(struct dqt_fixture *f)
+{
+	unsigned nwrites;
+
+	ATF_REQUIRE(dqt_wait_held(&f->c, 1, DQT_WAIT_MS));
+	ATF_CHECK_MSG(dqt_wait_interrupts(&f->c, 1, DQT_WAIT_MS),
+	    "no INTERRUPT for the WRITE the controller read");
+	nwrites = dqt_events(&f->c, DQ_OP_WRITE);
+	ATF_CHECK_EQ_MSG(1u, nwrites, "%u WRITE records for one write(2)",
+	    nwrites);
+	dqt_lock(&f->c);
+	if (f->c.ninterrupted > 0)
+		ATF_CHECK_EQ(f->c.held[0].id, f->c.interrupted[0]);
+	dqt_unlock(&f->c);
+}
+
+/*
+ * The deadline: the object's deadline is the suite's named bound
+ * (DQT_WAIT_MS), and it starts at the post, so the read must mark and park
+ * the event before it fires.  That is expected, not guaranteed: a stall
+ * of more than the bound between the post and the park lets the waiter
+ * withdraw an unmarked event, the read never parks, and dqt_hook_wait
+ * fails.  The failure is only ever a false one (a deadline before the mark
+ * cannot produce the INTERRUPT the case requires), and a run under
+ * build-level host load is rerun alone at low load before it counts
+ * (process.md, 2026-12-23).  If it flakes, the deterministic form is a
+ * test-kernel knob that expires the next answer wait on demand (review 1).
+ * Parked in time, the waiter is woken by the deadline during the copy.
+ */
+ATF_TC_WITH_CLEANUP(readcopy_deadline_interrupt);
+ATF_TC_HEAD(readcopy_deadline_interrupt, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a write whose deadline passes while "
+	    "the controller's read copies it out: EIO at once, then the read "
+	    "posts one INTERRUPT for the record it copied (R2-2b)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(readcopy_deadline_interrupt, tc)
+{
+	struct dqt_fixture f;
+	struct dqt_child ch;
+	struct intr_res r;
+	struct dq_stats ds;
+	uint64_t woken;
+
+	rc_start(&f, 51, DQT_WAIT_MS, &ch, &woken);
+	ATF_REQUIRE_MSG(dqt_woken_wait(woken + 1, 2 * DQT_WAIT_MS),
+	    "the deadline did not end the wait");
+	memset(&r, 0, sizeof(r));
+	/* The waiter returned without the copy: the read is still parked. */
+	dqt_collect(&ch, &r, sizeof(r));
+	ATF_CHECK_EQ_MSG(-1, r.rr.rv, "write returned %ld", r.rr.rv);
+	ATF_CHECK_EQ(EIO, r.rr.err);
+	dqt_hook_release(DQT_HOOK_READ_COPY);
+	rc_check_settled(&f);
+	dqt_stats(&f.c, &ds);
+	ATF_CHECK_EQ(1u, ds.ds_deadline_misses);
+	ATF_CHECK_EQ(1u, ds.ds_interrupts);
+	dqt_hold(&f.c, false);
+	dqt_fixture_fini(&f);
+}
+ATF_TC_CLEANUP(readcopy_deadline_interrupt, tc)
+{
+
+	dqt_hooks_cleanup();
+}
+
+/* SIGKILL: the dying process gives the event up during the copy. */
+ATF_TC_WITH_CLEANUP(readcopy_sigkill_interrupt);
+ATF_TC_HEAD(readcopy_sigkill_interrupt, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a writer killed while the "
+	    "controller's read copies its write out dies at once; the read "
+	    "posts one INTERRUPT for the record it copied (R2-2b)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(readcopy_sigkill_interrupt, tc)
+{
+	struct dqt_fixture f;
+	struct dqt_child ch;
+	uint64_t woken;
+	int status;
+
+	rc_start(&f, 52, 0, &ch, &woken);
+	ATF_REQUIRE_EQ(0, kill(ch.pid, SIGKILL));
+	ATF_REQUIRE(dqt_woken_wait(woken + 1, DQT_WAIT_MS));
+	/* Dead before the copy ends: the read is still parked. */
+	ATF_REQUIRE_EQ(ch.pid, waitpid(ch.pid, &status, 0));
+	ATF_CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+	(void)close(ch.pipefd);
+	dqt_hook_release(DQT_HOOK_READ_COPY);
+	rc_check_settled(&f);
+	dqt_hold(&f.c, false);
+	dqt_fixture_fini(&f);
+}
+ATF_TC_CLEANUP(readcopy_sigkill_interrupt, tc)
+{
+
+	dqt_hooks_cleanup();
+}
+
+/*
+ * The default-mode boundary (the issue's first trigger): thread A's
+ * O_APPEND write is under copy when thread B's failing execve
+ * single-threads the process.  The write counts as read, so it waits on
+ * through the boundary for its answer, which the controller (now
+ * serving: it appends each WRITE it reads, then answers) gives once.
+ * Given up and restarted instead, the copied WRITE and the restarted one
+ * would both be appended.
+ */
+ATF_TC_WITH_CLEANUP(readcopy_boundary_once);
+ATF_TC_HEAD(readcopy_boundary_once, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "an O_APPEND write under the "
+	    "controller's copy when a sibling's execve fails waits on "
+	    "through the boundary and appends once (R2-2b)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(readcopy_boundary_once, tc)
+{
+	struct dqt_fixture f;
+	struct dqt_child ch;
+	struct bwrite_arg a;
+	struct bwrite_res r;
+	struct dq_policy pol;
+	struct stat st;
+	uint64_t woken;
+	unsigned nwrites;
+	int status;
+
+	dqt_require_fault_knob(DQT_HOOK_READ_COPY);
+	dqt_fill(data, sizeof(data), 53);
+	dqt_policy_write(&pol);
+	pol.dp_deadline_ms = 0;
+	dqt_fixture_init(&f, data, sizeof(data), backing_path, oracle_path,
+	    &pol, DQ_MINT_F_WRITE);
+	memset(&a, 0, sizeof(a));
+	a.fd = f.o->fd;
+	ATF_REQUIRE_EQ(0, pipe(a.go));
+	dqt_hook_arm(DQT_HOOK_READ_COPY, 1);
+	woken = dqt_counter("debug.dq.waits_woken");
+	dqt_spawn(&ch, child_bwrite, &a);
+	ATF_REQUIRE(dqt_hook_wait(DQT_HOOK_READ_COPY, 1, DQT_WAIT_MS));
+	ATF_REQUIRE_EQ(1, write(a.go[1], "g", 1));
+	ATF_REQUIRE(dqt_woken_wait(woken + 1, DQT_WAIT_MS));
+	dqt_hook_release(DQT_HOOK_READ_COPY);
+	status = dqt_wait(&ch, &r, sizeof(r));
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "status %#x", status);
+	ATF_CHECK_EQ_MSG(1, r.a.rv, "A's write: %s", strerror(r.a.err));
+	ATF_CHECK_EQ(ENOENT, r.b.err);
+	nwrites = dqt_events(&f.c, DQ_OP_WRITE);
+	ATF_CHECK_EQ_MSG(1u, nwrites, "%u WRITE records for one write(2): "
+	    "the copied write was given up at the boundary", nwrites);
+	ATF_REQUIRE_EQ(0, fstat(f.backing, &st));
+	ATF_CHECK_EQ_MSG(DATA_LEN + 1, st.st_size, "%jd bytes appended for "
+	    "one write", (intmax_t)(st.st_size - DATA_LEN));
+	(void)close(a.go[0]);
+	(void)close(a.go[1]);
+	dqt_fixture_fini(&f);
+}
+ATF_TC_CLEANUP(readcopy_boundary_once, tc)
+{
+
+	dqt_hooks_cleanup();
+}
+
+/*
+ * The fault path (DQ_WAIT_FAULT): a page-in READ under copy when its
+ * process is killed.  The child maps the file first, then the read is
+ * armed, so the parked record is the page-in's.
+ */
+struct rcf_arg {
+	int	fd;
+	int	mapped[2];
+	int	go[2];
+};
+
+static void
+child_fault(void *argp, void *result __unused)
+{
+	struct rcf_arg *a = argp;
+	volatile const char *p;
+	char c;
+
+	p = mmap(NULL, 4096, PROT_READ, MAP_SHARED, a->fd, 0);
+	if (p == MAP_FAILED)
+		_exit(5);
+	(void)write(a->mapped[1], "m", 1);
+	if (read(a->go[0], &c, 1) != 1)
+		_exit(6);
+	c = p[0];			/* the page-in */
+	_exit(c == 0 ? 7 : 8);
+}
+
+ATF_TC_WITH_CLEANUP(readcopy_fault_sigkill_interrupt);
+ATF_TC_HEAD(readcopy_fault_sigkill_interrupt, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "a process killed while the "
+	    "controller's read copies its page-in out dies at once; the "
+	    "read posts one INTERRUPT for the READ it copied (R2-2b)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(readcopy_fault_sigkill_interrupt, tc)
+{
+	struct dqt_fixture f;
+	struct dqt_child ch;
+	struct rcf_arg a;
+	uint64_t woken;
+	int status;
+	char c;
+
+	dqt_require_fault_knob(DQT_HOOK_READ_COPY);
+	dqt_fill(data, sizeof(data), 54);
+	dqt_fixture_init(&f, data, sizeof(data), backing_path, oracle_path,
+	    NULL, 0);
+	dqt_hold(&f.c, true);
+	memset(&a, 0, sizeof(a));
+	a.fd = f.o->fd;
+	ATF_REQUIRE(pipe(a.mapped) == 0 && pipe(a.go) == 0);
+	dqt_spawn(&ch, child_fault, &a);
+	ATF_REQUIRE_EQ(1, read(a.mapped[0], &c, 1));
+	dqt_hook_arm(DQT_HOOK_READ_COPY, 1);
+	woken = dqt_counter("debug.dq.waits_woken");
+	ATF_REQUIRE_EQ(1, write(a.go[1], "g", 1));
+	ATF_REQUIRE(dqt_hook_wait(DQT_HOOK_READ_COPY, 1, DQT_WAIT_MS));
+	ATF_REQUIRE_EQ(0, kill(ch.pid, SIGKILL));
+	ATF_REQUIRE(dqt_woken_wait(woken + 1, DQT_WAIT_MS));
+	ATF_REQUIRE_EQ(ch.pid, waitpid(ch.pid, &status, 0));
+	ATF_CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+	(void)close(ch.pipefd);
+	dqt_hook_release(DQT_HOOK_READ_COPY);
+	ATF_REQUIRE(dqt_wait_held(&f.c, 1, DQT_WAIT_MS));
+	ATF_CHECK_MSG(dqt_wait_interrupts(&f.c, 1, DQT_WAIT_MS),
+	    "no INTERRUPT for the page-in the controller read");
+	dqt_lock(&f.c);
+	ATF_CHECK_EQ(DQ_OP_READ, f.c.held[0].op);
+	if (f.c.ninterrupted > 0)
+		ATF_CHECK_EQ(f.c.held[0].id, f.c.interrupted[0]);
+	dqt_unlock(&f.c);
+	dqt_hold(&f.c, false);
+	(void)close(a.mapped[0]);
+	(void)close(a.mapped[1]);
+	(void)close(a.go[0]);
+	(void)close(a.go[1]);
+	dqt_fixture_fini(&f);
+}
+ATF_TC_CLEANUP(readcopy_fault_sigkill_interrupt, tc)
+{
+
+	dqt_hooks_cleanup();
 }
 
 ATF_TC(short_count_default);
@@ -2869,6 +3365,12 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, intr_delivered_write_no_restart);
 	ATF_TP_ADD_TC(tp, intr_append_boundary_once);
 	ATF_TP_ADD_TC(tp, intr_pending_write_restarts);
+	ATF_TP_ADD_TC(tp, readcopy_withdraw_not_restarted);
+	ATF_TP_ADD_TC(tp, readcopy_failed_copy_eintr);
+	ATF_TP_ADD_TC(tp, readcopy_deadline_interrupt);
+	ATF_TP_ADD_TC(tp, readcopy_sigkill_interrupt);
+	ATF_TP_ADD_TC(tp, readcopy_boundary_once);
+	ATF_TP_ADD_TC(tp, readcopy_fault_sigkill_interrupt);
 	ATF_TP_ADD_TC(tp, short_count_default);
 	ATF_TP_ADD_TC(tp, rlimit_fsize);
 	ATF_TP_ADD_TC(tp, notes_and_size);
