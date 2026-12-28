@@ -526,8 +526,9 @@ dq_tree_swap_ok(const struct dq_tree *t, const struct dq_event *ev,
  * The creating open of an O_CREAT | O_EXCL request with O_SHLOCK or
  * O_EXLOCK takes the requested flock itself, as base's F_FIRSTOPEN does,
  * so the program's lock converts it without waiting.
+ * O_PATH never reaches here: dq_tree_swap_ok() serves every O_PATH open.
  */
-#define	DQ_TREE_SWAP_OFLAGS	(O_ACCMODE | O_EXEC | O_PATH | O_APPEND | \
+#define	DQ_TREE_SWAP_OFLAGS	(O_ACCMODE | O_EXEC | O_APPEND | \
 	O_NONBLOCK | O_FSYNC | O_DSYNC | O_DIRECT | O_ASYNC)
 
 static int
@@ -539,8 +540,7 @@ dq_tree_swap_oflags(int flags, bool create)
 	    O_CLOEXEC | O_CLOFORK;
 	if (create) {
 		o |= O_CREAT | O_EXCL;
-		if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL) &&
-		    (flags & O_PATH) == 0)
+		if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL))
 			o |= flags & (O_SHLOCK | O_EXLOCK);
 	}
 	return (o);
