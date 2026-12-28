@@ -68,12 +68,22 @@ d_raw(int fd, u_long cmd)
 	return (IFD_ERR(ioctl(fd, cmd, zbuf)));
 }
 
+/*
+ * IFNIOC_INFO, with IFNI_F_MARKED cleared: a kernel with IFDESC_TEST_HOOKS
+ * reports it for every descriptor whose mint marked its credential (a
+ * privileged mint without IFNR_DRIVER, ifnet.2), so it depends on the
+ * caller, not on the descriptor's state these cases check.
+ * ifdesc_cp1_test pins it; IFNI_F_OWNING and IFNI_F_LOANED stay exact here.
+ */
 static int
 d_info(int fd, struct ifnet_info *ii)
 {
+	int error;
 
 	memset(ii, 0, sizeof(*ii));
-	return (IFD_ERR(ioctl(fd, IFNIOC_INFO, ii)));
+	error = IFD_ERR(ioctl(fd, IFNIOC_INFO, ii));
+	ii->ifni_flags &= ~IFNI_F_MARKED;
+	return (error);
 }
 
 static int
