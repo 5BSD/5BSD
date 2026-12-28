@@ -827,6 +827,70 @@ ATF_TC_BODY(map_full_keeps_old_tables, tc)
 	MT_OK(mapstate_close(ms));
 }
 
+/*
+ * MAPSTATE_FROZEN_BYTES() bounds a full table: n records of the largest
+ * key and value commit under it, at the sizes where cdb(5)'s slot and
+ * offset widths change (one record; 205 records, 256 slots; 65536 bytes
+ * of data; 52429 records, 65537 slots), and the image is the bound less
+ * only those widths' slack and the padding, so the bound is the layout.
+ * One record of a 4-byte key and a 16-byte value is bsdexecguard's
+ * pol.conf, which a bound of key + value + 24 refused at every compile.
+ */
+ATF_TC_WITHOUT_HEAD(frozen_bytes_bound);
+ATF_TC_BODY(frozen_bytes_bound, tc)
+{
+	static const struct {
+		uint32_t n, k, v;
+	} c[] = {
+		{ 1, 4, 16 }, { 1, 1, 0 }, { 9, 2, 2 }, { 204, 8, 8 },
+		{ 205, 8, 8 }, { 3000, 8, 8 }, { 3300, 8, 8 }, { 52429, 4, 0 },
+	};
+	struct mapstate_table ft[1];
+	struct mapstate_schema s = mt_schema(0);
+	struct mapstate_frozen *fz;
+	struct mapstate_txn *tx;
+	struct mapstate *ms;
+	uint8_t k[8], v[16];
+	uint64_t bound, bytes, count, slack;
+	uint32_t depth, i;
+	size_t j;
+
+	memset(v, 'v', sizeof(v));
+	for (j = 0; j < nitems(c); j++) {
+		memset(ft, 0, sizeof(ft));
+		ft[0].mt_name = "f";
+		ft[0].mt_kind = MAPSTATE_FROZEN;
+		ft[0].mt_key_min = c[j].k;
+		ft[0].mt_key_max = c[j].k;
+		ft[0].mt_val_min = c[j].v;
+		ft[0].mt_val_max = c[j].v;
+		ft[0].mt_max_entries = c[j].n;
+		bound = MAPSTATE_FROZEN_BYTES(c[j].n, c[j].k, c[j].v);
+		ft[0].mt_frozen_max_bytes = bound;
+		s.ms_tables = ft;
+		s.ms_ntables = 1;
+		s.ms_readers = 1;
+		MT_OK(mapstate_open_anon(&s, &ms));
+		MT_OK(mapstate_txn_begin(ms, &tx));
+		MT_OK(mapstate_frozen_begin(tx, 0, &fz));
+		for (i = 0; i < c[j].n; i++) {
+			memset(k, 'k', sizeof(k));
+			le32enc(k, i);
+			MT_OK(mapstate_frozen_add(fz, k, c[j].k, v, c[j].v, 0));
+		}
+		MT_OK(mapstate_frozen_commit(fz));
+		MT_OK(mapstate_txn_commit(tx));
+		MT_OK(mapstate_table_stats(ms, 0, &count, &depth, &bytes));
+		slack = (MAPSTATE_CDB_WORD - 1) * (MAPSTATE_CDB_SLOTS(c[j].n) +
+		    c[j].n + 1) + MAPSTATE_CDB_WORD - 1;
+		ATF_REQUIRE_MSG(count == c[j].n && bytes <= bound &&
+		    bytes + slack >= bound, "%u records of %u+%u: %ju in %ju "
+		    "bytes, bound %ju", c[j].n, c[j].k, c[j].v,
+		    (uintmax_t)count, (uintmax_t)bytes, (uintmax_t)bound);
+		MT_OK(mapstate_close(ms));
+	}
+}
+
 ATF_TC_WITHOUT_HEAD(source_manifest);
 ATF_TC_BODY(source_manifest, tc)
 {
@@ -1889,6 +1953,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, frozen_empty_and_clear);
 	ATF_TP_ADD_TC(tp, frozen_old_image_until_view_end);
 	ATF_TP_ADD_TC(tp, map_full_keeps_old_tables);
+	ATF_TP_ADD_TC(tp, frozen_bytes_bound);
 	ATF_TP_ADD_TC(tp, source_manifest);
 	ATF_TP_ADD_TC(tp, features_need_activate);
 	ATF_TP_ADD_TC(tp, features_primary_eftype);

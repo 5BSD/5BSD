@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 6, 2026
+.Dd December 26, 2026
 .Dt MAPSTATE 3
 .Os
 .Sh NAME
@@ -41,6 +41,7 @@
 .Nm mapstate_frozen_add ,
 .Nm mapstate_frozen_commit ,
 .Nm mapstate_frozen_abort ,
+.Nm MAPSTATE_FROZEN_BYTES ,
 .Nm mapstate_writer_start ,
 .Nm mapstate_writer_post ,
 .Nm mapstate_writer_drain ,
@@ -156,6 +157,8 @@ Mapped State Library
 .Fn mapstate_frozen_commit "struct mapstate_frozen *fz"
 .Ft void
 .Fn mapstate_frozen_abort "struct mapstate_frozen *fz"
+.Ft uint64_t
+.Fn MAPSTATE_FROZEN_BYTES "uint64_t n" "uint64_t kmax" "uint64_t vmax"
 .Ft int
 .Fo mapstate_writer_start
 .Fa "struct mapstate *ms" "mapstate_apply_fn *apply" "void *arg"
@@ -326,6 +329,27 @@ cdbw minimal perfect-hash image stored as one LMDB
 value, replaced whole in a commit, and read in place with cdbr:
 one hash, the index reads, and one key compare.
 Its SHA-256 is kept with it and checked at every open.
+.Pp
+A frozen image of
+.Fa n
+records takes the fixed header of
+.Xr cdb 5 ,
+one hash slot per record and a
+quarter more (at least ten), one data offset per record and one more,
+and each record framed as its key's length, the key and the value.
+.Fn MAPSTATE_FROZEN_BYTES
+is the largest such image for at most
+.Fa n
+records with keys of at most
+.Fa kmax
+and values of at most
+.Fa vmax
+bytes: a sufficient
+.Va mt_frozen_max_bytes .
+It is a constant expression when its arguments are, and evaluates
+them more than once.
+With a smaller bound a commit can fail with
+.Er ENOSPC .
 .Ss Values and alignment
 Every value is a byte string.
 Pointers returned by

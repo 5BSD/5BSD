@@ -39,8 +39,9 @@
 
 #include "mapstate_impl.h"
 
-#define	FR_KLEN		4		/* the record's key length field */
-#define	CDB_HEADER_SIZE	40		/* cdb(5): the fixed header */
+/* The record's key length field, and cdb(5)'s fixed header (mapstate.h). */
+#define	FR_KLEN		MAPSTATE_FROZEN_KLEN
+#define	CDB_HEADER_SIZE	MAPSTATE_CDB_HEADER
 
 struct fz_node {
 	RB_ENTRY(fz_node) link;

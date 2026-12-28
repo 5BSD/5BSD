@@ -131,7 +131,7 @@ struct eg_runner_disk {
  * declarations, each under two keys; a configuration with more is not
  * compiled (ENOSPC) and the guard keeps deciding from its parsed form.
  * It bounds the image (two keys of at most 1 + PATH_MAX bytes and one
- * record each, plus cdb(5)'s 24 bytes of slot and length per record), and
+ * record each, framed and indexed as MAPSTATE_FROZEN_BYTES() says), and
  * the map reserves that image per reader (mapstate(3) map size): 16384
  * declarations give about 37 MB of image and, with 64 workers, 2.4 GB of
  * address space, none of it memory until written.  verdict_max and
@@ -140,14 +140,14 @@ struct eg_runner_disk {
  *
  * Assign rules and code runners are written by hand in execguard.ucl, not
  * installed by packages, so their bound is a sixteenth of the programs':
- * 1024 records of at most one jail name and one path (about 4.5 MB of
- * pol.assign image per reader).  A configuration over either bound is not
- * compiled (ENOSPC) and the guard decides from its parsed form, logged.
+ * 1024 records of at most one jail name and one path (about 1.4 MB of
+ * pol.assign image per reader; pol.runner's two keys per runner about
+ * 2.1 MB).  A configuration over either bound is not compiled (ENOSPC)
+ * and the guard decides from its parsed form, logged.
  */
 #define	EG_STORE_PROGRAMS_MAX	16384
 #define	EG_STORE_ASSIGNS_MAX	(EG_STORE_PROGRAMS_MAX / 16)
 #define	EG_STORE_RUNNERS_MAX	(EG_STORE_PROGRAMS_MAX / 16)
-#define	EG_CDB_RECORD_OVERHEAD	24
 #define	EG_STORE_VERDICT_MAX	4096
 #define	EG_STORE_SCAN_MAX	4096
 
@@ -171,9 +171,9 @@ static const struct mapstate_table eg_tables[EG_T_COUNT] = {
 		.mt_val_min = sizeof(struct eg_prog_disk),
 		.mt_val_max = sizeof(struct eg_prog_disk),
 		.mt_max_entries = 2 * EG_STORE_PROGRAMS_MAX,
-		.mt_frozen_max_bytes = 2 * EG_STORE_PROGRAMS_MAX *
-		    (1 + PATH_MAX + sizeof(struct eg_prog_disk) +
-		    EG_CDB_RECORD_OVERHEAD),
+		.mt_frozen_max_bytes = MAPSTATE_FROZEN_BYTES(
+		    2 * EG_STORE_PROGRAMS_MAX, 1 + PATH_MAX,
+		    sizeof(struct eg_prog_disk)),
 	},
 	[EG_T_GEN] = {
 		.mt_name = "ms.gen",
@@ -215,8 +215,8 @@ static const struct mapstate_table eg_tables[EG_T_COUNT] = {
 		.mt_val_min = sizeof(struct eg_conf_disk),
 		.mt_val_max = sizeof(struct eg_conf_disk),
 		.mt_max_entries = 1,
-		.mt_frozen_max_bytes = sizeof(eg_conf_key) - 1 +
-		    sizeof(struct eg_conf_disk) + EG_CDB_RECORD_OVERHEAD,
+		.mt_frozen_max_bytes = MAPSTATE_FROZEN_BYTES(1,
+		    sizeof(eg_conf_key) - 1, sizeof(struct eg_conf_disk)),
 	},
 	/* rule index -> struct eg_assign_disk and its strings (10.1). */
 	[EG_T_ASSIGN] = {
@@ -227,9 +227,8 @@ static const struct mapstate_table eg_tables[EG_T_COUNT] = {
 		.mt_val_min = sizeof(struct eg_assign_disk),
 		.mt_val_max = EG_ASSIGN_VAL_MAX,
 		.mt_max_entries = EG_STORE_ASSIGNS_MAX,
-		.mt_frozen_max_bytes = EG_STORE_ASSIGNS_MAX *
-		    (EG_ASSIGN_KEYLEN + EG_ASSIGN_VAL_MAX +
-		    EG_CDB_RECORD_OVERHEAD),
+		.mt_frozen_max_bytes = MAPSTATE_FROZEN_BYTES(
+		    EG_STORE_ASSIGNS_MAX, EG_ASSIGN_KEYLEN, EG_ASSIGN_VAL_MAX),
 	},
 	/* identity or path -> a code runner (10.1). */
 	[EG_T_RUNNER] = {
@@ -240,9 +239,9 @@ static const struct mapstate_table eg_tables[EG_T_COUNT] = {
 		.mt_val_min = sizeof(struct eg_runner_disk),
 		.mt_val_max = sizeof(struct eg_runner_disk),
 		.mt_max_entries = 2 * EG_STORE_RUNNERS_MAX,
-		.mt_frozen_max_bytes = 2 * EG_STORE_RUNNERS_MAX *
-		    (1 + PATH_MAX + sizeof(struct eg_runner_disk) +
-		    EG_CDB_RECORD_OVERHEAD),
+		.mt_frozen_max_bytes = MAPSTATE_FROZEN_BYTES(
+		    2 * EG_STORE_RUNNERS_MAX, 1 + PATH_MAX,
+		    sizeof(struct eg_runner_disk)),
 	},
 };
 

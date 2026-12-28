@@ -38,6 +38,33 @@ struct mapstate_table {
 	uint64_t	 mt_feature;		/* 0, or the feature bit it needs */
 };
 
+/*
+ * MAPSTATE_FROZEN_BYTES(n, kmax, vmax): the largest image a frozen table
+ * of at most n records, keys of at most kmax bytes and values of at most
+ * vmax bytes, can make, so a sufficient mt_frozen_max_bytes for it.  The
+ * terms are the cdb(5) image cdbw_output(3) writes: the fixed header;
+ * max(10, n + (n + 3) / 4) hash slots and n + 1 data offsets of at most
+ * one word each, with less than one word of padding between the two
+ * arrays; then each record's data, which libmapstate frames as the key's
+ * length, the key and the value.  The arguments are evaluated more than
+ * once.
+ */
+#define	MAPSTATE_CDB_HEADER	40	/* cdb(5): the fixed header */
+#define	MAPSTATE_CDB_WORD	4	/* cdb(5): widest slot or offset */
+#define	MAPSTATE_CDB_MIN_SLOTS	10	/* cdbw_output(3): fewest slots */
+#define	MAPSTATE_FROZEN_KLEN	4	/* a record's key length field */
+#define	MAPSTATE_CDB_SLOTS(n)						\
+	((uint64_t)(n) + ((uint64_t)(n) + 3) / 4 < MAPSTATE_CDB_MIN_SLOTS ? \
+	    (uint64_t)MAPSTATE_CDB_MIN_SLOTS :				\
+	    (uint64_t)(n) + ((uint64_t)(n) + 3) / 4)
+#define	MAPSTATE_FROZEN_BYTES(n, kmax, vmax)				\
+	((uint64_t)MAPSTATE_CDB_HEADER +				\
+	    MAPSTATE_CDB_WORD * MAPSTATE_CDB_SLOTS(n) +			\
+	    (MAPSTATE_CDB_WORD - 1) +					\
+	    MAPSTATE_CDB_WORD * ((uint64_t)(n) + 1) +			\
+	    (uint64_t)(n) * (MAPSTATE_FROZEN_KLEN + (uint64_t)(kmax) +	\
+	    (uint64_t)(vmax)))
+
 /* Schema flags. */
 #define	MAPSTATE_S_DURABLE	0x0001	/* else lazy */
 #define	MAPSTATE_S_PRIMARY	0x0002	/* else derived */
