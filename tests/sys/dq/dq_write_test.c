@@ -3472,6 +3472,30 @@ stopw_answer(struct dqt_fixture *f)
 	    "reply: %s", strerror(errno));
 }
 
+/*
+ * The same on a failure path, where the write may already have ended (its
+ * deadline): nothing is required, so a failing pin still gets to release
+ * its stop.  Returns whether the reply was taken.
+ */
+static bool
+stopw_answer_try(struct dqt_fixture *f)
+{
+	struct stat st;
+	uint64_t id;
+
+	dqt_lock(&f->c);
+	if (f->c.held[0].op != DQ_OP_WRITE) {
+		dqt_unlock(&f->c);
+		return (false);
+	}
+	id = f->c.held[0].id;
+	dqt_unlock(&f->c);
+	if (fstat(f->backing, &st) != 0 ||
+	    pwrite(f->backing, "A", 1, st.st_size) != 1)
+		return (false);
+	return (dq_reply_write(f->c.q, id, 1, (uint64_t)st.st_size) == 0);
+}
+
 /* After the child: one WRITE, answered, appended once, never EINTR. */
 static void
 stopw_check(struct dqt_fixture *f, const struct intr_res *r)
@@ -3598,6 +3622,32 @@ sap_stopper(void *arg)
 	return (NULL);
 }
 
+#define	SAP_RELEASE	SAP_KNOB "_release"
+
+/*
+ * Before a pin makes its stop: no stop is in effect, so the knob's mark is
+ * 0 and a release is refused (ESRCH).  A knob that counted every stop of
+ * the boot (p6s H1) answered a pin's wait for 1 at once from the second
+ * stop on, before the pin's own stop; its release then raced the stopper
+ * thread's entry, was lost, and the stop kept every other process of the
+ * guest stopped.  Checked first in every stop pin, so a regressed knob
+ * fails the first pin kyua runs after any stop, whatever the order, and
+ * no stop is made.  The mark is read with a 1 ms bound: the knob compares
+ * it before it sleeps, and nothing can change it here.
+ */
+static void
+sap_precheck(void)
+{
+	int one;
+
+	one = 1;
+	ATF_REQUIRE_MSG(sysctlbyname(SAP_RELEASE, NULL, NULL, &one,
+	    sizeof(one)) == -1 && errno == ESRCH,
+	    "a release with no stop in effect was taken (%s)", strerror(errno));
+	ATF_REQUIRE_MSG(!dqt_hook_wait(SAP_KNOB, 1, 1),
+	    "stop_all_proc_wait returned with no stop in effect");
+}
+
 static void
 allproc_run(unsigned seed, uint32_t pflags, bool enter)
 {
@@ -3609,6 +3659,7 @@ allproc_run(unsigned seed, uint32_t pflags, bool enter)
 	bool stopped;
 
 	dqt_require_fault_knob(SAP_KNOB);
+	sap_precheck();
 	if (enter)
 		dqt_hook_arm(DQT_HOOK_WAIT_ENTER, 1);
 	stopw_start(&f, seed, 0, pflags, &ch);
@@ -3623,8 +3674,15 @@ allproc_run(unsigned seed, uint32_t pflags, bool enter)
 	ATF_REQUIRE_EQ(0, pthread_create(&thr, NULL, sap_stopper, &serr));
 	/* With the write unanswered, the stop completes. */
 	stopped = dqt_hook_wait(SAP_KNOB, 1, DQT_WAIT_MS);
-	/* Answered while the child is stopped; it waits on when resumed. */
-	stopw_answer(&f);
+	/*
+	 * Answered while the child is stopped; it waits on when resumed.  A
+	 * stop that did not complete waits for this answer: on that path a
+	 * failed reply must not end the case with its writer inside the stop.
+	 */
+	if (stopped)
+		stopw_answer(&f);
+	else
+		(void)stopw_answer_try(&f);
 	if (!stopped)
 		ATF_REQUIRE_MSG(dqt_hook_wait(SAP_KNOB, 1, DQT_WAIT_MS),
 		    "stop_all_proc did not complete after the answer");
@@ -3749,14 +3807,36 @@ ATF_TC_BODY(allproc_deadline_moves, tc)
 	bool slept;
 
 	dqt_require_fault_knob(SAP_KNOB);
+	sap_precheck();
 	stopw_start(&f, 53, AD_DEADLINE_MS, 0, &ch);
 	/* The child is asleep already: only a later "dqwait" is reported. */
 	ATF_REQUIRE_EQ_MSG(0, dqt_sleepwatch_start(&w, DQT_WMESG_REPLY),
 	    "dtrace on sched:::sleep (dtraceall preloaded?)");
 	serr = -1;
 	ATF_REQUIRE_EQ(0, pthread_create(&thr, NULL, sap_stopper, &serr));
-	ATF_REQUIRE_MSG(dqt_hook_wait(SAP_KNOB, 1, DQT_WAIT_MS),
-	    "stop_all_proc did not complete");
+	if (!dqt_hook_wait(SAP_KNOB, 1, DQT_WAIT_MS)) {
+		/*
+		 * The write did not stop where it waits, so stop_all_proc()
+		 * waits for it with every other process stopped, the
+		 * controller included.  Answer it, as allproc_run does, so
+		 * the stop completes and is released and the case fails
+		 * instead of leaving the writer thread inside the stop (its
+		 * exit could not end it).  The answer fails harmlessly when
+		 * the deadline already ended the write.
+		 */
+		(void)stopw_answer_try(&f);
+		ATF_REQUIRE_MSG(dqt_hook_wait(SAP_KNOB, 1, DQT_WAIT_MS),
+		    "stop_all_proc did not complete after the answer");
+		dqt_hook_release(SAP_KNOB);
+		ATF_REQUIRE_EQ(0, pthread_join(thr, NULL));
+		dqt_sleepwatch_stop(&w);
+		memset(&r, 0, sizeof(r));
+		dqt_collect(&ch, &r, sizeof(r));
+		dqt_hold(&f.c, false);
+		dqt_fixture_fini(&f);
+		atf_tc_fail("stop_all_proc waited for the served write's "
+		    "answer: it was not stopped where it waits");
+	}
 	dqt_msleep(2 * AD_DEADLINE_MS);
 	dqt_hook_release(SAP_KNOB);
 	ATF_REQUIRE_EQ(0, pthread_join(thr, NULL));
@@ -3920,6 +4000,7 @@ ATF_TC_BODY(allproc_tty_write_restarts, tc)
 	bool stopped, draining;
 
 	dqt_require_fault_knob(SAP_KNOB);
+	sap_precheck();
 	pid = ttyw_start(&m, &back);
 	serr = -1;
 	ATF_REQUIRE_EQ(0, pthread_create(&thr, NULL, sap_stopper, &serr));
@@ -3971,8 +4052,10 @@ ATF_TC_BODY(allproc_pipe_sleeper_restarts, tc)
 	pthread_t thr;
 	pid_t pid;
 	int p[2], back[2], serr, status;
+	bool stopped;
 
 	dqt_require_fault_knob(SAP_KNOB);
+	sap_precheck();
 	ATF_REQUIRE(pipe(p) == 0 && pipe(back) == 0);
 	pid = fork();
 	ATF_REQUIRE(pid >= 0);
@@ -3988,12 +4071,20 @@ ATF_TC_BODY(allproc_pipe_sleeper_restarts, tc)
 	close(back[1]);
 	serr = -1;
 	ATF_REQUIRE_EQ(0, pthread_create(&thr, NULL, sap_stopper, &serr));
-	ATF_REQUIRE_MSG(dqt_hook_wait(SAP_KNOB, 1, DQT_WAIT_MS),
-	    "stop_all_proc did not complete");
+	stopped = dqt_hook_wait(SAP_KNOB, 1, DQT_WAIT_MS);
+	/*
+	 * A reader that did not stop holds the stop, with every other process
+	 * stopped: its byte ends the read, so the stop completes and is
+	 * released, and the case fails instead of wedging the guest.
+	 */
+	ATF_REQUIRE_EQ(1, write(p[1], "x", 1));
+	if (!stopped)
+		ATF_REQUIRE_MSG(dqt_hook_wait(SAP_KNOB, 1, DQT_WAIT_MS),
+		    "stop_all_proc did not complete after the write");
 	dqt_hook_release(SAP_KNOB);
 	ATF_REQUIRE_EQ(0, pthread_join(thr, NULL));
 	ATF_CHECK_EQ(0, serr);
-	ATF_REQUIRE_EQ(1, write(p[1], "x", 1));
+	ATF_CHECK_MSG(stopped, "stop_all_proc waited for a pipe reader");
 	memset(&res, 0, sizeof(res));
 	ATF_REQUIRE_EQ(sizeof(res), dqt_read_full(back[0], &res, sizeof(res)));
 	ATF_REQUIRE_EQ(pid, waitpid(pid, &status, 0));
@@ -4002,6 +4093,46 @@ ATF_TC_BODY(allproc_pipe_sleeper_restarts, tc)
 	ATF_CHECK_EQ('x', res.c);
 	close(p[1]);
 	close(back[0]);
+}
+
+/*
+ * allproc_wait_is_per_stop (the T-knob itself): debug.dq.stop_all_proc_wait
+ * waits for the stop in effect, and a release with no stop in effect is
+ * refused, before and after each of two stops in one case.  Every stop pin
+ * checks the first half first (sap_precheck()), so a regressed knob fails
+ * whichever stop pin kyua runs after the first stop of the boot (p6s H1);
+ * this pin also checks the mark is back to 0 after each release.
+ */
+
+ATF_TC(allproc_wait_is_per_stop);
+ATF_TC_HEAD(allproc_wait_is_per_stop, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "debug.dq.stop_all_proc_wait waits "
+	    "for the stop in effect, not an earlier one, and a release with "
+	    "no stop in effect fails ESRCH (p6s H1, T-knob)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(allproc_wait_is_per_stop, tc)
+{
+	pthread_t thr;
+	int i, serr;
+
+	dqt_require_fault_knob(SAP_KNOB);
+	sap_precheck();
+	for (i = 0; i < 2; i++) {
+		serr = -1;
+		ATF_REQUIRE_EQ(0, pthread_create(&thr, NULL, sap_stopper,
+		    &serr));
+		ATF_REQUIRE_MSG(dqt_hook_wait(SAP_KNOB, 1, DQT_WAIT_MS),
+		    "stop %d did not complete", i + 1);
+		dqt_hook_release(SAP_KNOB);
+		ATF_REQUIRE_EQ(0, pthread_join(thr, NULL));
+		ATF_CHECK_EQ_MSG(0, serr, SAP_KNOB ": %s", strerror(serr));
+		ATF_CHECK_MSG(!dqt_hook_wait(SAP_KNOB, 1, 1),
+		    "stop %d still counted after its release", i + 1);
+		sap_precheck();
+	}
 }
 
 ATF_TP_ADD_TCS(tp)
@@ -4030,6 +4161,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, allproc_deadline_moves);
 	ATF_TP_ADD_TC(tp, sigstop_tty_write_restarts);
 	ATF_TP_ADD_TC(tp, allproc_tty_write_restarts);
+	ATF_TP_ADD_TC(tp, allproc_wait_is_per_stop);
 	ATF_TP_ADD_TC(tp, intr_pending_write_restarts);
 	ATF_TP_ADD_TC(tp, readcopy_withdraw_not_restarted);
 	ATF_TP_ADD_TC(tp, readcopy_failed_copy_eintr);
