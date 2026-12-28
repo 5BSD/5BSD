@@ -14,3 +14,7 @@ On 2026-12-28, an Intel Core Ultra 7 258V booted the following L2 workloads unde
 Times include L1 launch, L2 boot, and shutdown. The four runs were sequential. Each recorded a clean guest poweroff and passed its checks. Alpine reported kernel `6.18.60-0-virt`. The harness restored the stock host module and both nested tunables to zero. AMD regression coverage, concurrent guests, checkpoint/restore, and VPID-on operation require separate evidence.
 
 The separate physical laptop boot hang remains open. The verbose console last showed a successful ACPI D0 transition for I2C4.TPD0. A boot with I²C HID probing disabled stopped at the same visible line, and Ctrl+Alt+Esc produced no visible debugger prompt. No stack trace identifies the blocked code. The four passes above used the installed laptop kernel with a temporary patched VMM module.
+
+## Rebased module retest
+
+Both the physical Intel host and the 5BSD/bhyve L1 ran the module built from revision `f6dfb18d298` (SHA-256 `e1467a5181e58fa9faef980385b2582690f520029324fc8b6b5248efbe1bc629`) with the installed kernel and nested VPID off. The 5BSD L2 disk and timer checks passed at one vCPU in 49 seconds and at two vCPUs in 58 seconds, measured from L1 launch through shutdown. Each guest reported the requested CPU count. Both layers powered off cleanly, all VM devices were removed, and the host restored its stock VMM.
