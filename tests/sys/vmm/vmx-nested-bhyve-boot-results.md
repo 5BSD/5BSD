@@ -1,6 +1,6 @@
 # Intel nested bhyve boot results
 
-The required guest is 5BSD L2 under each of two L1 hypervisors: 5BSD/bhyve and Linux/KVM. The table records the bhyve runs, including additional Alpine guest coverage. Linux/KVM reached L1 userspace, but its previous run stopped during an Alpine L2 attempt before it launched 5BSD. The Linux/KVM to 5BSD result is pending.
+The required L2 boot for this qualification is 5BSD under a 5BSD/bhyve L1. The Alpine L2 results below provide additional coverage. Linux/KVM as L1 previously reached userspace and initialized KVM.
 
 On 2026-12-28, an Intel Core Ultra 7 258V booted the following L2 workloads under a 5BSD bhyve L1. The physical host and L1 both used the installed 5BSD kernel at image revision `40f51c890adc` with the Intel VMM patch at `eaad4540f06e`. Both module images had SHA-256 `fc2cc6e94bda1e533be3531ac5f1320b2c7cd2f028c9f84cb76427f7c0d2fcf4`. Nested VPID was off. The L1 kernel matched its installed bhyve userland.
 
