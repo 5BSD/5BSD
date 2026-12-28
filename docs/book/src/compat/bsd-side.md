@@ -36,7 +36,7 @@ GENERIC is the 5BSD kernel; there is no overlay configuration. The mac_capabilit
 | `options MAC_VERIEXEC`, `MAC_VERIEXEC_SHA256`, `device mac_veriexec_parser` | verified execution compiled in, inactive until a manifest is loaded |
 | `device cryptodev` | `/dev/crypto` is static so system.Crypto can never be missing |
 
-RACCT being on matters to anyone who tuned around it: rctl(8) rules are effective on a stock kernel, and the accounting the plane's coalitions use (see [Coalitions and Accounting](../capability/coalitions-and-accounting.md)) depends on it. A `GENERIC-DEBUG` configuration exists for INVARIANTS and WITNESS builds, and arm64 has `GENERIC-RPI`.
+Stock kernels enable RACCT, so rctl(8) rules take effect. A `GENERIC-DEBUG` configuration exists for INVARIANTS and WITNESS builds, and arm64 has `GENERIC-RPI`.
 
 ## Boot and rc defaults
 

@@ -281,7 +281,7 @@ fd-budget: soft=229672 hard=229672 reserve=8 denied=0 control-shed=0
 behalf of, with that coalition's id (`switchboard`, `self`, a unit label,
 or `session:uid=N`); `switchboardctl tree` draws the same relation as a
 tree, and `ps -o coal,rcoal,rpid` shows it per process
-([Coalitions and Accounting](../capability/coalitions-and-accounting.md)).
+([Coalitions](../capability/coalitions.md)).
 `restarts=N` appears once a unit has been restarted; `by=` is `system` for
 boot launches, `operator` after `switchboardctl start`, `activation` for a
 demand source, or the requesting unit's label for an on-demand launch. The

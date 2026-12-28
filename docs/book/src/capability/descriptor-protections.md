@@ -96,7 +96,7 @@ child works after the child has execed a new image, and after
 the child has shielded itself. The descriptor's Capsicum rights
 (`CAP_PDKILL`, `CAP_PDWAIT`, `CAP_PDGETPID`) are the only gate. Passing a
 process descriptor to a coalition requires `CAP_PDKILL` for the same reason
-(see [Coalitions and Accounting](coalitions-and-accounting.md)). An
+(see [Coalitions](coalitions.md)). An
 `EINVAL` for a non-procdesc argument became `EBADF`.
 
 `EVFILT_PROCDESC` reports the lifecycle a supervisor cares about:
@@ -207,7 +207,7 @@ flag, the sealed state and the exact size before trusting it. Tests:
 A coalition is the group form of the same discipline: enlisting a
 descriptor requires the right its teardown would use, and closing the
 coalition exercises all of them at once. It is covered in
-[Coalitions and Accounting](coalitions-and-accounting.md).
+[Coalitions](coalitions.md).
 
 ## Tests and status
 

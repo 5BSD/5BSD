@@ -11,7 +11,7 @@ Linux's confinement mechanisms (seccomp-bpf, Landlock, SELinux, AppArmor, namesp
 | MAC policies (mac_capability, OES, mac_abac, mac_veriexec) | every hook fires on the translated native operation; there are no Linux-specific hooks to keep in sync |
 | Capability mode | inherited: Linux has no `cap_enter`, but a native parent that calls `cap_enter(2)` and then `fexecve(2)`s a Linux binary produces a Linux process in capability mode, and every Linux syscall that reaches a rights-checked native path (path lookup, socket creation, `unshare`, quota, ptrace, socket options) is refused with `ENOTCAPABLE` or `ECAPMODE` as the native rules dictate |
 | Capsicum rights on descriptors | enforced on the native `fget` underneath every Linux operation, including `SCM_RIGHTS`-passed descriptors |
-| Coalitions and accounting | process properties set at launch and inherited across fork and exec; a Linux child of a coalition member is a coalition member, see [Coalitions and Accounting](../../capability/coalitions-and-accounting.md) |
+| Coalitions | Linux children inherit coalition membership across fork and exec. See [Coalitions](../../capability/coalitions.md) |
 | Jails and VNET | abstract `AF_UNIX` namespaces, `/proc/net` tables, uevent delivery and sysfs interface lists are all per-prison and per-VNET |
 | Privilege | `init_module` and `finit_module` are unimplemented stubs returning `ENOSYS`; `vhangup` needs `PRIV_TTY_STI`; `ioperm` and `iopl` need `PRIV_IO` only when raising; `swapon` and quota use the native checks |
 

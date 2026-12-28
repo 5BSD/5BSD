@@ -43,7 +43,7 @@ permanent 64-bit id and a set-once responsible-parent edge; the switchboard
 records the parent under the management model; login sessions are coalitions
 their leaders join; pdfork helpers inherit; kinfo_proc, ps, procstat,
 switchboardctl, audit records and OES events expose it. Book:
-`book/src/capability/coalitions-and-accounting.md`, "Identity and
+`book/src/capability/coalitions.md`, "Identity and
 responsibility". Open: rc-adopted and oneshot units have no coalition and
 therefore no identity (**later**, small); su from a login shell stays in the
 login session's coalition (by design, EBUSY on join).
@@ -63,13 +63,8 @@ login session's coalition (by design, EBUSY on join).
 2. **Sealed launch record over envfd** (Plan 9 `/env` lineage; Darwin audit
    token) — **next**. See "envfd" below. Gives every unit an attested
    self-description, and retires the environment strings.
-3. **Coalition ledgers and pressure bands** (XNU coalitions) — **later**,
-   after the two above. A CPU budget and period plus a memory band on the
-   coalition, kernel accounting into it, work done by a provider on a client's
-   behalf charged to the client (donation across channel calls), exhaustion as
-   a coalition notification, and memory-pressure kill ordering by band. This
-   is the substrate a coalition-aware scheduler policy would consume; the
-   scheduler itself stays on hold.
+3. **Resource-domain policy** — Track shared CPU budgets and memory
+   counters under rdom(4). Keep lifecycle and attribution in coalitions.
 4. **Split the coarse ADMIN right** (QNX `procmgr_ability` ranges) — **later**,
    parked beside the scheduler. `SVC_RIGHTS_ADMIN` is a single bit
    (`switchboard_svc_proto.h`, 1 << 63) tested by `sctl_rights_is_admin()`, and
@@ -134,9 +129,8 @@ datum rides on `char *env[]` strings and bare descriptor numbers.
    subtree (software-authority revocation, container teardown, unit
    quarantine, extension unload). Listed as missing in
    `capability-authority-model.md`.
-2. **Quota lending between coalitions** — **later**, after ledgers. A
-   coalition lends part of its memory, descriptor or time budget to a child
-   and reclaims it on termination; exhaustion becomes local.
+2. **Resource-domain quota lending** — **later**. Explore temporary
+   budget transfers between parent and child domains.
 3. **Offline reachability verification** — **later**, small. A tool over the
    manifests and policy files that answers which labels can reach which
    capabilities, run in the test program as a CI gate and as the source of the
@@ -148,7 +142,7 @@ datum rides on `char *env[]` strings and bare descriptor numbers.
 The full audit is `descriptor-addressing-ledger.md`. Its ranked queue, in
 order: ntp_adjtime perform op; interface descriptor for ifioctl; ktrace on a
 procdesc with a tracefile fd; ptrace on a procdesc; rctl rules bound to
-coalition, jaildesc and session capabilities; route-table descriptor for
+jaildesc and session capabilities; route-table descriptor for
 rtsock and netlink; `P_PROCDESC` and `CPU_WHICH_PROCDESC` on the native
 syscalls; `SYS_OP_REBOOT` and kexec by fd; swapon by device fd; kenv perform
 ops; audit descriptors; mount onto a directory fd; cpuset descriptor; pf
@@ -171,7 +165,7 @@ are value / effort; status as above.
 |---|---|---|---|---|
 | A1 | systemd FDSTORE | a unit deposits open descriptors with the launcher and gets them back on restart | providers restart without losing listeners, vsock ports, storage handles; `service_fdstore_put/take(3)` keyed by coalition id | next, S-M |
 | A2 | Solaris contracts, Zircon exception channels, KeyKOS keepers | a coalition event/fault stream on a descriptor, adoptable by a new holder, with a keeper who may repair and resume before escalation up the responsibility tree | switchboard and per-user agents can restart themselves and re-adopt units; crash recovery becomes a capability decision; audit gets "handled by" | next, M |
-| A3 | Windows job objects | nested coalitions with tighten-only limits, kill-on-close of the last holder's descriptor, event port | the responsible party's descriptor is the unit's lifeline; per-user agents cannot exceed their own ceiling | next, M |
+| A3 | Windows job objects | nested coalitions with teardown on last close | the responsible party controls the lifetime of the unit | next, M |
 | A4 | cgroup v2 freezer/kill | `COALITION_OP_FREEZE/THAW`, atomic kill closing the fork race | pressure bands can suspend an idle tier before killing it; app-nap for agents | next, S |
 | A5 | Zircon job policy | kernel coalition policy (no fork/exec, no W^X flips, no new socket, bad handle = kill) that children can only tighten | a parent states a ceiling once instead of auditing every op | later, M |
 | A6 | SMF states, QNX HA ladders, sd_notify set | `maintenance`/`degraded` with operator clear, restart-storm parking, escalation ladder in `watchdog{}`, RELOADING/STOPPING/EXTEND_TIMEOUT/MAINPID | operator semantics without a dependency graph | later, S |
@@ -190,9 +184,9 @@ are value / effort; status as above.
 | # | From | Feature | Buys 5BSD | Status |
 |---|---|---|---|---|
 | C1 | KeyKOS space banks, seL4 untyped | providers allocate against a bank descriptor the client presents; destroying a bank reclaims everything allocated from it, across providers | closes the uncapped clones/snapshots finding; container teardown reclaims in providers that outlive the coalition | next, M (pairs with quota lending) |
-| C2 | Mach vouchers (bank attribute) | a channel call carries an attribution token; work done under it is charged to the caller's coalition and inherits its band | quotas and bands stop misattributing provider work | later, L (pairs with ledgers) |
+| C2 | Mach vouchers (bank attribute) | a channel call carries an attribution token; work done under it is charged to the caller's resource domain | quotas and bands stop misattributing provider work | later, L |
 | C3 | Mach no-senders, door UNREF, Binder linkToDeath | notify the owner when the last reference to a delivered object is gone, across dups and passes | per-client state freed exactly on time; complements idle-exit transactions | next, S |
-| C4 | cgroup PSI | per-coalition stall indicators with poll-able thresholds | a leading input for bands and lending instead of RSS snapshots | later, M |
+| C4 | cgroup PSI | per-domain stall indicators with poll-able thresholds | a leading input for bands and lending instead of RSS snapshots | later, M |
 | C5 | Linux process_mrelease / process_madvise | reclaim on a node descriptor after terminate; reclaim hints to another process | bounded OOM latency after a band kill | later, S |
 
 ### Theme D: misuse of descriptors becomes fatal and auditable
@@ -287,7 +281,7 @@ QNX 7.1/8.0 references and the XNU sources; only items absent above.
 | # | From | Feature | Buys 5BSD | Status |
 |---|---|---|---|---|
 | I1 | QNX unblock protocol, seL4 MCS timeout faults | CALL lifecycle: a deadline on a call, a cancel notice with the call id delivered to the provider when the caller dies or times out (provider finishes or rolls back, then replies), and a fault raised on the callee's responsible parent when it exceeds its budget serving someone | closes the half-done-transaction hole (tzfsd commit, warden destroy) when a caller is killed; per-request liveness beside the per-unit watchdog | next, M |
-| I2 | Darwin RunningBoard | assertion-derived coalition state: the responsible parent holds assertion capabilities on the coalition descriptor; state (active, background, idle, frozen) and band follow from what is held, and dropping them demotes automatically | one rule instead of separate band, idle-exit and freezer knobs; `procstat` shows *why* a unit is alive; decide before building A4 and the ledgers | next (design), L |
+| I2 | Darwin RunningBoard | the responsible parent holds a lifecycle assertion on the coalition | procstat can explain why a unit remains alive | next (design), L |
 | I3 | Inferno `/prog` fd and ns files, QNX `DCMD_PROC_*`, Darwin task-port flavors | inspection on a held procdesc or coalition: the fd table with rights and delivery origin, a replayable namespace, held channels, STOP/RUN/WAITSTOP, an exclusive debugger right, and canonical CONTROL/READ/INSPECT/NAME rights profiles | the live twin of the capability dump; debugging and triage without pid or path | next, M |
 | I4 | seL4 Acacia/sdfgen, QNX secpolgenerate | the system bundle as a generator: one program emits unit manifests, policy files, the reachability graph and VM fixtures; learn mode traces a run and reports unused capabilities | hand-edited manifests become lint-checked exceptions; manifests shrink to what is used | next, M (tooling) |
 | I5 | Darwin os_activity | a 64-bit activity id on every CALL, inherited by child calls, stamped by BSDLog and BSDAudit | one request (login, auth agent, tzfsd, logd) greppable end to end; correlation, distinct from cost attribution (C2) | next, S-M |

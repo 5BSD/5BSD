@@ -28,7 +28,7 @@ BOOK_APPENDIXDIR=	${BOOKDEST}/appendix
 FILESGROUPS+=	BOOK_CAPABILITY
 BOOK_CAPABILITY=	${BOOKSRC}/capability/authority-model.md \
 		${BOOKSRC}/capability/capability-mode-and-launch.md \
-		${BOOKSRC}/capability/coalitions-and-accounting.md \
+		${BOOKSRC}/capability/coalitions.md \
 		${BOOKSRC}/capability/confine.md \
 		${BOOKSRC}/capability/descriptor-operations.md \
 		${BOOKSRC}/capability/descriptor-protections.md \

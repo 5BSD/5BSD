@@ -11,7 +11,7 @@
 # Part II: The Capability System
 
 - [The MAC Capability Framework](capability/mac-capability.md)
-- [Coalitions and Accounting](capability/coalitions-and-accounting.md)
+- [Coalitions](capability/coalitions.md)
 - [Capability Mode and the Born-Sandboxed Launch](capability/capability-mode-and-launch.md)
 - [Descriptor and Process Protections](capability/descriptor-protections.md)
 - [Descriptor Operations](capability/descriptor-operations.md)

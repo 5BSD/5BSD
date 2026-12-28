@@ -141,7 +141,7 @@ struct domain_listener;	/* a route's listener, defined in domain.c */
 
 /*
  * Responsible parent — the coalition on whose behalf a unit exists
- * (docs/book/src/capability/coalitions-and-accounting.md, "Responsibility").
+ * (docs/book/src/capability/coalitions.md, "Identity and responsibility").
  * Decided when a launch is requested (svc_responsibility_decide) and recorded
  * on the unit's kernel coalition at every launch (svc_responsibility_apply),
  * so a restart keeps its attribution.  parent_fd is an OWNED dup of the

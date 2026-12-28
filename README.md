@@ -252,10 +252,10 @@ channel_send_reply(request, &rep);
 ```
 
 Read: [The MAC Capability Framework](docs/book/src/capability/mac-capability.md)
-for the nine kernel services, the ioctl surface, a synchronous call and
+for the kernel services, the ioctl surface, a synchronous call and
 a channel round trip in code;
 [System Gates](docs/book/src/capability/system-gates.md);
-[Coalitions and Accounting](docs/book/src/capability/coalitions-and-accounting.md);
+[Coalitions](docs/book/src/capability/coalitions.md);
 and [The Authority Model](docs/book/src/capability/authority-model.md)
 for the rule underneath all of it.
 

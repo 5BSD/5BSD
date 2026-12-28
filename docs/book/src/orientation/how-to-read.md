@@ -104,7 +104,7 @@ You extend the kernel, add a MAC policy, a mac_capability service or a
 driver, and you need the framework and its rules.
 
 1. [The MAC Capability Framework](../capability/mac-capability.md),
-   [Coalitions and Accounting](../capability/coalitions-and-accounting.md) and
+   [Coalitions](../capability/coalitions.md) and
    [Descriptor and Process Protections](../capability/descriptor-protections.md),
    the kernel core in order.
 2. [Policy Points](../capability/policy-points.md) and

@@ -20,7 +20,7 @@ Kernel providers are defined with `SDT_PROVIDER_DEFINE` and appear in
 
 | Family | Providers | What fires |
 |---|---|---|
-| Capability plane | `mac_capability` (connect, send, call, dispatch, reply, forward, revoke, fd-install, fd-receive, fd-mint, rights-change, queue-pressure and more), `mac_capability_channel`, `_coalition`, `_isolation`, `_system`, `_capprotect`, `_node`, `_mount`, `_acct` | Every decision the kernel half of the plane makes |
+| Capability plane | `mac_capability` (connect, send, call, dispatch, reply, forward, revoke, fd-install, fd-receive, fd-mint, rights-change, queue-pressure and more), `mac_capability_channel`, `_coalition`, `_isolation`, `_system`, `_capprotect`, `_node`, `_mount` | Every decision the kernel half of the plane makes |
 | Sandboxing | `capsicum`, `envfd`, `procctl`, `fd`, `shmfd`, `pipe`, `eventfd`, `timerfd` | Capability-mode denials, rights changes, descriptor lifecycle |
 | Credentials and privilege | `cred`, `priv`, `jail`, `jaildesc`, `imgact`, `ptrace`, `ktrace`, `kld`, `kenv` | Credential changes, privilege checks, exec, module load |
 | Security policies | `oes`, `abac`, `mac`, `mac_framework`, `auditpipe` | OES events and verdicts, ABAC rule matches, MAC framework entry points |

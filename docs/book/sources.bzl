@@ -8,7 +8,7 @@ BOOK_FILES = [
     "appendix/syscalls-and-sysctls.md",
     "capability/authority-model.md",
     "capability/capability-mode-and-launch.md",
-    "capability/coalitions-and-accounting.md",
+    "capability/coalitions.md",
     "capability/confine.md",
     "capability/descriptor-operations.md",
     "capability/descriptor-protections.md",

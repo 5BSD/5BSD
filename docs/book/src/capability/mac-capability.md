@@ -43,8 +43,8 @@ Four policies register: the credential label policy in `mac_capability_label.c`,
 services; their authority is the instance descriptor alone. Isolation and
 the system gates each have their own chapters
 ([Policy Points](policy-points.md), [System Gates](system-gates.md));
-coalitions and accounting are in
-[Coalitions and Accounting](coalitions-and-accounting.md).
+the lifecycle service is covered in
+[Coalitions](coalitions.md).
 
 ## Who can open the device
 

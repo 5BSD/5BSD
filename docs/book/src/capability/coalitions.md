@@ -1,12 +1,8 @@
-# Coalitions and Accounting
+# Coalitions
 
-A coalition is a group of kernel resources, processes first among them,
-held under one `mac_capability` instance so that they live and die
-together. 5BSD has it because a supervisor that launches a sandboxed unit
-needs a handle that outlives PIDs, survives the unit forking helpers, and
-cannot be argued with. Closing the coalition tears down its members.
-Resource domains (rdom(4)) provide CPU quotas and memory counters. The manifest
-`limits` block sets per-process limits at launch.
+A coalition gives a supervisor one handle for the lifetime of a unit and
+its helpers. The handle survives forks and the exit of the original process.
+Closing it starts teardown of the members.
 
 ## What a coalition is
 
@@ -86,7 +82,7 @@ inventory records the one use-after-free found in this path as fixed in
 44fb4ada4b0b, and the churn and jail-death-race tests in
 `tests/sys/mac_capability/mac_capability_coalition_test.c` exercise it.
 
-## Limits
+## Coalition and member counts
 
 Two sysctls bound the whole facility, and both are soft:
 `kern.mac_capability_coalition.max` (default `kern.maxproc`, one coalition
@@ -207,54 +203,6 @@ the unit's service channel with `service_heartbeat(3)`; the coalition's own
 kernel watchdog is retired (time-limited processes use a deadline, and RCTL
 once slice C2 lands).
 
-## Manifest limits
-
-Resource ceilings for a unit are declared in its `Unit.ucl`
-(`switchboard(5)`, [Bundles and Manifests](../plane/bundles-and-manifests.md)):
-
-```ucl
-limits {
-    memory = "512M";    # RLIMIT_AS, bytes; K/M/G/T suffixes are powers of 1024
-    cpu    = 3600;      # RLIMIT_CPU, seconds
-    nproc  = 64;        # RLIMIT_NPROC
-    nofile = 1024;      # RLIMIT_NOFILE
-    stack  = "8M";      # RLIMIT_STACK
-    fsize  = "1G";      # RLIMIT_FSIZE
-    core   = 0;         # RLIMIT_CORE; the default even when limits {} is absent
-}
-umask = "0077";         # default
-level = "standard";     # background | standard | interactive
-```
-
-`lib/libcapbundle/libcapbundle_parse.c` accepts an integer or a size string
-per key, rejects negatives, unknown suffixes and trailing text, and stores
-`SVC_LIMIT_UNSET` for anything omitted. switchboard applies the block in
-the child after `pdfork(2)` and before the credential drop and `fexecve(2)`
-(`execute.c`): each present value becomes both the soft and the hard limit
-through `setrlimit(2)`, `core` is always set (zero unless overridden),
-`level` maps to `nice` +10 for `background` and -5 for `interactive`, and
-`umask` defaults to 0077. A failure to apply any of them is fatal to the
-launch: a unit that asked to be contained is never run uncontained. The
-`interactive` boost is honoured only for a base-system bundle; application
-and per-user-agent units are clamped to `standard`
-([The Management Model](../plane/management-model.md)).
-
-## Memory is a limit, not a grant
-
-`limits.memory` is `RLIMIT_AS`: a ceiling on one process's address space.
-It does not reserve memory, it does not measure resident set size, it is
-not shared across the processes of a coalition, and nothing enforces it
-against the unit's forked children beyond their inheriting the same
-per-process rlimit. The same is true of every key in the block: they are
-the classic setrlimit(2) ceilings, applied early and made unraisable.
-
-Use a resource domain for a shared CPU budget. A supervisor
-configures the domain with `RDOM_POLICY`, places processes in it with
-`rdom_join(2)` and reads its counters with `RDOM_INFO`. Coalition membership
-alone does not attach a process to a domain. Coalition opcode 11 is retired.
-Production kernels count domain memory but reject `RDOM_KNOB_MEMORY` with
-`EOPNOTSUPP`. Check `RDOM_CAP_MEMORY` before requesting a memory limit.
-
 ## Tests and status
 
 `tests/sys/mac_capability/mac_capability_coalition_test.c` covers enlist by
@@ -264,5 +212,4 @@ permanent ids, the responsible edge (set-once, self-root, caller and
 procdesc naming, cycle and depth refusal, survival of the parent's close),
 the kinfo export, and the release signal;
 `usr.sbin/switchboard/tests/responsibility_test.c` pins the parent decision
-against the management model. The tests in `lib/libcapbundle/tests` cover
-the manifest limits parser.
+against the management model.

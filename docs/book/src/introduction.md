@@ -103,7 +103,7 @@ the loader to a login prompt, and gives each kind of reader a path through the
 rest of the book.
 
 **Part II, The Capability System**, covers the kernel: the mac_capability
-framework and its services, coalitions and accounting, capability mode and the
+framework and its services, coalitions, capability mode and the
 born-sandboxed launch, descriptor and process protections, the authority
 model, the policy points, the system gates, and the three security modules
 (mac_abac, OES and verified execution) that sit beside the plane.

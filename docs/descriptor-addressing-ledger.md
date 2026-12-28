@@ -83,7 +83,7 @@ hold; M closes a launcher or supervisor gap; L is legacy surface.
 | ntp_adjtime, ffclock_setestimate | global, ungated | `SYS_OP_NTP_ADJTIME` under SETTIME; ntpd is the real clock writer | H |
 | ifioctl (SIOCSIFADDR, FLAGS, MTU, ...) | ifname | interface descriptor: `if_open(name)` once, SIOC* on the fd, minted by BSDNetwork | H |
 | routing socket, netlink writes | ambient socket | per-FIB route-table descriptor delivered by BSDNetwork | H |
-| rctl rules naming jail:, user:, loginclass: | strings | rules bound to a coalition fd, a jaildesc, or a session capability | H |
+| rctl rules naming jail:, user:, loginclass: | strings | rules bound to a jail descriptor or a session capability | H |
 | wait6/waitid, procctl, cpuset_* | pid | `P_PROCDESC` idtype and `CPU_WHICH_PROCDESC` on the native syscalls | M |
 | reboot, kexec_load | global (deny gate only) | `SYS_OP_REBOOT`, kexec by image fd | M |
 | swapon, swapoff | path (deny gate only) | perform op taking a device fd from BSDDevice | M |
@@ -104,7 +104,7 @@ hold; M closes a launcher or supervisor gap; L is legacy surface.
 2. Interface descriptor for ifioctl.
 3. ktrace on a procdesc with a tracefile fd.
 4. ptrace on a procdesc.
-5. rctl rules bound to coalition, jaildesc and session capabilities.
+5. rctl rules bound to jaildesc and session capabilities.
 6. Route-table descriptor for rtsock and netlink.
 7. `P_PROCDESC` and `CPU_WHICH_PROCDESC` on the native syscalls.
 8. `SYS_OP_REBOOT` and kexec by fd.

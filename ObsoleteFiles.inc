@@ -1,3 +1,6 @@
+# 20261227: The lifecycle chapter is now coalitions.md.
+OLD_FILES+= usr/share/doc/5bsd/capability/coalitions-and-accounting.md
+
 # 20261227: Retire the mac_capability accounting service and its tests.
 # The RACCT boot check now lives in sys/kern/racct_boot_test.
 OLD_FILES+= usr/share/man/man4/mac_capability_accounting.4.gz

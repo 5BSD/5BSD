@@ -115,11 +115,22 @@ Absent keys take the default shown; `capbundle_parse_unit_ucl()` fills the
 | `launch` | object | none | `{ responsible = [...] }`, see below | who may cause this unit to exist |
 | `roles` | string or array | none | unique names from `responsibility`; honoured only for a unit of a root-owned System bundle, any other unit fails to launch; a private helper (`activation.helper`) cannot declare it | kernel roles switchboard puts into the unit's launch grant: `responsibility` is `CAP_AUTH_ROLE_RESPONSIBILITY` (`responsibility_set(2)` to a third process) |
 
+### Process limits and resource domains
+
+Switchboard applies `limits` with setrlimit(2) before exec. For example,
+`limits { memory = "512M"; cpu = 3600; }` sets the process address-space
+ceiling and CPU time limit. Children inherit these limits. Each child has
+its own address-space ceiling.
+
+For a shared CPU quota, configure a resource domain with `RDOM_POLICY`.
+Use rdom_join(2) for membership and `RDOM_INFO` for counters. Production
+kernels count domain memory and reject `RDOM_KNOB_MEMORY` with
+`EOPNOTSUPP`. Check `RDOM_CAP_MEMORY` before requesting a memory limit.
+
 ### launch
 
 The launcher records, for every unit it starts, the party that caused it to
-exist (see [Coalitions and
-Accounting](../capability/coalitions-and-accounting.md), "Identity and
+exist (see [Coalitions](../capability/coalitions.md), "Identity and
 responsibility"). A `launch` block turns that record into policy: an
 activation whose responsible party is not in the list is refused before
 anything is forked, audited, and reported to the client as if the name were
