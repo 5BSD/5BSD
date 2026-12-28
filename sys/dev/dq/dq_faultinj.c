@@ -1257,12 +1257,24 @@ SYSCTL_PROC(_debug_dq, OID_AUTO, fullpath_under,
  * every thread it stops; a served wait that does not stop holds the writer
  * there, and the waiting thread's bound reports it.
  *
- * The mark is 1 from the stop's completion until its writer takes the
- * release, 0 otherwise, as the pause points count the threads parked now:
- * a wait for 1 waits for the stop in effect, never succeeds on one that an
- * earlier writer made and released.  A release with no stop in effect is
- * refused (ESRCH): it would be lost, the next writer clearing it, and that
- * stop would then keep every other process of the system stopped.
+ * A stop is in effect from its write until its resume has finished.  The
+ * mark is 1 from the stop's completion until its writer takes the release,
+ * 0 otherwise, as the pause points count the threads parked now: a wait
+ * for 1 waits for the stop in effect, never succeeds on one that an
+ * earlier writer made and released.  A release is taken while a stop is in
+ * effect (before its completion too: the stop is then released as soon as
+ * it completes) and refused with ESRCH otherwise: it would be lost, the
+ * next writer clearing it, and that stop would then keep every other
+ * process of the system stopped.  A signal ends the writer's wait with
+ * EINTR, never ERESTART, so a restarting handler does not stop the system
+ * again.
+ *
+ * Recorded, not reachable from this knob: if stop_all_proc_block() fails,
+ * stop_all_proc() returns without stopping and resume_all_proc() would
+ * release a blocker it never took (the upstream pairing; an INVARIANTS
+ * panic).  dq_faultinj_sap_busy serialises the knob's writers and nothing
+ * else in a test guest takes the blocker, and an uncontended
+ * sx_xlock_sig() does not look at signals.
  */
 static struct mtx dq_faultinj_sap_mtx;
 MTX_SYSINIT(dq_faultinj_sap, &dq_faultinj_sap_mtx, "dq faultinj sap",
@@ -1297,6 +1309,8 @@ dq_faultinj_sap_sysctl(SYSCTL_HANDLER_ARGS)
 		error = msleep(&dq_faultinj_sap_go, &dq_faultinj_sap_mtx,
 		    PCATCH, "dqsapr", 0);
 	dq_faultinj_sap_stopped = 0;
+	if (error == ERESTART)
+		error = EINTR;
 	mtx_unlock(&dq_faultinj_sap_mtx);
 	resume_all_proc();
 	mtx_lock(&dq_faultinj_sap_mtx);
@@ -1347,4 +1361,4 @@ SYSCTL_PROC(_debug_dq, OID_AUTO, stop_all_proc_release,
     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
     dq_faultinj_sap_release_sysctl, "I",
     "Test kernel only: end the debug.dq.stop_all_proc stop in effect "
-    "(ESRCH: none)");
+    "(from its write until its resume; ESRCH: none)");
