@@ -1190,19 +1190,21 @@ dqt_close_fence(struct dqt_ctl *c)
  */
 
 /*
- * The child's half: run fn, send the whole result and exit 0, or exit
- * DQT_EXIT_NORESULT when the result could not be sent.  A child that dies
- * in fn never writes, and its parent sees a short result.
+ * The child's half: run fn on a zeroed result of resultlen bytes, send the
+ * whole result and exit 0, or exit DQT_EXIT_NORESULT when the result could
+ * not be made or sent.  A child that dies in fn never writes, and its
+ * parent sees a short result.
  */
 static void
-dqt_child_run(int resfd, dqt_child_fn fn, void *arg)
+dqt_child_run(int resfd, dqt_child_fn fn, void *arg, size_t resultlen)
 {
-	char result[DQT_RESULT_MAX];
+	void *result;
 
-	memset(result, 0, sizeof(result));
+	if ((result = calloc(1, resultlen)) == NULL)
+		_exit(DQT_EXIT_NORESULT);
 	fn(arg, result);
-	_exit(write(resfd, result, sizeof(result)) == (ssize_t)sizeof(result) ?
-	    0 : DQT_EXIT_NORESULT);
+	_exit(write(resfd, result, resultlen) == (ssize_t)resultlen ? 0 :
+	    DQT_EXIT_NORESULT);
 }
 
 size_t
@@ -1442,14 +1444,23 @@ dqt_result_check(int status, size_t got, void *result, size_t resultlen)
 void
 dqt_spawn(struct dqt_child *ch, dqt_child_fn fn, void *arg)
 {
+
+	dqt_spawn_n(ch, fn, arg, DQT_RESULT_MAX);
+}
+
+void
+dqt_spawn_n(struct dqt_child *ch, dqt_child_fn fn, void *arg,
+    size_t resultlen)
+{
 	int pfd[2];
 
+	ch->resultlen = MAX(resultlen, DQT_RESULT_MAX);
 	ATF_REQUIRE_EQ(0, pipe(pfd));
 	ch->pid = fork();
 	ATF_REQUIRE_MSG(ch->pid != -1, "fork: %s", strerror(errno));
 	if (ch->pid == 0) {
 		(void)close(pfd[0]);
-		dqt_child_run(pfd[1], fn, arg);
+		dqt_child_run(pfd[1], fn, arg, ch->resultlen);
 	}
 	(void)close(pfd[1]);
 	ch->pipefd = pfd[0];
@@ -1461,7 +1472,8 @@ dqt_wait(struct dqt_child *ch, void *result, size_t resultlen)
 	size_t got;
 	int status;
 
-	ATF_REQUIRE(resultlen <= DQT_RESULT_MAX);
+	ATF_REQUIRE_MSG(resultlen <= ch->resultlen, "a %zu-byte result from a "
+	    "child spawned for %zu", resultlen, ch->resultlen);
 	got = dqt_read_full(ch->pipefd, result, resultlen);
 	(void)close(ch->pipefd);
 	ch->pipefd = -1;
@@ -1483,7 +1495,7 @@ dqt_run_child(dqt_child_fn fn, void *arg, void *result, size_t resultlen)
 {
 	struct dqt_child ch;
 
-	dqt_spawn(&ch, fn, arg);
+	dqt_spawn_n(&ch, fn, arg, resultlen);
 	dqt_collect(&ch, result, resultlen);
 }
 
@@ -1956,9 +1968,18 @@ void
 dqt_attach_spawn(struct dqt_ctl *c, struct dqt_achild *ch, dqt_child_fn fn,
     void *arg)
 {
+
+	dqt_attach_spawn_n(c, ch, fn, arg, DQT_RESULT_MAX);
+}
+
+void
+dqt_attach_spawn_n(struct dqt_ctl *c, struct dqt_achild *ch,
+    dqt_child_fn fn, void *arg, size_t resultlen)
+{
 	int go[2], res[2];
 	char b;
 
+	ch->resultlen = MAX(resultlen, DQT_RESULT_MAX);
 	ATF_REQUIRE_EQ(0, pipe(go));
 	ATF_REQUIRE_EQ(0, pipe(res));
 	ch->pid = pdfork(&ch->pd, 0);
@@ -1968,7 +1989,7 @@ dqt_attach_spawn(struct dqt_ctl *c, struct dqt_achild *ch, dqt_child_fn fn,
 		(void)close(res[0]);
 		if (read(go[0], &b, 1) != 1)
 			_exit(DQT_EXIT_NOGO);
-		dqt_child_run(res[1], fn, arg);
+		dqt_child_run(res[1], fn, arg, ch->resultlen);
 	}
 	(void)close(go[0]);
 	(void)close(res[1]);
@@ -1986,7 +2007,8 @@ dqt_attach_wait(struct dqt_achild *ch, void *result, size_t resultlen)
 	size_t got;
 	int status;
 
-	ATF_REQUIRE(resultlen <= DQT_RESULT_MAX);
+	ATF_REQUIRE_MSG(resultlen <= ch->resultlen, "a %zu-byte result from a "
+	    "child spawned for %zu", resultlen, ch->resultlen);
 	got = dqt_read_full(ch->pipefd, result, resultlen);
 	(void)close(ch->pipefd);
 	ch->pipefd = -1;
@@ -2012,7 +2034,7 @@ dqt_attach_run(struct dqt_ctl *c, dqt_child_fn fn, void *arg, void *result,
 {
 	struct dqt_achild ch;
 
-	dqt_attach_spawn(c, &ch, fn, arg);
+	dqt_attach_spawn_n(c, &ch, fn, arg, resultlen);
 	dqt_attach_collect(&ch, result, resultlen);
 }
 
