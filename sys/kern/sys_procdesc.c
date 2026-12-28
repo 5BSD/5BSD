@@ -45,12 +45,16 @@
  *
  * Some semantics:
  *
- * - At most one process descriptor will exist for any process, although
- *   references to that descriptor may be held from many processes (or even
- *   be in flight between processes over a local domain socket).
- * - Last close on the process descriptor will terminate the process using
- *   SIGKILL and reparent it to init so that there's a process to reap it
- *   when it's done exiting.
+ * - A process has at most one procdesc object, but several process
+ *   descriptor files can refer to it (pdfork(2), pdopenpid(2),
+ *   pdopentoken(2) each make one).  A file may be shared by duplicated
+ *   descriptors held by many processes, or be in flight between processes
+ *   over a local domain socket.
+ * - The release of a file without PD_DAEMON (F_PD_NOKILL), that is the
+ *   close of its last reference, terminates a live process with SIGKILL,
+ *   even while another file for it stays open.  The release of the last
+ *   file also detaches the procdesc and reparents the process to its
+ *   reaper so that there's a process to reap it when it's done exiting.
  * - If the process exits before the descriptor is closed, it will not
  *   generate SIGCHLD on termination, or be picked up by waitpid().
  * - The pdkill(2) system call may be used to deliver a signal to the process

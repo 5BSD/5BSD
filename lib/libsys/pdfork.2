@@ -30,7 +30,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd November 25, 2026
+.Dd December 23, 2026
 .Dt PDFORK 2
 .Os
 .Sh NAME
@@ -101,8 +101,11 @@ can accept the
 .Fa pdflags:
 .Bl -tag -width PD_PTRACE_CAP
 .It Dv PD_DAEMON
-Instead of the default terminate-on-close behaviour, allow the process to
-live until it is explicitly killed with
+The release of this descriptor's file does not terminate the process
+(see
+.Xr close 2
+below); without other non-daemon descriptors for it, the process lives
+until it is explicitly killed with
 .Xr kill 2 .
 .Pp
 This option is not permitted in
@@ -504,12 +507,29 @@ or
 .Xr fchroot 2 ) .
 .Pp
 .Xr close 2
-will close the process descriptor unless
+always closes the descriptor.
+The process descriptor file itself is released when its last reference goes:
+when the last of its duplicates (made by
+.Xr dup 2 ,
+.Xr fork 2
+or passing it in an
+.Dv SCM_RIGHTS
+message) is closed, or when a message carrying it is discarded unreceived.
+If the file was not opened with
 .Dv PD_DAEMON
-is set; if the process is still alive and this is
-the last reference to the process descriptor, the process will be terminated
-with the signal
-.Dv SIGKILL .
+and the described process is still alive, that release terminates the
+process with
+.Dv SIGKILL ,
+even when another, separately opened process descriptor for the same
+process remains open.
+Each
+.Fn pdfork ,
+.Fn pdopenpid
+or
+.Fn pdopentoken
+call makes a new file with its own
+.Dv PD_DAEMON
+setting.
 A process that closes a process descriptor for itself, for example one
 obtained with
 .Xr pdself 2 ,
