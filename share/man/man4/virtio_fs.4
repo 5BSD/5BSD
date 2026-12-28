@@ -24,7 +24,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd November 2, 2026
+.Dd December 24, 2026
 .Dt VIRTIO_FS 4
 .Os
 .Sh NAME
@@ -71,9 +71,35 @@ The exported directory is attached to the file system with
 which resolves the host-configured mount tag and mounts a file system of type
 .Xr fusefs 4 .
 The mount tag of each device is published through the
-.Va dev.virtio_fs. Ns Ar N Ns Va .tag
+.Va dev.virtio_fs.N.tag
 .Xr sysctl 8
-variable.
+variable, where
+.Ar N
+is the device unit number.
+.Pp
+A virtio-fs device always carries the Linux FUSE wire ABI: request flags are
+encoded and reply error numbers decoded as Linux defines them, whatever the
+mount options say.
+.Pp
+When the host offers a notification queue, the driver receives FUSE
+entry invalidation, inode invalidation and STORE messages on that queue.
+A separate worker processes notifications so cache flushes can wait for
+ordinary FUSE replies.
+The advertised receive buffer must be between a FUSE response header and
+64 KiB, or the device does not attach; at most eight buffers are posted,
+subject to queue capacity, and a queue too small for one buffer ends every
+session at its start (logged as
+.Dq cannot post notification buffers ) .
+Notifications are handled as described in the CACHE NOTIFICATIONS section of
+.Xr fusefs 4 ;
+one that the file system refuses with
+.Er ENOENT
+(a STORE without a cached target, or one met by an unmount in progress) is
+dropped.
+A notification that arrives while the session is ending is dropped.
+Malformed or unsupported notifications, a notification that arrives before
+the file system is mounted, and any other refusal terminate the FUSE
+session.
 .Sh FILES
 .Bl -tag -width ".Pa /dev/virtiofs Ns Ar N" -compact
 .It Pa /dev/virtiofs Ns Ar N
@@ -94,6 +120,5 @@ The
 driver was written by
 .An Kory Heard .
 .Sh BUGS
-This is a first-slice implementation.
-DAX, the notification queue, and packed-ring, queue-reset and suspend
-negotiation are not yet supported.
+DAX and packed-ring, queue-reset and suspend negotiation are not yet supported.
+Notification opcodes other than invalidation and STORE are not implemented.
