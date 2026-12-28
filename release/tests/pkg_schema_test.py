@@ -333,7 +333,7 @@ class Schema(unittest.TestCase):
                 out, err = proc.communicate(timeout=120)
                 if proc.returncode != 0:
                     failures.append('round %d: rc %d: %s' %
-                                    (r, proc.returncode, err.strip()[:300]))
+                                    (r, proc.returncode, err.strip()))
             self.assertEqual(self.user_version(), 42)
         self.assertEqual(failures, [])
         self.assert_stock_42()
