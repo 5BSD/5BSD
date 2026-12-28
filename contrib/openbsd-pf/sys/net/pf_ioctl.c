@@ -121,7 +121,8 @@ void			 pf_free_trans(struct pf_trans *);
 void			 pf_rollback_trans(struct pf_trans *);
 
 void			 pf_init_tgetrule(struct pf_trans *,
-			    struct pf_anchor *, uint32_t, struct pf_rule *);
+			    struct pf_anchor *, uint32_t, uint64_t,
+			    struct pf_rule *);
 void			 pf_cleanup_tgetrule(struct pf_trans *t);
 
 PF_VNET_DEFINE(struct pf_rule, pf_default_rule); /* 5BSD: VNET */
@@ -951,6 +952,7 @@ pf_commit_rules(u_int32_t version, char *anchor)
 	rs->rules.inactive.rcount = old_rcount;
 
 	rs->rules.active.version = rs->rules.inactive.version;
+	rs->rules.gen++;			/* 5BSD: rule snapshot */
 	pf_calc_skip_steps(rs->rules.active.ptr);
 
 
@@ -2140,7 +2142,8 @@ pf_udp_state_cond(uint32_t unit, struct pfioc_udp_cond *q)
 		/* GETRULES returns a descriptor-owned transaction, not a rules
 		 * version. Its anchor reference also fences anchor recreation. */
 		if (rs == NULL || trans->pftgr_anchor != rs->anchor ||
-		    trans->pftgr_version != rs->rules.active.version)
+		    trans->pftgr_version != rs->rules.active.version ||
+		    trans->pftgr_gen != rs->rules.gen)	/* 5BSD: rule snapshot */
 			goto done;
 		TAILQ_FOREACH(r, rs->rules.active.ptr, entries) {
 			if (!strcmp(r->label, q->owner))
@@ -2700,6 +2703,7 @@ pfioctl(dev_t dev, u_long cmd, caddr_t addr, int flags, struct proc *p,
 		struct pf_rule		*rule;
 		struct pf_trans		*t;
 		u_int32_t		 ruleset_version;
+		u_int64_t		 ruleset_gen;	/* 5BSD: rule snapshot */
 
 		if (strnlen(pr->anchor, sizeof(pr->anchor)) >=
 		    sizeof(pr->anchor)) {
@@ -2722,6 +2726,7 @@ pfioctl(dev_t dev, u_long cmd, caddr_t addr, int flags, struct proc *p,
 		else
 			pr->nr = 0;
 		ruleset_version = ruleset->rules.active.version;
+		ruleset_gen = ruleset->rules.gen;	/* 5BSD: rule snapshot */
 		pf_anchor_take(ruleset->anchor);
 		rule = TAILQ_FIRST(ruleset->rules.active.ptr);
 		PF_UNLOCK();
@@ -2742,7 +2747,8 @@ pfioctl(dev_t dev, u_long cmd, caddr_t addr, int flags, struct proc *p,
 			error = EBUSY;
 			goto fail;
 		}
-		pf_init_tgetrule(t, ruleset->anchor, ruleset_version, rule);
+		pf_init_tgetrule(t, ruleset->anchor, ruleset_version, ruleset_gen,
+		    rule);
 		pr->ticket = t->pft_ticket;
 
 		break;
@@ -2770,7 +2776,14 @@ pfioctl(dev_t dev, u_long cmd, caddr_t addr, int flags, struct proc *p,
 		PF_LOCK();
 		KASSERT(t->pftgr_anchor != NULL);
 		ruleset = &t->pftgr_anchor->ruleset;
-		if (t->pftgr_version != ruleset->rules.active.version) {
+		/*
+		 * 5BSD: rule snapshot.  The version alone can come back after
+		 * the rules it named were freed: a GET_TICKET advances
+		 * active.version and a later commit sets it from
+		 * inactive.version.  The generation never repeats.
+		 */
+		if (t->pftgr_version != ruleset->rules.active.version ||
+		    t->pftgr_gen != ruleset->rules.gen) {
 			error = EBUSY;
 			PF_UNLOCK();
 			NET_UNLOCK();
@@ -3001,6 +3014,7 @@ pfioctl(dev_t dev, u_long cmd, caddr_t addr, int flags, struct proc *p,
 			oldrule->nr = nr++;
 
 		ruleset->rules.active.version++;
+		ruleset->rules.gen++;			/* 5BSD: rule snapshot */
 
 		pf_calc_skip_steps(ruleset->rules.active.ptr);
 		pf_remove_if_empty_ruleset(ruleset);
@@ -4681,7 +4695,7 @@ pf_find_trans(uint32_t unit, uint64_t ticket)
 
 void
 pf_init_tgetrule(struct pf_trans *t, struct pf_anchor *a,
-    uint32_t rs_version, struct pf_rule *r)
+    uint32_t rs_version, uint64_t rs_gen, struct pf_rule *r)
 {
 	t->pft_type = PF_TRANS_GETRULE;
 	if (a == NULL)
@@ -4690,6 +4704,7 @@ pf_init_tgetrule(struct pf_trans *t, struct pf_anchor *a,
 		t->pftgr_anchor = a;
 
 	t->pftgr_version = rs_version;
+	t->pftgr_gen = rs_gen;		/* 5BSD: rule snapshot */
 	t->pftgr_rule = r;
 }
 

@@ -70,6 +70,7 @@ file has a one-line edit with a marker comment:
 | `5BSD: rule epoch` | `pf_test()` keeps using the rule, anchor rule and ruleset it matched after `PF_UNLOCK()` (OpenBSD relies on `NET_LOCK`): removed rules and anchors are freed after the net epoch (`pool_put_epoch()`, pools initialised with `PR_EPOCH`), while what a removed rule held is released at once, so a stale rule's table pointer may be NULL |
 | `5BSD: state epoch` | a packet that matched a state keeps using the state's scrub, source node and match rule items without a pf lock (OpenBSD relies on `NET_LOCK`): the purge and source node kills free those items, and expired source nodes, after the net epoch (`pool_put_epoch()`) |
 | `5BSD: table lock` | table counters are updated after `PF_UNLOCK()` (OpenBSD holds the shared `NET_LOCK`): `pfr_update_stats()` runs under a read hold of the global `pf_lock` (once per packet), which every table change takes for writing |
+| `5BSD: rule snapshot` | a `DIOCGETRULES` snapshot is checked by a per-ruleset 64-bit generation as well as the version, which `PF_CHANGE_GET_TICKET` and a later commit can bring back after its rules were freed |
 | `5BSD` | other small adaptations, listed in `README.5BSD` |
 
 `grep -rn '5BSD' contrib/openbsd-pf/sys contrib/openbsd-pf/sbin` lists every

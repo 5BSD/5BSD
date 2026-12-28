@@ -255,6 +255,16 @@ to a re-import.
                  (pf_lock is one global rwlock, not an rmlock), and two packets racing to give an entry its
                  counter block keep one (atomic_cmpset_rel_ptr(); OpenBSD
                  leaked the other)
+  rule snapshot (marked "5BSD: rule snapshot"): DIOCGETRULES keeps the
+                 active rules' version and a pointer to its next rule;
+                 PF_CHANGE_GET_TICKET advances active.version and a commit
+                 sets it from inactive.version, so the version can come
+                 back after the rules it named were freed.  struct
+                 pf_ruleset (pfvar.h) gains a 64-bit generation, advanced
+                 under PF_LOCK by pf_commit_rules() and DIOCCHANGERULE,
+                 kept in the GETRULE transaction (pfvar_priv.h,
+                 pf_init_tgetrule()) and checked with the version by
+                 DIOCGETRULE and DIOCUDPSTATECOND (pf_ioctl.c)
   test kernels (marked "5BSD: test kernels"): the packet pause points of
                  options PF_TEST_HOOKS (GENERIC-TEST only) in pf_test(),
                  pf_counters_inc() (pf.c) and pfr_update_stats()

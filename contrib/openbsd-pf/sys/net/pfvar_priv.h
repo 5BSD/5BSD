@@ -642,6 +642,7 @@ struct pf_trans {
 	union {
 		struct {
 			u_int32_t		 gr_version;
+			u_int64_t		 gr_gen;	/* 5BSD: rule snapshot */
 			struct pf_anchor	*gr_anchor;
 			struct pf_rule		*gr_rule;
 		} u_getrule;
@@ -649,6 +650,7 @@ struct pf_trans {
 };
 
 #define pftgr_version	u.u_getrule.gr_version
+#define pftgr_gen	u.u_getrule.gr_gen
 #define pftgr_anchor	u.u_getrule.gr_anchor
 #define pftgr_rule	u.u_getrule.gr_rule
 
