@@ -378,6 +378,17 @@ and
 still bind and connect sockets of these protocols in capability mode;
 see
 .Sx BUGS .
+.It IPv6 address selection policy
+The
+.Dv SIOCAADDRCTL_POLICY
+and
+.Dv SIOCDADDRCTL_POLICY
+requests, issued on an IPv6 socket, change the network stack's address
+selection policy table
+.Pq Xr ip6addrctl 8 .
+In capability mode they fail with
+.Er ECAPMODE ,
+before any privilege check.
 .El
 .Pp
 .Fx
@@ -463,12 +474,6 @@ defined in
 .In sys/sockio.h ,
 .In netinet6/in6_var.h
 and the headers of individual interface types.
-The IPv6 address selection policy requests
-.Dv SIOCAADDRCTL_POLICY
-and
-.Dv SIOCDADDRCTL_POLICY ,
-which change a stack-wide table and are issued on an IPv6 socket, are not
-yet refused in capability mode.
 .Pp
 .Xr bindat 2
 and
