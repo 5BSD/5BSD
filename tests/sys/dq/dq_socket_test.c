@@ -1035,7 +1035,12 @@ child_jail_inet(void *arg __unused, void *result)
 	DQT_RR(r->r[1], socket(AF_UNIX, SOCK_STREAM, 0));
 }
 
-/* dqt_attach_spawn, with the child entering the jail before ATTACH. */
+/*
+ * dqt_attach_spawn, with the child entering the jail before ATTACH.  Its
+ * child fills a DQT_RESULT_MAX buffer, as dqt_attach_spawn()'s does, and
+ * ch->resultlen says so: dqt_attach_wait() checks what it collects
+ * against it.
+ */
 static void
 spawn_jailed(struct dqt_ctl *c, struct dqt_achild *ch, int jid,
     dqt_child_fn fn)
@@ -1043,13 +1048,14 @@ spawn_jailed(struct dqt_ctl *c, struct dqt_achild *ch, int jid,
 	int go[2], res[2], jailed[2];
 	char b;
 
+	ch->resultlen = DQT_RESULT_MAX;
 	ATF_REQUIRE_EQ(0, pipe(go));
 	ATF_REQUIRE_EQ(0, pipe(res));
 	ATF_REQUIRE_EQ(0, pipe(jailed));
 	ch->pid = pdfork(&ch->pd, 0);
 	ATF_REQUIRE(ch->pid != -1);
 	if (ch->pid == 0) {
-		char result[4096];
+		char result[DQT_RESULT_MAX];
 
 		(void)close(go[1]);
 		(void)close(res[0]);
