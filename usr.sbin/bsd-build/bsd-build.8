@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd December 27, 2026
+.Dd December 28, 2026
 .Dt BUILD-BSD 8
 .Os
 .Sh NAME
@@ -1519,10 +1519,14 @@ Applies to build/packages and requires
 .Fl -pkg-package-sha256 .
 The archive must name pkg, carry a port epoch (a version such as
 .Ql 2.9.4,1 ) ,
-match the target ABI, and declare an OS version no newer than the target.
-The epoch identifies 5BSD's pkg, whose package database a stock FreeBSD pkg
-cannot open, and keeps pkg's self-upgrade, which ignores repository priority,
-from replacing it with a newer FreeBSD release.
+match the target ABI, declare an OS version no newer than the target, and use
+FreeBSD's package database schema (pkg
+.Ql 2.9.4_1,1
+or later: 5BSD's earlier pkg, including
+.Ql 2.9.4,1 ,
+wrote its own schema 1000, which a stock pkg refuses to write).
+The epoch keeps pkg's self-upgrade, which ignores repository priority, from
+replacing 5BSD's pkg and its libpkg fixes with a newer FreeBSD release.
 A base repository already containing pkg rejects a second bootstrap input.
 This supplies offline installation without fetching a package manager separately.
 The archive path must be a readable regular file without whitespace or make/shell

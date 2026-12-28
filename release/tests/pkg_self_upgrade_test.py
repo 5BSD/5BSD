@@ -3,8 +3,9 @@
 # Copyright (c) 2026 Kory Heard
 """pkg upgrade with 5BSD-base, 5BSD-ports and FreeBSD-ports leaves 5BSD's pkg.
 
-5BSD's pkg (5BSD-ports ports-mgmt/pkg) writes package database schema 1000,
-which a stock FreeBSD pkg refuses to open.  pkg's self-upgrade check
+5BSD's pkg (5BSD-ports ports-mgmt/pkg) carries libpkg fixes a stock pkg
+lacks, and before 2.9.4_1,1 it wrote its own database schema 1000, which a
+stock FreeBSD pkg refuses to write (pkg_schema_test.py).  pkg's self-upgrade check
 (libpkg new_pkg_version) ignores repository priority and pinning and takes
 the highest version in any enabled repository, so a newer FreeBSD pkg at
 priority 0 replaces 5BSD's.  5BSD's pkg therefore carries PORTEPOCH 1, and

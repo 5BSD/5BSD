@@ -465,6 +465,10 @@ Validation:
 python3 release/tests/hardware_packages_test.py
 # With 5BSD's pkg-static (from the bootstrap archive, not a stock pkg):
 PKG_SELF_UPGRADE_PKG=/path/to/5BSD/pkg-static python3 release/tests/pkg_self_upgrade_test.py
+# Database schema and Lua script order (inputs in the file's docstring):
+PKG_SCHEMA_NEW=... PKG_SCHEMA_OLD=... PKG_SCHEMA_STOCK=... \
+PKG_SCHEMA_NEW_ARCHIVE=... PKG_SCHEMA_OLD_ARCHIVE=... PKG_SCHEMA_STOCK_ARCHIVE=... \
+    python3 release/tests/pkg_schema_test.py
 make -C usr.sbin/bsdinstall/tests obj all
 # Run firmware_fetch_test with kyua from the resulting object directory.
 ```
@@ -476,7 +480,14 @@ USB Wi-Fi selection, offline persistence, rejected mismatches and missing
 dependencies, and catalogue retry with revalidation. The self-upgrade test
 installs pkg from three repositories at the installed media's priorities and
 checks that a newer FreeBSD pkg never replaces 5BSD's (and, as a control,
-that it does without the port epoch). Device initialization still
+that it does without the port epoch). The schema test checks that 5BSD's pkg
+keeps FreeBSD's database schema, reads a package's Lua scripts back in their
+order (also after VACUUM, and where a stock pkg's unordered read-back fails),
+converts a database left at 5BSD's former schema 1000, and that FreeBSD's pkg
+2.10.0 then reads and writes it. The ports-mgmt/pkg port refuses any patch
+that changes pkg's database schema, its migrations or the bundled SQLite build
+(`files/check-schema-aligned.sh`, run at `pre-patch`); keep that rule on every
+pkg update. Device initialization still
 requires boot tests on the supported hardware before publishing a release.
 
 

@@ -730,10 +730,17 @@ class HardwarePackages(unittest.TestCase):
             (self.package('pkg', version='foreign,1', abi='FreeBSD:16:aarch64'), None, 'architecture mismatch'),
             (self.package('pkg', version='future,1', osversion=str(int(OSVERSION) + 1)), None, 'OS version'),
             (self.package('pkg', version='no-version,1', osversion=''), None, 'OS version'),
-            # A stock FreeBSD pkg (no epoch) cannot open 5BSD's schema-1000
-            # database and loses nothing to a newer FreeBSD release.
+            # A pkg without an epoch loses to a newer FreeBSD release.
             (self.package('pkg', version='2.10.0'), None, 'port epoch'),
             (self.package('pkg', version='2.9.4,0'), None, 'port epoch'),
+            # The epoch-only pkg-2.9.4,1 still writes schema 1000.
+            (self.package('pkg', {'/usr/local/sbin/pkg-static':
+                                  'ALTER TABLE pkg_lua_script RENAME TO '
+                                  'pkg_lua_script_legacy;'},
+                          version='2.9.4,1'), None, 'schema 1000'),
+            (self.package('pkg', {'/usr/local/lib/libpkg.so.4':
+                                  'x pkg_lua_script_legacy x'},
+                          version='2.9.4_0,1'), None, 'schema 1000'),
         ]
         for index, (archive, digest, error) in enumerate(cases):
             with self.subTest(error=error):

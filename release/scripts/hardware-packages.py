@@ -513,6 +513,19 @@ def validate_package_payloads(candidate):
     package_closure.require_selected_set(p['manifest'] for p in combined['packages'])
 
 
+def writes_schema_1000(package):
+    """Whether a pkg archive's libpkg still writes 5BSD's schema 1000."""
+    members = [n for n in run('tar', '-tf', package,
+                              capture_output=True).stdout.splitlines()
+               if re.search(r'(^|/)(sbin/pkg-static|lib/libpkg\.so[.0-9]*)$', n)]
+    for member in members:
+        data = subprocess.run(['tar', '-xOf', str(package), member],
+                              capture_output=True, check=True).stdout
+        if b'pkg_lua_script_legacy' in data:
+            return True
+    return False
+
+
 def add_bootstrap_package(source, expected, candidate, info):
     """Pin an explicitly selected pkg archive before catalogue construction.
 
@@ -536,17 +549,23 @@ def add_bootstrap_package(source, expected, candidate, info):
     meta = manifest(target)
     if meta.get('name') != 'pkg':
         raise ValueError('bootstrap archive is not the pkg package')
-    # 5BSD's pkg writes package database schema 1000, which a stock FreeBSD
-    # pkg refuses to open, and pkg's self-upgrade takes the highest version
-    # in any enabled repository regardless of priority.  5BSD's port carries
-    # PORTEPOCH so that no FreeBSD pkg ever compares newer.  A bootstrap
-    # without an epoch is either a stock pkg or 5BSD's pkg from before the
-    # epoch (2.9.4), which the next FreeBSD release would replace.  This
-    # proves "has an epoch", not "is 5BSD's pkg".
+    # pkg's self-upgrade takes the highest version in any enabled repository
+    # regardless of priority.  5BSD's port carries PORTEPOCH so that no
+    # FreeBSD pkg ever compares newer and silently replaces 5BSD's libpkg
+    # fixes.  A bootstrap without an epoch is either a stock pkg or 5BSD's
+    # pkg from before the epoch (2.9.4), which the next FreeBSD release would
+    # replace.  This proves "has an epoch", not "is 5BSD's pkg".
     if not re.fullmatch(r'[^,]+,[1-9][0-9]*', str(meta.get('version', ''))):
         raise ValueError('bootstrap pkg must be 5BSD\'s pkg with a port epoch '
-                         '(version X,N); a stock FreeBSD pkg cannot open the '
-                         '5BSD package database')
+                         '(version X,N); a newer FreeBSD pkg would replace it')
+    # 5BSD's pkg before 2.9.4_1,1 (including the epoch-only pkg-2.9.4,1)
+    # kept the database at its own schema 1000, which a stock pkg refuses to
+    # write; 2.9.4_1,1 is back on FreeBSD's schema and converts such a
+    # database once.  The schema 1000 migration's table name identifies a
+    # libpkg that still writes schema 1000.
+    if writes_schema_1000(target):
+        raise ValueError('bootstrap pkg writes 5BSD\'s former package database '
+                         'schema 1000; use pkg-2.9.4_1,1 or later')
     if meta.get('abi') != info['abi']:
         raise ValueError('bootstrap pkg architecture mismatch')
     version = meta.get('annotations', {}).get('FreeBSD_version')
