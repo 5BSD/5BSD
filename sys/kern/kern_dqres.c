@@ -357,10 +357,15 @@ dqres_attach(struct thread *td, struct proc *p, struct dqres_binding *b,
 	 * P_EXEC: exec'd since fork (D137; set at the commit point under
 	 * PROC_LOCK and not inherited by fork).  A shared pwddesc or table
 	 * (pdrfork without RFFDG, Linux CLONE_FS, CLONE_FILES) could carry
-	 * the attachment to a process nobody attached (D124, B3).
+	 * the attachment to a process nobody attached (D124, B3).  A process
+	 * inside jail_attach(2), with the jail's directories and its old
+	 * credential (pd_jailmoves), is in a transition as an exec is: its
+	 * entry was decided without an attachment, and the debug check above
+	 * saw the credential it is leaving.
 	 */
 	if ((p->p_flag & (P_EXEC | P_INEXEC)) != 0 || pdp->pd_procs != 1 ||
-	    refcount_load(&fdp->fd_refcnt) != 1 || pdp->pd_dqres != NULL) {
+	    refcount_load(&fdp->fd_refcnt) != 1 || pdp->pd_dqres != NULL ||
+	    pdp->pd_jailmoves != 0) {
 		error = EBUSY;
 		goto unlock;
 	}

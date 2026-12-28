@@ -3360,8 +3360,11 @@ or the Linux
 .Dv CLONE_FILES
 and
 .Dv CLONE_FS ) ,
-must hold no descriptor of the queue, and must not be attached already
-(here or to another queue): otherwise
+must hold no descriptor of the queue, must not be attached already
+(here or to another queue), and must not be inside
+.Xr jail_attach 2
+(between the switch to the jail's directories and the jail's credential):
+otherwise
 .Er EBUSY .
 The caller itself is
 .Er EBUSY ;
@@ -3371,7 +3374,8 @@ a descriptor that is not a process descriptor, a wrong version, flags or
 start directories
 .Er EINVAL .
 The preconditions are checked and the attachment committed in one
-section, so no fork, exec or descriptor transfer can slip between them.
+section, so no fork, exec, jail entry or descriptor transfer can slip
+between them.
 There is no detach.
 .Pp
 .Sy Base exclusion .

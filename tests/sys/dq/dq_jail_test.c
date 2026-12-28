@@ -34,6 +34,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <jail.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -1213,6 +1214,169 @@ ATF_TC_BODY(jte11_movers, tc)
 	}
 	(void)bjid;
 	dqt_fini(&b.c);
+}
+
+/*
+ * JT-E14 (I5 against a racing ATTACH, issue
+ * 2026-11-23-jail-attach-dq-binding-credential-race.md): a jail_attach
+ * parked between the switch to the jail's directories and the jail's
+ * credential (the test kernel's debug.rdom.attach_before_commit_pause)
+ * is EBUSY to DQ_IOC_ATTACH, so it enters the unbound jail unattached;
+ * an ATTACH once the entry is complete succeeds.  The park point exists
+ * with options RDOM_FAULT_INJECTION (GENERIC-TEST) only.
+ */
+#define	E14_PAUSE	"debug.rdom.attach_before_commit_pause"
+
+static int
+e14_set(const char *name, u_int v)
+{
+
+	return (sysctlbyname(name, NULL, NULL, &v, sizeof(v)));
+}
+
+/* Disarm the park point and let anything parked there go (cleanup). */
+static void
+e14_unpark(void)
+{
+
+	(void)e14_set(E14_PAUSE, 0);
+	(void)e14_set(E14_PAUSE "_release", 1);
+}
+
+/* The parked-count wait, in a thread: its end is written to w->done. */
+struct e14_wait {
+	int	done[2];
+	int	error;
+};
+
+static void *
+e14_waiter(void *arg)
+{
+	struct e14_wait *w = arg;
+	struct {
+		uint64_t count;
+		uint32_t ms;	/* 0: the event alone ends the wait */
+		uint32_t pad;
+	} wa = { 1, 0, 0 };
+
+	w->error = sysctlbyname(E14_PAUSE "_wait", NULL, NULL, &wa,
+	    sizeof(wa)) == 0 ? 0 : errno;
+	(void)write(w->done[1], "w", 1);
+	return (NULL);
+}
+
+struct e14_res {
+	int	enter;		/* jail_attach */
+	int	nnp_entered;	/* attached (P2_NO_NEW_PRIVS) after entry */
+	int	nnp_attached;	/* after the second ATTACH */
+};
+
+ATF_TC_WITH_CLEANUP(jte14_attach_during_entry);
+JT_TC_HEAD(jte14_attach_during_entry, "JT-E14: DQ_IOC_ATTACH of a process "
+    "inside jail_attach, after its directories moved and before its "
+    "credential, is EBUSY; it enters unattached, and an ATTACH after the "
+    "entry succeeds")
+ATF_TC_CLEANUP(jte14_attach_during_entry, tc)
+{
+
+	e14_unpark();
+	jt_cleanup();
+}
+ATF_TC_BODY(jte14_attach_during_entry, tc)
+{
+	struct pollfd pfd[2];
+	struct dqt_ctl c;
+	struct e14_wait w;
+	struct e14_res r;
+	pthread_t t;
+	pid_t pid;
+	size_t len;
+	u_int v;
+	int a1, a2, go[2], jid, next[2], pd, res[2], status;
+	char b;
+
+	dqt_require_plane();
+	len = sizeof(v);
+	if (sysctlbyname(E14_PAUSE, &v, &len, NULL, 0) != 0) {
+		if (errno == ENOENT)
+			atf_tc_skip("DEFERRED_TEST_KERNEL_TIER: no %s (options "
+			    "RDOM_FAULT_INJECTION, GENERIC-TEST): run with "
+			    "KERNEL_TIER=test", E14_PAUSE);
+		atf_tc_fail("%s: %s", E14_PAUSE, strerror(errno));
+	}
+	jid = jt_create("dqjt_e14", 0, NULL, NULL);
+	dqt_init(&c);
+	ATF_REQUIRE_EQ(0, pipe(go));
+	ATF_REQUIRE_EQ(0, pipe(next));
+	ATF_REQUIRE_EQ(0, pipe(res));
+	memset(&r, 0, sizeof(r));
+	pid = pdfork(&pd, 0);
+	ATF_REQUIRE_MSG(pid != -1, "pdfork: %s", strerror(errno));
+	if (pid == 0) {
+		(void)close(go[1]);
+		(void)close(next[1]);
+		(void)close(res[0]);
+		if (read(go[0], &b, 1) != 1)
+			_exit(DQT_EXIT_NOGO);
+		r.enter = JT_ERR(jail_attach(jid));
+		r.nnp_entered = jt_nnp();
+		if (write(res[1], &r, sizeof(r)) != sizeof(r))
+			_exit(1);
+		if (read(next[0], &b, 1) != 1)
+			_exit(DQT_EXIT_NOGO);
+		r.nnp_attached = jt_nnp();
+		_exit(write(res[1], &r.nnp_attached, sizeof(int)) ==
+		    sizeof(int) ? 0 : 1);
+	}
+	(void)close(go[0]);
+	(void)close(next[0]);
+	(void)close(res[1]);
+
+	/*
+	 * Park the child's entry, and wait for it in a thread: the child's
+	 * result (or EOF) instead means it did not reach the park point, and
+	 * fails the case rather than leaving the wait for kyua's timeout.
+	 */
+	ATF_REQUIRE_EQ(0, e14_set(E14_PAUSE, 1));
+	ATF_REQUIRE_EQ(0, pipe(w.done));
+	w.error = 0;
+	ATF_REQUIRE_EQ(0, pthread_create(&t, NULL, e14_waiter, &w));
+	ATF_REQUIRE_EQ(1, write(go[1], "g", 1));
+	pfd[0].fd = w.done[0];
+	pfd[0].events = POLLIN;
+	pfd[1].fd = res[0];
+	pfd[1].events = POLLIN;
+	ATF_REQUIRE(poll(pfd, 2, INFTIM) > 0);
+	ATF_REQUIRE_MSG(pfd[0].revents != 0, "the entry did not park");
+	ATF_REQUIRE_EQ(0, pthread_join(t, NULL));
+	ATF_REQUIRE_EQ_MSG(0, w.error, "%s_wait: %s", E14_PAUSE,
+	    strerror(w.error));
+
+	/* Between the halves of the entry. */
+	a1 = JT_ERR(dq_attach(c.q, pd));
+	ATF_REQUIRE_EQ(0, e14_set(E14_PAUSE "_release", 1));
+	ATF_REQUIRE_EQ(sizeof(r), dqt_read_full(res[0], &r, sizeof(r)));
+	/* After it. */
+	a2 = JT_ERR(dq_attach(c.q, pd));
+	ATF_REQUIRE_EQ(1, write(next[1], "n", 1));
+	ATF_REQUIRE_EQ(sizeof(int), dqt_read_full(res[0], &r.nnp_attached,
+	    sizeof(int)));
+	ATF_REQUIRE_MSG(pdwait(pd, &status, WEXITED, NULL, NULL) == 0,
+	    "pdwait: %s", strerror(errno));
+	ATF_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+	    "child status %#x", status);
+
+	ATF_CHECK_EQ_MSG(EBUSY, a1, "ATTACH inside jail_attach: %s",
+	    strerror(a1));
+	ATF_CHECK_EQ_MSG(0, r.enter, "jail_attach: %s", strerror(r.enter));
+	ATF_CHECK_EQ_MSG(PROC_NO_NEW_PRIVS_DISABLE, r.nnp_entered,
+	    "attached after the entry: no-new-privs %d", r.nnp_entered);
+	ATF_CHECK_EQ_MSG(0, a2, "ATTACH after the entry: %s", strerror(a2));
+	ATF_CHECK_EQ_MSG(PROC_NO_NEW_PRIVS_ENABLE, r.nnp_attached,
+	    "after the second ATTACH: no-new-privs %d", r.nnp_attached);
+	(void)close(w.done[0]);
+	(void)close(w.done[1]);
+	dqt_fini(&c);
 }
 
 /* JT-E8: every thread of a multi-threaded entrant is attached. */
@@ -2834,6 +2998,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, jte9_descriptors_kept);
 	ATF_TP_ADD_TC(tp, jte10_served_root);
 	ATF_TP_ADD_TC(tp, jte11_movers);
+	ATF_TP_ADD_TC(tp, jte14_attach_during_entry);
 	ATF_TP_ADD_TC(tp, jte11b_movers_more);
 	ATF_TP_ADD_TC(tp, jte4_served_movers);
 	ATF_TP_ADD_TC(tp, jte12_forks_attached);
