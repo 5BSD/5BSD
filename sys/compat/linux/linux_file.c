@@ -2400,8 +2400,10 @@ fcntl_common(struct thread *td, struct linux_fcntl_args *args)
 			return (EINVAL);
 		}
 		/*
-		 * The caller must own the vnode, which is checked before
-		 * the hint is read; vn_fcntl() checks again when storing it.
+		 * The caller must own the file, which is checked before the
+		 * hint is read (a vnode here, a served file by its presented
+		 * identity, F_RW_HINT_CHECK); the table checks again when
+		 * storing it.
 		 */
 		if (fp->f_type == DTYPE_VNODE) {
 			error = vn_lock(fp->f_vnode, LK_SHARED | LK_RETRY);
@@ -2410,7 +2412,8 @@ fcntl_common(struct thread *td, struct linux_fcntl_args *args)
 				    td->td_ucred, td);
 				VOP_UNLOCK(fp->f_vnode);
 			}
-		}
+		} else
+			error = fo_fcntl(fp, F_RW_HINT_CHECK, 0, td);
 		if (error == 0)
 			error = copyin(PTRIN(args->arg), &hint, sizeof(hint));
 		if (error == 0 && hint > LINUX_RWH_WRITE_LIFE_EXTREME)

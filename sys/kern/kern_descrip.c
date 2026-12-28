@@ -641,7 +641,7 @@ open_to_fde_flags(int open_flags, bool sticky_orb)
 
 /*
  * Validate filesystem support while excluding vnode reclamation.  A served
- * file has no filesystem here; its table answers the lock request.
+ * file answers by the file system its identity presents (F_OFD_CHECK).
  */
 static int
 fcntl_ofd_check(struct file *fp, const struct flock *flp)
@@ -651,8 +651,9 @@ fcntl_ofd_check(struct file *fp, const struct flock *flp)
 
 	if (flp->l_pid != 0)
 		return (EINVAL);
+	/* A served file answers by the file system it presents (C21). */
 	if (fp->f_type == DTYPE_DQ)
-		return (0);
+		return (fo_fcntl(fp, F_OFD_CHECK, 0, curthread));
 	vp = fp->f_vnode;
 	error = vn_lock(vp, LK_SHARED | LK_RETRY);
 	if (error != 0)

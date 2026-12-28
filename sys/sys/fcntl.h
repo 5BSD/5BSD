@@ -353,11 +353,14 @@ typedef	__pid_t		pid_t;
 
 /*
  * Kernel-private fcntl(2) commands, dispatched through fo_fcntl() by the
- * compatibility layers only; sys_fcntl() never passes them.  Numbered
- * above every user command.
+ * compatibility layers and kern_descrip.c only; sys_fcntl() never passes
+ * them.  Numbered above every user command.
  */
 #define	F_GET_RW_HINT	0x1000		/* read/write life-time hint, in retval */
 #define	F_SET_RW_HINT	0x1001		/* set it; arg is the hint */
+#define	F_RW_HINT_CHECK	0x1002		/* may the caller set it (VADMIN) */
+#define	F_OFD_CHECK	0x1003		/* OFD locks: 0 or EOPNOTSUPP, asked of
+					   a served file (fcntl_ofd_check) */
 #endif
 
 /*
