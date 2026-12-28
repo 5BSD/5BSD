@@ -472,7 +472,7 @@ ATF_TC_BODY(validation, tc)
 {
 	static const uint32_t excluded[] = { DQ_ROP_RENAME, DQ_ROP_LINK,
 	    DQ_ROP_SOCKET, DQ_ROP_SOCKETPAIR, DQ_ROP_CONNECT, DQ_ROP_BIND,
-	    DQ_ROP_INTERNAL };
+	    DQ_ROP_INTERNAL, DQ_ROP_COREDUMP };
 	static const char *const unnormalized[] = { "", "relative", "/a/",
 	    "//a", "/a//b", "/a/./b", "/a/../b", "/.", "/.." };
 	static const int badnos[] = { 0, EAGAIN, EINTR, ENOTCAPABLE, EPIPE,

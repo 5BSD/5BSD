@@ -47,9 +47,15 @@
  *			Broker"): one opened by root would keep set-ID bits
  *			and ignore quotas in the command's hands.
  *
- * Paths are compared as strings with what the command passed to open(2):
- * give the absolute path and use it in the command.  stat(2) and every
- * other path call PASS, so they show the original file.
+ * The open of path is compared as a string with what the command passed
+ * to open(2).  The swapped name's other calls (stat, chmod, utimes,
+ * unlink, rename...) reach the substitute too, through libdq(3)'s
+ * dq_swap_names: the name is made absolute with the command's working
+ * directory, which is this program's, its directory is held, and the
+ * requester's name checks (search on every directory its walk searches)
+ * are made before an answer.  An unlinked or renamed-away name stays
+ * removed.  A jailed command (-j) names its files relative to the jail,
+ * so only its open is substituted.  Every other path call PASSes.
  */
 
 #include <sys/param.h>
@@ -78,6 +84,8 @@
 #define	BUFSIZE		(256 * 1024)
 
 static const char *swap_path, *swap_subst, *proxy_path;
+static struct dq_swap_names *swap_names;
+static char subst_real[PATH_MAX], name_abs[PATH_MAX];
 static int swap_readonly;
 static struct dq_limits swap_lim;
 static char proxy_data[256];
@@ -104,25 +112,22 @@ static void
 answer_swap(int q, const struct dq_event *ev, const struct dq_resolve_body *rb,
     const char *path)
 {
-	int error, fd;
+	int error, fd, rv;
 
 	/*
 	 * Opened afresh for this answer, with the command's own access mode
-	 * and status flags (the kernel wants them equal) and never O_TRUNC
-	 * or O_CREAT: the kernel truncates for the command once it has
-	 * checked the command's own permission, and this example hands over
-	 * an existing file.  O_CLOFORK: no child of ours may share it.
+	 * and status flags (the kernel wants them equal) and never O_TRUNC:
+	 * the kernel truncates for the command once it has checked the
+	 * command's own permission.  O_CLOFORK: no child of ours may share
+	 * it.
 	 *
-	 * O_EXCL is ours to honour: the kernel resolves no name for a swap,
-	 * and the name the command asked to create exclusively is answered
-	 * with a file that exists.
+	 * O_CREAT and O_EXCL are ours to honour, since the kernel resolves
+	 * no name for a swap: they are passed on, with the command's mode,
+	 * so the substitute exists (EEXIST under O_EXCL) or is made anew
+	 * after the command removed the name (dq_swap_names keeps a removed
+	 * name removed; this program runs as the -u user by then, so the
+	 * new file is the user's).
 	 */
-	if (((int)rb->drs_mode & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) {
-		fprintf(out, "dqswap: #%lu RESOLVE open \"%s\" %s -> errno "
-		    "%d (O_EXCL)\n", nrec, path, who(ev), EEXIST);
-		(void)dq_reply_resolve_errno(q, ev->de_id, EEXIST);
-		return;
-	}
 	/*
 	 * -r: the block gives read rights only, and a block must cover what
 	 * the open's flags need, so a write open is refused here.
@@ -136,7 +141,8 @@ answer_swap(int q, const struct dq_event *ev, const struct dq_resolve_body *rb,
 	}
 	fd = open(swap_subst, ((int)rb->drs_mode & (O_ACCMODE | O_EXEC |
 	    O_PATH | O_DIRECTORY | O_APPEND | O_NONBLOCK | O_SYNC | O_DSYNC |
-	    O_DIRECT | O_ASYNC)) | O_CLOEXEC | O_CLOFORK);
+	    O_DIRECT | O_ASYNC | O_CREAT | O_EXCL)) | O_CLOEXEC | O_CLOFORK,
+	    (mode_t)(rb->drs_cmode & ALLPERMS));
 	if (fd == -1) {
 		error = errno;
 		fprintf(out, "dqswap: #%lu RESOLVE open \"%s\" %s -> errno "
@@ -145,8 +151,14 @@ answer_swap(int q, const struct dq_event *ev, const struct dq_resolve_body *rb,
 		(void)dq_reply_resolve_errno(q, ev->de_id, error);
 		return;
 	}
-	if (dq_reply_resolve_swap_limits(q, ev->de_id, fd, 0,
-	    swap_readonly ? &swap_lim : NULL) == -1) {
+	rv = dq_swap_answer(swap_names, ev, fd, 0,
+	    swap_readonly ? &swap_lim : NULL);
+	if (rv == 1) {
+		/* The name checks refused: the event is answered. */
+		fprintf(out, "dqswap: #%lu RESOLVE open \"%s\" %s -> refused "
+		    "by the name checks\n", nrec, path, who(ev));
+		(void)close(fd);
+	} else if (rv == -1) {
 		error = errno;
 		fprintf(out, "dqswap: #%lu RESOLVE open \"%s\" %s -> SWAP "
 		    "%s: %s\n", nrec, path, who(ev),
@@ -240,6 +252,20 @@ handle(int q, const struct dq_event *ev)
 		    dq_resolve_accepts(rb, DQ_RESOLVE_FD)) {
 			answer_proxy(q, ev, path);
 			return;
+		}
+		switch (dq_swap_names_resolve(swap_names, ev)) {
+		case 1:
+			fprintf(out, "dqswap: #%lu RESOLVE op %u \"%s\" %s -> "
+			    "the substitute's name\n", nrec, rb->drs_op, path,
+			    who(ev));
+			return;
+		case -1:
+			fprintf(out, "dqswap: #%lu RESOLVE op %u \"%s\" reply "
+			    "failed: %s\n", nrec, rb->drs_op, path,
+			    strerror(errno));
+			return;
+		default:
+			break;
 		}
 		fprintf(out, "dqswap: #%lu RESOLVE op %u \"%s\" %s -> PASS\n",
 		    nrec, rb->drs_op, path, who(ev));
@@ -435,6 +461,25 @@ main(int argc, char **argv)
 	q = dq_open();		/* O_CLOFORK: the child never holds it */
 	if (q == -1)
 		err(2, "dq_open (%s)", DQ_DEVICE);
+	/*
+	 * The swapped name's other calls (stat, chmod, unlink, rename...)
+	 * reach the substitute too (libdq(3) dq_swap_names).
+	 */
+	if (swap_path != NULL) {
+		/* The command's names are made absolute with its cwd: ours. */
+		if (swap_path[0] == '/')
+			strlcpy(name_abs, swap_path, sizeof(name_abs));
+		else if (getcwd(name_abs, sizeof(name_abs)) == NULL ||
+		    strlcat(name_abs, "/", sizeof(name_abs)) >=
+		    sizeof(name_abs) || strlcat(name_abs, swap_path,
+		    sizeof(name_abs)) >= sizeof(name_abs))
+			errx(2, "%s: name too long", swap_path);
+		swap_names = dq_swap_names_create(q);
+		if (swap_names == NULL ||
+		    realpath(swap_subst, subst_real) == NULL ||
+		    dq_swap_names_add(swap_names, name_abs, subst_real) == -1)
+			err(2, "dq_swap_names for %s", swap_path);
+	}
 	if (fcntl(q, F_SETFL, O_NONBLOCK) == -1)
 		err(2, "F_SETFL");
 	if (pipe2(go, O_CLOEXEC) == -1 || pipe2(ready, O_CLOEXEC) == -1)

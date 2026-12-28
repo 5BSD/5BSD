@@ -41,8 +41,11 @@ SYSNDI	fs/nfsserver/nfs_nfsdstate.c	nfsrv_mdscopymr	dspathp	REFUSED
 SYSNDI	fs/nullfs/null_vfsops.c	nullfs_mount	target	via:content@kern/vfs_mount.c:vfs_donmount_dqres
 SYSNDI	fs/tarfs/tarfs_vfsops.c	tarfs_mount	from	via:content@kern/vfs_mount.c:vfs_donmount_dqres
 SYSNDI	fs/unionfs/union_vfsops.c	unionfs_domount	target	via:content@kern/vfs_mount.c:vfs_donmount_dqres
-SYSNDI	kern/coredump_vnode.c	corefile_open_last	name	via:refused@kern/coredump_vnode.c:corefile_open
-SYSNDI	kern/coredump_vnode.c	corefile_open	name	REFUSED
+SYSNDI	kern/coredump_vnode.c	corefile_open_last	name	MARKED:slot0@kern/coredump_vnode.c:corefile_open
+MARK	kern/coredump_vnode.c	corefile_open	DQ_ROP_COREDUMP	DQI_KERNEL|DQI_NO_ERESTART	PASS	-	-
+ERRSET	kern/coredump_vnode.c	corefile_open	DQ_ES_COREDUMP
+SLOT	kern/coredump_vnode.c	corefile_open	0	name
+SYSNDI	kern/coredump_vnode.c	corefile_open	name	MARKED:slot0
 SYSNDI	kern/imgact_binmisc.c	imgact_binmisc_populate_interp	t	via:refused@kern/imgact_binmisc.c:sysctl_kern_binmisc
 MARK	kern/imgact_elf.c	__elfN	DQ_ROP_EXEC_INTERP	DQI_KERNEL|DQI_NO_ERESTART	PASS	-	-
 SLOT	kern/imgact_elf.c	__elfN	0	file
@@ -89,16 +92,16 @@ SYSNDI	kern/uipc_usrreq.c	uipc_bindat	buf	via:content@kern/uipc_syscalls.c:kern_
 SYSNDI	kern/uipc_usrreq.c	unp_connectat_emptypath	""	EXEMPT
 SYSNDI	kern/uipc_usrreq.c	unp_connectat_peer	buf	via:content@kern/uipc_syscalls.c:kern_connectat
 USERNDI	kern/vfs_acl.c	kern___acl_get_path_dqimpl	path	slot0
-MARK	kern/vfs_acl.c	kern___acl_get_path	DQ_ROP_ACL	DQI_USER	PASS	-	-
+MARK	kern/vfs_acl.c	kern___acl_get_path	DQ_ROP_ACL	DQI_USER	PASS+FD	acl_path_dqserved	-
 SLOT	kern/vfs_acl.c	kern___acl_get_path	0	path
 USERNDI	kern/vfs_acl.c	kern___acl_set_path_dqimpl	path	slot0
-MARK	kern/vfs_acl.c	kern___acl_set_path	DQ_ROP_ACL	DQI_USER|DQI_WRITE	PASS	-	-
+MARK	kern/vfs_acl.c	kern___acl_set_path	DQ_ROP_ACL	DQI_USER|DQI_WRITE	PASS+FD	acl_path_dqserved	-
 SLOT	kern/vfs_acl.c	kern___acl_set_path	0	path
 USERNDI	kern/vfs_acl.c	kern___acl_delete_path_dqimpl	path	slot0
-MARK	kern/vfs_acl.c	kern___acl_delete_path	DQ_ROP_ACL	DQI_USER|DQI_WRITE	PASS	-	-
+MARK	kern/vfs_acl.c	kern___acl_delete_path	DQ_ROP_ACL	DQI_USER|DQI_WRITE	PASS+FD	acl_path_dqserved	-
 SLOT	kern/vfs_acl.c	kern___acl_delete_path	0	path
 USERNDI	kern/vfs_acl.c	kern___acl_aclcheck_path_dqimpl	path	slot0
-MARK	kern/vfs_acl.c	kern___acl_aclcheck_path	DQ_ROP_ACL	DQI_USER	PASS	-	-
+MARK	kern/vfs_acl.c	kern___acl_aclcheck_path	DQ_ROP_ACL	DQI_USER	PASS+FD	acl_path_dqserved	-
 SLOT	kern/vfs_acl.c	kern___acl_aclcheck_path	0	path
 VARSEG	kern/vfs_cache.c	kern___realpathat_dqimpl	pathseg	slot0
 MARK	kern/vfs_cache.c	kern___realpathat	DQ_ROP_REALPATH	DQI_USER	PASS+ATTR	kern___realpathat_dqserved	-
@@ -113,16 +116,16 @@ ERRSET	kern/vfs_extattr.c	sys_extattrctl	DQ_ES_EXTATTRCTL
 SLOT	kern/vfs_extattr.c	sys_extattrctl	0	uap->path
 SLOT	kern/vfs_extattr.c	sys_extattrctl	1	uap->filename
 VARSEG	kern/vfs_extattr.c	kern_extattr_set_path_dqimpl	pathseg	slot0
-MARK	kern/vfs_extattr.c	kern_extattr_set_path	DQ_ROP_XATTR	DQI_USER|DQI_WRITE	PASS	-	-
+MARK	kern/vfs_extattr.c	kern_extattr_set_path	DQ_ROP_XATTR	DQI_USER|DQI_WRITE	PASS+FD	extattr_path_dqserved	-
 SLOT	kern/vfs_extattr.c	kern_extattr_set_path	0	path
 VARSEG	kern/vfs_extattr.c	kern_extattr_get_path_dqimpl	pathseg	slot0
-MARK	kern/vfs_extattr.c	kern_extattr_get_path	DQ_ROP_XATTR	DQI_USER	PASS	-	-
+MARK	kern/vfs_extattr.c	kern_extattr_get_path	DQ_ROP_XATTR	DQI_USER	PASS+FD	extattr_path_dqserved	-
 SLOT	kern/vfs_extattr.c	kern_extattr_get_path	0	path
 VARSEG	kern/vfs_extattr.c	kern_extattr_delete_path_dqimpl	pathseg	slot0
-MARK	kern/vfs_extattr.c	kern_extattr_delete_path	DQ_ROP_XATTR	DQI_USER|DQI_WRITE	PASS	-	-
+MARK	kern/vfs_extattr.c	kern_extattr_delete_path	DQ_ROP_XATTR	DQI_USER|DQI_WRITE	PASS+FD	extattr_path_dqserved	-
 SLOT	kern/vfs_extattr.c	kern_extattr_delete_path	0	path
 VARSEG	kern/vfs_extattr.c	kern_extattr_list_path_dqimpl	pathseg	slot0
-MARK	kern/vfs_extattr.c	kern_extattr_list_path	DQ_ROP_XATTR	DQI_USER	PASS	-	-
+MARK	kern/vfs_extattr.c	kern_extattr_list_path	DQ_ROP_XATTR	DQI_USER	PASS+FD	extattr_path_dqserved	-
 SLOT	kern/vfs_extattr.c	kern_extattr_list_path	0	path
 SYSNDI	kern/vfs_inotify.c	vn_inotify_add_watch	dp->d_name	EXEMPT
 USERNDI	kern/vfs_inotify.c	kern_inotify_add_watch_dqimpl	path	slot0

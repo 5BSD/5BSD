@@ -22,6 +22,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include <dev/dq/dq.h>
@@ -375,6 +376,38 @@ int	dq_event_resolve_ext(const struct dq_event *ev,
 	    const struct dq_resolve_body **body, const char **path,
 	    const char **path2, const char **startpath,
 	    const char **startpath2, const struct dq_setattr_body **setattr);
+
+/*
+ * The requester's credential (C14, D196).  dq_event_cred() reads it from a
+ * RESOLVE: dcr_uid and dcr_gid are the ids the lookup runs with (the real
+ * ones for access(2) without AT_EACCESS, DQ_RF_REALIDS), dcr_groups the
+ * supplementary groups the kernel posted (pointing into the event; at
+ * most DQ_NGROUPS_MAX, dcr_truncated when there were more), dcr_priv the
+ * DQ_SAPRIV_* bits it evaluated for this operation.  -1 with EINVAL for
+ * another event or a malformed group array.
+ *
+ * dq_access() decides as vaccess(9) does, from a node's owner, group and
+ * mode and those privileges: mode is R_OK, W_OK, X_OK and DQ_ACCESS_ADMIN
+ * (the owner's right: chmod, the sticky rule).  It returns 0, EACCES, or
+ * EPERM when DQ_ACCESS_ADMIN was asked.  Mode bits only: ACLs are not
+ * evaluated.  With dcr_truncated, a decision that depends on membership
+ * of a group not posted is refused unless the privileges grant it, and
+ * flagsp (may be NULL) gets DQ_ACCESS_F_GROUPS_UNKNOWN.
+ */
+struct dq_cred {
+	uid_t		 dcr_uid;
+	gid_t		 dcr_gid;
+	uint32_t	 dcr_ngroups;
+	const uint32_t	*dcr_groups;
+	uint32_t	 dcr_priv;
+	bool		 dcr_truncated;
+};
+#define	DQ_ACCESS_ADMIN			0x100
+#define	DQ_ACCESS_F_GROUPS_UNKNOWN	0x1
+int	dq_event_cred(const struct dq_event *ev, struct dq_cred *cred);
+int	dq_cred_groupmember(const struct dq_cred *cred, gid_t gid);
+int	dq_access(const struct dq_cred *cred, const struct stat *st, int mode,
+	    int *flagsp);
 int	dq_reply_resolve_fd(int q, uint64_t id, uint32_t kind, uint32_t flags,
 	    const struct dq_ident_file *ident, const struct dq_policy *pol,
 	    uint64_t *objectp, int32_t *reasonp);
@@ -509,6 +542,75 @@ int	dq_reply_readdir(int q, uint64_t id, uint64_t next, int eof,
 	    const void *records, size_t len);
 
 /*
+ * Extended attributes and ACLs of a served object (ux-9, C20; dq(4)):
+ * EXTATTR and ACL events under DQ_EVENTS_EXTATTR and DQ_EVENTS_ACL.
+ * dq_event_extattr: the body, the attribute name (NULL for LIST; NUL
+ * terminated, no inner NUL) and a SET's value.  dq_event_acl: the body
+ * and a SET's or CHECK's ACL (NULL otherwise).  dq_reply_extattr: a GET's
+ * or LIST's answer, size alone for a DQ_XA_F_SIZE request (data NULL,
+ * len 0), else the len bytes of data (size == len).  dq_reply_acl: a
+ * GET's ACL.  A controller that sets DQ_EVENTS_ACL must enforce the
+ * ACLs it presents itself: the kernel's checks of a served object read
+ * its mode bits only (dq(4)); dq_serve_file answers ACL events
+ * EOPNOTSUPP.
+ */
+struct acl;
+int	dq_event_extattr(const struct dq_event *ev,
+	    const struct dq_extattr_body **body, const char **name,
+	    const void **value, size_t *valuelen);
+int	dq_event_acl(const struct dq_event *ev,
+	    const struct dq_acl_body **body, const struct acl **acl);
+int	dq_reply_extattr(int q, uint64_t id, uint64_t size, const void *data,
+	    size_t len);
+int	dq_reply_acl(int q, uint64_t id, const struct acl *acl);
+
+/*
+ * Names of substituted files (C16, T-S01 and T-S11).  A SWAP answer
+ * substitutes one open; dq_swap_names makes the other calls that name the
+ * same path reach the substitute too.  A name is a directory (held open,
+ * by identity) and a last component; an event's name is found by walking
+ * the requester's path as namei does, with the requester's search checks
+ * on every directory searched, and every action is made at the walked
+ * directory descriptors, never on a path resolved again.
+ * dq_swap_names_add() maps the absolute name (walked by this process) to
+ * the regular file subst (made canonical; its identity is kept, and a
+ * substitute later replaced by someone else ends the mapping).
+ * dq_swap_answer() answers an open with fd as
+ * dq_reply_resolve_swap_limits() does, after the name checks the
+ * substitution skips (search on the name's directories, ENOENT for a
+ * removed name without O_CREAT, EEXIST for a substituted one under
+ * O_CREAT | O_EXCL, write on the parent to create), and maps the name to
+ * fd's file once taken: 0 taken, 1 refused by those checks (the event was
+ * answered with the errno; fd is still the caller's), -1 as
+ * dq_reply_resolve_swap.  dq_swap_names_resolve() answers a RESOLVE of a
+ * mapped name: REAL to the substitute for a single-path lookup other than
+ * an open; unlink, rename and link performed at the substitute's place
+ * and answered OK, after the requester's checks in the kernel's order; a
+ * removed name (unlink, rename away) stays removed as a whiteout (ENOENT;
+ * an O_CREAT open is the caller's to answer with a new file, never PASS).
+ * It returns 1 when it answered, 0 when the event is not about a mapped
+ * name (the caller answers it: an open of a live name, an unmapped name,
+ * a walk that failed, a lookup that cannot be named: no start hint,
+ * DQ_RF_OTHERROOT, a jailed requester, a served start or root, a
+ * restricted or kernel lookup), -1 when its reply failed.
+ * dq_swap_names_set_hook() (tests) calls hook at DQ_SWAP_CP_CHECKED: the
+ * requester's checks of an unlink, rename or link are made and nothing is
+ * done yet.
+ */
+struct dq_swap_names;
+#define	DQ_SWAP_CP_CHECKED	1
+struct dq_swap_names *dq_swap_names_create(int q);
+void	dq_swap_names_destroy(struct dq_swap_names *sn);
+int	dq_swap_names_add(struct dq_swap_names *sn, const char *name,
+	    const char *subst);
+int	dq_swap_answer(struct dq_swap_names *sn, const struct dq_event *ev,
+	    int fd, uint32_t flags, const struct dq_limits *lim);
+int	dq_swap_names_resolve(struct dq_swap_names *sn,
+	    const struct dq_event *ev);
+int	dq_swap_names_set_hook(struct dq_swap_names *sn,
+	    void (*hook)(void *, int), void *arg);
+
+/*
  * Standing rules (dq-standing-decisions, stage 1): answers the queue gives
  * without posting RESOLVE.  dq_standing_add() installs one for the root
  * rootfd (a directory descriptor with CAP_LOOKUP, or -1 for the caller's
@@ -526,10 +628,10 @@ int	dq_reply_readdir(int q, uint64_t id, uint64_t next, int eof,
  * ds2_standing_pass or ds2_standing_deny; see dq(4).
  */
 /* Every operation a subtree rule may name: one path, never RENAME, LINK,
-   sockets (CONNECT and BIND are consulted ahead) or INTERNAL, and not
-   EXEC_INTERP, which only an exact rule may name (the interpreter lookup
-   is not consulted again at symbolic links, so a subtree would pass a
-   link out of it). */
+   sockets (CONNECT and BIND are consulted ahead), INTERNAL or COREDUMP,
+   and not EXEC_INTERP, which only an exact rule may name (the
+   interpreter lookup is not consulted again at symbolic links, so a
+   subtree would pass a link out of it). */
 #define	DQ_STANDING_OPS_ALL						\
 	(DQ_STANDING_OP(DQ_ROP_OPEN) | DQ_STANDING_OP(DQ_ROP_STAT) |	\
 	DQ_STANDING_OP(DQ_ROP_ACCESS) | DQ_STANDING_OP(DQ_ROP_READLINK) | \
@@ -720,12 +822,29 @@ int	dq_serve_file(int q, const struct dq_event *ev, const void *body,
  * "/"), which the kernel presents to each reader.  Object events are served
  * by dq_serve_file() on the backing file; CLOSE closes it, or, when it
  * carries DQ_EVENT_F_MAPPED, the RELEASE that follows (the mappings keep
- * being served until then).  Parent
- * directory permissions are not checked by the controller (the kernel's
- * DAC applies to FD answers).  DQ_TREE_F_WRITE serves writes; without it
- * every mutation (creation, removal, rename, link, truncation, a write or
- * O_TRUNC open) is EROFS.  A refused FD answer is followed by EIO, so no
- * event stays in flight.  Renames honour AT_RENAME_NOREPLACE (drs_mode).
+ * being served until then).
+ *
+ * Requester DAC (C14, D196): with the event's credential (dq_event_cred,
+ * dq_access), as the file system would decide: search (X_OK) on every
+ * backing directory a name is walked through, "." and ".." included
+ * (EACCES; a missing name only after its directory was searchable);
+ * W_OK on the parent to create a name that does not exist and to remove
+ * or rename one, the sticky rule (EPERM unless the requester owns the
+ * directory or the file, or holds DQ_SAPRIV_ADMIN), and W_OK on a
+ * directory renamed to another parent.  The kernel checks the object
+ * itself (open, chdir, access(2), D96 attribute changes).  A name the tree
+ * creates is given to the requester: its uid and the parent's gid
+ * (fchownat), its S_ISGID cleared unless the requester is in that group
+ * or holds DQ_SAPRIV_SETGID, as ufs_makeinode does.  When this process
+ * cannot change the owner (it is not root), the creation is undone and
+ * refused EACCES, since base never makes a name another user owns; with
+ * DQ_TREE_F_OWNER_KEEP the name stays this process's instead, a
+ * documented difference, counted (tc_owner_kept).  Mode bits only: ACLs of
+ * the backing tree are not evaluated.  DQ_TREE_F_WRITE serves writes;
+ * without it every mutation (creation, removal, rename, link, truncation,
+ * a write or O_TRUNC open) is EROFS.  A refused FD answer is followed by
+ * EIO, so no event stays in flight.  Renames honour AT_RENAME_NOREPLACE
+ * (drs_mode).
  */
 /*
  * Stage 1c-iii-b mode (DQ_TREE_F_SERVED): dq_tree_root() mints the tree's
@@ -761,11 +880,42 @@ struct dq_tree;
  */
 #define	DQ_TREE_F_ROOT		0x00000008
 #define	DQ_TREE_F_OUTSIDE_PASS	0x00000010
+/*
+ * DQ_TREE_F_SWAP (C6): a regular file an open names is handed over by
+ * substitution (DQ_RESOLVE_SWAP: the backing file, opened afresh with the
+ * request's access mode and status flags) when the event takes SWAP; the
+ * program then works on the real file.  Directories, symbolic links and
+ * every other answer stay as above, and so does an open the event offers
+ * no SWAP (a restricted lookup from a served start), an O_DIRECTORY or
+ * trailing-slash open, a write-class or creating open by a requester
+ * whose effective uid is not the controller's or is 0 (the substituted
+ * file keeps the controller's credential), and a write-class open of a
+ * file with a live served object in the tree (coherence).  The creating
+ * open applies the controller's umask too: set umask(0) first.
+ * Without the flag every open is served: the fully served mode, the
+ * oracle.
+ */
+#define	DQ_TREE_F_SWAP		0x00000020
+#define	DQ_TREE_F_OWNER_KEEP	0x00000040	/* C14: a creation that cannot
+						   be given to the requester
+						   stays this process's
+						   (counted), not refused */
 struct dq_tree *dq_tree_create(int q, int rootfd, const char *prefix,
 	    uint32_t flags);
 int	dq_tree_root(struct dq_tree *t, int *fdp, uint64_t *objectp);
 void	dq_tree_destroy(struct dq_tree *t);
 int	dq_tree_objects(const struct dq_tree *t);
+/*
+ * Counters of dq_serve_tree (C14): tc_groups_unknown, DAC refusals because
+ * the requester had more supplementary groups than were posted and the
+ * decision depended on one not posted; tc_owner_kept, names created and
+ * left this process's because it could not give them to the requester.
+ */
+struct dq_tree_counts {
+	uint64_t	tc_groups_unknown;
+	uint64_t	tc_owner_kept;
+};
+void	dq_tree_get_counts(const struct dq_tree *t, struct dq_tree_counts *c);
 int	dq_serve_tree(struct dq_tree *t, const struct dq_event *ev,
 	    const void *body, size_t bodylen);
 

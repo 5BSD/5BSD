@@ -1435,6 +1435,13 @@ dq_accept(struct dq_intent *di, struct dq_islot *s, int slot, uint32_t class,
 	bool empty, unrestricted;
 
 	a = served ? 0 : DQ_RACCEPT(DQ_RESOLVE_PASS);
+	/*
+	 * A core file's name (C18, class 3): PASS from a real start, or
+	 * REAL (the controller says where), unrestricted and non-empty.
+	 */
+	if (s != NULL && class == 3 && di->di_op == DQ_ROP_COREDUMP &&
+	    (rflags & DQ_RF_NOREAL) == 0 && ndp->ni_cnd.cn_pnbuf[0] != '\0')
+		return (a | DQ_RACCEPT(DQ_RESOLVE_REAL));
 	if (s == NULL || class != 1)
 		return (a);
 	empty = ndp->ni_cnd.cn_pnbuf[0] == '\0';
@@ -2093,8 +2100,9 @@ dqres_namei_served(struct nameidata *ndp, struct file *fp, int how,
 		dqres_ops->dro_unmarked(dr->dr_binding);
 		error = ENOTDIR;
 	} else if ((class = dq_islot_class(di, s)) != 1 &&
-	    !(class == 3 && how == DQRES_START_ROOT &&
-	    di->di_op == DQ_ROP_EXEC_INTERP))
+	    !(class == 3 && ((how == DQRES_START_ROOT &&
+	    di->di_op == DQ_ROP_EXEC_INTERP) ||
+	    (how != DQRES_START_DIRFD && di->di_op == DQ_ROP_COREDUMP))))
 		error = how == DQRES_START_DIRFD ? ENOTDIR : EXDEV;
 	else if ((cnp->cn_flags & OPENNAMED) != 0)
 		error = EOPNOTSUPP;		/* D43 */
@@ -2387,7 +2395,8 @@ dq_symlink_served_root(struct nameidata *ndp, struct dqres *dr,
 	KASSERT((di->di_flags & DQI_COMPLETING) == 0,
 	    ("dq: lookup inside a completion, syscall %d", td->td_sa.code));
 	class = dq_islot_class(di, s);
-	if (class == 2 || (class == 3 && di->di_op != DQ_ROP_EXEC_INTERP) ||
+	if (class == 2 || (class == 3 && di->di_op != DQ_ROP_EXEC_INTERP &&
+	    di->di_op != DQ_ROP_COREDUMP) ||
 	    (s->ds_flags & DQS_F_PATH2) != 0) {
 		dqres_ops->dro_exdev(dr->dr_binding);
 		error = EXDEV;
@@ -2820,7 +2829,8 @@ dqres_namei_setup_start(struct nameidata *ndp, const struct dqres_snap *snap,
 	}
 	class = dq_islot_class(di, s);
 	if (class == 2 ||
-	    (class == 3 && !(abs && di->di_op == DQ_ROP_EXEC_INTERP))) {
+	    (class == 3 && !(abs && di->di_op == DQ_ROP_EXEC_INTERP) &&
+	    di->di_op != DQ_ROP_COREDUMP)) {
 		dqres_ops->dro_exdev(dr->dr_binding);
 		return (EXDEV);
 	}
@@ -4210,33 +4220,52 @@ dqres_setattr_apply(struct thread *td, struct file *fp,
 }
 
 /*
- * dsa_priv (D161, review amendment 3): only the privileges the operation
- * needs are evaluated, since each priv_check_cred fires the SDT and MAC
- * grant hooks.
+ * The DQ_SAPRIV_* bits of which that cred holds (D161, D196): only those
+ * an operation needs are asked for, since each priv_check_cred fires the
+ * priv SDT probes and the MAC priv hooks.  dsa_priv (SETATTR/TRUNCATE)
+ * and drs_priv (every RESOLVE, C14) share the namespace.
  */
+uint32_t
+dqres_priv_eval(struct ucred *cred, uint32_t which)
+{
+	static const struct {
+		uint32_t	bit;
+		int		priv;
+	} vfs[] = {
+		{ DQ_SAPRIV_ADMIN, PRIV_VFS_ADMIN },
+		{ DQ_SAPRIV_CHOWN, PRIV_VFS_CHOWN },
+		{ DQ_SAPRIV_SETGID, PRIV_VFS_SETGID },
+		{ DQ_SAPRIV_SYSFLAGS, PRIV_VFS_SYSFLAGS },
+		{ DQ_SAPRIV_LOOKUP, PRIV_VFS_LOOKUP },
+		{ DQ_SAPRIV_READ, PRIV_VFS_READ },
+		{ DQ_SAPRIV_WRITE, PRIV_VFS_WRITE },
+		{ DQ_SAPRIV_EXEC, PRIV_VFS_EXEC },
+		{ DQ_SAPRIV_STICKYFILE, PRIV_VFS_STICKYFILE },
+		{ DQ_SAPRIV_LINK, PRIV_VFS_LINK },
+		{ DQ_SAPRIV_MKNOD_DEV, PRIV_VFS_MKNOD_DEV },
+		{ DQ_SAPRIV_RETAINSUGID, PRIV_VFS_RETAINSUGID },
+	};
+	uint32_t got;
+	u_int i;
+
+	got = 0;
+	for (i = 0; i < nitems(vfs); i++)
+		if ((which & vfs[i].bit) != 0 &&
+		    priv_check_cred(cred, vfs[i].priv) == 0)
+			got |= vfs[i].bit;
+	if ((which & DQ_SAPRIV_SECURELEVEL) != 0 &&
+	    securelevel_gt(cred, 0) == 0)
+		got |= DQ_SAPRIV_SECURELEVEL;
+	return (got);
+}
+
+/* dsa_priv of a RESOLVE SETATTR/TRUNCATE body (D161). */
 void
 dqres_setattr_priv(struct thread *td, struct dq_setattr_body *sb,
     uint32_t which)
 {
-	struct ucred *cred;
 
-	cred = td->td_ucred;
-	sb->dsa_priv = 0;
-	if ((which & DQ_SAPRIV_ADMIN) != 0 &&
-	    priv_check_cred(cred, PRIV_VFS_ADMIN) == 0)
-		sb->dsa_priv |= DQ_SAPRIV_ADMIN;
-	if ((which & DQ_SAPRIV_CHOWN) != 0 &&
-	    priv_check_cred(cred, PRIV_VFS_CHOWN) == 0)
-		sb->dsa_priv |= DQ_SAPRIV_CHOWN;
-	if ((which & DQ_SAPRIV_SETGID) != 0 &&
-	    priv_check_cred(cred, PRIV_VFS_SETGID) == 0)
-		sb->dsa_priv |= DQ_SAPRIV_SETGID;
-	if ((which & DQ_SAPRIV_SYSFLAGS) != 0 &&
-	    priv_check_cred(cred, PRIV_VFS_SYSFLAGS) == 0)
-		sb->dsa_priv |= DQ_SAPRIV_SYSFLAGS;
-	if ((which & DQ_SAPRIV_SECURELEVEL) != 0 &&
-	    securelevel_gt(cred, 0) == 0)
-		sb->dsa_priv |= DQ_SAPRIV_SECURELEVEL;
+	sb->dsa_priv = dqres_priv_eval(td->td_ucred, which);
 }
 
 /*

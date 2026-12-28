@@ -443,6 +443,9 @@ directory (`lib/libmapstate`'s ordered-boot ladder and its ZFS durability
 rules) skip on a UFS root with `DEFERRED_ZFS_ROOT_TIER`; run them with
 `ROOT_FS=zfs`.  Long runs (`lib/libmapstate`'s soak) skip with
 `DEFERRED_SOAK_TIER` unless `KYUA_VARS=test_suites.FreeBSD.soak=yes`.
+`sys/dq/dq_creds_test:groups_truncated` needs more supplementary groups
+than `DQ_NGROUPS_MAX` and skips with `DEFERRED_NGROUPS_TIER` unless the
+guest boots with `LOADER_EXTRA=kern.ngroups="4096"`.
 All are counted on their own lines, not as passes.
 `sys/vfs/ufs_quota_lock_order` and
 `sys/dq/dq_resolve_test:kernel_consumer_quotaon` need a kernel with

@@ -224,12 +224,13 @@ dqt_tree_follows(struct dqt_tree *s, pid_t pid, uint32_t flags)
  * wait status.  The child closes the controller's root descriptor unless
  * keep_sroot (an inherited served directory counts against chroot).  A
  * uid other than (uid_t)-1 is set before the attach: an attached process
- * cannot change its credential.
+ * cannot change its credential; pre, when not NULL, runs in the child
+ * before the attach too (a credential to set: 0, or the child exits 1).
  */
 static int
 dqt_tree_child_impl(struct dqt_tree *s, int rootfd, int cwdfd, bool keep_sroot,
-    bool close_before_go, uid_t uid, dqt_tree_child_fn fn, void *arg, void *out,
-    size_t outlen)
+    bool close_before_go, uid_t uid, int (*pre)(void *), void *prearg,
+    dqt_tree_child_fn fn, void *arg, void *out, size_t outlen)
 {
 	int ready[2], go[2], back[2], pd, status;
 	char sbuf[64];
@@ -250,6 +251,8 @@ dqt_tree_child_impl(struct dqt_tree *s, int rootfd, int cwdfd, bool keep_sroot,
 		close(ready[0]);
 		close(go[1]);
 		close(back[0]);
+		if (pre != NULL && pre(prearg) != 0)
+			_exit(1);
 		if (uid != (uid_t)-1 && setuid(uid) != 0)
 			_exit(1);
 		(void)write(ready[1], "r", 1);
@@ -298,7 +301,7 @@ dqt_tree_child_ex(struct dqt_tree *s, int rootfd, int cwdfd, bool keep_sroot,
 {
 
 	return (dqt_tree_child_impl(s, rootfd, cwdfd, keep_sroot,
-	    close_before_go, (uid_t)-1, fn, arg, out, outlen));
+	    close_before_go, (uid_t)-1, NULL, NULL, fn, arg, out, outlen));
 }
 
 int
@@ -315,8 +318,18 @@ dqt_tree_child_uid(struct dqt_tree *s, int rootfd, int cwdfd, uid_t uid, dqt_tre
     void *arg, void *out, size_t outlen)
 {
 
-	return (dqt_tree_child_impl(s, rootfd, cwdfd, false, false, uid, fn, arg,
-	    out, outlen));
+	return (dqt_tree_child_impl(s, rootfd, cwdfd, false, false, uid, NULL,
+	    NULL, fn, arg, out, outlen));
+}
+
+int
+dqt_tree_child_pre(struct dqt_tree *s, int rootfd, int cwdfd,
+    int (*pre)(void *), void *prearg, dqt_tree_child_fn fn, void *arg,
+    void *out, size_t outlen)
+{
+
+	return (dqt_tree_child_impl(s, rootfd, cwdfd, false, false, (uid_t)-1,
+	    pre, prearg, fn, arg, out, outlen));
 }
 
 bool

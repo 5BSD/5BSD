@@ -775,6 +775,7 @@ void	dq_queue_die(struct dq_queue *q);
 void	dq_queue_close(struct dq_queue *q);
 void	dq_queue_owner_gone(struct proc *p);
 int	dq_queue_owner_pwd(struct dq_queue *q, struct pwd **pwdp);
+bool	dq_queue_names_foreign(struct dq_queue *q, struct thread *td);
 int	dq_queue_enter(struct dq_queue *q, struct thread *td);
 int	dq_queue_read(struct dq_queue *q, struct uio *uio, int ioflag);
 int	dq_queue_poll(struct dq_queue *q, int events, struct thread *td);
@@ -1138,6 +1139,8 @@ void	dq_pager_unregister(void);
 void	dq_faultinj_swap_take_pause(void);
 void	dq_faultinj_postop_apply_pause(void);
 bool	dq_faultinj_postop_refuse(void);
+bool	dq_faultinj_swap_refuse(void);
+bool	dq_faultinj_admit_acl_events(void);
 bool	dq_faultinj_wake(u_int site);
 void	dq_faultinj_quota_sleep(u_int quota);
 void	dq_faultinj_exec_commit_park(void);
@@ -1307,6 +1310,17 @@ int	dq_ident_validate(u_int kind, const struct dq_ident_file *ident,
 int	dq_policy_validate(const struct dq_policy *pol, int *reason);
 int	dq_policy_validate_kind(u_int kind, const struct dq_policy *pol,
 	    int *reason);
+/* MNT_ACLS or MNT_NFS4ACLS presented only with DQ_EVENTS_ACL (C20). */
+int	dq_ident_policy_check(const struct dq_ident_file *di,
+	    const struct dq_policy *pol, int *reasonp);
+struct acl;
+/* An ACL for a type, kind and presented file system, as ufs checks it. */
+int	dq_acl_valid(uint64_t mntflags, int type, struct acl *aclp,
+	    bool isdir, bool getreply);
+int	dq_extattr_reply_validate(const struct dq_event_k *ev, int rerrno,
+	    const void *buf, size_t len);
+int	dq_acl_reply_validate(const struct dq_event_k *ev, int rerrno,
+	    const void *buf, size_t len);
 bool	dq_path_normalized(const char *path, size_t len);
 int	dq_object_ident_check(struct dq_object *o,
 	    const struct dq_ident_file *ident, int *reasonp);

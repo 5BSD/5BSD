@@ -2366,14 +2366,19 @@ kern_linkat_dqimpl(struct thread *td, int fd1, int fd2, const char *path1,
 		if ((error = namei(&nd)) != 0) {
 			/*
 			 * D164 (Q5): a served descriptor has no name to
-			 * link in the real namespace.
+			 * link in the real namespace.  In FreeBSD's order
+			 * (D203, C18): PRIV_VFS_FHOPEN first, a directory
+			 * EPERM (kern_linkat_vp), then EXDEV.
 			 */
 			if (error == ENOTDIR &&
 			    (nd.ni_resflags & NIRES_EMPTYPATH) != 0 &&
 			    dqres_emptypath_file(td, fd1,
 			    &cap_linkat_source_rights, &fp) == 0) {
+				error = priv_check(td, PRIV_VFS_FHOPEN);
+				if (error == 0)
+					error = dqres_file_is_dir(fp) ? EPERM :
+					    EXDEV;
 				fdrop(fp, td);
-				error = EXDEV;
 			}
 			return (error);
 		}
@@ -3207,6 +3212,8 @@ kern_accessat(struct thread *td, int fd, const char *path,
 	dq_intent_enter_served(td, &dqi, DQ_ROP_ACCESS, DQI_USER,
 	    DQ_RACCEPT(DQ_RESOLVE_ATTR));
 	dqi.di_mode = amode;
+	if ((flag & AT_EACCESS) != 0)
+		dqi.di_flags |= DQI_EACCESS;
 	dq_intent_slot(&dqi, 0, path, pathseg, fd);
 	dqerror = kern_accessat_dqimpl(td, fd, path, pathseg, flag, amode);
 	DQRES_SERVED(td, &dqi, dqerror, kern_accessat_dqserved(td, &dqi, flag, amode));

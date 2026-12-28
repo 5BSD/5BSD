@@ -453,6 +453,61 @@ they are the controller's own.
 Posted for the objects whose close was subscribed, never dropped over the
 depth (see
 .Sx Waiting, deadlines and interruption ) .
+.It Dv DQ_OP_EXTATTR
+Body
+.Vt struct dq_extattr_body
+.Pq Va dxa_op , dxa_namespace , dxa_namelen , dxa_len , dxa_flags ,
+then for
+.Dv DQ_XA_GET , DQ_XA_SET
+and
+.Dv DQ_XA_DELETE
+the attribute name and a NUL, then for
+.Dv DQ_XA_SET
+.Va dxa_len
+bytes of the value; posted by
+.Xr extattr_get_fd 2
+and its relatives (and the path forms of a name answered FD) only when
+the policy has
+.Dv DQ_EVENTS_EXTATTR
+.Pq see Sx Extended attributes and ACLs .
+The reply to a set or delete is an errno.
+The reply to a get or list is an errno, or
+.Vt struct dq_extattr_reply :
+alone, with the size in
+.Va dxar_size ,
+when
+.Dv DQ_XA_F_SIZE
+says the caller passed no buffer; otherwise followed by exactly
+.Va dxar_size
+bytes, at most
+.Va dxa_len ,
+of the value or of the list (entries of a length byte, 1 to
+.Dv EXTATTR_MAXNAMELEN ,
+and that many name bytes without a NUL).
+.It Dv DQ_OP_ACL
+Body
+.Vt struct dq_acl_body
+.Pq Va dac_op , dac_type ,
+followed for
+.Dv DQ_ACL_SET
+and
+.Dv DQ_ACL_CHECK
+by a
+.Vt struct acl
+of the new layout (an
+.Dv ACL_TYPE_*_OLD
+request is converted and
+.Va dac_type
+is its new type); posted by
+.Xr __acl_get_fd 2
+and its relatives (and the path forms of a name answered FD) only when
+the policy has
+.Dv DQ_EVENTS_ACL .
+The reply to a set, delete or check is an errno; to a get, an errno or a
+.Vt struct acl
+valid for the type and the object, which the kernel checks as it checks
+a set's
+.Pq Sx Extended attributes and ACLs .
 .It Dv DQ_OP_JAIL
 .Vt struct dq_jail_record
 and a name, no reply, queue-level: a record about a jail the queue is
@@ -790,7 +845,7 @@ A RESOLVE event names its set in
 .Va drs_errset
 .Pq Dv DQ_ES_* ;
 an object operation's set is the operation's
-.Pq Dv DQ_ES_READ No through Dv DQ_ES_READDIR .
+.Pq Dv DQ_ES_READ No through Dv DQ_ES_FACL .
 Any other errno reaches the requester as
 .Er EIO ,
 is counted in
@@ -1601,6 +1656,22 @@ conflict with the requested type (a read lock conflicts only with a
 write lock), which
 .Fn lf_getlock
 never returns.
+.It Dv DQ_REASON_ACLS
+the presented
+.Va ds_flags
+claim
+.Dv MNT_ACLS
+or
+.Dv MNT_NFS4ACLS
+for an object whose policy lacks
+.Dv DQ_EVENTS_ACL
+(MINT, the FD answer, SETIDENT, a GETATTR answer; see
+.Sx Extended attributes and ACLs ) .
+.It Dv DQ_REASON_ACLEVENTS
+a policy with
+.Dv DQ_EVENTS_ACL ,
+refused until the kernel can enforce an ACL a controller presents
+.Pq see Sx Extended attributes and ACLs .
 .El
 .Pp
 An ATTR answer to a lookup that follows its final symbolic link cannot be
@@ -1762,7 +1833,8 @@ at least
 .Dv DQ_DEADLINE_DEFAULT ;
 .Va dp_events
 a subset of
-.Dv DQ_EVENTS_GETATTR | DQ_EVENTS_CLOSE ;
+.Dv DQ_EVENTS_GETATTR | DQ_EVENTS_CLOSE | DQ_EVENTS_EXTATTR
+.Po Dv DQ_EVENTS_ACL No is refused: Dv DQ_REASON_ACLEVENTS Pc ;
 .Va dp_flags
 .Pq formerly Va dp_pad0
 no bit but
@@ -3005,6 +3077,164 @@ The kernel cannot tell from a command number whether its argument embeds
 pointers: a controller refuses what it cannot serve with
 .Er ENOTTY ,
 which is also what a regular file answers for an unknown command.
+.Ss Extended attributes and ACLs
+Without
+.Dv DQ_EVENTS_EXTATTR
+in the policy every
+.Xr extattr 2
+call on a served file is
+.Er EOPNOTSUPP ,
+and without
+.Dv DQ_EVENTS_ACL
+every ACL call, as on a file system without the feature.
+With them the descriptor forms
+.Pq Xr extattr_get_fd 2 , Xr __acl_get_fd 2 No and their relatives ,
+and the path forms of a name an attached process's controller answers
+FD (the lookup's served answer; the path forms offer
+.Dv DQ_RESOLVE_FD ) ,
+post
+.Dv DQ_OP_EXTATTR
+and
+.Dv DQ_OP_ACL .
+An object bound for a path form is the call's only and is installed
+nowhere.
+.Pp
+.Dv DQ_EVENTS_ACL
+is refused by policy validation
+.Pq Er EINVAL , Dv DQ_REASON_ACLEVENTS
+for now: every served access check, the kernel's below included, reads
+the presented mode bits, so an ACL a controller showed and let programs
+set would not be enforced.
+The ACL event, its checks and its reply validation stay for a design in
+which the kernel evaluates the ACL a controller presents.
+A test kernel
+.Pq options Dv DQ_FAULT_INJECTION
+admits the bit while
+.Va debug.dq.admit_acl_events
+is nonzero, for the tests of that machinery
+.Pq Pa tests/sys/dq/dq_xattr_test .
+So no served object presents ACLs, and the ACLs of a controller's
+backing file do not govern access to the served object's extended
+attributes either: the USER-namespace check reads the presented mode
+bits, which is exact for a file with no ACL.
+.Pp
+The kernel checks first, on the presented identity, what
+.Xr ffs 4
+and
+.Fn extattr_check_cred
+check, in ffs's order whatever file system the identity presents (ZFS,
+for one, checks the credential before some of the name rules): an
+extended attribute's empty name to set or delete
+.Er EINVAL ;
+a set or delete on a read-only presented file system
+.Er EROFS ;
+a value larger than
+.Va kern.dq.max_io
+.Er EINVAL ,
+as ffs refuses one larger than its area (a file system with a larger
+limit takes it, a served object does not); then the namespace:
+.Dv EXTATTR_NAMESPACE_SYSTEM
+needs
+.Dv PRIV_VFS_EXTATTR_SYSTEM ,
+.Dv EXTATTR_NAMESPACE_USER
+the requester's read (get, list) or write (set, delete) permission on the
+identity, any other namespace is
+.Er EPERM .
+For an ACL, as
+.Xr ufs 4 :
+neither
+.Dv MNT_ACLS
+nor
+.Dv MNT_NFS4ACLS
+in the presented statfs
+.Er EOPNOTSUPP ;
+.Dv ACL_TYPE_NFS4
+without
+.Dv MNT_NFS4ACLS ,
+or a POSIX.1e type without
+.Dv MNT_ACLS ,
+.Er EINVAL ;
+an ACL to set or check that
+.Fn acl_posix1e_check
+or
+.Fn acl_nfs4_check
+refuses, or of a type the file cannot take, its errno; a get of a
+POSIX.1e default ACL of a non-directory
+.Er EINVAL ,
+as
+.Fn ufs_get_oldacl ;
+a delete other
+than a directory's POSIX.1e default ACL
+.Er EINVAL
+or
+.Er ENOTDIR ;
+for a set or delete
+.Er EROFS ,
+.Er EPERM
+for an immutable or append-only file, then the owner or
+.Dv PRIV_VFS_ADMIN .
+None of these posts anything.
+.Pp
+A get's or list's buffer is clamped to what one reply carries
+.Pq Va kern.dq.max_io No less the reply header :
+a value or list longer than that reads short (or
+.Er ERANGE ,
+as the controller's file system answers a short buffer) where a vnode
+returns it whole, as a set of a longer value is
+.Er EINVAL
+above.
+A value cut at the buffer is what ufs answers a short buffer,
+.Er ERANGE
+what ZFS answers.
+A set or delete that succeeded stamps the change time, unless
+.Dv DQ_PF_NO_STAMP ,
+and raises
+.Dv NOTE_ATTRIB ;
+a POSIX.1e access ACL set also sets the presented permission bits from
+the ACL, and an NFSv4 ACL set from
+.Fn acl_nfs4_sync_mode_from_acl ,
+as ufs does.
+An observer without
+.Dv DQ_OBS_F_DATA
+sees a set's fixed body only (the name and the value are data).
+.Pp
+The presented statfs may claim
+.Dv MNT_ACLS
+or
+.Dv MNT_NFS4ACLS
+only for an object whose policy has
+.Dv DQ_EVENTS_ACL ;
+MINT, the FD answer, SETIDENT and a GETATTR answer refuse it otherwise
+.Pq Dv DQ_REASON_ACLS .
+.Xr libdq 3 Ns 's
+.Fn dq_ident_from_stat
+leaves both flags out and answers the two ACL pathconf names 0, and
+.Xr libdq 3
+serves no ACL events
+.Pf ( Fn dq_serve_file
+answers them
+.Er EOPNOTSUPP ) .
+.Pp
+The kernel's own permission checks of a served object (opening it,
+.Xr access 2 ,
+the checks above) use the presented mode bits, not an ACL: the kernel
+holds no ACL of a served object.
+This is why
+.Dv DQ_EVENTS_ACL
+is refused for now; without ACLs presented the mode-bit checks are
+exact.
+The reply errnos allowed are the descriptor forms' own sets
+.Pq Dv DQ_ES_FEXTATTR , DQ_ES_FACL :
+the path forms' sets without the lookup errnos (a missing attribute is
+.Er ENOATTR ,
+never
+.Er ENOENT ) .
+.Pp
+The MAC checks of these calls
+.Pq Fn mac_vnode_check_getextattr , Fn mac_vnode_check_setextattr , Fn mac_vnode_check_deleteextattr , Fn mac_vnode_check_listextattr , Fn mac_vnode_check_getacl , Fn mac_vnode_check_setacl , Fn mac_vnode_check_deleteacl
+and their notify hooks do not run for a served object, which has no
+vnode (D166; see
+.Sx MAC ) .
 .Ss kqueue notes
 .Dv EVFILT_VNODE
 on a served file reports what a vnode's operations raise:
@@ -3647,6 +3877,21 @@ descriptor opened before
 or the working directory
 .Xr chroot 2
 leaves behind, has no hint: its flag is clear and its string empty.
+The process's root is its own:
+.Dv DQ_RF_OTHERROOT
+says a lookup of the requester's own class has names that are not the
+queue owner's, because the requester's root (or Linux ABI root) is not
+the owner's root, or because the requester is in a jail the owner cannot
+see (whose
+.Va dc_jid
+reads 0, as prison0's does).
+Its absolute paths, absolute symbolic link targets and start hints are
+relative to that other root, and a controller must not resolve them in
+its own namespace.
+The kernel's own classes never carry the flag.
+A Linux ABI process with an ABI root
+.Pq Pa /compat/linux
+always carries it.
 For a rename or link the second path's own start is described by
 .Va drs_start2_kind
 .Po
@@ -3724,12 +3969,18 @@ and
 .Xr socketpair 2
 post their events after the MAC check, the protocol lookup, the
 capability-mode test and the jail's address-family test, which fail with
-no event, and before any descriptor is allocated: a refused socket
-leaves nothing behind.
+no event.
+.Xr socketpair 2
+posts before any descriptor is allocated;
+.Xr socket 2
+makes its open file first, as an unattached call does, and installs it
+only after a pass, so a refused socket leaves nothing behind (D209).
 The errors keep their unattached precedence:
 .Xr socket 2
-with a full descriptor table fails with
-.Er EMFILE
+at the open-file limit fails with
+.Er ENFILE ,
+and with a full descriptor table with
+.Er EMFILE ,
 before any other test, and
 .Xr socketpair 2
 without room for both descriptors fails with
@@ -3960,8 +4211,59 @@ that is not NUL-terminated is
 .Er EINVAL
 for an attached caller.
 .Xr unmount 2
-of a path that does not resolve returns that error; it does not fall
-back to matching the name against mount points.
+of a path whose consultation was answered with an errno, REAL, or that
+starts at a served directory, returns that error; after a PASS a path
+that then fails to resolve falls back to matching the name against mount
+points, as for an unattached caller (and is
+.Er EINVAL
+when none matches).
+.Pp
+.Sy Core files
+(C18): the core file name of an attached process
+.Po
+.Va kern.corefile
+expanded, each
+.Ql \&%I
+name in turn
+.Pc
+is posted as
+.Dv DQ_ROP_COREDUMP ,
+a kernel-origin lookup
+.Pq Dv DQ_RCLASS_KERNEL
+with the errno set
+.Dv DQ_ES_COREDUMP ,
+from the process's working directory or root, served or real.
+It accepts
+.Dv DQ_RESOLVE_PASS
+from a real start (the core is written there),
+.Dv DQ_RESOLVE_REAL
+(an absolute path: the core is written where the controller says, created
+or truncated with the process's credential, not followed), or an errno
+(no core).
+A controller is trusted with where the core goes, as for
+.Dv DQ_RESOLVE_REALP :
+the open runs with the process's credential and keeps the upstream checks
+on an existing core file (one link, owned by the process's user), so a
+.Dv DQ_RESOLVE_REAL
+answer can place the core in any directory the process may write, and
+can overwrite with it any single-linked file the process owns.
+.Va kern.coredump ,
+.Va kern.sugid_coredump ,
+trace-disabled processes and
+.Dv RLIMIT_CORE
+are decided first, unchanged, and post nothing.
+The wait catches no signal and ends at
+.Va kern.dq.kernel_deadline_ms
+(no core); the dumping thread keeps waiting while its process exits, and
+.Dv SIGKILL
+ends the wait.
+A coredumper module unloaded while a consultation is held waits for it
+.Pq Fn coredumper_unregister Ns 's Dq dumpwait .
+The devctl coredump notice and the audit record name the path the core
+was written to
+(with
+.Ql \&%I ,
+the file chosen, which may be an older one than the last name consulted).
 .Pp
 .Sy What an attached process cannot do
 (I5): an attached process gains no privilege.
@@ -3987,7 +4289,9 @@ with
 .Dv JAIL_ATTACH )
 are refused with
 .Er EPERM ,
-and an attached process dumps no core.
+and an attached process's core is written only where its controller lets
+it
+.Pq below .
 The process can still lower its privileges.
 Two exceptions come with served jails
 .Pq Sx Served jails :
@@ -4359,6 +4663,71 @@ and attribute changes through
 .Xr futimens 2
 as on the object.
 .Pp
+.Sy The requester's credential .
+The header names the requester's real and effective user and group ids.
+Every
+.Dv DQ_OP_RESOLVE
+body adds its supplementary groups
+.Pq Va drs_ngroups No ids of Vt uint32_t No at Va drs_groupoff No bytes from the body, 8-aligned, after the strings and any Vt struct dq_setattr_body ; No the effective gid is not among them
+and, in
+.Va drs_priv ,
+the
+.Dv DQ_SAPRIV_*
+privileges the kernel evaluated for this operation on the credential
+the lookup runs with: lookup (search) for every path operation; read,
+write and exec by an open's access mode, and write and setgid for a
+creating open; read, write and exec by
+.Xr access 2 Ns 's
+mode; write and admin (the sticky rule) to remove or rename; write and
+link for a link; write and setgid for the other creating operations,
+mknod's device privilege for
+.Xr mknod 2 ;
+for chmod and chown
+.Va dsa_priv Ns 's
+bits with the sticky-file and retain-set-id privileges.
+A bit not evaluated is 0.
+Each evaluation is a
+.Fn priv_check_cred
+call: it fires the
+.Li priv:kernel
+DTrace probes and the MAC privilege hooks, so a policy that logs
+privilege use sees checks a local file system might not have made.
+Every path operation evaluates the lookup privilege at least, so every
+such event makes one or more of these calls before it is posted.
+At most
+.Dv DQ_NGROUPS_MAX
+groups are posted;
+.Dv DQ_RF_GROUPS_TRUNC
+says the requester had more
+.Pq Va kern.ngroups No raised ,
+and a controller must then not resolve an access that depends on
+membership of a group not posted toward the others' class.
+.Dv DQ_RF_REALIDS
+says the lookup runs with the real user and group ids
+.Po
+.Xr access 2
+and
+.Xr faccessat 2
+without
+.Dv AT_EACCESS
+.Pc ,
+and
+.Va drs_priv
+was evaluated with them.
+The kernel checks the answered object itself (an open's, a chdir's and
+.Xr access 2 Ns 's
+access, and the attribute rules of a
+.Dv DQ_RESOLVE_FD
+answer); the directories a name is walked through, the parent of a name
+created or removed, the sticky rule and a created name's owner are the
+controller's, which
+.Fn dq_event_cred
+and
+.Fn dq_access
+of
+.Xr libdq 3
+read and decide as the file system would, from mode bits only.
+.Pp
 Vnode MAC checks do not apply to served results (there is no vnode);
 served files are checked at file level as minted ones are.
 .Pp
@@ -4572,6 +4941,34 @@ The descriptor is still the controller's, as listed below.
 The kernel resolves no name for a swap and creates nothing: which object
 the requester gets, and whether it exists, is the controller's own
 .Xr open 2 .
+Two consequences are the controller's too.
+The name checks the requester's walk would have made (search on the
+name's directories, write on its parent to create it) are not made.
+And only the open is substituted: every other call that names the same
+path
+.Pq Xr stat 2 , Xr chmod 2 , Xr unlink 2 , Xr rename 2 , No ...
+resolves it as before, to the original.
+.Fn dq_swap_names
+of
+.Xr libdq 3
+does both: it walks the requester's names as the kernel would, checking
+the credential a RESOLVE carries on every directory searched,
+and answers the name's later lookups from a real start with the
+substitute
+.Pq Dv DQ_RESOLVE_REAL ,
+performing an unlink, rename or link of it itself at the directory
+descriptors it walked, never on a path resolved again with the
+controller's credential.
+A name it removes stays removed
+.Pq Er ENOENT ,
+so the original is not seen again under it.
+A controller that acts on a requester's names itself must do the same:
+check and act on the same directory descriptors, and leave to the kernel
+(a PASS, which runs with the requester's credential) every name it does
+not substitute.
+What the controller performs itself runs with its own credential: the
+requester's mode-bit checks are emulated, but ACLs, MAC policies, OES AUTH
+events and quotas apply as the controller's.
 .Pp
 The supplied open file must present as what the requester's open would
 have produced, and carry no state of its own that the requester's open
@@ -7910,7 +8307,13 @@ No holes are made in the output (zeros are written as data) and the output
 is not truncated or extended past the last byte written; no range lock
 covers both files for the whole copy, as one does for two vnodes.
 .It ACLs, extended attributes
-.Er EOPNOTSUPP .
+EXTATTR and ACL events under
+.Dv DQ_EVENTS_EXTATTR
+and
+.Dv DQ_EVENTS_ACL ,
+.Er EOPNOTSUPP
+otherwise
+.Pq see Sx Extended attributes and ACLs .
 .It Xr fcntl 2 Dv F_READAHEAD , F_RDAHEAD , F_ISUNIONSTACK
 0, as a regular file.
 The Linux read/write life-time hint
@@ -8091,7 +8494,7 @@ and
 .Fn __mac_set_proc
 are refused (except where
 .Sx Served jails
-allows them), no core is dumped, and lookups skip the lockless fast path
+allows them), and lookups skip the lockless fast path
 (the results are the same; the probes of that path do not fire).
 .Pa tests/sys/dq/dqpass.expected
 lists the test cases these consequences change.
@@ -8299,6 +8702,13 @@ The next N
 .Dv DQ_RESOLVE_FD
 replies find the queue closing at their link step
 .Er ( ENXIO ) .
+.It Va debug.dq.admit_acl_events
+Nonzero: policy validation admits
+.Dv DQ_EVENTS_ACL
+(test kernels with
+.Dv DQ_FAULT_INJECTION
+only; see
+.Sx Extended attributes and ACLs ) .
 .El
 .Sh TEST KERNELS
 A kernel built with

@@ -71,7 +71,9 @@
 #			DQRES_EXEMPT, or its own function opens a region
 #			(DQRES_NORESOLVE_ENTER); paths the kernel computes
 #   REFUSED		its function calls dqres_kpath_refused before it
-#   MARKED		its pointer is a slot's (as slotN above)
+#   MARKED		its pointer is a slot's (as slotN or slotN@FILE:FUNC
+#			above: a helper the declaring function calls by name,
+#			which is checked for a kernel-space lookup, C18)
 #   via:K@FILE:FUNC	"dq-ledger: exempt|refused|content via FILE:FUNC":
 #			FUNC in FILE is checked to open an exempt region, to
 #			call dqres_kpath_refused, or to declare a content slot
@@ -352,6 +354,7 @@ scan()
 			n = args(callargs(msl, nm), a)
 			printf("S\t%s\t%s\t%s\t%s\n", file, fn, strip(a[2]),
 			    strip(a[3]))
+			slotfn[fn] = 1
 		}
 		/dqres_consult_(sun|socket)\(/ && \
 		    !/^dqres_consult_(sun|socket)/ { mc = 1; mcl = "" }
@@ -428,8 +431,29 @@ scan()
 				    refused)
 			}
 		}
+		# The functions each function calls by name (for the slot
+		# citation of a helper, C18 review 1 L4), kept for the functions that
+		# declare a slot.
+		fn != "" && $0 !~ /^[ \t]*(\*|\/\*|\/\/)/ && !/^[A-Za-z_]/ {
+			cl = $0
+			gsub(/"[^"]*"/, "", cl)
+			while (match(cl, /[A-Za-z_][A-Za-z0-9_]*[ \t]*\(/)) {
+				cn = substr(cl, RSTART, RLENGTH)
+				sub(/[ \t]*\($/, "", cn)
+				calls[fn SUBSEP cn] = 1
+				cl = substr(cl, RSTART + RLENGTH)
+			}
+		}
 		{ p3 = p2; p2 = p1; p1 = $0 }
-		END { flush(0) }' "$f"
+		END {
+			flush(0)
+			for (k in calls) {
+				split(k, kk, SUBSEP)
+				if (kk[1] in slotfn)
+					printf("L\t%s\t%s\t%s\n", file,
+					    kk[1], kk[2])
+			}
+		}' "$f"
 	    done
 )
 
@@ -455,6 +479,7 @@ generate()
 			xf[$2 "\t" $3] = xf[$2 "\t" $3] \
 			    (xf[$2 "\t" $3] == "" ? "" : "+") $4
 		if ($1 == "Y") errset[$2 "\t" $3] = 1
+		if ($1 == "L") calls[$2 "\t" $3 "\t" $4] = 1
 		if ($1 == "F" && $3 ~ /_dqimpl$/) {
 			b = $3; sub(/_dqimpl$/, "", b); wrapped[b] = 1
 		}
@@ -469,7 +494,10 @@ generate()
 		return ("")
 	}
 	# "slot N PTR of FILE:FUNC[, ...]"
-	function cited(ann,    k, cs, j, w, r, fl) {
+	# With file and fn (a kernel-space lookup in a helper, C18 review 1
+	# L4), FUNC must also call fn by name, so a stale citation fails the
+	# ledger instead of only failing closed at run time.
+	function cited(ann, file, fn,    k, cs, j, w, r, fl) {
 		if (ann !~ /^slot /)
 			return ("")
 		k = split(ann, cs, ",")
@@ -481,6 +509,8 @@ generate()
 				return ("")
 			split(w[5], fl, ":")
 			if (!((fl[1] "\t" fl[2] "\t" w[2] "\t" w[3]) in slotk))
+				return ("")
+			if (fn != "" && !((fl[1] "\t" fl[2] "\t" fn) in calls))
 				return ("")
 			r = r (j > 1 ? "+" : "") "slot" w[2] "@" w[5]
 		}
@@ -512,7 +542,8 @@ generate()
 			return ("EXEMPT")
 		if (ref)
 			return ("REFUSED")
-		if (ptr != "" && (c = cover(file, fn, ptr)) != "")
+		if (ptr != "" && ((c = cover(file, fn, ptr)) != "" ||
+		    (ann != "" && (c = cited(ann, file, fn)) != "")))
 			return ("MARKED:" c)
 		if (ann != "" && (c = via(ann)) != "")
 			return (c)

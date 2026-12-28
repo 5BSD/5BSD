@@ -291,6 +291,9 @@ struct dq_intent {
 #define	DQI_WRITE		0x0200	/* an extattr or ACL set or delete:
 					   the write class of standing rules
 					   (SR-W 1.3, rq_write) */
+#define	DQI_EACCESS		0x0400	/* faccessat(2) with AT_EACCESS: the
+					   lookup runs with the effective
+					   ids (no DQ_RF_REALIDS, C14) */
 
 /* What a consultation asks (filled by kern_dqres.c, posted by dev/dq). */
 struct dqres_req {
@@ -772,6 +775,7 @@ int	dqres_install(struct thread *td, struct dq_intent *di, struct file *fp,
 	    int flags, int *fdp);
 int	dqres_setattr_apply(struct thread *td, struct file *fp,
 	    const struct dq_setattr_body *sb);
+uint32_t dqres_priv_eval(struct ucred *cred, uint32_t which);
 void	dqres_setattr_priv(struct thread *td, struct dq_setattr_body *sb,
 	    uint32_t which);
 int	dqres_emptypath_file(struct thread *td, int fd,

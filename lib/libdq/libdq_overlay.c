@@ -774,6 +774,8 @@ ovl_walk(struct ovl_ctx *c, const char *path, const char *start,
 	w.w_prefix = "/";
 	w.w_prefixlen = 1;
 	w.w_follow_out = true;
+	w.w_search = NULL;	/* the view's lstat checks search (H5) */
+	w.w_sarg = NULL;
 	error = dq_walk_lookup(&w, path, start, startvalid, follow, rf, "/",
 	    res, &mine);
 	if (error == 0 && !mine)

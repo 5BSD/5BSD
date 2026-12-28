@@ -288,6 +288,17 @@ restart:
 		last = *r == '\0' && phase == 1;
 		trailing = last && *q == '/';
 		/*
+		 * Every component is looked up in the directory reached:
+		 * its search permission first (namei's VEXEC, C14), so a
+		 * missing name under an unsearchable directory is EACCES.  A
+		 * name too long is ENAMETOOLONG before that (below), as
+		 * lookup() parses a component before VOP_LOOKUP checks.
+		 */
+		if (inside && w->w_search != NULL && p[0] == '.' &&
+		    (clen == 1 || (clen == 2 && p[1] == '.')) &&
+		    (error = w->w_search(w->w_sarg, rel)) != 0)
+			goto done;
+		/*
 		 * A "." or ".." names the directory reached, which no named
 		 * component's lstat describes: stat it after the walk.
 		 */
@@ -345,6 +356,9 @@ restart:
 			error = ENAMETOOLONG;
 			goto done;
 		}
+		if (inside && w->w_search != NULL &&
+		    (error = w->w_search(w->w_sarg, rel)) != 0)
+			goto done;
 		if (strcmp(cur, "/") != 0)
 			strlcat(cur, "/", sizeof(cur));
 		strncat(cur, p, clen);

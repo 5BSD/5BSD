@@ -300,6 +300,31 @@ static int extattr_list_vp(struct vnode *vp, int attrnamespace,
     struct uio *auiop, struct thread *td);
 
 /*
+ * DescriptorQueue (ux-9, C20; D208): a name an attached process's
+ * controller answered with a served object (FD).  The path forms run the
+ * object's own fo_extattr, as the descriptor forms do; the object is
+ * bound for the call only and installed nowhere.
+ */
+static int
+extattr_path_dqserved(struct thread *td, struct dq_intent *di, int op,
+    int attrnamespace, const char *attrname, void *data, size_t nbytes,
+    struct uio *auiop)
+{
+	struct file *fp;
+	int error;
+
+	if (dqres_ident(di, DQ_RESOLVE_FD) == NULL)
+		return (EIO);
+	error = dqres_take_file_raw(td, di, FREAD, &fp);
+	if (error != 0)
+		return (error);
+	error = fo_extattr(fp, op, attrnamespace, attrname, data, nbytes,
+	    auiop, td);
+	fdrop(fp, td);
+	return (error);
+}
+
+/*
  * The extended attribute operations of a vnode file.  Each extattr_*_vp()
  * helper locks the vnode and runs its own MAC check.
  */
@@ -451,9 +476,12 @@ kern_extattr_set_path(struct thread *td, const char *path, int attrnamespace,
 	if (!(pathseg == UIO_USERSPACE) || !DQRES_ATTACHED_TD(td))
 		return (kern_extattr_set_path_dqimpl(td, path, attrnamespace, attrname, data, nbytes, follow, pathseg));
 	/* 5BSD: a write for standing rules (SR-W 1.3). */
-	dq_intent_enter(td, &dqi, DQ_ROP_XATTR, DQI_USER | DQI_WRITE);
+	dq_intent_enter_served(td, &dqi, DQ_ROP_XATTR, DQI_USER | DQI_WRITE,
+	    DQ_RACCEPT(DQ_RESOLVE_FD));
 	dq_intent_slot(&dqi, 0, path, pathseg, AT_FDCWD);
 	dqerror = kern_extattr_set_path_dqimpl(td, path, attrnamespace, attrname, data, nbytes, follow, pathseg);
+	DQRES_SERVED(td, &dqi, dqerror, extattr_path_dqserved(td, &dqi,
+	    FO_EXTATTR_SET, attrnamespace, attrname, data, nbytes, NULL));
 	dq_intent_leave(td, &dqi);
 	return (dqerror);
 }
@@ -670,9 +698,12 @@ kern_extattr_get_path(struct thread *td, const char *path, int attrnamespace,
 
 	if (!(pathseg == UIO_USERSPACE) || !DQRES_ATTACHED_TD(td))
 		return (kern_extattr_get_path_dqimpl(td, path, attrnamespace, attrname, data, nbytes, follow, pathseg));
-	dq_intent_enter(td, &dqi, DQ_ROP_XATTR, DQI_USER);
+	dq_intent_enter_served(td, &dqi, DQ_ROP_XATTR, DQI_USER,
+	    DQ_RACCEPT(DQ_RESOLVE_FD));
 	dq_intent_slot(&dqi, 0, path, pathseg, AT_FDCWD);
 	dqerror = kern_extattr_get_path_dqimpl(td, path, attrnamespace, attrname, data, nbytes, follow, pathseg);
+	DQRES_SERVED(td, &dqi, dqerror, extattr_path_dqserved(td, &dqi,
+	    FO_EXTATTR_GET, attrnamespace, attrname, data, nbytes, NULL));
 	dq_intent_leave(td, &dqi);
 	return (dqerror);
 }
@@ -854,9 +885,12 @@ kern_extattr_delete_path(struct thread *td, const char *path, int attrnamespace,
 	if (!(pathseg == UIO_USERSPACE) || !DQRES_ATTACHED_TD(td))
 		return (kern_extattr_delete_path_dqimpl(td, path, attrnamespace, attrname, follow, pathseg));
 	/* 5BSD: a write for standing rules (SR-W 1.3). */
-	dq_intent_enter(td, &dqi, DQ_ROP_XATTR, DQI_USER | DQI_WRITE);
+	dq_intent_enter_served(td, &dqi, DQ_ROP_XATTR, DQI_USER | DQI_WRITE,
+	    DQ_RACCEPT(DQ_RESOLVE_FD));
 	dq_intent_slot(&dqi, 0, path, pathseg, AT_FDCWD);
 	dqerror = kern_extattr_delete_path_dqimpl(td, path, attrnamespace, attrname, follow, pathseg);
+	DQRES_SERVED(td, &dqi, dqerror, extattr_path_dqserved(td, &dqi,
+	    FO_EXTATTR_DELETE, attrnamespace, attrname, NULL, 0, NULL));
 	dq_intent_leave(td, &dqi);
 	return (dqerror);
 }
@@ -1068,9 +1102,12 @@ kern_extattr_list_path(struct thread *td, const char *path, int attrnamespace,
 
 	if (!(pathseg == UIO_USERSPACE) || !DQRES_ATTACHED_TD(td))
 		return (kern_extattr_list_path_dqimpl(td, path, attrnamespace, auiop, follow, pathseg));
-	dq_intent_enter(td, &dqi, DQ_ROP_XATTR, DQI_USER);
+	dq_intent_enter_served(td, &dqi, DQ_ROP_XATTR, DQI_USER,
+	    DQ_RACCEPT(DQ_RESOLVE_FD));
 	dq_intent_slot(&dqi, 0, path, pathseg, AT_FDCWD);
 	dqerror = kern_extattr_list_path_dqimpl(td, path, attrnamespace, auiop, follow, pathseg);
+	DQRES_SERVED(td, &dqi, dqerror, extattr_path_dqserved(td, &dqi,
+	    FO_EXTATTR_LIST, attrnamespace, NULL, NULL, 0, auiop));
 	dq_intent_leave(td, &dqi);
 	return (dqerror);
 }

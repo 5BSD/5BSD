@@ -244,6 +244,16 @@ enum dq_answer {
 #define	DQ_EVENTS_RCVD		0x00000004	/* stage 2 */
 #define	DQ_EVENTS_SOCKOPT	0x00000008	/* stage 2 */
 #define	DQ_EVENTS_SET_TEXT	0x00000010	/* stage 3 */
+#define	DQ_EVENTS_EXTATTR	0x00000020	/* extattr_*(2) are EXTATTR
+						   events; without it they are
+						   EOPNOTSUPP (ux-9, C20) */
+#define	DQ_EVENTS_ACL		0x00000040	/* __acl_*(2) are ACL events;
+						   without it EOPNOTSUPP, and
+						   the presented statfs may not
+						   claim MNT_ACLS or
+						   MNT_NFS4ACLS (ux-9, C20);
+						   refused for now
+						   (DQ_REASON_ACLEVENTS) */
 
 struct dq_policy {
 	uint32_t	dp_cache;		/* enum dq_cache */
@@ -344,6 +354,10 @@ enum dq_op {
 	DQ_OP_RELEASE = 19,	/* the last VM reference of an object whose
 				   CLOSE carried DQ_EVENT_F_MAPPED is gone;
 				   a record, no reply */
+	DQ_OP_EXTATTR = 20,	/* an extended attribute operation of a served
+				   object under DQ_EVENTS_EXTATTR (ux-9, C20) */
+	DQ_OP_ACL = 21,		/* an ACL operation of a served object under
+				   DQ_EVENTS_ACL (ux-9, C20) */
 	/* The exec guard queue only (see below). */
 	DQ_OP_EXEC_DECIDE = 23,	/* a held exec: answer struct dq_exec_answer */
 	DQ_OP_EXEC_RESULT = 24,	/* how a decided exec ended; no reply */
@@ -515,6 +529,24 @@ struct dq_setattr_body {
 #define	DQ_SAPRIV_SYSFLAGS	0x00000008	/* PRIV_VFS_SYSFLAGS */
 #define	DQ_SAPRIV_SECURELEVEL	0x00000010	/* securelevel_gt(cred, 0) == 0
 						   (chflags only) */
+/*
+ * drs_priv only (RESOLVE, C14, D196): the rest of the PRIV_VFS_* checks
+ * vaccess(9) and the file systems make, in the same namespace.  Which
+ * bits are evaluated follows the operation (dq(4)): every path operation
+ * LOOKUP (search of a directory); open READ, WRITE and EXEC by its
+ * access mode, a create also SETGID; access(2) READ, WRITE, EXEC by its
+ * mode; remove and rename ADMIN (the sticky rule) and WRITE; link LINK
+ * and WRITE; the creating operations WRITE and SETGID, mknod MKNOD_DEV;
+ * chmod adds STICKYFILE and chown RETAINSUGID to dsa_priv's bits.
+ */
+#define	DQ_SAPRIV_LOOKUP	0x00000020	/* PRIV_VFS_LOOKUP */
+#define	DQ_SAPRIV_READ		0x00000040	/* PRIV_VFS_READ */
+#define	DQ_SAPRIV_WRITE		0x00000080	/* PRIV_VFS_WRITE */
+#define	DQ_SAPRIV_EXEC		0x00000100	/* PRIV_VFS_EXEC */
+#define	DQ_SAPRIV_STICKYFILE	0x00000200	/* PRIV_VFS_STICKYFILE */
+#define	DQ_SAPRIV_LINK		0x00000400	/* PRIV_VFS_LINK */
+#define	DQ_SAPRIV_MKNOD_DEV	0x00000800	/* PRIV_VFS_MKNOD_DEV */
+#define	DQ_SAPRIV_RETAINSUGID	0x00001000	/* PRIV_VFS_RETAINSUGID */
 
 /* FSYNC: reply is errno. */
 struct dq_fsync_body {
@@ -605,6 +637,92 @@ struct dq_ioctl_body {
 };
 
 /*
+ * EXTATTR (ux-9, C20; D208): extattr_get_fd(2) and its relatives on a
+ * served object whose policy has DQ_EVENTS_EXTATTR, and their path forms
+ * on a name answered FD.  The body is struct dq_extattr_body, then for
+ * GET, SET and DELETE dxa_namelen bytes of the attribute name and a NUL,
+ * then for SET dxa_len bytes of the value.  The kernel checked first, as
+ * ffs and extattr_check_cred(9) check on the presented identity: an empty
+ * name (SET, DELETE) EINVAL; a read-only presented file system (SET,
+ * DELETE) EROFS; a value one event cannot carry (more than
+ * kern.dq.max_io bytes) EINVAL, as ffs refuses one larger than its area;
+ * then the namespace: SYSTEM needs PRIV_VFS_EXTATTR_SYSTEM, USER the
+ * requester's VREAD (GET, LIST) or VWRITE (SET, DELETE) on the identity
+ * (EROFS, EPERM for an immutable file, then the mode bits), any other
+ * namespace EPERM.
+ *
+ * Reply: SET and DELETE errno.  GET and LIST errno, or struct
+ * dq_extattr_reply: alone with DQ_XA_F_SIZE (the caller passed no buffer),
+ * dxar_size then being the value's (the list's) size; otherwise followed
+ * by exactly dxar_size <= dxa_len bytes of the value or of the list (each
+ * entry a length byte 1..EXTATTR_MAXNAMELEN and that many name bytes, no
+ * NUL, the entries filling dxar_size exactly).  A value cut at dxa_len is
+ * what ufs gives a short buffer; ERANGE is what ZFS gives.  dxa_len is
+ * the caller's buffer clamped to kern.dq.max_io less the reply header.
+ * A malformed reply is EINVAL to the controller and the event stays in
+ * flight.  A SET or DELETE that succeeded stamps the change time (unless
+ * DQ_PF_NO_STAMP) and posts NOTE_ATTRIB, as vop_setextattr_post does.
+ */
+struct dq_extattr_body {
+	uint32_t	dxa_op;		/* DQ_XA_* */
+	int32_t		dxa_namespace;	/* EXTATTR_NAMESPACE_USER, _SYSTEM */
+	uint32_t	dxa_namelen;	/* 1..EXTATTR_MAXNAMELEN (GET may be
+					   0); 0 and no name for LIST */
+	uint32_t	dxa_len;	/* SET: the value's bytes; GET, LIST:
+					   the buffer; 0 with DQ_XA_F_SIZE */
+	uint32_t	dxa_flags;	/* DQ_XA_F_* */
+	uint32_t	dxa_pad0;	/* 0 */
+};
+#define	DQ_XA_GET		1
+#define	DQ_XA_SET		2
+#define	DQ_XA_DELETE		3
+#define	DQ_XA_LIST		4
+#define	DQ_XA_F_SIZE		0x00000001	/* GET, LIST: the size only */
+struct dq_extattr_reply {
+	uint64_t	dxar_size;
+};
+
+/*
+ * ACL (ux-9, C20; D208): __acl_get_fd(2) and its relatives on a served
+ * object whose policy has DQ_EVENTS_ACL, and their path forms on a name
+ * answered FD.  The body is struct dq_acl_body, followed for SET and CHECK
+ * by a struct acl of <sys/acl.h> (acl_maxcnt ACL_MAX_ENTRIES; a request
+ * of an ACL_TYPE_*_OLD type already converted, dac_type the new type).
+ * The kernel checked first, in ufs's order, on the presented statfs and
+ * identity: neither MNT_ACLS nor MNT_NFS4ACLS EOPNOTSUPP; ACL_TYPE_NFS4
+ * without MNT_NFS4ACLS, or another type without MNT_ACLS, EINVAL; for SET
+ * and CHECK an ACL the type cannot take (an unknown type, DEFAULT of a
+ * non-directory, too many entries, what acl_posix1e_check(9) or
+ * acl_nfs4_check(9) refuses) its errno (ENOSPC for an NFSv4 ACL with
+ * more than (ACL_MAX_ENTRIES - 6) / 2 entries); DELETE of a POSIX.1e
+ * ACL other than DEFAULT EINVAL and of a non-directory's ENOTDIR, of an
+ * NFSv4 ACL EINVAL after EROFS; for SET and DELETE a read-only presented
+ * file system EROFS, an immutable or append-only file EPERM, then the
+ * owner or PRIV_VFS_ADMIN (VADMIN, VWRITE_ACL).
+ *
+ * Reply: SET, DELETE and CHECK errno.  GET errno, or a struct acl the
+ * kernel checks as it checks a SET's (acl_maxcnt ACL_MAX_ENTRIES; at most
+ * OLDACL_MAX_ENTRIES entries for a POSIX.1e type).  A malformed reply is
+ * EINVAL to the controller and the event stays in flight.  A SET or
+ * DELETE that succeeded stamps the change time (unless DQ_PF_NO_STAMP)
+ * and posts NOTE_ATTRIB; a POSIX.1e ACCESS ACL also sets the presented
+ * permission bits from the ACL (acl_posix1e_acl_to_mode(9)) and an NFSv4
+ * ACL from acl_nfs4_sync_mode_from_acl(9), as ufs does.  The kernel's own
+ * permission checks on a served object (open, access(2), the checks
+ * above) use the presented mode bits, not an ACL (dq(4)).
+ */
+struct dq_acl_body {
+	uint32_t	dac_op;		/* DQ_ACL_* */
+	int32_t		dac_type;	/* ACL_TYPE_ACCESS, _DEFAULT, _NFS4 */
+	uint32_t	dac_flags;	/* 0 */
+	uint32_t	dac_pad0;	/* 0 */
+};
+#define	DQ_ACL_GET		1
+#define	DQ_ACL_SET		2
+#define	DQ_ACL_DELETE		3
+#define	DQ_ACL_CHECK		4
+
+/*
  * Replies.  dr_data points at dr_len bytes in the controller's memory;
  * the kernel copies them before taking any lock.
  */
@@ -661,6 +779,13 @@ enum dq_reason {
 				   type name) */
 	DQ_REASON_LOCK,		/* a GETLK answer that does not overlap or
 				   conflict with the request (N4) */
+	DQ_REASON_ACLS,		/* the presented statfs claims MNT_ACLS or
+				   MNT_NFS4ACLS for an object whose policy
+				   lacks DQ_EVENTS_ACL (ux-9, C20) */
+	DQ_REASON_ACLEVENTS,	/* a policy with DQ_EVENTS_ACL: refused until
+				   the kernel can enforce presented ACLs (C20
+				   re-check 1 R1-1; a test kernel's
+				   debug.dq.admit_acl_events admits it) */
 };
 
 /*
@@ -951,6 +1076,17 @@ struct dq_queue_flags {
  * DQ_RF_STARTPATH_VALID (path) or DQ_RF_STARTPATH2_VALID (path2) is set.
  * drs_rflags describe the first path's lookup; the second path's own
  * lookup flags are not known when the event is posted.
+ *
+ * The requester's credential (ux-6, C14): the event header has its user
+ * and group ids; the body adds its supplementary groups (cr_groups, not
+ * the effective gid) and the privileges the kernel evaluated for this
+ * operation.  drs_ngroups group ids (uint32_t) start drs_groupoff bytes
+ * from the start of the body, 8-aligned, after the strings and the
+ * SETATTR body; at most DQ_NGROUPS_MAX are posted, and DQ_RF_GROUPS_TRUNC
+ * says there were more (kern.ngroups raised).  drs_groupoff is 0 when
+ * drs_ngroups is.  drs_priv holds DQ_SAPRIV_* bits evaluated on the
+ * credential the lookup runs with (the real ids under DQ_RF_REALIDS),
+ * for the bits this operation can need only; a bit not evaluated is 0.
  */
 struct dq_resolve_body {
 	uint32_t	drs_op;			/* DQ_ROP_* */
@@ -983,11 +1119,11 @@ struct dq_resolve_body {
 	/* Unix-illusion rev 8 2.3: appended once, 112 -> 128 bytes. */
 	uint32_t	drs_errset;		/* DQ_ES_*: the errnos this event's
 						   system call can return (D191) */
-	uint32_t	drs_ngroups;		/* 0 (ux-6: the supplementary
-						   groups, <= DQ_NGROUPS_MAX) */
-	uint32_t	drs_priv;		/* 0 (ux-6: DQ_SAPRIV_*) */
-	uint32_t	drs_groupoff;		/* 0 (ux-6: the group array's
-						   offset from the body) */
+	uint32_t	drs_ngroups;		/* supplementary groups posted,
+						   <= DQ_NGROUPS_MAX (C14) */
+	uint32_t	drs_priv;		/* DQ_SAPRIV_* (C14) */
+	uint32_t	drs_groupoff;		/* the group array's offset from
+						   the body, or 0 (C14) */
 };
 
 /*
@@ -1058,6 +1194,7 @@ struct dq_resolve_body {
 #define	DQ_ES_NFSSVC		45
 #define	DQ_ES_VERIEXEC		46
 #define	DQ_ES_EXTATTRCTL	47
+#define	DQ_ES_COREDUMP		48	/* a core file's name (C18) */
 #define	DQ_ES_READ		64
 #define	DQ_ES_GETATTR		65
 #define	DQ_ES_WRITE		66
@@ -1068,6 +1205,8 @@ struct dq_resolve_body {
 #define	DQ_ES_LOCK		71
 #define	DQ_ES_IOCTL		72
 #define	DQ_ES_READDIR		73
+#define	DQ_ES_FEXTATTR		74	/* DQ_OP_EXTATTR: extattr_*_fd(2) (C20) */
+#define	DQ_ES_FACL		75	/* DQ_OP_ACL: __acl_*_fd(2) (C20) */
 #define	DQ_RACCEPT(k)		(1u << (k))
 
 /* Operations (drs_op). */
@@ -1100,7 +1239,8 @@ struct dq_resolve_body {
 #define	DQ_ROP_ACL		27
 #define	DQ_ROP_REVOKE		28
 #define	DQ_ROP_INTERNAL		29
-#define	DQ_ROP_MAX		29
+#define	DQ_ROP_COREDUMP		30	/* a core file's name (ux-8, C18) */
+#define	DQ_ROP_MAX		30
 
 /* Lookup flags (drs_rflags). */
 #define	DQ_RF_USER		0x00000001	/* user-origin (class 1) */
@@ -1135,6 +1275,24 @@ struct dq_resolve_body {
 #define	DQ_RF_NOINSTALL		0x00080000	/* an open whose file goes to the
 						   kernel, not into the table:
 						   no answer block (EINVAL) */
+#define	DQ_RF_GROUPS_TRUNC	0x00100000	/* the requester has more than
+						   DQ_NGROUPS_MAX supplementary
+						   groups: the first ones are
+						   posted (ux-6, C14) */
+#define	DQ_RF_REALIDS		0x00200000	/* the lookup runs with the real
+						   uid and gid (dc_uid, dc_gid):
+						   access(2), faccessat(2)
+						   without AT_EACCESS (C14) */
+#define	DQ_RF_OTHERROOT		0x00400000	/* a user-class lookup whose
+						   names are not the queue
+						   owner's: the requester's
+						   root (or Linux ABI root)
+						   is not the owner's root,
+						   or it is in a jail the
+						   owner cannot see (dc_jid
+						   0); its absolute names and
+						   start hints are relative
+						   to that root (C16) */
 
 /* Start kinds (drs_start_kind). */
 #define	DQ_START_SERVED		1	/* drs_start names it (1c-iii) */

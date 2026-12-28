@@ -2414,7 +2414,7 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
     DEFERRED_RACCT_ZERO_TIER DEFERRED_QUOTA_KERNEL_TIER \
     DEFERRED_DEBUG_KERNEL_TIER DEFERRED_ZFS_ROOT_TIER DEFERRED_SOAK_TIER \
     DEFERRED_PRODUCTION_KERNEL_TIER DEFERRED_PANIC_RUN DEFERRED_CHAN_PID1_BOOT \
-    DEFERRED_SB_PREBIND_BOOT DEFERRED_LA57_TIER \
+    DEFERRED_SB_PREBIND_BOOT DEFERRED_LA57_TIER DEFERRED_NGROUPS_TIER \
     "configuration property 'authority_anchor'" \
     "configuration property 'rdom_scremote_hang'"; do
 	case $token in DEFERRED_*) deferred_known="$deferred_known $token";; esac
@@ -2454,6 +2454,8 @@ for token in DEFERRED_ENFORCED_TIER DEFERRED_PLANEOFF_TIER DEFERRED_PLANEON_TIER
 		echo "DEFERRED_TO_SB_PREBIND_BOOT=$ndefer (they read what the PID 1 fixture recorded at boot: run usr.sbin/switchboard/service_reachability_test:prebind_lookup_answered alone, plane on, with INIT_PATH=/usr/tests/usr.sbin/switchboard/prebind_init; not a pass)";;
 	DEFERRED_LA57_TIER)
 		echo "DEFERRED_TO_LA57_TIER=$ndefer (they need 57-bit user addresses: run with NEED_LA57=1, which selects the QEMU backend; not a pass)";;
+	DEFERRED_NGROUPS_TIER)
+		echo "DEFERRED_TO_NGROUPS_TIER=$ndefer (a credential with more supplementary groups than DQ_NGROUPS_MAX: run with LOADER_EXTRA=kern.ngroups=\"4096\" and the same stage and suites; not a pass)";;
 	DEFERRED_PANIC_RUN)
 		echo "DEFERRED_TO_PANIC_RUN=$ndefer (a case that ends the guest by design: run alone with its KYUA_VARS opt-in; the verdict is the panic text in the serial log; not a pass)";;
 	DEFERRED_SOAK_TIER)

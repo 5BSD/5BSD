@@ -265,15 +265,16 @@ dq_observer_deliver_locked(struct dq_queue *q, struct dq_observer *ob,
 }
 
 /*
- * Events: a WRITE body carries requester data, which only a data observer
- * sees (by holding the event, N7); every other body is copied whole.
+ * Events: a WRITE body and an extended attribute SET body carry requester
+ * data, which only a data observer sees (by holding the event, N7);
+ * every other body is copied whole.
  */
 void
 dq_observer_fanout_event(struct dq_queue *q, struct dq_event_k *ev)
 {
 	struct dq_observer *ob;
 	const void *body;
-	size_t bodylen;
+	size_t bodylen, fixed;
 	bool data_body;
 
 	if (LIST_EMPTY(&q->q_observers))
@@ -282,6 +283,19 @@ dq_observer_fanout_event(struct dq_queue *q, struct dq_event_k *ev)
 	bodylen = ev->ev_size - sizeof(struct dq_event);
 	data_body = ev->ev_hdr.de_op == DQ_OP_WRITE ||
 	    ev->ev_hdr.de_op == DQ_OP_WRITE_ASYNC;
+	fixed = sizeof(struct dq_write_body);
+	/*
+	 * An extended attribute SET carries the value, requester data as a
+	 * WRITE's bytes are (C20): the fixed body keeps the lengths; the
+	 * name goes with the value (the fixed part ends on 8 bytes, the
+	 * name does not).
+	 */
+	if (ev->ev_hdr.de_op == DQ_OP_EXTATTR &&
+	    bodylen >= sizeof(struct dq_extattr_body) &&
+	    ((const struct dq_extattr_body *)body)->dxa_op == DQ_XA_SET) {
+		data_body = true;
+		fixed = sizeof(struct dq_extattr_body);
+	}
 	LIST_FOREACH(ob, &q->q_observers, ob_link) {
 		if (!data_body)
 			dq_observer_deliver_locked(q, ob, &ev->ev_hdr, body,
@@ -295,8 +309,7 @@ dq_observer_fanout_event(struct dq_queue *q, struct dq_event_k *ev)
 			 * length, flags) is kept, the bytes are not (D41).
 			 */
 			dq_observer_deliver_locked(q, ob, &ev->ev_hdr, body,
-			    MIN(bodylen, sizeof(struct dq_write_body)), NULL,
-			    NULL, bodylen > sizeof(struct dq_write_body));
+			    MIN(bodylen, fixed), NULL, NULL, bodylen > fixed);
 		}
 	}
 }

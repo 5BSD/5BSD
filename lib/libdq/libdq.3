@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 23, 2026
+.Dd December 24, 2026
 .Dt LIBDQ 3
 .Os
 .Sh NAME
@@ -50,6 +50,9 @@
 .Nm dq_resolve_errno_allowed_ev ,
 .Nm dq_resolve_errno_allowed_ev_fs ,
 .Nm dq_event_resolve_ext ,
+.Nm dq_event_cred ,
+.Nm dq_cred_groupmember ,
+.Nm dq_access ,
 .Nm dq_reply_resolve_fd ,
 .Nm dq_reply_resolve_attr ,
 .Nm dq_reply_resolve_link ,
@@ -74,11 +77,21 @@
 .Nm dq_reply_resolve_pass_limits ,
 .Nm dq_reply_resolve_fd_limits ,
 .Nm dq_reply_resolve_swap_limits ,
+.Nm dq_swap_names_create ,
+.Nm dq_swap_names_destroy ,
+.Nm dq_swap_names_add ,
+.Nm dq_swap_answer ,
+.Nm dq_swap_names_resolve ,
+.Nm dq_swap_names_set_hook ,
 .Nm dq_reply_resolve_real_limits ,
 .Nm dq_reply_resolve_realp_limits ,
 .Nm dq_event_readdir ,
 .Nm dq_dirent_add ,
 .Nm dq_reply_readdir ,
+.Nm dq_event_extattr ,
+.Nm dq_event_acl ,
+.Nm dq_reply_extattr ,
+.Nm dq_reply_acl ,
 .Nm dq_standing_add ,
 .Nm dq_standing_add_limits ,
 .Nm dq_standing_del ,
@@ -99,6 +112,7 @@
 .Nm dq_tree_create ,
 .Nm dq_tree_destroy ,
 .Nm dq_tree_objects ,
+.Nm dq_tree_get_counts ,
 .Nm dq_serve_tree ,
 .Nm dq_overlay_create ,
 .Nm dq_overlay_reconcile ,
@@ -278,6 +292,15 @@ DescriptorQueue controller library
 .Fa "const char **startpath2" "const struct dq_setattr_body **setattr"
 .Fc
 .Ft int
+.Fn dq_event_cred "const struct dq_event *ev" "struct dq_cred *cred"
+.Ft int
+.Fn dq_cred_groupmember "const struct dq_cred *cred" "gid_t gid"
+.Ft int
+.Fo dq_access
+.Fa "const struct dq_cred *cred" "const struct stat *st" "int mode"
+.Fa "int *flagsp"
+.Fc
+.Ft int
 .Fo dq_reply_resolve_fd
 .Fa "int q" "uint64_t id" "uint32_t kind" "uint32_t flags"
 .Fa "const struct dq_ident_file *ident" "const struct dq_policy *pol"
@@ -352,6 +375,27 @@ DescriptorQueue controller library
 .Fa "int q" "uint64_t id" "int fd" "uint32_t flags"
 .Fa "const struct dq_limits *lim"
 .Fc
+.Ft "struct dq_swap_names *"
+.Fn dq_swap_names_create "int q"
+.Ft void
+.Fn dq_swap_names_destroy "struct dq_swap_names *sn"
+.Ft int
+.Fo dq_swap_names_add
+.Fa "struct dq_swap_names *sn" "const char *name" "const char *subst"
+.Fc
+.Ft int
+.Fo dq_swap_answer
+.Fa "struct dq_swap_names *sn" "const struct dq_event *ev" "int fd"
+.Fa "uint32_t flags" "const struct dq_limits *lim"
+.Fc
+.Ft int
+.Fo dq_swap_names_resolve
+.Fa "struct dq_swap_names *sn" "const struct dq_event *ev"
+.Fc
+.Ft int
+.Fo dq_swap_names_set_hook
+.Fa "struct dq_swap_names *sn" "void (*hook)(void *, int)" "void *arg"
+.Fc
 .Ft int
 .Fo dq_reply_resolve_real_limits
 .Fa "int q" "uint64_t id" "const char *path" "const struct dq_limits *lim"
@@ -373,6 +417,22 @@ DescriptorQueue controller library
 .Fa "int q" "uint64_t id" "uint64_t next" "int eof" "const void *records"
 .Fa "size_t len"
 .Fc
+.Ft int
+.Fo dq_event_extattr
+.Fa "const struct dq_event *ev" "const struct dq_extattr_body **body"
+.Fa "const char **name" "const void **value" "size_t *valuelen"
+.Fc
+.Ft int
+.Fo dq_event_acl
+.Fa "const struct dq_event *ev" "const struct dq_acl_body **body"
+.Fa "const struct acl **acl"
+.Fc
+.Ft int
+.Fo dq_reply_extattr
+.Fa "int q" "uint64_t id" "uint64_t size" "const void *data" "size_t len"
+.Fc
+.Ft int
+.Fn dq_reply_acl "int q" "uint64_t id" "const struct acl *acl"
 .Ft int
 .Fo dq_standing_add
 .Fa "int q" "int rootfd" "const char *path" "uint32_t flags" "uint32_t ops"
@@ -426,6 +486,10 @@ DescriptorQueue controller library
 .Fn dq_tree_destroy "struct dq_tree *t"
 .Ft int
 .Fn dq_tree_objects "const struct dq_tree *t"
+.Ft void
+.Fo dq_tree_get_counts
+.Fa "const struct dq_tree *t" "struct dq_tree_counts *c"
+.Fc
 .Ft int
 .Fo dq_serve_tree
 .Fa "struct dq_tree *t" "const struct dq_event *ev" "const void *body"
@@ -833,6 +897,24 @@ may be -1 to present no
 answers.
 .Va di_blksize
 is floored at the page size, which the kernel requires.
+The statfs leaves
+.Dv MNT_ACLS
+and
+.Dv MNT_NFS4ACLS
+out and
+.Dv _PC_ACL_EXTENDED
+and
+.Dv _PC_ACL_NFS4
+answer 0, as a file system mounted without ACLs answers: the kernel
+refuses the flags for an object whose policy lacks
+.Dv DQ_EVENTS_ACL
+.Pq Dv DQ_REASON_ACLS ,
+and
+.Xr cp 1
+and
+.Xr mv 1
+then copy no ACL from a served object instead of failing on its
+.Er EOPNOTSUPP .
 It fails with
 .Er EINVAL
 for a null or empty path and
@@ -1629,6 +1711,74 @@ or
 event (else
 .Dv NULL ) .
 .Pp
+.Fn dq_event_cred
+reads the requester's credential of a RESOLVE event into
+.Fa cred :
+.Va dcr_uid
+and
+.Va dcr_gid ,
+the ids the lookup runs with (the real ones under
+.Dv DQ_RF_REALIDS ,
+for
+.Xr access 2
+without
+.Dv AT_EACCESS ;
+the effective ones otherwise),
+.Va dcr_groups
+and
+.Va dcr_ngroups ,
+the supplementary groups the kernel posted (pointing into the event),
+.Va dcr_truncated
+when the requester had more than
+.Dv DQ_NGROUPS_MAX ,
+and
+.Va dcr_priv ,
+the
+.Dv DQ_SAPRIV_*
+privileges the kernel evaluated for the operation
+.Pq Xr dq 4 .
+A group array outside the record, misaligned, over the strings or
+longer than
+.Dv DQ_NGROUPS_MAX
+is
+.Er EINVAL .
+.Fn dq_cred_groupmember
+says whether
+.Fa gid
+is the credential's effective or a supplementary group.
+.Fn dq_access
+decides as
+.Xr vaccess 9
+does, from a node's owner, group and mode and
+.Va dcr_priv :
+.Fa mode
+is
+.Dv R_OK ,
+.Dv W_OK ,
+.Dv X_OK
+and
+.Dv DQ_ACCESS_ADMIN
+(the owner's right); it returns 0,
+.Er EACCES ,
+or
+.Er EPERM
+when
+.Dv DQ_ACCESS_ADMIN
+was asked for.
+Only mode bits are evaluated, not ACLs.
+With
+.Va dcr_truncated ,
+an answer that depends on membership of a group not posted (the
+requester is not the owner, the node's group is not among the posted
+ones, and the group's and the others' classes decide the request
+differently) counts only what both classes grant; what the privileges
+do not grant then is a refusal, never the others' class, and
+.Fa flagsp
+(may be
+.Dv NULL )
+gets
+.Dv DQ_ACCESS_F_GROUPS_UNKNOWN .
+.Pp
 .Fn dq_reply_resolve_fd
 answers with a served object minted at the reply: kind
 .Dv DQ_KIND_FILE ,
@@ -1728,8 +1878,20 @@ present with
 before the operation is answered),
 exec
 .Er EACCES ,
-extended attributes and ACLs
-.Er EOPNOTSUPP .
+extended attributes FD (the object's own
+.Dv DQ_OP_EXTATTR
+events, served by
+.Fn dq_serve_file
+from the backing file, a symbolic link's too; a tree without
+.Dv DQ_TREE_F_WRITE
+answers a change
+.Er EROFS
+after the kernel's own checks), and ACLs FD too, of an object with no
+ACL events: they are
+.Er EOPNOTSUPP ,
+and statfs and pathconf present no ACL support (no served check would
+enforce an ACL; nor do the backing tree's ACLs govern the served
+extended attributes, which the kernel checks on the mode bits).
 Every other lookup is passed: names outside
 .Fa prefix ,
 directories and the other non-regular nodes, the kernel's own lookups,
@@ -1780,6 +1942,82 @@ Renames honour
 .Pq Va drs_mode .
 .Fn dq_tree_objects
 counts the objects the tree holds.
+.Pp
+The tree decides the requester's access to the backing directories with
+.Fn dq_event_cred
+and
+.Fn dq_access ,
+as the file system would: search on every directory a name is walked
+through,
+.Ql \&.
+and
+.Ql ..
+included
+.Po
+.Er EACCES ;
+a missing name is
+.Er ENOENT
+only below a searchable directory, and a name too long is
+.Er ENAMETOOLONG
+first
+.Pc ;
+write permission on the parent to create a name that does not exist
+(an existing one is the operation's
+.Er EEXIST
+first) and to remove or rename one; the sticky rule
+.Pq Er EPERM ;
+and write permission on a directory renamed to another parent.
+The kernel checks the answered object itself.
+A name the tree creates is given to the requester: its uid and the
+parent's gid, with
+.Dv S_ISGID
+cleared unless the requester is in that group or holds the setgid
+privilege, as
+.Fn ufs_makeinode
+does.
+When this process cannot change the owner (it is not root, as a
+controller that gave up privilege before serving is), the creation is
+undone and refused
+.Er EACCES :
+base never makes a name another user owns.
+With
+.Dv DQ_TREE_F_OWNER_KEEP
+the name stays this process's instead, a difference the controller
+accepts by asking for it, counted in
+.Va tc_owner_kept .
+A link of a directory is
+.Er EPERM
+before the target's checks, as
+.Xr link 2
+orders them;
+.Va security.bsd.hardlink_check_uid
+and
+.Va security.bsd.hardlink_check_gid
+are not applied by the tree.
+The ownership given to a substituted creating open
+.Pq Dv DQ_TREE_F_SWAP
+does not relax its effective-uid rule (see
+.Dv DQ_TREE_F_SWAP
+below): the substituted file keeps this process's credential for its
+writes, which is why that rule stands.
+Only mode bits are evaluated: a backing tree with ACLs is decided as if
+it had none, and differs there from
+.Xr chroot 8 ,
+and it serves no ACLs (an ACL it showed would not be enforced): no system call evaluates a
+credential other than the caller's against an ACL, and an evaluator in
+the library would repeat
+.Xr vaccess_acl_posix1e 9
+and
+.Xr vaccess_acl_nfs4 9 ,
+which it must then track; the kernel's own checks of a served object
+read its mode bits too
+.Pq Xr dq 4 .
+The overlays decide from mode bits too.
+.Fn dq_tree_get_counts
+returns the counters:
+.Va tc_groups_unknown ,
+the refusals a truncated group list forced, and
+.Va tc_owner_kept .
 .Ss Served directories and REAL
 A controller can serve directories and symbolic links.
 .Fn dq_mint_dir
@@ -1931,6 +2169,190 @@ dropped.
 (the open file has another reference, possibly a transient one taken by
 another thread) is retried once before it is returned.
 .Pp
+A swap substitutes the open only; the requester's other calls on the
+same name reach the original, and the name checks of its walk are not
+made
+.Pq Xr dq 4 , Sx Descriptor substitution .
+.Fn dq_swap_names_create
+makes a map of the names of the substitutes for queue
+.Fa q ;
+.Fn dq_swap_names_destroy
+frees it.
+A name is a directory and a last component in it.
+The map holds the directory open
+.Pq Dv O_PATH ,
+so its identity is not reused while the name is mapped, and finds an
+event's name by walking the requester's path as
+.Xr namei 9
+does: component by component from
+.Ql /
+or the start hint, with the requester's search permission checked
+.Pq Fn dq_access
+on every directory before a component is looked up in it
+.Po
+.Ql \&.
+and
+.Ql ..
+included
+.Pc ,
+symbolic links of every component but the last followed (the link's own
+directory is searched, then its target),
+.Ql ..
+the physical parent.
+So a symbolic link to the name's directory, or a
+.Ql ..
+through one, reaches the name as the kernel's own walk would; a hard
+link to the file under another name is another name.
+A walk that fails leaves the event to the caller, whose
+.Dv DQ_RESOLVE_PASS
+makes the kernel fail the same way, with the requester's credential and
+in its order.
+The start hint is a path, walked when the event is read, while the kernel
+looks up from the start directory itself: a requester that replaces its
+start directory at that path (renames it away and puts another there)
+has its name walked from the other directory.
+That gives it nothing it could not name by that absolute path, since every
+directory walked is checked for it.
+A last component that is a symbolic link is never followed: a lookup that
+follows links
+.Pq Xr stat 2 , Xr open 2
+through a link to a mapped name is not matched and reaches the original,
+as another name of the file does.
+.Fn dq_swap_names_add
+maps
+.Fa name ,
+an absolute path walked by this process, to the regular file
+.Fa subst ,
+made canonical with
+.Xr realpath 3 ;
+the file's identity is kept, and a substitute removed or replaced by
+anyone but the map ends its mapping.
+.Fn dq_swap_answer
+answers an open with
+.Fa fd
+as
+.Fn dq_reply_resolve_swap_limits
+does, after the requester's name checks that the swap skips: the walk's
+search checks;
+.Er ENOENT
+for a removed name without
+.Dv O_CREAT ;
+.Er EEXIST
+for a mapped name under
+.Dv O_CREAT | O_EXCL ;
+and write on the parent to create a name that does not exist.
+Whether a name the map does not hold exists is the caller's own open,
+as for any swap.
+It returns 0 when the file was taken (and maps the name to it), 1 when
+the checks refused (the event was answered with their errno, and
+.Fa fd
+is still the caller's), and \-1 as
+.Fn dq_reply_resolve_swap
+does.
+.Fn dq_swap_names_resolve
+answers a RESOLVE of a mapped name: a single-path lookup other than an
+open with
+.Dv DQ_RESOLVE_REAL
+to the substitute (a trailing slash is
+.Er ENOTDIR ) ;
+an unlink, rename or link is performed here, at the substitute's place,
+and answered
+.Dv DQ_RESOLVE_OK
+or the errno.
+Its checks are the requester's, in the order of
+.Fn kern_renameat
+and
+.Fn kern_linkat :
+the source's walk, its existence
+.Pq Er ENOENT ,
+for a link a directory
+.Pq Er EPERM ,
+for a rename its directory's write and the sticky rule; then the
+target's walk, for a link
+.Er EEXIST
+when it exists, its directory's write and, for a rename over an existing
+file, the sticky rule.
+A side that cannot be placed (see below) is
+.Er EXDEV ,
+as is a file other than a regular one renamed or linked onto a mapped
+name.
+Every action is made at the directory descriptors the walks returned and
+at the substitute's own directory descriptor, never on a path resolved
+again, so a component replaced after the checks changes nothing; a file
+of the requester's that lands at a substitute's place must be the file
+checked, or it is moved back and the call fails with
+.Er EIO .
+An event that names no substitute on either side is always left to the
+caller, so the controller never acts with its own credential on a name
+the requester chose.
+.Pp
+A removed name stays removed.
+An unlink, or a rename away, keeps the name as a whiteout: every lookup
+of it is
+.Er ENOENT ,
+an open of it with
+.Dv O_CREAT
+is the caller's to answer with a new file (never with
+.Dv DQ_RESOLVE_PASS ,
+which reaches the original), and a rename or link onto it places the file
+at the removed substitute's place.
+Creating another kind of file at a removed name
+.Pq Xr mkdir 2 , Xr mkfifo 2 , Xr mknod 2 , Xr symlink 2 , Xr bind 2
+is refused with
+.Er EPERM :
+the map names regular files only.
+The original file under the name is not reached again through the map.
+.Pp
+.Fn dq_swap_names_resolve
+returns 1 when it answered, 0 when the event is not about a mapped name
+(the caller answers it), and \-1 when its reply failed.
+A lookup that cannot be named in the controller's namespace is not
+mapped: one without a start hint, marked
+.Dv DQ_RF_OTHERROOT
+(the requester's root is not the queue owner's, or it is in a jail the
+owner cannot see), by a requester in a jail, from a served start or under
+a served root, of the kernel's own classes, or restricted (capability
+mode,
+.Dv O_RESOLVE_BENEATH ,
+RESOLVE_IN_ROOT, RESOLVE_NO_XDEV).
+A Linux ABI program has an ABI root
+.Pq Pa /compat/linux
+and is therefore always marked
+.Dv DQ_RF_OTHERROOT :
+its names are never mapped.
+.Pp
+A
+.Dv DQ_RESOLVE_REAL
+answer is walked by the kernel with the requester's credential, so the
+substitute must be reachable by the requester: a substitute in a
+directory the requester cannot search makes
+.Xr stat 2
+of the name
+.Er EACCES
+while its open, which the controller makes, succeeds.
+Keep substitutes where the requester can reach them, or answer the
+stat-like operations with
+.Dv DQ_RESOLVE_ATTR
+instead.
+The substitutes' directories must not be writable by the requester: the
+map acts in them at the substitute's name.
+The requester's checks are mode bits only, as
+.Fn dq_access
+makes them, and the unlink, rename and link the map performs run with the
+controller's credential: ACLs, MAC policies (and OES AUTH events, which
+name the controller), and quotas apply as the controller's, not the
+requester's.
+File flags are enforced by the kernel for every credential.
+.Fn dq_swap_names_set_hook
+(tests) has
+.Fa hook
+called with
+.Fa arg
+and
+.Dv DQ_SWAP_CP_CHECKED
+once the requester's checks of an unlink, rename or link are made and
+before anything is done.
+.Pp
 The file is handed over as it is: it keeps the credential of the
 controller's
 .Xr open 2
@@ -2025,6 +2447,55 @@ forms of
 .Xr fchmodat 2
 and friends.
 .Pp
+.Fn dq_event_extattr
+returns a
+.Dv DQ_OP_EXTATTR
+body, the attribute name
+.Pq Dv NULL No for a list
+and a set's value;
+.Fn dq_event_acl
+a
+.Dv DQ_OP_ACL
+body and a set's or check's
+.Vt struct acl
+.Pq Dv NULL No otherwise ;
+both fail with
+.Er EINVAL
+for a record too short for what its body names.
+.Fn dq_reply_extattr
+answers a get or list: with
+.Fa data
+.Dv NULL
+and
+.Fa len
+0 the size alone (a
+.Dv DQ_XA_F_SIZE
+request), otherwise the
+.Fa len
+bytes, with
+.Fa size
+equal to
+.Fa len .
+.Fn dq_reply_acl
+answers a get with the ACL.
+.Fn dq_serve_file
+serves extended attributes from the backing file
+.Pq Xr extattr_get_fd 2 No and its relatives ;
+the kernel checked the requester before posting
+.Pq Xr dq 4 , Sx Extended attributes and ACLs ,
+and the backing file system answers the rest.
+It answers ACL events
+.Er EOPNOTSUPP :
+the kernel refuses a policy with
+.Dv DQ_EVENTS_ACL
+for now
+.Pq Dv DQ_REASON_ACLEVENTS , Xr dq 4 ,
+since its checks read the mode bits and an ACL shown would not be
+enforced.
+The ACLs of a backing file do not govern access to the served object's
+extended attributes either: the kernel checks the presented mode bits,
+which the backing file's ACL may grant beyond or refuse within.
+.Pp
 .Fn dq_tree_create
 with
 .Dv DQ_TREE_F_SERVED
@@ -2085,6 +2556,14 @@ and the interpreter's consultation at the served root
 .Pq Dv DQ_ROP_EXEC_INTERP
 .Dv DQ_RESOLVE_REAL
 of the tree's own interpreter.
+A core file's name from a served directory
+.Pq Dv DQ_ROP_COREDUMP , No C18
+is answered
+.Dv DQ_RESOLVE_REAL
+of the backing name (walked with the requester's search checks, its last
+component not followed), so the core lands in the tree as
+.Xr chroot 8
+would put it; from a real start it is passed.
 The event carries the process's root
 .Pq Fn dq_event_resolve_root ,
 and the tree resolves absolute names and links and
@@ -2126,6 +2605,86 @@ is 0 (or, from a non-local file system, while
 is 0), are
 .Er ENOTCAPABLE
 .Pq Dv RINROOT No clamps at the start instead .
+.Pp
+.Dv DQ_TREE_F_SWAP
+serves real files first (C6): a regular file an open names is handed
+over by substitution
+.Pq Fn dq_reply_resolve_swap ,
+the backing file opened afresh for the answer with the request's access
+mode and status flags
+.Dv ( O_APPEND , O_NONBLOCK , O_FSYNC , O_DSYNC , O_DIRECT , O_ASYNC ) ,
+never
+.Dv O_TRUNC
+(the kernel truncates after the requester's own write check), with
+.Dv O_CLOEXEC
+and
+.Dv O_CLOFORK .
+An
+.Dv O_CREAT
+open that creates the file hands over the creating open, declared
+.Dv DQ_SWAP_F_CREATED ;
+for
+.Dv O_CREAT | O_EXCL
+with
+.Dv O_SHLOCK
+or
+.Dv O_EXLOCK
+that open holds the requested
+.Xr flock 2 ,
+so the program's lock never waits.
+The program then works on the real file: the kernel checks its own MAC
+and DAC permission before installing it, and no further event is posted
+for it.
+.Pp
+The substituted file keeps the controller's credential, which
+.Xr write 2
+uses: whether a write keeps set-id bits, and the owner of a file the
+creating open makes, are the controller's.
+So a read-class open (no write access, no
+.Dv O_TRUNC ;
+.Dv O_PATH
+and
+.Dv O_EXEC
+included) of an existing file is substituted for any requester, and a
+write-class or creating open only for a requester whose effective uid is
+the controller's, as it is at the decision, and not 0 (equal uid 0 is
+not equal privilege: a root requester restricted by NOPRIVS, a MAC policy
+or a jail would write and create with the controller's privilege).
+Every other write stays served, where the kernel applies the requester's
+set-id rule, until the tree opens as the requester.
+A write-class open of a file is also served while a served object of the
+same file is live in the tree: writes past the controller would leave
+that object's presented size, times and pages stale.
+A served open made later beside a live substituted writer still sees
+only what the controller restates.
+This is the limit of
+.Xr dq 4 Ns 's
+duty for a swapping controller (restrict yourself before you open what
+you hand over): a root controller, such as the oracle tool
+.Sy dqtree ,
+substitutes only read-class opens, for every requester (write-class
+substitution needs the controller's effective uid, and not 0).
+.Pp
+The creating open applies the controller's
+.Xr umask 2
+to the requester's mode, which already carries the requester's umask:
+a controller that substitutes or creates for others sets
+.Fn umask 0
+first (as
+.Sy dqtree
+does, after it forks the command).
+.Pp
+Served, as without the flag: directories, symbolic links, device, FIFO
+and socket nodes, an open the event offers no
+.Dv DQ_RESOLVE_SWAP
+(a restricted lookup from a served start, a caller that takes the file
+itself), an
+.Dv O_DIRECTORY
+or trailing-slash open, and an open whose substitution this process
+cannot make (its own open fails or finds another object than its walk)
+or the kernel refuses.
+Without the flag every open is served: the fully served mode, which the
+served-root oracle keeps as its reference.
 .Ss Answer blocks
 An answer to an open may narrow the descriptor the open installs
 .Pq Xr dq 4 , Sx Answer blocks :
@@ -2566,7 +3125,8 @@ and times once it exists), with no deadline on their operations
 .Pq Va dp_deadline_ms No 0 ;
 their pathconf offers no ACLs
 .Pq Dv _PC_ACL_NFS4 No and Dv _PC_ACL_EXTENDED No 0 ,
-since a served descriptor answers ACL calls
+since the overlay's descriptors serve no ACL events
+.Pq no Dv DQ_EVENTS_ACL : their ACL calls are
 .Er EOPNOTSUPP
 .Pq Xr dq 4 ,
 so
@@ -2583,8 +3143,9 @@ start, so the start's ancestors are checked too, which
 does not do), from the directory's presented owner, group and mode
 (not its ACL), with the effective ids (the real ones for
 .Xr access 2 )
-and the user's login groups (a RESOLVE event carries no supplementary
-groups yet).
+and the user's login groups (the event's own supplementary groups,
+.Fn dq_event_cred ,
+are not used by the overlays yet).
 Every other node is answered REAL, or REALP
 under a restricted lookup, to its layer's path: a lower node to its host
 path, after the mirror callback has mirrored its host mount (asked once
@@ -2928,6 +3489,18 @@ Without a handler every command is
 the answer of a regular file
 .Pq Dv FIODTYPE No included
 and the one a command whose argument embeds pointers must get.
+.It Dv DQ_OP_EXTATTR
+.Xr extattr_get_fd 2 ,
+.Xr extattr_set_fd 2 ,
+.Xr extattr_delete_fd 2
+and
+.Xr extattr_list_fd 2
+of the backing file, with the request's buffer size.
+.It Dv DQ_OP_ACL
+.Er EOPNOTSUPP :
+the served object's checks read its mode bits only, so an ACL it
+showed would not be enforced
+.Pq Xr dq 4 .
 .It Dv DQ_OP_INTERRUPT
 cancels the blocked
 .Dv DQ_LOCK_SETLKW
@@ -3317,6 +3890,24 @@ The
 library first appeared in 5BSD 16.0.
 .Sh AUTHORS
 .An Kory Heard Aq Mt koryheard@icloud.com
+.Sh BUGS
+.Fn dq_swap_names_resolve
+refuses
+.Xr mkdir 2 ,
+.Xr mkfifo 2 ,
+.Xr mknod 2 ,
+.Xr symlink 2
+and
+.Xr bind 2
+at a name it removed (a whiteout) with
+.Er EPERM ,
+where the system would create the object at the free name: the original
+file still occupies the real path, and the map names regular files only.
+.Er EPERM
+is in each call's errno set and reads as a refusal, as for an immutable
+parent; it never claims the name exists, which
+.Xr stat 2
+denies.
 .Sh SECURITY CONSIDERATIONS
 The library validates every record it parses and fails with
 .Er EINVAL

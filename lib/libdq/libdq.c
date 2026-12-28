@@ -7,6 +7,8 @@
  */
 
 #include <sys/param.h>
+#define	_ACL_PRIVATE		/* struct acl, the EXTATTR/ACL bodies (C20) */
+#include <sys/acl.h>
 #include <sys/ioctl.h>
 #include <sys/sysctl.h>
 
@@ -250,7 +252,12 @@ dq_ident_from_stat(struct dq_ident_file *di, const char *path,
 
 	ds = &di->di_statfs;
 	ds->ds_type = sfs->f_type;
-	ds->ds_flags = sfs->f_flags;
+	/*
+	 * ACL support is presented only by a controller that serves the ACL
+	 * calls with an evaluation of its own (DQ_EVENTS_ACL; the kernel
+	 * refuses the claim otherwise, C20); libdq serves none.
+	 */
+	ds->ds_flags = sfs->f_flags & ~(uint64_t)(MNT_ACLS | MNT_NFS4ACLS);
 	ds->ds_bsize = sfs->f_bsize;
 	ds->ds_iosize = sfs->f_iosize;
 	ds->ds_blocks = sfs->f_blocks;
@@ -287,6 +294,13 @@ dq_ident_from_stat(struct dq_ident_file *di, const char *path,
 			di->di_pathconf.dp_valid |= (uint64_t)1 << i;
 			di->di_pathconf.dp_value[i] = value;
 		}
+		/*
+		 * ACLs as a file system mounted without them answers, with
+		 * the statfs above (C20): cp(1) and mv(1) then copy none
+		 * from a served object instead of failing on its EOPNOTSUPP.
+		 */
+		di->di_pathconf.dp_value[DQ_PC_ACL_EXTENDED] = 0;
+		di->di_pathconf.dp_value[DQ_PC_ACL_NFS4] = 0;
 	}
 	errno = saved;
 	return (0);
@@ -1783,6 +1797,154 @@ dq_event_resolve_ext(const struct dq_event *ev,
 	return (0);
 }
 
+/*
+ * The requester's credential of a RESOLVE (C14, D196): the ids the lookup
+ * runs with (the real ones under DQ_RF_REALIDS), the posted supplementary
+ * groups and the privileges the kernel evaluated.  The group array is
+ * checked to lie after the strings and the SETATTR body, 8-aligned and
+ * inside the record; anything else is EINVAL.
+ */
+int
+dq_event_cred(const struct dq_event *ev, struct dq_cred *cred)
+{
+	const struct dq_resolve_body *rb;
+	size_t bodylen, min;
+
+	if (dq_event_resolve(ev, &rb, NULL, NULL, NULL, NULL) != 0)
+		return (-1);
+	bodylen = ev->de_size - sizeof(*ev);
+	min = sizeof(*rb) + rb->drs_pathlen + 1 + rb->drs_path2len + 1 +
+	    rb->drs_startpathlen + 1 + rb->drs_startpath2len + 1 +
+	    rb->drs_rootpathlen + 1;
+	min = (min + 7) & ~(size_t)7;
+	if (rb->drs_op == DQ_ROP_SETATTR || rb->drs_op == DQ_ROP_TRUNCATE)
+		min += sizeof(struct dq_setattr_body);
+	if (rb->drs_ngroups > DQ_NGROUPS_MAX || (rb->drs_ngroups == 0 &&
+	    rb->drs_groupoff != 0) || (rb->drs_ngroups != 0 &&
+	    ((rb->drs_groupoff & 7) != 0 || rb->drs_groupoff < min ||
+	    rb->drs_groupoff > bodylen ||
+	    (bodylen - rb->drs_groupoff) / sizeof(uint32_t) <
+	    rb->drs_ngroups))) {
+		errno = EINVAL;
+		return (-1);
+	}
+	memset(cred, 0, sizeof(*cred));
+	if ((rb->drs_rflags & DQ_RF_REALIDS) != 0) {
+		cred->dcr_uid = (uid_t)ev->de_caller.dc_uid;
+		cred->dcr_gid = (gid_t)ev->de_caller.dc_gid;
+	} else {
+		cred->dcr_uid = (uid_t)ev->de_caller.dc_euid;
+		cred->dcr_gid = (gid_t)ev->de_caller.dc_egid;
+	}
+	cred->dcr_ngroups = rb->drs_ngroups;
+	cred->dcr_groups = rb->drs_ngroups == 0 ? NULL :
+	    (const uint32_t *)(const void *)((const char *)rb +
+	    rb->drs_groupoff);
+	cred->dcr_priv = rb->drs_priv;
+	cred->dcr_truncated = (rb->drs_rflags & DQ_RF_GROUPS_TRUNC) != 0;
+	return (0);
+}
+
+/* Is gid the credential's group (effective or supplementary)? */
+int
+dq_cred_groupmember(const struct dq_cred *cred, gid_t gid)
+{
+	uint32_t i;
+
+	if (gid == cred->dcr_gid)
+		return (1);
+	for (i = 0; i < cred->dcr_ngroups; i++)
+		if ((gid_t)cred->dcr_groups[i] == gid)
+			return (1);
+	return (0);
+}
+
+/*
+ * vaccess(9) for a controller (C14, D196): the owner's class for the
+ * owner, else the group's for a member, else the others'; what the class
+ * does not grant is granted by the privilege bits the kernel evaluated
+ * (DQ_SAPRIV_LOOKUP for a directory's search, EXEC for a file with an x
+ * bit, READ, WRITE, ADMIN).  Mode bits only: ACLs are not evaluated.
+ *
+ * With DQ_RF_GROUPS_TRUNC, a requester that is not the owner and whose
+ * posted groups do not hold the file's group might be a member through a
+ * group not posted.  When the group's class and the others' class decide
+ * this request differently, membership matters and is unknown: only what
+ * both classes grant counts, the privileges may grant the rest, and
+ * otherwise the answer is a refusal (never the others' class, which can
+ * grant what a member is denied), and *flagsp gets
+ * DQ_ACCESS_F_GROUPS_UNKNOWN.
+ *
+ * Returns 0, EACCES, or EPERM when DQ_ACCESS_ADMIN was asked for.
+ */
+int
+dq_access(const struct dq_cred *cred, const struct stat *st, int mode,
+    int *flagsp)
+{
+	int dac, priv, want, gbits, obits;
+	bool unknown;
+
+	if (flagsp != NULL)
+		*flagsp = 0;
+	want = mode & (R_OK | W_OK | X_OK | DQ_ACCESS_ADMIN);
+	dac = 0;
+	unknown = false;
+	if (cred->dcr_uid == st->st_uid) {
+		dac |= DQ_ACCESS_ADMIN;
+		if ((st->st_mode & S_IRUSR) != 0)
+			dac |= R_OK;
+		if ((st->st_mode & S_IWUSR) != 0)
+			dac |= W_OK;
+		if ((st->st_mode & S_IXUSR) != 0)
+			dac |= X_OK;
+	} else {
+		gbits = ((st->st_mode & S_IRGRP) != 0 ? R_OK : 0) |
+		    ((st->st_mode & S_IWGRP) != 0 ? W_OK : 0) |
+		    ((st->st_mode & S_IXGRP) != 0 ? X_OK : 0);
+		obits = ((st->st_mode & S_IROTH) != 0 ? R_OK : 0) |
+		    ((st->st_mode & S_IWOTH) != 0 ? W_OK : 0) |
+		    ((st->st_mode & S_IXOTH) != 0 ? X_OK : 0);
+		if (dq_cred_groupmember(cred, st->st_gid))
+			dac = gbits;
+		else if (cred->dcr_truncated && (gbits & want) !=
+		    (obits & want)) {
+			/*
+			 * Membership unknown: only what both classes grant
+			 * is granted; the privileges may grant the rest
+			 * (review 1 L3), else a refusal, never "other".
+			 */
+			dac = gbits & obits;
+			unknown = true;
+		} else
+			dac = obits;
+	}
+	if ((want & dac) == want)
+		return (0);
+	priv = 0;
+	if ((want & X_OK) != 0 && (dac & X_OK) == 0) {
+		if (S_ISDIR(st->st_mode)) {
+			if ((cred->dcr_priv & DQ_SAPRIV_LOOKUP) != 0)
+				priv |= X_OK;
+		} else if ((st->st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0 &&
+		    (cred->dcr_priv & DQ_SAPRIV_EXEC) != 0)
+			priv |= X_OK;
+	}
+	if ((want & R_OK) != 0 && (dac & R_OK) == 0 &&
+	    (cred->dcr_priv & DQ_SAPRIV_READ) != 0)
+		priv |= R_OK;
+	if ((want & W_OK) != 0 && (dac & W_OK) == 0 &&
+	    (cred->dcr_priv & DQ_SAPRIV_WRITE) != 0)
+		priv |= W_OK;
+	if ((want & DQ_ACCESS_ADMIN) != 0 && (dac & DQ_ACCESS_ADMIN) == 0 &&
+	    (cred->dcr_priv & DQ_SAPRIV_ADMIN) != 0)
+		priv |= DQ_ACCESS_ADMIN;
+	if ((want & (dac | priv)) == want)
+		return (0);
+	if (unknown && flagsp != NULL)
+		*flagsp |= DQ_ACCESS_F_GROUPS_UNKNOWN;
+	return ((want & DQ_ACCESS_ADMIN) != 0 ? EPERM : EACCES);
+}
+
 int
 dq_reply_resolve_fd(int q, uint64_t id, uint32_t kind, uint32_t flags,
     const struct dq_ident_file *ident, const struct dq_policy *pol,
@@ -2174,6 +2336,105 @@ dq_reply_readdir(int q, uint64_t id, uint64_t next, int eof,
 	free(buf);
 	errno = error;
 	return (ret);
+}
+
+/*
+ * Extended attributes and ACLs (ux-9, C20; dq(4)).
+ */
+int
+dq_event_extattr(const struct dq_event *ev,
+    const struct dq_extattr_body **body, const char **name,
+    const void **value, size_t *valuelen)
+{
+	const char *n;
+	size_t bodylen, off;
+
+	if (dq_event_fixed(ev, DQ_OP_EXTATTR, sizeof(**body),
+	    (const void **)body) != 0)
+		return (-1);
+	bodylen = ev->de_size - sizeof(*ev);
+	off = sizeof(**body);
+	n = NULL;
+	if ((*body)->dxa_op != DQ_XA_LIST) {
+		/* The name and its NUL, no inner NUL. */
+		if ((*body)->dxa_namelen >= bodylen - off) {
+			errno = EINVAL;
+			return (-1);
+		}
+		n = (const char *)dq_event_body(ev, NULL) + off;
+		if (n[(*body)->dxa_namelen] != '\0' ||
+		    strlen(n) != (*body)->dxa_namelen) {
+			errno = EINVAL;
+			return (-1);
+		}
+		off += (*body)->dxa_namelen + 1;
+	}
+	if (name != NULL)
+		*name = n;
+	if ((*body)->dxa_op != DQ_XA_SET) {
+		if (value != NULL)
+			*value = NULL;
+		if (valuelen != NULL)
+			*valuelen = 0;
+		return (0);
+	}
+	return (dq_event_payload(ev, off, (*body)->dxa_len, value, valuelen));
+}
+
+int
+dq_event_acl(const struct dq_event *ev, const struct dq_acl_body **body,
+    const struct acl **acl)
+{
+	const void *p;
+	size_t len;
+
+	if (dq_event_fixed(ev, DQ_OP_ACL, sizeof(**body),
+	    (const void **)body) != 0)
+		return (-1);
+	if ((*body)->dac_op != DQ_ACL_SET && (*body)->dac_op != DQ_ACL_CHECK) {
+		if (acl != NULL)
+			*acl = NULL;
+		return (0);
+	}
+	if (dq_event_payload(ev, sizeof(**body), sizeof(struct acl), &p,
+	    &len) != 0)
+		return (-1);
+	if (acl != NULL)
+		*acl = p;
+	return (0);
+}
+
+int
+dq_reply_extattr(int q, uint64_t id, uint64_t size, const void *data,
+    size_t len)
+{
+	struct dq_extattr_reply *xr;
+	char *buf;
+	int error, ret;
+
+	if ((data != NULL && size != len) || (data == NULL && len != 0)) {
+		errno = EINVAL;
+		return (-1);
+	}
+	buf = calloc(1, sizeof(*xr) + len);
+	if (buf == NULL)
+		return (-1);
+	xr = (struct dq_extattr_reply *)(void *)buf;
+	xr->dxar_size = size;
+	if (len != 0)
+		memcpy(xr + 1, data, len);
+	ret = dq_reply(q, id, 0, buf, sizeof(*xr) + len);
+	error = errno;
+	free(buf);
+	errno = error;
+	return (ret);
+}
+
+int
+dq_reply_acl(int q, uint64_t id, const struct acl *acl)
+{
+
+	return (dq_reply(q, id, 0, acl, sizeof(*acl)));
 }
 
 /*

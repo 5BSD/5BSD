@@ -7,7 +7,8 @@
 PACKAGE=	dq
 LIB=		dq
 SHLIB_MAJOR=	1
-SRCS=		libdq.c libdq_serve.c libdq_tree.c libdq_walk.c \
+SRCS=		libdq.c libdq_serve.c libdq_swapnames.c libdq_tree.c \
+		libdq_walk.c \
 		libdq_overlay.c libdq_overlay_actor.c libdq_overlay_copy.c \
 		libdq_overlay_index.c
 SRCS+=		libdq_overlay_interp.h
@@ -95,6 +96,9 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_resolve_errno_allowed_ev.3 \
 		libdq.3 dq_resolve_errno_allowed_ev_fs.3 \
 		libdq.3 dq_event_resolve_ext.3 \
+		libdq.3 dq_event_cred.3 \
+		libdq.3 dq_cred_groupmember.3 \
+		libdq.3 dq_access.3 \
 		libdq.3 dq_reply_resolve_fd.3 \
 		libdq.3 dq_reply_resolve_attr.3 \
 		libdq.3 dq_reply_resolve_link.3 \
@@ -113,11 +117,18 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_reply_resolve_pass_limits.3 \
 		libdq.3 dq_reply_resolve_fd_limits.3 \
 		libdq.3 dq_reply_resolve_swap_limits.3 \
+		libdq.3 dq_swap_names_create.3 \
+		libdq.3 dq_swap_names_destroy.3 \
+		libdq.3 dq_swap_names_add.3 \
+		libdq.3 dq_swap_answer.3 \
+		libdq.3 dq_swap_names_resolve.3 \
+		libdq.3 dq_swap_names_set_hook.3 \
 		libdq.3 dq_reply_resolve_real_limits.3 \
 		libdq.3 dq_reply_resolve_realp_limits.3 \
 		libdq.3 dq_tree_create.3 \
 		libdq.3 dq_tree_destroy.3 \
 		libdq.3 dq_tree_objects.3 \
+		libdq.3 dq_tree_get_counts.3 \
 		libdq.3 dq_serve_tree.3 \
 		libdq.3 dq_tree_root.3 \
 		libdq.3 dq_policy_default_dir.3 \
@@ -129,6 +140,10 @@ MLINKS+=	libdq.3 dq_open.3 \
 		libdq.3 dq_event_readdir.3 \
 		libdq.3 dq_dirent_add.3 \
 		libdq.3 dq_reply_readdir.3 \
+		libdq.3 dq_event_extattr.3 \
+		libdq.3 dq_event_acl.3 \
+		libdq.3 dq_reply_extattr.3 \
+		libdq.3 dq_reply_acl.3 \
 		libdq.3 dq_standing_add.3 \
 		libdq.3 dq_standing_add_limits.3 \
 		libdq.3 dq_standing_del.3 \

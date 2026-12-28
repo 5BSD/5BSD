@@ -108,7 +108,7 @@ vopx()		# set vop... [-- func...]
 	VOP_SKIP="$VSKIP $XSKIP" VOP_CUT="$VCUT $XCUT" sh $T vop $SYS "$@" | awk -F '\t' -v s="$s" '
 	    $3 ~ /^(EBADRPC|EDOOFUS|EINPROGRESS|EIDRM|ENOSYS|ENOMEM|EALREADY|ECANCELED|ECHILD|EDOM|ERPCMISMATCH|E2BIG)$/ { next }
 	    $3 == "ENOLCK" && s != "LOCK" { next }
-	    $3 == "ENOATTR" && s != "EXTATTR" && s != "ACL" && s != "OPEN" { next }
+	    $3 == "ENOATTR" && s != "EXTATTR" && s != "ACL" && s != "FEXTATTR" && s != "FACL" && s != "OPEN" { next }
 	    { print }'
 }
 
@@ -415,6 +415,10 @@ vop AUDITCTL EISDIR security/audit/audit_syscalls.c:827 "(AUDIT_OPEN_FLAGS inclu
 lookupset NFSSVC 45 lib/libsys/nfssvc.2
 lookupset VERIEXEC 46 ""
 lookupset EXTATTRCTL 47 lib/libsys/extattr_get_file.2
+# The core file of an attached process (C18, ux-8 D202): corefile_open's
+# vn_open_cred, O_CREAT | FWRITE | O_NOFOLLOW (and O_EXCL for P_SUGID),
+# coredump_vnode.c; core(5) lists no errors.
+lookupset COREDUMP 48 "" creates : create open
 
 objset()	# name value
 {
@@ -521,6 +525,31 @@ XSKIP="EROFS:zfs_zaccess_dataset_check EFBIG:ncl_bioread"	# a read-only check; n
 vopx READDIR readdir
 XSKIP=""
 echo
+# The object operations EXTATTR and ACL (C20 review 1 L4): the path
+# forms' sets without the lookup rows (a descriptor call walks no name,
+# so a missing attribute is ENOATTR, never ENOENT).
+objset FEXTATTR 74
+nfsrows FEXTATTR
+setattrs FEXTATTR
+vop FEXTATTR EINTEGRITY ufs/ffs/ffs_subr.c:294 "(inode check-hash)"
+# ZFS turns its xattr lookups' ENOENT into ENOATTR (zfs_getextattr,
+# zfs_vnops_os.c:6108-6116) before the call sees it; ENOENT reaches the
+# call through unionfs's copy-up of a set (re-check 1 R1-2); nfscl_maperr's
+# ENOENT is an NFS server's status (the nfs rule).
+XSKIP="ENOENT:contrib/openzfs ENOENT:nfscl_maperr"
+vopx FEXTATTR getextattr setextattr deleteextattr listextattr -- extattr_check_cred
+XSKIP=""
+echo
+objset FACL 75
+nfsrows FACL
+setattrs FACL
+vop FACL EINTEGRITY ufs/ffs/ffs_subr.c:294 "(inode check-hash)"
+# nfscl_maperr's ENOENT is an NFS server's status (the nfs rule: a
+# server-chosen errno is not in a set).
+XSKIP="ENOENT:nfscl_maperr"
+vopx FACL getacl setacl aclcheck -- vaccess vaccess_acl_posix1e vaccess_acl_nfs4
+XSKIP=""
+echo
 cat <<'EOF'
 # The default set of each lookup operation (dq_intent_enter); the entry
 # points of STAT, SETATTR and INTERNAL name theirs (dq_intent_errset), and
@@ -554,6 +583,7 @@ rop	DQ_ROP_XATTR	EXTATTR
 rop	DQ_ROP_ACL	ACL
 rop	DQ_ROP_REVOKE	REVOKE
 rop	DQ_ROP_INTERNAL	INTERNAL
+rop	DQ_ROP_COREDUMP	COREDUMP
 
 op	DQ_OP_READ	READ
 op	DQ_OP_READ_ASYNC	READ
@@ -567,6 +597,8 @@ op	DQ_OP_FSPACECTL	FSPACECTL
 op	DQ_OP_LOCK	LOCK
 op	DQ_OP_IOCTL	IOCTL
 op	DQ_OP_READDIR	READDIR
+op	DQ_OP_EXTATTR	FEXTATTR
+op	DQ_OP_ACL	FACL
 
 # Context rules (code, not sets), each citing the FreeBSD source:
 #

@@ -79,6 +79,7 @@
 #include <sys/unistd.h>
 #include <sys/vnode.h>
 #include <sys/dqres.h>
+#include <dev/dq/dq.h>
 
 #include <security/audit/audit.h>
 
@@ -203,10 +204,26 @@ core_vn_extend(const struct coredump_writer *cdw, off_t newsz,
  * To do this we iterate over 0..ncores to find a
  * non-existing core file name to use. If all core files are
  * already used we choose the oldest one.
+ *
+ * 5BSD: for an attached process each name is consulted (C18) and may be
+ * answered REAL; chosen (MAXPATHLEN, or NULL) gets the name of the file
+ * chosen, the REAL path of the iteration that chose it, so that the
+ * devctl note and the audit record name that file and not the last name
+ * consulted (C18 review 1 L2).
  */
+static void
+corefile_chosen(const struct dq_intent *dqi, const char *name, char *chosen)
+{
+
+	if (chosen != NULL)
+		strlcpy(chosen, dqi != NULL && dqi->di_slot[0].ds_real != NULL ?
+		    dqi->di_slot[0].ds_real : name, MAXPATHLEN);
+}
+
 static int
 corefile_open_last(struct thread *td, char *name, int indexpos,
-    int indexlen, int ncores, struct vnode **vpp)
+    int indexlen, int ncores, const struct dq_intent *dqi, char *chosen,
+    struct vnode **vpp)
 {
 	struct vnode *oldvp, *nextvp, *vp;
 	struct vattr vattr;
@@ -228,7 +245,7 @@ corefile_open_last(struct thread *td, char *name, int indexpos,
 		    i);
 		name[indexpos + indexlen] = ch;
 
-		/* dq-ledger: refused via kern/coredump_vnode.c:corefile_open */
+		/* dq-ledger: slot 0 name of kern/coredump_vnode.c:corefile_open */
 		NDINIT(&nd, LOOKUP, NOFOLLOW, UIO_SYSSPACE, name);
 		error = vn_open_cred(&nd, &flags, cmode, oflags, td->td_ucred,
 		    NULL);
@@ -239,6 +256,7 @@ corefile_open_last(struct thread *td, char *name, int indexpos,
 		NDFREE_PNBUF(&nd);
 		if ((flags & O_CREAT) == O_CREAT) {
 			nextvp = vp;
+			corefile_chosen(dqi, name, chosen);
 			break;
 		}
 
@@ -257,6 +275,7 @@ corefile_open_last(struct thread *td, char *name, int indexpos,
 			oldvp = vp;
 			VOP_UNLOCK(oldvp);
 			lasttime = vattr.va_mtime;
+			corefile_chosen(dqi, name, chosen);
 		} else {
 			vnode_close_locked(td, vp);
 		}
@@ -307,19 +326,15 @@ corefile_open(const char *comm, uid_t uid, pid_t pid, struct thread *td,
     int compress, int signum, struct vnode **vpp, char **namep)
 {
 	struct sbuf sb;
+	struct dq_intent dqi;
 	struct nameidata nd;
 	const char *format;
 	char *hostname, *name;
+	char *chosen;
 	int cmode, error, flags, i, indexpos, indexlen, oflags, ncores;
+	bool dq;
 
-	/*
-	 * D153: an attached process dumps no core.  kern_ucoredump.c checked
-	 * at the start of the dump; an ATTACH may have committed since, so
-	 * the attachment is checked again before any name is looked up.
-	 */
-	error = dqres_kpath_refused(td);
-	if (error != 0)
-		return (error);
+	chosen = NULL;
 	hostname = NULL;
 	format = corefilename;
 	name = malloc(MAXPATHLEN, M_TEMP, M_WAITOK | M_ZERO);
@@ -395,9 +410,29 @@ corefile_open(const char *comm, uid_t uid, pid_t pid, struct thread *td,
 	sbuf_finish(&sb);
 	sbuf_delete(&sb);
 
+	/*
+	 * An attached process's core (C18, ux-8 D202): the expanded name is
+	 * consulted inside its open, a kernel-origin lookup (class 3) like
+	 * the exec interpreter's, from the real or served start: PASS (a
+	 * real start), REAL (an absolute path: the controller says where)
+	 * or an errno (no core).  kern.corefile's %I names are each
+	 * consulted (corefile_open_last rewrites the digits in this buffer).
+	 * The wait is bounded by kern.dq.kernel_deadline_ms and catches no
+	 * signal; the dumping thread keeps waiting while its process exits,
+	 * and SIGKILL ends it.
+	 */
+	dq = DQRES_ATTACHED_TD(td);
+	if (dq) {
+		dq_intent_enter(td, &dqi, DQ_ROP_COREDUMP,
+		    DQI_KERNEL | DQI_NO_ERESTART);
+		dq_intent_errset(&dqi, DQ_ES_COREDUMP);
+		dq_intent_slot(&dqi, 0, name, UIO_SYSSPACE, AT_FDCWD);
+	}
 	if (indexpos != -1) {
+		if (dq)
+			chosen = malloc(MAXPATHLEN, M_TEMP, M_WAITOK | M_ZERO);
 		error = corefile_open_last(td, name, indexpos, indexlen, ncores,
-		    vpp);
+		    dq ? &dqi : NULL, chosen, vpp);
 		if (error != 0) {
 			log(LOG_ERR,
 			    "pid %d (%s), uid (%u):  Path `%s' failed "
@@ -421,6 +456,19 @@ corefile_open(const char *comm, uid_t uid, pid_t pid, struct thread *td,
 		}
 	}
 
+	/*
+	 * After a REAL answer the core is at the controller's absolute
+	 * path: the devctl note and the audit record name that file (for
+	 * %I, the file chosen, not the last name consulted).
+	 */
+	if (dq) {
+		if (error == 0 && chosen != NULL)
+			strlcpy(name, chosen, MAXPATHLEN);
+		else if (error == 0 && dqi.di_slot[0].ds_real != NULL)
+			strlcpy(name, dqi.di_slot[0].ds_real, MAXPATHLEN);
+		dq_intent_leave(td, &dqi);
+	}
+	free(chosen, M_TEMP);
 	if (error != 0) {
 #ifdef AUDIT
 		audit_proc_coredump(td, name, error);

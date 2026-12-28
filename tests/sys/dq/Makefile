@@ -42,6 +42,8 @@ ATF_TESTS_C+=	dq_start_test
 ATF_TESTS_C+=	dq_tree_oracle_test
 ATF_TESTS_C+=	dq_cwd_test
 ATF_TESTS_C+=	dq_getcwd_test
+ATF_TESTS_C+=	dq_core_test
+ATF_TESTS_C+=	dq_creds_test
 ATF_TESTS_C+=	dq_kclass_test
 ATF_TESTS_C+=	dq_exec_test
 ATF_TESTS_C+=	dq_launch_test
@@ -67,6 +69,7 @@ ATF_TESTS_C+=	dq_fdlimits_test
 ATF_TESTS_C+=	dq_execdecide_test
 ATF_TESTS_C+=	dq_follow_test
 ATF_TESTS_C+=	dq_control_test
+ATF_TESTS_C+=	dq_xattr_test
 ATF_TESTS_SH+=	dq_dtrace_test
 ATF_TESTS_SH+=	dq_testopen_test
 ATF_TESTS_SH+=	dq_oracle_test
@@ -186,6 +189,8 @@ TEST_METADATA.dq_legitimacy_test+=	is_exclusive="true"
 TEST_METADATA.dq_owner_test+=	is_exclusive="true"
 # Sets vfs.lookup_cap_dotdot: run alone.
 TEST_METADATA.dq_start_test+=	is_exclusive="true"
+# Sets debug.dq.admit_acl_events (the C20 ACL event pins): run alone.
+TEST_METADATA.dq_xattr_test+=	is_exclusive="true"
 # Creates jails: run alone.
 TEST_METADATA.dq_restricted_test+=	is_exclusive="true"
 # Creates a jail, sets compat.linux.emul_path: run alone.
@@ -196,6 +201,10 @@ TEST_METADATA.dq_dqswap_test+=	is_exclusive="true"
 # ktrace(2), swapon(2) and kldload(2): run alone (1c-iii-c).
 TEST_METADATA.dq_cwd_test+=	is_exclusive="true"
 TEST_METADATA.dq_getcwd_test+=	is_exclusive="true"
+# Sets kern.corefile, kern.sugid_coredump and kern.dq.kernel_deadline_ms (C18).
+TEST_METADATA.dq_core_test+=	is_exclusive="true"
+# Changes its umask and creates as other users in trees of its own (C14).
+TEST_METADATA.dq_creds_test+=	is_exclusive="true"
 # Creates jails, mounts tmpfs and nullfs, sets debug.dqres.fail_fhold:
 # run alone (R2-5).
 TEST_METADATA.dq_present_test+=	is_exclusive="true"

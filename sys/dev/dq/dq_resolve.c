@@ -41,6 +41,8 @@
 #include <sys/stat.h>
 #include <sys/sx.h>
 #include <sys/sysctl.h>
+#include <sys/ucred.h>
+#include <sys/unistd.h>
 
 #include <dev/dq/dq.h>
 #include <dev/dq/dq_kern.h>
@@ -229,6 +231,131 @@ dq_resolve_may_wait(struct thread *td, const struct dqres_req *rq)
 }
 
 /*
+ * The DQ_SAPRIV_* bits a RESOLVE's drs_priv evaluates (C14, D196): those
+ * vaccess(9) and the file systems can ask of this operation, and no more,
+ * since each check fires the priv SDT probes and the MAC priv hooks (dq(4)
+ * says so).  SETATTR and TRUNCATE add theirs to dsa_priv's, which the
+ * caller evaluated already.
+ */
+static uint32_t
+dq_resolve_priv_which(const struct dqres_req *rq)
+{
+	const struct dq_setattr_body *sb;
+	uint32_t w;
+	int acc;
+
+	w = DQ_SAPRIV_LOOKUP;
+	switch (rq->rq_op) {
+	case DQ_ROP_OPEN:
+		if ((rq->rq_mode & O_PATH) != 0)
+			break;
+		acc = rq->rq_mode & O_ACCMODE;
+		if (acc == O_RDONLY || acc == O_RDWR)
+			w |= DQ_SAPRIV_READ;
+		if (acc == O_WRONLY || acc == O_RDWR ||
+		    (rq->rq_mode & O_TRUNC) != 0)
+			w |= DQ_SAPRIV_WRITE;
+		if ((rq->rq_mode & O_EXEC) != 0)
+			w |= DQ_SAPRIV_EXEC;
+		if ((rq->rq_mode & O_CREAT) != 0)
+			w |= DQ_SAPRIV_WRITE | DQ_SAPRIV_SETGID;
+		break;
+	case DQ_ROP_ACCESS:
+		if ((rq->rq_mode & R_OK) != 0)
+			w |= DQ_SAPRIV_READ;
+		if ((rq->rq_mode & W_OK) != 0)
+			w |= DQ_SAPRIV_WRITE;
+		if ((rq->rq_mode & X_OK) != 0)
+			w |= DQ_SAPRIV_EXEC;
+		break;
+	case DQ_ROP_UNLINK:
+	case DQ_ROP_RMDIR:
+	case DQ_ROP_RENAME:
+		/* The parent's VWRITE; the sticky rule's VADMIN. */
+		w |= DQ_SAPRIV_WRITE | DQ_SAPRIV_ADMIN;
+		break;
+	case DQ_ROP_LINK:
+		w |= DQ_SAPRIV_WRITE | DQ_SAPRIV_LINK;
+		break;
+	case DQ_ROP_MKNOD:
+		w |= DQ_SAPRIV_MKNOD_DEV;
+		/* FALLTHROUGH */
+	case DQ_ROP_MKDIR:
+	case DQ_ROP_MKFIFO:
+	case DQ_ROP_SYMLINK:
+	case DQ_ROP_BIND:
+	case DQ_ROP_COREDUMP:	/* O_CREAT | FWRITE (C18) */
+		/* The parent's VWRITE; S_ISGID of a group not its own. */
+		w |= DQ_SAPRIV_WRITE | DQ_SAPRIV_SETGID;
+		break;
+	case DQ_ROP_CONNECT:
+		w |= DQ_SAPRIV_WRITE;
+		break;
+	case DQ_ROP_EXEC:
+	case DQ_ROP_EXEC_INTERP:
+		w |= DQ_SAPRIV_EXEC;
+		break;
+	case DQ_ROP_SETATTR:
+	case DQ_ROP_TRUNCATE:
+		sb = rq->rq_setattr;
+		if (rq->rq_op == DQ_ROP_TRUNCATE ||
+		    (sb != NULL && (sb->dsa_mask & DQ_SETATTR_F_UTIMES_NULL) !=
+		    0))
+			w |= DQ_SAPRIV_WRITE;
+		if (sb != NULL && (sb->dsa_mask & DQ_SETATTR_MODE) != 0)
+			w |= DQ_SAPRIV_STICKYFILE;
+		if (sb != NULL && (sb->dsa_mask & (DQ_SETATTR_UID |
+		    DQ_SETATTR_GID)) != 0)
+			w |= DQ_SAPRIV_RETAINSUGID;
+		break;
+	case DQ_ROP_SOCKET:
+	case DQ_ROP_SOCKETPAIR:
+		w = 0;		/* no path */
+		break;
+	default:
+		break;
+	}
+	return (w);
+}
+
+/*
+ * The requester's credential in the body (C14): drs_priv evaluated on the
+ * credential the lookup runs with (the real ids for access(2) without
+ * AT_EACCESS, as kern_accessat builds it), and at most DQ_NGROUPS_MAX
+ * supplementary groups.  td's credential is its own for the whole call,
+ * so cr_groups is read without a lock.
+ */
+static void
+dq_resolve_cred(struct thread *td, const struct dqres_req *rq,
+    struct dq_resolve_body *rb, size_t groupoff, uint32_t ngroups)
+{
+	struct ucred *cred, *usecred;
+	uint32_t *g;
+	uint32_t i;
+
+	cred = td->td_ucred;
+	usecred = cred;
+	if ((rb->drs_rflags & DQ_RF_REALIDS) != 0 &&
+	    (cred->cr_uid != cred->cr_ruid || cred->cr_gid != cred->cr_rgid)) {
+		usecred = crdup(cred);
+		usecred->cr_uid = cred->cr_ruid;
+		usecred->cr_gid = cred->cr_rgid;
+	}
+	rb->drs_priv = dqres_priv_eval(usecred, dq_resolve_priv_which(rq));
+	if (usecred != cred)
+		crfree(usecred);
+	if (rq->rq_setattr != NULL)
+		rb->drs_priv |= rq->rq_setattr->dsa_priv;
+	if ((uint32_t)cred->cr_ngroups > ngroups)
+		rb->drs_rflags |= DQ_RF_GROUPS_TRUNC;
+	rb->drs_ngroups = ngroups;
+	rb->drs_groupoff = ngroups != 0 ? (uint32_t)groupoff : 0;
+	g = (uint32_t *)(void *)((char *)rb + groupoff);
+	for (i = 0; i < ngroups; i++)
+		g[i] = (uint32_t)cred->cr_groups[i];
+}
+
+/*
  * The consultation (kern_dqres.c's dro_consult).  0 is PASS; an errno is
  * the controller's (allow-listed) or the kernel's own verdict.  ERESTART
  * leaves when the core allowed it (D149) or the lookup creates nothing,
@@ -251,7 +378,8 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 	struct dq_fd_limits dfl;
 	struct fdlimits fl;
 	struct dq_st_limits *stlim;
-	size_t body, bodylen, strlen_;
+	size_t body, bodylen, groupoff, strlen_;
+	uint32_t ngroups;
 	char *p;
 	uint32_t qflags;
 	int error, rerror, ms;
@@ -297,14 +425,18 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 		break;
 	}
 	/*
-	 * SETATTR and TRUNCATE (D161): the setattr body follows the four
-	 * strings at the next 8-byte boundary.
+	 * SETATTR and TRUNCATE (D161): the setattr body follows the five
+	 * strings at the next 8-byte boundary; the requester's
+	 * supplementary groups (C14) follow at the next one.
 	 */
 	strlen_ = roundup2(sizeof(*rb) + rq->rq_pathlen + 1 +
 	    rq->rq_path2len + 1 + rq->rq_startpathlen + 1 +
 	    rq->rq_startpath2len + 1 + rq->rq_rootpathlen + 1, 8);
-	bodylen = strlen_ + (rq->rq_setattr != NULL ?
-	    sizeof(struct dq_setattr_body) : 0);
+	groupoff = roundup2(strlen_ + (rq->rq_setattr != NULL ?
+	    sizeof(struct dq_setattr_body) : 0), 8);
+	ngroups = (uint32_t)MIN(MAX(td->td_ucred->cr_ngroups, 0),
+	    DQ_NGROUPS_MAX);
+	bodylen = roundup2(groupoff + ngroups * sizeof(uint32_t), 8);
 	rb = malloc(bodylen, M_DQ, M_WAITOK | M_ZERO);
 	if (rq->rq_setattr != NULL)
 		memcpy((char *)rb + strlen_, rq->rq_setattr,
@@ -317,6 +449,24 @@ dq_resolve_consult(struct thread *td, struct dqres_binding *b,
 	/* An open whose file is not installed takes no answer block. */
 	if (noinstall)
 		rb->drs_rflags |= DQ_RF_NOINSTALL;
+	/* access(2) without AT_EACCESS runs with the real ids (C14). */
+	if (rq->rq_op == DQ_ROP_ACCESS && (td->td_dqintent == NULL ||
+	    (td->td_dqintent->di_flags & DQI_EACCESS) == 0))
+		rb->drs_rflags |= DQ_RF_REALIDS;
+	dq_resolve_cred(td, rq, rb, groupoff, ngroups);
+	/*
+	 * C16 review 1 (H2): a user lookup whose absolute names and start
+	 * hints are relative to another root than the owner's, or that
+	 * comes from a jail the owner cannot see, says so; a controller
+	 * must not read its names in its own namespace.  Only the
+	 * requester's own class with no lock held is evaluated (the
+	 * kernel's classes are never named against the owner's namespace),
+	 * and a lookup without a path (sockets) is not.
+	 */
+	if (rq->rq_class == DQ_RCLASS_USER && rq->rq_expected_locks == 0 &&
+	    rq->rq_start_kind != DQ_START_NONE &&
+	    dq_queue_names_foreign(q, td))
+		rb->drs_rflags |= DQ_RF_OTHERROOT;
 	rb->drs_start_kind = rq->rq_start_kind;
 	rb->drs_start = rq->rq_start;
 	rb->drs_start2_kind = rq->rq_start2_kind;
@@ -1488,6 +1638,9 @@ dq_resolve_mint_prepare(struct dq_queue *q, uint64_t id, struct dq_data *dd,
 	if (error == 0)
 		error = dq_policy_validate_kind(rm->drm_kind, &rm->drm_policy,
 		    &reason);
+	if (error == 0)
+		error = dq_ident_policy_check(&rm->drm_ident, &rm->drm_policy,
+		    &reason);
 	if (error == 0 && rt != NULL && rm->drm_ident.di_size != rt->drt_len) {
 		reason = DQ_REASON_TARGET;
 		error = EINVAL;
@@ -1622,6 +1775,13 @@ dq_resolve_swap_prepare(struct dq_queue *q, uint64_t id, struct dq_data *dd,
 		error = EINVAL;
 		goto refused;
 	}
+#ifdef DQ_FAULT_INJECTION
+	/* debug.dq.refuse_swap_reply: refused before the take (C6 pin). */
+	if (dq_faultinj_swap_refuse()) {
+		error = EFTYPE;
+		goto refused;
+	}
+#endif
 	/*
 	 * The entry must stand for the program's own open (FDSWAP_PLAIN)
 	 * and moves with the take (FDSWAP_CONSUME, Q6): from here the

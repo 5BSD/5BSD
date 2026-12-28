@@ -248,13 +248,17 @@ kern_socket(struct thread *td, int domain, int type, int protocol)
 		return (error);
 #endif
 	/*
-	 * Attached (D155): EMFILE first, as falloc below would be upstream,
-	 * then socreate's checks and the consultation; the slot is taken
-	 * only after a PASS.
+	 * Attached (D155, D209): the file first, as falloc would make it
+	 * upstream: ENFILE (_falloc_noinstall), then EMFILE (fdroom), so a
+	 * process at either limit posts nothing; then socreate's checks
+	 * and the consultation; the slot is taken only after a PASS.
 	 */
 	dq = DQRES_ATTACHED_TD(td);
 	prp = NULL;
 	if (dq) {
+		error = _falloc_noinstall(td, &fp, 2);
+		if (error != 0)
+			return (error);
 		error = fdroom(td, 1);
 		if (error == 0)
 			error = socket_dq_find(td, domain, type, protocol, 0,
@@ -265,12 +269,17 @@ kern_socket(struct thread *td, int domain, int type, int protocol)
 		if (error == 0)
 			error = socket_dq_refind(td, domain, type, protocol, prp,
 			    SOCKET_DQ_PROTOCOL(prp, protocol));
+		if (error == 0)
+			error = finstall_refed(td, fp, &fd, oflag, NULL);
+		if (error != 0) {
+			falloc_abort(td, fp);
+			return (error);
+		}
+	} else {
+		error = falloc(td, &fp, &fd, oflag);
 		if (error != 0)
 			return (error);
 	}
-	error = falloc(td, &fp, &fd, oflag);
-	if (error != 0)
-		return (error);
 	/* An extra reference on `fp' has been held for us by falloc(). */
 	if (dq)
 		error = socreate_proto(prp, domain, &so, type, protocol,

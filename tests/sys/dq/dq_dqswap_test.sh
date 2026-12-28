@@ -43,6 +43,29 @@ drops_body()
 	atf_check -s exit:0 -o ignore grep -q 'RESOLVE open "orig" .* -> SWAP' log
 }
 
+atf_test_case names
+names_head()
+{
+	atf_set "descr" "the swapped name's other calls reach the substitute " \
+	    "(libdq dq_swap_names): stat shows it, chmod changes it"
+	atf_set "require.user" "root"
+}
+names_body()
+{
+	require_dq
+	echo ORIGINAL > orig
+	echo SUBSTITUTE > subst
+	chmod 644 orig subst
+	chown nobody subst
+	# stat(1) of orig shows the substitute's size; chmod reaches it.
+	atf_check -s exit:0 -o inline:"11\nSUBSTITUTE\n" -e empty \
+	    "$(atf_get_srcdir)/dqswap" -l log -s orig=subst \
+	    /bin/sh -c 'stat -f %z orig; cat orig; chmod 600 orig'
+	atf_check -s exit:0 -o inline:"600\n" stat -f %Lp subst
+	atf_check -s exit:0 -o inline:"644\n" stat -f %Lp orig
+	atf_check -s exit:0 -o ignore grep -q "the substitute's name" log
+}
+
 atf_test_case cannot_reach
 cannot_reach_head()
 {
@@ -184,6 +207,7 @@ jailed_command_cleanup()
 atf_init_test_cases()
 {
 	atf_add_test_case drops
+	atf_add_test_case names
 	atf_add_test_case cannot_reach
 	atf_add_test_case setid_cleared
 	atf_add_test_case readonly_block
