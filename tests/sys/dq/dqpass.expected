@@ -54,14 +54,12 @@
 # Design 11: kernel consumers of an attached caller's path.  md(4) looks
 # its vnode up under its own locks and refuses an attached caller
 # (dqres_kpath_refused); nmount(2) consults the path-valued options and
-# refuses an unterminated one; unmount(2) consults the path and has no
-# fallback to the literal mount-on name (D127 class 2), so its missing
-# name is ENOENT, not EINVAL (also the unmount rows of
-# errno_libc_and_syscall and of ktrace_sysret's KTR_SYSRET records).
+# refuses an unterminated one.  Since C18 (D207) unmount(2) falls back to
+# the literal mount-on name after a PASS as unattached, so
+# procnet_admin_test:unmount_fallback and the unmount rows of
+# procnet_syscall_test agree and have no entry.
 ^procnet/procnet_admin_test:(md_attach_vnode|swap_md_vnode)[[:space:]]  # by-design D127: md(4) looks its vnode up under its locks, dqres_kpath_refused EPERM
 ^procnet/procnet_admin_test:nmount_unterminated[[:space:]]  # ux-8 D207: an unterminated path option is EINVAL for an attached caller
-^procnet/procnet_admin_test:unmount_fallback[[:space:]]  # ux-8 D207: no literal mount-on fallback for an attached caller
-^procnet/procnet_syscall_test:(errno_libc_and_syscall|ktrace_sysret)[[:space:]]  # ux-8 D207: their unmount rows, ENOENT not EINVAL
 
 # D155: an attached socketpair(2) tests its room for two descriptors
 # before soattach, so with a full table it is EMFILE where the
