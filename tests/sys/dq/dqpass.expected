@@ -21,6 +21,13 @@
 # I5: no set-user-id or set-group-id transition while attached
 # (P2_NO_NEW_PRIVS), no authority installation.
 ^procnet/procnet_exec_test:(setgid_by_unpriv|setuid_by_root|setuid_by_unpriv|setuid_clears_pdeathsig)[[:space:]]  # by-design D137: I5, no set-id transition while attached
+# The same refusal decides core_sugid's set-uid helper: it runs with the
+# caller's ids, so it is not P_SUGID and dumps as any program of that user
+# (kern.sugid_coredump does not apply, the core is the caller's, and it
+# replaces the caller's own core file).  Since C18 an attached process
+# dumps a core (D202); before it the D153 row left the case out.  Only a
+# pass unattached and a failure attached are left out.
+^procnet/procnet_core_test:core_sugid[[:space:]](passed|failed)$  # by-design D137: I5, the set-uid helper keeps the caller's ids, so no set-id core rule applies
 ^procnet/procnet_boundary_test:no_new_privs_fork[[:space:]]  # by-design D150: ATTACH sets P2_NO_NEW_PRIVS
 # P2_NO_NEW_PRIVS (set at ATTACH, D150): execve_nosetid() keeps the old
 # credential, so an exec does not reset the saved ids to the effective
@@ -47,14 +54,12 @@
 # Design 11: kernel consumers of an attached caller's path.  md(4) looks
 # its vnode up under its own locks and refuses an attached caller
 # (dqres_kpath_refused); nmount(2) consults the path-valued options and
-# refuses an unterminated one; unmount(2) consults the path and has no
-# fallback to the literal mount-on name (D127 class 2), so its missing
-# name is ENOENT, not EINVAL (also the unmount rows of
-# errno_libc_and_syscall and of ktrace_sysret's KTR_SYSRET records).
+# refuses an unterminated one.  Since C18 (D207) unmount(2) falls back to
+# the literal mount-on name after a PASS as unattached, so
+# procnet_admin_test:unmount_fallback and the unmount rows of
+# procnet_syscall_test agree and have no entry.
 ^procnet/procnet_admin_test:(md_attach_vnode|swap_md_vnode)[[:space:]]  # by-design D127: md(4) looks its vnode up under its locks, dqres_kpath_refused EPERM
 ^procnet/procnet_admin_test:nmount_unterminated[[:space:]]  # ux-8 D207: an unterminated path option is EINVAL for an attached caller
-^procnet/procnet_admin_test:unmount_fallback[[:space:]]  # ux-8 D207: no literal mount-on fallback for an attached caller
-^procnet/procnet_syscall_test:(errno_libc_and_syscall|ktrace_sysret)[[:space:]]  # ux-8 D207: their unmount rows, ENOENT not EINVAL
 
 # D155: an attached socketpair(2) tests its room for two descriptors
 # before soattach, so with a full table it is EMFILE where the
