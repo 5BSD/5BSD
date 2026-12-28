@@ -250,9 +250,10 @@ class Schema(unittest.TestCase):
         self.assertIn('incompatible', self.last.stderr)
         # A read-only command converts it (the database is writable).
         self.pkg(self.new, 'info')
-        self.assertIn('Converted the package database from 5BSD schema '
-                      '1000 to version 42',
-                      self.last.stdout + self.last.stderr)
+        # On stderr, so the output of the command that converts is kept.
+        self.assertIn('converted the package database from 5BSD schema '
+                      '1000 to version 42', self.last.stderr)
+        self.assertNotIn('converted', self.last.stdout)
         self.assert_stock_42()
         self.assertEqual(self.raw(self.new, 'victim'), victim)
         # Repeats of a body within one package become their own bodies.
@@ -292,6 +293,73 @@ class Schema(unittest.TestCase):
         self.sql('DROP TABLE pkg_lua_script_5bsd')
         self.pkg(self.new, 'info', '-q')
         self.assert_stock_42()
+
+    def test_concurrent_first_opens(self):
+        """Several pkg commands opening a schema 1000 database at once: one
+        converts it, the others find it converted under the write lock.
+
+        A pkg shell holds BEGIN IMMEDIATE (confirmed by its output) while
+        the commands start, so they read version 1000 and then queue on the
+        lock; the round repeats on fresh copies of one 1000 database.
+        """
+        self.seed_and_victim(self.old)
+        self.assertEqual(self.user_version(), 1000)
+        template = self.base / 'template.sqlite'
+        shutil.copyfile(self.db, template)
+        rounds, width = 10, 6
+        failures = []
+        for r in range(rounds):
+            for f in self.db.parent.iterdir():
+                f.unlink()
+            shutil.copyfile(template, self.db)
+            holder = subprocess.Popen(
+                [self.new, '-C', '/dev/null', '-o',
+                 'PKG_DBDIR=%s' % self.db.parent, 'shell'],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            holder.stdin.write("BEGIN IMMEDIATE; SELECT 'held';\n")
+            holder.stdin.flush()
+            self.assertEqual(holder.stdout.readline().strip(), 'held')
+            env = dict(os.environ, INSTALL_AS_USER='yes')
+            procs = [subprocess.Popen(
+                [self.new, '-C', '/dev/null', '-R', str(self.norepos),
+                 '-r', str(self.root), 'info', '-q'],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                env=env) for _ in range(width)]
+            holder.stdin.write('ROLLBACK;\n')
+            holder.stdin.close()
+            holder.wait(timeout=60)
+            holder.stdout.close()
+            for proc in procs:
+                out, err = proc.communicate(timeout=120)
+                if proc.returncode != 0:
+                    failures.append('round %d: rc %d: %s' %
+                                    (r, proc.returncode, err.strip()[:300]))
+            self.assertEqual(self.user_version(), 42)
+        self.assertEqual(failures, [])
+        self.assert_stock_42()
+
+    def test_readonly_1000_database(self):
+        """A user who may not write a schema 1000 database reads it in
+        order and leaves it unconverted."""
+        if os.geteuid() == 0:
+            self.skipTest('needs a user that file modes restrict (not root)')
+        victim = self.seed_and_victim(self.old)
+        self.assertEqual(self.user_version(), 1000)
+        files = list(self.db.parent.iterdir())
+        for f in files:
+            os.chmod(f, 0o444)
+        os.chmod(self.db.parent, 0o555)
+        try:
+            self.assertEqual(self.raw(self.new, 'victim'), victim)
+            self.assertEqual(self.raw(self.stock, 'victim'), victim)
+            self.pkg(self.new, 'lock', '-y', 'seed', check=False)
+            self.assertNotEqual(self.last.returncode, 0)
+            self.assertNotIn('converted', self.last.stderr)
+        finally:
+            os.chmod(self.db.parent, 0o755)
+            for f in files:
+                os.chmod(f, 0o644)
+        self.assertEqual(self.user_version(), 1000)
 
     def test_laptop_recovery(self):
         """The 2026-12-27 laptop: FreeBSD's pkg 2.10.0 replaced 5BSD's 2.9.4
