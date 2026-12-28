@@ -10069,6 +10069,7 @@ vmx_nested_software_msrs_install(struct vmx_vcpu *vcpu,
 	struct vmx_nested_msr_entry entries[
 	    VMX_NESTED_SOFTWARE_MSR_COUNT];
 	enum vmx_nested_msr_apply_outcome outcome;
+	bool switch_tsc_aux;
 	uint32_t count, failed_entry;
 	int error;
 
@@ -10088,8 +10089,11 @@ vmx_nested_software_msrs_install(struct vmx_vcpu *vcpu,
 	    vcpu->nested_tsc_aux_residency !=
 	    VMX_NESTED_TSC_AUX_L2_PAUSED))
 		return (EINVAL);
-	error = vmx_nested_software_msr_list(software,
-	    vmx_have_msr_tsc_aux, entries, nitems(entries), &count);
+	/* A paused L2 already has the host AUX resident on this CPU. */
+	switch_tsc_aux = vmx_have_msr_tsc_aux &&
+	    vcpu->nested_tsc_aux_residency != VMX_NESTED_TSC_AUX_L2_PAUSED;
+	error = vmx_nested_software_msr_list(software, switch_tsc_aux,
+	    entries, nitems(entries), &count);
 	if (error != 0)
 		return (error);
 	error = vmx_nested_msr_list_apply(entries, count,
@@ -10130,7 +10134,7 @@ vmx_nested_software_msrs_install(struct vmx_vcpu *vcpu,
 	 * A later transaction rollback still uses its independently captured
 	 * hardware image.
 	 */
-	if (transition == VMX_NESTED_HARDWARE_MSR_EXIT)
+	if (transition == VMX_NESTED_HARDWARE_MSR_EXIT && switch_tsc_aux)
 		vmx_msr_guest_exit_tsc_aux(vcpu->vmx, vcpu);
 	return (0);
 }
