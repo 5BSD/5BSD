@@ -40,38 +40,42 @@ The operations, from `sys/dev/mac_capability/mac_capability_coalition_proto.h`:
 | Operation | Effect |
 |---|---|
 | `ENLIST`, `ENLIST_SET` | add one member, or several in one call (stops at the first error) |
-| `JOIN` | the caller joins |
+| `JOIN` | the caller joins (only before its first exec, and only if it is in no coalition) |
 | `TERMINATE` | signal every process, remove every jail, shut down every socket, revoke every instance |
-| `GRACEFUL` | deliver a signal, wait `timeout_ms`, then `SIGKILL` survivors |
-| `SET_SIGNAL` | choose the termination signal |
+| `GRACEFUL` | stop taking members, deliver a signal, wait `timeout_ms`, then terminate (`SIGKILL` to survivors) |
+| `SET_SIGNAL` | choose the termination signal (1 to `NSIG - 1`; 0, once "release", is `EINVAL`) |
 | `SET_DEADLINE` | time-bounded lifetime: signal at `timeout_ms`, optional grace, then `SIGKILL` |
-| `SET_WATCHDOG`, `HEARTBEAT` | dead-man switch: terminate unless a heartbeat arrives within `timeout_ms` |
-| `WATCHDOG_STAT` | the watchdog's arm count, last arm time, deadline and the absolute time its callout is set for (each arm is exact, precision 0); op 1000, in the 5BSD high block |
-| `SET_LEADER` | name a process whose exit terminates the whole coalition |
+| `SET_LEADER` | name a member process (or jail, or instance) whose end terminates the whole coalition |
 | `SET_RESPONSIBLE` | record, once, the coalition this one exists on behalf of (see below) |
 | `STAT` | member counts by type, flags (`COF_*`), signal, nesting depth, the permanent id, the responsible id, both leader pids |
-| `RUSAGE` | aggregate RSS, VSZ, CPU time, faults and block I/O across process members |
+| `RUSAGE` | aggregate RSS, VSZ, CPU time, faults and block I/O of live members, plus the usage of members already reaped; zombie and started/exited counts |
+
+The watchdog operations (`SET_WATCHDOG`, `HEARTBEAT`, `WATCHDOG_STAT`) and
+`JOIN_REHOME` are retired: their numbers answer `EINVAL` and are never
+reused.
 
 Notifications carry a `COALITION_NOTE_*` bitmask: `MEMBER_ADDED`,
 `MEMBER_REMOVED`, `TERMINATING`, `TERMINATED`, `LEADER_DIED`,
-`DEADLINE_FIRED`, `WATCHDOG_FIRED`, `GRACE_STARTED`. While a coalition is
-terminating or in a grace period (`COF_TERMINATING`, `COF_GRACE_ACTIVE`) new
-members are refused with `EBUSY`. Errors come back as raw errno values in
-the reply's `status` field; the man page lists them.
+`DEADLINE_FIRED`, `GRACE_STARTED`. Once termination is requested
+(`TERMINATE`, `GRACEFUL`, a deadline, the leader's exit or the last close)
+the coalition takes no member again: enlist and join answer `ESHUTDOWN`,
+and a member's `fork(2)` fails with `EAGAIN`. Errors come back as raw errno
+values in the reply's `status` field; the man page lists them.
 
 ## Fork, pdfork and jails
 
-Membership follows the process family. The service registers a
-`process_fork` event handler: every child of a member, `fork(2)` and
-`pdfork(2)` alike, is enlisted automatically (the `fork-inherit` probe
-fires), so a unit that forks or pdforks helpers keeps them under its
-supervisor's handle and its identity without any cooperation. A membership
-that was only inherited (or taken with `JOIN`) is not pinned: whoever holds
-the process's descriptor may re-home it by enlisting the procdesc into
-another coalition, which is how a factory hands a worker it created to a
-consumer's coalition. An explicit procdesc enlist is pinned and a second
-enlist fails with `EBUSY`. The launcher itself is in no coalition, so the
-units it pdforks start unbound and are enlisted into their fresh coalition.
+Membership follows the process family, and process membership lives in the
+base system (`sys/kern/kern_coalition.c`, `sys/sys/coalition.h`): `fork(2)`
+admits a member's fork only while its coalition takes members and links the
+child into it at the point the child becomes visible, so a unit that forks
+or pdforks helpers keeps them under its supervisor's handle and its identity
+without any cooperation. A process belongs to one coalition for life: from
+that fork, or from an enlist of its descriptor or a `JOIN` made before its
+first exec, until it is reaped. Nothing moves it to another coalition
+(enlisting a member, or a process that has exec'd, is `EBUSY`), and a zombie
+stays a member, visible in `ki_coalition`, until its parent waits for it.
+The launcher itself is in no coalition, so the units it pdforks start
+unbound and are enlisted into their fresh coalition before their exec.
 
 A jail is held while it is a member: enlisting a jail descriptor takes a
 `prison_hold()` and refuses a prison that is no longer valid. On
@@ -88,15 +92,15 @@ inventory records the one use-after-free found in this path as fixed in
 ## Limits
 
 Two sysctls bound the whole facility, and both are soft:
-`kern.mac_capability_coalition.max` (default 1024 coalitions) and
-`kern.mac_capability_coalition.max_members` (default 8192 members across all
-coalitions); zero disables either. Concurrent connect, enlist and fork can
-overshoot by the number of racing callers, which is why they are documented
-as best effort. An explicit enlist over the limit fails; a `fork(2)` by a
-member over the limit still succeeds, but the child is left outside the
-coalition, a warning is logged and the `deny` probe fires with reason
-`fork-limit`. `kern.mac_capability_coalition.count` and `.members` report
-the live totals.
+`kern.mac_capability_coalition.max` (default `kern.maxproc`, one coalition
+for every possible process) and `kern.mac_capability_coalition.max_members`
+(default 8192 non-process members across all coalitions); zero disables
+either. Process members are bounded by `kern.maxproc` and `RLIMIT_NPROC`,
+not by `max_members`; a per-coalition process cap is the RCTL `coalition`
+subject of slice C2. Concurrent connect and enlist can overshoot by the
+number of racing callers, which is why they are documented as best effort.
+`kern.mac_capability_coalition.count` and `.members` report the live
+totals.
 
 ## How the plane uses coalitions
 
@@ -155,12 +159,13 @@ switchboard decides the parent from the launch context, following the
 The root coalition is a member-less, self-rooted coalition switchboard
 mints at startup, so every chain that does not end in a session or a
 self-rooted provider ends at the system. A login session is a coalition
-too: an authenticated user grant has a separate session coalition using release
-signal zero. Shared PAM receives that descriptor alongside the protected grant
-and atomically joins before the normal UID transition. Ordinary login, su, and
-sshd need no channel-preservation or coalition code. Forked shells and programs
-inherit membership. Releasing a session record never kills a detached process
-that outlived the login. Coalition membership is attribution, not authority.
+too. Forked shells and programs inherit membership. Closing a coalition
+always terminates its processes: a background job left in a login's
+coalition dies when that coalition is closed at logout, even under
+`nohup(1)` (a deliberate difference from other Unix systems, stated in
+`mac_capability_coalition(4)` CAVEATS); a job that must outlive the session
+is started as a switchboard unit. Coalition membership is attribution, not
+authority.
 
 What consumes it: `switchboardctl services` prints `coal=` and `resp=` per
 unit and `switchboardctl tree` draws the chains; `ps -o coal,rcoal,rpid`
@@ -200,11 +205,10 @@ belongs to a root-owned System bundle, as BSDConfine does for its
 sessions. The `cap_process(2)` origin calls that once carried a separate
 attribution are gone.
 
-The kernel watchdog is not what the manifest `watchdog { interval }` key
-uses. That feature is implemented by switchboard over the unit's service
-channel with `service_heartbeat(3)`; no shipped component calls
-`COALITION_OP_SET_WATCHDOG` or `COALITION_OP_HEARTBEAT`. Both remain
-available to a supervisor that wants a kernel-enforced dead-man switch.
+The manifest `watchdog { interval }` key is implemented by switchboard over
+the unit's service channel with `service_heartbeat(3)`; the coalition's own
+kernel watchdog is retired (time-limited processes use a deadline, and RCTL
+once slice C2 lands).
 
 ## The accounting service
 

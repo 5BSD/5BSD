@@ -479,7 +479,6 @@ int	mac_cap_protect(int capprotect_fd, int pd_fd, uint32_t flags);
 struct coalition_stat_reply;
 int	mac_cap_coalition_set_responsible(int coalition_fd, int parent_fd,
 	    uint32_t flags);
-int	mac_cap_coalition_set_signal(int coalition_fd, int sig);
 int	mac_cap_coalition_stat(int coalition_fd, struct coalition_stat_reply *sr);
 
 /* responsibility.c — responsible-parent attribution of launched units */

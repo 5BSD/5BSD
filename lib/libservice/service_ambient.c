@@ -20,7 +20,6 @@
 #include <sys/syscall.h>
 #include <sys/sysctl.h>
 
-#include <dev/mac_capability/mac_capability_coalition_proto.h>
 #include <dev/mac_capability/mac_capability_ioctl.h>
 
 #include <capability.h>
@@ -159,22 +158,6 @@ service_install_ambient_lookup(int fd)
 		return (-1);
 	/* Discovery is a route; the separate authority context identifies software. */
 	return (process_context(MAC_CAP_PROCESS_SET, fd, 0, NULL));
-}
-
-int
-service_session_join_fd(int fd)
-{
-	struct coalition_req_hdr request = { .op = COALITION_OP_JOIN_REHOME };
-	struct coalition_reply response;
-	size_t length = sizeof(response), nfds = 0;
-
-	if (capability_kernel_call(fd, &request, sizeof(request), NULL, 0,
-	    &response, &length, NULL, &nfds) == -1)
-		return (-1);
-	if (length != sizeof(response) || nfds != 0 ||
-	    response.status < 0 || response.status > ELAST)
-		return (errno = EBADMSG, -1);
-	return (response.status == 0 ? 0 : (errno = response.status, -1));
 }
 
 /*

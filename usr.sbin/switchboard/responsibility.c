@@ -586,8 +586,11 @@ svc_boot_id(char *buf, size_t len)
 }
 
 /*
- * The system's attribution root: a member-less, self-rooted coalition with
- * no termination signal, held for switchboard's lifetime.
+ * The system's attribution root: a member-less, self-rooted coalition held
+ * for switchboard's lifetime.  It has no process member (switchboard is in
+ * no coalition and never joins it), so closing it signals nobody; it keeps
+ * the default termination signal (a coalition can no longer "release" its
+ * processes, kernel-identity-and-coalitions.md 5.3).
  */
 int
 svc_responsibility_root_init(void)
@@ -602,7 +605,6 @@ svc_responsibility_root_init(void)
 		return (-1);
 	if (cap_clofork_limit(fd, CAP_CLOFORK_LOCKED) == -1 ||
 	    cap_cloexec_limit(fd, CAP_CLOEXEC_LOCKED) == -1 ||
-	    mac_cap_coalition_set_signal(fd, 0) != 0 ||
 	    mac_cap_coalition_set_responsible(fd, -1, COALITION_RESP_SELF) != 0 ||
 	    mac_cap_coalition_stat(fd, &sr) != 0) {
 		error = errno;

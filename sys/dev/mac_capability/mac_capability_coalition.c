@@ -13,9 +13,17 @@
  * readiness.  Terminating the coalition revokes all members:
  *
  *   - mac_capability members: mac_capability_instance_revoke()
- *   - processes: kern_psignal(SIGKILL)
+ *   - processes: the coalition core's termination walk (sys/coalition.h)
  *   - jails: prison_remove()
  *   - sockets: soshutdown(SHUT_RDWR)
+ *
+ * Process members belong to the coalition core in base (kern_coalition.c,
+ * kernel-identity-and-coalitions.md section 5): a process is linked by
+ * fork or by a first ENLIST or JOIN before its exec, is never moved, and
+ * stays a member until it is reaped.  This file keeps every descriptor
+ * operation and the non-process members.  Closing a coalition always
+ * terminates its processes (no release mode); a member that closes its own
+ * coalition is signalled like the others, when its call returns.
  *
  * Userspace API (via MAC_CAPABILITY_CALL or MAC_CAPABILITY_SENDMSG on coalition fd):
  *   COALITION_OP_ENLIST      — attach member fd
@@ -23,28 +31,27 @@
  *   COALITION_OP_ENLIST_SET  — attach multiple member fds
  *   COALITION_OP_TERMINATE   — kill all members
  *   COALITION_OP_STAT        — query coalition state
- *   COALITION_OP_SET_SIGNAL  — set termination signal
+ *   COALITION_OP_SET_SIGNAL  — set termination signal (1..NSIG-1)
  *   COALITION_OP_GRACEFUL    — signal → grace → SIGKILL
  *   COALITION_OP_SET_DEADLINE — auto-terminate after timeout
- *   COALITION_OP_SET_WATCHDOG — dead-man switch
- *   COALITION_OP_HEARTBEAT   — re-arm watchdog (absolute deadline)
- *   COALITION_OP_WATCHDOG_STAT — watchdog arm count, arm time, deadline,
- *                              scheduled callout time, last expiry
  *   COALITION_OP_SET_LEADER  — designate leader (death triggers term)
  *   COALITION_OP_RUSAGE      — aggregate resource usage
  *   COALITION_OP_SET_RESPONSIBLE — record the responsible parent (set once)
  *
- * Identity: every coalition carries a permanent 64-bit id (co_id) and an
- * optional, immutable "responsible parent" edge (co_responsible): the
- * coalition on whose behalf this one exists.  The edge is attribution only —
- * it never affects membership, signals, nesting, or lifetime — and it pins
- * the parent structure (not its members) so a chain can always be walked
- * back from a live process to the session or system that caused it.
+ * Identity: every coalition carries a permanent 64-bit id (the core's
+ * cc_id) and an optional, immutable "responsible parent" edge (the core's
+ * cc_responsible): the coalition on whose behalf this one exists.  The edge
+ * is attribution only — it never affects membership, signals, nesting, or
+ * lifetime — and it pins the parent structure (not its members) so a chain
+ * can always be walked back from a live process to the session or system
+ * that caused it.
  *
  * Lock order:
- *   coalition_proc_hash_lock (rwlock, global)
+ *   coalition_nest_lock (sx, global; nested enlist, responsible edges)
  *     → co_sx (sx lock, per-coalition)
  *       → child co_sx (parent before child for nested coalitions)
+ *         → PROC_LOCK → the core's cc_mtx (a leaf)
+ * A termination walk runs without co_sx (it may sleep re-finding members).
  */
 
 #include <sys/param.h>
@@ -65,6 +72,7 @@
 #include <sys/filedesc.h>
 #include <sys/stat.h>
 #include <sys/capsicum.h>
+#include <sys/coalition.h>
 #include <sys/procdesc.h>
 #include <sys/jail.h>
 #include <sys/jaildesc.h>
@@ -109,9 +117,7 @@ SDT_PROBE_DEFINE2(mac_capability_coalition, , , enlist, "int", "int");
 SDT_PROBE_DEFINE2(mac_capability_coalition, , , join, "pid_t", "int");
 SDT_PROBE_DEFINE2(mac_capability_coalition, , , terminate, "u_int", "int");
 SDT_PROBE_DEFINE1(mac_capability_coalition, , , close, "u_int");
-SDT_PROBE_DEFINE1(mac_capability_coalition, , , member__exit, "pid_t");
 SDT_PROBE_DEFINE1(mac_capability_coalition, , , leader__exit, "pid_t");
-SDT_PROBE_DEFINE2(mac_capability_coalition, , , fork__inherit, "pid_t", "pid_t");
 SDT_PROBE_DEFINE3(mac_capability_coalition, , , call__done,
     "uint32_t", "int", "sbintime_t");
 SDT_PROBE_DEFINE3(mac_capability_coalition, , , deny,
@@ -120,14 +126,8 @@ SDT_PROBE_DEFINE2(mac_capability_coalition, , , signal__set,
     "int", "int");
 SDT_PROBE_DEFINE4(mac_capability_coalition, , , deadline__set,
     "uint32_t", "int", "uint32_t", "int");
-SDT_PROBE_DEFINE2(mac_capability_coalition, , , watchdog__set,
-    "uint32_t", "int");
-SDT_PROBE_DEFINE1(mac_capability_coalition, , , heartbeat,
-    "uint32_t");
 SDT_PROBE_DEFINE2(mac_capability_coalition, , , deadline__expire,
     "const char *", "int");
-SDT_PROBE_DEFINE1(mac_capability_coalition, , , watchdog__expire,
-    "int");
 SDT_PROBE_DEFINE3(mac_capability_coalition, , , graceful,
     "int", "uint32_t", "int");
 SDT_PROBE_DEFINE3(mac_capability_coalition, , , responsible__set,
@@ -157,12 +157,15 @@ struct coalition_dependency {
 
 static void coalition_dependency_task(void *, int);
 
+/*
+ * A non-process member.  Process members are not entries here: they are
+ * the processes on the coalition core's list (sys/coalition.h).
+ */
 struct coalition_member {
 	TAILQ_ENTRY(coalition_member)	cm_link;
-	LIST_ENTRY(coalition_member)	cm_hash;	/* process hash */
-	struct file		*cm_fp;		/* held reference (NULL for JOIN) */
+	struct file		*cm_fp;		/* held reference */
 	struct coalition	*cm_coalition;
-	void			*cm_data;	/* proc ptr for process members */
+	void			*cm_data;	/* prison for jail members */
 	struct coalition	*cm_nested_co;	/* ref'd child coalition (nested only) */
 	struct coalition_dependency *cm_dependency; /* co_sx */
 	int			cm_dtype;
@@ -177,6 +180,12 @@ struct coalition_waiter {
 };
 
 struct coalition {
+	/*
+	 * The process side, in base: id, reference count, process members,
+	 * process leader, usage, responsible edge.  First member, so that
+	 * coalition_of_core() is a plain conversion.
+	 */
+	struct coalition_core	co_core;
 	struct sx		co_sx;
 	TAILQ_HEAD(, coalition_member) co_members;
 	LIST_HEAD(, coalition_waiter) co_waiters;
@@ -186,33 +195,23 @@ struct coalition {
 	u_int			co_manual_grace_count;
 	u_int			co_live;	/* wait channel: a member left or termination began */
 	int			co_signal;
-	bool			co_cleanup_released; /* Detached unconfirmed processes. */
 	int			co_termination_error; /* First cleanup error, co_sx. */
 	u_int			co_pending_jails; /* Retained jail cleanup, co_sx. */
 	u_int			co_pending_caps; /* Capability callbacks, co_sx. */
 	u_int			co_pending_nested; /* Recursive cleanup, co_sx. */
 	u_int			co_pending_external; /* Work outside co_sx. */
-	volatile u_int		co_pending_forks; /* Hash lookup to publication. */
 	u_int			co_nesting_depth;
-	volatile u_int		co_member_count;
-	u_int			co_refcount;
+	volatile u_int		co_member_count; /* non-process members */
 	/* Deadline */
 	struct callout		co_deadline_callout;
 	struct task		co_deadline_task;
 	int			co_deadline_signal;
 	uint32_t		co_deadline_grace_ms;
-	/* Watchdog */
-	struct callout		co_watchdog_callout;
-	struct task		co_watchdog_task;
-	uint32_t		co_watchdog_timeout_ms;
-	uint64_t		co_watchdog_seq;	/* arms so far */
-	sbintime_t		co_watchdog_armed;	/* uptime of the last arm */
-	sbintime_t		co_watchdog_deadline;	/* armed + timeout */
-	uint64_t		co_watchdog_fired_seq;	/* arm that fired last */
-	sbintime_t		co_watchdog_fired;	/* when its expiry ran */
-	/* Leader */
+	/*
+	 * Leader: a jail or mac_capability member (co_leader), or a process
+	 * (co_leader NULL, the pid in the core); COF_HAS_LEADER either way.
+	 */
 	struct coalition_member	*co_leader;
-	pid_t			co_leader_pid;
 	/*
 	 * Mac_capability leader monitor: a death watch on the leader instance
 	 * enqueues co_leader_task when it is closed or revoked;
@@ -228,17 +227,14 @@ struct coalition {
 	struct task		co_leader_task;
 	/* Back-reference for timer tasks */
 	struct mac_capability_instance	*co_instance;
-	/* Identity (I) — immutable after creation */
-	uint64_t		co_id;
-	/*
-	 * Responsible parent (set once under coalition_nest_lock + co_sx;
-	 * immutable afterwards, so readers need no lock once non-NULL).
-	 * Holds a reference on the parent released only in coalition_free().
-	 * NULL with COF_RESPONSIBLE set means "responsible for itself".
-	 */
-	struct coalition	*co_responsible;
-	uint64_t		co_responsible_id;
 };
+
+static inline struct coalition *
+coalition_of_core(struct coalition_core *cc)
+{
+
+	return (__containerof(cc, struct coalition, co_core));
+}
 
 /* ----------------------------------------------------------------
  * Globals
@@ -269,21 +265,6 @@ static volatile u_int coalition_total_members;
  */
 static struct sx coalition_nest_lock;
 
-/* Process hash for exit handler lookup */
-#define	COALITION_PROC_HASH_SIZE	256
-static LIST_HEAD(, coalition_member)
-    coalition_proc_hash[COALITION_PROC_HASH_SIZE];
-static struct rwlock coalition_proc_hash_lock;
-
-static inline u_int
-coalition_proc_hash_idx(struct proc *p)
-{
-	uintptr_t key = (uintptr_t)p;
-
-	return (hash32_buf(&key, sizeof(key), 0) &
-	    (COALITION_PROC_HASH_SIZE - 1));
-}
-
 /* Jail OSD for fork inheritance */
 static u_int coalition_jail_osd_slot;
 
@@ -312,15 +293,15 @@ MTX_SYSINIT(coalition_jail_wait, &coalition_jail_wait_mtx,
     "coalition jail wait", MTX_DEF);
 static eventhandler_tag coalition_uref_tag;
 
-static eventhandler_tag coalition_fork_tag;
-static eventhandler_tag coalition_exit_tag;
-static eventhandler_tag coalition_resources_tag;
-
 /*
  * Sysctl tunables — soft limits, best-effort enforcement.
- * Concurrent connect/enlist/fork can overshoot by the number
+ * Concurrent connect/enlist can overshoot by the number
  * of racing threads.  This is acceptable for resource control;
  * hard enforcement would require a global lock on every admission.
+ * coalition_max starts at maxproc (set at init: one coalition for every
+ * possible process, so per-connection coalitions leave units room);
+ * coalition_max_members counts non-process members only (process members
+ * are bounded by maxproc and RLIMIT_NPROC).
  */
 static u_int coalition_max = 1024;
 static u_int coalition_max_members = 8192;
@@ -335,14 +316,14 @@ SYSCTL_UINT(_kern_mac_capability_coalition, OID_AUTO, max, CTLFLAG_RW,
     "Maximum coalitions (0 = unlimited)");
 SYSCTL_UINT(_kern_mac_capability_coalition, OID_AUTO, max_members, CTLFLAG_RW,
     &coalition_max_members, 0,
-    "Maximum total members (0 = unlimited)");
+    "Maximum total non-process members (0 = unlimited)");
 SYSCTL_UINT(_kern_mac_capability_coalition, OID_AUTO, members, CTLFLAG_RD,
     __DEVOLATILE(u_int *, &coalition_total_members), 0,
-    "Total members across all coalitions");
+    "Total non-process members across all coalitions");
 
 /* Forward declarations */
-static void	coalition_terminate_members_locked(struct coalition *co,
-		    struct thread *td, bool skip_self, int sig_override);
+static int	coalition_terminate_members_locked(struct coalition *co,
+		    struct thread *td, int sig_override);
 static void	coalition_collect_external_members_locked(
 		    struct coalition *co, struct file ***jail_fpsp,
 		    int *jail_countp,
@@ -355,8 +336,6 @@ static void	coalition_terminate_external_members(struct coalition *co, struct th
 static int	coalition_terminate(struct coalition *co);
 static void	coalition_deadline_callout_fn(void *arg);
 static void	coalition_deadline_task_fn(void *context, int pending);
-static void	coalition_watchdog_callout_fn(void *arg);
-static void	coalition_watchdog_task_fn(void *context, int pending);
 static void	coalition_leader_watch_locked(struct coalition *co);
 static void	coalition_leader_task_fn(void *context, int pending);
 static void	coalition_jail_cleanup_task_fn(void *context, int pending);
@@ -366,18 +345,26 @@ static void	coalition_jail_cleanup_task_fn(void *context, int pending);
  * Coalition lifecycle
  * ---------------------------------------------------------------- */
 
+/* One reference count: the core's (sys/coalition.h). */
 static void
 coalition_ref(struct coalition *co)
 {
 
-	refcount_acquire(&co->co_refcount);
+	coalition_core_ref(&co->co_core);
 }
 
-static void	coalition_rel(struct coalition *co);
-
 static void
-coalition_free(struct coalition *co)
+coalition_rel(struct coalition *co)
 {
+
+	coalition_core_rel(&co->co_core);
+}
+
+/* The core's last reference is gone (it drops the responsible edge). */
+static void
+coalition_free(struct coalition_core *cc)
+{
+	struct coalition *co = coalition_of_core(cc);
 
 	KASSERT(LIST_EMPTY(&co->co_waiters), ("coalition_free: waiters remain"));
 	KASSERT(TAILQ_EMPTY(&co->co_members),
@@ -387,35 +374,9 @@ coalition_free(struct coalition *co)
 	KASSERT(co->co_pending_nested == 0 && co->co_pending_external == 0 &&
 	    co->co_pending_caps == 0,
 	    ("coalition_free: pending external cleanup"));
-	KASSERT(atomic_load_acq_int(&co->co_pending_forks) == 0,
-	    ("coalition_free: pending fork publication"));
-	KASSERT(co->co_refcount == 0,
-	    ("coalition_free: refcount %u", co->co_refcount));
 	sx_destroy(&co->co_sx);
-	/*
-	 * Drop the responsible-parent pin last.  Chains are acyclic (enforced
-	 * at set time), so the recursion this may cause is bounded by the
-	 * chain length limit.
-	 */
-	if (co->co_responsible != NULL) {
-		struct coalition *parent = co->co_responsible;
-
-		co->co_responsible = NULL;
-		uma_zfree(coalition_zone, co);
-		atomic_subtract_int(&coalition_count, 1);
-		coalition_rel(parent);
-		return;
-	}
 	uma_zfree(coalition_zone, co);
 	atomic_subtract_int(&coalition_count, 1);
-}
-
-static void
-coalition_rel(struct coalition *co)
-{
-
-	if (refcount_release(&co->co_refcount))
-		coalition_free(co);
 }
 
 static struct coalition *
@@ -424,17 +385,15 @@ coalition_alloc(void)
 	struct coalition *co;
 
 	co = uma_zalloc(coalition_zone, M_WAITOK | M_ZERO);
+	coalition_core_init(&co->co_core);
 	sx_init_flags(&co->co_sx, "mac_capability_coalition", SX_DUPOK);
 	TAILQ_INIT(&co->co_members);
 	LIST_INIT(&co->co_waiters);
 	LIST_INIT(&co->co_dependents);
 	co->co_signal = SIGKILL;
 	co->co_nesting_depth = 0;
-	refcount_init(&co->co_refcount, 1);
 	callout_init(&co->co_deadline_callout, 1);
 	TASK_INIT(&co->co_deadline_task, 0, coalition_deadline_task_fn, co);
-	callout_init(&co->co_watchdog_callout, 1);
-	TASK_INIT(&co->co_watchdog_task, 0, coalition_watchdog_task_fn, co);
 	TASK_INIT(&co->co_leader_task, 0, coalition_leader_task_fn, co);
 	atomic_add_int(&coalition_count, 1);
 	return (co);
@@ -851,35 +810,6 @@ coalition_check_limits(void)
 }
 
 /* ----------------------------------------------------------------
- * Process hash
- * ---------------------------------------------------------------- */
-
-static void
-coalition_proc_hash_insert(struct coalition_member *cm, struct proc *p)
-{
-	u_int idx;
-
-	rw_assert(&coalition_proc_hash_lock, RA_WLOCKED);
-	idx = coalition_proc_hash_idx(p);
-	LIST_INSERT_HEAD(&coalition_proc_hash[idx], cm, cm_hash);
-}
-
-static struct coalition_member *
-coalition_proc_hash_lookup(struct proc *p)
-{
-	struct coalition_member *cm;
-	u_int idx;
-
-	rw_assert(&coalition_proc_hash_lock, RA_LOCKED);
-	idx = coalition_proc_hash_idx(p);
-	LIST_FOREACH(cm, &coalition_proc_hash[idx], cm_hash) {
-		if (cm->cm_data == p)
-			return (cm);
-	}
-	return (NULL);
-}
-
-/* ----------------------------------------------------------------
  * Enlistment
  * ---------------------------------------------------------------- */
 
@@ -992,99 +922,38 @@ coalition_has_member(struct coalition *co, struct file *fp)
 	return (false);
 }
 
-/* Consume the prepared member/file reference only on successful enlist. */
+/*
+ * ENLIST of a process descriptor: the process joins the coalition core
+ * (SQ1: only a process in no coalition that has not exec'd; it is never
+ * moved).  The descriptor is not retained (D-C1-4).
+ */
 static int
-coalition_enlist_process(struct coalition *co, struct file *fp,
-    struct coalition_member *prepared)
+coalition_enlist_process(struct coalition *co, struct file *fp)
 {
 	struct procdesc *pd = fp->f_data;
 	struct proc *p;
-	struct coalition_member *member;
-	struct coalition *old, *first, *second;
-	int error = 0;
-	bool moved = false, inserted = false;
+	int error;
 
-	/* Pin the proc through admission; exit waits before its event hooks. */
+	/* Hold the process through the core's checks. */
 	sx_slock(&proctree_lock);
 	p = pd->pd_proc;
 	if (p == NULL) {
 		sx_sunlock(&proctree_lock);
 		return (ESRCH);
 	}
-	PROC_LOCK(p);
-	if ((p->p_flag & P_WEXIT) != 0) {
-		PROC_UNLOCK(p);
-		sx_sunlock(&proctree_lock);
-		return (ESRCH);
-	}
-	_PHOLD(p);
-	PROC_UNLOCK(p);
+	PHOLD(p);
 	sx_sunlock(&proctree_lock);
 
-	rw_rlock(&coalition_proc_hash_lock);
-	member = coalition_proc_hash_lookup(p);
-	old = member != NULL ? member->cm_coalition : NULL;
-	if (old != NULL)
-		coalition_ref(old);
-	rw_runlock(&coalition_proc_hash_lock);
-
-	first = old != NULL && (uintptr_t)old < (uintptr_t)co ? old : co;
-	second = old == NULL || old == co ? NULL : (first == old ? co : old);
-	sx_xlock(&first->co_sx);
-	if (second != NULL)
-		sx_xlock(&second->co_sx);
-	rw_wlock(&coalition_proc_hash_lock);
-	member = coalition_proc_hash_lookup(p);
-	if ((member == NULL) != (old == NULL) ||
-	    (member != NULL && member->cm_coalition != old))
-		error = EAGAIN;
-	else if (member != NULL && member->cm_fp != NULL)
-		error = EBUSY;
-	else if ((co->co_flags | (old != NULL ? old->co_flags : 0)) &
-	    (COF_CLOSING | COF_TERMINATING | COF_GRACE_ACTIVE))
+	sx_xlock(&co->co_sx);
+	if ((co->co_flags & (COF_CLOSING | COF_TERMINATING |
+	    COF_GRACE_ACTIVE)) != 0)
 		error = ESHUTDOWN;
-	else if (member != NULL) {
-		/* Both coalitions are locked: failure cannot detach the old member. */
-		member->cm_fp = fp;
-		if (old != co) {
-			TAILQ_REMOVE(&old->co_members, member, cm_link);
-			if ((old->co_flags & COF_HAS_LEADER) && old->co_leader == member) {
-				old->co_leader = NULL;
-				old->co_flags &= ~COF_HAS_LEADER;
-			}
-			coalition_ref(co);
-			member->cm_coalition = co;
-			TAILQ_INSERT_TAIL(&co->co_members, member, cm_link);
-			atomic_subtract_int(&old->co_member_count, 1);
-			atomic_add_int(&co->co_member_count, 1);
-			moved = true;
-		}
-	} else {
-		prepared->cm_data = p;
-		prepared->cm_fp = fp;
-		prepared->cm_coalition = co;
-		coalition_proc_hash_insert(prepared, p);
-		TAILQ_INSERT_TAIL(&co->co_members, prepared, cm_link);
-		atomic_add_int(&co->co_member_count, 1);
-		atomic_add_int(&coalition_total_members, 1);
-		coalition_ref(co);
-		inserted = true;
-	}
-	rw_wunlock(&coalition_proc_hash_lock);
-	if (moved)
-		coalition_notify_event(old, COALITION_NOTE_MEMBER_REMOVED);
-	if (moved || inserted)
+	else
+		error = coalition_core_enlist(&co->co_core, p);
+	if (error == 0)
 		coalition_notify_event(co, COALITION_NOTE_MEMBER_ADDED);
-	if (second != NULL)
-		sx_xunlock(&second->co_sx);
-	sx_xunlock(&first->co_sx);
-	if (moved)
-		coalition_rel(old); /* Transferred membership reference. */
-	if (old != NULL)
-		coalition_rel(old); /* Lookup reference. */
+	sx_xunlock(&co->co_sx);
 	PRELE(p);
-	if (error == 0 && !inserted)
-		uma_zfree(coalition_member_zone, prepared);
 	return (error);
 }
 
@@ -1124,6 +993,22 @@ coalition_enlist(struct coalition *co, struct thread *td, struct ucred *cred,
 		return (error);
 
 	/*
+	 * A process joins the coalition core; no member entry, no held
+	 * descriptor, and the non-process member limit does not apply.
+	 */
+	if (dtype == DTYPE_PROCDESC) {
+		error = coalition_enlist_process(co, fp);
+		if (error == 0)
+			SDT_PROBE2(mac_capability_coalition, , , enlist,
+			    dtype, 0);
+		else
+			SDT_PROBE3(mac_capability_coalition, , , deny,
+			    (uintptr_t)"enlist-process", error,
+			    curthread->td_proc->p_pid);
+		return (error);
+	}
+
+	/*
 	 * For nested coalitions, defer the cycle check until after
 	 * we hold co_sx (in the generic path below).  This makes
 	 * the check-and-insert atomic, preventing concurrent
@@ -1155,15 +1040,7 @@ coalition_enlist(struct coalition *co, struct thread *td, struct ucred *cred,
 			    sizeof(cm->cm_svc_name));
 	}
 
-	if (dtype == DTYPE_PROCDESC) {
-		error = coalition_enlist_process(co, fp, cm);
-		if (error != 0) {
-			uma_zfree(coalition_member_zone, cm);
-			fdrop(fp, td);
-		} else
-			SDT_PROBE2(mac_capability_coalition, , , enlist, dtype, 0);
-		return (error);
-	} else if (dtype == DTYPE_JAILDESC) {
+	if (dtype == DTYPE_JAILDESC) {
 		struct jaildesc *jd = fp->f_data;
 		struct prison *pr;
 
@@ -1427,137 +1304,29 @@ coalition_enlist(struct coalition *co, struct thread *td, struct ucred *cred,
 }
 
 /* ----------------------------------------------------------------
- * Self-join (process joins coalition without procdesc)
+ * Self-join: the calling process, in no coalition, before its exec
  * ---------------------------------------------------------------- */
 
 static int
 coalition_join(struct coalition *co, struct thread *td)
 {
-	struct coalition_member *cm;
-	struct proc *p;
 	int error;
 
-	error = coalition_check_limits();
-	if (error != 0) {
-		SDT_PROBE3(mac_capability_coalition, , , deny, (uintptr_t)"join-limit",
-		    ENOMEM, td->td_proc->p_pid);
-		return (error);
-	}
-
-	p = td->td_proc;
-	cm = uma_zalloc(coalition_member_zone, M_WAITOK | M_ZERO);
-
-	/*
-	 * Lock order: co_sx → hash_lock.
-	 */
 	sx_xlock(&co->co_sx);
-	if (co->co_flags & (COF_TERMINATING | COF_GRACE_ACTIVE)) {
-		sx_xunlock(&co->co_sx);
-		uma_zfree(coalition_member_zone, cm);
-		SDT_PROBE3(mac_capability_coalition, , , deny,
-		    "join-shutdown", ESHUTDOWN, p->p_pid);
-		return (ESHUTDOWN);
-	}
-
-	rw_wlock(&coalition_proc_hash_lock);
-	if (coalition_proc_hash_lookup(p) != NULL) {
-		rw_wunlock(&coalition_proc_hash_lock);
-		sx_xunlock(&co->co_sx);
-		uma_zfree(coalition_member_zone, cm);
-		SDT_PROBE3(mac_capability_coalition, , , deny,
-		    "join-busy", EBUSY, p->p_pid);
-		return (EBUSY);
-	}
-
-	cm->cm_data = p;
-	cm->cm_fp = NULL;
-	cm->cm_coalition = co;
-	cm->cm_dtype = DTYPE_PROCDESC;
-
-	coalition_proc_hash_insert(cm, p);
-	rw_wunlock(&coalition_proc_hash_lock);
-	TAILQ_INSERT_TAIL(&co->co_members, cm, cm_link);
-
-	atomic_add_int(&co->co_member_count, 1);
-	atomic_add_int(&coalition_total_members, 1);
-	coalition_ref(co);
-	coalition_notify_event(co, COALITION_NOTE_MEMBER_ADDED);
-
-	sx_xunlock(&co->co_sx);
-
-	SDT_PROBE2(mac_capability_coalition, , , join, p->p_pid, 0);
-	return (0);
-}
-
-/*
- * A session handoff holds a capability to its new coalition. Move an inherited
- * membership atomically; failure must not leave the process outside its old
- * resource group. Explicit procdesc enlistment remains pinned.
- */
-static int
-coalition_join_rehome(struct coalition *co, struct thread *td)
-{
-	struct coalition_member *cm;
-	struct coalition *old, *first, *second;
-	struct proc *p = td->td_proc;
-	int error = 0;
-	bool moved = false;
-
-	rw_rlock(&coalition_proc_hash_lock);
-	cm = coalition_proc_hash_lookup(p);
-	if (cm == NULL) {
-		rw_runlock(&coalition_proc_hash_lock);
-		return (coalition_join(co, td));
-	}
-	old = cm->cm_coalition;
-	if (old == co) {
-		rw_runlock(&coalition_proc_hash_lock);
-		return (0);
-	}
-	if (cm->cm_fp != NULL) {
-		rw_runlock(&coalition_proc_hash_lock);
-		return (EBUSY);
-	}
-	coalition_ref(old);
-	rw_runlock(&coalition_proc_hash_lock);
-
-	/* Coalition locks permit duplicates; order distinct objects by address. */
-	first = (uintptr_t)old < (uintptr_t)co ? old : co;
-	second = first == old ? co : old;
-	sx_xlock(&first->co_sx);
-	sx_xlock(&second->co_sx);
-	rw_wlock(&coalition_proc_hash_lock);
-	cm = coalition_proc_hash_lookup(p);
-	if (cm == NULL || cm->cm_coalition != old)
-		error = EAGAIN;
-	else if (cm->cm_fp != NULL)
-		error = EBUSY;
-	else if ((old->co_flags | co->co_flags) &
-	    (COF_CLOSING | COF_TERMINATING | COF_GRACE_ACTIVE))
+	if ((co->co_flags & (COF_CLOSING | COF_TERMINATING |
+	    COF_GRACE_ACTIVE)) != 0)
 		error = ESHUTDOWN;
-	else {
-		TAILQ_REMOVE(&old->co_members, cm, cm_link);
-		if ((old->co_flags & COF_HAS_LEADER) != 0 && old->co_leader == cm) {
-			old->co_leader = NULL;
-			old->co_flags &= ~COF_HAS_LEADER;
-		}
-		coalition_ref(co);
-		cm->cm_coalition = co;
-		TAILQ_INSERT_TAIL(&co->co_members, cm, cm_link);
-		atomic_subtract_int(&old->co_member_count, 1);
-		atomic_add_int(&co->co_member_count, 1);
-		moved = true;
-	}
-	rw_wunlock(&coalition_proc_hash_lock);
-	if (moved) {
-		coalition_notify_event(old, COALITION_NOTE_MEMBER_REMOVED);
+	else
+		error = coalition_core_join(&co->co_core, td);
+	if (error == 0)
 		coalition_notify_event(co, COALITION_NOTE_MEMBER_ADDED);
-	}
-	sx_xunlock(&second->co_sx);
-	sx_xunlock(&first->co_sx);
-	if (moved)
-		coalition_rel(old); /* Transferred the membership reference. */
-	coalition_rel(old); /* Lookup reference. */
+	sx_xunlock(&co->co_sx);
+	if (error != 0)
+		SDT_PROBE3(mac_capability_coalition, , , deny,
+		    (uintptr_t)"join", error, td->td_proc->p_pid);
+	else
+		SDT_PROBE2(mac_capability_coalition, , , join,
+		    td->td_proc->p_pid, 0);
 	return (error);
 }
 
@@ -1565,60 +1334,14 @@ coalition_join_rehome(struct coalition *co, struct thread *td)
  * Termination
  * ---------------------------------------------------------------- */
 
-static void
-coalition_signal_processes_locked(struct coalition *co, int sig)
-{
-	struct coalition_member *cm;
-
-	sx_assert(&co->co_sx, SA_XLOCKED);
-
-	if (sig == 0)
-		return;
-	TAILQ_FOREACH(cm, &co->co_members, cm_link) {
-		struct proc *p;
-
-		if (cm->cm_dtype != DTYPE_PROCDESC)
-			continue;
-
-		if (cm->cm_fp != NULL) {
-			struct procdesc *pd = cm->cm_fp->f_data;
-
-			sx_slock(&proctree_lock);
-			p = pd->pd_proc;
-			if (p != NULL) {
-				PROC_LOCK(p);
-				sx_sunlock(&proctree_lock);
-				kern_psignal(p, sig);
-				PROC_UNLOCK(p);
-			} else {
-				sx_sunlock(&proctree_lock);
-			}
-		} else if (cm->cm_data != NULL) {
-			p = (struct proc *)atomic_load_acq_ptr(
-			    (uintptr_t *)&cm->cm_data);
-			if (p != NULL) {
-				PROC_LOCK(p);
-				kern_psignal(p, sig);
-				PROC_UNLOCK(p);
-			}
-		}
-	}
-}
-
+/* Live process members: linked and not yet past exit_resources. */
 static u_int
-coalition_count_process_members_locked(struct coalition *co)
+coalition_live_procs(struct coalition *co)
 {
-	struct coalition_member *cm;
-	u_int count;
+	struct coalition_core_counts c;
 
-	sx_assert(&co->co_sx, SA_XLOCKED);
-
-	count = 0;
-	TAILQ_FOREACH(cm, &co->co_members, cm_link) {
-		if (cm->cm_dtype == DTYPE_PROCDESC)
-			count++;
-	}
-	return (count);
+	coalition_core_counts(&co->co_core, &c);
+	return (c.ccc_live);
 }
 
 static void
@@ -1626,12 +1349,15 @@ coalition_cleanup_status_locked(struct coalition *co,
     struct coalition_cleanup_reply *reply)
 {
 
+	struct coalition_core_counts c;
+
 	sx_assert(&co->co_sx, SA_XLOCKED);
 	memset(reply, 0, sizeof(*reply));
+	coalition_core_counts(&co->co_core, &c);
 	reply->cleanup_error = co->co_termination_error;
-	reply->flags = co->co_cleanup_released ? COALITION_CLEANUP_F_RELEASED : 0;
-	reply->processes = coalition_count_process_members_locked(co);
-	reply->forks = atomic_load_acq_int(&co->co_pending_forks);
+	/* Live processes only: a zombie member cannot be signalled (5.2). */
+	reply->processes = c.ccc_live;
+	reply->forks = c.ccc_pending_forks;
 	reply->jails = co->co_pending_jails;
 	reply->nested = co->co_pending_nested;
 	reply->capabilities = co->co_pending_caps;
@@ -1644,8 +1370,6 @@ coalition_cleanup_status_locked(struct coalition *co,
 		reply->phase = COALITION_CLEANUP_DRAINING;
 	else if (reply->cleanup_error != 0)
 		reply->phase = COALITION_CLEANUP_FAILED;
-	else if (reply->flags & COALITION_CLEANUP_F_RELEASED)
-		reply->phase = COALITION_CLEANUP_RELEASED;
 	else
 		reply->phase = COALITION_CLEANUP_COMPLETE;
 	SDT_PROBE3(mac_capability_coalition, , , cleanup__status, co,
@@ -1767,45 +1491,6 @@ coalition_wait_create(struct coalition *co, struct file **fpp)
 	return (0);
 }
 
-static u_int
-coalition_count_live_procs_locked(struct coalition *co)
-{
-	struct coalition_member *cm;
-	u_int count = 0;
-
-	sx_assert(&co->co_sx, SA_XLOCKED);
-
-	TAILQ_FOREACH(cm, &co->co_members, cm_link) {
-		struct proc *p;
-
-		if (cm->cm_dtype != DTYPE_PROCDESC)
-			continue;
-
-		if (cm->cm_fp != NULL) {
-			struct procdesc *pd = cm->cm_fp->f_data;
-
-			sx_slock(&proctree_lock);
-			p = pd->pd_proc;
-			if (p != NULL) {
-				PROC_LOCK(p);
-				if ((p->p_flag & P_WEXIT) == 0)
-					count++;
-				PROC_UNLOCK(p);
-			}
-			sx_sunlock(&proctree_lock);
-		} else if (cm->cm_data != NULL) {
-			p = (struct proc *)atomic_load_acq_ptr(
-			    (uintptr_t *)&cm->cm_data);
-			if (p != NULL) {
-				PROC_LOCK(p);
-				if ((p->p_flag & P_WEXIT) == 0)
-					count++;
-				PROC_UNLOCK(p);
-			}
-		}
-	}
-	return (count);
-}
 
 /* Transfer ownership to the task before membership can be removed. */
 static void
@@ -1930,7 +1615,7 @@ coalition_dependency_task(void *arg, int pending __unused)
 	struct coalition *child = cd->cd_child;
 	struct coalition *parent = cd->cd_parent;
 	struct coalition_cleanup_reply state;
-	bool done, released = false;
+	bool done;
 	int error;
 
 	/*
@@ -1947,7 +1632,6 @@ coalition_dependency_task(void *arg, int pending __unused)
 		done = state.phase != COALITION_CLEANUP_ACTIVE &&
 		    state.phase != COALITION_CLEANUP_DRAINING;
 		error = state.cleanup_error;
-		released = (state.flags & COALITION_CLEANUP_F_RELEASED) != 0;
 		if (!done && !cd->cd_watching) {
 			LIST_INSERT_HEAD(&child->co_dependents, cd,
 			    cd_child_link);
@@ -1984,7 +1668,6 @@ coalition_dependency_task(void *arg, int pending __unused)
 	(void)taskqueue_cancel(taskqueue_thread, &cd->cd_task, NULL);
 	sx_xlock(&parent->co_sx);
 	coalition_record_error_locked(parent, error);
-	parent->co_cleanup_released |= released;
 	if (child != NULL) {
 		KASSERT(parent->co_pending_nested != 0, ("nested cleanup underflow"));
 		parent->co_pending_nested--;
@@ -2051,32 +1734,36 @@ coalition_terminate_external_members(struct coalition *co, struct thread *td, st
 }
 
 /*
- * Must be called with co_sx held.
- * sig_override: if nonzero, use this signal instead of co_signal.
- * Used by graceful/deadline escalation to force SIGKILL.
+ * Must be called with co_sx held.  Stops the coalition taking members (the
+ * core leaves ACTIVE), shuts its sockets and truncates its shm.  Returns
+ * the signal the caller walks the process members with once it has dropped
+ * co_sx (coalition_core_walk() may sleep), or 0 when termination had
+ * already begun.  sig_override, if nonzero, replaces co_signal (graceful
+ * and deadline escalation force SIGKILL).  A member that is terminating its
+ * own coalition is signalled like the others; the signal is delivered when
+ * its call returns.
  */
-static void
+static int
 coalition_terminate_members_locked(struct coalition *co, struct thread *td,
-    bool skip_self, int sig_override)
+    int sig_override)
 {
 	struct coalition_member *cm;
-	struct proc *self;
 
 	sx_assert(&co->co_sx, SA_XLOCKED);
 
 	if (co->co_flags & COF_TERMINATING)
-		return;
+		return (0);
 	co->co_flags |= COF_TERMINATING;
+	(void)coalition_core_request_terminate(&co->co_core);
 	coalition_notify_event(co, COALITION_NOTE_TERMINATING);
 	wakeup(&co->co_live);
 
 	/* Clean up leader tracking */
 	co->co_leader = NULL;
 	co->co_flags &= ~COF_HAS_LEADER;
+	coalition_core_clear_leader(&co->co_core);
 	co->co_manual_grace_count = 0;
 	coalition_update_grace_flag_locked(co);
-
-	self = (skip_self && td != NULL) ? td->td_proc : NULL;
 
 	TAILQ_FOREACH(cm, &co->co_members, cm_link) {
 		/*
@@ -2089,40 +1776,6 @@ coalition_terminate_members_locked(struct coalition *co, struct thread *td,
 			continue;
 		if (cm->cm_dtype == DTYPE_JAILDESC)
 			continue;
-
-		/* Process members — use override or configured signal */
-		if (cm->cm_dtype == DTYPE_PROCDESC) {
-			struct proc *p;
-			int sig = (sig_override != 0) ?
-			    sig_override : co->co_signal;
-
-			if (cm->cm_fp != NULL) {
-				struct procdesc *pd = cm->cm_fp->f_data;
-
-				sx_slock(&proctree_lock);
-				p = pd->pd_proc;
-				if (p != NULL) {
-					PROC_LOCK(p);
-					sx_sunlock(&proctree_lock);
-					if (!(skip_self && p == self) && sig != 0)
-						kern_psignal(p, sig);
-					PROC_UNLOCK(p);
-				} else {
-					sx_sunlock(&proctree_lock);
-				}
-			} else if (cm->cm_data != NULL) {
-				p = (struct proc *)atomic_load_acq_ptr(
-				    (uintptr_t *)&cm->cm_data);
-				if (skip_self && p == self)
-					continue;
-				if (p != NULL && sig != 0) {
-					PROC_LOCK(p);
-					kern_psignal(p, sig);
-					PROC_UNLOCK(p);
-				}
-			}
-			continue;
-		}
 
 		/* Sockets */
 		if (cm->cm_dtype == DTYPE_SOCKET && cm->cm_fp != NULL) {
@@ -2150,6 +1803,16 @@ coalition_terminate_members_locked(struct coalition *co, struct thread *td,
 			continue;
 		}
 	}
+	return (sig_override != 0 ? sig_override : co->co_signal);
+}
+
+/* Walk the process members (no co_sx held); sig 0 does nothing. */
+static void
+coalition_walk_processes(struct coalition *co, int sig)
+{
+
+	if (sig != 0)
+		coalition_core_walk(&co->co_core, sig);
 }
 
 static int
@@ -2158,7 +1821,7 @@ coalition_terminate(struct coalition *co)
 	struct thread *td = curthread;
 	struct file **jail_fps;
 	struct mac_capability_instance **mac_capability_cis;
-	int jail_count, mac_capability_count;
+	int jail_count, mac_capability_count, sig;
 
 	sx_xlock(&co->co_sx);
 
@@ -2172,9 +1835,10 @@ coalition_terminate(struct coalition *co)
 	coalition_collect_external_members_locked(co, &jail_fps,
 	    &jail_count, &mac_capability_cis, &mac_capability_count);
 
-	/* Terminate processes, sockets, shm under lock */
-	coalition_terminate_members_locked(co, td, false, 0);
+	/* Sockets and shm under the lock, processes after it. */
+	sig = coalition_terminate_members_locked(co, td, 0);
 	sx_xunlock(&co->co_sx);
+	coalition_walk_processes(co, sig);
 
 	coalition_terminate_external_members(co, td, jail_fps, jail_count,
 	    mac_capability_cis, mac_capability_count);
@@ -2184,15 +1848,19 @@ coalition_terminate(struct coalition *co)
 	return (coalition_termination_error(co));
 }
 
+/*
+ * GRACEFUL (5.3, D-C1-3): the coalition stops taking members at once,
+ * every live process member gets sig, and after the last one exits or the
+ * caller's deadline passes the coalition is terminated (survivors get
+ * SIGKILL; non-process members are terminated as by TERMINATE).
+ */
 static int
 coalition_terminate_graceful(struct coalition *co, int sig, u_int timeout_ms)
 {
 	struct file **jail_fps;
 	struct mac_capability_instance **mac_capability_cis;
-	bool had_process_members;
 	bool force_kill;
-	int serror, jail_count, mac_capability_count;
-
+	int serror, jail_count, mac_capability_count, walk;
 	sbintime_t deadline;
 
 	if (sig <= 0 || sig >= NSIG)
@@ -2208,25 +1876,27 @@ coalition_terminate_graceful(struct coalition *co, int sig, u_int timeout_ms)
 		return (error != 0 ? error : ESHUTDOWN);
 	}
 
-	/* Freeze membership during grace period */
+	/* Freeze membership: the grace flag and the core both refuse. */
 	co->co_manual_grace_count++;
 	coalition_update_grace_flag_locked(co);
-	had_process_members = (coalition_count_process_members_locked(co) != 0);
-
-	coalition_signal_processes_locked(co, sig);
+	(void)coalition_core_request_terminate(&co->co_core);
 	SDT_PROBE3(mac_capability_coalition, , , graceful,
 	    sig, timeout_ms, 0);
+	sx_xunlock(&co->co_sx);
+
+	coalition_core_walk(&co->co_core, sig);
 
 	/*
 	 * Wait for the last live process member, or termination, until the
-	 * caller's deadline: one absolute timer.  coalition_process_exit() and
-	 * termination wake co_live with co_sx held, and sx_sleep drops co_sx
-	 * atomically, so a member that exits between the count and the sleep
-	 * is not missed.
+	 * caller's deadline: one absolute timer.  The core's member exit
+	 * callback and termination wake co_live with co_sx held, after the
+	 * count changed, and sx_sleep drops co_sx atomically, so a member
+	 * that exits between the count and the sleep is not missed.
 	 */
 	deadline = sbinuptime() + SBT_1MS * timeout_ms;
+	sx_xlock(&co->co_sx);
 	for (;;) {
-		if (coalition_count_live_procs_locked(co) == 0)
+		if (coalition_live_procs(co) == 0)
 			break;
 		serror = _sleep(&co->co_live, &co->co_sx.lock_object, 0,
 		    "co_grace", deadline, 0, C_ABSOLUTE);
@@ -2242,32 +1912,27 @@ coalition_terminate_graceful(struct coalition *co, int sig, u_int timeout_ms)
 			break;
 	}
 
-	force_kill = (coalition_count_live_procs_locked(co) != 0);
+	force_kill = (coalition_live_procs(co) != 0);
 	if (co->co_manual_grace_count > 0)
 		co->co_manual_grace_count--;
 	coalition_update_grace_flag_locked(co);
-
-	if (force_kill || !had_process_members) {
-		/*
-		 * If processes are still alive after grace, escalate to
-		 * SIGKILL.  If there were never any process members, degrade
-		 * graceful termination into an immediate full termination for
-		 * the remaining member types.
-		 */
-		coalition_collect_external_members_locked(co, &jail_fps,
-		    &jail_count, &mac_capability_cis, &mac_capability_count);
-		coalition_terminate_members_locked(co, curthread, false,
-		    force_kill ? SIGKILL : 0);
+	/*
+	 * A TERMINATE that ran between the walk and the first count found
+	 * no sleep to end: it already terminated the other members.
+	 */
+	if (co->co_flags & COF_TERMINATING) {
 		sx_xunlock(&co->co_sx);
-		coalition_terminate_external_members(co, curthread, jail_fps,
-		    jail_count, mac_capability_cis, mac_capability_count);
-	} else {
-		/*
-		 * All processes exited during grace period —
-		 * coalition stays alive for reuse.
-		 */
-		sx_xunlock(&co->co_sx);
+		return (coalition_termination_error(co));
 	}
+
+	coalition_collect_external_members_locked(co, &jail_fps,
+	    &jail_count, &mac_capability_cis, &mac_capability_count);
+	walk = coalition_terminate_members_locked(co, curthread, SIGKILL);
+	sx_xunlock(&co->co_sx);
+	if (force_kill)
+		coalition_walk_processes(co, walk);
+	coalition_terminate_external_members(co, curthread, jail_fps,
+	    jail_count, mac_capability_cis, mac_capability_count);
 	return (coalition_termination_error(co));
 }
 
@@ -2296,30 +1961,6 @@ coalition_deadline_disarm_locked(struct coalition *co)
 	return (error == EBUSY);
 }
 
-static bool
-coalition_watchdog_disarm_locked(struct coalition *co)
-{
-	u_int pending;
-	int error;
-
-	sx_assert(&co->co_sx, SA_XLOCKED);
-
-	if (!(co->co_flags & COF_WATCHDOG_ACTIVE))
-		return (false);
-
-	co->co_flags &= ~COF_WATCHDOG_ACTIVE;
-
-	if (callout_stop(&co->co_watchdog_callout))
-		coalition_rel(co);
-
-	pending = 0;
-	error = taskqueue_cancel(taskqueue_thread, &co->co_watchdog_task,
-	    &pending);
-	if (pending != 0)
-		coalition_rel(co);
-	return (error == EBUSY);
-}
-
 /* ----------------------------------------------------------------
  * Deadline timer
  * ---------------------------------------------------------------- */
@@ -2332,7 +1973,7 @@ coalition_deadline_task_fn(void *context, int pending __unused)
 	struct mac_capability_instance **mac_capability_cis = NULL;
 	struct thread *td = curthread;
 	int jail_count = 0, mac_capability_count = 0;
-	int sig_override;
+	int sig, sig_override;
 
 	sx_xlock(&co->co_sx);
 
@@ -2363,15 +2004,21 @@ coalition_deadline_task_fn(void *context, int pending __unused)
 		coalition_notify_event(co, COALITION_NOTE_DEADLINE_FIRED);
 		coalition_collect_external_members_locked(co, &jail_fps,
 		    &jail_count, &mac_capability_cis, &mac_capability_count);
-		coalition_terminate_members_locked(co, td, false, SIGKILL);
+		sig = coalition_terminate_members_locked(co, td, SIGKILL);
 		sx_xunlock(&co->co_sx);
+		coalition_walk_processes(co, sig);
 		coalition_terminate_external_members(co, td, jail_fps, jail_count,
 		    mac_capability_cis, mac_capability_count);
 		coalition_rel(co);
 		return;
 	} else if (co->co_deadline_signal != 0 &&
 	    co->co_deadline_grace_ms > 0) {
-		coalition_signal_processes_locked(co, co->co_deadline_signal);
+		/*
+		 * Grace: no member joins from here on (the core leaves
+		 * ACTIVE); the processes get the deadline's signal after
+		 * co_sx is dropped, and the re-armed callout escalates.
+		 */
+		(void)coalition_core_request_terminate(&co->co_core);
 		coalition_notify_event(co,
 		    COALITION_NOTE_DEADLINE_FIRED |
 		    COALITION_NOTE_GRACE_STARTED);
@@ -2383,6 +2030,11 @@ coalition_deadline_task_fn(void *context, int pending __unused)
 		callout_reset(&co->co_deadline_callout,
 		    coalition_timeout_ticks(co->co_deadline_grace_ms),
 		    coalition_deadline_callout_fn, co);
+		sig = co->co_deadline_signal;
+		sx_xunlock(&co->co_sx);
+		coalition_core_walk(&co->co_core, sig);
+		coalition_rel(co);
+		return;
 	} else {
 		co->co_flags &= ~COF_DEADLINE_ACTIVE;
 		SDT_PROBE2(mac_capability_coalition, , , deadline__expire,
@@ -2392,8 +2044,9 @@ coalition_deadline_task_fn(void *context, int pending __unused)
 		    &jail_count, &mac_capability_cis, &mac_capability_count);
 		sig_override = (co->co_deadline_signal != 0) ?
 		    co->co_deadline_signal : SIGKILL;
-		coalition_terminate_members_locked(co, td, false, sig_override);
+		sig = coalition_terminate_members_locked(co, td, sig_override);
 		sx_xunlock(&co->co_sx);
+		coalition_walk_processes(co, sig);
 		coalition_terminate_external_members(co, td, jail_fps, jail_count,
 		    mac_capability_cis, mac_capability_count);
 		coalition_rel(co);
@@ -2410,69 +2063,6 @@ coalition_deadline_callout_fn(void *arg)
 	struct coalition *co = arg;
 
 	taskqueue_enqueue(taskqueue_thread, &co->co_deadline_task);
-}
-
-/* ----------------------------------------------------------------
- * Watchdog timer
- * ---------------------------------------------------------------- */
-
-static void
-coalition_watchdog_task_fn(void *context, int pending __unused)
-{
-	struct coalition *co = context;
-	struct file **jail_fps = NULL;
-	struct mac_capability_instance **mac_capability_cis = NULL;
-	int jail_count = 0, mac_capability_count = 0;
-
-	sx_xlock(&co->co_sx);
-
-	if ((co->co_flags & COF_TERMINATING) ||
-	    !(co->co_flags & COF_WATCHDOG_ACTIVE)) {
-		sx_xunlock(&co->co_sx);
-		coalition_rel(co);
-		return;
-	}
-
-	co->co_flags &= ~COF_WATCHDOG_ACTIVE;
-	co->co_watchdog_fired_seq = co->co_watchdog_seq;
-	co->co_watchdog_fired = sbinuptime();
-	SDT_PROBE1(mac_capability_coalition, , , watchdog__expire, SIGKILL);
-	coalition_notify_event(co, COALITION_NOTE_WATCHDOG_FIRED);
-	coalition_collect_external_members_locked(co, &jail_fps,
-	    &jail_count, &mac_capability_cis, &mac_capability_count);
-	coalition_terminate_members_locked(co, curthread, false, SIGKILL);
-	sx_xunlock(&co->co_sx);
-	coalition_terminate_external_members(co, curthread, jail_fps, jail_count,
-	    mac_capability_cis, mac_capability_count);
-	coalition_rel(co);
-}
-
-static void
-coalition_watchdog_callout_fn(void *arg)
-{
-	struct coalition *co = arg;
-
-	taskqueue_enqueue(taskqueue_thread, &co->co_watchdog_task);
-}
-
-/*
- * Arm the watchdog for co_watchdog_timeout_ms from now, at an absolute
- * uptime, so the deadline reported by WATCHDOG_STAT is exactly the time the
- * callout was set for.  The caller holds co_sx exclusively and has set
- * COF_WATCHDOG_ACTIVE; the callout takes a coalition reference.
- */
-static void
-coalition_watchdog_arm_locked(struct coalition *co)
-{
-
-	sx_assert(&co->co_sx, SA_XLOCKED);
-	co->co_watchdog_seq++;
-	co->co_watchdog_armed = sbinuptime();
-	co->co_watchdog_deadline = co->co_watchdog_armed +
-	    co->co_watchdog_timeout_ms * SBT_1MS;
-	coalition_ref(co);
-	callout_reset_sbt(&co->co_watchdog_callout, co->co_watchdog_deadline,
-	    0, coalition_watchdog_callout_fn, co, C_ABSOLUTE);
 }
 
 /* ----------------------------------------------------------------
@@ -2688,214 +2278,58 @@ coalition_leader_monitor_stop_locked(struct coalition *co)
 }
 
 /* ----------------------------------------------------------------
- * Process exit / fork eventhandlers
+ * Coalition core callbacks (sys/coalition.h); no lock held on entry
  * ---------------------------------------------------------------- */
 
-/* Preserve prompt leader-death termination while retaining exit membership. */
+/*
+ * A forked child was linked, a member passed exit_resources, or an admitted
+ * fork failed.  The caller holds a core reference.  A graceful wait counts
+ * live members again; waiters and dependents re-read the cleanup state.
+ */
 static void
-coalition_process_exit(void *arg __unused, struct proc *p)
+coalition_core_notify(struct coalition_core *cc, int what)
 {
-	struct coalition_member *cm;
-	struct coalition *co;
-	bool was_leader = false;
+	struct coalition *co = coalition_of_core(cc);
+	uint32_t note;
 
-	rw_rlock(&coalition_proc_hash_lock);
-	cm = coalition_proc_hash_lookup(p);
-	if (cm == NULL) {
-		rw_runlock(&coalition_proc_hash_lock);
-		return;
+	switch (what) {
+	case COALITION_CORE_ADDED:
+		note = COALITION_NOTE_MEMBER_ADDED;
+		break;
+	case COALITION_CORE_EXITED:
+		note = COALITION_NOTE_MEMBER_REMOVED;
+		break;
+	default:
+		note = 0;
+		break;
 	}
-	co = cm->cm_coalition;
-	coalition_ref(co);
-	rw_runlock(&coalition_proc_hash_lock);
-	/* Re-find under co_sx; close may have freed the hash entry. */
 	sx_xlock(&co->co_sx);
-	/* p has P_WEXIT set: a graceful wait counts one live member fewer. */
 	wakeup(&co->co_live);
-	TAILQ_FOREACH(cm, &co->co_members, cm_link) {
-		if (cm->cm_data == p) {
-			if ((co->co_flags & COF_HAS_LEADER) && co->co_leader == cm) {
-				was_leader = true;
-				co->co_leader = NULL;
-				co->co_flags &= ~COF_HAS_LEADER;
-			}
-			break;
-		}
-	}
+	coalition_notify_event(co, note);
 	sx_xunlock(&co->co_sx);
-	if (was_leader) {
-		SDT_PROBE1(mac_capability_coalition, , , leader__exit, p->p_pid);
-		(void)coalition_terminate(co);
-	}
-	coalition_rel(co);
 }
 
+/* The process leader is exiting, in its own context: terminate. */
 static void
-coalition_process_exit_resources(void *arg __unused, struct proc *p)
+coalition_core_leader_exit(struct coalition_core *cc)
 {
-	struct coalition_member *cm;
-	struct coalition *co;
-	bool was_leader = false;
-
-	rw_wlock(&coalition_proc_hash_lock);
-	cm = coalition_proc_hash_lookup(p);
-	if (cm == NULL) {
-		rw_wunlock(&coalition_proc_hash_lock);
-		return;
-	}
-
-	SDT_PROBE1(mac_capability_coalition, , , member__exit, p->p_pid);
-
-	co = cm->cm_coalition;
-	coalition_ref(co);
-	LIST_REMOVE(cm, cm_hash);
-	cm->cm_hash.le_prev = NULL;
-	rw_wunlock(&coalition_proc_hash_lock);
-
-	/*
-	 * Re-find the member on the coalition's TAILQ under co_sx.
-	 *
-	 * We cannot dereference cm after dropping hash_lock because
-	 * coalition_close_internal() may have already removed it from
-	 * the TAILQ, freed it, and moved on — making cm a dangling
-	 * pointer.  Instead, search by proc pointer (p is still alive
-	 * as the exiting process, and each proc can only be in one
-	 * coalition).
-	 */
-	cm = NULL;
+	struct coalition *co = coalition_of_core(cc);
 
 	sx_xlock(&co->co_sx);
-	TAILQ_FOREACH(cm, &co->co_members, cm_link) {
-		if (cm->cm_data == p)
-			break;
-	}
-	if (cm != NULL) {
-		TAILQ_REMOVE(&co->co_members, cm, cm_link);
-		cm->cm_link.tqe_prev = NULL;
-
-		if ((co->co_flags & COF_HAS_LEADER) &&
-		    co->co_leader == cm) {
-			was_leader = true;
-			co->co_leader = NULL;
-			co->co_flags &= ~COF_HAS_LEADER;
-		}
-
-		atomic_subtract_int(&co->co_member_count, 1);
-		atomic_subtract_int(&coalition_total_members, 1);
-		coalition_notify_event(co, COALITION_NOTE_MEMBER_REMOVED);
-	}
+	/* A process leader has no member entry. */
+	if ((co->co_flags & COF_HAS_LEADER) != 0 && co->co_leader == NULL)
+		co->co_flags &= ~COF_HAS_LEADER;
 	sx_xunlock(&co->co_sx);
-
-	if (was_leader) {
-		SDT_PROBE1(mac_capability_coalition, , , leader__exit, p->p_pid);
-		coalition_terminate(co);
-	}
-
-	if (cm != NULL) {
-		if (cm->cm_fp != NULL)
-			fdrop(cm->cm_fp, curthread);
-		uma_zfree(coalition_member_zone, cm);
-		coalition_rel(co);	/* member's ref */
-	}
-	coalition_rel(co);	/* our local ref */
+	SDT_PROBE1(mac_capability_coalition, , , leader__exit,
+	    curproc->p_pid);
+	(void)coalition_terminate(co);
 }
 
-static void
-coalition_process_fork(void *arg __unused, struct proc *parent,
-    struct proc *child, int flags)
-{
-	struct coalition_member *pcm, *ccm;
-	struct coalition *co;
-	bool rejected;
-
-	/*
-	 * Every child of a member inherits membership, pdfork(2) children
-	 * included: a unit's helpers must carry the unit's identity or the
-	 * attribution chain (kinfo, audit, OES) breaks at the first helper.
-	 * The launcher pattern still works: a process descriptor holder may
-	 * re-home an INHERITED membership by enlisting the procdesc elsewhere
-	 * (coalition_enlist), so a factory that hands a worker to a consumer's
-	 * coalition just enlists it there.  Only an explicit procdesc enlist is
-	 * pinned (EBUSY on a second enlist).
-	 */
-	rw_rlock(&coalition_proc_hash_lock);
-	pcm = coalition_proc_hash_lookup(parent);
-	if (pcm == NULL) {
-		rw_runlock(&coalition_proc_hash_lock);
-		return;
-	}
-	co = pcm->cm_coalition;
-	coalition_ref(co);
-	/*
-	 * Reserve cleanup accounting before dropping the membership hash lock.
-	 * Another thread may rehome the parent while allocation sleeps below;
-	 * an empty member list must not hide this already-created child.
-	 * Readers hold co_sx, so a move removing the last member cannot pass
-	 * the reservation: it must also acquire the hash lock exclusively.
-	 */
-	atomic_add_int(&co->co_pending_forks, 1);
-	rw_runlock(&coalition_proc_hash_lock);
-
-	ccm = uma_zalloc(coalition_member_zone, M_WAITOK | M_ZERO);
-
-	/*
-	 * Lock order: co_sx → hash_lock.
-	 */
-	sx_xlock(&co->co_sx);
-
-	/*
-	 * The child already owns inherited resources.  Even when admission is
-	 * rejected, retain its membership until the resource-exit hook runs.
-	 * The member limit is soft: cleanup accounting must not disappear when
-	 * the limit is reached.  No rejected child can execute user code.
-	 */
-	rejected = (co->co_flags &
-	    (COF_CLOSING | COF_TERMINATING | COF_GRACE_ACTIVE)) != 0;
-	if (!rejected && coalition_check_limits() != 0) {
-		SDT_PROBE3(mac_capability_coalition, , , deny, (uintptr_t)"fork-limit",
-		    ENOMEM, child->p_pid);
-		log(LOG_WARNING,
-		    "mac_capability_coalition: fork child killed by member limit\n");
-		rejected = true;
-	}
-
-	ccm->cm_data = child;
-	ccm->cm_fp = NULL;
-	ccm->cm_coalition = co;
-	ccm->cm_dtype = DTYPE_PROCDESC;
-
-	rw_wlock(&coalition_proc_hash_lock);
-	coalition_proc_hash_insert(ccm, child);
-	rw_wunlock(&coalition_proc_hash_lock);
-	TAILQ_INSERT_TAIL(&co->co_members, ccm, cm_link);
-
-	atomic_add_int(&co->co_member_count, 1);
-	atomic_add_int(&coalition_total_members, 1);
-	coalition_ref(co);
-	/* Transfer the reservation to published membership under co_sx. */
-	KASSERT(atomic_load_acq_int(&co->co_pending_forks) != 0,
-	    ("fork publication underflow"));
-	atomic_subtract_int(&co->co_pending_forks, 1);
-	coalition_notify_event(co, COALITION_NOTE_MEMBER_ADDED);
-
-	sx_xunlock(&co->co_sx);
-
-	SDT_PROBE2(mac_capability_coalition, , , fork__inherit,
-	    parent->p_pid, child->p_pid);
-	coalition_rel(co);
-	if (!rejected)
-		return;
-
-	/*
-	 * process_fork runs after fork can no longer fail, before child execution.
-	 * Never return a live child outside its parent's containment.  Mark
-	 * it for the fork-return kill check as well as queuing SIGKILL.
-	 */
-	PROC_LOCK(child);
-	proc_wkilled(child);
-	kern_psignal(child, SIGKILL);
-	PROC_UNLOCK(child);
-}
+static const struct coalition_core_ops coalition_core_ops = {
+	.cco_free	= coalition_free,
+	.cco_notify	= coalition_core_notify,
+	.cco_leader_exit = coalition_core_leader_exit,
+};
 
 /* ----------------------------------------------------------------
  * Close / cleanup (co_revoke)
@@ -2907,6 +2341,7 @@ coalition_close_internal(struct coalition *co, struct thread *td)
 	struct coalition_member *cm, *cm_temp;
 	struct coalition_member *cleanup_list, **cleanup_tailp;
 	struct coalition_member *jail_list, **jail_tailp;
+	int sig;
 
 	if (co == NULL)
 		return;
@@ -2949,8 +2384,6 @@ coalition_close_internal(struct coalition *co, struct thread *td)
 	 */
 	callout_drain(&co->co_deadline_callout);
 	taskqueue_drain(taskqueue_thread, &co->co_deadline_task);
-	callout_drain(&co->co_watchdog_callout);
-	taskqueue_drain(taskqueue_thread, &co->co_watchdog_task);
 	taskqueue_drain(taskqueue_thread, &co->co_leader_task);
 
 	/*
@@ -2969,31 +2402,31 @@ coalition_close_internal(struct coalition *co, struct thread *td)
 		co->co_flags &= ~(COF_DEADLINE_ACTIVE | COF_DEADLINE_GRACE);
 		coalition_rel(co);
 	}
-	if (co->co_flags & COF_WATCHDOG_ACTIVE) {
-		co->co_flags &= ~COF_WATCHDOG_ACTIVE;
-		coalition_rel(co);
-	}
 	if (co->co_flags & COF_LEADER_MONITOR) {
 		co->co_flags &= ~COF_LEADER_MONITOR;
 		coalition_rel(co);
 	}
 
-	coalition_terminate_members_locked(co, td, true, co->co_signal);
+	/*
+	 * Closing always terminates (SQ2): every process member, the closer
+	 * included when it is one (its signal arrives when its close
+	 * returns), gets co_signal.  The processes stay members of the core
+	 * until they are reaped.
+	 */
+	sig = coalition_terminate_members_locked(co, td, co->co_signal);
 	sx_xunlock(&co->co_sx);
+	coalition_walk_processes(co, sig);
 
 	/*
-	 * Re-acquire co_sx to collect members.
-	 * Admission is frozen; in-flight forks still register rejected children
-	 * so resource-exit accounting includes their inherited resources.
+	 * Re-acquire co_sx to collect the non-process members.  Admission is
+	 * frozen: the core refuses forks (a fork admitted earlier kills its
+	 * child at link) and every enlist.
 	 */
 	sx_xlock(&co->co_sx);
 
 	/*
-	 * Collect members into cleanup/jail lists.
-	 * Mark every member as removed (tqe_prev = NULL) so the
-	 * exit handler won't double-remove/double-free.
-	 * Remove procdesc members from hash (acquire/release
-	 * hash_lock per-member to avoid lock order issues).
+	 * Collect members into cleanup/jail lists.  Mark every member as
+	 * removed (tqe_prev = NULL).
 	 */
 	cleanup_list = NULL;
 	cleanup_tailp = &cleanup_list;
@@ -3001,26 +2434,8 @@ coalition_close_internal(struct coalition *co, struct thread *td)
 	jail_tailp = &jail_list;
 
 	TAILQ_FOREACH_SAFE(cm, &co->co_members, cm_link, cm_temp) {
-		/*
-		 * Signalling is asynchronous.  Retain signalled processes and
-		 * their coalition references until process_exit_resources, even
-		 * though the control instance has been revoked.  Release mode
-		 * and close's caller exclusion still detach without killing.
-		 */
-		if (cm->cm_dtype == DTYPE_PROCDESC && co->co_signal != 0 &&
-		    (td == NULL || cm->cm_data != td->td_proc))
-			continue;
-		if (cm->cm_dtype == DTYPE_PROCDESC)
-			co->co_cleanup_released = true;
 		TAILQ_REMOVE(&co->co_members, cm, cm_link);
-		cm->cm_link.tqe_prev = NULL;	/* sentinel for exit handler */
-
-		if (cm->cm_dtype == DTYPE_PROCDESC) {
-			rw_wlock(&coalition_proc_hash_lock);
-			if (cm->cm_hash.le_prev != NULL)
-				LIST_REMOVE(cm, cm_hash);
-			rw_wunlock(&coalition_proc_hash_lock);
-		}
+		cm->cm_link.tqe_prev = NULL;
 
 		if (cm->cm_dtype == DTYPE_JAILDESC) {
 			*jail_tailp = cm;
@@ -3140,47 +2555,39 @@ coalition_close_internal(struct coalition *co, struct thread *td)
 }
 
 /* ----------------------------------------------------------------
- * Identity and responsible parent
+ * Identity and responsible parent (held by the core)
  * ---------------------------------------------------------------- */
 
 #define	COALITION_RESP_CHAIN_MAX	64
 
 /*
- * Leader pid of the coalition this one is responsible to.  Unlocked read of
- * a plain int on a pinned structure: the parent may be terminated, in which
- * case COF_HAS_LEADER is clear and 0 is returned.
+ * Process leader pid of the coalition this one is responsible to, 0 when
+ * the edge is unset or that coalition has no process leader.  The edge is
+ * immutable once set; the pid is a single word read without a lock.
  */
 static pid_t
 coalition_responsible_leader_pid(struct coalition *co)
 {
-	struct coalition *parent;
+	struct coalition_core *r;
 
-	if ((co->co_flags & COF_RESPONSIBLE) == 0)
+	/* Acquire: pairs with the release store of the id (set below). */
+	if (atomic_load_acq_64(&co->co_core.cc_responsible_id) == 0)
 		return (0);
-	parent = co->co_responsible != NULL ? co->co_responsible : co;
-	if ((atomic_load_int(&parent->co_flags) & COF_HAS_LEADER) == 0)
-		return (0);
-	return (parent->co_leader_pid);
+	r = co->co_core.cc_responsible != NULL ? co->co_core.cc_responsible :
+	    &co->co_core;
+	return ((pid_t)atomic_load_int((volatile u_int *)&r->cc_leader_pid));
 }
 
-/*
- * Coalition of a process, referenced.  ESRCH if it belongs to none.
- */
+/* Coalition of a process, referenced.  ESRCH if it belongs to none. */
 static int
 coalition_of_proc_ref(struct proc *p, struct coalition **cop)
 {
-	struct coalition_member *cm;
+	struct coalition_core *cc;
+	int error;
 
-	rw_rlock(&coalition_proc_hash_lock);
-	cm = coalition_proc_hash_lookup(p);
-	if (cm == NULL) {
-		rw_runlock(&coalition_proc_hash_lock);
-		return (ESRCH);
-	}
-	*cop = cm->cm_coalition;
-	coalition_ref(*cop);
-	rw_runlock(&coalition_proc_hash_lock);
-	return (0);
+	error = coalition_core_of_proc(p, &cc);
+	*cop = error == 0 ? coalition_of_core(cc) : NULL;
+	return (error);
 }
 
 /*
@@ -3229,19 +2636,21 @@ coalition_resolve_responsible_fd(struct file *fp, struct coalition **cop)
  * 'target == co' records a self-root.  Cycles are refused (ELOOP) by
  * walking the immutable edges from target upward; the walk is bounded so
  * a hostile chain cannot spin the kernel.  On success the edge holds its
- * own reference on target (nothing when self).
+ * own reference on target (nothing when self), dropped when co's core is
+ * freed.
  */
 static int
 coalition_set_responsible_locked(struct coalition *co,
     struct coalition *target)
 {
-	struct coalition *t;
+	struct coalition_core *t;
 	int depth, error;
 
 	sx_assert(&coalition_nest_lock, SA_XLOCKED);
 
-	for (t = target, depth = 0; t != NULL; t = t->co_responsible) {
-		if (t == co && t != target)
+	for (t = &target->co_core, depth = 0; t != NULL;
+	    t = t->cc_responsible) {
+		if (t == &co->co_core && t != &target->co_core)
 			return (ELOOP);
 		if (++depth > COALITION_RESP_CHAIN_MAX)
 			return (ELOOP);
@@ -3253,9 +2662,15 @@ coalition_set_responsible_locked(struct coalition *co,
 	else {
 		if (target != co) {
 			coalition_ref(target);
-			co->co_responsible = target;
+			co->co_core.cc_responsible = &target->co_core;
 		}
-		co->co_responsible_id = target->co_id;
+		/*
+		 * The id is published last, with release order, so that a
+		 * reader that sees it (acquire, without the nest lock) sees
+		 * the pointer too.
+		 */
+		atomic_store_rel_64(&co->co_core.cc_responsible_id,
+		    target->co_core.cc_id);
 		co->co_flags |= COF_RESPONSIBLE;
 		error = 0;
 	}
@@ -3263,39 +2678,11 @@ coalition_set_responsible_locked(struct coalition *co,
 	return (error);
 }
 
-/*
- * Provider for mac_capability_proc_coalition(): identity of the coalition a
- * process belongs to.  May run with the process lock held, so only the
- * hash rwlock (non-sleepable) is taken.
- */
-static bool
-coalition_proc_info(struct proc *p, struct mac_capability_proc_coalition *out)
-{
-	struct coalition_member *cm;
-	struct coalition *co;
-
-	rw_rlock(&coalition_proc_hash_lock);
-	cm = coalition_proc_hash_lookup(p);
-	if (cm == NULL) {
-		rw_runlock(&coalition_proc_hash_lock);
-		return (false);
-	}
-	co = cm->cm_coalition;
-	out->id = co->co_id;
-	out->responsible_id = co->co_responsible_id;
-	out->leader_pid = (atomic_load_int(&co->co_flags) & COF_HAS_LEADER) != 0 ?
-	    co->co_leader_pid : 0;
-	out->responsible_leader_pid = coalition_responsible_leader_pid(co);
-	rw_runlock(&coalition_proc_hash_lock);
-	return (true);
-}
-
 /* ----------------------------------------------------------------
  * mac_capability service callbacks
  * ---------------------------------------------------------------- */
 
 static volatile uint64_t coalition_next_badge = 1;
-static volatile uint64_t coalition_next_id = 1;	/* 0 is never issued */
 
 static int
 coalition_connect(struct ucred *cred __unused, void *arg __unused,
@@ -3320,7 +2707,6 @@ coalition_init(struct mac_capability_instance *s, void *arg __unused)
 
 	co = coalition_alloc();
 	co->co_instance = s;
-	co->co_id = atomic_fetchadd_64(&coalition_next_id, 1);
 	mac_capability_instance_set_priv(s, co);
 
 	SDT_PROBE1(mac_capability_coalition, , , create,
@@ -3411,11 +2797,6 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 		break;
 	}
 
-	case COALITION_OP_JOIN_REHOME:
-		rpl->status = reqlen == sizeof(*hdr) && nfds == 0 ?
-		    coalition_join_rehome(co, curthread) : EINVAL;
-		break;
-
 	case COALITION_OP_JOIN:
 		rpl->status = coalition_join(co, curthread);
 		break;
@@ -3443,35 +2824,6 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 			*reply_nfdsp = 1;
 		break;
 
-	case COALITION_OP_WATCHDOG_STAT:
-	{
-		struct coalition_watchdog_stat_reply *wsr;
-
-		if (reqlen != sizeof(*hdr) || nfds != 0) {
-			rpl->status = EINVAL;
-			break;
-		}
-		if (reply_avail < sizeof(*wsr)) {
-			*replylenp = sizeof(*wsr);
-			error = EMSGSIZE;
-			goto out;
-		}
-		wsr = reply;
-		memset(wsr, 0, sizeof(*wsr));
-		sx_slock(&co->co_sx);
-		wsr->flags = co->co_flags;
-		wsr->timeout_ms = co->co_watchdog_timeout_ms;
-		wsr->seq = co->co_watchdog_seq;
-		wsr->armed_sbt = co->co_watchdog_armed;
-		wsr->deadline_sbt = co->co_watchdog_deadline;
-		wsr->callout_sbt = co->co_watchdog_callout.c_time;
-		wsr->fired_seq = co->co_watchdog_fired_seq;
-		wsr->fired_sbt = co->co_watchdog_fired;
-		sx_sunlock(&co->co_sx);
-		*replylenp = sizeof(*wsr);
-		break;
-	}
-
 	case COALITION_OP_CLEANUP_STATUS:
 		if (reqlen != sizeof(*hdr) || nfds != 0) {
 			rpl->status = EINVAL;
@@ -3492,6 +2844,7 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 	{
 		struct coalition_stat_reply *sr;
 		struct coalition_member *cm;
+		struct coalition_core_counts counts;
 		bool full;
 
 		/*
@@ -3509,29 +2862,30 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 		*replylenp = full ? sizeof(*sr) : COALITION_STAT_REPLY_V1_LEN;
 
 		sx_slock(&co->co_sx);
+		coalition_core_counts(&co->co_core, &counts);
 		if (full) {
-			sr->id = co->co_id;
-			sr->responsible_id = co->co_responsible_id;
-			sr->leader_pid = (co->co_flags & COF_HAS_LEADER) != 0 ?
-			    co->co_leader_pid : 0;
+			sr->id = co->co_core.cc_id;
+			sr->responsible_id = atomic_load_acq_64(
+			    &co->co_core.cc_responsible_id);
+			sr->leader_pid = counts.ccc_leader_pid;
 			sr->responsible_leader_pid =
 			    coalition_responsible_leader_pid(co);
 		}
 		sr->status = 0;
-		sr->member_count = co->co_member_count;
+		/* Process members: live and zombie (D-C1-6). */
+		sr->member_count = co->co_member_count + counts.ccc_live +
+		    counts.ccc_zombies;
 		sr->flags = co->co_flags;
 		sr->signal = co->co_signal;
 		sr->nesting_depth = co->co_nesting_depth;
 		sr->nested_count = 0;
 		sr->mac_capability_count = 0;
-		sr->process_count = 0;
+		sr->process_count = counts.ccc_live + counts.ccc_zombies;
 		sr->jail_count = 0;
 		sr->other_count = 0;
 
 		TAILQ_FOREACH(cm, &co->co_members, cm_link) {
-			if (cm->cm_dtype == DTYPE_PROCDESC)
-				sr->process_count++;
-			else if (cm->cm_dtype == DTYPE_JAILDESC)
+			if (cm->cm_dtype == DTYPE_JAILDESC)
 				sr->jail_count++;
 			else if (cm->cm_nested_co != NULL)
 				sr->nested_count++;
@@ -3554,12 +2908,10 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 		}
 		ssr = req;
 		/*
-		 * Signal 0 means "release": when the coalition ends, process
-		 * members are dropped from it but not signalled.  Attribution
-		 * coalitions (login sessions) use this so ending the session
-		 * record never kills a detached process that outlived it.
+		 * Closing or terminating a coalition always signals its
+		 * processes (SQ2): signal 0, once "release", is refused.
 		 */
-		if (ssr->signal < 0 || ssr->signal >= NSIG) {
+		if (ssr->signal <= 0 || ssr->signal >= NSIG) {
 			rpl->status = EINVAL;
 			break;
 		}
@@ -3608,7 +2960,8 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 		}
 
 		sx_xlock(&co->co_sx);
-		if (co->co_flags & COF_TERMINATING) {
+		if ((co->co_flags & COF_TERMINATING) != 0 ||
+		    !coalition_core_active(&co->co_core)) {
 			sx_xunlock(&co->co_sx);
 			rpl->status = ESHUTDOWN;
 			break;
@@ -3622,7 +2975,8 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 			taskqueue_drain(taskqueue_thread,
 			    &co->co_deadline_task);
 			sx_xlock(&co->co_sx);
-			if (co->co_flags & COF_TERMINATING) {
+			if ((co->co_flags & COF_TERMINATING) != 0 ||
+			    !coalition_core_active(&co->co_core)) {
 				sx_xunlock(&co->co_sx);
 				rpl->status = ESHUTDOWN;
 				break;
@@ -3648,90 +3002,6 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 		sx_xunlock(&co->co_sx);
 		rpl->status = 0;
 		break;
-	}
-
-	case COALITION_OP_SET_WATCHDOG:
-	{
-		const struct coalition_set_watchdog_req *wr;
-		bool need_drain = false;
-
-		if (reqlen < sizeof(*wr)) {
-			rpl->status = EINVAL;
-			break;
-		}
-		wr = req;
-
-		sx_xlock(&co->co_sx);
-		if (co->co_flags & COF_TERMINATING) {
-			sx_xunlock(&co->co_sx);
-			rpl->status = ESHUTDOWN;
-			break;
-		}
-
-		if (co->co_flags & COF_WATCHDOG_ACTIVE)
-			need_drain = coalition_watchdog_disarm_locked(co);
-		if (need_drain) {
-			sx_xunlock(&co->co_sx);
-			taskqueue_drain(taskqueue_thread,
-			    &co->co_watchdog_task);
-			sx_xlock(&co->co_sx);
-			if (co->co_flags & COF_TERMINATING) {
-				sx_xunlock(&co->co_sx);
-				rpl->status = ESHUTDOWN;
-				break;
-			}
-		}
-
-		if (wr->timeout_ms == 0) {
-			sx_xunlock(&co->co_sx);
-			rpl->status = 0;
-			break;
-		}
-
-		co->co_watchdog_timeout_ms = wr->timeout_ms;
-		co->co_flags |= COF_WATCHDOG_ACTIVE;
-		coalition_watchdog_arm_locked(co);
-		SDT_PROBE2(mac_capability_coalition, , , watchdog__set,
-		    wr->timeout_ms, 0);
-		sx_xunlock(&co->co_sx);
-		rpl->status = 0;
-		break;
-	}
-
-	case COALITION_OP_HEARTBEAT:
-	{
-		bool need_drain = false;
-
-		sx_xlock(&co->co_sx);
-		if (co->co_flags & COF_TERMINATING) {
-			sx_xunlock(&co->co_sx);
-			rpl->status = ESHUTDOWN;
-			break;
-		}
-		if (!(co->co_flags & COF_WATCHDOG_ACTIVE)) {
-			sx_xunlock(&co->co_sx);
-			rpl->status = EINVAL;
-			break;
-		}
-		need_drain = coalition_watchdog_disarm_locked(co);
-		if (need_drain) {
-			sx_xunlock(&co->co_sx);
-			taskqueue_drain(taskqueue_thread,
-			    &co->co_watchdog_task);
-			sx_xlock(&co->co_sx);
-			if (co->co_flags & COF_TERMINATING) {
-				sx_xunlock(&co->co_sx);
-				rpl->status = ESHUTDOWN;
-				break;
-			}
-		}
-		co->co_flags |= COF_WATCHDOG_ACTIVE;
-		coalition_watchdog_arm_locked(co);
-		SDT_PROBE1(mac_capability_coalition, , , heartbeat,
-		    co->co_watchdog_timeout_ms);
-		sx_xunlock(&co->co_sx);
-		rpl->status = 0;
-			break;
 	}
 
 	case COALITION_OP_SET_LEADER:
@@ -3760,7 +3030,7 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 				need_drain =
 				    coalition_leader_monitor_stop_locked(co);
 			co->co_leader = NULL;
-			co->co_leader_pid = 0;
+			coalition_core_clear_leader(&co->co_core);
 			co->co_flags &= ~COF_HAS_LEADER;
 			sx_xunlock(&co->co_sx);
 			/* A later SET_LEADER must not race the stopped task. */
@@ -3769,6 +3039,38 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 				    &co->co_leader_task);
 			rpl->status = 0;
 			break;
+		}
+
+		/*
+		 * A process leader (D-C1-4): the process must be a live member
+		 * of this coalition; the core records its pid and uniqueid and
+		 * terminates the coalition when it exits.  A refused leader
+		 * changes nothing; once recorded, only a termination during
+		 * the monitor drain below undoes it (and answers ESHUTDOWN).
+		 */
+		cm = NULL;
+		if (fds[0]->f_type == DTYPE_PROCDESC) {
+			struct procdesc *pd = fds[0]->f_data;
+			struct proc *p;
+
+			sx_slock(&proctree_lock);
+			p = pd->pd_proc;
+			if (p == NULL) {
+				sx_sunlock(&proctree_lock);
+				sx_xunlock(&co->co_sx);
+				rpl->status = ESRCH;
+				break;
+			}
+			PHOLD(p);
+			sx_sunlock(&proctree_lock);
+			rpl->status = coalition_core_set_leader(&co->co_core,
+			    p);
+			PRELE(p);
+			if (rpl->status != 0) {
+				sx_xunlock(&co->co_sx);
+				break;
+			}
+			goto leader_commit;
 		}
 
 		/* Find the fd in member list */
@@ -3784,34 +3086,10 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 		}
 
 		/* Extract leader tracking info */
-		if (cm->cm_dtype == DTYPE_PROCDESC) {
-			struct procdesc *pd;
-			struct proc *p;
-
-			pd = cm->cm_fp->f_data;
-			sx_slock(&proctree_lock);
-			p = pd->pd_proc;
-			if (p == NULL) {
-				sx_sunlock(&proctree_lock);
-				sx_xunlock(&co->co_sx);
-				rpl->status = ESRCH;
-				break;
-			}
-			PROC_LOCK(p);
-			if ((p->p_flag & P_WEXIT) != 0) {
-				PROC_UNLOCK(p);
-				sx_sunlock(&proctree_lock);
-				sx_xunlock(&co->co_sx);
-				rpl->status = ESRCH;
-				break;
-			}
-			co->co_leader_pid = p->p_pid;
-			PROC_UNLOCK(p);
-			sx_sunlock(&proctree_lock);
-		} else if (cm->cm_dtype == DTYPE_JAILDESC) {
-			co->co_leader_pid = 0;
+		if (cm->cm_dtype == DTYPE_JAILDESC) {
+			coalition_core_clear_leader(&co->co_core);
 		} else if (cm->cm_dtype == DTYPE_MAC_CAPABILITY) {
-			co->co_leader_pid = 0;
+			coalition_core_clear_leader(&co->co_core);
 			new_mac_capability_leader = true;
 		} else {
 			sx_xunlock(&co->co_sx);
@@ -3819,6 +3097,7 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 			break;
 		}
 
+leader_commit:
 		/* Validation passed — stop old monitor, set new leader */
 		if (had_mac_capability_leader)
 			need_drain = coalition_leader_monitor_stop_locked(co);
@@ -3832,6 +3111,11 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 			    &co->co_leader_task);
 			sx_xlock(&co->co_sx);
 			if (co->co_flags & COF_TERMINATING) {
+				/*
+				 * A process leader set above was cleared by
+				 * the termination itself
+				 * (coalition_terminate_members_locked()).
+				 */
 				sx_xunlock(&co->co_sx);
 				rpl->status = ESHUTDOWN;
 				break;
@@ -3840,7 +3124,8 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 			 * The validated member may have been removed while
 			 * we waited for the old monitor task to finish.
 			 */
-			if (cm->cm_coalition != co || cm->cm_link.tqe_prev == NULL) {
+			if (cm != NULL && (cm->cm_coalition != co ||
+			    cm->cm_link.tqe_prev == NULL)) {
 				sx_xunlock(&co->co_sx);
 				rpl->status = ESRCH;
 				break;
@@ -3903,13 +3188,13 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 		if (rpl->status != 0) {
 			sx_xunlock(&coalition_nest_lock);
 			SDT_PROBE3(mac_capability_coalition, , , responsible__set,
-			    co->co_id, 0, rpl->status);
+			    co->co_core.cc_id, 0, rpl->status);
 			break;
 		}
 		rpl->status = coalition_set_responsible_locked(co, target);
 		sx_xunlock(&coalition_nest_lock);
 		SDT_PROBE3(mac_capability_coalition, , , responsible__set,
-		    co->co_id, target->co_id, rpl->status);
+		    co->co_core.cc_id, target->co_core.cc_id, rpl->status);
 		/* The edge, when made, took its own reference. */
 		coalition_rel(target);
 		break;
@@ -3918,9 +3203,7 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 	case COALITION_OP_RUSAGE:
 	{
 		struct coalition_rusage_reply *rr;
-		struct coalition_member *cm;
-		struct proc *p;
-		struct kinfo_proc kp;
+		struct coalition_core_usage u;
 
 		if (reply_avail < sizeof(*rr)) {
 			*replylenp = sizeof(*rr);
@@ -3930,63 +3213,21 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 		*replylenp = sizeof(*rr);
 		memset(rr, 0, sizeof(*rr));
 
-		sx_slock(&co->co_sx);
-		TAILQ_FOREACH(cm, &co->co_members, cm_link) {
-			if (cm->cm_dtype != DTYPE_PROCDESC)
-				continue;
-
-			p = NULL;
-			if (cm->cm_fp != NULL) {
-				struct procdesc *pd = cm->cm_fp->f_data;
-
-				if (pd != NULL) {
-					sx_slock(&proctree_lock);
-					p = pd->pd_proc;
-					if (p != NULL)
-						PROC_LOCK(p);
-					if (p == NULL) {
-						sx_sunlock(&proctree_lock);
-					}
-				}
-			} else if (cm->cm_data != NULL) {
-				sx_slock(&proctree_lock);
-				p = (struct proc *)atomic_load_acq_ptr(
-				    (uintptr_t *)&cm->cm_data);
-				if (p != NULL)
-					PROC_LOCK(p);
-				if (p == NULL)
-					sx_sunlock(&proctree_lock);
-			}
-			if (p == NULL)
-				continue;
-
-			if (p->p_state == PRS_ZOMBIE ||
-			    (p->p_flag & P_WEXIT)) {
-				PROC_UNLOCK(p);
-				sx_sunlock(&proctree_lock);
-				continue;
-			}
-			fill_kinfo_proc(p, &kp);
-			PROC_UNLOCK(p);
-			sx_sunlock(&proctree_lock);
-
-			rr->nprocs++;
-			rr->nthreads += kp.ki_numthreads;
-			rr->rss_bytes +=
-			    (uint64_t)kp.ki_rssize * PAGE_SIZE;
-			rr->vsz_bytes += kp.ki_size;
-			rr->user_usec +=
-			    (uint64_t)kp.ki_rusage.ru_utime.tv_sec *
-			    1000000 + kp.ki_rusage.ru_utime.tv_usec;
-			rr->sys_usec +=
-			    (uint64_t)kp.ki_rusage.ru_stime.tv_sec *
-			    1000000 + kp.ki_rusage.ru_stime.tv_usec;
-			rr->inblock += kp.ki_rusage.ru_inblock;
-			rr->oublock += kp.ki_rusage.ru_oublock;
-			rr->majflt += kp.ki_rusage.ru_majflt;
-			rr->minflt += kp.ki_rusage.ru_minflt;
-		}
-		sx_sunlock(&co->co_sx);
+		/* Live members now plus reaped members (D-C1-9). */
+		coalition_core_usage(&co->co_core, &u);
+		rr->nprocs = u.ccu_nprocs;
+		rr->nthreads = u.ccu_nthreads;
+		rr->rss_bytes = u.ccu_rss_bytes;
+		rr->vsz_bytes = u.ccu_vsz_bytes;
+		rr->user_usec = u.ccu_user_usec;
+		rr->sys_usec = u.ccu_sys_usec;
+		rr->inblock = u.ccu_inblock;
+		rr->oublock = u.ccu_oublock;
+		rr->majflt = u.ccu_majflt;
+		rr->minflt = u.ccu_minflt;
+		rr->zombies = u.ccu_zombies;
+		rr->tasks_started = u.ccu_tasks_started;
+		rr->tasks_exited = u.ccu_tasks_exited;
 		break;
 	}
 
@@ -4043,7 +3284,7 @@ coalition_handler(struct mac_capability_instance *s, const struct mac_capability
 	}
 
 	hdr = req;
-	if (hdr->op == COALITION_OP_JOIN || hdr->op == COALITION_OP_JOIN_REHOME) {
+	if (hdr->op == COALITION_OP_JOIN) {
 		reply.cr.status = EOPNOTSUPP;
 		replylen = sizeof(reply.cr);
 		goto out;
@@ -4108,7 +3349,7 @@ static int
 coalition_mod_init(void)
 {
 	struct mac_capability_service_params p;
-	int error, i;
+	int error;
 
 	coalition_zone = uma_zcreate("mac_capability_coalition",
 	    sizeof(struct coalition), NULL, NULL, NULL, NULL,
@@ -4117,10 +3358,9 @@ coalition_mod_init(void)
 	    sizeof(struct coalition_member), NULL, NULL, NULL, NULL,
 	    UMA_ALIGN_PTR, 0);
 
-	rw_init(&coalition_proc_hash_lock, "coalition_proc_hash");
 	sx_init(&coalition_nest_lock, "coalition_nest");
-	for (i = 0; i < COALITION_PROC_HASH_SIZE; i++)
-		LIST_INIT(&coalition_proc_hash[i]);
+	/* One coalition for every possible process (5.5, F19). */
+	coalition_max = maxproc;
 
 	coalition_jail_osd_slot = osd_jail_register(
 	    coalition_jail_osd_dtor, coalition_jail_methods);
@@ -4134,27 +3374,6 @@ coalition_mod_init(void)
 	if (coalition_uref_tag == NULL) {
 		error = ENOMEM;
 		goto fail_uref;
-	}
-
-	coalition_fork_tag = EVENTHANDLER_REGISTER(process_fork,
-	    coalition_process_fork, NULL, EVENTHANDLER_PRI_ANY);
-	if (coalition_fork_tag == NULL) {
-		error = ENOMEM;
-		goto fail_fork;
-	}
-
-	coalition_exit_tag = EVENTHANDLER_REGISTER(process_exit,
-	    coalition_process_exit, NULL, EVENTHANDLER_PRI_ANY);
-	if (coalition_exit_tag == NULL) {
-		error = ENOMEM;
-		goto fail_exit;
-	}
-
-	coalition_resources_tag = EVENTHANDLER_REGISTER(process_exit_resources,
-	    coalition_process_exit_resources, NULL, EVENTHANDLER_PRI_ANY);
-	if (coalition_resources_tag == NULL) {
-		error = ENOMEM;
-		goto fail_resources;
 	}
 
 	memset(&p, 0, sizeof(p));
@@ -4177,23 +3396,17 @@ coalition_mod_init(void)
 		goto fail_svc;
 	}
 
-	mac_capability_proc_coalition_hook_set(coalition_proc_info);
+	/* Process membership lives in the base core (sys/coalition.h). */
+	coalition_core_register(&coalition_core_ops);
 	log(LOG_INFO, "mac_capability_coalition: loaded\n");
 	return (0);
 
 fail_svc:
-	EVENTHANDLER_DEREGISTER(process_exit_resources, coalition_resources_tag);
-fail_resources:
-	EVENTHANDLER_DEREGISTER(process_exit, coalition_exit_tag);
-fail_exit:
-	EVENTHANDLER_DEREGISTER(process_fork, coalition_fork_tag);
-fail_fork:
 	EVENTHANDLER_DEREGISTER(prison_uref_release, coalition_uref_tag);
 fail_uref:
 	osd_jail_deregister(coalition_jail_osd_slot);
 fail_osd:
 	sx_destroy(&coalition_nest_lock);
-	rw_destroy(&coalition_proc_hash_lock);
 	uma_zdestroy(coalition_member_zone);
 	uma_zdestroy(coalition_zone);
 	return (error);
@@ -4208,29 +3421,12 @@ coalition_modevent(module_t mod __unused, int type, void *arg __unused)
 		return (coalition_mod_init());
 
 	case MOD_UNLOAD:
-		if (atomic_load_acq_int(&coalition_count) != 0) {
-			log(LOG_WARNING,
-			    "mac_capability_coalition: cannot unload, "
-			    "%u active coalitions\n",
-			    atomic_load_acq_int(&coalition_count));
-			return (EBUSY);
-		}
-
-		mac_capability_proc_coalition_hook_set(NULL);
-		mac_capability_service_destroy(coalition_svc);
-		mac_capability_service_destroy(coalition_wait_svc);
-		EVENTHANDLER_DEREGISTER(process_exit_resources, coalition_resources_tag);
-		EVENTHANDLER_DEREGISTER(process_exit, coalition_exit_tag);
-		EVENTHANDLER_DEREGISTER(process_fork, coalition_fork_tag);
-		EVENTHANDLER_DEREGISTER(prison_uref_release, coalition_uref_tag);
-		osd_jail_deregister(coalition_jail_osd_slot);
-		sx_destroy(&coalition_nest_lock);
-		rw_destroy(&coalition_proc_hash_lock);
-		uma_zdestroy(coalition_member_zone);
-		uma_zdestroy(coalition_zone);
-
-		log(LOG_INFO, "mac_capability_coalition: unloaded\n");
-		return (0);
+		/*
+		 * Compiled into every kernel (sys/conf/files), and the base
+		 * coalition core calls this plane through its ops for the
+		 * life of the kernel: never unloaded.
+		 */
+		return (EBUSY);
 
 	default:
 		return (EOPNOTSUPP);

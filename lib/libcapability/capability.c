@@ -220,9 +220,7 @@ capability_confine_fd(int fd)
 _Static_assert(CAPABILITY_COALITION_ACTIVE == COALITION_CLEANUP_ACTIVE &&
     CAPABILITY_COALITION_DRAINING == COALITION_CLEANUP_DRAINING &&
     CAPABILITY_COALITION_COMPLETE == COALITION_CLEANUP_COMPLETE &&
-    CAPABILITY_COALITION_FAILED == COALITION_CLEANUP_FAILED &&
-    CAPABILITY_COALITION_RELEASED == COALITION_CLEANUP_RELEASED &&
-    CAPABILITY_COALITION_F_RELEASED == COALITION_CLEANUP_F_RELEASED,
+    CAPABILITY_COALITION_FAILED == COALITION_CLEANUP_FAILED,
     "coalition public phases must match the wire protocol");
 
 int
@@ -280,8 +278,7 @@ coalition_status_decode(const struct coalition_cleanup_reply *reply,
 	struct capability_coalition_status result;
 
 	if (reply->status < 0 || reply->cleanup_error < 0 ||
-	    reply->phase > COALITION_CLEANUP_RELEASED ||
-	    (reply->flags & ~COALITION_CLEANUP_F_RELEASED) != 0) {
+	    reply->phase > COALITION_CLEANUP_FAILED || reply->flags != 0) {
 		errno = EPROTO;
 		return (-1);
 	}

@@ -44,4 +44,5 @@ options 	IFDESC_TEST_HOOKS	# ifnet(2), vnet_create(2) parks: never published
 options 	PF_TEST_HOOKS		# pf_test() packet pause: never published
 options 	ABAC_TEST_HOOKS		# mac_abac(4) label load hold: never published
 options 	ZFSHANDLE_TEST_HOOKS	# TrustedZFS verb park: never published
+options 	COALITION_TEST_HOOKS	# coalition fork-link and walk parks: never published
 options 	NETLINK_TEST_HOOKS	# netlink(4) privileged test groups: never published

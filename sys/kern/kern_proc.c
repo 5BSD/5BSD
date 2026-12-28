@@ -38,6 +38,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/bitstring.h>
+#include <sys/coalition.h>
 #include <sys/conf.h>
 #include <sys/elf.h>
 #include <sys/eventhandler.h>
@@ -1229,11 +1230,11 @@ fill_kinfo_proc_only(struct proc *p, struct kinfo_proc *kp)
 			kp->ki_tracer = p->p_pptr->p_pid;
 	}
 	{
-		struct mac_capability_proc_coalition mc;
+		struct coalition_info mc;
 
-		if (mac_capability_proc_coalition(p, &mc)) {
-			kp->ki_coalition = mc.id;
-			kp->ki_rcoalition = mc.responsible_id;
+		if (coalition_proc_info(p, &mc)) {
+			kp->ki_coalition = mc.ci_id;
+			kp->ki_rcoalition = mc.ci_responsible_id;
 		}
 	}
 }

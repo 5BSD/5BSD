@@ -221,11 +221,18 @@ coal_members(int fd)
 	CHECK(length == sizeof(reply) && nfds == 0 && reply.status == 0);
 	return (reply.process_count);
 }
+/*
+ * A process joins one coalition before its exec and never leaves it
+ * (kernel-identity-and-coalitions.md 5.4): a second JOIN, a JOIN elsewhere
+ * and an ENLIST of a member are EBUSY; the retired JOIN_REHOME (14) is
+ * EINVAL; a pdfork child inherits.  The driver is a fork child (it has not
+ * exec'd); it never closes its own coalition, whose close would kill it.
+ */
 static void
-coalition_rehome_test(void)
+coalition_fixed_membership_test(void)
 {
 	pid_t driver, child;
-	int dev, a, b, dead, pd, gate[2], ready[2];
+	int dev, a, b, pd, gate[2];
 	char byte = 'R';
 
 	driver = fork(); CHECK(driver >= 0);
@@ -233,56 +240,27 @@ coalition_rehome_test(void)
 	dev = open("/dev/mac_capability", O_RDWR); CHECK(dev >= 0);
 	a = capability_service_connect(dev, "coalition"); CHECK(a >= 0);
 	b = capability_service_connect(dev, "coalition"); CHECK(b >= 0);
-	dead = capability_service_connect(dev, "coalition"); CHECK(dead >= 0);
 	close(dev);
 	CHECK(coal_call(a, COALITION_OP_JOIN, -1) == 0);
 	CHECK(coal_members(a) == 1);
-	CHECK(coal_call(b, COALITION_OP_JOIN_REHOME, -1) == 0);
-	CHECK(coal_members(a) == 0 && coal_members(b) == 1);
-	CHECK(coal_call(b, COALITION_OP_JOIN_REHOME, -1) == 0);
-	/* Reject attached descriptors without changing membership. */
-	CHECK(coal_call(a, COALITION_OP_JOIN_REHOME, dead) == EINVAL);
-	CHECK(coal_members(a) == 0 && coal_members(b) == 1);
-	/* Opposite-direction moves share both locks; exercise their ordering. */
-	{
-		pid_t movers[16];
-
-		for (unsigned i = 0; i < nitems(movers); i++) {
-			movers[i] = fork(); CHECK(movers[i] >= 0);
-			if (movers[i] == 0) {
-				for (unsigned round = 0; round < 100; round++) {
-					CHECK(coal_call(a, COALITION_OP_JOIN_REHOME, -1) == 0);
-					CHECK(coal_call(b, COALITION_OP_JOIN_REHOME, -1) == 0);
-				}
-				_exit(0);
-			}
-		}
-		for (unsigned i = 0; i < nitems(movers); i++)
-			wait_ok(movers[i]);
-		CHECK(coal_members(a) == 0 && coal_members(b) == 1);
-	}
-	CHECK(coal_call(dead, COALITION_OP_TERMINATE, -1) == 0);
-	CHECK(coal_call(dead, COALITION_OP_JOIN_REHOME, -1) == ESHUTDOWN);
-	CHECK(coal_members(b) == 1 && coal_members(dead) == 0);
-	CHECK(pipe(gate) == 0 && pipe(ready) == 0);
+	CHECK(coal_call(a, COALITION_OP_JOIN, -1) == EBUSY);
+	CHECK(coal_call(b, COALITION_OP_JOIN, -1) == EBUSY);
+	CHECK(coal_call(b, 14 /* retired JOIN_REHOME */, -1) == EINVAL);
+	CHECK(coal_members(a) == 1 && coal_members(b) == 0);
+	CHECK(pipe(gate) == 0);
 	child = pdfork(&pd, PD_CLOEXEC); CHECK(child >= 0);
 	if (child == 0) {
-		close(gate[1]); close(ready[0]);
-		CHECK(read(gate[0], &byte, 1) == 1);
-		CHECK(coal_call(b, COALITION_OP_JOIN_REHOME, -1) == EBUSY);
-		CHECK(write(ready[1], &byte, 1) == 1);
-		CHECK(read(gate[0], &byte, 1) == 1);
+		close(gate[1]);
+		CHECK(read(gate[0], &byte, 1) == 0);
 		_exit(0);
 	}
-	close(gate[0]); close(ready[1]);
-	CHECK(coal_call(a, COALITION_OP_ENLIST, pd) == 0);
-	CHECK(write(gate[1], &byte, 1) == 1);
-	CHECK(read(ready[0], &byte, 1) == 1);
-	CHECK(coal_members(a) == 1 && coal_members(b) == 1);
-	CHECK(write(gate[1], &byte, 1) == 1);
+	close(gate[0]);
+	CHECK(coal_members(a) == 2);
+	CHECK(coal_call(b, COALITION_OP_ENLIST, pd) == EBUSY);
+	CHECK(coal_members(a) == 2 && coal_members(b) == 0);
+	close(gate[1]);
 	wait_ok(child);
-	close(pd); close(gate[1]); close(ready[0]);
-	close(a); close(b); close(dead);
+	close(pd); close(b);
 	_exit(0);
 }
 
@@ -2361,8 +2339,8 @@ run_tests(void)
 	}
 	wait_ok(child); close(token);
 	pass("managed-manifest-survives-uid-drop");
-	coalition_rehome_test();
-	pass("coalition-session-rehome-atomicity-and-pinned-membership");
+	coalition_fixed_membership_test();
+	pass("coalition-fixed-membership");
 	debug_boundary_test(issuer);
 	pass("debugger-isolation-and-traced-install-rejection");
 	concurrent_install_test(issuer);

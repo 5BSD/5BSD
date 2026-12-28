@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard
-.Dd December 22, 2026
+.Dd December 24, 2026
 .Dt LIBSERVICE 3
 .Os
 .Sh NAME
@@ -456,12 +456,9 @@ UNIX login providers establish UNIX credentials without issuing software
 attributes or replacing the discovery channel for each account.
 Software authority comes from the approved executable and is independent
 of session coalition membership.
-.Fn service_session_join_fd
-joins through the supplied coalition descriptor; the caller retains ownership
-of that descriptor.
-The kernel atomically moves inherited or self-joined membership.
-Explicit procdesc enlistment remains pinned.
-A failed move leaves previous membership intact.
+A process belongs to at most one coalition, from the fork that linked it,
+or from an enlist or join made before its first exec, until it is reaped;
+it is never moved to another.
 Forked processes inherit the session coalition.
 Coalition membership does not grant software authority.
 .Ss Process discovery and software authority

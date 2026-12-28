@@ -42,6 +42,7 @@
 #include <sys/acct.h>
 #include <sys/bitstring.h>
 #include <sys/capsicum.h>
+#include <sys/coalition.h>
 #include <sys/eventhandler.h>
 #include <sys/exterrvar.h>
 #include <sys/fcntl.h>
@@ -476,7 +477,7 @@ fail:
 
 static void
 do_fork(struct thread *td, struct fork_req *fr, struct proc *p2, struct thread *td2,
-    struct vmspace *vm2, struct file *fp_procdesc)
+    struct vmspace *vm2, struct file *fp_procdesc, struct coalition_core *coal)
 {
 	struct proc *p1, *pptr;
 	struct filedesc *fd;
@@ -535,6 +536,12 @@ do_fork(struct thread *td, struct fork_req *fr, struct proc *p2, struct thread *
 	 */
 	p2->p_pid = fork_findpid(fr->fr_flags, &p2->p_uniqueid);
 	p2->p_execgen = audit_token_next_execgen();
+	/*
+	 * Coalition membership (sys/coalition.h) lies outside the zeroed and
+	 * copied ranges too; the link below sets it.
+	 */
+	p2->p_coalition = NULL;
+	p2->p_coal_walk = 0;
 	AUDIT_ARG_PID(p2->p_pid);
 	TSFORK(p2->p_pid, p1->p_pid);
 
@@ -912,6 +919,12 @@ do_fork(struct thread *td, struct fork_req *fr, struct proc *p2, struct thread *
 	p2->p_state = PRS_NORMAL;
 	PROC_SUNLOCK(p2);
 
+	/*
+	 * Coalition link: p2 can now be found by pid, so a termination walk
+	 * could reach it; it takes the coalition its parent has now.
+	 */
+	coalition_fork_link(p1, p2, coal);
+
 #ifdef KDTRACE_HOOKS
 	/*
 	 * Tell the DTrace fasttrap provider about the new process so that any
@@ -936,6 +949,7 @@ do_fork(struct thread *td, struct fork_req *fr, struct proc *p2, struct thread *
 
 	PROC_UNLOCK(p1);
 	SDT_PROBE3(proc, , , create, p2, p1, fr->fr_flags);
+	coalition_fork_done(p2);
 
 	if (fr->fr_flags & RFPROCDESC) {
 		procdesc_finit(p2->p_procdesc, fp_procdesc);
@@ -1056,6 +1070,7 @@ fork1(struct thread *td, struct fork_req *fr)
 	struct thread *td2;
 	struct vmspace *vm2;
 	struct ucred *cred;
+	struct coalition_core *coal;
 	struct file *fp_procdesc;
 	struct pgrp *pg;
 	vm_ooffset_t mem_charged;
@@ -1065,6 +1080,7 @@ fork1(struct thread *td, struct fork_req *fr)
 	int flags, pages;
 	bool killsx_locked, singlethreaded;
 
+	coal = NULL;
 	flags = fr->fr_flags;
 	pages = fr->fr_pages;
 
@@ -1281,6 +1297,16 @@ fork1(struct thread *td, struct fork_req *fr)
 		goto fail1;
 	}
 
+	/*
+	 * Coalition admission: EAGAIN unless the parent's coalition (if
+	 * any) still takes members.
+	 */
+	error = coalition_fork_admit(p1, &coal);
+	if (error != 0) {
+		racct_proc_exit(newproc);
+		goto fail1;
+	}
+
 #ifdef MAC
 	mac_proc_init(newproc);
 #endif
@@ -1298,11 +1324,12 @@ fork1(struct thread *td, struct fork_req *fr)
 
 	newproc->p_klist = knlist_alloc(&newproc->p_mtx);
 
-	do_fork(td, fr, newproc, td2, vm2, fp_procdesc);
+	do_fork(td, fr, newproc, td2, vm2, fp_procdesc, coal);
 	error = 0;
 	goto cleanup;
 fail0:
 	error = EAGAIN;
+	coalition_fork_undo(coal);
 #ifdef MAC
 	mac_proc_destroy(newproc);
 #endif

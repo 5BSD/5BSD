@@ -88,6 +88,7 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/capsicum.h>
+#include <sys/coalition.h>
 #include <sys/counter.h>
 #include <sys/epoch.h>
 #include <sys/execpolicy.h>
@@ -399,7 +400,7 @@ dq_exec_token_mint(struct dq_queue *q, struct dq_attach_token *args,
 		.fip_cloexec_state = CAP_CLOEXEC_LOCKED,
 		.fip_clofork_state = CAP_CLOFORK_UNLOCKED,
 	};
-	struct mac_capability_proc_coalition co;
+	struct coalition_info co;
 	struct dq_token_anchor *ta, *newta;
 	struct dq_exec_token *tk;
 	struct filecaps fcaps;
@@ -478,8 +479,8 @@ dq_exec_token_mint(struct dq_queue *q, struct dq_attach_token *args,
 	tk->tk_owner_imageid = td->td_ucred->cr_imageid;
 	tk->tk_test = test;
 	PROC_LOCK(p);
-	if (mac_capability_proc_coalition(p, &co))
-		tk->tk_owner_coalition = co.id;
+	if (coalition_proc_info(p, &co))
+		tk->tk_owner_coalition = co.ci_id;
 	PROC_UNLOCK(p);
 
 	error = falloc_noinstall(td, &fp);
@@ -1303,7 +1304,7 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
     struct dq_queue *gq, struct vnode *ordir, struct dq_exec_hold *xh,
     char **bodyp, size_t *lenp, struct prison **oprp)
 {
-	struct mac_capability_proc_coalition co;
+	struct coalition_info co;
 	audit_token_t rtok;
 	struct dq_exec_strs st;
 	struct dq_exec_event *de;
@@ -1506,9 +1507,9 @@ dq_exec_body(struct thread *td, struct image_params *imgp,
 			de->dxe_tty = tty_udev(sess->s_ttyp);
 		SESS_UNLOCK(sess);
 	}
-	if (mac_capability_proc_coalition(p, &co)) {
-		de->dxe_coalition = co.id;
-		de->dxe_responsible_coalition = co.responsible_id;
+	if (coalition_proc_info(p, &co)) {
+		de->dxe_coalition = co.ci_id;
+		de->dxe_responsible_coalition = co.ci_responsible_id;
 	}
 	PROC_UNLOCK(p);
 	de->dxe_flags = flags;

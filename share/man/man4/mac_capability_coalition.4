@@ -3,7 +3,7 @@
 .\"
 .\" Copyright (c) 2026 Kory Heard
 .\"
-.Dd December 23, 2026
+.Dd December 24, 2026
 .Dt MAC_CAPABILITY_COALITION 4
 .Os
 .Sh NAME
@@ -47,17 +47,30 @@ in the payload.
 The default termination signal is
 .Dv SIGKILL .
 .Pp
-Closing the control instance retains process membership for signalled members
-until their descriptor and address-space exit cleanup reaches the resource-exit
-hook.
-In-flight rejected children remain tracked through the same hook.
-Signal-zero release and the closing caller's exclusion still detach those
-members without signalling them.
+Process members belong to the coalition core in the base system
+.Pq Pa sys/coalition.h .
+A process is a member from the fork that inherited its parent's coalition,
+or from an
+.Dv COALITION_OP_ENLIST
+or
+.Dv COALITION_OP_JOIN
+made before its first exec, until it is reaped; it never moves to another
+coalition and no operation detaches it.
+A zombie member stays a member, and is reported in
+.Va ki_coalition ,
+until its parent waits for it.
+Closing the control instance always terminates the coalition's processes
+with its termination signal, a closing member included: the signal arrives
+when the close returns.
 Parents also retain independent cleanup dependencies on nested coalitions.
 These survive removal of public membership and drain recursively after process
 resource exit, jail cleanup, and in-flight external termination calls.
-A fork that has captured its parent's coalition remains accounted for while
-its child membership is being registered, including a concurrent parent move.
+A fork of a member is admitted only while the coalition takes members, and
+then fails with
+.Er EAGAIN ;
+an admitted fork is accounted for until its child is linked, and a child
+linked after termination was requested is killed before it runs any user
+code.
 A revoked descriptor for a nested coalition does not by itself keep that
 coalition's cleanup pending.
 Nested cleanup errors are retained by the parent.
@@ -86,7 +99,7 @@ struct coalition_reply {
 .Ed
 .Pp
 The following operations are defined:
-.Bl -tag -width "Dv COALITION_OP_SET_WATCHDOG"
+.Bl -tag -width "Dv COALITION_OP_SET_RESPONSIBLE"
 .It Dv COALITION_OP_ENLIST
 Attach a member file descriptor to the coalition.
 The member fd is passed as an attached fd.
@@ -100,11 +113,20 @@ and
 A
 .Dv DTYPE_MAC_CAPABILITY
 descriptor backed by the coalition service is treated as a nested coalition.
-A process descriptor may replace an inherited membership atomically.
-A rejected move preserves the existing membership.
-The source and destination must both permit admission; a coalition that
-is closing, terminating, or in its grace period rejects a move.
+A process descriptor enlists its process only if the process is in no
+coalition and has not exec'd
+.Pq else Er EBUSY ;
+a process never moves from one coalition to another.
+A coalition that is closing, terminating, or in its grace period rejects
+the enlist.
 A process that has begun exiting cannot be enlisted.
+The coalition does not keep the process descriptor: when the caller closes
+its last descriptor of a process enlisted without
+.Dv PD_DAEMON ,
+.Xr procdesc 4
+kills the process as for any process descriptor, coalition or not.
+(Before the coalition core moved into the base system the coalition held
+the descriptor, and the process lived until the coalition ended.)
 A jail must still be alive when its membership is attached.
 Because terminating the coalition removes its jails with no further check,
 a jail descriptor is accepted only where
@@ -214,19 +236,21 @@ a count of distinct resources.
 .Pp
 The phases are
 .Dv COALITION_CLEANUP_ACTIVE
-(termination is not committed, including a cancellable grace period),
+(the coalition has not been terminated as a whole; a grace period, which
+cannot be cancelled, still reports ACTIVE),
 .Dv COALITION_CLEANUP_DRAINING
 (tracked work remains),
 .Dv COALITION_CLEANUP_COMPLETE
-(tracked actions drained without error or release),
+(tracked actions drained without error), and
 .Dv COALITION_CLEANUP_FAILED
-(drained with a recorded error), and
-.Dv COALITION_CLEANUP_RELEASED
-(drained after detaching processes without confirming their resource exit).
-Signal-zero release and closing-caller exclusion set
-.Dv COALITION_CLEANUP_F_RELEASED ;
-this outcome propagates through nested coalitions, including when another
-cleanup error takes precedence in the phase.
+(drained with a recorded error).
+The
+.Fa processes
+count holds live process members only; a zombie member cannot be signalled
+and does not keep cleanup draining.
+Phase 4 and flag 0x0001, once
+.Dq released ,
+are retired with release mode.
 An empty active coalition is not complete.
 .Pp
 Completion covers the coalition's tracked actions.
@@ -243,8 +267,8 @@ The request is exactly a coalition_req_hdr with no attached descriptors;
 provide room for a coalition_reply and one returned descriptor.
 SENDMSG does not support this operation.
 The descriptor supports CLEANUP_STATUS through CALL and receives one
-coalition_cleanup_reply notification when tracked cleanup reaches COMPLETE,
-FAILED, or RELEASED.
+coalition_cleanup_reply notification when tracked cleanup reaches COMPLETE or
+FAILED.
 Register EVFILT_READ and receive it with RECVMSG.
 A view created after completion receives the notification immediately.
 The view holds coalition state without retaining control; closing control
@@ -256,14 +280,17 @@ Views cannot mint, mutate coalition state, or be enlisted in any coalition.
 They retain the same completion scope and limitations as CLEANUP_STATUS.
 .It Dv COALITION_OP_STAT
 Query coalition membership and state.
-For processes that remain in this coalition, exit removes membership after
-the process releases its file table and detaches its address space.
-Leader-death termination still begins at the early exit hook.
+.Fa process_count
+counts live and zombie process members;
+.Fa member_count
+counts them and the other members.
+Leader-death termination begins at the early exit hook, in the exiting
+leader's own context.
 Closing or revoking the coalition removes access through its control handle.
 Internal cleanup tracking can outlive that handle; supervisors querying this
 interface must retain the handle while terminating members.
 A zero direct process count does not cover nested coalitions, jails,
-rehomed processes, or references deliberately shared with other processes.
+or references deliberately shared with other processes.
 It is not by itself a complete service restart barrier.
 Returns:
 .Bd -literal -offset indent
@@ -350,26 +377,30 @@ struct coalition_set_signal_req {
 };
 .Ed
 .Pp
-A
+The
 .Fa signal
-of 0 selects release: when the coalition terminates or is closed, its
-process members are dropped from it but not signalled.
-An attribution-only coalition, such as the one that stands for a login
-session, uses this so that ending the record never kills a detached process
-that outlived it.
-Graceful and deadline escalation still deliver
+must be a valid signal number; 0, which once selected
+.Dq release ,
+fails with
+.Er EINVAL :
+a coalition's processes are always signalled when it is terminated or
+closed.
+Graceful and deadline escalation deliver
 .Dv SIGKILL
-explicitly.
+whatever the termination signal is.
 .Pp
 Returns
 .Vt struct coalition_reply .
 .It Dv COALITION_OP_GRACEFUL
-Perform graceful termination: deliver the specified signal to all process
-members, wait for processes to begin exiting or for the timeout, then
+Perform graceful termination: the coalition stops taking members, the
+specified signal is delivered to all process members, and after the last
+of them passes its resource exit or the timeout expires the coalition is
+terminated:
 .Dv SIGKILL
-any survivors.
-The exit-in-progress check does not wait for descriptor or address-space
-cleanup to finish.
+to any survivor, and the other members as by
+.Dv COALITION_OP_TERMINATE .
+A coalition whose processes all exited during the grace is not reusable.
+The call waits in the kernel for up to the timeout (at most 60 seconds).
 .Bd -literal -offset indent
 struct coalition_graceful_req {
 	uint32_t	op;
@@ -390,6 +421,10 @@ is nonzero, a grace period follows before
 Setting
 .Fa timeout_ms
 to zero cancels the deadline.
+Once termination was requested (TERMINATE, GRACEFUL, the deadline's own
+grace, the leader's exit or the close) the request fails with
+.Er ESHUTDOWN ,
+a grace included: it cannot be cancelled.
 Setting
 .Fa signal
 to zero causes immediate
@@ -406,69 +441,29 @@ struct coalition_set_deadline_req {
 .Pp
 Returns
 .Vt struct coalition_reply .
-.It Dv COALITION_OP_SET_WATCHDOG
-Enable a dead-man switch that requires periodic heartbeats.
-If no heartbeat arrives within
-.Fa timeout_ms ,
-the coalition is terminated.
-Setting
-.Fa timeout_ms
-to zero disables the watchdog.
-.Bd -literal -offset indent
-struct coalition_set_watchdog_req {
-	uint32_t	op;
-	uint32_t	timeout_ms;
-};
-.Ed
-.Pp
-Returns
-.Vt struct coalition_reply .
-.It Dv COALITION_OP_HEARTBEAT
-Reset the watchdog timer: re-arm it for
-.Fa timeout_ms
-from now.
-The watchdog expires at an exact
-.Vt sbintime_t
-with precision 0 (no tick coalescing);
-.Dv COALITION_OP_SET_DEADLINE
-still uses ticks.
-Request is a plain
-.Vt struct coalition_req_hdr .
-Returns
-.Vt struct coalition_reply .
-.It Dv COALITION_OP_WATCHDOG_STAT
-Report the watchdog state.
-Each arm (a
-.Dv COALITION_OP_SET_WATCHDOG
-with a timeout, or a heartbeat) counts in
-.Fa seq ;
-.Fa armed_sbt
-is the uptime of the last arm,
-.Fa deadline_sbt
-that plus the timeout, and
-.Fa callout_sbt
-the absolute time the expiry is scheduled for.
-.Fa fired_seq
-and
-.Fa fired_sbt
-describe the last arm that expired (0 if none).
-Times are
-.Vt sbintime_t
-values of
-.Xr sbinuptime 9 .
-Request is a plain
-.Vt struct coalition_req_hdr ;
-returns
-.Vt struct coalition_watchdog_stat_reply .
 .It Dv COALITION_OP_SET_LEADER
 Designate a leader process.
-The leader's process descriptor is passed as an attached fd.
+The leader's process descriptor is passed as an attached fd; its process
+must be a live member of this coalition
+.Pq else Er ESRCH .
 If the leader exits, the coalition is terminated.
+A jail or capability member may also be the leader.
 Omitting the attached fd clears the leader.
 Returns
 .Vt struct coalition_reply .
 .It Dv COALITION_OP_RUSAGE
-Query aggregate resource usage across all process members.
+Query aggregate resource usage: the live process members' current usage
+plus the usage of members already reaped (their own usage, without that of
+their reaped children, which are counted at their own reap).
+.Fa zombies
+counts exited members not yet reaped;
+.Fa tasks_started
+and
+.Fa tasks_exited
+count process members linked and exited so far.
+A member's usage is counted live until it exits and again from its reap;
+while it is a zombie it is in neither sum, so successive replies can go
+down.
 Returns:
 .Bd -literal -offset indent
 struct coalition_rusage_reply {
@@ -484,9 +479,18 @@ struct coalition_rusage_reply {
 	uint64_t	oublock;
 	uint64_t	majflt;
 	uint64_t	minflt;
+	uint32_t	zombies;
+	uint32_t	_pad2;
+	uint64_t	tasks_started;
+	uint64_t	tasks_exited;
 };
 .Ed
 .El
+.Pp
+Operation numbers 7, 8, 14 and 1000 (the retired watchdog operations and
+JOIN_REHOME) fail with
+.Er EINVAL
+and are never reused.
 .Ss Member Types
 The following descriptor types are accepted by
 .Dv COALITION_OP_ENLIST :
@@ -554,14 +558,6 @@ is zero or
 is zero), remaining members receive
 .Dv SIGKILL .
 .El
-.Ss Watchdog
-The
-.Dv COALITION_OP_SET_WATCHDOG
-operation enables a dead-man switch.
-The holder must periodically send
-.Dv COALITION_OP_HEARTBEAT
-before the timeout expires.
-If the watchdog fires, the coalition is terminated with the configured signal.
 .Ss Notifications
 Asynchronous state-change events are delivered as
 .Dv MAC_CAPABILITY_RECVMSG
@@ -579,7 +575,6 @@ struct coalition_event_msg {
 .It Dv COALITION_NOTE_TERMINATED Ta 0x0008
 .It Dv COALITION_NOTE_LEADER_DIED Ta 0x0010
 .It Dv COALITION_NOTE_DEADLINE_FIRED Ta 0x0020
-.It Dv COALITION_NOTE_WATCHDOG_FIRED Ta 0x0040
 .It Dv COALITION_NOTE_GRACE_STARTED Ta 0x0080
 .El
 .Pp
@@ -590,14 +585,10 @@ member has exited or released its resources.
 Neither this event nor successful termination signalling is a descendant
 exit barrier for a supervisor preparing to restart a service.
 .Pp
-A child whose coalition inheritance is rejected during termination, grace,
-or member-limit exhaustion is sent SIGKILL before it can execute user code.
-At this stage the fork has already succeeded, so the parent may receive a
-child PID and must reap the child normally.
-A successful fork return does not imply the child completed initialization.
-While the coalition remains open, these rejected children are still counted
-as members until their file tables and address spaces have been released.
-This cleanup accounting can temporarily exceed the soft member limit.
+A fork admitted before termination was requested whose child is linked after
+it gets a child that is sent SIGKILL before it can execute user code; the
+parent receives the child PID and must reap the child normally.
+Such a child is a member until it is reaped.
 Closing or revoking the coalition discards its membership tracking; retain
 the handle while observing cleanup.
 .Ss Coalition Flags
@@ -611,7 +602,6 @@ contains a bitmask of:
 .It Dv COF_TERMINATING Ta 0x0001 Ta Coalition is being terminated
 .It Dv COF_DEADLINE_ACTIVE Ta 0x0002 Ta Deadline timer is running
 .It Dv COF_DEADLINE_GRACE Ta 0x0004 Ta Deadline grace period is active
-.It Dv COF_WATCHDOG_ACTIVE Ta 0x0008 Ta Watchdog timer is running
 .It Dv COF_HAS_LEADER Ta 0x0010 Ta A leader process is designated
 .It Dv COF_LEADER_MONITOR Ta 0x0020 Ta Leader monitor holds a reference
 .It Dv COF_GRACE_ACTIVE Ta 0x0040 Ta Grace period active, new members rejected
@@ -621,16 +611,24 @@ contains a bitmask of:
 .Bl -tag -width "Va kern.mac_capability_coalition.max_members"
 .It Va kern.mac_capability_coalition.count
 Number of active coalitions (read-only).
+A closed coalition counts until its last zombie process member is reaped.
 .It Va kern.mac_capability_coalition.max
 Maximum number of coalitions; 0 means unlimited.
+Starts at
+.Va kern.maxproc ,
+one coalition for every possible process.
 Soft limit, best-effort enforcement.
 .It Va kern.mac_capability_coalition.max_members
-Maximum total members across all coalitions; 0 means unlimited.
+Maximum total non-process members across all coalitions; 0 means
+unlimited.
+Process members are bounded by
+.Va kern.maxproc
+and
+.Dv RLIMIT_NPROC
+instead.
 Soft limit, best-effort enforcement.
-Rejected fork children remain accounted for during resource cleanup even
-when this limit is reached.
 .It Va kern.mac_capability_coalition.members
-Total members across all coalitions (read-only).
+Total non-process members across all coalitions (read-only).
 .El
 .Sh DTRACE PROBES
 The following DTrace probes are available under the
@@ -659,13 +657,8 @@ Fired on termination.
 is the number of members at the time of termination.
 .It Fn close member_count
 Fired when the coalition handle is closed.
-.It Fn member-exit pid
-Fired when a member process exits.
 .It Fn leader-exit pid
-Fired when the designated leader process exits.
-.It Fn fork-inherit parent_pid child_pid
-Fired when a child process inherits coalition membership via
-.Xr fork 2 .
+Fired when the designated leader exits.
 .It Fn signal-set signal 0
 Fired when the termination signal is changed.
 .It Fn deadline-set timeout_ms signal grace_ms 0
@@ -674,14 +667,6 @@ Fired when a deadline is configured.
 Fired when a deadline or grace period expires.
 .Ar phase
 is a string describing the expiry stage.
-.It Fn watchdog-set timeout_ms 0
-Fired when the watchdog is configured.
-.It Fn watchdog-expire signal
-Fired when the watchdog expires.
-.It Fn heartbeat timeout_ms
-Fired when a heartbeat resets the watchdog.
-.Ar timeout_ms
-is the remaining timeout.
 .It Fn graceful signal timeout_ms 0
 Fired when graceful termination is initiated.
 .It Fn responsible-set id parent_id error
@@ -703,6 +688,18 @@ Fired when an operation is denied.
 .Ar reason
 is a string description.
 .El
+.Pp
+Process membership has its own probes under the
+.Nm coalition
+provider of the base system:
+.Fn admit-refused pid id ,
+.Fn link pid id late ,
+.Fn walk-signal pid signal epoch ,
+.Fn leader-exit pid id ,
+.Fn exit pid id ,
+.Fn reap pid id
+and
+.Fn terminate-request id live .
 .Sh EXAMPLES
 Create a coalition, enlist two processes, set a deadline, and terminate:
 .Bd -literal -offset indent
@@ -723,19 +720,6 @@ struct coalition_set_deadline_req dreq = {
 	.grace_ms = 5000,
 };
 mac_capability_call(co_fd, &dreq, sizeof(dreq), &reply, sizeof(reply),
-    NULL, 0);
-
-/* Enable watchdog with 10-second timeout. */
-struct coalition_set_watchdog_req wreq = {
-	.op = COALITION_OP_SET_WATCHDOG,
-	.timeout_ms = 10000,
-};
-mac_capability_call(co_fd, &wreq, sizeof(wreq), &reply, sizeof(reply),
-    NULL, 0);
-
-/* Send heartbeats periodically. */
-struct coalition_req_hdr hb = { .op = COALITION_OP_HEARTBEAT };
-mac_capability_call(co_fd, &hb, sizeof(hb), &reply, sizeof(reply),
     NULL, 0);
 
 /* Graceful shutdown: SIGTERM + 5s grace. */
@@ -775,12 +759,14 @@ or create a cycle.
 .It Bq Er ENOMEM
 Insufficient memory for a new member.
 .It Bq Er EBUSY
-The process already has an explicit process-descriptor membership.
+The process is already a member of a coalition, or has exec'd: only a
+process in no coalition that has not exec'd may be enlisted or join.
 .It Bq Er ESHUTDOWN
 The coalition rejects admission because it is terminating or in its grace
-period; a process move also rejects a closing source or destination.
+period.
 .It Bq Er EAGAIN
-A concurrent membership change prevented a process move; retry the operation.
+.Pq Xr fork 2
+A member forked while its coalition no longer takes members.
 .It Bq Er EALREADY
 The responsible parent has already been set.
 .It Bq Er EBADF
@@ -805,3 +791,21 @@ The
 .Nm
 service first appeared in
 5BSD.
+.Sh CAVEATS
+A job left running after logout survives on
+.Fx
+and other
+.Ux
+systems: it is merely reparented.
+On 5BSD it dies when the login's coalition is closed, even if it ignores
+.Dv SIGHUP
+or started its own session: a coalition's processes are always terminated
+when it ends.
+A job that must outlive the session is started as a
+.Xr switchboard 8
+unit.
+This is deliberate: a coalition has no release mode.
+The getty units behaved so before the coalition core moved into the base
+system; the switchboard test
+.Pa getty_test:logout_kills_background
+pins it.

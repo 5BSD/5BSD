@@ -12,6 +12,7 @@ SCRIPTSDIR=	${TESTSDIR}
 ATF_TESTS_C+=	mac_capability_test
 ATF_TESTS_C+=	mac_capability_coalition_test
 NO_SHARED.mac_capability_coalition_test= yes
+ATF_TESTS_C+=	coalition_core_test
 ATF_TESTS_C+=	mac_capability_isolation_test
 ATF_TESTS_C+=	mac_capability_capsicum_test
 ATF_TESTS_C+=	mac_capability_node_test
@@ -59,6 +60,7 @@ ATF_TESTS_C+=	mac_ntpd_delegate_test
 TEST_METADATA.mac_capability_system_test+=	is_exclusive="true"
 TEST_METADATA.mac_ntpd_delegate_test+=	is_exclusive="true"
 TEST_METADATA.mac_capability_coalition_test+=	is_exclusive="true"
+TEST_METADATA.coalition_core_test+=	is_exclusive="true"
 TEST_METADATA.mac_capability_isolation_test+=	is_exclusive="true"
 # The channel contract pinned before the channel promotion
 # (channel-ipc-promotion.md, S0) on the channel(4) calls: regression pins
@@ -181,6 +183,7 @@ LIBADD.mac_capability_test+=	jail
 LIBADD.mac_capability_test+=	util
 LIBADD.mac_capability_test+=	bsm
 LIBADD.mac_capability_coalition_test+=	jail pthread
+LIBADD.coalition_core_test+=	pthread
 LIBADD.mac_capability_isolation_test+=	jail
 LIBADD.mac_capability_isolation_helper+=	jail
 

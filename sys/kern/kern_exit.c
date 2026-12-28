@@ -44,6 +44,7 @@
 #include <sys/capsicum.h>
 #include <sys/cap_authority.h>
 #include <sys/channelvar.h>
+#include <sys/coalition.h>
 #include <sys/dqres.h>
 #include <sys/eventhandler.h>
 #include <sys/exterrvar.h>
@@ -489,6 +490,8 @@ exit1(struct thread *td, int rval, int signo)
 	 * XXX what if one of these generates an error?
 	 */
 	EVENTHANDLER_DIRECT_INVOKE(process_exit, p);
+	/* A coalition leader terminates its coalition here (sys/coalition.h). */
+	coalition_proc_exit(p);
 
 	/*
 	 * If parent is waiting for us to exit or exec,
@@ -557,6 +560,7 @@ exit1(struct thread *td, int rval, int signo)
 	vmspace_exit(td);
 	/* File-table and address-space references have now been released. */
 	EVENTHANDLER_DIRECT_INVOKE(process_exit_resources, p);
+	coalition_proc_exit_resources(p);
 	(void)acct_process(td);
 
 #ifdef KTRACE
@@ -1187,6 +1191,9 @@ proc_reap(struct thread *td, struct proc *p, int *status, int options,
 	PROC_LOCK(q);
 	ruadd(&q->p_stats->p_cru, &q->p_crux, &p->p_ru, &p->p_rux);
 	PROC_UNLOCK(q);
+
+	/* The coalition membership, kept by the zombie, ends here. */
+	coalition_proc_reap(p);
 
 	/*
 	 * Destroy resource accounting information associated with the process.

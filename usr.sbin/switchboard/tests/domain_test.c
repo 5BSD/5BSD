@@ -316,16 +316,6 @@ mac_cap_create_coalition(void)
 }
 
 int
-mac_cap_coalition_set_signal(int coalition_fd, int sig)
-{
-
-	(void)coalition_fd;
-	(void)sig;
-	errno = ENODEV;
-	return (-1);
-}
-
-int
 mac_cap_coalition_set_responsible(int coalition_fd, int parent_fd,
     uint32_t flags)
 {
