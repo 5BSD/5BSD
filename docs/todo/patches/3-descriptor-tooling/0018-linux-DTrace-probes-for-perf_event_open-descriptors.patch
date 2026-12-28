@@ -1,0 +1,71 @@
+From 6270594b2a05c26bd048fba65a213d0d94b14699 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:50:00 -0600
+Subject: [PATCH 18/29] linux: DTrace probes for perf_event_open descriptors
+
+linux_perf.c had no probes.  Add linuxulator:perf:linux_perf_event_open:open
+(the descriptor, the event config and the target pid) and
+linuxulator:perf:linux_perf_close:close, as signalfd and pidfd have.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ sys/compat/linux/linux_perf.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/sys/compat/linux/linux_perf.c b/sys/compat/linux/linux_perf.c
+index 836e56b9fa..e23359833f 100644
+--- a/sys/compat/linux/linux_perf.c
++++ b/sys/compat/linux/linux_perf.c
+@@ -20,6 +20,7 @@
+ #include <sys/proc.h>
+ #include <sys/queue.h>
+ #include <sys/resourcevar.h>
++#include <sys/sdt.h>
+ #include <sys/stat.h>
+ #include <sys/syscallsubr.h>
+ #include <sys/systm.h>
+@@ -30,6 +31,7 @@
+ #include <machine/../linux/linux.h>
+ #include <machine/../linux/linux_proto.h>
+ 
++#include <compat/linux/linux_dtrace.h>
+ #include <compat/linux/linux_emul.h>
+ #include <compat/linux/linux_ioctl.h>
+ #include <compat/linux/linux_util.h>
+@@ -110,6 +112,16 @@ struct linux_perf_raw {
+ 	uint64_t majflt;
+ };
+ 
++LIN_SDT_PROVIDER_DECLARE(LINUX_DTRACE);
++/*
++ * perf_event_open(2): a counter was opened (arg0 the descriptor, arg1 the
++ * event's config, arg2 the target pid); its descriptor's last close (arg0
++ * the config, arg1 the target pid).
++ */
++LIN_SDT_PROBE_DEFINE3(perf, linux_perf_event_open, open, "int", "uint64_t",
++    "pid_t");
++LIN_SDT_PROBE_DEFINE2(perf, linux_perf_close, close, "uint64_t", "pid_t");
++
+ struct linux_perf_event {
+ 	LIST_ENTRY(linux_perf_event) link;
+ 	struct thread *target;
+@@ -355,6 +367,7 @@ linux_perf_close(struct file *fp, struct thread *td)
+ 	pe = fp->f_data;
+ 	fp->f_ops = &badfileops;
+ 	fp->f_data = NULL;
++	LIN_SDT_PROBE2(perf, linux_perf_close, close, pe->config, pe->pid);
+ 	mtx_lock(&linux_perf_mtx);
+ 	LIST_REMOVE(pe, link);
+ 	mtx_unlock(&linux_perf_mtx);
+@@ -657,6 +670,8 @@ linux_perf_event_open(struct thread *td, struct linux_perf_event_open_args *args
+ 	LIST_INSERT_HEAD(&linux_perf_events, pe, link);
+ 	mtx_unlock(&linux_perf_mtx);
+ 	finit(fp, FREAD, DTYPE_LINUXPERF, pe, &linux_perf_ops);
++	LIN_SDT_PROBE3(perf, linux_perf_event_open, open, fd, pe->config,
++	    pe->pid);
+ 	fdrop(fp, td);
+ 	td->td_retval[0] = fd;
+ 	return (0);
+-- 
+2.98.0
+

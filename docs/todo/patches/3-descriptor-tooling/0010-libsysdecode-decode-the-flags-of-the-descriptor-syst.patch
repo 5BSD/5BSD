@@ -1,0 +1,544 @@
+From d09f0c2255e0304c4297d2b86b25abdec3e2d096 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:24:54 -0600
+Subject: [PATCH 10/29] libsysdecode: decode the flags of the descriptor system
+ calls
+
+Add decoders for the arguments of the process descriptor, timerfd,
+__specialfd, ifnet and vnet system calls, for kdump(1) and truss(1):
+
+- sysdecode_pdflags(): PD_* of pdfork(2), pdopenpid(2), pdrfork(2);
+- sysdecode_specialfd_type(): the __specialfd() type (SPECIALFD_*);
+- sysdecode_timerfd_flags() and sysdecode_timerfd_settime_flags():
+  TFD_* of timerfd_create(2) and TFD_TIMER_* of timerfd_settime(2);
+- sysdecode_ifnet_flags() and sysdecode_vnet_flags(): IFNET_F_*,
+  IFNET_DERIVE_* and VNET_F_*;
+- sysdecode_ifnet_rights() and sysdecode_vnet_rights(): the 64-bit
+  IFNR_* and VNR_* object rights (IFNR_DRIVER is bit 63), which take a
+  uint64_t on every architecture.
+
+The tables are generated from the headers by mktables, except the
+timerfd_create() one, whose flags are spelled as open(2) flags.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ lib/libsysdecode/Makefile               |  8 +++
+ lib/libsysdecode/flags.c                | 88 +++++++++++++++++++++++++
+ lib/libsysdecode/installation_data.bzl  |  2 +-
+ lib/libsysdecode/mktables               |  7 ++
+ lib/libsysdecode/sysdecode.h            |  8 +++
+ lib/libsysdecode/sysdecode_enum.3       |  6 +-
+ lib/libsysdecode/sysdecode_mask.3       | 30 ++++++++-
+ lib/libsysdecode/tests/BUILD.bazel      |  8 ++-
+ lib/libsysdecode/tests/sysdecode_test.c | 85 ++++++++++++++++++++++++
+ 9 files changed, 238 insertions(+), 4 deletions(-)
+
+diff --git a/lib/libsysdecode/Makefile b/lib/libsysdecode/Makefile
+index 99903e5ddd..8ae2008d69 100644
+--- a/lib/libsysdecode/Makefile
++++ b/lib/libsysdecode/Makefile
+@@ -69,6 +69,7 @@ MLINKS+=sysdecode_enum.3 sysdecode_acltype.3 \
+ 	sysdecode_enum.3 sysdecode_socketdomain.3 \
+ 	sysdecode_enum.3 sysdecode_sockettype.3 \
+ 	sysdecode_enum.3 sysdecode_sockopt_level.3 \
++	sysdecode_enum.3 sysdecode_specialfd_type.3 \
+ 	sysdecode_enum.3 sysdecode_sysarch_number.3 \
+ 	sysdecode_enum.3 sysdecode_umtx_op.3 \
+ 	sysdecode_enum.3 sysdecode_vmresult.3 \
+@@ -86,6 +87,8 @@ MLINKS+=sysdecode_mask.3 sysdecode_accessmode.3 \
+ 	sysdecode_mask.3 sysdecode_fileflags.3 \
+ 	sysdecode_mask.3 sysdecode_filemode.3 \
+ 	sysdecode_mask.3 sysdecode_flock_operation.3 \
++	sysdecode_mask.3 sysdecode_ifnet_flags.3 \
++	sysdecode_mask.3 sysdecode_ifnet_rights.3 \
+ 	sysdecode_mask.3 sysdecode_inotifyflags.3 \
+ 	sysdecode_mask.3 sysdecode_mlockall_flags.3 \
+ 	sysdecode_mask.3 sysdecode_mmap_flags.3 \
+@@ -94,6 +97,7 @@ MLINKS+=sysdecode_mask.3 sysdecode_accessmode.3 \
+ 	sysdecode_mask.3 sysdecode_msg_flags.3 \
+ 	sysdecode_mask.3 sysdecode_msync_flags.3 \
+ 	sysdecode_mask.3 sysdecode_open_flags.3 \
++	sysdecode_mask.3 sysdecode_pdflags.3 \
+ 	sysdecode_mask.3 sysdecode_pipe2_flags.3 \
+ 	sysdecode_mask.3 sysdecode_pollfd_events.3 \
+ 	sysdecode_mask.3 sysdecode_reboot_howto.3 \
+@@ -106,9 +110,13 @@ MLINKS+=sysdecode_mask.3 sysdecode_accessmode.3 \
+ 	sysdecode_mask.3 sysdecode_sctp_snd_flags.3 \
+ 	sysdecode_mask.3 sysdecode_socket_type.3 \
+ 	sysdecode_mask.3 sysdecode_thr_create_flags.3 \
++	sysdecode_mask.3 sysdecode_timerfd_flags.3 \
++	sysdecode_mask.3 sysdecode_timerfd_settime_flags.3 \
+ 	sysdecode_mask.3 sysdecode_umtx_cvwait_flags.3 \
+ 	sysdecode_mask.3 sysdecode_umtx_rwlock_flags.3 \
+ 	sysdecode_mask.3 sysdecode_vmprot.3 \
++	sysdecode_mask.3 sysdecode_vnet_flags.3 \
++	sysdecode_mask.3 sysdecode_vnet_rights.3 \
+ 	sysdecode_mask.3 sysdecode_wait4_options.3 \
+ 	sysdecode_mask.3 sysdecode_wait6_options.3
+ 
+diff --git a/lib/libsysdecode/flags.c b/lib/libsysdecode/flags.c
+index 69ff09d34e..cadb9b077e 100644
+--- a/lib/libsysdecode/flags.c
++++ b/lib/libsysdecode/flags.c
+@@ -37,6 +37,7 @@
+ #include <sys/mount.h>
+ #include <sys/poll.h>
+ #include <sys/procctl.h>
++#include <sys/procdesc.h>
+ #include <sys/ptrace.h>
+ #include <sys/reboot.h>
+ #include <sys/resource.h>
+@@ -44,10 +45,14 @@
+ #include <sys/sem.h>
+ #include <sys/shm.h>
+ #include <sys/socket.h>
++#include <sys/specialfd.h>
+ #include <sys/stat.h>
+ #include <sys/thr.h>
++#include <sys/timerfd.h>
+ #include <sys/umtx.h>
+ #include <machine/sysarch.h>
++#include <net/if_desc.h>
++#include <net/vnet_desc.h>
+ #include <netinet/in.h>
+ #include <netinet/sctp.h>
+ #include <netinet/tcp.h>
+@@ -1290,3 +1295,86 @@ sysdecode_nlm_flag(FILE *fp, int flags)
+ 	else if (rem != 0)
+ 		fprintf(fp, "|0x%x", rem);
+ }
++
++bool
++sysdecode_pdflags(FILE *fp, int flags, int *rem)
++{
++
++	return (print_mask_0(fp, pdflags, flags, rem));
++}
++
++const char *
++sysdecode_specialfd_type(int type)
++{
++
++	return (lookup_value(specialfdtype, type));
++}
++
++/* timerfd_create(2) takes these, which are open(2) flags. */
++static struct name_table timerfdflags[] = {
++	X(TFD_CLOEXEC) X(TFD_NONBLOCK) XEND
++};
++
++bool
++sysdecode_timerfd_flags(FILE *fp, int flags, int *rem)
++{
++
++	return (print_mask_0(fp, timerfdflags, flags, rem));
++}
++
++bool
++sysdecode_timerfd_settime_flags(FILE *fp, int flags, int *rem)
++{
++
++	return (print_mask_0(fp, timerfdsettimeflags, flags, rem));
++}
++
++bool
++sysdecode_ifnet_flags(FILE *fp, int flags, int *rem)
++{
++
++	return (print_mask_0(fp, ifnetflags, flags, rem));
++}
++
++bool
++sysdecode_vnet_flags(FILE *fp, int flags, int *rem)
++{
++
++	return (print_mask_0(fp, vnetflags, flags, rem));
++}
++
++/* Like print_mask_0(), for a 64-bit mask on every architecture. */
++static bool
++print_mask_0u64(FILE *fp, struct name_table *table, uint64_t val,
++    uint64_t *rem)
++{
++	uintmax_t left;
++	bool printed;
++
++	if (val == 0) {
++		fputs("0", fp);
++		if (rem != NULL)
++			*rem = 0;
++		return (true);
++	}
++	left = val;
++	printed = false;
++	print_mask_part(fp, table, &left, &printed);
++	if (rem != NULL)
++		*rem = left;
++	return (printed);
++}
++
++bool
++sysdecode_ifnet_rights(FILE *fp, uint64_t rights, uint64_t *rem)
++{
++
++	return (print_mask_0u64(fp, ifnetrights, rights, rem));
++}
++
++bool
++sysdecode_vnet_rights(FILE *fp, uint64_t rights, uint64_t *rem)
++{
++
++	return (print_mask_0u64(fp, vnetrights, rights, rem));
++}
+diff --git a/lib/libsysdecode/installation_data.bzl b/lib/libsysdecode/installation_data.bzl
+index c24ee82a95..75196ad4df 100644
+--- a/lib/libsysdecode/installation_data.bzl
++++ b/lib/libsysdecode/installation_data.bzl
+@@ -1,4 +1,4 @@
+ # SPDX-License-Identifier: BSD-2-Clause
+ # Native maintained metadata; no runtime Make parsing.
+ MANUALS = ['sysdecode.3', 'sysdecode_abi_to_freebsd_errno.3', 'sysdecode_cap_rights.3', 'sysdecode_cmsg_type.3', 'sysdecode_enum.3', 'sysdecode_fcntl_arg.3', 'sysdecode_kevent.3', 'sysdecode_ioctlname.3', 'sysdecode_mask.3', 'sysdecode_quotactl_cmd.3', 'sysdecode_sctp_sinfo_flags.3', 'sysdecode_sigcode.3', 'sysdecode_sockopt_name.3', 'sysdecode_socket_protocol.3', 'sysdecode_syscallname.3', 'sysdecode_utrace.3']
+-MANUAL_LINKS = [('sysdecode_abi_to_freebsd_errno.3', 'sysdecode_freebsd_to_abi_errno.3'), ('sysdecode_enum.3', 'sysdecode_acltype.3'), ('sysdecode_enum.3', 'sysdecode_atfd.3'), ('sysdecode_enum.3', 'sysdecode_extattrnamespace.3'), ('sysdecode_enum.3', 'sysdecode_fadvice.3'), ('sysdecode_enum.3', 'sysdecode_fcntl_cmd.3'), ('sysdecode_enum.3', 'sysdecode_getfsstat_mode.3'), ('sysdecode_enum.3', 'sysdecode_getrusage_who.3'), ('sysdecode_enum.3', 'sysdecode_idtype.3'), ('sysdecode_enum.3', 'sysdecode_ipproto.3'), ('sysdecode_enum.3', 'sysdecode_kldsym_cmd.3'), ('sysdecode_enum.3', 'sysdecode_kldunload_flags.3'), ('sysdecode_enum.3', 'sysdecode_lio_listio_mode.3'), ('sysdecode_enum.3', 'sysdecode_madvice.3'), ('sysdecode_enum.3', 'sysdecode_minherit_flags.3'), ('sysdecode_enum.3', 'sysdecode_msgctl_cmd.3'), ('sysdecode_enum.3', 'sysdecode_nfssvc_flags.3'), ('sysdecode_enum.3', 'sysdecode_pathconf_name.3'), ('sysdecode_enum.3', 'sysdecode_prio_which.3'), ('sysdecode_enum.3', 'sysdecode_procctl_cmd.3'), ('sysdecode_enum.3', 'sysdecode_ptrace_request.3'), ('sysdecode_enum.3', 'sysdecode_rlimit.3'), ('sysdecode_enum.3', 'sysdecode_rtprio_function.3'), ('sysdecode_enum.3', 'sysdecode_scheduler_policy.3'), ('sysdecode_enum.3', 'sysdecode_sctp_pr_policy.3'), ('sysdecode_enum.3', 'sysdecode_semctl_cmd.3'), ('sysdecode_enum.3', 'sysdecode_shmctl_cmd.3'), ('sysdecode_enum.3', 'sysdecode_shutdown_how.3'), ('sysdecode_enum.3', 'sysdecode_sigbus_code.3'), ('sysdecode_enum.3', 'sysdecode_sigchld_code.3'), ('sysdecode_enum.3', 'sysdecode_sigfpe_code.3'), ('sysdecode_enum.3', 'sysdecode_sigill_code.3'), ('sysdecode_enum.3', 'sysdecode_signal.3'), ('sysdecode_enum.3', 'sysdecode_sigprocmask_how.3'), ('sysdecode_enum.3', 'sysdecode_sigsegv_code.3'), ('sysdecode_enum.3', 'sysdecode_sigtrap_code.3'), ('sysdecode_enum.3', 'sysdecode_sockaddr_family.3'), ('sysdecode_enum.3', 'sysdecode_socketdomain.3'), ('sysdecode_enum.3', 'sysdecode_sockettype.3'), ('sysdecode_enum.3', 'sysdecode_sockopt_level.3'), ('sysdecode_enum.3', 'sysdecode_sysarch_number.3'), ('sysdecode_enum.3', 'sysdecode_umtx_op.3'), ('sysdecode_enum.3', 'sysdecode_vmresult.3'), ('sysdecode_enum.3', 'sysdecode_whence.3'), ('sysdecode_fcntl_arg.3', 'sysdecode_fcntl_arg_p.3'), ('sysdecode_kevent.3', 'sysdecode_kevent_fflags.3'), ('sysdecode_kevent.3', 'sysdecode_kevent_filter.3'), ('sysdecode_kevent.3', 'sysdecode_kevent_flags.3'), ('sysdecode_mask.3', 'sysdecode_accessmode.3'), ('sysdecode_mask.3', 'sysdecode_atflags.3'), ('sysdecode_mask.3', 'sysdecode_capfcntlrights.3'), ('sysdecode_mask.3', 'sysdecode_fcntl_fileflags.3'), ('sysdecode_mask.3', 'sysdecode_fileflags.3'), ('sysdecode_mask.3', 'sysdecode_filemode.3'), ('sysdecode_mask.3', 'sysdecode_flock_operation.3'), ('sysdecode_mask.3', 'sysdecode_inotifyflags.3'), ('sysdecode_mask.3', 'sysdecode_mlockall_flags.3'), ('sysdecode_mask.3', 'sysdecode_mmap_flags.3'), ('sysdecode_mask.3', 'sysdecode_mmap_prot.3'), ('sysdecode_mask.3', 'sysdecode_mount_flags.3'), ('sysdecode_mask.3', 'sysdecode_msg_flags.3'), ('sysdecode_mask.3', 'sysdecode_msync_flags.3'), ('sysdecode_mask.3', 'sysdecode_open_flags.3'), ('sysdecode_mask.3', 'sysdecode_pipe2_flags.3'), ('sysdecode_mask.3', 'sysdecode_pollfd_events.3'), ('sysdecode_mask.3', 'sysdecode_reboot_howto.3'), ('sysdecode_mask.3', 'sysdecode_rfork_flags.3'), ('sysdecode_mask.3', 'sysdecode_semget_flags.3'), ('sysdecode_mask.3', 'sysdecode_sendfile_flags.3'), ('sysdecode_mask.3', 'sysdecode_shmat_flags.3'), ('sysdecode_mask.3', 'sysdecode_sctp_nxt_flags.3'), ('sysdecode_mask.3', 'sysdecode_sctp_rcv_flags.3'), ('sysdecode_mask.3', 'sysdecode_sctp_snd_flags.3'), ('sysdecode_mask.3', 'sysdecode_socket_type.3'), ('sysdecode_mask.3', 'sysdecode_thr_create_flags.3'), ('sysdecode_mask.3', 'sysdecode_umtx_cvwait_flags.3'), ('sysdecode_mask.3', 'sysdecode_umtx_rwlock_flags.3'), ('sysdecode_mask.3', 'sysdecode_vmprot.3'), ('sysdecode_mask.3', 'sysdecode_wait4_options.3'), ('sysdecode_mask.3', 'sysdecode_wait6_options.3')]
++MANUAL_LINKS = [('sysdecode_abi_to_freebsd_errno.3', 'sysdecode_freebsd_to_abi_errno.3'), ('sysdecode_enum.3', 'sysdecode_acltype.3'), ('sysdecode_enum.3', 'sysdecode_atfd.3'), ('sysdecode_enum.3', 'sysdecode_extattrnamespace.3'), ('sysdecode_enum.3', 'sysdecode_fadvice.3'), ('sysdecode_enum.3', 'sysdecode_fcntl_cmd.3'), ('sysdecode_enum.3', 'sysdecode_getfsstat_mode.3'), ('sysdecode_enum.3', 'sysdecode_getrusage_who.3'), ('sysdecode_enum.3', 'sysdecode_idtype.3'), ('sysdecode_enum.3', 'sysdecode_ipproto.3'), ('sysdecode_enum.3', 'sysdecode_kldsym_cmd.3'), ('sysdecode_enum.3', 'sysdecode_kldunload_flags.3'), ('sysdecode_enum.3', 'sysdecode_lio_listio_mode.3'), ('sysdecode_enum.3', 'sysdecode_madvice.3'), ('sysdecode_enum.3', 'sysdecode_minherit_flags.3'), ('sysdecode_enum.3', 'sysdecode_msgctl_cmd.3'), ('sysdecode_enum.3', 'sysdecode_nfssvc_flags.3'), ('sysdecode_enum.3', 'sysdecode_pathconf_name.3'), ('sysdecode_enum.3', 'sysdecode_prio_which.3'), ('sysdecode_enum.3', 'sysdecode_procctl_cmd.3'), ('sysdecode_enum.3', 'sysdecode_ptrace_request.3'), ('sysdecode_enum.3', 'sysdecode_rlimit.3'), ('sysdecode_enum.3', 'sysdecode_rtprio_function.3'), ('sysdecode_enum.3', 'sysdecode_scheduler_policy.3'), ('sysdecode_enum.3', 'sysdecode_sctp_pr_policy.3'), ('sysdecode_enum.3', 'sysdecode_semctl_cmd.3'), ('sysdecode_enum.3', 'sysdecode_shmctl_cmd.3'), ('sysdecode_enum.3', 'sysdecode_shutdown_how.3'), ('sysdecode_enum.3', 'sysdecode_sigbus_code.3'), ('sysdecode_enum.3', 'sysdecode_sigchld_code.3'), ('sysdecode_enum.3', 'sysdecode_sigfpe_code.3'), ('sysdecode_enum.3', 'sysdecode_sigill_code.3'), ('sysdecode_enum.3', 'sysdecode_signal.3'), ('sysdecode_enum.3', 'sysdecode_sigprocmask_how.3'), ('sysdecode_enum.3', 'sysdecode_sigsegv_code.3'), ('sysdecode_enum.3', 'sysdecode_sigtrap_code.3'), ('sysdecode_enum.3', 'sysdecode_sockaddr_family.3'), ('sysdecode_enum.3', 'sysdecode_socketdomain.3'), ('sysdecode_enum.3', 'sysdecode_sockettype.3'), ('sysdecode_enum.3', 'sysdecode_sockopt_level.3'), ('sysdecode_enum.3', 'sysdecode_specialfd_type.3'), ('sysdecode_enum.3', 'sysdecode_sysarch_number.3'), ('sysdecode_enum.3', 'sysdecode_umtx_op.3'), ('sysdecode_enum.3', 'sysdecode_vmresult.3'), ('sysdecode_enum.3', 'sysdecode_whence.3'), ('sysdecode_fcntl_arg.3', 'sysdecode_fcntl_arg_p.3'), ('sysdecode_kevent.3', 'sysdecode_kevent_fflags.3'), ('sysdecode_kevent.3', 'sysdecode_kevent_filter.3'), ('sysdecode_kevent.3', 'sysdecode_kevent_flags.3'), ('sysdecode_mask.3', 'sysdecode_accessmode.3'), ('sysdecode_mask.3', 'sysdecode_atflags.3'), ('sysdecode_mask.3', 'sysdecode_capfcntlrights.3'), ('sysdecode_mask.3', 'sysdecode_fcntl_fileflags.3'), ('sysdecode_mask.3', 'sysdecode_fileflags.3'), ('sysdecode_mask.3', 'sysdecode_filemode.3'), ('sysdecode_mask.3', 'sysdecode_flock_operation.3'), ('sysdecode_mask.3', 'sysdecode_ifnet_flags.3'), ('sysdecode_mask.3', 'sysdecode_ifnet_rights.3'), ('sysdecode_mask.3', 'sysdecode_inotifyflags.3'), ('sysdecode_mask.3', 'sysdecode_mlockall_flags.3'), ('sysdecode_mask.3', 'sysdecode_mmap_flags.3'), ('sysdecode_mask.3', 'sysdecode_mmap_prot.3'), ('sysdecode_mask.3', 'sysdecode_mount_flags.3'), ('sysdecode_mask.3', 'sysdecode_msg_flags.3'), ('sysdecode_mask.3', 'sysdecode_msync_flags.3'), ('sysdecode_mask.3', 'sysdecode_open_flags.3'), ('sysdecode_mask.3', 'sysdecode_pdflags.3'), ('sysdecode_mask.3', 'sysdecode_pipe2_flags.3'), ('sysdecode_mask.3', 'sysdecode_pollfd_events.3'), ('sysdecode_mask.3', 'sysdecode_reboot_howto.3'), ('sysdecode_mask.3', 'sysdecode_rfork_flags.3'), ('sysdecode_mask.3', 'sysdecode_semget_flags.3'), ('sysdecode_mask.3', 'sysdecode_sendfile_flags.3'), ('sysdecode_mask.3', 'sysdecode_shmat_flags.3'), ('sysdecode_mask.3', 'sysdecode_sctp_nxt_flags.3'), ('sysdecode_mask.3', 'sysdecode_sctp_rcv_flags.3'), ('sysdecode_mask.3', 'sysdecode_sctp_snd_flags.3'), ('sysdecode_mask.3', 'sysdecode_socket_type.3'), ('sysdecode_mask.3', 'sysdecode_thr_create_flags.3'), ('sysdecode_mask.3', 'sysdecode_timerfd_flags.3'), ('sysdecode_mask.3', 'sysdecode_timerfd_settime_flags.3'), ('sysdecode_mask.3', 'sysdecode_umtx_cvwait_flags.3'), ('sysdecode_mask.3', 'sysdecode_umtx_rwlock_flags.3'), ('sysdecode_mask.3', 'sysdecode_vmprot.3'), ('sysdecode_mask.3', 'sysdecode_vnet_flags.3'), ('sysdecode_mask.3', 'sysdecode_vnet_rights.3'), ('sysdecode_mask.3', 'sysdecode_wait4_options.3'), ('sysdecode_mask.3', 'sysdecode_wait6_options.3')]
+diff --git a/lib/libsysdecode/mktables b/lib/libsysdecode/mktables
+index eaba4bb256..0f56dbe5d9 100644
+--- a/lib/libsysdecode/mktables
++++ b/lib/libsysdecode/mktables
+@@ -193,6 +193,13 @@ fi
+ gen_table "shmflags"  "SHM_[A-Z_]+[[:space:]]+0x[0-9]+"                    "sys/mman.h"         "SHM_ANON"
+ gen_table "itimerwhich"     "ITIMER_[A-Z]+[[:space:]]+[0-9]+"              "sys/time.h"
+ gen_table "nlm_flag"        "NLM_F_[A-Z_]+[[:space:]]+0x[0-9]+"            "netlink/netlink.h"
++gen_table "pdflags"         "PD_[A-Z_]+[[:space:]]+0x[0-9]+"               "sys/procdesc.h"     "PD_REAPER_|PD_ALLOWED_"
++gen_table_enum "specialfdtype" "SPECIALFD_[A-Z]+"                           "sys/specialfd.h"
++gen_table "timerfdsettimeflags" "TFD_TIMER_[A-Z_]+[[:space:]]+0x[0-9]+"     "sys/timerfd.h"
++gen_table "ifnetflags"      "IFNET_(F|DERIVE)_[A-Z]+[[:space:]]+0x[0-9]+"  "net/if_desc.h"
++gen_table "ifnetrights"     "IFNR_[A-Z0-9]+[[:space:]]+0x[0-9A-Fa-f]+ULL"  "net/if_desc.h"
++gen_table "vnetflags"       "VNET_F_[A-Z]+[[:space:]]+0x[0-9]+"            "net/vnet_desc.h"
++gen_table "vnetrights"      "VNR_[A-Z_]+[[:space:]]+0x[0-9A-Fa-f]+ULL"     "net/vnet_desc.h"
+ 
+ # Generate a .depend file for our output file
+ if [ -n "$output_file" ]; then
+diff --git a/lib/libsysdecode/sysdecode.h b/lib/libsysdecode/sysdecode.h
+index c69742e992..d92e5428bf 100644
+--- a/lib/libsysdecode/sysdecode.h
++++ b/lib/libsysdecode/sysdecode.h
+@@ -61,6 +61,8 @@ int	sysdecode_freebsd_to_abi_errno(enum sysdecode_abi _abi, int _error);
+ const char *sysdecode_getfsstat_mode(int _mode);
+ const char *sysdecode_getrusage_who(int _who);
+ const char *sysdecode_idtype(int _idtype);
++bool	sysdecode_ifnet_flags(FILE *_fp, int _flags, int *_rem);
++bool	sysdecode_ifnet_rights(FILE *_fp, uint64_t _rights, uint64_t *_rem);
+ const char *sysdecode_ioctlname(unsigned long _val);
+ bool	sysdecode_inotifyflags(FILE *_fp, int _flags, int *_rem);
+ const char *sysdecode_ipproto(int _protocol);
+@@ -85,6 +87,7 @@ bool	sysdecode_msync_flags(FILE *_fp, int _flags, int *_rem);
+ const char *sysdecode_nfssvc_flags(int _flags);
+ bool	sysdecode_open_flags(FILE *_fp, int _flags, int *_rem);
+ const char *sysdecode_pathconf_name(int _name);
++bool	sysdecode_pdflags(FILE *_fp, int _flags, int *_rem);
+ bool	sysdecode_pipe2_flags(FILE *_fp, int _flags, int *_rem);
+ bool	sysdecode_pollfd_events(FILE *fp, int flags, int *rem);
+ const char *sysdecode_prio_which(int _which);
+@@ -122,15 +125,20 @@ const char *sysdecode_socket_protocol(int _domain, int _protocol);
+ bool	sysdecode_socket_type(FILE *_fp, int _type, int *_rem);
+ const char *sysdecode_sockopt_level(int _level);
+ const char *sysdecode_sockopt_name(int _level, int _optname);
++const char *sysdecode_specialfd_type(int _type);
+ const char *sysdecode_syscallname(enum sysdecode_abi _abi, unsigned int _code);
+ const char *sysdecode_sysarch_number(int _number);
+ bool	sysdecode_thr_create_flags(FILE *_fp, int _flags, int *_rem);
++bool	sysdecode_timerfd_flags(FILE *_fp, int _flags, int *_rem);
++bool	sysdecode_timerfd_settime_flags(FILE *_fp, int _flags, int *_rem);
+ bool	sysdecode_umtx_cvwait_flags(FILE *_fp, u_long _flags, u_long *_rem);
+ const char *sysdecode_umtx_op(int _op);
+ bool	sysdecode_umtx_op_flags(FILE *_fp, int op, int *_rem);
+ bool	sysdecode_umtx_rwlock_flags(FILE *_fp, u_long _flags, u_long *_rem);
+ int	sysdecode_utrace(FILE *_fp, void *_buf, size_t _len);
+ bool	sysdecode_vmprot(FILE *_fp, int _type, int *_rem);
++bool	sysdecode_vnet_flags(FILE *_fp, int _flags, int *_rem);
++bool	sysdecode_vnet_rights(FILE *_fp, uint64_t _rights, uint64_t *_rem);
+ const char *sysdecode_vmresult(int _result);
+ bool	sysdecode_wait4_options(FILE *_fp, int _options, int *_rem);
+ bool	sysdecode_wait6_options(FILE *_fp, int _options, int *_rem);
+diff --git a/lib/libsysdecode/sysdecode_enum.3 b/lib/libsysdecode/sysdecode_enum.3
+index 33f02f1e96..917e235f90 100644
+--- a/lib/libsysdecode/sysdecode_enum.3
++++ b/lib/libsysdecode/sysdecode_enum.3
+@@ -22,7 +22,7 @@
+ .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ .\" SUCH DAMAGE.
+ .\"
+-.Dd June 22, 2022
++.Dd December 26, 2026
+ .Dt sysdecode_enum 3
+ .Os
+ .Sh NAME
+@@ -69,6 +69,7 @@
+ .Nm sysdecode_socketdomain ,
+ .Nm sysdecode_sockettype ,
+ .Nm sysdecode_sockopt_level ,
++.Nm sysdecode_specialfd_type ,
+ .Nm sysdecode_sysarch_number ,
+ .Nm sysdecode_umtx_op ,
+ .Nm sysdecode_vmresult ,
+@@ -161,6 +162,8 @@
+ .Ft const char *
+ .Fn sysdecode_sockopt_level "int level"
+ .Ft const char *
++.Fn sysdecode_specialfd_type "int type"
++.Ft const char *
+ .Fn sysdecode_sysarch_number "int number"
+ .Ft const char *
+ .Fn sysdecode_umtx_op "int op"
+@@ -215,6 +218,7 @@ Most of these functions decode an argument passed to a system call:
+ .It Fn sysdecode_shutdown_how Ta Xr shutdown 2 Ta Fa how
+ .It Fn sysdecode_sigprocmask_how Ta Xr sigprocmask 2 Ta Fa how
+ .It Fn sysdecode_sockopt_level Ta Xr getsockopt 2 Ta Fa level
++.It Fn sysdecode_specialfd_type Ta Fn __specialfd Ta Fa type
+ .It Fn sysdecode_sysarch_number Ta Xr sysarch 2 Ta Fa number
+ .It Fn sysdecode_umtx_op Ta Xr _umtx_op 2 Ta Fa op
+ .It Fn sysdecode_whence Ta Xr lseek 2 Ta Fa whence
+diff --git a/lib/libsysdecode/sysdecode_mask.3 b/lib/libsysdecode/sysdecode_mask.3
+index 38b3c3eefe..ae78fe78d4 100644
+--- a/lib/libsysdecode/sysdecode_mask.3
++++ b/lib/libsysdecode/sysdecode_mask.3
+@@ -22,7 +22,7 @@
+ .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ .\" SUCH DAMAGE.
+ .\"
+-.Dd February 29, 2024
++.Dd December 26, 2026
+ .Dt sysdecode_mask 3
+ .Os
+ .Sh NAME
+@@ -37,6 +37,8 @@
+ .Nm sysdecode_fileflags ,
+ .Nm sysdecode_filemode ,
+ .Nm sysdecode_flock_operation ,
++.Nm sysdecode_ifnet_flags ,
++.Nm sysdecode_ifnet_rights ,
+ .Nm sysdecode_mlockall_flags ,
+ .Nm sysdecode_mmap_flags ,
+ .Nm sysdecode_mmap_prot ,
+@@ -44,6 +46,7 @@
+ .Nm sysdecode_msg_flags ,
+ .Nm sysdecode_msync_flags ,
+ .Nm sysdecode_open_flags ,
++.Nm sysdecode_pdflags ,
+ .Nm sysdecode_pipe2_flags ,
+ .Nm sysdecode_pollfd_events ,
+ .Nm sysdecode_reboot_howto ,
+@@ -56,9 +59,13 @@
+ .Nm sysdecode_sctp_snd_flags ,
+ .Nm sysdecode_socket_type ,
+ .Nm sysdecode_thr_create_flags ,
++.Nm sysdecode_timerfd_flags ,
++.Nm sysdecode_timerfd_settime_flags ,
+ .Nm sysdecode_umtx_cvwait_flags ,
+ .Nm sysdecode_umtx_rwlock_flags ,
+ .Nm sysdecode_vmprot ,
++.Nm sysdecode_vnet_flags ,
++.Nm sysdecode_vnet_rights ,
+ .Nm sysdecode_wait4_options ,
+ .Nm sysdecode_wait6_options
+ .Nd print name of various bitmask values
+@@ -87,6 +94,10 @@
+ .Ft bool
+ .Fn sysdecode_flock_operation "FILE *fp" "int operation" "int *rem"
+ .Ft bool
++.Fn sysdecode_ifnet_flags "FILE *fp" "int flags" "int *rem"
++.Ft bool
++.Fn sysdecode_ifnet_rights "FILE *fp" "uint64_t rights" "uint64_t *rem"
++.Ft bool
+ .Fn sysdecode_mlockall_flags "FILE *fp" "int flags" "int *rem"
+ .Ft bool
+ .Fn sysdecode_mmap_flags "FILE *fp" "int flags" "int *rem"
+@@ -101,6 +112,8 @@
+ .Ft bool
+ .Fn sysdecode_open_flags "FILE *fp" "int flags" "int *rem"
+ .Ft bool
++.Fn sysdecode_pdflags "FILE *fp" "int flags" "int *rem"
++.Ft bool
+ .Fn sysdecode_pipe2_flags "FILE *fp" "int flags" "int *rem"
+ .Ft bool
+ .Fn sysdecode_pollfd_events "FILE *fp" "int flags" "int *rem"
+@@ -125,12 +138,20 @@
+ .Ft bool
+ .Fn sysdecode_thr_create_flags "FILE *fp" "int flags" "int *rem"
+ .Ft bool
++.Fn sysdecode_timerfd_flags "FILE *fp" "int flags" "int *rem"
++.Ft bool
++.Fn sysdecode_timerfd_settime_flags "FILE *fp" "int flags" "int *rem"
++.Ft bool
+ .Fn sysdecode_umtx_cvwait_flags "FILE *fp" "u_long flags" "u_long *rem"
+ .Ft bool
+ .Fn sysdecode_umtx_rwlock_flags "FILE *fp" "u_long flags" "u_long *rem"
+ .Ft bool
+ .Fn sysdecode_vmprot "FILE *fp" "int type" "int *rem"
+ .Ft bool
++.Fn sysdecode_vnet_flags "FILE *fp" "int flags" "int *rem"
++.Ft bool
++.Fn sysdecode_vnet_rights "FILE *fp" "uint64_t rights" "uint64_t *rem"
++.Ft bool
+ .Fn sysdecode_wait4_options "FILE *fp" "int options" "int *rem"
+ .Ft bool
+ .Fn sysdecode_wait6_options "FILE *fp" "int options" "int *rem"
+@@ -174,6 +195,8 @@ Most of these functions decode an argument passed to a system call:
+ .It Fn sysdecode_fileflags Ta Xr chflags 2 Ta Fa flags
+ .It Fn sysdecode_filemode Ta Xr chmod 2 , Xr open 2 Ta mode
+ .It Fn sysdecode_flock_operation Ta Xr flock 2 Ta Fa operation
++.It Fn sysdecode_ifnet_flags Ta Xr ifnet_open 2 , Xr ifnet_create 2 , Xr ifnet_derive 2 Ta Fa flags
++.It Fn sysdecode_ifnet_rights Ta Xr ifnet_open 2 , Xr ifnet_create 2 , Xr ifnet_derive 2 Ta Fa rights
+ .It Fn sysdecode_mlockall_flags Ta Xr mlockall 2 Ta Fa flags
+ .It Fn sysdecode_mmap_flags Ta Xr mmap 2 Ta Fa flags
+ .It Fn sysdecode_mmap_prot Ta Xr mmap 2 Ta Fa prot
+@@ -181,6 +204,7 @@ Most of these functions decode an argument passed to a system call:
+ .It Fn sysdecode_msg_flags Ta Xr recv 2 , Xr send 2 Ta Fa flags
+ .It Fn sysdecode_msync_flags Ta Xr msync 2 Ta Fa flags
+ .It Fn sysdecode_open_flags Ta Xr open 2 Ta Fa flags
++.It Fn sysdecode_pdflags Ta Xr pdfork 2 , Xr pdopenpid 2 , Xr pdrfork 2 Ta Fa flags
+ .It Fn sysdecode_pipe2_flags Ta Xr pipe2 Ta Fa flags
+ .It Fn sysdecode_reboot_howto Ta Xr reboot 2 Ta Fa howto
+ .It Fn sysdecode_rfork_flags Ta Xr rfork 2 Ta Fa flags
+@@ -189,6 +213,10 @@ Most of these functions decode an argument passed to a system call:
+ .It Fn sysdecode_shmat_flags Ta Xr shmat 2 Ta Fa flags
+ .It Fn sysdecode_socket_type Ta Xr socket 2 Ta Fa type
+ .It Fn sysdecode_thr_create_flags Ta Xr thr_create 2 Ta Fa flags
++.It Fn sysdecode_timerfd_flags Ta Xr timerfd_create 2 Ta Fa flags
++.It Fn sysdecode_timerfd_settime_flags Ta Xr timerfd_settime 2 Ta Fa flags
++.It Fn sysdecode_vnet_flags Ta Xr vnet_create 2 , Xr vnet_open 2 Ta Fa flags
++.It Fn sysdecode_vnet_rights Ta Xr vnet_create 2 , Xr vnet_open 2 Ta Fa rights
+ .It Fn sysdecode_wait4_options Ta Xr wait4 2 Ta Fa options
+ .It Fn sysdecode_wait6_options Ta Xr wait6 2 Ta Fa options
+ .El
+diff --git a/lib/libsysdecode/tests/BUILD.bazel b/lib/libsysdecode/tests/BUILD.bazel
+index bae40debbf..0f73dae654 100644
+--- a/lib/libsysdecode/tests/BUILD.bazel
++++ b/lib/libsysdecode/tests/BUILD.bazel
+@@ -27,7 +27,13 @@ bsd_atf_test(name = "native_kevent_fflags", case_name = "kevent_fflags",
+         "//lib/libc:c_shared", "//lib/libsys:sys_shared"],
+     test_environment = {"DTRACE_DOF_INIT_DISABLE": "1"},
+     runner = "//tools/build/bazel:atf_runner", size = "small")
+-test_suite(name = "tests", tests = [":native_cap_rights", ":native_ioctlname", ":native_kevent_fflags"], visibility = ["//visibility:public"])
++bsd_atf_test(name = "native_descriptor_flags", case_name = "descriptor_flags",
++    interface = "program", body = ":install_manifest_stripped",
++    runtime_lib = ["//lib/libsysdecode:sysdecode_shared", "//lib/atf/libatf-c:atf_c_shared",
++        "//lib/libc:c_shared", "//lib/libsys:sys_shared"],
++    test_environment = {"DTRACE_DOF_INIT_DISABLE": "1"},
++    runner = "//tools/build/bazel:atf_runner", size = "small")
++test_suite(name = "tests", tests = [":native_cap_rights", ":native_ioctlname", ":native_kevent_fflags", ":native_descriptor_flags"], visibility = ["//visibility:public"])
+ 
+ load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_kyuafile")
+ load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
+diff --git a/lib/libsysdecode/tests/sysdecode_test.c b/lib/libsysdecode/tests/sysdecode_test.c
+index d116de6f8f..6f567b1d2f 100644
+--- a/lib/libsysdecode/tests/sysdecode_test.c
++++ b/lib/libsysdecode/tests/sysdecode_test.c
+@@ -33,7 +33,12 @@
+ #include <sys/envfd.h>
+ #include <sys/event.h>
+ #include <sys/ioctl.h>
++#include <sys/procdesc.h>
+ #include <sys/rdom.h>
++#include <sys/specialfd.h>
++#include <sys/timerfd.h>
++#include <net/if_desc.h>
++#include <net/vnet_desc.h>
+ #include <dev/mac_capability/mac_capability_ioctl.h>
+ #include <dev/ntsync/ntsync.h>
+ #include <stdio.h>
+@@ -225,11 +230,91 @@ ATF_TC_BODY(kevent_fflags, tc)
+ 	check_kevent_fflags(EVFILT_JAIL, 0, "0");
+ }
+ 
++/*
++ * Run a mask decoder on an int and check what it wrote, what it returned
++ * and the bits it left.
++ */
++#define	CHECK_MASK(fn, val, expect, eret, erem) do {			\
++	char *_buf;							\
++	size_t _sz;							\
++	FILE *_fp;							\
++	int _rem;							\
++	bool _ret;							\
++									\
++	_fp = open_memstream(&_buf, &_sz);				\
++	ATF_REQUIRE(_fp != NULL);					\
++	_ret = fn(_fp, (val), &_rem);					\
++	ATF_REQUIRE(fclose(_fp) == 0);					\
++	ATF_CHECK_MSG(strcmp(_buf, (expect)) == 0 && _ret == (eret) &&	\
++	    _rem == (erem), "%s(%#x): got \"%s\" %d %#x", #fn,		\
++	    (unsigned)(val), _buf, _ret, (unsigned)_rem);		\
++	free(_buf);							\
++} while (0)
++
++#define	CHECK_MASK64(fn, val, expect, eret, erem) do {			\
++	char *_buf;							\
++	size_t _sz;							\
++	FILE *_fp;							\
++	uint64_t _rem;							\
++	bool _ret;							\
++									\
++	_fp = open_memstream(&_buf, &_sz);				\
++	ATF_REQUIRE(_fp != NULL);					\
++	_ret = fn(_fp, (val), &_rem);					\
++	ATF_REQUIRE(fclose(_fp) == 0);					\
++	ATF_CHECK_MSG(strcmp(_buf, (expect)) == 0 && _ret == (eret) &&	\
++	    _rem == (erem), "%s(%#jx): got \"%s\" %d %#jx", #fn,		\
++	    (uintmax_t)(val), _buf, _ret, (uintmax_t)_rem);		\
++	free(_buf);							\
++} while (0)
++
++/*
++ * The flags and rights of the descriptor system calls: process
++ * descriptors, __specialfd, timerfd, ifnet and vnet.  Bits without a name
++ * are left in rem; an unknown __specialfd type has no name.
++ */
++ATF_TC_WITHOUT_HEAD(descriptor_flags);
++ATF_TC_BODY(descriptor_flags, tc)
++{
++
++	CHECK_MASK(sysdecode_pdflags, PD_DAEMON | PD_CLOEXEC,
++	    "PD_DAEMON|PD_CLOEXEC", true, 0);
++	CHECK_MASK(sysdecode_pdflags, PD_PROTECTED | 0x1000,
++	    "PD_PROTECTED", true, 0x1000);
++	CHECK_MASK(sysdecode_pdflags, 0x1000, "", false, 0x1000);
++	CHECK_MASK(sysdecode_pdflags, 0, "0", true, 0);
++
++	ATF_CHECK_STREQ(sysdecode_specialfd_type(SPECIALFD_ENVFD),
++	    "SPECIALFD_ENVFD");
++	ATF_CHECK_STREQ(sysdecode_specialfd_type(SPECIALFD_EVENTFD),
++	    "SPECIALFD_EVENTFD");
++	ATF_CHECK(sysdecode_specialfd_type(1000) == NULL);
++
++	CHECK_MASK(sysdecode_timerfd_flags, TFD_CLOEXEC | TFD_NONBLOCK,
++	    "TFD_CLOEXEC|TFD_NONBLOCK", true, 0);
++	CHECK_MASK(sysdecode_timerfd_settime_flags, TFD_TIMER_ABSTIME,
++	    "TFD_TIMER_ABSTIME", true, 0);
++	CHECK_MASK(sysdecode_timerfd_settime_flags, 0x80, "", false, 0x80);
++
++	CHECK_MASK(sysdecode_ifnet_flags, IFNET_F_CLOEXEC | IFNET_DERIVE_PEER,
++	    "IFNET_F_CLOEXEC|IFNET_DERIVE_PEER", true, 0);
++	CHECK_MASK(sysdecode_vnet_flags, VNET_F_CLOFORK, "VNET_F_CLOFORK",
++	    true, 0);
++	CHECK_MASK64(sysdecode_ifnet_rights, IFNR_INFO | IFNR_DRIVER,
++	    "IFNR_INFO|IFNR_DRIVER", true, 0);
++	CHECK_MASK64(sysdecode_ifnet_rights, IFNR_MTU | (1ULL << 40),
++	    "IFNR_MTU", true, 1ULL << 40);
++	CHECK_MASK64(sysdecode_vnet_rights, VNR_INFO | VNR_SOCKET,
++	    "VNR_INFO|VNR_SOCKET", true, 0);
++	CHECK_MASK64(sysdecode_vnet_rights, 1ULL << 50, "", false, 1ULL << 50);
++}
++
+ ATF_TP_ADD_TCS(tp)
+ {
+ 	ATF_TP_ADD_TC(tp, cap_rights);
+ 	ATF_TP_ADD_TC(tp, ioctlname);
+ 	ATF_TP_ADD_TC(tp, kevent_fflags);
++	ATF_TP_ADD_TC(tp, descriptor_flags);
+ 
+ 	return (atf_no_error());
+ }
+-- 
+2.98.0
+

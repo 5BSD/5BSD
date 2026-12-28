@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
-.Dd December 20, 2026
+.Dd December 23, 2026
 .Dt BSDCONFINE 8
 .Os
 .Sh NAME
@@ -91,7 +91,7 @@ The controller mounts the session's root
 .Bl -tag -width ".confine/upper"
 .It Pa root
 a read-only
-.Xr nullfs 5
+.Xr nullfs 4
 of the host's
 .Pa / ,
 .Cm nounixbypass
@@ -103,12 +103,12 @@ another jail's path, and the mirror of a host mount that is unmounted goes
 too;
 .It Pa dev
 a
-.Xr devfs 5
+.Xr devfs 4
 whose current ruleset is
 .Dv devfsrules_confine ;
 .It Pa dev/fd
 the session's own
-.Xr fdescfs 5 ,
+.Xr fdescfs 4 ,
 when the host mounts one at
 .Pa /dev/fd ;
 .It Pa .confine
@@ -274,6 +274,18 @@ zfs create -o mountpoint=/var/db/confine -o setuid=off \e
 Back-up and file-walking tools should not descend into
 .Pa /var/db/confine
 .Pq use Fl xdev .
+.Sh EXIT STATUS
+.Nm
+runs until
+.Xr switchboard 8
+stops its unit, and then exits 0; its sessions end with their
+controllers.
+It exits 1 when its configuration does not load, its spawner cannot be
+started, or it cannot expose
+.Dq org.5bsd.Confine ,
+and 64
+.Pq Dv EX_USAGE
+for a usage error.
 .Sh DECLARED DIFFERENCES
 A session differs from the host in these ways, each with a standard
 error: a hidden name is
@@ -318,9 +330,15 @@ not: lookups into it fail and the session keeps showing the mount below.
 .Sh SEE ALSO
 .Xr confine 1 ,
 .Xr jail 2 ,
+.Xr pdopentoken 2 ,
+.Xr responsibility_set 2 ,
 .Xr libdq 3 ,
 .Xr dq 4 ,
+.Xr nullfs 4 ,
 .Xr confine.ucl 5 ,
+.Xr devfs.rules 5 ,
+.Xr confine 7 ,
+.Xr jail 8 ,
 .Xr switchboard 8
 .Sh HISTORY
 .Nm

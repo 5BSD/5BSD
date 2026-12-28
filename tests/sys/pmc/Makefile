@@ -1,5 +1,8 @@
 TESTSDIR=	${TESTSBASE}/sys/pmc
 
+.if ${MACHINE_ARCH} == "amd64"
+ATF_TESTS_C+=	pmc_amd_guest_test
+.endif
 ATF_TESTS_C+=	pmc_api_test
 ATF_TESTS_C+=	pmc_credexec_test
 ATF_TESTS_C+=	pmc_detach_test

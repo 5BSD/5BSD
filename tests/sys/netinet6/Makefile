@@ -4,6 +4,7 @@ TESTSDIR=	${TESTSBASE}/sys/netinet6
 BINDIR=		${TESTSDIR}
 FILESDIR=	${TESTSDIR}
 
+ATF_TESTS_C=		send_test
 ATF_TESTS_PYTEST=	test_ip6_output.py
 ATF_TESTS_SH=		exthdr \
 			mld \
@@ -34,6 +35,8 @@ TEST_METADATA.proxy_ndp+= execenv="jail"		\
 TEST_METADATA.redirect+= execenv="jail"		\
 			execenv_jail_params="vnet allow.raw_sockets"
 TEST_METADATA.scapyi386+= execenv="jail"		\
+			execenv_jail_params="vnet allow.raw_sockets"
+TEST_METADATA.send_test+= execenv="jail"		\
 			execenv_jail_params="vnet allow.raw_sockets"
 TEST_METADATA.addr6+= execenv="jail"		\
 			execenv_jail_params="vnet allow.raw_sockets"

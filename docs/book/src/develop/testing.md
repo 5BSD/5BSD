@@ -531,16 +531,195 @@ checkout built each program, not which commit, and scripts and data under
 `usr/tests` (Kyuafiles, atf-sh programs, `dq_suites.subr`, `*.expected`)
 record no source path and are not checked.
 
+`vm-provider.sh` boots the guest under one of two hypervisors, chosen by
+`VM_BACKEND`:
+
+- **bhyve** (the default where it can run; owner decision, 2026-12-26):
+  hardware virtualization, several times faster than TCG. It needs
+  `/dev/vmmctl` readable and writable by the user running the runner,
+  which means membership in group `vmm` in the current login session (root
+  adds it once with `pw groupmod vmm -m USER`; the membership counts only
+  in sessions started afterwards), plus `bhyve`, `bhyvectl`, the UEFI
+  firmware of the `edk2-bhyve` package (`BHYVE_UEFI`, default
+  `/usr/local/share/uefi-firmware/BHYVE_UEFI.fd`), and no comma in the
+  work directory or firmware path (below). On an AMD host the stage
+  kernel must carry the hwpmc PerfMonV2 fix (FreeBSD 0efaebd5ab8, 5BSD
+  c242e5ae8d2): while the host's vmm passes CPUID leaf 0x80000022 through
+  (a host kernel without FreeBSD 8fb539b081d, as this host runs today), a
+  kernel without it panics at boot in hwpmc's `amd_pcpu_init`. The runner
+  tells by the text in the kernel and `hwpmc.ko` (the fix renamed
+  "PerfMonV2 EVSEL read failed" to "PerfMonV2 MSR read failed") and treats
+  such a stage as one bhyve cannot run. `VM_BACKEND=bhyve` where bhyve
+  cannot run, for any of these reasons, stops the run rather than falling
+  back.
+- **qemu**: TCG with `-cpu max`, the backend of the evidence before
+  2026-12-26. Without `VM_BACKEND` a run uses it when bhyve cannot run
+  here and when it needs 57-bit user addresses (`NEED_LA57=1`, below);
+  `VM_BACKEND=qemu` selects it everywhere, for example to repeat an older
+  QEMU run or for a pair whose other side ran on QEMU.
+
+The run header's `VM_BACKEND_HOST: backend= [vm=] cpus= mem_mb= reason=
+bhyve=` line records which one ran, why (`default`: bhyve chosen by
+default; `bhyve-unusable`: QEMU by default because bhyve cannot run here;
+`NEED_LA57`; or `VM_BACKEND`) and whether bhyve could have run here
+(`bhyve=usable` or the reason it cannot). A run that took the default also
+prints `VM_BACKEND_DEFAULT: bhyve: usable here ...` or
+`VM_BACKEND_DEFAULT: qemu: ...` with the reason in words.
+`WORK/vm.backend` holds the backend, and the summary's exit line (`bhyve_exit=N (meaning) ... backend=` or `qemu_exit=N ...`) and
+`HOST_LOAD ... backend=` repeat it. The two sides of a pair run on one
+backend. The queue gives both sides `PAIR_BACKEND=qemu|bhyve` (it only
+checks: a QEMU pair also sets `VM_BACKEND=qemu`), and a side
+whose backend differs stops at once with `PAIR_BACKEND_MISMATCH`; sides
+started together agree that way without reading each other. Each side can
+also name the other's work directory in `PAIR_WITH=`: the runner compares
+with the backend that run recorded (`vm.backend`; a run without it that
+has a `qemu.pid`, made before the backends, counts as QEMU) at the start,
+when it is recorded already (a mismatch stops the run), and again after
+the run (a mismatch makes it `VM_NOT_CLEAN`; a side that has not started
+yet is left to its own check, which then finds this run's record).
+
+Both backends boot the same image. The runner adds an EFI system partition
+as the third GPT partition (the root stays `p2`), holding the stage's
+`/boot/loader.efi` as `/EFI/BOOT/BOOTX64.EFI`, which bhyve's UEFI firmware
+runs, while QEMU's BIOS runs `gptboot` or `gptzfsboot` from the first
+partition. Every stage must therefore have `/boot/loader.efi`, which
+installworld installs on amd64; a stage built `WITHOUT_LOADER_EFI` is
+refused by both backends. The guest gets the same vCPUs, memory, virtio
+disks in the same order (`vtbd0` root, `vtbd1` results, then the source,
+ports and scratch images, read-only where QEMU's are) with the same
+serials, and a virtio NIC with no backend, as QEMU's lone hub port. No
+path that bhyve's comma-separated options name (the work directory, the
+firmware, `SRC_IMAGE`, `PORTS_IMAGE`) may contain a comma.
+
+A bhyve guest has no AMD SVM unless `BHYVE_NESTED_SVM=1` passes `-o
+x86.nested_svm=true` (refused before the image build when the host's
+`hw.vmm.svm.nested` is not 1; reported as ignored under QEMU). Without it the guest's vmm(4) fails to load ("SVM:
+not available") and every `tests/sys/vmm` live case fails at `vm_create`;
+under QEMU the same happens ("SVM: NRIP Save feature not available": TCG's
+SVM lacks it). It stays off by default, with no automatic setting,
+because with it a 5BSD guest's vmm panics at its first nested
+VMRUN (a general protection fault reading `MSR_DEBUGCTLMSR` in
+`svm_dr_enter_guest`, which the host's vmm does not emulate), which ends
+the run; cases that only create a VM and read its state
+(`vmm_run_live_test:amd_perfmon_leaf_hidden`) run with it. The header's
+`BHYVE_NESTED_SVM:` line says which and why. A run that includes
+`tests/sys/vmm` is therefore not clean on either backend today: its live
+cases fail at `vm_create`, because `require.kmods vmm` is met by a vmm.ko
+whose load failed (recorded in
+`2026-12-26-nested-svm-l1-debugctl-rdmsr-gp-panics-guest.md`).
+
+bhyve runs with the RTC in UTC (`-u`: the guest's clock must agree with the
+host's `RUN_DEADLINE`), HLT and PAUSE exits (`-H -P`) and in monitor mode
+(`-M`): the kernel destroys a monitor-mode VM when bhyve exits or is
+killed, and an unprivileged user can create no other kind. A guest reboot
+is transparent, as under QEMU: the monitor parent re-initializes the VM
+and boots it again in a new child on the same `guest.img`, which keeps the
+guest's writes (the `capsule_pid1_sb_crash_core`, `sb_kill` and
+`sb_crash_loop` pins reboot inside one run and need this). bhyve therefore
+exits only when the guest stops: 1 is a power-off, the only clean bhyve
+exit; 2 is halted, 3 a triple fault, 4 an error or a destroyed VM, 5
+suspended, 126 and 127 the start wrapper's own failures (`wrapper-failed`:
+bhyve never ran), and 128+N a signal. A bhyve guest boots through UEFI, so
+the runner sets `hw.efi.poweroff="0"`: the guest then powers off through
+ACPI, as under QEMU, and prints the `Powering system off` line the verdict
+requires (the firmware's ResetSystem would power off before that line).
+bhyve has no disk snapshot: the
+run's own `guest.img` is written. The console is com1 on bhyve's stdio,
+stdout appended to `serial.log` and stdin the named pipe `console.fifo`,
+through which `SINGLE_USER_SHELL` and `SINGLE_USER_PASSWORDS` are typed.
+
+The VM is named `kyua-SLOT-PID`: the `fair-slot.sh` slot one of the
+runner's ancestors holds (or `noslot`) and the runner's pid, written to
+`WORK/vm.name`; a VM of that name that exists already stops the run. bhyve
+is stopped by destroying the VM (`bhyvectl --vm=NAME --destroy`), never by
+SIGTERM, which bhyve turns into a press of the guest's power button. A
+VM counts as destroyed only when `/dev/vmm/NAME` existed before the
+destroy and is gone after it: bhyvectl exits 0 when libvmmapi only warned
+that the destroy failed, and a VM bhyve has not created yet (a deadline
+that passed during the image build, a signal right after the launch) is
+no proof. bhyve's monitor-mode child is then killed, and a bhyve without
+a child is killed too unless its VM was destroyed (exit 137: not clean),
+so it can never go on to create and boot its VM unwatched. The runner
+traps EXIT, HUP, INT and TERM and destroys its VM on every way out (an
+asynchronous command of a non-interactive shell starts with SIGINT ignored,
+and then no trap can catch it); a runner killed outright takes bhyve with
+it, because bhyve starts with SIGKILL as its parent-death signal
+(`procctl(2)` `PROC_PDEATHSIG_CTL`), and the kernel then destroys the
+monitor-mode VM. After the guest's exit the runner checks `/dev/vmm/NAME`:
+a VM left behind is destroyed and the run is not clean (`VM_LEFT_BEHIND`,
+or `VM_DESTROY_FAILED` when it stays).
+
+At the run deadline (the guest missed its own; see below) a bhyve guest
+can first get an NMI capture. Under bhyve only, the guest script sets,
+right after measuring its `PHASE_RESERVE`, the ddb(4) script an NMI runs,
+`kdb.enter.unknown` (`show allpcpu; ps; alltrace`: every CPU, process and
+thread stack, on the serial console), and prints
+`NMI_CAPTURE_READY budget=S` with S its `PHASE_RESERVE`
+(`NMI_CAPTURE_UNAVAILABLE` on a kernel without DDB). The script is set
+only there because it also runs at every other reasonless ddb entry (a
+kernel breakpoint or trace trap, each ddb step); a panic
+(`kdb.enter.panic`), a fatal trap, WITNESS and sysctl entries never run
+it. Only after that line does the monitor inject (`bhyvectl
+--inject-nmi`, `NMI_CAPTURE_INJECTED ... budget=Ss`); otherwise it prints
+`NMI_CAPTURE_SKIPPED` and stops the guest at once. The capture ends at
+ddb's `db> ` prompt, at the guest's exit, or when the budget is spent,
+whatever the guest keeps printing (`NMI_CAPTURE_END
+reason=ddb-prompt|exit|bound`), and the VM is then destroyed. The budget
+is the guest's own measurement of what its expiry dump costs (the stacks
+on this console and the results export): a guest that missed the deadline
+did not make that dump, and the capture takes its place in the same time.
+The QEMU backend has no such capture; a stalled QEMU guest's memory is
+dumped through QMP (`dump-guest-memory`) by a run's own capture script, as
+in the FX-T2 runs.
+
+A case that needs 57-bit user addresses
+(`mac_capability_accounting_test:acct_vmem_overflow_refuses_nobody`) runs
+with `NEED_LA57=1`, which runs QEMU (TCG `-cpu max` emulates LA57; the
+runner does not assume an LA57 host CPU for bhyve) and refuses
+`VM_BACKEND=bhyve`. Elsewhere, including every run that takes the bhyve
+default, it skips with `DEFERRED_LA57_TIER`, counted as
+`DEFERRED_TO_LA57_TIER=N`, not a pass: a queue that names that case runs
+it in a run of its own with `NEED_LA57=1`.
+
+bhyve's vCPUs are ordinary host threads that run at hardware speed and
+yield on HLT (`-H`), where a TCG vCPU spends host CPU translating. A busy
+4-vCPU bhyve guest therefore takes four host CPUs, and `fair-slot.sh`'s
+four slots are all sixteen CPUs of the build host. The slot model is kept;
+three slots are the reasonable setting whenever a heavy build (`-j16`
+under the build lock) may run at the same time, and they also keep guest
+memory (8 GB each, 12 GB with `sys/posixshm`, allocated on touch, not
+wired) inside the host's 46 GB, which four 12 GB guests would not be. Four
+slots stay right for a quiet host running 8 GB guests.
+
+**bhyve as the default.** The parity runs planned on 2026-12-23 (QEMU
+against bhyve on one stage, case by case) were dropped by the owner on
+2026-12-26: the goal is only that guest runs work on bhyve, and the default
+changed in a commit of its own after bhyve runs of
+int/2026-12-26-bhyvenow (dev 358ce34bb1f plus the hwpmc fix, then merged
+to dev as d106f6794db) booted, ran and powered off by themselves; the one
+VM_CLEAN run limited `tests/sys/vmm` to `amd_perfmon_leaf_hidden`, and the
+runs with the whole vmm program were not clean only for the vmm cases
+above. What is known to differ: AMD performance counters are not virtualized, so
+the guest's hwpmc falls back to its software class and cases that need
+hardware PMCs, IBS or LBR skip or fail differently than under TCG; the
+`tests/sys/vmm` live cases fail under both (above); LA57 cases need `NEED_LA57=1` (QEMU); upstream tests with
+tight wall-clock bounds can fail at build-level host load on either
+backend (process rule 2's low-load rerun applies). A result that differs
+from an older QEMU run of the same case is root-caused before it counts,
+as any branch-versus-dev difference is.
+
 The runner watches the guest without polling: `tools/build/fuchsia/vm-monitor.py`
-waits on one kqueue for QEMU's exit, writes to the serial log and the
-deadline. A fatal console line (panic, fatal trap, a mountroot or shell
-prompt, init dying) or, with `FATAL_LOR=yes` (the default), a complete
+waits on one kqueue for the hypervisor's exit (QEMU, or bhyve's
+monitor-mode parent), writes to the serial log and the deadline. A fatal
+console line (panic, fatal trap, a mountroot or shell prompt, init dying,
+and under bhyve the UEFI shell, which the firmware starts when it found
+nothing to boot) or, with `FATAL_LOR=yes` (the default), a complete
 WITNESS lock order reversal report that matches no entry of
 `tools/build/fuchsia/known-lor.txt` stops the run: the monitor prints
 `KERNEL/INIT PROBLEM in serial log`, lets the guest finish printing for at
-most `FATAL_GRACE_S` (5 s, ending at once if QEMU exits) and then stops
-QEMU, or reports that it had already exited; the deadline prints `TIMEOUT`.
-Either way the results disk is extracted and the verdict printed.
+most `FATAL_GRACE_S` (5 s, ending at once if the hypervisor exits) and then
+stops the guest, or reports that it had already exited; the deadline prints
+`TIMEOUT`. Either way the results disk is extracted and the verdict printed.
 
 The guest meets that deadline first. The host fixes the deadline once,
 before it builds the guest image (so the image build counts against
@@ -614,11 +793,12 @@ Power, Sysctl) that will not run by itself ends that phase only, with
 no step, so its stacks are those of SwitchBoard, PID 1 and BSDTime only); a status that cannot be
 read gives `PHASE_DEPENDENCY_UNKNOWN`; the suites still run, and the run is
 not clean. With `--progress`, `vm-monitor.py` records each progress line and
-a host-load sample (load averages, CPUs, QEMU processes, fair-slot guest
-slots held, `lockf(1)` processes on the heavy-build lock; read-only) at the
-start, at every progress line and at the end; the run's output ends with
-`HOST_LOAD samples=... start= peak= end= max_qemus= max_slots=
-max_heavy_build_lockf=` and `LAST_PROGRESS at=EPOCH LINE`.
+a host-load sample (load averages, CPUs, QEMU processes, bhyve VMs in
+`/dev/vmm`, fair-slot guest slots held, `lockf(1)` processes on the
+heavy-build lock; read-only) once the hypervisor is watched, at every
+progress line and at the end; the run's output ends with
+`HOST_LOAD samples=... start= peak= end= max_qemus= max_vms= max_slots=
+max_heavy_build_lockf= backend=` and `LAST_PROGRESS at=EPOCH LINE`.
 During the kyua step (only there: the BSDTime phase and extra scripts are
 not covered) the guest records guest-wide stalls, times when the guest
 schedules nothing, as under TCG on a loaded host. One `iostat -C -n 0 -w 1`

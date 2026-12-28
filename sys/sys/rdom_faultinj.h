@@ -199,6 +199,18 @@ struct rdom_test_cpu {
 				   its address space, [1] of its domain (0: none) */
 #define	RDOM_TEST_VM_WITHIN	16	/* fd: out[0]: the calling process is in
 				   the domain or below (the foreign test) */
+#define	RDOM_TEST_VM_KMAPOWNER	18	/* fd: out[0]: id of the owner
+				   vm_map_owner() gives a pageable kernel map
+				   held in a vmspace that pins the domain (0:
+				   none), [1]: the id that vmspace holds;
+				   [2], [3]: pipe_map, exec_map have an owner
+				   (0 or 1).  ENXIO for the root domain */
+#define	RDOM_TEST_VM_PIPEOWNER	19	/* fd: a pipe end; out[0]: the pipe_map
+				   entry under the buffer of that end (where
+				   writes to the other end land) has an
+				   object, [1]: that object has an owner (0
+				   or 1).  EINVAL: not a pipe; ENOENT: no
+				   buffer */
 
 /* STATE: out[0] rdom_pages, [1] resident, [2] marked, [3] unmarked, [4] has a
    backing object, [5] owner id (0: none). */

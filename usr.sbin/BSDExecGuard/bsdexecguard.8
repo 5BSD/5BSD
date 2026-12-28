@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
-.Dd November 26, 2026
+.Dd December 23, 2026
 .Dt BSDEXECGUARD 8
 .Os
 .Sh NAME
@@ -14,14 +14,14 @@
 is the exec guard of
 .Xr dq 4 :
 the one process that decides the execs of the host's unattached processes
-and hands some of them, at their exec, to the Capability Brokers registered
+and hands some of them, at their exec, to the Descriptor Brokers registered
 with it.
 It is a reference and a test vehicle, not the product: the decision logic
 that analyses programs is meant to replace its rules.
 .Pp
 At start it reads
 .Ar config
-.Pq Pa /etc/execguard.ucl by default, Xr execguard.ucl 5
+.Pq Pa /etc/execguard.ucl No by default , Xr execguard.ucl 5
 and the programs' declarations in
 .Pa /usr/share/execguard/policy.d
 and
@@ -111,6 +111,8 @@ for one to end.
 .Xr libexecguard 3 ,
 .Xr dq 4 ,
 .Xr execguard.ucl 5 ,
+.Xr dq_supervision 7 ,
+.Xr launch_authority 7 ,
 .Xr switchboard 8
 .Sh HISTORY
 .Nm
@@ -125,3 +127,18 @@ which does not yet grant the exec guard role, so it can bind only on a
 test kernel.
 While it is not running, and when it dies, every exec runs: required
 scopes, which fail closed, are not built yet.
+.Sh SECURITY CONSIDERATIONS
+The guard fails open: while it is not running, only prepared or dying,
+every exec runs without a decision
+.Pq Xr dq 4 , Dq Exec decisions .
+Its denials hold only while it runs armed.
+.Pp
+The configuration and the declarations are trusted only when root owns
+them and neither group nor others may write them; a local declaration
+can add or narrow but never loosen the base system's, and a
+.Dq never
+for a code runner never counts
+.Pq Xr execguard.ucl 5 .
+A Broker's token is kept only when the kernel reports it live and the
+registering image minted it, so a token passed to another program
+registers nothing.

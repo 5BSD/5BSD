@@ -9,33 +9,61 @@
 # usage: vm-monitor.py --pid PID --log SERIAL_LOG --deadline EPOCH
 #            --fatal REGEX --known KNOWN_LOR [--fatal-lor yes|no]
 #            [--grace SECONDS] [--progress FILE]
-#            [--answer REGEX --answer-text TEXT --console SOCKET]
+#            [--answer REGEX --answer-text TEXT --console SOCKET|FIFO]
+#            [--label NAME] [--bhyvectl PATH --vm-name NAME [--vmm-devdir DIR]]
 #        vm-monitor.py --has-unknown-lor SERIAL_LOG KNOWN_LOR
 #
 # The first form waits, without polling, on three events through one
-# kqueue: QEMU's exit (EVFILT_PROC NOTE_EXIT), writes to the serial log
+# kqueue: the hypervisor's exit (EVFILT_PROC NOTE_EXIT on PID: QEMU, or
+# bhyve's monitor-mode parent), writes to the serial log
 # (EVFILT_VNODE NOTE_WRITE|NOTE_EXTEND) and the deadline (the kevent
 # timeout).  Each write is read and checked: a line matching --fatal, or
 # (unless --fatal-lor no) a complete WITNESS lock order reversal report that
 # matches no known-lor.txt entry, is a problem.  On a problem it prints
 # "KERNEL/INIT PROBLEM in serial log", lets the guest finish printing for at
-# most the grace period (ending at once if QEMU exits), then sends QEMU
-# SIGTERM unless it has already exited ("qemu had already exited").  At the
-# deadline it prints TIMEOUT and does the same without the grace.  It
-# returns only after QEMU has exited.
+# most the grace period (ending at once if the hypervisor exits), then
+# stops the hypervisor unless it has already exited ("qemu had already
+# exited"; --label names it in that line, default qemu).  At the deadline it
+# prints TIMEOUT and does the same without the grace.  It returns only after
+# the hypervisor has exited.
 #
-# Exit status: 0, QEMU exited by itself with no problem seen; 3, stopped for
-# a problem; 4, stopped at the deadline; 5, QEMU had exited before the
-# monitor could watch it (the run is not clean); 2, usage or setup failure
-# (the caller must then stop QEMU itself).
+# Stopping: QEMU gets SIGTERM.  With --bhyvectl and --vm-name (the bhyve
+# backend) SIGTERM would press the guest's ACPI power button, so the VM is
+# destroyed instead: "bhyvectl --vm=NAME --destroy", which returns once the
+# kernel has torn the VM down.  The VM counts as destroyed only when
+# DIR/NAME (--vmm-devdir, default /dev/vmm) existed before and is gone
+# after (bhyvectl exits 0 when libvmmapi only warned that the destroy
+# failed, and a VM not created yet is no proof).  Then bhyve's monitor-mode
+# child gets SIGKILL (pgrep -P PID; the parent then exits by itself with
+# status 4, and the kernel destroys a monitor-mode VM, if it still exists,
+# when that parent's last descriptor closes).  A parent with no child is
+# left to exit only when its VM was destroyed (it cannot boot a destroyed
+# VM again); otherwise it is killed.
+#
+# NMI capture: at the deadline a bhyve guest that printed
+# "NMI_CAPTURE_READY budget=S" (vm-provider.sh's guest script, which set the
+# ddb(4) script an NMI runs, kdb.enter.unknown: every CPU, process and
+# thread stack on the console) first gets "bhyvectl --vm=NAME --inject-nmi"
+# (NMI_CAPTURE lines), after which ddb waits at its "db> " prompt.  The
+# capture ends at that prompt, at the hypervisor's exit, or when its budget
+# is spent (reason=bound), whatever the guest keeps printing.  The budget is
+# S, the guest's own PHASE_RESERVE: the time it measured for its expiry dump
+# (the stacks on this console and the results export), which a guest that
+# missed the deadline did not make; the capture replaces that dump.  A guest
+# without the line (no DDB, or it never got that far) is stopped at once.
+#
+# Exit status: 0, the hypervisor exited by itself with no problem seen; 3,
+# stopped for a problem; 4, stopped at the deadline; 5, it had exited before
+# the monitor could watch it (the run is not clean); 2, usage or setup
+# failure (the caller must then stop it itself).
 #
 # With --answer, the line being written (no newline yet) that matches REGEX
 # is a prompt; anchor REGEX to the prompt's end (": $") so that a prompt
 # written in two parts is answered only once it is whole.  The first prompt
 # is answered once: TEXT, which must be printable ASCII, and a newline are
 # typed on the guest console through SOCKET (QEMU's socket chardev for the
-# serial port), one byte per echo (class Typist), and "CONSOLE_ANSWERED" is
-# printed.  A second prompt is a problem.  vm-provider.sh
+# serial port) or FIFO (the named pipe bhyve's com1 reads as its stdin), one
+# byte per echo (class Typist), and "CONSOLE_ANSWERED" is printed.  A second prompt is a problem.  vm-provider.sh
 # uses it to answer the single-user shell prompt (SINGLE_USER_SHELL).
 #
 # With --passwords (space-separated printable ASCII words; needs --console),
@@ -50,8 +78,9 @@
 #
 # With --progress, the monitor appends to FILE a host-load sample (LOAD:
 # epoch, the 1/5/15 minute load averages, logical CPUs, QEMU processes
-# running, fair-slot guest slots held, lockf(1) processes on the
-# heavy-build lock) at its start, at every
+# running, bhyve VMs (entries of /dev/vmm, every user's), fair-slot guest
+# slots held, lockf(1) processes on the heavy-build lock) at its start, at
+# every
 # guest progress line (PHASE_*, BSDTIME_SESSIONS_PROGRESS, KYUA_*START,
 # KYUA_SUMMARY; also written as PROGRESS lines) and at its end.  Samples
 # follow events, never a timer: a long step without output has samples only
@@ -74,6 +103,7 @@ import re
 import select
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -86,6 +116,14 @@ import time
 # two seconds of the first fatal line.
 FATAL_GRACE_S = 5.0
 PASSWORD_PROMPT = re.compile(r"Password:\s*$")
+# What ddb(4) prints when it waits for a command: the end of an NMI capture.
+DDB_PROMPT = b"db> "
+# The guest's leave to inject, with the capture's budget in seconds: a whole
+# console line.  After a guest reboot the last such line may be the earlier
+# boot's; the NMI then finds no ddb script and ddb stops at its prompt at
+# once, an empty capture and no harm.
+NMI_READY = re.compile(r"^NMI_CAPTURE_READY budget=([0-9]+)\s*$")
+VMM_DEVDIR = "/dev/vmm"
 
 PROGRESS_LINE = re.compile(r"^(PHASE_\w+|BSDTIME_SESSIONS_PROGRESS=|KYUA_\w*START|KYUA_SUMMARY:)")
 HEAVY_BUILD_LOCK = "/usr/obj/5BSD-heavy-build.lock"
@@ -124,24 +162,36 @@ def slots_held():
     return held
 
 
+def vms_running():
+    """bhyve VMs on the host, every user's: the entries of /dev/vmm (none
+    when the directory is absent); -1 when it cannot be read."""
+    try:
+        return len(os.listdir(VMM_DEVDIR))
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        return -1
+
+
 def load_sample():
     """Read-only: the heavy-build lock is never taken; lockf(1) processes
     on it (the holder and any waiters) are counted instead."""
     la = os.getloadavg()
-    return ("LOAD %d %.2f %.2f %.2f ncpu=%d qemus=%d slots=%d "
+    return ("LOAD %d %.2f %.2f %.2f ncpu=%d qemus=%d vms=%d slots=%d "
             "heavy_build_lockf=%d" % (
                 int(time.time()), la[0], la[1], la[2], os.cpu_count() or 0,
-                count(["pgrep", "^qemu-system"]), slots_held(),
+                count(["pgrep", "^qemu-system"]), vms_running(), slots_held(),
                 count(["pgrep", "-f", "^lockf .*" + re.escape(HEAVY_BUILD_LOCK)])))
 
 
 class Progress:
-    """Guest progress lines and host-load samples, appended to a file."""
+    """Guest progress lines and host-load samples, appended to a file.  The
+    first sample is taken once the hypervisor's exit is watched (watch), so
+    a LOAD line in the file means the monitor is watching."""
 
     def __init__(self, path):
         self.f = open(path, "a", buffering=1) if path else None
         self.partial = b""
-        self.sample()
 
     def sample(self):
         if self.f:
@@ -338,37 +388,142 @@ class Typist:
         return any(seg.startswith(self.pending) for seg in segs[1:])
 
 
-def stop(pid, kq, grace):
-    """Wait up to grace seconds (0: only look) for pid's exit event, then
-    SIGTERM it and wait for its exit.  The shell reaps QEMU as soon as it
-    exits, after which its pid may name another process: never signal it
-    once its exit event has arrived.  Returns True if it had exited by
-    itself."""
-    exited = wait_exit(kq, grace)
-    if not exited:
+class Vm:
+    """The watched hypervisor process: its exit event and how to stop it.
+
+    The shell reaps the hypervisor as soon as it exits, after which its pid
+    may name another process: it is never signalled once its exit event has
+    arrived (exited)."""
+
+    def __init__(self, pid, kq, label, bhyvectl=None, vm_name=None,
+                 vmm_devdir=VMM_DEVDIR):
+        self.pid, self.kq, self.label = pid, kq, label
+        self.bhyvectl, self.vm_name = bhyvectl, vm_name
+        self.vmm_devdir = vmm_devdir
+        self.exited = False
+
+    def saw(self, evs):
+        """Record an exit event among evs; True when the hypervisor exited."""
+        if any(ev.filter == select.KQ_FILTER_PROC for ev in evs):
+            self.exited = True
+        return self.exited
+
+    def wait_exit(self, timeout):
+        """Block until the EVFILT_PROC exit event, or for at most timeout
+        seconds (None: no limit, 0: only look); True when it arrived."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while not self.exited:
+            left = None if deadline is None else max(0.0, deadline - time.monotonic())
+            if self.saw(self.kq.control(None, 4, left)):
+                break
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+        return self.exited
+
+    def bhyvectl_run(self, verb):
+        """bhyvectl --vm=NAME VERB; its exit status (127: cannot run)."""
         try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            exited = True
+            return subprocess.run([self.bhyvectl, "--vm=" + self.vm_name, verb],
+                                  check=False).returncode
+        except OSError as e:
+            print("vm-monitor: %s: %s" % (self.bhyvectl, e), flush=True)
+            return 127
+
+    def force(self):
+        """Stop it now (the caller has seen no exit event yet)."""
+        if self.bhyvectl is None:
+            os.kill(self.pid, signal.SIGTERM)
+            return
+        dev = os.path.join(self.vmm_devdir, self.vm_name)
+        existed = os.path.exists(dev)
+        rc = self.bhyvectl_run("--destroy")
+        # Destroyed only when the VM was there before and is gone after: a
+        # VM bhyve has not created yet (pid is still the start wrapper, or
+        # bhyve before it opens its VM) is not destroyed by its absence.
+        destroyed = existed and not os.path.exists(dev)
+        if destroyed:
+            print("VM_DESTROYED %s" % self.vm_name, flush=True)
+        elif existed:
+            print("VM_DESTROY_FAILED %s still exists (bhyvectl exit %d)"
+                  % (self.vm_name, rc), flush=True)
         else:
-            # The exit event has not been consumed yet: wait for it.
-            wait_exit(kq, None)
-            return False
-    print("qemu had already exited", flush=True)
-    return True
+            print("VM_NOT_CREATED %s: bhyve is stopped before its VM exists"
+                  % self.vm_name, flush=True)
+        # bhyve's monitor-mode child runs the VM: killing it makes the
+        # parent (pid) exit by itself, with 4 as after a destroy.  A parent
+        # without a child whose VM was destroyed is already exiting (a
+        # destroyed VM cannot be booted again); any other childless parent
+        # is killed (137), and the kernel destroys a VM it may have made by
+        # then at its last close.
+        try:
+            kids = subprocess.run(["pgrep", "-P", str(self.pid)],
+                                  capture_output=True, text=True,
+                                  check=False).stdout.split()
+        except OSError:
+            kids = []
+        for k in kids:
+            try:
+                os.kill(int(k), signal.SIGKILL)
+            except (ProcessLookupError, ValueError):
+                pass
+        if not kids and not destroyed:
+            os.kill(self.pid, signal.SIGKILL)
 
+    def stop(self, grace):
+        """Wait up to grace seconds (0: only look) for the exit event, then
+        stop the hypervisor (force) and wait for its exit.  Returns True if
+        it had exited by itself."""
+        if not self.wait_exit(grace):
+            try:
+                self.force()
+            except ProcessLookupError:
+                pass
+            else:
+                # The exit event has not been consumed yet: wait for it.
+                self.wait_exit(None)
+                return False
+        print("%s had already exited" % self.label, flush=True)
+        return True
 
-def wait_exit(kq, timeout):
-    """Block until the EVFILT_PROC exit event, or for at most timeout
-    seconds (None: no limit, 0: only look); True when it arrived."""
-    deadline = None if timeout is None else time.monotonic() + timeout
-    while True:
-        left = None if deadline is None else max(0.0, deadline - time.monotonic())
-        for ev in kq.control(None, 4, left):
-            if ev.filter == select.KQ_FILTER_PROC:
-                return True
-        if deadline is not None and time.monotonic() >= deadline:
-            return False
+    def nmi_capture(self, read_console, lines):
+        """At the deadline, for bhyve: inject an NMI and let the guest print
+        its ddb(4) capture, if the guest reported NMI_CAPTURE_READY (the
+        last such line of lines gives the budget).  read_console() reads
+        what the console wrote and returns the line being written.  Ends
+        at the ddb prompt, at the exit event, or at the budget."""
+        if self.bhyvectl is None or self.exited:
+            return
+        read_console()
+        budget = None
+        for line in reversed(lines):
+            m = NMI_READY.search(line)
+            if m:
+                budget = int(m.group(1))
+                break
+        if budget is None:
+            print("NMI_CAPTURE_SKIPPED the guest reported no NMI_CAPTURE_READY",
+                  flush=True)
+            return
+        rc = self.bhyvectl_run("--inject-nmi")
+        if rc != 0:
+            print("NMI_CAPTURE_FAILED inject exit=%d" % rc, flush=True)
+            return
+        print("NMI_CAPTURE_INJECTED %s budget=%ds" % (self.vm_name, budget),
+              flush=True)
+        end_at = time.monotonic() + budget
+        while True:
+            if read_console().rstrip(b"\r") == DDB_PROMPT:
+                end = "ddb-prompt"
+                break
+            left = end_at - time.monotonic()
+            if left <= 0:
+                end = "bound"
+                break
+            if self.saw(self.kq.control(None, 4, left)):
+                read_console()
+                end = "exit"
+                break
+        print("NMI_CAPTURE_END reason=%s" % end, flush=True)
 
 
 def monitor(args):
@@ -384,12 +539,39 @@ def monitor(args):
         progress.sample()
 
 
+class Console:
+    """The one connection that types on the guest console: QEMU's socket
+    chardev (a UNIX socket) or the named pipe bhyve's com1 reads (its stdin,
+    which bhyve holds open for writing too, so closing this end is no EOF)."""
+
+    def __init__(self, path):
+        if stat.S_ISFIFO(os.stat(path).st_mode):
+            self.fd, self.sock = os.open(path, os.O_WRONLY), None
+        else:
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.connect(path)
+
+    def sendall(self, data):
+        if self.sock is not None:
+            self.sock.sendall(data)
+            return
+        while data:
+            data = data[os.write(self.fd, data):]
+
+    def close(self):
+        if self.sock is not None:
+            self.sock.close()
+        else:
+            os.close(self.fd)
+
+
 def watch(args, pid, log, deadline, grace, w, progress):
     kq = select.kqueue()
     fd = os.open(log, os.O_RDONLY)
     kq.control([select.kevent(fd, select.KQ_FILTER_VNODE,
                               select.KQ_EV_ADD | select.KQ_EV_CLEAR,
                               select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND)], 0)
+    label = args.get("--label") or "qemu"
     try:
         kq.control([select.kevent(pid, select.KQ_FILTER_PROC,
                                   select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
@@ -397,8 +579,9 @@ def watch(args, pid, log, deadline, grace, w, progress):
     except OSError as e:
         if e.errno != errno.ESRCH:
             raise
-        # QEMU is gone before it could be watched (and may already be
-        # reaped): never signal the pid; read what it wrote.
+        progress.sample()
+        # The hypervisor is gone before it could be watched (and may
+        # already be reaped): never signal the pid; read what it wrote.
         while True:
             d = os.read(fd, 1 << 16)
             if not d:
@@ -408,8 +591,11 @@ def watch(args, pid, log, deadline, grace, w, progress):
             if p:
                 print("KERNEL/INIT PROBLEM in serial log", flush=True)
                 break
-        print("qemu had exited before the monitor started", flush=True)
+        print("%s had exited before the monitor started" % label, flush=True)
         return 5
+    progress.sample()
+    vm = Vm(pid, kq, label, args.get("--bhyvectl"), args.get("--vm-name"),
+            args.get("--vmm-devdir") or VMM_DEVDIR)
 
     typist = [None]
 
@@ -424,6 +610,16 @@ def watch(args, pid, log, deadline, grace, w, progress):
             p = w.feed(d)
             if p:
                 return p
+
+    def read_console():
+        """Everything written since, judged by nothing (the capture after
+        the deadline); the line being written."""
+        while True:
+            d = os.read(fd, 1 << 16)
+            if not d:
+                return w.partial
+            progress.feed(d)
+            w.feed(d)
 
     def answer():
         """Start typing the answer, once."""
@@ -441,8 +637,7 @@ def watch(args, pid, log, deadline, grace, w, progress):
         chardev takes bytes only as the guest's UART can receive them, and
         a connection closed with bytes still queued can lose them."""
         if console[0] is None:
-            console[0] = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            console[0].connect(args["--console"])
+            console[0] = Console(args["--console"])
         return console[0]
 
     def send_password():
@@ -469,10 +664,10 @@ def watch(args, pid, log, deadline, grace, w, progress):
         left = deadline - time.time()
         if left <= 0:
             print("TIMEOUT", flush=True)
-            stop(pid, kq, 0)
+            vm.nmi_capture(read_console, w.lines)
+            vm.stop(0)
             return 4
-        evs = kq.control(None, 4, left)
-        exited = any(e.filter == select.KQ_FILTER_PROC for e in evs)
+        exited = vm.saw(kq.control(None, 4, left))
         problem = drain()
         if problem is None and w.want_password and not exited:
             send_password()
@@ -487,10 +682,10 @@ def watch(args, pid, log, deadline, grace, w, progress):
             # The guest is gone: the post-run checks of vm-provider.sh see
             # the whole log; report what was seen.
             print("KERNEL/INIT PROBLEM in serial log", flush=True)
-            print("qemu had already exited", flush=True)
+            print("%s had already exited" % label, flush=True)
             return 3
     print("KERNEL/INIT PROBLEM in serial log", flush=True)
-    stop(pid, kq, grace)
+    vm.stop(grace)
     return 3
 
 
@@ -513,6 +708,10 @@ def main(argv):
             print("vm-monitor: --passwords: printable ASCII words",
                   file=sys.stderr)
             return 2
+    if (args.get("--bhyvectl") is None) != (args.get("--vm-name") is None):
+        print("vm-monitor: --bhyvectl and --vm-name go together",
+              file=sys.stderr)
+        return 2
     if args.get("--answer") is not None:
         need += ("--answer-text", "--console")
         try:
@@ -524,7 +723,8 @@ def main(argv):
         print("usage: vm-monitor.py --pid PID --log LOG --deadline EPOCH "
               "--fatal REGEX --known FILE [--fatal-lor yes|no] "
               "[--grace S] [--progress FILE] [--answer REGEX --answer-text TEXT "
-              "--console SOCKET] [--passwords 'WORD ...' --console SOCKET]",
+              "--console SOCKET|FIFO] [--passwords 'WORD ...' --console SOCKET|FIFO] "
+              "[--label NAME] [--bhyvectl PATH --vm-name NAME [--vmm-devdir DIR]]",
               file=sys.stderr)
         return 2
     try:

@@ -703,6 +703,8 @@ typedef int	(*mpo_vnode_check_lookup_t)(struct ucred *cred,
 typedef int	(*mpo_vnode_check_mmap_t)(struct ucred *cred,
 		    struct vnode *vp, struct label *label, int prot,
 		    int flags, int maxprot);
+/* A refusal means "not executable": mac_vnode_prepare_mmap() fails a
+ * PROT_EXEC mapping but maps a data mapping without VM_PROT_EXECUTE. */
 typedef int	(*mpo_vnode_check_mmap_image_t)(struct ucred *, struct vnode *,
 		    struct label *, bool *pin);
 typedef void	(*mpo_vnode_check_mmap_downgrade_t)(struct ucred *cred,

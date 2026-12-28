@@ -89,6 +89,8 @@ struct ifinfo {
 
 	size_t rs_datalen;
 	u_char *rs_data;
+
+	int ifdesc;		/* interface descriptor (ifnet(2)), or -1 */
 };
 
 /* per interface status */
@@ -173,7 +175,8 @@ extern int ra_opt_handler(struct ifinfo *);
 /* if.c */
 struct nd_opt_hdr;
 extern int ifinit(void);
-extern int interface_up(char *);
+extern void interface_desc_open(struct ifinfo *);
+extern int interface_up(struct ifinfo *);
 extern int interface_status(struct ifinfo *);
 extern int lladdropt_length(struct sockaddr_dl *);
 extern void lladdropt_fill(struct sockaddr_dl *, struct nd_opt_hdr *);

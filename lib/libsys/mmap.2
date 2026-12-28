@@ -25,7 +25,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd August 14, 2023
+.Dd December 23, 2026
 .Dt MMAP 2
 .Os
 .Sh NAME
@@ -125,6 +125,43 @@ values wrapped in the
 macro into the
 .Fa prot
 argument.
+.Pp
+A kernel with
+.Cd options MAC_VERIEXEC_CAPIMAGE
+checks a regular file for an embedded signature, see
+.Xr capsign 8 ,
+when the mapping's maximum protection includes
+.Dv PROT_EXEC ,
+which it does by default unless the file system is mounted noexec,
+.Dv PROT_MAX()
+leaves
+.Dv PROT_EXEC
+out, or an implied
+.Dv PROT_MAX()
+applies (see
+.Dv PROC_PROTMAX_CTL
+in
+.Xr procctl 2 ) .
+A file without a recognized signature maps as usual.
+A signed image that verifies cannot be opened for writing
+.Pq Er ETXTBSY
+while it is mapped.
+If the check fails, a mapping whose
+.Fa prot
+includes
+.Dv PROT_EXEC
+fails with one of the errors listed below.
+Any other mapping succeeds with
+.Dv PROT_EXEC
+removed from its maximum protection, even when
+.Dv PROT_MAX()
+named it, so a later
+.Xr mprotect 2
+that adds
+.Dv PROT_EXEC
+fails with
+.Er EACCES .
+This also applies when a signal interrupts the check's read of the file.
 .Pp
 The
 .Fa flags
@@ -418,6 +455,12 @@ and
 argument and
 .Fa fd
 was not open for writing.
+.It Bq Er EAUTH
+The flag
+.Dv PROT_EXEC
+was specified, the kernel checks embedded signatures (see above), and
+the file carries a signature that does not verify, a damaged signature
+trailer, or fewer bytes than its size when read.
 .It Bq Er EBADF
 The
 .Fa fd
@@ -520,6 +563,15 @@ was specified together with one of the flags
 .Dv MAP_PRIVATE ,
 .Dv MAP_SHARED ,
 .Dv MAP_STACK .
+.It Bq Er EIO
+The flag
+.Dv PROT_EXEC
+was specified, the kernel checks embedded signatures, and reading the
+file for the check failed.
+A file system may report its own error instead, for example
+.Er EINTR
+when a signal interrupts a read on an interruptible NFS or FUSE mount, or
+the error a FUSE or NFS server returned.
 .It Bq Er ENODEV
 .Dv MAP_ANON
 has not been specified and
@@ -537,6 +589,17 @@ The
 .Fa prot
 argument contains protections which are not a subset of the specified
 maximum protections.
+.Pp
+Also returned when the flag
+.Dv PROT_EXEC
+was specified, the kernel checks embedded signatures, and the file is
+a signed image on a file system that cannot keep it unwritable while it is
+mapped (only UFS and ZFS can).
+.It Bq Er ETXTBSY
+The flag
+.Dv PROT_EXEC
+was specified, the kernel checks embedded signatures, and the file is
+a signed image that is open for writing or mapped shared and writable.
 .El
 .Sh SEE ALSO
 .Xr madvise 2 ,

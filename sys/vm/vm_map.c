@@ -2720,16 +2720,27 @@ vm_map_try_merge_entries(vm_map_t map, vm_map_entry_t prev_entry,
 /*
  * The owner of the objects made for a map (rdom(4), E4a): the domain pinned by
  * its vmspace, none for a kernel map.  The map is locked.
+ *
+ * Only a vmspace's map has an owner.  The kernel maps are the system maps and
+ * the pageable kernel submaps (exec_map, pipe_map: kmem_subinit()); the
+ * submaps are not system maps and are not embedded in a vmspace, so the word
+ * __containerof() would read for them is unrelated kernel memory.  Every
+ * kernel map uses kernel_pmap, and the map of a vmspace uses the vmspace's
+ * own pmap (vmspace_alloc(), proc0's vmspace0), which tells them apart.
  */
 struct rdom *
 vm_map_owner(vm_map_t map)
 {
+	struct vmspace *vm;
 
-	if (vm_map_is_system(map))
+	if (vm_map_is_system(map) || vm_map_pmap(map) == kernel_pmap)
 		return (NULL);
 	if (RDOM_MUT_VM(RDOM_MUT_VM_OWNER_FROM_CURPROC))
 		return (curproc->p_rdom);
-	return (__containerof(map, struct vmspace, vm_map)->vm_rdom);
+	vm = __containerof(map, struct vmspace, vm_map);
+	KASSERT(vm_map_pmap(map) == vmspace_pmap(vm),
+	    ("vm_map_owner: map %p is not a vmspace's map", map));
+	return (vm->vm_rdom);
 }
 
 /*

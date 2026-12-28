@@ -303,6 +303,49 @@ directory and publish it at `/usr/5bsd-packages/ports`.
   applies: `pkg upgrade -r FreeBSD-ports` or `pkg install -f -r
   FreeBSD-ports NAME` replaces a 5BSD-ports package with the FreeBSD build.
 
+pkg itself is the exception to the first two rules. Before any other
+work, `pkg install` and `pkg upgrade` look for a newer pkg and install it
+first, and that check takes the highest version in any enabled repository,
+ignoring priority and the repository pkg came from. 5BSD's pkg carries
+libpkg fixes a stock pkg lacks, so the 5BSD port carries a port epoch (for
+example `pkg-2.9.4_1,1`): no FreeBSD pkg compares newer, and `bsd-build`
+refuses a `--pkg-package` without one. Never install pkg from
+`FreeBSD-ports`, and never run `pkg upgrade -f` with `FreeBSD-ports` enabled
+while no enabled 5BSD repository carries pkg: a forced reinstall then takes
+FreeBSD's pkg.
+
+5BSD's pkg uses FreeBSD's package database schema. Before `pkg-2.9.4_1,1`
+(on systems installed from the 2026-12 sticks, until it is installed) it kept
+the database at its own schema 1000. A stock FreeBSD pkg opens such a database
+for reading (`pkg info` works) but refuses every command that writes it
+("database version 1000 is newer than and incompatible with libpkg(3) version
+42"). `pkg-2.9.4_1,1` converts the database to FreeBSD's schema the first time
+it opens it writable; after that a stock pkg reads and writes it too.
+
+If a stock pkg replaced 5BSD's on a schema 1000 database, reinstall 5BSD's
+`pkg-2.9.4_1,1` with its own static binary. The archive comes from a 5BSD
+repository that carries it, or from install media built after 2026-12-28 (on a
+system installed from a 5BSD stick, the copied 5BSD-base publication is
+`/usr/obj/usr/src/repo/${ABI}/latest/`, for example `FreeBSD:16:amd64`):
+
+```sh
+P=/path/to/pkg-2.9.4_1,1.pkg
+mkdir -p /tmp/pkgfix
+tar -xf $P -C /tmp/pkgfix /usr/local/sbin/pkg-static
+/tmp/pkgfix/usr/local/sbin/pkg-static add -f $P
+# If it reports "Missing shlib ... required by pkg", rerun with -M:
+#   /tmp/pkgfix/usr/local/sbin/pkg-static add -f -M $P
+# It reports "Converted the package database from 5BSD schema 1000 to
+# version 42" on its first writable open.
+pkg -v; pkg info pkg; pkg check -s pkg
+```
+
+No lock is needed to keep the database usable afterwards. If only an older
+5BSD pkg archive is at hand (`pkg-2.9.4.pkg` from a 2026-12 stick), the same
+steps restore it, but it keeps schema 1000: then keep pkg locked
+(`pkg lock -y pkg`) or `FreeBSD-ports` disabled until `pkg-2.9.4_1,1` is
+installed, and unlock pkg (`pkg unlock -y pkg`) for that upgrade.
+
 Lock the 5BSD-ports packages for every FreeBSD-ports step, and limit the step
 to packages that came from FreeBSD-ports:
 

@@ -228,7 +228,7 @@ class HardwarePackages(unittest.TestCase):
         self.package('5BSD-kernel-generic', {'/boot/kernel/kernel': 'kernel'})
         self.package('5BSD-src', {'/usr/src/Makefile': 'source'})
         self.package('5BSD-src-sys', {'/usr/src/sys/sys/param.h': 'source'})
-        bootstrap = self.package('pkg', {'/usr/local/sbin/pkg': 'bootstrap'})
+        bootstrap = self.package('pkg', {'/usr/local/sbin/pkg': 'bootstrap'}, version='1,1')
         bootstrap = bootstrap.rename(self.base / bootstrap.name)
         obj = self.base / 'obj'; obj.mkdir(); (obj / 'kernel').write_text('kernel')
         ports = self.base / 'custom-ports'; (ports / 'Mk').mkdir(parents=True)
@@ -714,7 +714,7 @@ class HardwarePackages(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'duplicate package identity'):
             hw.add_application_packages(selection, candidate, info)
         # The special bootstrap input and application input cannot supply pkg twice.
-        bootstrap = self.package('pkg')
+        bootstrap = self.package('pkg', version='1,1')
         candidate = self.base / 'duplicate-bootstrap'; candidate.mkdir()
         hw.add_bootstrap_package(bootstrap, hw.sha256(bootstrap), candidate, info)
         selection = self.application_selection([bootstrap])
@@ -723,13 +723,24 @@ class HardwarePackages(unittest.TestCase):
 
     def test_bootstrap_archive_validation(self):
         info = {'abi': ABI, 'osversion': OSVERSION}
-        good = self.package('pkg', {'/usr/local/sbin/pkg-static': 'fixture'}, version='good')
+        good = self.package('pkg', {'/usr/local/sbin/pkg-static': 'fixture'}, version='good,1')
         cases = [
             (good, '0' * 64, 'SHA256 mismatch'),
             (self.package('other', version='wrong-name'), None, 'not the pkg package'),
-            (self.package('pkg', version='foreign', abi='FreeBSD:16:aarch64'), None, 'architecture mismatch'),
-            (self.package('pkg', version='future', osversion=str(int(OSVERSION) + 1)), None, 'OS version'),
-            (self.package('pkg', version='no-version', osversion=''), None, 'OS version'),
+            (self.package('pkg', version='foreign,1', abi='FreeBSD:16:aarch64'), None, 'architecture mismatch'),
+            (self.package('pkg', version='future,1', osversion=str(int(OSVERSION) + 1)), None, 'OS version'),
+            (self.package('pkg', version='no-version,1', osversion=''), None, 'OS version'),
+            # A pkg without an epoch loses to a newer FreeBSD release.
+            (self.package('pkg', version='2.10.0'), None, 'port epoch'),
+            (self.package('pkg', version='2.9.4,0'), None, 'port epoch'),
+            # The epoch-only pkg-2.9.4,1 still writes schema 1000.
+            (self.package('pkg', {'/usr/local/sbin/pkg-static':
+                                  'ALTER TABLE pkg_lua_script RENAME TO '
+                                  'pkg_lua_script_legacy;'},
+                          version='2.9.4,1'), None, 'schema 1000'),
+            (self.package('pkg', {'/usr/local/lib/libpkg.so.4':
+                                  'x pkg_lua_script_legacy x'},
+                          version='2.9.4_0,1'), None, 'schema 1000'),
         ]
         for index, (archive, digest, error) in enumerate(cases):
             with self.subTest(error=error):
@@ -741,7 +752,7 @@ class HardwarePackages(unittest.TestCase):
         candidate.mkdir()
         record = hw.add_bootstrap_package(good, hw.sha256(good).upper(), candidate, info)
         self.assertEqual(record['sha256'], hw.sha256(good))
-        self.assertEqual(hw.inventory(candidate)['pkg'][1]['version'], 'good')
+        self.assertEqual(hw.inventory(candidate)['pkg'][1]['version'], 'good,1')
         with self.assertRaisesRegex(ValueError, 'already contains pkg'):
             hw.add_bootstrap_package(good, hw.sha256(good), candidate, info)
         link = self.base / 'linked.pkg'
@@ -756,7 +767,7 @@ class HardwarePackages(unittest.TestCase):
     def test_signed_bootstrap_publication_and_failure_atomicity(self):
         kernel, hardware = self.repository()
         self.publish_repository(kernel, hardware, 'prior')
-        bootstrap = self.package('pkg', {'/usr/local/sbin/pkg-static': 'fixture'})
+        bootstrap = self.package('pkg', {'/usr/local/sbin/pkg-static': 'fixture'}, version='1,1')
         key = self.base / 'bootstrap-private.pem'
         hw.run('openssl', 'genpkey', '-algorithm', 'RSA',
                '-pkeyopt', 'rsa_keygen_bits:2048', '-out', key,
@@ -791,11 +802,11 @@ class HardwarePackages(unittest.TestCase):
         kernel, hardware = self.repository()
         self.publish_repository(kernel, hardware, 'prior')
         bad_packages = [
-            (self.package('pkg', version='missing', deps={'missing': {'origin': 'test/missing', 'version': '1'}}), 'lacks dependencies'),
-            (self.package('pkg', version='wrong-origin', deps={'5BSD-runtime': {'origin': 'wrong/runtime', 'version': 'prior'}}), 'identity mismatch'),
-            (self.package('pkg', {'/bin/example': 'conflict'}, version='collision'), 'conflicting package ownership'),
+            (self.package('pkg', version='missing,1', deps={'missing': {'origin': 'test/missing', 'version': '1'}}), 'lacks dependencies'),
+            (self.package('pkg', version='wrong-origin,1', deps={'5BSD-runtime': {'origin': 'wrong/runtime', 'version': 'prior'}}), 'identity mismatch'),
+            (self.package('pkg', {'/bin/example': 'conflict'}, version='collision,1'), 'conflicting package ownership'),
         ]
-        library = self.package('pkg', {'/usr/local/sbin/pkg-static': 'payload'}, version='library')
+        library = self.package('pkg', {'/usr/local/sbin/pkg-static': 'payload'}, version='library,1')
         meta = hw.manifest(library); meta['shlibs_required'] = ['libmissing_bootstrap.so.1']
         with tarfile.open(library, 'w:gz') as archive:
             for name, data in [('+MANIFEST', json.dumps(meta).encode()),
@@ -813,9 +824,9 @@ class HardwarePackages(unittest.TestCase):
             self.assertFalse(args.output.exists())
             self.assertFalse(list(self.base.glob('.publish-*')))
             self.assertEqual((self.base / 'latest').readlink(), Path('prior'))
-        good = self.package('pkg', {'/usr/local/sbin/pkg-static': 'bootstrap'}, version='good')
+        good = self.package('pkg', {'/usr/local/sbin/pkg-static': 'bootstrap'}, version='good,1')
         app = self.package('pkg-client', {'/usr/local/bin/pkg-client': 'client'},
-            deps={'pkg': {'origin': 'test/pkg', 'version': 'good'}})
+            deps={'pkg': {'origin': 'test/pkg', 'version': 'good,1'}})
         args.pkg_package = good; args.pkg_package_sha256 = hw.sha256(good)
         args.application_selection = self.application_selection([good])
         with self.assertRaisesRegex(ValueError, 'filename conflicts'): hw.publish(args)

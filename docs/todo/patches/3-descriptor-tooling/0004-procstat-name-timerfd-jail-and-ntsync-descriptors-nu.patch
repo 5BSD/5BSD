@@ -1,0 +1,780 @@
+From 8be2b27803e687a3859e5cc0a9f068d22a5c0c35 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:07:43 -0600
+Subject: [PATCH 04/29] procstat: name timerfd, jail and ntsync descriptors;
+ number unknown ones
+
+procstat -f showed timerfd, jail descriptor and ntsync objects as "?",
+the same as a descriptor of a type the kernel itself cannot name.  Show
+them as T, J and S, with the libxo fd_type names timerfd, jaildesc and
+ntsync; none of the letters was in use.
+
+A type that procstat does not know is now shown by the kernel's number
+for it, from procstat_get_kinfo_file(), also as the libxo key
+fd_kf_type, so that it can be told apart from the others and looked up.
+"?" stays for the kernel's own KF_TYPE_UNKNOWN.
+
+procstat.1 lists the letters that were missing from it (D, J, S, T, V),
+"?" and the number, and refers to the pages of the descriptor types.
+
+Tests: fdhold, a helper that holds one descriptor of each type it is
+asked for, and cases that check the letter and the libxo name of each
+type the test system can make, the three new ones, the renumbered 5BSD
+ones and the other FreeBSD ones.  The unknown-type case edits a core
+file of the helper, as no kernel makes such a record.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ usr.bin/procstat/procstat.1             |  41 ++-
+ usr.bin/procstat/procstat_files.c       |  29 ++
+ usr.bin/procstat/tests/BUILD.bazel      |   4 +-
+ usr.bin/procstat/tests/Makefile         |   1 +
+ usr.bin/procstat/tests/fdhold.c         | 339 ++++++++++++++++++++++++
+ usr.bin/procstat/tests/procstat_test.sh | 190 +++++++++++++
+ 6 files changed, 600 insertions(+), 4 deletions(-)
+ create mode 100644 usr.bin/procstat/tests/fdhold.c
+
+diff --git a/usr.bin/procstat/procstat.1 b/usr.bin/procstat/procstat.1
+index b4462a1ddc..b54e835266 100644
+--- a/usr.bin/procstat/procstat.1
++++ b/usr.bin/procstat/procstat.1
+@@ -23,7 +23,7 @@
+ .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ .\" SUCH DAMAGE.
+ .\"
+-.Dd December 22, 2026
++.Dd December 26, 2026
+ .Dt PROCSTAT 1
+ .Os
+ .Sh NAME
+@@ -404,6 +404,8 @@ The following file descriptor types may be displayed:
+ launch authority issuer
+ .It C
+ cryptographic capability descriptor
++.It D
++device-specific descriptor
+ .It G
+ launch grant
+ .It M
+@@ -419,6 +421,18 @@ resource domain
+ .It I
+ network interface
+ .Pq Xr ifnet 2
++.It J
++jail descriptor
++.Pq Xr jail 2
++.It S
++NT synchronization object
++.Pq Xr ntsync 4
++.It T
++timer descriptor
++.Pq Xr timerfd 2
++.It V
++virtual network stack
++.Pq Xr vnet_create 2
+ .It e
+ POSIX semaphore
+ .It E
+@@ -445,6 +459,13 @@ socket
+ pseudo-terminal master
+ .It v
+ vnode
++.It \&?
++a descriptor whose type the kernel does not report
++.It Ar number
++a type that
++.Nm
++does not know, by the kernel's number for it
++.Pq Dv KF_TYPE_*
+ .El
+ .Pp
+ The following vnode types may be displayed:
+@@ -939,24 +960,38 @@ procstat: procstat_getprocs()
+ .Xr fstat 1 ,
+ .Xr ps 1 ,
+ .Xr sockstat 1 ,
++.Xr auth_grant 2 ,
++.Xr auth_issuer 2 ,
+ .Xr cap_enter 2 ,
+ .Xr cap_rights_limit 2 ,
++.Xr envfd 2 ,
++.Xr eventfd 2 ,
++.Xr ifnet 2 ,
+ .Xr inotify 2 ,
++.Xr jail 2 ,
+ .Xr mlock 2 ,
+ .Xr mlockall 2 ,
++.Xr pdfork 2 ,
+ .Xr responsibility_set 2 ,
++.Xr timerfd 2 ,
++.Xr vnet_create 2 ,
++.Xr audit_token 3 ,
+ .Xr libprocstat 3 ,
+ .Xr libxo 3 ,
+-.Xr audit_token 3 ,
+ .Xr signal 3 ,
+-.Xr xo_options 7 ,
++.Xr channel 4 ,
++.Xr crypto 4 ,
+ .Xr ddb 4 ,
+ .Xr divert 4 ,
+ .Xr icmp 4 ,
+ .Xr ip 4 ,
++.Xr mac_capability 4 ,
++.Xr ntsync 4 ,
++.Xr rdom 4 ,
+ .Xr sctp 4 ,
+ .Xr tcp 4 ,
+ .Xr udp 4 ,
++.Xr xo_options 7 ,
+ .Xr stack 9
+ .Sh AUTHORS
+ .An Robert N M Watson Aq Mt rwatson@FreeBSD.org .
+diff --git a/usr.bin/procstat/procstat_files.c b/usr.bin/procstat/procstat_files.c
+index 11f3e5cb89..88d62ba0dc 100644
+--- a/usr.bin/procstat/procstat_files.c
++++ b/usr.bin/procstat/procstat_files.c
+@@ -333,6 +333,7 @@ void
+ procstat_files(struct procstat *procstat, struct kinfo_proc *kipp)
+ {
+ 	struct sockstat sock;
++	struct kinfo_file kif;
+ 	struct filestat_list *head;
+ 	struct filestat *fst;
+ 	const char *str;
+@@ -341,6 +342,7 @@ procstat_files(struct procstat *procstat, struct kinfo_proc *kipp)
+ 	int error;
+ 	char src_addr[PATH_MAX];
+ 	char dst_addr[PATH_MAX];
++	char typebuf[12];
+ 
+ 	/*
+ 	 * To print the header in capability mode, we need to know the width
+@@ -513,6 +515,20 @@ procstat_files(struct procstat *procstat, struct kinfo_proc *kipp)
+ 			xo_emit("{eq:fd_type/vnet}");
+ 			break;
+ 
++		case PS_FST_TYPE_TIMERFD:
++			str = "T";
++			xo_emit("{eq:fd_type/timerfd}");
++			break;
++
++		case PS_FST_TYPE_JAILDESC:
++			str = "J";
++			xo_emit("{eq:fd_type/jaildesc}");
++			break;
++
++		case PS_FST_TYPE_NTSYNC:
++			str = "S";
++			xo_emit("{eq:fd_type/ntsync}");
++			break;
+ 
+ 		case PS_FST_TYPE_NONE:
+ 			str = "?";
+@@ -521,8 +537,21 @@ procstat_files(struct procstat *procstat, struct kinfo_proc *kipp)
+ 
+ 		case PS_FST_TYPE_UNKNOWN:
+ 		default:
++			/*
++			 * A type this procstat does not know: show the
++			 * kernel's number for it, so that it can still be
++			 * told apart.  "?" is left for the kernel's own
++			 * KF_TYPE_UNKNOWN.
++			 */
+ 			str = "?";
+ 			xo_emit("{eq:fd_type/unknown}");
++			if (procstat_get_kinfo_file(procstat, fst, &kif,
++			    NULL) == 0 && kif.kf_type != KF_TYPE_UNKNOWN) {
++				snprintf(typebuf, sizeof(typebuf), "%d",
++				    kif.kf_type);
++				str = typebuf;
++				xo_emit("{e:fd_kf_type/%d}", kif.kf_type);
++			}
+ 			break;
+ 		}
+ 		xo_emit("{d:fd_type/%1s/%s} ", str);
+diff --git a/usr.bin/procstat/tests/BUILD.bazel b/usr.bin/procstat/tests/BUILD.bazel
+index 32e611c563..cd96cf64c7 100644
+--- a/usr.bin/procstat/tests/BUILD.bazel
++++ b/usr.bin/procstat/tests/BUILD.bazel
+@@ -5,6 +5,8 @@ load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_man
+ load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
+ cc_binary(name = "while1", srcs = ["while1.c"], copts = ["-fPIE"], linkopts = ["-pie"])
+ utility_installation(name = "arch_install", program = "while1", manual = None, package = "tests", bindir = "/usr/tests/usr.bin/procstat")
++cc_binary(name = "fdhold", srcs = ["fdhold.c"], copts = ["-fPIE"], linkopts = ["-pie"], visibility = ["//usr.bin/fstat/tests:__pkg__"])
++utility_installation(name = "fdhold_install", program = "fdhold", manual = None, package = "tests", bindir = "/usr/tests/usr.bin/procstat")
+ bsd_script_wrapper(name = "procstat_test", body = "procstat_test.sh", interpreter = "/usr/libexec/atf-sh",
+     cat = "@bsd_sdk//toolchain:cat", cat_runtime = ["@bsd_sdk//toolchain:cat_runtime"], redirect = "@bsd_sdk//toolchain:stdout_redirect")
+ bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = ["procstat_test"], interfaces = {"procstat_test": "atf"})
+@@ -12,4 +14,4 @@ bsd_install_file(name = "install_shell", src = ":procstat_test", destination = "
+     owner = "root", group = "wheel", mode = "0555", install_tags = ["package=tests"])
+ bsd_install_file(name = "install_kyuafile", src = ":kyuafile", destination = "/usr/tests/usr.bin/procstat/Kyuafile",
+     owner = "root", group = "wheel", mode = "0444", install_tags = ["package=tests"])
+-bsd_install_manifest(name = "install_manifest", entries = [":install_shell", ":install_kyuafile", ":arch_install_binary", ":arch_install_symbols_file"], visibility = ["//visibility:public"])
++bsd_install_manifest(name = "install_manifest", entries = [":install_shell", ":install_kyuafile", ":arch_install_binary", ":arch_install_symbols_file", ":fdhold_install_binary", ":fdhold_install_symbols_file"], visibility = ["//visibility:public"])
+diff --git a/usr.bin/procstat/tests/Makefile b/usr.bin/procstat/tests/Makefile
+index 9309bf3012..856ad8d249 100644
+--- a/usr.bin/procstat/tests/Makefile
++++ b/usr.bin/procstat/tests/Makefile
+@@ -1,5 +1,6 @@
+ ATF_TESTS_SH+=	procstat_test
+ 
++PROGS+=		fdhold
+ PROGS+=		while1
+ 
+ BINDIR=		${TESTSDIR}
+diff --git a/usr.bin/procstat/tests/fdhold.c b/usr.bin/procstat/tests/fdhold.c
+new file mode 100644
+index 0000000000..1379eb0937
+--- /dev/null
++++ b/usr.bin/procstat/tests/fdhold.c
+@@ -0,0 +1,339 @@
++/*-
++ * SPDX-License-Identifier: BSD-2-Clause
++ *
++ * Copyright (c) 2026 Kory Heard
++ */
++
++/*
++ * Helper for the descriptor tool tests.
++ *
++ *   fdhold TYPE...
++ *	Open one descriptor of each TYPE, print "TYPE FD" for each one (or
++ *	"TYPE skip REASON" if this system cannot make it), then "ready",
++ *	and wait to be killed, so that procstat(1) and fstat(1) can be run
++ *	on the process.
++ *
++ *   fdhold patch CORE FD type VALUE
++ *	In the descriptor table note of the core file CORE, set kf_type of
++ *	the record of descriptor FD to VALUE.  This makes records no real
++ *	kernel writes, for the tests of what the tools print for an unknown
++ *	type.
++ */
++
++#include <sys/param.h>
++#include <sys/capsicum.h>
++#include <sys/channel.h>
++#include <sys/cryptodesc.h>
++#include <sys/envfd.h>
++#include <sys/event.h>
++#include <sys/eventfd.h>
++#include <sys/inotify.h>
++#include <sys/ioctl.h>
++#include <sys/jail.h>
++#include <sys/mman.h>
++#include <sys/procdesc.h>
++#include <sys/rdom.h>
++#include <sys/stat.h>
++#include <sys/timerfd.h>
++#include <sys/uio.h>
++#include <sys/user.h>
++
++#include <crypto/cryptodev.h>
++#include <net/if_desc.h>
++#include <net/vnet_desc.h>
++#include <dev/ntsync/ntsync.h>
++
++#include <err.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#include <unistd.h>
++
++static int
++make_jaildesc(void)
++{
++	struct iovec iov[8];
++	char name[32];
++	int fd, persist;
++
++	snprintf(name, sizeof(name), "fdhold.%d", getpid());
++	fd = -1;
++	persist = 1;
++	iov[0] = (struct iovec){ __DECONST(char *, "name"), sizeof("name") };
++	iov[1] = (struct iovec){ name, strlen(name) + 1 };
++	iov[2] = (struct iovec){ __DECONST(char *, "path"), sizeof("path") };
++	iov[3] = (struct iovec){ __DECONST(char *, "/"), sizeof("/") };
++	iov[4] = (struct iovec){ __DECONST(char *, "persist"),
++	    sizeof("persist") };
++	iov[5] = (struct iovec){ &persist, sizeof(persist) };
++	iov[6] = (struct iovec){ __DECONST(char *, "desc"), sizeof("desc") };
++	iov[7] = (struct iovec){ &fd, sizeof(fd) };
++	/* An owning descriptor: the jail goes away with this process. */
++	if (jail_set(iov, nitems(iov), JAIL_CREATE | JAIL_OWN_DESC) < 0)
++		return (-1);
++	return (fd);
++}
++
++static int
++make_ntsync(void)
++{
++	struct ntsync_sem_args sem = { .count = 1, .max = 2 };
++	int dev, fd;
++
++	dev = open("/dev/ntsync", O_RDWR | O_CLOEXEC);
++	if (dev < 0)
++		return (-1);
++	fd = ioctl(dev, NTSYNC_IOC_CREATE_SEM, &sem);
++	close(dev);
++	return (fd);
++}
++
++static int
++make_envfd(void)
++{
++	struct envfd_create_options opts =
++	    ENVFD_CREATE_OPTIONS_INITIALIZER(64);
++
++	return (envfd_create("FDHOLD", &opts));
++}
++
++static int
++make_channel(void)
++{
++	int fds[2];
++
++	if (chan_pair(fds, 0, -1) < 0)
++		return (-1);
++	return (fds[0]);
++}
++
++static int
++make_rdom(void)
++{
++	struct rdom_root rr;
++	int dev;
++
++	dev = open("/dev/rdom", O_RDWR | O_CLOEXEC);
++	if (dev < 0)
++		return (-1);
++	memset(&rr, 0, sizeof(rr));
++	rr.version = 1;
++	rr.size = sizeof(rr);
++	rr.fd = -1;
++	if (ioctl(dev, RDOM_ROOT, &rr) < 0)
++		rr.fd = -1;
++	close(dev);
++	return (rr.fd);
++}
++
++static int
++make_procdesc(void)
++{
++	pid_t pid;
++	int fd;
++
++	pid = pdfork(&fd, 0);
++	if (pid < 0)
++		return (-1);
++	if (pid == 0) {
++		/* Killed when the descriptor is closed. */
++		for (;;)
++			pause();
++	}
++	return (fd);
++}
++
++static int
++make_kqueue(void)
++{
++
++	return (kqueue());
++}
++
++static int
++make_pipe(void)
++{
++	int fds[2];
++
++	if (pipe(fds) < 0)
++		return (-1);
++	return (fds[0]);
++}
++
++static int
++make_crypto(void)
++{
++	struct cryptodesc_generate gen;
++	int control;
++
++	control = open("/dev/crypto", O_RDWR | O_CLOEXEC);
++	if (control < 0)
++		return (-1);
++	memset(&gen, 0, sizeof(gen));
++	gen.session.cipher = CRYPTO_AES_CBC;
++	gen.session.keylen = 16;
++	gen.session.crid = CRYPTO_FLAG_SOFTWARE;
++	gen.session.ivlen = 16;
++	gen.cd_rights = CRYPTODESC_RIGHT_ENCRYPT;
++	gen.cd_ttl = 600;
++	gen.cd_fd = -1;
++	if (ioctl(control, CIOCGCRYPTODESCGENERATE, &gen) < 0)
++		gen.cd_fd = -1;
++	close(control);
++	return (gen.cd_fd);
++}
++
++static int
++make_eventfd(void)
++{
++
++	return (eventfd(0, 0));
++}
++
++static int
++make_ifnet(void)
++{
++
++	return (ifnet_open("lo0", 0, IFNR_ALL, 0));
++}
++
++static int
++make_vnet(void)
++{
++
++	return (vnet_create(-1, VNR_ALL, 0));
++}
++
++static int
++make_inotify(void)
++{
++
++	return (inotify_init1(0));
++}
++
++static int
++make_shm(void)
++{
++
++	return (shm_open(SHM_ANON, O_RDWR, 0600));
++}
++
++static int
++make_timerfd(void)
++{
++
++	return (timerfd_create(CLOCK_MONOTONIC, 0));
++}
++
++static const struct {
++	const char	*name;
++	int		(*make)(void);
++} types[] = {
++	{ "channel", make_channel },
++	{ "crypto", make_crypto },
++	{ "envfd", make_envfd },
++	{ "eventfd", make_eventfd },
++	{ "ifnet", make_ifnet },
++	{ "inotify", make_inotify },
++	{ "jaildesc", make_jaildesc },
++	{ "kqueue", make_kqueue },
++	{ "ntsync", make_ntsync },
++	{ "pipe", make_pipe },
++	{ "procdesc", make_procdesc },
++	{ "rdom", make_rdom },
++	{ "shm", make_shm },
++	{ "timerfd", make_timerfd },
++	{ "vnet", make_vnet },
++};
++
++static int
++hold(int argc, char **argv)
++{
++	size_t i;
++	int fd;
++
++	for (; argc > 0; argc--, argv++) {
++		for (i = 0; i < nitems(types); i++)
++			if (strcmp(types[i].name, *argv) == 0)
++				break;
++		if (i == nitems(types))
++			errx(1, "unknown type: %s", *argv);
++		fd = types[i].make();
++		if (fd < 0) {
++			printf("%s skip %s\n", *argv, strerror(errno));
++			continue;
++		}
++		printf("%s %d\n", *argv, fd);
++	}
++	printf("ready\n");
++	fflush(stdout);
++	for (;;)
++		pause();
++}
++
++/*
++ * Find the record of descriptor fd in the packed kinfo_file array of a
++ * core file (NT_PROCSTAT_FILES; see core(5)).  The array is found by
++ * content, not by parsing the ELF notes: a record starts on an 8-byte
++ * boundary with a plausible kf_structsize, and kf_fd and kf_type follow.
++ */
++static struct kinfo_file *
++find_record(char *buf, size_t len, int fd)
++{
++	struct kinfo_file *kf;
++	size_t off, min;
++
++	min = offsetof(struct kinfo_file, kf_path);
++	for (off = 0; off + min <= len; off += sizeof(uint64_t)) {
++		kf = (struct kinfo_file *)(void *)(buf + off);
++		if (kf->kf_structsize < (int)min ||
++		    kf->kf_structsize > (int)sizeof(*kf) ||
++		    kf->kf_structsize % sizeof(uint64_t) != 0 ||
++		    off + kf->kf_structsize > len)
++			continue;
++		if (kf->kf_fd == fd && kf->kf_type > 0 &&
++		    kf->kf_type <= KF_TYPE_UNKNOWN)
++			return (kf);
++	}
++	return (NULL);
++}
++
++static int
++patch(int argc, char **argv)
++{
++	struct kinfo_file *kf;
++	struct stat sb;
++	char *buf;
++	int fd, cfd;
++
++	if (argc != 4 || strcmp(argv[2], "type") != 0)
++		errx(1, "usage: fdhold patch core fd type value");
++	fd = (int)strtol(argv[1], NULL, 10);
++	if ((cfd = open(argv[0], O_RDWR)) < 0 || fstat(cfd, &sb) < 0)
++		err(1, "%s", argv[0]);
++	buf = mmap(NULL, sb.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, cfd,
++	    0);
++	if (buf == MAP_FAILED)
++		err(1, "mmap");
++	kf = find_record(buf, sb.st_size, fd);
++	if (kf == NULL)
++		errx(1, "no record of descriptor %d in %s", fd, argv[0]);
++	kf->kf_type = (int)strtol(argv[3], NULL, 0);
++	if (msync(buf, sb.st_size, MS_SYNC) < 0)
++		err(1, "msync");
++	return (0);
++}
++
++int
++main(int argc, char **argv)
++{
++
++	if (argc > 1 && strcmp(argv[1], "patch") == 0)
++		return (patch(argc - 2, argv + 2));
++	return (hold(argc - 1, argv + 1));
++}
+diff --git a/usr.bin/procstat/tests/procstat_test.sh b/usr.bin/procstat/tests/procstat_test.sh
+index 1acec34929..bfaf86b592 100755
+--- a/usr.bin/procstat/tests/procstat_test.sh
++++ b/usr.bin/procstat/tests/procstat_test.sh
+@@ -175,6 +175,190 @@ file_descriptor_body()
+ 	atf_check -o match:"$line_re" awk 'NR > 1' procstat.out
+ }
+ 
++# Descriptor types.  fdhold opens one descriptor of each type it is given
++# and waits; its pid is kept in a file for the cleanup routine.
++start_holder()
++{
++	mkfifo holder.fifo || atf_fail "mkfifo"
++	$(atf_get_srcdir)/fdhold "$@" >holder.fifo &
++	echo $! >holder.pid
++	: >holder.out
++	while read -r type fd rest; do
++		[ "$type" = ready ] && break
++		echo "$type $fd $rest" >>holder.out
++	done <holder.fifo
++	rm holder.fifo
++	[ "$type" = ready ] || atf_fail "fdhold did not start: $(cat holder.out)"
++	HOLDER_PID=$(cat holder.pid)
++}
++
++stop_holder()
++{
++	if [ -f holder.pid ]; then
++		kill $(cat holder.pid) 2>/dev/null
++		rm -f holder.pid
++	fi
++}
++
++# The descriptor number fdhold reported for a type; fails if it could not
++# make one.
++holder_fd()
++{
++	local fd
++
++	fd=$(awk -v t="$1" '$1 == t { print $2 }' holder.out)
++	case "$fd" in
++	[0-9]*)	echo "$fd" ;;
++	*)	atf_fail "fdhold could not open $1: $(grep "^$1 " holder.out)" ;;
++	esac
++}
++
++# check_fd_type TYPE LETTER NAME: procstat -f shows the descriptor of TYPE
++# with LETTER in the T column, and its libxo fd_type is NAME.
++check_fd_type()
++{
++	local fd
++
++	start_holder "$1"
++	fd=$(holder_fd "$1")
++	atf_check -o save:procstat.out procstat -f $HOLDER_PID
++	atf_check -o inline:"$2\n" \
++	    awk -v fd=$fd '$3 == fd { print $4 }' procstat.out
++	atf_check -o save:procstat.json procstat --libxo json -f $HOLDER_PID
++	atf_check -o match:"\"fd\":$fd,\"fd_type\":\"$3\"" cat procstat.json
++}
++
++atf_test_case file_type_timerfd cleanup
++file_type_timerfd_head()
++{
++	atf_set "descr" "procstat -f names a timerfd descriptor"
++}
++file_type_timerfd_body()
++{
++	check_fd_type timerfd T timerfd
++}
++file_type_timerfd_cleanup()
++{
++	stop_holder
++}
++
++atf_test_case file_type_jaildesc cleanup
++file_type_jaildesc_head()
++{
++	atf_set "descr" "procstat -f names a jail descriptor"
++	atf_set "require.user" "root"
++}
++file_type_jaildesc_body()
++{
++	check_fd_type jaildesc J jaildesc
++}
++file_type_jaildesc_cleanup()
++{
++	stop_holder
++}
++
++atf_test_case file_type_ntsync cleanup
++file_type_ntsync_head()
++{
++	atf_set "descr" "procstat -f names an ntsync object"
++	atf_set "require.kmods" "ntsync"
++}
++file_type_ntsync_body()
++{
++	check_fd_type ntsync S ntsync
++}
++file_type_ntsync_cleanup()
++{
++	stop_holder
++}
++
++# The 5BSD types were renumbered to the kernel's numbers; each one must
++# still map to its own letter.
++atf_test_case file_type_5bsd cleanup
++file_type_5bsd_head()
++{
++	atf_set "descr" "procstat -f names each 5BSD descriptor type"
++	atf_set "require.user" "root"
++}
++file_type_5bsd_body()
++{
++	check_fd_type channel c channel
++	stop_holder
++	check_fd_type crypto C crypto
++	stop_holder
++	check_fd_type envfd N envfd
++	stop_holder
++	check_fd_type ifnet I ifnet
++	stop_holder
++	check_fd_type rdom R rdom
++	stop_holder
++	check_fd_type vnet V vnet
++}
++file_type_5bsd_cleanup()
++{
++	stop_holder
++}
++
++atf_test_case file_type_freebsd cleanup
++file_type_freebsd_head()
++{
++	atf_set "descr" "procstat -f names the other FreeBSD descriptor types"
++}
++file_type_freebsd_body()
++{
++	check_fd_type eventfd E eventfd
++	stop_holder
++	check_fd_type inotify i inotify
++	stop_holder
++	check_fd_type kqueue k kqueue
++	stop_holder
++	check_fd_type pipe p pipe
++	stop_holder
++	check_fd_type procdesc P procdesc
++	stop_holder
++	check_fd_type shm h shm
++}
++file_type_freebsd_cleanup()
++{
++	stop_holder
++}
++
++# A type procstat does not know is shown by the kernel's number for it,
++# and the kernel's own KF_TYPE_UNKNOWN (255) as "?".  No kernel makes such a
++# record, so a core file of fdhold is edited.
++atf_test_case file_type_unknown cleanup
++file_type_unknown_head()
++{
++	atf_set "descr" "procstat -f shows an unknown type by its number"
++	atf_set "require.progs" "gcore"
++	atf_set "require.user" "root"
++}
++file_type_unknown_body()
++{
++	local fd
++
++	start_holder timerfd
++	fd=$(holder_fd timerfd)
++	atf_check -o ignore -e ignore gcore -c holder.core $HOLDER_PID
++	atf_check $(atf_get_srcdir)/fdhold patch holder.core $fd type 200
++
++	atf_check -o save:procstat.out procstat -f holder.core
++	atf_check -o inline:"200\n" \
++	    awk -v fd=$fd '$3 == fd { print $4 }' procstat.out
++	atf_check -o save:procstat.json procstat --libxo json -f holder.core
++	atf_check -o match:"\"fd\":$fd,\"fd_type\":\"unknown\",\"fd_kf_type\":200" \
++	    cat procstat.json
++
++	atf_check $(atf_get_srcdir)/fdhold patch holder.core $fd type 255
++	atf_check -o save:procstat.out procstat -f holder.core
++	atf_check -o inline:"?\n" \
++	    awk -v fd=$fd '$3 == fd { print $4 }' procstat.out
++}
++file_type_unknown_cleanup()
++{
++	stop_holder
++}
++
+ atf_test_case kernel_stacks
+ kernel_stacks_head()
+ {
+@@ -278,5 +462,11 @@ atf_init_test_cases()
+ 	atf_add_test_case command_line_arguments
+ 	atf_add_test_case environment
+ 	atf_add_test_case file_descriptor
++	atf_add_test_case file_type_timerfd
++	atf_add_test_case file_type_jaildesc
++	atf_add_test_case file_type_ntsync
++	atf_add_test_case file_type_5bsd
++	atf_add_test_case file_type_freebsd
++	atf_add_test_case file_type_unknown
+ 	atf_add_test_case kernel_stacks
+ }
+-- 
+2.98.0
+

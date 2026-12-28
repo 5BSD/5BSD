@@ -42,6 +42,34 @@ using namespace testing;
 
 class Execv: public FuseTest {
 public:
+/*
+ * With MAC_VERIEXEC_CAPIMAGE (in GENERIC), exec reads the image's ELF header
+ * and trailer through VOP_READ to look for an embedded signature.  fusefs
+ * marks atime on those reads and sends an atime-only FUSE_SETATTR when the
+ * vnode is next closed, which can happen more than once during one exec.
+ * Accept those requests, and only those, so that the open, flush and release
+ * counts stay exact.  A kernel without the check sends none; the default
+ * count allows that.
+ */
+void expect_exec_atime(uint64_t ino, uint64_t size, mode_t mode,
+    Cardinality count = AnyNumber()) {
+	EXPECT_CALL(*m_mock, process(
+		ResultOf([=](auto in) {
+			return in.header.opcode == FUSE_SETATTR &&
+			    in.header.nodeid == ino &&
+			    in.body.setattr.valid == FATTR_ATIME;
+		}, Eq(true)), _))
+	.Times(count)
+	.WillRepeatedly(Invoke(ReturnImmediate([=](auto in, auto& out) {
+		SET_OUT_HEADER_LEN(out, attr);
+		out.body.attr.attr.ino = ino;
+		out.body.attr.attr.mode = mode;
+		out.body.attr.attr.size = size;
+		out.body.attr.attr.atime = in.body.setattr.atime;
+		out.body.attr.attr.atimensec = in.body.setattr.atimensec;
+		out.body.attr.attr_valid = UINT64_MAX;
+	})));
+}
 virtual void SetUp() {
 	/* Enable FUSE_ASYNC_READ to allow shared vnode locks */
 	m_init_flags = FUSE_ASYNC_READ;
@@ -86,6 +114,7 @@ TEST_F(Execv, close)
 	fork(false, &status, [&] {
 		expect_lookup(RELPATH, ino, S_IFREG | 0755, true_len, 1,
 				UINT64_MAX);
+		expect_exec_atime(ino, true_len, S_IFREG | 0755);
 		expect_open(ino, 0, 1);
 		expect_read(ino, 0, true_len, true_len, buf);
 		expect_flush(ino, 1, ReturnErrno(ENOSYS));
@@ -132,6 +161,7 @@ TEST_F(Fexecv, close)
 	fork(false, &status, [&] {
 		expect_lookup(RELPATH, ino, S_IFREG | 0755, true_len, 1,
 				UINT64_MAX);
+		expect_exec_atime(ino, true_len, S_IFREG | 0755);
 		expect_open(ino, 0, 2);
 		expect_read(ino, 0, true_len, true_len, buf);
 		expect_flush(ino, 1, ReturnErrno(ENOSYS));
@@ -188,6 +218,7 @@ TEST_F(Fexecv, close_noopen)
 	fork(false, &status, [&] {
 		expect_lookup(RELPATH, ino, S_IFREG | 0755, true_len, 1,
 				UINT64_MAX);
+		expect_exec_atime(ino, true_len, S_IFREG | 0755);
 		EXPECT_CALL(*m_mock, process(
 			ResultOf([=](auto in) {
 				return (in.header.opcode == FUSE_OPEN &&
@@ -265,18 +296,7 @@ TEST_F(FexecvDefaultPermissions, atime)
 		.WillOnce(Invoke(ReturnErrno(ENOSYS)));
 		expect_read(ino, 0, true_len, true_len, buf, -1, 0);
 		expect_flush(ino, 1, ReturnErrno(ENOSYS));
-		EXPECT_CALL(*m_mock, process(
-			ResultOf([&](auto in) {
-				return (in.header.opcode == FUSE_SETATTR &&
-					in.header.nodeid == ino &&
-					in.body.setattr.valid == FATTR_ATIME);
-			}, Eq(true)),
-			_)
-		).WillOnce(Invoke(ReturnImmediate([=](auto in __unused, auto& out) {
-			SET_OUT_HEADER_LEN(out, attr);
-			out.body.attr.attr.ino = ino;
-			out.body.attr.attr.mode = S_IFREG | 0777;
-		})));
+		expect_exec_atime(ino, true_len, S_IFREG | 0777, AtLeast(1));
 	}, [&] {
 		char *const argv[] = {__DECONST(char *, "true"), NULL};
 		char *const env[] = {NULL};

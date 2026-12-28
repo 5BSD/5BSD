@@ -1,6 +1,6 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\" Copyright (c) 2026 Kory Heard <koryheard@icloud.com>
-.Dd December 20, 2026
+.Dd December 23, 2026
 .Dt CONFINE 1
 .Os
 .Sh NAME
@@ -193,14 +193,47 @@ The same happens to a session whose
 .Nm
 dies some other way.
 .Sh EXAMPLES
+Run an installer fetched from the network.
+The script reaches the session through a pipe; whatever it writes,
+creates or removes lands in the session's staging, and the host does not
+change:
 .Bd -literal -offset indent
 $ fetch -o - https://example.org/install.sh | confine -- sh
+confine: session 9f2c41d07a6e4b3f8c15e0a2d7b96f41
+.Ed
+.Pp
+List the caller's sessions, then remove the staging of the one that
+ended:
+.Bd -literal -offset indent
 $ confine list
+9f2c41d07a6e4b3f8c15e0a2d7b96f41 1001 ended sh
+$ confine reject 9f2c41d07a6e4b3f8c15e0a2d7b96f41
+.Ed
+.Pp
+A build that needs the caller's
+.Pa ~/.netrc ,
+which a session hides by default; the report printed when a session
+ends names the option to use:
+.Bd -literal -offset indent
+$ confine --expose ~/.netrc -- make fetch
+.Ed
+.Pp
+Keep the session until every process it started has exited, not only
+the first:
+.Bd -literal -offset indent
+$ confine --wait-all -- sh -c 'make & make -C doc'
+.Ed
+.Pp
+Abort a running session from another terminal:
+.Bd -literal -offset indent
+$ confine stop 9f2c41d07a6e4b3f8c15e0a2d7b96f41
 .Ed
 .Sh SEE ALSO
 .Xr jail 2 ,
+.Xr libdq 3 ,
 .Xr dq 4 ,
 .Xr confine.ucl 5 ,
+.Xr confine 7 ,
 .Xr BSDConfine 8
 .Sh HISTORY
 .Nm

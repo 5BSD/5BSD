@@ -1,0 +1,180 @@
+From 7df25944b67cbac8cb2a085e2c8f713f36949093 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:18:52 -0600
+Subject: [PATCH 07/29] include: install the mac_capability(4) ioctl header
+
+<dev/mac_capability/mac_capability_ioctl.h> is the ABI of the
+mac_capability(4) descriptor: the request structures and the
+MAC_CAPABILITY_* ioctl numbers.  It was not installed, so its users in
+the tree reached into sys/ with -I${SRCTOP}/sys, and libsysdecode's
+mkioctls, which scans the installed headers, could not name the
+requests: kdump(1) and truss(1) showed MAC_CAPABILITY_CONNECT and the
+others as bare numbers.
+
+Install it, as the DescriptorQueue headers are, in its own group; only
+this header, not the kernel's private ones.
+
+Test: sysdecode_ioctlname(3) names the requests of the mac_capability,
+envfd, ntsync and rdom descriptors, and none for an unused number.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ etc/mtree/BSD.include.dist              |  2 ++
+ include/Makefile                        |  7 +++++
+ include/kernel_installation.bzl         |  1 +
+ lib/libsysdecode/tests/BUILD.bazel      |  8 ++++-
+ lib/libsysdecode/tests/sysdecode_test.c | 40 +++++++++++++++++++++++++
+ sys/dev/mac_capability/BUILD.bazel      |  7 +++++
+ 6 files changed, 64 insertions(+), 1 deletion(-)
+
+diff --git a/etc/mtree/BSD.include.dist b/etc/mtree/BSD.include.dist
+index 7fd9441cbc..a693023403 100644
+--- a/etc/mtree/BSD.include.dist
++++ b/etc/mtree/BSD.include.dist
+@@ -227,6 +227,8 @@
+         ..
+         io
+         ..
++        mac_capability
++        ..
+         mfi
+         ..
+         mlx5
+diff --git a/include/Makefile b/include/Makefile
+index 549d24959e..b4cdcb9b9e 100644
+--- a/include/Makefile
++++ b/include/Makefile
+@@ -179,6 +179,12 @@ DQ=		dq.h \
+ 		dq_observe_proto.h
+ DQDIR=		${INCLUDEDIR}/dev/dq
+ 
++# mac_capability(4): the descriptor ioctl ABI only, so that programs and
++# libsysdecode(3) can name its requests.
++.PATH: ${SRCTOP}/sys/dev/mac_capability
++MACCAPABILITY=	mac_capability_ioctl.h
++MACCAPABILITYDIR=	${INCLUDEDIR}/dev/mac_capability
++
+ .PATH: ${SRCTOP}/sys/dev/hyperv/include ${SRCTOP}/sys/dev/hyperv/utilities
+ HYPERV=		hv_snapshot.h \
+ 		hyperv.h
+@@ -263,6 +269,7 @@ INCSGROUPS=	INCS \
+ 		FS9660 \
+ 		HID \
+ 		HYPERV \
++		MACCAPABILITY \
+ 		OPENCRYPTO \
+ 		PF \
+ 		PFSYS \
+diff --git a/include/kernel_installation.bzl b/include/kernel_installation.bzl
+index cc9dbbb93d..111700f969 100644
+--- a/include/kernel_installation.bzl
++++ b/include/kernel_installation.bzl
+@@ -31,6 +31,7 @@ def kernel_header_installation():
+         "//sys/dev/ic:public_flat_dev_ic_install_archive",
+         "//sys/dev/iicbus:public_flat_dev_iicbus_install_archive",
+         "//sys/dev/io:public_flat_dev_io_install_archive",
++        "//sys/dev/mac_capability:public_group_mac_capability_install_archive",
+         "//sys/dev/mfi:public_flat_dev_mfi_install_archive",
+         "//sys/dev/mmc:public_flat_dev_mmc_install_archive",
+         "//sys/dev/ntsync:public_flat_dev_ntsync_install_archive",
+diff --git a/lib/libsysdecode/tests/BUILD.bazel b/lib/libsysdecode/tests/BUILD.bazel
+index d1363a613c..a9dd3ec548 100644
+--- a/lib/libsysdecode/tests/BUILD.bazel
++++ b/lib/libsysdecode/tests/BUILD.bazel
+@@ -15,7 +15,13 @@ bsd_atf_test(name = "native_cap_rights", case_name = "cap_rights",
+         "//lib/libc:c_shared", "//lib/libsys:sys_shared"],
+     test_environment = {"DTRACE_DOF_INIT_DISABLE": "1"},
+     runner = "//tools/build/bazel:atf_runner", size = "small")
+-test_suite(name = "tests", tests = [":native_cap_rights"], visibility = ["//visibility:public"])
++bsd_atf_test(name = "native_ioctlname", case_name = "ioctlname",
++    interface = "program", body = ":install_manifest_stripped",
++    runtime_lib = ["//lib/libsysdecode:sysdecode_shared", "//lib/atf/libatf-c:atf_c_shared",
++        "//lib/libc:c_shared", "//lib/libsys:sys_shared"],
++    test_environment = {"DTRACE_DOF_INIT_DISABLE": "1"},
++    runner = "//tools/build/bazel:atf_runner", size = "small")
++test_suite(name = "tests", tests = [":native_cap_rights", ":native_ioctlname"], visibility = ["//visibility:public"])
+ 
+ load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_kyuafile")
+ load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
+diff --git a/lib/libsysdecode/tests/sysdecode_test.c b/lib/libsysdecode/tests/sysdecode_test.c
+index fa14debc44..417cf2ba2f 100644
+--- a/lib/libsysdecode/tests/sysdecode_test.c
++++ b/lib/libsysdecode/tests/sysdecode_test.c
+@@ -28,9 +28,16 @@
+  * SUCH DAMAGE.
+  */
+ 
++#include <sys/param.h>
+ #include <sys/capsicum.h>
++#include <sys/envfd.h>
++#include <sys/ioctl.h>
++#include <sys/rdom.h>
++#include <dev/mac_capability/mac_capability_ioctl.h>
++#include <dev/ntsync/ntsync.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ 
+ #include <atf-c.h>
+ #include <sysdecode.h>
+@@ -144,9 +151,42 @@ ATF_TC_BODY(cap_rights, tc)
+ 	free(buf);
+ }
+ 
++/*
++ * sysdecode_ioctlname(3) names the requests of the descriptor types, from
++ * every installed header that defines ioctls; an unknown request has no
++ * name.
++ */
++ATF_TC_WITHOUT_HEAD(ioctlname);
++ATF_TC_BODY(ioctlname, tc)
++{
++	static const struct {
++		unsigned long	cmd;
++		const char	*name;
++	} known[] = {
++		{ ENVFD_GETINFO, "ENVFD_GETINFO" },
++		{ MAC_CAPABILITY_CONNECT, "MAC_CAPABILITY_CONNECT" },
++		{ MAC_CAPABILITY_GETINFO, "MAC_CAPABILITY_GETINFO" },
++		{ MAC_CAPABILITY_TERMINATE, "MAC_CAPABILITY_TERMINATE" },
++		{ NTSYNC_IOC_CREATE_SEM, "NTSYNC_IOC_CREATE_SEM" },
++		{ RDOM_ROOT, "RDOM_ROOT" },
++	};
++	const char *name;
++	size_t i;
++
++	for (i = 0; i < nitems(known); i++) {
++		name = sysdecode_ioctlname(known[i].cmd);
++		ATF_CHECK_MSG(name != NULL && strcmp(name, known[i].name) == 0,
++		    "%#lx: expected %s, got %s", known[i].cmd, known[i].name,
++		    name != NULL ? name : "NULL");
++	}
++	/* No header defines group 'Y' number 255. */
++	ATF_CHECK(sysdecode_ioctlname(_IO('Y', 255)) == NULL);
++}
++
+ ATF_TP_ADD_TCS(tp)
+ {
+ 	ATF_TP_ADD_TC(tp, cap_rights);
++	ATF_TP_ADD_TC(tp, ioctlname);
+ 
+ 	return (atf_no_error());
+ }
+diff --git a/sys/dev/mac_capability/BUILD.bazel b/sys/dev/mac_capability/BUILD.bazel
+index 8ae8d51147..1a89d80275 100644
+--- a/sys/dev/mac_capability/BUILD.bazel
++++ b/sys/dev/mac_capability/BUILD.bazel
+@@ -93,3 +93,10 @@ bsd_source_headers(name = "cross_core_builtin_headers", hdrs = [
+ # ("mac_capability.h"); tests/sys/mac_capability/fixtures only.
+ cc_library(name = "fixture_kpi_headers", hdrs = ["mac_capability.h", "mac_capability_ioctl.h"], strip_include_prefix = ".",
+     deps = [":kernel_headers"], visibility = ["//tests/sys/mac_capability/fixtures:__subpackages__"])
++
++load("//tools/build/bazel:bsd_public_headers.bzl", "public_header_installation")
++
++# Public installed ABI headers follow include/Makefile source groups
++# (MACCAPABILITY): the descriptor ioctl ABI only.
++public_header_installation(name = "public_group_mac_capability_install", directory = "dev/mac_capability",
++    files = {"mac_capability_ioctl.h": "mac_capability_ioctl.h"}, enabled = "//tools/build/bazel/config:includes_enabled")
+-- 
+2.98.0
+

@@ -171,10 +171,12 @@ SYSCTL_PROC(_debug_capprotect, OID_AUTO, active_shields,
  * debug.capprotect.exec_park:
  *    pid	arm it for that process (EBUSY while in use);
  *    -1	sleep until the exec is parked;
- *    -2	sleep until a CP_OP_PROTECT waits for the parked exec;
+ *    -2	sleep until a caller waits for the parked exec in
+ *		execve_block() or execve_block_sig() (CP_OP_PROTECT,
+ *		auditon(A_SETPMASK), ...);
  *    0		release the exec and disarm.
  * Both sleeps fail with ENOENT once the park is off, so a test that turns
- * it off when its CP_OP_PROTECT returns never sleeps for a wait that did
+ * it off when its waiting call returns never sleeps for a wait that did
  * not happen.  Reads 0 (off), 1 (armed), 2 (parked) or 3 (waited for).
  * The arming process's exit turns it off, so a failed test leaves nothing
  * parked, and so does the named process's, which then never execs.
@@ -217,8 +219,9 @@ capprotect_test_park_exec(void *arg __unused, struct proc *p,
 }
 
 /*
- * CP_OP_PROTECT is about to wait for p's exec.  The process lock is held
- * until the wait sleeps, and the exec needs it to end.
+ * A caller is about to wait for p's exec (execve_block_wait_hook, from
+ * execve_block_pri()).  The process lock is held until the wait sleeps, and
+ * the exec needs it to end.
  */
 static void
 capprotect_test_park_waited(struct proc *p)
@@ -255,6 +258,7 @@ static void
 capprotect_test_park_init(void *arg __unused)
 {
 
+	execve_block_wait_hook = capprotect_test_park_waited;
 	EVENTHANDLER_REGISTER(process_exec, capprotect_test_park_exec, NULL,
 	    EVENTHANDLER_PRI_ANY);
 	EVENTHANDLER_REGISTER(process_exit, capprotect_test_park_exit, NULL,
@@ -299,7 +303,7 @@ SYSCTL_PROC(_debug_capprotect, OID_AUTO, exec_park,
     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
     capprotect_test_park_sysctl, "I",
     "Test kernel only: a pid parks that process's next exec, -1 waits for "
-    "it to park, -2 for a CP_OP_PROTECT to wait for it, 0 releases it "
+    "it to park, -2 for a caller to wait for it, 0 releases it "
     "(read: 0 off, 1 armed, 2 parked, 3 waited for)");
 #endif
 
@@ -656,9 +660,6 @@ cp_call(struct mac_capability_instance *s,
 			 * wait.  A one-shot transfer of the descriptor is spent
 			 * by then, so the call is not restarted.
 			 */
-#ifdef CAPPROTECT_TEST_ALLOW_TRACED
-			capprotect_test_park_waited(p);
-#endif
 			if (execve_block_sig(curthread, p, &error))
 				break;
 			if (error != 0) {

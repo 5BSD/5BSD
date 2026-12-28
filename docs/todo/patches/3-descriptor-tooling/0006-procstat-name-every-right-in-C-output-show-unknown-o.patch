@@ -1,0 +1,427 @@
+From 13e96a8eb728905108e34512e21bdee9e164ddf4 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:13:26 -0600
+Subject: [PATCH 06/29] procstat: name every right in -C output, show unknown
+ ones in hex
+
+procstat -C had no names for CAP_PDDUPFD and CAP_PTRACE, the jail
+descriptor rights (CAP_JAIL_ATTACH, _REMOVE, _SET, _VNET, _SOCKET and
+_IFMOVE), the timerfd rights, CAP_FCNTL_READAHEAD, CAP_POSIX_FADVISE and
+the resource domain rights, and print_capability() skipped every right
+it had no name for.  The rights of a jail or resource domain descriptor
+were therefore shown wrong, not merely tersely.
+
+Add names for them, and show a right that is still unnamed by its
+CAPRIGHT() value, the value of its CAP_* constant, so that the next
+right added to the kernel is visible before procstat learns its name.
+Names that stand for several bits (CAP_LINKAT_TARGET is CAP_LOOKUP and a
+bit of its own) are collected first, so their bits are not reported as
+unknown.
+
+Tests: the names on limited jail, resource domain, timer and process
+descriptors; no unnamed right on a descriptor that was never limited,
+which holds every right the running kernel knows, so the table cannot
+fall behind the kernel unnoticed; and the hexadecimal value of an unused
+bit, set by editing a core file of the test helper.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ usr.bin/procstat/procstat.1             |  7 ++
+ usr.bin/procstat/procstat_files.c       | 78 ++++++++++++++++++++-
+ usr.bin/procstat/tests/fdhold.c         | 82 ++++++++++++++++++----
+ usr.bin/procstat/tests/procstat_test.sh | 90 +++++++++++++++++++++++++
+ 4 files changed, 241 insertions(+), 16 deletions(-)
+
+diff --git a/usr.bin/procstat/procstat.1 b/usr.bin/procstat/procstat.1
+index b54e835266..5766795a9a 100644
+--- a/usr.bin/procstat/procstat.1
++++ b/usr.bin/procstat/procstat.1
+@@ -527,6 +527,13 @@ omitted, and a new capabilities field will be included listing capabilities,
+ as described in
+ .Xr cap_rights_limit 2 ,
+ present for each capability descriptor.
++Each right is shown by a short name; a right that
++.Nm
++has no name for is shown by its value, the value of its
++.Dv CAP_*
++constant in
++.In sys/capsicum.h ,
++in hexadecimal.
+ A states field (STA) follows it, three characters for the descriptor's
+ transfer, close-on-exec and close-on-fork states
+ .Po
+diff --git a/usr.bin/procstat/procstat_files.c b/usr.bin/procstat/procstat_files.c
+index 88d62ba0dc..34cdab2cbd 100644
+--- a/usr.bin/procstat/procstat_files.c
++++ b/usr.bin/procstat/procstat_files.c
+@@ -223,6 +223,8 @@ static struct cap_desc {
+ 	{ CAP_PDGETPID,		"pg" },
+ 	{ CAP_PDWAIT,		"pw" },
+ 	{ CAP_PDKILL,		"pk" },
++	{ CAP_PDDUPFD,		"pd" },
++	{ CAP_PTRACE,		"pt" },
+ 
+ 	/*
+ 	 * Rights that allow to use bindat(2) and connectat(2) syscalls on a
+@@ -235,6 +237,28 @@ static struct cap_desc {
+ 	{ CAP_INOTIFY_ADD,	"ina" },
+ 	{ CAP_INOTIFY_RM,	"inr" },
+ 
++	/* Jail descriptor rights. */
++	{ CAP_JAIL_ATTACH,	"ja" },
++	{ CAP_JAIL_REMOVE,	"jr" },
++	{ CAP_JAIL_SET,		"js" },
++	{ CAP_JAIL_VNET,	"jv" },
++	{ CAP_JAIL_SOCKET,	"jso" },
++	{ CAP_JAIL_IFMOVE,	"jim" },
++
++	/* Timer descriptor rights. */
++	{ CAP_TIMERFD_GETTIME,	"tg" },
++	{ CAP_TIMERFD_SETTIME,	"ts" },
++
++	/* File advice. */
++	{ CAP_FCNTL_READAHEAD,	"rah" },
++	{ CAP_POSIX_FADVISE,	"fad" },
++
++	/* Resource domain rights. */
++	{ CAP_RDOM_CONFIGURE,	"rdc" },
++	{ CAP_RDOM_OBSERVE,	"rdo" },
++	{ CAP_RDOM_ATTACH,	"rda" },
++	{ CAP_RDOM_DELETE,	"rdd" },
++
+ 	/* Aliases and defines that combine multiple rights. */
+ 	{ CAP_PREAD,		"prd" },
+ 	{ CAP_PWRITE,		"pwr" },
+@@ -255,10 +279,45 @@ static struct cap_desc {
+ };
+ static const u_int	cap_desc_count = nitems(cap_desc);
+ 
++/*
++ * The rights in rightsp that cap_desc has no name for, in unknown, as
++ * CAPRIGHT() values (the values of the CAP_* constants), so that a right
++ * added to the kernel after this table is shown rather than dropped.
++ */
++static u_int
++unknown_capability(cap_rights_t *rightsp, uint64_t *unknown, u_int max)
++{
++	cap_rights_t known;
++	uint64_t bits;
++	u_int count, i, idx;
++
++	/*
++	 * Many names stand for more than one bit (CAP_LINKAT_TARGET is
++	 * CAP_LOOKUP and a bit of its own), so collect the bits of every
++	 * name shown before taking them away.
++	 */
++	cap_rights_init(&known);
++	for (i = 0; i < cap_desc_count; i++)
++		if (cap_rights_is_set(rightsp, cap_desc[i].cd_right))
++			cap_rights_set(&known, cap_desc[i].cd_right);
++	count = 0;
++	for (idx = 0; idx < nitems(known.cr_rights); idx++) {
++		/* The low 57 bits of each element are rights. */
++		bits = rightsp->cr_rights[idx] & ~known.cr_rights[idx] &
++		    ((1ULL << 57) - 1);
++		for (i = 0; i < 57 && count < max; i++)
++			if ((bits & (1ULL << i)) != 0)
++				unknown[count++] = CAPRIGHT(idx, 1ULL << i);
++	}
++	return (count);
++}
++
+ static u_int
+ width_capability(cap_rights_t *rightsp)
+ {
+-	u_int count, i, width;
++	uint64_t unknown[2 * 57];
++	u_int count, i, n, width;
++	char buf[20];
+ 
+ 	count = 0;
+ 	width = 0;
+@@ -270,6 +329,14 @@ width_capability(cap_rights_t *rightsp)
+ 			count++;
+ 		}
+ 	}
++	n = unknown_capability(rightsp, unknown, nitems(unknown));
++	for (i = 0; i < n; i++) {
++		width += snprintf(buf, sizeof(buf), "%#jx",
++		    (uintmax_t)unknown[i]);
++		if (count)
++			width++;
++		count++;
++	}
+ 	return (width);
+ }
+ 
+@@ -309,7 +376,8 @@ print_states(int fflags)
+ static void
+ print_capability(cap_rights_t *rightsp, u_int capwidth)
+ {
+-	u_int count, i;
++	uint64_t unknown[2 * 57];
++	u_int count, i, n;
+ 
+ 	count = 0;
+ 	for (i = width_capability(rightsp); i < capwidth; i++) {
+@@ -326,6 +394,12 @@ print_capability(cap_rights_t *rightsp, u_int capwidth)
+ 			count++;
+ 		}
+ 	}
++	n = unknown_capability(rightsp, unknown, nitems(unknown));
++	for (i = 0; i < n; i++) {
++		xo_emit("{D:/%s}{l:capabilities/%#jx}", count ? "," : "",
++		    (uintmax_t)unknown[i]);
++		count++;
++	}
+ 	xo_close_list("capabilities");
+ }
+ 
+diff --git a/usr.bin/procstat/tests/fdhold.c b/usr.bin/procstat/tests/fdhold.c
+index 1379eb0937..200677332e 100644
+--- a/usr.bin/procstat/tests/fdhold.c
++++ b/usr.bin/procstat/tests/fdhold.c
+@@ -11,13 +11,15 @@
+  *	Open one descriptor of each TYPE, print "TYPE FD" for each one (or
+  *	"TYPE skip REASON" if this system cannot make it), then "ready",
+  *	and wait to be killed, so that procstat(1) and fstat(1) can be run
+- *	on the process.
++ *	on the process.  TYPE may end in "_limited": the descriptor's
++ *	rights are then limited to the type's test set, see limit_rights().
+  *
+- *   fdhold patch CORE FD type VALUE
+- *	In the descriptor table note of the core file CORE, set kf_type of
+- *	the record of descriptor FD to VALUE.  This makes records no real
+- *	kernel writes, for the tests of what the tools print for an unknown
+- *	type.
++ *   fdhold patch CORE FD FIELD VALUE
++ *	In the descriptor table note of the core file CORE, set FIELD of
++ *	the record of descriptor FD to VALUE.  FIELD is "type" (kf_type) or
++ *	"rights" (OR a bit, given as a hexadecimal word index:bit, into
++ *	kf_cap_rights).  This makes records no real kernel writes, for the
++ *	tests of what the tools print for an unknown type or right.
+  */
+ 
+ #include <sys/param.h>
+@@ -137,7 +139,8 @@ make_procdesc(void)
+ 	pid_t pid;
+ 	int fd;
+ 
+-	pid = pdfork(&fd, 0);
++	/* With CAP_PTRACE, so that every process descriptor right is held. */
++	pid = pdfork(&fd, PD_PTRACE_CAP);
+ 	if (pid < 0)
+ 		return (-1);
+ 	if (pid == 0) {
+@@ -251,23 +254,64 @@ static const struct {
+ 	{ "vnet", make_vnet },
+ };
+ 
++/*
++ * The rights a "_limited" descriptor keeps: some of the type's own rights,
++ * so that procstat -C has names to print, and not all of them, so that a
++ * missing name cannot hide behind "all rights".
++ */
++static int
++limit_rights(const char *type, int fd)
++{
++	cap_rights_t rights;
++
++	if (strcmp(type, "jaildesc") == 0)
++		cap_rights_init(&rights, CAP_FSTAT, CAP_JAIL_ATTACH,
++		    CAP_JAIL_SET, CAP_JAIL_VNET, CAP_JAIL_SOCKET,
++		    CAP_JAIL_IFMOVE);
++	else if (strcmp(type, "rdom") == 0)
++		cap_rights_init(&rights, CAP_FSTAT, CAP_RDOM_CONFIGURE,
++		    CAP_RDOM_OBSERVE, CAP_RDOM_ATTACH, CAP_RDOM_DELETE);
++	else if (strcmp(type, "timerfd") == 0)
++		cap_rights_init(&rights, CAP_READ, CAP_TIMERFD_GETTIME,
++		    CAP_TIMERFD_SETTIME);
++	else if (strcmp(type, "procdesc") == 0)
++		cap_rights_init(&rights, CAP_PDGETPID, CAP_PDDUPFD,
++		    CAP_PTRACE);
++	else {
++		errno = EINVAL;
++		return (-1);
++	}
++	return (cap_rights_limit(fd, &rights));
++}
++
+ static int
+ hold(int argc, char **argv)
+ {
++	char type[64], *p;
+ 	size_t i;
+-	int fd;
++	int fd, limited;
+ 
+ 	for (; argc > 0; argc--, argv++) {
++		if (strlcpy(type, *argv, sizeof(type)) >= sizeof(type))
++			errx(1, "type name too long: %s", *argv);
++		limited = 0;
++		p = strstr(type, "_limited");
++		if (p != NULL && p[sizeof("_limited") - 1] == '\0') {
++			*p = '\0';
++			limited = 1;
++		}
+ 		for (i = 0; i < nitems(types); i++)
+-			if (strcmp(types[i].name, *argv) == 0)
++			if (strcmp(types[i].name, type) == 0)
+ 				break;
+ 		if (i == nitems(types))
+-			errx(1, "unknown type: %s", *argv);
++			errx(1, "unknown type: %s", type);
+ 		fd = types[i].make();
+ 		if (fd < 0) {
+ 			printf("%s skip %s\n", *argv, strerror(errno));
+ 			continue;
+ 		}
++		if (limited && limit_rights(type, fd) < 0)
++			err(1, "cap_rights_limit(%s)", *argv);
+ 		printf("%s %d\n", *argv, fd);
+ 	}
+ 	printf("ready\n");
+@@ -308,11 +352,12 @@ patch(int argc, char **argv)
+ {
+ 	struct kinfo_file *kf;
+ 	struct stat sb;
+-	char *buf;
++	char *buf, *end;
++	unsigned long word, bit;
+ 	int fd, cfd;
+ 
+-	if (argc != 4 || strcmp(argv[2], "type") != 0)
+-		errx(1, "usage: fdhold patch core fd type value");
++	if (argc != 4)
++		errx(1, "usage: fdhold patch core fd type|rights value");
+ 	fd = (int)strtol(argv[1], NULL, 10);
+ 	if ((cfd = open(argv[0], O_RDWR)) < 0 || fstat(cfd, &sb) < 0)
+ 		err(1, "%s", argv[0]);
+@@ -323,7 +368,16 @@ patch(int argc, char **argv)
+ 	kf = find_record(buf, sb.st_size, fd);
+ 	if (kf == NULL)
+ 		errx(1, "no record of descriptor %d in %s", fd, argv[0]);
+-	kf->kf_type = (int)strtol(argv[3], NULL, 0);
++	if (strcmp(argv[2], "type") == 0) {
++		kf->kf_type = (int)strtol(argv[3], NULL, 0);
++	} else if (strcmp(argv[2], "rights") == 0) {
++		word = strtoul(argv[3], &end, 16);
++		if (*end != ':' || word >= nitems(kf->kf_cap_rights.cr_rights))
++			errx(1, "bad rights word: %s", argv[3]);
++		bit = strtoul(end + 1, NULL, 16);
++		kf->kf_cap_rights.cr_rights[word] |= bit;
++	} else
++		errx(1, "unknown field: %s", argv[2]);
+ 	if (msync(buf, sb.st_size, MS_SYNC) < 0)
+ 		err(1, "msync");
+ 	return (0);
+diff --git a/usr.bin/procstat/tests/procstat_test.sh b/usr.bin/procstat/tests/procstat_test.sh
+index bfaf86b592..807ac8f823 100755
+--- a/usr.bin/procstat/tests/procstat_test.sh
++++ b/usr.bin/procstat/tests/procstat_test.sh
+@@ -359,6 +359,93 @@ file_type_unknown_cleanup()
+ 	stop_holder
+ }
+ 
++# check_fd_rights TYPE RIGHTS: procstat -C shows the rights of the
++# descriptor of TYPE as RIGHTS.
++check_fd_rights()
++{
++	local fd
++
++	start_holder "$1"
++	fd=$(holder_fd "$1")
++	atf_check -o save:procstat.out procstat -C -f $HOLDER_PID
++	atf_check -o inline:"$2\n" \
++	    awk -v fd=$fd '$3 == fd { print $6 }' procstat.out
++	stop_holder
++}
++
++atf_test_case capabilities_names cleanup
++capabilities_names_head()
++{
++	atf_set "descr" "procstat -C names the rights of jail, resource" \
++	    "domain, timer and process descriptors"
++	atf_set "require.user" "root"
++}
++capabilities_names_body()
++{
++	check_fd_rights jaildesc_limited "fs,ja,js,jv,jso,jim"
++	check_fd_rights rdom_limited "fs,rdc,rdo,rda,rdd"
++	check_fd_rights timerfd_limited "rd,tg,ts,re"
++	check_fd_rights procdesc_limited "pg,pd,pt"
++}
++capabilities_names_cleanup()
++{
++	stop_holder
++}
++
++# A descriptor that was never limited has every right the kernel knows:
++# procstat must have a name for each of them.
++atf_test_case capabilities_all_named cleanup
++capabilities_all_named_head()
++{
++	atf_set "descr" "procstat -C has a name for every right of the kernel"
++}
++capabilities_all_named_body()
++{
++	local fd
++
++	start_holder timerfd
++	fd=$(holder_fd timerfd)
++	atf_check -o save:procstat.out procstat -C -f $HOLDER_PID
++	atf_check -o match:'^[a-z,]+$' \
++	    awk -v fd=$fd '$3 == fd { print $6 }' procstat.out
++}
++capabilities_all_named_cleanup()
++{
++	stop_holder
++}
++
++# A right procstat does not know is shown by its value, not dropped.  No
++# kernel sets an unused bit, so a core file of fdhold is edited:
++# CAP_UNUSED1_26, CAPRIGHT(1, 0x2000000), is 0x400000002000000.  "re" is
++# CAP_RECV, the same right as CAP_READ.
++atf_test_case capabilities_unknown cleanup
++capabilities_unknown_head()
++{
++	atf_set "descr" "procstat -C shows an unknown right by its value"
++	atf_set "require.progs" "gcore"
++	atf_set "require.user" "root"
++}
++capabilities_unknown_body()
++{
++	local fd
++
++	start_holder timerfd_limited
++	fd=$(holder_fd timerfd_limited)
++	atf_check -o ignore -e ignore gcore -c holder.core $HOLDER_PID
++	atf_check $(atf_get_srcdir)/fdhold patch holder.core $fd rights \
++	    1:2000000
++	atf_check -o save:procstat.out procstat -C -f holder.core
++	atf_check -o inline:"rd,tg,ts,re,0x400000002000000\n" \
++	    awk -v fd=$fd '$3 == fd { print $6 }' procstat.out
++	atf_check -o save:procstat.json procstat --libxo json -C -f holder.core
++	atf_check -o match:'"capabilities": \["rd","tg","ts","re","0x400000002000000"\]' \
++	    cat procstat.json
++}
++capabilities_unknown_cleanup()
++{
++	stop_holder
++}
++
+ atf_test_case kernel_stacks
+ kernel_stacks_head()
+ {
+@@ -468,5 +555,8 @@ atf_init_test_cases()
+ 	atf_add_test_case file_type_5bsd
+ 	atf_add_test_case file_type_freebsd
+ 	atf_add_test_case file_type_unknown
++	atf_add_test_case capabilities_names
++	atf_add_test_case capabilities_all_named
++	atf_add_test_case capabilities_unknown
+ 	atf_add_test_case kernel_stacks
+ }
+-- 
+2.98.0
+

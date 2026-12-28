@@ -1,0 +1,32 @@
+From 50f70be83b8dfc1073e08517f4a91ad4f04d60ce Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 21:56:56 -0600
+Subject: [PATCH 6/9] rdom.4: say who pays for a shared object another domain
+ writes
+
+The owner of a tmpfs file, POSIX or System V shared memory object is
+its creator's domain, so a domain that lets a process of another
+domain write to such an object pays for the pages that process adds.
+State it where the owners are described.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ share/man/man4/rdom.4 | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/share/man/man4/rdom.4 b/share/man/man4/rdom.4
+index 21b51a8832..02fddf9b36 100644
+--- a/share/man/man4/rdom.4
++++ b/share/man/man4/rdom.4
+@@ -487,6 +487,8 @@ and of a System V shared memory segment
+ is owned by the domain of the process that created the file, object or
+ segment, whichever process writes or maps it later, and whichever domain that
+ process moves to afterwards.
++A domain that gives a process of another domain write access to such a file,
++object or segment therefore pays for the pages that process adds to it.
+ A write of such a file or object that needs a page at the limit fails with
+ .Er ENOSPC ;
+ so does
+-- 
+2.98.0
+

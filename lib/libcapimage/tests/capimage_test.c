@@ -390,6 +390,59 @@ require_handle_filesystem(void)
      fs.f_fstypename);
 }
 
+static void
+require_mmap_check_kernel(void)
+{
+	int present = 0;
+	size_t size = sizeof(present);
+
+	if (sysctlbyname("kern.features.veriexec_capimage_mmap", &present,
+	    &size, NULL, 0) != 0 || present != 1)
+		atf_tc_skip("requires the signed-mapping kernel in the VM");
+}
+
+/* On a noexec mount no mapping can carry PROT_EXEC and the check never runs. */
+static void
+require_exec_mount(void)
+{
+	struct statfs fs;
+
+	ATF_REQUIRE_EQ(0, statfs(".", &fs));
+	ATF_REQUIRE_MSG((fs.f_flags & MNT_NOEXEC) == 0,
+	    "workdir %s is noexec; set Kyua TMPDIR", fs.f_mntonname);
+}
+
+/*
+ * A failed image check refuses only a mapping that asks for PROT_EXEC.  A
+ * data mapping succeeds, reads the file, and cannot be made executable: its
+ * maximum protection lost PROT_EXEC (owner decision 2026-12-23;
+ * 5bsd-issues/2026-12-23-capimage-mmap-probe-refuses-unreadable-data-
+ * mapping.md).  The narrowed mapping takes no text pin.  The promotion asks
+ * for PROT_READ|PROT_EXEC, never RWX, so a W^X process (kern.elf64.allow_wx=0)
+ * cannot pass it by refusing write+exec.
+ */
+static void
+data_map_not_executable(int fd, int prot, int flags, long page)
+{
+	unsigned char byte;
+	void *p;
+	int writer;
+
+	ATF_REQUIRE_EQ(1, pread(fd, &byte, 1, 0));
+	p = mmap(NULL, page, prot, flags, fd, 0);
+	ATF_REQUIRE_MSG(p != MAP_FAILED, "data mmap prot %#x flags %#x: %s",
+	    prot, flags, strerror(errno));
+	ATF_REQUIRE_EQ(byte, *(volatile unsigned char *)p);
+	ATF_REQUIRE_EQ(-1, mprotect(p, page, PROT_READ | PROT_EXEC));
+	ATF_REQUIRE_EQ_MSG(EACCES, errno, "mprotect PROT_EXEC: %s",
+	    strerror(errno));
+	writer = openat(fd, "", O_WRONLY | O_EMPTY_PATH);
+	ATF_REQUIRE_MSG(writer >= 0, "writer beside a data mapping: %s",
+	    strerror(errno));
+	ATF_REQUIRE_EQ(0, close(writer));
+	ATF_REQUIRE_EQ(0, munmap(p, page));
+}
+
 ATF_TC_WITHOUT_HEAD(handle_arguments);
 ATF_TC_BODY(handle_arguments, tc)
 {
@@ -605,6 +658,11 @@ ATF_TC_BODY(signed_mmap_lifetime, tc)
 	ATF_REQUIRE(fd >= 0);
 	first = mmap(NULL, page, PROT_READ, MAP_PRIVATE, fd, 0);
 	ATF_REQUIRE(first != MAP_FAILED);
+	/* A verified image still maps executable directly. */
+	bad = mmap(NULL, page, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
+	ATF_REQUIRE_MSG(bad != MAP_FAILED, "signed PROT_EXEC mmap: %s",
+	    strerror(errno));
+	ATF_REQUIRE_EQ(0, munmap(bad, page));
 	ATF_REQUIRE_EQ(0, link("image", "alias"));
 	ATF_REQUIRE_EQ(0, unlink("image"));
 	second = mmap(NULL, page, PROT_READ, MAP_PRIVATE, fd, 0);
@@ -625,18 +683,163 @@ ATF_TC_BODY(signed_mmap_lifetime, tc)
 	ATF_REQUIRE_EQ(0, close(writer));
 	fd = open("alias", O_RDONLY);
 	ATF_REQUIRE(fd >= 0);
-	/* A result from the old pin interval must not authorize new bytes. */
-	for (unsigned i = 0; i < 2; i++) {
-		bad = mmap(NULL, page, PROT_READ | (i ? PROT_EXEC : 0),
-		    MAP_PRIVATE, fd, 0);
-		ATF_REQUIRE_EQ(MAP_FAILED, bad);
-		ATF_REQUIRE_EQ(EAUTH, errno);
-	}
+	/* A result from the old pin interval must not authorize new bytes:
+	 * PROT_EXEC is refused and a data mapping cannot become executable. */
+	bad = mmap(NULL, page, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
+	ATF_REQUIRE_EQ(MAP_FAILED, bad);
+	ATF_REQUIRE_EQ(EAUTH, errno);
+	data_map_not_executable(fd, PROT_READ, MAP_PRIVATE, page);
 	ATF_REQUIRE_EQ(0, close(fd));
 	/* Failed verification must not leak a text pin either. */
 	writer = open("alias", O_WRONLY);
 	ATF_REQUIRE(writer >= 0);
 	ATF_REQUIRE_EQ(0, close(writer));
+}
+
+/*
+ * A marked trailer on a non-ELF file reads as a damaged signature (EAUTH),
+ * the class a short or garbled trailer read falls in.  Returns an O_RDWR
+ * descriptor; the file stays readable through a separate O_RDONLY one.
+ */
+static int
+garbled_fixture(void)
+{
+	unsigned char buf[4096];
+	int fd;
+
+	memset(buf, 'd', sizeof(buf));
+	memcpy(buf + sizeof(buf) - 32, "5BSDEND", 8);
+	fd = open("garbled", O_RDWR | O_CREAT | O_TRUNC, 0600);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE_EQ((ssize_t)sizeof(buf), write(fd, buf, sizeof(buf)));
+	return (fd);
+}
+
+/*
+ * MAP_PRIVATE and MAP_SHARED share one path through mac_vnode_prepare_mmap(),
+ * which never sees the flags, so no red can fail one without the other; the
+ * shared line pins only that vm_mmap_vnode() keeps the narrowed maximum.
+ */
+ATF_TC(data_mmap_failed_check);
+ATF_TC_HEAD(data_mmap_failed_check, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "A failed image check refuses PROT_EXEC but maps data without PROT_EXEC in the maximum");
+}
+ATF_TC_BODY(data_mmap_failed_check, tc)
+{
+	static const int shares[] = { MAP_PRIVATE, MAP_SHARED };
+	unsigned char buf[4096];
+	long page = sysconf(_SC_PAGESIZE);
+	void *p;
+	int fd, reader;
+
+	(void)tc;
+	require_mmap_check_kernel();
+	require_exec_mount();
+	ATF_REQUIRE(page > 0);
+	fd = garbled_fixture();
+	reader = open("garbled", O_RDONLY);
+	ATF_REQUIRE(reader >= 0);
+	/* No writer stays open, so a red that pins fails at the writer check. */
+	ATF_REQUIRE_EQ(0, close(fd));
+	for (unsigned i = 0; i < sizeof(shares) / sizeof(shares[0]); i++) {
+		p = mmap(NULL, page, PROT_READ | PROT_EXEC, shares[i], reader, 0);
+		ATF_REQUIRE_EQ(MAP_FAILED, p);
+		ATF_REQUIRE_EQ_MSG(EAUTH, errno, "PROT_EXEC mmap: %s",
+		    strerror(errno));
+	}
+	data_map_not_executable(reader, PROT_READ, MAP_PRIVATE, page);
+	data_map_not_executable(reader, PROT_READ, MAP_SHARED, page);
+	ATF_REQUIRE_EQ(0, close(reader));
+
+	/* An unrecognized file is not narrowed: its data mapping can still
+	 * be made executable, as on FreeBSD. */
+	memset(buf, 'd', sizeof(buf));
+	fd = open("plain", O_RDWR | O_CREAT | O_TRUNC, 0600);
+	ATF_REQUIRE(fd >= 0);
+	ATF_REQUIRE_EQ((ssize_t)sizeof(buf), write(fd, buf, sizeof(buf)));
+	p = mmap(NULL, page, PROT_READ, MAP_PRIVATE, fd, 0);
+	ATF_REQUIRE(p != MAP_FAILED);
+	ATF_REQUIRE_EQ_MSG(0, mprotect(p, page, PROT_READ | PROT_EXEC),
+	    "unsigned mprotect PROT_EXEC: %s", strerror(errno));
+	ATF_REQUIRE_EQ(0, munmap(p, page));
+	ATF_REQUIRE_EQ(0, close(fd));
+}
+
+/* vn_mmap() cannot tell an explicit PROT_MAX() from the default maximum. */
+ATF_TC(data_mmap_failed_check_protmax);
+ATF_TC_HEAD(data_mmap_failed_check_protmax, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "A failed image check narrows an explicit PROT_MAX naming PROT_EXEC too");
+}
+ATF_TC_BODY(data_mmap_failed_check_protmax, tc)
+{
+	long page = sysconf(_SC_PAGESIZE);
+	int fd, reader;
+
+	(void)tc;
+	require_mmap_check_kernel();
+	require_exec_mount();
+	ATF_REQUIRE(page > 0);
+	fd = garbled_fixture();
+	reader = open("garbled", O_RDONLY);
+	ATF_REQUIRE(reader >= 0);
+	/* No writer stays open, so a red that pins fails at the writer check. */
+	ATF_REQUIRE_EQ(0, close(fd));
+	data_map_not_executable(reader,
+	    PROT_READ | PROT_MAX(PROT_READ | PROT_EXEC), MAP_PRIVATE, page);
+	ATF_REQUIRE_EQ(0, close(reader));
+}
+
+ATF_TC(data_mmap_failed_check_rw);
+ATF_TC_HEAD(data_mmap_failed_check_rw, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "A failed image check maps PROT_READ|PROT_WRITE data without PROT_EXEC in the maximum");
+}
+ATF_TC_BODY(data_mmap_failed_check_rw, tc)
+{
+	long page = sysconf(_SC_PAGESIZE);
+	int fd;
+
+	(void)tc;
+	require_mmap_check_kernel();
+	require_exec_mount();
+	ATF_REQUIRE(page > 0);
+	fd = garbled_fixture();
+	data_map_not_executable(fd, PROT_READ | PROT_WRITE, MAP_PRIVATE, page);
+	data_map_not_executable(fd, PROT_READ | PROT_WRITE, MAP_SHARED, page);
+	ATF_REQUIRE_EQ(0, close(fd));
+}
+
+ATF_TC(data_mmap_signed_writer);
+ATF_TC_HEAD(data_mmap_signed_writer, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "A signed image open for writing maps as data and refuses PROT_EXEC");
+}
+ATF_TC_BODY(data_mmap_signed_writer, tc)
+{
+	struct statfs fs;
+	long page = sysconf(_SC_PAGESIZE);
+	void *p;
+	int fd;
+
+	(void)tc;
+	require_mmap_check_kernel();
+	require_exec_mount();
+	ATF_REQUIRE(page > 0);
+	/* Open for writing, the image cannot be pinned (ETXTBSY; tmpfs and
+	 * other backends EOPNOTSUPP), yet it maps as data, as on FreeBSD. */
+	keys("data-secret", "data-public");
+	fd = fixture(1, 1, 0);
+	ATF_REQUIRE_EQ(0, capimage_sign(fd, "data-secret", error, sizeof(error)));
+	ATF_REQUIRE_EQ(0, fstatfs(fd, &fs));
+	data_map_not_executable(fd, PROT_READ, MAP_SHARED, page);
+	p = mmap(NULL, page, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
+	ATF_REQUIRE_EQ(MAP_FAILED, p);
+	ATF_REQUIRE_EQ_MSG(strcmp(fs.f_fstypename, "ufs") == 0 ||
+	    strcmp(fs.f_fstypename, "zfs") == 0 ? ETXTBSY : EOPNOTSUPP, errno,
+	    "%s PROT_EXEC mmap: %s", fs.f_fstypename, strerror(errno));
+	ATF_REQUIRE_EQ(0, close(fd));
 }
 
 ATF_TC_WITH_CLEANUP(handle_tmpfs_unsupported);
@@ -687,14 +890,13 @@ ATF_TC_BODY(handle_tmpfs_unsupported, tc)
       &handle, &info, error, sizeof(error)));
   ATF_REQUIRE_EQ(EOPNOTSUPP, errno);ATF_REQUIRE_EQ(-1, handle);
  }
- /* Verification must not authorize a mapping on an unsupported backend,
-  * including a read-only mapping which mprotect could make executable. */
- for (unsigned i = 0; i < 2; i++) {
-  executable = mmap(NULL, page, PROT_READ | (i ? PROT_EXEC : 0),
-      MAP_PRIVATE, fd, 0);
-  ATF_REQUIRE_EQ(MAP_FAILED, executable);
-  ATF_REQUIRE_EQ(EOPNOTSUPP, errno);
- }
+ /* Verification must not authorize an executable mapping on an unsupported
+  * backend; a read-only mapping succeeds but mprotect cannot make it
+  * executable. */
+ executable = mmap(NULL, page, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
+ ATF_REQUIRE_EQ(MAP_FAILED, executable);
+ ATF_REQUIRE_EQ(EOPNOTSUPP, errno);
+ data_map_not_executable(fd, PROT_READ, MAP_PRIVATE, page);
  /* The mapping is really mutable, rather than a guessed backend property. */
  byte = ((unsigned char *)mapping)[256];((unsigned char *)mapping)[256] = byte ^ 1;
  ATF_REQUIRE_EQ(-1, capimage_verify_integrity(fd, &policy, error, sizeof(error)));
@@ -855,6 +1057,10 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, elf_locators);
 	ATF_TP_ADD_TC(tp, handle_tmpfs_unsupported);
 	ATF_TP_ADD_TC(tp, signed_mmap_lifetime);
+	ATF_TP_ADD_TC(tp, data_mmap_failed_check);
+	ATF_TP_ADD_TC(tp, data_mmap_failed_check_protmax);
+	ATF_TP_ADD_TC(tp, data_mmap_failed_check_rw);
+	ATF_TP_ADD_TC(tp, data_mmap_signed_writer);
 	ATF_TP_ADD_TC(tp, handle_mapping_and_rights);
 	ATF_TP_ADD_TC(tp, handle_arguments);
 	ATF_TP_ADD_TC(tp, handle_unsigned_and_bad);

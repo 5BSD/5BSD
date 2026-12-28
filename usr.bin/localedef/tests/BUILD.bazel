@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: BSD-2-Clause
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//tools/build/bazel:bsd_install.bzl", "bsd_install_file", "bsd_install_manifest", "bsd_kyuafile")
+load("//tools/build/bazel:bsd_kyua.bzl", "bsd_kyua_test")
+load("//tools/build/bazel:bsd_utility_installation.bzl", "utility_installation")
+load("//lib/libc:test_policy.bzl", "libc_test_copts")
+
+_PLATFORM = ["@platforms//os:freebsd"] + select({
+    "@platforms//cpu:x86_64": [],
+    "@platforms//cpu:aarch64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+cc_binary(
+    name = "gb18030_test",
+    srcs = ["gb18030_test.c"],
+    deps = ["//lib/atf/libatf-c:atf_c", "//lib/libc:shared_abi_interface"],
+    dynamic_deps = ["//lib/atf/libatf-c:atf_c_shared"],
+    copts = libc_test_copts(),
+    defines = ["PIC"],
+    linkopts = ["-pie", "-nodefaultlibs"],
+    target_compatible_with = _PLATFORM,
+)
+utility_installation(name = "gb18030_install", program = "gb18030_test", manual = None, package = "tests", bindir = "/usr/tests/usr.bin/localedef")
+bsd_kyuafile(name = "kyuafile", suite = "FreeBSD", names = ["gb18030_test"], interfaces = {"gb18030_test": "atf"})
+bsd_install_file(name = "install_kyuafile", src = ":kyuafile", destination = "/usr/tests/usr.bin/localedef/Kyuafile", owner = "root", group = "wheel", mode = "0444", install_tags = ["package=tests"])
+bsd_install_manifest(name = "install_manifest", entries = [":install_kyuafile", ":gb18030_install_binary", ":gb18030_install_symbols_file"], visibility = ["//visibility:public"])
+bsd_kyua_test(
+    name = "native_tests", program = ":gb18030_test", interface = "atf",
+    suite = "FreeBSD", kyua = "@bsd_sdk//toolchain:extra_kyua", clean_environment = True,
+    path_programs = {"//usr.bin/localedef:localedef": "localedef"},
+    python = "@bsd_sdk//toolchain:extra_python", python_home = "@bsd_sdk//toolchain:python-home/runtime.json",
+    runtime = ["//lib/atf/libatf-c:atf_c_shared", "@bsd_sdk//toolchain:python_stdlib", "@bsd_sdk//toolchain:extra_kyua_runtime"],
+    size = "small", target_compatible_with = _PLATFORM, visibility = ["//visibility:public"],
+)

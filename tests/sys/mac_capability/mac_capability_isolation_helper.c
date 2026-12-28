@@ -17,10 +17,17 @@
 #include <sys/un.h>
 #include <sys/vsock.h>
 #include <sys/wait.h>
+#include <net/if.h>
 #include <netinet/in.h>
+#include <netinet/ip6.h>
 #include <netinet/sctp.h>
 #include <netinet/sctp_uio.h>
 #include <netlink/netlink.h>
+
+/* <netinet6/send.h> declares a kernel hook with these types. */
+struct ifnet;
+struct mbuf;
+#include <netinet6/send.h>
 
 #include <arpa/inet.h>
 
@@ -692,6 +699,162 @@ main(int argc, char **argv)
 			error = sendto(s, &nlh, sizeof(nlh), 0,
 			    (struct sockaddr *)&ss, len);
 		else
+			return (255);
+		return (error < 0 ? errno : 0);
+	}
+
+	/*
+	 * net-short-send <domain> <call> <len>
+	 *
+	 * Send an IPv6 packet from ::1 to ::1 with no next header out of lo0
+	 * on a SeND (IPPROTO_SEND) socket.  Its sockaddr_send says AF_INET6
+	 * and is shorter than sockaddr_in6.  The other arguments, which
+	 * run_net_short_helper() passes, are not used.  Returns the errno of
+	 * sendto(2), 0 if it succeeded, or 255 if the call could not be made.
+	 *
+	 * The socket is made in the vnet of the case, the host's: while it is
+	 * open it takes that vnet's neighbour discovery input (a moment), and
+	 * socket(2) fails with EEXIST (255) if a sendd(8) is bound there, which
+	 * fails the case at its control step.  It stays in the host vnet like the
+	 * other short-address rows; run it on a guest without sendd.
+	 */
+	if (argc == 5 && strcmp(argv[1], "net-short-send") == 0) {
+		struct sockaddr_send ss;
+		struct ip6_hdr ip6;
+		u_int idx;
+		ssize_t error;
+		int s;
+
+		idx = if_nametoindex("lo0");
+		if (idx == 0)
+			return (255);
+		memset(&ip6, 0, sizeof(ip6));
+		ip6.ip6_vfc = IPV6_VERSION;
+		ip6.ip6_hlim = 255;
+		ip6.ip6_nxt = IPPROTO_NONE;
+		ip6.ip6_src = in6addr_loopback;
+		ip6.ip6_dst = in6addr_loopback;
+		memset(&ss, 0, sizeof(ss));
+		ss.send_len = sizeof(ss);
+		ss.send_family = AF_INET6;
+		ss.send_direction = SND_OUT;
+		ss.send_ifidx = idx;
+
+		s = socket(PF_INET6, SOCK_RAW, IPPROTO_SEND);
+		if (s < 0)
+			return (255);
+		error = sendto(s, &ip6, sizeof(ip6), 0,
+		    (struct sockaddr *)&ss, sizeof(ss));
+		error = error < 0 ? errno : 0;
+		close(s);
+		return ((int)error);
+	}
+
+	/*
+	 * net-family <socket> <bind|connect|sendto|disconnect> <family> <addr>
+	 *     <port> [token_fd]
+	 *
+	 * Make a socket of kind <socket> (tcp4, udp4, raw4, tcp6 or netlink),
+	 * then bind or connect it to an address whose sa_family is <family>,
+	 * whatever the socket's domain.  For tcp4, udp4 and raw4 the address
+	 * is a sockaddr_in holding the IPv4 <addr> and <port>; for tcp6 it is
+	 * a sockaddr_in6 holding the IPv6 <addr> and <port>, on a socket with
+	 * IPV6_V6ONLY off; for netlink it is a sockaddr_nl with port id 0 and
+	 * no groups, and <addr> and <port> are ignored.  With <token_fd>,
+	 * authorize on the token first.
+	 * sendto sends one byte to the address.  disconnect, for udp4 only,
+	 * first connects the socket to the AF_INET <addr> and <port> (11 if
+	 * that fails), then connects it to the address whose family is
+	 * <family>; it returns 12 if the socket is still connected after
+	 * that, whatever the second connect answered.
+	 * Returns the errno of the call, 0 if it succeeded, 10 if the token
+	 * was refused, or 255 if the call could not be made.
+	 */
+	if ((argc == 7 || argc == 8) && strcmp(argv[1], "net-family") == 0) {
+		struct sockaddr_storage ss;
+		socklen_t len;
+		long family;
+		int error, off, s, token_fd;
+
+		family = strtol(argv[4], &end, 10);
+		if (*end != '\0' || family < 0 || family > UINT8_MAX)
+			return (255);
+		port = strtoul(argv[6], &end, 10);
+		if (*end != '\0' || port > UINT16_MAX)
+			return (255);
+		if (argc == 8) {
+			token_fd = (int)strtol(argv[7], &end, 10);
+			if (*end != '\0')
+				return (255);
+			if (fi_authorize(token_fd) != 0)
+				return (10);
+			close(token_fd);
+		}
+
+		memset(&ss, 0, sizeof(ss));
+		if (strcmp(argv[2], "tcp4") == 0 ||
+		    strcmp(argv[2], "udp4") == 0 ||
+		    strcmp(argv[2], "raw4") == 0) {
+			struct sockaddr_in *sin = (struct sockaddr_in *)&ss;
+
+			if (inet_pton(AF_INET, argv[5], &sin->sin_addr) != 1)
+				return (255);
+			sin->sin_port = htons((uint16_t)port);
+			len = sizeof(*sin);
+			if (strcmp(argv[2], "tcp4") == 0)
+				s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+			else if (strcmp(argv[2], "udp4") == 0)
+				s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+			else
+				s = socket(AF_INET, SOCK_RAW, 253);
+		} else if (strcmp(argv[2], "tcp6") == 0) {
+			struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)&ss;
+
+			if (inet_pton(AF_INET6, argv[5], &sin6->sin6_addr) != 1)
+				return (255);
+			sin6->sin6_port = htons((uint16_t)port);
+			len = sizeof(*sin6);
+			s = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+			off = 0;
+			if (s >= 0 && setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY,
+			    &off, sizeof(off)) != 0)
+				return (255);
+		} else if (strcmp(argv[2], "netlink") == 0) {
+			len = sizeof(struct sockaddr_nl);
+			s = socket(PF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+		} else
+			return (255);
+		if (s < 0)
+			return (255);
+		ss.ss_len = len;
+		ss.ss_family = (sa_family_t)family;
+		if (strcmp(argv[3], "bind") == 0)
+			error = bind(s, (struct sockaddr *)&ss, len);
+		else if (strcmp(argv[3], "connect") == 0)
+			error = connect(s, (struct sockaddr *)&ss, len);
+		else if (strcmp(argv[3], "sendto") == 0)
+			error = sendto(s, "x", 1, 0, (struct sockaddr *)&ss,
+			    len) < 0 ? -1 : 0;
+		else if (strcmp(argv[3], "disconnect") == 0 &&
+		    strcmp(argv[2], "udp4") == 0) {
+			struct sockaddr_storage peer;
+			socklen_t peerlen;
+			int saved;
+
+			ss.ss_family = AF_INET;
+			if (connect(s, (struct sockaddr *)&ss, len) != 0)
+				return (11);
+			ss.ss_family = (sa_family_t)family;
+			error = connect(s, (struct sockaddr *)&ss, len);
+			saved = errno;
+			peerlen = sizeof(peer);
+			if (getpeername(s, (struct sockaddr *)&peer,
+			    &peerlen) == 0)
+				return (12);
+			if (errno != ENOTCONN)
+				return (255);
+			errno = saved;
+		} else
 			return (255);
 		return (error < 0 ? errno : 0);
 	}

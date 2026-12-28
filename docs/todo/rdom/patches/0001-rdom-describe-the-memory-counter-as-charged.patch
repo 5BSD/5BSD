@@ -1,0 +1,195 @@
+From 36518a06b0a6364ae11605966d15cf41b433f74f Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 21:35:41 -0600
+Subject: [PATCH 1/9] rdom: describe the memory counter as charged
+
+Slice E4a-1a made the VM charge the anonymous memory of owned objects
+to the counted interface, but rdom.4, rdom.h and kern_rdom.c still said
+that nothing charges the counter and that the capabilities field is
+always 0.  Say what is charged, why RDOM_KNOB_MEMORY stays refused
+(a limit that is accepted must be enforced, and only anonymous memory
+is charged), and that rdom_state.capabilities reports
+kern.rdom.features.  Fix the stale header comment of rdom_mem_test.c
+and two mandoc lint warnings in rdom.4.
+
+Documentation and comments only; no functional change.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ share/man/man4/rdom.4          | 22 +++++++++++-----------
+ sys/kern/kern_rdom.c           | 19 +++++++++++--------
+ sys/sys/rdom.h                 | 15 +++++++++------
+ tests/sys/kern/rdom_mem_test.c | 11 ++++++-----
+ 4 files changed, 37 insertions(+), 30 deletions(-)
+
+diff --git a/share/man/man4/rdom.4 b/share/man/man4/rdom.4
+index 7cf0691869..2a6652fbc2 100644
+--- a/share/man/man4/rdom.4
++++ b/share/man/man4/rdom.4
+@@ -3,7 +3,7 @@
+ .\"
+ .\" Copyright (c) 2026 Kory Heard
+ .\"
+-.Dd December 14, 2026
++.Dd December 26, 2026
+ .Dt RDOM 4
+ .Os
+ .Sh NAME
+@@ -16,11 +16,12 @@ A resource domain is a named, kernel-held identity that jails can be bound to.
+ Domains form a tree below the root domain.
+ Processes are members of a domain, for life, and a domain is freed only when
+ nothing refers to it.
+-This version tracks identity, lifetime and membership, has a memory counter
+-.Pq see Sx Memory counter ,
+-which nothing charges yet, and enforces a CPU bandwidth quota
++This version tracks identity, lifetime and membership, counts the anonymous
++memory of its member processes
++.Pq see Sx Memory counter and Sx Memory in the virtual-memory system ,
++and enforces a CPU bandwidth quota
+ .Pq see Sx CPU bandwidth .
+-The memory and CPU weight policies are refused with
++A memory limit and the CPU weight policy are refused with
+ .Er EOPNOTSUPP
+ and their feature bits stay zero.
+ .Pp
+@@ -336,8 +337,8 @@ and
+ .Pq the same, for an object that another domain owns .
+ The numbers are separate atomic loads and exact when nothing is running.
+ .Pp
+-The counter is a kernel interface for the virtual-memory code that will charge
+-it.
++The counter is a kernel interface; the virtual-memory code charges it
++.Pq see Sx Memory in the virtual-memory system .
+ A reservation of
+ .Va n
+ bytes, taken for a domain and every ancestor but the root, succeeds only if
+@@ -406,7 +407,6 @@ of its children.
+ Only a lowering of a limit is checked against the usage: a limit that is not
+ below the old one is accepted even when forced charges left the usage above it,
+ and until the usage is back under the limit every new charge is refused.
+-.Pp
+ .Ss Memory in the virtual-memory system
+ The pages of anonymous memory are charged to the counted interface.
+ An object made for anonymous memory
+@@ -459,9 +459,9 @@ owners, and pages touched later in them are charged to the owner they have
+ .Pq none, for a process that was in no domain .
+ A new mapping that would extend an adjacent object of another owner
+ .Pq an anonymous mapping next to one made before the join
+-does not: it gets an object of its own, owned by the domain of the address space,
+-so memory a joined process maps afterwards is charged to its domain whether or
+-not it executes.
++does not: it gets an object of its own, owned by the domain of the address
++space, so memory a joined process maps afterwards is charged to its domain
++whether or not it executes.
+ An address space shared with another process
+ .Pq Xr vfork 2 , Xr rfork 2 Dv RFMEM ,
+ Linux
+diff --git a/sys/kern/kern_rdom.c b/sys/kern/kern_rdom.c
+index b05ce67f55..bd194757ee 100644
+--- a/sys/kern/kern_rdom.c
++++ b/sys/kern/kern_rdom.c
+@@ -4,10 +4,11 @@
+  *
+  * Resource domains, slices E0a and E0b: identity, lifetime, descriptor
+  * rights, creation authority, jail binding and process membership.  The
+- * memory counter (E1) is accounting without a caller; the CPU bandwidth quota
+- * (E2) is enforced and lives in kern_rdom_cpu.c, which kern_rdom.c serves with
+- * the structure it hangs on (the group of a domain, one quota per chain).
+- * Every other policy request is refused.
++ * memory counter (E1) is charged by the VM integration (E4a, sys/vm/vm_rdom.c)
++ * and has no limit outside a test kernel; the CPU bandwidth quota (E2) is
++ * enforced and lives in kern_rdom_cpu.c, which kern_rdom.c serves with the
++ * structure it hangs on (the group of a domain, one quota per chain).  Every
++ * other policy request is refused.
+  *
+  * Objects
+  *
+@@ -99,8 +100,8 @@
+  *
+  *   Per-domain limit and usage, charged by single-owner tokens that pin the
+  *   domain; no lock on the charge path.  See the section before
+- *   rdom_move_decide() and rdom-e1-memory-counter.md.  Nothing charges it
+- *   before the VM integration (E4).
++ *   rdom_move_decide() and rdom-e1-memory-counter.md.  The VM integration
++ *   (E4a) charges it through the counted interface.
+  *
+  * Process membership (E0b)
+  *
+@@ -1016,8 +1017,10 @@ rdom_op_policy(struct thread *td, struct rdom_policy *req)
+ 			break;
+ 		}
+ 		/*
+-		 * The counter exists (E1) but nothing charges it before the
+-		 * VM integration (E4): a limit set now would enforce nothing.
++		 * A policy that is accepted must be enforced.  There is no CPU
++		 * weight controller, and the VM integration (E4a) charges
++		 * anonymous memory only: the memory knob stays refused until
++		 * every kind of memory a domain can use is charged (rdom(4)).
+ 		 */
+ 		error = EOPNOTSUPP;
+ 		break;
+diff --git a/sys/sys/rdom.h b/sys/sys/rdom.h
+index 18a31f6da3..cae8b7793f 100644
+--- a/sys/sys/rdom.h
++++ b/sys/sys/rdom.h
+@@ -11,8 +11,10 @@
+ #include <sys/ioccom.h>
+ 
+ /*
+- * Resource domains (rdom(4)): an identity and lifetime substrate.  Version 1
+- * enforces nothing; every policy request is refused and RDOM_CAP_* stays 0.
++ * Resource domains (rdom(4)): an identity and lifetime substrate with
++ * resource accounting.  Version 1 enforces a CPU bandwidth quota and counts
++ * memory; a policy whose enforcement is not complete is refused (EOPNOTSUPP)
++ * and its RDOM_CAP_* bit stays 0.
+  *
+  * Every structure is fixed-size, carries no user address and is not
+  * supported for 32-bit callers.  Operations are ioctls on /dev/rdom that name
+@@ -100,7 +102,7 @@ struct rdom_state {
+ 	uint64_t	prisons;	/* jails bound */
+ 	uint64_t	handles;	/* open descriptors */
+ 	uint64_t	children;	/* live child entries */
+-	uint64_t	capabilities;	/* RDOM_CAP_*, always 0 */
++	uint64_t	capabilities;	/* RDOM_CAP_*: kern.rdom.features */
+ 	uint32_t	state;		/* RDOM_STATE_* */
+ 	uint32_t	depth;
+ 	uint32_t	key_len;
+@@ -112,9 +114,10 @@ struct rdom_state {
+ 					   memory limit (E4a): SIGBUS BUS_OOMERR */
+ 	/*
+ 	 * Memory counter (slice E1).  Bytes, inclusive of descendants.  The
+-	 * numbers are separate atomic loads, exact at quiescence.  Nothing
+-	 * charges them before the VM integration (E4): they read 0, and
+-	 * mem_limit RDOM_MEM_UNLIMITED, on every kernel.
++	 * numbers are separate atomic loads, exact at quiescence.  The VM
++	 * integration (E4a) charges the anonymous memory of the objects a
++	 * domain owns.  mem_limit is RDOM_MEM_UNLIMITED outside a test kernel:
++	 * RDOM_KNOB_MEMORY is refused.
+ 	 */
+ 	uint64_t	mem_limit;	/* RDOM_MEM_UNLIMITED if none */
+ 	uint64_t	mem_committed;
+diff --git a/tests/sys/kern/rdom_mem_test.c b/tests/sys/kern/rdom_mem_test.c
+index d274f31209..cc8d5d608c 100644
+--- a/tests/sys/kern/rdom_mem_test.c
++++ b/tests/sys/kern/rdom_mem_test.c
+@@ -6,11 +6,12 @@
+ 
+ /*
+  * The memory counter of resource domains, slice E1 (rdom(4); design
+- * rdom-e1-memory-counter.md, section 7: cases M1-M12).  The counter has no
+- * production caller before the VM integration, so the cases drive it through
+- * the test kernel's RDOM_TEST_MEM ioctl (options RDOM_FAULT_INJECTION) and
+- * skip with DEFERRED_TEST_KERNEL_TIER on any other kernel; M10 and M11 run on
+- * every kernel and pin that the counter is not wired to anything yet.
++ * rdom-e1-memory-counter.md, section 7: cases M1-M12).  No production
++ * interface sets a limit or takes a token, so the cases drive the counter
++ * through the test kernel's RDOM_TEST_MEM ioctl (options RDOM_FAULT_INJECTION)
++ * and skip with DEFERRED_TEST_KERNEL_TIER on any other kernel; M10 and M11 run
++ * on every kernel and pin that the VM integration (E4a) charges a member's
++ * memory while the production memory knob stays refused.
+  *
+  * WARNING: RUN THESE ONLY IN A DISPOSABLE VM GUEST, NEVER ON A HOST.  The
+  * cleanup of every case retires every child of the root domain.
+-- 
+2.98.0
+

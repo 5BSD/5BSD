@@ -219,8 +219,8 @@ is attached.
 | Operation | Kernel primitive | Notes |
 |---|---|---|
 | `ACCT_OP_CHARGE` | `racct_add()` | any `RACCT_*` resource up to `RACCT_MAX`; `ACCT_STATUS_DENIED` when a limit would be exceeded, or when the process would hold more than about 4.6e13, the bound that keeps the sums of a user, jail and login class from overflowing; an amount above `INT64_MAX` is `EINVAL` |
-| `ACCT_OP_RELEASE` | `racct_sub()` | refused for resources that are not droppable (`RACCT_CAN_DROP`), and for `RACCT_NPROC` and `RACCT_NTHR`, which the kernel releases itself; the amount is clamped to current usage so a delegated holder cannot drive the counter negative |
-| `ACCT_OP_SET` | `racct_set()` | absolute value, with the same bound as a charge; it cannot lower `RACCT_NPROC`, `RACCT_NTHR`, `RACCT_CPU` or `RACCT_WALLCLOCK`; a value above `INT64_MAX` is `EINVAL` |
+| `ACCT_OP_RELEASE` | `racct_sub()` | refused for resources that are not droppable (`RACCT_CAN_DROP`), and for those the kernel takes back itself by the amount it charged (`RACCT_NPROC`, `RACCT_NTHR`, `RACCT_NPTS`, `RACCT_SWAP`, `RACCT_MSGQQUEUED`, `RACCT_MSGQSIZE`, `RACCT_NMSGQ`, `RACCT_NSEM`, `RACCT_NSHM`, `RACCT_SHMSIZE`); the amount is clamped to current usage so a delegated holder cannot drive the counter negative |
+| `ACCT_OP_SET` | `racct_set()` | absolute value, with the same bound as a charge; it cannot lower the resources a release is refused for, nor `RACCT_CPU` or `RACCT_WALLCLOCK`; a value above `INT64_MAX` is `EINVAL` |
 | `ACCT_OP_ADD_RULE`, `ACCT_OP_REMOVE_RULE` | `rctl_rule_add()` / `_remove()` | actions `ACCT_RULE_DENY`, `LOG`, `THROTTLE`, `SIGNAL` (with a signal number), on a `RACCT_*` resource and a threshold; a threshold above `INT64_MAX` answers `ACCT_STATUS_ERR` |
 | `ACCT_OP_GET_RULES` | rule walk | up to `ACCT_MAX_RULES` (16) entries |
 

@@ -1,3 +1,5 @@
+.include <src.opts.mk>
+
 PROG=	localedef
 SRCS=	charmap.c \
 	collate.c \
@@ -14,6 +16,9 @@ SRCS=	charmap.c \
 WARNS?=	3
 ${SRCS:M*.c}: parser.h
 parser.h: parser.y
+
+HAS_TESTS=
+SUBDIR.${MK_TESTS}+= tests
 
 IGNORE_PRAGMA=	yes
 

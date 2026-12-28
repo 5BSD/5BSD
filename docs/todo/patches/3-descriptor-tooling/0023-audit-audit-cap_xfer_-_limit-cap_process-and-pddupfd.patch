@@ -1,0 +1,273 @@
+From 98600ceea9c0b59a019a87d3ff76617f687e6312 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 23:00:46 -0600
+Subject: [PATCH 23/29] audit: audit cap_xfer_*_limit, cap_process and pddupfd
+
+cap_xfer_rights_limit(2), cap_xfer_ioctls_limit(2),
+cap_xfer_fcntls_limit(2), cap_process(2) and pddupfd(2) were AUE_NULL:
+narrowing a descriptor's transfer rights, binding a process to a
+capability context or duplicating a descriptor out of another process
+left no audit record.
+
+Give them events, AUE_CAP_XFER_RIGHTS_LIMIT, AUE_CAP_XFER_IOCTLS_LIMIT,
+AUE_CAP_XFER_FCNTLS_LIMIT, AUE_CAP_PROCESS and AUE_PDDUPFD (43995 to
+43999, 5BSD-local numbers; pddupfd is FreeBSD's call but FreeBSD has no
+event for it), record their arguments (the descriptor, the rights, the
+operation, the process descriptor and the remote descriptor number) and
+write them into the records, as for cap_rights_limit(2),
+cap_fcntls_limit(2) and cap_xfer_limit(2).  Regenerate the system call
+tables.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ sys/bsm/audit_kevents.h                       |  5 ++++
+ .../mac_capability/mac_capability_process.c   |  4 +++
+ sys/kern/init_sysent.c                        | 10 ++++----
+ sys/kern/sys_capability.c                     |  3 +++
+ sys/kern/sys_procdesc.c                       |  2 ++
+ sys/kern/syscalls.master                      | 10 ++++----
+ sys/security/audit/audit_bsm.c                | 25 +++++++++++++++++++
+ sys/sys/sysproto.h                            | 10 ++++----
+ 8 files changed, 54 insertions(+), 15 deletions(-)
+
+diff --git a/sys/bsm/audit_kevents.h b/sys/bsm/audit_kevents.h
+index 7a4834b408..829e282ace 100644
+--- a/sys/bsm/audit_kevents.h
++++ b/sys/bsm/audit_kevents.h
+@@ -729,6 +729,11 @@
+ #define	AUE_RDOM_JOIN		43992	/* 5BSD: rdom_join(2) */
+ #define	AUE_VNET_CREATE		43993	/* 5BSD: vnet_create(2) */
+ #define	AUE_VNET_OPEN		43994	/* 5BSD: vnet_open(2) */
++#define	AUE_CAP_XFER_RIGHTS_LIMIT	43995	/* 5BSD: cap_xfer_rights_limit(2) */
++#define	AUE_CAP_XFER_IOCTLS_LIMIT	43996	/* 5BSD: cap_xfer_ioctls_limit(2) */
++#define	AUE_CAP_XFER_FCNTLS_LIMIT	43997	/* 5BSD: cap_xfer_fcntls_limit(2) */
++#define	AUE_CAP_PROCESS		43998	/* 5BSD: cap_process(2) */
++#define	AUE_PDDUPFD		43999	/* pddupfd(2) */
+ 
+ /*
+  * Darwin BSM uses a number of AUE_O_* definitions, which are aliased to the
+diff --git a/sys/dev/mac_capability/mac_capability_process.c b/sys/dev/mac_capability/mac_capability_process.c
+index dc3566510c..8241aa0f15 100644
+--- a/sys/dev/mac_capability/mac_capability_process.c
++++ b/sys/dev/mac_capability/mac_capability_process.c
+@@ -49,6 +49,8 @@
+ #include <bsm/audit_kevents.h>
+ #include <bsm/audit_token.h>
+ 
++#include <security/audit/audit.h>
++
+ #include "mac_capability_internal.h"
+ 
+ FEATURE(cap_process, "Process-held capability discovery and attribution");
+@@ -285,6 +287,8 @@ sys_cap_process(struct thread *td, struct cap_process_args *a)
+ {
+ 	struct mac_cap_process_info info;
+ 
++	AUDIT_ARG_CMD(a->op);
++	AUDIT_ARG_FD(a->fd);
+ 	if (a->op == CAP_AUTH_BIND || a->op == CAP_AUTH_BIND_INVOCATION) {
+ 		if (a->uid != 0)
+ 			return (EINVAL);
+diff --git a/sys/kern/init_sysent.c b/sys/kern/init_sysent.c
+index 544f62a0ec..34bd81400f 100644
+--- a/sys/kern/init_sysent.c
++++ b/sys/kern/init_sysent.c
+@@ -652,7 +652,7 @@ struct sysent sysent[] = {
+ 	{ .sy_narg = AS(pdwait_args), .sy_call = (sy_call_t *)sys_pdwait, .sy_auevent = AUE_PDWAIT, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 601 = pdwait */
+ 	{ .sy_narg = AS(renameat2_args), .sy_call = (sy_call_t *)sys_renameat2, .sy_auevent = AUE_RENAMEAT, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 602 = renameat2 */
+ 	{ .sy_narg = AS(pdopenpid_args), .sy_call = (sy_call_t *)sys_pdopenpid, .sy_auevent = AUE_PDOPENPID, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 603 = pdopenpid */
+-	{ .sy_narg = AS(pddupfd_args), .sy_call = (sy_call_t *)sys_pddupfd, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_STATIC },	/* 604 = pddupfd */
++	{ .sy_narg = AS(pddupfd_args), .sy_call = (sy_call_t *)sys_pddupfd, .sy_auevent = AUE_PDDUPFD, .sy_flags = 0, .sy_thrcnt = SY_THR_STATIC },	/* 604 = pddupfd */
+ 	{ .sy_narg = AS(pdptrace_args), .sy_call = (sy_call_t *)sys_pdptrace, .sy_auevent = AUE_PDPTRACE, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 605 = pdptrace */
+ 	{ .sy_narg = 0, .sy_call = (sy_call_t *)nosys, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_ABSENT },	/* 606 =  */
+ 	{ .sy_narg = 0, .sy_call = (sy_call_t *)nosys, .sy_auevent = AUE_NULL, .sy_flags = 0, .sy_thrcnt = SY_THR_ABSENT },	/* 607 =  */
+@@ -1051,15 +1051,15 @@ struct sysent sysent[] = {
+ 	{ .sy_narg = AS(cap_xfer_limit_args), .sy_call = (sy_call_t *)sys_cap_xfer_limit, .sy_auevent = AUE_CAP_XFER_LIMIT, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1000 = cap_xfer_limit */
+ 	{ .sy_narg = AS(cap_cloexec_limit_args), .sy_call = (sy_call_t *)sys_cap_cloexec_limit, .sy_auevent = AUE_CAP_CLOEXEC_LIMIT, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1001 = cap_cloexec_limit */
+ 	{ .sy_narg = AS(cap_clofork_limit_args), .sy_call = (sy_call_t *)sys_cap_clofork_limit, .sy_auevent = AUE_CAP_CLOFORK_LIMIT, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1002 = cap_clofork_limit */
+-	{ .sy_narg = AS(cap_xfer_rights_limit_args), .sy_call = (sy_call_t *)sys_cap_xfer_rights_limit, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1003 = cap_xfer_rights_limit */
+-	{ .sy_narg = AS(cap_xfer_ioctls_limit_args), .sy_call = (sy_call_t *)sys_cap_xfer_ioctls_limit, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1004 = cap_xfer_ioctls_limit */
+-	{ .sy_narg = AS(cap_xfer_fcntls_limit_args), .sy_call = (sy_call_t *)sys_cap_xfer_fcntls_limit, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1005 = cap_xfer_fcntls_limit */
++	{ .sy_narg = AS(cap_xfer_rights_limit_args), .sy_call = (sy_call_t *)sys_cap_xfer_rights_limit, .sy_auevent = AUE_CAP_XFER_RIGHTS_LIMIT, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1003 = cap_xfer_rights_limit */
++	{ .sy_narg = AS(cap_xfer_ioctls_limit_args), .sy_call = (sy_call_t *)sys_cap_xfer_ioctls_limit, .sy_auevent = AUE_CAP_XFER_IOCTLS_LIMIT, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1004 = cap_xfer_ioctls_limit */
++	{ .sy_narg = AS(cap_xfer_fcntls_limit_args), .sy_call = (sy_call_t *)sys_cap_xfer_fcntls_limit, .sy_auevent = AUE_CAP_XFER_FCNTLS_LIMIT, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1005 = cap_xfer_fcntls_limit */
+ 	{ .sy_narg = AS(pdself_args), .sy_call = (sy_call_t *)sys_pdself, .sy_auevent = AUE_PDSELF, .sy_flags = SYF_CAPENABLED | SYF_CAPREQUIRED, .sy_thrcnt = SY_THR_STATIC },	/* 1006 = pdself */
+ 	{ .sy_narg = AS(pdcmp_args), .sy_call = (sy_call_t *)sys_pdcmp, .sy_auevent = AUE_PDCMP, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1007 = pdcmp */
+ 	{ .sy_narg = AS(pdincapmode_args), .sy_call = (sy_call_t *)sys_pdincapmode, .sy_auevent = AUE_PDINCAPMODE, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1008 = pdincapmode */
+ 	{ .sy_narg = AS(cap_mmap_capmode_args), .sy_call = (sy_call_t *)sys_cap_mmap_capmode, .sy_auevent = AUE_CAP_MMAP_CAPMODE, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1009 = cap_mmap_capmode */
+ 	{ .sy_narg = AS(cap_lookup_capmode_args), .sy_call = (sy_call_t *)sys_cap_lookup_capmode, .sy_auevent = AUE_CAP_LOOKUP_CAPMODE, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1010 = cap_lookup_capmode */
+-	{ .sy_narg = AS(cap_process_args), .sy_call = (sy_call_t *)sys_cap_process, .sy_auevent = AUE_NULL, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1011 = cap_process */
++	{ .sy_narg = AS(cap_process_args), .sy_call = (sy_call_t *)sys_cap_process, .sy_auevent = AUE_CAP_PROCESS, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1011 = cap_process */
+ 	{ .sy_narg = AS(audit_token_get_args), .sy_call = (sy_call_t *)sys_audit_token_get, .sy_auevent = AUE_AUDIT_TOKEN_GET, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1012 = audit_token_get */
+ 	{ .sy_narg = AS(audit_token_check_args), .sy_call = (sy_call_t *)sys_audit_token_check, .sy_auevent = AUE_AUDIT_TOKEN_CHECK, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1013 = audit_token_check */
+ 	{ .sy_narg = AS(pdopentoken_args), .sy_call = (sy_call_t *)sys_pdopentoken, .sy_auevent = AUE_PDOPENTOKEN, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1014 = pdopentoken */
+diff --git a/sys/kern/sys_capability.c b/sys/kern/sys_capability.c
+index 4f3e78fca1..a519f241d1 100644
+--- a/sys/kern/sys_capability.c
++++ b/sys/kern/sys_capability.c
+@@ -1028,6 +1028,7 @@ sys_cap_xfer_ioctls_limit_impl(struct thread *td,
+ 	size_t ncmds;
+ 	int error;
+ 
++	AUDIT_ARG_FD(uap->fd);
+ 	ncmds = uap->ncmds;
+ 	if (ncmds > IOCTLS_MAX_COUNT)
+ 		return (EINVAL);
+@@ -1105,6 +1106,8 @@ sys_cap_xfer_fcntls_limit_impl(struct thread *td,
+     struct cap_xfer_fcntls_limit_args *uap)
+ {
+ 
++	AUDIT_ARG_FD(uap->fd);
++	AUDIT_ARG_FCNTL_RIGHTS(uap->fcntlrights);
+ 	return (kern_cap_xfer_fcntls_limit(td, uap->fd,
+ 	    uap->fcntlrights));
+ }
+diff --git a/sys/kern/sys_procdesc.c b/sys/kern/sys_procdesc.c
+index 83a8b73be0..eaa9b54106 100644
+--- a/sys/kern/sys_procdesc.c
++++ b/sys/kern/sys_procdesc.c
+@@ -1062,6 +1062,8 @@ kern_pddupfd(struct thread *td, int pdfd, int fd, int flags)
+ int
+ sys_pddupfd(struct thread *td, struct pddupfd_args *args)
+ {
++	AUDIT_ARG_FD(args->pd);
++	AUDIT_ARG_VALUE(args->fd);
+ 	if (args->flags != 0)
+ 		return (EINVAL);
+ 	return (kern_pddupfd(td, args->pd, args->fd, args->flags));
+diff --git a/sys/kern/syscalls.master b/sys/kern/syscalls.master
+index 6be0511762..a7fc3261e6 100644
+--- a/sys/kern/syscalls.master
++++ b/sys/kern/syscalls.master
+@@ -3302,7 +3302,7 @@
+ 		    int flags
+ 		);
+ 	}
+-604	AUE_NULL	STD {
++604	AUE_PDDUPFD	STD {
+ 		int pddupfd(
+ 			int pd,
+ 			int fd,
+@@ -3339,20 +3339,20 @@
+ 		    int state
+ 		);
+ 	}
+-1003	AUE_NULL	STD|CAPENABLED {
++1003	AUE_CAP_XFER_RIGHTS_LIMIT	STD|CAPENABLED {
+ 		int cap_xfer_rights_limit(
+ 		    int fd,
+ 		    _In_ const cap_rights_t *rightsp
+ 		);
+ 	}
+-1004	AUE_NULL	STD|CAPENABLED {
++1004	AUE_CAP_XFER_IOCTLS_LIMIT	STD|CAPENABLED {
+ 		int cap_xfer_ioctls_limit(
+ 		    int fd,
+ 		    _In_reads_(ncmds) const u_long *cmds,
+ 		    size_t ncmds
+ 		);
+ 	}
+-1005	AUE_NULL	STD|CAPENABLED {
++1005	AUE_CAP_XFER_FCNTLS_LIMIT	STD|CAPENABLED {
+ 		int cap_xfer_fcntls_limit(
+ 		    int fd,
+ 		    uint32_t fcntlrights
+@@ -3386,7 +3386,7 @@
+ 		    int fd
+ 		);
+ 	}
+-1011	AUE_NULL	STD|CAPENABLED {
++1011	AUE_CAP_PROCESS	STD|CAPENABLED {
+         int cap_process(
+             int op,
+             int fd,
+diff --git a/sys/security/audit/audit_bsm.c b/sys/security/audit/audit_bsm.c
+index 7ef2010725..599f430a2d 100644
+--- a/sys/security/audit/audit_bsm.c
++++ b/sys/security/audit/audit_bsm.c
+@@ -1872,6 +1872,7 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
+ 		break;
+ 
+ 	case AUE_CAP_RIGHTS_LIMIT:
++	case AUE_CAP_XFER_RIGHTS_LIMIT:
+ 		/*
+ 		 * XXXRW/XXXJA: Would be nice to audit socket/etc information.
+ 		 */
+@@ -1991,6 +1992,7 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
+ 		break;
+ 
+ 	case AUE_CAP_FCNTLS_LIMIT:
++	case AUE_CAP_XFER_FCNTLS_LIMIT:
+ 		FD_VNODE1_TOKENS;
+ 		if (ARG_IS_VALID(kar, ARG_FCNTL_RIGHTS)) {
+ 			tok = au_to_arg32(2, "fcntlrights",
+@@ -2000,6 +2002,7 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
+ 		break;
+ 
+ 	case AUE_CAP_XFER_LIMIT:
++	case AUE_CAP_XFER_IOCTLS_LIMIT:
+ 	case AUE_CAP_CLOEXEC_LIMIT:
+ 	case AUE_CAP_CLOFORK_LIMIT:
+ 	case AUE_CAP_MMAP_CAPMODE:
+@@ -2010,6 +2013,28 @@ kaudit_to_bsm(struct kaudit_record *kar, struct au_record **pau)
+ 		}
+ 		break;
+ 
++	case AUE_CAP_PROCESS:
++		if (ARG_IS_VALID(kar, ARG_CMD)) {
++			tok = au_to_arg32(1, "op", ar->ar_arg_cmd);
++			kau_write(rec, tok);
++		}
++		if (ARG_IS_VALID(kar, ARG_FD)) {
++			tok = au_to_arg32(2, "fd", ar->ar_arg_fd);
++			kau_write(rec, tok);
++		}
++		break;
++
++	case AUE_PDDUPFD:
++		if (ARG_IS_VALID(kar, ARG_FD)) {
++			tok = au_to_arg32(1, "pd", ar->ar_arg_fd);
++			kau_write(rec, tok);
++		}
++		if (ARG_IS_VALID(kar, ARG_VALUE)) {
++			tok = au_to_arg32(2, "fd", ar->ar_arg_value);
++			kau_write(rec, tok);
++		}
++		break;
++
+ 	case AUE_PDINCAPMODE:
+ 		if (ARG_IS_VALID(kar, ARG_FD)) {
+ 			tok = au_to_arg32(1, "fd", ar->ar_arg_fd);
+diff --git a/sys/sys/sysproto.h b/sys/sys/sysproto.h
+index 0ee1063b0e..69ddaa7478 100644
+--- a/sys/sys/sysproto.h
++++ b/sys/sys/sysproto.h
+@@ -3428,20 +3428,20 @@ int	freebsd14_setgroups(struct thread *, struct freebsd14_setgroups_args *);
+ #define	SYS_AUE_pdwait	AUE_PDWAIT
+ #define	SYS_AUE_renameat2	AUE_RENAMEAT
+ #define	SYS_AUE_pdopenpid	AUE_PDOPENPID
+-#define	SYS_AUE_pddupfd	AUE_NULL
++#define	SYS_AUE_pddupfd	AUE_PDDUPFD
+ #define	SYS_AUE_pdptrace	AUE_PDPTRACE
+ #define	SYS_AUE_cap_xfer_limit	AUE_CAP_XFER_LIMIT
+ #define	SYS_AUE_cap_cloexec_limit	AUE_CAP_CLOEXEC_LIMIT
+ #define	SYS_AUE_cap_clofork_limit	AUE_CAP_CLOFORK_LIMIT
+-#define	SYS_AUE_cap_xfer_rights_limit	AUE_NULL
+-#define	SYS_AUE_cap_xfer_ioctls_limit	AUE_NULL
+-#define	SYS_AUE_cap_xfer_fcntls_limit	AUE_NULL
++#define	SYS_AUE_cap_xfer_rights_limit	AUE_CAP_XFER_RIGHTS_LIMIT
++#define	SYS_AUE_cap_xfer_ioctls_limit	AUE_CAP_XFER_IOCTLS_LIMIT
++#define	SYS_AUE_cap_xfer_fcntls_limit	AUE_CAP_XFER_FCNTLS_LIMIT
+ #define	SYS_AUE_pdself	AUE_PDSELF
+ #define	SYS_AUE_pdcmp	AUE_PDCMP
+ #define	SYS_AUE_pdincapmode	AUE_PDINCAPMODE
+ #define	SYS_AUE_cap_mmap_capmode	AUE_CAP_MMAP_CAPMODE
+ #define	SYS_AUE_cap_lookup_capmode	AUE_CAP_LOOKUP_CAPMODE
+-#define	SYS_AUE_cap_process	AUE_NULL
++#define	SYS_AUE_cap_process	AUE_CAP_PROCESS
+ #define	SYS_AUE_audit_token_get	AUE_AUDIT_TOKEN_GET
+ #define	SYS_AUE_audit_token_check	AUE_AUDIT_TOKEN_CHECK
+ #define	SYS_AUE_pdopentoken	AUE_PDOPENTOKEN
+-- 
+2.98.0
+

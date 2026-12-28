@@ -1,0 +1,4137 @@
+From d527502a3b457e8367dd2a22b07c57e0990113dd Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:49:32 -0600
+Subject: [PATCH 4/5] mac_capability: remove the accounting service
+
+The "accounting" service (mac_capability_accounting) let a holder charge,
+release and set racct(9) counters of a process and add, remove and list
+rctl(8) rules for it.  No daemon or library uses it, and limits for a
+unit move to resource domains (rdom), so it is removed rather than
+ported: the module, its protocol header, the man page, the tests, the
+mac_capability_acct DTrace provider and its clauses in the
+mac_capability-audit, -denials and -summary scripts.  Process rules stay
+available through rctl(8) and rctl_add_rule(2).
+
+capsule no longer delegates "accounting", and libservice no longer
+lists it among the capability names a launcher delivers; the capsule
+test now expects the name to be refused.  procnet_outside_test drops its
+accounting probe.
+
+The tunable_zero_ignored case, which checks that a boot with
+kern.racct.enable=0 keeps resource accounting on, is about racct rather
+than the service: it moves to tests/sys/kern/racct_tunable_test.c,
+unchanged.  The accounting_works case goes with the service.
+
+The Bazel kernel inputs lose the source row and the object target, the
+stale comment about the service in kern_racct.c goes, ObsoleteFiles.inc
+lists the man page and tests, and the documentation no longer describes
+the service.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ ObsoleteFiles.inc                             |    6 +
+ UPDATING                                      |    6 +
+ docs/5bsd-inventory.md                        |   10 +-
+ docs/book/src/appendix/glossary.md            |    2 +-
+ docs/book/src/appendix/man-index.md           |    1 -
+ .../capability/coalitions-and-accounting.md   |   82 +-
+ docs/book/src/capability/mac-capability.md    |    3 +-
+ docs/book/src/develop/testing.md              |    2 +-
+ docs/descriptor-addressing-ledger.md          |    5 +-
+ docs/mac_capability-architecture.md           |    2 -
+ lib/libservice/libservice.c                   |    1 -
+ lib/libservice/tests/capd_service_fixture.c   |    2 +-
+ share/dtrace/mac_capability-audit             |   16 -
+ share/dtrace/mac_capability-denials           |    8 -
+ share/dtrace/mac_capability-summary           |    4 -
+ share/man/man4/BUILD.bazel                    |    1 -
+ share/man/man4/Makefile                       |    1 -
+ share/man/man4/mac_capability.4               |    8 +-
+ share/man/man4/mac_capability_accounting.4    |  299 ---
+ sys/conf/files                                |    1 -
+ sys/dev/mac_capability/BUILD.bazel            |    2 -
+ .../mac_capability_accounting.c               |  533 -----
+ .../mac_capability_accounting_proto.h         |   81 -
+ sys/kern/kern_racct.c                         |    3 +-
+ .../mac_capability_accounting/BUILD.bazel     |    3 -
+ .../mac_capability_accounting/Makefile        |    7 -
+ .../dq_regress/procnet/procnet_outside_test.c |   34 +-
+ tests/sys/kern/Makefile                       |    3 +
+ tests/sys/kern/racct_tunable_test.c           |  108 +
+ tests/sys/mac_capability/Makefile             |    2 -
+ .../mac_capability_accounting_racct_test.c    |  202 --
+ .../mac_capability_accounting_test.c          | 2084 -----------------
+ .../bazel/amd64_generic_kernel_inputs.bzl     |    2 -
+ .../bazel/arm64_generic_kernel_inputs.bzl     |    1 -
+ tools/build/fuchsia/vm-provider.sh            |    2 +-
+ usr.sbin/capsule/req_validate.h               |    3 +-
+ usr.sbin/capsule/tests/req_validate_test.c    |    6 +-
+ 37 files changed, 179 insertions(+), 3357 deletions(-)
+ delete mode 100644 share/man/man4/mac_capability_accounting.4
+ delete mode 100644 sys/dev/mac_capability/mac_capability_accounting.c
+ delete mode 100644 sys/dev/mac_capability/mac_capability_accounting_proto.h
+ delete mode 100644 sys/modules/mac_capability_accounting/BUILD.bazel
+ delete mode 100644 sys/modules/mac_capability_accounting/Makefile
+ create mode 100644 tests/sys/kern/racct_tunable_test.c
+ delete mode 100644 tests/sys/mac_capability/mac_capability_accounting_racct_test.c
+ delete mode 100644 tests/sys/mac_capability/mac_capability_accounting_test.c
+
+diff --git a/ObsoleteFiles.inc b/ObsoleteFiles.inc
+index c0ffe6c0b0..d2bda4e5bf 100644
+--- a/ObsoleteFiles.inc
++++ b/ObsoleteFiles.inc
+@@ -1,3 +1,9 @@
++# 20261226: the mac_capability(4) accounting service is removed.  rctl(8)
++# manages process rules; resource limits belong to rdom(4).
++OLD_FILES+= usr/share/man/man4/mac_capability_accounting.4.gz
++OLD_FILES+= usr/tests/sys/mac_capability/mac_capability_accounting_test
++OLD_FILES+= usr/tests/sys/mac_capability/mac_capability_accounting_racct_test
++
+ # 20261222: channel S5.  The mac_capability(4) channel service, its pair
+ # system call (mac_capability_channel_create()) and the transition shim on
+ # channel(4) ends are retired: channels are channel(4) ends only.
+diff --git a/UPDATING b/UPDATING
+index 4eefbbb991..b3efc00208 100644
+--- a/UPDATING
++++ b/UPDATING
+@@ -64,6 +64,12 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
+ 	are in kinfo_proc: sum them over the processes whose ki_coalition is
+ 	the coalition's id.  Aggregate usage per unit belongs to rdom(4).
+ 
++	The mac_capability(4) accounting service (mac_capability_accounting,
++	the "accounting" service name, ACCT_OP_* and the mac_capability_acct
++	DTrace provider) is removed.  capsule(8) no longer delegates it.  Use
++	rctl(8) and rctl_add_rule(2) for process rules; limits for a unit
++	belong to rdom(4).  "make delete-old" removes its man page and tests.
++
+ 20261223:
+ 	mac_do(4) can be loaded only at boot (from loader.conf) and cannot be
+ 	unloaded: a late kldload fails with ENOEXEC and kldunload with EBUSY.
+diff --git a/docs/5bsd-inventory.md b/docs/5bsd-inventory.md
+index 9f29044234..31eb06a278 100644
+--- a/docs/5bsd-inventory.md
++++ b/docs/5bsd-inventory.md
+@@ -84,7 +84,7 @@ Linux emulation and Design documents rows, which were recounted. Names are curre
+ ## 1. The kernel capability core
+ 
+ ### One-paragraph summary
+-The kernel capability core is the trusted computing base of the 5BSD capability plane: a message-passing framework (`mac_capability`) in which every kernel service is reached through a `DTYPE_MAC_CAPABILITY` file descriptor, plus Capsicum and process-descriptor extensions that make a held descriptor, rather than uid/PID/path, the unit of authority. It exists because FreeBSD's Capsicum confines a process but gives it no capability-shaped way to obtain or delegate authority. 5BSD keys capability policy to the audit token's image id (`cr_imageid`, audit_token(3): shared on fork, new at every exec), a service registry with sync (`CALL`) and async (`SENDMSG`/`RECVMSG`) messaging, eight service modules (isolation, system gates, coalition, capprotect, node, mount, accounting, channel) plus two test fixtures, and descriptor-level controls (transfer state and ceilings, one-shot exec/fork propagation, capmode-only mmap/lookup). Since 1cfe04dcaf39 the plane is compiled into every kernel (`standard` in `sys/conf/files`); `/dev/mac_capability` is claimed exclusively by capsule at boot and everyone else receives delivered descriptors or uses the ungated `mac_capability_channel_create(2)` pair syscall. The Capsicum side gained `SYF_CAPREQUIRED` (syscalls legal only inside capability mode), capability-mode exec of dynamic images (`kern.elf64.capmode_interp`), environment descriptors (`envfd`), and `CAPENABLED` marking of reboot/kld/jail/audit syscalls so born-in-capmode gate daemons can act through held claims. Kernel-facing client libraries are `libcapability` (sync wrapper), `libchannel` (async event-loop channel) and `libcapsulert` (shared wire types and claim parsers).
++The kernel capability core is the trusted computing base of the 5BSD capability plane: a message-passing framework (`mac_capability`) in which every kernel service is reached through a `DTYPE_MAC_CAPABILITY` file descriptor, plus Capsicum and process-descriptor extensions that make a held descriptor, rather than uid/PID/path, the unit of authority. It exists because FreeBSD's Capsicum confines a process but gives it no capability-shaped way to obtain or delegate authority. 5BSD keys capability policy to the audit token's image id (`cr_imageid`, audit_token(3): shared on fork, new at every exec), a service registry with sync (`CALL`) and async (`SENDMSG`/`RECVMSG`) messaging, seven service modules (isolation, system gates, coalition, capprotect, node, mount, channel) plus two test fixtures, and descriptor-level controls (transfer state and ceilings, one-shot exec/fork propagation, capmode-only mmap/lookup). Since 1cfe04dcaf39 the plane is compiled into every kernel (`standard` in `sys/conf/files`); `/dev/mac_capability` is claimed exclusively by capsule at boot and everyone else receives delivered descriptors or uses the ungated `mac_capability_channel_create(2)` pair syscall. The Capsicum side gained `SYF_CAPREQUIRED` (syscalls legal only inside capability mode), capability-mode exec of dynamic images (`kern.elf64.capmode_interp`), environment descriptors (`envfd`), and `CAPENABLED` marking of reboot/kld/jail/audit syscalls so born-in-capmode gate daemons can act through held claims. Kernel-facing client libraries are `libcapability` (sync wrapper), `libchannel` (async event-loop channel) and `libcapsulert` (shared wire types and claim parsers).
+ 
+ ### Inventory table
+ | Item | What it is | Where (paths) | Docs / man pages | Tests | Book coverage today | Status / gaps |
+@@ -96,7 +96,7 @@ The kernel capability core is the trusted computing base of the 5BSD capability
+ | coalition service | Capability-handle resource groups (procdescs, jail descs, instances, sockets, shm, nested); ENLIST/JOIN/TERMINATE/STAT/SET_SIGNAL/GRACEFUL/SET_DEADLINE/SET_WATCHDOG/HEARTBEAT/SET_LEADER/RUSAGE; pdfork coalitions; `kern.mac_capability_coalition.*` | mac_capability_coalition.c (2906) | mac_capability_coalition.4 | coalition_test.c (68) | process-protections.md | shipped; UAF fixed 44fb4ada4b0b |
+ | capprotect service | Per-process integrity shield (MAC policy): SHIELD (self), PROTECT (launcher shields a procdesc target), MINT/AUTHORIZE, CAPMODE, CHROOT; hooks proc_check_{debug,signal,sched,ktrace,wait,suspend,core}, priv_check | mac_capability_capprotect.c (1015) | mac_capability_capprotect.4 (CP_OP_PROTECT, launcher/protector model, per-process shield lifetime, flag masks and hook-to-errno table added in 4b24f728d376) | mac_capability_test.c + shield_helper.c | process-protections.md | shipped (per-PID identity 244b0b955e11); the `mac_capability_capprotect_proto.h` header comment still describes per-fd refcounted flags (section 14, open finding 3) |
+ | node service | Process inspection/control via attached procdesc: 29 NODE_OP_* (stat/cred/rusage/rlimit/nice/affinity/umask/rtprio/pdeathsig/pgrp/session/login/SET_CRED/SIGNAL/REAP_*) | mac_capability_node.c (1462); kern_prot.c `SETCREDF_MAC_LABEL` | mac_capability_node.4 | node_test.c (61) | none | shipped |
+-| mount / accounting | MOUNT/UNMOUNT via `kernel_mount(9)` scoped to caller's jail; racct/rctl CHARGE/RELEASE/SET/rules (PRIV_ACCT); the identity service (nonce SELF/QUERY) is removed by identity T1, the audit token replaces it | mac_capability_{mount,accounting}.c | mac_capability_{mount,accounting}.4 | mount (16), accounting (21) tests | none / mentioned | shipped |
++| mount | MOUNT/UNMOUNT via `kernel_mount(9)` scoped to caller's jail; the identity service (nonce SELF/QUERY) is removed by identity T1, the audit token replaces it; the accounting service (racct/rctl CHARGE/RELEASE/SET/rules) is removed, rctl(8) and rdom(4) replace it | mac_capability_mount.c | mac_capability_mount.4 | mount (16) tests | none / mentioned | shipped |
+ | channel service + `mac_capability_channel_create(2)` | Connected endpoint pairs (MINTABLE); ungated CAPENABLED syscall (SYSCALL_MODULE, dynamic number) returning a self-owned pair for per-process private lookup channels | mac_capability_channel.c; lib/libchannel/channel_syscall.c | mac_capability_channel.4; docs/book/src/plane/discovery-and-lookup.md | channel_test.c (16) | mac-capability.md "Channels" | shipped (P1-P3 done) |
+ | Descriptor transfer state + ceilings | `fde_xfer_state` UNLIMITED/ONCE/NONE and `fde_xfer_caps` ceiling enforced at SCM_RIGHTS/message transfer; CAP_XFER_TWICE removed, multi-hop per hop | sys/kern/sys_capability.c, kern_descrip.c, sys/sys/{filedesc,capsicum}.h | cap_xfer_limit.2, cap_xfer_rights_limit.2 | tests/sys/kern/cap_xfer_test.c (19) | mac-capability.md "Transfer and propagation" | shipped |
+ | Exec/fork locks, capmode-only mmap/lookup | `fde_cloexec_state`/`fde_clofork_state` UNLOCKED/LOCKED/ONCE (kernel-forced regardless of FD_CLOEXEC/FD_CLOFORK); monotone per-fd flags requiring capmode for mmap or *at() dirfd use | same files | cap_cloexec_limit.2, cap_clofork_limit.2, cap_mmap_capmode.2, cap_lookup_capmode.2 | cap_confinement_test.c (26) | writing-components.md mentions cloexec/clofork; mmap/lookup none | shipped |
+@@ -138,7 +138,7 @@ BSDTime/libtimecmp source migration now uses FIDL; installed-plane and real-gate
+ ### Public interfaces a developer would use
+ - Syscalls (sys/kern/syscalls.master): 1000 `cap_xfer_limit`, 1001 `cap_cloexec_limit`, 1002 `cap_clofork_limit`, 1003 `cap_xfer_rights_limit`, 1004 `cap_xfer_ioctls_limit`, 1005 `cap_xfer_fcntls_limit`, 1007 `pdcmp`, 1008 `pdincapmode`, 1009 `cap_mmap_capmode`, 1010 `cap_lookup_capmode`, 1011 `cap_process` (all CAPENABLED); 1006 `pdself` (CAPREQUIRED); dynamic `mac_capability_channel_create(int fds[2])` (CAPENABLED). Man pages in lib/libsys/*.2.
+ - Capability-fd ioctls (sys/dev/mac_capability/mac_capability_ioctl.h): CONNECT, SENDMSG, RECVMSG, CALL, GETINFO, REVOKE_{SEND,RECV,CALL,MINT}, TERMINATE, MINT_INSTANCE.
+-- Wire ops (sys/dev/mac_capability/*_proto.h): FI_OP_*, SYS_OP_*/SYS_GATE_*, COALITION_OP_*, CP_OP_*, NODE_OP_*, MOUNT_OP_*, ACCT_OP_*, CHANNEL_OP_CREATE.
++- Wire ops (sys/dev/mac_capability/*_proto.h): FI_OP_*, SYS_OP_*/SYS_GATE_*, COALITION_OP_*, CP_OP_*, NODE_OP_*, MOUNT_OP_*, CHANNEL_OP_CREATE.
+ - Kernel service API (sys/dev/mac_capability/mac_capability.h): `mac_capability_service_create/destroy`, `_reply`, `_notify`, `_forward`, `_instance_{revoke,hold,rele,kick,set_priv,get_priv,get_badge}`, `_mint_fp`, `_msg_{data,datalen,fds,fcaps,nfds,badge,token,cred}`.
+ - Libraries: `<capability.h>` (lib/libcapability), `<channel.h>` (lib/libchannel), `<capsulert.h>`/`<claim_parse.h>` and protocol headers (lib/libcapsulert); libc `envfd_create()` (`<sys/envfd.h>`).
+ - kqueue: EVFILT_PROCDESC NOTE_FORK/EXEC/CAPMODE/JAILED/SETUID/CHROOT; EVFILT_ENVFD; EVFILT_READ/WRITE on capability fds.
+@@ -696,7 +696,7 @@ The userland plane is the process spine that turns the kernel's mac_capability p
+ | Profile catalog | 240 profiles: tcp(19) sched(17) mac(11) proc(10) oes(7) vm/zfs/syscall/socket/malloc/io/file, capsicum, casper, jail, audit, bhyve, capability-services, mac-capability-*, plus python/node/postgresql USDT | cddl/usr.sbin/bsdinstruments/profiles/*.d → /usr/share/bsdinstruments/profiles | bsdinstruments.8 lists locations only | compile-checked in bsdinstruments_test | none (no catalog listing) | shipped; no per-profile reference doc |
+ | libotelexport | Shared exporter library: text, JSONL, collapsed stacks, OTLP/HTTP+JSON (logs + metrics, gzip, OTEL_* env), resource attrs, drop accounting | lib/libotelexport (2,462 l; otelexport.h) | `libotelexport.3` (added in 4b24f728d376) | lib/libotelexport/tests/otelexport_test.c (379 l) | mentioned in observablebsd.md, architecture.md | shipped; private-ish API (`oe_*`) |
+ | share/dtrace scripts | 83 new ready-to-run scripts (95 installed with the 12 upstream ones): security watchers (authwatch, privesc, capwatch, jailwatch, tamperwatch, rootkit-kld, surveil, container-escape, fileless-exec, cred-theft, secreport...), plane observers (mac_capability-* ×15, capsule-* ×8, switchboard-* ×11, trustedzfs-*, capsicum-*), subsystem flows (aio/mqueue/vsock/blued/zfs-admin/vmm-passthru/rpi-wifi) | share/dtrace/* , share/dtrace/Makefile | headers in each script; none in man | tests/sys/kern/dtrace_catalog_test.sh (compiles 14 security scripts against loaded providers) | switchboard-anoint mentioned in security/ipc-anointments.md; otherwise none | shipped (7dba8f605fea, 31de54c99466, e869b86d7a4a, b0f35cda83e2 ...) |
+-| Kernel SDT providers | 62 new providers; roughly 630 probe definitions (568 `SDT_PROBE_DEFINE*`/`LIN_SDT_PROBE_DEFINE*` plus 61 `MAC_*_PROBE_DEFINE*` lines added under `sys/` since bc301fee4cb). Biggest: mac_capability (33 core: connect/send/call/dispatch/reply/forward/revoke/fd-install/fd-receive/fd-mint/rights-change/queue-pressure...), mac_capability_coalition (17), _isolation (12), _channel/_system/_capprotect/_node/_mount/_acct; procctl(26), aio(25), capsicum(25), mqueue(22), abac(21), unpcb/socket/shmfd/pts/tty, vsock, envfd, oes, trustedzfs, zfs_handle, jail/jaildesc, cred/priv, imgact, kld, ktrace, bluetooth, virtio/vtblk, linuxkpi_* | sys/dev/mac_capability/*.c (82 probes), sys/kern/*.c, sys/security/{mac_abac,oes,audit}, sys/netgraph/bluetooth, sys/dev/virtio | probe signatures documented only inside share/dtrace script headers | dtrace_catalog_test.sh | "capability plane's decisions are probes too" paragraph in observablebsd.md | shipped; no provider reference doc |
++| Kernel SDT providers | 62 new providers; roughly 630 probe definitions (568 `SDT_PROBE_DEFINE*`/`LIN_SDT_PROBE_DEFINE*` plus 61 `MAC_*_PROBE_DEFINE*` lines added under `sys/` since bc301fee4cb). Biggest: mac_capability (33 core: connect/send/call/dispatch/reply/forward/revoke/fd-install/fd-receive/fd-mint/rights-change/queue-pressure...), mac_capability_coalition (17), _isolation (12), _channel/_system/_capprotect/_node/_mount; procctl(26), aio(25), capsicum(25), mqueue(22), abac(21), unpcb/socket/shmfd/pts/tty, vsock, envfd, oes, trustedzfs, zfs_handle, jail/jaildesc, cred/priv, imgact, kld, ktrace, bluetooth, virtio/vtblk, linuxkpi_* | sys/dev/mac_capability/*.c (82 probes), sys/kern/*.c, sys/security/{mac_abac,oes,audit}, sys/netgraph/bluetooth, sys/dev/virtio | probe signatures documented only inside share/dtrace script headers | dtrace_catalog_test.sh | "capability plane's decisions are probes too" paragraph in observablebsd.md | shipped; no provider reference doc |
+ | Userland USDT providers | 64 `*_provider.d` files: capsule (57 probes: claims, minting, shield, converge, world-stop...), switchboard (72: svc lifecycle, naming, anoint/mint, on-demand, endpoint, quiesce...), libservice `service_ambient`, libchannel, libshmring, every BSD* daemon + *cmp client lib (tracecmp, logcmp, networkcmp, notify...), libcasper + 8 cap_* services, 19 PAM modules, login, su, cron, inetd, syslogd, devd, jail, logincap, blued/meshd | usr.sbin/capsule/capsule_provider.d, usr.sbin/switchboard/switchboard_provider.d, lib/*/…_provider.d, lib/libpam/modules/*/ | none (probe lists in .d only) | indirectly via daemon tests | ipc-anointments.md (#dtrace); observablebsd.md | shipped (ec932ce37c73 + daemon commits) |
+ | BSDTrace (system.Trace) | Capability-mode DTrace broker: per-connection worker; default-deny explicit label allow-list; delegates one consumer fd (ioctl-allowlisted, transfer-once, CLOFORK/CLOEXEC); 30 s idle close; 256 workers; audited; `bsdtrace` USDT provider (session-start/end, delegate, reject) | usr.sbin/BSDTrace (tracecmp.c, tracecmp_policy.c, capbundle/) | BSDTrace.8 (since 4b24f728d376: the policy file is `Config/bsdtrace.allow`, opened with `service_config_open()` on the delivered Config directory, i.e. `/Capabilities/System/Trace.cap/Units/bsdtrace.unit/Config/bsdtrace.allow`; `/etc/bsdtrace.allow` is only tracectl's default input) | tests/policy_test.c, session_test.c, bundle_test.sh | chapter observablebsd.md §BSDTrace; architecture.md | shipped; renamed from traced (131e62bcfb6d); policy is coarse (who, not what) |
+ | libtracecmp | Client: `tracecmp_open()`, `tracecmp_dtrace_open()` (RAM/CPU-scaled buffer defaults, wraps dtrace_fdopen), `tracecmp_stats()`; wire ops HELLO/OPEN/STATS; `tracecmp` USDT provider | lib/libtracecmp (tracecmp.h, tracecmp_protocol.h) | libtracecmp.3 (current since 4b24f728d376: BSDTrace(8) and the Config/bsdtrace.allow path) | tests/tracecmp_test.c, client_lifecycle_test.c (fake_service) | observablebsd.md | shipped |
+@@ -927,7 +927,7 @@ This area is everything between `git clone` and a booted 5BSD machine: the build
+ | Linuxulator QEMU gate | `qemu-gate.py` boots pre-staged ZFS-root guests, requires complete named case sets (memfd, unshare, xstate, ptrace, cookie, quota, OFD…); ~20 per-topic `qemu-*.py`/`guest-*.sh`/`build-*.sh` pairs | `tools/test/linuxulator/` (62 files) | `tools/test/linuxulator/README.md`; gate doc | — | none | shipped; UFS-root run fails the gate |
+ | Capsicum/descriptor rights tests | `cap_confinement` (cap_cloexec/clofork_limit), `cap_xfer`, `capmode_interp` (dynamic exec from capmode, 3 helper variants), `envfd_test` (exclusive), jaildesc/timerfd/readahead/fadvise rights, `cap_pure_test`, `cryptodesc_test`, fdescfs `fdpath_test`, `mac_test_hooks_test` | `tests/sys/kern/`, `tests/sys/capsicum/`, `tests/sys/opencrypto/`, `tests/sys/fs/fdescfs/`, `tests/sys/mac/` | `docs/book/src/develop/testing.md`; `envfd.2` | ~340 cases | none | shipped |
+ | DTrace catalog test | compiles the 14 installed `/usr/share/dtrace` security scripts (authwatch, capwatch, denials, privesc, mac_capability-*, vmm-passthru…) against loaded providers | `tests/sys/kern/dtrace_catalog_test.sh` | — | 1 program | none | shipped; root |
+-| mac_capability kernel suite | 10 ATF programs (~506 cases): channel, coalition (exhaustion + jail-teardown race), isolation, identity, node, accounting, procdesc, mount, system gates; fixture services loaded by the cases from /usr/tests/sys/mac_capability/fixtures | `tests/sys/mac_capability/` | `docs/mac_capability-architecture.md` | is the tests | none | shipped; pkg `mac-capability-tests` (with its fixture modules); plane-on and enforced plane-off VM tiers |
++| mac_capability kernel suite | 10 ATF programs (~506 cases): channel, coalition (exhaustion + jail-teardown race), isolation, identity, node, procdesc, mount, system gates; fixture services loaded by the cases from /usr/tests/sys/mac_capability/fixtures | `tests/sys/mac_capability/` | `docs/mac_capability-architecture.md` | is the tests | none | shipped; pkg `mac-capability-tests` (with its fixture modules); plane-on and enforced plane-off VM tiers |
+ | TrustedZFS handle suites | zfshandle (10 programs, ~56 cases: rights, derive, pin, pool, mount, verbs, security, hardening) + tzfs config test; 2 BSDFilesystem tests disabled pending fake-service harness | `tests/sys/zfshandle/`, `tests/sys/tzfs/` | `docs/trustedzfs-design.md` | is the tests | none | shipped; TODO in `tzfs/Makefile` |
+ | OES suite | 46 PLAIN C tests + contract-matrix ATF + 32-bit rejection sh; open `/dev/oes` | `tests/sys/security/oes/` | `docs/book/src/capability/oes.md` | is the tests | none | shipped; pkg `oes-tests` |
+ | mac_abac suite | parser + kernel + smoke (root, kmod, exclusive) | `tests/sys/security/mac_abac/` | — | ~24 cases | none | shipped; pkg `mac-abac-tests` |
+diff --git a/docs/book/src/appendix/glossary.md b/docs/book/src/appendix/glossary.md
+index 567eaa49ec..fef673840f 100644
+--- a/docs/book/src/appendix/glossary.md
++++ b/docs/book/src/appendix/glossary.md
+@@ -84,7 +84,7 @@ hold, mint, deliver or check such capabilities.
+ | Linuxulator | The FreeBSD Linux ABI as shipped by 5BSD: default on, 64-bit only, grown to the Linux 7.3 table, policed by MAC beneath the translation boundary. | `linux(4)`, `compat.linux.*` | [Linux Emulation](../compat/linux/overview.md) |
+ | lookup channel | Kernel-held discovery route inherited across fork and exec, separate from software authority. | `cap_process`, `service_process_info` | [Discovery and the Lookup Channel](../plane/discovery-and-lookup.md) |
+ | mac_abac | The optional, static, boot-only label-based Type Enforcement MAC policy with first-match rules managed by `mac_abac_ctl(8)` and `mac_abacd(8)`. | `options MAC_ABAC`, mac_abac(4) | [Attribute-Based Access Control](../capability/mac-abac.md) |
+-| mac_capability | The mandatory kernel capability framework: service registry, messaging, and the isolation, system, coalition, capprotect, node, mount, accounting and channel services. | mac_capability(4) and the eight service pages (retired: cap_rt, CMI; `mac_capability_*.ko` as loadable modules) | [The MAC Capability Framework](../capability/mac-capability.md) |
++| mac_capability | The mandatory kernel capability framework: service registry, messaging, and the isolation, system, coalition, capprotect, node, mount and channel services. | mac_capability(4) and the seven service pages (retired: cap_rt, CMI; `mac_capability_*.ko` as loadable modules) | [The MAC Capability Framework](../capability/mac-capability.md) |
+ | mac_veriexec, veriexec | The verified-execution policy, compiled in but not enforcing: no signed base manifest exists yet; design as if it will enforce. | `options MAC_VERIEXEC`, `veriexec(8)` | [Verified Execution](../capability/veriexec.md) |
+ | manifest | The `Unit.ucl` file that declares a unit's program, activation, restart, control, visibility, domain, limits, protection and holds. | `switchboard(5)` | [Bundles and Manifests](../plane/bundles-and-manifests.md) |
+ | mint, minting | Creating a capability from a held capability, such as an instance or a resource token. | `MINT_INSTANCE`, `FI_OP_MINT` | [The Authority Model](../capability/authority-model.md) |
+diff --git a/docs/book/src/appendix/man-index.md b/docs/book/src/appendix/man-index.md
+index c8be22e3fc..9e66ff2c56 100644
+--- a/docs/book/src/appendix/man-index.md
++++ b/docs/book/src/appendix/man-index.md
+@@ -104,7 +104,6 @@ was retired with the channel service in channel S5; see channel(4).
+ | Page | Description |
+ |---|---|
+ | mac_capability(4) | Capability Message Interface |
+-| mac_capability_accounting(4) | MAC_CAPABILITY per-process resource accounting and enforcement |
+ | mac_capability_capprotect(4) | MAC_CAPABILITY capability protection service |
+ | mac_capability_coalition(4) | capability-based resource group management |
+ | mac_capability_isolation(4) | MAC_CAPABILITY resource isolation service |
+diff --git a/docs/book/src/capability/coalitions-and-accounting.md b/docs/book/src/capability/coalitions-and-accounting.md
+index 0362cfad1b..7409267195 100644
+--- a/docs/book/src/capability/coalitions-and-accounting.md
++++ b/docs/book/src/capability/coalitions-and-accounting.md
+@@ -4,11 +4,11 @@ A coalition is a group of kernel resources, processes first among them,
+ held under one `mac_capability` instance so that they live and die
+ together. 5BSD has it because a supervisor that launches a sandboxed unit
+ needs a handle that outlives PIDs, survives the unit forking helpers, and
+-cannot be argued with: closing the coalition kills everything in it. The
+-accounting service beside it exposes racct(4) and rctl(8) through the same
+-descriptor discipline. This chapter covers both, the manifest `limits`
+-block that switchboard applies at launch, and what those limits do and do
+-not promise.
++cannot be argued with: closing the coalition kills everything in it.
++Coalitions group and stop; they do not account for or limit resources.
++This chapter covers coalitions, how resource accounting relates to them,
++the manifest `limits` block that switchboard applies at launch, and what
++those limits do and do not promise.
+ 
+ ## What a coalition is
+ 
+@@ -203,49 +203,27 @@ channel with `service_heartbeat(3)`; no shipped component calls
+ `COALITION_OP_SET_WATCHDOG` or `COALITION_OP_HEARTBEAT`. Both remain
+ available to a supervisor that wants a kernel-enforced dead-man switch.
+ 
+-## The accounting service
++## Resource accounting
+ 
+-The `accounting` service (`mac_capability_accounting(4)`) is a
+-capability-shaped front end to racct and rctl. Connecting requires
+-`PRIV_ACCT`, which under the stock priv(9) rules means root; this is one
+-of the transitional uid gates listed in
+-[The Authority Model](authority-model.md). Every operation targets the
+-process named by an attached process descriptor, or the caller when none
+-is attached.
+-
+-| Operation | Kernel primitive | Notes |
+-|---|---|---|
+-| `ACCT_OP_CHARGE` | `racct_add()` | any `RACCT_*` resource up to `RACCT_MAX`; `ACCT_STATUS_DENIED` when a limit would be exceeded, or when the process would hold more than about 4.6e13, the bound that keeps the sums of a user, jail and login class from overflowing; an amount above `INT64_MAX` is `EINVAL` |
+-| `ACCT_OP_RELEASE` | `racct_sub()` | refused for resources that are not droppable (`RACCT_CAN_DROP`), and for `RACCT_NPROC` and `RACCT_NTHR`, which the kernel releases itself; the amount is clamped to current usage so a delegated holder cannot drive the counter negative |
+-| `ACCT_OP_SET` | `racct_set()` | absolute value, with the same bound as a charge; it cannot lower `RACCT_NPROC`, `RACCT_NTHR`, `RACCT_CPU` or `RACCT_WALLCLOCK`; a value above `INT64_MAX` is `EINVAL` |
+-| `ACCT_OP_ADD_RULE`, `ACCT_OP_REMOVE_RULE` | `rctl_rule_add()` / `_remove()` | actions `ACCT_RULE_DENY`, `LOG`, `THROTTLE`, `SIGNAL` (with a signal number), on a `RACCT_*` resource and a threshold; a threshold above `INT64_MAX` answers `ACCT_STATUS_ERR` |
+-| `ACCT_OP_GET_RULES` | rule walk | up to `ACCT_MAX_RULES` (16) entries |
+-
+-The bound covers what callers of the service charge. The kernel's own
+-charges are refused only where a counter must stay exact and could not hold
+-the sum. Virtual memory is not refused: it counts address space, so an
+-ordinary user could otherwise fill the host's counter with guard mappings and
+-make every `mmap(2)` and `fork(2)` fail. Its counters stop at `INT64_MAX`
+-instead, and can undercount until the use they count has dropped to zero. For
+-a container that is never empty, such as the host, that can be the next boot.
+-
+-The resources it charges are therefore whatever racct(4) counts: CPU
+-time, RSS, swap, memory locked, file descriptors, processes, and the rest
+-of the `RACCT_*` set. A kernel built without `RACCT` or `RCTL` answers
+-`ACCT_STATUS_ERR`; 5BSD kernels build with both on by default, and resource
+-accounting cannot be disabled at boot: the `RACCT_DEFAULT_TO_DISABLED`
+-option is gone and a `kern.racct.enable=0` tunable is ignored with a
+-console notice, so rctl rules are always effective. Related read-only views live in the `node`
++racct(4) counts resources per process, user, login class and jail, and
++rctl(8) limits them. 5BSD kernels build with both, and resource accounting
++cannot be disabled at boot: the `RACCT_DEFAULT_TO_DISABLED` option is gone
++and a `kern.racct.enable=0` tunable is ignored with a console notice, so
++rctl rules are always effective. Read-only views live in the `node`
+ service: `NODE_OP_GET_RACCT` reads one counter with its limit and headroom,
+ `NODE_OP_GET_RLIMIT`/`SET_RLIMIT` read and set one rlimit, and
+ `NODE_OP_RUSAGE` reads live usage, all through an attached process
+-descriptor.
+-
+-No shipped daemon drives the accounting service today. libservice(3)
+-recognises `accounting` as a capability name a launcher may deliver, and
+-the ATF program `mac_capability_accounting_test.c` proves the operations,
+-but neither switchboard nor any provider charges or sets rules through it.
+-Its DTrace provider is `mac_capability_acct` (`state`, `deny`).
++descriptor. There is no capability service that charges usage or manages
++rules: rules are added with rctl(8), and limits for a unit belong to its
++resource domain (rdom(4)).
++
++racct refuses the kernel's own charges only where a counter must stay exact
++and could not hold the sum. Virtual memory is not refused: it counts
++address space, so an ordinary user could otherwise fill the host's counter
++with guard mappings and make every `mmap(2)` and `fork(2)` fail. Its
++counters stop at `INT64_MAX` instead, and can undercount until the use they
++count has dropped to zero. For a container that is never empty, such as
++the host, that can be the next boot.
+ 
+ ## Manifest limits
+ 
+@@ -290,10 +268,10 @@ the classic setrlimit(2) ceilings, applied early and made unraisable. A
+ unit that wants an aggregate view can sum `ki_rusage`, `ki_rssize` and
+ `ki_size` over the processes whose `ki_coalition` is the coalition's id
+ (see `ps -o coal`), but that is observation, not enforcement; aggregate
+-usage per unit is the job of its resource domain, rdom(4). Group-wide enforcement is what rctl(8) rules
+-are for, and the plane does not create any from the manifest; an operator
+-who needs a per-unit memory cap that survives forking must add an rctl
+-rule, or a supervisor must use the accounting service, today.
++usage per unit is the job of its resource domain, rdom(4). Group-wide
++enforcement is what rctl(8) rules are for, and the plane does not create
++any from the manifest; an operator who needs a per-unit memory cap that
++survives forking must add an rctl rule today.
+ 
+ ## Tests and status
+ 
+@@ -305,8 +283,6 @@ procdesc naming, cycle and depth refusal, survival of the parent's close),
+ the kinfo export, and the release signal;
+ `usr.sbin/switchboard/tests/responsibility_test.c` pins the parent decision
+ against the management model;
+-`mac_capability_accounting_test.c` covers charge, release, set and rules;
+-`lib/libcapbundle/tests` pins the `limits` parser. The coalition and
+-accounting services are shipped and static. Open items: the coalition
+-watchdog has no plane user, the accounting service has no plane user, and
+-manifest limits remain per-process rlimits with no racct-backed group cap.
++`lib/libcapbundle/tests` pins the `limits` parser. The coalition service is
++shipped and static. Open items: the coalition watchdog has no plane user,
++and manifest limits remain per-process rlimits with no group cap.
+diff --git a/docs/book/src/capability/mac-capability.md b/docs/book/src/capability/mac-capability.md
+index ee7784c78f..45c184fdc1 100644
+--- a/docs/book/src/capability/mac-capability.md
++++ b/docs/book/src/capability/mac-capability.md
+@@ -33,7 +33,6 @@ record and channel bindings). Eight named services sit on top of it.
+ | `system` | CALL | yes | the twelve privileged-operation gates and their perform ops | mac_capability_system(4) |
+ | `coalition` | CALL and SENDMSG, notifies | no | resource groups torn down together | mac_capability_coalition(4) |
+ | `node` | CALL | no | per-process inspection and control through an attached procdesc | mac_capability_node(4) |
+-| `accounting` | CALL | no | racct charge/release/set and rctl rules; connect needs `PRIV_ACCT` | mac_capability_accounting(4) |
+ | `channel` | SENDMSG/RECVMSG, mintable | no | connected endpoint pairs for process-to-process messaging | mac_capability_channel(4) |
+ | `mount` | CALL | no | mount and unmount through `kernel_mount(9)`, scoped to the caller's jail | mac_capability_mount(4) |
+ 
+@@ -335,7 +334,7 @@ DTrace providers, one per module:
+ | `mac_capability_isolation`, `_capprotect`, `_system` | deny, allow, state (plus per-class deny/allow and token-narrow for isolation) |
+ | `mac_capability_coalition` | create, enlist, join, terminate, close, member-exit, leader-exit, fork-inherit, deadline and watchdog events, call-done, deny |
+ | `mac_capability_channel` | create, forward, handler-done, state |
+-| `mac_capability_node`, `mac_capability_acct`, `mac_capability_mount` | call-done or state, deny |
++| `mac_capability_node`, `mac_capability_mount` | call-done or state, deny |
+ 
+ The descriptor layer has its own providers in `sys/kern`: `capsicum`
+ (rights, ioctl and fcntl limits, checks, denials), `fd` (install, dup,
+diff --git a/docs/book/src/develop/testing.md b/docs/book/src/develop/testing.md
+index 379ca06575..19314d4215 100644
+--- a/docs/book/src/develop/testing.md
++++ b/docs/book/src/develop/testing.md
+@@ -432,7 +432,7 @@ program (`py_unittest` in `bsd_build_test.sh`) fail on an expected failure
+ and skip, naming each subtest, when any subtest skipped: a bare
+ `OK (skipped=N)` is not a pass.
+ 
+-`mac_capability_accounting_racct_test` needs a boot with the ignored
++`racct_tunable_test` (tests/sys/kern) needs a boot with the ignored
+ `kern.racct.enable=0` tunable: run it with `RACCT_TUNABLE_ZERO=1`; elsewhere
+ its cases skip with `DEFERRED_RACCT_ZERO_TIER`.  Cases that need the test
+ kernel's handler park (`debug.mac_capability.test_park_*`, GENERIC-TEST) or its
+diff --git a/docs/descriptor-addressing-ledger.md b/docs/descriptor-addressing-ledger.md
+index 5f67555b52..d7fc63c626 100644
+--- a/docs/descriptor-addressing-ledger.md
++++ b/docs/descriptor-addressing-ledger.md
+@@ -11,9 +11,9 @@ for finishing that. Counts are from `sys/kern/syscalls.master` (593 slots,
+ 
+ | DTYPE | Capability for | Origin |
+ |---|---|---|
+-| PROCDESC | one process: pdkill, pdgetpid, pdwait, pdcmp, pdincapmode; target of the node, accounting, identity and capprotect services | stock + 5BSD ops |
++| PROCDESC | one process: pdkill, pdgetpid, pdwait, pdcmp, pdincapmode; target of the node, identity and capprotect services | stock + 5BSD ops |
+ | JAILDESC | one prison: `JAIL_USE_DESC` family, jail_attach_jd, jail_remove_jd, EVFILT_JAILDESC | stock |
+-| MAC_CAPABILITY | a service instance: CALL, SENDMSG, RECVMSG, MINT_INSTANCE, REVOKE; services `system`, `node`, `accounting`, `identity`, `coalition`, `capprotect`, `isolation`, `mount`, `channel` | 5BSD |
++| MAC_CAPABILITY | a service instance: CALL, SENDMSG, RECVMSG, MINT_INSTANCE, REVOKE; services `system`, `node`, `identity`, `coalition`, `capprotect`, `isolation`, `mount`, `channel` | 5BSD |
+ | ENVFD | a named, sealable environment value; EVFILT_ENVFD | 5BSD |
+ | ZFSHANDLE | a dataset or pool pinned by guid with a fixed rights mask; minted by name once, then `ZFD_*` by fd only | 5BSD |
+ | EVENTFD, TIMERFD, INOTIFY, CRYPTO (+EVFILT_CRYPTODESC), KQUEUE, MQUEUE, SHM, SEM, PTS, DEV, SOCKET | stock objects | stock |
+@@ -44,7 +44,6 @@ Pid-addressed syscalls that already have a descriptor form through the
+ | SET/GET_PDEATHSIG, REAP_* | procctl PDEATHSIG and REAP |
+ | SIGNAL | kill and sigqueue (no value payload) |
+ 
+-`ACCT_OP_*` replaces rctl_add/remove/get_rules for the process subject;
+ `COALITION_OP_*` replaces killpg and process-group waiting with a lifecycle
+ descriptor; `CP_OP_PROTECT` shields a procdesc target; `audit_token_get(2)`
+ reads a procdesc's process identity (it replaced the retired
+diff --git a/docs/mac_capability-architecture.md b/docs/mac_capability-architecture.md
+index d3c205ce4c..f2addc4715 100644
+--- a/docs/mac_capability-architecture.md
++++ b/docs/mac_capability-architecture.md
+@@ -835,7 +835,6 @@ sys/dev/mac_capability/
+     mac_capability_system.c       system gate enforcement via MACF
+     mac_capability_coalition.c    resource group management (enlist, terminate, timers)
+     mac_capability_node.c         per-process inspection/control via procdesc
+-    mac_capability_accounting.c   per-process racct/rctl operations
+     mac_capability_mount.c        capability-based filesystem mounting
+     mac_capability_channel.c      bidirectional capability channel
+ 
+@@ -901,7 +900,6 @@ tests/sys/mac_capability/         ATF kernel tests via kyua
+ - **mac_capability_coalition_proto.h** -- coalition wire protocol
+ - **mac_capability_channel_proto.h** -- capability channel wire protocol
+ - **mac_capability_node_proto.h** -- node service wire protocol
+-- **mac_capability_accounting_proto.h** -- accounting service wire protocol
+ - **mac_capability_mount_proto.h** -- mount service wire protocol
+ 
+ ## DTrace Probes
+diff --git a/lib/libservice/libservice.c b/lib/libservice/libservice.c
+index bc7f08434e..37d563e87e 100644
+--- a/lib/libservice/libservice.c
++++ b/lib/libservice/libservice.c
+@@ -196,7 +196,6 @@ service_capability_name_valid(const char *name)
+ 	if (name == NULL)
+ 		return (false);
+ 	if (strcmp(name, "mount") == 0 || strcmp(name, "node") == 0 ||
+-	    strcmp(name, "accounting") == 0 ||
+ 	    strcmp(name, "container") == 0 || strcmp(name, "bundle") == 0)
+ 		return (true);
+ 	/*
+diff --git a/lib/libservice/tests/capd_service_fixture.c b/lib/libservice/tests/capd_service_fixture.c
+index 02cfdc1afe..1517503e44 100644
+--- a/lib/libservice/tests/capd_service_fixture.c
++++ b/lib/libservice/tests/capd_service_fixture.c
+@@ -1333,7 +1333,7 @@ static int
+ scenario_capability_services(const char *result)
+ {
+ 	static const char *const names[] = {
+-	    "mount", "node", "accounting"
++	    "mount", "node"
+ 	};
+ 	struct capability_info info;
+ 	FILE *out;
+diff --git a/share/dtrace/mac_capability-audit b/share/dtrace/mac_capability-audit
+index 02c0dd7b97..38cdbd53a1 100755
+--- a/share/dtrace/mac_capability-audit
++++ b/share/dtrace/mac_capability-audit
+@@ -150,22 +150,6 @@ mac_capability_mount:::deny
+ 	@denies["mount", copyinstr(arg0)] = count();
+ }
+ 
+-mac_capability_acct:::state
+-{
+-	printf("%-6d %-6s %-6s %-18s %-14s %-16s %-10d resource=%-6d amount=%d status=%d\n",
+-	    arg4, "-", "-", "-", copyinstr(arg0), "accounting", arg1,
+-	    arg1, arg2, arg3);
+-	@events[copyinstr(arg0)] = count();
+-}
+-
+-mac_capability_acct:::deny
+-{
+-	printf("%-6d %-6s %-6s %-18s %-14s %-16s %-10s uid=%d errno=%d\n",
+-	    pid, "-", "-", "-", "deny", "accounting", copyinstr(arg0),
+-	    arg1, arg2);
+-	@denies["accounting", copyinstr(arg0)] = count();
+-}
+-
+ mac_capability_coalition:::deny
+ {
+ 	printf("%-6d %-6s %-6s %-18s %-14s %-16s %-10s errno=%d\n",
+diff --git a/share/dtrace/mac_capability-denials b/share/dtrace/mac_capability-denials
+index 0f25bba894..c7c5a38803 100755
+--- a/share/dtrace/mac_capability-denials
++++ b/share/dtrace/mac_capability-denials
+@@ -74,14 +74,6 @@ mac_capability_mount:::deny
+ 	@denies["mac_capability_mount", copyinstr(arg0)] = count();
+ }
+ 
+-mac_capability_acct:::deny
+-{
+-	printf("%-6d %-18s %-20s %-14s %-18s %-18s uid=%d errno=%d\n",
+-	    pid, "mac_capability_acct", "deny", copyinstr(arg0), "-", "-",
+-	    arg1, arg2);
+-	@denies["mac_capability_acct", copyinstr(arg0)] = count();
+-}
+-
+ mac_capability_node:::deny
+ {
+ 	printf("%-6d %-18s %-20s %-14s %-18s %-18s target=%d\n",
+diff --git a/share/dtrace/mac_capability-summary b/share/dtrace/mac_capability-summary
+index 2d4474009e..2bc328646b 100755
+--- a/share/dtrace/mac_capability-summary
++++ b/share/dtrace/mac_capability-summary
+@@ -39,7 +39,6 @@ mac_capability_node:::call-done { @nodeops[arg0] = count(); }
+ mac_capability_node:::deny { @nodedeny[copyinstr(arg0)] = count(); }
+ mac_capability_mount:::state { @mountstate[copyinstr(arg0), copyinstr(arg1)] = count(); }
+ mac_capability_mount:::deny { @mountdeny[copyinstr(arg0), copyinstr(arg1)] = count(); }
+-mac_capability_acct:::state { @acctstate[copyinstr(arg0), arg1] = count(); }
+ mac_capability_coalition:::deny { @codeny[copyinstr(arg0), arg1] = count(); }
+ mac_capability:::queue-pressure { @pressure[copyinstr(arg0), copyinstr(arg2)] = count(); }
+ 
+@@ -118,9 +117,6 @@ dtrace:::END
+ 	printa("  %-10s %-20s %@d\n", @mountstate);
+ 	printa("  deny %-10s %-20s %@d\n", @mountdeny);
+ 
+-	printf("\n--- Accounting service ---\n");
+-	printa("  %-12s resource=%-6d %@d\n", @acctstate);
+-
+ 	printf("\n--- Coalition denials ---\n");
+ 	printa("  %-16s errno=%-6d %@d\n", @codeny);
+ 
+diff --git a/share/man/man4/BUILD.bazel b/share/man/man4/BUILD.bazel
+index 5a95e599d6..e5355bdd0e 100644
+--- a/share/man/man4/BUILD.bazel
++++ b/share/man/man4/BUILD.bazel
+@@ -274,7 +274,6 @@ _common_pages = [
+     'ltc430x.4',
+     'mac.4',
+     'mac_capability.4',
+-    'mac_capability_accounting.4',
+     'mac_capability_capprotect.4',
+     'mac_capability_channel.4',
+     'mac_capability_coalition.4',
+diff --git a/share/man/man4/Makefile b/share/man/man4/Makefile
+index bd31f2ca2a..701148c640 100644
+--- a/share/man/man4/Makefile
++++ b/share/man/man4/Makefile
+@@ -103,7 +103,6 @@ MAN=	aac.4 \
+ 	carp.4 \
+ 	cas.4 \
+ 	mac_capability.4 \
+-	mac_capability_accounting.4 \
+ 	mac_capability_capprotect.4 \
+ 	mac_capability_coalition.4 \
+ 	mac_capability_isolation.4 \
+diff --git a/share/man/man4/mac_capability.4 b/share/man/man4/mac_capability.4
+index 73ea9679d7..ada112c244 100644
+--- a/share/man/man4/mac_capability.4
++++ b/share/man/man4/mac_capability.4
+@@ -23,7 +23,7 @@
+ .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ .\" SUCH DAMAGE.
+ .\"
+-.Dd December 23, 2026
++.Dd December 26, 2026
+ .Dt MAC_CAPABILITY 4
+ .Os
+ .Sh NAME
+@@ -396,11 +396,6 @@ Per-process inspection and control via
+ .Xr procdesc 4 .
+ See
+ .Xr mac_capability_node 4 .
+-.It Sy mac_capability_accounting
+-Per-process racct/rctl operations via
+-.Xr procdesc 4 .
+-See
+-.Xr mac_capability_accounting 4 .
+ .It Sy mac_capability_mount
+ Capability-based filesystem mounting.
+ See
+@@ -912,7 +907,6 @@ if (kevent(kq, NULL, 0, &ev, 1, NULL) > 0) {
+ .Xr audit_token 3 ,
+ .Xr capsicum 4 ,
+ .Xr mac 4 ,
+-.Xr mac_capability_accounting 4 ,
+ .Xr mac_capability_capprotect 4 ,
+ .Xr mac_capability_coalition 4 ,
+ .Xr mac_capability_isolation 4 ,
+diff --git a/share/man/man4/mac_capability_accounting.4 b/share/man/man4/mac_capability_accounting.4
+deleted file mode 100644
+index 7a83977123..0000000000
+--- a/share/man/man4/mac_capability_accounting.4
++++ /dev/null
+@@ -1,299 +0,0 @@
+-.\"-
+-.\" SPDX-License-Identifier: BSD-2-Clause
+-.\"
+-.\" Copyright (c) 2026 Kory Heard
+-.\"
+-.Dd December 23, 2026
+-.Dt MAC_CAPABILITY_ACCOUNTING 4
+-.Os
+-.Sh NAME
+-.Nm mac_capability_accounting
+-.Nd MAC_CAPABILITY per-process resource accounting and enforcement
+-.Sh SYNOPSIS
+-To load at boot:
+-.Bd -literal -offset indent
+-echo 'mac_capability_accounting_load="YES"' >> /boot/loader.conf
+-.Ed
+-.Pp
+-Wire protocol header:
+-.Bd -literal -offset indent
+-#include <dev/mac_capability/mac_capability_accounting_proto.h>
+-.Ed
+-.Sh DESCRIPTION
+-The
+-.Nm
+-service provides per-process
+-.Xr racct 4
+-resource accounting and
+-.Xr rctl 8
+-enforcement rule management via
+-.Dv MAC_CAPABILITY_CALL .
+-The service is registered under the name
+-.Dq accounting .
+-.Pp
+-Connection requires
+-.Dv PRIV_ACCT
+-privilege.
+-The target process is identified by attaching a
+-.Xr procdesc 4
+-file descriptor to the call.
+-If no fd is attached, the operation targets the caller.
+-.Ss Operations
+-.Bl -tag -width "ACCT_OP_REMOVE_RULE"
+-.It Dv ACCT_OP_CHARGE Pq 1
+-Debit a resource amount via
+-.Fn racct_add .
+-.It Dv ACCT_OP_RELEASE Pq 2
+-Credit a resource amount via
+-.Fn racct_sub .
+-An amount larger than the current usage releases the current usage.
+-A resource that cannot be released, such as
+-.Dv RACCT_CPU ,
+-is refused with
+-.Dv ACCT_STATUS_DENIED .
+-.It Dv ACCT_OP_SET Pq 3
+-Set a resource to an absolute value via
+-.Fn racct_set .
+-.It Dv ACCT_OP_ADD_RULE Pq 4
+-Add an
+-.Xr rctl 8
+-enforcement rule.
+-.It Dv ACCT_OP_REMOVE_RULE Pq 5
+-Remove an
+-.Xr rctl 8
+-enforcement rule.
+-The rule removed is the one with exactly the given limit.
+-.It Dv ACCT_OP_GET_RULES Pq 6
+-Query the active enforcement rules for the target process.
+-.El
+-.Pp
+-The kernel keeps resource counters and rule amounts as signed 64-bit
+-values, so the
+-.Fa amount
+-of a charge or set request and the
+-.Fa limit
+-of a rule request must not exceed
+-.Dv INT64_MAX .
+-A larger value is refused before any counter or rule is changed:
+-a charge or set request fails with
+-.Er EINVAL ,
+-and a rule request is answered with
+-.Dv ACCT_STATUS_ERR .
+-.Pp
+-A user, a jail and a login class are charged for the sum of what their
+-processes use.
+-So that these sums stay within the same range whatever a caller charges, a
+-charge or set request must not leave a process with more than
+-.Dv INT64_MAX
+-divided by twice the largest number of processes, about 4.6e13, of any
+-resource.
+-One that would is answered with
+-.Dv ACCT_STATUS_DENIED ,
+-also without a rule, and changes nothing.
+-This bound does not stop a set request from lowering a usage that is above it
+-already.
+-.Pp
+-The kernel's own charges are not held to that amount.
+-The virtual memory
+-.Pq Dv RACCT_VMEM
+-of all processes together can therefore exceed what a counter holds, because
+-it counts address space, of which a process can map a lot at no cost.
+-.Xr mmap 2
+-and
+-.Xr fork 2
+-do not fail for this.
+-The counter of the user, jail or login class stays at
+-.Dv INT64_MAX ,
+-and can show less than what its processes use until its use has dropped to
+-zero.
+-A counter whose use never does, such as that of the host, can stay low until
+-the next boot.
+-.Pp
+-What was charged of a resource that cannot be released stays with the user,
+-the jail and the login class when the process exits, whether the kernel or a
+-caller charged it.
+-These resources are
+-.Dv RACCT_CPU ,
+-.Dv RACCT_CORE
+-and
+-.Dv RACCT_WALLCLOCK .
+-Their counters stay at
+-.Dv INT64_MAX
+-once they reach it.
+-.Pp
+-The kernel itself releases
+-.Dv RACCT_NPROC
+-and
+-.Dv RACCT_NTHR
+-when a process or a thread exits.
+-They can be raised, but a release request, and a set request to less than
+-the current usage, are answered with
+-.Dv ACCT_STATUS_DENIED .
+-.Pp
+-.Dv RACCT_CPU
+-and
+-.Dv RACCT_WALLCLOCK
+-are totals that only grow.
+-A set request to less than the current usage is answered with
+-.Dv ACCT_STATUS_DENIED .
+-About once a second the kernel sets both to the values it measured, so a
+-higher value does not last.
+-.Pp
+-The amounts and limits of
+-.Dv RACCT_CPU ,
+-.Dv RACCT_WALLCLOCK
+-and
+-.Dv RACCT_PCTCPU
+-are in millionths of the unit that
+-.Xr rctl 8
+-uses: microseconds for the first two, and millionths of a percent of one CPU
+-for the last.
+-.Ss Wire Structures
+-Charge, release, and set operations use:
+-.Bd -literal -offset indent
+-struct acct_charge_request {
+-	uint32_t  op;        /* ACCT_OP_CHARGE/RELEASE/SET */
+-	uint32_t  resource;  /* RACCT_* constant */
+-	uint64_t  amount;
+-} __packed;
+-.Ed
+-.Pp
+-Rule operations use:
+-.Bd -literal -offset indent
+-struct acct_rule_request {
+-	uint32_t  op;        /* ACCT_OP_ADD_RULE/REMOVE_RULE */
+-	uint32_t  resource;  /* RACCT_* constant */
+-	uint32_t  action;    /* ACCT_RULE_* */
+-	uint32_t  signal;    /* signal number if ACCT_RULE_SIGNAL */
+-	uint64_t  limit;     /* trigger threshold */
+-} __packed;
+-.Ed
+-.Pp
+-The get-rules request uses:
+-.Bd -literal -offset indent
+-struct acct_get_rules_request {
+-	uint32_t  op;        /* ACCT_OP_GET_RULES */
+-	uint32_t  _reserved;
+-} __packed;
+-.Ed
+-.Pp
+-The reply for charge, release, set, add-rule, and remove-rule:
+-.Bd -literal -offset indent
+-struct acct_reply {
+-	uint32_t  status;
+-	uint32_t  _pad;
+-} __packed;
+-.Ed
+-.Pp
+-The reply for get-rules:
+-.Bd -literal -offset indent
+-#define ACCT_MAX_RULES  16
+-
+-struct acct_rule_entry {
+-	uint32_t  resource;
+-	uint32_t  action;
+-	uint32_t  signal;
+-	uint32_t  _pad;
+-	uint64_t  limit;
+-} __packed;
+-
+-struct acct_rules_reply {
+-	uint32_t               status;
+-	uint32_t               nrules;
+-	struct acct_rule_entry rules[ACCT_MAX_RULES];
+-} __packed;
+-.Ed
+-.Ss Rule Actions
+-.Bl -column "Dv ACCT_RULE_THROTTLE" "Value" "send signal" -offset indent
+-.It Sy Constant Ta Sy Value Ta Sy Description
+-.It Dv ACCT_RULE_DENY Ta 1 Ta fail allocation
+-.It Dv ACCT_RULE_LOG Ta 2 Ta log violation
+-.It Dv ACCT_RULE_THROTTLE Ta 3 Ta sleep process
+-.It Dv ACCT_RULE_SIGNAL Ta 4 Ta send signal
+-.El
+-.Pp
+-When
+-.Fa action
+-is
+-.Dv ACCT_RULE_SIGNAL ,
+-the
+-.Fa signal
+-field specifies the signal number (1 through
+-.Dv _SIG_MAXSIG ) .
+-.Ss Status Codes
+-.Bl -column "Dv ACCT_STATUS_DENIED" "Value" -offset indent
+-.It Sy Constant Ta Sy Value
+-.It Dv ACCT_STATUS_OK Ta 0
+-.It Dv ACCT_STATUS_ERR Ta 1
+-.It Dv ACCT_STATUS_DEAD Ta 2
+-.It Dv ACCT_STATUS_DENIED Ta 3
+-.It Dv ACCT_STATUS_EPERM Ta 4
+-.El
+-.Pp
+-.Dv ACCT_STATUS_DEAD
+-is returned when the target process has exited.
+-.Dv ACCT_STATUS_DENIED
+-is returned when a charge or set operation would exceed a resource limit or
+-the largest usage this service sets, when a release operation names a
+-resource that cannot be released, and when a release or set operation would
+-lower the number of processes or threads, or a set operation the CPU or wall
+-clock time.
+-.Dv ACCT_STATUS_EPERM
+-is reserved and is not returned.
+-.Dv ACCT_STATUS_ERR
+-is returned for a rule request that names an invalid resource, action or
+-signal number, or a limit larger than
+-.Dv INT64_MAX .
+-If the kernel is compiled without
+-.Dv RACCT
+-or
+-.Dv RCTL
+-support, the corresponding operations return
+-.Dv ACCT_STATUS_ERR .
+-.Sh DTRACE PROBES
+-The following DTrace probes are provided under the
+-.Nm mac_capability_acct
+-provider:
+-.Bl -tag -width "state"
+-.It Cm state Ns Pq Ar op, resource, amount, status, pid, error
+-Fires on completion of charge, release, set, rule-add, and rule-remove
+-operations.
+-.It Cm deny Ns Pq Ar reason, uid, error
+-Fires when an operation is denied, including connection attempts
+-without
+-.Dv PRIV_ACCT ,
+-racct limit violations, and requests that would lower a usage that cannot be
+-released or that only the kernel releases.
+-.El
+-.Sh ERRORS
+-.Bl -tag -width Er
+-.It Bq Er EINVAL
+-Request too small, reply buffer too small, invalid operation code,
+-an invalid resource constant in a charge, release or set request,
+-or an amount larger than
+-.Dv INT64_MAX
+-in a charge or set request.
+-A rule request with an invalid resource, action, signal number or limit
+-is not an error of the call; it is answered with
+-.Dv ACCT_STATUS_ERR .
+-.It Bq Er EPERM
+-The caller lacks
+-.Dv PRIV_ACCT
+-privilege (connection refused).
+-.It Bq Er ESRCH
+-The attached procdesc does not reference a valid process.
+-.El
+-.Pp
+-Application-level errors are returned in the
+-.Fa status
+-field of the reply structure.
+-.Sh SEE ALSO
+-.Xr fork 2 ,
+-.Xr mmap 2 ,
+-.Xr mac_capability 4 ,
+-.Xr procdesc 4 ,
+-.Xr capsule 8 ,
+-.Xr rctl 8
+-.Sh HISTORY
+-.Nm
+-first appeared in 5BSD.
+diff --git a/sys/conf/files b/sys/conf/files
+index baec8dfb8b..20b2b184dc 100644
+--- a/sys/conf/files
++++ b/sys/conf/files
+@@ -5251,7 +5251,6 @@ dev/mac_capability/mac_capability_testissuer.c	optional mac_capability_test_perm
+ dev/mac_capability/mac_capability_system.c	standard
+ dev/mac_capability/mac_capability_mount.c	standard
+ dev/mac_capability/mac_capability_capprotect.c	standard
+-dev/mac_capability/mac_capability_accounting.c	standard
+ dev/mac_capability/mac_capability_coalition.c	standard
+ dev/mac_capability/mac_capability_node.c	standard
+ dev/mac_capability/mac_capability_isolation.c	standard
+diff --git a/sys/dev/mac_capability/BUILD.bazel b/sys/dev/mac_capability/BUILD.bazel
+index 65db76a0fe..069e5f918f 100644
+--- a/sys/dev/mac_capability/BUILD.bazel
++++ b/sys/dev/mac_capability/BUILD.bazel
+@@ -19,7 +19,6 @@ load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module_objec
+ cc_library(name = "kernel_headers", includes = ["../.."], hdrs = ["mac_capability.h", "mac_capability_ioctl.h", "mac_capability_label.h"],
+     deps = ["//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"], visibility = ["//sys/dev/dq:__pkg__"])
+ cc_library(name = "internal_headers", hdrs = ["mac_capability_internal.h"], deps = [":kernel_headers"])
+-cc_library(name = "accounting_module_headers", hdrs = ["mac_capability_accounting_proto.h"], deps = [":kernel_headers"])
+ 
+ cc_library(name = "coalition_module_headers", hdrs = ["mac_capability_coalition_proto.h"], deps = [":internal_headers"])
+ 
+@@ -46,7 +45,6 @@ cc_library(name = "label_headers", hdrs = ["mac_capability_label.h"], includes =
+ 
+ # Explicit GENERIC source groups, shared by the built-in and module variants.
+ _CAPABILITY_GROUPS = [
+-    ("accounting_module", ["mac_capability_accounting.c"], [":accounting_module_headers"]),
+     ("coalition_module", ["mac_capability_coalition.c"], [":coalition_module_headers"]),
+     ("node_module", ["mac_capability_node.c"], [":node_module_headers"]),
+     ("isolation_module", ["mac_capability_isolation.c"], [":isolation_module_headers", "//sys/security/mac:policy_headers", "//sys/netinet:address_headers", "//sys/netgraph/bluetooth/include:socket_headers"]),
+diff --git a/sys/dev/mac_capability/mac_capability_accounting.c b/sys/dev/mac_capability/mac_capability_accounting.c
+deleted file mode 100644
+index 74d0185079..0000000000
+--- a/sys/dev/mac_capability/mac_capability_accounting.c
++++ /dev/null
+@@ -1,533 +0,0 @@
+-/*-
+- * SPDX-License-Identifier: BSD-2-Clause
+- *
+- * Copyright (c) 2026 Kory Heard
+- *
+- * mac_capability_accounting — capability service for resource ledger operations.
+- *
+- * Charge, release, and enforce resource limits on a process via
+- * MAC_CAPABILITY_CALL with an attached procdesc fd.  If no fd is attached,
+- * operates on the caller.
+- *
+- * This is a sync-only (co_call) service.
+- */
+-
+-#include <sys/param.h>
+-#include <sys/systm.h>
+-#include <sys/capsicum.h>
+-#include <sys/file.h>
+-#include <sys/filedesc.h>
+-#include <sys/kernel.h>
+-#include <sys/lock.h>
+-#include <sys/module.h>
+-#include <sys/mutex.h>
+-#include <sys/priv.h>
+-#include <sys/proc.h>
+-#include <sys/malloc.h>
+-#include <sys/racct.h>
+-#include <sys/rctl.h>
+-#include <sys/sdt.h>
+-
+-#include "mac_capability.h"
+-#include "mac_capability_accounting_proto.h"
+-
+-SDT_PROVIDER_DEFINE(mac_capability_acct);
+-SDT_PROBE_DEFINE6(mac_capability_acct, , , state,
+-    "const char *", "uint32_t", "int64_t", "uint32_t", "pid_t", "int");
+-SDT_PROBE_DEFINE3(mac_capability_acct, , , deny,
+-    "const char *", "uid_t", "int");
+-
+-/*
+- * The most a charge or a set may leave a process with, for any resource.
+- *
+- * The counters of a user, a jail and a login class are the sums of those of
+- * their processes, and a child inherits some of them from its parent.  With
+- * this bound every process that can exist may hold the maximum, and still the
+- * sums stay below half of INT64_MAX: no use of this service can bring them to
+- * the point where racct_add() and racct_set() refuse what other processes ask
+- * for because the counters cannot hold it.
+- */
+-#define	ACCT_USAGE_MAX	(INT64_MAX / 2 / (PID_MAX + 1))
+-
+-/* ----------------------------------------------------------------
+- * Operation handlers
+- * ---------------------------------------------------------------- */
+-
+-#ifdef RACCT
+-/*
+- * Return the current usage.  All racct mutators need PROC_LOCK, so it cannot
+- * change until the caller drops that lock.
+- */
+-static uint64_t
+-acct_usage(struct proc *p, int resource)
+-{
+-	int64_t cur;
+-
+-	PROC_LOCK_ASSERT(p, MA_OWNED);
+-	KASSERT(p->p_racct != NULL, ("%s: process %d has no racct",
+-	    __func__, p->p_pid));
+-
+-	RACCT_LOCK();
+-	cur = p->p_racct->r_resources[resource];
+-	RACCT_UNLOCK();
+-	return (cur < 0 ? 0 : (uint64_t)cur);
+-}
+-
+-/*
+- * Whether the kernel itself takes back one unit of the resource for the
+- * process and for each of its threads, with racct_sub(), when they exit.
+- * racct_sub() requires that the usage still has it, so the usage must not be
+- * lowered here.
+- */
+-static bool
+-acct_kernel_released(int resource)
+-{
+-
+-	return (resource == RACCT_NPROC || resource == RACCT_NTHR);
+-}
+-
+-/*
+- * Whether the resource is a total of time that only grows.  racctd sets it to
+- * the measured value about once a second; a lower value would give the process
+- * room under its limits until then.
+- */
+-static bool
+-acct_time_total(int resource)
+-{
+-
+-	return (resource == RACCT_CPU || resource == RACCT_WALLCLOCK);
+-}
+-#endif
+-
+-static int
+-acct_op_charge(struct proc *p, const void *req, size_t reqlen,
+-    void *reply, size_t *replylenp)
+-{
+-	const struct acct_charge_request *cr = req;
+-	struct acct_reply *rp = reply;
+-
+-	if (reqlen < sizeof(*cr) || *replylenp < sizeof(*rp))
+-		return (EINVAL);
+-	*replylenp = sizeof(*rp);
+-
+-	if (cr->resource > RACCT_MAX)
+-		return (EINVAL);
+-
+-	/*
+-	 * RACCT keeps signed 64-bit counters.  racct_add() adds the amount,
+-	 * and racct_set() the difference it makes, to them as an int64_t,
+-	 * and rctl_enforce() compares the amount as one.  An amount above
+-	 * INT64_MAX would therefore be taken as a negative one: a
+-	 * subtraction from the process, user, jail and login class counters
+-	 * that no limit is checked against.  Refuse it before any counter
+-	 * is touched.  A release needs no bound: it is clamped to the
+-	 * current usage below.
+-	 */
+-	if ((cr->op == ACCT_OP_CHARGE || cr->op == ACCT_OP_SET) &&
+-	    cr->amount > (uint64_t)INT64_MAX)
+-		return (EINVAL);
+-
+-	PROC_LOCK_ASSERT(p, MA_OWNED);
+-
+-	memset(rp, 0, sizeof(*rp));
+-
+-#ifdef RACCT
+-	uint64_t amt, cur;
+-	int error;
+-
+-	/*
+-	 * racct_add/sub/set require PROC_LOCK to be held.
+-	 * They acquire RACCT_LOCK internally.
+-	 */
+-	switch (cr->op) {
+-	case ACCT_OP_CHARGE:
+-		/*
+-		 * Neither term exceeds INT64_MAX, so the sum cannot wrap.  A
+-		 * charge of zero leaves the usage as it is, wherever it is.
+-		 */
+-		cur = acct_usage(p, cr->resource);
+-		if (cr->amount != 0 && cur + cr->amount > ACCT_USAGE_MAX)
+-			error = ERANGE;
+-		else
+-			error = racct_add(p, cr->resource, cr->amount);
+-		rp->status = (error == 0) ?
+-		    ACCT_STATUS_OK : ACCT_STATUS_DENIED;
+-		SDT_PROBE6(mac_capability_acct, , , state, (uintptr_t)"charge",
+-		    cr->resource, cr->amount, rp->status, p->p_pid, error);
+-		if (rp->status == ACCT_STATUS_DENIED)
+-			SDT_PROBE3(mac_capability_acct, , , deny, (uintptr_t)"racct-limit",
+-			    p->p_ucred->cr_uid, error);
+-		break;
+-	case ACCT_OP_RELEASE:
+-		/*
+-		 * racct_sub() trusts its caller: it guards the resource being
+-		 * droppable and the amount not exceeding the current usage with
+-		 * KASSERTs only (INVARIANTS -> panic; production -> a signed
+-		 * underflow that corrupts the system-wide accounting the plane's
+-		 * RCTL limits depend on).  A delegated non-root holder reaches
+-		 * this op, so validate here before the call.
+-		 */
+-		if (!RACCT_CAN_DROP(cr->resource)) {
+-			rp->status = ACCT_STATUS_DENIED;
+-			SDT_PROBE6(mac_capability_acct, , , state,
+-			    (uintptr_t)"release", cr->resource, cr->amount,
+-			    rp->status, p->p_pid, EINVAL);
+-			SDT_PROBE3(mac_capability_acct, , , deny,
+-			    (uintptr_t)"racct-nondrop", p->p_ucred->cr_uid,
+-			    EINVAL);
+-			break;
+-		}
+-		if (acct_kernel_released(cr->resource)) {
+-			rp->status = ACCT_STATUS_DENIED;
+-			SDT_PROBE6(mac_capability_acct, , , state,
+-			    (uintptr_t)"release", cr->resource, cr->amount,
+-			    rp->status, p->p_pid, EINVAL);
+-			SDT_PROBE3(mac_capability_acct, , , deny,
+-			    (uintptr_t)"racct-kernel", p->p_ucred->cr_uid,
+-			    EINVAL);
+-			break;
+-		}
+-		amt = cr->amount;
+-		cur = acct_usage(p, cr->resource);
+-		if (amt > cur)
+-			amt = cur;
+-		racct_sub(p, cr->resource, amt);
+-		rp->status = ACCT_STATUS_OK;
+-		SDT_PROBE6(mac_capability_acct, , , state, (uintptr_t)"release",
+-		    cr->resource, amt, rp->status, p->p_pid, 0);
+-		break;
+-	case ACCT_OP_SET:
+-		cur = acct_usage(p, cr->resource);
+-		if (cr->amount < cur && (acct_kernel_released(cr->resource) ||
+-		    acct_time_total(cr->resource))) {
+-			rp->status = ACCT_STATUS_DENIED;
+-			SDT_PROBE6(mac_capability_acct, , , state,
+-			    (uintptr_t)"set", cr->resource, cr->amount,
+-			    rp->status, p->p_pid, EINVAL);
+-			SDT_PROBE3(mac_capability_acct, , , deny,
+-			    (uintptr_t)(acct_time_total(cr->resource) ?
+-			    "racct-nondrop" : "racct-kernel"),
+-			    p->p_ucred->cr_uid, EINVAL);
+-			break;
+-		}
+-		if (cr->amount > cur && cr->amount > ACCT_USAGE_MAX)
+-			error = ERANGE;
+-		else
+-			error = racct_set(p, cr->resource, cr->amount);
+-		rp->status = (error == 0) ?
+-		    ACCT_STATUS_OK : ACCT_STATUS_DENIED;
+-		SDT_PROBE6(mac_capability_acct, , , state, (uintptr_t)"set",
+-		    cr->resource, cr->amount, rp->status, p->p_pid, error);
+-		if (rp->status == ACCT_STATUS_DENIED)
+-			SDT_PROBE3(mac_capability_acct, , , deny, (uintptr_t)"racct-limit",
+-			    p->p_ucred->cr_uid, error);
+-		break;
+-	default:
+-		return (EINVAL);
+-	}
+-#else
+-	rp->status = ACCT_STATUS_ERR;
+-#endif
+-
+-	return (0);
+-}
+-
+-#ifdef RCTL
+-static int
+-acct_action_to_rctl(uint32_t action, uint32_t signal)
+-{
+-
+-	switch (action) {
+-	case ACCT_RULE_DENY:
+-		return (RCTL_ACTION_DENY);
+-	case ACCT_RULE_LOG:
+-		return (RCTL_ACTION_LOG);
+-	case ACCT_RULE_THROTTLE:
+-		return (RCTL_ACTION_THROTTLE);
+-	case ACCT_RULE_SIGNAL:
+-		if (signal < 1 || signal > _SIG_MAXSIG)
+-			return (-1);
+-		return ((int)signal);
+-	default:
+-		return (-1);
+-	}
+-}
+-
+-static uint32_t
+-rctl_action_to_acct(int rctl_action, uint32_t *signalp)
+-{
+-
+-	*signalp = 0;
+-	if (rctl_action == RCTL_ACTION_DENY)
+-		return (ACCT_RULE_DENY);
+-	if (rctl_action == RCTL_ACTION_LOG)
+-		return (ACCT_RULE_LOG);
+-	if (rctl_action == RCTL_ACTION_THROTTLE)
+-		return (ACCT_RULE_THROTTLE);
+-	if (rctl_action >= 1 &&
+-	    rctl_action <= RCTL_ACTION_SIGNAL_MAX) {
+-		*signalp = (uint32_t)rctl_action;
+-		return (ACCT_RULE_SIGNAL);
+-	}
+-	return (0);
+-}
+-#endif /* RCTL */
+-
+-static int
+-acct_op_rctl_rule(struct proc *p, const void *req, size_t reqlen,
+-    void *reply, size_t *replylenp, bool add)
+-{
+-	const struct acct_rule_request *rr = req;
+-	struct acct_reply *rp = reply;
+-
+-	if (reqlen < sizeof(*rr) || *replylenp < sizeof(*rp))
+-		return (EINVAL);
+-	*replylenp = sizeof(*rp);
+-
+-	memset(rp, 0, sizeof(*rp));
+-
+-#ifdef RCTL
+-	{
+-		struct rctl_rule *rule;
+-		int rctl_action;
+-		int error;
+-
+-		if (rr->resource > RACCT_MAX) {
+-			rp->status = ACCT_STATUS_ERR;
+-			return (0);
+-		}
+-
+-		rctl_action = acct_action_to_rctl(rr->action, rr->signal);
+-		if (rctl_action < 0) {
+-			rp->status = ACCT_STATUS_ERR;
+-			return (0);
+-		}
+-
+-		/*
+-		 * A rule's amount is a signed 64-bit value (rr_amount), and
+-		 * -1 there is RCTL_AMOUNT_UNDEFINED: rctl_rule_add() asserts
+-		 * that a rule does not carry it, and rctl_rule_remove()
+-		 * takes it as "any amount".  A limit above INT64_MAX would
+-		 * become a negative amount, UINT64_MAX that wildcard.
+-		 * Refuse it before a rule is built, for add and remove
+-		 * alike.
+-		 */
+-		if (rr->limit > (uint64_t)INT64_MAX) {
+-			rp->status = ACCT_STATUS_ERR;
+-			return (0);
+-		}
+-
+-		PROC_LOCK_ASSERT(p, MA_OWNED);
+-
+-		/*
+-		 * Drop PROC_LOCK before allocating — rctl_rule_alloc
+-		 * with M_WAITOK can sleep.  Hold the proc with _PHOLD
+-		 * to prevent it from being freed.
+-		 */
+-		if (p->p_flag & P_WEXIT) {
+-			rp->status = ACCT_STATUS_DEAD;
+-			return (0);
+-		}
+-		_PHOLD(p);
+-		PROC_UNLOCK(p);
+-
+-		rule = rctl_rule_alloc(M_WAITOK | M_ZERO);
+-		rule->rr_subject_type = RCTL_SUBJECT_TYPE_PROCESS;
+-		rule->rr_subject.rs_proc = p;
+-		rule->rr_per = RCTL_SUBJECT_TYPE_PROCESS;
+-		rule->rr_resource = rr->resource;
+-		rule->rr_action = rctl_action;
+-		rule->rr_amount = rr->limit;
+-
+-		error = add ? rctl_rule_add(rule) : rctl_rule_remove(rule);
+-		rctl_rule_release(rule);
+-		rp->status = (error == 0) ? ACCT_STATUS_OK : ACCT_STATUS_ERR;
+-		SDT_PROBE6(mac_capability_acct, , , state,
+-		    (uintptr_t)(add ? "rule-add" : "rule-remove"),
+-		    rr->resource, rr->limit, rp->status, p->p_pid, error);
+-
+-		PROC_LOCK(p);
+-		_PRELE(p);
+-	}
+-#else
+-	rp->status = ACCT_STATUS_ERR;
+-#endif
+-
+-	return (0);
+-}
+-
+-static int
+-acct_op_get_rules(struct proc *p, void *reply, size_t *replylenp)
+-{
+-	struct acct_rules_reply *rp = reply;
+-
+-	if (*replylenp < sizeof(*rp))
+-		return (EINVAL);
+-	*replylenp = sizeof(*rp);
+-
+-	memset(rp, 0, sizeof(*rp));
+-
+-#ifdef RCTL
+-	{
+-		struct rctl_rule_link *link;
+-		struct rctl_rule *rule;
+-		int n = 0;
+-
+-		PROC_LOCK_ASSERT(p, MA_OWNED);
+-		KASSERT(p->p_racct != NULL, ("%s: process %d has no racct",
+-		    __func__, p->p_pid));
+-
+-		RACCT_LOCK();
+-		LIST_FOREACH(link, &p->p_racct->r_rule_links,
+-		    rrl_next) {
+-			if (n >= ACCT_MAX_RULES)
+-				break;
+-			rule = link->rrl_rule;
+-			if (rule->rr_subject_type !=
+-			    RCTL_SUBJECT_TYPE_PROCESS)
+-				continue;
+-			rp->rules[n].resource = rule->rr_resource;
+-			rp->rules[n].action =
+-			    rctl_action_to_acct(rule->rr_action,
+-			    &rp->rules[n].signal);
+-			rp->rules[n].limit = rule->rr_amount;
+-			n++;
+-		}
+-		RACCT_UNLOCK();
+-		rp->nrules = n;
+-		rp->status = ACCT_STATUS_OK;
+-	}
+-#else
+-	rp->status = ACCT_STATUS_ERR;
+-#endif
+-
+-	return (0);
+-}
+-
+-/* ----------------------------------------------------------------
+- * co_call handler
+- * ---------------------------------------------------------------- */
+-
+-static int
+-accounting_call(struct mac_capability_instance *s __unused,
+-    const void *req, size_t reqlen,
+-    struct file **fds, struct filecaps *fcaps __unused, int nfds,
+-    void *reply, size_t *replylenp,
+-    struct file **reply_fds __unused, int *reply_nfdsp __unused,
+-    void *arg __unused)
+-{
+-	const struct acct_charge_request *hdr;
+-	struct proc *p;
+-	int error;
+-
+-	if (reqlen < sizeof(uint32_t))
+-		return (EINVAL);
+-
+-	hdr = (const struct acct_charge_request *)req;
+-
+-	/*
+-	 * No Capsicum rights check on the attached procdesc.
+-	 * Authority comes from holding the accounting service fd.
+-	 * The procdesc is an opaque target identifier.
+-	 */
+-	error = mac_capability_resolve_proc(fds, nfds, &p);
+-	if (error == ESRCH) {
+-		if (*replylenp >= sizeof(uint32_t)) {
+-			*(uint32_t *)reply = ACCT_STATUS_DEAD;
+-			*replylenp = sizeof(uint32_t);
+-			return (0);
+-		}
+-		return (error);
+-	}
+-	if (error != 0)
+-		return (error);
+-
+-	/* p is PROC_LOCKed. */
+-	switch (hdr->op) {
+-	case ACCT_OP_CHARGE:
+-	case ACCT_OP_RELEASE:
+-	case ACCT_OP_SET:
+-		error = acct_op_charge(p, req, reqlen, reply, replylenp);
+-		break;
+-	case ACCT_OP_ADD_RULE:
+-		error = acct_op_rctl_rule(p, req, reqlen, reply, replylenp,
+-		    true);
+-		break;
+-	case ACCT_OP_REMOVE_RULE:
+-		error = acct_op_rctl_rule(p, req, reqlen, reply, replylenp,
+-		    false);
+-		break;
+-	case ACCT_OP_GET_RULES:
+-		error = acct_op_get_rules(p, reply, replylenp);
+-		break;
+-	default:
+-		error = EINVAL;
+-		break;
+-	}
+-
+-	_PRELE(p);
+-	PROC_UNLOCK(p);
+-	return (error);
+-}
+-
+-/* ----------------------------------------------------------------
+- * Service registration
+- * ---------------------------------------------------------------- */
+-
+-static int
+-accounting_connect(struct ucred *cred, void *arg __unused,
+-    uint64_t *badge_out __unused)
+-{
+-
+-	/* Accounting operations require root. */
+-	if (priv_check_cred(cred, PRIV_ACCT) != 0) {
+-		SDT_PROBE3(mac_capability_acct, , , deny, (uintptr_t)"connect",
+-		    cred->cr_uid, EPERM);
+-		return (EPERM);
+-	}
+-	return (0);
+-}
+-
+-static struct mac_capability_ops accounting_ops = {
+-	.co_connect = accounting_connect,
+-	.co_call = accounting_call,
+-};
+-
+-static struct mac_capability_service *accounting_svc;
+-
+-static int
+-mac_capability_accounting_modevent(module_t mod __unused, int type,
+-    void *data __unused)
+-{
+-	struct mac_capability_service_params params;
+-	int error;
+-
+-	switch (type) {
+-	case MOD_LOAD:
+-		memset(&params, 0, sizeof(params));
+-		params.name = "accounting";
+-		params.ops = &accounting_ops;
+-		error = mac_capability_service_create(&params, &accounting_svc);
+-		if (error != 0)
+-			printf("mac_capability_accounting: create failed: %d\n",
+-			    error);
+-		return (error);
+-	case MOD_UNLOAD:
+-		if (accounting_svc != NULL)
+-			mac_capability_service_destroy(accounting_svc);
+-		return (0);
+-	default:
+-		return (EOPNOTSUPP);
+-	}
+-}
+-
+-static moduledata_t mac_capability_accounting_mod = {
+-	"mac_capability_accounting",
+-	mac_capability_accounting_modevent,
+-	NULL,
+-};
+-
+-DECLARE_MODULE(mac_capability_accounting, mac_capability_accounting_mod, SI_SUB_PSEUDO,
+-    SI_ORDER_ANY);
+-MODULE_DEPEND(mac_capability_accounting, mac_capability, 1, 1, 1);
+-MODULE_VERSION(mac_capability_accounting, 1);
+diff --git a/sys/dev/mac_capability/mac_capability_accounting_proto.h b/sys/dev/mac_capability/mac_capability_accounting_proto.h
+deleted file mode 100644
+index d720ae81fe..0000000000
+--- a/sys/dev/mac_capability/mac_capability_accounting_proto.h
++++ /dev/null
+@@ -1,81 +0,0 @@
+-/*-
+- * SPDX-License-Identifier: BSD-2-Clause
+- *
+- * Copyright (c) 2026 Kory Heard
+- *
+- * mac_capability_accounting — wire protocol for the accounting service.
+- *
+- * External resource ledger and enforcement via an attached procdesc fd.
+- * If no fd is attached, the operation targets the caller (self).
+- */
+-
+-#ifndef _DEV_MAC_CAPABILITY_MAC_CAPABILITY_ACCOUNTING_PROTO_H_
+-#define _DEV_MAC_CAPABILITY_MAC_CAPABILITY_ACCOUNTING_PROTO_H_
+-
+-/* Operations */
+-#define	ACCT_OP_CHARGE		1	/* racct_add: debit resource */
+-#define	ACCT_OP_RELEASE		2	/* racct_sub: credit resource */
+-#define	ACCT_OP_SET		3	/* racct_set: absolute value */
+-#define	ACCT_OP_ADD_RULE	4	/* add rctl enforcement rule */
+-#define	ACCT_OP_REMOVE_RULE	5	/* remove rctl enforcement rule */
+-#define	ACCT_OP_GET_RULES	6	/* query active enforcement rules */
+-
+-/* Status codes */
+-#define	ACCT_STATUS_OK		0
+-#define	ACCT_STATUS_ERR		1
+-#define	ACCT_STATUS_DEAD	2	/* process has exited */
+-#define	ACCT_STATUS_DENIED	3	/* would exceed limit */
+-#define	ACCT_STATUS_EPERM	4	/* not returned */
+-
+-/* Request: charge / release / set */
+-struct acct_charge_request {
+-	uint32_t	op;		/* ACCT_OP_CHARGE/RELEASE/SET */
+-	uint32_t	resource;	/* RACCT_* constant */
+-	uint64_t	amount;
+-} __packed;
+-
+-/* RCTL actions — mirrors kernel rctl but simplified */
+-#define	ACCT_RULE_DENY		1	/* fail allocation */
+-#define	ACCT_RULE_LOG		2	/* log violation */
+-#define	ACCT_RULE_THROTTLE	3	/* sleep process */
+-#define	ACCT_RULE_SIGNAL	4	/* send signal */
+-
+-/* Request: add rctl rule */
+-struct acct_rule_request {
+-	uint32_t	op;		/* ACCT_OP_ADD_RULE / ACCT_OP_REMOVE_RULE */
+-	uint32_t	resource;	/* RACCT_* constant */
+-	uint32_t	action;		/* ACCT_RULE_* */
+-	uint32_t	signal;		/* signal number if action==SIGNAL */
+-	uint64_t	limit;		/* trigger threshold */
+-} __packed;
+-
+-/* Request: get_rules */
+-struct acct_get_rules_request {
+-	uint32_t	op;		/* ACCT_OP_GET_RULES */
+-	uint32_t	_reserved;
+-} __packed;
+-
+-/* Reply: charge / release / set / add_rule / remove_rule */
+-struct acct_reply {
+-	uint32_t	status;
+-	uint32_t	_pad;
+-} __packed;
+-
+-/* Reply: get_rules */
+-#define	ACCT_MAX_RULES	16
+-
+-struct acct_rule_entry {
+-	uint32_t	resource;
+-	uint32_t	action;
+-	uint32_t	signal;
+-	uint32_t	_pad;
+-	uint64_t	limit;
+-} __packed;
+-
+-struct acct_rules_reply {
+-	uint32_t	status;
+-	uint32_t	nrules;
+-	struct acct_rule_entry rules[ACCT_MAX_RULES];
+-} __packed;
+-
+-#endif /* _DEV_MAC_CAPABILITY_MAC_CAPABILITY_ACCOUNTING_PROTO_H_ */
+diff --git a/sys/kern/kern_racct.c b/sys/kern/kern_racct.c
+index 84d1149277..23a7cd59a1 100644
+--- a/sys/kern/kern_racct.c
++++ b/sys/kern/kern_racct.c
+@@ -379,8 +379,7 @@ racct_adjust_resource(struct racct *racct, int resource,
+  * user can fill prison0's counter, and refusing it would then deny mmap(2) and
+  * fork(2) to every process of the host.  The resident set size, the remaining
+  * one, stays far below INT64_MAX: it is bounded for each process by the size
+- * of the physical memory, or by what the accounting service lets a process
+- * hold.
++ * of the physical memory.
+  */
+ static bool
+ racct_would_overflow(int resource, uint64_t amount)
+diff --git a/sys/modules/mac_capability_accounting/BUILD.bazel b/sys/modules/mac_capability_accounting/BUILD.bazel
+deleted file mode 100644
+index db65b5273f..0000000000
+--- a/sys/modules/mac_capability_accounting/BUILD.bazel
++++ /dev/null
+@@ -1,3 +0,0 @@
+-# SPDX-License-Identifier: BSD-2-Clause
+-load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module")
+-amd64_generic_module(module = "mac_capability_accounting", objects = ["//sys/dev/mac_capability:accounting_module_object_files"], package = "mac-capability")
+diff --git a/sys/modules/mac_capability_accounting/Makefile b/sys/modules/mac_capability_accounting/Makefile
+deleted file mode 100644
+index b6d3e7818b..0000000000
+--- a/sys/modules/mac_capability_accounting/Makefile
++++ /dev/null
+@@ -1,7 +0,0 @@
+-PACKAGE=	mac-capability
+-.PATH: ${SRCTOP}/sys/dev/mac_capability
+-
+-KMOD=	mac_capability_accounting
+-SRCS=	mac_capability_accounting.c
+-
+-.include <bsd.kmod.mk>
+diff --git a/tests/sys/dq_regress/procnet/procnet_outside_test.c b/tests/sys/dq_regress/procnet/procnet_outside_test.c
+index 3266191196..0e257d1c2b 100644
+--- a/tests/sys/dq_regress/procnet/procnet_outside_test.c
++++ b/tests/sys/dq_regress/procnet/procnet_outside_test.c
+@@ -33,7 +33,6 @@
+ #include <libdq.h>
+ 
+ #include "mac_capability_ioctl.h"
+-#include "mac_capability_accounting_proto.h"
+ #include "mac_capability_capprotect_proto.h"
+ #include "mac_capability_coalition_proto.h"
+ #include "mac_capability_node_proto.h"
+@@ -578,7 +577,6 @@ svc_call(int fd, const void *req, size_t reqlen, const int *req_fds, int nfds,
+ 
+ enum {
+ 	SV_NODE_CONNECT, SV_NODE_CALL, SV_NODE_STATUS, SV_NODE_PID,
+-	SV_ACCT_CONNECT, SV_ACCT_CALL, SV_ACCT_STATUS,
+ 	SV_COAL_CONNECT, SV_COAL_RESP_CALL, SV_COAL_RESP_STATUS,
+ 	SV_COAL_ENLIST_CALL, SV_COAL_ENLIST_STATUS,
+ 	SV_COAL_RESP2_CALL, SV_COAL_RESP2_STATUS,
+@@ -590,8 +588,6 @@ enum {
+ static const char *const sv_names[SV_N] = {
+ 	"node: connect", "node: STAT call", "node: STAT status",
+ 	"node: STAT names the process",
+-	"accounting: connect", "accounting: GET_RULES call",
+-	"accounting: GET_RULES status",
+ 	"coalition: connect", "coalition: SET_RESPONSIBLE call",
+ 	"coalition: SET_RESPONSIBLE status, target in no coalition",
+ 	"coalition: ENLIST call", "coalition: ENLIST status",
+@@ -609,8 +605,6 @@ services(int pd, pid_t pid, int *r, int *coalp)
+ {
+ 	struct node_request nreq;
+ 	struct node_stat_reply nrep;
+-	struct acct_get_rules_request greq;
+-	struct acct_rules_reply grep;
+ 	struct coalition_set_responsible_req rreq;
+ 	struct coalition_req_hdr ereq;
+ 	struct coalition_reply rrep;
+@@ -636,19 +630,6 @@ services(int pd, pid_t pid, int *r, int *coalp)
+ 		(void)close(fd);
+ 	}
+ 
+-	fd = mac_capability_connect("accounting");
+-	r[SV_ACCT_CONNECT] = fd < 0 ? errno : 0;
+-	if (fd >= 0) {
+-		memset(&greq, 0, sizeof(greq));
+-		memset(&grep, 0xff, sizeof(grep));
+-		greq.op = ACCT_OP_GET_RULES;
+-		r[SV_ACCT_CALL] = PN_ERR(svc_call(fd, &greq, sizeof(greq), &pd,
+-		    1, &grep, sizeof(grep)));
+-		if (r[SV_ACCT_CALL] == 0)
+-			r[SV_ACCT_STATUS] = (int)grep.status;
+-		(void)close(fd);
+-	}
+-
+ 	/*
+ 	 * A fresh coalition; the edge goes with it at close.  The process
+ 	 * descriptor is resolved to its process and the process to the
+@@ -735,13 +716,13 @@ services_check(const char *scenario, const int *got, const int *want)
+ 
+ /*
+  * Item 12.  Each service of the capability plane that resolves a process
+- * descriptor to a process (node, accounting, coalition,
+- * capprotect; and the audit token, system calls), called by an
+- * unattached root process with the descriptor of an unattached child and
+- * of an attached one: the result and status of the cheapest operation of
+- * each.  Today the two columns are the same.  b5 (the plane's process
+- * descriptor resolutions, D321) refuses an ATTACHED caller naming an
+- * outside process; it does not change either column here.
++ * descriptor to a process (node, coalition, capprotect; and the audit
++ * token, system calls), called by an unattached root process with the
++ * descriptor of an unattached child and of an attached one: the result
++ * and status of the cheapest operation of each.  Today the two columns
++ * are the same.  b5 (the plane's process descriptor resolutions, D321)
++ * refuses an ATTACHED caller naming an outside process; it does not
++ * change either column here.
+  */
+ ATF_TC_WITHOUT_HEAD(plane_services_procdesc);
+ ATF_TC_BODY(plane_services_procdesc, tc)
+@@ -749,7 +730,6 @@ ATF_TC_BODY(plane_services_procdesc, tc)
+ 	/* (-2: not reached) */
+ 	static const int want[SV_N] = {
+ 		0, 0, NODE_STATUS_OK, 1,
+-		0, 0, ACCT_STATUS_OK,
+ 		0, 0, ESRCH,
+ 		0, 0, 0, 0,
+ 		0, 0,
+diff --git a/tests/sys/kern/Makefile b/tests/sys/kern/Makefile
+index f1eb86903b..7ebe2c055b 100644
+--- a/tests/sys/kern/Makefile
++++ b/tests/sys/kern/Makefile
+@@ -286,6 +286,9 @@ TEST_METADATA.ptrace_test+=		is_exclusive="true"
+ # presleep cases hold the target in a fusefs lookup (fusefs.ko).
+ ATF_TESTS_C+=	ptrace_sleep_test
+ TEST_METADATA.ptrace_sleep_test+=	is_exclusive="true" timeout="300"
++# kern.racct.enable=0 at boot is ignored; needs that boot (vm-provider.sh
++# RACCT_TUNABLE_ZERO=1), skips elsewhere.
++ATF_TESTS_C+=	racct_tunable_test
+ ATF_TESTS_C+=	reaper
+ ATF_TESTS_C+=	resolve_beneath_test
+ ATF_TESTS_C+=	sched_affinity
+diff --git a/tests/sys/kern/racct_tunable_test.c b/tests/sys/kern/racct_tunable_test.c
+new file mode 100644
+index 0000000000..b45e88392e
+--- /dev/null
++++ b/tests/sys/kern/racct_tunable_test.c
+@@ -0,0 +1,108 @@
++/*-
++ * SPDX-License-Identifier: BSD-2-Clause
++ *
++ * Copyright (c) 2026 Kory Heard
++ *
++ * Resource accounting cannot be turned off in 5BSD.  A kernel booted with
++ * the old kern.racct.enable=0 tunable ignores it with a console notice:
++ * kern.racct.enable reads 1 and every process has racct state.  The case
++ * needs such a boot (loader.conf kern.racct.enable=0); without the tunable
++ * it skips.
++ */
++
++#include <sys/types.h>
++#include <sys/kenv.h>
++#include <sys/rctl.h>
++#include <sys/sysctl.h>
++
++#include <errno.h>
++#include <kenv.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <unistd.h>
++
++#include <atf-c.h>
++
++static void
++require_tunable_zero(void)
++{
++	char value[16];
++
++	/* The two spellings getenv_bool() reads as false. */
++	if (kenv(KENV_GET, "kern.racct.enable", value, sizeof(value)) < 0 ||
++	    (strcmp(value, "0") != 0 && strcasecmp(value, "false") != 0))
++		atf_tc_skip("DEFERRED_RACCT_ZERO_TIER: needs a boot with "
++		    "kern.racct.enable=0 (vm-provider.sh RACCT_TUNABLE_ZERO=1)");
++}
++
++/*
++ * Whether the boot's console messages hold line.  The kernel message
++ * buffer is read first; a long run may have pushed the boot out of it, and
++ * then the copy the boot saved, /var/run/dmesg.boot, is read.
++ */
++static bool
++boot_message(const char *line)
++{
++	char *buf;
++	size_t len;
++	FILE *fp;
++	char l[512];
++	bool found;
++
++	len = 0;
++	ATF_REQUIRE(sysctlbyname("kern.msgbuf", NULL, &len, NULL, 0) == 0);
++	len += 4096;
++	buf = malloc(len + 1);
++	ATF_REQUIRE(buf != NULL);
++	ATF_REQUIRE(sysctlbyname("kern.msgbuf", buf, &len, NULL, 0) == 0);
++	buf[len] = '\0';
++	found = strstr(buf, line) != NULL;
++	free(buf);
++	if (found)
++		return (true);
++	fp = fopen("/var/run/dmesg.boot", "r");
++	if (fp == NULL)
++		return (false);
++	while (!found && fgets(l, sizeof(l), fp) != NULL)
++		found = strstr(l, line) != NULL;
++	fclose(fp);
++	return (found);
++}
++
++ATF_TC(tunable_zero_ignored);
++ATF_TC_HEAD(tunable_zero_ignored, tc)
++{
++	atf_tc_set_md_var(tc, "descr",
++	    "kern.racct.enable=0 at boot leaves resource accounting on");
++	atf_tc_set_md_var(tc, "require.user", "root");
++}
++ATF_TC_BODY(tunable_zero_ignored, tc)
++{
++	char out[4096], filter[32];
++	size_t len;
++	bool enabled;
++
++	require_tunable_zero();
++	ATF_CHECK_MSG(boot_message("racct: kern.racct.enable=0 ignored: "
++	    "resource accounting cannot be disabled"),
++	    "the boot did not report that it ignored kern.racct.enable=0");
++	ATF_REQUIRE(feature_present("racct"));
++	enabled = false;
++	len = sizeof(enabled);
++	ATF_REQUIRE_MSG(sysctlbyname("kern.racct.enable", &enabled, &len,
++	    NULL, 0) == 0, "kern.racct.enable: %s", strerror(errno));
++	ATF_CHECK_MSG(enabled, "kern.racct.enable reads 0");
++	/* This process has racct state: rctl answers for it. */
++	snprintf(filter, sizeof(filter), "process:%d", (int)getpid());
++	ATF_CHECK_MSG(rctl_get_racct(filter, strlen(filter) + 1, out,
++	    sizeof(out)) == 0, "rctl_get_racct: %s", strerror(errno));
++}
++
++ATF_TP_ADD_TCS(tp)
++{
++	ATF_TP_ADD_TC(tp, tunable_zero_ignored);
++	return (atf_no_error());
++}
+diff --git a/tests/sys/mac_capability/Makefile b/tests/sys/mac_capability/Makefile
+index e7c6bee821..a77f9a3ab8 100644
+--- a/tests/sys/mac_capability/Makefile
++++ b/tests/sys/mac_capability/Makefile
+@@ -15,8 +15,6 @@ NO_SHARED.mac_capability_coalition_test= yes
+ ATF_TESTS_C+=	mac_capability_isolation_test
+ ATF_TESTS_C+=	mac_capability_capsicum_test
+ ATF_TESTS_C+=	mac_capability_node_test
+-ATF_TESTS_C+=	mac_capability_accounting_test
+-ATF_TESTS_C+=	mac_capability_accounting_racct_test
+ ATF_TESTS_C+=	mac_capability_jail_lock_order_test
+ LIBADD.mac_capability_jail_lock_order_test+=	jail
+ TEST_METADATA.mac_capability_jail_lock_order_test+=	is_exclusive="true"
+diff --git a/tests/sys/mac_capability/mac_capability_accounting_racct_test.c b/tests/sys/mac_capability/mac_capability_accounting_racct_test.c
+deleted file mode 100644
+index 1d28869f63..0000000000
+--- a/tests/sys/mac_capability/mac_capability_accounting_racct_test.c
++++ /dev/null
+@@ -1,202 +0,0 @@
+-/*-
+- * SPDX-License-Identifier: BSD-2-Clause
+- *
+- * Copyright (c) 2026 Kory Heard
+- *
+- * Resource accounting cannot be turned off in 5BSD.  A kernel booted with
+- * the old kern.racct.enable=0 tunable ignores it with a console notice:
+- * kern.racct.enable reads 1, every process has racct state, and the
+- * accounting service works as on any other boot.  The cases need such a
+- * boot (loader.conf kern.racct.enable=0); without the tunable they skip.
+- */
+-
+-#include <sys/types.h>
+-#include <sys/ioctl.h>
+-#include <sys/kenv.h>
+-#include <sys/sysctl.h>
+-
+-#include <errno.h>
+-#include <kenv.h>
+-#include <stdbool.h>
+-#include <stdio.h>
+-#include <stdlib.h>
+-#include <string.h>
+-#include <strings.h>
+-#include <unistd.h>
+-
+-#include <atf-c.h>
+-
+-#include "mac_capability_ioctl.h"
+-#include "mac_capability_test_helpers.h"
+-#include "mac_capability_accounting_proto.h"
+-
+-/*
+- * The resource numbers of sys/racct.h, which is a kernel header: outside
+- * the kernel it declares the stubs of a kernel without options RACCT.
+- */
+-#define	RACCT_MEMLOCK	5
+-#define	RACCT_NOFILE	7
+-
+-static void
+-require_tunable_zero(void)
+-{
+-	char value[16];
+-
+-	/* The two spellings getenv_bool() reads as false. */
+-	if (kenv(KENV_GET, "kern.racct.enable", value, sizeof(value)) < 0 ||
+-	    (strcmp(value, "0") != 0 && strcasecmp(value, "false") != 0))
+-		atf_tc_skip("DEFERRED_RACCT_ZERO_TIER: needs a boot with "
+-		    "kern.racct.enable=0 (vm-provider.sh RACCT_TUNABLE_ZERO=1)");
+-}
+-
+-/*
+- * Whether the boot's console messages hold line.  The kernel message
+- * buffer is read first; a long run may have pushed the boot out of it, and
+- * then the copy the boot saved, /var/run/dmesg.boot, is read.
+- */
+-static bool
+-boot_message(const char *line)
+-{
+-	char *buf;
+-	size_t len;
+-	FILE *fp;
+-	char l[512];
+-	bool found;
+-
+-	len = 0;
+-	ATF_REQUIRE(sysctlbyname("kern.msgbuf", NULL, &len, NULL, 0) == 0);
+-	len += 4096;
+-	buf = malloc(len + 1);
+-	ATF_REQUIRE(buf != NULL);
+-	ATF_REQUIRE(sysctlbyname("kern.msgbuf", buf, &len, NULL, 0) == 0);
+-	buf[len] = '\0';
+-	found = strstr(buf, line) != NULL;
+-	free(buf);
+-	if (found)
+-		return (true);
+-	fp = fopen("/var/run/dmesg.boot", "r");
+-	if (fp == NULL)
+-		return (false);
+-	while (!found && fgets(l, sizeof(l), fp) != NULL)
+-		found = strstr(l, line) != NULL;
+-	fclose(fp);
+-	return (found);
+-}
+-
+-static int
+-acct_call(int fd, const void *req, size_t reqlen, void *reply,
+-    size_t replylen)
+-{
+-	struct mac_capability_call_args ca;
+-
+-	memset(&ca, 0, sizeof(ca));
+-	ca.req = req;
+-	ca.req_len = reqlen;
+-	ca.reply = reply;
+-	ca.reply_len = replylen;
+-	return (ioctl(fd, MAC_CAPABILITY_CALL, &ca));
+-}
+-
+-ATF_TC(tunable_zero_ignored);
+-ATF_TC_HEAD(tunable_zero_ignored, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "kern.racct.enable=0 at boot leaves resource accounting on");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(tunable_zero_ignored, tc)
+-{
+-	char out[4096], filter[32];
+-	size_t len;
+-	bool enabled;
+-
+-	require_tunable_zero();
+-	ATF_CHECK_MSG(boot_message("racct: kern.racct.enable=0 ignored: "
+-	    "resource accounting cannot be disabled"),
+-	    "the boot did not report that it ignored kern.racct.enable=0");
+-	ATF_REQUIRE(feature_present("racct"));
+-	enabled = false;
+-	len = sizeof(enabled);
+-	ATF_REQUIRE_MSG(sysctlbyname("kern.racct.enable", &enabled, &len,
+-	    NULL, 0) == 0, "kern.racct.enable: %s", strerror(errno));
+-	ATF_CHECK_MSG(enabled, "kern.racct.enable reads 0");
+-	/* This process has racct state: rctl answers for it. */
+-	snprintf(filter, sizeof(filter), "process:%d", (int)getpid());
+-	ATF_CHECK_MSG(rctl_get_racct(filter, strlen(filter) + 1, out,
+-	    sizeof(out)) == 0, "rctl_get_racct: %s", strerror(errno));
+-}
+-
+-ATF_TC(accounting_works);
+-ATF_TC_HEAD(accounting_works, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "after kern.racct.enable=0 the accounting service charges, "
+-	    "releases, sets and manages rules");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(accounting_works, tc)
+-{
+-	struct acct_charge_request creq;
+-	struct acct_rule_request rreq;
+-	struct acct_get_rules_request greq;
+-	struct acct_rules_reply rules;
+-	struct acct_reply reply;
+-	int64_t before;
+-	int fd;
+-
+-	require_tunable_zero();
+-	fd = mac_capability_connect("accounting");
+-	ATF_REQUIRE_MSG(fd >= 0, "connect accounting: %s", strerror(errno));
+-	before = racct_usage(getpid(), "memorylocked");
+-
+-	memset(&creq, 0, sizeof(creq));
+-	creq.op = ACCT_OP_CHARGE;
+-	creq.resource = RACCT_MEMLOCK;
+-	creq.amount = 4096;
+-	ATF_REQUIRE_MSG(acct_call(fd, &creq, sizeof(creq), &reply,
+-	    sizeof(reply)) == 0, "CHARGE: %s", strerror(errno));
+-	ATF_CHECK_EQ(ACCT_STATUS_OK, reply.status);
+-	ATF_CHECK_EQ(before + 4096, racct_usage(getpid(), "memorylocked"));
+-
+-	creq.op = ACCT_OP_RELEASE;
+-	ATF_REQUIRE_MSG(acct_call(fd, &creq, sizeof(creq), &reply,
+-	    sizeof(reply)) == 0, "RELEASE: %s", strerror(errno));
+-	ATF_CHECK_EQ(ACCT_STATUS_OK, reply.status);
+-	ATF_CHECK_EQ(before, racct_usage(getpid(), "memorylocked"));
+-
+-	creq.op = ACCT_OP_SET;
+-	creq.amount = 8192;
+-	ATF_REQUIRE_MSG(acct_call(fd, &creq, sizeof(creq), &reply,
+-	    sizeof(reply)) == 0, "SET: %s", strerror(errno));
+-	ATF_CHECK_EQ(ACCT_STATUS_OK, reply.status);
+-	ATF_CHECK_EQ(8192, racct_usage(getpid(), "memorylocked"));
+-
+-	memset(&rreq, 0, sizeof(rreq));
+-	rreq.op = ACCT_OP_ADD_RULE;
+-	rreq.resource = RACCT_NOFILE;
+-	rreq.action = ACCT_RULE_LOG;
+-	rreq.limit = 123456;
+-	ATF_REQUIRE_MSG(acct_call(fd, &rreq, sizeof(rreq), &reply,
+-	    sizeof(reply)) == 0, "ADD_RULE: %s", strerror(errno));
+-	ATF_CHECK_EQ(ACCT_STATUS_OK, reply.status);
+-
+-	memset(&greq, 0, sizeof(greq));
+-	greq.op = ACCT_OP_GET_RULES;
+-	ATF_REQUIRE_MSG(acct_call(fd, &greq, sizeof(greq), &rules,
+-	    sizeof(rules)) == 0, "GET_RULES: %s", strerror(errno));
+-	ATF_CHECK_EQ(ACCT_STATUS_OK, rules.status);
+-	ATF_CHECK(rules.nrules >= 1);
+-
+-	rreq.op = ACCT_OP_REMOVE_RULE;
+-	ATF_REQUIRE_MSG(acct_call(fd, &rreq, sizeof(rreq), &reply,
+-	    sizeof(reply)) == 0, "REMOVE_RULE: %s", strerror(errno));
+-	ATF_CHECK_EQ(ACCT_STATUS_OK, reply.status);
+-	close(fd);
+-}
+-
+-ATF_TP_ADD_TCS(tp)
+-{
+-	ATF_TP_ADD_TC(tp, tunable_zero_ignored);
+-	ATF_TP_ADD_TC(tp, accounting_works);
+-	return (atf_no_error());
+-}
+diff --git a/tests/sys/mac_capability/mac_capability_accounting_test.c b/tests/sys/mac_capability/mac_capability_accounting_test.c
+deleted file mode 100644
+index 108efecff5..0000000000
+--- a/tests/sys/mac_capability/mac_capability_accounting_test.c
++++ /dev/null
+@@ -1,2084 +0,0 @@
+-/*-
+- * SPDX-License-Identifier: BSD-2-Clause
+- *
+- * Copyright (c) 2026 Kory Heard
+- *
+- * Tests for the mac_capability accounting service (resource ledger and enforcement).
+- */
+-
+-#include <sys/param.h>
+-#include <sys/capsicum.h>
+-#include <sys/ioctl.h>
+-#include <sys/mman.h>
+-#include <sys/procctl.h>
+-#include <sys/procdesc.h>
+-#include <sys/resource.h>
+-#include <sys/socket.h>
+-#include <sys/sysctl.h>
+-#include <sys/wait.h>
+-
+-#include <errno.h>
+-#include <fcntl.h>
+-#include <limits.h>
+-#include <signal.h>
+-#include <stdbool.h>
+-#include <stdint.h>
+-#include <stdio.h>
+-#include <stdlib.h>
+-#include <string.h>
+-#include <unistd.h>
+-
+-#include <atf-c.h>
+-
+-#include "mac_capability_ioctl.h"
+-#include "mac_capability_test_helpers.h"
+-#include "mac_capability_accounting_proto.h"
+-
+-/* RACCT constants — may not be in userspace headers */
+-#ifndef RACCT_CPU
+-#define	RACCT_CPU	0
+-#endif
+-#ifndef RACCT_MEMLOCK
+-#define	RACCT_MEMLOCK	5
+-#endif
+-#ifndef RACCT_NOFILE
+-#define	RACCT_NOFILE	7
+-#endif
+-#ifndef RACCT_NPROC
+-#define	RACCT_NPROC	6
+-#endif
+-#ifndef RACCT_NTHR
+-#define	RACCT_NTHR	11
+-#endif
+-#ifndef RACCT_NSEMOP
+-#define	RACCT_NSEMOP	16
+-#endif
+-#ifndef RACCT_WALLCLOCK
+-#define	RACCT_WALLCLOCK	19
+-#endif
+-#ifndef RACCT_MAX
+-#define	RACCT_MAX	24
+-#endif
+-
+-static int
+-acct_call_raw(int fd, const void *req, size_t reqlen,
+-    const int *req_fds, int nfds,
+-    void *reply, size_t replylen)
+-{
+-	struct mac_capability_call_args ca;
+-
+-	memset(&ca, 0, sizeof(ca));
+-	ca.req = req;
+-	ca.req_len = reqlen;
+-	ca.req_fds = req_fds;
+-	ca.req_nfds = nfds;
+-	ca.reply = reply;
+-	ca.reply_len = replylen;
+-	return (ioctl(fd, MAC_CAPABILITY_CALL, &ca));
+-}
+-
+-/*
+- * Connect to the accounting service.  The service is compiled in, so a
+- * failed connect is a failure.  It reports racct(9)/rctl results: without
+- * racct (or rctl) every operation answers ERR, which is named as a skip here
+- * instead of being inferred from a service error.
+- */
+-static int
+-acct_connect(void)
+-{
+-	int fd;
+-
+-	require_racct(true);
+-	fd = mac_capability_connect("accounting");
+-	ATF_REQUIRE_MSG(fd >= 0, "connect accounting: %s", strerror(errno));
+-	return (fd);
+-}
+-
+-static bool
+-acct_rules_has(const struct acct_rules_reply *reply, uint32_t resource,
+-    uint32_t action, uint32_t signal, uint64_t limit)
+-{
+-	u_int i;
+-
+-	for (i = 0; i < reply->nrules && i < ACCT_MAX_RULES; i++) {
+-		if (reply->rules[i].resource != resource)
+-			continue;
+-		if (reply->rules[i].action != action)
+-			continue;
+-		if (reply->rules[i].signal != signal)
+-			continue;
+-		if (reply->rules[i].limit != limit)
+-			continue;
+-		return (true);
+-	}
+-
+-	return (false);
+-}
+-
+-/* ----------------------------------------------------------------
+- * Self-targeting tests
+- * ---------------------------------------------------------------- */
+-
+-ATF_TC(acct_charge_self);
+-ATF_TC_HEAD(acct_charge_self, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_CHARGE on self succeeds");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_charge_self, tc)
+-{
+-	struct acct_charge_request req;
+-	struct acct_reply reply;
+-	int fd;
+-
+-	int64_t before;
+-
+-	fd = acct_connect();
+-	before = racct_usage(getpid(), "memorylocked");
+-
+-	memset(&req, 0, sizeof(req));
+-	req.op = ACCT_OP_CHARGE;
+-	req.resource = RACCT_MEMLOCK;
+-	req.amount = 4096;
+-	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-	ATF_CHECK_EQ(racct_usage(getpid(), "memorylocked"), before + 4096);
+-
+-	close(fd);
+-}
+-
+-ATF_TC(acct_release_self);
+-ATF_TC_HEAD(acct_release_self, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_RELEASE on self succeeds");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_release_self, tc)
+-{
+-	struct acct_charge_request creq, rreq;
+-	struct acct_reply reply;
+-	int fd;
+-
+-	int64_t before;
+-
+-	fd = acct_connect();
+-	before = racct_usage(getpid(), "memorylocked");
+-
+-	/* Charge first */
+-	memset(&creq, 0, sizeof(creq));
+-	creq.op = ACCT_OP_CHARGE;
+-	creq.resource = RACCT_MEMLOCK;
+-	creq.amount = 4096;
+-	ATF_REQUIRE(acct_call_raw(fd, &creq, sizeof(creq), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_REQUIRE_EQ(reply.status, ACCT_STATUS_OK);
+-	ATF_REQUIRE_EQ(racct_usage(getpid(), "memorylocked"), before + 4096);
+-
+-	/* Release */
+-	memset(&rreq, 0, sizeof(rreq));
+-	rreq.op = ACCT_OP_RELEASE;
+-	rreq.resource = RACCT_MEMLOCK;
+-	rreq.amount = 4096;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-	ATF_CHECK_EQ(racct_usage(getpid(), "memorylocked"), before);
+-
+-	close(fd);
+-}
+-
+-ATF_TC(acct_set_self);
+-ATF_TC_HEAD(acct_set_self, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_SET on self succeeds");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_set_self, tc)
+-{
+-	struct acct_charge_request req;
+-	struct acct_reply reply;
+-	int fd;
+-
+-	fd = acct_connect();
+-
+-	memset(&req, 0, sizeof(req));
+-	req.op = ACCT_OP_SET;
+-	req.resource = RACCT_MEMLOCK;
+-	req.amount = 8192;
+-	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-	ATF_CHECK_EQ(racct_usage(getpid(), "memorylocked"), 8192);
+-
+-	close(fd);
+-}
+-
+-ATF_TC(acct_rule_lifecycle_self);
+-ATF_TC_HEAD(acct_rule_lifecycle_self, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_ADD_RULE and REMOVE_RULE change GET_RULES output");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_rule_lifecycle_self, tc)
+-{
+-	struct acct_rule_request rreq;
+-	struct acct_get_rules_request greq;
+-	struct acct_reply reply;
+-	struct acct_rules_reply rules;
+-	int fd;
+-
+-	fd = acct_connect();
+-
+-	memset(&rreq, 0, sizeof(rreq));
+-	rreq.op = ACCT_OP_ADD_RULE;
+-	rreq.resource = RACCT_NOFILE;
+-	rreq.action = ACCT_RULE_LOG;
+-	rreq.limit = 123456;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-
+-	memset(&greq, 0, sizeof(greq));
+-	greq.op = ACCT_OP_GET_RULES;
+-	ATF_REQUIRE(acct_call_raw(fd, &greq, sizeof(greq), NULL, 0,
+-	    &rules, sizeof(rules)) == 0);
+-	ATF_REQUIRE_EQ(rules.status, ACCT_STATUS_OK);
+-	ATF_CHECK(acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_LOG, 0,
+-	    123456));
+-
+-	rreq.op = ACCT_OP_REMOVE_RULE;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-
+-	ATF_REQUIRE(acct_call_raw(fd, &greq, sizeof(greq), NULL, 0,
+-	    &rules, sizeof(rules)) == 0);
+-	ATF_REQUIRE_EQ(rules.status, ACCT_STATUS_OK);
+-	ATF_CHECK(!acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_LOG, 0,
+-	    123456));
+-
+-	close(fd);
+-}
+-
+-ATF_TC(acct_rule_invalid_signal);
+-ATF_TC_HEAD(acct_rule_invalid_signal, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_ADD_RULE rejects invalid signal actions");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_rule_invalid_signal, tc)
+-{
+-	struct acct_rule_request req;
+-	struct acct_reply reply;
+-	int fd;
+-
+-	fd = acct_connect();
+-
+-	memset(&req, 0, sizeof(req));
+-	req.op = ACCT_OP_ADD_RULE;
+-	req.resource = RACCT_NOFILE;
+-	req.action = ACCT_RULE_SIGNAL;
+-	req.signal = 0;
+-	req.limit = 1;
+-	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_ERR);
+-
+-	close(fd);
+-}
+-
+-/* ----------------------------------------------------------------
+- * Procdesc-targeting tests
+- * ---------------------------------------------------------------- */
+-
+-ATF_TC(acct_charge_child);
+-ATF_TC_HEAD(acct_charge_child, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_CHARGE on child via procdesc succeeds");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_charge_child, tc)
+-{
+-	struct acct_charge_request req;
+-	struct acct_reply reply;
+-	int64_t before;
+-	int fd, pd, status;
+-	pid_t pid;
+-
+-	fd = acct_connect();
+-
+-	pid = pdfork(&pd, 0);
+-	ATF_REQUIRE(pid >= 0);
+-	if (pid == 0) {
+-		close(fd);
+-		for (;;)
+-			pause();
+-	}
+-
+-	memset(&req, 0, sizeof(req));
+-	req.op = ACCT_OP_CHARGE;
+-	req.resource = RACCT_MEMLOCK;
+-	req.amount = 4096;
+-	before = racct_usage(pid, "memorylocked");
+-	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-	ATF_CHECK_EQ(racct_usage(pid, "memorylocked"), before + 4096);
+-
+-	ATF_REQUIRE_EQ(pdkill(pd, SIGKILL), 0);
+-	ATF_REQUIRE_EQ(waitpid(pid, &status, 0), pid);
+-	close(pd);
+-	close(fd);
+-}
+-
+-ATF_TC(acct_dead_child);
+-ATF_TC_HEAD(acct_dead_child, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_CHARGE on dead child returns DEAD");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_dead_child, tc)
+-{
+-	struct acct_charge_request req;
+-	struct acct_reply reply;
+-	int fd, pd, status;
+-	pid_t pid;
+-
+-	fd = acct_connect();
+-
+-	pid = pdfork(&pd, 0);
+-	ATF_REQUIRE(pid >= 0);
+-	if (pid == 0)
+-		_exit(0);
+-
+-	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+-
+-	memset(&req, 0, sizeof(req));
+-	req.op = ACCT_OP_CHARGE;
+-	req.resource = RACCT_MEMLOCK;
+-	req.amount = 4096;
+-	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_DEAD);
+-
+-	close(pd);
+-	close(fd);
+-}
+-
+-ATF_TC(acct_release_child);
+-ATF_TC_HEAD(acct_release_child, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_RELEASE on child via procdesc succeeds");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_release_child, tc)
+-{
+-	struct acct_charge_request req;
+-	struct acct_reply reply;
+-	int64_t before;
+-	int fd, pd, status;
+-	pid_t pid;
+-
+-	fd = acct_connect();
+-
+-	pid = pdfork(&pd, 0);
+-	ATF_REQUIRE(pid >= 0);
+-	if (pid == 0) {
+-		close(fd);
+-		for (;;)
+-			pause();
+-	}
+-
+-	/* Charge then release */
+-	memset(&req, 0, sizeof(req));
+-	req.op = ACCT_OP_CHARGE;
+-	req.resource = RACCT_MEMLOCK;
+-	req.amount = 4096;
+-	before = racct_usage(pid, "memorylocked");
+-	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_REQUIRE_EQ(reply.status, ACCT_STATUS_OK);
+-	ATF_REQUIRE_EQ(racct_usage(pid, "memorylocked"), before + 4096);
+-
+-	req.op = ACCT_OP_RELEASE;
+-	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-	ATF_CHECK_EQ(racct_usage(pid, "memorylocked"), before);
+-
+-	ATF_REQUIRE_EQ(pdkill(pd, SIGKILL), 0);
+-	ATF_REQUIRE_EQ(waitpid(pid, &status, 0), pid);
+-	close(pd);
+-	close(fd);
+-}
+-
+-ATF_TC(acct_set_child);
+-ATF_TC_HEAD(acct_set_child, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_SET on child via procdesc succeeds");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_set_child, tc)
+-{
+-	struct acct_charge_request req;
+-	struct acct_reply reply;
+-	int fd, pd, status;
+-	pid_t pid;
+-
+-	fd = acct_connect();
+-
+-	pid = pdfork(&pd, 0);
+-	ATF_REQUIRE(pid >= 0);
+-	if (pid == 0) {
+-		close(fd);
+-		for (;;)
+-			pause();
+-	}
+-
+-	memset(&req, 0, sizeof(req));
+-	req.op = ACCT_OP_SET;
+-	req.resource = RACCT_MEMLOCK;
+-	req.amount = 8192;
+-	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-	ATF_CHECK_EQ(racct_usage(pid, "memorylocked"), 8192);
+-
+-	ATF_REQUIRE_EQ(pdkill(pd, SIGKILL), 0);
+-	ATF_REQUIRE_EQ(waitpid(pid, &status, 0), pid);
+-	close(pd);
+-	close(fd);
+-}
+-
+-ATF_TC(acct_rule_child);
+-ATF_TC_HEAD(acct_rule_child, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_ADD_RULE and GET_RULES on child via procdesc");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_rule_child, tc)
+-{
+-	struct acct_rule_request rreq;
+-	struct acct_get_rules_request greq;
+-	struct acct_reply reply;
+-	struct acct_rules_reply rules;
+-	int fd, pd, status;
+-	pid_t pid;
+-
+-	fd = acct_connect();
+-
+-	pid = pdfork(&pd, 0);
+-	ATF_REQUIRE(pid >= 0);
+-	if (pid == 0) {
+-		close(fd);
+-		for (;;)
+-			pause();
+-	}
+-
+-	/* Add rule on child */
+-	memset(&rreq, 0, sizeof(rreq));
+-	rreq.op = ACCT_OP_ADD_RULE;
+-	rreq.resource = RACCT_NOFILE;
+-	rreq.action = ACCT_RULE_LOG;
+-	rreq.limit = 999;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-
+-	/* Query rules on child */
+-	memset(&greq, 0, sizeof(greq));
+-	greq.op = ACCT_OP_GET_RULES;
+-	ATF_REQUIRE(acct_call_raw(fd, &greq, sizeof(greq), &pd, 1,
+-	    &rules, sizeof(rules)) == 0);
+-	ATF_CHECK_EQ(rules.status, ACCT_STATUS_OK);
+-
+-	/* Remove rule */
+-	rreq.op = ACCT_OP_REMOVE_RULE;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-
+-	ATF_REQUIRE_EQ(pdkill(pd, SIGKILL), 0);
+-	ATF_REQUIRE_EQ(waitpid(pid, &status, 0), pid);
+-	close(pd);
+-	close(fd);
+-}
+-
+-/* ----------------------------------------------------------------
+- * Error cases
+- * ---------------------------------------------------------------- */
+-
+-ATF_TC(acct_invalid_resource);
+-ATF_TC_HEAD(acct_invalid_resource, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_CHARGE with invalid resource returns EINVAL");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-}
+-ATF_TC_BODY(acct_invalid_resource, tc)
+-{
+-	struct acct_charge_request req;
+-	struct acct_reply reply;
+-	int fd;
+-
+-	fd = acct_connect();
+-
+-	memset(&req, 0, sizeof(req));
+-	req.op = ACCT_OP_CHARGE;
+-	req.resource = 9999;
+-	req.amount = 4096;
+-	ATF_CHECK_ERRNO(EINVAL,
+-	    acct_call_raw(fd, &req, sizeof(req), NULL, 0,
+-	    &reply, sizeof(reply)) == -1);
+-
+-	close(fd);
+-}
+-
+-ATF_TC(acct_bad_op);
+-ATF_TC_HEAD(acct_bad_op, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "Unknown operation returns EINVAL");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-}
+-ATF_TC_BODY(acct_bad_op, tc)
+-{
+-	struct acct_charge_request req;
+-	struct acct_reply reply;
+-	int fd;
+-
+-	fd = acct_connect();
+-
+-	memset(&req, 0, sizeof(req));
+-	req.op = 99;
+-	req.resource = 0;
+-	req.amount = 0;
+-	ATF_CHECK_ERRNO(EINVAL,
+-	    acct_call_raw(fd, &req, sizeof(req), NULL, 0,
+-	    &reply, sizeof(reply)) == -1);
+-
+-	close(fd);
+-}
+-
+-ATF_TC(acct_wrong_fd_type);
+-ATF_TC_HEAD(acct_wrong_fd_type, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "Attaching a non-procdesc fd returns EINVAL");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-}
+-ATF_TC_BODY(acct_wrong_fd_type, tc)
+-{
+-	struct acct_charge_request req;
+-	struct acct_reply reply;
+-	int fd, pipefd[2];
+-
+-	fd = acct_connect();
+-	ATF_REQUIRE(pipe(pipefd) == 0);
+-
+-	memset(&req, 0, sizeof(req));
+-	req.op = ACCT_OP_CHARGE;
+-	req.resource = RACCT_MEMLOCK;
+-	req.amount = 4096;
+-	ATF_CHECK_ERRNO(EINVAL,
+-	    acct_call_raw(fd, &req, sizeof(req), &pipefd[0], 1,
+-	    &reply, sizeof(reply)) == -1);
+-
+-	close(pipefd[0]);
+-	close(pipefd[1]);
+-	close(fd);
+-}
+-
+-ATF_TC(acct_get_rules_self);
+-ATF_TC_HEAD(acct_get_rules_self, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_GET_RULES on self returns (possibly empty) rule list");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-}
+-ATF_TC_BODY(acct_get_rules_self, tc)
+-{
+-	struct acct_get_rules_request req;
+-	struct acct_rules_reply reply;
+-	int fd;
+-
+-	fd = acct_connect();
+-
+-	memset(&req, 0, sizeof(req));
+-	req.op = ACCT_OP_GET_RULES;
+-	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-
+-	close(fd);
+-}
+-
+-/* ----------------------------------------------------------------
+- * Additional coverage tests
+- * ---------------------------------------------------------------- */
+-
+-ATF_TC(acct_rule_signal);
+-ATF_TC_HEAD(acct_rule_signal, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_ADD_RULE with ACCT_RULE_SIGNAL stores correct signal");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_rule_signal, tc)
+-{
+-	struct acct_rule_request rreq;
+-	struct acct_get_rules_request greq;
+-	struct acct_reply reply;
+-	struct acct_rules_reply rules;
+-	int fd;
+-
+-	fd = acct_connect();
+-
+-	memset(&rreq, 0, sizeof(rreq));
+-	rreq.op = ACCT_OP_ADD_RULE;
+-	rreq.resource = RACCT_NOFILE;
+-	rreq.action = ACCT_RULE_SIGNAL;
+-	rreq.signal = SIGUSR1;
+-	rreq.limit = 500;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-
+-	memset(&greq, 0, sizeof(greq));
+-	greq.op = ACCT_OP_GET_RULES;
+-	ATF_REQUIRE(acct_call_raw(fd, &greq, sizeof(greq), NULL, 0,
+-	    &rules, sizeof(rules)) == 0);
+-	ATF_REQUIRE_EQ(rules.status, ACCT_STATUS_OK);
+-	ATF_CHECK(acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_SIGNAL,
+-	    SIGUSR1, 500));
+-
+-	/* Cleanup */
+-	rreq.op = ACCT_OP_REMOVE_RULE;
+-	acct_call_raw(fd, &rreq, sizeof(rreq), NULL, 0,
+-	    &reply, sizeof(reply));
+-
+-	close(fd);
+-}
+-
+-ATF_TC(acct_rule_throttle);
+-ATF_TC_HEAD(acct_rule_throttle, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_ADD_RULE with ACCT_RULE_DENY on MEMLOCK succeeds");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_rule_throttle, tc)
+-{
+-	struct acct_rule_request rreq;
+-	struct acct_get_rules_request greq;
+-	struct acct_reply reply;
+-	struct acct_rules_reply rules;
+-	int fd;
+-
+-	fd = acct_connect();
+-
+-	memset(&rreq, 0, sizeof(rreq));
+-	rreq.op = ACCT_OP_ADD_RULE;
+-	rreq.resource = RACCT_MEMLOCK;
+-	rreq.action = ACCT_RULE_DENY;
+-	rreq.limit = 65536;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-
+-	memset(&greq, 0, sizeof(greq));
+-	greq.op = ACCT_OP_GET_RULES;
+-	ATF_REQUIRE(acct_call_raw(fd, &greq, sizeof(greq), NULL, 0,
+-	    &rules, sizeof(rules)) == 0);
+-	ATF_REQUIRE_EQ(rules.status, ACCT_STATUS_OK);
+-	ATF_CHECK(acct_rules_has(&rules, RACCT_MEMLOCK, ACCT_RULE_DENY,
+-	    0, 65536));
+-
+-	/* Cleanup */
+-	rreq.op = ACCT_OP_REMOVE_RULE;
+-	acct_call_raw(fd, &rreq, sizeof(rreq), NULL, 0,
+-	    &reply, sizeof(reply));
+-
+-	close(fd);
+-}
+-
+-ATF_TC(acct_multiple_rules);
+-ATF_TC_HEAD(acct_multiple_rules, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "Adding 3 different rules and verifying all via GET_RULES");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_multiple_rules, tc)
+-{
+-	struct acct_rule_request rreq;
+-	struct acct_get_rules_request greq;
+-	struct acct_reply reply;
+-	struct acct_rules_reply rules;
+-	int fd;
+-
+-	fd = acct_connect();
+-
+-	/* Rule 1: DENY on RACCT_NOFILE */
+-	memset(&rreq, 0, sizeof(rreq));
+-	rreq.op = ACCT_OP_ADD_RULE;
+-	rreq.resource = RACCT_NOFILE;
+-	rreq.action = ACCT_RULE_DENY;
+-	rreq.limit = 100;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-
+-	/* Rule 2: LOG on RACCT_MEMLOCK */
+-	memset(&rreq, 0, sizeof(rreq));
+-	rreq.op = ACCT_OP_ADD_RULE;
+-	rreq.resource = RACCT_MEMLOCK;
+-	rreq.action = ACCT_RULE_LOG;
+-	rreq.limit = 200;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-
+-	/* Rule 3: SIGNAL on RACCT_NPROC */
+-	memset(&rreq, 0, sizeof(rreq));
+-	rreq.op = ACCT_OP_ADD_RULE;
+-	rreq.resource = RACCT_NPROC;
+-	rreq.action = ACCT_RULE_SIGNAL;
+-	rreq.signal = SIGUSR1;
+-	rreq.limit = 300;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-
+-	/* Verify all 3 rules are present */
+-	memset(&greq, 0, sizeof(greq));
+-	greq.op = ACCT_OP_GET_RULES;
+-	ATF_REQUIRE(acct_call_raw(fd, &greq, sizeof(greq), NULL, 0,
+-	    &rules, sizeof(rules)) == 0);
+-	ATF_REQUIRE_EQ(rules.status, ACCT_STATUS_OK);
+-	ATF_CHECK(acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_DENY,
+-	    0, 100));
+-	ATF_CHECK(acct_rules_has(&rules, RACCT_MEMLOCK, ACCT_RULE_LOG,
+-	    0, 200));
+-	ATF_CHECK(acct_rules_has(&rules, RACCT_NPROC, ACCT_RULE_SIGNAL,
+-	    SIGUSR1, 300));
+-
+-	/* Cleanup all 3 rules */
+-	memset(&rreq, 0, sizeof(rreq));
+-	rreq.op = ACCT_OP_REMOVE_RULE;
+-	rreq.resource = RACCT_NOFILE;
+-	rreq.action = ACCT_RULE_DENY;
+-	rreq.limit = 100;
+-	acct_call_raw(fd, &rreq, sizeof(rreq), NULL, 0,
+-	    &reply, sizeof(reply));
+-
+-	rreq.resource = RACCT_MEMLOCK;
+-	rreq.action = ACCT_RULE_LOG;
+-	rreq.limit = 200;
+-	acct_call_raw(fd, &rreq, sizeof(rreq), NULL, 0,
+-	    &reply, sizeof(reply));
+-
+-	rreq.resource = RACCT_NPROC;
+-	rreq.action = ACCT_RULE_SIGNAL;
+-	rreq.signal = SIGUSR1;
+-	rreq.limit = 300;
+-	acct_call_raw(fd, &rreq, sizeof(rreq), NULL, 0,
+-	    &reply, sizeof(reply));
+-
+-	close(fd);
+-}
+-
+-ATF_TC(acct_charge_zero);
+-ATF_TC_HEAD(acct_charge_zero, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_CHARGE with amount=0 succeeds as a no-op");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_charge_zero, tc)
+-{
+-	struct acct_charge_request req;
+-	struct acct_reply reply;
+-	int64_t before;
+-	int fd;
+-
+-	fd = acct_connect();
+-
+-	memset(&req, 0, sizeof(req));
+-	req.op = ACCT_OP_CHARGE;
+-	req.resource = RACCT_MEMLOCK;
+-	req.amount = 0;
+-	before = racct_usage(getpid(), "memorylocked");
+-	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-	ATF_CHECK_EQ(racct_usage(getpid(), "memorylocked"), before);
+-
+-	close(fd);
+-}
+-
+-ATF_TC(acct_set_then_get_rules);
+-ATF_TC_HEAD(acct_set_then_get_rules, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_SET does not affect GET_RULES (charges and rules are independent)");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_set_then_get_rules, tc)
+-{
+-	struct acct_charge_request sreq;
+-	struct acct_get_rules_request greq;
+-	struct acct_reply reply;
+-	struct acct_rules_reply rules_before, rules_after;
+-	int fd;
+-
+-	fd = acct_connect();
+-
+-	/* Get rules before SET */
+-	memset(&greq, 0, sizeof(greq));
+-	greq.op = ACCT_OP_GET_RULES;
+-	ATF_REQUIRE(acct_call_raw(fd, &greq, sizeof(greq), NULL, 0,
+-	    &rules_before, sizeof(rules_before)) == 0);
+-	ATF_REQUIRE_EQ(rules_before.status, ACCT_STATUS_OK);
+-
+-	/* SET a resource value */
+-	memset(&sreq, 0, sizeof(sreq));
+-	sreq.op = ACCT_OP_SET;
+-	sreq.resource = RACCT_MEMLOCK;
+-	sreq.amount = 16384;
+-	ATF_REQUIRE(acct_call_raw(fd, &sreq, sizeof(sreq), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-
+-	/* Get rules after SET */
+-	ATF_REQUIRE(acct_call_raw(fd, &greq, sizeof(greq), NULL, 0,
+-	    &rules_after, sizeof(rules_after)) == 0);
+-	ATF_REQUIRE_EQ(rules_after.status, ACCT_STATUS_OK);
+-
+-	/* Rule count should be unchanged */
+-	ATF_CHECK_EQ(rules_before.nrules, rules_after.nrules);
+-
+-	close(fd);
+-}
+-
+-ATF_TC(acct_remove_nonexistent_rule);
+-ATF_TC_HEAD(acct_remove_nonexistent_rule, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_REMOVE_RULE on a rule that was never added returns ERR "
+-	    "(rctl finds no rule: ESRCH)");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_remove_nonexistent_rule, tc)
+-{
+-	struct acct_rule_request rreq;
+-	struct acct_reply reply;
+-	int fd;
+-
+-	fd = acct_connect();
+-
+-	/* Positive control: the same rule, added, removes with OK. */
+-	memset(&rreq, 0, sizeof(rreq));
+-	rreq.op = ACCT_OP_ADD_RULE;
+-	rreq.resource = RACCT_NOFILE;
+-	rreq.action = ACCT_RULE_DENY;
+-	rreq.limit = 77777;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_REQUIRE_EQ(reply.status, ACCT_STATUS_OK);
+-	rreq.op = ACCT_OP_REMOVE_RULE;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_REQUIRE_EQ(reply.status, ACCT_STATUS_OK);
+-
+-	/* Now it no longer exists: rctl_rule_remove() answers ESRCH. */
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), NULL, 0,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_ERR);
+-
+-	close(fd);
+-}
+-
+-/* ----------------------------------------------------------------
+- * Numeric domain
+- *
+- * racct(9) counters and rctl rule amounts are signed 64-bit values.  The
+- * service refuses a charge or set amount, and a rule limit, above INT64_MAX
+- * before it changes a counter or a rule; INT64_MAX itself stays valid, and
+- * a release stays clamped to the current usage.  Every case targets a child
+- * that only waits in pause(2), so the counters and rules read back are the
+- * ones the service made.  The child goes with its process descriptor.
+- * ---------------------------------------------------------------- */
+-
+-/* 2^63: the smallest value that is negative as an int64_t. */
+-#define	ACCT_SIGN_BIT	((uint64_t)INT64_MAX + 1)
+-
+-static pid_t
+-acct_paused_child(int fd, int *pdp)
+-{
+-	pid_t pid;
+-
+-	pid = pdfork(pdp, 0);
+-	ATF_REQUIRE(pid >= 0);
+-	if (pid == 0) {
+-		close(fd);
+-		for (;;)
+-			pause();
+-	}
+-	return (pid);
+-}
+-
+-static void
+-acct_reap_child(pid_t pid, int pd)
+-{
+-	int status;
+-
+-	ATF_REQUIRE_EQ(pdkill(pd, SIGKILL), 0);
+-	ATF_REQUIRE_EQ(waitpid(pid, &status, 0), pid);
+-	close(pd);
+-}
+-
+-static void
+-acct_get_rules(int fd, int pd, struct acct_rules_reply *rules)
+-{
+-	struct acct_get_rules_request greq;
+-
+-	memset(&greq, 0, sizeof(greq));
+-	greq.op = ACCT_OP_GET_RULES;
+-	memset(rules, 0, sizeof(*rules));
+-	ATF_REQUIRE(acct_call_raw(fd, &greq, sizeof(greq), &pd, 1,
+-	    rules, sizeof(*rules)) == 0);
+-	ATF_REQUIRE_EQ(rules->status, ACCT_STATUS_OK);
+-}
+-
+-/*
+- * A charge or set of "amount" on a child that holds 4096 of the resource
+- * fails with EINVAL and leaves the child's usage as it was.
+- *
+- * Without the bound the amount is used as an int64_t.  UINT64_MAX is then
+- * -1: a charge answers OK and takes one unit off the child, its user, jail
+- * and login class (which is why the child holds something first: every one
+- * of those counters stays non-negative, and the case fails on its checks).
+- * 2^63 as a charge, and either value as a set, drive the child's counter
+- * below zero, which racct_adjust_resource() asserts against for a resource
+- * that is not sloppy: an INVARIANTS kernel panics there, another kernel
+- * answers OK and zeroes the counters.
+- */
+-static void
+-acct_amount_refused(uint32_t op, uint64_t amount)
+-{
+-	struct acct_charge_request req;
+-	struct acct_reply reply;
+-	int64_t held;
+-	int fd, pd;
+-	pid_t pid;
+-
+-	fd = acct_connect();
+-	pid = acct_paused_child(fd, &pd);
+-
+-	memset(&req, 0, sizeof(req));
+-	req.op = ACCT_OP_CHARGE;
+-	req.resource = RACCT_MEMLOCK;
+-	req.amount = 4096;
+-	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_REQUIRE_EQ(reply.status, ACCT_STATUS_OK);
+-	held = racct_usage(pid, "memorylocked");
+-	ATF_REQUIRE_MSG(held >= 4096, "memorylocked is %jd after a 4096 charge",
+-	    (intmax_t)held);
+-
+-	req.op = op;
+-	req.amount = amount;
+-	ATF_CHECK_ERRNO(EINVAL,
+-	    acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+-	    &reply, sizeof(reply)) == -1);
+-	ATF_CHECK_EQ(racct_usage(pid, "memorylocked"), held);
+-
+-	acct_reap_child(pid, pd);
+-	close(fd);
+-}
+-
+-ATF_TC(acct_charge_uint64_max_refused);
+-ATF_TC_HEAD(acct_charge_uint64_max_refused, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_CHARGE of UINT64_MAX fails with EINVAL and takes nothing "
+-	    "off the usage");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_charge_uint64_max_refused, tc)
+-{
+-
+-	acct_amount_refused(ACCT_OP_CHARGE, UINT64_MAX);
+-}
+-
+-ATF_TC(acct_charge_sign_bit_refused);
+-ATF_TC_HEAD(acct_charge_sign_bit_refused, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_CHARGE of 2^63 fails with EINVAL and leaves the usage");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_charge_sign_bit_refused, tc)
+-{
+-
+-	acct_amount_refused(ACCT_OP_CHARGE, ACCT_SIGN_BIT);
+-}
+-
+-ATF_TC(acct_set_uint64_max_refused);
+-ATF_TC_HEAD(acct_set_uint64_max_refused, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_SET to UINT64_MAX fails with EINVAL and leaves the usage");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_set_uint64_max_refused, tc)
+-{
+-
+-	acct_amount_refused(ACCT_OP_SET, UINT64_MAX);
+-}
+-
+-ATF_TC(acct_set_sign_bit_refused);
+-ATF_TC_HEAD(acct_set_sign_bit_refused, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_SET to 2^63 fails with EINVAL and leaves the usage");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_set_sign_bit_refused, tc)
+-{
+-
+-	acct_amount_refused(ACCT_OP_SET, ACCT_SIGN_BIT);
+-}
+-
+-/*
+- * ACCT_OP_ADD_RULE with "limit" is answered ERR and the child's rule list
+- * stays as it was.
+- *
+- * Without the bound the limit becomes the rule's signed amount.  2^63 is a
+- * negative amount that rctl accepts: the rule is installed and listed.
+- * UINT64_MAX is -1, RCTL_AMOUNT_UNDEFINED, which rctl_rule_add() asserts a
+- * rule does not carry: an INVARIANTS kernel panics there, another kernel
+- * installs the rule.
+- */
+-static void
+-acct_rule_add_refused(uint64_t limit)
+-{
+-	struct acct_rule_request rreq;
+-	struct acct_reply reply;
+-	struct acct_rules_reply rules;
+-	uint32_t nrules;
+-	int fd, pd;
+-	pid_t pid;
+-
+-	fd = acct_connect();
+-	pid = acct_paused_child(fd, &pd);
+-
+-	acct_get_rules(fd, pd, &rules);
+-	nrules = rules.nrules;
+-
+-	memset(&rreq, 0, sizeof(rreq));
+-	rreq.op = ACCT_OP_ADD_RULE;
+-	rreq.resource = RACCT_NOFILE;
+-	rreq.action = ACCT_RULE_LOG;
+-	rreq.limit = limit;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_ERR);
+-
+-	acct_get_rules(fd, pd, &rules);
+-	ATF_CHECK_EQ(rules.nrules, nrules);
+-	ATF_CHECK(!acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_LOG, 0,
+-	    limit));
+-
+-	acct_reap_child(pid, pd);
+-	close(fd);
+-}
+-
+-ATF_TC(acct_rule_add_uint64_max_refused);
+-ATF_TC_HEAD(acct_rule_add_uint64_max_refused, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_ADD_RULE with limit UINT64_MAX answers ERR and adds "
+-	    "no rule");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_rule_add_uint64_max_refused, tc)
+-{
+-
+-	acct_rule_add_refused(UINT64_MAX);
+-}
+-
+-ATF_TC(acct_rule_add_sign_bit_refused);
+-ATF_TC_HEAD(acct_rule_add_sign_bit_refused, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_ADD_RULE with limit 2^63 answers ERR and adds no rule");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_rule_add_sign_bit_refused, tc)
+-{
+-
+-	acct_rule_add_refused(ACCT_SIGN_BIT);
+-}
+-
+-/*
+- * ACCT_OP_REMOVE_RULE with "limit" is answered ERR and leaves a rule of the
+- * same resource and action, with limit 1000, in place.
+- *
+- * Without the bound, UINT64_MAX is the amount -1, which rctl_rule_remove()
+- * takes as "any amount": the request answers OK and the rule is gone.  2^63
+- * matches no rule there either (ESRCH, answered ERR), so that value shows
+- * no difference on a kernel without the bound; its case pins the answer
+- * and that the rule stays.
+- */
+-static void
+-acct_rule_remove_refused(uint64_t limit)
+-{
+-	struct acct_rule_request rreq;
+-	struct acct_reply reply;
+-	struct acct_rules_reply rules;
+-	uint32_t nrules;
+-	int fd, pd;
+-	pid_t pid;
+-
+-	fd = acct_connect();
+-	pid = acct_paused_child(fd, &pd);
+-
+-	memset(&rreq, 0, sizeof(rreq));
+-	rreq.op = ACCT_OP_ADD_RULE;
+-	rreq.resource = RACCT_NOFILE;
+-	rreq.action = ACCT_RULE_LOG;
+-	rreq.limit = 1000;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_REQUIRE_EQ(reply.status, ACCT_STATUS_OK);
+-	acct_get_rules(fd, pd, &rules);
+-	ATF_REQUIRE(acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_LOG, 0,
+-	    1000));
+-	nrules = rules.nrules;
+-
+-	rreq.op = ACCT_OP_REMOVE_RULE;
+-	rreq.limit = limit;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_ERR);
+-
+-	acct_get_rules(fd, pd, &rules);
+-	ATF_CHECK_EQ(rules.nrules, nrules);
+-	ATF_CHECK(acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_LOG, 0,
+-	    1000));
+-
+-	acct_reap_child(pid, pd);
+-	close(fd);
+-}
+-
+-ATF_TC(acct_rule_remove_uint64_max_refused);
+-ATF_TC_HEAD(acct_rule_remove_uint64_max_refused, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_REMOVE_RULE with limit UINT64_MAX answers ERR and is "
+-	    "not a wildcard");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_rule_remove_uint64_max_refused, tc)
+-{
+-
+-	acct_rule_remove_refused(UINT64_MAX);
+-}
+-
+-ATF_TC(acct_rule_remove_sign_bit_refused);
+-ATF_TC_HEAD(acct_rule_remove_sign_bit_refused, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_REMOVE_RULE with limit 2^63 answers ERR and removes "
+-	    "no rule");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_rule_remove_sign_bit_refused, tc)
+-{
+-
+-	acct_rule_remove_refused(ACCT_SIGN_BIT);
+-}
+-
+-ATF_TC(acct_amount_int64_max_valid);
+-ATF_TC_HEAD(acct_amount_int64_max_valid, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_CHARGE and ACCT_OP_SET of INT64_MAX are valid requests: "
+-	    "a deny rule answers them DENIED, not EINVAL");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_amount_int64_max_valid, tc)
+-{
+-	struct acct_charge_request req;
+-	struct acct_rule_request rreq;
+-	struct acct_reply reply;
+-	int64_t before;
+-	int fd, pd;
+-	pid_t pid;
+-
+-	fd = acct_connect();
+-	pid = acct_paused_child(fd, &pd);
+-
+-	/*
+-	 * The largest valid amount is answered with a status, not refused
+-	 * like the larger ones.  The status is DENIED: the amount is above
+-	 * the usage bound (acct_charge_int64_max_no_rule_denied).  The deny
+-	 * rule gives the same status without that bound, so that this case
+-	 * changes no counter on any kernel.  It goes with the child.
+-	 */
+-	before = racct_usage(pid, "memorylocked");
+-	memset(&rreq, 0, sizeof(rreq));
+-	rreq.op = ACCT_OP_ADD_RULE;
+-	rreq.resource = RACCT_MEMLOCK;
+-	rreq.action = ACCT_RULE_DENY;
+-	rreq.limit = (uint64_t)before + 4096;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_REQUIRE_EQ(reply.status, ACCT_STATUS_OK);
+-
+-	memset(&req, 0, sizeof(req));
+-	req.op = ACCT_OP_CHARGE;
+-	req.resource = RACCT_MEMLOCK;
+-	req.amount = INT64_MAX;
+-	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_DENIED);
+-	ATF_CHECK_EQ(racct_usage(pid, "memorylocked"), before);
+-
+-	req.op = ACCT_OP_SET;
+-	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_DENIED);
+-	ATF_CHECK_EQ(racct_usage(pid, "memorylocked"), before);
+-
+-	acct_reap_child(pid, pd);
+-	close(fd);
+-}
+-
+-ATF_TC(acct_rule_int64_max_valid);
+-ATF_TC_HEAD(acct_rule_int64_max_valid, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "A rule with limit INT64_MAX is added, listed and removed");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_rule_int64_max_valid, tc)
+-{
+-	struct acct_rule_request rreq;
+-	struct acct_reply reply;
+-	struct acct_rules_reply rules;
+-	uint32_t nrules;
+-	int fd, pd;
+-	pid_t pid;
+-
+-	fd = acct_connect();
+-	pid = acct_paused_child(fd, &pd);
+-
+-	acct_get_rules(fd, pd, &rules);
+-	nrules = rules.nrules;
+-
+-	memset(&rreq, 0, sizeof(rreq));
+-	rreq.op = ACCT_OP_ADD_RULE;
+-	rreq.resource = RACCT_NOFILE;
+-	rreq.action = ACCT_RULE_LOG;
+-	rreq.limit = INT64_MAX;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-	acct_get_rules(fd, pd, &rules);
+-	ATF_CHECK_EQ(rules.nrules, nrules + 1);
+-	ATF_CHECK(acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_LOG, 0,
+-	    INT64_MAX));
+-
+-	rreq.op = ACCT_OP_REMOVE_RULE;
+-	ATF_REQUIRE(acct_call_raw(fd, &rreq, sizeof(rreq), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-	acct_get_rules(fd, pd, &rules);
+-	ATF_CHECK_EQ(rules.nrules, nrules);
+-	ATF_CHECK(!acct_rules_has(&rules, RACCT_NOFILE, ACCT_RULE_LOG, 0,
+-	    INT64_MAX));
+-
+-	acct_reap_child(pid, pd);
+-	close(fd);
+-}
+-
+-ATF_TC(acct_release_uint64_max_clamped);
+-ATF_TC_HEAD(acct_release_uint64_max_clamped, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_RELEASE of UINT64_MAX is not refused: it releases the "
+-	    "current usage");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_release_uint64_max_clamped, tc)
+-{
+-	struct acct_charge_request req;
+-	struct acct_reply reply;
+-	int fd, pd;
+-	pid_t pid;
+-
+-	fd = acct_connect();
+-	pid = acct_paused_child(fd, &pd);
+-
+-	memset(&req, 0, sizeof(req));
+-	req.op = ACCT_OP_CHARGE;
+-	req.resource = RACCT_MEMLOCK;
+-	req.amount = 4096;
+-	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_REQUIRE_EQ(reply.status, ACCT_STATUS_OK);
+-	ATF_REQUIRE(racct_usage(pid, "memorylocked") >= 4096);
+-
+-	req.op = ACCT_OP_RELEASE;
+-	req.amount = UINT64_MAX;
+-	ATF_REQUIRE(acct_call_raw(fd, &req, sizeof(req), &pd, 1,
+-	    &reply, sizeof(reply)) == 0);
+-	ATF_CHECK_EQ(reply.status, ACCT_STATUS_OK);
+-	ATF_CHECK_EQ(racct_usage(pid, "memorylocked"), 0);
+-
+-	acct_reap_child(pid, pd);
+-	close(fd);
+-}
+-
+-/* ----------------------------------------------------------------
+- * Counter range
+- *
+- * A user, a jail and a login class are charged for the sum of what their
+- * processes use, in signed 64-bit counters.  The service leaves no process
+- * with more than ACCT_USAGE_MAX of a resource, so that the sum over every
+- * process that can exist stays in range; more is DENIED, with or without a
+- * rule.
+- *
+- * The cases use RACCT_NSEMOP where they compare the counters of a user: a
+- * child inherits it, and the kernel only compares it with a limit (semop(2))
+- * and never changes it, so nothing else in the test system moves the counter
+- * of root.
+- * ---------------------------------------------------------------- */
+-
+-/*
+- * The bound of the service (mac_capability_accounting.c, described in
+- * mac_capability_accounting(4)): PID_MAX is 99999.
+- */
+-#define	ACCT_USAGE_MAX	(INT64_MAX / 2 / 100000)
+-
+-/*
+- * The status of a charge, release or set on the process of pd, or on the
+- * caller if pd is -1.
+- */
+-static uint32_t
+-acct_amount_status(int fd, int pd, uint32_t op, uint32_t resource,
+-    uint64_t amount)
+-{
+-	struct acct_charge_request req;
+-	struct acct_reply reply;
+-
+-	memset(&req, 0, sizeof(req));
+-	req.op = op;
+-	req.resource = resource;
+-	req.amount = amount;
+-	memset(&reply, 0, sizeof(reply));
+-	ATF_REQUIRE_MSG(acct_call_raw(fd, &req, sizeof(req),
+-	    pd == -1 ? NULL : &pd, pd == -1 ? 0 : 1,
+-	    &reply, sizeof(reply)) == 0, "operation %u, resource %u: %s",
+-	    op, resource, strerror(errno));
+-	return (reply.status);
+-}
+-
+-/*
+- * A charge or set of INT64_MAX processes, without a rule, is DENIED and
+- * leaves the counters of the child and of its user.
+- *
+- * Without the bound the child's one process and the amount wrap to a negative
+- * count: an INVARIANTS kernel panics in racct_adjust_resource().  Another
+- * kernel answers OK to the charge and sets the counts to zero.  A set of
+- * INT64_MAX fits the child itself, but not its user, which has more than one
+- * process here (this case and its child).
+- */
+-static void
+-acct_int64_max_denied(uint32_t op)
+-{
+-	int fd, pd;
+-	pid_t pid;
+-
+-	fd = acct_connect();
+-	pid = acct_paused_child(fd, &pd);
+-	ATF_REQUIRE_EQ(racct_usage(pid, "maxproc"), 1);
+-	ATF_REQUIRE(racct_usage_filter("user:0", "maxproc") >= 2);
+-
+-	ATF_CHECK_EQ(acct_amount_status(fd, pd, op, RACCT_NPROC, INT64_MAX),
+-	    ACCT_STATUS_DENIED);
+-	ATF_CHECK_EQ(racct_usage(pid, "maxproc"), 1);
+-	ATF_CHECK(racct_usage_filter("user:0", "maxproc") >= 2);
+-
+-	acct_reap_child(pid, pd);
+-	close(fd);
+-}
+-
+-ATF_TC(acct_charge_int64_max_no_rule_denied);
+-ATF_TC_HEAD(acct_charge_int64_max_no_rule_denied, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "Without a rule, ACCT_OP_CHARGE of INT64_MAX is DENIED and leaves "
+-	    "the usage of the process and its user");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_charge_int64_max_no_rule_denied, tc)
+-{
+-
+-	acct_int64_max_denied(ACCT_OP_CHARGE);
+-}
+-
+-ATF_TC(acct_set_int64_max_no_rule_denied);
+-ATF_TC_HEAD(acct_set_int64_max_no_rule_denied, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "Without a rule, ACCT_OP_SET to INT64_MAX is DENIED and leaves "
+-	    "the usage of the process and its user");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_set_int64_max_no_rule_denied, tc)
+-{
+-
+-	acct_int64_max_denied(ACCT_OP_SET);
+-}
+-
+-/*
+- * A process at the bound can still fork, its child has the same usage, and
+- * the counter of the user follows both exactly.
+- *
+- * Without the bound the last step is what differs: the charge of one more
+- * unit answers OK.
+- */
+-ATF_TC(acct_usage_bound_and_fork);
+-ATF_TC_HEAD(acct_usage_bound_and_fork, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_SET and ACCT_OP_CHARGE reach the usage bound but do not "
+-	    "pass it, and a process at the bound can fork");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_usage_bound_and_fork, tc)
+-{
+-	int64_t base;
+-	int fd, pd, sv[2];
+-	pid_t child, pid;
+-	char c;
+-
+-	fd = acct_connect();
+-	base = racct_usage_filter("user:0", "nsemop");
+-	ATF_REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+-
+-	/*
+-	 * On the first byte the child forks and reports the pid, or -1.  On
+-	 * the second one it ends the grandchild and reports a byte.
+-	 */
+-	pid = pdfork(&pd, 0);
+-	ATF_REQUIRE(pid >= 0);
+-	if (pid == 0) {
+-		close(fd);
+-		close(sv[0]);
+-		if (read(sv[1], &c, 1) != 1)
+-			_exit(1);
+-		child = fork();
+-		if (child == 0) {
+-			close(sv[1]);
+-			for (;;)
+-				pause();
+-		}
+-		if (write(sv[1], &child, sizeof(child)) !=
+-		    (ssize_t)sizeof(child) ||
+-		    child == -1)
+-			_exit(1);
+-		(void)read(sv[1], &c, 1);
+-		if (kill(child, SIGKILL) != 0 ||
+-		    waitpid(child, NULL, 0) != child ||
+-		    write(sv[1], &c, 1) != 1)
+-			_exit(1);
+-		for (;;)
+-			pause();
+-	}
+-	close(sv[1]);
+-
+-	ATF_REQUIRE_EQ(racct_usage(pid, "nsemop"), 0);
+-	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_SET, RACCT_NSEMOP,
+-	    ACCT_USAGE_MAX - 1), ACCT_STATUS_OK);
+-	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_CHARGE, RACCT_NSEMOP,
+-	    1), ACCT_STATUS_OK);
+-	ATF_CHECK_EQ(racct_usage(pid, "nsemop"), ACCT_USAGE_MAX);
+-	ATF_CHECK_EQ(racct_usage_filter("user:0", "nsemop"),
+-	    base + ACCT_USAGE_MAX);
+-
+-	c = 0;
+-	ATF_REQUIRE_EQ(write(sv[0], &c, 1), 1);
+-	ATF_REQUIRE_EQ(read(sv[0], &child, sizeof(child)),
+-	    (ssize_t)sizeof(child));
+-	ATF_REQUIRE_MSG(child != -1,
+-	    "a process at the usage bound cannot fork");
+-	ATF_CHECK_EQ(racct_usage(child, "nsemop"), ACCT_USAGE_MAX);
+-	ATF_CHECK_EQ(racct_usage_filter("user:0", "nsemop"),
+-	    base + 2 * ACCT_USAGE_MAX);
+-
+-	ATF_REQUIRE_EQ(write(sv[0], &c, 1), 1);
+-	ATF_REQUIRE_EQ(read(sv[0], &c, 1), 1);
+-	ATF_CHECK_EQ(racct_usage_filter("user:0", "nsemop"),
+-	    base + ACCT_USAGE_MAX);
+-
+-	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_CHARGE, RACCT_NSEMOP,
+-	    1), ACCT_STATUS_DENIED);
+-	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_SET, RACCT_NSEMOP,
+-	    ACCT_USAGE_MAX + 1), ACCT_STATUS_DENIED);
+-	ATF_CHECK_EQ(racct_usage(pid, "nsemop"), ACCT_USAGE_MAX);
+-
+-	acct_reap_child(pid, pd);
+-	ATF_CHECK_EQ(racct_usage_filter("user:0", "nsemop"), base);
+-	close(sv[0]);
+-	close(fd);
+-}
+-
+-/*
+- * The kernel takes one process and one thread off the counters when the child
+- * exits, so the service does not lower them; raising them works, and the exit
+- * gives everything back.
+- *
+- * Without the refusal the release answers OK and the count is 0.  The later
+- * steps raise the count again before the case ends the child, because the exit
+- * would drive it below zero: an INVARIANTS kernel panics there.
+- */
+-static void
+-acct_kernel_count_kept(uint32_t resource, const char *name)
+-{
+-	int fd, pd;
+-	pid_t pid;
+-
+-	fd = acct_connect();
+-	pid = acct_paused_child(fd, &pd);
+-	ATF_REQUIRE_EQ(racct_usage(pid, name), 1);
+-
+-	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_RELEASE, resource, 1),
+-	    ACCT_STATUS_DENIED);
+-	ATF_CHECK_EQ(racct_usage(pid, name), 1);
+-	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_SET, resource, 0),
+-	    ACCT_STATUS_DENIED);
+-	ATF_CHECK_EQ(racct_usage(pid, name), 1);
+-
+-	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_CHARGE, resource, 2),
+-	    ACCT_STATUS_OK);
+-	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_SET, resource, 5),
+-	    ACCT_STATUS_OK);
+-	ATF_CHECK_EQ(racct_usage(pid, name), 5);
+-	ATF_CHECK_EQ(acct_amount_status(fd, pd, ACCT_OP_SET, resource, 4),
+-	    ACCT_STATUS_DENIED);
+-
+-	acct_reap_child(pid, pd);
+-	close(fd);
+-}
+-
+-ATF_TC(acct_nproc_not_lowered);
+-ATF_TC_HEAD(acct_nproc_not_lowered, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_RELEASE and ACCT_OP_SET do not lower RACCT_NPROC");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_nproc_not_lowered, tc)
+-{
+-
+-	acct_kernel_count_kept(RACCT_NPROC, "maxproc");
+-}
+-
+-ATF_TC(acct_nthr_not_lowered);
+-ATF_TC_HEAD(acct_nthr_not_lowered, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_RELEASE and ACCT_OP_SET do not lower RACCT_NTHR");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_nthr_not_lowered, tc)
+-{
+-
+-	acct_kernel_count_kept(RACCT_NTHR, "nthr");
+-}
+-
+-/*
+- * CPU and wall clock time only grow, so the service raises them but does not
+- * lower them.  Without the refusal the set to 0 answers OK.
+- *
+- * racctd replaces both with the measured value about once a second, and may do
+- * so between any two steps, so the case does not compare the usage with what
+- * it set.  Every step has one answer for the raised value and for the measured
+- * one.  For that the measured value must be above 1 microsecond, which is why
+- * the case uses itself: getrusage(2) adds the time of the running thread to
+- * the CPU time that racctd reads.
+- */
+-static void
+-acct_time_total_kept(uint32_t resource)
+-{
+-	const uint64_t high = 1000 * (uint64_t)1000000;	/* 1000 seconds */
+-	struct rusage ru;
+-	int fd;
+-
+-	fd = acct_connect();
+-	ATF_REQUIRE_EQ(getrusage(RUSAGE_SELF, &ru), 0);
+-	ATF_REQUIRE(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec > 0 ||
+-	    ru.ru_utime.tv_usec + ru.ru_stime.tv_usec > 1);
+-
+-	ATF_CHECK_EQ(acct_amount_status(fd, -1, ACCT_OP_SET, resource, high),
+-	    ACCT_STATUS_OK);
+-	ATF_CHECK_EQ(acct_amount_status(fd, -1, ACCT_OP_SET, resource, high),
+-	    ACCT_STATUS_OK);
+-	ATF_CHECK_EQ(acct_amount_status(fd, -1, ACCT_OP_RELEASE, resource, 1),
+-	    ACCT_STATUS_DENIED);
+-	ATF_CHECK_EQ(acct_amount_status(fd, -1, ACCT_OP_SET, resource, 0),
+-	    ACCT_STATUS_DENIED);
+-	/* The usage is still above 1: the refused set did not make it 0. */
+-	ATF_CHECK_EQ(acct_amount_status(fd, -1, ACCT_OP_SET, resource, 1),
+-	    ACCT_STATUS_DENIED);
+-
+-	close(fd);
+-}
+-
+-ATF_TC(acct_cputime_not_lowered);
+-ATF_TC_HEAD(acct_cputime_not_lowered, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_RELEASE and ACCT_OP_SET do not lower RACCT_CPU");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_cputime_not_lowered, tc)
+-{
+-
+-	acct_time_total_kept(RACCT_CPU);
+-}
+-
+-ATF_TC(acct_wallclock_not_lowered);
+-ATF_TC_HEAD(acct_wallclock_not_lowered, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "ACCT_OP_RELEASE and ACCT_OP_SET do not lower RACCT_WALLCLOCK");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_wallclock_not_lowered, tc)
+-{
+-
+-	acct_time_total_kept(RACCT_WALLCLOCK);
+-}
+-
+-/*
+- * One user can charge more virtual memory than a counter holds, and nobody
+- * else is refused for it.
+- *
+- * The user (65534) has a program with 57-bit addresses map 2^54 bytes of
+- * guards, which cost nothing, and fork until 2^63 bytes are charged.  Every
+- * child inherits the charge.  It then fills what is left of the range, in
+- * case a fork was refused.
+- *
+- * On a kernel that refuses the sum (red/acct-numeric-domains-vmem) the fork
+- * that would pass INT64_MAX fails with EAGAIN, and with the range filled to
+- * the last page mmap(2) and fork(2) of this process, which belongs to root,
+- * fail: the case reports the mmap(2) first.
+- *
+- * The counters of the user, the login class and the host are below the true
+- * sums from then on.  The exits of the 512 processes and a change of login
+- * class afterwards take more off them than they show, which an INVARIANTS
+- * kernel must accept.
+- */
+-#ifdef __amd64__
+-#define	ACCT_LA57_MAP	((size_t)1 << 54)
+-#define	ACCT_LA57_FORKS	((int)(INT64_MAX / ACCT_LA57_MAP))
+-#define	ACCT_LA57_PROBE	((size_t)64 << 20)
+-#define	ACCT_LA57_UID	65534
+-#define	ACCT_LA57_USER	"user:65534"
+-
+-struct acct_la57_report {
+-	const char	*failed;	/* the parent has the same strings */
+-	int		error;		/* errno of the failed step or fork */
+-	int		forked;		/* children made */
+-};
+-
+-/*
+- * Return in a process that has 57-bit user addresses and a fixed layout,
+- * which leaves the upper part of the address space in one piece.  Both take
+- * effect at an exec, so the first call executes the program again with the
+- * same arguments, and the case starts over.
+- */
+-static void
+-acct_require_la57(void)
+-{
+-	char path[PATH_MAX], *args, **argv, *cp;
+-	size_t len;
+-	int argc, i, mib[4], val;
+-
+-	ATF_REQUIRE_MSG(procctl(P_PID, getpid(), PROC_LA_STATUS, &val) == 0,
+-	    "PROC_LA_STATUS: %s", strerror(errno));
+-	if ((val & PROC_LA_STATUS_LA57) != 0)
+-		return;
+-	ATF_REQUIRE_MSG((val & ~PROC_LA_STATUS_LA48) !=
+-	    PROC_LA_CTL_LA57_ON_EXEC, "exec did not give 57-bit addresses");
+-	val = PROC_LA_CTL_LA57_ON_EXEC;
+-	if (procctl(P_PID, getpid(), PROC_LA_CTL, &val) != 0) {
+-		if (errno == ENOTSUP)
+-			atf_tc_skip("the machine has no 57-bit addresses");
+-		atf_tc_fail("PROC_LA_CTL: %s", strerror(errno));
+-	}
+-	val = PROC_ASLR_FORCE_DISABLE;
+-	ATF_REQUIRE_MSG(procctl(P_PID, getpid(), PROC_ASLR_CTL, &val) == 0,
+-	    "PROC_ASLR_CTL: %s", strerror(errno));
+-
+-	mib[0] = CTL_KERN;
+-	mib[1] = KERN_PROC;
+-	mib[2] = KERN_PROC_PATHNAME;
+-	mib[3] = -1;
+-	len = sizeof(path);
+-	ATF_REQUIRE_MSG(sysctl(mib, nitems(mib), path, &len, NULL, 0) == 0,
+-	    "KERN_PROC_PATHNAME: %s", strerror(errno));
+-	mib[2] = KERN_PROC_ARGS;
+-	mib[3] = getpid();
+-	len = 0;
+-	ATF_REQUIRE_MSG(sysctl(mib, nitems(mib), NULL, &len, NULL, 0) == 0,
+-	    "KERN_PROC_ARGS: %s", strerror(errno));
+-	args = malloc(len);
+-	ATF_REQUIRE(args != NULL);
+-	ATF_REQUIRE_MSG(sysctl(mib, nitems(mib), args, &len, NULL, 0) == 0,
+-	    "KERN_PROC_ARGS: %s", strerror(errno));
+-	argc = 0;
+-	for (cp = args; cp < args + len; cp += strlen(cp) + 1)
+-		argc++;
+-	argv = calloc(argc + 1, sizeof(*argv));
+-	ATF_REQUIRE(argv != NULL);
+-	for (cp = args, i = 0; i < argc; cp += strlen(cp) + 1, i++)
+-		argv[i] = cp;
+-	execv(path, argv);
+-	atf_tc_fail("exec %s: %s", path, strerror(errno));
+-}
+-
+-static bool
+-acct_la57_guard(size_t size)
+-{
+-
+-	return (mmap(NULL, size, PROT_NONE, MAP_GUARD, -1, 0) != MAP_FAILED);
+-}
+-
+-/*
+- * The user's first process: charge the memory, report on "report", and stay,
+- * like all its children, until "release" is at its end.
+- */
+-static void __dead2
+-acct_la57_user(int report, int release)
+-{
+-	struct acct_la57_report r;
+-	size_t size;
+-	pid_t pid;
+-	int status;
+-	char c;
+-
+-	memset(&r, 0, sizeof(r));
+-	if (setgid(ACCT_LA57_UID) != 0 || setuid(ACCT_LA57_UID) != 0) {
+-		r.failed = "setuid";
+-		r.error = errno;
+-	} else if (!acct_la57_guard(ACCT_LA57_MAP)) {
+-		r.failed = "mmap of the guard";
+-		r.error = errno;
+-	}
+-	while (r.failed == NULL && r.forked < ACCT_LA57_FORKS) {
+-		pid = fork();
+-		if (pid == 0) {
+-			close(report);
+-			(void)read(release, &c, 1);
+-			_exit(0);
+-		}
+-		if (pid == -1) {
+-			r.error = errno;
+-			break;
+-		}
+-		r.forked++;
+-	}
+-	if (r.failed == NULL) {
+-		for (size = ACCT_LA57_MAP / 2; size >= (size_t)getpagesize();
+-		    size /= 2)
+-			(void)acct_la57_guard(size);
+-	}
+-	if (write(report, &r, sizeof(r)) != (ssize_t)sizeof(r))
+-		_exit(1);
+-	(void)read(release, &c, 1);
+-	while ((pid = wait(&status)) > 0) {
+-		if (status != 0)
+-			_exit(2);
+-	}
+-	_exit(0);
+-}
+-#endif
+-
+-ATF_TC(acct_vmem_overflow_refuses_nobody);
+-ATF_TC_HEAD(acct_vmem_overflow_refuses_nobody, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "A user who charges 2^63 bytes of address space does not make "
+-	    "mmap(2) and fork(2) fail for others");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_vmem_overflow_refuses_nobody, tc)
+-{
+-#ifdef __amd64__
+-	struct acct_la57_report r;
+-	int64_t before;
+-	void *p;
+-	pid_t child, user;
+-	int fork_error, mmap_error, release[2], report[2], status;
+-
+-	acct_require_la57();
+-	require_racct(true);
+-	before = racct_usage_filter(ACCT_LA57_USER, "vmemoryuse");
+-
+-	ATF_REQUIRE_EQ(pipe(report), 0);
+-	ATF_REQUIRE_EQ(pipe(release), 0);
+-	user = fork();
+-	ATF_REQUIRE_MSG(user != -1, "fork: %s", strerror(errno));
+-	if (user == 0) {
+-		close(report[0]);
+-		close(release[1]);
+-		acct_la57_user(report[1], release[0]);
+-	}
+-	close(report[1]);
+-	close(release[0]);
+-	/* A user process that dies leaves the pipe at its end. */
+-	ATF_REQUIRE_EQ_MSG(read(report[0], &r, sizeof(r)),
+-	    (ssize_t)sizeof(r), "the user's process died");
+-	ATF_REQUIRE_MSG(r.failed == NULL, "%s: %s", r.failed,
+-	    strerror(r.error));
+-
+-	/* What another user's process gets now; judged after the cleanup. */
+-	mmap_error = fork_error = 0;
+-	p = mmap(NULL, ACCT_LA57_PROBE, PROT_READ | PROT_WRITE,
+-	    MAP_ANON | MAP_PRIVATE, -1, 0);
+-	if (p == MAP_FAILED)
+-		mmap_error = errno;
+-	child = fork();
+-	if (child == 0)
+-		_exit(0);
+-	if (child == -1)
+-		fork_error = errno;
+-
+-	close(release[1]);
+-	if (child != -1)
+-		ATF_REQUIRE_EQ(waitpid(child, &status, 0), child);
+-	ATF_REQUIRE_EQ(waitpid(user, &status, 0), user);
+-	ATF_CHECK_EQ_MSG(status, 0, "the user's process ended with %#x",
+-	    status);
+-
+-	ATF_CHECK_MSG(mmap_error == 0, "mmap of root failed: %s",
+-	    strerror(mmap_error));
+-	ATF_CHECK_MSG(fork_error == 0, "fork of root failed: %s",
+-	    strerror(fork_error));
+-	ATF_CHECK_MSG(r.forked == ACCT_LA57_FORKS,
+-	    "fork %d of %d of the user failed: %s", r.forked + 1,
+-	    ACCT_LA57_FORKS, strerror(r.error));
+-
+-	/* Move this memory off the login class that now shows less than it. */
+-	child = fork();
+-	ATF_REQUIRE_MSG(child != -1, "fork: %s", strerror(errno));
+-	if (child == 0)
+-		_exit(setloginclass("acct_la57") == 0 ? 0 : errno);
+-	ATF_REQUIRE_EQ(waitpid(child, &status, 0), child);
+-	ATF_REQUIRE(WIFEXITED(status));
+-	ATF_CHECK_MSG(WEXITSTATUS(status) == 0, "setloginclass: %s",
+-	    strerror(WEXITSTATUS(status)));
+-
+-	ATF_CHECK_MSG(racct_usage_filter(ACCT_LA57_USER, "vmemoryuse") <=
+-	    before, "memory stays charged to the user");
+-#else
+-	atf_tc_skip("needs the 57-bit addresses of amd64");
+-#endif
+-}
+-
+-/* ----------------------------------------------------------------
+- * Connect authorization
+- * ---------------------------------------------------------------- */
+-
+-ATF_TC(acct_unprivileged_connect_denied);
+-ATF_TC_HEAD(acct_unprivileged_connect_denied, tc)
+-{
+-	atf_tc_set_md_var(tc, "descr",
+-	    "A delegated control fd denies non-root accounting connect with EPERM");
+-	atf_tc_set_md_var(tc, "require.kmods",
+-	    "mac_capability mac_capability_accounting");
+-	atf_tc_set_md_var(tc, "require.user", "root");
+-}
+-ATF_TC_BODY(acct_unprivileged_connect_denied, tc)
+-{
+-	struct mac_capability_connect_args ca;
+-	pid_t pid;
+-	int ctl, status;
+-
+-	/*
+-	 * The control device is intentionally root-only.  Open it as the
+-	 * broker, then verify that MAC_CAPABILITY_CONNECT evaluates the
+-	 * credentials of the unprivileged process using the delegated fd.
+-	 */
+-	ctl = mac_capability_open();
+-	pid = fork();
+-	ATF_REQUIRE(pid >= 0);
+-	if (pid == 0) {
+-		if (setgid(65534) != 0 || setuid(65534) != 0)
+-			_exit(2);
+-		memset(&ca, 0, sizeof(ca));
+-		strlcpy(ca.name, "accounting", sizeof(ca.name));
+-		if (ioctl(ctl, MAC_CAPABILITY_CONNECT, &ca) == 0) {
+-			close(ca.fd);
+-			_exit(3);
+-		}
+-		_exit(errno == EPERM ? 0 : 4);
+-	}
+-	close(ctl);
+-	ATF_REQUIRE(waitpid(pid, &status, 0) == pid);
+-	ATF_REQUIRE(WIFEXITED(status));
+-	ATF_CHECK_EQ_MSG(WEXITSTATUS(status), 0,
+-	    "unprivileged connect child failed with status %d",
+-	    WEXITSTATUS(status));
+-}
+-
+-/* ----------------------------------------------------------------
+- * Test registration
+- * ---------------------------------------------------------------- */
+-
+-ATF_TP_ADD_TCS(tp)
+-{
+-	/* Connect authorization */
+-	ATF_TP_ADD_TC(tp, acct_unprivileged_connect_denied);
+-
+-	/* Self-targeting */
+-	ATF_TP_ADD_TC(tp, acct_charge_self);
+-	ATF_TP_ADD_TC(tp, acct_release_self);
+-	ATF_TP_ADD_TC(tp, acct_set_self);
+-	ATF_TP_ADD_TC(tp, acct_get_rules_self);
+-	ATF_TP_ADD_TC(tp, acct_rule_lifecycle_self);
+-	ATF_TP_ADD_TC(tp, acct_rule_invalid_signal);
+-
+-	/* Procdesc-targeting */
+-	ATF_TP_ADD_TC(tp, acct_charge_child);
+-	ATF_TP_ADD_TC(tp, acct_release_child);
+-	ATF_TP_ADD_TC(tp, acct_set_child);
+-	ATF_TP_ADD_TC(tp, acct_rule_child);
+-	ATF_TP_ADD_TC(tp, acct_dead_child);
+-
+-	/* Error cases */
+-	ATF_TP_ADD_TC(tp, acct_invalid_resource);
+-	ATF_TP_ADD_TC(tp, acct_bad_op);
+-	ATF_TP_ADD_TC(tp, acct_wrong_fd_type);
+-
+-	/* Additional coverage */
+-	ATF_TP_ADD_TC(tp, acct_rule_signal);
+-	ATF_TP_ADD_TC(tp, acct_rule_throttle);
+-	ATF_TP_ADD_TC(tp, acct_multiple_rules);
+-	ATF_TP_ADD_TC(tp, acct_charge_zero);
+-	ATF_TP_ADD_TC(tp, acct_set_then_get_rules);
+-	ATF_TP_ADD_TC(tp, acct_remove_nonexistent_rule);
+-
+-	/* Numeric domain */
+-	ATF_TP_ADD_TC(tp, acct_charge_uint64_max_refused);
+-	ATF_TP_ADD_TC(tp, acct_charge_sign_bit_refused);
+-	ATF_TP_ADD_TC(tp, acct_set_uint64_max_refused);
+-	ATF_TP_ADD_TC(tp, acct_set_sign_bit_refused);
+-	ATF_TP_ADD_TC(tp, acct_rule_add_uint64_max_refused);
+-	ATF_TP_ADD_TC(tp, acct_rule_add_sign_bit_refused);
+-	ATF_TP_ADD_TC(tp, acct_rule_remove_uint64_max_refused);
+-	ATF_TP_ADD_TC(tp, acct_rule_remove_sign_bit_refused);
+-	ATF_TP_ADD_TC(tp, acct_amount_int64_max_valid);
+-	ATF_TP_ADD_TC(tp, acct_rule_int64_max_valid);
+-	ATF_TP_ADD_TC(tp, acct_release_uint64_max_clamped);
+-
+-	/* Counter range */
+-	ATF_TP_ADD_TC(tp, acct_charge_int64_max_no_rule_denied);
+-	ATF_TP_ADD_TC(tp, acct_set_int64_max_no_rule_denied);
+-	ATF_TP_ADD_TC(tp, acct_usage_bound_and_fork);
+-	ATF_TP_ADD_TC(tp, acct_nproc_not_lowered);
+-	ATF_TP_ADD_TC(tp, acct_nthr_not_lowered);
+-	ATF_TP_ADD_TC(tp, acct_cputime_not_lowered);
+-	ATF_TP_ADD_TC(tp, acct_wallclock_not_lowered);
+-	ATF_TP_ADD_TC(tp, acct_vmem_overflow_refuses_nobody);
+-
+-	return (atf_no_error());
+-}
+diff --git a/tools/build/bazel/amd64_generic_kernel_inputs.bzl b/tools/build/bazel/amd64_generic_kernel_inputs.bzl
+index dedbef6f36..19befe5e8c 100644
+--- a/tools/build/bazel/amd64_generic_kernel_inputs.bzl
++++ b/tools/build/bazel/amd64_generic_kernel_inputs.bzl
+@@ -2030,7 +2030,6 @@ _INPUT_ROWS = [
+     ('', '{"source":"dev/mac_capability/mac_capability_system.c","origin":"kernel","object":"mac_capability_system.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"dev/mac_capability/mac_capability_mount.c","origin":"kernel","object":"mac_capability_mount.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"dev/mac_capability/mac_capability_capprotect.c","origin":"kernel","object":"mac_capability_capprotect.o","flags":0,"compile_with":null,"depends":null}'),
+-    ('', '{"source":"dev/mac_capability/mac_capability_accounting.c","origin":"kernel","object":"mac_capability_accounting.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"dev/mac_capability/mac_capability_coalition.c","origin":"kernel","object":"mac_capability_coalition.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"dev/mac_capability/mac_capability_node.c","origin":"kernel","object":"mac_capability_node.o","flags":0,"compile_with":null,"depends":null}'),
+     ('', '{"source":"dev/mac_capability/mac_capability_isolation.c","origin":"kernel","object":"mac_capability_isolation.o","flags":0,"compile_with":null,"depends":null}'),
+@@ -3703,7 +3702,6 @@ _GROUP_ROWS = [
+     ('', '//sys/dev/kbdmux:generic_peripheral_devices_kbdmux_object_files'),
+     ('', '//sys/dev/kvm_clock:generic_peripheral_devices_kvm_clock_object_files'),
+     ('', '//sys/dev/led:generic_peripheral_devices_led_object_files'),
+-    ('', '//sys/dev/mac_capability:accounting_module_builtin_object_files'),
+     ('', '//sys/dev/mac_capability:capprotect_module_builtin_object_files'),
+     ('', '//sys/dev/mac_capability:coalition_module_builtin_object_files'),
+     ('', '//sys/dev/mac_capability:core_module_builtin_object_files'),
+diff --git a/tools/build/bazel/arm64_generic_kernel_inputs.bzl b/tools/build/bazel/arm64_generic_kernel_inputs.bzl
+index 9844d8bf87..912fc50d7c 100644
+--- a/tools/build/bazel/arm64_generic_kernel_inputs.bzl
++++ b/tools/build/bazel/arm64_generic_kernel_inputs.bzl
+@@ -1505,7 +1505,6 @@ _INPUT_ROWS = [
+     "{\"source\":\"dev/mac_capability/mac_capability_system.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_system.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"dev/mac_capability/mac_capability_mount.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_mount.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"dev/mac_capability/mac_capability_capprotect.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_capprotect.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+-    "{\"source\":\"dev/mac_capability/mac_capability_accounting.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_accounting.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"dev/mac_capability/mac_capability_coalition.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_coalition.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"dev/mac_capability/mac_capability_node.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_node.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+     "{\"source\":\"dev/mac_capability/mac_capability_isolation.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_isolation.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
+diff --git a/tools/build/fuchsia/vm-provider.sh b/tools/build/fuchsia/vm-provider.sh
+index 82db09ee8e..9c55b2f2b0 100755
+--- a/tools/build/fuchsia/vm-provider.sh
++++ b/tools/build/fuchsia/vm-provider.sh
+@@ -56,7 +56,7 @@
+ #   loader.conf lines), SRC_IMAGE and PORTS_IMAGE (UFS images mounted
+ #   read-only at /usr/src and /usr/obj/5BSD-ports).
+ #   RACCT_TUNABLE_ZERO=1 boots with kern.racct.enable="0", the tunable 5BSD
+-#   ignores: the tier of mac_capability_accounting_racct_test, whose cases
++#   ignores: the tier of racct_tunable_test (tests/sys/kern), whose cases
+ #   skip with DEFERRED_RACCT_ZERO_TIER otherwise.
+ #   TEST_PKGDIR (default /usr/obj/5BSD-test-packages/All): the directory of
+ #   the pinned test-stage packages that every guest image carries under
+diff --git a/usr.sbin/capsule/req_validate.h b/usr.sbin/capsule/req_validate.h
+index 5e4211f40d..ee7bc14bdb 100644
+--- a/usr.sbin/capsule/req_validate.h
++++ b/usr.sbin/capsule/req_validate.h
+@@ -69,8 +69,7 @@ validate_service_req(const void *payload, uint32_t len,
+ 	if (req->_pad != 0 ||
+ 	    memchr(req->name, '\0', sizeof(req->name)) == NULL ||
+ 	    (strcmp(req->name, "mount") != 0 &&
+-	    strcmp(req->name, "node") != 0 &&
+-	    strcmp(req->name, "accounting") != 0)) {
++	    strcmp(req->name, "node") != 0)) {
+ 		*errp = EINVAL;
+ 		return (false);
+ 	}
+diff --git a/usr.sbin/capsule/tests/req_validate_test.c b/usr.sbin/capsule/tests/req_validate_test.c
+index fe610a1b71..4662db4eb7 100644
+--- a/usr.sbin/capsule/tests/req_validate_test.c
++++ b/usr.sbin/capsule/tests/req_validate_test.c
+@@ -81,7 +81,7 @@ ATF_TC_BODY(strict_wire_shape, tc)
+ ATF_TC_WITHOUT_HEAD(service_request_validation);
+ ATF_TC_BODY(service_request_validation, tc)
+ {
+-	static const char *const valid[] = { "mount", "node", "accounting" };
++	static const char *const valid[] = { "mount", "node" };
+ 	struct capsule_service_req req;
+ 	const struct capsule_service_req *validated;
+ 	unsigned i;
+@@ -108,6 +108,10 @@ ATF_TC_BODY(service_request_validation, tc)
+ 	strlcpy(req.name, "identity", sizeof(req.name));
+ 	ATF_CHECK(!validate_service_req(&req, sizeof(req), &validated, &error));
+ 	ATF_CHECK_EQ(EINVAL, error);
++	/* So is the accounting service. */
++	strlcpy(req.name, "accounting", sizeof(req.name));
++	ATF_CHECK(!validate_service_req(&req, sizeof(req), &validated, &error));
++	ATF_CHECK_EQ(EINVAL, error);
+ 	strlcpy(req.name, "mount", sizeof(req.name));
+ 	req._pad = 1;
+ 	ATF_CHECK(!validate_service_req(&req, sizeof(req), &validated, &error));
+-- 
+2.98.0
+

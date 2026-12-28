@@ -11,6 +11,7 @@
 
 #include "../../../sys/amd64/include/vmm.h"
 #include "../../../sys/amd64/include/vmm_snapshot.h"
+#include <machine/cpufunc.h>
 #include <machine/specialreg.h>
 
 #include "../../../sys/amd64/vmm/amd/vmcb.h"
@@ -310,6 +311,59 @@ ATF_TC_BODY(efer_svme_hidden, tc)
 	vm_destroy(live.ctx);
 }
 ATF_TC_CLEANUP(efer_svme_hidden, tc)
+{
+
+	cleanup_vm(tc);
+}
+
+/*
+ * bhyve virtualizes no performance counters, so the guest's CPUID leaf
+ * 0x80000022 (AMD extended performance monitoring: counter counts and
+ * PerfMonV2) reads zeros whatever the host has (FreeBSD 8fb539b081d).
+ * Passed through, it made a guest's hwpmc write the unemulated
+ * AMD_PMC_GLOBAL_CTL and fault at boot.
+ */
+ATF_TC_WITH_CLEANUP(amd_perfmon_leaf_hidden);
+ATF_TC_HEAD(amd_perfmon_leaf_hidden, tc)
+{
+
+	require_live_vmm(tc);
+	atf_tc_set_md_var(tc, "descr",
+	    "Guest CPUID leaf 0x80000022 (PerfMonV2, counter counts) is zero");
+}
+ATF_TC_BODY(amd_perfmon_leaf_hidden, tc)
+{
+	struct live_vm live;
+	u_int host[4];
+	uint32_t eax, ebx, ecx, edx;
+
+	do_cpuid(0, host);
+	if (memcmp(&host[1], "Auth", 4) != 0 ||
+	    memcmp(&host[3], "enti", 4) != 0 ||
+	    memcmp(&host[2], "cAMD", 4) != 0)
+		atf_tc_skip("leaf 0x80000022 is AMD's; the host is not AMD");
+	do_cpuid(0x80000000, host);
+	if (host[0] < 0x80000022)
+		atf_tc_skip("the host has no leaf 0x80000022 (highest %#x)",
+		    host[0]);
+	/*
+	 * In a nested guest whose own hypervisor already hides the leaf
+	 * there is nothing to hide: a vmm that passed it through would
+	 * also report zeros.
+	 */
+	cpuid_count(0x80000022, 0, host);
+	if ((host[0] | host[1] | host[2] | host[3]) == 0)
+		atf_tc_skip("this CPU's own leaf 0x80000022 is zero: "
+		    "nothing to hide");
+	live = create_live_vm(tc);
+	eax = 0x80000022;
+	ebx = ecx = edx = 0;
+	ATF_REQUIRE_EQ_MSG(vm_get_cpuid(live.vcpu, 0, &eax, &ebx, &ecx,
+	    &edx), 0, "get CPUID 0x80000022: %s", strerror(errno));
+	ATF_CHECK_MSG((eax | ebx | ecx | edx) == 0,
+	    "guest CPUID 0x80000022: %#x %#x %#x %#x", eax, ebx, ecx, edx);
+}
+ATF_TC_CLEANUP(amd_perfmon_leaf_hidden, tc)
 {
 
 	cleanup_vm(tc);
@@ -3100,6 +3154,7 @@ ATF_TP_ADD_TCS(tp)
 
 	ATF_TP_ADD_TC(tp, real_mode_io_and_halt);
 	ATF_TP_ADD_TC(tp, efer_svme_hidden);
+	ATF_TP_ADD_TC(tp, amd_perfmon_leaf_hidden);
 	ATF_TP_ADD_TC(tp, breakpoint_exit);
 	ATF_TP_ADD_TC(tp, pause_exit);
 	ATF_TP_ADD_TC(tp, vmx_nested_cpuid_exposure);

@@ -253,7 +253,7 @@ and endpoints that are not bound to an authority are unchanged.
 The kernel marks some processes as excluded from observation and
 interposition by
 .Xr oes 4
-and by Capability Brokers
+and by Descriptor Brokers
 .Pq Xr dq 4 :
 process 1, and any image a process that is already excluded executes
 under a valid installed launch grant that carries
@@ -282,7 +282,7 @@ and cleared when the process is traced with
 .Xr ptrace 2
 or
 .Xr ktrace 2 ,
-enters another jail, or is attached to a Capability Broker queue.
+enters another jail, or is attached to a Descriptor Broker queue.
 A process that is not excluded, root included, cannot debug, trace or pull
 from an excluded process: every check made by
 .Xr p_candebug 9
@@ -330,7 +330,7 @@ that lifts the refusal; attaching then clears the target's exclusion.
 .Va security.cap_exclusion.refused_debug
 counts refusals.
 Only its excluded parent may attach a fork child of an excluded process
-that has not executed another image to a Capability Broker queue
+that has not executed another image to a Descriptor Broker queue
 .Pq Dv DQ_IOC_ATTACH , Xr dq 4 ;
 other attaches of an excluded process fail with
 .Er EPERM .

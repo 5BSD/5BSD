@@ -27,6 +27,45 @@ NOTE TO PEOPLE WHO THINK THAT FreeBSD 16.x IS SLOW:
 	world, or to merely disable the most expensive debugging functionality
 	at runtime, run "ln -s 'abort:false,junk:false' /etc/malloc.conf".)
 
+20261228:
+	5BSD's pkg uses FreeBSD's package database schema again.  pkg
+	2.9.4 as shipped by 5BSD until now kept the database at its own
+	schema 1000, which a stock FreeBSD pkg refuses to write ("database
+	version 1000 is newer than and incompatible with libpkg(3) version
+	42"); read-only commands such as pkg info still work.  5BSD's
+	pkg-2.9.4_1,1 converts such a database to FreeBSD's schema (42) the
+	first time it opens it writable, and keeps a package's Lua scripts in
+	order without a schema change.  After that a stock pkg can read and
+	write the database, so no lock is needed just to keep the database
+	usable.  pkg must still come from a 5BSD repository: a stock pkg lacks
+	5BSD's libpkg fixes.  bsd-build --pkg-package refuses a pkg that still
+	writes schema 1000, including the epoch-only pkg-2.9.4,1.
+
+20261227:
+	pkg must come from a 5BSD repository.  pkg's self-upgrade check takes
+	the newest pkg in any enabled repository regardless of priority, so an
+	enabled FreeBSD-ports repository offering a newer pkg replaced 5BSD's,
+	which then kept its database at schema 1000 (see 20261228).  The 5BSD
+	port now carries a port epoch (pkg-2.9.4_1,1) and bsd-build
+	--pkg-package refuses a pkg without one.  To recover a machine that
+	installed FreeBSD's pkg, reinstall 5BSD's pkg-2.9.4_1,1 with the
+	pkg-static extracted from its package (add -M if pkg add reports
+	"Missing shlib"); it converts the database.  Do not run "pkg upgrade
+	-f" with FreeBSD-ports enabled while no enabled 5BSD repository
+	carries pkg.  See the Upgrading chapter of the 5BSD book,
+	"Third-party packages".
+
+20261224:
+	On kernels with MAC_VERIEXEC_CAPIMAGE (amd64 GENERIC), an mmap(2)
+	without PROT_EXEC of a file whose embedded-signature check fails no
+	longer fails: it maps with PROT_EXEC removed from its maximum
+	protection, even when PROT_MAX() named it, so a later mprotect(2)
+	adding PROT_EXEC fails with EACCES.  A PROT_EXEC mapping still fails
+	with the check's error.  A MAC policy's mpo_vnode_check_mmap_image
+	refusal now means "not executable" for data mappings, and the KPI
+	mac_vnode_prepare_mmap() takes the protection and returns the
+	maximum protection.  See mmap(2) and capsign(8).
+
 20261223:
 	mac_do(4) can be loaded only at boot (from loader.conf) and cannot be
 	unloaded: a late kldload fails with ENOEXEC and kldunload with EBUSY.

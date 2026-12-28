@@ -1,0 +1,1613 @@
+From b7608923209c848fdf6069267ca56622393f8bff Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sun, 27 Dec 2026 11:47:44 -0600
+Subject: [PATCH 9/9] rdom: per-CPU charge stocks for the memory counter
+
+Every page the VM charges to a domain walked the domain's chain with a
+compare-and-set, a full fence and two more atomic additions per level,
+on fields that every CPU charging the domain writes.  Charge through a
+per-CPU stock instead: each CPU keeps pages charged ahead for up to
+kern.rdom.stock_slots domains (default 4), and a page charged to one of
+them is taken from the stock with interrupts disabled, touching nothing
+shared.  A page the stock cannot give is charged together with a batch
+of kern.rdom.stock_mem pages (default 64); if a limit refuses the batch,
+the page is charged alone.
+
+The stocked pages are charged at every level and were checked against
+every limit, so a stock never takes a domain over a limit.  Before a
+page is refused, the stocks of every CPU give back the pages they hold
+for the subtree of the highest limited level: an IPI to every CPU that
+waits for all of them, with the subtree's stocks switched off until the
+retry, so a page is not refused while a stock holds room for it.
+RDOM_INFO, RDOM_NEXT and the lowering of a limit give the subtree's
+stocks back first, so reports stay exact at quiescence, and a retired
+domain's stocks are dropped so that they never keep it allocated.
+Freed pages go straight back to the counter.  The counters that every
+charge writes move to a cache line of their own.
+
+rdom_mem_add_seen() keeps the exact path.  Only the counted add of the
+VM uses the stocks; tokens and forced charges are unchanged.  A counted
+total now includes the stocks' pages, so an owner's over-subtract is
+noticed once it exceeds them too (rdom.4).
+
+Test kernel: three mutation switches (no drain before a refusal, no
+flush in reports and lowerings, stocks kept at retirement) and cases
+st1-st4 with their red twins in rdom_mem_vm_test.
+The detach of a retirement collects every detached slot under the drain
+mutex into an array allocated first, so a concurrent detach never meets
+an uncollected slot.  Drains interrupt only the CPUs whose stock holds
+pages (any slot, for a detach), found after a fence that pairs with the
+filler's publish-then-check, and a refusal drain that waits for another
+one started after its own fence skips its IPIs.  RDOM_NEXT gives the
+stocks back once per walk.  rdom_mem_has_room() gives the stocks back
+before it answers "no room", so a shortage of free pages near a limit is
+not taken for a refusal.  kern.rdom.stock_mem is bounded (1024), and
+lowering kern.rdom.stock_slots drops every stock.  Cases st5-st8:
+eviction, the tunables, retirements racing fills, the room test.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ share/man/man4/rdom.4             |  32 ++
+ sys/kern/kern_rdom.c              | 601 ++++++++++++++++++++++++++--
+ sys/sys/rdom.h                    |  21 +-
+ sys/sys/rdom_faultinj.h           |   5 +
+ tests/sys/kern/rdom_mem_vm_test.c | 630 ++++++++++++++++++++++++++++++
+ 5 files changed, 1256 insertions(+), 33 deletions(-)
+
+diff --git a/share/man/man4/rdom.4 b/share/man/man4/rdom.4
+index 3e2f1adba2..431782e866 100644
+--- a/share/man/man4/rdom.4
++++ b/share/man/man4/rdom.4
+@@ -409,6 +409,38 @@ of its children.
+ Only a lowering of a limit is checked against the usage: a limit that is not
+ below the old one is accepted even when forced charges left the usage above it,
+ and until the usage is back under the limit every new charge is refused.
++.Pp
++The pages the virtual-memory system charges go through a charge stock on each
++CPU: a CPU keeps pages charged ahead, a batch of
++.Va kern.rdom.stock_mem
++pages at a time
++.Pq default 64, 0 turns the stocks off ,
++for each of up to
++.Va kern.rdom.stock_slots
++domains
++.Pq default 4 ,
++and a page charged to one of them on that CPU is taken from the stock.
++The pages in a stock are charged to the domain and to every ancestor, and were
++checked against every limit when the batch was charged, so a stock never takes
++a domain over a limit.
++When a page does not fit with its batch it is charged alone.
++Before a page is refused, the pages that the stocks of every CPU hold for the
++domains under the limit that refused it are given back
++.Pq Va kern.rdom.stock_drains counts these drains ,
++so a page is not refused while a stock holds room for it; a batch that another
++CPU is charging at that moment can still be in the way, as a reservation that
++backs out can.
++.Dv RDOM_INFO ,
++.Dv RDOM_NEXT
++and the lowering of a limit give back the stocks of the domain and its
++descendants first, so the numbers above stay exact when nothing is running, and
++a retired domain is never kept in a stock.
++Freed pages go straight back to the counter.
++The stocks' pages count in
++.Va mem_counted ,
++so a subtract of more than an owner added is noticed only once it is also more
++than what the stocks hold for the domain
++.Pq at most twice the batch on each CPU .
+ .Ss Memory in the virtual-memory system
+ The pages of anonymous memory are charged to the counted interface.
+ An object made for anonymous memory
+diff --git a/sys/kern/kern_rdom.c b/sys/kern/kern_rdom.c
+index e0630b2fcd..b9bcc2ae59 100644
+--- a/sys/kern/kern_rdom.c
++++ b/sys/kern/kern_rdom.c
+@@ -130,6 +130,7 @@
+ #include <sys/lock.h>
+ #include <sys/malloc.h>
+ #include <sys/mutex.h>
++#include <sys/pcpu.h>
+ #include <sys/priv.h>
+ #include <sys/proc.h>
+ #include <sys/queue.h>
+@@ -138,6 +139,7 @@
+ #include <sys/resourcevar.h>
+ #include <sys/hash.h>
+ #include <sys/sdt.h>
++#include <sys/smp.h>
+ #include <sys/stack.h>
+ #include <sys/stat.h>
+ #include <sys/sx.h>
+@@ -204,15 +206,24 @@ struct rdom {
+ 	u_int		children;
+ 	u_int		members;	/* processes (refcount(9)) */
+ 	u_int		charges;	/* memory tokens (refcount(9)) */
++	u_int		stock_refs;	/* charge stocks holding it (refcount(9)) */
++	u_int		stock_off;	/* (a) stock quiesces in progress here */
+ 	uint64_t	mem_limit;	/* RDOM_MEM_UNLIMITED if none */
+-	uint64_t	mem_charged;	/* committed + reserved, inclusive */
++	/*
++	 * The numbers every charge writes, on a cache line of their own, so a
++	 * charge does not take the line the read-mostly fields above (the
++	 * limit, the chain) are on from every CPU that reads them.
++	 */
++	uint64_t	mem_charged __aligned(CACHE_LINE_SIZE); /* committed +
++					   reserved, inclusive */
+ 	uint64_t	mem_committed;	/* inclusive */
+-	uint64_t	mem_failcnt;
+ 	uint64_t	mem_counted;	/* counted charges of this level only */
++	uint64_t	mem_failcnt;
+ 	uint64_t	mem_overcommit;	/* forced charges that ended over */
+ 	uint64_t	mem_oomerr;	/* SIGBUS BUS_OOMERR posted: own refusals */
+ 	uint64_t	mem_oomerr_foreign; /* ... refused for another domain */
+-	struct rdom_cpu *cpu;	/* CPU bandwidth group, kept once made */
++	struct rdom_cpu *cpu __aligned(CACHE_LINE_SIZE); /* CPU bandwidth
++					   group, kept once made */
+ 	u_int		cpu_has;	/* it carries a quota (atomic) */
+ 	uint32_t	depth;
+ 	uint32_t	key_len;
+@@ -228,6 +239,7 @@ struct rdom {
+  */
+ #define	RDOM_REFS(rd)	((rd)->prisons + (rd)->handles + (rd)->children + \
+ 			    refcount_load(&(rd)->members) + \
++			    refcount_load(&(rd)->stock_refs) + \
+ 			    (RDOM_MUT(RDOM_MUT_CHARGES_NOT_REFS) ? 0 : \
+ 			    refcount_load(&(rd)->charges)))
+ 
+@@ -283,6 +295,11 @@ SYSCTL_U64(_kern_rdom, OID_AUTO, features, CTLFLAG_RD,
+     __DECONST(uint64_t *, &rdom_features), 0,
+     "Enforcement feature bits (RDOM_CAP_*)");
+ 
++static void rdom_stock_flush(struct rdom *rd);
++static void rdom_stock_drain(struct rdom *top);
++static void rdom_stock_drain_all(void);
++static void rdom_stock_detach(struct rdom *top);
++
+ static fo_stat_t rdom_stat;
+ static fo_close_t rdom_close;
+ static fo_fill_kinfo_t rdom_fill_kinfo;
+@@ -468,10 +485,10 @@ rdom_unlink_locked(struct rdom *rd, struct rdom **list)
+ 	mtx_assert(&rdom_lock, MA_OWNED);
+ 	KASSERT(rd != &root_domain, ("rdom: reclaiming the root"));
+ 	KASSERT(rd->state == RDOM_ST_RETIRED && RDOM_REFS(rd) == 0,
+-	    ("rdom %ju: reclaim in state %d with %u/%u/%u/%u/%u refs",
++	    ("rdom %ju: reclaim in state %d with %u/%u/%u/%u/%u/%u refs",
+ 	    (uintmax_t)rd->id, rd->state, rd->prisons, rd->handles,
+ 	    rd->children, refcount_load(&rd->members),
+-	    refcount_load(&rd->charges)));
++	    refcount_load(&rd->charges), refcount_load(&rd->stock_refs)));
+ 	KASSERT(RDOM_MUT(RDOM_MUT_ANY) ||
+ 	    (rd->mem_charged == 0 && rd->mem_committed == 0 &&
+ 	    rd->mem_counted == 0),
+@@ -795,8 +812,8 @@ rdom_op_open(struct thread *td, struct rdom_open *req)
+ 		error = priv_check(td, PRIV_RDOM_CREATE);
+ 		if (error != 0)
+ 			goto out_pfp;
+-		candidate = malloc(sizeof(*candidate), M_RDOM,
+-		    M_WAITOK | M_ZERO);
++		candidate = malloc_aligned(sizeof(*candidate),
++		    CACHE_LINE_SIZE, M_RDOM, M_WAITOK | M_ZERO);
+ 	}
+ 	error = rdom_alloc_fd(td, &fp, &fd);
+ 	if (error != 0)
+@@ -912,6 +929,7 @@ rdom_op_state(struct thread *td, int fd, const cap_rights_t *needed,
+ 	error = rdom_fget(td, fd, needed, &fp);
+ 	if (error != 0)
+ 		return (error);
++	rdom_stock_flush(fp->f_data);
+ 	mtx_lock(&rdom_lock);
+ 	rdom_fill_state(fp->f_data, st);
+ 	mtx_unlock(&rdom_lock);
+@@ -950,6 +968,9 @@ rdom_op_next(struct thread *td, struct rdom_next *req)
+ 	rd = fp->f_data;
+ 	error = ENOENT;
+ 	if (req->cursor != UINT64_MAX) {
++		/* Once per walk: the first step gives the stocks back. */
++		if (req->cursor == 0)
++			rdom_stock_flush(rd);
+ 		key.id = req->cursor + 1;
+ 		mtx_lock(&rdom_lock);
+ 		child = RB_NFIND(rdom_ids, &rd->by_id, &key);
+@@ -989,6 +1010,13 @@ rdom_op_retire(struct thread *td, struct rdom_retire *req)
+ 		rdom_retire_locked(rd, &list);
+ 	mtx_unlock(&rdom_lock);
+ 	rdom_free_list(list);
++	/*
++	 * No stock takes a retired domain any more; drop the ones that have
++	 * the subtree, so that they do not keep it allocated.  The handle
++	 * keeps rd.
++	 */
++	if (error == 0 && !RDOM_MUT(RDOM_MUT_STOCK_KEEP_RETIRED))
++		rdom_stock_detach(rd);
+ 	fdrop(fp, td);
+ 	return (error);
+ }
+@@ -1236,12 +1264,23 @@ rdom_mem_return_residual(struct rdom *rd)
+ 	rd->mem_charged = rd->mem_committed = rd->mem_counted = 0;
+ }
+ 
++/* A refusal by rd of n bytes when the total was c: counted and probed. */
++static void
++rdom_mem_refused(struct rdom *rd, uint64_t n, uint64_t c)
++{
++
++	atomic_add_64(&rd->mem_failcnt, 1);
++	SDT_PROBE3(rdom, , , mem__refuse, rd->id, n, c);
++}
++
+ /*
+  * One level.  true: charged.  *seen, if given, gets the validated total and
+- * the limit it was checked against.
++ * the limit it was checked against.  quiet: a refusal is not counted (an
++ * attempt the caller follows with another one).
+  */
+ static bool
+-rdom_mem_charge1(struct rdom *rd, uint64_t n, struct rdom_mem_seen *seen)
++rdom_mem_charge1(struct rdom *rd, uint64_t n, struct rdom_mem_seen *seen,
++    bool quiet)
+ {
+ 	uint64_t c, l;
+ 
+@@ -1271,8 +1310,8 @@ rdom_mem_charge1(struct rdom *rd, uint64_t n, struct rdom_mem_seen *seen)
+ 	}
+ 	return (true);
+ refuse:
+-	atomic_add_64(&rd->mem_failcnt, 1);
+-	SDT_PROBE3(rdom, , , mem__refuse, rd->id, n, c);
++	if (!quiet)
++		rdom_mem_refused(rd, n, c);
+ 	if (seen != NULL) {
+ 		seen->after = c;
+ 		seen->limit = l;
+@@ -1317,11 +1356,13 @@ rdom_mem_uncharge(struct rdom *rd, struct rdom *stop, uint64_t n,
+  * validated against its limit.  All or nothing: ENOMEM leaves nothing
+  * charged.  A read-only pass over the levels comes first when there is more
+  * than one, so a refusal by an ancestor does not charge, and so briefly
+- * hold, the levels below it.  The caller holds a count in rd.
++ * hold, the levels below it.  The caller holds a count in rd.  quiet: a
++ * refusal is not counted in mem_failcnt (an attempt with a batch, or one that
++ * a drain of the charge stocks may follow).
+  */
+ static int
+ rdom_mem_charge_chain(struct rdom *rd, struct rdom *end, uint64_t n,
+-    struct rdom_mem_seen *seen)
++    struct rdom_mem_seen *seen, bool quiet)
+ {
+ 	struct rdom *d;
+ 	uint64_t cur, lim;
+@@ -1331,8 +1372,8 @@ rdom_mem_charge_chain(struct rdom *rd, struct rdom *end, uint64_t n,
+ 			cur = atomic_load_acq_64(&d->mem_charged);
+ 			lim = atomic_load_64(&d->mem_limit);
+ 			if (n > RDOM_MEM_MAX - cur || cur + n > lim) {
+-				atomic_add_64(&d->mem_failcnt, 1);
+-				SDT_PROBE3(rdom, , , mem__refuse, d->id, n, cur);
++				if (!quiet)
++					rdom_mem_refused(d, n, cur);
+ 				if (seen != NULL) {
+ 					seen->after = cur;
+ 					seen->limit = lim;
+@@ -1342,7 +1383,7 @@ rdom_mem_charge_chain(struct rdom *rd, struct rdom *end, uint64_t n,
+ 		}
+ 	}
+ 	for (d = rd; d != end; d = d->parent) {
+-		if (rdom_mem_charge1(d, n, d == rd ? seen : NULL))
++		if (rdom_mem_charge1(d, n, d == rd ? seen : NULL, quiet))
+ 			continue;
+ 		if (!RDOM_MUT(RDOM_MUT_NO_UNDO))
+ 			rdom_mem_uncharge(rd, d, n, false);
+@@ -1368,7 +1409,8 @@ rdom_charge_reserve_seen(struct rdom *rd, struct rdom_charge *c, uint64_t n,
+ 	if (rd == &root_domain)
+ 		rd = NULL;
+ 	if (rd != NULL) {
+-		if (rdom_mem_charge_chain(rd, &root_domain, n, seen) != 0) {
++		if (rdom_mem_charge_chain(rd, &root_domain, n, seen,
++		    false) != 0) {
+ 			atomic_store_rel_int(&c->rc_state, RDOM_CH_FREE);
+ 			return (ENOMEM);
+ 		}
+@@ -1518,18 +1560,484 @@ rdom_mem_add_seen(struct rdom *rd, uint64_t n, struct rdom_mem_seen *seen)
+ 		rdom_mem_add_force(rd, n);
+ 		return (0);
+ 	}
+-	error = rdom_mem_charge_chain(rd, end, n, seen);
++	error = rdom_mem_charge_chain(rd, end, n, seen, false);
+ 	if (error != 0)
+ 		return (error);
+ 	rdom_mem_counted_commit(rd, end, n);
+ 	return (0);
+ }
+ 
++/*
++ * Charge stocks (slice S1a).  Each CPU keeps a few pages pre-charged to up to
++ * kern.rdom.stock_slots domains, so the charge of one page by a member of a
++ * domain that has a stock on this CPU is a subtraction in a CPU-local
++ * structure: no atomic operation, no shared cache line.  A page the stock
++ * cannot give is charged together with a batch of kern.rdom.stock_mem pages
++ * for the stock, through the chain walk above; if any level refuses the
++ * batch, the page alone is tried.
++ *
++ * Exactness.  A stocked page was validated against every limit of the chain
++ * when the batch was charged, and stays in mem_charged, mem_committed and
++ * mem_counted of every level until it is used or given back: no limit is ever
++ * exceeded by a stock.  Before a page is refused, every stock gives its pages
++ * back to the counters (rdom_stock_drain_all(): an IPI to every CPU whose
++ * stock holds pages, waiting for all of them), with the stocks of the
++ * refusing chain's highest limited level switched off for the drain and the
++ * retry (stock_off).  A filling stock publishes its pages, fences and then
++ * reads stock_off and the domain's state, while a drainer raises stock_off
++ * (or retires), fences and then reads which CPUs hold pages: one of the two
++ * sees the other, so the filler backs out or the drainer interrupts it.  A
++ * page is therefore never refused while a stock holds room for it; what can
++ * still be in the way is the transient charge of a batch another CPU is
++ * making and will give back, as for reservations.  Refusal drains that wait
++ * for each other are merged: a drain that started after a waiter switched its
++ * stocks off covers it.
++ *
++ * A slot is changed only by its own CPU with interrupts disabled, so the
++ * drain handler, which runs on that CPU from the IPI, always sees it whole.
++ * A slot holds a count in its domain (stock_refs, part of RDOM_REFS() and not
++ * of `charges`).  A retired domain is never stocked, and the retirement
++ * detaches the stocks of the subtree, so a stock never keeps a retired domain
++ * allocated.  Reports and the lowering of a limit give the stocks of the
++ * domain's subtree back first, so the numbers stay exact at quiescence.
++ *
++ * Uncharges do not go to the stock: freed pages go straight to the counter
++ * (batched per object by the VM), and a counted subtract stays checked
++ * against the domain's own total.  That total includes the pages the stocks
++ * hold for the domain (at most 2 * kern.rdom.stock_mem per CPU and domain),
++ * so an owner's over-subtract is noticed when it exceeds them.
++ *
++ * There is no stock work at CPU offline or suspend: the kernel has no
++ * runtime CPU removal, and a suspended CPU keeps its stock and comes back.
++ */
++#define	RDOM_STOCK_SLOTS	4
++#define	RDOM_STOCK_BATCH_MAX	1024
++
++struct rdom_stock {
++	struct rdom	*rs_rd[RDOM_STOCK_SLOTS];	/* stock_refs held */
++	uint32_t	 rs_pages[RDOM_STOCK_SLOTS];	/* pre-charged */
++	u_int		 rs_next;			/* the next to evict */
++	struct rdom	*rs_detached[RDOM_STOCK_SLOTS];	/* for the detacher */
++};
++DPCPU_DEFINE_STATIC(struct rdom_stock, rdom_stock);
++
++static u_int rdom_stock_batch = 64;
++static u_int rdom_stock_slots = RDOM_STOCK_SLOTS;
++static u_long rdom_stock_drains;		/* (a) drains completed */
++static struct mtx rdom_drain_mtx;
++MTX_SYSINIT(rdom_drain_mtx, &rdom_drain_mtx, "rdom stock drain", MTX_DEF);
++
++static void rdom_stock_detach(struct rdom *top);
++
++static int
++rdom_stock_batch_sysctl(SYSCTL_HANDLER_ARGS)
++{
++	u_int v;
++	int error;
++
++	v = rdom_stock_batch;
++	error = sysctl_handle_int(oidp, &v, 0, req);
++	if (error != 0 || req->newptr == NULL)
++		return (error);
++	if (v > RDOM_STOCK_BATCH_MAX)
++		return (EINVAL);
++	atomic_store_int(&rdom_stock_batch, v);
++	return (0);
++}
++SYSCTL_PROC(_kern_rdom, OID_AUTO, stock_mem,
++    CTLTYPE_UINT | CTLFLAG_RWTUN | CTLFLAG_MPSAFE, NULL, 0,
++    rdom_stock_batch_sysctl, "IU",
++    "Pages charged ahead into a CPU's stock at a time (0: no stocks, at "
++    "most 1024)");
++
++static int
++rdom_stock_slots_sysctl(SYSCTL_HANDLER_ARGS)
++{
++	u_int old, v;
++	int error;
++
++	v = rdom_stock_slots;
++	error = sysctl_handle_int(oidp, &v, 0, req);
++	if (error != 0 || req->newptr == NULL)
++		return (error);
++	if (v < 1 || v > RDOM_STOCK_SLOTS)
++		return (EINVAL);
++	old = atomic_swap_int(&rdom_stock_slots, v);
++	/* Fewer slots: drop every stock, so no slot is left out of use. */
++	if (v < old && !cold)
++		rdom_stock_detach(&root_domain);
++	return (0);
++}
++SYSCTL_PROC(_kern_rdom, OID_AUTO, stock_slots,
++    CTLTYPE_UINT | CTLFLAG_RWTUN | CTLFLAG_MPSAFE, NULL, 0,
++    rdom_stock_slots_sysctl, "IU",
++    "Domains a CPU keeps a charge stock for (1 to 4)");
++
++SYSCTL_ULONG(_kern_rdom, OID_AUTO, stock_drains, CTLFLAG_RD,
++    &rdom_stock_drains, 0, "Drains of the charge stocks of the CPUs");
++
++/* Is a drain in progress at any level of rd's chain? */
++static bool
++rdom_stock_off(struct rdom *rd)
++{
++
++	for (; rd != &root_domain; rd = rd->parent)
++		if (atomic_load_int(&rd->stock_off) != 0)
++			return (true);
++	return (false);
++}
++
++/* The highest level of rd's chain with a memory limit, or NULL. */
++static struct rdom *
++rdom_stock_top(struct rdom *rd)
++{
++	struct rdom *top;
++
++	top = NULL;
++	for (; rd != &root_domain; rd = rd->parent)
++		if (atomic_load_64(&rd->mem_limit) != RDOM_MEM_UNLIMITED)
++			top = rd;
++	return (top);
++}
++
++/*
++ * Give back pages a stock held for rd.  They were charged as a counted
++ * charge of rd, so they leave mem_counted of rd and mem_committed and
++ * mem_charged of the chain.  Atomic operations only: it also runs from the
++ * drain's IPI handler.
++ */
++static void
++rdom_stock_return(struct rdom *rd, uint64_t pages)
++{
++	struct rdom *d, *end;
++	uint64_t n, old __diagused;
++
++	n = pages * PAGE_SIZE;
++	old = atomic_fetchadd_64(&rd->mem_counted, -n);
++	KASSERT(RDOM_MUT(RDOM_MUT_ANY) || old >= n,
++	    ("rdom %ju: stock return underflow", (uintmax_t)rd->id));
++	end = rdom_mem_top(rd);
++	for (d = rd; d != end; d = d->parent) {
++		atomic_subtract_64(&d->mem_committed, n);
++		atomic_subtract_64(&d->mem_charged, n);
++	}
++}
++
++/* Take pages from this CPU's stock for rd. */
++static bool
++rdom_stock_take(struct rdom *rd, u_int pages)
++{
++	struct rdom_stock *s;
++	u_int i, nslots;
++	bool ok;
++
++	ok = false;
++	nslots = atomic_load_int(&rdom_stock_slots);
++	spinlock_enter();
++	s = DPCPU_PTR(rdom_stock);
++	for (i = 0; i < nslots; i++) {
++		if (s->rs_rd[i] != rd)
++			continue;
++		if (s->rs_pages[i] >= pages) {
++			s->rs_pages[i] -= pages;
++			ok = true;
++		}
++		break;
++	}
++	spinlock_exit();
++	return (ok);
++}
++
++/*
++ * Keep pages, charged to rd already, in this CPU's stock.  false: not kept
++ * (rd is not alive, a drain is in progress on its chain, or its stock is
++ * full); the caller gives them back.  A slot of another domain may be
++ * evicted, and a slot taken for rd given up again when it backs out: their
++ * pages and counts are given back here, after the critical part.  The caller
++ * holds a count in rd and no spin lock.
++ */
++static bool
++rdom_stock_put(struct rdom *rd, u_int pages)
++{
++	struct rdom_stock *s;
++	struct rdom *old, *undo;
++	u_int i, nslots, oldpages, cap;
++	bool fresh, kept;
++
++	old = undo = NULL;
++	oldpages = 0;
++	kept = false;
++	fresh = false;
++	cap = 2 * atomic_load_int(&rdom_stock_batch);
++	nslots = atomic_load_int(&rdom_stock_slots);
++	spinlock_enter();
++	if (rd->state != RDOM_ST_ALIVE || rdom_stock_off(rd))
++		goto out;
++	s = DPCPU_PTR(rdom_stock);
++	for (i = 0; i < nslots; i++)
++		if (s->rs_rd[i] == rd)
++			break;
++	if (i == nslots) {
++		for (i = 0; i < nslots; i++)
++			if (s->rs_rd[i] == NULL)
++				break;
++		if (i == nslots) {
++			i = s->rs_next++ % nslots;
++			old = s->rs_rd[i];
++			oldpages = s->rs_pages[i];
++		}
++		refcount_acquire(&rd->stock_refs);
++		s->rs_rd[i] = rd;
++		s->rs_pages[i] = 0;
++		fresh = true;
++	}
++	if (s->rs_pages[i] + pages > cap)
++		goto out;
++	/* Publish, then look: a drainer looks after it raised stock_off. */
++	s->rs_pages[i] += pages;
++	atomic_thread_fence_seq_cst();
++	if (rd->state != RDOM_ST_ALIVE || rdom_stock_off(rd)) {
++		s->rs_pages[i] -= pages;
++		if (fresh && s->rs_pages[i] == 0) {
++			s->rs_rd[i] = NULL;
++			undo = rd;
++		}
++		goto out;
++	}
++	kept = true;
++out:
++	spinlock_exit();
++	if (old != NULL) {
++		if (oldpages != 0)
++			rdom_stock_return(old, oldpages);
++		rdom_pin_release(old, &old->stock_refs);
++	}
++	if (undo != NULL)
++		rdom_pin_release(undo, &undo->stock_refs);
++	return (kept);
++}
++
++struct rdom_drain_arg {
++	struct rdom	*rda_top;
++	bool		 rda_detach;
++};
++
++/* The IPI handler: this CPU's slots at or below the top.  Interrupts off. */
++static void
++rdom_stock_drain_cpu(void *arg)
++{
++	struct rdom_drain_arg *a;
++	struct rdom_stock *s;
++	struct rdom *rd;
++	u_int i;
++
++	a = arg;
++	s = DPCPU_PTR(rdom_stock);
++	for (i = 0; i < RDOM_STOCK_SLOTS; i++) {
++		rd = s->rs_rd[i];
++		if (rd == NULL || !rdom_below(rd, a->rda_top))
++			continue;
++		if (s->rs_pages[i] != 0) {
++			rdom_stock_return(rd, s->rs_pages[i]);
++			s->rs_pages[i] = 0;
++		}
++		if (a->rda_detach) {
++			KASSERT(s->rs_detached[i] == NULL,
++			    ("rdom: detached stock slot %u not collected", i));
++			s->rs_detached[i] = rd;
++			s->rs_rd[i] = NULL;
++		}
++	}
++}
++
++/*
++ * The CPUs whose stock holds pages (detach: any slot).  Read after the
++ * caller's fence; a slot filled later backs out (rdom_stock_put()).
++ */
++static bool
++rdom_stock_cpus(cpuset_t *map, bool detach)
++{
++	struct rdom_stock *s;
++	u_int i;
++	int cpu;
++
++	CPU_ZERO(map);
++	CPU_FOREACH(cpu) {
++		s = DPCPU_ID_PTR(cpu, rdom_stock);
++		for (i = 0; i < RDOM_STOCK_SLOTS; i++)
++			if (detach ? atomic_load_ptr(&s->rs_rd[i]) != NULL :
++			    atomic_load_int(&s->rs_pages[i]) != 0) {
++				CPU_SET(cpu, map);
++				break;
++			}
++	}
++	return (!CPU_EMPTY(map));
++}
++
++/*
++ * Give back the pages of every stock of a domain at or below top.  Exact
++ * against a concurrent fill only if the caller raised stock_off at top (or
++ * above) and fenced first; otherwise exact at quiescence (a report).  The
++ * caller holds no spin lock; it may hold a VM object lock.
++ */
++static void
++rdom_stock_drain(struct rdom *top)
++{
++	struct rdom_drain_arg a;
++	cpuset_t map;
++
++	if (!rdom_stock_cpus(&map, false))
++		return;
++	a.rda_top = top;
++	a.rda_detach = false;
++	mtx_lock(&rdom_drain_mtx);
++	smp_rendezvous_cpus(map, smp_no_rendezvous_barrier,
++	    rdom_stock_drain_cpu, smp_no_rendezvous_barrier, &a);
++	atomic_add_long(&rdom_stock_drains, 1);
++	mtx_unlock(&rdom_drain_mtx);
++}
++
++/*
++ * Every stock's pages back (a refusal is about to be decided; the caller has
++ * raised stock_off and fenced).  A drain that started after the caller's
++ * fence covers it: two drains completed since then mean the second started
++ * after it, so the caller does not interrupt the CPUs again.
++ */
++static void
++rdom_stock_drain_all(void)
++{
++	struct rdom_drain_arg a;
++	cpuset_t map;
++	u_long g;
++
++	g = atomic_load_acq_long(&rdom_stock_drains);
++	if (!rdom_stock_cpus(&map, false))
++		return;
++	a.rda_top = &root_domain;
++	a.rda_detach = false;
++	mtx_lock(&rdom_drain_mtx);
++	if (atomic_load_long(&rdom_stock_drains) - g < 2 &&
++	    rdom_stock_cpus(&map, false)) {
++		smp_rendezvous_cpus(map, smp_no_rendezvous_barrier,
++		    rdom_stock_drain_cpu, smp_no_rendezvous_barrier, &a);
++		atomic_add_long(&rdom_stock_drains, 1);
++	}
++	mtx_unlock(&rdom_drain_mtx);
++}
++
++/*
++ * Drop every stock of a domain at or below top, pages and counts (top was
++ * retired, or the slots are being reduced).  The caller holds no lock: a
++ * count dropped here can be a domain's last.  Every detached slot is
++ * collected while the mutex is held, so a later detach never finds one.
++ */
++static void
++rdom_stock_detach(struct rdom *top)
++{
++	struct rdom_drain_arg a;
++	struct rdom_stock *s;
++	struct rdom **rel;
++	cpuset_t map;
++	u_int i, n;
++	int cpu;
++
++	atomic_thread_fence_seq_cst();
++	if (!rdom_stock_cpus(&map, true))
++		return;
++	rel = malloc((mp_maxid + 1) * RDOM_STOCK_SLOTS * sizeof(*rel), M_RDOM,
++	    M_WAITOK);
++	a.rda_top = top;
++	a.rda_detach = true;
++	n = 0;
++	mtx_lock(&rdom_drain_mtx);
++	smp_rendezvous_cpus(map, smp_no_rendezvous_barrier,
++	    rdom_stock_drain_cpu, smp_no_rendezvous_barrier, &a);
++	atomic_add_long(&rdom_stock_drains, 1);
++	CPU_FOREACH(cpu) {
++		s = DPCPU_ID_PTR(cpu, rdom_stock);
++		for (i = 0; i < RDOM_STOCK_SLOTS; i++)
++			if (s->rs_detached[i] != NULL) {
++				rel[n++] = s->rs_detached[i];
++				s->rs_detached[i] = NULL;
++			}
++	}
++	mtx_unlock(&rdom_drain_mtx);
++	while (n > 0) {
++		n--;
++		rdom_pin_release(rel[n], &rel[n]->stock_refs);
++	}
++	free(rel, M_RDOM);
++}
++
++/* Reports: the stocks under rd back in the counters (exact at quiescence). */
++static void
++rdom_stock_flush(struct rdom *rd)
++{
++
++	if (rd == &root_domain || RDOM_MUT(RDOM_MUT_STOCK_NO_FLUSH))
++		return;
++	rdom_stock_drain(rd);
++}
++
++/*
++ * A counted charge of a whole number of pages, through the stock.  The first
++ * try takes a page from the stock; then a page and a batch for the stock;
++ * then the pages alone; then, if a limit refused, the stocks are drained and
++ * the pages tried once more (the only attempt whose refusal is counted in
++ * mem_failcnt).
++ */
++static int
++rdom_mem_add_stocked(struct rdom *rd, uint64_t n)
++{
++	struct rdom *end, *top;
++	u_int batch;
++	int error;
++
++	if (n == PAGE_SIZE && rdom_stock_take(rd, 1))
++		return (0);
++	end = rdom_mem_top(rd);
++	batch = atomic_load_int(&rdom_stock_batch);
++	if (batch != 0 && n == PAGE_SIZE && !rdom_stock_off(rd) &&
++	    rdom_mem_charge_chain(rd, end, n + ptoa((uint64_t)batch), NULL,
++	    true) == 0) {
++		rdom_mem_counted_commit(rd, end, n + ptoa((uint64_t)batch));
++		if (!rdom_stock_put(rd, batch))
++			rdom_stock_return(rd, batch);
++		return (0);
++	}
++	top = rdom_stock_top(rd);
++	error = rdom_mem_charge_chain(rd, end, n, NULL, top != NULL);
++	if (error == 0) {
++		rdom_mem_counted_commit(rd, end, n);
++		return (0);
++	}
++	if (top == NULL || RDOM_MUT(RDOM_MUT_STOCK_NO_DRAIN))
++		return (error);
++	atomic_add_int(&top->stock_off, 1);
++	atomic_thread_fence_seq_cst();
++	rdom_stock_drain_all();
++	error = rdom_mem_charge_chain(rd, end, n, NULL, false);
++	atomic_subtract_int(&top->stock_off, 1);
++	if (error == 0)
++		rdom_mem_counted_commit(rd, end, n);
++	return (error);
++}
++
++/*
++ * The counted add of the VM: through the charge stocks.  rdom_mem_add_seen()
++ * is the exact path (the test driver's), with the same contract.
++ */
+ int
+ rdom_mem_add(struct rdom *rd, uint64_t n)
+ {
+ 
+-	return (rdom_mem_add_seen(rd, n, NULL));
++	if (n == 0 || n > RDOM_MEM_MAX)
++		return (EINVAL);
++	if (rd == NULL || rd == &root_domain)
++		return (0);
++	if (RDOM_MUT(RDOM_MUT_ADD_NO_LIMIT) || (n & PAGE_MASK) != 0)
++		return (rdom_mem_add_seen(rd, n, NULL));
++	return (rdom_mem_add_stocked(rd, n));
+ }
+ 
+ /*
+@@ -1608,23 +2116,20 @@ SYSCTL_UINT(_kern_rdom, OID_AUTO, nlimited, CTLFLAG_RD, &rdom_nlimited, 0,
+ /*
+  * The VM integration (slice E4a).
+  *
+- * rdom_mem_has_room() is a stateless, advisory test: would a charge of n
+- * bytes to rd pass the limit of every level now?  It reads mem_charged (which
+- * includes reservations of tokens), counts nothing and fires no probe, and
++ * rdom_mem_has_room() is an advisory test: would a charge of n bytes to rd
++ * pass the limit of every level now?  It reads mem_charged (which includes
++ * reservations of tokens and, until they are drained, the charge stocks),
++ * counts nothing and fires no probe, and
+  * for every chain shape, a single level included.  A racing charge can only
+  * turn "room" into a later refusal by the charge itself, which is the
+  * authority; callers use it to stop retrying, never to admit.
+  */
+-bool
+-rdom_mem_has_room(struct rdom *rd, uint64_t n)
++static bool
++rdom_mem_room_now(struct rdom *rd, uint64_t n)
+ {
+ 	struct rdom *d;
+ 	uint64_t c;
+ 
+-	if (rd == NULL || rd == &root_domain)
+-		return (true);
+-	if (n == 0 || n > RDOM_MEM_MAX)
+-		return (false);
+ 	for (d = rd; d != &root_domain; d = d->parent) {
+ 		c = atomic_load_acq_64(&d->mem_charged);
+ 		if (n > RDOM_MEM_MAX - c || c + n > atomic_load_64(&d->mem_limit))
+@@ -1633,6 +2138,28 @@ rdom_mem_has_room(struct rdom *rd, uint64_t n)
+ 	return (true);
+ }
+ 
++/*
++ * mem_charged includes the pages the charge stocks hold, so "no room" is
++ * answered only after they are given back: a caller asks after a failed
++ * allocation, and must not take a shortage of free pages near the limit
++ * for a refusal.
++ */
++bool
++rdom_mem_has_room(struct rdom *rd, uint64_t n)
++{
++
++	if (rd == NULL || rd == &root_domain)
++		return (true);
++	if (n == 0 || n > RDOM_MEM_MAX)
++		return (false);
++	if (rdom_mem_room_now(rd, n))
++		return (true);
++	if (RDOM_MUT(RDOM_MUT_STOCK_NO_DRAIN))
++		return (false);
++	rdom_stock_drain_all();
++	return (rdom_mem_room_now(rd, n));
++}
++
+ static u_int
+ rdom_stack_id(const struct stack *st)
+ {
+@@ -1806,7 +2333,7 @@ int
+ rdom_mem_set_limit(struct rdom *rd, uint64_t limit)
+ {
+ 	uint64_t old;
+-	bool becoming, count;
++	bool becoming, count, quiesce;
+ 	int error, pending;
+ 
+ 	if (limit != RDOM_MEM_UNLIMITED && limit > RDOM_MEM_MAX)
+@@ -1815,6 +2342,18 @@ rdom_mem_set_limit(struct rdom *rd, uint64_t limit)
+ 		return (EPERM);
+ 	error = 0;
+ 	count = !RDOM_MUT_VM(RDOM_MUT_VM_STORE_BYPASS);
++	/*
++	 * A lowering is judged against the usage without the pages the
++	 * charge stocks hold for the subtree: give them back first, and keep
++	 * the subtree's stocks off until the judgment.
++	 */
++	quiesce = limit < atomic_load_64(&rd->mem_limit) &&
++	    !RDOM_MUT(RDOM_MUT_STOCK_NO_FLUSH);
++	if (quiesce) {
++		atomic_add_int(&rd->stock_off, 1);
++		atomic_thread_fence_seq_cst();
++		rdom_stock_drain(rd);
++	}
+ 	mtx_lock(&rdom_lock);
+ 	old = atomic_load_64(&rd->mem_limit);
+ 	becoming = old == RDOM_MEM_UNLIMITED && limit != RDOM_MEM_UNLIMITED;
+@@ -1856,6 +2395,8 @@ rdom_mem_set_limit(struct rdom *rd, uint64_t limit)
+ 	}
+ out:
+ 	mtx_unlock(&rdom_lock);
++	if (quiesce)
++		atomic_subtract_int(&rd->stock_off, 1);
+ 	SDT_PROBE3(rdom, , , mem__limit, rd->id, old, error == 0 ? limit : old);
+ 	return (error);
+ }
+@@ -2148,6 +2689,8 @@ void
+ rdom_faultinj_mem_repair(struct rdom *rd)
+ {
+ 
++	/* No stock may give back pages of the counters zeroed here. */
++	rdom_stock_detach(rd);
+ 	atomic_store_64(&rd->mem_charged, 0);
+ 	atomic_store_64(&rd->mem_committed, 0);
+ 	mtx_lock(&rdom_lock);
+diff --git a/sys/sys/rdom.h b/sys/sys/rdom.h
+index 77932ff17a..87eb16b765 100644
+--- a/sys/sys/rdom.h
++++ b/sys/sys/rdom.h
+@@ -334,8 +334,9 @@ int	rdom_mem_set_limit(struct rdom *rd, uint64_t limit);
+ 
+ /*
+  * The VM integration (slice E4a; rdom(4), rdom-e4-memory-vm-integration.md).
+- * rdom_mem_has_room(): would a charge of n bytes pass every level now?  A
+- * stateless advisory test that counts nothing; the charge is the authority.
++ * rdom_mem_has_room(): would a charge of n bytes pass every level now?  An
++ * advisory test that counts nothing; the charge is the authority.  Before it
++ * answers no it gives the charge stocks back (IPIs; context as rdom_mem_add).
+  * rdom_curproc_within(): is the calling process in owner or below it?
+  * rdom_mem_oomerr(): a refused user fault was posted as SIGBUS BUS_OOMERR to
+  * a process of member; count it there only.  rdom_mem_unclassified(): the
+@@ -397,10 +398,22 @@ void	rdom_swapon_end(void);
+  * INVARIANTS, otherwise logged and ignored with nothing changed (EINVAL is
+  * returned for a test driver; a caller has nothing to do with it).
+  *
++ * rdom_mem_add() charges through the per-CPU charge stocks (kern.rdom.
++ * stock_mem pages ahead, for up to kern.rdom.stock_slots domains per CPU;
++ * rdom(4)) with the same contract: the stocks' pages are charged at every
++ * level and are given back to the counters, by an IPI to every CPU, before a
++ * limit refuses.  It may therefore take a sleep mutex, send IPIs and drop a
++ * stock's count in another domain, which can be that domain's last; its
++ * context is that of the unpin below.  rdom_mem_add_seen() is the exact path
++ * without the stocks.  Counted totals include the stocks' pages, so the
++ * misuse check of rdom_mem_sub() can miss an over-subtract by as much as the
++ * stocks hold for the domain.
++ *
+  * The pin takes a count in the domain like a token (rd->charges), so a retired
+  * domain and its ancestors stay allocated until it is dropped.  The caller of
+- * rdom_mem_pin() holds a count in rd.  Context as for tokens: add, force and
+- * sub take no lock and never sleep; the unpin that drops the last count of a
++ * rdom_mem_pin() holds a count in rd.  Context as for tokens: add_seen, force
++ * and sub take no lock and never sleep (add, above, is as the unpin); the
++ * unpin that drops the last count of a
+  * retired domain takes rdom_lock (a leaf mutex) and frees the domain, so it
+  * needs no spin lock and no critical section held, and only locks that order
+  * before rdom_lock (a VM object's rwlock does).  It does not sleep: the free of
+diff --git a/sys/sys/rdom_faultinj.h b/sys/sys/rdom_faultinj.h
+index 8510779cd5..8523ad1d69 100644
+--- a/sys/sys/rdom_faultinj.h
++++ b/sys/sys/rdom_faultinj.h
+@@ -36,6 +36,11 @@
+ #define	RDOM_MUT_FORCE_NOT_COUNTED	0x200	/* forced charge not counted over */
+ #define	RDOM_MUT_SETLIMIT_ALWAYS	0x400	/* old rule: raising checks usage */
+ #define	RDOM_MUT_ANY			0x7ff
++/* Charge stocks (S1a); they break no counter invariant, so not in ANY. */
++#define	RDOM_MUT_STOCK_NO_DRAIN		0x800	/* refuse with stocks held */
++#define	RDOM_MUT_STOCK_NO_FLUSH		0x1000	/* reports and lowerings count
++						   the stocks' pages */
++#define	RDOM_MUT_STOCK_KEEP_RETIRED	0x2000	/* retire leaves the stocks */
+ 
+ /*
+  * Mutation switches of the VM integration (debug.rdom.vm_mutate, slice E4a):
+diff --git a/tests/sys/kern/rdom_mem_vm_test.c b/tests/sys/kern/rdom_mem_vm_test.c
+index 2c0e365a75..d91fa26155 100644
+--- a/tests/sys/kern/rdom_mem_vm_test.c
++++ b/tests/sys/kern/rdom_mem_vm_test.c
+@@ -28,6 +28,7 @@
+ 
+ #include <sys/param.h>
+ #include <sys/capsicum.h>
++#include <sys/cpuset.h>
+ #include <sys/ioctl.h>
+ #include <sys/ipc.h>
+ #include <sys/linker.h>
+@@ -4250,6 +4251,623 @@ ATF_TC_BODY(rp26_grab_retries_refused_page, tc)
+ }
+ 
+ 
++/* ===================================================  charge stocks --- */
++
++/*
++ * The charge stocks (slice S1a): each CPU keeps pages charged ahead for a few
++ * domains.  A holder is a member pinned to one CPU that touches one new page,
++ * which charges that page and a batch for its CPU's stock, and then waits:
++ * with one holder on every CPU, every stock holds pages of the domain.
++ */
++static void
++mem_mutate(u_int bits)
++{
++
++	ATF_REQUIRE_EQ_MSG(0, set_uint("debug.rdom.mem_mutate", bits),
++	    "debug.rdom.mem_mutate: %s", strerror(errno));
++}
++
++static void
++child_holder(int rd, int wr, void *argv)
++{
++	cpuset_t mask;
++	char *p;
++	int cpu = *(int *)argv;
++
++	CPU_ZERO(&mask);
++	CPU_SET(cpu, &mask);
++	if (cpuset_setaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1,
++	    sizeof(mask), &mask) != 0)
++		_exit(94);
++	p = mmap(NULL, pgsz, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE,
++	    -1, 0);
++	if (p == MAP_FAILED)
++		_exit(92);
++	p[0] = 1;
++	say(wr, 'R');
++	(void)hear(rd);
++}
++
++struct holders {
++	struct child	c[MAXCPU];
++	int		cpus[MAXCPU];
++	int		n;
++};
++
++/* A holder on every CPU of the test, in domain d. */
++static void
++holders_start(struct holders *h, int d)
++{
++	cpuset_t mask;
++	int cpu;
++
++	ATF_REQUIRE_EQ(0, cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID,
++	    -1, sizeof(mask), &mask));
++	h->n = 0;
++	for (cpu = 0; cpu < MAXCPU; cpu++) {
++		if (!CPU_ISSET(cpu, &mask))
++			continue;
++		h->cpus[h->n] = cpu;
++		h->c[h->n] = spawn(d, child_holder, &h->cpus[h->n]);
++		ATF_REQUIRE_EQ('R', child_hear(&h->c[h->n]));
++		h->n++;
++	}
++}
++
++static void
++holders_stop(struct holders *h)
++{
++	int i;
++
++	for (i = 0; i < h->n; i++) {
++		child_say(&h->c[i], 'X');
++		child_wait(&h->c[i], 0);
++	}
++}
++
++/* The pages the walk finds in objects of the domain with this id. */
++static uint64_t
++walk_pages(uint64_t id)
++{
++	struct rdom_test_vm r;
++	u_int i;
++
++	memset(&r, 0, sizeof(r));
++	r.op = RDOM_TEST_VM_WALK;
++	ATF_REQUIRE_EQ_MSG(0, vmop(&r), "WALK: %s", strerror(errno));
++	for (i = 0; i < r.ndom; i++)
++		if (r.dom[i][0] == id)
++			return (r.dom[i][1]);
++	return (0);
++}
++
++static u_int
++stock_need(void)
++{
++	u_int b;
++
++	b = get_uint("kern.rdom.stock_mem");
++	if (b == 0)
++		atf_tc_skip("kern.rdom.stock_mem is 0: no charge stocks");
++	if (sysconf(_SC_NPROCESSORS_ONLN) < 2)
++		atf_tc_skip("DEFERRED_GUEST_SETUP: one CPU, no remote stock");
++	return (b);
++}
++
++/*
++ * A refusal comes only after the stocks are given back: with every CPU's
++ * stock holding pages of the domain, a member still gets every page up to
++ * the limit, and at the refusal the domain's usage is exactly the limit.
++ */
++static void
++stock_refusal_case(bool twin)
++{
++	struct holders h;
++	struct child c;
++	struct result r;
++	struct touch_arg a;
++	cpuset_t all, one;
++	uint64_t id, lim, real, used;
++	u_int b;
++	int rfd, d;
++
++	need_driver();
++	b = stock_need();
++	rfd = root_fd();
++	d = mkdom(rfd, twin ? "rst1" : "st1");
++	id = st_of(d).id;
++	/* The limit first: lowering it later would drain the stocks. */
++	lim = (uint64_t)(sysconf(_SC_NPROCESSORS_ONLN) * (b + 2) + 64) * pgsz;
++	set_limit_ok(d, lim);
++	holders_start(&h, d);
++	real = walk_pages(id);
++	ATF_REQUIRE_MSG(real >= (uint64_t)h.n, "walk %ju pages, %d holders",
++	    (uintmax_t)real, h.n);
++	if (twin)
++		mem_mutate(RDOM_MUT_STOCK_NO_DRAIN);
++	a.map = a.n = (int)(lim / pgsz) + 8;	/* more than the room */
++	/*
++	 * The toucher runs on the first holder's CPU only, so the stocks of
++	 * the other CPUs keep their pages unless a drain gives them back.
++	 */
++	ATF_REQUIRE_EQ(0, cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID,
++	    -1, sizeof(all), &all));
++	CPU_ZERO(&one);
++	CPU_SET(h.cpus[0], &one);
++	ATF_REQUIRE_EQ(0, cpuset_setaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID,
++	    -1, sizeof(one), &one));
++	c = spawn(d, child_touch, &a);
++	ATF_REQUIRE_EQ(0, cpuset_setaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID,
++	    -1, sizeof(all), &all));
++	ATF_REQUIRE_EQ('R', child_hear(&c));
++	child_say(&c, 'G');
++	r = child_result(&c);
++	mem_mutate(0);
++	ATF_CHECK_EQ(SIGBUS, r.sig);
++	ATF_CHECK_EQ(BUS_OOMERR, r.code);
++	used = counted(d);
++	walk_report(twin ? "rst1" : "st1");
++	if (twin) {
++		/* Refused while the stocks held pages: room was left. */
++		ATF_CHECK_MSG(used + pgsz <= lim, "used %ju limit %ju: the "
++		    "twin did not refuse early", (uintmax_t)used,
++		    (uintmax_t)lim);
++	} else {
++		ATF_CHECK_EQ_MSG(lim, used, "used %ju limit %ju, %d pages kept "
++		    "of %ju", (uintmax_t)used, (uintmax_t)lim, r.ok,
++		    (uintmax_t)(lim / pgsz - real));
++		ATF_CHECK_EQ(1U, st_of(d).mem_failcnt);
++		ATF_CHECK(get_ulong("kern.rdom.stock_drains") > 0);
++	}
++	ATF_CHECK_EQ(used, walk_pages(id) * pgsz);
++	child_say(&c, 'U');
++	(void)child_hear(&c);
++	child_say(&c, 'X');
++	child_wait(&c, 0);
++	holders_stop(&h);
++	ATF_CHECK_EQ(0U, counted(d));
++}
++
++VM_TC(st1_stock_drained_before_refusal);
++ATF_TC_BODY(st1_stock_drained_before_refusal, tc)
++{
++
++	stock_refusal_case(false);
++}
++
++VM_TC(rst1_stock_not_drained);
++ATF_TC_BODY(rst1_stock_not_drained, tc)
++{
++
++	stock_refusal_case(true);
++}
++
++/*
++ * RDOM_INFO is exact with stocks held: mem_counted is the pages the objects
++ * of the domain hold (invariant I1), not those plus the stocks.
++ */
++static void
++stock_report_case(bool twin)
++{
++	struct holders h;
++	uint64_t id, real, rep;
++	int rfd, d;
++
++	need_driver();
++	(void)stock_need();
++	rfd = root_fd();
++	d = mkdom(rfd, twin ? "rst2" : "st2");
++	id = st_of(d).id;
++	holders_start(&h, d);
++	if (twin)
++		mem_mutate(RDOM_MUT_STOCK_NO_FLUSH);
++	real = walk_pages(id) * pgsz;
++	rep = counted(d);
++	mem_mutate(0);
++	if (twin)
++		ATF_CHECK_MSG(rep > real, "reported %ju, objects %ju: the twin "
++		    "saw no stock", (uintmax_t)rep, (uintmax_t)real);
++	else {
++		ATF_CHECK_EQ_MSG(real, rep, "reported %ju, objects %ju",
++		    (uintmax_t)rep, (uintmax_t)real);
++		ATF_CHECK_EQ(rep, st_of(d).mem_committed);
++	}
++	holders_stop(&h);
++	ATF_CHECK_EQ(0U, counted(d));
++}
++
++VM_TC(st2_report_exact_with_stocks);
++ATF_TC_BODY(st2_report_exact_with_stocks, tc)
++{
++
++	stock_report_case(false);
++}
++
++VM_TC(rst2_report_counts_stocks);
++ATF_TC_BODY(rst2_report_counts_stocks, tc)
++{
++
++	stock_report_case(true);
++}
++
++/* A limit can be lowered to exactly the usage while stocks hold pages. */
++static void
++stock_lower_case(bool twin)
++{
++	struct holders h;
++	uint64_t id, real;
++	int rfd, d, e;
++
++	need_driver();
++	(void)stock_need();
++	rfd = root_fd();
++	d = mkdom(rfd, twin ? "rst3" : "st3");
++	id = st_of(d).id;
++	set_limit_ok(d, RDOM_MEM_MAX);
++	holders_start(&h, d);
++	real = walk_pages(id) * pgsz;
++	if (twin)
++		mem_mutate(RDOM_MUT_STOCK_NO_FLUSH);
++	e = set_limit(d, real);
++	mem_mutate(0);
++	if (twin)
++		ATF_CHECK_EQ_MSG(EBUSY, e, "lowering to %ju: %s",
++		    (uintmax_t)real, strerror(e));
++	else {
++		ATF_CHECK_EQ_MSG(0, e, "lowering to %ju: %s", (uintmax_t)real,
++		    strerror(e));
++		ATF_CHECK_EQ(real, st_of(d).mem_limit);
++	}
++	holders_stop(&h);
++	set_limit_ok(d, UNLIM);
++}
++
++VM_TC(st3_lower_limit_to_usage);
++ATF_TC_BODY(st3_lower_limit_to_usage, tc)
++{
++
++	stock_lower_case(false);
++}
++
++VM_TC(rst3_lower_limit_sees_stocks);
++ATF_TC_BODY(rst3_lower_limit_sees_stocks, tc)
++{
++
++	stock_lower_case(true);
++}
++
++/*
++ * A retired domain is freed when its last member is gone, even if every
++ * CPU's stock held it: the retirement drops the stocks of the subtree.
++ */
++static void
++stock_retire_case(void)
++{
++	struct holders h;
++	uint64_t id;
++	u_int n0;
++	int rfd, d, i;
++
++	need_driver();
++	(void)stock_need();
++	rfd = root_fd();
++	d = mkdom(rfd, "st4");
++	id = st_of(d).id;
++	holders_start(&h, d);
++	n0 = get_uint("kern.rdom.count");
++	ATF_REQUIRE_EQ(0, retire(d, id));
++	holders_stop(&h);
++	/* The descriptor is the last reference but the stocks'. */
++	for (i = 0; i < ndoms; i++)
++		if (doms[i] == d)
++			doms[i] = -1;
++	(void)close(d);
++	ATF_CHECK_EQ_MSG(n0 - 1, get_uint("kern.rdom.count"),
++	    "count %u, %u before: the domain was not freed",
++	    get_uint("kern.rdom.count"), n0);
++}
++
++VM_TC(st4_retire_drops_stocks);
++ATF_TC_BODY(st4_retire_drops_stocks, tc)
++{
++
++	stock_retire_case();
++}
++
++VM_TC(rst4_retire_keeps_stocks);
++ATF_TC_BODY(rst4_retire_keeps_stocks, tc)
++{
++	struct holders h;
++	uint64_t id;
++	u_int n0;
++	int rfd, d;
++
++	/*
++	 * The twin: with the stocks kept, the domain outlives its last member
++	 * and its descriptor; a second retirement (unmutated) frees it.
++	 */
++	need_driver();
++	(void)stock_need();
++	rfd = root_fd();
++	d = mkdom(rfd, "rst4");
++	id = st_of(d).id;
++	holders_start(&h, d);
++	n0 = get_uint("kern.rdom.count");
++	mem_mutate(RDOM_MUT_STOCK_KEEP_RETIRED);
++	ATF_REQUIRE_EQ(0, retire(d, id));
++	mem_mutate(0);
++	holders_stop(&h);
++	ATF_CHECK_EQ_MSG(n0, get_uint("kern.rdom.count"),
++	    "count %u, %u before: the twin freed the domain",
++	    get_uint("kern.rdom.count"), n0);
++	ATF_CHECK_EQ(0, retire(d, id));
++	ATF_CHECK_EQ(n0, get_uint("kern.rdom.count"));	/* d is still open */
++}
++
++/* A holder pinned to one given CPU in each of several domains. */
++static struct child
++holder_on(int d, int *cpu)
++{
++	struct child c;
++
++	c = spawn(d, child_holder, cpu);
++	ATF_REQUIRE_EQ('R', child_hear(&c));
++	return (c);
++}
++
++static int
++first_cpu(void)
++{
++	cpuset_t mask;
++	int cpu;
++
++	ATF_REQUIRE_EQ(0, cpuset_getaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID,
++	    -1, sizeof(mask), &mask));
++	for (cpu = 0; cpu < MAXCPU; cpu++)
++		if (CPU_ISSET(cpu, &mask))
++			return (cpu);
++	atf_tc_fail("no CPU");
++}
++
++/*
++ * More domains than slots on one CPU: each new one evicts another's stock,
++ * whose pages go back; every domain's books stay exact and every domain is
++ * freed after its retirement.
++ */
++#define	ST5_DOMS	6
++VM_TC(st5_slot_eviction);
++ATF_TC_BODY(st5_slot_eviction, tc)
++{
++	struct child c[ST5_DOMS];
++	uint64_t id[ST5_DOMS];
++	char key[16];
++	u_int n0;
++	int rfd, d[ST5_DOMS], i, cpu, nexact;
++
++	need_driver();
++	(void)stock_need();
++	rfd = root_fd();
++	cpu = first_cpu();
++	n0 = get_uint("kern.rdom.count");
++	for (i = 0; i < ST5_DOMS; i++) {
++		snprintf(key, sizeof(key), "st5-%d", i);
++		d[i] = mkdom(rfd, key);
++		id[i] = st_of(d[i]).id;
++		c[i] = holder_on(d[i], &cpu);
++	}
++	/*
++	 * The raw numbers (no flush): a domain with a stock reads more than
++	 * its objects; the evicted ones (at least ST5_DOMS - 4) got their
++	 * stock's pages back and read exactly their objects.
++	 */
++	mem_mutate(RDOM_MUT_STOCK_NO_FLUSH);
++	nexact = 0;
++	for (i = 0; i < ST5_DOMS; i++) {
++		ATF_CHECK_MSG(counted(d[i]) >= walk_pages(id[i]) * pgsz,
++		    "domain %d: counted %ju below its objects", i,
++		    (uintmax_t)counted(d[i]));
++		if (counted(d[i]) == walk_pages(id[i]) * pgsz)
++			nexact++;
++	}
++	mem_mutate(0);
++	ATF_CHECK_MSG(nexact >= ST5_DOMS - 4, "%d domains read exact without "
++	    "a flush, expected at least %d evicted", nexact, ST5_DOMS - 4);
++	for (i = 0; i < ST5_DOMS; i++)
++		ATF_CHECK_EQ(walk_pages(id[i]) * pgsz, counted(d[i]));
++	for (i = 0; i < ST5_DOMS; i++) {
++		child_say(&c[i], 'X');
++		child_wait(&c[i], 0);
++		ATF_CHECK_EQ(0U, counted(d[i]));
++		ATF_REQUIRE_EQ(0, retire(d[i], id[i]));
++	}
++	for (i = 0; i < ST5_DOMS; i++) {
++		(void)close(d[i]);
++		doms[ndoms - ST5_DOMS + i] = -1;
++	}
++	ATF_CHECK_EQ(n0, get_uint("kern.rdom.count"));
++}
++
++/*
++ * The tunables: kern.rdom.stock_mem is bounded and 0 stocks nothing;
++ * lowering kern.rdom.stock_slots drops every stock (no slot is stranded
++ * with a count: the retired domain is freed).
++ */
++VM_TC(st6_stock_tunables);
++ATF_TC_BODY(st6_stock_tunables, tc)
++{
++	struct holders h;
++	uint64_t id;
++	u_int b, n0;
++	int rfd, d, i;
++
++	need_driver();
++	b = stock_need();
++	ATF_CHECK_EQ(-1, set_uint("kern.rdom.stock_mem", 100000));
++	ATF_CHECK_EQ(EINVAL, errno);
++	ATF_CHECK_EQ(-1, set_uint("kern.rdom.stock_slots", 0));
++	ATF_CHECK_EQ(-1, set_uint("kern.rdom.stock_slots", 5));
++	rfd = root_fd();
++	/* No stocks: the raw count is the objects' pages. */
++	ATF_REQUIRE_EQ(0, set_uint("kern.rdom.stock_mem", 0));
++	d = mkdom(rfd, "st6a");
++	id = st_of(d).id;
++	holders_start(&h, d);
++	mem_mutate(RDOM_MUT_STOCK_NO_FLUSH);
++	ATF_CHECK_EQ(walk_pages(id) * pgsz, counted(d));
++	mem_mutate(0);
++	holders_stop(&h);
++	ATF_REQUIRE_EQ(0, set_uint("kern.rdom.stock_mem", b));
++	/* Fewer slots with stocks held, then retire: the domain is freed. */
++	d = mkdom(rfd, "st6b");
++	id = st_of(d).id;
++	holders_start(&h, d);
++	n0 = get_uint("kern.rdom.count");
++	ATF_REQUIRE_EQ(0, set_uint("kern.rdom.stock_slots", 1));
++	mem_mutate(RDOM_MUT_STOCK_NO_FLUSH);
++	ATF_CHECK_EQ(walk_pages(id) * pgsz, counted(d));
++	mem_mutate(0);
++	ATF_REQUIRE_EQ(0, set_uint("kern.rdom.stock_slots", 4));
++	mem_mutate(RDOM_MUT_STOCK_KEEP_RETIRED);	/* the slots dropped it */
++	ATF_REQUIRE_EQ(0, retire(d, id));
++	mem_mutate(0);
++	holders_stop(&h);
++	for (i = 0; i < ndoms; i++)
++		if (doms[i] == d)
++			doms[i] = -1;
++	(void)close(d);
++	ATF_CHECK_EQ_MSG(n0 - 1, get_uint("kern.rdom.count"),
++	    "count %u, %u before: a stranded slot kept the domain",
++	    get_uint("kern.rdom.count"), n0);
++}
++
++/*
++ * Retirements, reports and refusals at the same time as stocks are filled
++ * on every CPU: every count a stock held is dropped, so every domain is freed
++ * (a lost count would keep one allocated for good).
++ */
++#define	ST7_DOMS	8
++#define	ST7_ROUNDS	20
++
++struct st7_arg {
++	int		fd;
++	uint64_t	id;
++	int		err;
++};
++
++static void *
++st7_retire(void *v)
++{
++	struct st7_arg *a = v;
++
++	a->err = retire(a->fd, a->id) == 0 ? 0 : errno;
++	return (NULL);
++}
++
++static void
++child_churn(int rd, int wr, void *argv)
++{
++	cpuset_t mask;
++	char *p;
++	int cpu = *(int *)argv, i;
++
++	CPU_ZERO(&mask);
++	CPU_SET(cpu, &mask);
++	(void)cpuset_setaffinity(CPU_LEVEL_WHICH, CPU_WHICH_PID, -1,
++	    sizeof(mask), &mask);
++	say(wr, 'R');
++	for (i = 0; i < 2000; i++) {
++		p = mmap(NULL, 16 * pgsz, PROT_READ | PROT_WRITE,
++		    MAP_ANON | MAP_PRIVATE, -1, 0);
++		if (p == MAP_FAILED)
++			_exit(92);
++		memset(p, 1, 16 * pgsz);
++		(void)munmap(p, 16 * pgsz);
++	}
++	(void)hear(rd);
++}
++
++VM_TC(st7_retire_race);
++ATF_TC_BODY(st7_retire_race, tc)
++{
++	struct st7_arg a[ST7_DOMS];
++	struct child c[ST7_DOMS];
++	pthread_t t[ST7_DOMS];
++	struct holders h;
++	char key[16];
++	u_int n0;
++	int rfd, i, r, ncpu;
++
++	need_driver();
++	(void)stock_need();
++	rfd = root_fd();
++	holders_start(&h, mkdom(rfd, "st7cpus"));
++	ncpu = h.n;
++	holders_stop(&h);
++	n0 = get_uint("kern.rdom.count");
++	for (r = 0; r < ST7_ROUNDS; r++) {
++		for (i = 0; i < ST7_DOMS; i++) {
++			snprintf(key, sizeof(key), "st7-%d-%d", r, i);
++			a[i].fd = open_key(rfd, key, RDOM_CREATE, &a[i].id);
++			ATF_REQUIRE(a[i].fd >= 0);
++			c[i] = spawn(a[i].fd, child_churn,
++			    &h.cpus[i % ncpu]);
++			ATF_REQUIRE_EQ('R', child_hear(&c[i]));
++		}
++		for (i = 0; i < ST7_DOMS; i++) {
++			(void)st_of(a[i].fd);
++			ATF_REQUIRE_EQ(0, pthread_create(&t[i], NULL,
++			    st7_retire, &a[i]));
++		}
++		for (i = 0; i < ST7_DOMS; i++) {
++			ATF_REQUIRE_EQ(0, pthread_join(t[i], NULL));
++			ATF_CHECK_EQ(0, a[i].err);
++		}
++		for (i = 0; i < ST7_DOMS; i++) {
++			child_say(&c[i], 'X');
++			child_wait(&c[i], 0);
++			(void)close(a[i].fd);
++		}
++	}
++	ATF_CHECK_EQ_MSG(n0, get_uint("kern.rdom.count"),
++	    "count %u after the rounds, %u before: a stock kept a domain",
++	    get_uint("kern.rdom.count"), n0);
++}
++
++/*
++ * The room test after a failed allocation gives the stocks back before it
++ * says no: a domain whose stocks hold the rest of its room has room.
++ */
++VM_TC(st8_has_room_sees_through_stocks);
++ATF_TC_BODY(st8_has_room_sees_through_stocks, tc)
++{
++	struct rdom_test_vm r;
++	struct holders h;
++	uint64_t id, real;
++	u_int b;
++	int rfd, d;
++
++	need_driver();
++	b = stock_need();
++	rfd = root_fd();
++	d = mkdom(rfd, "st8");
++	id = st_of(d).id;
++	set_limit_ok(d, (uint64_t)(sysconf(_SC_NPROCESSORS_ONLN) * (b + 2) +
++	    64) * pgsz);
++	holders_start(&h, d);
++	real = walk_pages(id);
++	/* All the room the objects leave; the stocks hold part of it. */
++	memset(&r, 0, sizeof(r));
++	r.op = RDOM_TEST_VM_HAS_ROOM;
++	r.fd = d;
++	r.count = (uint64_t)(sysconf(_SC_NPROCESSORS_ONLN) * (b + 2) + 64) *
++	    pgsz - real * pgsz;
++	ATF_REQUIRE_EQ(0, vmop(&r));
++	ATF_CHECK_EQ_MSG(1, r.out[0], "no room for %ju bytes with %ju pages "
++	    "in objects", (uintmax_t)r.count, (uintmax_t)walk_pages(id));
++	holders_stop(&h);
++	set_limit_ok(d, UNLIM);
++}
++
+ /*
+  * The gate of the whole boot: no page was charged by a caller the site table
+  * does not know.  Meaningful when this program runs last of a run (its name
+@@ -4340,6 +4958,18 @@ ATF_TP_ADD_TCS(tp)
+ 	ATF_TP_ADD_TC(tp, rs2_no_pending);
+ 	ATF_TP_ADD_TC(tp, s3_setter_first_then_swapon);
+ 	ATF_TP_ADD_TC(tp, rp26_grab_retries_refused_page);
++	ATF_TP_ADD_TC(tp, st1_stock_drained_before_refusal);
++	ATF_TP_ADD_TC(tp, rst1_stock_not_drained);
++	ATF_TP_ADD_TC(tp, st2_report_exact_with_stocks);
++	ATF_TP_ADD_TC(tp, rst2_report_counts_stocks);
++	ATF_TP_ADD_TC(tp, st3_lower_limit_to_usage);
++	ATF_TP_ADD_TC(tp, rst3_lower_limit_sees_stocks);
++	ATF_TP_ADD_TC(tp, st4_retire_drops_stocks);
++	ATF_TP_ADD_TC(tp, rst4_retire_keeps_stocks);
++	ATF_TP_ADD_TC(tp, st5_slot_eviction);
++	ATF_TP_ADD_TC(tp, st6_stock_tunables);
++	ATF_TP_ADD_TC(tp, st7_retire_race);
++	ATF_TP_ADD_TC(tp, st8_has_room_sees_through_stocks);
+ 	ATF_TP_ADD_TC(tp, zz_gate_mem_unclassified);
+ 	return (atf_no_error());
+ }
+-- 
+2.98.0
+

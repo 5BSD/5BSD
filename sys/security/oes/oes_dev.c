@@ -702,6 +702,10 @@ oes_read_undeliver(struct oes_client *ec, struct oes_pending *ep)
  * A client that lost events since its last read gets an
  * OES_EVENT_NOTIFY_LOST marker first, alone in its read (oes_read_lost()).
  *
+ * An event whose copy out fails goes back at the head of the queue (an AUTH
+ * event only if nobody answered it or let it expire meanwhile); NOTIFY
+ * events copied before it are returned.
+ *
  * Blocks if queue is empty (unless O_NONBLOCK).
  */
 static int
@@ -814,6 +818,8 @@ oes_read(struct cdev *dev __unused, struct uio *uio, int ioflag)
 
 	{
 	bool copied_any = false;
+	uint64_t ncopied = 0;
+	ssize_t resid;
 
 	for (;;) {
 		/* Check buffer space */
@@ -832,11 +838,33 @@ oes_read(struct cdev *dev __unused, struct uio *uio, int ioflag)
 			break;
 		}
 
+		resid = uio->uio_resid;
 		error = uiomove(&ep->ep_msg, ep->ep_msg.em_size, uio);
+		if (error != 0) {
+			/*
+			 * Not lost: the event goes back at the head of the
+			 * queue, as an AUTH event does.  If the failed copy
+			 * wrote nothing, the events before it are returned
+			 * and the read succeeds.  A copy into more than one
+			 * buffer can fail after writing part of the event;
+			 * the read then fails, and the events written before
+			 * it, which the client cannot find, are reported as
+			 * lost at this client's queue.
+			 */
+			EC_LOCK(ec);
+			oes_read_requeue(ec, ep);
+			if (copied_any && uio->uio_resid == resid)
+				error = 0;
+			else
+				ec->ec_lost_queue += ncopied;
+			EC_UNLOCK(ec);
+			if (error != 0)
+				return (error);
+			break;
+		}
 		oes_pending_rele(ep);
-		if (error != 0)
-			return (error);
 		copied_any = true;
+		ncopied++;
 
 		/* Try to dequeue more NOTIFY events */
 		EC_LOCK(ec);

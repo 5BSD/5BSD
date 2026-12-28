@@ -78,7 +78,7 @@ check-runner:
     vm-monitor-typist vm-provider-single-user-answer \
     vm-provider-phase-bounds vm-provider-shutdown-script \
     vm-provider-suspended-pools vm-provider-extra-files \
-    vm-provider-guest-stall
+    vm-provider-guest-stall vm-provider-bhyve
 	sh ${.CURDIR}/tests/${t}.sh
 .endfor
 check: check-bindings check-runner

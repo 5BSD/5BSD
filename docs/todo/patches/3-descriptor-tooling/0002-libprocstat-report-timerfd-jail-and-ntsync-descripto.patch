@@ -1,0 +1,107 @@
+From 64c8f94e694502be59394a0cdbde63d186da1f33 Mon Sep 17 00:00:00 2001
+From: Kory Heard <kory@5bsd.org>
+Date: Sat, 26 Dec 2026 22:07:10 -0600
+Subject: [PATCH 02/29] libprocstat: report timerfd, jail and ntsync
+ descriptors
+
+The kernel reports KF_TYPE_TIMERFD, KF_TYPE_JAILDESC and KF_TYPE_NTSYNC,
+but kinfo_type2fst() had no entry for them, so they came back as
+PS_FST_TYPE_UNKNOWN, and the kvm(3) interface skipped their descriptors
+altogether.  Add PS_FST_TYPE_TIMERFD, PS_FST_TYPE_JAILDESC and
+PS_FST_TYPE_NTSYNC (17 to 19, after FreeBSD's PS_FST_TYPE_INOTIFY) and
+map both the kinfo and the DTYPE values.  Drop a duplicated break.
+
+These are FreeBSD's own types; should FreeBSD number them differently,
+its numbers should be taken.
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+---
+ lib/libprocstat/libprocstat.3 | 15 +++++++++++++++
+ lib/libprocstat/libprocstat.c | 16 +++++++++++++++-
+ lib/libprocstat/libprocstat.h |  3 +++
+ 3 files changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/lib/libprocstat/libprocstat.3 b/lib/libprocstat/libprocstat.3
+index 88f44b62a4..190c056eba 100644
+--- a/lib/libprocstat/libprocstat.3
++++ b/lib/libprocstat/libprocstat.3
+@@ -617,6 +617,21 @@ No type-specific accessor; the generic
+ .Vt filestat
+ fields identify the virtual network stack descriptor
+ .Pq Xr vnet_create 2 .
++.It Li PS_FST_TYPE_TIMERFD
++No type-specific accessor; the generic
++.Vt filestat
++fields identify the timer descriptor
++.Pq Xr timerfd 2 .
++.It Li PS_FST_TYPE_JAILDESC
++No type-specific accessor; the generic
++.Vt filestat
++fields identify the jail descriptor
++.Pq Xr jail 2 .
++.It Li PS_FST_TYPE_NTSYNC
++No type-specific accessor; the generic
++.Vt filestat
++fields identify the NT synchronization object
++.Pq Xr ntsync 4 .
+ .El
+ .Pp
+ The types numbered 128 and above are 5BSD's own and have the numbers of the
+diff --git a/lib/libprocstat/libprocstat.c b/lib/libprocstat/libprocstat.c
+index 5c3bf115cc..bf3c86556d 100644
+--- a/lib/libprocstat/libprocstat.c
++++ b/lib/libprocstat/libprocstat.c
+@@ -629,6 +629,18 @@ procstat_getfiles_kvm(struct procstat *procstat, struct kinfo_proc *kp, int mmap
+ 			type = PS_FST_TYPE_INOTIFY;
+ 			data = file.f_data;
+ 			break;
++		case DTYPE_TIMERFD:
++			type = PS_FST_TYPE_TIMERFD;
++			data = file.f_data;
++			break;
++		case DTYPE_JAILDESC:
++			type = PS_FST_TYPE_JAILDESC;
++			data = file.f_data;
++			break;
++		case DTYPE_NTSYNC:
++			type = PS_FST_TYPE_NTSYNC;
++			data = file.f_data;
++			break;
+ 		case DTYPE_MAC_CAPABILITY:
+ 			type = PS_FST_TYPE_MAC_CAPABILITY;
+ 			data = file.f_data;
+@@ -669,7 +681,6 @@ procstat_getfiles_kvm(struct procstat *procstat, struct kinfo_proc *kp, int mmap
+ 			type = PS_FST_TYPE_ZFSHANDLE;
+ 			data = file.f_data;
+ 			break;
+-			break;
+ 		default:
+ 			continue;
+ 		}
+@@ -764,6 +775,9 @@ kinfo_type2fst(int kftype)
+ 		{ KF_TYPE_VNODE, PS_FST_TYPE_VNODE },
+ 		{ KF_TYPE_EVENTFD, PS_FST_TYPE_EVENTFD },
+ 		{ KF_TYPE_INOTIFY, PS_FST_TYPE_INOTIFY },
++		{ KF_TYPE_TIMERFD, PS_FST_TYPE_TIMERFD },
++		{ KF_TYPE_JAILDESC, PS_FST_TYPE_JAILDESC },
++		{ KF_TYPE_NTSYNC, PS_FST_TYPE_NTSYNC },
+ 		{ KF_TYPE_MAC_CAPABILITY, PS_FST_TYPE_MAC_CAPABILITY },
+ 		{ KF_TYPE_ENVFD, PS_FST_TYPE_ENVFD },
+ 		{ KF_TYPE_ZFSHANDLE, PS_FST_TYPE_ZFSHANDLE },
+diff --git a/lib/libprocstat/libprocstat.h b/lib/libprocstat/libprocstat.h
+index 104842eae0..7e987c190a 100644
+--- a/lib/libprocstat/libprocstat.h
++++ b/lib/libprocstat/libprocstat.h
+@@ -72,6 +72,9 @@
+ #define	PS_FST_TYPE_DEV		14
+ #define	PS_FST_TYPE_EVENTFD	15
+ #define	PS_FST_TYPE_INOTIFY	16
++#define	PS_FST_TYPE_TIMERFD	17
++#define	PS_FST_TYPE_JAILDESC	18
++#define	PS_FST_TYPE_NTSYNC	19
+ /*
+  * 5BSD-local types use the kernel's numbers (KF_TYPE_*, 128 and up), so
+  * that new FreeBSD types cannot collide with them.
+-- 
+2.98.0
+

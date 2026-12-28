@@ -9,6 +9,9 @@
 #
 # FreeBSD-base and FreeBSD-ports-kmods are disabled by default.
 # Kernel modules must come from the combined 5BSD-base repository.
+# pkg itself must come from a 5BSD repository: a FreeBSD pkg lacks 5BSD's
+# libpkg fixes.  5BSD's pkg carries a port epoch so that the pkg
+# self-upgrade, which ignores priority, never selects FreeBSD's.
 #
 
 FreeBSD-ports: {

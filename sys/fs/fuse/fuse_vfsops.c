@@ -524,6 +524,13 @@ fuse_vfsop_unmount(struct mount *mp, int mntflags)
 	if (err) {
 		return err;
 	}
+	/*
+	 * Nothing below fails: notifications that cannot busy the mount are
+	 * refused from here on instead of deferred (fdata_notify()).
+	 */
+	FUSE_LOCK();
+	data->unmount_commit = true;
+	FUSE_UNLOCK();
 	if (fdata_get_dead(data)) {
 		goto alreadydead;
 	}

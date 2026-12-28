@@ -15,8 +15,12 @@ ATF_TESTS_SH+=	if_vlan
 ATF_TESTS_SH+=	if_wg
 ATF_TESTS_SH+=	if_geneve
 ATF_TESTS_SH+=	rdomain_test
+ATF_TESTS_SH+=	vnet_sysinit_test
 TEST_METADATA+=	execenv="jail"
 TEST_METADATA+=	execenv_jail_params="vnet allow.raw_sockets"
+# Loads and unloads if_disc and reads witness(4): on the host, alone.
+TEST_METADATA.vnet_sysinit_test+=	execenv="" execenv_jail_params="" \
+				is_exclusive="true"
 
 TESTS_SUBDIRS+=	bpf
 TESTS_SUBDIRS+=	ifdesc
