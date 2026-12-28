@@ -636,11 +636,12 @@ sn_open_parent(const char *path, char *base, size_t len)
 /*
  * Map the name (base in the directory pfd, pst) to the regular file whose
  * real path is subst and identity st: the substitute's directory is opened
- * and the file found there again by identity.
+ * and the file found there again by identity.  sn_map_entry() makes the
+ * entry (not installed), sn_map() installs it too.
  */
 static int
-sn_map(struct dq_swap_names *sn, const char *base, int pfd,
-    const struct stat *pst, const char *subst, const struct stat *st)
+sn_map_entry(const char *base, int pfd, const struct stat *pst,
+    const char *subst, const struct stat *st, struct sn_ent **ep)
 {
 	char sbase[NAME_MAX + 1];
 	struct sn_ent *e;
@@ -662,6 +663,20 @@ sn_map(struct dq_swap_names *sn, const char *base, int pfd,
 	if (e == NULL)
 		return (ENOMEM);
 	sn_ent_live(e, &ss);
+	*ep = e;
+	return (0);
+}
+
+static int
+sn_map(struct dq_swap_names *sn, const char *base, int pfd,
+    const struct stat *pst, const char *subst, const struct stat *st)
+{
+	struct sn_ent *e;
+	int error;
+
+	error = sn_map_entry(base, pfd, pst, subst, st, &e);
+	if (error != 0)
+		return (error);
 	return (sn_install(sn, e));
 }
 
@@ -768,14 +783,16 @@ sn_reply(struct dq_swap_names *sn, uint64_t id,
 
 int
 dq_swap_answer(struct dq_swap_names *sn, const struct dq_event *ev, int fd,
-    uint32_t flags, const struct dq_limits *lim)
+    const char *subst, uint32_t flags, const struct dq_limits *lim)
 {
 	const struct dq_resolve_body *rb;
 	const char *path, *sp;
 	struct kinfo_file kif;
 	struct dq_cred cred;
 	struct sn_side sd;
+	struct sn_ent *e;
 	struct stat st, fst;
+	char real[PATH_MAX];
 	int error, oflags, r;
 	bool exists;
 
@@ -819,20 +836,59 @@ dq_swap_answer(struct dq_swap_names *sn, const struct dq_event *ev, int fd,
 			return (-1);
 		return (1);
 	}
+	/*
+	 * The name will be the substitute's when the substitute is a file
+	 * with a name: a regular file on a vnode (KF_TYPE_VNODE).  Its entry
+	 * is made before the reply, from subst (absolute, made canonical as
+	 * dq_swap_names_add's) or else the path the kernel gives the
+	 * descriptor (F_KINFO), and the file found there again by identity.
+	 * Such a file the kernel cannot name (a file just made with O_CREAT
+	 * has no name-cache entry on UFS, and vn_fullpath(9) does not search
+	 * a directory for a file; an unlinked file has no name at all) and no
+	 * subst, or a subst that is not the file, fails here, before the
+	 * reply: an answer whose name the map then loses would leave the
+	 * program's file unreachable under its name.  A substitute that is
+	 * no vnode (POSIX shm, memfd_create(2)) is not mapped here: the
+	 * kernel's SWAP takes vnode files only (open_swap_admit(): EOPNOTSUPP),
+	 * so its own refusal is what the caller gets, not a mapping error.
+	 */
+	e = NULL;
 	memset(&kif, 0, sizeof(kif));
 	kif.kf_structsize = sizeof(kif);
-	r = fstat(fd, &fst) != 0 || fcntl(fd, F_KINFO, &kif) != 0 ? -1 :
+	error = fstat(fd, &fst) != 0 || fcntl(fd, F_KINFO, &kif) != 0 ?
+	    errno : 0;
+	if (error == 0 && subst != NULL && subst[0] != '/')
+		error = EINVAL;		/* as dq_swap_names_add() */
+	if (error == 0 && sd.sd_rc == 0 && kif.kf_type == KF_TYPE_VNODE &&
+	    S_ISREG(fst.st_mode)) {
+		if (subst != NULL) {
+			if (realpath(subst, real) == NULL)
+				error = errno;
+		} else if (kif.kf_path[0] != '/')
+			error = ENOENT;
+		else
+			strlcpy(real, kif.kf_path, sizeof(real));
+		if (error == 0)
+			error = sn_map_entry(sd.sd_base, sd.sd_dfd,
+			    &sd.sd_dst, real, &fst, &e);
+	}
+	r = error != 0 ? -1 :
 	    dq_reply_resolve_swap_limits(sn->s_q, ev->de_id, fd, flags, lim);
 	if (r != 0) {
-		error = errno;
+		if (error == 0)
+			error = errno;
+		sn_rele(e);
 		sn_side_done(&sd);
 		errno = error;
 		return (-1);
 	}
-	/* Taken: the program's file is the substitute; map its name. */
-	if (sd.sd_rc == 0 && kif.kf_path[0] == '/' && S_ISREG(fst.st_mode))
-		(void)sn_map(sn, sd.sd_base, sd.sd_dfd, &sd.sd_dst,
-		    kif.kf_path, &fst);
+	/*
+	 * Taken: the program's file is the substitute; map its name.  Only
+	 * a name not yet in the map allocates: ENOMEM there leaves it
+	 * unmapped after the reply (libdq.3 BUGS).
+	 */
+	if (e != NULL)
+		(void)sn_install(sn, e);
 	sn_side_done(&sd);
 	return (0);
 }

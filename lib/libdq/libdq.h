@@ -580,9 +580,16 @@ int	dq_reply_acl(int q, uint64_t id, const struct acl *acl);
  * substitution skips (search on the name's directories, ENOENT for a
  * removed name without O_CREAT, EEXIST for a substituted one under
  * O_CREAT | O_EXCL, write on the parent to create), and maps the name to
- * fd's file once taken: 0 taken, 1 refused by those checks (the event was
- * answered with the errno; fd is still the caller's), -1 as
- * dq_reply_resolve_swap.  dq_swap_names_resolve() answers a RESOLVE of a
+ * fd's file once taken when that is a regular file on a vnode: the file's
+ * path is subst (absolute, made canonical; a relative one is EINVAL) or,
+ * when subst is NULL, the one F_KINFO gives fd.  Such a file with neither
+ * (just created on UFS, unlinked) fails with ENOENT, and a subst that is
+ * not fd's file with ESTALE, before the reply.  A substitute that is no
+ * vnode (POSIX shm, memfd) is refused by the kernel (EOPNOTSUPP).
+ * Returns 0 taken, 1 refused by those checks (the event was answered with
+ * the errno; fd is still the caller's), -1 as dq_reply_resolve_swap, or
+ * before any reply, when the event is still the caller's to answer.
+ * dq_swap_names_resolve() answers a RESOLVE of a
  * mapped name: REAL to the substitute for a single-path lookup other than
  * an open; unlink, rename and link performed at the substitute's place
  * and answered OK, after the requester's checks in the kernel's order; a
@@ -604,7 +611,8 @@ void	dq_swap_names_destroy(struct dq_swap_names *sn);
 int	dq_swap_names_add(struct dq_swap_names *sn, const char *name,
 	    const char *subst);
 int	dq_swap_answer(struct dq_swap_names *sn, const struct dq_event *ev,
-	    int fd, uint32_t flags, const struct dq_limits *lim);
+	    int fd, const char *subst, uint32_t flags,
+	    const struct dq_limits *lim);
 int	dq_swap_names_resolve(struct dq_swap_names *sn,
 	    const struct dq_event *ev);
 int	dq_swap_names_set_hook(struct dq_swap_names *sn,

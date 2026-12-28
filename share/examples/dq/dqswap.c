@@ -151,7 +151,11 @@ answer_swap(int q, const struct dq_event *ev, const struct dq_resolve_body *rb,
 		(void)dq_reply_resolve_errno(q, ev->de_id, error);
 		return;
 	}
-	rv = dq_swap_answer(swap_names, ev, fd, 0,
+	/*
+	 * The substitute's canonical path (made at start) names the file
+	 * even when this open made it.
+	 */
+	rv = dq_swap_answer(swap_names, ev, fd, subst_real, 0,
 	    swap_readonly ? &swap_lim : NULL);
 	if (rv == 1) {
 		/* The name checks refused: the event is answered. */
