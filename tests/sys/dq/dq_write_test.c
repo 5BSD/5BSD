@@ -3509,6 +3509,56 @@ ATF_TC_BODY(allproc_pipe_sleeper_restarts, tc)
 	close(back[0]);
 }
 
+/*
+ * allproc_wait_is_per_stop (the T-knob itself): debug.dq.stop_all_proc_wait
+ * waits for the stop in effect, and a release with no stop in effect is
+ * refused.  Every allproc pin starts its stop in a second thread and waits
+ * for 1; when the knob counted every stop of the boot, a pin after the
+ * first returned at once, released before that thread had entered the
+ * knob, the release was lost and its stop kept every other process of the
+ * guest stopped: allproc_pipe_sleeper_restarts wedged whole guests on
+ * bhyve (p6s H1).  The refusals are checked before any stop is made, so a
+ * kernel without them fails here instead of wedging.
+ */
+#define	SAP_RELEASE	SAP_KNOB "_release"
+
+ATF_TC(allproc_wait_is_per_stop);
+ATF_TC_HEAD(allproc_wait_is_per_stop, tc)
+{
+	atf_tc_set_md_var(tc, "descr", "debug.dq.stop_all_proc_wait waits "
+	    "for the stop in effect, not an earlier one, and a release with "
+	    "no stop in effect fails ESRCH (p6s H1, T-knob)");
+	atf_tc_set_md_var(tc, "require.user", "root");
+	atf_tc_set_md_var(tc, "timeout", "60");
+}
+ATF_TC_BODY(allproc_wait_is_per_stop, tc)
+{
+	pthread_t thr;
+	int i, one, serr;
+
+	dqt_require_fault_knob(SAP_KNOB);
+	one = 1;
+	ATF_REQUIRE_MSG(sysctlbyname(SAP_RELEASE, NULL, NULL, &one,
+	    sizeof(one)) == -1 && errno == ESRCH,
+	    "a release with no stop in effect was taken (%s): the next stop "
+	    "would lose its own", strerror(errno));
+	/* Read at once (1 ms bound): the mark is 0 with no stop in effect. */
+	ATF_REQUIRE_MSG(!dqt_hook_wait(SAP_KNOB, 1, 1),
+	    "stop_all_proc_wait returned with no stop in effect");
+	for (i = 0; i < 2; i++) {
+		serr = -1;
+		ATF_REQUIRE_EQ(0, pthread_create(&thr, NULL, sap_stopper,
+		    &serr));
+		ATF_REQUIRE_MSG(dqt_hook_wait(SAP_KNOB, 1, DQT_WAIT_MS),
+		    "stop %d did not complete", i + 1);
+		dqt_hook_release(SAP_KNOB);
+		ATF_REQUIRE_EQ(0, pthread_join(thr, NULL));
+		ATF_CHECK_EQ_MSG(0, serr, SAP_KNOB ": %s", strerror(serr));
+		ATF_CHECK_MSG(!dqt_hook_wait(SAP_KNOB, 1, 1),
+		    "stop %d still counted after its release", i + 1);
+	}
+}
+
 ATF_TP_ADD_TCS(tp)
 {
 
@@ -3535,6 +3585,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, allproc_deadline_moves);
 	ATF_TP_ADD_TC(tp, sigstop_tty_write_restarts);
 	ATF_TP_ADD_TC(tp, allproc_tty_write_restarts);
+	ATF_TP_ADD_TC(tp, allproc_wait_is_per_stop);
 	ATF_TP_ADD_TC(tp, intr_pending_write_restarts);
 	ATF_TP_ADD_TC(tp, short_count_default);
 	ATF_TP_ADD_TC(tp, rlimit_fsize);

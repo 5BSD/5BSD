@@ -1247,20 +1247,27 @@ SYSCTL_PROC(_debug_dq, OID_AUTO, fullpath_under,
  * stop_all_proc() on demand, for the R2-3 pins (a served wait stopped where
  * it waits, owner Q9 (a)): the stop ACPI suspend and Xen migration make,
  * which no test can otherwise reach in a guest.  A write of 1 to
- * debug.dq.stop_all_proc stops every process but the writer's, counts the
- * stop (debug.dq.stop_all_proc_wait, struct dq_faultinj_hookwait: sleep
- * until the count reaches wa_count, at most wa_ms, else ETIMEDOUT), then
- * sleeps until debug.dq.stop_all_proc_release (or a signal: the stop never
- * outlives its writer) and resumes everything.  The writer's own process is
- * not stopped, so another of its threads waits, answers and releases.  One
- * stop at a time (EBUSY).  stop_all_proc() itself waits for every thread it
- * stops; a served wait that does not stop holds the writer there, and the
- * waiting thread's bound reports it.
+ * debug.dq.stop_all_proc stops every process but the writer's, marks the
+ * stop complete (debug.dq.stop_all_proc_wait, struct dq_faultinj_hookwait:
+ * sleep until the mark reaches wa_count, at most wa_ms, else ETIMEDOUT),
+ * then sleeps until debug.dq.stop_all_proc_release (or a signal: the stop
+ * never outlives its writer) and resumes everything.  The writer's own
+ * process is not stopped, so another of its threads waits, answers and
+ * releases.  One stop at a time (EBUSY).  stop_all_proc() itself waits for
+ * every thread it stops; a served wait that does not stop holds the writer
+ * there, and the waiting thread's bound reports it.
+ *
+ * The mark is 1 from the stop's completion until its writer takes the
+ * release, 0 otherwise, as the pause points count the threads parked now:
+ * a wait for 1 waits for the stop in effect, never succeeds on one that an
+ * earlier writer made and released.  A release with no stop in effect is
+ * refused (ESRCH): it would be lost, the next writer clearing it, and that
+ * stop would then keep every other process of the system stopped.
  */
 static struct mtx dq_faultinj_sap_mtx;
 MTX_SYSINIT(dq_faultinj_sap, &dq_faultinj_sap_mtx, "dq faultinj sap",
     MTX_DEF);
-static u_int dq_faultinj_sap_stops;	/* completed stops */
+static u_int dq_faultinj_sap_stopped;	/* 1: the stop in effect completed */
 static bool dq_faultinj_sap_busy;
 static bool dq_faultinj_sap_go;
 
@@ -1283,12 +1290,13 @@ dq_faultinj_sap_sysctl(SYSCTL_HANDLER_ARGS)
 	mtx_unlock(&dq_faultinj_sap_mtx);
 	stop_all_proc();
 	mtx_lock(&dq_faultinj_sap_mtx);
-	dq_faultinj_sap_stops++;
-	wakeup(&dq_faultinj_sap_stops);
+	dq_faultinj_sap_stopped = 1;
+	wakeup(&dq_faultinj_sap_stopped);
 	error = 0;
 	while (!dq_faultinj_sap_go && error == 0)
 		error = msleep(&dq_faultinj_sap_go, &dq_faultinj_sap_mtx,
 		    PCATCH, "dqsapr", 0);
+	dq_faultinj_sap_stopped = 0;
 	mtx_unlock(&dq_faultinj_sap_mtx);
 	resume_all_proc();
 	mtx_lock(&dq_faultinj_sap_mtx);
@@ -1307,12 +1315,14 @@ dq_faultinj_sap_wait_sysctl(SYSCTL_HANDLER_ARGS)
 {
 
 	return (dq_faultinj_hookwait(req, &dq_faultinj_sap_mtx,
-	    &dq_faultinj_sap_stops, &dq_faultinj_sap_stops, false, "dqsapw"));
+	    &dq_faultinj_sap_stopped, &dq_faultinj_sap_stopped, false,
+	    "dqsapw"));
 }
 SYSCTL_PROC(_debug_dq, OID_AUTO, stop_all_proc_wait,
     CTLTYPE_OPAQUE | CTLFLAG_WR | CTLFLAG_MPSAFE, NULL, 0,
     dq_faultinj_sap_wait_sysctl, "S",
-    "Test kernel only: sleep until stop_all_proc has stopped N times");
+    "Test kernel only: sleep until the stop_all_proc in effect has "
+    "completed (count 1)");
 
 static int
 dq_faultinj_sap_release_sysctl(SYSCTL_HANDLER_ARGS)
@@ -1324,6 +1334,10 @@ dq_faultinj_sap_release_sysctl(SYSCTL_HANDLER_ARGS)
 	if (error != 0 || req->newptr == NULL)
 		return (error);
 	mtx_lock(&dq_faultinj_sap_mtx);
+	if (!dq_faultinj_sap_busy) {
+		mtx_unlock(&dq_faultinj_sap_mtx);
+		return (ESRCH);
+	}
 	dq_faultinj_sap_go = true;
 	wakeup(&dq_faultinj_sap_go);
 	mtx_unlock(&dq_faultinj_sap_mtx);
@@ -1332,4 +1346,5 @@ dq_faultinj_sap_release_sysctl(SYSCTL_HANDLER_ARGS)
 SYSCTL_PROC(_debug_dq, OID_AUTO, stop_all_proc_release,
     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_MPSAFE, NULL, 0,
     dq_faultinj_sap_release_sysctl, "I",
-    "Test kernel only: end the debug.dq.stop_all_proc stop");
+    "Test kernel only: end the debug.dq.stop_all_proc stop in effect "
+    "(ESRCH: none)");
