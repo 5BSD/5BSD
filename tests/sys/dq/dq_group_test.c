@@ -1842,6 +1842,38 @@ ofd_errno(int fd, int cmd)
 	return (fcntl(fd, cmd, &fl) == -1 ? errno : 0);
 }
 
+/*
+ * ofd_errno in a forked requester: the controller's own lock request on a
+ * served file is EDEADLK (dq_deadlock_check(), after F_OFD_CHECK), so
+ * only a requester shows what a program gets.
+ */
+struct ofd_arg {
+	int	fd;
+	int	cmd;
+};
+
+static void
+child_ofd(void *arg, void *result)
+{
+	struct ofd_arg *a = arg;
+	int *e = result;
+
+	*e = ofd_errno(a->fd, a->cmd);
+}
+
+static int
+ofd_errno_req(int fd, int cmd)
+{
+	struct ofd_arg a;
+	int e;
+
+	a.fd = fd;
+	a.cmd = cmd;
+	e = -1;
+	dqt_run_child(child_ofd, &a, &e, sizeof(e));
+	return (e);
+}
+
 static struct dqt_object *
 ofd_mint_as(struct grp *g, const char *fstype)
 {
@@ -1887,20 +1919,23 @@ ATF_TC_BODY(ofd_presented_fs_no_ofdlocks, tc)
 	rv = ofd_mint_as(&g, g.a->ident.di_statfs.ds_fstypename);
 	ATF_REQUIRE_EQ(0, dq_revoke(g.c.q, rv->id));
 	locks = dqt_events(&g.c, DQ_OP_LOCK);
-	e = ofd_errno(dev->fd, F_OFD_GETLK);
+	e = ofd_errno_req(dev->fd, F_OFD_GETLK);
 	ATF_CHECK_EQ_MSG(EOPNOTSUPP, e, "devfs F_OFD_GETLK: %s", strerror(e));
-	e = ofd_errno(dev->fd, F_OFD_SETLK);
+	e = ofd_errno_req(dev->fd, F_OFD_SETLK);
 	ATF_CHECK_EQ_MSG(EOPNOTSUPP, e, "devfs F_OFD_SETLK: %s", strerror(e));
-	e = ofd_errno(unknown->fd, F_OFD_SETLK);
+	e = ofd_errno_req(unknown->fd, F_OFD_SETLK);
 	ATF_CHECK_EQ_MSG(EOPNOTSUPP, e, "unknown file system F_OFD_SETLK: %s",
 	    strerror(e));
-	e = ofd_errno(rv->fd, F_OFD_SETLK);
+	e = ofd_errno_req(rv->fd, F_OFD_SETLK);
 	ATF_CHECK_EQ_MSG(EOPNOTSUPP, e, "revoked F_OFD_SETLK: %s", strerror(e));
 	ATF_CHECK_EQ_MSG(locks, dqt_events(&g.c, DQ_OP_LOCK),
 	    "a refused OFD lock was posted");
-	/* The backing file system's own type takes them, as the control. */
+	/*
+	 * The backing file system's own type takes them, as the control
+	 * (a requester's test: no conflict).
+	 */
 	ATF_REQUIRE_EQ(0, ofd_errno(g.ca, F_OFD_GETLK));
-	e = ofd_errno(g.a->fd, F_OFD_GETLK);
+	e = ofd_errno_req(g.a->fd, F_OFD_GETLK);
 	ATF_CHECK_EQ_MSG(0, e, "backing type F_OFD_GETLK: %s", strerror(e));
 	grp_fini(&g);
 	(void)close(oracle);
