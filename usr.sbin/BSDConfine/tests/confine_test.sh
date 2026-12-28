@@ -602,9 +602,13 @@ lazy_mirror_body()
 	echo b >&7
 	expect_line 5 "^hello$"
 	expect_line 5 "^done$"
-	umount /mnt/cf2a_x
+	# The session holds its new mirror until it has ended (the seal runs
+	# before the teardown unmounts mirrors, and on ZFS it snapshots), so
+	# the host's own unmount comes after the session, and then no mirror
+	# keeps it busy.
 	exec 7>&-
 	wait $CPID || atf_fail "session: $(cat err.1 | tr "\n" " ")"
+	umount /mnt/cf2a_x || atf_fail "host unmount after the session ended"
 	mdconfig -d -u $md
 }
 lazy_mirror_cleanup()
