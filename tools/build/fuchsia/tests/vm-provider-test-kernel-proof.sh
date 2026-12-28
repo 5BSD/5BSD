@@ -113,7 +113,7 @@ guest() {
 		case "$1 $2" in
 		"-n kern.bootfile") echo /boot/kernel/kernel ;;
 		"-n kern.version") printf "%s\n    builder@host:/obj/GENERIC\n" "$booted_v" ;;
-		"-iN "*|"-ie "*)
+		"-id "*|"-iN "*|"-ie "*)
 		    # As sysctl -i: names the kernel lacks are skipped
 		    # silently.  Each knob call is counted.
 		    op=$1
@@ -122,7 +122,12 @@ guest() {
 		    for name do
 			case " $stub_knobs " in
 			*" $name "*)
-			    if [ "$op" = -iN ]; then echo "$name"; else echo "$name=1"; fi ;;
+			    case $op in -id) echo "$name: a knob" ;; -iN) echo "$name" ;; *) echo "$name=1" ;; esac ;;
+			esac
+			# A node with a handler (STUB_NODES): sysctl -d names it,
+			# sysctl -e prints no value for it.
+			case " $STUB_NODES " in
+			*" $name "*) [ "$op" = -id ] && echo "$name: a node" ;;
 			esac
 		    done ;;
 		"-n debug."*)
@@ -150,6 +155,11 @@ guest test yes other "$v" "$both" | grep -q '^TEST_KERNEL_PROOF_FAIL' || fail 'o
 guest main no good '5BSD other' '' | grep -q '^TEST_KERNEL_PROOF_FAIL' || fail 'other kernel version'
 guest main no good '5BSD other' '' | grep -qx 'TIER_INFO: TEST_KERNEL=inconsistent' || fail 'other version label'
 guest test yes good "$v" 'debug.a.knob' | grep -q '^TEST_KERNEL_PROOF_FAIL' || fail 'missing knob'
+# A knob that is a node with a handler (debug.dq.thread_sleeps) is present.
+export STUB_NODES=debug.b.knob
+guest test yes good "$v" 'debug.a.knob' | grep -qx TEST_KERNEL_PROOF_PASS ||
+    fail 'a node knob counted absent'
+unset STUB_NODES
 guest main no good "$v" 'debug.b.knob' | grep -q '^TEST_KERNEL_PROOF_FAIL' || fail 'stray knob'
 guest test no good "$v" '' | grep -q '^TEST_KERNEL_PROOF_FAIL' || fail 'tier test on a main kernel'
 guest main yes good "$v" "$both" | grep -q '^TEST_KERNEL_PROOF_FAIL' || fail 'tier main on a test kernel'
@@ -164,7 +174,7 @@ grep -qx 'mac-modules=mac_test ' "$t" || fail 'tier.txt MAC modules'
 guest test yes good "$v" 'debug.a.knob' > /dev/null
 [ "$(grep '^knob ' "$t" | tr '\n' ' ')" = 'knob debug.a.knob=1 knob debug.b.knob=absent ' ] ||
     fail "tier.txt knob values: $(grep '^knob ' "$t" | tr '\n' ' ')"
-[ "$(tr '\n' ' ' < "$work/results/knob-calls")" = '-iN -ie ' ] ||
+[ "$(tr '\n' ' ' < "$work/results/knob-calls")" = '-id -ie ' ] ||
     fail "knob sysctl calls: $(tr '\n' ' ' < "$work/results/knob-calls")"
 
 # The stack tier: a test kernel, plane off, test issuers on, not anchored.

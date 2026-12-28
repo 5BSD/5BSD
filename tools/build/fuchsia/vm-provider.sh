@@ -1205,7 +1205,9 @@ if [ "$rerooted" = no ]; then
 bootfile=$(sysctl -n kern.bootfile 2>/dev/null || echo unknown)
 booted_sha256=$(sha256 -q "$bootfile" 2>/dev/null || echo unreadable)
 booted_version=$(sysctl -n kern.version 2>/dev/null | head -n 1)
-known=" $(sysctl -iN $TEST_KNOBS 2>/dev/null | tr '\n' ' ') "
+# sysctl -d names a node with a handler (debug.dq.thread_sleeps), which
+# sysctl -N lists only through its children, that is not at all.
+known=" $(sysctl -id $TEST_KNOBS 2>/dev/null | sed -n "s/^\([^:]*\):.*/\1/p" | tr "\n" " ") "
 present= absent=
 for k in $TEST_KNOBS; do
 	case "$known" in
