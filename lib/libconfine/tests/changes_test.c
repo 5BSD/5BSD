@@ -12,6 +12,8 @@
 #include <sys/stat.h>
 
 #include <errno.h>
+#include <paths.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,8 +73,12 @@ read_buf(const char *buf, size_t len, struct got *g)
 	int error;
 
 	memset(g, 0, sizeof(*g));
-	ATF_REQUIRE((fp = fmemopen(__DECONST(char *, buf), len, "r")) !=
-	    NULL);
+	/* fmemopen(3) refuses a zero size (EINVAL): an empty file instead. */
+	if (len == 0)
+		ATF_REQUIRE((fp = fopen(_PATH_DEVNULL, "r")) != NULL);
+	else
+		ATF_REQUIRE((fp = fmemopen(__DECONST(char *, buf), len,
+		    "r")) != NULL);
 	error = cf_changes_read(fp, collect, g);
 	(void)fclose(fp);
 	return (error);
@@ -176,8 +182,10 @@ ATF_TC_BODY(round_trip, tc)
 		ATF_CHECK(memcmp(&r[i].ch_staged, &g.ch[i].ch_staged,
 		    sizeof(r[i].ch_staged)) == 0);
 		ATF_CHECK_EQ(r[i].ch_hashed, g.ch[i].ch_hashed);
-		ATF_CHECK(memcmp(r[i].ch_sha256, g.ch[i].ch_sha256,
-		    sizeof(r[i].ch_sha256)) == 0);
+		/* An unhashed record writes "-": no digest to compare. */
+		if (r[i].ch_hashed)
+			ATF_CHECK_MSG(memcmp(r[i].ch_sha256, g.ch[i].ch_sha256,
+			    sizeof(r[i].ch_sha256)) == 0, "sha256 %d", i);
 		ATF_CHECK_EQ(r[i].ch_hasattr, g.ch[i].ch_hasattr);
 		ATF_CHECK_EQ(r[i].ch_mode, g.ch[i].ch_mode);
 		ATF_CHECK_EQ(r[i].ch_uid, g.ch[i].ch_uid);
@@ -192,8 +200,24 @@ ATF_TC_BODY(round_trip, tc)
 /*
  * A name with a newline, a space, a tab, ESC [ 2 J, '#', a backslash and a
  * leading '-', and a name that is exactly "-": each decodes to its own
- * bytes, and the file holds none of the raw bytes.
+ * bytes, and the file holds none of the raw bytes.  '#' and '*' (VIS_GLOB
+ * extras) are graphic, so VIS_CSTYLE writes them escaped ("\#", "\*"):
+ * the file holds no '#' outside an escape.
  */
+static bool
+unescaped(const char *buf, char c)
+{
+	const char *p;
+
+	for (p = buf; *p != '\0'; p++) {
+		if (*p == '\\' && p[1] != '\0')
+			p++;		/* the escaped byte, or an octal's first digit */
+		else if (*p == c)
+			return (true);
+	}
+	return (false);
+}
+
 ATF_TC_WITHOUT_HEAD(hostile_names);
 ATF_TC_BODY(hostile_names, tc)
 {
@@ -219,7 +243,8 @@ ATF_TC_BODY(hostile_names, tc)
 	ATF_REQUIRE_EQ_MSG(strlen(buf), len, "a NUL in the file");
 	ATF_CHECK_MSG(strchr(buf, '\033') == NULL, "a raw ESC in the file");
 	ATF_CHECK_MSG(strchr(buf, '\t') == NULL, "a raw tab in the file");
-	ATF_CHECK_MSG(strchr(buf, '#') == NULL, "a raw # in the file");
+	ATF_CHECK_MSG(!unescaped(buf, '#'), "an unescaped # in the file");
+	ATF_CHECK_MSG(strstr(buf, "e\\#f") != NULL, "the # is not written \\#");
 	/* One header and one line per record, eleven fields each. */
 	p = buf;
 	i = 0;
