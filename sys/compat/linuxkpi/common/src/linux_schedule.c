@@ -115,9 +115,14 @@ linux_msleep_interruptible(unsigned int ms)
 	/* guard against invalid values */
 	if (ms == 0)
 		ms = 1;
+	/*
+	 * Sleep one jiffy more than asked, as Linux does: the sleepqueue
+	 * timeout counts from the last hardclock tick, so the first jiffy
+	 * may be partial.
+	 */
 	sleepq_lock(current);
 	ret = linux_add_to_sleepqueue(current, current, "lnxsleep",
-	    msecs_to_jiffies(ms), TASK_INTERRUPTIBLE);
+	    msecs_to_jiffies(ms) + 1, TASK_INTERRUPTIBLE);
 
 	switch (ret) {
 	case -EWOULDBLOCK:

@@ -134,6 +134,14 @@ SYSCTL_INT(_compat_linuxkpi, OID_AUTO, warn_dump_stack, CTLFLAG_RWTUN,
     &linuxkpi_warn_dump_stack, 0,
     "Set to enable stack traces from WARN_ON(). Clear to disable.");
 
+static int lkpi_fault_retry_timeout = 30;
+SYSCTL_INT(_compat_linuxkpi, OID_AUTO, fault_retry_timeout, CTLFLAG_RWTUN,
+    &lkpi_fault_retry_timeout, 0,
+    "Seconds a page fault retries a driver fault handler that inserts no page "
+    "before failing (0: fail at once, -1: retry forever)");
+static struct timeval lkpi_fault_lastlog;
+static int lkpi_fault_curpps;
+
 static struct timeval lkpi_net_lastlog;
 static int lkpi_net_curpps;
 static int lkpi_net_maxpps = 99;
@@ -510,7 +518,7 @@ linux_cdev_pager_populate(vm_object_t vm_obj, vm_pindex_t pidx, int fault_type,
     vm_prot_t max_prot, vm_pindex_t *first, vm_pindex_t *last)
 {
 	struct vm_area_struct *vmap;
-	int err;
+	int err, start, timeout;
 
 	/* get VM area structure */
 	vmap = linux_cdev_handle_find(vm_obj->handle);
@@ -540,8 +548,26 @@ linux_cdev_pager_populate(vm_object_t vm_obj, vm_pindex_t pidx, int fault_type,
 
 		err = vmap->vm_ops->fault(&vmf);
 
+		/*
+		 * If err == VM_FAULT_NOPAGE and no page was inserted, the
+		 * handler asked to be called again.  It may never insert
+		 * the page, e.g. when another mapping holds it, so bound the
+		 * retries in time, as vm_fault does for page allocation.
+		 */
+		start = ticks;
 		while (vmap->vm_pfn_count == 0 && err == VM_FAULT_NOPAGE) {
-			kern_yield(PRI_USER);
+			timeout = lkpi_fault_retry_timeout;
+			if (timeout >= 0 && (ticks - start) / hz >= timeout) {
+				if (ppsratecheck(&lkpi_fault_lastlog,
+				    &lkpi_fault_curpps, 1))
+					printf("linuxkpi: pid %d (%s): fault not "
+					    "served after %d s, failing it\n",
+					    curproc->p_pid, curproc->p_comm,
+					    timeout);
+				err = VM_FAULT_SIGSEGV;
+				break;
+			}
+			pause("lkpiflt", 1);
 			err = vmap->vm_ops->fault(&vmf);
 		}
 	}
@@ -2654,43 +2680,44 @@ unregister_inetaddr_notifier(struct notifier_block *nb)
 	return (0);
 }
 
-struct list_sort_thunk {
-	int (*cmp)(void *, struct list_head *, struct list_head *);
-	void *priv;
-};
-
-static inline int
-linux_le_cmp(const void *d1, const void *d2, void *priv)
-{
-	struct list_head *le1, *le2;
-	struct list_sort_thunk *thunk;
-
-	thunk = priv;
-	le1 = *(__DECONST(struct list_head **, d1));
-	le2 = *(__DECONST(struct list_head **, d2));
-	return ((thunk->cmp)(thunk->priv, le1, le2));
-}
-
+/*
+ * Sort a linked list using a stable sorting algorithm.
+ *
+ * Linux uses merge sort, which has relatively low algorithmic complexity
+ * and can be implemented efficiently on linked lists, but is quite
+ * complex.  We convert the list to an array, run insertion sort on the
+ * array, then convert the array back to a list.  This is slower than
+ * merge sort but easier to implement and good enough for short lists.
+ */
 void
 list_sort(void *priv, struct list_head *head, int (*cmp)(void *priv,
     struct list_head *a, struct list_head *b))
 {
-	struct list_sort_thunk thunk;
 	struct list_head **ar, *le;
-	size_t count, i;
+	size_t i, j, n;
 
-	count = 0;
+	/* count the list */
+	n = 0;
 	list_for_each(le, head)
-		count++;
-	ar = malloc(sizeof(struct list_head *) * count, M_KMALLOC, M_WAITOK);
+		n++;
+
+	/* create a temporary array with the same contents as the list */
+	ar = mallocarray(n, sizeof(*ar), M_KMALLOC, M_WAITOK);
 	i = 0;
 	list_for_each(le, head)
 		ar[i++] = le;
-	thunk.cmp = cmp;
-	thunk.priv = priv;
-	qsort_r(ar, count, sizeof(struct list_head *), linux_le_cmp, &thunk);
+
+	/* sort the array using insertion sort */
+	for (i = 1; i < n; i++) {
+		le = ar[i];
+		for (j = i; j > 0 && cmp(priv, ar[j - 1], le) > 0; j--)
+			ar[j] = ar[j - 1];
+		ar[j] = le;
+	}
+
+	/* convert the array back into a list */
 	INIT_LIST_HEAD(head);
-	for (i = 0; i < count; i++)
+	for (i = 0; i < n; i++)
 		list_add_tail(ar[i], head);
 	free(ar, M_KMALLOC);
 }
