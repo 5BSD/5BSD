@@ -12,6 +12,8 @@
 #define	VMX_NESTED_CAP_F_TRUE_CONTROLS	0x0001U
 #define	VMX_NESTED_CAP_F_REGION_32BIT	0x0002U
 #define	VMX_NESTED_CAP_F_GUEST_RTM	0x0004U
+#define	VMX_NESTED_CAP_F_IO_INSN_INFO	0x0008U
+#define	VMX_NESTED_BASIC_IO_INSN_INFO	(UINT64_C(1) << 54)
 #define	VMX_NESTED_CAPABILITIES_WIRE_SIZE	128U
 
 /*
@@ -70,6 +72,7 @@ struct vmx_nested_capabilities {
 };
 
 struct vmx_nested_capability_policy_input {
+	uint64_t basic;
 	uint8_t physical_address_width;
 	uint8_t linear_address_width;
 	uint32_t policy_flags;

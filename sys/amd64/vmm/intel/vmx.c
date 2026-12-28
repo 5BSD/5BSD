@@ -984,7 +984,7 @@ vmx_modinit(int ipinum)
 	 * - bit 54 indicates support for INS/OUTS decoding
 	 */
 	basic = rdmsr(MSR_VMX_BASIC);
-	if ((basic & (1UL << 54)) == 0) {
+	if ((basic & VMX_NESTED_BASIC_IO_INSN_INFO) == 0) {
 		printf("vmx_modinit: processor does not support desired basic "
 		    "capabilities\n");
 		return (EINVAL);
@@ -1340,6 +1340,7 @@ vmx_modinit(int ipinum)
 		nested_policy.policy_flags |=
 		    VMX_NESTED_POLICY_F_QUALIFY_VPID;
 	}
+	nested_policy.basic = basic;
 	nested_policy.pinbased = vmx_nested_hardware_controls.pinbased;
 	nested_policy.primary = vmx_nested_hardware_controls.primary;
 	nested_policy.secondary = vmx_nested_hardware_controls.secondary;

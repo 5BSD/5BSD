@@ -237,6 +237,9 @@ vmx_nested_capabilities_build(
 	candidate.physical_address_width = input->physical_address_width;
 	candidate.vmcs_memory_type = 6;
 	candidate.flags = VMX_NESTED_CAP_F_TRUE_CONTROLS;
+	/* Reflected I/O exits copy hardware instruction information to VMCS12. */
+	if ((input->basic & VMX_NESTED_BASIC_IO_INSN_INFO) != 0)
+		candidate.flags |= VMX_NESTED_CAP_F_IO_INSN_INFO;
 	if ((input->guest_features & VMX_NESTED_GUEST_F_RTM) != 0)
 		candidate.flags |= VMX_NESTED_CAP_F_GUEST_RTM;
 	candidate.linear_address_width = input->linear_address_width;
@@ -413,7 +416,7 @@ vmx_nested_capabilities_validate(
 	    (capabilities->flags & VMX_NESTED_CAP_F_TRUE_CONTROLS) == 0 ||
 	    (capabilities->flags & ~(VMX_NESTED_CAP_F_TRUE_CONTROLS |
 	    VMX_NESTED_CAP_F_REGION_32BIT |
-	    VMX_NESTED_CAP_F_GUEST_RTM)) != 0 ||
+	    VMX_NESTED_CAP_F_GUEST_RTM | VMX_NESTED_CAP_F_IO_INSN_INFO)) != 0 ||
 	    (capabilities->cr0_fixed0 & ~capabilities->cr0_fixed1) != 0 ||
 	    (capabilities->cr4_fixed0 & ~capabilities->cr4_fixed1) != 0 ||
 	    (capabilities->cr4_fixed1 & NVMX_CR4_UNREPRESENTED) != 0)
@@ -648,6 +651,8 @@ vmx_nested_capability_read_msr(
 		if ((capabilities->flags &
 		    VMX_NESTED_CAP_F_REGION_32BIT) != 0)
 			basic |= UINT64_C(1) << 48;
+		if ((capabilities->flags & VMX_NESTED_CAP_F_IO_INSN_INFO) != 0)
+			basic |= VMX_NESTED_BASIC_IO_INSN_INFO;
 		*value = basic;
 		break;
 	case VMX_MSR_PINBASED_CTLS:

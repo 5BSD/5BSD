@@ -683,6 +683,16 @@ ATF_TC_BODY(capability_policy_from_hardware, tc)
 	    ((UINT64_C(1) << 23) | (UINT64_C(1) << 24) |
 	    (UINT64_C(1) << 25) | (UINT64_C(1) << 27) |
 	    (UINT64_C(1) << 28) | (UINT64_C(1) << 32)), 0);
+	/* Changing BASIC[54] changes the migration signature. */
+	ATF_REQUIRE_EQ(vmx_nested_capabilities_signature(&capabilities,
+	    &default_signature), 0);
+	input.basic = UINT64_C(1) << 54;
+	ATF_REQUIRE_EQ(vmx_nested_capabilities_build(&input, &before), 0);
+	ATF_CHECK((before.flags & VMX_NESTED_CAP_F_IO_INSN_INFO) != 0);
+	ATF_REQUIRE_EQ(vmx_nested_capabilities_signature(&before,
+	    &qualified_signature), 0);
+	ATF_CHECK(default_signature != qualified_signature);
+	input.basic = 0;
 	before = capabilities;
 	capabilities.cr4_fixed1 |= UINT64_C(1) << 23;
 	ATF_CHECK_EQ(vmx_nested_capabilities_validate(&capabilities), EINVAL);
@@ -3134,6 +3144,11 @@ ATF_TC_BODY(capability_msr_values, tc)
 	ATF_REQUIRE_EQ(vmx_nested_capability_read_msr(&capabilities, 0x480,
 	    &value), 0);
 	ATF_CHECK_EQ(value, UINT64_C(0x0098100000000042));
+	capabilities.flags |= VMX_NESTED_CAP_F_IO_INSN_INFO;
+	ATF_REQUIRE_EQ(vmx_nested_capability_read_msr(&capabilities, 0x480,
+	    &value), 0);
+	ATF_CHECK_EQ(value, UINT64_C(0x00d8100000000042));
+	capabilities = before;
 	ATF_REQUIRE_EQ(vmx_nested_capability_read_msr(&capabilities, 0x482,
 	    &value), 0);
 	ATF_CHECK_EQ(value,
