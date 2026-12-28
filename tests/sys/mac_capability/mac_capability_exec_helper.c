@@ -31,6 +31,12 @@
  *               read failed (name lookup wrongly gated), 1 if the write was
  *               allowed, 0 if the write was denied.  Used to probe per-OID
  *               SYSCTL isolation.
+ *   call_unknown <n>
+ *               Connect to "system" (an instance bound to no launch grant)
+ *               and make n MAC_CAPABILITY_CALLs of an operation the
+ *               service does not know.  Returns 0 when each failed with
+ *               EOPNOTSUPP, 3 on connect failure, 4 otherwise.  Used to
+ *               fire the call and call-done probes (mac_capability_dtrace).
  */
 
 #include <sys/types.h>
@@ -222,6 +228,27 @@ main(int argc, char **argv)
 		if (write(writefd, &imageid, sizeof(imageid)) !=
 		    (ssize_t)sizeof(imageid))
 			return (4);
+		return (0);
+	}
+
+	if (argc == 3 && strcmp(argv[1], "call_unknown") == 0) {
+		struct mac_capability_call_args ca;
+		struct sys_request req;
+		int i, n, svc;
+
+		n = (int)strtol(argv[2], NULL, 10);
+		if ((svc = sys_connect()) < 0)
+			return (3);
+		for (i = 0; i < n; i++) {
+			memset(&req, 0, sizeof(req));
+			req.op = UINT32_MAX;
+			memset(&ca, 0, sizeof(ca));
+			ca.req = &req;
+			ca.req_len = sizeof(req);
+			if (ioctl(svc, MAC_CAPABILITY_CALL, &ca) != -1 ||
+			    errno != EOPNOTSUPP)
+				return (4);
+		}
 		return (0);
 	}
 

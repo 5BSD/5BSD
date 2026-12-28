@@ -99,6 +99,8 @@ CFLAGS.capprotect_debug_pins_test+=	-I${SRCTOP}/tests/sys/security/oes
 LIBADD.capprotect_debug_pins_test+=	jail
 ATF_TESTS_SH+=	capprotect_dtrace_test
 TEST_METADATA.capprotect_dtrace_test+=	is_exclusive="true"
+# The call probes a quiet-host measurement reads (descriptor-perf M-2).
+ATF_TESTS_SH+=	mac_capability_dtrace_test
 ATF_TESTS_SH+=	capprotect_live_plane_test
 TEST_METADATA.capprotect_live_plane_test+=	is_exclusive="true"
 PROGS+=		capprotect_usdt_helper capprotect_protector_helper \
