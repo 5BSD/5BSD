@@ -9,6 +9,6 @@ On 2026-12-28, an Intel Core Ultra 7 258V booted the following L2 workloads unde
 | 5BSD | 2 | 59 s | Two CPUs reported, disk copy and timer passed |
 | Alpine 3.23.8 | 2 | 90 s | Two CPUs activated, userspace marker on the proof disk |
 
-Times include L1 launch, L2 boot, and shutdown. The four runs were sequential. Each recorded a clean guest poweroff and passed its checks. Alpine reported kernel `6.18.60-0-virt`. The harness restored the stock host module and both nested tunables to zero. Linux/KVM as L1, AMD regression coverage, concurrent guests, checkpoint/restore, and VPID-on operation require separate evidence.
+Times include L1 launch, L2 boot, and shutdown. The four runs were sequential. Each recorded a clean guest poweroff and passed its checks. Alpine reported kernel `6.18.60-0-virt`. The harness restored the stock host module and both nested tunables to zero. AMD regression coverage, concurrent guests, checkpoint/restore, and VPID-on operation require separate evidence.
 
 The separate physical laptop boot hang remains open. The verbose console last showed a successful ACPI D0 transition for I2C4.TPD0. A boot with I²C HID probing disabled stopped at the same visible line, and Ctrl+Alt+Esc produced no visible debugger prompt. No stack trace identifies the blocked code. The four passes above used the installed laptop kernel with a temporary patched VMM module.
