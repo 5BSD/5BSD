@@ -42,7 +42,7 @@ sys/mac_capability/mac_capability_accounting_test:acct_vmem_overflow_refuses_nob
 KYUA_SKIPPED_LIST_END
 EOS
 out=$(log=$log sh -c "verdict=VM_CLEAN; . '$work/summary.sh'; echo verdict=\$verdict")
-echo "$out" | grep -q '^skipped=25 '
+echo "$out" | grep -q '^skipped=26 '
 echo "$out" | grep -q '^DEFERRED_TO_ENFORCED_TIER=2 '
 echo "$out" | grep -q '^DEFERRED_TO_DEVICE_TIER=1 '
 echo "$out" | grep -q '^DEFERRED_TO_PLANEOFF_TIER=1 '
