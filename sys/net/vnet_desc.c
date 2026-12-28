@@ -7,6 +7,7 @@
 #include "opt_ifdesc.h"
 
 #include <sys/param.h>
+#include <sys/cap_authority.h>
 #include <sys/capsicum.h>
 #include <sys/file.h>
 #include <sys/filedesc.h>
@@ -107,14 +108,19 @@ vnetdesc_cred_stack(struct ucred *src, struct prison *pr)
 
 /*
  * Mark a mint's private credential once every check of the mint passed
- * (network-stacks-and-broker.md 2.2 rule 1).  Which mints are marked is
- * decided here alone.
+ * (network-stacks-and-broker.md 2.2 rule 1).  A process without privilege
+ * never mints a marked credential (rule 2).  The test is on the minting
+ * thread (capprotect_noprivs()), not on the copy: vnet_open(2) from a stack
+ * descriptor copies that descriptor's credential, not the caller's, so the
+ * copy says nothing about the caller.  Which mints are marked is decided
+ * here alone.
  */
 static void
-vnetdesc_mark_mint(struct ucred *cred, uint64_t rights __unused)
+vnetdesc_mark_mint(struct thread *td, struct ucred *cred)
 {
 
-	cred->cr_flags |= CRED_FLAG_DESCMINT;
+	if (!capprotect_noprivs(td))
+		cred->cr_flags |= CRED_FLAG_DESCMINT;
 }
 
 static void
@@ -315,7 +321,7 @@ sys_vnet_create(struct thread *td,
 	vnetdesc_rehome(cred, pr);
 	error = vnetdesc_check_rights(cred, uap->rights);
 	if (error == 0) {
-		vnetdesc_mark_mint(cred, uap->rights);
+		vnetdesc_mark_mint(td, cred);
 		error = vnetdesc_install(td, pr, cred, uap->rights, uap->flags,
 		    1, NULL, jfp == NULL ? NULL : &prop, NULL, &fd);
 	}
@@ -410,7 +416,7 @@ sys_vnet_open(struct thread *td,
 			error = fdprop_reopen_snapshot(td->td_proc->p_fd, uap->fd,
 			    fp, &rights, &prop, &caps, &xcaps, &fdflags);
 		if (error == 0) {
-			vnetdesc_mark_mint(cred, uap->rights);
+			vnetdesc_mark_mint(td, cred);
 			error = vnetdesc_install(td, pr, cred, uap->rights,
 			    uap->flags, 0, &caps, &prop, &xcaps, &fd);
 		}
@@ -452,7 +458,7 @@ sys_vnet_open(struct thread *td,
 			if (error == 0) {
 				if (!filecaps_full(&xcaps))
 					prop.fip_xfer_state = CAP_XFER_NONE;
-				vnetdesc_mark_mint(cred, uap->rights);
+				vnetdesc_mark_mint(td, cred);
 				error = vnetdesc_install(td, pr, cred, uap->rights,
 				    uap->flags, 0, NULL, &prop, NULL, &fd);
 			}
@@ -552,7 +558,14 @@ vnetdesc_ioctl(struct file *fp, u_long cmd, void *data,
 			return (error);
 		oldlen = req->vs_oldlen;
 		result = 0;
-		/* The descriptor's credential goes with a write only. */
+		/*
+		 * The descriptor's credential goes with a write only.  No
+		 * descriptor operation is opened (CP1): a sysctl write through
+		 * SCTL_VNETDESC makes no privilege check of its own (NS1, 2.4),
+		 * and the one operation privilege a vnet right maps to,
+		 * VNR_IFMOVE's PRIV_NET_SETIFVNET, has no sysctl consumer.  A
+		 * future VNR_IFMOVE request opens its own operation.
+		 */
 		error = userland_sysctl_vnetdesc(td,
 		    req->vs_new != NULL ? fp->f_cred : NULL, pr->pr_vnet,
 		    req->vs_name, req->vs_namelen, req->vs_old, &oldlen,

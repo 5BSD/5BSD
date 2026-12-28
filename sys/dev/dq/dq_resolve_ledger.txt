@@ -304,6 +304,7 @@ SOCKET	kern/uipc_syscalls.c	kern_socketpair	socreate_proto	CONSULT
 SOCKET	kern/uipc_syscalls.c	kern_socketpair	socreate_proto	CONSULT
 SOCKET	kern/uipc_syscalls.c	kern_socketpair	socreate	CONSULT
 SOCKET	kern/uipc_syscalls.c	kern_socketpair	socreate	CONSULT
+SOCKET	net/if_desc.c	ifdesc_test_capture	socreate	KERNEL:IFDESC_TEST_HOOKS credential capture; I7
 SOCKET	net/if_geneve.c	geneve_socket_init	socreate	KERNEL:geneve(4) tunnel socket; I7
 SOCKET	net/if_vxlan.c	vxlan_socket_init	socreate	KERNEL:vxlan(4) tunnel socket; I7
 SOCKET	netgraph/bluetooth/socket/ng_btsocket_rfcomm.c	ng_btsocket_rfcomm_connect	socreate	KERNEL:RFCOMM L2CAP session socket; I7
