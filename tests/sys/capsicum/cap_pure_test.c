@@ -1611,6 +1611,100 @@ ATF_TC_BODY(lookup_capmode_bad_fd, tc)
 	    "cap_lookup_capmode bad fd: expected EBADF (result=%d)", r);
 }
 
+/*
+ * lookup_capmode_fchdir_denied:
+ * a working directory starts every relative lookup, so fchdir(2) of a
+ * cap_lookup_capmode(2) descriptor outside capability mode is refused
+ * with ENOTCAPABLE, as a lookup started at it is, and leaves the working
+ * directory where it was.  An unmarked descriptor of the same directory
+ * still works.
+ */
+static void
+lookup_capmode_fchdir_denied_body(int *result)
+{
+	struct stat before, after, dir;
+	char tmpl[] = "/tmp/cap_lookup_fchdir.XXXXXX";
+	int dirfd, plainfd;
+
+	if (mkdtemp(tmpl) == NULL) { *result = 1; return; }
+	if (stat(".", &before) != 0) { *result = 2; return; }
+	dirfd = open(tmpl, O_DIRECTORY | O_RDONLY);
+	plainfd = open(tmpl, O_DIRECTORY | O_RDONLY);
+	if (dirfd < 0 || plainfd < 0) { *result = 3; return; }
+	if (fstat(dirfd, &dir) != 0) { *result = 4; return; }
+	if (syscall(SYS_cap_lookup_capmode, dirfd) != 0) {
+		*result = 5; return;
+	}
+	if (fchdir(dirfd) == 0) { *result = 6; return; }
+	if (errno != ENOTCAPABLE) { *result = 7; return; }
+	if (stat(".", &after) != 0) { *result = 8; return; }
+	if (after.st_dev != before.st_dev || after.st_ino != before.st_ino) {
+		*result = 9; return;
+	}
+	if (fchdir(plainfd) != 0) { *result = 10; return; }
+	if (stat(".", &after) != 0) { *result = 11; return; }
+	if (after.st_dev != dir.st_dev || after.st_ino != dir.st_ino) {
+		*result = 12; return;
+	}
+	(void)chdir("/");
+	(void)rmdir(tmpl);
+	*result = 0;
+}
+
+ATF_TC_WITHOUT_HEAD(lookup_capmode_fchdir_denied);
+ATF_TC_BODY(lookup_capmode_fchdir_denied, tc)
+{
+	int r;
+
+	r = in_child(lookup_capmode_fchdir_denied_body, NULL);
+	ATF_REQUIRE_MSG(r == 0,
+	    "fchdir of a capmode dirfd outside cap mode: expected ENOTCAPABLE "
+	    "and no change (result=%d)", r);
+}
+
+/*
+ * lookup_capmode_fchroot_denied:
+ * the same for fchroot(2): ENOTCAPABLE, and the root directory stays.
+ */
+static void
+lookup_capmode_fchroot_denied_body(int *result)
+{
+	struct stat before, after;
+	char tmpl[] = "/tmp/cap_lookup_fchroot.XXXXXX";
+	int dirfd;
+
+	if (mkdtemp(tmpl) == NULL) { *result = 1; return; }
+	if (stat("/", &before) != 0) { *result = 2; return; }
+	dirfd = open(tmpl, O_DIRECTORY | O_RDONLY);
+	if (dirfd < 0) { *result = 3; return; }
+	if (syscall(SYS_cap_lookup_capmode, dirfd) != 0) {
+		*result = 4; return;
+	}
+	if (fchroot(dirfd) == 0) { *result = 5; return; }
+	if (errno != ENOTCAPABLE) { *result = 6; return; }
+	if (stat("/", &after) != 0) { *result = 7; return; }
+	if (after.st_dev != before.st_dev || after.st_ino != before.st_ino) {
+		*result = 8; return;
+	}
+	(void)rmdir(tmpl);
+	*result = 0;
+}
+
+ATF_TC(lookup_capmode_fchroot_denied);
+ATF_TC_HEAD(lookup_capmode_fchroot_denied, tc)
+{
+	atf_tc_set_md_var(tc, "require.user", "root");
+}
+ATF_TC_BODY(lookup_capmode_fchroot_denied, tc)
+{
+	int r;
+
+	r = in_child(lookup_capmode_fchroot_denied_body, NULL);
+	ATF_REQUIRE_MSG(r == 0,
+	    "fchroot of a capmode dirfd outside cap mode: expected ENOTCAPABLE "
+	    "and no change (result=%d)", r);
+}
+
 /* ---- LOCAL_CAPMODE_SERVER tests ---- */
 
 #ifndef LOCAL_CAPMODE_SERVER
@@ -2552,6 +2646,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, lookup_capmode_denied);
 	ATF_TP_ADD_TC(tp, lookup_capmode_allowed);
 	ATF_TP_ADD_TC(tp, lookup_capmode_bad_fd);
+	ATF_TP_ADD_TC(tp, lookup_capmode_fchdir_denied);
+	ATF_TP_ADD_TC(tp, lookup_capmode_fchroot_denied);
 	ATF_TP_ADD_TC(tp, lookup_capmode_idempotent);
 
 	/* LOCAL_CAP_CONNECT SEQPACKET */

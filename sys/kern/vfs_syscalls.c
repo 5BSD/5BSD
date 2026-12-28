@@ -100,6 +100,8 @@ MALLOC_DEFINE(M_FADVISE, "fadvise", "posix_fadvise(2) information");
 SDT_PROVIDER_DECLARE(vfs);
 SDT_PROVIDER_DECLARE(fd);
 SDT_PROBE_DECLARE(fd, , , refused);
+SDT_PROVIDER_DECLARE(capsicum);
+SDT_PROBE_DECLARE(capsicum, , , lookup__capmode__deny);
 /* Operation boundaries; see tools/test/system-tracing/COVERAGE-THIRTEENTH. */
 SDT_PROBE_DEFINE3(vfs, , , copy__range__start,
     "struct vnode *", "struct vnode *", "size_t");
@@ -934,6 +936,26 @@ fchdir_dqres(struct thread *td, struct file *fp, bool root)
 	return (error);
 }
 
+/*
+ * A descriptor marked by cap_lookup_capmode(2) may start a lookup only in
+ * capability mode, and a working or root directory starts every relative
+ * lookup made after it is set.  So fchdir(2) and fchroot(2) refuse such a
+ * descriptor outside capability mode with ENOTCAPABLE, as every lookup
+ * start does (fgetvp_lookup_start()).  Capability mode refuses both
+ * calls before they get here, so the mark always refuses them.
+ */
+int
+fchdir_lookup_capmode(struct thread *td, int fd, uint8_t fdflags)
+{
+
+	if (__predict_true((fdflags & UF_LOOKUP_CAPMODE) == 0) ||
+	    IN_CAPABILITY_MODE(td))
+		return (0);
+	SDT_PROBE6(capsicum, , , lookup__capmode__deny, fd,
+	    td->td_proc->p_pid, td->td_ucred, 0, 0, ENOTCAPABLE);
+	return (ENOTCAPABLE);
+}
+
 int
 sys_fchdir(struct thread *td, struct fchdir_args *uap)
 {
@@ -960,6 +982,11 @@ sys_fchdir(struct thread *td, struct fchdir_args *uap)
 	if ((fdflags & UF_RESOLVE_BENEATH) != 0) {
 		fdrop(fp, td);
 		return (ENOTCAPABLE);
+	}
+	error = fchdir_lookup_capmode(td, uap->fd, fdflags);
+	if (error != 0) {
+		fdrop(fp, td);
+		return (error);
 	}
 	vp = fp->f_vnode;
 	vrefact(vp);
@@ -1245,6 +1272,11 @@ sys_fchroot(struct thread *td, struct fchroot_args *uap)
 	if ((fdflags & UF_RESOLVE_BENEATH) != 0) {
 		fdrop(fp, td);
 		return (ENOTCAPABLE);
+	}
+	error = fchdir_lookup_capmode(td, uap->fd, fdflags);
+	if (error != 0) {
+		fdrop(fp, td);
+		return (error);
 	}
 	vp = fp->f_vnode;
 	vrefact(vp);

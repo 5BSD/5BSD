@@ -68,6 +68,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sx.h>
+#include <sys/syscallsubr.h>
 #include <sys/sysctl.h>
 #include <sys/taskqueue.h>
 #include <sys/un.h>
@@ -3117,8 +3118,9 @@ dqres_proc_dirpath(struct thread *viewer, struct proc *p, bool root,
 /*
  * fchdir(2), fchroot(2) of a vnode-less descriptor (D135, D163): a served
  * descriptor held (0), checked as far as the caller's privilege check:
- * UF_RESOLVE_BENEATH ENOTCAPABLE as for a vnode.  ENOTTY for any other
- * descriptor (the caller keeps its own error).
+ * UF_RESOLVE_BENEATH ENOTCAPABLE as for a vnode, and UF_LOOKUP_CAPMODE
+ * outside capability mode (fchdir_lookup_capmode()).  ENOTTY for any
+ * other descriptor (the caller keeps its own error).
  */
 int
 dqres_fchdir_file(struct thread *td, int fd, const cap_rights_t *rights,
@@ -3141,6 +3143,11 @@ dqres_fchdir_file(struct thread *td, int fd, const cap_rights_t *rights,
 	if ((fl & UF_RESOLVE_BENEATH) != 0) {
 		fdrop(fp, td);
 		return (ENOTCAPABLE);
+	}
+	error = fchdir_lookup_capmode(td, fd, fl);
+	if (error != 0) {
+		fdrop(fp, td);
+		return (error);
 	}
 	*fpp = fp;
 	return (0);
