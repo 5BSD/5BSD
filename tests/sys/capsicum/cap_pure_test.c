@@ -11,6 +11,7 @@
 #include <sys/param.h>
 #include <sys/capsicum.h>
 #include <sys/event.h>
+#include <sys/filio.h>
 #include <sys/procctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -1705,6 +1706,105 @@ ATF_TC_BODY(lookup_capmode_fchroot_denied, tc)
 	    "and no change (result=%d)", r);
 }
 
+/*
+ * A directory descriptor with an ioctl list makes every lookup start take
+ * fget_cap()'s locked read (filecaps_copy() cannot allocate locklessly),
+ * so its entry flags must come from that read.  These are regression
+ * guards for that path; they pass with the old code too and cannot show
+ * the dup2 race it had.
+ */
+static int
+locked_path_dirfd(char *tmpl, int oflags)
+{
+	cap_ioctl_t cmd = FIONREAD;
+	int dirfd, fd;
+
+	if (mkdtemp(tmpl) == NULL)
+		return (-1);
+	dirfd = open(tmpl, O_DIRECTORY | O_RDONLY);
+	if (dirfd < 0)
+		return (-1);
+	fd = openat(dirfd, "f", O_RDWR | O_CREAT, 0644);
+	if (fd < 0)
+		return (-1);
+	close(fd);
+	if (oflags != 0) {
+		/* Relative: an absolute path is not beneath the cwd. */
+		fd = openat(dirfd, ".", O_DIRECTORY | O_RDONLY | oflags);
+		close(dirfd);
+		if (fd < 0)
+			return (-1);
+		dirfd = fd;
+	}
+	if (cap_ioctls_limit(dirfd, &cmd, 1) != 0)
+		return (-1);
+	return (dirfd);
+}
+
+static void
+locked_path_cleanup(char *tmpl)
+{
+	char path[PATH_MAX];
+
+	snprintf(path, sizeof(path), "%s/f", tmpl);
+	(void)unlink(path);
+	(void)rmdir(tmpl);
+}
+
+static void
+fget_cap_locked_beneath_body(int *result)
+{
+	char tmpl[] = "/tmp/cap_fgetcap_beneath.XXXXXX";
+	int dirfd, fd;
+
+	dirfd = locked_path_dirfd(tmpl, O_RESOLVE_BENEATH);
+	if (dirfd < 0) { *result = 1; return; }
+	fd = openat(dirfd, "f", O_RDONLY);
+	if (fd < 0) { *result = 2; return; }
+	close(fd);
+	if (openat(dirfd, "..", O_RDONLY) >= 0) { *result = 3; return; }
+	if (errno != ENOTCAPABLE) { *result = 4; return; }
+	close(dirfd);
+	locked_path_cleanup(tmpl);
+	*result = 0;
+}
+
+ATF_TC_WITHOUT_HEAD(fget_cap_locked_beneath);
+ATF_TC_BODY(fget_cap_locked_beneath, tc)
+{
+	int r;
+
+	r = in_child(fget_cap_locked_beneath_body, NULL);
+	ATF_REQUIRE_MSG(r == 0, "openat(\"..\") from an ioctl-limited "
+	    "O_RESOLVE_BENEATH dirfd: expected ENOTCAPABLE (result=%d)", r);
+}
+
+static void
+fget_cap_locked_lookup_capmode_body(int *result)
+{
+	char tmpl[] = "/tmp/cap_fgetcap_lcm.XXXXXX";
+	int dirfd;
+
+	dirfd = locked_path_dirfd(tmpl, 0);
+	if (dirfd < 0) { *result = 1; return; }
+	if (syscall(SYS_cap_lookup_capmode, dirfd) != 0) { *result = 2; return; }
+	if (openat(dirfd, "f", O_RDONLY) >= 0) { *result = 3; return; }
+	if (errno != ENOTCAPABLE) { *result = 4; return; }
+	close(dirfd);
+	locked_path_cleanup(tmpl);
+	*result = 0;
+}
+
+ATF_TC_WITHOUT_HEAD(fget_cap_locked_lookup_capmode);
+ATF_TC_BODY(fget_cap_locked_lookup_capmode, tc)
+{
+	int r;
+
+	r = in_child(fget_cap_locked_lookup_capmode_body, NULL);
+	ATF_REQUIRE_MSG(r == 0, "openat from an ioctl-limited capmode dirfd "
+	    "outside cap mode: expected ENOTCAPABLE (result=%d)", r);
+}
+
 /* ---- LOCAL_CAPMODE_SERVER tests ---- */
 
 #ifndef LOCAL_CAPMODE_SERVER
@@ -2648,6 +2748,8 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, lookup_capmode_bad_fd);
 	ATF_TP_ADD_TC(tp, lookup_capmode_fchdir_denied);
 	ATF_TP_ADD_TC(tp, lookup_capmode_fchroot_denied);
+	ATF_TP_ADD_TC(tp, fget_cap_locked_beneath);
+	ATF_TP_ADD_TC(tp, fget_cap_locked_lookup_capmode);
 	ATF_TP_ADD_TC(tp, lookup_capmode_idempotent);
 
 	/* LOCAL_CAP_CONNECT SEQPACKET */
