@@ -29,6 +29,7 @@
 
 #include <sys/param.h>
 #include <sys/capsicum.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
@@ -774,14 +775,38 @@ cf_is_text(int fd)
 	return (n >= 0 && memchr(buf, '\0', (size_t)n) == NULL);
 }
 
+/* Copy all of fd, from its start, to out; 0 or the errno. */
+static int
+cf_copy_fd(int fd, int out)
+{
+	char buf[64 * 1024];
+	ssize_t n, w, off;
+
+	if (lseek(fd, 0, SEEK_SET) != 0)
+		return (errno);
+	for (;;) {
+		if ((n = read(fd, buf, sizeof(buf))) < 0) {
+			if (errno == EINTR)
+				continue;
+			return (errno);
+		}
+		if (n == 0)
+			return (0);
+		for (off = 0; off < n; off += w)
+			if ((w = write(out, buf + off, (size_t)(n - off))) < 0) {
+				if (errno != EINTR)
+					return (errno);
+				w = 0;
+			}
+	}
+}
+
 /* Copy fd to a new temporary file; its name in path. */
 static int
 cf_copy_tmp(int fd, char *path, size_t len)
 {
 	const char *tmpdir;
-	char buf[64 * 1024];
-	ssize_t n, w, off;
-	int out;
+	int out, error;
 
 	if ((tmpdir = getenv("TMPDIR")) == NULL || tmpdir[0] == '\0')
 		tmpdir = _PATH_TMP;
@@ -790,23 +815,34 @@ cf_copy_tmp(int fd, char *path, size_t len)
 		return (ENAMETOOLONG);
 	if ((out = mkstemp(path)) < 0)
 		return (errno);
-	if (lseek(fd, 0, SEEK_SET) != 0)
-		goto fail;
-	while ((n = read(fd, buf, sizeof(buf))) > 0)
-		for (off = 0; off < n; off += w)
-			if ((w = write(out, buf + off, (size_t)(n - off))) < 0)
-				goto fail;
-	if (n < 0 || close(out) != 0) {
-		out = -1;
-		goto fail;
-	}
-	return (0);
-fail:
-	n = errno;
-	if (out >= 0)
+	if ((error = cf_copy_fd(fd, out)) == 0 && close(out) != 0)
+		error = errno;
+	else if (error != 0)
 		(void)close(out);
-	(void)unlink(path);
-	return ((int)n);
+	if (error != 0)
+		(void)unlink(path);
+	return (error);
+}
+
+/*
+ * An anonymous copy of the staged file fd for the file(1) helper, or -1.
+ * A descriptor BSDConfine hands over arrives close-on-fork, locked: the
+ * copy libchannel sends is CAP_CLOFORK_LOCKED, and a receive installs the
+ * sender's state (a dup keeps it too).  So a forked helper never has it
+ * (its F_DUPFD was EBADF); it gets this process's own copy of the bytes.
+ */
+static int
+cf_staged_copy(int fd)
+{
+	int mfd;
+
+	if ((mfd = memfd_create("confine-review", MFD_CLOEXEC)) < 0)
+		return (-1);
+	if (cf_copy_fd(fd, mfd) != 0 || lseek(mfd, 0, SEEK_SET) != 0) {
+		(void)close(mfd);
+		return (-1);
+	}
+	return (mfd);
 }
 
 /*
@@ -891,7 +927,7 @@ cf_diff_one(const char *sid, const struct cf_change *ch)
 {
 	char tmp[PATH_MAX], type[512], hhost[65], hstaged[65];
 	struct stat hst, sst;
-	int fd, hfd, error;
+	int fd, hfd, cfd, error;
 	bool created;
 
 	created = cf_is_created(ch);
@@ -917,7 +953,11 @@ cf_diff_one(const char *sid, const struct cf_change *ch)
 			(void)unlink(tmp);
 		}
 	} else {
-		cf_file_type(fd, type, sizeof(type));
+		if ((cfd = cf_staged_copy(fd)) >= 0) {
+			cf_file_type(cfd, type, sizeof(type));
+			(void)close(cfd);
+		} else
+			(void)strlcpy(type, "unknown", sizeof(type));
 		cf_hash_fd(fd, hstaged);
 		(void)fstat(fd, &sst);
 		printf("    staged: %jd bytes, sha256 %s, %s\n",

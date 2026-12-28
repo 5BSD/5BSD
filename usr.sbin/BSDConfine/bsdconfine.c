@@ -1513,14 +1513,20 @@ fail:
 	return (error);
 }
 
-/* Read-only rights on a descriptor handed to a client. */
+/*
+ * Read-only rights on a descriptor handed to a client: read, seek and
+ * fstat, and fcntl(2) limited to F_GETFL, which fdopen(3) asks before a
+ * stream reads (the rights caph_limit_stream(3) gives a stream).  F_GETFL
+ * only reports the open flags (O_RDONLY here).
+ */
 static int
 cf_limit_ro(int fd)
 {
 	cap_rights_t r;
 
 	if (cap_rights_limit(fd, cap_rights_init(&r, CAP_READ, CAP_SEEK,
-	    CAP_FSTAT)) != 0)
+	    CAP_FSTAT, CAP_FCNTL)) != 0 ||
+	    cap_fcntls_limit(fd, CAP_FCNTL_GETFL) != 0)
 		return (errno);
 	return (0);
 }
