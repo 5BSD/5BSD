@@ -316,6 +316,7 @@ MAN+=	alarm.3 \
 	sysctl.3 \
 	syslog.3 \
 	tcgetpgrp.3 \
+	tcgetpgrpd.3 \
 	tcgetsid.3 \
 	tcgetwinsize.3 \
 	tcsendbreak.3 \
@@ -339,6 +340,9 @@ MAN+=	alarm.3 \
 	vis.3 \
 	wordexp.3
 
+MLINKS+=tcgetpgrpd.3 tcsetpgrpd.3
+MLINKS+=tcgetpgrpd.3 tcgetsidd.3
+MLINKS+=tcgetpgrpd.3 tcsetsidd.3
 MLINKS+=arc4random.3 arc4random_buf.3 \
 	arc4random.3 arc4random_uniform.3
 MLINKS+=ctermid.3 ctermid_r.3

@@ -88,6 +88,10 @@ pid_t	tcgetsid(int);
 #endif
 #if __BSD_VISIBLE
 int	tcsetsid(int, pid_t);
+int	tcgetpgrpd(int);
+int	tcsetpgrpd(int, int);
+int	tcgetsidd(int);
+int	tcsetsidd(int, int);
 
 void	cfmakeraw(struct termios *);
 void	cfmakesane(struct termios *);

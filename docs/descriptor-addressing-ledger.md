@@ -44,8 +44,10 @@ Pid-addressed syscalls that already have a descriptor form through the
 | SET/GET_PDEATHSIG, REAP_* | procctl PDEATHSIG and REAP |
 | SIGNAL | kill and sigqueue (no value payload) |
 
-`COALITION_OP_*` replaces killpg and process-group waiting with a lifecycle
-descriptor; `CP_OP_PROTECT` shields a procdesc target; `audit_token_get(2)`
+`pgdkill(2)` addresses a group. `pgdwait(2)` and `sdwait(2)` select
+eligible children by group or session. See [job control](job-control-descriptors.md).
+Coalitions supervise enlisted handles. `CP_OP_PROTECT` shields a procdesc
+target. `audit_token_get(2)`
 reads a procdesc's process identity (it replaced the retired
 `IDENTITY_OP_QUERY`).
 

@@ -88,6 +88,8 @@ struct nameidata;
 #define	DTYPE_CHANNEL	138	/* channel end, listener, connector (channel(4)) */
 #define	DTYPE_IFNET	139	/* network interface (ifnet(2)) */
 #define	DTYPE_VNET	140	/* virtual network stack (vnet(2)) */
+#define	DTYPE_PGRPDESC	141
+#define	DTYPE_SESSDESC	142
 
 #ifdef _KERNEL
 

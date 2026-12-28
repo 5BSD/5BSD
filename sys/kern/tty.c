@@ -49,6 +49,7 @@
 #include <sys/poll.h>
 #include <sys/priv.h>
 #include <sys/proc.h>
+#include <sys/procdesc.h>
 #include <sys/sdt.h>
 #include <sys/serial.h>
 #include <sys/signal.h>
@@ -702,7 +703,8 @@ out_unlock2:
 }
 
 static int
-ttydev_ioctl_sctty(struct tty *tp, caddr_t data, struct thread *td)
+ttydev_ioctl_sctty(struct tty *tp, struct thread *td,
+    const struct job_identity *session)
 {
 	struct proc *p;
 	int error;
@@ -718,6 +720,11 @@ ttydev_ioctl_sctty(struct tty *tp, caddr_t data, struct thread *td)
 	if (error != 0)
 		goto out;
 
+	/* tty_wait_background may have dropped the process tree lock. */
+	if (session != NULL && p->p_session->s_job != session) {
+		error = EINVAL;
+		goto out;
+	}
 	if (!SESS_LEADER(p)) {
 		/* Only the session leader may do this. */
 		error = EXTERROR(EPERM, "not a session leader");
@@ -764,7 +771,8 @@ out:
 }
 
 static int
-ttydev_ioctl_spgrp(struct tty *tp, caddr_t data, struct thread *td)
+ttydev_ioctl_spgrp(struct tty *tp, caddr_t data, struct thread *td,
+    const struct job_identity *job)
 {
 	struct pgrp *pg;
 	int error;
@@ -777,9 +785,13 @@ ttydev_ioctl_spgrp(struct tty *tp, caddr_t data, struct thread *td)
 	if (error != 0)
 		goto out;
 
-	pg = pgfind(*(int *)data);
+	pg = pgfind(job != NULL ? job->id : *(int *)data);
 	if (pg != NULL)
 		PGRP_UNLOCK(pg);
+	if (job != NULL && (pg == NULL || pg->pg_job != job)) {
+		error = ESRCH;
+		goto out;
+	}
 	if (pg == NULL || pg->pg_session != td->td_proc->p_session) {
 		error = EXTERROR(EPERM,
 		    "pgrp %jd belongs to other session %jd",
@@ -800,30 +812,88 @@ ttydev_ioctl_spgrp(struct tty *tp, caddr_t data, struct thread *td)
 	/* Wake up the background process groups. */
 	cv_broadcast(&tp->t_bgwait);
 out:
-	SDT_PROBE3(tty, , , spgrp, td->td_proc->p_pid, *(int *)data, error);
+	SDT_PROBE3(tty, , , spgrp, td->td_proc->p_pid,
+	    (job != NULL ? job->id : *(int *)data), error);
 	tty_unlock(tp);
 	return (error);
+}
+
+int
+tty_jobdesc(struct tty *tp, u_long cmd, struct thread *td, bool master)
+{
+	struct job_identity *job;
+	int error;
+
+	job = NULL;
+	sx_xlock(&proctree_lock);
+	error = ttydev_enter(tp);
+	if (error == 0) {
+		if (!master && !tty_is_ctty(tp, td->td_proc))
+			error = ENOTTY;
+		else if (cmd == TIOCGPGRPD) {
+			if (tp->t_pgrp == NULL)
+				error = ENOENT;
+			else
+				job = jobdesc_hold(&tp->t_pgrp->pg_job,
+				    DTYPE_PGRPDESC, tp->t_pgrp->pg_id);
+		} else if (tp->t_session == NULL)
+			error = ENOTTY;
+		else
+			job = jobdesc_hold(&tp->t_session->s_job,
+			    DTYPE_SESSDESC, tp->t_session->s_sid);
+		tty_unlock(tp);
+	}
+	sx_xunlock(&proctree_lock);
+	if (error != 0)
+		return (error);
+	if (job == NULL)
+		return (ENOMEM);
+	return (jobdesc_install(td, job, cmd == TIOCGPGRPD ?
+	    CAP_PGFOREGROUND : 0));
 }
 
 int
 ttydev_ioctl_proctree(struct tty *tp, u_long cmd, caddr_t data,
     struct thread *td)
 {
+	struct job_identity *job;
 	int error;
 
 	switch (cmd) {
 	case TIOCNOTTY:
 		error = tty_ioctl_cnotty(tp, td);
 		break;
+	case TIOCSSIDD:
+		error = jobdesc_get(td, *(int *)data, DTYPE_SESSDESC,
+		    CAP_PDGETPID, &job);
+		if (error != 0)
+			return (error);
+		sx_xlock(&proctree_lock);
+		if (td->td_proc->p_session->s_job != job)
+			error = EINVAL;
+		else
+			error = ttydev_ioctl_sctty(tp, td, job);
+		sx_xunlock(&proctree_lock);
+		jobdesc_drop(job);
+		break;
 	case TIOCSCTTY:
 		sx_xlock(&proctree_lock);
-		error = ttydev_ioctl_sctty(tp, data, td);
+		error = ttydev_ioctl_sctty(tp, td, NULL);
 		sx_xunlock(&proctree_lock);
 		break;
+	case TIOCSPGRPD:
 	case TIOCSPGRP:
+		job = NULL;
+		if (cmd == TIOCSPGRPD) {
+			error = jobdesc_get(td, *(int *)data, DTYPE_PGRPDESC,
+			    CAP_PGFOREGROUND, &job);
+			if (error != 0)
+				return (error);
+		}
 		sx_slock(&proctree_lock);
-		error = ttydev_ioctl_spgrp(tp, data, td);
+		error = ttydev_ioctl_spgrp(tp, data, td, job);
 		sx_sunlock(&proctree_lock);
+		jobdesc_drop(job);
 		break;
 	default:
 		__unreachable();
@@ -838,7 +908,10 @@ ttydev_ioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
 	struct tty *tp = dev->si_drv1;
 	int error;
 
-	if (cmd == TIOCNOTTY || cmd == TIOCSCTTY || cmd == TIOCSPGRP)
+	if (cmd == TIOCGPGRPD || cmd == TIOCGSIDD)
+		return (tty_jobdesc(tp, cmd, td, false));
+	if (cmd == TIOCNOTTY || cmd == TIOCSCTTY || cmd == TIOCSPGRP ||
+	    cmd == TIOCSPGRPD || cmd == TIOCSSIDD)
 		return (ttydev_ioctl_proctree(tp, cmd, data, td));
 
 	error = ttydev_enter(tp);

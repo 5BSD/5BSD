@@ -2143,6 +2143,47 @@ struct vnet_open_args {
 	char rights_l_[PADL_(uint64_t)]; uint64_t rights; char rights_r_[PADR_(uint64_t)];
 	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
 };
+struct pdgetpgrp_args {
+	char pd_l_[PADL_(int)]; int pd; char pd_r_[PADR_(int)];
+};
+struct pdgetsid_args {
+	char pd_l_[PADL_(int)]; int pd; char pd_r_[PADR_(int)];
+};
+struct pgdgetid_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+};
+struct sdgetid_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+};
+struct pgdcreate_args {
+	char pd_l_[PADL_(int)]; int pd; char pd_r_[PADR_(int)];
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+};
+struct pdsetpgid_args {
+	char pd_l_[PADL_(int)]; int pd; char pd_r_[PADR_(int)];
+	char pgd_l_[PADL_(int)]; int pgd; char pgd_r_[PADR_(int)];
+};
+struct sdcreate_args {
+	char flags_l_[PADL_(int)]; int flags; char flags_r_[PADR_(int)];
+};
+struct pgdkill_args {
+	char pgd_l_[PADL_(int)]; int pgd; char pgd_r_[PADR_(int)];
+	char sig_l_[PADL_(int)]; int sig; char sig_r_[PADR_(int)];
+};
+struct pgdwait_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+	char status_l_[PADL_(int *)]; int * status; char status_r_[PADR_(int *)];
+	char options_l_[PADL_(int)]; int options; char options_r_[PADR_(int)];
+	char wrusage_l_[PADL_(struct __wrusage *)]; struct __wrusage * wrusage; char wrusage_r_[PADR_(struct __wrusage *)];
+	char info_l_[PADL_(struct __siginfo *)]; struct __siginfo * info; char info_r_[PADR_(struct __siginfo *)];
+};
+struct sdwait_args {
+	char fd_l_[PADL_(int)]; int fd; char fd_r_[PADR_(int)];
+	char status_l_[PADL_(int *)]; int * status; char status_r_[PADR_(int *)];
+	char options_l_[PADL_(int)]; int options; char options_r_[PADR_(int)];
+	char wrusage_l_[PADL_(struct __wrusage *)]; struct __wrusage * wrusage; char wrusage_r_[PADR_(struct __wrusage *)];
+	char info_l_[PADL_(struct __siginfo *)]; struct __siginfo * info; char info_r_[PADR_(struct __siginfo *)];
+};
 int	sys__exit(struct thread *, struct _exit_args *);
 int	sys_fork(struct thread *, struct fork_args *);
 int	sys_read(struct thread *, struct read_args *);
@@ -2599,6 +2640,16 @@ int	sys_ifnet_derive(struct thread *, struct ifnet_derive_args *);
 int	sys_rdom_join(struct thread *, struct rdom_join_args *);
 int	sys_vnet_create(struct thread *, struct vnet_create_args *);
 int	sys_vnet_open(struct thread *, struct vnet_open_args *);
+int	sys_pdgetpgrp(struct thread *, struct pdgetpgrp_args *);
+int	sys_pdgetsid(struct thread *, struct pdgetsid_args *);
+int	sys_pgdgetid(struct thread *, struct pgdgetid_args *);
+int	sys_sdgetid(struct thread *, struct sdgetid_args *);
+int	sys_pgdcreate(struct thread *, struct pgdcreate_args *);
+int	sys_pdsetpgid(struct thread *, struct pdsetpgid_args *);
+int	sys_sdcreate(struct thread *, struct sdcreate_args *);
+int	sys_pgdkill(struct thread *, struct pgdkill_args *);
+int	sys_pgdwait(struct thread *, struct pgdwait_args *);
+int	sys_sdwait(struct thread *, struct sdwait_args *);
 
 #ifdef COMPAT_43
 
@@ -3473,6 +3524,16 @@ int	freebsd14_setgroups(struct thread *, struct freebsd14_setgroups_args *);
 #define	SYS_AUE_rdom_join	AUE_RDOM_JOIN
 #define	SYS_AUE_vnet_create	AUE_VNET_CREATE
 #define	SYS_AUE_vnet_open	AUE_VNET_OPEN
+#define	SYS_AUE_pdgetpgrp	AUE_GETPGID
+#define	SYS_AUE_pdgetsid	AUE_GETSID
+#define	SYS_AUE_pgdgetid	AUE_GETPGID
+#define	SYS_AUE_sdgetid	AUE_GETSID
+#define	SYS_AUE_pgdcreate	AUE_SETPGRP
+#define	SYS_AUE_pdsetpgid	AUE_SETPGRP
+#define	SYS_AUE_sdcreate	AUE_SETSID
+#define	SYS_AUE_pgdkill	AUE_KILLPG
+#define	SYS_AUE_pgdwait	AUE_WAIT6
+#define	SYS_AUE_sdwait	AUE_WAIT6
 
 #undef PAD_
 #undef PADL_

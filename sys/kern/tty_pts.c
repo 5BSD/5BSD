@@ -346,7 +346,8 @@ ptsdev_ioctl(struct file *fp, u_long cmd, void *data,
 
 	SDT_PROBE2(pts, , , ioctl, psc->pts_unit, cmd);
 
-	if (cmd == TIOCNOTTY || cmd == TIOCSCTTY || cmd == TIOCSPGRP)
+	if (cmd == TIOCNOTTY || cmd == TIOCSCTTY || cmd == TIOCSPGRP ||
+	    cmd == TIOCSPGRPD || cmd == TIOCSSIDD)
 		return (ttydev_ioctl_proctree(tp, cmd, data, td));
 
 	switch (cmd) {
@@ -414,6 +415,9 @@ ptsdev_ioctl(struct file *fp, u_long cmd, void *data,
 		*(unsigned int *)data = psc->pts_unit;
 		return (0);
 #endif /* PTS_COMPAT || PTS_LINUX */
+	case TIOCGPGRPD:
+	case TIOCGSIDD:
+		return (tty_jobdesc(tp, cmd, td, true));
 	case TIOCGPGRP:
 		/* Get the foreground process group ID. */
 		tty_lock(tp);

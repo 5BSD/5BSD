@@ -491,6 +491,7 @@ exports_files(["Symbol.map"], visibility = ["//lib/libc:__pkg__"])
     ('libc_manual_sysctl.3', 'sysctl.3'),
     ('libc_manual_syslog.3', 'syslog.3'),
     ('libc_manual_tcgetpgrp.3', 'tcgetpgrp.3'),
+    ('libc_manual_tcgetpgrpd.3', 'tcgetpgrpd.3'),
     ('libc_manual_tcgetsid.3', 'tcgetsid.3'),
     ('libc_manual_tcgetwinsize.3', 'tcgetwinsize.3'),
     ('libc_manual_tcsendbreak.3', 'tcsendbreak.3'),

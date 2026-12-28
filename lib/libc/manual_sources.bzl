@@ -117,6 +117,7 @@ MANUALS = [
     ('sysctl.3', '//lib/libc/gen:libc_manual_sysctl.3', False, False),
     ('syslog.3', '//lib/libc/gen:libc_manual_syslog.3', False, False),
     ('tcgetpgrp.3', '//lib/libc/gen:libc_manual_tcgetpgrp.3', False, False),
+    ('tcgetpgrpd.3', '//lib/libc/gen:libc_manual_tcgetpgrpd.3', False, False),
     ('tcgetsid.3', '//lib/libc/gen:libc_manual_tcgetsid.3', False, False),
     ('tcgetwinsize.3', '//lib/libc/gen:libc_manual_tcgetwinsize.3', False, False),
     ('tcsendbreak.3', '//lib/libc/gen:libc_manual_tcsendbreak.3', False, False),
@@ -463,6 +464,9 @@ MANUALS = [
 ]
 # source, alias, requires iconv.
 MANUAL_LINKS = [
+    ('tcgetpgrpd.3', 'tcsetpgrpd.3', False),
+    ('tcgetpgrpd.3', 'tcgetsidd.3', False),
+    ('tcgetpgrpd.3', 'tcsetsidd.3', False),
     ('dbm.3', 'dbm_clearerr.3', False),
     ('dbm.3', 'dbm_close.3', False),
     ('dbm.3', 'dbm_delete.3', False),

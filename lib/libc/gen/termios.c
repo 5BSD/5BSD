@@ -117,6 +117,34 @@ tcsetsid(int fd, pid_t pid)
 	return (_ioctl(fd, TIOCSCTTY, NULL));
 }
 
+int
+tcgetpgrpd(int fd)
+{
+
+	return (_ioctl(fd, TIOCGPGRPD, NULL));
+}
+
+int
+tcsetpgrpd(int fd, int pgd)
+{
+
+	return (_ioctl(fd, TIOCSPGRPD, &pgd));
+}
+
+int
+tcgetsidd(int fd)
+{
+
+	return (_ioctl(fd, TIOCGSIDD, NULL));
+}
+
+int
+tcsetsidd(int fd, int sd)
+{
+
+	return (_ioctl(fd, TIOCSSIDD, &sd));
+}
+
 speed_t
 cfgetospeed(const struct termios *t)
 {

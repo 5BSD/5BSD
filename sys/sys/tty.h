@@ -223,6 +223,7 @@ void	tty_info(struct tty *tp);
 /* /dev/console selection. */
 void	ttyconsdev_select(const char *name);
 
+int	tty_jobdesc(struct tty *, u_long, struct thread *, bool);
 int	ttydev_ioctl_proctree(struct tty *tp, u_long cmd, caddr_t data,
 	    struct thread *td);
 

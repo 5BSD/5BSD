@@ -1021,8 +1021,61 @@ sys_wait4(struct thread *td, struct wait4_args *uap)
 	return (error);
 }
 
+static int do_wait6(struct thread *, idtype_t, id_t, int *, int,
+    struct __wrusage *, siginfo_t *, const struct job_identity *);
+
+static int
+wait6_result(struct thread *, struct wait6_args *, const struct job_identity *);
+
+static int
+jobdesc_wait(struct thread *td, int fd, short type, int *status, int options,
+    struct __wrusage *wrusage, siginfo_t *info)
+{
+	struct job_identity *job;
+	struct wait6_args args = {
+		.idtype = type == DTYPE_PGRPDESC ? P_PGID : P_SID,
+		.status = status,
+		.options = options,
+		.wrusage = wrusage,
+		.info = info,
+	};
+	int error;
+
+	error = jobdesc_get(td, fd, type, CAP_PDWAIT, &job);
+	if (error != 0)
+		return (error);
+	args.id = job->id;
+	error = wait6_result(td, &args, job);
+	jobdesc_drop(job);
+	return (error);
+}
+
+int
+sys_pgdwait(struct thread *td, struct pgdwait_args *uap)
+{
+
+	return (jobdesc_wait(td, uap->fd, DTYPE_PGRPDESC, uap->status,
+	    uap->options, uap->wrusage, uap->info));
+}
+
+int
+sys_sdwait(struct thread *td, struct sdwait_args *uap)
+{
+
+	return (jobdesc_wait(td, uap->fd, DTYPE_SESSDESC, uap->status,
+	    uap->options, uap->wrusage, uap->info));
+}
+
 int
 sys_wait6(struct thread *td, struct wait6_args *uap)
+{
+
+	return (wait6_result(td, uap, NULL));
+}
+
+static int
+wait6_result(struct thread *td, struct wait6_args *uap,
+    const struct job_identity *job)
 {
 	struct __wrusage wru, *wrup;
 	siginfo_t si, *sip;
@@ -1048,7 +1101,7 @@ sys_wait6(struct thread *td, struct wait6_args *uap)
 	 *  We expect all callers of wait6() to know about WEXITED and
 	 *  WTRAPPED.
 	 */
-	error = kern_wait6(td, idtype, id, &status, uap->options, wrup, sip);
+	error = do_wait6(td, idtype, id, &status, uap->options, wrup, sip, job);
 
 	if (uap->status != NULL && error == 0 && td->td_retval[0] != 0)
 		error = copyout(&status, uap->status, sizeof(status));
@@ -1578,6 +1631,28 @@ int
 kern_wait6(struct thread *td, idtype_t idtype, id_t id, int *status,
     int options, struct __wrusage *wrusage, siginfo_t *siginfo)
 {
+
+	return (do_wait6(td, idtype, id, status, options, wrusage, siginfo, NULL));
+}
+
+static bool
+job_matches(struct proc *p, const struct job_identity *job)
+{
+
+	sx_assert(&proctree_lock, SX_LOCKED);
+	if (job == NULL)
+		return (true);
+	if (p->p_pgrp == NULL)
+		return (false);
+	return (job == (job->type == DTYPE_PGRPDESC ?
+	    p->p_pgrp->pg_job : p->p_session->s_job));
+}
+
+static int
+do_wait6(struct thread *td, idtype_t idtype, id_t id, int *status,
+    int options, struct __wrusage *wrusage, siginfo_t *siginfo,
+    const struct job_identity *job)
+{
 	struct proc *p, *q;
 	pid_t pid;
 	int error, nfound, ret;
@@ -1588,7 +1663,8 @@ kern_wait6(struct thread *td, idtype_t idtype, id_t id, int *status,
 
 	q = td->td_proc;
 
-	if ((pid_t)id == WAIT_MYPGRP && (idtype == P_PID || idtype == P_PGID)) {
+	if (job == NULL && (pid_t)id == WAIT_MYPGRP &&
+	    (idtype == P_PID || idtype == P_PGID)) {
 		PROC_LOCK(q);
 		id = (id_t)q->p_pgid;
 		PROC_UNLOCK(q);
@@ -1609,6 +1685,8 @@ loop_locked:
 	nfound = 0;
 	LIST_FOREACH(p, &q->p_children, p_sibling) {
 		pid = p->p_pid;
+		if (!job_matches(p, job))
+			continue;
 		ret = proc_to_reap(td, p, idtype, id, status, options,
 		    wrusage, siginfo, false);
 		if (ret == 0)
@@ -1643,6 +1721,8 @@ loop_locked:
 	 */
 	if (nfound == 0) {
 		LIST_FOREACH(p, &q->p_orphans, p_orphan) {
+			if (!job_matches(p, job))
+				continue;
 			ret = proc_to_reap(td, p, idtype, id, NULL, options,
 			    NULL, NULL, true);
 			if (ret != 0) {

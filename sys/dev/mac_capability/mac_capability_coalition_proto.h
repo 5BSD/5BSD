@@ -161,6 +161,7 @@ struct coalition_set_deadline_req {
  * COALITION_OP_SET_LEADER
  *   req:  coalition_req_hdr { .op = COALITION_OP_SET_LEADER }
  *   fds:  req_fds[0] = leader fd (omit fds to clear leader)
+ *   Job leaders require JOBDESC_OWN and CAP_JOB_TERMINATE.
  *   reply: coalition_reply
  */
 

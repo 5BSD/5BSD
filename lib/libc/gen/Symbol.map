@@ -466,6 +466,10 @@ FBSD_1.8 {
 };
 
 FBSD_1.9 {
+	tcgetpgrpd;
+	tcsetpgrpd;
+	tcgetsidd;
+	tcsetsidd;
 	freadlink;
 	fts_children;
 	fts_close;

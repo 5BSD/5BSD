@@ -105,6 +105,8 @@ Attach a member file descriptor to the coalition.
 The member fd is passed as an attached fd.
 Accepted descriptor types are
 .Dv DTYPE_PROCDESC ,
+.Dv DTYPE_PGRPDESC ,
+.Dv DTYPE_SESSDESC ,
 .Dv DTYPE_JAILDESC ,
 .Dv DTYPE_MAC_CAPABILITY ,
 .Dv DTYPE_SOCKET ,
@@ -442,12 +444,13 @@ struct coalition_set_deadline_req {
 Returns
 .Vt struct coalition_reply .
 .It Dv COALITION_OP_SET_LEADER
-Designate a leader process.
-The leader's process descriptor is passed as an attached fd; its process
-must be a live member of this coalition
-.Pq else Er ESRCH .
-If the leader exits, the coalition is terminated.
-A jail or capability member may also be the leader.
+Pass an enlisted leader descriptor.
+Process exit, capability revocation, or destruction of the selected job
+triggers coalition termination.
+For a group or session, pass the owner with
+.Dv CAP_JOB_TERMINATE .
+Final owner close also triggers termination.
+A job leader has no individual leader PID.
 Omitting the attached fd clears the leader.
 Returns
 .Vt struct coalition_reply .
@@ -466,6 +469,19 @@ Process descriptor.
 Requires
 .Dv CAP_PDKILL
 rights under Capsicum.
+.It Dv DTYPE_PGRPDESC , Dv DTYPE_SESSDESC
+Enlistment requires
+.Dv CAP_JOB_TERMINATE .
+The coalition holds the job identity and enlisting credentials,
+leaving the owner free to close.
+The configured signal targets permitted current members.
+Process identity, fork inheritance and per-process cleanup tracking
+require separate process membership.
+Graceful shutdown may wait until the deadline to recheck a job.
+These entries count toward
+.Fa other_count .
+See
+.Xr jobdesc 2 .
 .It Dv DTYPE_JAILDESC
 Jail descriptor.
 Requires
@@ -568,7 +584,7 @@ contains a bitmask of:
 .It Dv COF_TERMINATING Ta 0x0001 Ta Coalition is being terminated
 .It Dv COF_DEADLINE_ACTIVE Ta 0x0002 Ta Deadline timer is running
 .It Dv COF_DEADLINE_GRACE Ta 0x0004 Ta Deadline grace period is active
-.It Dv COF_HAS_LEADER Ta 0x0010 Ta A leader process is designated
+.It Dv COF_HAS_LEADER Ta 0x0010 Ta A leader is designated
 .It Dv COF_LEADER_MONITOR Ta 0x0020 Ta Leader monitor holds a reference
 .It Dv COF_GRACE_ACTIVE Ta 0x0040 Ta Grace period active, new members rejected
 .It Dv COF_RESPONSIBLE Ta 0x0100 Ta Responsible parent has been set

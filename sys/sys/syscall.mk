@@ -487,4 +487,14 @@ MIASM =  \
 	ifnet_derive.o \
 	rdom_join.o \
 	vnet_create.o \
-	vnet_open.o
+	vnet_open.o \
+	pdgetpgrp.o \
+	pdgetsid.o \
+	pgdgetid.o \
+	sdgetid.o \
+	pgdcreate.o \
+	pdsetpgid.o \
+	sdcreate.o \
+	pgdkill.o \
+	pgdwait.o \
+	sdwait.o

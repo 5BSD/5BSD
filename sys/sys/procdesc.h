@@ -129,6 +129,40 @@ int	 procdesc_falloc(struct thread *, struct file **, int *, int,
 int	 fget_procdesc(struct thread *td, int pfd,
 	    const cap_rights_t *cap_rights, int wrong_type_error,
 	    struct file **pfp, struct procdesc **pdp, struct proc **pp);
+/* Shared identity. The object, each file and in-flight users hold refs. */
+struct job_watch {
+	LIST_ENTRY(job_watch) link;
+	void (*notify)(void *);
+	void *arg;
+	bool armed;
+};
+
+struct job_identity {
+	struct mtx lock;
+	struct selinfo events;
+	bool ended;
+	bool owner_closed;
+	LIST_HEAD(, job_watch) watches;
+	u_int refs;
+	pid_t id;
+	short type;
+};
+
+int	jobdesc_get(struct thread *, int, short, uint64_t, struct job_identity **);
+int	jobdesc_install(struct thread *, struct job_identity *, uint64_t);
+struct job_identity *jobdesc_hold(struct job_identity **, short, pid_t);
+void	jobdesc_drop(struct job_identity *);
+void	jobdesc_end(struct job_identity *);
+bool	jobdesc_watch(struct job_identity *, struct job_watch *);
+bool	jobdesc_unwatch(struct job_identity *, struct job_watch *);
+bool	jobdesc_has_live(struct job_identity *);
+int	jobdesc_signal(struct job_identity *, struct ucred *, int, struct proc *);
+#define	F_JOB_OWNER	0x00000001	/* f_pdflags on a job file */
+
+int	jobdesc_setpgid(struct thread *, struct procdesc *,
+	    const struct job_identity *, struct job_identity *);
+int	jobdesc_setsid(struct thread *, struct job_identity *);
+
 #else /* !_KERNEL */
 
 #include <sys/cdefs.h>
@@ -152,6 +186,18 @@ struct audit_token;
 pid_t	 pdfork(int *, int);
 pid_t	 pdrfork(int *, int, int);
 int	 pdkill(int, int);
+int	 pdgetpgrp(int pd);
+int	 pdgetsid(int pd);
+int	 pgdgetid(int fd);
+int	 sdgetid(int fd);
+int	 pgdcreate(int pd, int flags);
+int	 pdsetpgid(int pd, int pgd);
+int	 sdcreate(int flags);
+int	 pgdkill(int pgd, int sig);
+int	 pgdwait(int fd, int *status, int options, struct __wrusage *wrusage,
+	    struct __siginfo *info);
+int	 sdwait(int fd, int *status, int options, struct __wrusage *wrusage,
+	    struct __siginfo *info);
 int	 pdgetpid(int, pid_t *);
 int	 pdincapmode(int);
 int	 pdopenpid(pid_t, int);
@@ -190,9 +236,10 @@ struct pd_reaper_exit {
 #define PDIOC_GET_REAPER_EXIT _IOR('P', 81, struct pd_reaper_exit)
 
 
-/*
- * Flags which can be passed to pdfork(2).
- */
+/* Flags for pgdcreate(2) and sdcreate(2). */
+#define	JOBDESC_OWN	0x00000001	/* Terminate members on last close. */
+
+/* Flags for pdfork(2). */
 #define	PD_DAEMON	0x00000001	/* Don't exit when procdesc closes. */
 #define	PD_CLOEXEC	0x00000002	/* Close file descriptor on exec. */
 #define	PD_NOWAITPID	0x00000004	/* Reap without waitpid(). */

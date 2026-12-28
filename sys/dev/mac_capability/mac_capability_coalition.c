@@ -160,6 +160,8 @@ static void coalition_dependency_task(void *, int);
  * the processes on the coalition core's list (sys/coalition.h).
  */
 struct coalition_member {
+	struct job_identity	*cm_job;	/* held instead of owner file */
+	struct ucred		*cm_job_cred;
 	TAILQ_ENTRY(coalition_member)	cm_link;
 	struct file		*cm_fp;		/* held reference */
 	struct coalition	*cm_coalition;
@@ -184,6 +186,8 @@ struct coalition {
 	 * coalition_of_core() is a plain conversion.
 	 */
 	struct coalition_core	co_core;
+	struct job_watch	co_job_watch;
+	struct job_identity	*co_watched_job; /* member holds reference */
 	struct sx		co_sx;
 	TAILQ_HEAD(, coalition_member) co_members;
 	LIST_HEAD(, coalition_waiter) co_waiters;
@@ -432,6 +436,14 @@ coalition_timeout_ticks(uint32_t timeout_ms)
 static int
 coalition_validate_member_rights(int dtype, const struct filecaps *fcaps)
 {
+	cap_rights_t rights;
+
+	if (dtype == DTYPE_PGRPDESC || dtype == DTYPE_SESSDESC) {
+		if (fcaps == NULL)
+			return (ENOTCAPABLE);
+		return (cap_check(&fcaps->fc_rights,
+		    cap_rights_init(&rights, CAP_JOB_TERMINATE)));
+	}
 
 	if (fcaps == NULL)
 		return (0);
@@ -914,7 +926,8 @@ coalition_has_member(struct coalition *co, struct file *fp)
 
 	sx_assert(&co->co_sx, SA_LOCKED);
 	TAILQ_FOREACH(cm, &co->co_members, cm_link) {
-		if (cm->cm_fp == fp)
+		if (cm->cm_fp == fp || (cm->cm_job != NULL &&
+		    cm->cm_dtype == fp->f_type && cm->cm_job == fp->f_data))
 			return (true);
 	}
 	return (false);
@@ -1001,6 +1014,17 @@ coalition_enlist(struct coalition *co, struct thread *td, struct ucred *cred,
 	error = coalition_validate_member_rights(dtype, fcaps);
 	if (error != 0)
 		return (error);
+	if (dtype == DTYPE_PGRPDESC || dtype == DTYPE_SESSDESC) {
+		struct job_identity *job = fp->f_data;
+
+		if (cred == NULL)
+			return (ENOTCAPABLE);
+		mtx_lock(&job->lock);
+		error = job->ended ? ESRCH : 0;
+		mtx_unlock(&job->lock);
+		if (error != 0)
+			return (error);
+	}
 
 	/*
 	 * A process joins the coalition core; no member entry, no held
@@ -1288,8 +1312,13 @@ coalition_enlist(struct coalition *co, struct thread *td, struct ucred *cred,
 		cm->cm_dependency = cd;
 	}
 
-	/* Common member setup */
-	cm->cm_fp = fp;
+	/* Retaining an owner file would suppress its last-close event. */
+	if (dtype == DTYPE_PGRPDESC || dtype == DTYPE_SESSDESC) {
+		cm->cm_job = fp->f_data;
+		refcount_acquire(&cm->cm_job->refs);
+		cm->cm_job_cred = crhold(cred);
+	} else
+		cm->cm_fp = fp;
 	cm->cm_coalition = co;
 	TAILQ_INSERT_TAIL(&co->co_members, cm, cm_link);
 
@@ -1309,6 +1338,8 @@ coalition_enlist(struct coalition *co, struct thread *td, struct ucred *cred,
 	coalition_notify_event(co, COALITION_NOTE_MEMBER_ADDED);
 	sx_xunlock(&co->co_sx);
 
+	if (dtype == DTYPE_PGRPDESC || dtype == DTYPE_SESSDESC)
+		fdrop(fp, td);
 	SDT_PROBE2(mac_capability_coalition, , , enlist, dtype, 0);
 	return (0);
 }
@@ -1349,8 +1380,14 @@ static u_int
 coalition_live_procs(struct coalition *co)
 {
 	struct coalition_core_counts c;
+	struct coalition_member *cm;
 
+	sx_assert(&co->co_sx, SA_XLOCKED);
 	coalition_core_counts(&co->co_core, &c);
+	TAILQ_FOREACH(cm, &co->co_members, cm_link) {
+		if (cm->cm_job != NULL && jobdesc_has_live(cm->cm_job))
+			return (c.ccc_live + 1);
+	}
 	return (c.ccc_live);
 }
 
@@ -1787,6 +1824,14 @@ coalition_terminate_members_locked(struct coalition *co, struct thread *td,
 		if (cm->cm_dtype == DTYPE_JAILDESC)
 			continue;
 
+		if (cm->cm_job != NULL) {
+			int sig = sig_override != 0 ? sig_override : co->co_signal;
+
+			coalition_record_error_locked(co, jobdesc_signal(cm->cm_job,
+			    cm->cm_job_cred, sig, NULL));
+			continue;
+		}
+
 		/* Sockets */
 		if (cm->cm_dtype == DTYPE_SOCKET && cm->cm_fp != NULL) {
 			struct socket *so = cm->cm_fp->f_data;
@@ -1869,6 +1914,7 @@ coalition_terminate_graceful(struct coalition *co, int sig, u_int timeout_ms)
 {
 	struct file **jail_fps;
 	struct mac_capability_instance **mac_capability_cis;
+	struct coalition_member *cm;
 	bool force_kill;
 	int serror, jail_count, mac_capability_count, walk;
 	sbintime_t deadline;
@@ -1890,6 +1936,11 @@ coalition_terminate_graceful(struct coalition *co, int sig, u_int timeout_ms)
 	co->co_manual_grace_count++;
 	coalition_update_grace_flag_locked(co);
 	(void)coalition_core_request_terminate(&co->co_core);
+	TAILQ_FOREACH(cm, &co->co_members, cm_link) {
+		if (cm->cm_job != NULL)
+			coalition_record_error_locked(co, jobdesc_signal(cm->cm_job,
+			    cm->cm_job_cred, sig, NULL));
+	}
 	SDT_PROBE3(mac_capability_coalition, , , graceful,
 	    sig, timeout_ms, 0);
 	sx_xunlock(&co->co_sx);
@@ -2090,7 +2141,7 @@ coalition_leader_died(void *arg)
 }
 
 /*
- * Arm the death watch on the current mac_capability leader.  If the
+ * Arm the death watch on the current capability or job leader.  If the
  * instance is already dead, enqueue the task, which will see it.
  *
  * The watched instance stays allocated while the watch is armed without a
@@ -2105,8 +2156,19 @@ coalition_leader_watch_locked(struct coalition *co)
 	struct mac_capability_instance *ci;
 
 	sx_assert(&co->co_sx, SA_XLOCKED);
-	KASSERT(co->co_leader_watch_ci == NULL, ("leader watch armed twice"));
+	KASSERT(co->co_leader_watch_ci == NULL && co->co_watched_job == NULL,
+	    ("leader watch armed twice"));
 	KASSERT(!(co->co_flags & COF_CLOSING), ("leader watch armed in close"));
+	if (co->co_leader != NULL && co->co_leader->cm_job != NULL) {
+		co->co_job_watch.notify = coalition_leader_died;
+		co->co_job_watch.arg = co;
+		if (jobdesc_watch(co->co_leader->cm_job, &co->co_job_watch)) {
+			co->co_watched_job = co->co_leader->cm_job;
+			return;
+		}
+		coalition_leader_died(co);
+		return;
+	}
 	ci = co->co_leader != NULL && co->co_leader->cm_fp != NULL ?
 	    co->co_leader->cm_fp->f_data : NULL;
 	co->co_leader_watch.dw_fn = coalition_leader_died;
@@ -2127,6 +2189,12 @@ coalition_leader_unwatch_locked(struct coalition *co)
 	struct mac_capability_instance *ci;
 
 	sx_assert(&co->co_sx, SA_XLOCKED);
+	if (co->co_watched_job != NULL) {
+		struct job_identity *job = co->co_watched_job;
+
+		co->co_watched_job = NULL;
+		return (jobdesc_unwatch(job, &co->co_job_watch));
+	}
 	ci = co->co_leader_watch_ci;
 	co->co_leader_watch_ci = NULL;
 	return (ci != NULL &&
@@ -2187,16 +2255,19 @@ coalition_leader_task_fn(void *context, int pending __unused)
 	}
 
 	leader = co->co_leader;
-	if (leader == NULL || leader->cm_dtype != DTYPE_MAC_CAPABILITY ||
-	    leader->cm_fp == NULL) {
+	if (leader == NULL || (leader->cm_job == NULL &&
+	    (leader->cm_dtype != DTYPE_MAC_CAPABILITY || leader->cm_fp == NULL))) {
 		co->co_flags &= ~COF_LEADER_MONITOR;
 		sx_xunlock(&co->co_sx);
 		coalition_rel(co);
 		return;
 	}
 
-	ci = leader->cm_fp->f_data;
-	if (ci != NULL) {
+	if (leader->cm_job != NULL) {
+		mtx_lock(&leader->cm_job->lock);
+		dead = leader->cm_job->ended || leader->cm_job->owner_closed;
+		mtx_unlock(&leader->cm_job->lock);
+	} else if ((ci = leader->cm_fp->f_data) != NULL) {
 		mtx_lock(&ci->ci_mtx);
 		if (ci->ci_flags & (MAC_CAPABILITY_SF_CLOSED | MAC_CAPABILITY_SF_REVOKED))
 			dead = true;
@@ -2496,6 +2567,10 @@ coalition_close_internal(struct coalition *co, struct thread *td)
 			coalition_rel(cm->cm_nested_co);
 		}
 
+		if (cm->cm_job != NULL) {
+			jobdesc_drop(cm->cm_job);
+			crfree(cm->cm_job_cred);
+		}
 		if (cm->cm_fp != NULL)
 			fdrop(cm->cm_fp, td);
 
@@ -3017,9 +3092,9 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 	case COALITION_OP_SET_LEADER:
 	{
 		struct coalition_member *cm;
-		bool had_mac_capability_leader = false;
+		bool had_watched_leader = false;
 		bool need_drain = false;
-		bool new_mac_capability_leader = false;
+		bool new_watched_leader = false;
 
 		sx_xlock(&co->co_sx);
 		if (co->co_flags & COF_TERMINATING) {
@@ -3031,12 +3106,13 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 		/* Check if old leader has a monitor */
 		if ((co->co_flags & COF_HAS_LEADER) &&
 		    co->co_leader != NULL &&
-		    co->co_leader->cm_dtype == DTYPE_MAC_CAPABILITY)
-			had_mac_capability_leader = true;
+		    (co->co_leader->cm_dtype == DTYPE_MAC_CAPABILITY ||
+		    co->co_leader->cm_job != NULL))
+			had_watched_leader = true;
 
 		/* Clear leader if no fd passed */
 		if (nfds == 0) {
-			if (had_mac_capability_leader)
+			if (had_watched_leader)
 				need_drain =
 				    coalition_leader_monitor_stop_locked(co);
 			co->co_leader = NULL;
@@ -3095,7 +3171,9 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 
 		/* Find the fd in member list */
 		TAILQ_FOREACH(cm, &co->co_members, cm_link) {
-			if (cm->cm_fp == fds[0])
+			if (cm->cm_fp == fds[0] || (cm->cm_job != NULL &&
+			    cm->cm_dtype == fds[0]->f_type &&
+			    cm->cm_job == fds[0]->f_data))
 				break;
 		}
 		if (cm == NULL) {
@@ -3105,12 +3183,23 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 			break;
 		}
 
+		if (cm->cm_job != NULL) {
+			error = coalition_validate_member_rights(cm->cm_dtype,
+			    fcaps);
+			if (error != 0 || (fds[0]->f_pdflags & F_JOB_OWNER) == 0) {
+				sx_xunlock(&co->co_sx);
+				rpl->status = error != 0 ? error : EINVAL;
+				error = 0;
+				break;
+			}
+		}
 		/* Extract leader tracking info */
 		if (cm->cm_dtype == DTYPE_JAILDESC) {
 			coalition_core_clear_leader(&co->co_core);
-		} else if (cm->cm_dtype == DTYPE_MAC_CAPABILITY) {
+		} else if (cm->cm_dtype == DTYPE_MAC_CAPABILITY ||
+		    cm->cm_job != NULL) {
 			coalition_core_clear_leader(&co->co_core);
-			new_mac_capability_leader = true;
+			new_watched_leader = true;
 		} else {
 			sx_xunlock(&co->co_sx);
 			rpl->status = EINVAL;
@@ -3119,7 +3208,7 @@ coalition_call_cred(struct mac_capability_instance *s, struct ucred *cred,
 
 leader_commit:
 		/* Validation passed — stop old monitor, set new leader */
-		if (had_mac_capability_leader)
+		if (had_watched_leader)
 			need_drain = coalition_leader_monitor_stop_locked(co);
 		/*
 		 * Drain a running monitor task whatever the new leader is: a
@@ -3155,7 +3244,7 @@ leader_commit:
 		co->co_leader = cm;
 		co->co_flags |= COF_HAS_LEADER;
 
-		if (new_mac_capability_leader)
+		if (new_watched_leader)
 			coalition_leader_monitor_start_locked(co);
 
 		sx_xunlock(&co->co_sx);

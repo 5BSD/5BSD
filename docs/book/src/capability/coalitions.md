@@ -18,6 +18,7 @@ not have performed alone:
 | Member type | Right required to enlist | What termination does |
 |---|---|---|
 | `DTYPE_PROCDESC` | `CAP_PDKILL` | delivers the coalition's signal (default `SIGKILL`) |
+| `DTYPE_PGRPDESC`, `DTYPE_SESSDESC` | `CAP_JOB_TERMINATE` | signal current members subject to the enlisting credentials |
 | `DTYPE_JAILDESC` | `CAP_JAIL_REMOVE` | `prison_remove()` |
 | `DTYPE_MAC_CAPABILITY` | (instance held) | revokes the instance; a coalition-backed instance is a nested coalition |
 | `DTYPE_SOCKET` | `CAP_SHUTDOWN` | `soshutdown(SHUT_RDWR)` |
@@ -39,7 +40,7 @@ The operations, from `sys/dev/mac_capability/mac_capability_coalition_proto.h`:
 | `GRACEFUL` | stop taking members, deliver a signal, wait `timeout_ms`, then terminate (`SIGKILL` to survivors) |
 | `SET_SIGNAL` | choose the termination signal (1 to `NSIG - 1`; 0, once "release", is `EINVAL`) |
 | `SET_DEADLINE` | time-bounded lifetime: signal at `timeout_ms`, optional grace, then `SIGKILL` |
-| `SET_LEADER` | name a member process (or jail, or instance) whose end terminates the whole coalition |
+| `SET_LEADER` | select an enlisted leader. For a group or session use a `JOBDESC_OWN` handle. Final owner close or job destruction terminates the coalition. Only the job identity is retained |
 | `SET_RESPONSIBLE` | record, once, the coalition this one exists on behalf of (see below) |
 | `STAT` | member counts by type, flags (`COF_*`), signal, nesting depth, the permanent id, the responsible id, both leader pids |
 
@@ -54,6 +55,12 @@ Notifications carry a `COALITION_NOTE_*` bitmask: `MEMBER_ADDED`,
 the coalition takes no member again: enlist and join answer `ESHUTDOWN`,
 and a member's `fork(2)` fails with `EAGAIN`. Errors come back as raw errno
 values in the reply's `status` field; the man page lists them.
+
+Enlisting a group or session targets its current members at signal delivery.
+A process that leaves before delivery escapes that signal. Job enlistment
+does not give each process a coalition identity or a tracked cleanup record.
+Graceful shutdown may wait until the deadline to recheck job members.
+Use explicit process membership for fork inheritance and cleanup tracking.
 
 ## Fork, pdfork and jails
 

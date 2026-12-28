@@ -97,6 +97,7 @@ struct session {
 					/* (m) Setlogin() name: */
 	char		s_login[roundup(MAXLOGNAME, sizeof(long))];
 	struct mtx	s_mtx;		/* Mutex to protect members. */
+	struct job_identity *s_job;	/* immutable session identity */
 };
 
 /*
@@ -117,6 +118,7 @@ struct pgrp {
 	int		pg_flags;	/* (m) PGRP_ flags */
 	struct sx	pg_killsx;	/* Mutual exclusion between group member
 					 * fork() and killpg() */
+	struct job_identity *pg_job;	/* immutable group identity */
 };
 
 #define	PGRP_ORPHANED	0x00000001	/* Group is orphaned */

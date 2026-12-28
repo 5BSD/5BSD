@@ -526,6 +526,16 @@ typedef int (__sys_ifnet_derive_t)(int, uint64_t, int);
 typedef int (__sys_rdom_join_t)(int);
 typedef int (__sys_vnet_create_t)(int, uint64_t, int);
 typedef int (__sys_vnet_open_t)(int, uint64_t, int);
+typedef int (__sys_pdgetpgrp_t)(int);
+typedef int (__sys_pdgetsid_t)(int);
+typedef int (__sys_pgdgetid_t)(int);
+typedef int (__sys_sdgetid_t)(int);
+typedef int (__sys_pgdcreate_t)(int, int);
+typedef int (__sys_pdsetpgid_t)(int, int);
+typedef int (__sys_sdcreate_t)(int);
+typedef int (__sys_pgdkill_t)(int, int);
+typedef int (__sys_pgdwait_t)(int, int *, int, struct __wrusage *, struct __siginfo *);
+typedef int (__sys_sdwait_t)(int, int *, int, struct __wrusage *, struct __siginfo *);
 
 _Noreturn void __sys__exit(int rval);
 int __sys_fork(void);
@@ -982,6 +992,16 @@ int __sys_ifnet_derive(int fd, uint64_t rights, int flags);
 int __sys_rdom_join(int fd);
 int __sys_vnet_create(int jfd, uint64_t rights, int flags);
 int __sys_vnet_open(int fd, uint64_t rights, int flags);
+int __sys_pdgetpgrp(int pd);
+int __sys_pdgetsid(int pd);
+int __sys_pgdgetid(int fd);
+int __sys_sdgetid(int fd);
+int __sys_pgdcreate(int pd, int flags);
+int __sys_pdsetpgid(int pd, int pgd);
+int __sys_sdcreate(int flags);
+int __sys_pgdkill(int pgd, int sig);
+int __sys_pgdwait(int fd, int * status, int options, struct __wrusage * wrusage, struct __siginfo * info);
+int __sys_sdwait(int fd, int * status, int options, struct __wrusage * wrusage, struct __siginfo * info);
 __END_DECLS
 
 #endif /* __LIBSYS_H_ */

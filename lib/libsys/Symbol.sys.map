@@ -444,6 +444,16 @@ FBSD_1.9 {
 	responsibility_set;
 	vnet_create;
 	vnet_open;
+	pdgetpgrp;
+	pdgetsid;
+	pgdgetid;
+	sdgetid;
+	pgdcreate;
+	pdsetpgid;
+	sdcreate;
+	pgdkill;
+	pgdwait;
+	sdwait;
 };
 
 FBSDprivate_1.0 {

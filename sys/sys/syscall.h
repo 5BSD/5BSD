@@ -587,4 +587,14 @@
 #define	SYS_rdom_join	1040
 #define	SYS_vnet_create	1041
 #define	SYS_vnet_open	1042
-#define	SYS_MAXSYSCALL	1043
+#define	SYS_pdgetpgrp	1043
+#define	SYS_pdgetsid	1044
+#define	SYS_pgdgetid	1045
+#define	SYS_sdgetid	1046
+#define	SYS_pgdcreate	1047
+#define	SYS_pdsetpgid	1048
+#define	SYS_sdcreate	1049
+#define	SYS_pgdkill	1050
+#define	SYS_pgdwait	1051
+#define	SYS_sdwait	1052
+#define	SYS_MAXSYSCALL	1053

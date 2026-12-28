@@ -84,6 +84,7 @@
 #include <sys/procdesc.h>
 #include <sys/resourcevar.h>
 #include <sys/sdt.h>
+#include <sys/signalvar.h>
 #include <sys/stat.h>
 #include <sys/syscallsubr.h>
 #include <sys/sysproto.h>
@@ -892,6 +893,7 @@ kern_pdopenpid(struct thread *td, pid_t pid, const audit_token_t *tok,
 	if ((flags & PD_DAEMON) != 0)
 		fp->f_pdflags |= F_PD_NOKILL;
 	filecaps_fill(&fcaps);
+	cap_rights_clear(&fcaps.fc_rights, CAP_PDSETPGRP);
 	if ((flags & PD_PTRACE_CAP) == 0)
 		cap_rights_clear(&fcaps.fc_rights, CAP_PTRACE);
 
@@ -1261,5 +1263,492 @@ sys_pdincapmode(struct thread *td, struct pdincapmode_args *uap)
 	sx_sunlock(&proctree_lock);
 	if (fp != NULL)
 		fdrop(fp, td);
+	return (error);
+}
+
+/*
+ * The object owns one reference until pgdelete or final sess_release.
+ * Compare the record itself under proctree_lock. No back pointer can
+ * dangle and a retained file cannot keep the group or tty alive.
+ */
+static void
+jobdesc_init(struct job_identity *job, short type)
+{
+
+	refcount_init(&job->refs, 1);
+	mtx_init(&job->lock, "jobdesc", NULL, MTX_DEF);
+	knlist_init_mtx(&job->events.si_note, &job->lock);
+	LIST_INIT(&job->watches);
+	job->type = type;
+}
+
+struct job_identity *
+jobdesc_hold(struct job_identity **slot, short type, pid_t id)
+{
+	struct job_identity *job;
+
+	sx_assert(&proctree_lock, SX_XLOCKED);
+	job = *slot;
+	if (job == NULL) {
+		job = malloc(sizeof(*job), M_PROCDESC, M_NOWAIT | M_ZERO);
+		if (job == NULL)
+			return (NULL);
+		jobdesc_init(job, type);
+		job->id = id;
+		*slot = job;
+	}
+	refcount_acquire(&job->refs);
+	return (job);
+}
+
+void
+jobdesc_drop(struct job_identity *job)
+{
+
+	if (job != NULL && refcount_release(&job->refs)) {
+		seldrain(&job->events);
+		knlist_destroy(&job->events.si_note);
+		mtx_destroy(&job->lock);
+		free(job, M_PROCDESC);
+	}
+}
+
+/* A watcher holds a job reference. Callbacks only enqueue work. */
+bool
+jobdesc_watch(struct job_identity *job, struct job_watch *watch)
+{
+	bool armed;
+
+	mtx_lock(&job->lock);
+	armed = !job->ended && !job->owner_closed;
+	if (armed) {
+		watch->armed = true;
+		LIST_INSERT_HEAD(&job->watches, watch, link);
+	}
+	mtx_unlock(&job->lock);
+	return (armed);
+}
+
+bool
+jobdesc_unwatch(struct job_identity *job, struct job_watch *watch)
+{
+	bool armed;
+
+	mtx_lock(&job->lock);
+	armed = watch->armed;
+	if (armed) {
+		LIST_REMOVE(watch, link);
+		watch->armed = false;
+	}
+	mtx_unlock(&job->lock);
+	return (armed);
+}
+
+static void
+jobdesc_notify(struct job_identity *job)
+{
+	struct job_watch *watch;
+
+	mtx_assert(&job->lock, MA_OWNED);
+	while ((watch = LIST_FIRST(&job->watches)) != NULL) {
+		LIST_REMOVE(watch, link);
+		watch->armed = false;
+		watch->notify(watch->arg);
+	}
+}
+
+/* Drop the object's reference only after delivering the terminal event. */
+void
+jobdesc_end(struct job_identity *job)
+{
+
+	if (job == NULL)
+		return;
+	mtx_lock(&job->lock);
+	job->ended = true;
+	jobdesc_notify(job);
+	selwakeup(&job->events);
+	KNOTE_LOCKED(&job->events.si_note, NOTE_EXIT);
+	mtx_unlock(&job->lock);
+	jobdesc_drop(job);
+}
+
+static int
+jobdesc_poll(struct file *fp, int events __unused, struct ucred *cred __unused,
+    struct thread *td)
+{
+	struct job_identity *job = fp->f_data;
+	int ready;
+
+	mtx_lock(&job->lock);
+	ready = job->ended ? POLLHUP : 0;
+	if (!job->ended)
+		selrecord(td, &job->events);
+	mtx_unlock(&job->lock);
+	return (ready);
+}
+
+static void
+jobdesc_detach(struct knote *kn)
+{
+	struct job_identity *job = kn->kn_fp->f_data;
+
+	knlist_remove(&job->events.si_note, kn, 0);
+}
+
+static int
+jobdesc_event(struct knote *kn, long hint __unused)
+{
+	struct job_identity *job = kn->kn_fp->f_data;
+
+	mtx_assert(&job->lock, MA_OWNED);
+	if (!job->ended)
+		return (0);
+	kn->kn_fflags = NOTE_EXIT;
+	kn->kn_flags |= EV_EOF | EV_ONESHOT;
+	kn->kn_data = 0;
+	return (1);
+}
+
+static const struct filterops jobdesc_kqops = {
+	.f_isfd = 1,
+	.f_detach = jobdesc_detach,
+	.f_event = jobdesc_event,
+	.f_copy = knote_triv_copy,
+};
+
+static int
+jobdesc_kqfilter(struct file *fp, struct knote *kn)
+{
+	struct job_identity *job = fp->f_data;
+
+	if (kn->kn_filter != EVFILT_PROCDESC || kn->kn_sfflags != NOTE_EXIT)
+		return (EINVAL);
+	kn->kn_fop = &jobdesc_kqops;
+	kn->kn_flags |= EV_CLEAR;
+	knlist_add(&job->events.si_note, kn, 0);
+	return (0);
+}
+
+/*
+ * Teardown targets the current members, with the saved authority of
+ * the creator or enlisting client, never that of a worker thread.
+ * proctree_lock stabilizes membership and all pg_hash links. No ID
+ * lookup alone authorizes delivery, even after leader/ID reuse.
+ */
+static int
+jobdesc_walk(struct job_identity *job, struct ucred *cred, int sig,
+    struct proc *skip, bool *live)
+{
+	struct pgrp *pg;
+	struct proc *p;
+	u_long first, last, i;
+	int error, result;
+
+	if (job->type == DTYPE_PGRPDESC)
+		first = last = job->id & pgrphash;
+	else {
+		first = 0;
+		last = pgrphash;
+	}
+	result = 0;
+	sx_slock(&proctree_lock);
+	for (i = first; i <= last; i++) {
+		LIST_FOREACH(pg, &pgrphashtbl[i], pg_hash) {
+			if (job->type == DTYPE_PGRPDESC ? pg->pg_job != job :
+			    pg->pg_session->s_job != job)
+				continue;
+			PGRP_LOCK(pg);
+			LIST_FOREACH(p, &pg->pg_members, p_pglist) {
+				if (p == skip || p->p_pid <= 1)
+					continue;
+				PROC_LOCK(p);
+				if (p->p_state == PRS_NORMAL &&
+				    (p->p_flag & (P_SYSTEM | P_WEXIT)) == 0) {
+					if (live != NULL) {
+						*live = true;
+						PROC_UNLOCK(p);
+						PGRP_UNLOCK(pg);
+						sx_sunlock(&proctree_lock);
+						return (0);
+					}
+					error = cr_cansignal(cred, p, sig);
+					if (error == 0)
+						kern_psignal(p, sig);
+					else if (result == 0)
+						result = error;
+				}
+				PROC_UNLOCK(p);
+			}
+			PGRP_UNLOCK(pg);
+		}
+	}
+	sx_sunlock(&proctree_lock);
+	return (result);
+}
+
+bool
+jobdesc_has_live(struct job_identity *job)
+{
+	bool live = false;
+
+	(void)jobdesc_walk(job, NULL, 0, NULL, &live);
+	return (live);
+}
+
+int
+jobdesc_signal(struct job_identity *job, struct ucred *cred, int sig,
+    struct proc *skip)
+{
+
+	if (sig == 0)
+		return (0);
+	return (jobdesc_walk(job, cred, sig, skip, NULL));
+}
+
+static int
+jobdesc_close(struct file *fp, struct thread *td __unused)
+{
+	struct job_identity *job = fp->f_data;
+
+	if ((fp->f_pdflags & F_JOB_OWNER) != 0) {
+		mtx_lock(&job->lock);
+		job->owner_closed = true;
+		jobdesc_notify(job);
+		mtx_unlock(&job->lock);
+		(void)jobdesc_signal(job, fp->f_cred, SIGKILL, NULL);
+	}
+	jobdesc_drop(job);
+	return (0);
+}
+
+static int
+jobdesc_stat(struct file *fp __unused, struct stat *sb, struct ucred *cred __unused)
+{
+
+	bzero(sb, sizeof(*sb));
+	sb->st_mode = S_IFREG | S_IRUSR;
+	sb->st_nlink = 1;
+	return (0);
+}
+
+static int
+jobdesc_fill_kinfo(struct file *fp, struct kinfo_file *kif,
+    struct filedesc *fdp __unused)
+{
+	const struct job_identity *job = fp->f_data;
+
+	kif->kf_type = job->type == DTYPE_PGRPDESC ?
+	    KF_TYPE_PGRPDESC : KF_TYPE_SESSDESC;
+	kif->kf_un.kf_proc.kf_pid = job->id;
+	return (0);
+}
+
+static const struct fileops jobdesc_ops = {
+	.fo_read = invfo_rdwr,
+	.fo_write = invfo_rdwr,
+	.fo_truncate = invfo_truncate,
+	.fo_ioctl = invfo_ioctl,
+	.fo_poll = jobdesc_poll,
+	.fo_kqfilter = jobdesc_kqfilter,
+	.fo_stat = jobdesc_stat,
+	.fo_close = jobdesc_close,
+	.fo_chmod = invfo_chmod,
+	.fo_chown = invfo_chown,
+	.fo_sendfile = invfo_sendfile,
+	.fo_fill_kinfo = jobdesc_fill_kinfo,
+	.fo_flags = DFLAG_PASSABLE,
+};
+
+int
+jobdesc_get(struct thread *td, int fd, short type, uint64_t right,
+    struct job_identity **job)
+{
+	cap_rights_t rights;
+	struct file *fp;
+	int error;
+
+	error = fget(td, fd, cap_rights_init(&rights, right), &fp);
+	if (error != 0)
+		return (error);
+	if (fp->f_ops != &jobdesc_ops || fp->f_type != type)
+		error = EINVAL;
+	else {
+		*job = fp->f_data;
+		refcount_acquire(&(*job)->refs);
+	}
+	fdrop(fp, td);
+	return (error);
+}
+
+/* Reserve the slot before setsid/setpgid. finit publishes the identity. */
+static int
+jobdesc_new(struct thread *td, struct job_identity *snapshot,
+    struct procdesc *target, short type, uint64_t extra, int flags)
+{
+	struct filecaps caps = { 0 };
+	struct job_identity *job;
+	struct file *fp;
+	int error, fd;
+
+	if ((flags & ~JOBDESC_OWN) != 0)
+		return (EINVAL);
+	cap_rights_init(&caps.fc_rights, CAP_FSTAT, CAP_EVENT,
+	    CAP_PDGETPID | extra);
+	error = falloc_caps(td, &fp, &fd, O_CLOEXEC, &caps);
+	if (error != 0) {
+		jobdesc_drop(snapshot);
+		return (error);
+	}
+	job = snapshot;
+	if (job == NULL) {
+		job = malloc(sizeof(*job), M_PROCDESC, M_WAITOK | M_ZERO);
+		jobdesc_init(job, type);
+		if (type == DTYPE_SESSDESC)
+			error = jobdesc_setsid(td, job);
+		else
+			error = jobdesc_setpgid(td, target, NULL, job);
+	}
+	if (error != 0) {
+		fdclose(td, fp, fd);
+		jobdesc_drop(job);
+	} else {
+		fp->f_pdflags = (flags & JOBDESC_OWN) != 0 ? F_JOB_OWNER : 0;
+		finit(fp, FREAD, type, job, &jobdesc_ops);
+		td->td_retval[0] = fd;
+	}
+	fdrop(fp, td);
+	return (error);
+}
+
+int
+jobdesc_install(struct thread *td, struct job_identity *job,
+    uint64_t extra)
+{
+
+	return (jobdesc_new(td, job, NULL, job->type, extra, 0));
+}
+
+static int
+jobdesc_lookup(struct thread *td, int fd, short type)
+{
+	struct job_identity *job = NULL;
+	struct file *fp;
+	struct proc *p;
+	int error;
+
+	sx_xlock(&proctree_lock);
+	error = fget_procdesc(td, fd, &cap_pdgetpid_rights, EINVAL,
+	    &fp, NULL, &p);
+	if (error == 0) {
+		if (p->p_pgrp == NULL || (p->p_flag & P_WEXIT) != 0)
+			error = ESRCH;
+		else if (type == DTYPE_PGRPDESC)
+			job = jobdesc_hold(&p->p_pgrp->pg_job, type, p->p_pgid);
+		else
+			job = jobdesc_hold(&p->p_session->s_job, type,
+			    p->p_session->s_sid);
+		PROC_UNLOCK(p);
+	}
+	sx_xunlock(&proctree_lock);
+	if (fp != NULL)
+		fdrop(fp, td);
+	if (error != 0)
+		return (error);
+	return (job == NULL ? ENOMEM : jobdesc_install(td, job, 0));
+}
+
+int
+sys_pdgetpgrp(struct thread *td, struct pdgetpgrp_args *uap)
+{
+
+	return (jobdesc_lookup(td, uap->pd, DTYPE_PGRPDESC));
+}
+
+int
+sys_pdgetsid(struct thread *td, struct pdgetsid_args *uap)
+{
+
+	return (jobdesc_lookup(td, uap->pd, DTYPE_SESSDESC));
+}
+
+static int
+jobdesc_id(struct thread *td, int fd, short type)
+{
+	struct job_identity *job;
+	int error;
+
+	error = jobdesc_get(td, fd, type, CAP_PDGETPID, &job);
+	if (error == 0) {
+		td->td_retval[0] = job->id;
+		jobdesc_drop(job);
+	}
+	return (error);
+}
+
+int
+sys_pgdgetid(struct thread *td, struct pgdgetid_args *uap)
+{
+
+	return (jobdesc_id(td, uap->fd, DTYPE_PGRPDESC));
+}
+
+int
+sys_sdgetid(struct thread *td, struct sdgetid_args *uap)
+{
+
+	return (jobdesc_id(td, uap->fd, DTYPE_SESSDESC));
+}
+
+int
+sys_sdcreate(struct thread *td, struct sdcreate_args *uap)
+{
+
+	return (jobdesc_new(td, NULL, NULL, DTYPE_SESSDESC,
+	    CAP_PDWAIT | CAP_JOB_TERMINATE, uap->flags));
+}
+
+static int
+jobdesc_move(struct thread *td, int fd, const struct job_identity *group,
+    int flags)
+{
+	cap_rights_t rights;
+	struct procdesc *pd;
+	struct file *fp;
+	int error;
+
+	error = fget_procdesc(td, fd, cap_rights_init(&rights, CAP_PDSETPGRP),
+	    EINVAL, &fp, &pd, NULL);
+	if (error == 0) {
+		if (group == NULL)
+			error = jobdesc_new(td, NULL, pd, DTYPE_PGRPDESC,
+			    CAP_PDKILL | CAP_PDWAIT | CAP_PGJOIN |
+			    CAP_PGFOREGROUND | CAP_JOB_TERMINATE, flags);
+		else
+			error = jobdesc_setpgid(td, pd, group, NULL);
+	}
+	if (fp != NULL)
+		fdrop(fp, td);
+	return (error);
+}
+
+int
+sys_pgdcreate(struct thread *td, struct pgdcreate_args *uap)
+{
+
+	return (jobdesc_move(td, uap->pd, NULL, uap->flags));
+}
+
+int
+sys_pdsetpgid(struct thread *td, struct pdsetpgid_args *uap)
+{
+	struct job_identity *group;
+	int error;
+
+	error = jobdesc_get(td, uap->pgd, DTYPE_PGRPDESC, CAP_PGJOIN, &group);
+	if (error != 0)
+		return (error);
+	error = jobdesc_move(td, uap->pd, group, 0);
+	jobdesc_drop(group);
 	return (error);
 }

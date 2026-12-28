@@ -1048,4 +1048,14 @@ const char *syscallnames[] = {
 	"rdom_join",			/* 1040 = rdom_join */
 	"vnet_create",			/* 1041 = vnet_create */
 	"vnet_open",			/* 1042 = vnet_open */
+	"pdgetpgrp",			/* 1043 = pdgetpgrp */
+	"pdgetsid",			/* 1044 = pdgetsid */
+	"pgdgetid",			/* 1045 = pgdgetid */
+	"sdgetid",			/* 1046 = sdgetid */
+	"pgdcreate",			/* 1047 = pgdcreate */
+	"pdsetpgid",			/* 1048 = pdsetpgid */
+	"sdcreate",			/* 1049 = sdcreate */
+	"pgdkill",			/* 1050 = pgdkill */
+	"pgdwait",			/* 1051 = pgdwait */
+	"sdwait",			/* 1052 = sdwait */
 };

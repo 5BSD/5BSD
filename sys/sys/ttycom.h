@@ -119,6 +119,11 @@
 #define	TIOCSTI		_IOW('t', 114, char)	/* simulate terminal input */
 #define	TIOCOUTQ	_IOR('t', 115, int)	/* output queue size */
 						/* 116-117 compat */
+/* The two job descriptor getters return the new fd as the ioctl result. */
+#define	TIOCGPGRPD	_IO('t', 140)
+#define	TIOCSPGRPD	_IOW('t', 141, int)
+#define	TIOCGSIDD	_IO('t', 142)
+#define	TIOCSSIDD	_IOW('t', 143, int)
 #define	TIOCSPGRP	_IOW('t', 118, int)	/* set pgrp of tty */
 #define	TIOCGPGRP	_IOR('t', 119, int)	/* get pgrp of tty */
 #define	TIOCCDTR	 _IO('t', 120)		/* clear data terminal ready */

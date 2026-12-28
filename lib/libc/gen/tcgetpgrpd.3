@@ -1,0 +1,75 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.Dd December 27, 2026
+.Dt TCGETPGRPD 3
+.Os
+.Sh NAME
+.Nm tcgetpgrpd ,
+.Nm tcsetpgrpd ,
+.Nm tcgetsidd ,
+.Nm tcsetsidd
+.Nd control a terminal using group and session descriptors
+.Sh SYNOPSIS
+.In termios.h
+.Ft int
+.Fn tcgetpgrpd "int tty"
+.Ft int
+.Fn tcsetpgrpd "int tty" "int pgd"
+.Ft int
+.Fn tcgetsidd "int tty"
+.Ft int
+.Fn tcsetsidd "int tty" "int sd"
+.Sh DESCRIPTION
+These functions use the terminal checks of
+.Xr tcgetpgrp 3 ,
+.Xr tcsetpgrp 3 ,
+.Xr tcgetsid 3
+and
+.Xr tcsetsid 3 .
+They work in capability mode.
+The terminal must permit
+.Dv CAP_IOCTL
+and the corresponding command under
+.Xr cap_ioctls_limit 2 .
+.Bl -tag -width TIOCSPGRPD
+.It Dv TIOCGPGRPD
+.Fn tcgetpgrpd
+returns the foreground group with
+.Dv CAP_PDGETPID
+and
+.Dv CAP_PGFOREGROUND .
+The descriptor can restore the foreground group.
+It cannot signal the group or join members to it.
+.It Dv TIOCSPGRPD
+.Fn tcsetpgrpd
+requires
+.Dv CAP_PGFOREGROUND
+on a group in the caller's session.
+The normal background
+.Dv SIGTTOU
+rules apply.
+.It Dv TIOCGSIDD
+.Fn tcgetsidd
+returns an inspection descriptor for the terminal's session.
+.It Dv TIOCSSIDD
+.Fn tcsetsidd
+requires
+.Dv CAP_PDGETPID
+on a descriptor for the caller's own session.
+Only a session leader can acquire a controlling terminal.
+.El
+.Sh RETURN VALUES
+Getters return a close-on-exec file descriptor.
+Setters return zero on success.
+On failure the functions return -1 and set
+.Va errno .
+A missing foreground group yields
+.Er ENOENT .
+An expired group yields
+.Er ESRCH .
+Missing rights yield
+.Er ENOTCAPABLE .
+.Sh SEE ALSO
+.Xr cap_ioctls_limit 2 ,
+.Xr jobdesc 2 ,
+.Xr tcsetpgrp 3 ,
+.Xr rights 4

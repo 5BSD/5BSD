@@ -389,6 +389,13 @@ struct setsid_args {
 int
 sys_setsid(struct thread *td, struct setsid_args *uap)
 {
+
+	return (jobdesc_setsid(td, NULL));
+}
+
+int
+jobdesc_setsid(struct thread *td, struct job_identity *result)
+{
 	struct pgrp *pgrp;
 	int error;
 	struct proc *p = td->td_proc;
@@ -413,7 +420,12 @@ again:
 		if (error == ERESTART)
 			goto again;
 		MPASS(error == 0);
-		td->td_retval[0] = p->p_pid;
+		if (result != NULL) {
+			result->id = newsess->s_sid;
+			refcount_acquire(&result->refs);
+			newsess->s_job = result;
+		} else
+			td->td_retval[0] = p->p_pid;
 		newpgrp = NULL;
 		newsess = NULL;
 	}
@@ -446,16 +458,17 @@ struct setpgid_args {
 };
 #endif
 /* ARGSUSED */
-int
-sys_setpgid(struct thread *td, struct setpgid_args *uap)
+static int
+do_setpgid(struct thread *td, pid_t pid, pid_t pgid, struct procdesc *target,
+    const struct job_identity *group, struct job_identity *result)
 {
 	struct proc *curp = td->td_proc;
-	struct proc *targp;	/* target process */
+	struct proc *targp = NULL;	/* target process */
 	struct pgrp *pgrp;	/* target pgrp */
 	int error;
 	struct pgrp *newpgrp;
 
-	if (uap->pgid < 0)
+	if (pgid < 0)
 		return (EINVAL);
 
 	newpgrp = uma_zalloc(pgrp_zone, M_WAITOK);
@@ -464,8 +477,27 @@ again:
 	error = 0;
 
 	sx_xlock(&proctree_lock);
-	if (uap->pid != 0 && uap->pid != curp->p_pid) {
-		if ((targp = pfind(uap->pid)) == NULL) {
+	if (target != NULL) {
+		targp = target->pd_proc;
+		if (targp == NULL) {
+			error = ESRCH;
+			goto done;
+		}
+		PROC_LOCK(targp);
+		if (targp->p_state != PRS_NORMAL ||
+		    (targp->p_flag & P_WEXIT) != 0) {
+			PROC_UNLOCK(targp);
+			error = ESRCH;
+			goto done;
+		}
+		PROC_UNLOCK(targp);
+		pid = targp->p_pid;
+		pgid = group != NULL ? group->id : pid;
+	}
+	if (pid != 0 && pid != curp->p_pid) {
+		if (target != NULL)
+			PROC_LOCK(targp);
+		else if ((targp = pfind(pid)) == NULL) {
 			error = ESRCH;
 			goto done;
 		}
@@ -496,17 +528,31 @@ again:
 		error = EPERM;
 		goto done;
 	}
-	if (uap->pgid == 0)
-		uap->pgid = targp->p_pid;
-	if ((pgrp = pgfind(uap->pgid)) == NULL) {
-		if (uap->pgid == targp->p_pid) {
-			error = enterpgrp(targp, uap->pgid, newpgrp,
+	if (pgid == 0 && group == NULL)
+		pgid = targp->p_pid;
+	if ((pgrp = pgfind(pgid)) == NULL) {
+		if (group != NULL)
+			error = ESRCH;
+		else if (pgid == targp->p_pid) {
+			error = enterpgrp(targp, pgid, newpgrp,
 			    NULL);
-			if (error == 0)
+			if (error == 0) {
+				if (result != NULL) {
+					result->id = pgid;
+					refcount_acquire(&result->refs);
+					newpgrp->pg_job = result;
+				}
 				newpgrp = NULL;
+			}
 		} else
 			error = EPERM;
 	} else {
+		if (result != NULL || (group != NULL &&
+		    group != pgrp->pg_job)) {
+			PGRP_UNLOCK(pgrp);
+			error = result != NULL ? EALREADY : ESRCH;
+			goto done;
+		}
 		if (pgrp == targp->p_pgrp) {
 			PGRP_UNLOCK(pgrp);
 			goto done;
@@ -528,6 +574,22 @@ done:
 	sx_xunlock(&proctree_lock);
 	uma_zfree(pgrp_zone, newpgrp);
 	return (error);
+}
+
+int
+sys_setpgid(struct thread *td, struct setpgid_args *uap)
+{
+
+	return (do_setpgid(td, uap->pid, uap->pgid, NULL, NULL, NULL));
+}
+
+int
+jobdesc_setpgid(struct thread *td, struct procdesc *target,
+    const struct job_identity *group, struct job_identity *result)
+{
+
+	MPASS(target != NULL && (group == NULL) != (result == NULL));
+	return (do_setpgid(td, 0, 0, target, group, result));
 }
 
 static int

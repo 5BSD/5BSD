@@ -269,6 +269,9 @@ ATF_TESTS_C+=	lookup_empty_path_test
 ATF_TESTS_C+=	module_test
 ATF_TESTS_C+=	pdrfork
 ATF_TESTS_C+=	pdwait
+ATF_TESTS_C+=	jobdesc_test
+LIBADD.jobdesc_test+=	util
+CFLAGS.jobdesc_test+= -I${SRCTOP}/sys/dev/mac_capability
 # Regression of the real cwd/root/path presentation paths (1c-iii-c);
 # sets kern.chroot_allow_open_directories and mounts linprocfs.
 ATF_TESTS_C+=	pwd_paths_test

@@ -3601,5 +3601,66 @@
 			int flags
 		);
 	}
+1043	AUE_GETPGID	STD|CAPENABLED {
+		int pdgetpgrp(
+		    int pd
+		);
+	}
+1044	AUE_GETSID	STD|CAPENABLED {
+		int pdgetsid(
+		    int pd
+		);
+	}
+1045	AUE_GETPGID	STD|CAPENABLED {
+		int pgdgetid(
+		    int fd
+		);
+	}
+1046	AUE_GETSID	STD|CAPENABLED {
+		int sdgetid(
+		    int fd
+		);
+	}
+1047	AUE_SETPGRP	STD|CAPENABLED {
+		int pgdcreate(
+		    int pd,
+		    int flags
+		);
+	}
+1048	AUE_SETPGRP	STD|CAPENABLED {
+		int pdsetpgid(
+		    int pd,
+		    int pgd
+		);
+	}
+1049	AUE_SETSID	STD|CAPENABLED {
+		int sdcreate(
+		    int flags
+		);
+	}
+1050	AUE_KILLPG	STD|CAPENABLED {
+		int pgdkill(
+		    int pgd,
+		    int sig
+		);
+	}
+1051	AUE_WAIT6	STD|CAPENABLED {
+		int pgdwait(
+		    int fd,
+		    _Out_opt_ int *status,
+		    int options,
+		    _Out_opt_ _Contains_long_ struct __wrusage *wrusage,
+		    _Out_opt_ _Contains_long_ptr_ struct __siginfo *info
+		);
+	}
+1052	AUE_WAIT6	STD|CAPENABLED {
+		int sdwait(
+		    int fd,
+		    _Out_opt_ int *status,
+		    int options,
+		    _Out_opt_ _Contains_long_ struct __wrusage *wrusage,
+		    _Out_opt_ _Contains_long_ptr_ struct __siginfo *info
+		);
+	}
 
 ; vim: syntax=off

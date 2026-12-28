@@ -1091,4 +1091,14 @@ struct sysent sysent[] = {
 	{ .sy_narg = AS(rdom_join_args), .sy_call = (sy_call_t *)sys_rdom_join, .sy_auevent = AUE_RDOM_JOIN, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1040 = rdom_join */
 	{ .sy_narg = AS(vnet_create_args), .sy_call = (sy_call_t *)sys_vnet_create, .sy_auevent = AUE_VNET_CREATE, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1041 = vnet_create */
 	{ .sy_narg = AS(vnet_open_args), .sy_call = (sy_call_t *)sys_vnet_open, .sy_auevent = AUE_VNET_OPEN, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1042 = vnet_open */
+	{ .sy_narg = AS(pdgetpgrp_args), .sy_call = (sy_call_t *)sys_pdgetpgrp, .sy_auevent = AUE_GETPGID, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1043 = pdgetpgrp */
+	{ .sy_narg = AS(pdgetsid_args), .sy_call = (sy_call_t *)sys_pdgetsid, .sy_auevent = AUE_GETSID, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1044 = pdgetsid */
+	{ .sy_narg = AS(pgdgetid_args), .sy_call = (sy_call_t *)sys_pgdgetid, .sy_auevent = AUE_GETPGID, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1045 = pgdgetid */
+	{ .sy_narg = AS(sdgetid_args), .sy_call = (sy_call_t *)sys_sdgetid, .sy_auevent = AUE_GETSID, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1046 = sdgetid */
+	{ .sy_narg = AS(pgdcreate_args), .sy_call = (sy_call_t *)sys_pgdcreate, .sy_auevent = AUE_SETPGRP, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1047 = pgdcreate */
+	{ .sy_narg = AS(pdsetpgid_args), .sy_call = (sy_call_t *)sys_pdsetpgid, .sy_auevent = AUE_SETPGRP, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1048 = pdsetpgid */
+	{ .sy_narg = AS(sdcreate_args), .sy_call = (sy_call_t *)sys_sdcreate, .sy_auevent = AUE_SETSID, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1049 = sdcreate */
+	{ .sy_narg = AS(pgdkill_args), .sy_call = (sy_call_t *)sys_pgdkill, .sy_auevent = AUE_KILLPG, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1050 = pgdkill */
+	{ .sy_narg = AS(pgdwait_args), .sy_call = (sy_call_t *)sys_pgdwait, .sy_auevent = AUE_WAIT6, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1051 = pgdwait */
+	{ .sy_narg = AS(sdwait_args), .sy_call = (sy_call_t *)sys_sdwait, .sy_auevent = AUE_WAIT6, .sy_flags = SYF_CAPENABLED, .sy_thrcnt = SY_THR_STATIC },	/* 1052 = sdwait */
 };

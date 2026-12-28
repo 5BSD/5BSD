@@ -64,6 +64,7 @@
 #include <sys/namei.h>
 #include <sys/proc.h>
 #include <sys/procdesc.h>
+#include <sys/file.h>
 #include <sys/ptrace.h>
 #include <sys/posix4.h>
 #include <sys/racct.h>
@@ -109,7 +110,7 @@ SDT_PROBE_DEFINE3(proc, , , signal__discard,
     "struct thread *", "struct proc *", "int");
 
 static int	killpg1(struct thread *td, int sig, int pgid, int all,
-		    ksiginfo_t *ksi);
+		    ksiginfo_t *ksi, const struct job_identity *job);
 static int	issignal(struct thread *td);
 static void	reschedule_signals(struct proc *p, sigset_t block, int flags);
 static int	sigprop(int sig);
@@ -1850,7 +1851,8 @@ kill_processes_prison_cb(struct proc *p, void *arg)
  * td is the calling thread, as usual.
  */
 static int
-killpg1(struct thread *td, int sig, int pgid, int all, ksiginfo_t *ksi)
+killpg1(struct thread *td, int sig, int pgid, int all, ksiginfo_t *ksi,
+    const struct job_identity *job)
 {
 	struct proc *p;
 	struct pgrp *pgrp;
@@ -1871,7 +1873,7 @@ killpg1(struct thread *td, int sig, int pgid, int all, ksiginfo_t *ksi)
 	} else {
 again:
 		sx_slock(&proctree_lock);
-		if (pgid == 0) {
+		if (pgid == 0 && job == NULL) {
 			/*
 			 * zero pgid means send to my process group.
 			 */
@@ -1883,6 +1885,11 @@ again:
 				sx_sunlock(&proctree_lock);
 				return (ESRCH);
 			}
+		}
+		if (job != NULL && pgrp->pg_job != job) {
+			PGRP_UNLOCK(pgrp);
+			sx_sunlock(&proctree_lock);
+			return (ESRCH);
 		}
 		sx_sunlock(&proctree_lock);
 		if (!sx_try_xlock(&pgrp->pg_killsx)) {
@@ -1901,6 +1908,30 @@ again:
 	if (arg.ret == 0 && !arg.sent)
 		arg.ret = arg.found ? EPERM : ESRCH;
 	return (arg.ret);
+}
+
+int
+sys_pgdkill(struct thread *td, struct pgdkill_args *uap)
+{
+	struct job_identity *job;
+	ksiginfo_t ksi;
+	int error;
+
+	AUDIT_ARG_FD(uap->pgd);
+	AUDIT_ARG_SIGNUM(uap->sig);
+	if ((u_int)uap->sig > _SIG_MAXSIG)
+		return (EINVAL);
+	error = jobdesc_get(td, uap->pgd, DTYPE_PGRPDESC, CAP_PDKILL, &job);
+	if (error != 0)
+		return (error);
+	ksiginfo_init(&ksi);
+	ksi.ksi_signo = uap->sig;
+	ksi.ksi_code = SI_USER;
+	ksi.ksi_pid = td->td_proc->p_pid;
+	ksi.ksi_uid = td->td_ucred->cr_ruid;
+	error = killpg1(td, uap->sig, job->id, 0, &ksi, job);
+	jobdesc_drop(job);
+	return (error);
 }
 
 #ifndef _SYS_SYSPROTO_H_
@@ -1963,11 +1994,11 @@ kern_kill(struct thread *td, pid_t pid, int signum)
 	}
 	switch (pid) {
 	case -1:		/* broadcast signal */
-		return (killpg1(td, signum, 0, 1, &ksi));
+		return (killpg1(td, signum, 0, 1, &ksi, NULL));
 	case 0:			/* signal own process group */
-		return (killpg1(td, signum, 0, 0, &ksi));
+		return (killpg1(td, signum, 0, 0, &ksi, NULL));
 	default:		/* negative explicit process group */
-		return (killpg1(td, signum, -pid, 0, &ksi));
+		return (killpg1(td, signum, -pid, 0, &ksi, NULL));
 	}
 	/* NOTREACHED */
 }
@@ -2033,7 +2064,7 @@ okillpg(struct thread *td, struct okillpg_args *uap)
 	ksi.ksi_code = SI_USER;
 	ksi.ksi_pid = td->td_proc->p_pid;
 	ksi.ksi_uid = td->td_ucred->cr_ruid;
-	return (killpg1(td, uap->signum, uap->pgid, 0, &ksi));
+	return (killpg1(td, uap->signum, uap->pgid, 0, &ksi, NULL));
 }
 #endif /* COMPAT_43 */
 

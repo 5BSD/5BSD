@@ -586,6 +586,17 @@ On return,
 .Va fflags
 contains the events which triggered the filter.
 .It Dv EVFILT_PROCDESC
+Process group and session descriptors support
+.Dv NOTE_EXIT
+only.
+The event reports destruction of the group or session, even if the
+leader exited earlier.
+It carries
+.Dv EV_EOF
+and zero data and fires once, including for registration after teardown.
+See
+.Xr jobdesc 2 .
+.Pp
 Takes the process descriptor created by
 .Xr pdfork 2
 to monitor as the identifier and the events to watch for in

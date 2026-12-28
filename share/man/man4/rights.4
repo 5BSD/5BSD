@@ -518,16 +518,46 @@ This right includes the
 right.
 .It Dv CAP_PDGETPID
 Permit
-.Xr pdgetpid 2 .
+.Xr pdgetpid 2 ,
+inspection of the target's process group and session,
+and reading cached IDs with
+.Xr pgdgetid 2
+and
+.Xr sdgetid 2 .
 .It Dv CAP_PDKILL
 Permit
-.Xr pdkill 2 .
+.Xr pdkill 2
+on a process descriptor or
+.Xr pgdkill 2
+on a group descriptor.
+Inspection of a process cannot grant signal rights over its group.
+.It Dv CAP_PDSETPGRP
+Permit
+.Xr pgdcreate 2
+or
+.Xr pdsetpgid 2
+on the target process descriptor.
+.It Dv CAP_JOB_TERMINATE
+Permit enlistment of a process group or session in
+.Xr mac_capability_coalition 4
+and selection of an enlisted owner as leader.
+.It Dv CAP_PGJOIN
+Permit use of this group as the destination of
+.Xr pdsetpgid 2 .
+.It Dv CAP_PGFOREGROUND
+Permit selection of this group with
+.Xr tcsetpgrpd 3 .
+The terminal must separately permit the ioctl.
 .It Dv CAP_PTRACE
 Permit debugging using
 .Xr pdptrace 2 .
 .It Dv CAP_PDWAIT
 Permit
-.Xr pdwait 2 .
+.Xr pdwait 2 ,
+.Xr pgdwait 2
+or
+.Xr sdwait 2
+on the corresponding descriptor type.
 .It Dv CAP_PEELOFF
 Permit
 .Xr sctp_peeloff 2 .

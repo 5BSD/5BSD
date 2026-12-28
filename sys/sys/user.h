@@ -291,6 +291,8 @@ struct user {
 #define	KF_TYPE_RDOM		134
 #define	KF_TYPE_IFNET		135
 #define	KF_TYPE_VNET		136
+#define	KF_TYPE_PGRPDESC	137
+#define	KF_TYPE_SESSDESC	138
 #define	KF_TYPE_UNKNOWN	255
 
 #define	KF_VTYPE_VNON	0

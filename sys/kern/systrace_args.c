@@ -3948,6 +3948,87 @@ systrace_args(int sysnum, void *params, uint64_t *uarg, int *n_args)
 		*n_args = 3;
 		break;
 	}
+	/* pdgetpgrp */
+	case 1043: {
+		struct pdgetpgrp_args *p = params;
+		iarg[a++] = p->pd; /* int */
+		*n_args = 1;
+		break;
+	}
+	/* pdgetsid */
+	case 1044: {
+		struct pdgetsid_args *p = params;
+		iarg[a++] = p->pd; /* int */
+		*n_args = 1;
+		break;
+	}
+	/* pgdgetid */
+	case 1045: {
+		struct pgdgetid_args *p = params;
+		iarg[a++] = p->fd; /* int */
+		*n_args = 1;
+		break;
+	}
+	/* sdgetid */
+	case 1046: {
+		struct sdgetid_args *p = params;
+		iarg[a++] = p->fd; /* int */
+		*n_args = 1;
+		break;
+	}
+	/* pgdcreate */
+	case 1047: {
+		struct pgdcreate_args *p = params;
+		iarg[a++] = p->pd; /* int */
+		iarg[a++] = p->flags; /* int */
+		*n_args = 2;
+		break;
+	}
+	/* pdsetpgid */
+	case 1048: {
+		struct pdsetpgid_args *p = params;
+		iarg[a++] = p->pd; /* int */
+		iarg[a++] = p->pgd; /* int */
+		*n_args = 2;
+		break;
+	}
+	/* sdcreate */
+	case 1049: {
+		struct sdcreate_args *p = params;
+		iarg[a++] = p->flags; /* int */
+		*n_args = 1;
+		break;
+	}
+	/* pgdkill */
+	case 1050: {
+		struct pgdkill_args *p = params;
+		iarg[a++] = p->pgd; /* int */
+		iarg[a++] = p->sig; /* int */
+		*n_args = 2;
+		break;
+	}
+	/* pgdwait */
+	case 1051: {
+		struct pgdwait_args *p = params;
+		iarg[a++] = p->fd; /* int */
+		uarg[a++] = (intptr_t)p->status; /* int * */
+		iarg[a++] = p->options; /* int */
+		uarg[a++] = (intptr_t)p->wrusage; /* struct __wrusage * */
+		uarg[a++] = (intptr_t)p->info; /* struct __siginfo * */
+		*n_args = 5;
+		break;
+	}
+	/* sdwait */
+	case 1052: {
+		struct sdwait_args *p = params;
+		iarg[a++] = p->fd; /* int */
+		uarg[a++] = (intptr_t)p->status; /* int * */
+		iarg[a++] = p->options; /* int */
+		uarg[a++] = (intptr_t)p->wrusage; /* struct __wrusage * */
+		uarg[a++] = (intptr_t)p->info; /* struct __siginfo * */
+		*n_args = 5;
+		break;
+	}
 	default:
 		*n_args = 0;
 		break;
@@ -10586,6 +10667,139 @@ systrace_entry_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 			break;
 		};
 		break;
+	/* pdgetpgrp */
+	case 1043:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* pdgetsid */
+	case 1044:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* pgdgetid */
+	case 1045:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* sdgetid */
+	case 1046:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* pgdcreate */
+	case 1047:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* pdsetpgid */
+	case 1048:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* sdcreate */
+	case 1049:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* pgdkill */
+	case 1050:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "int";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* pgdwait */
+	case 1051:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "userland int *";
+			break;
+		case 2:
+			p = "int";
+			break;
+		case 3:
+			p = "userland struct __wrusage *";
+			break;
+		case 4:
+			p = "userland struct __siginfo *";
+			break;
+		default:
+			break;
+		};
+		break;
+	/* sdwait */
+	case 1052:
+		switch (ndx) {
+		case 0:
+			p = "int";
+			break;
+		case 1:
+			p = "userland int *";
+			break;
+		case 2:
+			p = "int";
+			break;
+		case 3:
+			p = "userland struct __wrusage *";
+			break;
+		case 4:
+			p = "userland struct __siginfo *";
+			break;
+		default:
+			break;
+		};
+		break;
 	default:
 		break;
 	};
@@ -12838,6 +13052,56 @@ systrace_return_setargdesc(int sysnum, int ndx, char *desc, size_t descsz)
 		break;
 	/* vnet_open */
 	case 1042:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* pdgetpgrp */
+	case 1043:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* pdgetsid */
+	case 1044:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* pgdgetid */
+	case 1045:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* sdgetid */
+	case 1046:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* pgdcreate */
+	case 1047:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* pdsetpgid */
+	case 1048:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* sdcreate */
+	case 1049:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* pgdkill */
+	case 1050:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* pgdwait */
+	case 1051:
+		if (ndx == 0 || ndx == 1)
+			p = "int";
+		break;
+	/* sdwait */
+	case 1052:
 		if (ndx == 0 || ndx == 1)
 			p = "int";
 		break;

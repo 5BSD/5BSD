@@ -1,0 +1,194 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.Dd December 27, 2026
+.Dt JOBDESC 2
+.Os
+.Sh NAME
+.Nm pdgetpgrp ,
+.Nm pdgetsid ,
+.Nm pgdgetid ,
+.Nm sdgetid ,
+.Nm pgdcreate ,
+.Nm pdsetpgid ,
+.Nm sdcreate ,
+.Nm pgdkill ,
+.Nm pgdwait ,
+.Nm sdwait
+.Nd address process groups and sessions by descriptor
+.Sh SYNOPSIS
+.In sys/procdesc.h
+.Ft int
+.Fn pdgetpgrp "int pd"
+.Ft int
+.Fn pdgetsid "int pd"
+.Ft int
+.Fn pgdgetid "int pgd"
+.Ft int
+.Fn sdgetid "int sd"
+.Ft int
+.Fn pgdcreate "int pd" "int flags"
+.Ft int
+.Fn pdsetpgid "int pd" "int pgd"
+.Ft int
+.Fn sdcreate "int flags"
+.Ft int
+.Fn pgdkill "int pgd" "int sig"
+.Ft int
+.Fn pgdwait "int pgd" "int *status" "int options" "struct __wrusage *wrusage" "struct __siginfo *info"
+.Ft int
+.Fn sdwait "int sd" "int *status" "int options" "struct __wrusage *wrusage" "struct __siginfo *info"
+.Sh DESCRIPTION
+All calls work in capability mode.
+Process targets are process descriptors.
+Group and session descriptors are close-on-exec and may be duplicated
+or passed with
+.Dv SCM_RIGHTS .
+Each refers to the original object even if a process changes groups,
+a leader exits, or a numeric ID is reused.
+Pass zero for
+.Fa flags
+to create a non-owning descriptor, or
+.Dv JOBDESC_OWN
+to request
+.Dv SIGKILL
+for current members on final close using the creator's credentials.
+This can include the caller.
+Close neither waits nor reaps.
+Members that leave or fail permission checks may survive.
+Duplicates, including rights-limited copies, share the owner lifetime.
+Give observers a separate lookup descriptor.
+.Pp
+Both creation calls grant
+.Dv CAP_JOB_TERMINATE
+for enlistment in
+.Xr mac_capability_coalition 4 .
+Only an enlisted owner can serve as a job leader for the coalition.
+All returned descriptors initially permit
+.Dv CAP_EVENT
+and
+.Dv CAP_FSTAT .
+.Pp
+.Fn pdgetpgrp
+and
+.Fn pdgetsid
+require
+.Dv CAP_PDGETPID
+on the process descriptor and return an inspection descriptor for
+the current group or session.
+.Fn pgdgetid
+and
+.Fn sdgetid
+read the cached numeric ID with
+.Dv CAP_PDGETPID ,
+including after teardown.
+An inspection descriptor confers no signal, wait or join authority.
+.Pp
+.Fn pgdcreate
+creates a new group led by the target.
+.Fn pdsetpgid
+moves the target to the existing group specified by
+.Fa pgd .
+Both require
+.Dv CAP_PDSETPGRP
+on the process descriptor, available from
+.Xr pdfork 2
+and
+.Xr pdself 2 .
+The target must satisfy the usual
+.Xr setpgid 2
+restrictions.
+Joining also requires
+.Dv CAP_PGJOIN
+on the destination.
+The creator receives
+.Dv CAP_PDGETPID , CAP_PDKILL , CAP_PDWAIT , CAP_PGJOIN
+and
+.Dv CAP_PGFOREGROUND .
+Limit these rights before delegation with
+.Xr cap_rights_limit 2 .
+.Pp
+.Fn sdcreate
+performs
+.Xr setsid 2
+for the caller and returns a session descriptor with
+.Dv CAP_PDGETPID
+and
+.Dv CAP_PDWAIT .
+.Pp
+.Fn pgdkill
+requires
+.Dv CAP_PDKILL
+on the group.
+It retains the per-member permission checks of
+.Xr killpg 2 ,
+including for signal zero.
+.Fn pgdwait
+and
+.Fn sdwait
+require
+.Dv CAP_PDWAIT
+on the group or session and use the
+.Dv P_PGID
+or
+.Dv P_SID
+selection rules of
+.Xr wait6 2 .
+Passing a descriptor does not transfer parenthood.
+Children excluded by
+.Dv PD_NOWAITPID
+remain excluded.
+.Sh EVENTS
+With
+.Dv CAP_EVENT ,
+.Xr kqueue 2
+accepts
+.Dv EVFILT_PROCDESC
+with
+.Dv NOTE_EXIT .
+It reports destruction of the object once, with
+.Dv EV_EOF
+and zero data.
+Registering after destruction delivers the same event immediately.
+.Xr poll 2
+reports
+.Dv POLLHUP .
+A process descriptor may keep a separate zombie reference after
+.Xr waitpid 2 .
+Release that reference before waiting for the group to disappear.
+A leader exiting while the group survives produces no such event.
+.Sh RETURN VALUES
+Creation and lookup return a new file descriptor.
+ID queries return the cached identifier.
+.Fn pgdwait
+and
+.Fn sdwait
+return the child PID or zero for a nonblocking wait without an event.
+Other successful calls return zero.
+On failure these calls return -1 and set
+.Va errno .
+.Sh ERRORS
+In addition to the errors from the corresponding process and terminal
+operations, the following errors may occur.
+.Bl -tag -width ENOTCAPABLE
+.It Bq Er EALREADY
+The requested group already exists.
+The caller acquires no new rights.
+.It Bq Er EBADF
+A descriptor is invalid.
+.It Bq Er ECHILD
+No eligible child matches the waiting descriptor.
+.It Bq Er EINVAL
+An argument or descriptor type is invalid.
+.It Bq Er ENOTCAPABLE
+A descriptor lacks a required right.
+.It Bq Er ESRCH
+A target process or group no longer exists.
+.El
+.Sh SEE ALSO
+.Xr cap_rights_limit 2 ,
+.Xr pdfork 2 ,
+.Xr setpgid 2 ,
+.Xr setsid 2 ,
+.Xr wait6 2 ,
+.Xr tcgetpgrpd 3 ,
+.Xr procdesc 4 ,
+.Xr rights 4
