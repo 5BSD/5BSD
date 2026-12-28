@@ -42,6 +42,7 @@
 /* Retired operation numbers (mac_capability_coalition_proto.h). */
 #define	OP_RETIRED_SET_WATCHDOG		7
 #define	OP_RETIRED_HEARTBEAT		8
+#define	OP_RETIRED_RUSAGE		11
 #define	OP_RETIRED_JOIN_REHOME		14
 #define	OP_RETIRED_WATCHDOG_STAT	1000
 
@@ -93,17 +94,6 @@ co_stat(int fd, struct coalition_stat_reply *sr)
 	ATF_REQUIRE_EQ(0, co_call(fd, &hdr, sizeof(hdr), NULL, 0, sr,
 	    sizeof(*sr)));
 	ATF_REQUIRE_EQ(0, sr->status);
-}
-
-static void
-co_rusage(int fd, struct coalition_rusage_reply *rr)
-{
-	struct coalition_req_hdr hdr = { .op = COALITION_OP_RUSAGE };
-
-	memset(rr, 0, sizeof(*rr));
-	ATF_REQUIRE_EQ(0, co_call(fd, &hdr, sizeof(hdr), NULL, 0, rr,
-	    sizeof(*rr)));
-	ATF_REQUIRE_EQ(0, rr->status);
 }
 
 static int
@@ -372,7 +362,6 @@ ATF_TC_WITHOUT_HEAD(zombie_keeps_coalition_until_reap);
 ATF_TC_BODY(zombie_keeps_coalition_until_reap, tc)
 {
 	struct coalition_stat_reply sr;
-	struct coalition_rusage_reply rr;
 	struct kinfo_proc kp;
 	struct kevent ev;
 	int cfd, pd, kq, go[2];
@@ -405,10 +394,6 @@ ATF_TC_BODY(zombie_keeps_coalition_until_reap, tc)
 	    (uintmax_t)kp.ki_coalition, (uintmax_t)sr.id);
 	co_stat(cfd, &sr);
 	ATF_CHECK_EQ(1u, sr.process_count);
-	co_rusage(cfd, &rr);
-	ATF_CHECK_EQ(1u, rr.zombies);
-	ATF_CHECK_EQ(0u, rr.nprocs);
-	ATF_CHECK_EQ(1u, rr.tasks_exited);
 	/*
 	 * waitpid(2) collects the status, but the process descriptor still
 	 * holds the zombie (PZOMBIEREF_PROCDESC): not reaped, still a member.
@@ -420,159 +405,7 @@ ATF_TC_BODY(zombie_keeps_coalition_until_reap, tc)
 	close(pd);
 	co_stat(cfd, &sr);
 	ATF_CHECK_EQ(0u, sr.process_count);
-	co_rusage(cfd, &rr);
-	ATF_CHECK_EQ(0u, rr.zombies);
 	close(kq);
-	close(cfd);
-}
-
-/* Burn at least min_usec of CPU time, measured on our own clock. */
-static void
-burn_cpu(uint64_t min_usec)
-{
-	struct rusage ru;
-	volatile uint64_t x = 0;
-
-	for (;;) {
-		for (int i = 0; i < 100000; i++)
-			x += i;
-		ATF_REQUIRE_EQ(0, getrusage(RUSAGE_SELF, &ru));
-		if ((uint64_t)ru.ru_utime.tv_sec * 1000000 +
-		    ru.ru_utime.tv_usec + (uint64_t)ru.ru_stime.tv_sec *
-		    1000000 + ru.ru_stime.tv_usec >= min_usec)
-			return;
-	}
-}
-
-static uint64_t
-self_cpu_usec(void)
-{
-	struct rusage ru;
-
-	ATF_REQUIRE_EQ(0, getrusage(RUSAGE_SELF, &ru));
-	return ((uint64_t)ru.ru_utime.tv_sec * 1000000 + ru.ru_utime.tv_usec +
-	    (uint64_t)ru.ru_stime.tv_sec * 1000000 + ru.ru_stime.tv_usec);
-}
-
-/* CPU use of a member that exited and was reaped stays counted (5.2). */
-ATF_TC_WITHOUT_HEAD(rusage_includes_exited);
-ATF_TC_BODY(rusage_includes_exited, tc)
-{
-	struct coalition_rusage_reply rr;
-	int cfd, pd, go[2];
-	pid_t m;
-	char b;
-
-	cfd = co_new();
-	ATF_REQUIRE_EQ(0, pipe(go));
-	m = pdfork(&pd, 0);
-	ATF_REQUIRE(m >= 0);
-	if (m == 0) {
-		close(go[1]);
-		(void)read(go[0], &b, 1);
-		burn_cpu(100000);
-		_exit(0);
-	}
-	close(go[0]);
-	enlist_ok(cfd, pd);
-	close(go[1]);
-	ATF_CHECK(WIFEXITED(wait_status(m)));
-	/* The process descriptor holds the zombie; its last close reaps it. */
-	close(pd);
-	co_rusage(cfd, &rr);
-	ATF_CHECK_EQ(0u, rr.nprocs);
-	ATF_CHECK_EQ(0u, rr.zombies);
-	ATF_CHECK_EQ(1u, rr.tasks_started);
-	ATF_CHECK_EQ(1u, rr.tasks_exited);
-	ATF_CHECK_MSG(rr.user_usec + rr.sys_usec >= 50000,
-	    "reaped member's CPU time lost: %ju us",
-	    (uintmax_t)(rr.user_usec + rr.sys_usec));
-	close(cfd);
-}
-
-/*
- * A member that forks and reaps a member child: the child's time is
- * counted once, at its own reap, not again inside its parent's (5.2).
- * Counting it twice would give about twice the child's time, so the bound
- * is the reported sum plus half of the child's share.  The slack is
- * derived, not guessed: each process's getrusage(2) user+system is its
- * runtime split by its own tick ratio under calcru1()'s monotonic clamp,
- * while the coalition splits the summed runtime by the summed ticks.  Per
- * process the two differ by less than one statclock period from the
- * split's tick granularity and by less than one more from the clamp's
- * carry, so for the two processes here the difference is under four
- * periods of kern.clockrate's stathz.
- */
-static uint64_t
-stat_slack_usec(void)
-{
-	struct clockinfo ci;
-	size_t len = sizeof(ci);
-
-	ATF_REQUIRE_EQ(0, sysctlbyname("kern.clockrate", &ci, &len, NULL, 0));
-	ATF_REQUIRE(ci.stathz > 0);
-	/* Two processes, two periods each (see above). */
-	return (2 * 2 * (uint64_t)1000000 / (uint64_t)ci.stathz);
-}
-
-ATF_TC_WITHOUT_HEAD(rusage_exited_counted_once);
-ATF_TC_BODY(rusage_exited_counted_once, tc)
-{
-	struct coalition_rusage_reply rr;
-	uint64_t times[2], total, slack;
-	int cfd, pd, go[2], rep[2];
-	pid_t m;
-	char b;
-
-	cfd = co_new();
-	ATF_REQUIRE_EQ(0, pipe(go));
-	ATF_REQUIRE_EQ(0, pipe(rep));
-	m = pdfork(&pd, 0);
-	ATF_REQUIRE(m >= 0);
-	if (m == 0) {
-		uint64_t t[2];
-		int p[2];
-		pid_t c;
-
-		close(go[1]);
-		close(rep[0]);
-		(void)read(go[0], &b, 1);
-		if (pipe(p) != 0)
-			_exit(100);
-		c = fork();
-		if (c == 0) {
-			burn_cpu(200000);
-			t[0] = self_cpu_usec();
-			(void)write(p[1], &t[0], sizeof(t[0]));
-			_exit(0);
-		}
-		close(p[1]);
-		if (read(p[0], &t[0], sizeof(t[0])) != sizeof(t[0]))
-			_exit(101);
-		(void)wait_status(c);
-		t[1] = self_cpu_usec();
-		(void)write(rep[1], t, sizeof(t));
-		_exit(0);
-	}
-	close(go[0]);
-	close(rep[1]);
-	enlist_ok(cfd, pd);
-	close(go[1]);
-	ATF_REQUIRE_EQ((ssize_t)sizeof(times), read(rep[0], times,
-	    sizeof(times)));
-	ATF_CHECK(WIFEXITED(wait_status(m)));
-	co_rusage(cfd, &rr);
-	ATF_CHECK_EQ(2u, rr.tasks_exited);
-	total = rr.user_usec + rr.sys_usec;
-	slack = stat_slack_usec();
-	ATF_CHECK_MSG(total + slack >= times[0],
-	    "child's time missing: total %ju us, child %ju us",
-	    (uintmax_t)total, (uintmax_t)times[0]);
-	ATF_CHECK_MSG(total <= times[0] + times[0] / 2 + times[1] + slack,
-	    "child's time counted twice: total %ju us, child %ju, member %ju",
-	    (uintmax_t)total, (uintmax_t)times[0], (uintmax_t)times[1]);
-	close(rep[0]);
-	close(pd);
 	close(cfd);
 }
 
@@ -911,6 +744,16 @@ ATF_TC_BODY(join_rehome_einval, tc)
 	close(b);
 }
 
+ATF_TC_WITHOUT_HEAD(retired_rusage_einval);
+ATF_TC_BODY(retired_rusage_einval, tc)
+{
+	int cfd;
+
+	cfd = co_new();
+	ATF_CHECK_EQ(EINVAL, co_op(cfd, OP_RETIRED_RUSAGE, -1));
+	close(cfd);
+}
+
 ATF_TC_WITHOUT_HEAD(watchdog_ops_einval);
 ATF_TC_BODY(watchdog_ops_einval, tc)
 {
@@ -1237,8 +1080,6 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, fork_while_terminating_eagain);
 	ATF_TP_ADD_TC(tp, terminate_during_fork_link);
 	ATF_TP_ADD_TC(tp, zombie_keeps_coalition_until_reap);
-	ATF_TP_ADD_TC(tp, rusage_includes_exited);
-	ATF_TP_ADD_TC(tp, rusage_exited_counted_once);
 	ATF_TP_ADD_TC(tp, graceful_escalation_kills_sigterm_survivor);
 	ATF_TP_ADD_TC(tp, graceful_ends_coalition);
 	ATF_TP_ADD_TC(tp, overlapping_walks_terminate);
@@ -1251,6 +1092,7 @@ ATF_TP_ADD_TCS(tp)
 	ATF_TP_ADD_TC(tp, enlist_after_exec_ebusy);
 	ATF_TP_ADD_TC(tp, join_after_exec_ebusy);
 	ATF_TP_ADD_TC(tp, join_rehome_einval);
+	ATF_TP_ADD_TC(tp, retired_rusage_einval);
 	ATF_TP_ADD_TC(tp, watchdog_ops_einval);
 	ATF_TP_ADD_TC(tp, enlist_then_close_pd_kills);
 	ATF_TP_ADD_TC(tp, responsibility_root_memberless_close_kills_nobody);

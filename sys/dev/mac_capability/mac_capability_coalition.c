@@ -1386,7 +1386,7 @@ coalition_live_procs(struct coalition *co)
 	coalition_core_counts(&co->co_core, &c);
 	TAILQ_FOREACH(cm, &co->co_members, cm_link) {
 		if (cm->cm_job != NULL && jobdesc_has_live(cm->cm_job))
-			return (c.ccc_live + 1);
+			c.ccc_live++;
 	}
 	return (c.ccc_live);
 }
