@@ -26,6 +26,8 @@ struct vmx_nested_l2_freeze_input {
  * clears VMCS02, and restores VMCS01.  install_l1 switches software-owned
  * MSRs back to L1.  release_resources drops every opaque runtime lease.
  *
+ * abandon_detached restores CPU-local state if the detached capture cannot
+ * be used for rollback. It retains the resource generation for teardown.
  * rollback_hot reconstructs VMCS02 and L2 software state from the validated
  * portable image while the original resources are still owned.  Each
  * mutating callback reports whether failure left its pre-call state intact.
@@ -42,6 +44,8 @@ struct vmx_nested_l2_freeze_ops {
 		    bool *);
 	int	(*release_resources)(void *,
 		    const struct vmx_nested_vmcs02_id *, uint64_t, bool *);
+	int	(*abandon_detached)(void *, const struct vmx_nested_vmcs02_id *,
+		    uint64_t, uint32_t, int);
 	int	(*rollback_hot)(void *,
 		    const struct vmx_nested_vmcs02_plan *,
 		    const struct vmx_nested_l2_portable_state *, bool *);

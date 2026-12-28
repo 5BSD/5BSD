@@ -37,7 +37,8 @@ nvmxce_validate(const struct vmx_nested_context *context,
     const struct vmx_nested_ept_handoff **handoffp)
 {
 	const struct vmx_nested_ept_handoff *handoff;
-	struct vmx_nested_exit_information normalized, zero;
+	struct vmx_nested_ept_handoff_request captured;
+	struct vmx_nested_exit_information hardware;
 	int error;
 
 	if (context == NULL || continuation == NULL || runtime == NULL ||
@@ -83,11 +84,18 @@ nvmxce_validate(const struct vmx_nested_context *context,
 	    handoff->result.guest_linear_address_valid !=
 	    handoff->request.linear_address_valid)
 		return (EPROTO);
-	memset(&zero, 0, sizeof(zero));
-	error = vmx_nested_exit_information_prepare(&zero,
-	    &handoff->request.vmcs02_exit, &normalized);
-	if (error != 0 ||
-	    !vmx_nested_exit_information_equal(&normalized, &portable->exit))
+	/*
+	 * Freeze captures a generic VM exit. Decode it using the same EPT
+	 * capabilities as the hot handoff before comparing the two records:
+	 * GLA and several qualification bits are conditionally defined.
+	 */
+	hardware = portable->exit;
+	hardware.launched = false;
+	error = vmx_nested_ept_handoff_request_prepare(
+	    &handoff->request.capabilities, &hardware, handoff->request.eptp,
+	    handoff->request.mode_based_execute, &captured);
+	if (error != 0 || !vmx_nested_exit_information_equal(
+	    &captured.vmcs02_exit, &handoff->request.vmcs02_exit))
 		return (EPROTO);
 	*handoffp = handoff;
 	return (0);

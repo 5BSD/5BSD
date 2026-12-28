@@ -759,7 +759,8 @@ vmx_nested_vmcs_registry_prepare_vmexit(
 int
 vmx_nested_vmcs_registry_publish_vmexit(
     struct vmx_nested_vmcs_registry *registry, uint64_t gpa, uint32_t owner,
-    const void *prepared, size_t prepared_length, uint64_t epoch)
+    void *prepared, size_t prepared_length, uint64_t execution_epoch,
+    uint64_t vmxon_epoch)
 {
 	struct vmx_nested_vmcs_registry_entry *entry;
 	uint64_t prepared_epoch;
@@ -769,7 +770,7 @@ vmx_nested_vmcs_registry_publish_vmexit(
 
 	if (prepared == NULL || registry == NULL || !registry->initialized ||
 	    prepared_length != nvmx_registry_region_size(registry) ||
-	    epoch == 0)
+	    execution_epoch == 0 || vmxon_epoch == 0)
 		return (EINVAL);
 	error = nvmx_registry_owned(registry, gpa, owner, &entry);
 	if (error != 0)
@@ -789,8 +790,16 @@ vmx_nested_vmcs_registry_publish_vmexit(
 		    &launched, &prepared_epoch);
 	if (error != 0)
 		return (error);
-	if (!launched || prepared_epoch != epoch)
+	if (!launched || prepared_epoch != execution_epoch)
 		return (ESTALE);
+	/*
+	 * The staging tag identifies this execution. The launch tag visible
+	 * to L1 identifies its VMXON session across successive VMRESUMEs.
+	 */
+	error = vmx_nested_vmcs_region_set_launched(prepared, prepared_length,
+	    &registry->capabilities, false, true, vmxon_epoch);
+	if (error != 0)
+		return (error);
 	memcpy(entry->region, prepared, prepared_length);
 	return (0);
 }
@@ -799,17 +808,18 @@ int
 vmx_nested_vmcs_registry_commit_vmexit(
     struct vmx_nested_vmcs_registry *registry, uint64_t gpa, uint32_t owner,
     const struct vmx_nested_vmexit_state_input *state_input,
-    const struct vmx_nested_exit_information *hardware, uint64_t epoch,
+    const struct vmx_nested_exit_information *hardware, uint64_t execution_epoch,
+    uint64_t vmxon_epoch,
     void *scratch, size_t scratch_length)
 {
 	int error;
 
 	error = vmx_nested_vmcs_registry_prepare_vmexit(registry, gpa, owner,
-	    state_input, hardware, epoch, scratch, scratch_length);
+	    state_input, hardware, execution_epoch, scratch, scratch_length);
 	if (error != 0)
 		return (error);
 	return (vmx_nested_vmcs_registry_publish_vmexit(registry, gpa, owner,
-	    scratch, scratch_length, epoch));
+	    scratch, scratch_length, execution_epoch, vmxon_epoch));
 }
 
 int

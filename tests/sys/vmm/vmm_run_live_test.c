@@ -15,6 +15,8 @@
 #include <machine/specialreg.h>
 
 #include "../../../sys/amd64/vmm/amd/vmcb.h"
+#include "../../../sys/amd64/vmm/intel/vmcs.h"
+#include "../../../sys/amd64/vmm/intel/vmx_controls.h"
 
 #include <vmmapi.h>
 
@@ -185,6 +187,21 @@ run_once(struct vcpu *vcpu)
 	return (vmexit);
 }
 
+static struct vm_exit
+run_past_bogus(struct vcpu *vcpu)
+{
+	struct vm_exit vmexit;
+
+	/* Match bhyve's continue disposition without hiding a stuck vCPU. */
+	for (unsigned int i = 0; i < 65; i++) {
+		vmexit = run_once(vcpu);
+		if (vmexit.exitcode != VM_EXITCODE_BOGUS)
+			return (vmexit);
+		ATF_REQUIRE_EQ(vmexit.inst_length, 0);
+	}
+	atf_tc_fail("repeated BOGUS exits at RIP %#jx", (uintmax_t)vmexit.rip);
+}
+
 ATF_TC_WITH_CLEANUP(real_mode_io_and_halt);
 ATF_TC_HEAD(real_mode_io_and_halt, tc)
 {
@@ -209,7 +226,7 @@ ATF_TC_BODY(real_mode_io_and_halt, tc)
 	ATF_REQUIRE_EQ_MSG(vm_set_capability(live.vcpu, VM_CAP_HALT_EXIT, 1),
 	    0, "enable HLT exit: %s", strerror(errno));
 
-	vmexit = run_once(live.vcpu);
+	vmexit = run_past_bogus(live.vcpu);
 	ATF_REQUIRE_EQ(vmexit.exitcode, VM_EXITCODE_INOUT);
 	ATF_REQUIRE_EQ(vmexit.rip, GUEST_CODE_GPA + 2);
 	ATF_REQUIRE_EQ(vmexit.inst_length, 2);
@@ -224,7 +241,7 @@ ATF_TC_BODY(real_mode_io_and_halt, tc)
 	    vmexit.rip + vmexit.inst_length), 0, "advance RIP: %s",
 	    strerror(errno));
 
-	vmexit = run_once(live.vcpu);
+	vmexit = run_past_bogus(live.vcpu);
 	/*
 	 * HLT is a kernel-owned exit.  With interrupts disabled and every active
 	 * vCPU halted, vm_handle_hlt() suspends the VM and re-enters the run loop;
@@ -546,6 +563,19 @@ ATF_TC_CLEANUP(vmx_nested_cpuid_exposure, tc)
 	cleanup_vm(tc);
 }
 
+static void
+check_apicv_controls(struct vcpu *vcpu, bool vid, bool posted)
+{
+	uint64_t ctl;
+
+	ATF_REQUIRE_EQ(vm_get_register(vcpu,
+	    VMCS_IDENT(VMCS_SEC_PROC_BASED_CTLS), &ctl), 0);
+	ATF_REQUIRE_EQ((ctl & PROCBASED2_VIRTUAL_INTERRUPT_DELIVERY) != 0, vid);
+	ATF_REQUIRE_EQ(vm_get_register(vcpu, VMCS_IDENT(VMCS_PIN_BASED_CTLS),
+	    &ctl), 0);
+	ATF_REQUIRE_EQ((ctl & PINBASED_POSTED_INTERRUPT) != 0, posted);
+}
+
 ATF_TC_WITH_CLEANUP(vmx_nested_vmxon_vmxoff);
 ATF_TC_HEAD(vmx_nested_vmxon_vmxoff, tc)
 {
@@ -578,6 +608,16 @@ ATF_TC_BODY(vmx_nested_vmxon_vmxoff, tc)
 		0x66, 0xa3, 0x00, 0x40,             /* store revision at 0x4000 */
 		0xf3, 0x0f, 0xc7, 0x36, 0x00, 0x30, /* vmxon qword [0x3000] */
 		0xe6, 0x80,                         /* report VMXON flags */
+		/* Prove that L1 can restore a nonzero DEBUGCTL after clearing it. */
+		0x66, 0xb9, 0xd9, 0x01, 0x00, 0x00, /* mov ecx, DEBUGCTL */
+		0x66, 0xb8, 0x02, 0x00, 0x00, 0x00, /* mov eax, BTF */
+		0x66, 0x31, 0xd2, 0x0f, 0x30,       /* xor edx, edx; wrmsr */
+		0x0f, 0x32,                         /* rdmsr */
+		0x66, 0x89, 0xc6,                   /* save eax in esi */
+		0x66, 0x31, 0xc0, 0x0f, 0x30,       /* xor eax, eax; wrmsr */
+		0x66, 0x89, 0xf0, 0x0f, 0x30,       /* mov eax, esi; wrmsr */
+		0x0f, 0x32, 0xe6, 0x82,             /* rdmsr; out 0x82, al */
+		0x66, 0x31, 0xc0, 0x0f, 0x30,       /* clear DEBUGCTL */
 		0x0f, 0x01, 0xc4,                   /* vmxoff */
 		0xe6, 0x81,                         /* report VMXOFF flags */
 	};
@@ -586,7 +626,11 @@ ATF_TC_BODY(vmx_nested_vmxon_vmxoff, tc)
 	uint64_t rflags;
 	uint8_t *pointer, *region;
 	size_t len;
-	int enabled;
+	int enabled, vid, posted;
+	struct vmctx *ordinary;
+	struct vcpu *ordinary_cpu, *late_cpu;
+	uint16_t sockets, cores, threads, maxcpus;
+	char name[VM_MAX_NAMELEN];
 
 	len = sizeof(enabled);
 	if (sysctlbyname("hw.vmm.vmx.initialized", &enabled, &len, NULL,
@@ -599,9 +643,46 @@ ATF_TC_BODY(vmx_nested_vmxon_vmxoff, tc)
 	ATF_REQUIRE_EQ(len, sizeof(enabled));
 	if (enabled == 0)
 		atf_tc_skip("requires hw.vmm.vmx.nested enabled at module load");
+	/* The nested entry planner needs software LAPIC peek and accept. */
+	len = sizeof(vid);
+	ATF_REQUIRE_EQ(sysctlbyname("hw.vmm.vmx.cap.virtual_interrupt_delivery",
+	    &vid, &len, NULL, 0), 0);
+	len = sizeof(posted);
+	ATF_REQUIRE_EQ(sysctlbyname("hw.vmm.vmx.cap.posted_interrupts",
+	    &posted, &len, NULL, 0), 0);
+	snprintf(name, sizeof(name), "vmr-%ld-apicv-peer", (long)getpid());
+	ordinary = vm_openf(name, VMMAPI_OPEN_CREATE |
+	    VMMAPI_OPEN_CREATE_DESTROY_ON_CLOSE);
+	ATF_REQUIRE(ordinary != NULL);
+	ordinary_cpu = vm_vcpu_open(ordinary, 0);
+	ATF_REQUIRE(ordinary_cpu != NULL);
+	check_apicv_controls(ordinary_cpu, vid != 0, posted != 0);
+
 	live = create_live_vm(tc);
-	ATF_REQUIRE_EQ_MSG(vm_set_capability(live.vcpu, VM_CAP_NESTED_VMX,
-	    1), 0, "enable nested VMX: %s", strerror(errno));
+	check_apicv_controls(live.vcpu, vid != 0, posted != 0);
+	ATF_REQUIRE_EQ(vm_set_capability(live.vcpu, VM_CAP_NESTED_VMX, 1), 0);
+	check_apicv_controls(live.vcpu, false, false);
+	check_apicv_controls(ordinary_cpu, vid != 0, posted != 0);
+	ATF_REQUIRE_EQ(vm_get_topology(live.ctx, &sockets, &cores, &threads,
+	    &maxcpus), 0);
+	late_cpu = NULL;
+	if (maxcpus > 1) {
+		late_cpu = vm_vcpu_open(live.ctx, 1);
+		ATF_REQUIRE(late_cpu != NULL);
+		check_apicv_controls(late_cpu, false, false);
+	}
+	ATF_REQUIRE_EQ(vm_set_capability(live.vcpu, VM_CAP_NESTED_VMX, 0), 0);
+	check_apicv_controls(live.vcpu, vid != 0, posted != 0);
+	if (late_cpu != NULL)
+		check_apicv_controls(late_cpu, vid != 0, posted != 0);
+	ATF_REQUIRE_EQ(vm_set_capability(live.vcpu, VM_CAP_NESTED_VMX, 1), 0);
+	if (late_cpu != NULL) {
+		check_apicv_controls(late_cpu, false, false);
+		vm_vcpu_close(late_cpu);
+	}
+	check_apicv_controls(ordinary_cpu, vid != 0, posted != 0);
+	vm_vcpu_close(ordinary_cpu);
+	vm_close(ordinary);
 	ATF_REQUIRE_EQ(vm_set_register(live.vcpu, VM_REG_GUEST_CR0,
 	    CR0_PE | 0x10), 0);
 	ATF_REQUIRE_EQ(vm_set_desc(live.vcpu, VM_REG_GUEST_CS, 0,
@@ -619,6 +700,12 @@ ATF_TC_BODY(vmx_nested_vmxon_vmxoff, tc)
 	    &rflags), 0);
 	ATF_REQUIRE_EQ_MSG(rflags & 0x41, 0, "VMXON failed: rflags=%#jx",
 	    (uintmax_t)rflags);
+	ATF_REQUIRE_EQ(vm_set_register(live.vcpu, VM_REG_GUEST_RIP,
+	    vmexit.rip + vmexit.inst_length), 0);
+	vmexit = run_once(live.vcpu);
+	ATF_REQUIRE_EQ(vmexit.exitcode, VM_EXITCODE_INOUT);
+	ATF_REQUIRE_EQ(vmexit.u.inout.port, 0x82);
+	ATF_REQUIRE_EQ(vmexit.u.inout.eax & 0xff, 2);
 	ATF_REQUIRE_EQ(vm_set_register(live.vcpu, VM_REG_GUEST_RIP,
 	    vmexit.rip + vmexit.inst_length), 0);
 	vmexit = run_once(live.vcpu);

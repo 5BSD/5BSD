@@ -134,8 +134,10 @@ vmx_nested_run_unwind_select(
 			    VMX_NESTED_RUN_UNWIND_FREEZE_HOT;
 		break;
 	case VMX_NESTED_ENTRY_RUNTIME_ABORTED:
-		if (input->continuation_state ==
-		    VMX_NESTED_L0_CONTINUATION_IDLE &&
+		if ((input->continuation_state ==
+		    VMX_NESTED_L0_CONTINUATION_IDLE ||
+		    input->continuation_state ==
+		    VMX_NESTED_L0_CONTINUATION_ABORTED) &&
 		    !input->portable_valid && input->detached)
 			candidate =
 			    VMX_NESTED_RUN_UNWIND_ALREADY_DETACHED;

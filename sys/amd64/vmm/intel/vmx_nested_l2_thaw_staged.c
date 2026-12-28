@@ -26,7 +26,7 @@ nvmxts_plan(const struct vmx_nested_l2_thaw_input *input,
     struct vmx_nested_vmcs02_plan *), void *arg,
     struct vmx_nested_vmcs02_plan *plan)
 {
-	struct vmx_nested_vmcs02_plan candidate;
+	struct vmx_nested_vmcs02_plan unbound;
 	int error;
 
 	if (input == NULL || input->portable == NULL ||
@@ -34,33 +34,32 @@ nvmxts_plan(const struct vmx_nested_l2_thaw_input *input,
 	    rebind == NULL || plan == NULL)
 		return (EINVAL);
 	error = vmx_nested_l2_portable_apply(input->portable,
-	    input->capabilities, input->frozen_plan, &candidate);
+	    input->capabilities, input->frozen_plan, &unbound);
 	if (error != 0)
 		return (error);
-	error = rebind(arg, input->portable, &candidate, &candidate);
+	error = rebind(arg, input->portable, &unbound, plan);
 	if (error != 0)
 		return (error < 0 ? EPROTO : error);
-	if (candidate.vmentry.disposition !=
+	if (plan->vmentry.disposition !=
 	    VMX_NESTED_VMENTRY_READY ||
-	    !vmx_nested_vmcs02_id_equal(&candidate.id,
+	    !vmx_nested_vmcs02_id_equal(&plan->id,
 	    &input->portable->id) ||
-	    !vmx_nested_vmcs02_id_equal(&candidate.image.id,
+	    !vmx_nested_vmcs02_id_equal(&plan->image.id,
 	    &input->portable->id) ||
 	    !vmx_nested_guest_control_state_equal(
-	    &candidate.image.l2_control,
+	    &plan->image.l2_control,
 	    &input->portable->runtime.control) ||
-	    !vmx_nested_guest_arch_state_equal(&candidate.image.l2_arch,
+	    !vmx_nested_guest_arch_state_equal(&plan->image.l2_arch,
 	    &input->portable->runtime.arch) ||
-	    !vmx_nested_pdpte_state_equal(&candidate.image.pdpte,
+	    !vmx_nested_pdpte_state_equal(&plan->image.pdpte,
 	    &input->portable->pdpte) ||
-	    candidate.image.entry_intr_info !=
+	    plan->image.entry_intr_info !=
 	    input->portable->entry_intr_info ||
-	    candidate.image.entry_exception_error !=
+	    plan->image.entry_exception_error !=
 	    input->portable->entry_exception_error ||
-	    candidate.image.entry_instruction_length !=
+	    plan->image.entry_instruction_length !=
 	    input->portable->entry_instruction_length)
 		return (EPROTO);
-	*plan = candidate;
 	return (0);
 }
 

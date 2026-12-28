@@ -18349,6 +18349,9 @@ ATF_TC_BODY(vmcs_region_vmexit_commit, tc)
 	struct vmx_nested_exit_information hardware;
 	struct vmx_nested_exit_information current_information;
 	struct vmx_nested_exit_information next_information;
+	struct vmx_nested_machine machine = {
+		.vmxon = true, .current_vmcs_gpa = 0x3000, .epoch = 3,
+	};
 	struct vmx_nested_vmcs_registry registry;
 	struct vmx_nested_vmexit_state_input input;
 	struct vmx_nested_vmexit_state_plan state_plan;
@@ -18551,27 +18554,32 @@ ATF_TC_BODY(vmcs_region_vmexit_commit, tc)
 	    VMCS_GUEST_RIP, &value), 0);
 	ATF_CHECK_EQ(value, 0);
 	ATF_CHECK_EQ(vmx_nested_vmcs_registry_publish_vmexit(&registry,
-	    0x3000, 10, scratch, sizeof(scratch), 11), ESTALE);
+	    0x3000, 10, scratch, sizeof(scratch), 11, 3), ESTALE);
 	ATF_CHECK_EQ(vmx_nested_vmcs_registry_publish_vmexit(&registry,
-	    0x3000, 9, scratch, sizeof(scratch), 12), ESTALE);
+	    0x3000, 9, scratch, sizeof(scratch), 12, 3), ESTALE);
 	ATF_REQUIRE_EQ(vmx_nested_vmcs_registry_publish_vmexit(&registry,
-	    0x3000, 9, scratch, sizeof(scratch), 11), 0);
+	    0x3000, 9, scratch, sizeof(scratch), 11, 3), 0);
 	ATF_REQUIRE_EQ(vmx_nested_vmcs_registry_read(&registry, 0x3000, 9,
 	    VMCS_GUEST_RIP, &value), 0);
 	ATF_CHECK_EQ(value, runtime.arch.rip);
 	ATF_REQUIRE_EQ(vmx_nested_vmcs_registry_launched(&registry, 0x3000,
 	    9, &launched, &epoch), 0);
 	ATF_CHECK(launched);
-	ATF_CHECK_EQ(epoch, 11);
+	ATF_CHECK_EQ(vmx_nested_machine_vmentry(&machine, false, launched,
+	    epoch, false).kind, VMX_NESTED_SUCCEED);
+	machine.epoch++;
+	ATF_CHECK_EQ(vmx_nested_machine_vmentry(&machine, false, launched,
+	    epoch, false).instruction_error, 6);
+	ATF_CHECK_EQ(epoch, 3);
 	ATF_CHECK_EQ(vmx_nested_vmcs_registry_commit_vmexit(&registry,
-	    0x3000, 10, &input, &hardware, 12, scratch, sizeof(scratch)),
+	    0x3000, 10, &input, &hardware, 12, 3, scratch, sizeof(scratch)),
 	    ESTALE);
 	ATF_CHECK_EQ(vmx_nested_vmcs_registry_commit_vmexit(&registry,
-	    0x3000, 9, &input, &hardware, 12, scratch,
+	    0x3000, 9, &input, &hardware, 12, 3, scratch,
 	    sizeof(scratch) - 1), EINVAL);
 	ATF_REQUIRE_EQ(vmx_nested_vmcs_registry_launched(&registry, 0x3000,
 	    9, &launched, &epoch), 0);
-	ATF_CHECK_EQ(epoch, 11);
+	ATF_CHECK_EQ(epoch, 3);
 	ATF_REQUIRE_EQ(vmx_nested_vmcs_registry_destroy(&registry), 0);
 }
 
@@ -21368,6 +21376,8 @@ ATF_TC_BODY(nested_l0_continuation_captured_retire, tc)
 	struct vmx_nested_l0_continuation before, continuation;
 	struct vmx_nested_entry_runtime runtime;
 	struct vmx_nested_context context;
+	struct vmx_nested_l2_portable_state portable = { 0 }, empty = { 0 };
+	bool valid = false;
 	struct vmx_nested_vmcs02_id id, stale;
 
 	(void)tc;
@@ -21396,15 +21406,40 @@ ATF_TC_BODY(nested_l0_continuation_captured_retire, tc)
 	stale.execution_epoch++;
 	before = continuation;
 	ATF_CHECK_EQ(vmx_nested_l0_continuation_exit_captured(
-	    &continuation, &runtime, &stale), EINVAL);
+	    &continuation, &runtime, &stale, &portable, &valid), EINVAL);
 	ATF_CHECK_EQ(memcmp(&continuation, &before,
 	    sizeof(continuation)), 0);
 	ATF_REQUIRE_EQ(vmx_nested_l0_continuation_exit_captured(
-	    &continuation, &runtime, &id), 0);
+	    &continuation, &runtime, &id, &portable, &valid), 0);
+	ATF_CHECK(!valid);
 	ATF_CHECK_EQ(continuation.state,
 	    VMX_NESTED_L0_CONTINUATION_IDLE);
 	ATF_CHECK_EQ(runtime.state,
 	    VMX_NESTED_ENTRY_RUNTIME_EXIT_CAPTURED);
+	/* A thaw can reflect an event before the next hardware entry. */
+	continuation = before;
+	continuation.portable_generation = 7;
+	ATF_REQUIRE_EQ(vmx_nested_l0_continuation_exit_captured(
+	    &continuation, &runtime, &id, &portable, &valid), ESTALE);
+	valid = true;
+	portable.id = stale;
+	portable.portable_generation = 7;
+	ATF_REQUIRE_EQ(vmx_nested_l0_continuation_exit_captured(
+	    &continuation, &runtime, &id, &portable, &valid), ESTALE);
+	portable.id = id;
+	portable.portable_generation = 6;
+	ATF_REQUIRE_EQ(vmx_nested_l0_continuation_exit_captured(
+	    &continuation, &runtime, &id, &portable, &valid), ESTALE);
+	ATF_CHECK(valid);
+	ATF_CHECK_EQ(portable.portable_generation, 6);
+	ATF_CHECK_EQ(continuation.portable_generation, 7);
+	portable.portable_generation = 7;
+	ATF_REQUIRE_EQ(vmx_nested_l0_continuation_exit_captured(
+	    &continuation, &runtime, &id, &portable, &valid), 0);
+	ATF_CHECK(!valid);
+	ATF_CHECK_EQ(memcmp(&portable, &empty, sizeof(empty)), 0);
+	ATF_CHECK_EQ(continuation.state, VMX_NESTED_L0_CONTINUATION_IDLE);
+	ATF_CHECK_EQ(runtime.state, VMX_NESTED_ENTRY_RUNTIME_EXIT_CAPTURED);
 }
 
 struct mtf_owner_publish_fixture {
@@ -21524,6 +21559,37 @@ ATF_TC_BODY(nested_l2_portable_transaction, tc)
 	ATF_CHECK_EQ(state.runtime.arch.rip, UINT64_C(0x12345678));
 	ATF_CHECK_EQ(state.software_msrs.lstar, UINT64_C(0x200));
 	ATF_REQUIRE_EQ(vmx_nested_l2_portable_validate(&state), 0);
+	/* Live CR0/CR4/EFER from the Alpine boot, after a legacy-mode entry. */
+	{
+		struct vmx_nested_guest_control_state saved = runtime.control;
+
+		frozen.image.controls.vmentry = UINT32_C(0xd1ff);
+		runtime.control.cr0 = UINT64_C(0x80000033);
+		runtime.control.cr4 = UINT64_C(0x2660);
+		runtime.control.efer = UINT64_C(0x500);
+		ATF_REQUIRE_EQ(vmx_nested_l2_portable_capture(&input, &completed), 0);
+		ATF_REQUIRE_EQ(vmx_nested_l2_portable_apply(&completed,
+		    &capabilities, &frozen, &next), 0);
+		ATF_CHECK_EQ(next.image.controls.vmentry, UINT32_C(0xd3ff));
+		before = completed;
+		runtime.control.efer &= ~(UINT64_C(1) << 8);
+		ATF_CHECK_EQ(vmx_nested_l2_portable_capture(&input, &completed), EINVAL);
+		ATF_CHECK_EQ(memcmp(&before, &completed, sizeof(before)), 0);
+
+		/* Leaving long mode with paging and PAE active needs PDPTEs. */
+		frozen.image.controls.vmentry = next.image.controls.vmentry;
+		runtime.control.efer = 0;
+		ATF_CHECK_EQ(vmx_nested_l2_portable_capture(&input, &completed), EINVAL);
+		pdpte.active = true;
+		ATF_REQUIRE_EQ(vmx_nested_l2_portable_capture(&input, &completed), 0);
+		ATF_REQUIRE_EQ(vmx_nested_l2_portable_apply(&completed,
+		    &capabilities, &frozen, &next), 0);
+		ATF_CHECK_EQ(next.image.controls.vmentry, UINT32_C(0xd1ff));
+		ATF_CHECK(next.image.pdpte.active);
+		pdpte.active = false;
+		runtime.control = saved;
+		frozen.image.controls.vmentry = 0;
+	}
 	/*
 	 * The common VMM advances nextrip only after the Intel adapter has
 	 * frozen VMCS02.  Prove that the cold completion transaction accepts
@@ -22127,6 +22193,40 @@ ATF_TC_BODY(nested_l2_portable_transaction, tc)
 	    &reject_continuation_before, sizeof(reject_continuation)), 0);
 	ATF_CHECK_EQ(memcmp(&reject_runtime, &reject_runtime_before,
 	    sizeof(reject_runtime)), 0);
+
+	/* A defined address mismatch is still a different exit. */
+	reject_context = ept_context;
+	reject_continuation = ept_continuation;
+	reject_runtime = ept_runtime;
+	ept_state.exit.guest_linear_address++;
+	ATF_CHECK_EQ(vmx_nested_cold_ept_resolve(&reject_context,
+	    &reject_continuation, &reject_runtime, &ept_state,
+	    &ept_disposition), EPROTO);
+	ept_state.exit.guest_linear_address--;
+
+	/* With GLA invalid, the independent capture can retain an old GLA. */
+	reject_context = ept_context;
+	reject_continuation = ept_continuation;
+	reject_runtime = ept_runtime;
+	ept_state.exit.exit_qualification = 1;
+	ept_raw.exit_qualification = 1;
+	ATF_REQUIRE_EQ(vmx_nested_ept_handoff_request_prepare(&capabilities,
+	    &ept_raw, UINT64_C(0x101e), false, &ept_request), 0);
+	ept_request.id = ept_handoff_id;
+	reject_context.internal.operation.ept.request = ept_request;
+	reject_context.internal.operation.ept.result.vmcs02_exit =
+	    ept_request.vmcs02_exit;
+	reject_context.internal.operation.ept.result.guest_linear_address = 0;
+	reject_context.internal.operation.ept.result.guest_linear_address_valid =
+	    false;
+	ATF_REQUIRE_EQ(vmx_nested_cold_ept_resolve(&reject_context,
+	    &reject_continuation, &reject_runtime, &ept_state,
+	    &ept_disposition), 0);
+	ATF_CHECK_EQ(ept_disposition, VMX_NESTED_COLD_EPT_POPULATED);
+	ept_raw.exit_qualification = UINT64_C(0x1181);
+	ept_state.exit.exit_qualification = ept_raw.exit_qualification;
+	ept_request = ept_context.internal.operation.ept.request;
+	ept_request.id = (struct vmx_nested_ept_handoff_id){ 0 };
 
 	reject_context = ept_context;
 	reject_context.internal.operation.ept.result.plan.action =
@@ -22744,6 +22844,8 @@ ATF_TC_BODY(nested_l2_portable_access, tc)
 
 struct l2_freeze_fixture {
 	struct vmx_nested_l2_freeze_ops *ops;
+	unsigned int abandon_calls;
+	int abandon_error;
 	struct vmx_nested_l2_capture_values captured;
 	struct vmx_nested_software_msrs software;
 	unsigned int capture_software_calls;
@@ -22836,6 +22938,20 @@ test_l2_freeze_release(void *arg,
 }
 
 static int
+test_l2_freeze_abandon(void *arg, const struct vmx_nested_vmcs02_id *id,
+    uint64_t generation, uint32_t exit_reason, int capture_error)
+{
+	struct l2_freeze_fixture *fixture = arg;
+
+	ATF_CHECK_EQ(id->execution_epoch, 7);
+	ATF_CHECK_EQ(generation, 19);
+	ATF_CHECK_EQ(exit_reason, fixture->captured.exit.exit_reason);
+	ATF_CHECK_EQ(capture_error, EINVAL);
+	fixture->abandon_calls++;
+	return (fixture->abandon_error);
+}
+
+static int
 test_l2_freeze_rollback(void *arg,
     const struct vmx_nested_vmcs02_plan *plan,
     const struct vmx_nested_l2_portable_state *portable,
@@ -22859,6 +22975,7 @@ ATF_TC_BODY(nested_l2_freeze_transaction, tc)
 		.detach = test_l2_freeze_detach,
 		.install_l1 = test_l2_freeze_install_l1,
 		.release_resources = test_l2_freeze_release,
+		.abandon_detached = test_l2_freeze_abandon,
 		.rollback_hot = test_l2_freeze_rollback,
 	};
 	struct vmx_nested_l2_freeze_input input;
@@ -22931,6 +23048,22 @@ ATF_TC_BODY(nested_l2_freeze_transaction, tc)
 	ATF_CHECK_EQ(vmx_nested_l2_freeze(&input, &ops, &fixture,
 	    &portable, (bool *)(void *)&portable), EINVAL);
 	ATF_CHECK_EQ(memcmp(&portable, &before, sizeof(portable)), 0);
+
+	/* Successful VMCS detach followed by an unusable portable image. */
+	fixture.captured.guest_interrupt_status_valid = true;
+	ATF_REQUIRE_EQ(vmx_nested_l2_freeze(&input, &ops, &fixture, &portable,
+	    &rollback_complete), EPROTO);
+	ATF_CHECK(!rollback_complete);
+	ATF_CHECK_EQ(fixture.abandon_calls, 1);
+	ATF_CHECK_EQ(fixture.rollback_calls, 0);
+	ATF_CHECK_EQ(fixture.release_calls, 2);
+	ATF_CHECK_EQ(memcmp(&portable, &before, sizeof(portable)), 0);
+	fixture.abandon_error = EIO;
+	ATF_REQUIRE_EQ(vmx_nested_l2_freeze(&input, &ops, &fixture, &portable,
+	    &rollback_complete), EIO);
+	ATF_CHECK(!rollback_complete);
+	ATF_CHECK_EQ(fixture.abandon_calls, 2);
+	fixture.captured.guest_interrupt_status_valid = false;
 
 	/* Observational failure leaves the original hot state untouched. */
 	before = portable;
@@ -23007,6 +23140,7 @@ test_l2_thaw_rebind(void *arg,
 
 	fixture = arg;
 	fixture->rebind_calls++;
+	ATF_REQUIRE(unbound != rebound);
 	if (fixture->mutate_ops) {
 		fixture->ops->acquire_resources = NULL;
 		fixture->ops->rollback_cold = NULL;
@@ -25619,6 +25753,15 @@ ATF_TC_BODY(nested_run_unwind_selection, tc)
 	    VMX_NESTED_RUN_UNWIND_FAIL_STOP);
 	CHECK_UNWIND(VMX_NESTED_ENTRY_RUNTIME_L0_EXIT,
 	    VMX_NESTED_L0_CONTINUATION_COLD, false, false,
+	    VMX_NESTED_RUN_UNWIND_FAIL_STOP);
+	CHECK_UNWIND(VMX_NESTED_ENTRY_RUNTIME_ABORTED,
+	    VMX_NESTED_L0_CONTINUATION_ABORTED, false, true,
+	    VMX_NESTED_RUN_UNWIND_ALREADY_DETACHED);
+	CHECK_UNWIND(VMX_NESTED_ENTRY_RUNTIME_ABORTED,
+	    VMX_NESTED_L0_CONTINUATION_ABORTED, false, false,
+	    VMX_NESTED_RUN_UNWIND_FAIL_STOP);
+	CHECK_UNWIND(VMX_NESTED_ENTRY_RUNTIME_ABORTED,
+	    VMX_NESTED_L0_CONTINUATION_ABORTED, true, true,
 	    VMX_NESTED_RUN_UNWIND_FAIL_STOP);
 #undef CHECK_UNWIND
 

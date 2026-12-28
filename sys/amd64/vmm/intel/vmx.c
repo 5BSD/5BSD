@@ -251,6 +251,9 @@ vmx_nested_guest_enabled(struct vmx *vmx)
 	    VMX_NESTED_EXPOSURE_ENABLED) != 0);
 }
 
+static int vmx_drain_pir(struct vmx_vcpu *);
+static int vmx_set_apicv(struct vmx *, bool);
+
 static int
 vmx_nested_guest_configure(struct vmx *vmx, bool enabled)
 {
@@ -264,17 +267,18 @@ vmx_nested_guest_configure(struct vmx *vmx, bool enabled)
 	}
 
 	state = atomic_load_acq_int(&vmx->nested_vmx_exposure);
-	for (;;) {
-		error = vmx_nested_exposure_configure(state, enabled,
-		    &new_state);
-		if (error != 0)
-			return (error);
-		if (new_state == state)
-			return (0);
-		if (atomic_fcmpset_int(&vmx->nested_vmx_exposure, &state,
-		    new_state))
-			return (0);
+	error = vmx_nested_exposure_configure(state, enabled, &new_state);
+	if (error != 0 || new_state == state)
+		return (error);
+	/* The capability ioctl owns the topology and all existing vCPUs. */
+	error = vmx_set_apicv(vmx, !enabled);
+	if (error == 0) {
+		vmx->nested_vmcs_registry.capabilities.debugctl_allowed = enabled ?
+		    vmx_nested_virtual_capabilities.debugctl_allowed :
+		    VMX_NESTED_INACTIVE_DEBUGCTL_MASK;
+		atomic_store_rel_int(&vmx->nested_vmx_exposure, new_state);
 	}
+	return (error);
 }
 
 static void
@@ -851,7 +855,8 @@ vmx_disable(void *arg __unused)
 		 * caching structures. This prevents potential retention of
 		 * cached information in the TLB between distinct VMX episodes.
 		 */
-		invvpid(INVVPID_TYPE_ALL_CONTEXTS, invvpid_desc);
+		if ((procbased_ctls2 & PROCBASED2_ENABLE_VPID) != 0)
+			invvpid(INVVPID_TYPE_ALL_CONTEXTS, invvpid_desc);
 		invept(INVEPT_TYPE_ALL_CONTEXTS, invept_desc);
 		vmxoff();
 	}
@@ -1234,7 +1239,8 @@ vmx_modinit(int ipinum)
 	}
 
 	/* Initialize EPT */
-	error = ept_init(ipinum);
+	error = ept_init(ipinum,
+	    (procbased_ctls2 & PROCBASED2_ENABLE_VPID) != 0);
 	if (error) {
 		printf("vmx_modinit: ept initialization failed (%d)\n", error);
 		goto fail;
@@ -1352,7 +1358,14 @@ vmx_modinit(int ipinum)
 	nested_policy.cr4_fixed1 = fixed1;
 	nested_policy.ept_vpid = rdmsr(MSR_VMX_EPT_VPID_CAP);
 	nested_policy.misc = rdmsr(MSR_VMX_MISC);
-	nested_policy.debugctl_allowed = UINT64_MAX;
+	/*
+	 * VMCS switching preserves branch single-step. Advanced RTM debug
+	 * also requires RTM in the guest CPU model. The guest has no debug
+	 * store or architectural performance-monitoring interface.
+	 */
+	nested_policy.debugctl_allowed = VMX_DEBUGCTL_BTF;
+	if ((nested_policy.guest_features & VMX_NESTED_GUEST_F_RTM) != 0)
+		nested_policy.debugctl_allowed |= VMX_DEBUGCTL_RTM;
 	error = vmx_nested_capabilities_build(&nested_policy,
 	    &vmx_nested_virtual_capabilities);
 	if (error != 0) {
@@ -1476,6 +1489,7 @@ vmx_init(struct vm *vm, pmap_t pmap)
 
 	vmx = malloc(sizeof(struct vmx), M_VMX, M_WAITOK | M_ZERO);
 	vmx->vm = vm;
+	vmx->apicv = virtual_interrupt_delivery != 0;
 	sx_init(&vmx->nested_vmcs_sx, "nested VMCS");
 	error = vmx_nested_vmcs_registry_init(&vmx->nested_vmcs_registry,
 	    &vmx_nested_virtual_capabilities,
@@ -1484,6 +1498,8 @@ vmx_init(struct vm *vm, pmap_t pmap)
 		panic("%s: cannot initialize nested VMCS registry: %d",
 		    __func__, error);
 
+	vmx->nested_vmcs_registry.capabilities.debugctl_allowed =
+	    VMX_NESTED_INACTIVE_DEBUGCTL_MASK;
 	vmx->eptp = eptp(vtophys((vm_offset_t)pmap->pm_pmltop));
 
 	/*
@@ -1540,18 +1556,24 @@ vmx_init(struct vm *vm, pmap_t pmap)
 	    ((cap_rdpid || cap_rdtscp) && guest_msr_ro(vmx, MSR_TSC_AUX)))
 		panic("vmx_init: error setting guest msr access");
 
-	if (virtual_interrupt_delivery) {
+	if (vmx->apicv) {
 		error = vm_map_mmio(vm, DEFAULT_APIC_BASE, PAGE_SIZE,
 		    APIC_ACCESS_ADDRESS);
 		/* vmx_init() cannot propagate an error to the common VM owner. */
 		if (error != 0)
 			panic("%s: cannot map APIC-access page: %d", __func__,
 			    error);
+		vmx->apic_access_mapped = true;
 	}
 
 	vmx->pmap = pmap;
 	return (vmx);
 }
+
+#define VMX_APICV_SECONDARY (PROCBASED2_VIRTUALIZE_APIC_ACCESSES | \
+	    PROCBASED2_VIRTUALIZE_X2APIC_MODE | \
+	    PROCBASED2_APIC_REGISTER_VIRTUALIZATION | \
+	    PROCBASED2_VIRTUAL_INTERRUPT_DELIVERY)
 
 static void *
 vmx_vcpu_init(void *vmi, struct vcpu *vcpu1, int vcpuid)
@@ -1559,7 +1581,7 @@ vmx_vcpu_init(void *vmi, struct vcpu *vcpu1, int vcpuid)
 	struct vmx *vmx = vmi;
 	struct vmcs *vmcs;
 	struct vmx_vcpu *vcpu;
-	uint32_t exc_bitmap;
+	uint32_t exc_bitmap, secondary, pin;
 	uint16_t vpid;
 	int error;
 
@@ -1597,6 +1619,9 @@ vmx_vcpu_init(void *vmi, struct vcpu *vcpu1, int vcpuid)
 	    vcpu->vmcs, vcpu->nested_vmcs02);
 	vmx_nested_vmcs02_lease_owner_init(&vcpu->nested_vmcs02_leases);
 	vmx_nested_vpid_owner_init(&vcpu->nested_vpid_owner);
+	if (nested_vmx_allowed)
+		vcpu->nested_entry_scratch = malloc(
+		    sizeof(*vcpu->nested_entry_scratch), M_VMX, M_WAITOK | M_ZERO);
 	vcpu->nested_vmcs_scratch = malloc(VMX_NESTED_VMCS_REGION_SIZE,
 	    M_VMX, M_WAITOK | M_ZERO);
 	vcpu->nested_msr_bitmap = malloc_aligned(VMX_NESTED_MSR_BITMAP_SIZE,
@@ -1635,17 +1660,24 @@ vmx_vcpu_init(void *vmi, struct vcpu *vcpu1, int vcpuid)
 	error = 0;
 	error += vmwrite(VMCS_HOST_RSP, (u_long)&vcpu->ctx);
 	error += vmwrite(VMCS_EPTP, vmx->eptp);
-	error += vmwrite(VMCS_PIN_BASED_CTLS, pinbased_ctls);
+	pin = pinbased_ctls;
+	secondary = procbased_ctls2;
+	if (!vmx->apicv) {
+		pin &= ~PINBASED_POSTED_INTERRUPT;
+		secondary &= ~VMX_APICV_SECONDARY;
+	}
+	error += vmwrite(VMCS_PIN_BASED_CTLS, pin);
 	error += vmwrite(VMCS_PRI_PROC_BASED_CTLS, procbased_ctls);
 	if (vcpu_trap_wbinvd(vcpu->vcpu)) {
 		KASSERT(cap_wbinvd_exit, ("WBINVD trap not available"));
-		procbased_ctls2 |= PROCBASED2_WBINVD_EXITING;
+		secondary |= PROCBASED2_WBINVD_EXITING;
 	}
-	error += vmwrite(VMCS_SEC_PROC_BASED_CTLS, procbased_ctls2);
+	error += vmwrite(VMCS_SEC_PROC_BASED_CTLS, secondary);
 	error += vmwrite(VMCS_EXIT_CTLS, exit_ctls);
 	error += vmwrite(VMCS_ENTRY_CTLS, entry_ctls);
 	error += vmwrite(VMCS_MSR_BITMAP, vtophys(vmx->msr_bitmap));
-	error += vmwrite(VMCS_VPID, vpid);
+	if ((secondary & PROCBASED2_ENABLE_VPID) != 0)
+		error += vmwrite(VMCS_VPID, vpid);
 
 	if (guest_l1d_flush && !guest_l1d_flush_sw) {
 		vmcs_write(VMCS_ENTRY_MSR_LOAD, pmap_kextract(
@@ -1689,7 +1721,7 @@ vmx_vcpu_init(void *vmi, struct vcpu *vcpu1, int vcpuid)
 	vcpu->cap.set |= cap_rdpid != 0 ? 1 << VM_CAP_RDPID : 0;
 	vcpu->cap.set |= cap_rdtscp != 0 ? 1 << VM_CAP_RDTSCP : 0;
 	vcpu->cap.proc_ctls = procbased_ctls;
-	vcpu->cap.proc_ctls2 = procbased_ctls2;
+	vcpu->cap.proc_ctls2 = secondary;
 	vcpu->cap.exc_bitmap = exc_bitmap;
 
 	vcpu->state.nextrip = ~0;
@@ -2344,7 +2376,7 @@ vmx_inject_interrupts(struct vmx_vcpu *vcpu, struct vlapic *vlapic,
 
 	extint_pending = vm_extint_pending(vcpu->vcpu);
 
-	if (!extint_pending && virtual_interrupt_delivery) {
+	if (!extint_pending && vcpu->vmx->apicv) {
 		vmx_inject_pir(vlapic);
 		return;
 	}
@@ -3150,6 +3182,13 @@ vmx_nested_rdmsr(struct vmx_vcpu *vcpu, u_int num, uint64_t *value,
 	if (vmx_nested_guest_exposure_validate() != 0 ||
 	    !vmx_nested_guest_enabled(vcpu->vmx))
 		return (0);
+	/* An L1 VMM saves its own DEBUGCTL before entering an L2. */
+	if (num == MSR_DEBUGCTLMSR &&
+	    vcpu->nested_tsc_aux_residency == VMX_NESTED_TSC_AUX_L1) {
+		*value = vmcs_read(VMCS_GUEST_IA32_DEBUGCTL);
+		*handled = *completed = true;
+		return (0);
+	}
 	error = vmx_nested_control_msr_read(
 	    &vmx_nested_virtual_capabilities, &vcpu->nested_control_msrs,
 	    num, &candidate);
@@ -3175,6 +3214,15 @@ vmx_nested_wrmsr(struct vmx_vcpu *vcpu, u_int num, uint64_t value,
 	if (vmx_nested_guest_exposure_validate() != 0 ||
 	    !vmx_nested_guest_enabled(vcpu->vmx))
 		return (0);
+	if (num == MSR_DEBUGCTLMSR &&
+	    vcpu->nested_tsc_aux_residency == VMX_NESTED_TSC_AUX_L1) {
+		*handled = true;
+		if ((value & ~vmx_nested_virtual_capabilities.debugctl_allowed) != 0)
+			vm_inject_gp(vcpu->vcpu);
+		else
+			vmcs_write(VMCS_GUEST_IA32_DEBUGCTL, value);
+		return (0);
+	}
 	error = vmx_nested_control_msr_write(
 	    &vmx_nested_virtual_capabilities, &vcpu->nested_control_msrs,
 	    num, value);
@@ -3442,7 +3490,7 @@ vmx_exit_process(struct vmx *vmx, struct vmx_vcpu *vcpu, struct vm_exit *vmexit)
 		SDT_PROBE3(vmm, vmx, exit, halt, vmx, vcpuid, vmexit);
 		vmexit->exitcode = VM_EXITCODE_HLT;
 		vmexit->u.hlt.rflags = vmcs_read(VMCS_GUEST_RFLAGS);
-		if (virtual_interrupt_delivery)
+		if (vmx->apicv)
 			vmexit->u.hlt.intr_status =
 			    vmcs_read(VMCS_GUEST_INTR_STATUS);
 		else
@@ -4074,6 +4122,9 @@ vmx_run(void *vcpui, register_t rip, pmap_t pmap, struct vm_eventinfo *evinfo,
 	 * atomic transition or observes the locked state and fails.
 	 */
 	vmx_nested_guest_config_lock(vmx);
+	/* A checkpoint from an APICv host can contain posted IRQs. */
+	if (!vmx->apicv && __predict_false(vcpu->pir_desc->pending != 0))
+		vmx_drain_pir(vcpu);
 	vmcs = vcpu->vmcs;
 	vmxctx = &vcpu->ctx;
 	vlapic = vm_lapic(vcpu->vcpu);
@@ -4272,7 +4323,7 @@ vmx_run(void *vcpui, register_t rip, pmap_t pmap, struct vm_eventinfo *evinfo,
 		 * If TPR Shadowing is enabled, the TPR Threshold
 		 * must be updated right before entering the guest.
 		 */
-		if (tpr_shadowing && !virtual_interrupt_delivery) {
+		if (tpr_shadowing && !vmx->apicv) {
 			if ((vcpu->cap.proc_ctls & PROCBASED_USE_TPR_SHADOW) != 0) {
 				vmcs_write(VMCS_TPR_THRESHOLD, vlapic_get_cr8(vlapic));
 			}
@@ -4489,6 +4540,16 @@ vmx_nested_prepared_values_clear(struct vmx_vcpu *vcpu)
 	    VMX_NESTED_TSC_AUX_L1;
 }
 
+static int
+vmx_nested_release_retained_resources(struct vmx_vcpu *vcpu)
+{
+	struct vmx_nested_vmcs02_resources resources;
+
+	/* The release descriptor must be disjoint from its mutable owner. */
+	resources = vcpu->nested_vmcs02_resources;
+	return (vmx_nested_vmcs02_resources_intel_release(vcpu, &resources));
+}
+
 static void
 vmx_nested_prepared_entry_release(struct vmx_vcpu *vcpu,
     enum vmx_nested_prepared_entry_release disposition)
@@ -4525,8 +4586,7 @@ vmx_nested_prepared_entry_release(struct vmx_vcpu *vcpu,
 		    __func__, vcpu->nested.phase, disposition);
 
 	id = &vcpu->nested_vmcs02_plan.id;
-	error = vmx_nested_vmcs02_resources_intel_release(vcpu,
-	    &vcpu->nested_vmcs02_resources);
+	error = vmx_nested_release_retained_resources(vcpu);
 	if (error != 0)
 		panic("%s: cannot release nested VMCS02 resources: %d",
 		    __func__, error);
@@ -5547,6 +5607,18 @@ vmx_vcpu_cleanup(void *vcpui)
 			    __func__, error);
 	}
 	if (vcpu->nested_hot_failure_detached) {
+		if (vcpu->nested_l0_continuation.state ==
+		    VMX_NESTED_L0_CONTINUATION_ABORTED) {
+			error = vmx_nested_l0_continuation_validate(
+			    &vcpu->nested_l0_continuation);
+			if (error != 0 || !vmx_nested_vmcs02_id_equal(
+			    &vcpu->nested_l0_continuation.id,
+			    &vcpu->nested_entry_runtime.id))
+				panic("%s: inconsistent detached continuation",
+				    __func__);
+			vmx_nested_l0_continuation_init(
+			    &vcpu->nested_l0_continuation);
+		}
 		if (!(vcpu->nested_entry_runtime.state ==
 		    VMX_NESTED_ENTRY_RUNTIME_ABORTED &&
 		    vcpu->nested_entry_runtime.rollback_failed &&
@@ -5559,8 +5631,7 @@ vmx_vcpu_cleanup(void *vcpui)
 		    VMX_NESTED_TSC_AUX_L1))
 			panic("%s: incomplete recovered hot-entry failure",
 			    __func__);
-		error = vmx_nested_vmcs02_resources_intel_release(vcpu,
-		    &vcpu->nested_vmcs02_resources);
+		error = vmx_nested_release_retained_resources(vcpu);
 		if (error != 0)
 			panic("%s: cannot release detached hot-entry "
 			    "resources: %d", __func__, error);
@@ -5685,6 +5756,7 @@ vmx_vcpu_cleanup(void *vcpui)
 	free(vcpu->pir_desc, M_VMX);
 	free(vcpu->apic_page, M_VMX);
 	free(vcpu->nested_vmcs02, M_VMX);
+	free(vcpu->nested_entry_scratch, M_VMX);
 	free(vcpu->nested_vmcs_scratch, M_VMX);
 	free(vcpu->nested_l1_io_bitmap_scratch, M_VMX);
 	free(vcpu->nested_l1_io_bitmap, M_VMX);
@@ -5701,7 +5773,7 @@ vmx_cleanup(void *vmi)
 	struct vmx *vmx = vmi;
 	int error;
 
-	if (virtual_interrupt_delivery)
+	if (vmx->apic_access_mapped)
 		vm_unmap_mmio(vmx->vm, DEFAULT_APIC_BASE, PAGE_SIZE);
 
 	free(vmx->msr_bitmap, M_VMX);
@@ -6398,6 +6470,8 @@ struct vlapic_vtx {
 	struct pir_desc	*pir_desc;
 	struct vmx_vcpu	*vcpu;
 	u_int	pending_prio;
+	struct mtx ingress_lock;
+	bool apicv;
 };
 
 #define VPR_PRIO_BIT(vpr)	(1 << ((vpr) >> 4))
@@ -6470,6 +6544,31 @@ vmx_set_intr_ready(struct vlapic *vlapic, int vector, bool level)
 
 	VMX_CTR_PIR(vlapic, pir_desc, notify, vector, level,
 	    "vmx_set_intr_ready");
+	return (notify);
+}
+
+/*
+ * Interrupt producers can run while the management thread owns a frozen
+ * vCPU. Serialize pre-run arrivals with migration of the pending bits.
+ * Once the CPU model is frozen, the routing decision is immutable.
+ */
+static int
+vmx_configurable_intr_ready(struct vlapic *vlapic, int vector, bool level)
+{
+	struct vlapic_vtx *lapic = (struct vlapic_vtx *)vlapic;
+	bool locked;
+	int notify;
+
+	locked = (atomic_load_acq_int(&lapic->vcpu->vmx->nested_vmx_exposure) &
+	    VMX_NESTED_EXPOSURE_LOCKED) != 0;
+	if (!locked)
+		mtx_lock_spin(&lapic->ingress_lock);
+	if (lapic->apicv)
+		notify = vmx_set_intr_ready(vlapic, vector, level);
+	else
+		notify = vlapic_set_intr_ready_irr(vlapic, vector, level);
+	if (!locked)
+		mtx_unlock_spin(&lapic->ingress_lock);
 	return (notify);
 }
 
@@ -6648,6 +6747,7 @@ vmx_enable_x2apic_mode_vid(struct vlapic *vlapic)
 		 * The MSR bitmap is shared by all vcpus so modify it only
 		 * once in the context of vcpu 0.
 		 */
+		vmx->apic_access_mapped = false;
 		error = vmx_allow_x2apic_msrs(vmx);
 		if (error != 0)
 			panic("%s: cannot update x2APIC MSR bitmap: %d",
@@ -6666,67 +6766,41 @@ vmx_post_intr(struct vlapic *vlapic, int hostcpu)
  * Transfer the pending interrupts in the PIR descriptor to the IRR
  * in the virtual APIC page.
  */
+static int
+vmx_drain_pir(struct vmx_vcpu *vcpu)
+{
+	struct LAPIC *page = (struct LAPIC *)vcpu->apic_page;
+	struct pir_desc *desc = vcpu->pir_desc;
+	uint32_t *irr;
+	uint64_t bits;
+	int i, rvi = -1;
+
+	if (!atomic_cmpset_long(&desc->pending, 1, 0))
+		return (-1);
+	for (i = 0; i < nitems(desc->pir); i++) {
+		bits = atomic_readandclear_long(&desc->pir[i]);
+		if (bits == 0)
+			continue;
+		irr = &page->irr0 + 8 * i;
+		atomic_set_int(&irr[0], (uint32_t)bits);
+		atomic_set_int(&irr[4], bits >> 32);
+		rvi = 64 * i + flsl(bits) - 1;
+	}
+	return (rvi);
+}
+
 static void
 vmx_inject_pir(struct vlapic *vlapic)
 {
-	struct vlapic_vtx *vlapic_vtx;
-	struct pir_desc *pir_desc;
-	struct LAPIC *lapic;
-	uint64_t val, pirval;
-	int rvi, pirbase = -1;
+	int rvi;
 	uint16_t intr_status_old, intr_status_new;
 
-	vlapic_vtx = (struct vlapic_vtx *)vlapic;
-	pir_desc = vlapic_vtx->pir_desc;
-	if (atomic_cmpset_long(&pir_desc->pending, 1, 0) == 0) {
-		VLAPIC_CTR0(vlapic, "vmx_inject_pir: "
-		    "no posted interrupt pending");
-		return;
-	}
-
-	pirval = 0;
-	pirbase = -1;
-	lapic = vlapic->apic_page;
-
-	val = atomic_readandclear_long(&pir_desc->pir[0]);
-	if (val != 0) {
-		lapic->irr0 |= val;
-		lapic->irr1 |= val >> 32;
-		pirbase = 0;
-		pirval = val;
-	}
-
-	val = atomic_readandclear_long(&pir_desc->pir[1]);
-	if (val != 0) {
-		lapic->irr2 |= val;
-		lapic->irr3 |= val >> 32;
-		pirbase = 64;
-		pirval = val;
-	}
-
-	val = atomic_readandclear_long(&pir_desc->pir[2]);
-	if (val != 0) {
-		lapic->irr4 |= val;
-		lapic->irr5 |= val >> 32;
-		pirbase = 128;
-		pirval = val;
-	}
-
-	val = atomic_readandclear_long(&pir_desc->pir[3]);
-	if (val != 0) {
-		lapic->irr6 |= val;
-		lapic->irr7 |= val >> 32;
-		pirbase = 192;
-		pirval = val;
-	}
-
-	VLAPIC_CTR_IRR(vlapic, "vmx_inject_pir");
-
+	rvi = vmx_drain_pir(((struct vlapic_vtx *)vlapic)->vcpu);
 	/*
 	 * Update RVI so the processor can evaluate pending virtual
 	 * interrupts on VM-entry.
 	 *
-	 * It is possible for pirval to be 0 here, even though the
+	 * It is possible for the PIR to be empty here, even though the
 	 * pending bit has been set. The scenario is:
 	 * CPU-Y is sending a posted interrupt to CPU-X, which
 	 * is running a guest and processing posted interrupts in h/w.
@@ -6743,8 +6817,7 @@ vmx_inject_pir(struct vlapic *vlapic)
 	 *   (vm exit)
 	 *   pending bit set, PIR 0
 	 */
-	if (pirval != 0) {
-		rvi = pirbase + flsl(pirval) - 1;
+	if (rvi >= 0) {
 		intr_status_old = vmcs_read(VMCS_GUEST_INTR_STATUS);
 		intr_status_new = (intr_status_old & 0xFF00) | rvi;
 		if (intr_status_new > intr_status_old) {
@@ -6754,6 +6827,119 @@ vmx_inject_pir(struct vlapic *vlapic)
 			    intr_status_old, intr_status_new);
 		}
 	}
+}
+
+static void
+vmx_lapic_configure(struct vlapic_vtx *lapic, bool apicv)
+{
+	struct vlapic *vlapic = &lapic->vlapic;
+
+	lapic->apicv = apicv;
+	vlapic->ops.pending_intr = apicv ? vmx_pending_intr : NULL;
+	vlapic->ops.intr_accepted = apicv ? vmx_intr_accepted : NULL;
+	vlapic->ops.set_tmr = apicv ? vmx_set_tmr : NULL;
+	vlapic->ops.enable_x2apic_mode = apicv ? vmx_enable_x2apic_mode_vid :
+	    (tpr_shadowing ? vmx_enable_x2apic_mode_ts : NULL);
+	vlapic->ops.post_intr = apicv && posted_interrupts ? vmx_post_intr : NULL;
+}
+
+static void
+vmx_vcpu_set_apicv(struct vlapic_vtx *lapic, bool enable)
+{
+	struct vmx_vcpu *vcpu;
+	struct LAPIC *page;
+	uint64_t bits;
+	uint32_t secondary, primary, pin;
+	bool x2;
+	int j, rvi;
+
+	vcpu = lapic->vcpu;
+	page = lapic->vlapic.apic_page;
+	x2 = (vlapic_get_apicbase(&lapic->vlapic) & APICBASE_X2APIC) != 0;
+	secondary = vcpu->cap.proc_ctls2 & ~VMX_APICV_SECONDARY;
+	primary = vcpu->cap.proc_ctls;
+	pin = pinbased_ctls & ~PINBASED_POSTED_INTERRUPT;
+	if (enable) {
+		secondary |= PROCBASED2_APIC_REGISTER_VIRTUALIZATION |
+		    PROCBASED2_VIRTUAL_INTERRUPT_DELIVERY |
+		    (x2 ? PROCBASED2_VIRTUALIZE_X2APIC_MODE :
+		    PROCBASED2_VIRTUALIZE_APIC_ACCESSES);
+		pin = pinbased_ctls;
+	}
+	primary &= ~(PROCBASED_USE_TPR_SHADOW | PROCBASED_CR8_LOAD_EXITING |
+	    PROCBASED_CR8_STORE_EXITING);
+	if (enable || !x2)
+		primary |= PROCBASED_USE_TPR_SHADOW;
+	else
+		primary |= PROCBASED_CR8_LOAD_EXITING |
+		    PROCBASED_CR8_STORE_EXITING;
+
+	mtx_lock_spin(&lapic->ingress_lock);
+	VMPTRLD(vcpu->vmcs);
+	vmcs_write(VMCS_PIN_BASED_CTLS, pin);
+	vmcs_write(VMCS_PRI_PROC_BASED_CTLS, primary);
+	vmcs_write(VMCS_SEC_PROC_BASED_CTLS, secondary);
+	rvi = 0;
+	/* Preserve pre-run IRQs when their backing store changes. */
+	if (!enable)
+		vmx_drain_pir(vcpu);
+	for (j = 0; enable && j < nitems(vcpu->pir_desc->pir); j++) {
+		uint32_t *irr = &page->irr0 + 8 * j;
+		uint32_t *tmr = &page->tmr0 + 8 * j;
+		bits = irr[0] | (uint64_t)irr[4] << 32;
+		if (bits != 0)
+			rvi = j * 64 + flsl(bits) - 1;
+		vmcs_write(VMCS_EOI_EXIT(j * 64),
+		    tmr[0] | (uint64_t)tmr[4] << 32);
+	}
+	vmcs_write(VMCS_GUEST_INTR_STATUS, rvi);
+	VMCLEAR(vcpu->vmcs);
+	vcpu->cap.proc_ctls = primary;
+	vcpu->cap.proc_ctls2 = secondary;
+	lapic->pending_prio = 0;
+	vmx_lapic_configure(lapic, enable);
+	mtx_unlock_spin(&lapic->ingress_lock);
+}
+
+/* No vCPU has entered, and the capability ioctl freezes topology and vCPUs. */
+static int
+vmx_set_apicv(struct vmx *vmx, bool enable)
+{
+	struct vcpu *generic;
+	bool map, x2;
+	int error, i;
+
+	enable = enable && virtual_interrupt_delivery;
+	if (vmx->apicv == enable)
+		return (0);
+
+	generic = vm_vcpu(vmx->vm, 0);
+	x2 = generic != NULL && (vlapic_get_apicbase(vm_lapic(generic)) &
+	    APICBASE_X2APIC) != 0;
+	map = enable && !x2;
+	if (map && !vmx->apic_access_mapped) {
+		error = vm_map_mmio(vmx->vm, DEFAULT_APIC_BASE, PAGE_SIZE,
+		    APIC_ACCESS_ADDRESS);
+		if (error != 0)
+			return (error);
+	} else if (!map && vmx->apic_access_mapped)
+		vm_unmap_mmio(vmx->vm, DEFAULT_APIC_BASE, PAGE_SIZE);
+	vmx->apic_access_mapped = map;
+	if (enable && x2)
+		vmx_allow_x2apic_msrs(vmx);
+	else
+		for (i = 0x800; i <= MSR_APIC_SELF_IPI; i++)
+			msr_bitmap_change_access(vmx->msr_bitmap, i,
+			    MSR_BITMAP_ACCESS_NONE);
+
+	for (i = 0; i < vm_get_maxcpus(vmx->vm); i++) {
+		generic = vm_vcpu(vmx->vm, i);
+		if (generic == NULL)
+			continue;
+		vmx_vcpu_set_apicv((struct vlapic_vtx *)vm_lapic(generic), enable);
+	}
+	vmx->apicv = enable;
+	return (0);
 }
 
 static struct vlapic *
@@ -6777,20 +6963,13 @@ vmx_vlapic_init(void *vcpui)
 	vlapic_vtx->pir_desc = vcpu->pir_desc;
 	vlapic_vtx->vcpu = vcpu;
 
-	if (tpr_shadowing) {
-		vlapic->ops.enable_x2apic_mode = vmx_enable_x2apic_mode_ts;
-	}
-
-	if (virtual_interrupt_delivery) {
-		vlapic->ops.set_intr_ready = vmx_set_intr_ready;
-		vlapic->ops.pending_intr = vmx_pending_intr;
-		vlapic->ops.intr_accepted = vmx_intr_accepted;
-		vlapic->ops.set_tmr = vmx_set_tmr;
-		vlapic->ops.enable_x2apic_mode = vmx_enable_x2apic_mode_vid;
-	}
-
-	if (posted_interrupts)
-		vlapic->ops.post_intr = vmx_post_intr;
+	mtx_init(&vlapic_vtx->ingress_lock, "VMX interrupt routing", NULL,
+	    MTX_SPIN);
+	if (virtual_interrupt_delivery && nested_vmx_allowed)
+		vlapic->ops.set_intr_ready = vmx_configurable_intr_ready;
+	else
+		vlapic->ops.set_intr_ready = vmx->apicv ? vmx_set_intr_ready : NULL;
+	vmx_lapic_configure(vlapic_vtx, vmx->apicv);
 
 	vlapic_init(vlapic);
 
@@ -6802,6 +6981,7 @@ vmx_vlapic_cleanup(struct vlapic *vlapic)
 {
 
 	vlapic_cleanup(vlapic);
+	mtx_destroy(&((struct vlapic_vtx *)vlapic)->ingress_lock);
 	free(vlapic, M_VLAPIC);
 }
 
@@ -6815,6 +6995,8 @@ struct vmx_snapshot_vmcs_state {
 	uint64_t regs[20];
 	struct seg_desc descs[10];
 	uint64_t any[7];
+	uint64_t debugctl;
+	bool has_debugctl;
 };
 
 /* Unpublished ordinary architectural state for one frozen restore vCPU. */
@@ -7424,7 +7606,7 @@ vmx_vcpu_nested_snapshot(struct vmx_vcpu *vcpu,
 	if (error != 0)
 		goto out;
 	error = vmx_nested_exposure_restore_validate(
-	    &vmx_nested_virtual_capabilities, &view.state,
+	    &vcpu->vmx->nested_vmcs_registry.capabilities, &view.state,
 	    nested_vmx_allowed != 0 && vmx_nested_guest_enabled(vcpu->vmx));
 	if (error != 0)
 		goto out;
@@ -7877,6 +8059,19 @@ vmx_snapshot_vmcs_state(struct vmcs *vmcs, int running,
 		SNAPSHOT_VAR_OR_LEAVE(*val, meta, error, done);
 	}
 
+	if (candidate->has_debugctl) {
+		val = meta->op == VM_SNAPSHOT_SAVE ? &candidate->debugctl :
+		    &rollback->debugctl;
+		error = vmcs_getany(vmcs, running, VMCS_GUEST_IA32_DEBUGCTL,
+		    val);
+		if (error != 0)
+			return (error);
+		SNAPSHOT_VAR_OR_LEAVE(candidate->debugctl, meta, error, done);
+		if ((candidate->debugctl &
+		    ~vmx_nested_virtual_capabilities.debugctl_allowed) != 0)
+			return (EINVAL);
+	}
+
 	return (0);
 done:
 	return (error);
@@ -7909,6 +8104,9 @@ vmx_snapshot_vmcs_state_apply(struct vmcs *vmcs, int running,
 		if (error != 0)
 			return (error);
 	}
+	if (state->has_debugctl)
+		return (vmcs_setany(vmcs, running, VMCS_GUEST_IA32_DEBUGCTL,
+		    state->debugctl));
 	return (0);
 }
 
@@ -8001,6 +8199,9 @@ vmx_vcpu_snapshot(void *vcpui, struct vm_snapshot_meta *meta)
 		return (EINVAL);
 	}
 
+	/* The enabled nested capability signature identifies this layout. */
+	snapshot_vmcs.has_debugctl = vmx_nested_guest_enabled(vmx);
+	rollback_vmcs.has_debugctl = snapshot_vmcs.has_debugctl;
 	err = vmx_snapshot_vmcs_state(vmcs, run, meta, &snapshot_vmcs,
 	    &rollback_vmcs);
 	if (err != 0)
@@ -8696,7 +8897,8 @@ vmx_nested_l1_exit_publish_vmcs12(void *arg,
 	return (vmx_nested_vmcs_registry_publish_vmexit(
 	    &vcpu->vmx->nested_vmcs_registry, id->vmcs12_gpa,
 	    vcpu->vcpuid, vcpu->nested_vmcs_scratch,
-	    VMX_NESTED_VMCS_REGION_SIZE, exit->execution_epoch));
+	    VMX_NESTED_VMCS_REGION_SIZE, exit->execution_epoch,
+	    vcpu->nested.machine.epoch));
 }
 
 static void
@@ -9011,7 +9213,11 @@ vmx_nested_exit_msrs_prepare(struct vmx_vcpu *vcpu,
 		}
 		l1_validation_control = load_base.l1_control;
 		l1_validation_arch = load_base.l1_arch;
-		l1_validation_software = vcpu->nested_l1_software_msrs;
+		/*
+		 * VM exit preserves the software-managed MSRs unless
+		 * L1 replaces them in its VM-exit MSR-load list.
+		 */
+		l1_validation_software = vcpu->nested_l2_software_msrs;
 		memset(&l1_virtual, 0, sizeof(l1_virtual));
 		l1_virtual.capabilities = &snapshot->capabilities;
 		l1_virtual.control = &l1_validation_control;
@@ -9052,7 +9258,7 @@ vmx_nested_exit_msrs_prepare(struct vmx_vcpu *vcpu,
 		failed_entry = 0;
 		error = vmx_nested_vmexit_msr_load_prepare(
 		    &snapshot->capabilities, &load_base,
-		    &vcpu->nested_l1_software_msrs, true,
+		    &vcpu->nested_l2_software_msrs, true,
 		    vmx_have_msr_tsc_aux, vcpu->nested_msr_workspace.plan,
 		    count, vcpu->nested_msr_workspace.rollback,
 		    vcpu->nested_msr_workspace.capacity,
@@ -10369,13 +10575,12 @@ vmx_nested_final_hardware_prepare(struct vmx_vcpu *vcpu,
     const struct vmx_nested_entry_event_plan *event)
 {
 	struct vmx_nested_entry_environment environment;
-	struct vmx_nested_vmcs02_program program;
-	struct vmx_nested_vmcs02_plan plan;
+	struct vmx_nested_entry_scratch *scratch;
 	struct vmx_nested_software_msrs software;
 	const struct vmx_nested_vmcs02_id *id;
 	int error;
 
-	if (vcpu == NULL || event == NULL ||
+	if (vcpu == NULL || vcpu->nested_entry_scratch == NULL || event == NULL ||
 	    !vcpu->nested_vmcs02_plan_valid)
 		return (EINVAL);
 	/*
@@ -10383,17 +10588,19 @@ vmx_nested_final_hardware_prepare(struct vmx_vcpu *vcpu,
 	 * intentionally left out of hardware and processed from the captured
 	 * value-only L2 image by the frozen exit coordinator.
 	 */
+	scratch = vcpu->nested_entry_scratch;
 	id = &vcpu->nested_vmcs02_plan.id;
 	error = vmx_nested_entry_environment_intel_final_program(vcpu,
-	    event, &environment, &plan, &software, &program);
+	    event, &environment, &scratch->plan, &software,
+	    &scratch->program);
 	if (error != 0)
 		return (error);
-	error = vmx_nested_vpid_flush(vcpu, &plan.image.vpid);
+	error = vmx_nested_vpid_flush(vcpu, &scratch->plan.image.vpid);
 	if (error != 0)
 		return (error);
 	error = vmx_nested_hardware_entry_prepare(
 	    &vcpu->nested_entry_runtime, id,
-	    vcpu->nested_entry_msr_count, &software, &program,
+	    vcpu->nested_entry_msr_count, &software, &scratch->program,
 	    &vmx_nested_hardware_entry_intel_ops, vcpu);
 	if (error != 0)
 		return (error);
@@ -10404,7 +10611,7 @@ vmx_nested_final_hardware_prepare(struct vmx_vcpu *vcpu,
 	 * earlier preliminary environment.
 	 */
 	vcpu->nested_entry_environment = environment;
-	vcpu->nested_vmcs02_plan = plan;
+	vcpu->nested_vmcs02_plan = scratch->plan;
 	vcpu->nested_l2_software_msrs = software;
 	return (0);
 }
@@ -10459,14 +10666,20 @@ vmx_nested_l2_intel_capture_software(void *arg,
     struct vmx_nested_software_msrs *software)
 {
 	struct vmx_nested_l2_intel_transaction *transaction;
+	int error;
 
 	transaction = arg;
 	if (transaction == NULL || transaction->vcpu == NULL ||
 	    software == NULL || !transaction->critical_held ||
 	    curthread->td_critnest == 0)
 		return (EINVAL);
-	return (vmx_nested_software_msr_capture(vmx_have_msr_tsc_aux,
-	    &vmx_nested_hardware_msr_ops, NULL, software));
+	error = vmx_nested_software_msr_capture(vmx_have_msr_tsc_aux,
+	    &vmx_nested_hardware_msr_ops, NULL, software);
+	if (error == 0 && transaction->vcpu->nested_tsc_aux_residency ==
+	    VMX_NESTED_TSC_AUX_L2_PAUSED)
+		software->tsc_aux =
+		    transaction->vcpu->nested_l2_software_msrs.tsc_aux;
+	return (error);
 }
 
 static int
@@ -10537,11 +10750,67 @@ vmx_nested_l2_intel_resources_intact(
 }
 
 static int
+vmx_nested_l2_intel_abandon_detached(void *arg,
+    const struct vmx_nested_vmcs02_id *id, uint64_t generation,
+    uint32_t exit_reason, int capture_error)
+{
+	struct vmx_nested_l2_intel_transaction *transaction = arg;
+	struct vmx_vcpu *vcpu = transaction->vcpu;
+	bool complete;
+	int error;
+
+	if (!vmx_nested_vmcs02_intel_inactive(&vcpu->nested_vmcs02_intel) ||
+	    !vmx_nested_l2_intel_resources_intact(transaction, id, generation) ||
+	    vcpu->nested_vmcs02_resources.resource_generation != generation ||
+	    !vmx_nested_vmcs02_id_equal(&vcpu->nested_vmcs02_resources.id, id) ||
+	    vcpu->nested_hot_failure_detached || vcpu->nested_l2_portable_valid)
+		return (EPROTO);
+	printf("%s: VM %s vCPU %d rejected L2 state after exit %#x "
+	    "(generation %ju, error %d)\n", __func__, vm_name(vcpu->vmx->vm),
+	    vcpu->vcpuid, exit_reason, (uintmax_t)generation, capture_error);
+	/* VMCS02 is clear. Restore the MSRs before dropping the CPU pin. */
+	error = vmx_nested_l2_intel_install_l1(transaction, id, &complete);
+	if (error != 0 || !complete)
+		return (EIO);
+	vmx_nested_software_msrs_commit(vcpu, VMX_NESTED_HARDWARE_MSR_EXIT);
+	transaction->l1_msrs_installed = false;
+	vcpu->nested_hot_failure_detached = true;
+	return (0);
+}
+
+static int
+vmx_nested_l2_intel_release_generation(struct vmx_vcpu *vcpu,
+    const struct vmx_nested_vmcs02_id *id, uint64_t generation)
+{
+	const struct vmx_nested_vmcs02_resources *resources;
+
+	resources = &vcpu->nested_vmcs02_resources;
+	if (generation != resources->resource_generation ||
+	    !vmx_nested_vmcs02_id_equal(id, &resources->id))
+		return (ESTALE);
+	return (vmx_nested_release_retained_resources(vcpu));
+}
+
+static int
+vmx_nested_finish_frozen_release(void *arg)
+{
+	struct vmx_vcpu *vcpu = arg;
+	int error;
+
+	error = vmx_nested_release_retained_resources(vcpu);
+	if (error == 0)
+		memset(&vcpu->nested_vmcs02_resources, 0,
+		    sizeof(vcpu->nested_vmcs02_resources));
+	return (error);
+}
+
+static int
 vmx_nested_l2_intel_release_resources(void *arg,
     const struct vmx_nested_vmcs02_id *id, uint64_t generation,
     bool *rollback_complete)
 {
 	struct vmx_nested_l2_intel_transaction *transaction;
+	struct vmx_vcpu *vcpu;
 	int error;
 
 	transaction = arg;
@@ -10549,13 +10818,29 @@ vmx_nested_l2_intel_release_resources(void *arg,
 	    rollback_complete == NULL || transaction->critical_held ||
 	    !transaction->l1_msrs_installed)
 		return (EINVAL);
-	error = vmx_nested_vmcs02_resources_intel_release(transaction->vcpu,
-	    &transaction->vcpu->nested_vmcs02_resources);
-	if (error != 0) {
-		*rollback_complete = vmx_nested_l2_intel_resources_intact(
-		    transaction, id, generation);
+	/*
+	 * VMCS02 is detached, but vm_run still owns a RUNNING vCPU with
+	 * interrupts disabled. Retain the exact descriptor and leases until
+	 * vm_run has restored the host FPU, left critical and frozen the vCPU.
+	 */
+	vcpu = transaction->vcpu;
+	*rollback_complete = vmx_nested_l2_intel_resources_intact(transaction,
+	    id, generation);
+	if (!*rollback_complete || generation !=
+	    vcpu->nested_vmcs02_resources.resource_generation ||
+	    !vmx_nested_vmcs02_id_equal(id, &vcpu->nested_vmcs02_resources.id))
+		return (ESTALE);
+	if (vcpu->vcpu->finish_frozen != NULL ||
+	    vcpu->nested_vmcs02_intel.transaction_active ||
+	    vcpu->nested_vmcs02_intel.launch.current)
+		return (EBUSY);
+	error = vmx_nested_vmcs02_lease_owner_validate(
+	    &vcpu->nested_vmcs02_leases);
+	if (error == 0)
+		error = vmx_nested_ept_binding_validate(&vcpu->nested_ept_binding);
+	if (error != 0)
 		return (error);
-	}
+	vcpu->vcpu->finish_frozen = vmx_nested_finish_frozen_release;
 	vmx_nested_software_msrs_commit(transaction->vcpu,
 	    VMX_NESTED_HARDWARE_MSR_EXIT);
 	transaction->l1_msrs_installed = false;
@@ -10570,19 +10855,22 @@ vmx_nested_l2_intel_program_existing(
     const struct vmx_nested_vmcs02_resources *resources)
 {
 	struct vmx_nested_vmcs02_apply_result result;
-	struct vmx_nested_vmcs02_hardware_plan hardware;
-	struct vmx_nested_vmcs02_program program;
+	struct vmx_nested_entry_scratch *scratch;
 	int error;
 
+	scratch = transaction->vcpu->nested_entry_scratch;
+	if (scratch == NULL)
+		return (EINVAL);
 	error = vmx_nested_vmcs02_bind(&plan->image,
-	    &transaction->environment.l0_host, resources, &hardware);
+	    &transaction->environment.l0_host, resources, &scratch->candidate.hardware);
 	if (error == 0)
-		error = vmx_nested_vmcs02_program_build(&hardware, &program);
+		error = vmx_nested_vmcs02_program_build(&scratch->candidate.hardware,
+		    &scratch->candidate.program);
 	if (error == 0)
 		error = vmx_nested_vpid_flush(transaction->vcpu,
 		    &plan->image.vpid);
 	if (error == 0)
-		error = vmx_nested_vmcs02_program_apply(&program,
+		error = vmx_nested_vmcs02_program_apply(&scratch->candidate.program,
 		    vmx_nested_vmcs02_intel_apply_ops(),
 		    &transaction->vcpu->nested_vmcs02_intel, &result);
 	return (error);
@@ -10595,7 +10883,6 @@ vmx_nested_l2_intel_rollback_hot(void *arg,
     bool *rollback_complete)
 {
 	struct vmx_nested_l2_intel_transaction *transaction;
-	struct vmx_nested_vmcs02_resources fixed;
 	struct vmx_nested_vmcs02_plan rebound;
 	int error;
 
@@ -10605,17 +10892,17 @@ vmx_nested_l2_intel_rollback_hot(void *arg,
 	    curthread->td_critnest == 0)
 		return (EINVAL);
 	*rollback_complete = false;
-	error = vmx_nested_entry_environment_intel_rebind_portable(
-	    transaction->vcpu, portable, plan,
-	    &vmx_nested_hardware_controls, &transaction->environment,
-	    &fixed, &rebound);
-	if (error != 0)
-		return (error);
 	transaction->critical_held = true;
 	if (vmptrld(transaction->vcpu->vmcs) != VM_SUCCESS) {
 		error = EIO;
 		goto fail;
 	}
+	error = vmx_nested_entry_environment_intel_refresh_portable_current(
+	    transaction->vcpu, portable, plan, &vmx_nested_hardware_controls,
+	    &transaction->vcpu->nested_vmcs02_resources,
+	    &transaction->environment, &rebound);
+	if (error != 0)
+		goto fail;
 	if (transaction->l1_msrs_installed) {
 		error = vmx_nested_software_msrs_rollback(transaction->vcpu,
 		    VMX_NESTED_HARDWARE_MSR_EXIT);
@@ -10657,11 +10944,7 @@ fail:
 			error = EIO;
 	}
 	(void)vmx_nested_l2_intel_clear_unpin(transaction);
-	if (vmx_nested_l2_intel_resources_intact(transaction, &plan->id,
-	    transaction->vcpu->nested_vmcs02_resources.resource_generation))
-		(void)vmx_nested_vmcs02_resources_intel_release(
-		    transaction->vcpu,
-		    &transaction->vcpu->nested_vmcs02_resources);
+	/* Failed reconstruction retains the leases for the fail-stop owner. */
 	return (error);
 }
 
@@ -10671,6 +10954,7 @@ vmx_nested_l2_freeze_intel_ops = {
 	.detach = vmx_nested_l2_intel_detach,
 	.install_l1 = vmx_nested_l2_intel_install_l1,
 	.release_resources = vmx_nested_l2_intel_release_resources,
+	.abandon_detached = vmx_nested_l2_intel_abandon_detached,
 	.rollback_hot = vmx_nested_l2_intel_rollback_hot,
 };
 
@@ -10955,8 +11239,8 @@ vmx_nested_l2_intel_release_unentered(void *arg,
 	    curthread->td_critnest != 0)
 		return (EINVAL);
 	*rollback_complete = false;
-	error = vmx_nested_vmcs02_resources_intel_release(transaction->vcpu,
-	    &transaction->vcpu->nested_vmcs02_resources);
+	error = vmx_nested_l2_intel_release_generation(transaction->vcpu,
+	    id, generation);
 	if (error != 0) {
 		*rollback_complete = vmx_nested_l2_intel_resources_intact(
 		    transaction, id, generation);
@@ -11043,8 +11327,6 @@ vmx_nested_l0_freeze_intel(void *arg,
 	vcpu->nested_l2_portable_valid = true;
 	vcpu->nested_portable_generation = generation;
 	vcpu->nested_l2_software_msrs = portable.software_msrs;
-	memset(&vcpu->nested_vmcs02_resources, 0,
-	    sizeof(vcpu->nested_vmcs02_resources));
 	*portable_generation = generation;
 	return (0);
 }
@@ -11106,15 +11388,15 @@ vmx_nested_l0_thaw_commit_hot_intel(struct vmx_vcpu *vcpu)
 {
 	struct vmx_nested_l2_intel_transaction transaction;
 	struct vmx_nested_entry_environment environment;
-	struct vmx_nested_vmcs02_plan plan;
-	struct vmx_nested_vmcs02_plan refreshed;
+	struct vmx_nested_entry_scratch *scratch;
 	const struct vmx_nested_vmcs02_id *id;
 	uint64_t generation;
 	int error;
 
-	if (vcpu == NULL || !vcpu->nested_thaw_resources_valid ||
+	if (vcpu == NULL || vcpu->nested_entry_scratch == NULL || !vcpu->nested_thaw_resources_valid ||
 	    curthread->td_critnest == 0)
 		return (EINVAL);
+	scratch = vcpu->nested_entry_scratch;
 	id = &vcpu->nested_l0_continuation.id;
 	/*
 	 * Frozen thaw may be prepared on a different CPU.  VMCS01 is current
@@ -11125,10 +11407,10 @@ vmx_nested_l0_thaw_commit_hot_intel(struct vmx_vcpu *vcpu)
 	    vmx_nested_entry_environment_intel_refresh_portable_current(vcpu,
 	    &vcpu->nested_l2_portable, &vcpu->nested_l2_thaw_staged.plan,
 	    &vmx_nested_hardware_controls, &vcpu->nested_thaw_resources,
-	    &environment, &refreshed);
+	    &environment, &scratch->plan);
 	if (error != 0)
 		return (error);
-	vcpu->nested_l2_thaw_staged.plan = refreshed;
+	vcpu->nested_l2_thaw_staged.plan = scratch->plan;
 	memset(&transaction, 0, sizeof(transaction));
 	transaction.vcpu = vcpu;
 	transaction.environment = environment;
@@ -11138,7 +11420,7 @@ vmx_nested_l0_thaw_commit_hot_intel(struct vmx_vcpu *vcpu)
 	error = vmx_nested_l0_continuation_thaw_commit_hot(
 	    &vcpu->nested_l0_continuation, &vcpu->nested_entry_runtime, id,
 	    &vcpu->nested_l2_thaw_staged,
-	    &vmx_nested_l2_thaw_staged_hot_intel_ops, &transaction, &plan,
+	    &vmx_nested_l2_thaw_staged_hot_intel_ops, &transaction, &scratch->plan,
 	    &generation);
 	if (error != 0)
 		return (error);
@@ -11149,7 +11431,7 @@ vmx_nested_l0_thaw_commit_hot_intel(struct vmx_vcpu *vcpu)
 		    __func__);
 	vcpu->nested_entry_environment = environment;
 	vcpu->nested_vmcs02_resources = vcpu->nested_thaw_resources;
-	vcpu->nested_vmcs02_plan = plan;
+	vcpu->nested_vmcs02_plan = scratch->plan;
 	/*
 	 * The thaw recomposed the plan from VMCS12, whose injection an earlier
 	 * entry delivered, and took the entry fields from the captured VMCS02.
@@ -11521,6 +11803,14 @@ vmx_nested_async_event_intel_peek(struct vmx_vcpu *vcpu,
 		rflags = image->l2_arch.rflags;
 	}
 	memset(&input, 0, sizeof(input));
+	/*
+	 * A new VMCS12 entry must reach VMCS02 before software reflects a
+	 * queued asynchronous event. Otherwise each retry can acknowledge
+	 * another IRQ at the same L2 RIP without ever entering the guest.
+	 * Leave the source pending for the next event check.
+	 */
+	input.nested_entry_pending =
+	    vcpu->nested.phase == VMX_NESTED_CONTEXT_ENTRY_PENDING;
 
 	/*
 	 * Intel's nested-event order places an open NMI window ahead of a
@@ -12197,7 +12487,8 @@ vmx_nested_publish_hot_synthetic_event_intel(
 	    VMX_NESTED_L0_CONTINUATION_HOT) {
 		error = vmx_nested_l0_continuation_exit_captured(
 		    &vcpu->nested_l0_continuation,
-		    &vcpu->nested_entry_runtime, id);
+		    &vcpu->nested_entry_runtime, id,
+		    &vcpu->nested_l2_portable, &vcpu->nested_l2_portable_valid);
 		if (error != 0)
 			panic("%s: captured synthetic exit retained its "
 			    "continuation: %d", __func__, error);
@@ -12621,6 +12912,7 @@ vmx_nested_run_unwind_intel(struct vmx_vcpu *vcpu,
 	if (event != NULL && event->active)
 		vmx_nested_entry_event_intel_abort(event);
 	id = &vcpu->nested_vmcs02_plan.id;
+select_unwind:
 	memset(&input, 0, sizeof(input));
 	input.runtime_state = vcpu->nested_entry_runtime.state;
 	input.continuation_state =
@@ -12667,6 +12959,10 @@ vmx_nested_run_unwind_intel(struct vmx_vcpu *vcpu,
 		    &vcpu->nested, &vcpu->nested_l0_continuation,
 		    &vcpu->nested_entry_runtime, id,
 		    &vmx_nested_hot_exit_intel_ops, vcpu);
+		if (error != 0 && vcpu->nested_hot_failure_detached &&
+		    vcpu->nested_entry_runtime.state ==
+		    VMX_NESTED_ENTRY_RUNTIME_ABORTED)
+			goto select_unwind;
 		if (error != 0)
 			panic("%s: hot-exit freeze failed: %d (original %d)",
 			    __func__, error, original_error);
@@ -13412,10 +13708,15 @@ vmx_run_nested(struct vmx_vcpu *vcpu, register_t rip, pmap_t pmap,
 		    &attempt.exit, false, &outer);
 		if (error != 0)
 			goto fail_intr;
+		/*
+		 * EPT handoff consumes the raw VMCS02 exit. Reflection compares
+		 * it with a second hardware capture before updating VMCS12.
+		 * The attempt plan already contains VMCS12 launch metadata.
+		 */
 		if (outer.dispatch ==
 		    VMX_NESTED_OUTER_EXIT_EPT_WALK) {
 			error = vmx_nested_publish_ept_exit_hot(vcpu,
-			    &attempt.exit);
+			    &information);
 			if (error != 0)
 				goto fail_intr;
 			error = vmx_nested_owner_defer_postentry(entry_owner,
@@ -13432,7 +13733,7 @@ vmx_run_nested(struct vmx_vcpu *vcpu, register_t rip, pmap_t pmap,
 		}
 		if (outer.action == VMX_NESTED_EXIT_REFLECT_L1) {
 			error = vmx_nested_publish_reflected_exit_hot(vcpu,
-			    &attempt.exit);
+			    &information);
 			if (error != 0)
 				goto fail_intr;
 			error = vmx_nested_owner_defer_postentry(entry_owner,
@@ -13894,6 +14195,53 @@ vmx_nested_cold_requeue_event(struct vmx_vcpu *vcpu)
 }
 
 static int
+vmx_nested_handle_ept_walk(struct vmx_vcpu *vcpu,
+    const struct vmx_nested_ept_handoff *ept,
+    const struct vmx_nested_ept_handoff_id *id)
+{
+	struct vmx_nested_ept_cache_key key;
+	struct vmx_nested_ept_cache_ref ref;
+	struct vmx_nested_ept_runtime runtime;
+	void *root;
+	bool cold;
+	int error, release_error;
+
+	key.eptp = ept->request.eptp;
+	key.mode_based_execute = ept->request.mode_based_execute;
+	error = vmx_nested_capabilities_signature(&ept->request.capabilities,
+	    &key.capability_signature);
+	if (error != 0)
+		return (error);
+	cold = vcpu->nested_l0_continuation.state ==
+	    VMX_NESTED_L0_CONTINUATION_COLD;
+	if (cold) {
+		/* The execution lease was retired at the frozen boundary. */
+		error = vmx_nested_ept_cache_acquire(&vcpu->nested_ept_cache,
+		    &key, &ref);
+		if (error != 0)
+			return (error);
+		root = ref.runtime_root;
+	} else {
+		error = vmx_nested_ept_binding_resolve(&vcpu->nested_ept_cache,
+		    &vcpu->nested_ept_binding, &key, &root);
+		if (error != 0)
+			return (error);
+	}
+	error = vmx_nested_ept_runtime_init(&runtime, vcpu->vcpu, root);
+	if (error == 0)
+		error = vmx_nested_internal_handle_ept(&vcpu->nested.internal,
+		    id, vmx_nested_ept_runtime_memory(&runtime),
+		    vmx_nested_ept_runtime_ops(), &runtime);
+	if (cold) {
+		release_error = vmx_nested_ept_cache_release(
+		    &vcpu->nested_ept_cache, &ref);
+		if (release_error != 0)
+			return (release_error);
+	}
+	return (error);
+}
+
+static int
 vmx_handle_internal_exit(void *vcpui)
 {
 	static const struct vmx_nested_continuation_handoff_ops
@@ -13916,20 +14264,18 @@ vmx_handle_internal_exit(void *vcpui)
 	struct vmx_nested_vmcs02_id continuation_id;
 	struct vmx_nested_entry_environment entry_environment;
 	struct vmx_nested_entry_environment_capture environment_capture;
-	struct vmx_nested_vmcs02_plan vmcs02_plan;
+	struct vmx_nested_vmcs02_plan *plan;
 	struct vmx_nested_software_msrs l1_software_msrs;
 	struct vmx_nested_software_msrs l2_software_msrs;
 	struct vmx_nested_vmcs02_resources l0_fixed_resources;
 	struct vmx_nested_vmcs02_id entry_id;
 	struct vmx_nested_instruction_runtime runtime;
-	struct vmx_nested_vmcs12_snapshot vmcs12_snapshot;
+	struct vmx_nested_vmcs12_snapshot *snapshot;
 	struct vmx_nested_ept_handoff *ept;
 	struct vmx_nested_ept_handoff_id ept_id;
 	struct vmx_nested_ept_handoff_result ept_result;
 	struct vmx_nested_cold_device_exit device_exit;
 	enum vmx_nested_cold_ept_disposition ept_disposition;
-	struct vmx_nested_ept_cache_key ept_key;
-	struct vmx_nested_ept_runtime ept_runtime;
 	struct vmx_nested_guest_memory_intel guest_memory;
 	struct vmx_nested_rejected_entry_commit rejection_commit;
 	struct vmx_nested_vmcs02_resources vmcs02_resources;
@@ -13940,7 +14286,6 @@ vmx_handle_internal_exit(void *vcpui)
 	bool internal_resolved;
 	uint64_t msr_generation;
 	uint32_t entry_msr_count;
-	void *runtime_root;
 	int error;
 
 	vcpu = vcpui;
@@ -13959,28 +14304,7 @@ vmx_handle_internal_exit(void *vcpui)
 		ept = &vcpu->nested.internal.operation.ept;
 		ept_id = ept->request.id;
 		if (!internal_resolved) {
-			ept_key.eptp = ept->request.eptp;
-			error = vmx_nested_capabilities_signature(
-			    &ept->request.capabilities,
-			    &ept_key.capability_signature);
-			if (error != 0)
-				return (error);
-			ept_key.mode_based_execute =
-			    ept->request.mode_based_execute;
-			error = vmx_nested_ept_binding_resolve(
-			    &vcpu->nested_ept_cache,
-			    &vcpu->nested_ept_binding, &ept_key,
-			    &runtime_root);
-			if (error != 0)
-				return (error);
-			error = vmx_nested_ept_runtime_init(&ept_runtime,
-			    vcpu->vcpu, runtime_root);
-			if (error != 0)
-				return (error);
-			error = vmx_nested_internal_handle_ept(
-			    &vcpu->nested.internal, &ept_id,
-			    vmx_nested_ept_runtime_memory(&ept_runtime),
-			    vmx_nested_ept_runtime_ops(), &ept_runtime);
+			error = vmx_nested_handle_ept_walk(vcpu, ept, &ept_id);
 			/*
 			 * An L1 EPT entry may change between the load and A/D
 			 * compare-exchange.  The handoff has returned to
@@ -14124,6 +14448,10 @@ vmx_handle_internal_exit(void *vcpui)
 		return (error);
 	if (instruction->result.disposition ==
 	    VMX_NESTED_INSTRUCTION_ENTRY_READY) {
+		if (vcpu->nested_entry_scratch == NULL)
+			return (EINVAL);
+		plan = &vcpu->nested_entry_scratch->plan;
+		snapshot = &vcpu->nested_entry_scratch->snapshot;
 		if (vcpu->nested_entry_runtime.state !=
 		    VMX_NESTED_ENTRY_RUNTIME_IDLE ||
 		    vcpu->nested_vmcs02_plan_valid)
@@ -14132,7 +14460,7 @@ vmx_handle_internal_exit(void *vcpui)
 		error = vmx_nested_vmcs_registry_snapshot(
 		    &vcpu->vmx->nested_vmcs_registry,
 		    vcpu->nested.machine.current_vmcs_gpa, vcpu->vcpuid,
-		    false, &vmcs12_snapshot);
+		    false, snapshot);
 		sx_sunlock(&vcpu->vmx->nested_vmcs_sx);
 		if (error != 0)
 			return (error);
@@ -14145,11 +14473,11 @@ vmx_handle_internal_exit(void *vcpui)
 		 */
 		if ((instruction->request.operation ==
 		    VMX_NESTED_INSTRUCTION_VMLAUNCH &&
-		    vmcs12_snapshot.launched) ||
+		    snapshot->launched) ||
 		    (instruction->request.operation ==
 		    VMX_NESTED_INSTRUCTION_VMRESUME &&
-		    (!vmcs12_snapshot.launched ||
-		    vmcs12_snapshot.launch_epoch !=
+		    (!snapshot->launched ||
+		    snapshot->launch_epoch !=
 		    instruction->request.machine.epoch)))
 			return (ESTALE);
 		error = vmx_nested_msr_workspace_ensure(vcpu,
@@ -14176,7 +14504,7 @@ vmx_handle_internal_exit(void *vcpui)
 			return (error);
 		}
 		error = vmx_nested_entry_environment_from_vmcs12(
-		    &vmcs12_snapshot, &entry_id,
+		    snapshot, &entry_id,
 		    &vmx_nested_hardware_controls, vcpu->state.vpid,
 		    vcpu->nested_vpid_owner.effective_vpid, false,
 		    &environment_capture);
@@ -14201,7 +14529,7 @@ vmx_handle_internal_exit(void *vcpui)
 			return (error);
 		}
 		error = vmx_nested_prepare_frozen_entry(vcpu, &entry_id,
-		    &vmcs12_snapshot, &entry_environment, &vmcs02_plan,
+		    snapshot, &entry_environment, plan,
 		    &l1_software_msrs, &l2_software_msrs, &msr_generation,
 		    &entry_msr_count);
 		if (error != 0) {
@@ -14219,15 +14547,15 @@ vmx_handle_internal_exit(void *vcpui)
 				    "%d", __func__, cancel_error);
 			return (error);
 		}
-		if (vmcs02_plan.vmentry.disposition !=
+		if (plan->vmentry.disposition !=
 		    VMX_NESTED_VMENTRY_READY) {
 			int cancel_error;
 
 			rejection_commit.vcpu = vcpu;
-			rejection_commit.snapshot = &vmcs12_snapshot;
+			rejection_commit.snapshot = snapshot;
 			rejection_commit.environment = &entry_environment;
 			error = vmx_nested_context_resolve_vmentry(
-			    &vcpu->nested, &entry_id, &vmcs02_plan.vmentry,
+			    &vcpu->nested, &entry_id, &plan->vmentry,
 			    true, &rejection_ops, &rejection_commit,
 			    &rejection);
 			if (error != 0)
@@ -14243,7 +14571,7 @@ vmx_handle_internal_exit(void *vcpui)
 		    vcpu->vcpu);
 		if (error == 0)
 			error = vmx_nested_vmcs02_resources_intel_acquire(vcpu,
-			    &vmcs02_plan.image, &vmcs12_snapshot.controls,
+			    &plan->image, &snapshot->controls,
 			    vmx_nested_guest_memory_intel_memory(&guest_memory),
 			    &l0_fixed_resources, &vmcs02_resources);
 		if (error != 0) {
@@ -14295,9 +14623,9 @@ vmx_handle_internal_exit(void *vcpui)
 				    "entry: %d", __func__, cancel_error);
 			return (error);
 		}
-		vcpu->nested_vmcs12_snapshot = vmcs12_snapshot;
+		vcpu->nested_vmcs12_snapshot = *snapshot;
 		vcpu->nested_entry_environment = entry_environment;
-		vcpu->nested_vmcs02_plan = vmcs02_plan;
+		vcpu->nested_vmcs02_plan = *plan;
 		vcpu->nested_l1_software_msrs = l1_software_msrs;
 		vcpu->nested_l2_software_msrs = l2_software_msrs;
 		vcpu->nested_vmcs02_resources = vmcs02_resources;

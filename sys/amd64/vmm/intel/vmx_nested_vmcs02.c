@@ -349,10 +349,8 @@ nvmx_vmcs02_prepare(const struct vmx_nested_vmcs02_input *input,
 		candidate.image.controls.vmexit |= NVMX02_EXIT_SAVE_TIMER;
 	candidate.image.controls.vmentry |= NVMX02_ENTRY_LOAD_DEBUG |
 	    NVMX02_ENTRY_LOAD_PAT | NVMX02_ENTRY_LOAD_EFER;
-	if ((candidate.image.l2_control.efer & NVMX02_EFER_LMA) != 0)
-		candidate.image.controls.vmentry |= NVMX02_ENTRY_GUEST_LMA;
-	else
-		candidate.image.controls.vmentry &= ~NVMX02_ENTRY_GUEST_LMA;
+	candidate.image.controls.vmentry = vmx_nested_runtime_entry_controls(
+	    candidate.image.controls.vmentry, candidate.image.l2_control.efer);
 	if (!vmx_nested_control_valid(candidate.image.controls.vmexit,
 	    input->hardware_capabilities->vmexit) ||
 	    !vmx_nested_control_valid(candidate.image.controls.vmentry,

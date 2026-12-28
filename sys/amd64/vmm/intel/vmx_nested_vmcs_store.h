@@ -15,6 +15,20 @@ struct vmx_nested_field;
 struct vmx_nested_vmexit_state_input;
 struct vmx_nested_vmentry_result;
 
+/*
+ * A VMCS12 snapshot borrows a validated region for one synchronous read.
+ * The caller keeps the backing bytes immutable until the snapshot is done.
+ */
+struct vmx_nested_vmcs_read_view {
+	const uint8_t *bytes;
+	uint32_t count;
+};
+
+int	vmx_nested_vmcs_read_view_init(const void *, size_t,
+	    const struct vmx_nested_capabilities *, struct vmx_nested_vmcs_read_view *);
+uint64_t vmx_nested_vmcs_read_full_field(const struct vmx_nested_vmcs_read_view *,
+	    uint32_t);
+
 int	vmx_nested_vmcs_region_init(void *, size_t,
 	    const struct vmx_nested_capabilities *, bool);
 int	vmx_nested_vmcs_region_prepare(void *, size_t,

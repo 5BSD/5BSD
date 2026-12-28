@@ -386,23 +386,24 @@ vmx_nested_entry_environment_intel_final_program(struct vmx_vcpu *vcpu,
     struct vmx_nested_software_msrs *software,
     struct vmx_nested_vmcs02_program *program)
 {
+	struct vmx_nested_entry_candidates *candidate =
+	    vcpu == NULL || vcpu->nested_entry_scratch == NULL ? NULL :
+	    &vcpu->nested_entry_scratch->candidate;
 	const void *inputs[] = { vcpu, event };
 	const size_t input_sizes[] = { sizeof(*vcpu), sizeof(*event) };
-	const void *outputs[] = { environment, plan, software, program };
+	const void *outputs[] = { environment, plan, software, program,
+	    candidate };
 	const size_t output_sizes[] = { sizeof(*environment), sizeof(*plan),
-	    sizeof(*software), sizeof(*program) };
+	    sizeof(*software), sizeof(*program), sizeof(*candidate) };
 	struct vmx_nested_entry_environment_capture capture;
 	struct vmx_nested_entry_environment environment_candidate;
-	struct vmx_nested_vmcs02_hardware_plan hardware;
 	struct vmx_nested_vmcs02_input input;
-	struct vmx_nested_vmcs02_plan plan_candidate, reapplied, with_event;
-	struct vmx_nested_vmcs02_program program_candidate;
 	struct vmx_nested_vmcs02_resources fixed;
 	struct vmx_nested_software_msrs software_candidate;
 	struct vmx_nested_vmentry_input vmentry;
 	int error;
 
-	if (vcpu == NULL || event == NULL || environment == NULL || plan == NULL ||
+	if (candidate == NULL || event == NULL || environment == NULL || plan == NULL ||
 	    software == NULL || program == NULL ||
 	    !vcpu->nested_vmcs02_plan_valid ||
 	    vcpu->nested_entry_runtime.state !=
@@ -451,7 +452,7 @@ vmx_nested_entry_environment_intel_final_program(struct vmx_vcpu *vcpu,
 	if (error != 0)
 		return (error);
 	error = vmx_nested_vmcs02_recompose_frozen(&input,
-	    &vcpu->nested_vmcs02_plan.vmentry, &plan_candidate);
+	    &vcpu->nested_vmcs02_plan.vmentry, &candidate->recomposed);
 	if (error != 0)
 		return (error);
 	error = vmx_nested_vmcs02_apply_frozen_msrs(
@@ -460,30 +461,31 @@ vmx_nested_entry_environment_intel_final_program(struct vmx_vcpu *vcpu,
 	    &vcpu->nested_l1_software_msrs,
 	    vcpu->nested_msr_workspace.rollback,
 	    vcpu->nested_msr_workspace.capacity, true,
-	    vmx_have_msr_tsc_aux, &plan_candidate, &reapplied,
-	    &software_candidate);
+	    vmx_have_msr_tsc_aux, &candidate->recomposed,
+	    &candidate->reapplied, &software_candidate);
 	if (error != 0)
 		return (error);
-	error = vmx_nested_entry_event_apply(event, &reapplied, &with_event);
+	error = vmx_nested_entry_event_apply(event, &candidate->reapplied,
+	    &candidate->final);
 	if (error != 0)
 		return (error);
-	error = vmx_nested_vmcs02_arm_timer(&with_event,
+	error = vmx_nested_vmcs02_arm_timer(&candidate->final,
 	    environment_candidate.l1_virtual_tsc);
 	if (error != 0)
 		return (error);
-	error = vmx_nested_vmcs02_bind(&with_event.image,
+	error = vmx_nested_vmcs02_bind(&candidate->final.image,
 	    &environment_candidate.l0_host,
-	    &vcpu->nested_vmcs02_resources, &hardware);
+	    &vcpu->nested_vmcs02_resources, &candidate->hardware);
 	if (error != 0)
 		return (error);
-	error = vmx_nested_vmcs02_program_build(&hardware,
-	    &program_candidate);
+	error = vmx_nested_vmcs02_program_build(&candidate->hardware,
+	    &candidate->program);
 	if (error != 0)
 		return (error);
 	*environment = environment_candidate;
-	*plan = with_event;
+	*plan = candidate->final;
 	*software = software_candidate;
-	*program = program_candidate;
+	*program = candidate->program;
 	return (0);
 }
 
@@ -497,21 +499,23 @@ nvmx_environment_intel_rebind_portable(struct vmx_vcpu *vcpu,
     struct vmx_nested_vmcs02_resources *fixed_resources,
     struct vmx_nested_vmcs02_plan *plan)
 {
+	struct vmx_nested_entry_candidates *candidate =
+	    vcpu == NULL || vcpu->nested_entry_scratch == NULL ? NULL :
+	    &vcpu->nested_entry_scratch->candidate;
 	const void *inputs[] = { vcpu, portable, frozen, hardware_controls };
 	const size_t input_sizes[] = { sizeof(*vcpu), sizeof(*portable),
 	    sizeof(*frozen), sizeof(*hardware_controls) };
-	const void *outputs[] = { environment, fixed_resources, plan };
+	const void *outputs[] = { environment, fixed_resources, plan, candidate };
 	const size_t output_sizes[] = { sizeof(*environment),
-	    sizeof(*fixed_resources), sizeof(*plan) };
+	    sizeof(*fixed_resources), sizeof(*plan), sizeof(*candidate) };
 	struct vmx_nested_entry_environment_capture capture;
 	struct vmx_nested_entry_environment environment_candidate;
 	struct vmx_nested_vmcs02_input input;
-	struct vmx_nested_vmcs02_plan recomposed, rebound;
 	struct vmx_nested_vmcs02_resources fixed_candidate;
 	struct vmx_nested_vmentry_input vmentry;
 	int error;
 
-	if (vcpu == NULL || portable == NULL || frozen == NULL ||
+	if (candidate == NULL || portable == NULL || frozen == NULL ||
 	    hardware_controls == NULL ||
 	    environment == NULL || fixed_resources == NULL || plan == NULL ||
 	    !vcpu->nested_vmcs02_plan_valid)
@@ -553,27 +557,27 @@ nvmx_environment_intel_rebind_portable(struct vmx_vcpu *vcpu,
 	if (error != 0)
 		return (error);
 	error = vmx_nested_vmcs02_recompose_frozen(&input,
-	    &frozen->vmentry, &recomposed);
+	    &frozen->vmentry, &candidate->recomposed);
 	if (error != 0)
 		return (error);
 	error = vmx_nested_l2_portable_apply(portable,
-	    &vcpu->nested_vmcs12_snapshot.capabilities, &recomposed,
-	    &rebound);
+	    &vcpu->nested_vmcs12_snapshot.capabilities, &candidate->recomposed,
+	    &candidate->final);
 	if (error != 0)
 		return (error);
 	/*
 	 * portable_apply() intentionally strips the source hardware VPID.
 	 * The recomposition above derived the destination-safe selection.
 	 */
-	rebound.image.vpid = recomposed.image.vpid;
-	error = vmx_nested_vmcs02_rearm_timer(&rebound,
+	candidate->final.image.vpid = candidate->recomposed.image.vpid;
+	error = vmx_nested_vmcs02_rearm_timer(&candidate->final,
 	    environment_candidate.l1_virtual_tsc);
 	if (error != 0)
 		return (error);
 
 	*environment = environment_candidate;
 	*fixed_resources = fixed_candidate;
-	*plan = rebound;
+	*plan = candidate->final;
 	return (0);
 }
 

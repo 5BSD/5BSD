@@ -14,6 +14,10 @@
 #define	VMX_NESTED_CAP_F_GUEST_RTM	0x0004U
 #define	VMX_NESTED_CAP_F_IO_INSN_INFO	0x0008U
 #define	VMX_NESTED_BASIC_IO_INSN_INFO	(UINT64_C(1) << 54)
+/* Historical registry signature for VMs with nested VMX disabled. */
+#define	VMX_NESTED_INACTIVE_DEBUGCTL_MASK	UINT64_C(0xdfc7)
+#define	VMX_DEBUGCTL_BTF		(UINT64_C(1) << 1)
+#define	VMX_DEBUGCTL_RTM		(UINT64_C(1) << 15)
 #define	VMX_NESTED_CAPABILITIES_WIRE_SIZE	128U
 
 /*

@@ -502,9 +502,29 @@ VMM_STAT(VMEXIT_USERSPACE, "number of vm exits handled in userspace");
 VMM_STAT(VMEXIT_RENDEZVOUS, "number of times rendezvous pending at exit");
 VMM_STAT(VMEXIT_EXCEPTION, "number of vm exits due to exceptions");
 
+/* The ioctl owner retains the frozen vCPU across this callback. */
+static int
+vm_finish_frozen(struct vcpu *vcpu)
+{
+	int error;
+
+	error = vcpu->finish_frozen(vcpu->cookie);
+	if (error == 0)
+		vcpu->finish_frozen = NULL;
+	return (error);
+}
+
 static void
 vcpu_cleanup(struct vcpu *vcpu, bool destroy)
 {
+	int error;
+
+	if (vcpu->finish_frozen != NULL) {
+		error = vm_finish_frozen(vcpu);
+		if (error != 0)
+			panic("%s: deferred resource release failed: %d",
+			    __func__, error);
+	}
 	vmmops_vlapic_cleanup(vcpu->vlapic);
 	vmmops_vcpu_cleanup(vcpu->cookie);
 	vcpu->cookie = NULL;
@@ -2158,13 +2178,18 @@ vm_run(struct vcpu *vcpu)
 	struct vmm_startup_event_run_token startup_token;
 	struct vmm_startup_handshake_status startup_status;
 	enum vmm_startup_entry_action startup_action;
-	int error, vcpuid;
+	int error, finish_error, vcpuid;
 	struct pcb *pcb;
 	uint64_t tscval;
 	struct vm_exit *vme;
 	bool retu, intr_disabled, startup_owner_active;
 	pmap_t pmap;
 
+	if (__predict_false(vcpu->finish_frozen != NULL)) {
+		error = vm_finish_frozen(vcpu);
+		if (error != 0)
+			return (error);
+	}
 	vcpuid = vcpu->vcpuid;
 
 	if (!CPU_ISSET(vcpuid, &vm->active_cpus))
@@ -2318,6 +2343,12 @@ restart:
 		default:
 			panic("%s: invalid startup owner result", __func__);
 		}
+	}
+	/* Release hardware resources before replay, exit dispatch or return. */
+	if (__predict_false(vcpu->finish_frozen != NULL)) {
+		finish_error = vm_finish_frozen(vcpu);
+		if (finish_error != 0)
+			return (finish_error);
 	}
 	if (startup_owner_active && error == EAGAIN)
 		goto restart;

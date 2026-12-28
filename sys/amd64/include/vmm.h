@@ -174,7 +174,8 @@ enum vm_exception_class {
 	struct vm_exit	exitinfo;	/* (x) exit reason and collateral */ \
 	cpuset_t	exitinfo_cpuset; /* (x) storage for vmexit handlers */ \
 	uint64_t	nextrip;	/* (x) next instruction to execute */ \
-	uint64_t	tsc_offset	/* (o) TSC offsetting */
+	uint64_t	tsc_offset;	/* (o) TSC offsetting */	\
+	int		(*finish_frozen)(void *) /* (i) deferred backend release */
 
 #define	VMM_VM_MD_FIELDS						\
 	uint16_t	id;		/* (o) host HyperTrace namespace */ \

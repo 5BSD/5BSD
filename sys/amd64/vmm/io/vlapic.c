@@ -279,8 +279,6 @@ int
 vlapic_set_intr_ready(struct vlapic *vlapic, int vector, bool level)
 {
 	struct LAPIC *lapic;
-	uint32_t *irrptr, *tmrptr, mask;
-	int idx;
 
 	KASSERT(vector >= 0 && vector < 256, ("invalid vector %d", vector));
 
@@ -301,6 +299,16 @@ vlapic_set_intr_ready(struct vlapic *vlapic, int vector, bool level)
 
 	if (vlapic->ops.set_intr_ready)
 		return ((*vlapic->ops.set_intr_ready)(vlapic, vector, level));
+
+	return (vlapic_set_intr_ready_irr(vlapic, vector, level));
+}
+
+int
+vlapic_set_intr_ready_irr(struct vlapic *vlapic, int vector, bool level)
+{
+	struct LAPIC *lapic = vlapic->apic_page;
+	uint32_t *irrptr, *tmrptr, mask;
+	int idx;
 
 	idx = (vector / 32) * 4;
 	mask = 1 << (vector % 32);

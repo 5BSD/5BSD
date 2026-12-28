@@ -480,10 +480,12 @@ int
 vmx_nested_l0_continuation_exit_captured(
     struct vmx_nested_l0_continuation *continuation,
     const struct vmx_nested_entry_runtime *runtime,
-    const struct vmx_nested_vmcs02_id *id)
+    const struct vmx_nested_vmcs02_id *id,
+    struct vmx_nested_l2_portable_state *portable, bool *portable_valid)
 {
 
-	if (continuation == NULL || runtime == NULL ||
+	if (continuation == NULL || runtime == NULL || portable == NULL ||
+	    portable_valid == NULL ||
 	    continuation->state != VMX_NESTED_L0_CONTINUATION_HOT ||
 	    continuation->rollback_failed ||
 	    runtime->state != VMX_NESTED_ENTRY_RUNTIME_EXIT_CAPTURED ||
@@ -491,11 +493,22 @@ vmx_nested_l0_continuation_exit_captured(
 	    !nvmxc_id_equal(&continuation->id, id) ||
 	    !nvmxc_id_equal(&runtime->id, id))
 		return (EINVAL);
+	if (*portable_valid != (continuation->portable_generation != 0))
+		return (ESTALE);
+	if (*portable_valid && (portable->portable_generation !=
+	    continuation->portable_generation ||
+	    !nvmxc_id_equal(&portable->id, id)))
+		return (ESTALE);
 	/*
 	 * Destructive VMCS02 capture has already made hot resume
-	 * impossible.  Retire only the L0 continuation owner; the captured
-	 * runtime remains bound to the frozen VM-exit publication.
+	 * impossible. A synthetic exit after thaw consumes the matching
+	 * rollback image along with its continuation. The captured runtime
+	 * still owns the frozen VM-exit publication.
 	 */
+	if (*portable_valid) {
+		memset(portable, 0, sizeof(*portable));
+		*portable_valid = false;
+	}
 	vmx_nested_l0_continuation_init(continuation);
 	return (0);
 }

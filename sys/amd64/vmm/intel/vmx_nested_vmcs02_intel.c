@@ -677,7 +677,8 @@ vmx_nested_vmcs02_intel_capture_l2(
 	    VMCS_ENTRY_EXCEPTION_ERROR);
 	NVMXI_L2_READ32(entry_instruction_length,
 	    VMCS_ENTRY_INST_LENGTH);
-	candidate.pdpte.active = plan->image.pdpte.active;
+	candidate.pdpte.active =
+	    vmx_nested_runtime_pae_paging(&candidate.runtime.control);
 	if (candidate.pdpte.active) {
 		NVMXI_L2_READ64(pdpte.value[0], VMCS_GUEST_PDPTE0);
 		NVMXI_L2_READ64(pdpte.value[1], VMCS_GUEST_PDPTE1);

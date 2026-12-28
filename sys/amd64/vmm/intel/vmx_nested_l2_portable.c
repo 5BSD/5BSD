@@ -105,20 +105,23 @@ nvmxl2p_runtime_validate(
 {
 	enum vmx_nested_guest_arch_failure arch_failure;
 	enum vmx_nested_guest_control_failure control_failure;
+	uint32_t vmentry;
 	int error;
 
 	if (capabilities == NULL || runtime == NULL ||
 	    nvmxl2p_plan_validate(plan) != 0)
 		return (EINVAL);
+	vmentry = vmx_nested_runtime_entry_controls(plan->image.controls.vmentry,
+	    runtime->control.efer);
 	error = vmx_nested_guest_control_state_validate(capabilities,
 	    plan->image.controls.primary, plan->image.controls.secondary,
-	    plan->image.controls.vmentry, &runtime->control,
+	    vmentry, &runtime->control,
 	    &control_failure);
 	if (error != 0)
 		return (EINVAL);
 	error = vmx_nested_guest_arch_state_validate(capabilities,
 	    plan->image.controls.pinbased, plan->image.controls.primary,
-	    plan->image.controls.secondary, plan->image.controls.vmentry,
+	    plan->image.controls.secondary, vmentry,
 	    entry_intr_info, &runtime->control, &runtime->arch,
 	    &arch_failure);
 	return (error == 0 ? 0 : EINVAL);
@@ -203,7 +206,7 @@ vmx_nested_l2_portable_capture(
 	vid = (input->executed_plan->image.controls.secondary &
 	    NVMX_L2P_VIRTUAL_INTERRUPT_DELIVERY) != 0;
 	if (input->pdpte->active !=
-	    input->executed_plan->image.pdpte.active ||
+	    vmx_nested_runtime_pae_paging(&input->runtime->control) ||
 	    input->preemption_timer->armed !=
 	    input->executed_plan->image.preemption_timer_enabled ||
 	    input->guest_interrupt_status_valid != vid)
@@ -279,7 +282,8 @@ vmx_nested_l2_portable_apply(
 	if (capability_signature != state->capability_signature)
 		return (ESTALE);
 	if (!nvmxl2p_id_equal(&state->id, &frozen_plan->id) ||
-	    state->pdpte.active != frozen_plan->image.pdpte.active ||
+	    state->pdpte.active !=
+	    vmx_nested_runtime_pae_paging(&state->runtime.control) ||
 	    state->preemption_timer_enabled !=
 	    frozen_plan->image.preemption_timer_enabled ||
 	    (state->mtf_pending &&
@@ -295,6 +299,8 @@ vmx_nested_l2_portable_apply(
 		return (EINVAL);
 
 	candidate = *frozen_plan;
+	candidate.image.controls.vmentry = vmx_nested_runtime_entry_controls(
+	    frozen_plan->image.controls.vmentry, state->runtime.control.efer);
 	candidate.image.l2_control = state->runtime.control;
 	candidate.image.l2_arch = state->runtime.arch;
 	candidate.image.pdpte = state->pdpte;

@@ -9347,7 +9347,7 @@ rg -q -U --pcre2 \
 	"$vmx_source" ||
 	fail "nested initial hardware rejection lost its no-entry publication boundary"
 rg -q -U --pcre2 \
-	'rc = vmx_enter_guest\(vmxctx, vmx, launched\);[\s\S]*?vmx_nested_hardware_report_intel[\s\S]*?VMX_NESTED_OUTER_EXIT_EPT_WALK[\s\S]*?vmx_nested_publish_ept_exit_hot\([\s\S]*?VMX_NESTED_EXIT_REFLECT_L1[\s\S]*?vmx_nested_publish_reflected_exit_hot\(' \
+	'rc = vmx_enter_guest\(vmxctx, vmx, launched\);[\s\S]*?vmx_nested_hardware_report_intel[\s\S]*?VMX_NESTED_OUTER_EXIT_EPT_WALK[\s\S]*?vmx_nested_publish_ept_exit_hot\(vcpu,\s*&information\)[\s\S]*?VMX_NESTED_EXIT_REFLECT_L1[\s\S]*?vmx_nested_publish_reflected_exit_hot\(vcpu,\s*&information\)' \
 	"$vmx_source" ||
 	fail "nested real-exit EPT/reflection publication ordering drifted"
 rg -q -U --pcre2 \

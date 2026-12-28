@@ -97,7 +97,7 @@ int	vmx_nested_vmcs_registry_commit_ept_exit(
 int	vmx_nested_vmcs_registry_commit_vmexit(
 	    struct vmx_nested_vmcs_registry *, uint64_t, uint32_t,
 	    const struct vmx_nested_vmexit_state_input *,
-	    const struct vmx_nested_exit_information *, uint64_t, void *,
+	    const struct vmx_nested_exit_information *, uint64_t, uint64_t, void *,
 	    size_t);
 int	vmx_nested_vmcs_registry_prepare_vmexit(
 	    struct vmx_nested_vmcs_registry *, uint64_t, uint32_t,
@@ -106,7 +106,7 @@ int	vmx_nested_vmcs_registry_prepare_vmexit(
 	    size_t);
 int	vmx_nested_vmcs_registry_publish_vmexit(
 	    struct vmx_nested_vmcs_registry *, uint64_t, uint32_t,
-	    const void *, size_t, uint64_t);
+	    void *, size_t, uint64_t, uint64_t);
 int	vmx_nested_vmcs_registry_commit_vmentry_failure(
 	    struct vmx_nested_vmcs_registry *, uint64_t, uint32_t,
 	    const struct vmx_nested_vmentry_result *);

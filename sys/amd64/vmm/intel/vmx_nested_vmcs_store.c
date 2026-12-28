@@ -100,7 +100,7 @@ nvmcs_header(const uint8_t *bytes, size_t length,
 		if (field[5] != 0 || le16dec(field + 6) != 0 ||
 		    vmx_nested_vmcs_field_info(encoding, &info) != 0 ||
 		    info.high_half || info.width != width ||
-		    !vmx_nested_vmcs_field_available(capabilities, encoding) ||
+		    !vmx_nested_vmcs_field_supported(capabilities, &info) ||
 		    (i != 0 && encoding <= previous_value) ||
 		    (width == 2 && le64dec(field + 8) > UINT16_MAX) ||
 		    (width == 4 && le64dec(field + 8) > UINT32_MAX))
@@ -199,6 +199,40 @@ nvmcs_find(const uint8_t *bytes, uint32_t count, uint32_t encoding,
 }
 
 int
+vmx_nested_vmcs_read_view_init(const void *region, size_t length,
+    const struct vmx_nested_capabilities *capabilities,
+    struct vmx_nested_vmcs_read_view *view)
+{
+	uint32_t count;
+	int error;
+
+	if (view == NULL || nvmcs_output_aliases(region, length, capabilities,
+	    view, sizeof(*view)))
+		return (EINVAL);
+	error = nvmcs_header(region, length, capabilities, false, &count);
+	if (error != 0)
+		return (error);
+	view->bytes = region;
+	view->count = count;
+	return (0);
+}
+
+uint64_t
+vmx_nested_vmcs_read_full_field(const struct vmx_nested_vmcs_read_view *view,
+    uint32_t encoding)
+{
+	uint32_t index;
+	bool found;
+
+	/* Disabled fields cannot occur in a validated region. */
+	nvmcs_find(view->bytes, view->count, encoding, &index, &found);
+	if (!found)
+		return (0);
+	return (le64dec(view->bytes + NVMCS_HEADER_SIZE +
+	    (size_t)index * NVMCS_FIELD_SIZE + 8));
+}
+
+int
 vmx_nested_vmcs_region_read(const void *region, size_t length,
     const struct vmx_nested_capabilities *capabilities, bool shadow,
     uint32_t encoding, uint64_t *value)
@@ -232,9 +266,10 @@ vmx_nested_vmcs_region_read(const void *region, size_t length,
 	return (0);
 }
 
+/* Caller exclusively owns the region and has validated it with nvmcs_header(). */
 static int
-nvmcs_write(void *region, size_t length,
-    const struct vmx_nested_capabilities *capabilities, bool shadow,
+nvmcs_write_validated(void *region, size_t length,
+    const struct vmx_nested_capabilities *capabilities,
     uint32_t encoding, uint64_t value, bool allow_readonly)
 {
 	struct vmx_nested_vmcs_field_info info;
@@ -242,16 +277,13 @@ nvmcs_write(void *region, size_t length,
 	uint32_t count, index;
 	uint64_t complete, mask;
 	bool found;
-	int error;
 
 	if (vmx_nested_vmcs_field_info(encoding, &info) != 0 ||
 	    (info.readonly && !allow_readonly) ||
-	    !vmx_nested_vmcs_field_available(capabilities, encoding))
+	    !vmx_nested_vmcs_field_supported(capabilities, &info))
 		return (EINVAL);
 	bytes = region;
-	error = nvmcs_header(bytes, length, capabilities, shadow, &count);
-	if (error != 0)
-		return (error);
+	count = le32dec(bytes + 20);
 	if ((!info.high_half && info.width == 2 && value > UINT16_MAX) ||
 	    (!info.high_half && info.width == 4 && value > UINT32_MAX) ||
 	    (info.high_half && value > UINT32_MAX))
@@ -283,6 +315,21 @@ nvmcs_write(void *region, size_t length,
 	}
 	le64enc(field + 8, complete);
 	return (0);
+}
+
+static int
+nvmcs_write(void *region, size_t length,
+    const struct vmx_nested_capabilities *capabilities, bool shadow,
+    uint32_t encoding, uint64_t value, bool allow_readonly)
+{
+	uint32_t count;
+	int error;
+
+	error = nvmcs_header(region, length, capabilities, shadow, &count);
+	if (error != 0)
+		return (error);
+	return (nvmcs_write_validated(region, length, capabilities, encoding,
+	    value, allow_readonly));
 }
 
 int
@@ -541,16 +588,20 @@ nvmcs_exit_information_read(const void *region, size_t length,
 		0x440e,	/* VM-exit instruction information */
 		0x4016,	/* VM-entry interruption information */
 	};
+	struct vmx_nested_vmcs_read_view view;
 	uint64_t values[nitems(encodings)];
 	uint64_t launch_epoch;
 	bool launched;
 	int error;
 
+	error = nvmcs_header(region, length, capabilities, shadow, &view.count);
+	if (error != 0)
+		return (error);
+	view.bytes = region;
 	for (size_t i = 0; i < nitems(encodings); i++) {
-		error = vmx_nested_vmcs_region_read(region, length,
-		    capabilities, shadow, encodings[i], &values[i]);
-		if (error != 0)
-			return (error);
+		if (!vmx_nested_vmcs_field_available(capabilities, encodings[i]))
+			return (EINVAL);
+		values[i] = vmx_nested_vmcs_read_full_field(&view, encodings[i]);
 	}
 	error = vmx_nested_vmcs_region_launched(region, length, capabilities,
 	    shadow, &launched, &launch_epoch);
@@ -593,15 +644,19 @@ nvmcs_exit_information_write(void *region, size_t length,
 		information->exit_instruction_length,
 		information->exit_instruction_info,
 	};
+	uint32_t count;
 	int error;
 
+	error = nvmcs_header(region, length, capabilities, shadow, &count);
+	if (error != 0)
+		return (error);
 	for (size_t i = 0; i < nitems(encodings); i++) {
-		error = nvmcs_write(region, length, capabilities, shadow,
+		error = nvmcs_write_validated(region, length, capabilities,
 		    encodings[i], values[i], true);
 		if (error != 0)
 			return (error);
 	}
-	error = nvmcs_write(region, length, capabilities, shadow, 0x4016,
+	error = nvmcs_write_validated(region, length, capabilities, 0x4016,
 	    information->entry_interruption_info, false);
 	if (error != 0)
 		return (error);
@@ -673,8 +728,12 @@ nvmcs_vmexit_state_write(void *region, size_t length,
 		VMCS_GUEST_IA32_SYSENTER_EIP,
 	};
 	uint64_t control_values[nitems(control_encodings)];
+	uint32_t count;
 	int error;
 
+	error = nvmcs_header(region, length, capabilities, shadow, &count);
+	if (error != 0)
+		return (error);
 	control = &plan->saved_l2_control;
 	arch = &plan->saved_l2_arch;
 	control_values[0] = control->cr0;
@@ -685,21 +744,21 @@ nvmcs_vmexit_state_write(void *region, size_t length,
 	control_values[5] = control->sysenter_esp;
 	control_values[6] = control->sysenter_eip;
 	for (size_t i = 0; i < nitems(control_encodings); i++) {
-		error = nvmcs_write(region, length, capabilities, shadow,
+		error = nvmcs_write_validated(region, length, capabilities,
 		    control_encodings[i], control_values[i], true);
 		if (error != 0)
 			return (error);
 	}
 	if (vmx_nested_vmcs_field_available(capabilities,
 	    VMCS_GUEST_IA32_PAT)) {
-		error = nvmcs_write(region, length, capabilities, shadow,
+		error = nvmcs_write_validated(region, length, capabilities,
 		    VMCS_GUEST_IA32_PAT, control->pat, true);
 		if (error != 0)
 			return (error);
 	}
 	if (vmx_nested_vmcs_field_available(capabilities,
 	    VMCS_GUEST_IA32_EFER)) {
-		error = nvmcs_write(region, length, capabilities, shadow,
+		error = nvmcs_write_validated(region, length, capabilities,
 		    VMCS_GUEST_IA32_EFER, control->efer, true);
 		if (error != 0)
 			return (error);
@@ -711,7 +770,7 @@ nvmcs_vmexit_state_write(void *region, size_t length,
 		    VMX_NESTED_SEGMENT_SELECTOR, &encoding);
 		if (error != 0)
 			return (error);
-		error = nvmcs_write(region, length, capabilities, shadow,
+		error = nvmcs_write_validated(region, length, capabilities,
 		    encoding, arch->segment[i].selector, true);
 		if (error != 0)
 			return (error);
@@ -719,7 +778,7 @@ nvmcs_vmexit_state_write(void *region, size_t length,
 		    VMX_NESTED_SEGMENT_LIMIT, &encoding);
 		if (error != 0)
 			return (error);
-		error = nvmcs_write(region, length, capabilities, shadow,
+		error = nvmcs_write_validated(region, length, capabilities,
 		    encoding, arch->segment[i].limit, true);
 		if (error != 0)
 			return (error);
@@ -727,7 +786,7 @@ nvmcs_vmexit_state_write(void *region, size_t length,
 		    VMX_NESTED_SEGMENT_ACCESS, &encoding);
 		if (error != 0)
 			return (error);
-		error = nvmcs_write(region, length, capabilities, shadow,
+		error = nvmcs_write_validated(region, length, capabilities,
 		    encoding, arch->segment[i].access, true);
 		if (error != 0)
 			return (error);
@@ -735,13 +794,13 @@ nvmcs_vmexit_state_write(void *region, size_t length,
 		    VMX_NESTED_SEGMENT_BASE, &encoding);
 		if (error != 0)
 			return (error);
-		error = nvmcs_write(region, length, capabilities, shadow,
+		error = nvmcs_write_validated(region, length, capabilities,
 		    encoding, arch->segment[i].base, true);
 		if (error != 0)
 			return (error);
 	}
 #define	NVMCS_VMEXIT_WRITE(encoding, value) do {			\
-	error = nvmcs_write(region, length, capabilities, shadow,	\
+	error = nvmcs_write_validated(region, length, capabilities,	\
 	    (encoding), (value), true);					\
 	if (error != 0)							\
 		return (error);						\

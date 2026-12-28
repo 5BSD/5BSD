@@ -157,6 +157,24 @@ enum vmx_nested_hardware_msr_transition {
 	VMX_NESTED_HARDWARE_MSR_EXIT,
 };
 
+/*
+ * The run thread exclusively owns this temporary storage during nested
+ * entry and thaw. Keep large candidate images off the kernel stack and
+ * separate from retained state until all validation has succeeded.
+ */
+struct vmx_nested_entry_candidates {
+	struct vmx_nested_vmcs02_plan recomposed, reapplied, final;
+	struct vmx_nested_vmcs02_hardware_plan hardware;
+	struct vmx_nested_vmcs02_program program;
+};
+
+struct vmx_nested_entry_scratch {
+	struct vmx_nested_entry_candidates candidate;
+	struct vmx_nested_vmcs12_snapshot snapshot;
+	struct vmx_nested_vmcs02_plan plan;
+	struct vmx_nested_vmcs02_program program;
+};
+
 struct vmx_vcpu {
 	struct vmx	*vmx;
 	struct vcpu	*vcpu;
@@ -281,6 +299,7 @@ struct vmx_vcpu {
 	 * it before the vCPU can run: the exit path must remain allocation
 	 * free while committing L2 state transactionally.
 	 */
+	struct vmx_nested_entry_scratch *nested_entry_scratch;
 	char		*nested_vmcs_scratch;
 	/*
 	 * Per-vCPU because each L1 VMCS can request a different MSR
@@ -346,6 +365,8 @@ struct vmx {
 	 * immutable after any vCPU has entered the run path.
 	 */
 	u_int		nested_vmx_exposure;
+	bool		apicv;
+	bool		apic_access_mapped;
 	char		*msr_bitmap;
 	uint64_t	eptp;
 	long		eptgen[MAXCPU];		/* cached pmap->pm_eptgen */

@@ -134,7 +134,8 @@ int	vmx_nested_l0_continuation_refreeze_late_entry(
 int	vmx_nested_l0_continuation_exit_captured(
 	    struct vmx_nested_l0_continuation *,
 	    const struct vmx_nested_entry_runtime *,
-	    const struct vmx_nested_vmcs02_id *);
+	    const struct vmx_nested_vmcs02_id *,
+	    struct vmx_nested_l2_portable_state *, bool *);
 int	vmx_nested_l0_continuation_export(
 	    const struct vmx_nested_l0_continuation *,
 	    struct vmx_nested_l0_continuation_record *);

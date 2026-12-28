@@ -31,7 +31,7 @@
 
 struct vmx;
 
-int	ept_init(int ipinum);
+int	ept_init(int ipinum, bool use_vpid);
 void	ept_invalidate_mappings(u_long eptp);
 struct vmspace *ept_vmspace_alloc(vm_offset_t min, vm_offset_t max);
 struct vmspace *ept_nested_vmspace_alloc(vm_offset_t min, vm_offset_t max);

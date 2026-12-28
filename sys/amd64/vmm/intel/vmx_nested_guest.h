@@ -23,6 +23,26 @@ struct vmx_nested_guest_control_state {
 	uint64_t efer;
 };
 
+/* Effective VMCS02 mode follows the running L2, including CR0.PG changes. */
+static __inline uint32_t
+vmx_nested_runtime_entry_controls(uint32_t controls, uint64_t efer)
+{
+	const uint32_t ia32e_guest = 1U << 9;
+	const uint64_t lma = 1ULL << 10;
+
+	return ((controls & ~ia32e_guest) |
+	    ((efer & lma) != 0 ? ia32e_guest : 0));
+}
+
+static __inline bool
+vmx_nested_runtime_pae_paging(const struct vmx_nested_guest_control_state *state)
+{
+
+	return ((state->cr0 & (1ULL << 31)) != 0 &&
+	    (state->cr4 & (1ULL << 5)) != 0 &&
+	    (state->efer & (1ULL << 10)) == 0);
+}
+
 static __inline bool
 vmx_nested_guest_control_state_equal(
     const struct vmx_nested_guest_control_state *a,

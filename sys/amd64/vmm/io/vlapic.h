@@ -61,6 +61,7 @@ void vlapic_intr_accepted(struct vlapic *vlapic, int vector);
 /*
  * Returns 1 if the vcpu needs to be notified of the interrupt and 0 otherwise.
  */
+int vlapic_set_intr_ready_irr(struct vlapic *vlapic, int vector, bool level);
 int vlapic_set_intr_ready(struct vlapic *vlapic, int vector, bool level);
 
 /*

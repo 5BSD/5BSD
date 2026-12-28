@@ -87,6 +87,8 @@ vmx_nested_l2_rebuild_plan(
 	resume = *snapshot;
 	resume.guest_control = portable->runtime.control;
 	resume.guest_arch = portable->runtime.arch;
+	resume.controls.vmentry = vmx_nested_runtime_entry_controls(
+	    resume.controls.vmentry, resume.guest_control.efer);
 	for (uint32_t i = 0; i < 4; i++)
 		resume.pdpte[i] = portable->pdpte.value[i];
 	resume.controls.entry_intr_info = portable->entry_intr_info;
@@ -120,6 +122,7 @@ vmx_nested_l2_rebuild_plan(
 	 * VM-exit save controls require the original VMCS12 values, not the
 	 * post-entry live L2 values used to validate the resumed execution.
 	 */
+	candidate.image.vmcs12_vmentry = snapshot->controls.vmentry;
 	candidate.image.vmcs12_control = snapshot->guest_control;
 	candidate.image.vmcs12_arch = snapshot->guest_arch;
 	/*

@@ -40,7 +40,7 @@ vmx_nested_l2_thaw(const struct vmx_nested_l2_thaw_input *input,
     bool *rollback_complete)
 {
 	struct vmx_nested_l2_thaw_ops ops_snapshot;
-	struct vmx_nested_vmcs02_plan candidate;
+	struct vmx_nested_vmcs02_plan unbound, candidate;
 	uint64_t generation;
 	bool complete;
 	int error, rollback_error;
@@ -102,11 +102,11 @@ vmx_nested_l2_thaw(const struct vmx_nested_l2_thaw_input *input,
 	*rollback_complete = true;
 	error = vmx_nested_l2_portable_apply(input->portable,
 	    input->capabilities,
-	    input->frozen_plan, &candidate);
+	    input->frozen_plan, &unbound);
 	if (error != 0)
 		return (error);
 	error = ops->rebind_runtime(arg, input->portable,
-	    &candidate, &candidate);
+	    &unbound, &candidate);
 	if (error != 0)
 		return (error < 0 ? EPROTO : error);
 	/*

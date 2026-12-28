@@ -22,6 +22,10 @@ int	vmx_nested_vmcs_field_info(uint32_t,
 	    struct vmx_nested_vmcs_field_info *);
 bool	vmx_nested_vmcs_field_available(
 	    const struct vmx_nested_capabilities *, uint32_t);
+/* Requires validated capabilities and a field decoded by field_info(). */
+bool	vmx_nested_vmcs_field_supported(
+	    const struct vmx_nested_capabilities *,
+	    const struct vmx_nested_vmcs_field_info *);
 uint64_t vmx_nested_vmcs_schema_signature(void);
 uint64_t vmx_nested_vmcs_enum(void);
 

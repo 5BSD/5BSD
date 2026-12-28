@@ -128,17 +128,26 @@ vmx_nested_vmcs_field_available(
     const struct vmx_nested_capabilities *capabilities, uint32_t encoding)
 {
 	struct vmx_nested_vmcs_field_info info;
-	uint32_t entry, exit, pin, primary, secondary;
 
 	if (vmx_nested_capabilities_validate(capabilities) != 0 ||
 	    vmx_nested_vmcs_field_info(encoding, &info) != 0)
 		return (false);
+	return (vmx_nested_vmcs_field_supported(capabilities, &info));
+}
+
+bool
+vmx_nested_vmcs_field_supported(
+    const struct vmx_nested_capabilities *capabilities,
+    const struct vmx_nested_vmcs_field_info *info)
+{
+	uint32_t entry, exit, pin, primary, secondary;
+
 	pin = (uint32_t)(capabilities->pinbased >> 32);
 	primary = (uint32_t)(capabilities->primary >> 32);
 	secondary = (uint32_t)(capabilities->secondary >> 32);
 	exit = (uint32_t)(capabilities->vmexit >> 32);
 	entry = (uint32_t)(capabilities->vmentry >> 32);
-	switch (info.encoding) {
+	switch (info->encoding) {
 	case 0x0000:		/* virtual processor identifier */
 		return ((secondary & VMX_SECONDARY_VPID) != 0);
 	case 0x0002:		/* posted-interrupt notification vector */

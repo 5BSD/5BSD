@@ -87,7 +87,7 @@ vmx_nested_l2_freeze(const struct vmx_nested_l2_freeze_input *input,
 	    input->portable_generation == 0 ||
 	    ops->capture_software == NULL || ops->detach == NULL ||
 	    ops->install_l1 == NULL || ops->release_resources == NULL ||
-	    ops->rollback_hot == NULL)
+	    ops->abandon_detached == NULL || ops->rollback_hot == NULL)
 		return (EINVAL);
 	if (!nvmx_l2_freeze_storage_valid(input, ops, portable,
 	    rollback_complete))
@@ -135,7 +135,9 @@ vmx_nested_l2_freeze(const struct vmx_nested_l2_freeze_input *input,
 		 * validated rollback image exists after destructive detach.
 		 */
 		*rollback_complete = false;
-		return (EPROTO);
+		error = ops->abandon_detached(arg, &input->executed_plan->id,
+		    input->resource_generation, captured.exit.exit_reason, error);
+		return (error == 0 ? EPROTO : EIO);
 	}
 
 	complete = false;

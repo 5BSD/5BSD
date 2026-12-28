@@ -31,28 +31,8 @@ struct seg_desc;
 
 #define	NVMX_EXIT_HOST_ADDRESS_SPACE_SIZE	(UINT32_C(1) << 9)
 
-static int
-nvmx12_read(const void *region, size_t length,
-    const struct vmx_nested_capabilities *capabilities, uint32_t encoding,
-    uint64_t *value)
-{
-
-	if (!vmx_nested_vmcs_field_available(capabilities, encoding)) {
-		*value = 0;
-		return (0);
-	}
-	return (vmx_nested_vmcs_region_read(region, length, capabilities,
-	    false, encoding, value));
-}
-
-#define	NVMX12_READ(member, encoding) do {				\
-	uint64_t nvmx12_value;						\
-	error = nvmx12_read(region, length, capabilities, (encoding),	\
-	    &nvmx12_value);						\
-	if (error != 0)						\
-		return (error);						\
-	candidate.member = nvmx12_value;					\
-} while (0)
+#define NVMX12_READ(member, encoding) \
+	(candidate.member = vmx_nested_vmcs_read_full_field(&view, (encoding)))
 
 int
 vmx_nested_vmcs12_snapshot_region(const void *region, size_t length,
@@ -60,6 +40,7 @@ vmx_nested_vmcs12_snapshot_region(const void *region, size_t length,
     bool in_smm, struct vmx_nested_vmcs12_snapshot *snapshot)
 {
 	struct vmx_nested_vmcs12_snapshot candidate;
+	struct vmx_nested_vmcs_read_view view;
 	uint64_t value;
 	int error;
 
@@ -72,8 +53,8 @@ vmx_nested_vmcs12_snapshot_region(const void *region, size_t length,
 	    vmx_nested_state_ranges_overlap(snapshot, sizeof(*snapshot),
 	    capabilities, sizeof(*capabilities)))
 		return (EINVAL);
-	error = vmx_nested_vmcs_region_validate(region, length, capabilities,
-	    false);
+	error = vmx_nested_vmcs_read_view_init(region, length, capabilities,
+	    &view);
 	if (error != 0)
 		return (error);
 
@@ -222,10 +203,8 @@ vmx_nested_vmcs12_snapshot_region(const void *region, size_t length,
 	value = VMX_NESTED_TSC_MULTIPLIER_ONE;
 	if (vmx_nested_vmcs_field_available(capabilities,
 	    VMCS_TSC_MULTIPLIER)) {
-		error = nvmx12_read(region, length, capabilities,
-		    VMCS_TSC_MULTIPLIER, &value);
-		if (error != 0)
-			return (error);
+		value = vmx_nested_vmcs_read_full_field(&view,
+		    VMCS_TSC_MULTIPLIER);
 	}
 	candidate.tsc_multiplier = value;
 	candidate.controls.tsc_multiplier = value;

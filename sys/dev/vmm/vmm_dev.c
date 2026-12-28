@@ -1269,6 +1269,12 @@ static const struct vmmdev_ioctl vmmdev_ioctls[] = {
 	VMMDEV_IOCTL(VM_SET_TOPOLOGY, 0),
 };
 
+#ifdef __amd64__
+static const struct vmmdev_ioctl nested_vmx_config =
+    VMMDEV_IOCTL(VM_SET_CAPABILITY, VMMDEV_IOCTL_ALLOC_VCPU |
+    VMMDEV_IOCTL_LOCK_ALL_VCPUS | VMMDEV_IOCTL_XLOCK_MEMSEGS);
+#endif
+
 static int
 vmmdev_ioctl(struct cdev *cdev, u_long cmd, caddr_t data, int fflag,
     struct thread *td)
@@ -1290,6 +1296,11 @@ vmmdev_ioctl(struct cdev *cdev, u_long cmd, caddr_t data, int fflag,
 			break;
 		}
 	}
+#ifdef __amd64__
+	if (cmd == VM_SET_CAPABILITY &&
+	    ((struct vm_capability *)data)->captype == VM_CAP_NESTED_VMX)
+		ioctl = &nested_vmx_config;
+#endif
 	if (ioctl == NULL) {
 		for (size_t i = 0; i < vmmdev_machdep_ioctl_count; i++) {
 			if (vmmdev_machdep_ioctls[i].cmd == cmd) {
