@@ -1149,6 +1149,7 @@ int	dq_overlay_notice(struct dq_overlay *o, uint32_t code,
 	    const char *path);
 int	dq_serve_overlay(struct dq_overlay *o, const struct dq_event *ev,
 	    const void *body, size_t bodylen);
+void	dq_overlay_quiesce(struct dq_overlay *o);
 int	dq_overlay_changes(struct dq_overlay *o,
 	    int (*cb)(void *, const struct dq_overlay_change *), void *arg);
 void	dq_overlay_destroy(struct dq_overlay *o);

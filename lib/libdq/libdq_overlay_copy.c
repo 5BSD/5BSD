@@ -943,6 +943,8 @@ ovl_copy_stop(struct dq_overlay *o)
 {
 	int i;
 
+	if (o->o_copythr == NULL)
+		return;	/* stopped already (dq_overlay_quiesce) */
 	pthread_mutex_lock(&o->o_copylock);
 	o->o_copystop = true;
 	pthread_cond_broadcast(&o->o_copycv);

@@ -595,6 +595,8 @@
         ..
         libchannel
         ..
+        libconfine
+        ..
         libcrypt
         ..
         libdevdctl

@@ -34,6 +34,9 @@
  *  wait SID        Wait: the errno, or how, status and reason
  *  signal SID SIG  Signal: the errno
  *  deeptree DIR N  make a chain of N directories under DIR, by descriptor
+ *  reviewopen SID PATH
+ *                  ReviewOpen, then read, write and fchmod the descriptor
+ *                  (CF2c review 1, L9)
  *
  * Slice CF2b (each prints "ok" or strerror(errno) of the one call, so a
  * case matches the errno's text):
@@ -191,6 +194,7 @@ ask_tok2(const audit_token_t *tok, struct call *c, bool wait)
 	o.cwd = "/";
 	o.cwd_size = 1;
 	o.profile = "";
+	o.base = "";	/* not a confine shell */
 	memcpy(o.token, tok, sizeof(o.token));
 	o.fd0 = 0;
 	o.fd1 = 1;
@@ -799,6 +803,82 @@ cf2b(const char *mode, const char *path)
 	return (2);
 }
 
+/*
+ * CF2c review 1, L9: ReviewOpen of PATH in SID, then a read, a write and an
+ * fchmod on the descriptor; prints "read=<first line> write=<e>
+ * fchmod=<e>", each <e> "ok" or the errno's name for the two expected
+ * refusals (ENOTCAPABLE, EBADF), else its number.
+ */
+static int reviewopen_fd = -1;
+static uint32_t reviewopen_status;
+
+static void
+reviewopen_cb(void *ctx, int error,
+    struct bsd_confine_v1_Confine_ReviewOpen_Result *v)
+{
+	struct call *c = ctx;
+
+	c->done = true;
+	c->error = error;
+	if (error != 0 || v == NULL)
+		return;
+	if (v->tag == bsd_confine_v1_Confine_ReviewOpen_Result_err_tag)
+		reviewopen_status = v->value.err;
+	else
+		reviewopen_fd = fidl_bsd_take_fd(&v->value.response.file);
+}
+
+static const char *
+errname(int ok, int e)
+{
+	static char buf[16];
+
+	if (ok)
+		return ("ok");
+	if (e == ENOTCAPABLE)
+		return ("ENOTCAPABLE");
+	if (e == EBADF)
+		return ("EBADF");
+	snprintf(buf, sizeof(buf), "%d", e);
+	return (buf);
+}
+
+static int
+reviewopen(const char *sid, const char *path)
+{
+	struct bsd_confine_v1_ConfineReviewOpenRequest q;
+	struct call c;
+	char buf[256], *nl;
+	const char *w, *m;
+	uint32_t txid;
+	ssize_t n;
+	int error;
+
+	connect_daemon();
+	memset(&c, 0, sizeof(c));
+	q.sid = sid;
+	q.sid_size = strlen(sid);
+	q.path = path;
+	q.path_size = strlen(path);
+	error = bsd_confine_v1_Confine_ReviewOpen(conn, &q, reviewopen_cb, &c,
+	    &txid);
+	if (error == 0)
+		wait_done(&c);
+	if (error == 0)
+		error = c.error != 0 ? c.error : (int)reviewopen_status;
+	if (error != 0)
+		errc(1, error, "ReviewOpen %s", path);
+	n = read(reviewopen_fd, buf, sizeof(buf) - 1);
+	buf[n > 0 ? n : 0] = '\0';
+	if ((nl = strchr(buf, '\n')) != NULL)
+		*nl = '\0';
+	w = errname(write(reviewopen_fd, "x", 1) == 1, errno);
+	w = strdup(w);
+	m = errname(fchmod(reviewopen_fd, 0777) == 0, errno);
+	printf("read=%s write=%s fchmod=%s\n", buf, w, m);
+	return (0);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -839,6 +919,8 @@ main(int argc, char **argv)
 	if (argc >= 6 && strcmp(argv[1], "waitlog") == 0)
 		return (waitlog(argv[2], (off_t)strtoll(argv[3], NULL, 10),
 		    atoi(argv[4]), argv + 5));
+	if (argc == 4 && strcmp(argv[1], "reviewopen") == 0)
+		return (reviewopen(argv[2], argv[3]));
 	if (argc == 3 && strcmp(argv[1], "wait") == 0)
 		return (rpc("wait", argv[2], NULL));
 	if (argc == 4 && strcmp(argv[1], "signal") == 0)

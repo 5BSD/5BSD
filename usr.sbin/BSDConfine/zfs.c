@@ -142,3 +142,20 @@ cf_zfs_destroy(const char *ds)
 		return (0);	/* already gone */
 	return (cf_zfs_run(destroy, ds, false));
 }
+
+/*
+ * Seal step 8 on ZFS staging (5.7): the session dataset's snapshot
+ * <ds>@<name>, the frozen upper that accept and confine shell read.
+ */
+int
+cf_zfs_snapshot(const char *ds, const char *name)
+{
+	char snap[MAXPATHLEN];
+	char *const argv[] = { __DECONST(char *, "zfs"),
+	    __DECONST(char *, "snapshot"), snap, NULL };
+
+	if (snprintf(snap, sizeof(snap), "%s@%s", ds, name) >=
+	    (int)sizeof(snap))
+		return (ENAMETOOLONG);
+	return (cf_zfs_run(argv, snap, false));
+}

@@ -125,6 +125,7 @@
 .Nm dq_overlay_set_crashhook ,
 .Nm dq_overlay_notice ,
 .Nm dq_serve_overlay ,
+.Nm dq_overlay_quiesce ,
 .Nm dq_overlay_changes ,
 .Nm dq_overlay_destroy ,
 .Nm dq_overlay_actor_apply ,
@@ -539,6 +540,8 @@ DescriptorQueue controller library
 .Fa "struct dq_overlay *o" "const struct dq_event *ev" "const void *body"
 .Fa "size_t bodylen"
 .Fc
+.Ft void
+.Fn dq_overlay_quiesce "struct dq_overlay *o"
 .Ft int
 .Fo dq_overlay_changes
 .Fa "struct dq_overlay *o"
@@ -3279,6 +3282,18 @@ aborts, directory redirects and notices, each record durable
 .Pq Xr fsync 2
 before the step it guards; one appender thread writes and syncs batches.
 A crash leaves at most a torn tail, which the load cuts off.
+.Fn dq_overlay_quiesce
+waits for every queued copy and rename fill to finish and stops the copy
+threads, so nothing the overlay owns writes under upper or the index any
+more; call it once the threads calling
+.Fn dq_serve_overlay
+have stopped and before reading the change set that is to describe upper.
+It may be called more than once.
+After it,
+.Fn dq_overlay_changes
+fails with
+.Er EBUSY
+if a change is still pending (its intent recorded, never completed).
 .Fn dq_overlay_changes
 reports the change set, sorted by path: created, modified (a copy-up no
 longer identical to its base, by content hash and metadata), deleted,

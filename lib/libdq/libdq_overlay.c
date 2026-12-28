@@ -4390,6 +4390,14 @@ ovl_changes_dir(struct dq_overlay *o, struct ovl_changes *cs,
 		if (e != NULL)
 			ec = *e;
 		pthread_rwlock_unlock(&o->o_idxlock);
+		/*
+		 * After dq_overlay_quiesce() nothing can complete a pending
+		 * change: the set would silently lack it.
+		 */
+		if ((ec.e_flags & OVL_E_PENDING) != 0 && o->o_copythr == NULL) {
+			cs->error = EBUSY;
+			break;
+		}
 		if ((ec.e_flags & (OVL_E_TRANSIENT | OVL_E_PENDING)) != 0)
 			continue;
 		if (ovl_node_get(o, cv, &n) != 0 || !n.n_upper)
@@ -4471,7 +4479,10 @@ dq_overlay_changes(struct dq_overlay *o,
 	pthread_rwlock_rdlock(&o->o_idxlock);
 	for (i = 0; i < o->o_map.m_size && cs.error == 0; i++)
 		for (e = o->o_map.m_tab[i]; e != NULL; e = e->e_next)
-			if ((e->e_flags & (OVL_E_WHITEOUT |
+			if ((e->e_flags & OVL_E_PENDING) != 0 &&
+			    o->o_copythr == NULL)
+				cs.error = EBUSY;	/* quiesced, not complete */
+			else if ((e->e_flags & (OVL_E_WHITEOUT |
 			    OVL_E_BYREDIRECT)) == OVL_E_WHITEOUT &&
 			    fstatat(o->o_upperfd, ovl_urel(e->e_path), &st,
 			    AT_SYMLINK_NOFOLLOW | AT_RESOLVE_BENEATH) != 0)
@@ -4502,6 +4513,20 @@ dq_overlay_changes(struct dq_overlay *o,
 	return (ret);
 }
 
+/*
+ * Wait for every queued copy and rename fill to finish, then stop the copy
+ * threads.  After it nothing the overlay owns writes under upper or the
+ * index; dq_overlay_changes() then refuses (EBUSY) an entry still pending.
+ * Idempotent; dq_overlay_destroy() calls it too.
+ */
+void
+dq_overlay_quiesce(struct dq_overlay *o)
+{
+
+	if (o != NULL)
+		ovl_copy_stop(o);
+}
+
 void
 dq_overlay_destroy(struct dq_overlay *o)
 {
@@ -4510,8 +4535,7 @@ dq_overlay_destroy(struct dq_overlay *o)
 
 	if (o == NULL)
 		return;
-	if (o->o_copythr != NULL)
-		ovl_copy_stop(o);
+	ovl_copy_stop(o);
 	ovl_index_close(o);
 	while ((ob = LIST_FIRST(&o->o_objs)) != NULL) {
 		LIST_REMOVE(ob, ob_link);

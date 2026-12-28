@@ -110,6 +110,34 @@ An object whose key
 .Va system_credentials
 replaces that class: names that stay visible but whose every read is a
 review notice.
+.It Va ephemeral
+Absolute paths whose changes a session's change set lists with the class
+.Cm ephemeral
+but that accept never applies; default
+.Pa /tmp ,
+.Pa /var/tmp ,
+.Pa /var/run
+and
+.Pa /dev .
+.It Va attention
+An object whose keys
+.Va users_groups ,
+.Va persistence ,
+.Va trust ,
+.Va system_config
+and
+.Va user_config
+each replace that class of
+.Pa /etc/defaults/confine-review.ucl :
+the names a session's change set draws attention to in
+.Nm confine Cm review
+.Pq Xr confine 1 .
+A pattern is absolute, or starts with
+.Dq ~/
+for the caller's home, and names the node it matches and everything
+under it, as in
+.Va hidden .
+An unknown class or a relative pattern refuses every request.
 .It Va environment
 An object whose one key,
 .Va drop ,

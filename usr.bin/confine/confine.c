@@ -5,7 +5,8 @@
  * confine(1): run an installer, and everything it starts, in a session
  * (confine-and-learning-mode.md rev 3.3, 5.1).  This is the client of
  * BSDConfine(8) over org.5bsd.Confine; it holds no privilege and sets no
- * id.  CF2a's verbs: run, list, stop and reject.
+ * id.  Its verbs: run, list, stop and reject (CF2a), review and shell
+ * (CF2c, review.c).
  *
  * run sends the caller's descriptors 0, 1 and 2 and its audit token, to
  * which the daemon attributes the session (responsibility_set(2)).  When
@@ -53,10 +54,11 @@
 #include <libservice.h>
 
 #include "confine_proto.h"
+#include "confine_cli.h"
 
 extern char **environ;
 
-static struct fidl_bsd_connection *conn;
+struct fidl_bsd_connection *cf_conn;
 
 struct call {
 	bool		 done;
@@ -84,6 +86,9 @@ usage(void)
 	    "[--expose path]... --\n"
 	    "               command [arg ...]\n"
 	    "       confine list\n"
+	    "       confine review [--json] [--all] [--diff [path ...]] "
+	    "session\n"
+	    "       confine shell session\n"
 	    "       confine stop session\n"
 	    "       confine reject session\n");
 	exit(EX_USAGE);
@@ -94,13 +99,24 @@ cf_wait_done(struct call *c)
 {
 
 	while (!c->done) {
-		int error = fidl_bsd_connection_poll(conn, -1);
+		int error = fidl_bsd_connection_poll(cf_conn, -1);
 
 		if (error != 0) {
 			c->error = error;
 			return;
 		}
 	}
+}
+
+int
+cf_wait_flag(const bool *done)
+{
+	int error;
+
+	while (!*done)
+		if ((error = fidl_bsd_connection_poll(cf_conn, -1)) != 0)
+			return (error);
+	return (0);
 }
 
 static void
@@ -115,7 +131,7 @@ cf_info_cb(void *ctx, int error, struct bsd_confine_v1_ProtocolInfo *pi)
 		c->error = EPROTONOSUPPORT;
 }
 
-static void
+void
 cf_connect(void)
 {
 	struct fidl_bsd_empty empty = { 0 };
@@ -127,16 +143,16 @@ cf_connect(void)
 		err(CONFINE_EXIT_FAILURE, "%s (is BSDConfine installed?)",
 		    CONFINE_SERVICE);
 	if ((error = fidl_bsd_connection_create(fd, FIDL_BSD_CLIENT,
-	    &conn)) != 0)
+	    &cf_conn)) != 0)
 		errc(CONFINE_EXIT_FAILURE, error, "connection");
 	/*
 	 * Our descriptors 0-2 travel with their own inheritance state: the
 	 * session's first process must inherit them across the controller's
 	 * fork and its own exec.
 	 */
-	fidl_bsd_connection_preserve_sent_inheritance(conn);
+	fidl_bsd_connection_preserve_sent_inheritance(cf_conn);
 	memset(&c, 0, sizeof(c));
-	error = bsd_confine_v1_Confine_GetProtocolInfo(conn, &empty,
+	error = bsd_confine_v1_Confine_GetProtocolInfo(cf_conn, &empty,
 	    cf_info_cb, &c, &txid);
 	if (error == 0)
 		cf_wait_done(&c);
@@ -299,12 +315,12 @@ cf_simple(const char *verb, const char *sid)
 	if (strcmp(verb, "stop") == 0) {
 		stop.sid = sid;
 		stop.sid_size = strlen(sid);
-		error = bsd_confine_v1_Confine_Stop(conn, &stop, cf_stop_cb,
+		error = bsd_confine_v1_Confine_Stop(cf_conn, &stop, cf_stop_cb,
 		    &c, &txid);
 	} else {
 		rej.sid = sid;
 		rej.sid_size = strlen(sid);
-		error = bsd_confine_v1_Confine_Reject(conn, &rej,
+		error = bsd_confine_v1_Confine_Reject(cf_conn, &rej,
 		    cf_reject_cb, &c, &txid);
 	}
 	if (error == 0)
@@ -413,7 +429,7 @@ cf_answer(char c)
 
 		a.sid = rl.sid;
 		a.sid_size = strlen(rl.sid);
-		if (bsd_confine_v1_Confine_Stop(conn, &a, cf_stop_cb, &rl.stop,
+		if (bsd_confine_v1_Confine_Stop(cf_conn, &a, cf_stop_cb, &rl.stop,
 		    &txid) == 0)
 			rl.stopped = true;
 	}
@@ -513,7 +529,7 @@ cf_forward(int signo)
 	a.sid = rl.sid;
 	a.sid_size = strlen(rl.sid);
 	a.signo = signo;
-	(void)bsd_confine_v1_Confine_Signal(conn, &a, cf_signal_cb, &rl.sig,
+	(void)bsd_confine_v1_Confine_Signal(cf_conn, &a, cf_signal_cb, &rl.sig,
 	    &txid);
 	cf_interrupt();
 }
@@ -589,18 +605,18 @@ cf_relay(int master, const char *sid)
 		cf_watch(rl.master, EVFILT_READ, EV_ADD);
 	if (rl.in >= 0)
 		cf_watch(rl.in, EVFILT_READ, EV_ADD);
-	cfd = fidl_bsd_connection_fd(conn);
+	cfd = fidl_bsd_connection_fd(cf_conn);
 	cf_watch(cfd, EVFILT_READ, EV_ADD);
 	cf_watch(cfd, EVFILT_WRITE, EV_ADD | EV_DISABLE);
 	writing = false;
 
 	wa.sid = sid;
 	wa.sid_size = strlen(sid);
-	if ((error = bsd_confine_v1_Confine_Wait(conn, &wa, cf_wait_cb,
+	if ((error = bsd_confine_v1_Confine_Wait(cf_conn, &wa, cf_wait_cb,
 	    &rl.wait, &txid)) != 0)
 		errc(CONFINE_EXIT_FAILURE, error, "wait");
 	while (!rl.wait.done || rl.master >= 0) {
-		if (fidl_bsd_connection_wants_write(conn) != writing) {
+		if (fidl_bsd_connection_wants_write(cf_conn) != writing) {
 			writing = !writing;
 			cf_watch(cfd, EVFILT_WRITE, writing ? EV_ENABLE :
 			    EV_DISABLE);
@@ -608,8 +624,8 @@ cf_relay(int master, const char *sid)
 		if (kevent(rl.kq, NULL, 0, &kev, 1, NULL) != 1)
 			continue;
 		if ((int)kev.ident == cfd && kev.filter != EVFILT_SIGNAL) {
-			if (fidl_bsd_connection_dispatch(conn) != 0 ||
-			    fidl_bsd_connection_error(conn) != 0) {
+			if (fidl_bsd_connection_dispatch(cf_conn) != 0 ||
+			    fidl_bsd_connection_error(cf_conn) != 0) {
 				if (!rl.wait.done) {
 					rl.wait.done = true;
 					rl.wait.error = EPIPE;
@@ -732,9 +748,9 @@ cf_exit_status(const struct call *w)
 	}
 }
 
-static int
+int
 cf_run(int argc, char **argv, uint32_t flags, bool quiet, char **expose,
-    size_t nexpose)
+    size_t nexpose, const char *base)
 {
 	struct bsd_confine_v1_OpenRequest o;
 	struct stat st;
@@ -790,13 +806,15 @@ cf_run(int argc, char **argv, uint32_t flags, bool quiet, char **expose,
 		o.expose[i].data_size = strlen(expose[i]);
 	}
 	o.expose_size = nexpose;
+	o.base = base != NULL ? base : "";
+	o.base_size = strlen(o.base);
 	memcpy(o.token, &tok, sizeof(o.token));
 	o.fd0 = STDIN_FILENO;
 	o.fd1 = STDOUT_FILENO;
 	o.fd2 = STDERR_FILENO;
 	memset(&c, 0, sizeof(c));
 	c.pty = -1;
-	error = bsd_confine_v1_Confine_Open(conn, &o, cf_open_cb, &c, &txid);
+	error = bsd_confine_v1_Confine_Open(cf_conn, &o, cf_open_cb, &c, &txid);
 	if (error == 0)
 		cf_wait_done(&c);
 	free(o.argv);
@@ -841,7 +859,7 @@ main(int argc, char **argv)
 				usage();
 			cf_connect();
 			memset(&c, 0, sizeof(c));
-			error = bsd_confine_v1_Confine_List(conn, &empty,
+			error = bsd_confine_v1_Confine_List(cf_conn, &empty,
 			    cf_list_cb, &c, &txid);
 			if (error == 0)
 				cf_wait_done(&c);
@@ -857,6 +875,10 @@ main(int argc, char **argv)
 		cf_connect();
 		return (cf_simple(argv[1], argv[2]));
 	}
+	if (argc > 1 && strcmp(argv[1], "review") == 0)
+		return (cf_review_main(argc - 1, argv + 1));
+	if (argc > 1 && strcmp(argv[1], "shell") == 0)
+		return (cf_shell_main(argc - 1, argv + 1));
 	if (argc > 1 && strcmp(argv[1], "run") == 0) {
 		argc--;
 		argv++;
@@ -903,5 +925,5 @@ main(int argc, char **argv)
 	argv += optind;
 	if (argc == 0)
 		usage();
-	return (cf_run(argc, argv, flags, quiet, expose, nexpose));
+	return (cf_run(argc, argv, flags, quiet, expose, nexpose, NULL));
 }

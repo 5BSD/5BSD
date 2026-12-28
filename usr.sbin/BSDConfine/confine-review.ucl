@@ -57,3 +57,111 @@ flagged {
 		"/etc/spwd.db",
 	];
 }
+
+# What confine review draws attention to (5.8.2; slice CF2c).  Each class
+# is a list of patterns, matched as the hidden classes are (a pattern
+# names a node and everything under it); "~/" is the session caller's home.
+# A change matching any pattern gets the class in meta/changes.  trust and
+# users_groups items are critical.  The computed classes are not listed
+# here: setid, permissions, path_shadowing, staging_paths, and the
+# refusals, reads and unrepresentable notices.
+attention {
+	users_groups = [
+		"/etc/master.passwd",
+		"/etc/passwd",
+		"/etc/pwd.db",
+		"/etc/spwd.db",
+		"/etc/group",
+	];
+	persistence = [
+		"/etc/rc.d",
+		"/usr/local/etc/rc.d",
+		"/etc/rc.conf",
+		"/etc/rc.conf.local",
+		"/etc/rc.conf.d",
+		"/etc/crontab",
+		"/etc/cron.d",
+		"/var/cron/tabs",
+		"/usr/local/etc/cron.d",
+		"/etc/periodic",
+		"/usr/local/etc/periodic",
+		"/etc/periodic.conf",
+		"/etc/profile",
+		"~/.profile",
+		"~/.shrc",
+		"~/.bashrc",
+		"~/.bash_profile",
+		"~/.zshrc",
+		"~/.zprofile",
+		"~/.login",
+		"~/.cshrc",
+		"~/.ssh/authorized_keys",
+		"~/.ssh/authorized_keys2",
+		"/etc/ssh/sshd_config",
+		"/etc/pam.d",
+		"/usr/local/etc/pam.d",
+		"/usr/local/etc/sudoers",
+		"/usr/local/etc/sudoers.d",
+		"/usr/local/etc/doas.conf",
+		"/boot",
+		"/etc/libmap.conf",
+		"/usr/local/etc/libmap.d",
+		"/var/run/ld-elf.so.hints",
+		"/usr/local/libdata/ldconfig",
+		"/etc/login.conf",
+		"/etc/devd.conf",
+		"/etc/devd",
+		"/usr/local/etc/devd",
+		"/etc/inetd.conf",
+		"/etc/newsyslog.conf",
+		"/etc/newsyslog.conf.d",
+		"/etc/syslog.conf",
+		"/etc/syslog.d",
+	];
+	# A session must not write its own future policy (rev 1 5.8.2):
+	# certificate stores, pkg repositories and keys, execguard policy,
+	# confine profiles, capsule.conf, SwitchBoard and bundle directories.
+	trust = [
+		"/etc/ssl",
+		"/usr/local/etc/ssl",
+		"/usr/local/share/certs",
+		"/usr/share/certs",
+		"/etc/pkg",
+		"/usr/local/etc/pkg",
+		"/usr/share/keys",
+		"/etc/execguard",
+		"/usr/local/etc/execguard",
+		"/usr/local/etc/confine",
+		"/usr/share/confine",
+		"/etc/confine.ucl",
+		"/etc/capsule.conf",
+		"/etc/switchboard",
+		"/usr/local/etc/switchboard",
+		"/Capabilities",
+		"/usr/local/Capabilities",
+	];
+	system_config = [
+		"/etc/pf.conf",
+		"/etc/sysctl.conf",
+		"/etc/sysctl.conf.local",
+		"/etc/nsswitch.conf",
+		"/etc/hosts",
+		"/etc/resolv.conf",
+		"/etc/mail/aliases",
+		"/etc/aliases",
+		"/etc/fstab",
+		"/etc/devfs.rules",
+		"/etc/devfs.conf",
+		"/etc/jail.conf",
+		"/etc/jail.conf.d",
+		"/etc/profile.d",
+		"/usr/local/etc/profile.d",
+	];
+	user_config = [
+		"~/.ssh/config",
+		"~/.ssh/rc",
+		"~/.gitconfig",
+		"~/.config/git",
+		"~/.config/autostart",
+	];
+}
