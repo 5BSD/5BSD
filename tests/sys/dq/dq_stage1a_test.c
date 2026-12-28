@@ -341,35 +341,76 @@ ATF_TC_BODY(copy_file_range_controller_edeadlk, tc)
 	teardown(&f);
 }
 
+/*
+ * The six calls, errno of each (0: it succeeded), in the caller's process.
+ * Since C20 they reach the served object's ACL and extended-attribute
+ * operations: EDEADLK for the controller itself (15.4, as copy_file_range
+ * above), then EOPNOTSUPP for a policy without DQ_EVENTS_ACL or
+ * DQ_EVENTS_EXTATTR (the harness mints without them), what a file system
+ * without the feature answers; nothing is posted either way.
+ */
+#define	ATTR_NCALLS	6
+
+static void
+attr_calls(int fd, int *err)
+{
+	acl_t acl;
+	char buf[64];
+
+	errno = 0;
+	acl = acl_get_fd(fd);
+	err[0] = acl == NULL ? errno : 0;
+	if (acl != NULL)
+		acl_free(acl);
+	errno = 0;
+	acl = acl_get_fd_np(fd, ACL_TYPE_NFS4);
+	err[1] = acl == NULL ? errno : 0;
+	if (acl != NULL)
+		acl_free(acl);
+	err[2] = acl_delete_fd_np(fd, ACL_TYPE_ACCESS) == -1 ? errno : 0;
+	err[3] = extattr_get_fd(fd, EXTATTR_NAMESPACE_USER, "name", buf,
+	    sizeof(buf)) == -1 ? errno : 0;
+	err[4] = extattr_list_fd(fd, EXTATTR_NAMESPACE_USER, buf,
+	    sizeof(buf)) == -1 ? errno : 0;
+	err[5] = extattr_delete_fd(fd, EXTATTR_NAMESPACE_USER, "name") == -1 ?
+	    errno : 0;
+}
+
+static void
+child_attr_calls(void *arg, void *result)
+{
+
+	attr_calls(*(int *)arg, result);
+}
+
+static const char *const attr_call_names[ATTR_NCALLS] = {
+	"acl_get_fd", "acl_get_fd_np(NFS4)", "acl_delete_fd_np(ACCESS)",
+	"extattr_get_fd", "extattr_list_fd", "extattr_delete_fd",
+};
+
 ATF_TC(acl_extattr);
 ATF_TC_HEAD(acl_extattr, tc)
 {
 	atf_tc_set_md_var(tc, "descr", "ACL and extended attribute calls "
-	    "answer EOPNOTSUPP");
+	    "answer EOPNOTSUPP to a requester when the policy has no ACL or "
+	    "EXTATTR events, EDEADLK to the controller; nothing is posted");
 	atf_tc_set_md_var(tc, "require.user", "root");
 }
 ATF_TC_BODY(acl_extattr, tc)
 {
 	struct fixture f;
-	acl_t acl;
-	char buf[64];
+	int ctl[ATTR_NCALLS], req[ATTR_NCALLS], i;
 
 	setup(&f, 36);
-	errno = 0;
-	acl = acl_get_fd(f.o->fd);
-	ATF_CHECK_EQ(NULL, acl);
-	ATF_CHECK_EQ(EOPNOTSUPP, errno);
-	errno = 0;
-	acl = acl_get_fd_np(f.o->fd, ACL_TYPE_NFS4);
-	ATF_CHECK_EQ(NULL, acl);
-	ATF_CHECK_EQ(EOPNOTSUPP, errno);
-	FAILS(acl_delete_fd_np(f.o->fd, ACL_TYPE_ACCESS), EOPNOTSUPP);
-	FAILS(extattr_get_fd(f.o->fd, EXTATTR_NAMESPACE_USER, "name", buf,
-	    sizeof(buf)), EOPNOTSUPP);
-	FAILS(extattr_list_fd(f.o->fd, EXTATTR_NAMESPACE_USER, buf,
-	    sizeof(buf)), EOPNOTSUPP);
-	FAILS(extattr_delete_fd(f.o->fd, EXTATTR_NAMESPACE_USER, "name"),
-	    EOPNOTSUPP);
+	attr_calls(f.o->fd, ctl);
+	memset(req, 0, sizeof(req));
+	dqt_run_child(child_attr_calls, &f.o->fd, req, sizeof(req));
+	for (i = 0; i < ATTR_NCALLS; i++) {
+		ATF_CHECK_EQ_MSG(EDEADLK, ctl[i], "controller %s: errno %d, "
+		    "want EDEADLK", attr_call_names[i], ctl[i]);
+		ATF_CHECK_EQ_MSG(EOPNOTSUPP, req[i], "requester %s: errno %d, "
+		    "want EOPNOTSUPP", attr_call_names[i], req[i]);
+	}
 	teardown(&f);
 }
 
