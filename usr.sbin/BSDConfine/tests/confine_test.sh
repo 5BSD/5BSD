@@ -605,7 +605,9 @@ lazy_mirror_body()
 	# The session holds its new mirror until it has ended (the seal runs
 	# before the teardown unmounts mirrors, and on ZFS it snapshots), so
 	# the host's own unmount comes after the session, and then no mirror
-	# keeps it busy.
+	# keeps it busy: confine(1) exits only after the daemon's teardown has
+	# unmounted the session's mounts (mount_count pins "none after it
+	# ends but its dataset").
 	exec 7>&-
 	wait $CPID || atf_fail "session: $(cat err.1 | tr "\n" " ")"
 	umount /mnt/cf2a_x || atf_fail "host unmount after the session ended"
@@ -2061,6 +2063,14 @@ review_ephemeral_body()
 {
 	need_plane
 	staging_up
+	# ZFS staging under a non-ZFS host /tmp (the guest's tmpfs): the copy-up
+	# of /tmp fails ovl_meta_equal, so the write is EIO and nothing is
+	# staged.  Expected to fail there until the CF1 fix; the case then
+	# reports the unexpected pass.
+	if grep -q '^zfs' staging.kind &&
+	    [ "$(df -T /tmp | awk 'NR == 2 { print $2 }')" != zfs ]; then
+		atf_expect_fail "2026-12-28-confine-zfs-staging-tmpfs-dir-copy-up-unrepresentable.md: a non-ZFS directory copied up to ZFS staging is unrepresentable (EIO)"
+	fi
 	review_session 1 "" sh -c 'echo x > /tmp/cf2c_eph'
 	atf_check -o not-match:"cf2c_eph" confine review $SID
 	atf_check -o match:"^    created +cf2c_eph \(ephemeral: not applied\)$" \
