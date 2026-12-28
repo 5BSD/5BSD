@@ -688,20 +688,17 @@ interpret:
 		if (args->fname[0] == '/') {
 			imgp->execpath = args->fname;
 		} else if (DQRES_ATTACHED_TD(td) &&
-		    (dqerror = dqres_execpath(td, args->fname,
-		    &imgp->freepath)) != ENOTTY) {
+		    (dqerror = dqres_execpath(td, imgp, args->fname,
+		    &imgp->execpath, &imgp->freepath)) != ENOTTY) {
 			/*
-			 * Under a served cwd or root (D167, 1c-iii-c): the
-			 * name in the served namespace, a lexical join with
-			 * the served cwd's presented path (not IS_PATH's real
-			 * path of a REAL answer), or the name as given.  Really
-			 * attached, not follow-pending (dq-supervision-follows-
-			 * responsibility.md 3.2, L12): a follow-pending process
-			 * has no served directories and made this lookup
-			 * unattached.
+			 * Under a served cwd or root (D167, 1c-iii-c, C13):
+			 * the name in the served namespace (dqres_execpath).
+			 * Really attached, not follow-pending (dq-supervision-
+			 * follows-responsibility.md 3.2, L12): a follow-pending
+			 * process has no served directories and made this
+			 * lookup unattached.
 			 */
-			imgp->execpath = dqerror == 0 ? imgp->freepath :
-			    args->fname;
+			MPASS(dqerror == 0);
 		} else if (IS_PATH(imgp, &imgp->execpath,
 		    &imgp->freepath) != 0) {
 			imgp->execpath = args->fname;

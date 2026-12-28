@@ -6049,60 +6049,115 @@ and
 .Pa fd/
 links, including through
 .Pa /proc/self .
-.Xr getcwd 3
-of a working directory not under the served root, and
-.Xr realpath 3
-of a real object (a name answered
+A real object under a served root (a working directory, a name answered
 .Dv DQ_RESOLVE_PASS
 from a real start or
 .Dv DQ_RESOLVE_REAL ,
 including
 .Xr realpath 3
 answered
-.Dv DQ_RESOLVE_REAL )
-under a served root, are
-.Er ENOENT ;
-a buffer too short is
-.Er ERANGE .
-A real object (a file opened through
-.Dv DQ_RESOLVE_PASS
-or
 .Dv DQ_RESOLVE_REAL ,
-a substitute, an inherited descriptor; the reader's own or another
-process's) shows no path to a reader whose root is served either: an
-empty
+a file opened that way, a substitute, an inherited descriptor; the
+reader's own or another process's) is shown as in a
+.Xr chroot 2 :
+its path at or under the served root's
+.Va di_path
+(by whole components) is shown relative to the root, by
+.Xr getcwd 3 ,
+.Xr realpath 3 ,
 .Va kf_path
 in
 .Dv F_KINFO
 and
 .Dv KERN_PROC_FILEDESC ,
-an empty
 .Va kve_path
 in
-.Dv KERN_PROC_VMMAP
-and no name in
+.Dv KERN_PROC_VMMAP ,
 .Xr linprocfs 4 Ns 's
-.Pa maps ,
+.Pa maps
+and the
+.Xr fdescfs 4
+and
+.Xr linprocfs 4
+links (owner question Q1, answer (b)).
+Any other path is not shown, and neither is any path while the root is
+dead:
+.Xr getcwd 3
+and
+.Xr realpath 3
+are
 .Er ENOENT
-from
+outside the root and
+.Er EIO
+while the root is dead (the controller's death, as for a served
+working directory), before any size test;
+.Xr getcwd 3
+measures only the presented path against the buffer
+.Pq Er ERANGE ,
+never the real one, except that a real path longer than
+.Dv MAXPATHLEN
+from the reader's real root fails as
+.Fn vn_fullpath
+fails it
+.Pq Er ENOMEM ,
+even when its presented form would fit;
+.Va kf_path
+and
+.Va kve_path
+are empty,
+.Xr linprocfs 4 Ns 's
+.Pa maps
+has no name,
 .Xr readlink 2
-of its
+of the
 .Xr fdescfs 4
 link and of a
 .Xr linprocfs 4
 .Pa fd/ Ns Ar N
-link, and
-.Dq unknown
-from a
+link is
+.Er ENOENT ,
+and a
 .Xr linprocfs 4
 .Pa cwd
 or
 .Pa root
-link of a real directory, as when
+link of a real directory reads
+.Dq unknown ,
+as when
 .Fn vn_fullpath
-fails; the path it has is the controller's, not the program's (declared;
-owner question Q1, whose other answer would present one under the root
-relative to it).
+fails.
+The real path is the one
+.Fn vn_fullpath
+finds from the reader's real root, compared with
+.Va di_path
+as given: the kernel trusts
+.Va di_path ,
+since a served root has no real vnode to check it against, and keeping
+the rule inside the program's view is the controller's, as for
+.Dv DQ_RESOLVE_REALP .
+A
+.Va di_path
+in the reader's namespace shows exactly the objects under the root.
+.Fn dq_serve_tree
+makes it from the backing tree's path in the controller's own
+namespace, which is the reader's when the two share a root; a tree
+created inside a jail names the root relative to that jail, and serves
+readers of the same jail.
+The overlays of
+.Xr libdq 3
+present their root as
+.Dq /
+to programs whose real root is the session's root, so a real object they
+answer, which lies under that root, shows its path there.
+A
+.Va di_path
+in another namespace does not only hide paths: it can show an unrelated
+object (a reader in a jail that has a directory of that name sees it
+under the root), and a
+.Va di_path
+of
+.Dq /
+shows every real object's path.
 Every other reader sees the vnode's path as before, and an unattached
 reader pays one test of its own process for it.
 With a real root,
@@ -6141,19 +6196,62 @@ place: the rows come as for any process, working directory, root, jail.
 Real objects' rows keep the real vnode's path.
 .Pp
 .Sy Exec .
-Under a served working directory or root the image's
-.Dv AT_EXECPATH
-is the name in the served namespace: an absolute name as given, a
-relative one joined to the served working directory's presented path
-(a leading
-.Ql ./
-dropped).
-The join is lexical: through a symbolic link to a directory it keeps the
-link's name, where an unattached process gets the resolved path.
+The image is a real object, and its path follows the rule above.
+.Va kern.proc.pathname ,
+and with it
 .Xr procstat 1 Fl b
+and the Linux
+.Pa /proc/ Ns Ar pid Ns Pa /exe
+link, is computed as for any process (the name the image was run by,
+else the vnode's path) and then, for a reader attached with a served
+root, presented against that reader's root: the path relative to the
+root when the image lies under it,
+.Er ENOENT
+when it does not, and
+.Er EIO
+while the root is dead, as
+.Xr getcwd 3
 and
+.Xr realpath 3
+answer.
+A program running in a served root therefore finds itself, and its
+forked children find it, at the name a
+.Xr chroot 2
+of the backing tree would give, as a launcher that locates its
+installation from its own path needs.
+Every other reader sees the real path, as before.
+The image's path is the real path its
+.Dv DQ_RESOLVE_REAL
+answer named, so a controller whose
+.Dv DQ_RESOLVE_REAL
+answers lie outside its root's
+.Va di_path
+(a
+.Fn dq_serve_tree
+prefix that is not the backing tree's real path) shows its programs no
+image path:
+.Er ENOENT
+from
+.Va kern.proc.pathname ,
+and the lexical name described below in
+.Dv AT_EXECPATH .
+.Pp
+The image's
+.Dv AT_EXECPATH
+under a served working directory or root: an absolute name as given; a
+relative one, under a live served root, the resolved name an unattached
+process gets
+.Pq the image's path
+presented against the process's own root, as
 .Va kern.proc.pathname
-show the real image.
+shows it.
+When that has no presented form (the image lies outside the root), and
+under a real or dead root, a relative name is joined to the served
+working directory's presented path (a leading
+.Ql ./
+dropped); the join is lexical, and through a symbolic link to a
+directory it keeps the link's name.
+With no presented working directory the name is kept as given.
 .Ss Standing rules
 A controller can answer in advance the lookups it always answers the same
 way.

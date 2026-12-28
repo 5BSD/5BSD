@@ -2128,6 +2128,12 @@ proc_get_binpath(struct proc *p, char *binname, char **retbuf,
 		 * A non-vnode image reports the path its source presented
 		 * at exec.  Copy it out under the lock; the caller frees
 		 * binname before it reads retbuf, so hand it back as freebuf.
+		 * No image source sets pi_path today (only PI_KIND_VNODE
+		 * exists), so this is unreached.  A non-vnode source (an FD
+		 * answer to a dq(4) EXEC, fexecve(2) of a served descriptor)
+		 * must store a presented name with its queue and present it
+		 * per viewer here, as dqres_present_viewer does for served
+		 * objects, before it may set pi_path (C13, rev 8 D197).
 		 */
 		if (p->p_image.pi_path != NULL) {
 			strlcpy(binname, p->p_image.pi_path, MAXPATHLEN);
@@ -2176,6 +2182,24 @@ proc_get_binpath(struct proc *p, char *binname, char **retbuf,
 		free(*freebuf, M_TEMP);
 		*freebuf = NULL;
 		error = vn_fullpath(vp, retbuf, freebuf);
+	}
+	/*
+	 * A viewer under a served root sees the image as every other real
+	 * object (owner Q1 = (b), C13): its path relative to the root when it
+	 * lies under the root's di_path, else nothing (ENOENT), and EIO while
+	 * the root is dead, as getcwd(3) and realpath(3) answer.  The path
+	 * is computed from the viewer's real root as above and presented
+	 * against the viewer, so kern.proc.pathname, procstat -b and
+	 * linprocfs exe agree with the image's F_KINFO and vmmap rows.
+	 * Unattached viewers and viewers with a real root are unchanged.
+	 */
+	if (error == 0 && DQRES_ATTACHED_TD(curthread)) {
+		error = dqres_present_real(curthread, *retbuf,
+		    strlen(*retbuf) + 1);
+		if (error != 0) {
+			free(*freebuf, M_TEMP);
+			*freebuf = NULL;
+		}
 	}
 	vrele(vp);
 	if (dvp != NULL)

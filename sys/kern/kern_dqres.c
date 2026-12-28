@@ -2913,23 +2913,34 @@ out:
 }
 
 /*
- * Paths of real objects (vnodes) under a served root (T-A10, owner
- * question Q1).  A process whose root is served has no name for a real
- * object outside it, and the backing path of one inside is the
- * supervisor's, not the program's.
+ * Paths of real objects (vnodes) under a served root (T-A10; owner Q1 =
+ * (b), "one rule", 2026-11-26).  A process whose root is served sees a
+ * real object as a chroot would: a path at or under the root's presented
+ * di_path (component-bounded, D174) is shown relative to the root, as a
+ * served object's is; any other path, or any path while the root is dead
+ * or its identity cannot be read, is emptied, since the program has no
+ * name for it.
  *
- * DQRES_REAL_ONE_RULE is the choice: with it, a path at or under the
- * root's presented di_path (component-bounded, D174) is shown relative to
- * the root, as a served object's is, and any other is emptied; without it
- * (the default until Q1 is answered) every real object's path is emptied
- * for such a viewer, as realpath(3) and getcwd(3) already answer ENOENT.
+ * The kernel trusts di_path: a served root has no real vnode to check it
+ * against, so, as with REALP, keeping the rule inside the program's view
+ * is the controller's.  vn_fullpath's answer is relative to the viewer's
+ * real root (pwd_rdir), and di_path is compared with it as given.  A
+ * di_path in that namespace (dq_serve_tree's, made from the backing
+ * tree's path in the controller's namespace, which is the reader's when
+ * both share a root) shows exactly the objects under the root.  One in
+ * another namespace does not only hide paths: it can show an unrelated
+ * object (a jailed reader whose jail has a directory of that name), and
+ * a di_path of "/" shows every real object's full path.
+ *
  * An empty path is what kinfo shows when vn_fullpath fails; fdescfs turns
  * it into ENOENT.  A viewer without a served root sees vn_fullpath's
- * answer unchanged.
+ * answer unchanged.  Returns 0 (unchanged, or rewritten in place); EIO
+ * with path emptied when the root is dead (the controller's death, as
+ * getcwd(3) of a served cwd and realpath(3) of a served object answer
+ * it); ENOENT with path emptied otherwise.  getcwd(3) and realpath(3)
+ * return that errno.
  */
-static const bool dqres_real_one_rule = false;
-
-void
+int
 dqres_present_real(struct thread *viewer, char *path, size_t size)
 {
 	struct dq_ident_file *root;
@@ -2942,13 +2953,13 @@ dqres_present_real(struct thread *viewer, char *path, size_t size)
 	bzero(&snap, sizeof(snap));
 	root = NULL;
 	if (dqres_ops == NULL || !dqres_proc_attached(viewer->td_proc))
-		return;
+		return (0);
 	pwd_dqres_proc(viewer->td_proc, &snap);
+	error = 0;
 	if (snap.dsn_root == NULL && (snap.dsn_flags & DR_ROOT_DEAD) == 0)
 		goto out;	/* a real root: vn_fullpath's answer stands */
 	error = ENOENT;
-	if (dqres_real_one_rule && snap.dsn_root != NULL &&
-	    (snap.dsn_flags & DR_ROOT_DEAD) == 0) {
+	if (snap.dsn_root != NULL && (snap.dsn_flags & DR_ROOT_DEAD) == 0) {
 		root = malloc(sizeof(*root), M_TEMP, M_WAITOK);
 		len = strnlen(path, size);
 		if (len < size && dqres_ops->dro_file_ident(snap.dsn_root,
@@ -2957,13 +2968,16 @@ dqres_present_real(struct thread *viewer, char *path, size_t size)
 			error = dq_present_rel(root->di_path, root->di_pathlen,
 			    path, len, path, size);
 	}
-	if (error != 0)
+	if (error != 0) {
 		path[0] = '\0';
+		error = (snap.dsn_flags & DR_ROOT_DEAD) != 0 ? EIO : ENOENT;
+	}
 	SDT_PROBE3(dqres, , , present, viewer->td_proc->p_pid,
 	    DQRES_PRESENT_REAL, error);
 out:
 	dqres_snap_release(&snap);
 	free(root, M_TEMP);
+	return (error);
 }
 
 /* A served file's path presented against the viewer (dq's fill_kinfo). */
@@ -3048,28 +3062,13 @@ out:
 	return (presented);
 }
 
-/* Does the process have a served (or dead) root? */
-bool
-dqres_served_root(struct thread *td)
-{
-	struct dqres_snap snap;
-	bool served;
-
-	if (dqres_ops == NULL || !dqres_proc_attached(td->td_proc))
-		return (false);
-	pwd_dqres_proc(td->td_proc, &snap);
-	served = snap.dsn_root != NULL ||
-	    (snap.dsn_flags & DR_ROOT_DEAD) != 0;
-	dqres_snap_release(&snap);
-	return (served);
-}
-
 /*
  * getcwd of an attached process (vn_getcwd, D174): a served cwd's
- * presented path (a revoked one keeps its frozen path); a real cwd under a
- * served root ENOENT; a dead cwd or root EIO; a short buffer ENOMEM, as
- * vn_fullpath answers it.  EJUSTRETURN: neither is served, the real path
- * applies.  The path is written at the start of buf.
+ * presented path (a revoked one keeps its frozen path); a dead cwd or
+ * root EIO; a short buffer ENOMEM, as vn_fullpath answers it.
+ * EJUSTRETURN: the cwd is real, and vn_getcwd computes its path, which
+ * under a served root it then presents (dqres_present_real, Q1 = (b)).
+ * The path is written at the start of buf.
  */
 int
 dqres_getcwd(struct thread *td, char *buf, size_t *buflenp)
@@ -3085,7 +3084,7 @@ dqres_getcwd(struct thread *td, char *buf, size_t *buflenp)
 	else if (snap.dsn_cwd != NULL)
 		error = dqres_present_file(td, snap.dsn_cwd, buf, *buflenp);
 	else
-		error = snap.dsn_root != NULL ? ENOENT : EJUSTRETURN;
+		error = EJUSTRETURN;
 	dqres_snap_release(&snap);
 	if (error == ENAMETOOLONG)
 		error = ENOMEM;
@@ -3218,38 +3217,70 @@ dqres_take_dir(struct thread *td, struct dq_intent *di, struct file **fpp)
 }
 
 /*
- * execpath of an exec under a served cwd or root (D167, 0s): a relative
- * name joined lexically to the served cwd's presented path (leading "./"
- * dropped), which can differ from IS_PATH's resolution through symlinked
- * directories (documented).  An absolute name is used verbatim by
- * do_execve itself.  0 with *pathp (M_TEMP); EJUSTRETURN: use the name as
- * given (a real cwd under a served root has no presented path);
- * ENOTTY: neither is served, IS_PATH applies.
+ * AT_EXECPATH of a relative exec name under a served cwd or root (D167,
+ * C13).  An absolute name is used verbatim by do_execve itself.
+ *
+ * Under a live served root the name is FreeBSD's (IS_PATH, the image's
+ * canonical path) presented by the one rule (owner Q1 = (b)), as
+ * kern.proc.pathname shows it to the process: what a chroot gives.  When
+ * that has no presented form (IS_PATH gave nothing, or the image lies
+ * outside the root's di_path), and under a real or dead root, the name in
+ * the served namespace: a relative name joined lexically to the served
+ * cwd's presented path (leading "./" dropped), which keeps a symbolic
+ * link's name; with no presented cwd, the name as given (FreeBSD's own
+ * fallback).
+ *
+ * ENOTTY: neither the cwd nor the root is served, IS_PATH applies as for
+ * any process.  Otherwise 0 with *execpathp set and *freepathp the M_TEMP
+ * buffer to free (NULL when *execpathp is fname).  Called where do_execve
+ * calls IS_PATH, with the image locked (IS_PATH unlocks it around its
+ * walk); dqres_present_real and dqres_present_file read the served
+ * root's and cwd's identities as they did here before.
  */
 int
-dqres_execpath(struct thread *td, const char *fname, char **pathp)
+dqres_execpath(struct thread *td, struct image_params *imgp,
+    const char *fname, char **execpathp, char **freepathp)
 {
 	struct dqres_snap snap;
-	char *buf;
+	char *buf, *retbuf, *freebuf;
 	size_t len, n;
 	int error;
-	bool served;
+	bool liveroot, served;
 
-	*pathp = NULL;
+	*execpathp = NULL;
+	*freepathp = NULL;
 	if (dqres_ops == NULL || !dqres_proc_attached(td->td_proc))
 		return (ENOTTY);
 	pwd_dqres_proc(td->td_proc, &snap);
+	served = dqres_snap_served(&snap);
+	liveroot = snap.dsn_root != NULL &&
+	    (snap.dsn_flags & DR_ROOT_DEAD) == 0;
+	dqres_snap_release(&snap);
+	if (!served)
+		return (ENOTTY);
+	if (liveroot) {
+		retbuf = NULL;
+		freebuf = NULL;
+		if (IS_PATH(imgp, &retbuf, &freebuf) == 0 && retbuf != NULL &&
+		    dqres_present_real(td, retbuf, strlen(retbuf) + 1) == 0) {
+			*execpathp = retbuf;
+			*freepathp = freebuf;
+			return (0);
+		}
+		free(freebuf, M_TEMP);
+	}
+	*execpathp = __DECONST(char *, fname);
+	pwd_dqres_proc(td->td_proc, &snap);
 	if (snap.dsn_cwd == NULL) {
-		served = dqres_snap_served(&snap);
 		dqres_snap_release(&snap);
-		return (served ? EJUSTRETURN : ENOTTY);
+		return (0);
 	}
 	buf = malloc(MAXPATHLEN, M_TEMP, M_WAITOK);
 	error = dqres_present_file(td, snap.dsn_cwd, buf, MAXPATHLEN);
 	dqres_snap_release(&snap);
 	if (error != 0) {
 		free(buf, M_TEMP);
-		return (EJUSTRETURN);
+		return (0);
 	}
 	while (fname[0] == '.' && fname[1] == '/') {
 		fname += 2;
@@ -3260,12 +3291,13 @@ dqres_execpath(struct thread *td, const char *fname, char **pathp)
 	n = strlen(fname);
 	if (len + 1 + n + 1 > MAXPATHLEN) {
 		free(buf, M_TEMP);
-		return (EJUSTRETURN);
+		return (0);
 	}
 	if (len > 0 && buf[len - 1] != '/')
 		buf[len++] = '/';
 	memcpy(buf + len, fname, n + 1);
-	*pathp = buf;
+	*execpathp = buf;
+	*freepathp = buf;
 	return (0);
 }
 

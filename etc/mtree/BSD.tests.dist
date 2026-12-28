@@ -678,6 +678,12 @@
         rc
         ..
         rtld-elf
+            origin
+                bin
+                ..
+                lib
+                ..
+            ..
             rtld_deepbind
             ..
         ..

@@ -557,7 +557,7 @@ fchroot_fn(void *arg, void *out)
 	struct stat st;
 
 	r->err[0] = DQT_ERRNO_OF(fchroot(n->sroot));
-	/* A real cwd under a served root has no presented path. */
+	/* A real cwd outside the served root has no presented path. */
 	kcwd(r->cwd[0], &r->err[1]);
 	r->err[2] = DQT_ERRNO_OF(chdir("/"));
 	kcwd(r->cwd[1], &r->err[3]);

@@ -1,11 +1,12 @@
 #include <src.opts.mk>
 
-SUBDIR+=	libpythagoras libdeep libval libval2 target
+SUBDIR+=	libpythagoras libdeep libval libval2 target libdqorigin origin
 TESTS_SUBDIRS+=	rtld_deepbind
 
 SUBDIR_DEPEND_libdeep=	libval2
 SUBDIR_DEPEND_rtld_deepbind=	libval
 SUBDIR_DEPEND_target=	libpythagoras
+SUBDIR_DEPEND_origin=	libdqorigin
 
 ATF_TESTS_C=	ld_library_pathfds
 ATF_TESTS_C+=	ld_preload_fds
@@ -17,6 +18,7 @@ SRCS.$t=	$t.c common.c
 
 ATF_TESTS_C+=	dlopen_test
 ATF_TESTS_C+=	dlopen_hash_test
+ATF_TESTS_C+=	origin_test
 
 ATF_TESTS_C+=	parse_integer_test
 parse_integer_test.c:	parse_integer_func.c
