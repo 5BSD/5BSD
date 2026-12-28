@@ -137,6 +137,32 @@ PYTHON
         cp bootstrap.pkg "$name"
         atf_check -s not-exit:0 -o empty -e match:'safe characters' "$tool" plan packages --pkg-package "$(pwd)/$name" --pkg-package-sha256 "$digest"
     done
+    # pkg names the archive name-version.pkg, and 5BSD's pkg carries a port
+    # epoch, so the normal input is pkg-2.9.4,1.pkg: the comma must reach the
+    # backend intact, from the command line and from a configuration file.
+    cp bootstrap.pkg 'pkg-1,1.pkg'
+    epoch=$(pwd)/pkg-1,1.pkg
+    atf_check -s exit:0 -o save:epoch -e empty "$tool" plan packages --pkg-package "$epoch" --pkg-package-sha256 "$digest"
+    atf_check -s exit:0 -o ignore grep -F "PKGBASE_PKG_PACKAGE=$epoch" epoch
+    printf 'pkg_package=%s\npkg_package_sha256=%s\n' "$epoch" "$digest" > epoch.conf
+    atf_check -s exit:0 -o save:epoch-configured -e empty "$tool" plan packages --config epoch.conf
+    atf_check -s exit:0 -o ignore grep -F "PKGBASE_PKG_PACKAGE=$epoch" epoch-configured
+    atf_check -s exit:0 -o save:epoch-backend -e empty make -C /usr/src -f release/Makefile.hardware -n publish-packages BASE_REPOSITORY=/usr/obj/base-plan HARDWARE_REPO=/usr/obj/hardware-plan COMPLETE_REPOSITORY=/usr/obj/complete-plan PKGBASE_PKG_PACKAGE="$epoch" PKGBASE_PKG_SHA256="$digest"
+    atf_check -s exit:0 -o ignore grep -F -- "--pkg-package $epoch" epoch-backend
+}
+
+atf_test_case pkg_self_upgrade
+pkg_self_upgrade_head()
+{
+    atf_set descr 'pkg upgrade from 5BSD-base, 5BSD-ports and FreeBSD-ports leaves one 5BSD pkg'
+    atf_set require.progs 'python3.12 pkg-static'
+}
+pkg_self_upgrade_body()
+{
+    [ -f /usr/src/Makefile ] || atf_skip 'DEFERRED_SOURCE_TIER: source build frontend requires /usr/src (vm-provider.sh SRC_IMAGE)'
+    tests=$(atf_config_get pkg_self_upgrade_tests /usr/src/release/tests/pkg_self_upgrade_test.py)
+    pkg=$(atf_config_get pkg_self_upgrade_pkg "$(command -v pkg-static)")
+    py_unittest ignore env PKG_SELF_UPGRADE_PKG="$pkg" python3.12 -B "$tests"
 }
 
 atf_test_case package_tool_plan
@@ -2475,6 +2501,7 @@ PYTHON
 atf_init_test_cases()
 {
     atf_add_test_case native_capsule_validation
+    atf_add_test_case pkg_self_upgrade
     atf_add_test_case state_storage_inputs
     atf_add_test_case state_storage_plan
     atf_add_test_case repository_snapshot_plan

@@ -851,7 +851,10 @@ validate(void)
   const char *hash=get("pkg-package-sha256");
   if(!*get("pkg-package") || strlen(hash)!=64 || strspn(hash,"0123456789abcdefABCDEF")!=64)fail("bootstrap pkg requires --pkg-package and a 64-digit --pkg-package-sha256");
   regular(get("pkg-package"),false);canonical("pkg-package");
-  if(strspn(get("pkg-package"),"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-.+")!=strlen(get("pkg-package")))fail("--pkg-package path must contain only make/shell-safe characters");
+  /* ',' too: pkg names its archive name-version.pkg, and 5BSD's pkg carries
+     a port epoch (pkg-2.9.4,1.pkg).  A comma is literal in sh words and make
+     assignments; the backend quotes the path with :Q. */
+  if(strspn(get("pkg-package"),"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/_-.+,")!=strlen(get("pkg-package")))fail("--pkg-package path must contain only make/shell-safe characters");
  }
  if(selected("application-selection")) {
   if(!request.packages)fail("--application-selection applies only to build or packages");
