@@ -13,8 +13,10 @@
 # regular files substituted, C6) drops it.  dqtree runs as root, and a
 # root requester's write-class and creating opens stay served (euid 0 is
 # not equal privilege, C6 review 1 M1), so only read-class opens are
-# substituted there; one entry is so marked, path_test:path_rights (an
-# O_PATH open, then SCM_RIGHTS), predicted from the case's source.  The
+# substituted there, and O_PATH opens never are (they name the file to
+# *at(2) calls, which a served root answers for a served object only;
+# p6s suites_swap).  No entry is so marked now: path_test:path_rights
+# (an O_PATH open, then SCM_RIGHTS) lost its mark with that.  The
 # fsetattr MAC pair and flock_test:main open O_RDWR | O_CREAT as root and
 # stay served.  The T-tree evidence confirms the marks (a stale entry
 # fails the verdict, a wrong drop fails the comparison).
@@ -65,7 +67,7 @@
 ^path_test:path_empty_root[[:space:]]  # ux-8: linkat(served O_PATH, "", AT_EMPTY_PATH) EXDEV (vfs_syscalls.c), item 14 (D203)
 
 # SCM_RIGHTS of a served descriptor (plan 12: excluded until series iv).
-^path_test:path_rights[[:space:]]  # by-design D159: [served-only] served descriptors are installed CAP_XFER_NONE until stage 1c-iv (I6; kern_dqres.c), sendmsg ENOTCAPABLE
+^path_test:path_rights[[:space:]]  # by-design D159: served descriptors are installed CAP_XFER_NONE until stage 1c-iv (I6; kern_dqres.c), sendmsg ENOTCAPABLE
 
 # lib/libc/gen (run 59).  The ux-6 rows (the requester's own chmod(2) of
 # what it created, EPERM while the controller owned it, N1; no requester

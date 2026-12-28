@@ -48,10 +48,11 @@
  * tree is EACCES unless DQ_TREE_F_OUTSIDE_PASS PASSes it.
  *
  * DQ_TREE_F_SWAP (C6, owner Q5 "real files first", with Q1 = (b)): an
- * open of a regular file is answered SWAP with the backing file, opened
- * afresh with the request's flags (dq_tree_swap_ok, dq_tree_swap_oflags,
- * dq_tree_swap), wherever the event takes SWAP; the rest stays as above,
- * and without the flag every open is served (the oracle's reference).
+ * open of a regular file (not O_PATH) is answered SWAP with the backing
+ * file, opened afresh with the request's flags (dq_tree_swap_ok,
+ * dq_tree_swap_oflags, dq_tree_swap), wherever the event takes SWAP; the
+ * rest stays as above, and without the flag every open is served (the
+ * oracle's reference).
  */
 
 #include <sys/param.h>
@@ -457,10 +458,17 @@ dq_tree_reply_fd(struct dq_tree *t, uint64_t evid,
  * it, so a write through it decides PRIV_VFS_RETAINSUGID (ufs_write) by
  * this process, and a file the creating open makes is this process's.
  * So:
- * - a read-class open (O_RDONLY without O_TRUNC, O_PATH, O_EXEC) of an
- *   existing file is substituted for any requester: nothing decides by
- *   credential on that file after the open, and the kernel checks the
- *   requester's own MAC and DAC permission before it installs the file
+ * - an O_PATH open is never substituted: it reads and writes nothing, so
+ *   a real file gains it nothing, and what it is for, naming the file to
+ *   *at(2) calls (AT_EMPTY_PATH, funlinkat's descriptor check), fstatfs(2)
+ *   and the lock release at its close(2), a served root answers only for
+ *   a served object: a real descriptor there is a real start (D170's
+ *   EDEADLK, the outside rule's EACCES), shows the raw mount name, and
+ *   its close releases no served lock (p6s suites_swap);
+ * - a read-class open (O_RDONLY without O_TRUNC, O_EXEC) of an existing
+ *   file is substituted for any requester: nothing decides by credential
+ *   on that file after the open, and the kernel checks the requester's
+ *   own MAC and DAC permission before it installs the file
  *   (open_swap_check);
  * - a write-class (FWRITE or O_TRUNC) or creating open only for a
  *   requester whose effective uid is this process's, read at the decision
@@ -488,11 +496,11 @@ dq_tree_swap_ok(const struct dq_tree *t, const struct dq_event *ev,
 	if ((t->t_flags & DQ_TREE_F_SWAP) == 0 ||
 	    !dq_resolve_accepts(rb, DQ_RESOLVE_SWAP))
 		return (false);
-	if ((flags & O_DIRECTORY) != 0 ||
+	if ((flags & (O_DIRECTORY | O_PATH)) != 0 ||
 	    (rb->drs_rflags & DQ_RF_TRAILINGSLASH) != 0)
 		return (false);
-	if (!create && ((flags & O_PATH) != 0 ||
-	    ((flags & O_ACCMODE) == O_RDONLY && (flags & O_TRUNC) == 0)))
+	if (!create && (flags & O_ACCMODE) == O_RDONLY &&
+	    (flags & O_TRUNC) == 0)
 		return (true);
 	euid = geteuid();
 	if (euid == 0 || ev->de_caller.dc_euid != (uint32_t)euid)
