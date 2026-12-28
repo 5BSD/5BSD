@@ -175,6 +175,58 @@ for form in 'v=$(run_step sub sleep 3601)' '{ run_step sub sleep 3601; } | cat';
 	grep -q '^PHASE_STEP after skipped' "$work/out" || fail "expiry lost in: $form"
 done
 echo 'PASS expiry: stacks, every process killed, results exported, later steps skipped (also from subshells); leftovers named and killed without an expiry'
+# 7. An interrupted pwait.  stop_all_proc() (the dq allproc pins) makes
+# pwait's kevent(2) fail with EINTR while the step runs on: the step is
+# waited for again, not expired.  A stub pwait fails that way once, then
+# lets the step end (its FIFO is written) and runs the real pwait.  Any
+# other pwait failure with the step alive still expires the step.
+realpwait=$(command -v pwait)
+mkfifo "$work/stepfifo"
+cat > "$stub/pwait" <<EOF
+#!/bin/sh
+echo "pwait \$*" >> "$work/pwait-calls"
+if [ ! -e "$work/pwait-interrupted" ]; then
+	: > "$work/pwait-interrupted"
+	echo "pwait: kevent: Interrupted system call" >&2
+	exit 71
+fi
+if [ ! -e "$work/pwait-released" ]; then
+	: > "$work/pwait-released"
+	echo go > "$work/stepfifo" &
+fi
+exec "$realpwait" "\$@"
+EOF
+chmod +x "$stub/pwait"
+cat > "$work/eintr.sh" <<EOF
+run_step stopped sh -c 'read x < "$work/stepfifo"; exit 5' || echo "stopped rc=\$?"
+run_step after true && echo "after ran"
+EOF
+rm -f "$work/pwait-calls" "$work/pwait-interrupted" "$work/pwait-released" "$work/R/phase-expired"
+guest_sh 3600 "$work/eintr.sh" > "$work/out" 2>&1 || fail 'interrupted-pwait script failed'
+grep -q '^PHASE_STEP_REWAIT step=stopped elapsed=[0-9]* (pwait: kevent interrupted)$' "$work/out" ||
+    fail 'no PHASE_STEP_REWAIT after the interrupted wait'
+! grep -q PHASE_STEP_EXPIRED "$work/out" || fail 'an interrupted pwait expired the step'
+grep -q '^PHASE_STEP stopped end status=5 ' "$work/out" || fail "the step's own status was not kept after the re-wait"
+grep -q '^stopped rc=5$' "$work/out" || fail 'run_step did not return the status after the re-wait'
+grep -q '^after ran$' "$work/out" || fail 'the next step did not run after the re-wait'
+# Two waits for the step (the interrupted one and the re-wait), one for
+# the next step.
+[ "$(grep -c '^pwait -t [0-9]*s [0-9]*$' "$work/pwait-calls")" = 3 ] || fail 'not exactly one re-wait'
+[ ! -e "$work/R/phase-expired" ] || fail 'the interrupted wait was recorded as an expiry'
+# Another kevent failure: the step cannot be bounded, so it expires.
+cat > "$stub/pwait" <<EOF
+#!/bin/sh
+echo "pwait: kevent: Bad file descriptor" >&2
+exit 71
+EOF
+printf '%s\n' 'run_step badwait sleep 3604 || echo "badwait rc=$?"' > "$work/badwait.sh"
+guest_sh 3600 "$work/badwait.sh" > "$work/out" 2>&1 || fail 'failed-pwait script failed'
+grep -q '^PHASE_STEP_EXPIRED step=badwait ' "$work/out" || fail 'a pwait failure other than EINTR did not expire the step'
+! grep -q PHASE_STEP_REWAIT "$work/out" || fail 'a pwait failure other than EINTR was waited again'
+grep -q '^badwait rc=124$' "$work/out" || fail 'the expired step did not return 124'
+! pgrep -f '^sleep 3604$' > /dev/null || fail 'the unbounded step survived'
+rm -f "$stub/pwait" "$work/R/phase-expired"
+echo 'PASS interrupted pwait: waited again with the step status kept; other pwait failures still expire'
 
 # 2. The dependency check.
 log_stopped='  system.Log/bsdlog    stopped  restart=on-failure mgmt=core restarts=10'

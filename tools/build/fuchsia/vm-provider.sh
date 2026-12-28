@@ -971,6 +971,9 @@ phase_say() { echo "$*" >> "$PHASE_CONSOLE"; }
 phase_say_fresh() { printf '\n%s\n' "$*" >> "$PHASE_CONSOLE"; }
 phase_expired() { [ -e "$PHASE_EXPIRED_FILE" ]; }
 phase_left() { echo $(( RUN_DEADLINE - PHASE_RESERVE - $(date +%s) )); }
+# strerror(EINTR) (lib/libc/gen/errlst.c), as err(3) prints it after pwait's
+# "kevent": run_step waits again on this failure only.
+PWAIT_EINTR_TEXT='Interrupted system call'
 # "PID COMM" pairs of what a dump shows: process $1 and its descendants, if
 # a step is given (a gate expiry and a stopped dependency have none, and
 # show the named processes only; PID 0 is no default, every process
@@ -1094,8 +1097,17 @@ exit "$rc"'
 # bounded by phase_left: pwait -t.  Prints PHASE_STEP lines; returns
 # COMMAND's status, or 124 when the step expired or was skipped after an
 # expiry (phase_expired tells which, not the status).
+# pwait's kevent(2) wait fails with EINTR when the kernel stops every
+# process (stop_all_proc(): weed_inhib() aborts interruptible sleeps with
+# ERESTART, which kqueue_scan() returns as EINTR, as upstream does); the
+# dq allproc pins (debug.dq.stop_all_proc) do that in a running test.
+# pwait then exits EX_OSERR with "kevent: <strerror(EINTR)>".  That wait
+# is begun again, bounded by what is left of the run deadline: each new
+# wait follows one such stop, an event, not a timer.  Any other pwait
+# failure with the step alive still leaves the step unbounded, so it is
+# treated as expired.
 run_step() {
-	local name=$1 begin left spid rc rcf; shift
+	local name=$1 begin left spid rc rcf errf; shift
 	if phase_expired; then
 		phase_say "PHASE_STEP $name skipped: the run deadline was reached"
 		return 124
@@ -1114,8 +1126,26 @@ run_step() {
 	    PHASE_STEP_RC=$rcf PHASE_STEP_NAME=$name PHASE_CONSOLE=$PHASE_CONSOLE \
 	    timeout -s KILL 0 sh -c "$PHASE_STEP_WRAPPER" sh "$@" &
 	spid=$!
-	rc=0
-	pwait -t "${left}s" "$spid" > /dev/null 2>&1 || rc=$?
+	errf=$(mktemp -t vm-step-pwait)
+	while :; do
+		rc=0
+		pwait -t "${left}s" "$spid" > /dev/null 2> "$errf" || rc=$?
+		# EX_OSERR (71) from an interrupted kevent(2), the step alive:
+		# wait again for what is left (phase_left at or below zero
+		# expires the step below, as pwait's own 124 does).
+		if [ "$rc" = 71 ] && kill -0 "$spid" 2>/dev/null &&
+		    grep -q "kevent: $PWAIT_EINTR_TEXT\$" "$errf"; then
+			phase_say "PHASE_STEP_REWAIT step=$name elapsed=$(( $(date +%s) - begin )) (pwait: kevent interrupted)"
+			left=$(phase_left)
+			if [ "$left" -le 0 ]; then
+				rc=124
+				break
+			fi
+			continue
+		fi
+		break
+	done
+	rm -f "$errf"
 	# pwait failing otherwise (rc not 0 or 124) with the step alive: it can
 	# no longer be bounded, so it is treated as expired.
 	if [ "$rc" = 124 ] || { [ "$rc" != 0 ] && kill -0 "$spid" 2>/dev/null; }; then
