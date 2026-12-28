@@ -326,10 +326,9 @@ command -v timeout >/dev/null 2>&1 ||
     fail "hardware qualification requires the initialized Intel VMX backend"
 [ "$(sysctl -n hw.vmm.vmx.nested 2>/dev/null || echo 0)" = 1 ] ||
     fail "set hw.vmm.vmx.nested=1 at boot"
-[ "$(sysctl -n hw.vmm.vmx.nested_vpid 2>/dev/null || echo 0)" =
-    "$vpid_qualification" ] ||
+[ "$(sysctl -n hw.vmm.vmx.nested_vpid 2>/dev/null || echo 0)" = "$vpid_qualification" ] ||
     fail "hw.vmm.vmx.nested_vpid does not match qualification mode $vpid_qualification"
-[ -d /dev/vmm ] || fail "vmm is not loaded"
+[ -c /dev/vmmctl ] || fail "missing VMM control device /dev/vmmctl"
 
 trusted_regular_input "$ledger" "live qualification ledger"
 ledger=$trusted_regular_input_path
@@ -448,6 +447,10 @@ run_root_vmm_preflight()
 	    fail "$label live test declares no ATF cases"
 	count=0
 	for test_case in $cases; do
+		# This case explicitly requires an AuthenticAMD L0.
+		if [ "$label/$test_case" = startup-staging/amd_init_sipi_executes_ap ]; then
+			continue
+		fi
 		log=$runner_tmp/${label}-${test_case}.log
 		if ! timeout -k 30 "$snapshot_session_timeout" \
 		    "$test_program" -r /dev/stdout "$test_case" \
@@ -457,6 +460,7 @@ run_root_vmm_preflight()
 		fi
 		count=$((count + 1))
 	done
+	[ "$count" -gt 0 ] || fail "$label has no applicable Intel cases"
 	echo "nested-vmx live: $label preflight cases=$count"
 }
 

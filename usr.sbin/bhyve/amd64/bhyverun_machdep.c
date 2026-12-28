@@ -341,12 +341,10 @@ bhyve_init_vcpu(struct vcpu *vcpu)
 		 * source-only component build need not duplicate that enum.
 		 */
 		nested_cap = vm_capability_name2type("nested_vmx");
-		error = nested_cap < 0 ? ENOTSUP :
-		    vm_set_capability(vcpu, (enum vm_cap_type)nested_cap, 1);
-		if (error != 0) {
-			EPRINTLN("Nested VMX requested but unavailable (%d)", error);
-			exit(BHYVE_EXIT_ERROR);
-		}
+		if (nested_cap < 0)
+			errx(BHYVE_EXIT_ERROR, "libvmmapi lacks nested VMX support");
+		if (vm_set_capability(vcpu, (enum vm_cap_type)nested_cap, 1) < 0)
+			err(BHYVE_EXIT_ERROR, "Cannot enable nested VMX");
 	}
 	if (get_config_bool_default("x86.nested_svm", false)) {
 		nested_cap = vm_capability_name2type("nested_svm");
