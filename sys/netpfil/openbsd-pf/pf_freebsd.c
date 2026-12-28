@@ -426,22 +426,25 @@ SYSCTL_BOOL(_net_pf, OID_AUTO, filter_local, CTLFLAG_VNET | CTLFLAG_RW,
  * test-kernel option ledger, sys/conf/test-options, which names this
  * marker and the pf_testhook_ symbol prefix).
  *
- * pf_test() has three points (pfvar_priv.h), chosen by
+ * pf_test() has four points (pfvar_priv.h), chosen by
  * debug.pf.test_pause_point: PF_TESTHOOK_COUNT (0), after filtering and
  * PF_UNLOCK(), just before pf_counters_inc() writes the packet's kif;
  * PF_TESTHOOK_LOCK (1), once the kif is read and before any PF_LOCK, so
  * that the rules and state creation run after whatever the test does
- * while the packet is stopped; and PF_TESTHOOK_UNLOCKED (2), right after
+ * while the packet is stopped; PF_TESTHOOK_UNLOCKED (2), right after
  * filtering and PF_UNLOCK(), before pf_test() first uses the rule, anchor
  * rule and ruleset it matched (scrub, divert, pflog, counters), so that a
- * ruleset change can remove them first.  Writing an interface name to
- * debug.pf.test_pause_ifname arms the chosen point: the next packet on
- * that interface to reach it stops there, inside the net epoch of the
- * packet path, until debug.pf.test_pause_release is written.  With
- * debug.pf.test_pause_pid not 0, only a packet sent by that process's
- * thread stops (a packet sent by a kernel thread, such as neighbor
- * discovery or MLD, does not take the point).  Set the point and the pid
- * before the name.
+ * ruleset change can remove them first; and PF_TESTHOOK_STATEITEM (3), in
+ * pf_counters_inc()'s walks of the matched state's source node and match
+ * rule items, holding the first item it reached, so that a source node
+ * kill or the state's purge can take that item off its list and free it
+ * first.  Writing an interface name to debug.pf.test_pause_ifname arms
+ * the chosen point: the next packet on that interface to reach it stops
+ * there, inside the net epoch of the packet path, until
+ * debug.pf.test_pause_release is written.  With debug.pf.test_pause_pid
+ * not 0, only a packet sent by that process's thread stops (a packet sent
+ * by a kernel thread, such as neighbor discovery or MLD, does not take the
+ * point).  Set the point and the pid before the name.
  *
  * The stopped thread does not sleep: the net epoch forbids it
  * (epoch_enter_preempt() sets THREAD_NO_SLEEPING), and holding a packet
@@ -546,7 +549,7 @@ pf_testhook_point_sysctl(SYSCTL_HANDLER_ARGS)
 	if (error != 0 || req->newptr == NULL)
 		return (error);
 	if (value != PF_TESTHOOK_COUNT && value != PF_TESTHOOK_LOCK &&
-	    value != PF_TESTHOOK_UNLOCKED)
+	    value != PF_TESTHOOK_UNLOCKED && value != PF_TESTHOOK_STATEITEM)
 		return (EINVAL);
 	mtx_lock(&pf_testhook_mtx);
 	pf_testhook_point = value;
@@ -558,7 +561,8 @@ SYSCTL_PROC(_debug_pf, OID_AUTO, test_pause_point,
     pf_testhook_point_sysctl, "I",
     "Test kernel only: where pf_test() stops the packet: 0 before it "
     "counts on its kif, 1 after reading the kif, before PF_LOCK, 2 after "
-    "filtering and PF_UNLOCK, before it uses the rule it matched");
+    "filtering and PF_UNLOCK, before it uses the rule it matched, 3 while "
+    "it counts on an item of its state's source node or match rule list");
 
 static int
 pf_testhook_pid_sysctl(SYSCTL_HANDLER_ARGS)
@@ -1290,7 +1294,6 @@ static void
 pf_fbsd_attach_existing(void)
 {
 	struct ifg_group *ifg;
-	struct ifnet *ifp;
 	struct epoch_tracker et;
 
 	NET_EPOCH_ENTER(et);

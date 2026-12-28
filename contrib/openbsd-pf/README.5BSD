@@ -225,9 +225,29 @@ to a re-import.
                  pf_test() (pf.c); pool counts (pfctl -sm) and any pf
                  limit release an item at pool_put_epoch(), so memory may
                  exceed them by the frees pending in one net epoch
+  state epoch (marked "5BSD: state epoch"): a packet that matched a state
+                 holds a reference to it and no pf lock for the rest of
+                 pf_test(): pf_test_state() reads the state's scrub
+                 (pf_norm.c) and pf_counters_inc() walks its source node
+                 and match rule items (pf.c), where OpenBSD relies on
+                 NET_LOCK to keep the purge away.  pf_free_state(),
+                 pf_src_tree_remove_state(), pf_state_rm_src_node() and
+                 pf_remove_src_node() take those items off the state (and
+                 free expired source nodes) under PF_LOCK while the packet
+                 runs, so pf_src_tree_pl, pf_sn_item_pl, pf_rule_item_pl
+                 (pf_ioctl.c) and pf_state_scrub_pl (pf_norm.c) are
+                 initialised with PR_EPOCH and those four functions and
+                 pf_normalize_tcp_cleanup() free with pool_put_epoch();
+                 the list removals in those functions unlink by hand
+                 (SLIST_FIRST/SLIST_NEXT, the list detached whole) because
+                 SLIST_REMOVE_* trash the removed link under
+                 QUEUE_MACRO_DEBUG_TRASH (std.debug), which a walking
+                 packet would follow; items never published on a state
+                 are still freed at once
   test kernels (marked "5BSD: test kernels"): the packet pause points of
-                 options PF_TEST_HOOKS (GENERIC-TEST only) in pf_test()
-                 (pf.c) and their names (pfvar_priv.h); the pause is in
+                 options PF_TEST_HOOKS (GENERIC-TEST only) in pf_test() and
+                 pf_counters_inc() (pf.c) and their names (pfvar_priv.h);
+                 the pause is in
                  sys/netpfil/openbsd-pf/pf_freebsd.c
   pf_norm.c      refragmented packets leave through if_output_obsd()
   pf_lb.c, pf_table.c, pf_syncookies.c   DTrace probe hooks

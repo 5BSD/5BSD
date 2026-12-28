@@ -207,9 +207,9 @@ pfattach(int num)
 	pool_init(&pf_rule_pl, sizeof(struct pf_rule), 0,
 	    IPL_SOFTNET, PR_EPOCH, "pfrule", NULL);	/* 5BSD: rule epoch */
 	pool_init(&pf_src_tree_pl, sizeof(struct pf_src_node), 0,
-	    IPL_SOFTNET, 0, "pfsrctr", NULL);
+	    IPL_SOFTNET, PR_EPOCH, "pfsrctr", NULL);	/* 5BSD: state epoch */
 	pool_init(&pf_sn_item_pl, sizeof(struct pf_sn_item), 0,
-	    IPL_SOFTNET, 0, "pfsnitem", NULL);
+	    IPL_SOFTNET, PR_EPOCH, "pfsnitem", NULL);	/* 5BSD: state epoch */
 	pool_init(&pf_state_pl, sizeof(struct pf_state), CACHELINESIZE,
 	    IPL_SOFTNET, 0, "pfstate", NULL);
 	pool_init(&pf_state_key_pl, sizeof(struct pf_state_key), CACHELINESIZE,
@@ -217,7 +217,7 @@ pfattach(int num)
 	pool_init(&pf_state_item_pl, sizeof(struct pf_state_item), 0,
 	    IPL_SOFTNET, 0, "pfstitem", NULL);
 	pool_init(&pf_rule_item_pl, sizeof(struct pf_rule_item), 0,
-	    IPL_SOFTNET, 0, "pfruleitem", NULL);
+	    IPL_SOFTNET, PR_EPOCH, "pfruleitem", NULL);	/* 5BSD: state epoch */
 	pool_init(&pf_queue_pl, sizeof(struct pf_queuespec), 0,
 	    IPL_SOFTNET, 0, "pfqueue", NULL);
 	pool_init(&pf_tag_pl, sizeof(struct pf_tagname), 0,

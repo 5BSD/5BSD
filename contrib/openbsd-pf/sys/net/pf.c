@@ -954,7 +954,7 @@ pf_remove_src_node(struct pf_src_node *sn)
 	pf_status.scounters[SCNT_SRC_NODE_REMOVALS]++;
 	pf_status.src_nodes--;
 	pfi_kif_unref(sn->kif, PFI_KIF_REF_SRCNODE);
-	pool_put(&pf_src_tree_pl, sn);
+	pool_put_epoch(&pf_src_tree_pl, sn);	/* 5BSD: state epoch */
 }
 
 struct pf_src_node *
@@ -976,11 +976,18 @@ pf_state_rm_src_node(struct pf_state *st, struct pf_src_node *sn)
 	for (sni = SLIST_FIRST(&st->src_nodes); sni; sni = snin) {
 		snin = SLIST_NEXT(sni, next);
 		if (sni->sn == sn) {
+			/*
+			 * 5BSD: state epoch.  Unlinked by hand: a packet
+			 * walking the list may hold sni, and
+			 * SLIST_REMOVE_AFTER/HEAD trash its link under
+			 * QUEUE_MACRO_DEBUG_TRASH (std.debug).  sni keeps its
+			 * link and its memory until the net epoch is over.
+			 */
 			if (snip)
-				SLIST_REMOVE_AFTER(snip, next);
+				SLIST_NEXT(snip, next) = snin;
 			else
-				SLIST_REMOVE_HEAD(&st->src_nodes, next);
-			pool_put(&pf_sn_item_pl, sni);
+				SLIST_FIRST(&st->src_nodes) = snin;
+			pool_put_epoch(&pf_sn_item_pl, sni);
 			sni = NULL;
 			sn->states--;
 		}
@@ -2168,10 +2175,18 @@ void
 pf_src_tree_remove_state(struct pf_state *st)
 {
 	u_int32_t		 timeout;
-	struct pf_sn_item	*sni;
+	struct pf_sn_item	*sni, *snin;
 
-	while ((sni = SLIST_FIRST(&st->src_nodes)) != NULL) {
-		SLIST_REMOVE_HEAD(&st->src_nodes, next);
+	/*
+	 * 5BSD: state epoch.  The list is detached whole and the items freed
+	 * after the net epoch with their links intact: a packet walking it
+	 * may hold one (SLIST_REMOVE_HEAD trashes the link under
+	 * QUEUE_MACRO_DEBUG_TRASH, std.debug).
+	 */
+	sni = SLIST_FIRST(&st->src_nodes);
+	SLIST_INIT(&st->src_nodes);
+	for (; sni != NULL; sni = snin) {
+		snin = SLIST_NEXT(sni, next);
 		if (st->src.tcp_est)
 			atomic_dec_int(&sni->sn->conn);
 		if (--sni->sn->states == 0) {
@@ -2181,7 +2196,7 @@ pf_src_tree_remove_state(struct pf_state *st)
 				    pf_default_rule.timeout[PFTM_SRC_NODE];
 			sni->sn->expire = getuptime() + timeout;
 		}
-		pool_put(&pf_sn_item_pl, sni);
+		pool_put_epoch(&pf_sn_item_pl, sni);
 	}
 }
 
@@ -2379,7 +2394,7 @@ out:
 void
 pf_free_state(struct pf_state *st)
 {
-	struct pf_rule_item *ri;
+	struct pf_rule_item *ri, *nri;
 
 	PF_SDT1(state, state, free, st);	/* 5BSD: DTrace */
 
@@ -2397,12 +2412,15 @@ pf_free_state(struct pf_state *st)
 	if (st->anchor.ptr != NULL)
 		if (--st->anchor.ptr->states_cur == 0)
 			pf_rm_rule(NULL, st->anchor.ptr);
-	while ((ri = SLIST_FIRST(&st->match_rules))) {
-		SLIST_REMOVE_HEAD(&st->match_rules, entry);
+	/* 5BSD: state epoch; as in pf_src_tree_remove_state() */
+	ri = SLIST_FIRST(&st->match_rules);
+	SLIST_INIT(&st->match_rules);
+	for (; ri != NULL; ri = nri) {
+		nri = SLIST_NEXT(ri, entry);
 		if (--ri->r->states_cur == 0 &&
 		    ri->r->src_nodes == 0)
 			pf_rm_rule(NULL, ri->r);
-		pool_put(&pf_rule_item_pl, ri);
+		pool_put_epoch(&pf_rule_item_pl, ri);
 	}
 	pf_normalize_tcp_cleanup(st);
 	pfi_kif_unref(st->kif, PFI_KIF_REF_STATE);
@@ -8851,7 +8869,21 @@ pf_counters_inc(int action, struct pf_pdesc *pd, struct pf_state *st,
 			struct pf_rule_item	*ri;
 			struct pf_sn_item	*sni;
 
+			/*
+			 * 5BSD: state epoch.  No pf lock is held: the purge (or
+			 * a source node kill) may take the state's source node
+			 * and match rule items off these lists and free them,
+			 * and the source nodes, meanwhile.  They are freed
+			 * after the net epoch, and the removers unlink them by
+			 * hand so that a removed item keeps its link (not the
+			 * trashing SLIST_REMOVE_*): a walk that holds one goes
+			 * on and ends.
+			 */
 			SLIST_FOREACH(sni, &st->src_nodes, next) {
+#ifdef PF_TEST_HOOKS
+				/* 5BSD: test kernels */
+				pf_testhook_pause(pd->ifp, PF_TESTHOOK_STATEITEM);
+#endif
 				sni->sn->packets[dirndx]++;
 				sni->sn->bytes[dirndx] += pd->tot_len;
 			}
@@ -8860,6 +8892,10 @@ pf_counters_inc(int action, struct pf_pdesc *pd, struct pf_state *st,
 			st->bytes[dirndx] += pd->tot_len;
 
 			SLIST_FOREACH(ri, &st->match_rules, entry) {
+#ifdef PF_TEST_HOOKS
+				/* 5BSD: test kernels */
+				pf_testhook_pause(pd->ifp, PF_TESTHOOK_STATEITEM);
+#endif
 				ri->r->packets[dirndx]++;
 				ri->r->bytes[dirndx] += pd->tot_len;
 

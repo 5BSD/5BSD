@@ -762,6 +762,9 @@ int	pf_eth_commit(u_int32_t, const char *);
 #define	PF_TESTHOOK_COUNT	0	/* before pf_counters_inc() */
 #define	PF_TESTHOOK_LOCK	1	/* kif read, before PF_LOCK */
 #define	PF_TESTHOOK_UNLOCKED	2	/* filtered, after PF_UNLOCK() */
+#define	PF_TESTHOOK_STATEITEM	3	/* in pf_counters_inc(), holding an item
+					   of the state's source node or match
+					   rule list */
 void	pf_testhook_pause(struct ifnet *, int);
 #endif
 
