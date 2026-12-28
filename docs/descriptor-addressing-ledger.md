@@ -11,9 +11,9 @@ for finishing that. Counts are from `sys/kern/syscalls.master` (593 slots,
 
 | DTYPE | Capability for | Origin |
 |---|---|---|
-| PROCDESC | one process: pdkill, pdgetpid, pdwait, pdcmp, pdincapmode; target of the node, accounting, identity and capprotect services | stock + 5BSD ops |
+| PROCDESC | one process: pdkill, pdgetpid, pdwait, pdcmp, pdincapmode; target of the node and capprotect services | stock + 5BSD ops |
 | JAILDESC | one prison: `JAIL_USE_DESC` family, jail_attach_jd, jail_remove_jd, EVFILT_JAILDESC | stock |
-| MAC_CAPABILITY | a service instance: CALL, SENDMSG, RECVMSG, MINT_INSTANCE, REVOKE; services `system`, `node`, `accounting`, `identity`, `coalition`, `capprotect`, `isolation`, `mount`, `channel` | 5BSD |
+| MAC_CAPABILITY | a service instance: CALL, SENDMSG, RECVMSG, MINT_INSTANCE, REVOKE; services `system`, `node`, `coalition`, `capprotect`, `isolation`, `mount`, `channel` | 5BSD |
 | ENVFD | a named, sealable environment value; EVFILT_ENVFD | 5BSD |
 | ZFSHANDLE | a dataset or pool pinned by guid with a fixed rights mask; minted by name once, then `ZFD_*` by fd only | 5BSD |
 | EVENTFD, TIMERFD, INOTIFY, CRYPTO (+EVFILT_CRYPTODESC), KQUEUE, MQUEUE, SHM, SEM, PTS, DEV, SOCKET | stock objects | stock |
@@ -44,7 +44,6 @@ Pid-addressed syscalls that already have a descriptor form through the
 | SET/GET_PDEATHSIG, REAP_* | procctl PDEATHSIG and REAP |
 | SIGNAL | kill and sigqueue (no value payload) |
 
-`ACCT_OP_*` replaces rctl_add/remove/get_rules for the process subject;
 `COALITION_OP_*` replaces killpg and process-group waiting with a lifecycle
 descriptor; `CP_OP_PROTECT` shields a procdesc target; `audit_token_get(2)`
 reads a procdesc's process identity (it replaced the retired

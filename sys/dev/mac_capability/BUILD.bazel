@@ -19,7 +19,6 @@ load("//tools/build/bazel:amd64_generic_module.bzl", "amd64_generic_module_objec
 cc_library(name = "kernel_headers", includes = ["../.."], hdrs = ["mac_capability.h", "mac_capability_ioctl.h", "mac_capability_label.h"],
     deps = ["//sys/contrib/ck:kernel_headers", "//sys/vm:kernel_headers"], visibility = ["//sys/dev/dq:__pkg__"])
 cc_library(name = "internal_headers", hdrs = ["mac_capability_internal.h"], deps = [":kernel_headers"])
-cc_library(name = "accounting_module_headers", hdrs = ["mac_capability_accounting_proto.h"], deps = [":kernel_headers"])
 
 cc_library(name = "identity_module_headers", hdrs = ["mac_capability_identity_proto.h"], deps = [":kernel_headers"])
 
@@ -50,7 +49,6 @@ cc_library(name = "label_headers", hdrs = ["mac_capability_label.h"], includes =
 
 # Explicit GENERIC source groups, shared by the built-in and module variants.
 _CAPABILITY_GROUPS = [
-    ("accounting_module", ["mac_capability_accounting.c"], [":accounting_module_headers"]),
     ("identity_module", ["mac_capability_identity.c"], [":identity_module_headers"]),
     ("coalition_module", ["mac_capability_coalition.c"], [":coalition_module_headers"]),
     ("node_module", ["mac_capability_node.c"], [":node_module_headers"]),

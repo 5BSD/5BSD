@@ -16,8 +16,6 @@ ATF_TESTS_C+=	coalition_core_test
 ATF_TESTS_C+=	mac_capability_isolation_test
 ATF_TESTS_C+=	mac_capability_capsicum_test
 ATF_TESTS_C+=	mac_capability_node_test
-ATF_TESTS_C+=	mac_capability_accounting_test
-ATF_TESTS_C+=	mac_capability_accounting_racct_test
 ATF_TESTS_C+=	mac_capability_jail_lock_order_test
 LIBADD.mac_capability_jail_lock_order_test+=	jail
 TEST_METADATA.mac_capability_jail_lock_order_test+=	is_exclusive="true"

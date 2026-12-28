@@ -81,7 +81,7 @@ ATF_TC_BODY(strict_wire_shape, tc)
 ATF_TC_WITHOUT_HEAD(service_request_validation);
 ATF_TC_BODY(service_request_validation, tc)
 {
-	static const char *const valid[] = { "mount", "node", "accounting" };
+	static const char *const valid[] = { "mount", "node" };
 	struct capsule_service_req req;
 	const struct capsule_service_req *validated;
 	unsigned i;
@@ -104,6 +104,9 @@ ATF_TC_BODY(service_request_validation, tc)
 	memset(&req, 0, sizeof(req));
 	strlcpy(req.name, "channel", sizeof(req.name));
 	ATF_CHECK(!validate_service_req(&req, sizeof(req), &validated, &error));
+	strlcpy(req.name, "accounting", sizeof(req.name));
+	ATF_CHECK(!validate_service_req(&req, sizeof(req), &validated, &error));
+	ATF_CHECK_EQ(EINVAL, error);
 	/* The identity service is retired (audit_token(3)). */
 	strlcpy(req.name, "identity", sizeof(req.name));
 	ATF_CHECK(!validate_service_req(&req, sizeof(req), &validated, &error));

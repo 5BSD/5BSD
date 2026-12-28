@@ -1439,7 +1439,7 @@ Therefore the **agent consumer** (20.1) is, in order (D58-D62):
    caller trailer says `attached`; **kernel services** do not read the
    trailer, so `mac_capability_core` refuses `CALL`/`SENDMSG` from an
    attached caller on services flagged `MAC_CAPABILITY_SVC_NO_ATTACHED`
-   (default on for isolation, system, mount, node, accounting) (D47, D61).
+   (default on for isolation, system, mount, node) (D47, D61).
    The launcher must leak no instance descriptor into the child; that is
    descriptor hygiene the kernel cannot supply.
 5. Resource bounds the attachment itself enforces: a per-queue in-flight
@@ -1680,7 +1680,7 @@ exact-match form, so a name also grants the subtree under it;
 | locks | `SETLKW` blocks until reply; `GETLK` oracle; `closef` posts `UNLOCK_ALL` only for objects that locked; cross-process `flock` against a real holder via controller proxying |
 | kqueue/inotify | all `EVFILT_VNODE` notes oracle; inotify oracle on a served dir |
 | resolution | each `*at` family and each path-only syscall through a served dir/root; nested components; `..`; `AT_EMPTY_PATH`/`O_EMPTY_PATH` on a served file; served root + dynamic binary runs (interpreter `PASS`); `PASS` from attached process resolves against real `pd_pwd`; `chroot_refuse_vdir_fds`; `/dev/fd/N/child` → `ENOTDIR` |
-| attachment | `rfork(RFCFDG)`, `rfork(RFCFDG\|RFPROC)`, `vfork`, Linux `clone`, `pdfork` stay attached; `fchdir; close` then `getcwd` and `AT_FDCWD` open work; `PASS`ed `chdir` clears `dr_cwd`; `ATTACH` to an exec'd child → `EBUSY`; `ATTACH` during the child's `P_INEXEC` → `EBUSY`, and a set-id exec racing `ATTACH` never yields a privileged attached process (D55); `ATTACH` on a child sharing its `pwddesc` (plain `fork`, `clone(CLONE_FS)`) → `EBUSY` (D56); attached process in the recipe jail: `mac_capability_channel_create` + switchboard resolve refused with `attached` in the trailer; `CALL` on isolation/system/mount/node/accounting instances from an attached caller refused (D61) |
+| attachment | `rfork(RFCFDG)`, `rfork(RFCFDG\|RFPROC)`, `vfork`, Linux `clone`, `pdfork` stay attached; `fchdir; close` then `getcwd` and `AT_FDCWD` open work; `PASS`ed `chdir` clears `dr_cwd`; `ATTACH` to an exec'd child → `EBUSY`; `ATTACH` during the child's `P_INEXEC` → `EBUSY`, and a set-id exec racing `ATTACH` never yields a privileged attached process (D55); `ATTACH` on a child sharing its `pwddesc` (plain `fork`, `clone(CLONE_FS)`) → `EBUSY` (D56); attached process in the recipe jail: `mac_capability_channel_create` + switchboard resolve refused with `attached` in the trailer; `CALL` on isolation/system/mount/node instances from an attached caller refused (D61) |
 | resources | per-requester in-flight quota: one requester saturating its quota leaves another's operations unaffected (D60); `max_inflight_bytes`: a `MAP_SHARED` dirtier against a stalled controller blocks at the bound, `racct` shows the charge, the host stays responsive (D59) |
 | recipe (11.6) | the full agent recipe runs end to end under `vm-provider.sh`: controller outside the jail, child `jail_attach` + uid drop + handshake + `ATTACH` + exec; agent `ptrace`/`kill` of the controller fails; agent `connect` is served; `rctl` bounds hold under a fork bomb |
 | dir | `readdir` oracle vs `getdents` on a real dir; cookies; `eof` |

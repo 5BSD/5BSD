@@ -432,10 +432,11 @@ program (`py_unittest` in `bsd_build_test.sh`) fail on an expected failure
 and skip, naming each subtest, when any subtest skipped: a bare
 `OK (skipped=N)` is not a pass.
 
-`mac_capability_accounting_racct_test` needs a boot with the ignored
-`kern.racct.enable=0` tunable: run it with `RACCT_TUNABLE_ZERO=1`; elsewhere
-its cases skip with `DEFERRED_RACCT_ZERO_TIER`.  Cases that need the test
-kernel's handler park (`debug.mac_capability.test_park_*`, GENERIC-TEST) or its
+Run `sys/kern/racct_boot_test` with `RACCT_TUNABLE_ZERO=1` to verify that
+the kernel ignores the obsolete `kern.racct.enable=0` setting. Other boots
+skip this case with `DEFERRED_RACCT_ZERO_TIER`.
+
+Cases that need the test kernel's handler park (`debug.mac_capability.test_park_*`, GENERIC-TEST) or its
 TrustedZFS verb park (`debug.zfshandle.test_park_*`, `zfshandle_gates_test`)
 skip elsewhere with `DEFERRED_TEST_KERNEL_TIER`; run them with
 `KERNEL_TIER=test`.  Cases that check a ZFS behaviour of their working
@@ -675,14 +676,7 @@ The QEMU backend has no such capture; a stalled QEMU guest's memory is
 dumped through QMP (`dump-guest-memory`) by a run's own capture script, as
 in the FX-T2 runs.
 
-A case that needs 57-bit user addresses
-(`mac_capability_accounting_test:acct_vmem_overflow_refuses_nobody`) runs
-with `NEED_LA57=1`, which runs QEMU (TCG `-cpu max` emulates LA57; the
-runner does not assume an LA57 host CPU for bhyve) and refuses
-`VM_BACKEND=bhyve`. Elsewhere, including every run that takes the bhyve
-default, it skips with `DEFERRED_LA57_TIER`, counted as
-`DEFERRED_TO_LA57_TIER=N`, not a pass: a queue that names that case runs
-it in a run of its own with `NEED_LA57=1`.
+For tests requiring 57-bit addresses use `NEED_LA57=1` with QEMU.
 
 bhyve's vCPUs are ordinary host threads that run at hardware speed and
 yield on HLT (`-H`), where a TCG vCPU spends host CPU translating. A busy

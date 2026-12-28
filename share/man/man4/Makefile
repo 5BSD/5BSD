@@ -103,7 +103,6 @@ MAN=	aac.4 \
 	carp.4 \
 	cas.4 \
 	mac_capability.4 \
-	mac_capability_accounting.4 \
 	mac_capability_capprotect.4 \
 	mac_capability_coalition.4 \
 	mac_capability_isolation.4 \

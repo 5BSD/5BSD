@@ -69,8 +69,7 @@ validate_service_req(const void *payload, uint32_t len,
 	if (req->_pad != 0 ||
 	    memchr(req->name, '\0', sizeof(req->name)) == NULL ||
 	    (strcmp(req->name, "mount") != 0 &&
-	    strcmp(req->name, "node") != 0 &&
-	    strcmp(req->name, "accounting") != 0)) {
+	    strcmp(req->name, "node") != 0)) {
 		*errp = EINVAL;
 		return (false);
 	}

@@ -29,7 +29,7 @@
 /* 7 (SET_WATCHDOG) and 8 (HEARTBEAT): retired, answer EINVAL, never reused. */
 #define	COALITION_OP_SET_LEADER		9
 #define	COALITION_OP_JOIN		10
-#define	COALITION_OP_RUSAGE		11
+/* Opcode 11 is retired. Do not reuse. */
 #define	COALITION_OP_ENLIST_SET		12
 #define	COALITION_OP_SET_RESPONSIBLE	13
 /* 14 (JOIN_REHOME): retired with live re-homing (C1), never reused. */
@@ -223,31 +223,6 @@ struct coalition_stat_reply {
 struct coalition_set_responsible_req {
 	uint32_t	op;
 	uint32_t	flags;		/* COALITION_RESP_*, ignored with an fd */
-};
-
-/*
- * COALITION_OP_RUSAGE
- *   req:  coalition_req_hdr { .op = COALITION_OP_RUSAGE }
- *   reply: coalition_rusage_reply
- */
-struct coalition_rusage_reply {
-	int32_t		status;
-	uint32_t	nprocs;
-	uint32_t	nthreads;
-	uint32_t	_pad;
-	uint64_t	rss_bytes;
-	uint64_t	vsz_bytes;
-	uint64_t	user_usec;
-	uint64_t	sys_usec;
-	uint64_t	inblock;
-	uint64_t	oublock;
-	uint64_t	majflt;
-	uint64_t	minflt;
-	/* Process members: exited, not yet reaped; linked and exited so far. */
-	uint32_t	zombies;
-	uint32_t	_pad2;
-	uint64_t	tasks_started;
-	uint64_t	tasks_exited;
 };
 
 /* Coalition flags (returned in stat_reply.flags) */

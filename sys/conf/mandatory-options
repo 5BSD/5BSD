@@ -5,7 +5,7 @@
 #
 # Kernel options every 5BSD kernel must have.  They are not optional in
 # 5BSD: the capability plane, Capsicum-confined programs, the audit trail
-# and the accounting service depend on them.  A kernel without one of them
+# and resource accounting depend on them.  A kernel without one of them
 # does not build (sys/kern/kern_mandatory.c), and a built kernel without
 # one is refused by release/scripts/check-mandatory-kernel.sh and by
 # bsd-build.

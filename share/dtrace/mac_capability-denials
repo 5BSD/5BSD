@@ -74,14 +74,6 @@ mac_capability_mount:::deny
 	@denies["mac_capability_mount", copyinstr(arg0)] = count();
 }
 
-mac_capability_acct:::deny
-{
-	printf("%-6d %-18s %-20s %-14s %-18s %-18s uid=%d errno=%d\n",
-	    pid, "mac_capability_acct", "deny", copyinstr(arg0), "-", "-",
-	    arg1, arg2);
-	@denies["mac_capability_acct", copyinstr(arg0)] = count();
-}
-
 mac_capability_node:::deny
 {
 	printf("%-6d %-18s %-20s %-14s %-18s %-18s target=%d\n",

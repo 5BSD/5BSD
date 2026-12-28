@@ -112,7 +112,6 @@ was retired with the channel service in channel S5; see channel(4).
 | Page | Description |
 |---|---|
 | mac_capability(4) | Capability Message Interface |
-| mac_capability_accounting(4) | MAC_CAPABILITY per-process resource accounting and enforcement |
 | mac_capability_capprotect(4) | MAC_CAPABILITY capability protection service |
 | mac_capability_coalition(4) | capability-based resource group management |
 | mac_capability_isolation(4) | MAC_CAPABILITY resource isolation service |

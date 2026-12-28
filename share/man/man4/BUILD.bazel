@@ -274,7 +274,6 @@ _common_pages = [
     'ltc430x.4',
     'mac.4',
     'mac_capability.4',
-    'mac_capability_accounting.4',
     'mac_capability_capprotect.4',
     'mac_capability_channel.4',
     'mac_capability_coalition.4',

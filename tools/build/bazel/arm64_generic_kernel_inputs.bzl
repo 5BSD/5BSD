@@ -1498,7 +1498,6 @@ _INPUT_ROWS = [
     "{\"source\":\"dev/mac_capability/mac_capability_channel.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_channel.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
     "{\"source\":\"dev/mac_capability/mac_capability_mount.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_mount.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
     "{\"source\":\"dev/mac_capability/mac_capability_capprotect.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_capprotect.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
-    "{\"source\":\"dev/mac_capability/mac_capability_accounting.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_accounting.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
     "{\"source\":\"dev/mac_capability/mac_capability_coalition.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_coalition.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
     "{\"source\":\"dev/mac_capability/mac_capability_node.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_node.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",
     "{\"source\":\"dev/mac_capability/mac_capability_isolation.c\",\"origin\":\"kernel\",\"object\":\"mac_capability_isolation.o\",\"flags\":0,\"compile_with\":null,\"depends\":null}",

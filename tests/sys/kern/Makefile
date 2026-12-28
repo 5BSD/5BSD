@@ -233,6 +233,7 @@ ATF_TESTS_C+=	inotify_test
 ATF_TESTS_SH+=	inotify_lifetime_test
 ${PACKAGE}FILES+=	linux_inotify_lifetime.c
 ATF_TESTS_C+=	jaildesc_cap_test
+ATF_TESTS_C+=	racct_boot_test
 # Resource domains (rdom(4)): creates jails and changes kern.rdom.*: alone.
 ATF_TESTS_C+=	rdom_test
 TEST_METADATA.rdom_test+=	is_exclusive="true"

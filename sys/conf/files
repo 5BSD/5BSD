@@ -5253,7 +5253,6 @@ dev/mac_capability/mac_capability_testissuer.c	optional mac_capability_test_perm
 dev/mac_capability/mac_capability_system.c	standard
 dev/mac_capability/mac_capability_mount.c	standard
 dev/mac_capability/mac_capability_capprotect.c	standard
-dev/mac_capability/mac_capability_accounting.c	standard
 dev/mac_capability/mac_capability_coalition.c	standard
 dev/mac_capability/mac_capability_node.c	standard
 dev/mac_capability/mac_capability_isolation.c	standard

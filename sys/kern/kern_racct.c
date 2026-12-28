@@ -379,8 +379,7 @@ racct_adjust_resource(struct racct *racct, int resource,
  * user can fill prison0's counter, and refusing it would then deny mmap(2) and
  * fork(2) to every process of the host.  The resident set size, the remaining
  * one, stays far below INT64_MAX: it is bounded for each process by the size
- * of the physical memory, or by what the accounting service lets a process
- * hold.
+ * of physical memory.
  */
 static bool
 racct_would_overflow(int resource, uint64_t amount)

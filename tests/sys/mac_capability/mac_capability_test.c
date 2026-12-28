@@ -213,6 +213,18 @@ ATF_TC_BODY(descriptor_kinfo, tc)
 	close(fd);
 }
 
+ATF_TC_WITHOUT_HEAD(accounting_retired);
+ATF_TC_BODY(accounting_retired, tc)
+{
+	struct mac_capability_connect_args ca;
+	int ctl = mac_capability_open();
+
+	memset(&ca, 0, sizeof(ca));
+	strlcpy(ca.name, "accounting", sizeof(ca.name));
+	ATF_CHECK_ERRNO(ENOENT, ioctl(ctl, MAC_CAPABILITY_CONNECT, &ca) == -1);
+	close(ctl);
+}
+
 ATF_TC(connect_noent);
 ATF_TC_HEAD(connect_noent, tc)
 {
@@ -8485,6 +8497,7 @@ ATF_TP_ADD_TCS(tp)
 	/* Connection */
 	ATF_TP_ADD_TC(tp, connect_service);
 	ATF_TP_ADD_TC(tp, descriptor_kinfo);
+	ATF_TP_ADD_TC(tp, accounting_retired);
 	ATF_TP_ADD_TC(tp, connect_noent);
 	ATF_TP_ADD_TC(tp, identity_service_gone);
 	ATF_TP_ADD_TC(tp, connect_empty_name);

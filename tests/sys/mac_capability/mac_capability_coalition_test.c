@@ -3623,32 +3623,22 @@ ATF_TC_BODY(close_terminates_members, tc)
 	close(member_fd);
 }
 
-/* ================================================================
- * Rusage test
- * ================================================================ */
-
-ATF_TC(rusage_empty);
-ATF_TC_HEAD(rusage_empty, tc)
+ATF_TC(retired_opcode);
+ATF_TC_HEAD(retired_opcode, tc)
 {
-	atf_tc_set_md_var(tc, "descr",
-	    "RUSAGE on empty coalition returns zeros");
-	atf_tc_set_md_var(tc, "require.kmods", "mac_capability mac_capability_coalition");
+	atf_tc_set_md_var(tc, "descr", "Retired opcode 11 returns EINVAL");
+	atf_tc_set_md_var(tc, "require.kmods",
+	    "mac_capability mac_capability_coalition");
 }
-ATF_TC_BODY(rusage_empty, tc)
+ATF_TC_BODY(retired_opcode, tc)
 {
-	struct coalition_req_hdr hdr;
-	struct coalition_rusage_reply rr;
+	int32_t status;
 	int fd;
 
 	fd = mac_capability_connect("coalition");
 	ATF_REQUIRE(fd >= 0);
-
-	hdr.op = COALITION_OP_RUSAGE;
-	ATF_REQUIRE(coalition_call(fd, &hdr, sizeof(hdr), NULL, 0,
-	    &rr, sizeof(rr)) == 0);
-	ATF_CHECK_EQ(rr.nprocs, 0);
-	ATF_CHECK_EQ(rr.nthreads, 0);
-
+	ATF_REQUIRE_EQ(0, coalition_op(fd, 11, &status));
+	ATF_CHECK_EQ(EINVAL, status);
 	close(fd);
 }
 
@@ -4878,49 +4868,6 @@ ATF_TC_BODY(enlist_shm_requires_ftruncate_right, tc)
 
 	close(cfd);
 	close(shm_fd);
-}
-
-/* ================================================================
- * Rusage with process
- * ================================================================ */
-
-ATF_TC(rusage_with_process);
-ATF_TC_HEAD(rusage_with_process, tc)
-{
-	atf_tc_set_md_var(tc, "descr",
-	    "RUSAGE reports stats for joined processes");
-	atf_tc_set_md_var(tc, "require.kmods", "mac_capability mac_capability_coalition");
-}
-ATF_TC_BODY(rusage_with_process, tc)
-{
-	struct coalition_req_hdr hdr;
-	struct coalition_rusage_reply rr;
-	int cfd, proc_fd;
-	int32_t status;
-	pid_t pid;
-
-	cfd = mac_capability_connect("coalition");
-	ATF_REQUIRE(cfd >= 0);
-
-	pid = pdfork(&proc_fd, PD_DAEMON);
-	ATF_REQUIRE(pid >= 0);
-	if (pid == 0) {
-		close(cfd);
-		pause();
-		_exit(0);
-	}
-
-	ATF_REQUIRE(coalition_enlist(cfd, proc_fd, &status) == 0);
-	ATF_CHECK_EQ(status, 0);
-
-	hdr.op = COALITION_OP_RUSAGE;
-	ATF_REQUIRE(coalition_call(cfd, &hdr, sizeof(hdr), NULL, 0,
-	    &rr, sizeof(rr)) == 0);
-	ATF_CHECK(rr.nprocs >= 1);
-	ATF_CHECK(rr.nthreads >= 1);
-
-	close(cfd);
-	close(proc_fd);
 }
 
 /* ================================================================
@@ -6180,9 +6127,7 @@ ATF_TP_ADD_TCS(tp)
 		ATF_TP_ADD_TC(tp, nested_process_termination_with_open_handles);
 		ATF_TP_ADD_TC(tp, enlist_shm_requires_ftruncate_right);
 
-	/* Rusage */
-	ATF_TP_ADD_TC(tp, rusage_empty);
-	ATF_TP_ADD_TC(tp, rusage_with_process);
+	ATF_TP_ADD_TC(tp, retired_opcode);
 
 	/* Edge cases */
 	ATF_TP_ADD_TC(tp, deadline_zero_timeout);

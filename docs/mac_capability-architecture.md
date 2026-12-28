@@ -382,8 +382,7 @@ mac_capability_resolve_proc(mac_capability_msg_fds(msg), mac_capability_msg_nfds
 ```
 
 Searches the attached fds for a procdesc and returns the referenced
-process.  Used by services that operate on a target process (node,
-accounting).
+process. The node service uses it to resolve a target process.
 
 ## Service Parameters
 
@@ -742,7 +741,6 @@ Resource group management.
 | SET_WATCHDOG | Require periodic checkins |
 | HEARTBEAT | Watchdog checkin |
 | SET_LEADER | Designate a leader process |
-| RUSAGE | Aggregate resource usage |
 
 ### node (sync, MAC_CAPABILITY_CALL)
 
@@ -766,18 +764,6 @@ Per-process inspection and control via attached procdesc.
 | SET_SESSION | Create new session (setsid) | **self only** |
 | SIGNAL | Send signal to target process | yes |
 | REAP_GETPIDS | List reaped descendant PIDs | **self only** |
-
-### accounting (sync, MAC_CAPABILITY_CALL)
-
-Per-process racct and rctl operations via attached procdesc.
-
-| Operation | What it does |
-|-----------|-------------|
-| CHARGE | Debit one racct resource |
-| RELEASE | Credit one racct resource |
-| SET | Set one racct resource absolutely |
-| ADD_RULE / REMOVE_RULE | Add or remove rctl enforcement rules |
-| GET_RULES | Query active rctl rules |
 
 ### channel (async, SENDMSG/RECVMSG)
 
@@ -835,7 +821,6 @@ sys/dev/mac_capability/
     mac_capability_system.c       system gate enforcement via MACF
     mac_capability_coalition.c    resource group management (enlist, terminate, timers)
     mac_capability_node.c         per-process inspection/control via procdesc
-    mac_capability_accounting.c   per-process racct/rctl operations
     mac_capability_mount.c        capability-based filesystem mounting
     mac_capability_channel.c      bidirectional capability channel
 
@@ -901,7 +886,6 @@ tests/sys/mac_capability/         ATF kernel tests via kyua
 - **mac_capability_coalition_proto.h** -- coalition wire protocol
 - **mac_capability_channel_proto.h** -- capability channel wire protocol
 - **mac_capability_node_proto.h** -- node service wire protocol
-- **mac_capability_accounting_proto.h** -- accounting service wire protocol
 - **mac_capability_mount_proto.h** -- mount service wire protocol
 
 ## DTrace Probes
@@ -1010,7 +994,7 @@ Provider: `mac_capability_channel` (bidirectional messaging)
 Phases 1-7 are complete: program identity (since T1 the audit token's image id), capability
 protection (MACF shields), file/network/jail isolation (claims and
 tokens), resource groups (coalitions), per-process control (node),
-accounting (racct/rctl), capability pairs, filesystem mounting,
+capability pairs, filesystem mounting,
 system gate enforcement, and the two-daemon architecture (capsule +
 switchboard).
 

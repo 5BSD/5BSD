@@ -1333,7 +1333,7 @@ static int
 scenario_capability_services(const char *result)
 {
 	static const char *const names[] = {
-	    "mount", "node", "accounting"
+	    "mount", "node"
 	};
 	struct capability_info info;
 	FILE *out;

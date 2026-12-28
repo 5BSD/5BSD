@@ -150,22 +150,6 @@ mac_capability_mount:::deny
 	@denies["mount", copyinstr(arg0)] = count();
 }
 
-mac_capability_acct:::state
-{
-	printf("%-6d %-6s %-6s %-18s %-14s %-16s %-10d resource=%-6d amount=%d status=%d\n",
-	    arg4, "-", "-", "-", copyinstr(arg0), "accounting", arg1,
-	    arg1, arg2, arg3);
-	@events[copyinstr(arg0)] = count();
-}
-
-mac_capability_acct:::deny
-{
-	printf("%-6d %-6s %-6s %-18s %-14s %-16s %-10s uid=%d errno=%d\n",
-	    pid, "-", "-", "-", "deny", "accounting", copyinstr(arg0),
-	    arg1, arg2);
-	@denies["accounting", copyinstr(arg0)] = count();
-}
-
 mac_capability_coalition:::deny
 {
 	printf("%-6d %-6s %-6s %-18s %-14s %-16s %-10s errno=%d\n",

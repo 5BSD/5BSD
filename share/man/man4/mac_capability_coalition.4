@@ -451,40 +451,6 @@ A jail or capability member may also be the leader.
 Omitting the attached fd clears the leader.
 Returns
 .Vt struct coalition_reply .
-.It Dv COALITION_OP_RUSAGE
-Query aggregate resource usage: the live process members' current usage
-plus the usage of members already reaped (their own usage, without that of
-their reaped children, which are counted at their own reap).
-.Fa zombies
-counts exited members not yet reaped;
-.Fa tasks_started
-and
-.Fa tasks_exited
-count process members linked and exited so far.
-A member's usage is counted live until it exits and again from its reap;
-while it is a zombie it is in neither sum, so successive replies can go
-down.
-Returns:
-.Bd -literal -offset indent
-struct coalition_rusage_reply {
-	int32_t		status;
-	uint32_t	nprocs;
-	uint32_t	nthreads;
-	uint32_t	_pad;
-	uint64_t	rss_bytes;
-	uint64_t	vsz_bytes;
-	uint64_t	user_usec;
-	uint64_t	sys_usec;
-	uint64_t	inblock;
-	uint64_t	oublock;
-	uint64_t	majflt;
-	uint64_t	minflt;
-	uint32_t	zombies;
-	uint32_t	_pad2;
-	uint64_t	tasks_started;
-	uint64_t	tasks_exited;
-};
-.Ed
 .El
 .Pp
 Operation numbers 7, 8, 14 and 1000 (the retired watchdog operations and

@@ -4,11 +4,9 @@ A coalition is a group of kernel resources, processes first among them,
 held under one `mac_capability` instance so that they live and die
 together. 5BSD has it because a supervisor that launches a sandboxed unit
 needs a handle that outlives PIDs, survives the unit forking helpers, and
-cannot be argued with: closing the coalition kills everything in it. The
-accounting service beside it exposes racct(4) and rctl(8) through the same
-descriptor discipline. This chapter covers both, the manifest `limits`
-block that switchboard applies at launch, and what those limits do and do
-not promise.
+cannot be argued with. Closing the coalition tears down its members.
+Resource domains (rdom(4)) provide CPU quotas and memory counters. The manifest
+`limits` block sets per-process limits at launch.
 
 ## What a coalition is
 
@@ -48,7 +46,6 @@ The operations, from `sys/dev/mac_capability/mac_capability_coalition_proto.h`:
 | `SET_LEADER` | name a member process (or jail, or instance) whose end terminates the whole coalition |
 | `SET_RESPONSIBLE` | record, once, the coalition this one exists on behalf of (see below) |
 | `STAT` | member counts by type, flags (`COF_*`), signal, nesting depth, the permanent id, the responsible id, both leader pids |
-| `RUSAGE` | aggregate RSS, VSZ, CPU time, faults and block I/O of live members, plus the usage of members already reaped; zombie and started/exited counts |
 
 The watchdog operations (`SET_WATCHDOG`, `HEARTBEAT`, `WATCHDOG_STAT`) and
 `JOIN_REHOME` are retired: their numbers answer `EINVAL` and are never
@@ -210,50 +207,6 @@ the unit's service channel with `service_heartbeat(3)`; the coalition's own
 kernel watchdog is retired (time-limited processes use a deadline, and RCTL
 once slice C2 lands).
 
-## The accounting service
-
-The `accounting` service (`mac_capability_accounting(4)`) is a
-capability-shaped front end to racct and rctl. Connecting requires
-`PRIV_ACCT`, which under the stock priv(9) rules means root; this is one
-of the transitional uid gates listed in
-[The Authority Model](authority-model.md). Every operation targets the
-process named by an attached process descriptor, or the caller when none
-is attached.
-
-| Operation | Kernel primitive | Notes |
-|---|---|---|
-| `ACCT_OP_CHARGE` | `racct_add()` | any `RACCT_*` resource up to `RACCT_MAX`; `ACCT_STATUS_DENIED` when a limit would be exceeded, or when the process would hold more than about 4.6e13, the bound that keeps the sums of a user, jail and login class from overflowing; an amount above `INT64_MAX` is `EINVAL` |
-| `ACCT_OP_RELEASE` | `racct_sub()` | refused for resources that are not droppable (`RACCT_CAN_DROP`), and for those the kernel takes back itself by the amount it charged (`RACCT_NPROC`, `RACCT_NTHR`, `RACCT_NPTS`, `RACCT_SWAP`, `RACCT_MSGQQUEUED`, `RACCT_MSGQSIZE`, `RACCT_NMSGQ`, `RACCT_NSEM`, `RACCT_NSHM`, `RACCT_SHMSIZE`); the amount is clamped to current usage so a delegated holder cannot drive the counter negative |
-| `ACCT_OP_SET` | `racct_set()` | absolute value, with the same bound as a charge; it cannot lower the resources a release is refused for, nor `RACCT_CPU` or `RACCT_WALLCLOCK`; a value above `INT64_MAX` is `EINVAL` |
-| `ACCT_OP_ADD_RULE`, `ACCT_OP_REMOVE_RULE` | `rctl_rule_add()` / `_remove()` | actions `ACCT_RULE_DENY`, `LOG`, `THROTTLE`, `SIGNAL` (with a signal number), on a `RACCT_*` resource and a threshold; a threshold above `INT64_MAX` answers `ACCT_STATUS_ERR` |
-| `ACCT_OP_GET_RULES` | rule walk | up to `ACCT_MAX_RULES` (16) entries |
-
-The bound covers what callers of the service charge. The kernel's own
-charges are refused only where a counter must stay exact and could not hold
-the sum. Virtual memory is not refused: it counts address space, so an
-ordinary user could otherwise fill the host's counter with guard mappings and
-make every `mmap(2)` and `fork(2)` fail. Its counters stop at `INT64_MAX`
-instead, and can undercount until the use they count has dropped to zero. For
-a container that is never empty, such as the host, that can be the next boot.
-
-The resources it charges are therefore whatever racct(4) counts: CPU
-time, RSS, swap, memory locked, file descriptors, processes, and the rest
-of the `RACCT_*` set. A kernel built without `RACCT` or `RCTL` answers
-`ACCT_STATUS_ERR`; 5BSD kernels build with both on by default, and resource
-accounting cannot be disabled at boot: the `RACCT_DEFAULT_TO_DISABLED`
-option is gone and a `kern.racct.enable=0` tunable is ignored with a
-console notice, so rctl rules are always effective. Related read-only views live in the `node`
-service: `NODE_OP_GET_RACCT` reads one counter with its limit and headroom,
-`NODE_OP_GET_RLIMIT`/`SET_RLIMIT` read and set one rlimit, and
-`NODE_OP_RUSAGE` reads live usage, all through an attached process
-descriptor.
-
-No shipped daemon drives the accounting service today. libservice(3)
-recognises `accounting` as a capability name a launcher may deliver, and
-the ATF program `mac_capability_accounting_test.c` proves the operations,
-but neither switchboard nor any provider charges or sets rules through it.
-Its DTrace provider is `mac_capability_acct` (`state`, `deny`).
-
 ## Manifest limits
 
 Resource ceilings for a unit are declared in its `Unit.ucl`
@@ -293,13 +246,14 @@ It does not reserve memory, it does not measure resident set size, it is
 not shared across the processes of a coalition, and nothing enforces it
 against the unit's forked children beyond their inheriting the same
 per-process rlimit. The same is true of every key in the block: they are
-the classic setrlimit(2) ceilings, applied early and made unraisable. A
-unit that wants an aggregate view can read `COALITION_OP_RUSAGE`, which
-reports summed RSS and VSZ across its process members, but that is
-observation, not enforcement. Group-wide enforcement is what rctl(8) rules
-are for, and the plane does not create any from the manifest; an operator
-who needs a per-unit memory cap that survives forking must add an rctl
-rule, or a supervisor must use the accounting service, today.
+the classic setrlimit(2) ceilings, applied early and made unraisable.
+
+Use a resource domain for a shared CPU budget. A supervisor
+configures the domain with `RDOM_POLICY`, places processes in it with
+`rdom_join(2)` and reads its counters with `RDOM_INFO`. Coalition membership
+alone does not attach a process to a domain. Coalition opcode 11 is retired.
+Production kernels count domain memory but reject `RDOM_KNOB_MEMORY` with
+`EOPNOTSUPP`. Check `RDOM_CAP_MEMORY` before requesting a memory limit.
 
 ## Tests and status
 
@@ -310,9 +264,5 @@ permanent ids, the responsible edge (set-once, self-root, caller and
 procdesc naming, cycle and depth refusal, survival of the parent's close),
 the kinfo export, and the release signal;
 `usr.sbin/switchboard/tests/responsibility_test.c` pins the parent decision
-against the management model;
-`mac_capability_accounting_test.c` covers charge, release, set and rules;
-`lib/libcapbundle/tests` pins the `limits` parser. The coalition and
-accounting services are shipped and static. Open items: the coalition
-watchdog has no plane user, the accounting service has no plane user, and
-manifest limits remain per-process rlimits with no racct-backed group cap.
+against the management model. The tests in `lib/libcapbundle/tests` cover
+the manifest limits parser.

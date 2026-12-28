@@ -35,7 +35,6 @@
  *   COALITION_OP_GRACEFUL    — signal → grace → SIGKILL
  *   COALITION_OP_SET_DEADLINE — auto-terminate after timeout
  *   COALITION_OP_SET_LEADER  — designate leader (death triggers term)
- *   COALITION_OP_RUSAGE      — aggregate resource usage
  *   COALITION_OP_SET_RESPONSIBLE — record the responsible parent (set once)
  *
  * Identity: every coalition carries a permanent 64-bit id (the core's
@@ -90,7 +89,6 @@
 
 #include <machine/atomic.h>
 #include <vm/uma.h>
-#include <sys/resourcevar.h>
 #include <sys/user.h>
 
 #include <security/mac/mac_framework.h>
@@ -3222,37 +3220,6 @@ leader_commit:
 		break;
 	}
 
-	case COALITION_OP_RUSAGE:
-	{
-		struct coalition_rusage_reply *rr;
-		struct coalition_core_usage u;
-
-		if (reply_avail < sizeof(*rr)) {
-			*replylenp = sizeof(*rr);
-			return (EMSGSIZE);
-		}
-		rr = reply;
-		*replylenp = sizeof(*rr);
-		memset(rr, 0, sizeof(*rr));
-
-		/* Live members now plus reaped members (D-C1-9). */
-		coalition_core_usage(&co->co_core, &u);
-		rr->nprocs = u.ccu_nprocs;
-		rr->nthreads = u.ccu_nthreads;
-		rr->rss_bytes = u.ccu_rss_bytes;
-		rr->vsz_bytes = u.ccu_vsz_bytes;
-		rr->user_usec = u.ccu_user_usec;
-		rr->sys_usec = u.ccu_sys_usec;
-		rr->inblock = u.ccu_inblock;
-		rr->oublock = u.ccu_oublock;
-		rr->majflt = u.ccu_majflt;
-		rr->minflt = u.ccu_minflt;
-		rr->zombies = u.ccu_zombies;
-		rr->tasks_started = u.ccu_tasks_started;
-		rr->tasks_exited = u.ccu_tasks_exited;
-		break;
-	}
-
 	default:
 		rpl->status = EINVAL;
 		break;
@@ -3286,7 +3253,6 @@ coalition_handler(struct mac_capability_instance *s, const struct mac_capability
 		struct coalition_reply cr;
 		struct coalition_enlist_set_reply cesr;
 		struct coalition_stat_reply csr;
-		struct coalition_rusage_reply crr;
 		struct coalition_cleanup_reply ccr;
 	} reply;
 	const struct coalition_req_hdr *hdr;

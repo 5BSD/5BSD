@@ -24,7 +24,7 @@ module to load; only the two test fixtures (`test_kernelstore`,
 (service registry, instance lifecycle, sysctls, DTrace), `mac_capability_dev.c`
 (the ioctl surface, kqueue, close), `mac_capability_kern.c` (the kernel API
 used by service modules) and `mac_capability_label.c` (the credential label: the software authority
-record and channel bindings). Eight named services sit on top of it.
+record and channel bindings). Seven named services sit on top of it.
 
 | Service name | Model | MAC policy? | What it is | Man page |
 |---|---|---|---|---|
@@ -33,7 +33,6 @@ record and channel bindings). Eight named services sit on top of it.
 | `system` | CALL | yes | the twelve privileged-operation gates and their perform ops | mac_capability_system(4) |
 | `coalition` | CALL and SENDMSG, notifies | no | resource groups torn down together | mac_capability_coalition(4) |
 | `node` | CALL | no | per-process inspection and control through an attached procdesc | mac_capability_node(4) |
-| `accounting` | CALL | no | racct charge/release/set and rctl rules; connect needs `PRIV_ACCT` | mac_capability_accounting(4) |
 | `channel` | SENDMSG/RECVMSG, mintable | no | connected endpoint pairs for process-to-process messaging | mac_capability_channel(4) |
 | `mount` | CALL | no | mount and unmount through `kernel_mount(9)`, scoped to the caller's jail | mac_capability_mount(4) |
 
@@ -155,7 +154,7 @@ A service implements `co_call`, `co_handler`, or both. `MAC_CAPABILITY_CALL`
 runs `co_call` in the calling thread: the handler is the calling process,
 so it can attach to a jail, change credentials or install descriptors in
 the caller's table, and reply descriptors come back in the same ioctl. The
-capprotect, isolation, system, node, accounting and mount
+capprotect, isolation, system, node and mount
 services are call-only. `MAC_CAPABILITY_SENDMSG` enqueues a message on the
 instance's RX queue; a per-service taskqueue runs `co_handler` one message at
 a time per instance; the handler answers with `mac_capability_reply()`,
@@ -335,7 +334,7 @@ DTrace providers, one per module:
 | `mac_capability_isolation`, `_capprotect`, `_system` | deny, allow, state (plus per-class deny/allow and token-narrow for isolation) |
 | `mac_capability_coalition` | create, enlist, join, terminate, close, member-exit, leader-exit, fork-inherit, deadline and watchdog events, call-done, deny |
 | `mac_capability_channel` | create, forward, handler-done, state |
-| `mac_capability_node`, `mac_capability_acct`, `mac_capability_mount` | call-done or state, deny |
+| `mac_capability_node`, `mac_capability_mount` | call-done or state, deny |
 
 The descriptor layer has its own providers in `sys/kern`: `capsicum`
 (rights, ioctl and fcntl limits, checks, denials), `fd` (install, dup,

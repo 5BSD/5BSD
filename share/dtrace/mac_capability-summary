@@ -39,7 +39,6 @@ mac_capability_node:::call-done { @nodeops[arg0] = count(); }
 mac_capability_node:::deny { @nodedeny[copyinstr(arg0)] = count(); }
 mac_capability_mount:::state { @mountstate[copyinstr(arg0), copyinstr(arg1)] = count(); }
 mac_capability_mount:::deny { @mountdeny[copyinstr(arg0), copyinstr(arg1)] = count(); }
-mac_capability_acct:::state { @acctstate[copyinstr(arg0), arg1] = count(); }
 mac_capability_coalition:::deny { @codeny[copyinstr(arg0), arg1] = count(); }
 mac_capability:::queue-pressure { @pressure[copyinstr(arg0), copyinstr(arg2)] = count(); }
 
@@ -117,9 +116,6 @@ dtrace:::END
 	printf("\n--- Mount service ---\n");
 	printa("  %-10s %-20s %@d\n", @mountstate);
 	printa("  deny %-10s %-20s %@d\n", @mountdeny);
-
-	printf("\n--- Accounting service ---\n");
-	printa("  %-12s resource=%-6d %@d\n", @acctstate);
 
 	printf("\n--- Coalition denials ---\n");
 	printa("  %-16s errno=%-6d %@d\n", @codeny);

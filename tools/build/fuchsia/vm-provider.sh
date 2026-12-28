@@ -58,8 +58,7 @@
 #   loader.conf lines), SRC_IMAGE and PORTS_IMAGE (UFS images mounted
 #   read-only at /usr/src and /usr/obj/5BSD-ports).
 #   RACCT_TUNABLE_ZERO=1 boots with kern.racct.enable="0", the tunable 5BSD
-#   ignores: the tier of mac_capability_accounting_racct_test, whose cases
-#   skip with DEFERRED_RACCT_ZERO_TIER otherwise.
+#   ignores. This exercises boot with an obsolete tunable.
 #   TEST_PKGDIR (default /usr/obj/5BSD-test-packages/All): the directory of
 #   the pinned test-stage packages that every guest image carries under
 #   /usr/local (tools/build/fuchsia/test-stage-packages: Python 3.12, python3
@@ -163,11 +162,10 @@
 #   issue is open.  1 on a host whose hw.vmm.svm.nested is not 1 stops the
 #   run before the image build.  The header's BHYVE_NESTED_SVM line says
 #   which and why, or that the setting was ignored under QEMU.
-#   NEED_LA57=1: the run needs 57-bit user addresses (R-VMEM-style runs:
-#   mac_capability_accounting_test:acct_vmem_overflow_refuses_nobody).  A
+#   NEED_LA57=1: the run needs 57-bit user addresses. A
 #   bhyve guest has them only on an LA57 host CPU and this runner does not
 #   assume one, so NEED_LA57=1 runs QEMU (TCG -cpu max emulates them) and
-#   refuses VM_BACKEND=bhyve.  Without LA57 that case skips with
+#   refuses VM_BACKEND=bhyve.  Without LA57 a case can skip with
 #   DEFERRED_LA57_TIER, counted as not a pass.
 #
 # Mandatory options.  Before any tier, release/scripts/check-mandatory-kernel.sh

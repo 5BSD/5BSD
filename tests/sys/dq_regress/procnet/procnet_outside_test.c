@@ -33,7 +33,6 @@
 #include <libdq.h>
 
 #include "mac_capability_ioctl.h"
-#include "mac_capability_accounting_proto.h"
 #include "mac_capability_capprotect_proto.h"
 #include "mac_capability_coalition_proto.h"
 #include "mac_capability_node_proto.h"
@@ -578,7 +577,6 @@ svc_call(int fd, const void *req, size_t reqlen, const int *req_fds, int nfds,
 
 enum {
 	SV_NODE_CONNECT, SV_NODE_CALL, SV_NODE_STATUS, SV_NODE_PID,
-	SV_ACCT_CONNECT, SV_ACCT_CALL, SV_ACCT_STATUS,
 	SV_COAL_CONNECT, SV_COAL_RESP_CALL, SV_COAL_RESP_STATUS,
 	SV_COAL_ENLIST_CALL, SV_COAL_ENLIST_STATUS,
 	SV_COAL_RESP2_CALL, SV_COAL_RESP2_STATUS,
@@ -590,8 +588,6 @@ enum {
 static const char *const sv_names[SV_N] = {
 	"node: connect", "node: STAT call", "node: STAT status",
 	"node: STAT names the process",
-	"accounting: connect", "accounting: GET_RULES call",
-	"accounting: GET_RULES status",
 	"coalition: connect", "coalition: SET_RESPONSIBLE call",
 	"coalition: SET_RESPONSIBLE status, target in no coalition",
 	"coalition: ENLIST call", "coalition: ENLIST status",
@@ -609,8 +605,6 @@ services(int pd, pid_t pid, int *r, int *coalp)
 {
 	struct node_request nreq;
 	struct node_stat_reply nrep;
-	struct acct_get_rules_request greq;
-	struct acct_rules_reply grep;
 	struct coalition_set_responsible_req rreq;
 	struct coalition_req_hdr ereq;
 	struct coalition_reply rrep;
@@ -633,19 +627,6 @@ services(int pd, pid_t pid, int *r, int *coalp)
 			r[SV_NODE_STATUS] = (int)nrep.status;
 			r[SV_NODE_PID] = nrep.pid == pid;
 		}
-		(void)close(fd);
-	}
-
-	fd = mac_capability_connect("accounting");
-	r[SV_ACCT_CONNECT] = fd < 0 ? errno : 0;
-	if (fd >= 0) {
-		memset(&greq, 0, sizeof(greq));
-		memset(&grep, 0xff, sizeof(grep));
-		greq.op = ACCT_OP_GET_RULES;
-		r[SV_ACCT_CALL] = PN_ERR(svc_call(fd, &greq, sizeof(greq), &pd,
-		    1, &grep, sizeof(grep)));
-		if (r[SV_ACCT_CALL] == 0)
-			r[SV_ACCT_STATUS] = (int)grep.status;
 		(void)close(fd);
 	}
 
@@ -735,7 +716,7 @@ services_check(const char *scenario, const int *got, const int *want)
 
 /*
  * Item 12.  Each service of the capability plane that resolves a process
- * descriptor to a process (node, accounting, coalition,
+ * descriptor to a process (node, coalition,
  * capprotect; and the audit token, system calls), called by an
  * unattached root process with the descriptor of an unattached child and
  * of an attached one: the result and status of the cheapest operation of
@@ -749,7 +730,6 @@ ATF_TC_BODY(plane_services_procdesc, tc)
 	/* (-2: not reached) */
 	static const int want[SV_N] = {
 		0, 0, NODE_STATUS_OK, 1,
-		0, 0, ACCT_STATUS_OK,
 		0, 0, ESRCH,
 		0, 0, 0, 0,
 		0, 0,
