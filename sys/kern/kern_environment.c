@@ -54,6 +54,7 @@
 #include <sys/sysent.h>
 #include <sys/sysproto.h>
 
+#include <security/audit/audit.h>
 #include <security/mac/mac_framework.h>
 
 #include <vm/uma.h>
@@ -204,6 +205,8 @@ sys_kenv(struct thread *td, struct kenv_args *uap)
 
 	error = 0;
 
+	AUDIT_ARG_CMD(uap->what);
+
 	switch (uap->what) {
 	case KENV_DUMP:
 		error = kenv_read_allowed(td, uap->what);
@@ -245,6 +248,7 @@ sys_kenv(struct thread *td, struct kenv_args *uap)
 	error = copyinstr(uap->name, name, KENV_MNAMELEN + 1, NULL);
 	if (error)
 		goto done;
+	AUDIT_ARG_TEXT(name);
 
 	switch (uap->what) {
 	case KENV_GET:

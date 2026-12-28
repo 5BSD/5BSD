@@ -29,6 +29,9 @@ ATF_TESTS_C+=	mount_anon
 ATF_TESTS_C+=	jail_socket
 # VNET descriptor records (AUE_VNET_CREATE, AUE_VNET_OPEN).
 ATF_TESTS_C+=	vnet_desc
+# Global operations (GP5): system service perform ops, kenv(2),
+# mac_syscall(2), rctl_add_rule(2) and rctl_remove_rule(2).
+ATF_TESTS_C+=	gate_ops
 
 SRCS.file-attribute-access+=	file-attribute-access.c
 SRCS.file-attribute-access+=	utils.c
@@ -71,6 +74,9 @@ SRCS.jail_socket+=		jail_socket.c
 SRCS.jail_socket+=		utils.c
 SRCS.vnet_desc+=		vnet_desc.c
 SRCS.vnet_desc+=		utils.c
+SRCS.gate_ops+=		gate_ops.c
+SRCS.gate_ops+=		utils.c
+CFLAGS.gate_ops.c+=		-I${SRCTOP}/sys/dev/mac_capability
 SRCS.dq_served+=		dq_served.c
 SRCS.dq_served+=		utils.c
 CFLAGS.dq_served.c+=		-I${SRCTOP}/sys -I${SRCTOP}/lib/libdq

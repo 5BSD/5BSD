@@ -72,6 +72,7 @@
 #include <sys/dqres.h>
 #include <dev/dq/dq.h>
 
+#include <security/audit/audit.h>
 #include <security/mac/mac_framework.h>
 #include <security/mac/mac_internal.h>
 #include <security/mac/mac_policy.h>
@@ -850,6 +851,8 @@ sys_mac_syscall(struct thread *td, struct mac_syscall_args *uap)
 	error = copyinstr(uap->policy, target, sizeof(target), NULL);
 	if (error)
 		return (error);
+	AUDIT_ARG_TEXT(target);
+	AUDIT_ARG_CMD(uap->call);
 
 	/* Capability mode exposes only read-only verification of a descriptor
 	 * already held by the caller.  Keep every namespace and policy-control

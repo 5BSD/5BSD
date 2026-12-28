@@ -1914,7 +1914,7 @@
 		    _In_ _Contains_long_ptr_ struct mac *mac_p
 		);
 	}
-390	AUE_NULL	STD {
+390	AUE_KENV	STD {
 		int kenv(
 		    int what,
 		    _In_z_opt_ const char *name,
@@ -1945,7 +1945,7 @@
 		    int flags
 		);
 	}
-394	AUE_NULL	STD|CAPENABLED {
+394	AUE_MAC_SYSCALL	STD|CAPENABLED {
 		int mac_syscall(
 		    _In_z_ const char *policy,
 		    int call,
@@ -2771,7 +2771,7 @@
 		    size_t outbuflen
 		);
 	}
-528	AUE_NULL	STD {
+528	AUE_RCTL_ADD_RULE	STD {
 		int rctl_add_rule(
 		    _In_reads_bytes_(inbuflen) const void *inbufp,
 		    size_t inbuflen,
@@ -2779,7 +2779,7 @@
 		    size_t outbuflen
 		);
 	}
-529	AUE_NULL	STD {
+529	AUE_RCTL_REMOVE_RULE	STD {
 		int rctl_remove_rule(
 		    _In_reads_bytes_(inbuflen) const void *inbufp,
 		    size_t inbuflen,

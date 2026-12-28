@@ -729,6 +729,9 @@
 #define	AUE_RDOM_JOIN		43992	/* 5BSD: rdom_join(2) */
 #define	AUE_VNET_CREATE		43993	/* 5BSD: vnet_create(2) */
 #define	AUE_VNET_OPEN		43994	/* 5BSD: vnet_open(2) */
+/* 43995-43999: reserved for the network stack descriptors (NS2 onward). */
+#define	AUE_RCTL_ADD_RULE	44000	/* 5BSD: rctl_add_rule(2) */
+#define	AUE_RCTL_REMOVE_RULE	44001	/* 5BSD: rctl_remove_rule(2) */
 
 /*
  * Darwin BSM uses a number of AUE_O_* definitions, which are aliased to the
