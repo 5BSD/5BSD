@@ -40,6 +40,12 @@
 
 struct device;
 
+enum rpm_status {
+        RPM_RESUMING,
+        RPM_SUSPENDING,
+};
+
+
 typedef struct pm_message {
 	int event;
 } pm_message_t;
@@ -50,6 +56,7 @@ struct dev_pm_domain {
 struct dev_pm_info {
 	atomic_t usage_count;
 	bool can_wakeup;
+	enum rpm_status runtime_status;
 };
 
 #define	PM_EVENT_FREEZE		0x0001
@@ -90,6 +97,8 @@ const struct dev_pm_ops _name = {				\
 
 bool linuxkpi_device_can_wakeup(struct device *);
 #define	device_can_wakeup(_dev)		linuxkpi_device_can_wakeup(_dev)
+
+#define pm_ptr(_ptr) PTR_IF(IS_ENABLED(CONFIG_PM), (_ptr))
 
 static inline void
 pm_wakeup_event(struct device *dev __unused, unsigned int x __unused)

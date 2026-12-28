@@ -37,6 +37,15 @@ str_yes_no(bool value)
 }
 
 static inline const char *
+str_true_false(bool value)
+{
+	if (value)
+		return "true";
+	else
+		return "false";
+}
+
+static inline const char *
 str_on_off(bool value)
 {
 	return (value ? "on" : "off");
@@ -57,9 +66,23 @@ str_enable_disable(bool value)
 #define	str_disable_enable(_v)		str_enable_disable(!(_v))
 
 static inline const char *
+str_plural(size_t value)
+{
+	return (value == 1 ? "" : "s");
+}
+
+#if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION >= 61300
+static inline const char *
 str_read_write(bool value)
 {
-	return (value ? "read" : "write");
+        return (value ? "read" : "write");
 }
+
+static inline const char *
+str_up_down(bool value)
+{
+        return (value ? "up" : "down");
+}
+#endif
 
 #endif

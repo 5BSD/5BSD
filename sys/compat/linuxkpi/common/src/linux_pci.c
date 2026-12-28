@@ -985,10 +985,22 @@ _lkpi_pci_iomap(struct pci_dev *pdev, int bar, unsigned long maxlen __unused)
 
 	/*
 	 * Check for duplicate mappings.
-	 * This can happen if a driver calls pci_request_region() first.
+	 * This can happen if a driver calls pci_request_region() first, or
+	 * maps the same BAR more than once.  In Linux every pci_iomap*() is a
+	 * mapping of its own, undone by its own pci_iounmap().  Here all of
+	 * them share the resource of the BAR: record one more entry for it,
+	 * so that linuxkpi_pci_iounmap() releases the resource only with the
+	 * last mapping.
 	 */
 	TAILQ_FOREACH_SAFE(mmio, &pdev->mmio, next, p) {
 		if (mmio->type == type && mmio->rid == PCIR_BAR(bar)) {
+			struct pci_mmio_region *dup;
+
+			dup = malloc(sizeof(*dup), M_DEVBUF, M_WAITOK | M_ZERO);
+			dup->rid = mmio->rid;
+			dup->type = mmio->type;
+			dup->res = mmio->res;
+			TAILQ_INSERT_TAIL(&pdev->mmio, dup, next);
 			return (mmio->res);
 		}
 	}
@@ -1083,9 +1095,15 @@ linuxkpi_pci_iounmap(struct pci_dev *pdev, void *res)
 				  rman_get_size(mmio->res))
 				continue;
 		}
-		bus_release_resource(pdev->dev.bsddev,
-		    mmio->type, mmio->rid, mmio->res);
 		TAILQ_REMOVE(&pdev->mmio, mmio, next);
+		/* Other mappings of the same BAR keep the resource. */
+		TAILQ_FOREACH(p, &pdev->mmio, next) {
+			if (p->res == mmio->res)
+				break;
+		}
+		if (p == NULL)
+			bus_release_resource(pdev->dev.bsddev,
+			    mmio->type, mmio->rid, mmio->res);
 		free(mmio, M_DEVBUF);
 		return;
 	}

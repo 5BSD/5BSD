@@ -21,11 +21,14 @@ SRCS=	linux_of.c \
 	linux_kthread.c \
 	linux_lock.c \
 	linux_math.c \
+	linux_mempool.c \
 	linux_netdev.c \
 	linux_page.c \
 	linuxkpi_page_pool.c \
+	linux_percpu.c \
 	linux_pci.c \
 	linux_radix.c \
+	linux_rbtree.c \
 	linux_rcu.c \
 	linux_schedule.c \
 	linux_seq_buf.c \
@@ -36,6 +39,7 @@ SRCS=	linux_of.c \
 	linux_siphash.c \
 	linux_skbuff.c \
 	linux_slab.c \
+	linux_string_helpers.c \
 	linux_tasklet.c \
 	linux_timesub.c \
 	linux_usb.c \

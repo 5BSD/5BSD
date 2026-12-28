@@ -42,12 +42,13 @@
 #include <linux/module.h>
 #include <linux/workqueue.h>
 #include <linux/kdev_t.h>
-#include <linux/backlight.h>
+#include <linux/notifier.h>
 #include <linux/pm.h>
 #include <linux/idr.h>
 #include <linux/overflow.h>
 #include <linux/ratelimit.h>	/* via linux/dev_printk.h */
 #include <linux/fwnode.h>
+#include <linux/device/devres.h>
 #include <asm/atomic.h>
 
 #include <sys/bus.h>
@@ -78,6 +79,7 @@ struct dev_pm_ops {
 	int (*thaw)(struct device *dev);
 	int (*thaw_early)(struct device *dev);
 	int (*poweroff)(struct device *dev);
+	int (*poweroff_noirq)(struct device *dev);
 	int (*poweroff_late)(struct device *dev);
 	int (*restore)(struct device *dev);
 	int (*restore_early)(struct device *dev);
@@ -176,6 +178,9 @@ struct device_attribute {
 #define	DEVICE_ATTR_RW(_name)						\
 	struct device_attribute dev_attr_##_name = __ATTR_RW(_name)
 
+#define	DEVICE_ATTR_ADMIN_RO(_name)						\
+	struct device_attribute dev_attr_##_name = __ATTR_RO_MODE(_name, 0400)
+
 /* Simple class attribute that is just a static string */
 struct class_attribute_string {
 	struct class_attribute attr;
@@ -200,6 +205,8 @@ show_class_attr_string(struct class *class,
 
 #define	dev_printk(lvl, dev, fmt, ...)					\
     device_printf((dev)->bsddev, fmt, ##__VA_ARGS__)
+#define	dev_printk_index_emit(lvl, fmt, ...) \
+	printf(fmt, ##__VA_ARGS__)
 
 #define	dev_emerg(dev, fmt, ...)	device_printf((dev)->bsddev, fmt, ##__VA_ARGS__)
 #define	dev_alert(dev, fmt, ...)	device_printf((dev)->bsddev, fmt, ##__VA_ARGS__)
@@ -298,26 +305,8 @@ dev_err_probe(const struct device *dev, int err, const char *fmt, ...)
 #define	dev_err_cast_probe(dev, err, fmt, ...) \
     ERR_PTR(dev_err_probe((dev), PTR_ERR(err), fmt, ##__VA_ARGS__)
 
-/* Public and LinuxKPI internal devres functions. */
-void *lkpi_devres_alloc(void(*release)(struct device *, void *), size_t, gfp_t);
-void lkpi_devres_add(struct device *, void *);
-void lkpi_devres_free(void *);
-void *lkpi_devres_find(struct device *, void(*release)(struct device *, void *),
-    int (*match)(struct device *, void *, void *), void *);
-int lkpi_devres_destroy(struct device *, void(*release)(struct device *, void *),
-    int (*match)(struct device *, void *, void *), void *);
-#define	devres_alloc(_r, _s, _g)	lkpi_devres_alloc(_r, _s, _g)
-#define	devres_add(_d, _p)		lkpi_devres_add(_d, _p)
-#define	devres_free(_p)			lkpi_devres_free(_p)
-#define	devres_find(_d, _rfn, _mfn, _mp) \
-					lkpi_devres_find(_d, _rfn, _mfn, _mp)
-#define	devres_destroy(_d, _rfn, _mfn, _mp) \
-					lkpi_devres_destroy(_d, _rfn, _mfn, _mp)
 void lkpi_devres_release_free_list(struct device *);
 void lkpi_devres_unlink(struct device *, void *);
-void lkpi_devm_kmalloc_release(struct device *, void *);
-void lkpi_devm_kfree(struct device *, const void *);
-#define	devm_kfree(_d, _p)		lkpi_devm_kfree(_d, _p)
 
 static inline const char *
 dev_driver_string(const struct device *dev)
@@ -639,6 +628,8 @@ device_iommu_mapped(struct device *dev __unused)
 #define	dev_pm_set_driver_flags(dev, flags) do { \
 } while (0)
 
+#define	dev_fwnode(dev)	dev->fwnode
+
 static inline void
 linux_class_kfree(struct class *class)
 {
@@ -700,45 +691,11 @@ char *lkpi_devm_kasprintf(struct device *, gfp_t, const char *, ...);
 #define	devm_kasprintf(_dev, _gfp, _fmt, ...)			\
     lkpi_devm_kasprintf(_dev, _gfp, _fmt, ##__VA_ARGS__)
 
-static __inline void *
-devm_kmalloc(struct device *dev, size_t size, gfp_t gfp)
-{
-	void *p;
-
-	p = lkpi_devres_alloc(lkpi_devm_kmalloc_release, size, gfp);
-	if (p != NULL)
-		lkpi_devres_add(dev, p);
-
-	return (p);
-}
-
-static inline void *
-devm_kmemdup(struct device *dev, const void *src, size_t len, gfp_t gfp)
-{
-	void *dst;
-
-	if (len == 0)
-		return (NULL);
-
-	dst = devm_kmalloc(dev, len, gfp);
-	if (dst != NULL)
-		memcpy(dst, src, len);
-
-	return (dst);
-}
-
 static inline char *
 devm_kstrdup(struct device *dev, const char *src, gfp_t gfp)
 {
 
 	return (src == NULL ? NULL : devm_kmemdup(dev, src, strlen(src) + 1, gfp));
-}
-
-static inline void *
-devm_kmemdup_array(struct device *dev, const void *src, size_t n, size_t len,
-    gfp_t gfp)
-{
-	return (devm_kmemdup(dev, src, size_mul(n, len), gfp));
 }
 
 #define	devm_kzalloc(_dev, _size, _gfp)				\
@@ -750,6 +707,12 @@ devm_kmemdup_array(struct device *dev, const void *src, size_t n, size_t len,
 int lkpi_devm_add_action(struct device *dev, void (*action)(void *), void *data);
 #define	devm_add_action(dev, action, data)	\
 	lkpi_devm_add_action(dev, action, data)
+void lkpi_devm_release_action(struct device *dev, void (*action)(void *), void *data);
+#define devm_release_action(dev, action, data) \
+	lkpi_devm_release_action(dev, action, data)
+void lkpi_devm_remove_action(struct device *dev, void (*action)(void *), void *data);
+#define devm_remove_action(dev, action, data) \
+	lkpi_devm_remove_action(dev, action, data)
 int lkpi_devm_add_action_or_reset(struct device *dev, void (*action)(void *), void *data);
 #define	devm_add_action_or_reset(dev, action, data)	\
 	lkpi_devm_add_action_or_reset(dev, action, data)

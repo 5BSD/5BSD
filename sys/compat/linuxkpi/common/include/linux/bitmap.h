@@ -28,6 +28,7 @@
 #define	_LINUXKPI_LINUX_BITMAP_H_
 
 #include <linux/bitops.h>
+#include <linux/find.h>
 #include <linux/slab.h>
 
 static inline void
@@ -48,7 +49,7 @@ bitmap_fill(unsigned long *addr, const unsigned int size)
 }
 
 static inline int
-bitmap_full(unsigned long *addr, const unsigned int size)
+bitmap_full(const unsigned long *addr, const unsigned int size)
 {
 	const unsigned int end = BIT_WORD(size);
 	const unsigned int tail = size & (BITS_PER_LONG - 1);
@@ -69,7 +70,7 @@ bitmap_full(unsigned long *addr, const unsigned int size)
 }
 
 static inline int
-bitmap_empty(unsigned long *addr, const unsigned int size)
+bitmap_empty(const unsigned long *addr, const unsigned int size)
 {
 	const unsigned int end = BIT_WORD(size);
 	const unsigned int tail = size & (BITS_PER_LONG - 1);
@@ -133,6 +134,18 @@ bitmap_clear(unsigned long *map, unsigned int start, int nr)
 		mask_to_clear &= BITMAP_LAST_WORD_MASK(size);
 		*map &= ~mask_to_clear;
 	}
+}
+
+static inline void
+bitmap_set_value8(unsigned long *map, unsigned long value, unsigned long start)
+{
+	const unsigned int offset = (start % BITS_PER_LONG);
+	const unsigned long mask_to_clear = ~(0xFFUL << offset);
+	const unsigned long value_to_set = (value << offset);
+
+	map += BIT_WORD(start);
+	*map &= mask_to_clear;
+	*map |= value_to_set;
 }
 
 static inline unsigned int
@@ -395,6 +408,33 @@ bitmap_xor(unsigned long *dst, const unsigned long *src1,
 }
 
 static inline void
+bitmap_shift_left(unsigned long *dst, const unsigned long *src,
+    unsigned int shift, unsigned int size)
+{
+	const unsigned int end = BITS_TO_LONGS(size);
+	const unsigned int off = BIT_WORD(shift);
+	const unsigned int rem = shift & (BITS_PER_LONG - 1);
+	unsigned long left, right;
+	int i, srcpos;
+
+	for (i = end - 1, srcpos = end - off - 1; srcpos >= 0; i--, srcpos--) {
+		left = src[srcpos];
+		right = 0;
+
+		if (rem != 0) {
+            left <<= rem;
+            if (srcpos > 0) {
+                right = src[srcpos-1];
+                right >>= (BITS_PER_LONG - rem);
+            }
+        }
+		dst[i] = left | right;
+	}
+	if (off != 0)
+		memset(dst, 0, off * sizeof(unsigned long));
+}
+
+static inline void
 bitmap_shift_right(unsigned long *dst, const unsigned long *src,
     unsigned int shift, unsigned int size)
 {
@@ -445,6 +485,74 @@ static inline void
 bitmap_free(const unsigned long *bitmap)
 {
 	kfree(bitmap);
+}
+
+static inline unsigned long
+bitmap_read(const unsigned long *src, unsigned long start, unsigned long nr)
+{
+    size_t i = BIT_WORD(start);
+	unsigned long off, space, low, high;
+
+	if (nr == 0 || nr > BITS_PER_LONG)
+		return 0;
+
+	off = start % BITS_PER_LONG;
+	space = BITS_PER_LONG - off;
+
+	if (space >= nr)
+		return (src[i] >> off) & BITMAP_LAST_WORD_MASK(nr);
+
+	low = src[i] & BITMAP_FIRST_WORD_MASK(start);
+	high = src[i + 1] & BITMAP_LAST_WORD_MASK(start + nr);
+	return (low >> off) | (high << space);
+}
+
+static inline void
+bitmap_write(unsigned long *dst, unsigned long src, unsigned long start,
+	unsigned long nr)
+{
+	size_t i;
+	unsigned long off, space, mask;
+
+	if (nr == 0 || nr > BITS_PER_LONG)
+		return;
+
+	mask = BITMAP_LAST_WORD_MASK(nr);
+	src &= mask;
+	off = start % BITS_PER_LONG;
+	space = BITS_PER_LONG - off;
+	i = BIT_WORD(start);
+
+	dst[i] &= (space >= nr ? (~(mask << off)) : ~BITMAP_FIRST_WORD_MASK(start));
+	dst[i] |= src << off;
+	if (space >= nr)
+		return;
+
+	dst[i + 1] &= BITMAP_FIRST_WORD_MASK(start + nr);
+	dst[i + 1] |= (src >> space);
+}
+
+static inline unsigned int
+bitmap_weighted_or(unsigned long *dst, unsigned long *first,
+	unsigned long *second, unsigned int nr)
+{
+	unsigned int end, i, mask, weight;
+
+	end = nr / BITS_PER_LONG;
+	weight = 0;
+
+	for (i = 0; i < end; i++) {
+		dst[i] = first[i] | second[i];
+		weight += hweight_long(dst[i]);
+	}
+
+	if (nr % BITS_PER_LONG) {
+		mask = BITMAP_LAST_WORD_MASK(nr);
+		dst[i] = (dst[i] & ~mask) | ((first[i] | second[i]) & mask);
+		weight += hweight_long(dst[i] & mask);
+	}
+
+	return (weight);
 }
 
 #endif					/* _LINUXKPI_LINUX_BITMAP_H_ */

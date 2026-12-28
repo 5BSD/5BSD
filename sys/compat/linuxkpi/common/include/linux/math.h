@@ -48,7 +48,8 @@
 #define	DIV_ROUND_UP_ULL(x, n)	DIV_ROUND_UP((unsigned long long)(x), (n))
 #define	DIV_ROUND_DOWN_ULL(x, n) ((unsigned long long)(x) / (n))
 
-#define	DIV_ROUND_CLOSEST(x, divisor)	(((x) + ((divisor) / 2)) / (divisor))
+#define	__KERNEL_DIV_ROUND_CLOSEST(x, divisor)	(((x) + ((divisor) / 2)) / (divisor))
+#define	DIV_ROUND_CLOSEST	__KERNEL_DIV_ROUND_CLOSEST
 #define	DIV_ROUND_CLOSEST_ULL(x, divisor) ({		\
 	__typeof(divisor) __d = (divisor);		\
 	unsigned long long __ret = (x) + (__d) / 2;	\
@@ -66,6 +67,20 @@
 
 unsigned long linuxkpi_int_sqrt(unsigned long val);
 #define	int_sqrt(x)	linuxkpi_int_sqrt(x)
+
+static inline uint64_t
+int_pow(uint64_t base, unsigned int exp)
+{
+	uint64_t result;
+
+	result = 1;
+	while (exp) {
+		result *= base;
+		exp--;
+	}
+
+	return (result);
+}
 
 static inline uintmax_t
 mult_frac(uintmax_t x, uintmax_t multiplier, uintmax_t divisor)

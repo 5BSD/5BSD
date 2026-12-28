@@ -34,6 +34,16 @@ iosys_map_incr(struct iosys_map *ism, size_t n)
 }
 
 static inline void
+iosys_map_memcpy_from(void *dst, const struct iosys_map *ism, size_t off,
+    size_t len)
+{
+	if (ism->is_iomem)
+		memcpy_fromio(dst, ism->vaddr_iomem + off, len);
+	else
+		memcpy(dst, ism->vaddr + off, len);
+}
+
+static inline void
 iosys_map_memcpy_to(struct iosys_map *ism, size_t off, const void *src,
     size_t len)
 {
@@ -122,29 +132,29 @@ iosys_map_memset(struct iosys_map *ism, size_t off, int value, size_t len)
 #endif
 
 #define	iosys_map_rd(_ism, _off, _type) ({				\
-	_type val;							\
+	_type __val;							\
 	if ((_ism)->is_iomem) {						\
-		void *addr = (_ism)->vaddr_iomem + (_off);		\
-		val = _Generic(val,					\
-		    uint8_t : readb(addr),				\
-		    uint16_t: readw(addr),				\
-		    uint32_t: readl(addr),				\
-		    uint64_t: _iosys_map_readq(addr));			\
+		void *__addr = (_ism)->vaddr_iomem + (_off);		\
+		__val = _Generic(__val,					\
+		    uint8_t : readb(__addr),				\
+		    uint16_t: readw(__addr),				\
+		    uint32_t: readl(__addr),				\
+		    uint64_t: _iosys_map_readq(__addr));		\
 	} else								\
-		val = READ_ONCE(*(_type *)((_ism)->vaddr + (_off)));	\
-	val;								\
+		__val = READ_ONCE(*(_type *)((_ism)->vaddr + (_off)));	\
+	__val;								\
 })
 #define	iosys_map_wr(_ism, _off, _type, _val) ({			\
-	_type val = (_val);						\
+	_type __val = (_val);						\
 	if ((_ism)->is_iomem) {						\
-		void *addr = (_ism)->vaddr_iomem + (_off);		\
-		_Generic(val,						\
-		    uint8_t : writeb(val, addr),			\
-		    uint16_t: writew(val, addr),			\
-		    uint32_t: writel(val, addr),			\
-		    uint64_t: _iosys_map_writeq(val, addr));		\
+		void *__addr = (_ism)->vaddr_iomem + (_off);		\
+		_Generic(__val,						\
+		    uint8_t : writeb(__val, __addr),			\
+		    uint16_t: writew(__val, __addr),			\
+		    uint32_t: writel(__val, __addr),			\
+		    uint64_t: _iosys_map_writeq(__val, __addr));	\
 	} else								\
-		WRITE_ONCE(*(_type *)((_ism)->vaddr + (_off)), val);	\
+		WRITE_ONCE(*(_type *)((_ism)->vaddr + (_off)), __val);	\
 })
 
 #define	iosys_map_rd_field(_ism, _off, _type, _field) ({		\

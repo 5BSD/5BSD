@@ -35,6 +35,8 @@
  * FreeBSD header which requires it here so it is resolved with the correct
  * definition prior to the undef.
  */
+#include <linux/container_of.h>
+#include <linux/poison.h>
 #include <linux/types.h>
 
 #include <sys/param.h>
@@ -172,6 +174,9 @@ list_del_init(struct list_head *entry)
 
 #define	list_first_entry_or_null(ptr, type, member) \
 	(!list_empty(ptr) ? list_first_entry(ptr, type, member) : NULL)
+
+#define list_last_entry_or_null(ptr, type, member) \
+	(!list_empty(ptr) ? list_last_entry(ptr, type, member) : NULL)
 
 #define	list_next_entry(ptr, member)					\
 	list_entry(((ptr)->member.next), typeof(*(ptr)), member)
@@ -459,6 +464,29 @@ static inline void list_cut_position(struct list_head *list,
 		INIT_LIST_HEAD(list);
 	else
 		__list_cut_position(list, head, entry);
+}
+
+static inline void list_cut_before(struct list_head *list,
+		struct list_head *head, struct list_head *entry)
+{
+	if (head->next == entry) {
+		INIT_LIST_HEAD(list);
+		return;
+	}
+
+	list->next = head->next;
+	list->next->prev = list;
+	list->prev = entry->prev;
+	list->prev->next = list;
+	head->next = entry;
+	entry->prev = head;
+}
+
+static inline int list_is_head(const struct list_head *list,
+			       const struct list_head *head)
+{
+
+	return (list == head);
 }
 
 static inline int list_is_first(const struct list_head *list,

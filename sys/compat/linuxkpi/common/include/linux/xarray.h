@@ -77,6 +77,9 @@ struct xa_limit {
 #define	xa_limit_31b XA_LIMIT(0, INT_MAX)
 #define	xa_limit_32b XA_LIMIT(0, UINT_MAX)
 
+typedef unsigned xa_mark_t;
+#define	XA_PRESENT	8U
+
 /*
  * Extensible arrays API implemented as a wrapper
  * around the radix tree implementation.
@@ -86,12 +89,16 @@ void *xa_load(struct xarray *, uint32_t);
 int xa_alloc(struct xarray *, uint32_t *, void *, struct xa_limit, gfp_t);
 int xa_alloc_cyclic(struct xarray *, uint32_t *, void *, struct xa_limit, uint32_t *, gfp_t);
 int xa_alloc_cyclic_irq(struct xarray *, uint32_t *, void *, struct xa_limit, uint32_t *, gfp_t);
+void * xa_cmpxchg(struct xarray *, unsigned long, void *, void *, gfp_t);
 int xa_insert(struct xarray *, uint32_t, void *, gfp_t);
 void *xa_store(struct xarray *, uint32_t, void *, gfp_t);
 void xa_init_flags(struct xarray *, uint32_t);
 bool xa_empty(struct xarray *);
 void xa_destroy(struct xarray *);
 void *xa_next(struct xarray *, unsigned long *, bool);
+void *xa_find(struct xarray *, unsigned long *, unsigned long, xa_mark_t);
+unsigned int xa_extract(struct xarray *, void **, unsigned long,
+	unsigned long, unsigned int, xa_mark_t);
 
 #define	xa_for_each(xa, index, entry) \
 	for ((entry) = NULL, (index) = 0; \
@@ -167,4 +174,5 @@ xa_to_value(const void *e)
 
 	return (v >> 1);
 }
+
 #endif		/* _LINUXKPI_LINUX_XARRAY_H_ */

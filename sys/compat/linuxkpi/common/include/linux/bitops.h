@@ -51,6 +51,19 @@
 #define	BITS_PER_TYPE(t)	(sizeof(t) * BITS_PER_BYTE)
 #define	BITS_TO_BYTES(n)	howmany((n), BITS_PER_BYTE)
 
+#define BIT_TYPE(t, nr)        (((typeof(t))1) << (nr))
+#define BIT_U8(nr)             BIT_TYPE(uint8_t, nr)
+#define BIT_U16(nr)            BIT_TYPE(uint16_t, nr)
+#define BIT_U32(nr)            BIT_TYPE(uint32_t, nr)
+#define BIT_U64(nr)            BIT_TYPE(uint64_t, nr)
+
+#define GENMASK_TYPE(t, h, l)  \
+	((((typeof(t))~0) >> (BITS_PER_TYPE(t) - (h) - 1)) & (((typeof(t))~0) << (l)))
+#define GENMASK_U8(h, l)       GENMASK_TYPE(uint8_t, h, l)
+#define GENMASK_U16(h, l)      GENMASK_TYPE(uint16_t, h, l)
+#define GENMASK_U32(h, l)      GENMASK_TYPE(uint32_t, h, l)
+#define GENMASK_U64(h, l)      GENMASK_TYPE(uint64_t, h, l)
+
 #if __has_builtin(__builtin_popcountg)
 #define	HWEIGHT8(x)	(__builtin_popcountg((uint8_t)(x)))
 #define	HWEIGHT16(x)	(__builtin_popcountg((uint16_t)(x)))
@@ -271,6 +284,31 @@ find_next_zero_bit(const unsigned long *addr, unsigned long size,
 			bit += size;
 	}
 	return (bit);
+}
+
+static inline unsigned long
+find_next_or_bit(const unsigned long *left, const unsigned long *right,
+	unsigned long size, unsigned long offset)
+{
+	unsigned long val;
+	unsigned long mask;
+	int pos;
+	int end;
+
+	if (offset >= size)
+		return (size);
+
+	mask = BITMAP_FIRST_WORD_MASK(offset);
+	pos = offset / BITS_PER_LONG;
+	end = size / BITS_PER_LONG;
+
+	val = (left[pos] | right[pos]) & mask;
+	while (!val && pos < end) {
+		pos++;
+		val = left[pos] | right[pos];
+	}
+
+	return (val ? pos * BITS_PER_LONG + ffsl(val) - 1 : size);
 }
 
 #define	__set_bit(i, a)							\

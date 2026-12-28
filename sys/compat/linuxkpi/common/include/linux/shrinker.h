@@ -35,6 +35,7 @@ struct shrink_control {
 	gfp_t		gfp_mask;
 	unsigned long	nr_to_scan;
 	unsigned long	nr_scanned;
+	int		nid;
 };
 
 struct shrinker {
@@ -47,12 +48,14 @@ struct shrinker {
 	TAILQ_ENTRY(shrinker)	next;
 };
 
+#define	SHRINK_EMPTY	(~0UL - 1)
 #define	SHRINK_STOP	(~0UL)
 
 #define	DEFAULT_SEEKS	2
 
 #define SHRINKER_REGISTERED	BIT(0)
 #define SHRINKER_ALLOCATED	BIT(1)
+#define SHRINKER_NUMA_AWARE	BIT(2)
 
 struct shrinker *linuxkpi_shrinker_alloc(
     unsigned int flags, const char *fmt, ...);

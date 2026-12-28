@@ -44,6 +44,7 @@
 #include <linux/moduleparam.h>
 #include <linux/slab.h>
 #include <linux/export.h>
+#include <linux/percpu.h>
 
 #define MODULE_AUTHOR(name)
 #define MODULE_DESCRIPTION(name)
@@ -148,5 +149,8 @@ try_module_get(struct module *module)
 }
 
 #define	postcore_initcall(fn)	module_init(fn)
+#define	subsys_initcall(fn)	module_init(fn)
+
+#define ALLOW_ERROR_INJECTION(x, y)
 
 #endif	/* _LINUXKPI_LINUX_MODULE_H_ */

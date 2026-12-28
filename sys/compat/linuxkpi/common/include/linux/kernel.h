@@ -45,6 +45,7 @@
 #include <linux/build_bug.h>
 #include <linux/compiler.h>
 #include <linux/container_of.h>
+#include <linux/dynamic_debug.h>
 #include <linux/kstrtox.h>
 #include <linux/limits.h>
 #include <linux/math.h>
@@ -185,11 +186,23 @@ extern int linuxkpi_debug;
 		if (linuxkpi_debug)				\
 			log(LOG_DEBUG, fmt, ##__VA_ARGS__);	\
 	} while (0)
+#define pr_debug_once(fmt, ...)					\
+	do {							\
+		static bool __debug_once;			\
+								\
+		if (!__debug_once) {				\
+			__debug_once = true;			\
+			pr_debug(fmt, ##__VAR_ARGS__)		\
+		}						\
+	} while (0)
+
 #define pr_devel(fmt, ...) \
 	log(LOG_DEBUG, pr_fmt(fmt), ##__VA_ARGS__)
 #else
 #define pr_debug(fmt, ...) \
 	({ if (0) log(LOG_DEBUG, fmt, ##__VA_ARGS__); 0; })
+#define pr_debug_once(fmt, ...) \
+	({ if (0) log_once(LOG_DEBUG, fmt, ##__VA_ARGS__); 0; })
 #define pr_devel(fmt, ...) \
 	({ if (0) log(LOG_DEBUG, pr_fmt(fmt), ##__VA_ARGS__); 0; })
 #endif

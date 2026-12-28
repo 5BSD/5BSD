@@ -31,6 +31,7 @@
 #ifndef	_LINUXKPI_LINUX_MM_H_
 #define	_LINUXKPI_LINUX_MM_H_
 
+#include <linux/completion.h>
 #include <linux/spinlock.h>
 #include <linux/gfp.h>
 #include <linux/kernel.h>
@@ -43,6 +44,7 @@
 #include <linux/shrinker.h>
 #include <linux/page.h>
 #include <linux/page-flags.h>
+#include <linux/fs.h>
 
 #include <asm/pgtable.h>
 
@@ -70,6 +72,9 @@ CTASSERT((VM_PROT_ALL & -(1 << 8)) == 0);
 #define	VM_DONTEXPAND		(1 << 15)
 #define	VM_DONTDUMP		(1 << 16)
 #define	VM_SHARED		(1 << 17)
+#define	VM_MAYSHARE		(1 << 18)
+#define	VM_MAYEXEC		(1 << 19)
+#define	VM_MAYREAD		(1 << 20)
 
 #define	VMA_MAX_PREFAULT_RECORD	1
 
@@ -106,12 +111,21 @@ CTASSERT((VM_PROT_ALL & -(1 << 8)) == 0);
 
 typedef int (*pte_fn_t)(linux_pte_t *, unsigned long addr, void *data);
 
+struct dev_pagemap {
+};
+
+typedef unsigned long vma_flags_t;
+#define	EMPTY_VMA_FLAGS			0
+#define	VMA_NORESERVE_BIT		21
+
+#define	mk_vma_flags(bit)		(1u<<(bit))
+
 struct vm_area_struct {
 	vm_offset_t vm_start;
 	vm_offset_t vm_end;
 	vm_offset_t vm_pgoff;
 	pgprot_t vm_page_prot;
-	unsigned long vm_flags;
+	vma_flags_t vm_flags;
 	struct mm_struct *vm_mm;
 	void   *vm_private_data;
 	const struct vm_operations_struct *vm_ops;
@@ -154,6 +168,12 @@ struct sysinfo {
 	uint64_t freehigh;	/* Available high memory size */
 	uint32_t mem_unit;	/* Memory unit size in bytes */
 };
+
+static inline int
+page_to_nid(const struct page *page)
+{
+        return (0);
+}
 
 static inline struct page *
 virt_to_head_page(const void *p)
@@ -233,9 +253,12 @@ vmf_insert_pfn_prot(struct vm_area_struct *vma, unsigned long addr,
 
 	return (ret);
 }
-#define	vmf_insert_pfn_prot(...)	\
-	_Static_assert(false,		\
-"This function is always called in a loop. Consider using the locked version")
+
+static inline vm_fault_t
+vmf_insert_pfn(struct vm_area_struct *vma, unsigned long addr, unsigned long pfn)
+{
+	return (vmf_insert_pfn_prot(vma, addr, pfn, vma->vm_page_prot));
+}
 
 static inline int
 apply_to_page_range(struct mm_struct *mm, unsigned long address,
@@ -246,6 +269,7 @@ apply_to_page_range(struct mm_struct *mm, unsigned long address,
 
 int zap_vma_ptes(struct vm_area_struct *vma, unsigned long address,
     unsigned long size);
+#define	zap_special_vma_range zap_vma_ptes
 
 int lkpi_remap_pfn_range(struct vm_area_struct *vma,
     unsigned long start_addr, unsigned long start_pfn, unsigned long size,
@@ -396,6 +420,12 @@ vm_flags_clear(struct vm_area_struct *vma, unsigned long flags)
 	vma->vm_flags &= ~flags;
 }
 
+static inline void
+vm_flags_mod(struct vm_area_struct *vma, unsigned long set, unsigned long clear)
+{
+	vma->vm_flags = ((vma->vm_flags | set) & ~clear);
+}
+
 static inline struct page *
 vmalloc_to_page(const void *addr)
 {
@@ -441,12 +471,25 @@ void lkpi_unmap_mapping_range(void *obj, loff_t const holebegin __unused,
 
 void vma_set_file(struct vm_area_struct *vma, struct linux_file *file);
 
+static inline pgoff_t
+vma_end_pgoff(const struct vm_area_struct *vma)
+{
+	return (vma->vm_pgoff + ((vma->vm_end - vma->vm_start) >> PAGE_SHIFT));
+}
+
+static inline pgprot_t
+vma_get_page_prot(const struct vm_area_struct *vma)
+{
+	return (vm_get_page_prot(vma->vm_flags));
+}
+
 static inline void
 might_alloc(gfp_t gfp_mask __unused)
 {
 }
 
 #define	is_cow_mapping(flags)	(false)
+#define	vma_is_cow_mapping(vma)	(false)
 
 static inline bool
 want_init_on_free(void)

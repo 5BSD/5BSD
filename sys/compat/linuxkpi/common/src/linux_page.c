@@ -598,7 +598,19 @@ retry:
 		}
 		vm_page_valid(page);
 	}
-	pmap_page_set_memattr(page, pgprot2cachemode(prot));
+	/*
+	 * Memory that becomes uncached or write-combining for a device that
+	 * does not snoop the CPU caches: write back and invalidate them, as
+	 * set_pages_wc() does (asm/set_memory.h); pmap_page_set_memattr()
+	 * does not on CPUs with self-snoop.
+	 */
+	if (pmap_page_get_memattr(page) != pgprot2cachemode(prot)) {
+		pmap_page_set_memattr(page, pgprot2cachemode(prot));
+#if defined(__amd64__) || defined(__i386__)
+		if (pgprot2cachemode(prot) != VM_MEMATTR_WRITE_BACK)
+			pmap_invalidate_cache_pages(&page, 1);
+#endif
+	}
 	vma->vm_pfn_count++;
 
 	return (VM_FAULT_NOPAGE);
@@ -809,6 +821,34 @@ linuxkpi__page_frag_cache_drain(struct page *page, size_t count __unused)
 {
 
 	linux_free_pages(page, 0);
+}
+
+void
+lkpi_set_memory_flush_pages(struct page **pages, int count)
+{
+#if defined(__amd64__) || defined(__i386__)
+	pmap_invalidate_cache_pages(pages, count);
+#endif
+}
+
+void
+lkpi_set_memory_flush_range(unsigned long addr, vm_size_t len)
+{
+#if defined(__amd64__) || defined(__i386__)
+	pmap_force_invalidate_cache_range(addr, addr + len);
+#endif
+}
+
+void
+lkpi_set_memory_flush_block(struct page *page, int numpages)
+{
+	struct page *p;
+	int i;
+
+	for (i = 0; i < numpages; i++) {
+		p = page + i;
+		lkpi_set_memory_flush_pages(&p, 1);
+	}
 }
 
 static void

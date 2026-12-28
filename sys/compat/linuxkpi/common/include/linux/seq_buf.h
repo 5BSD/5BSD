@@ -48,6 +48,22 @@ seq_buf_has_overflowed(struct seq_buf *s)
 	return (s->len > s->size);
 }
 
+static inline int
+seq_buf_puts(struct seq_buf *s, const char *str)
+{
+	size_t len = strlen(str);
+
+	if (s->len + len > s->size) {
+		seq_buf_set_overflow(s);
+		return (-1);
+	}
+
+	memcpy(&s->buffer[s->len], str, len);
+	s->len += len;
+
+	return (0);
+}
+
 static inline bool
 seq_buf_buffer_left(struct seq_buf *s)
 {
@@ -55,6 +71,12 @@ seq_buf_buffer_left(struct seq_buf *s)
 		return (0);
 
 	return (s->size - s->len);
+}
+
+static inline unsigned int
+seq_buf_used(struct seq_buf *s)
+{
+	return (min(s->len, s->size));
 }
 
 #define	seq_buf_init(s, buf, size) linuxkpi_seq_buf_init((s), (buf), (size))

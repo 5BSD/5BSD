@@ -67,6 +67,7 @@ static struct workqueue_struct *linux_system_short_wq;
 static struct workqueue_struct *linux_system_long_wq;
 
 struct workqueue_struct *system_wq;
+struct workqueue_struct *system_dfl_wq;
 struct workqueue_struct *system_long_wq;
 struct workqueue_struct *system_unbound_wq;
 struct workqueue_struct *system_highpri_wq;
@@ -155,6 +156,9 @@ linux_queue_work_on(int cpu __unused, struct workqueue_struct *wq,
 		[WORK_ST_CANCEL] = WORK_ST_TASK,	/* start queuing task again */
 	};
 
+	if (atomic_read(&work->disabled) != 0)
+		return (false);
+
 	if (atomic_read(&wq->draining) != 0)
 		return (!work_pending(work));
 
@@ -238,6 +242,9 @@ linux_queue_delayed_work_on(int cpu, struct workqueue_struct *wq,
 		[WORK_ST_CANCEL] = WORK_ST_TIMER,	/* start timeout */
 	};
 	bool res;
+
+	if (atomic_read(&dwork->work.disabled) != 0)
+		return (false);
 
 	if (atomic_read(&wq->draining) != 0)
 		return (!work_pending(&dwork->work));
@@ -461,6 +468,43 @@ retry:
 }
 
 /*
+ * This function disables the given work structure in a
+ * non-blocking fashion. It returns non-zero if the work was
+ * successfully cancelled. Else the work may still be busy or already
+ * cancelled.
+ */
+bool
+linux_disable_work(struct work_struct *work)
+{
+	atomic_inc(&work->disabled);
+
+	return (linux_cancel_work(work));
+}
+
+/*
+ * This function cancels the given work structure in a synchronous
+ * fashion. It returns non-zero if the work was successfully
+ * cancelled. Else the work was already cancelled.
+ */
+bool
+linux_disable_work_sync(struct work_struct *work)
+{
+	atomic_inc(&work->disabled);
+
+	return (linux_cancel_work_sync(work));
+}
+
+/*
+ * This function enables the given work structure. It returns true
+ * if the work was successfully enabled.
+ */
+bool
+linux_enable_work(struct work_struct *work)
+{
+	return (atomic_dec_return(&work->disabled) == 0);
+}
+
+/*
  * This function atomically stops the timer and callback. The timer
  * callback will not be called after this function returns. This
  * functions returns true when the timeout was cancelled. Else the
@@ -607,6 +651,41 @@ linux_cancel_delayed_work_sync(struct delayed_work *dwork)
 
 	SDT_PROBE2(linuxkpi_work, , , delayed__cancel__done, dwork, res);
 	return (res);
+}
+
+/*
+ * This function disables the given work structure It returns true if
+ * the work was successfully cancelled. Else the work was already cancelled.
+ */
+bool
+linux_disable_delayed_work(struct delayed_work *dwork)
+{
+	atomic_inc(&dwork->work.disabled);
+
+	return (linux_cancel_delayed_work(dwork));
+}
+
+/*
+ * This function disables the given work structure in a synchronous
+ * fashion. It returns true if the work was successfully
+ * cancelled. Else the work was already cancelled.
+ */
+bool
+linux_disable_delayed_work_sync(struct delayed_work *dwork)
+{
+	atomic_inc(&dwork->work.disabled);
+
+	return (linux_cancel_delayed_work_sync(dwork));
+}
+
+/*
+ * This function enables the given work structure. It returns true
+ * if the work was successfully enabled.
+ */
+bool
+linux_enable_delayed_work(struct delayed_work *dwork)
+{
+	return (atomic_dec_return(&dwork->work.disabled) == 0);
 }
 
 /*
@@ -779,6 +858,7 @@ linux_work_init(void *arg)
 	 * characteristics upstream expects.
 	 */
 	system_wq = linux_system_short_wq;
+	system_dfl_wq = linux_system_short_wq;
 	system_percpu_wq = linux_system_short_wq;
 	system_power_efficient_wq = linux_system_short_wq;
 	system_unbound_wq = linux_system_short_wq;
@@ -795,6 +875,7 @@ linux_work_uninit(void *arg)
 	/* clear workqueue pointers */
 	system_long_wq = NULL;
 	system_wq = NULL;
+	system_dfl_wq = NULL;
 	system_percpu_wq = NULL;
 	system_power_efficient_wq = NULL;
 	system_unbound_wq = NULL;

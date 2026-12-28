@@ -45,6 +45,7 @@
 #define	I2C_M_RD	0x0001
 #define	I2C_M_NOSTART	0x0002
 #define	I2C_M_STOP	0x0004
+#define	I2C_M_TEN	0x0010
 
 /* No need for us */
 #define	I2C_FUNC_I2C			0
@@ -71,6 +72,13 @@ struct i2c_adapter {
 
 	int retries;
 	void *data;
+};
+
+struct i2c_client {
+	uint16_t addr;
+	uint16_t flags;
+	struct device dev;
+	struct i2c_adapter *adapter;
 };
 
 struct i2c_msg {
@@ -117,10 +125,14 @@ struct i2c_adapter_quirks {
 int lkpi_i2c_add_adapter(struct i2c_adapter *adapter);
 int lkpi_i2c_del_adapter(struct i2c_adapter *adapter);
 
+int lkpi_devm_i2c_add_adapter(struct device *dev, struct i2c_adapter *adapter);
+
 int lkpi_i2cbb_transfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, int nmsgs);
 
 #define	i2c_add_adapter(adapter)	lkpi_i2c_add_adapter(adapter)
 #define	i2c_del_adapter(adapter)	lkpi_i2c_del_adapter(adapter)
+
+#define	devm_i2c_add_adapter(dev, adapter)	lkpi_devm_i2c_add_adapter(dev, adapter)
 
 #define	i2c_get_adapter(x)	NULL
 #define	i2c_put_adapter(x)
@@ -162,6 +174,38 @@ i2c_transfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, int nmsgs)
 	return (ret);
 }
 
+static inline int
+i2c_master_send(struct i2c_client *client, const char* buf, int count)
+{
+	int ret;
+	struct i2c_msg msg = {
+		.addr = client->addr,
+		.flags = (client->flags & I2C_M_TEN),
+		.len = count,
+		.buf = buf,
+	};
+
+	ret = i2c_transfer(client->adapter, &msg, 1);
+
+	return (ret == 1 ? count : ret);
+}
+
+static inline int
+i2c_master_recv(struct i2c_client *client, char* buf, int count)
+{
+	int ret;
+	struct i2c_msg msg = {
+		.addr = client->addr,
+		.flags = I2C_M_RD | (client->flags & I2C_M_TEN),
+		.len = count,
+		.buf = buf,
+	};
+
+	ret = i2c_transfer(client->adapter, &msg, 1);
+
+	return (ret == 1 ? count : ret);
+}
+
 /* Unlocked version of i2c_transfer */
 static inline int
 __i2c_transfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, int nmsgs)
@@ -179,6 +223,24 @@ static inline void *
 i2c_get_adapdata(struct i2c_adapter *adapter)
 {
 	return (adapter->data);
+}
+
+static inline void
+i2c_lock_bus(struct i2c_adapter *adapter, unsigned int flags)
+{
+	adapter->lock_ops->lock_bus(adapter, flags);
+}
+
+static inline int
+i2c_trylock_bus(struct i2c_adapter *adapter, unsigned int flags)
+{
+	return (adapter->lock_ops->trylock_bus(adapter, flags));
+}
+
+static inline void
+i2c_unlock_bus(struct i2c_adapter *adapter, unsigned int flags)
+{
+	adapter->lock_ops->unlock_bus(adapter, flags);
 }
 
 #endif	/* _LINUX_I2C_H_ */

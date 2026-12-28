@@ -75,17 +75,26 @@ xa_erase(struct xarray *xa, uint32_t index)
  * This function returns the element pointer at the given index. A
  * value of NULL is returned if the element does not exist.
  */
+static inline void *
+__xa_load(struct xarray *xa, uint32_t index)
+{
+	void *retval;
+
+	retval = radix_tree_lookup(&xa->xa_head, index);
+	if (retval == NULL_VALUE)
+		retval = NULL;
+
+	return (retval);
+}
+
 void *
 xa_load(struct xarray *xa, uint32_t index)
 {
 	void *retval;
 
 	xa_lock(xa);
-	retval = radix_tree_lookup(&xa->xa_head, index);
+	retval = __xa_load(xa, index);
 	xa_unlock(xa);
-
-	if (retval == NULL_VALUE)
-		retval = NULL;
 
 	return (retval);
 }
@@ -443,4 +452,70 @@ xa_next(struct xarray *xa, unsigned long *pindex, bool not_first)
 	xa_unlock(xa);
 
 	return (retval);
+}
+
+void *
+xa_find(struct xarray *xa, unsigned long *pindex, unsigned long max, xa_mark_t filter)
+{
+	struct radix_tree_iter iter;
+	void **slot;
+	void *temp;
+
+	XA_ASSERT_LOCKED(xa);
+
+	if (*pindex > max)
+		return (NULL);
+
+	iter.index = *pindex;
+
+	while (radix_tree_iter_find(&xa->xa_head, &iter, &slot, filter)) {
+		if (iter.index > max)
+			break;
+
+		temp = *slot;
+
+		if (temp == NULL || temp == (void *)-1) {
+			iter.index++;
+			continue;
+		}
+
+		*pindex = iter.index;
+		return (temp);
+	}
+
+	return (NULL);
+}
+
+unsigned int
+xa_extract(struct xarray *xa, void **ptr, unsigned long start,
+	unsigned long end, unsigned int n, xa_mark_t mark)
+{
+	unsigned long index;
+	void *entry;
+	unsigned int copied;
+
+	copied = 0;
+
+	xa_for_each(xa, index, entry) {
+		if (index >= start && index <= end && copied < n) {
+			ptr[index - start] = entry;
+			copied++;
+		}
+	}
+
+	return (copied);
+}
+
+void *
+xa_cmpxchg(struct xarray *xa, unsigned long index, void *old, void *new,
+	gfp_t gfp_mask)
+{
+    void *cur;
+	xa_lock(xa);
+	cur = __xa_load(xa, index);
+	if (cur == old)
+		cur = __xa_store(xa, index, new, gfp_mask);
+	xa_unlock(xa);
+
+	return (cur);
 }

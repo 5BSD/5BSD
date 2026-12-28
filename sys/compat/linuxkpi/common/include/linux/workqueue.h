@@ -44,6 +44,8 @@
 #define	WORK_CPU_UNBOUND MAXCPU
 #define	WQ_UNBOUND (1 << 0)
 #define	WQ_HIGHPRI (1 << 1)
+#define	WQ_MEM_RECLAIM (1 << 2)
+#define	WQ_UNBOUND_MAX_ACTIVE max_t(int, 512, num_possible_cpus() * 4)
 
 struct work_struct;
 typedef void (*work_func_t)(struct work_struct *);
@@ -68,6 +70,7 @@ struct work_struct {
 	struct workqueue_struct *work_queue;
 	work_func_t func;
 	atomic_t state;
+	atomic_t disabled;
 };
 
 struct rcu_work {
@@ -114,6 +117,7 @@ do {									\
 	(work)->func = (fn);						\
 	(work)->work_queue = NULL;					\
 	atomic_set(&(work)->state, 0);					\
+	atomic_set(&(work)->disabled, 0);				\
 	TASK_INIT(&(work)->work_task, 0, linux_work_fn, (work));	\
 } while (0)
 
@@ -200,6 +204,15 @@ do {									\
 #define	cancel_delayed_work_sync(dwork) \
 	linux_cancel_delayed_work_sync(dwork)
 
+#define	disable_work_sync(work)	\
+	linux_disable_work_sync(work)
+
+#define	disable_delayed_work_sync(work) \
+	linux_disable_delayed_work_sync(work)
+
+#define	enable_delayed_work(work) \
+	linux_enable_delayed_work(work)
+
 #define	flush_work(work) \
 	linux_flush_work(work)
 
@@ -230,9 +243,13 @@ do {									\
 #define	current_work() \
 	linux_current_work()
 
+#define	from_work(_var, _callback, _field) \
+    container_of(_callback, typeof(*(_var)), _field)
+
 /* prototypes */
 
 extern struct workqueue_struct *system_wq;
+extern struct workqueue_struct *system_dfl_wq;
 extern struct workqueue_struct *system_long_wq;
 extern struct workqueue_struct *system_unbound_wq;
 extern struct workqueue_struct *system_highpri_wq;
@@ -253,6 +270,12 @@ extern bool linux_cancel_work(struct work_struct *);
 extern bool linux_cancel_delayed_work(struct delayed_work *);
 extern bool linux_cancel_work_sync(struct work_struct *);
 extern bool linux_cancel_delayed_work_sync(struct delayed_work *);
+extern bool linux_disable_work(struct work_struct *);
+extern bool linux_disable_delayed_work(struct delayed_work *);
+extern bool linux_disable_work_sync(struct work_struct *);
+extern bool linux_disable_delayed_work_sync(struct delayed_work *);
+extern bool linux_enable_work(struct work_struct *);
+extern bool linux_enable_delayed_work(struct delayed_work *);
 extern bool linux_flush_work(struct work_struct *);
 extern bool linux_flush_delayed_work(struct delayed_work *);
 extern bool linux_work_pending(struct work_struct *);

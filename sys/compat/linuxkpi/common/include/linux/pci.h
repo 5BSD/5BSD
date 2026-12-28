@@ -84,6 +84,10 @@ struct pci_device_id {
 	uintptr_t	driver_data;
 };
 
+#define pci_WARN(_device, _condition, _format, _args...) \
+	WARN(_condition, "%s %s: " _format, \
+		dev_driver_string(&_device->dev), dev_name(&_device->dev), #_args)
+
 #define	MODULE_DEVICE_TABLE_BUS_pci(_bus, _table)			\
 LINUXKPI_MODULE_DEVICE_TABLE(_bus, _table);			\
 MODULE_PNP_INFO("U32:vendor;U32:device;V32:subvendor;V32:subdevice",	\
@@ -113,8 +117,9 @@ MODULE_PNP_INFO("U32:vendor;U32:device;V32:subvendor;V32:subdevice",	\
 #define	PCI_VENDOR_ID		PCIR_VENDOR
 #define	PCI_DEVICE_ID		PCIR_DEVICE
 #define	PCI_COMMAND		PCIR_COMMAND
-#define	PCI_COMMAND_INTX_DISABLE	PCIM_CMD_INTxDIS
+#define	PCI_COMMAND_IO		PCIM_CMD_PORTEN
 #define	PCI_COMMAND_MEMORY	PCIM_CMD_MEMEN
+#define	PCI_COMMAND_INTX_DISABLE	PCIM_CMD_INTxDIS
 #define	PCI_PRIMARY_BUS		PCIR_PRIBUS_1
 #define	PCI_SECONDARY_BUS	PCIR_SECBUS_1
 #define	PCI_SUBORDINATE_BUS	PCIR_SUBBUS_1
@@ -188,6 +193,9 @@ MODULE_PNP_INFO("U32:vendor;U32:device;V32:subvendor;V32:subdevice",	\
 #define PCI_EXP_LNKCAP_CLKPM	0x00040000
 #define PCI_EXP_DEVSTA_TRPND	0x0020
 
+#define	PCI_BRIDGE_CONTROL		PCIR_BRIDGECTL_1
+#define	PCI_BRIDGE_CTL_VGA		0x0008
+
 #define	IORESOURCE_MEM	(1 << SYS_RES_MEMORY)
 #define	IORESOURCE_IO	(1 << SYS_RES_IOPORT)
 #define	IORESOURCE_IRQ	(1 << SYS_RES_IRQ)
@@ -234,6 +242,9 @@ extern const char *pci_power_names[6];
 #define	PCI_ERR_COR_STATUS		PCIR_AER_COR_STATUS
 #define	PCI_ERR_ROOT_COMMAND		PCIR_AER_ROOTERR_CMD
 #define	PCI_ERR_ROOT_ERR_SRC		PCIR_AER_COR_SOURCE_ID
+#define	PCI_ERR_UNC_INTN		PCIM_AER_UC_INTERNAL_ERROR
+#define	PCI_ERR_UNCOR_MASK		PCIR_AER_UC_MASK
+#define	PCI_ERR_UNCOR_SEVER		PCIR_AER_UC_SEVERITY
 
 #define	PCI_EXT_CAP_ID_ERR		PCIZ_AER
 #define	PCI_EXT_CAP_ID_L1SS		PCIZ_L1PM
@@ -276,6 +287,7 @@ struct pci_driver {
 	int  (*suspend) (struct pci_dev *dev, pm_message_t state);	/* Device suspended */
 	int  (*resume) (struct pci_dev *dev);		/* Device woken up */
 	void (*shutdown) (struct pci_dev *dev);		/* Device shutdown */
+	int  (*sriov_configure)(struct pci_dev *dev, int num_vfs);
 	driver_t			bsddriver;
 	devclass_t			bsdclass;
 	struct device_driver		driver;
@@ -411,6 +423,17 @@ static inline uint16_t
 pci_dev_id(struct pci_dev *pdev)
 {
 	return (PCI_DEVID(pdev->bus->number, pdev->devfn));
+}
+
+static inline bool
+pci_is_vga(struct pci_dev *pdev)
+{
+	/* pdev->class holds only the base class. */
+	uint8_t class = pci_get_class(pdev->dev.bsddev);
+	uint8_t subclass  = pci_get_subclass(pdev->dev.bsddev);
+
+	return ((class == PCIC_DISPLAY && subclass == PCIS_DISPLAY_VGA) ||
+	    (class == PCIC_OLD && subclass == PCIS_OLD_VGA));
 }
 
 static inline int
@@ -745,6 +768,18 @@ pci_write_config_dword(const struct pci_dev *pdev, int where, u32 val)
 	return (0);
 }
 
+static inline void
+pci_clear_and_set_config_dword(const struct pci_dev *pdev, int where,
+   uint32_t clear, uint32_t set)
+{
+	uint32_t val;
+
+	(void) pci_read_config_dword(pdev, where, &val);
+	val &= ~clear;
+	val |= set;
+	pci_write_config_dword(pdev, where, val);
+}
+
 int	linux_pci_register_driver(struct pci_driver *pdrv);
 int	linux_pci_register_drm_driver(struct pci_driver *pdrv);
 void	linux_pci_unregister_driver(struct pci_driver *pdrv);
@@ -799,6 +834,13 @@ pci_enable_msi(struct pci_dev *pdev)
 {
 
 	return (_lkpi_pci_enable_msi_range(pdev, 1, 1));
+}
+
+static inline bool
+pci_dev_msi_enabled(struct pci_dev *pdev)
+{
+
+	return (pdev->msi_enabled || pdev->msix_enabled);
 }
 
 static inline int
@@ -1055,7 +1097,7 @@ static inline int
 pcie_capability_read_dword(struct pci_dev *dev, int pos, u32 *dst)
 {
 	*dst = 0;
-	if (pos & 3)
+	if (pos & 1)
 		return -EINVAL;
 
 	if (!pcie_capability_reg_implemented(dev, pos))
@@ -1271,11 +1313,19 @@ static inline struct pci_dev *
 pcie_find_root_port(struct pci_dev *pdev)
 {
 	device_t root;
+	device_t bsddev;
 
 	if (pdev->root != NULL)
 		return (pdev->root);
 
-	root = pci_find_pcie_root_port(pdev->dev.bsddev);
+	bsddev = pdev->dev.bsddev;
+	if (pdev->pdrv != NULL && pdev->pdrv->isdrm) {
+		bsddev = device_get_parent(bsddev);
+		if (bsddev == NULL)
+			return (NULL);
+	}
+
+	root = pci_find_pcie_root_port(bsddev);
 	if (root == NULL)
 		return (NULL);
 
@@ -1584,13 +1634,11 @@ static inline int
 pci_irq_vector(struct pci_dev *pdev, unsigned int vector)
 {
 
-	if (!pdev->msix_enabled && !pdev->msi_enabled) {
+	if (!pci_dev_msi_enabled(pdev)) {
 		if (vector != 0)
 			return (-EINVAL);
 		return (pdev->irq);
-	}
-
-	if (pdev->msix_enabled || pdev->msi_enabled) {
+	} else {
 		if ((pdev->dev.irq_start + vector) >= pdev->dev.irq_end)
 			return (-EINVAL);
 		return (pdev->dev.irq_start + vector);
@@ -1616,6 +1664,53 @@ pci_wake_from_d3(struct pci_dev *pdev, bool enable)
 
 	pr_debug("%s: TODO\n", __func__);
 	return (0);
+}
+
+static inline int
+pci_pr3_present(struct pci_dev *pdev)
+{
+
+	pr_debug("%s: TODO\n", __func__);
+	return (0);
+}
+
+static inline int
+pci_d3cold_enable(struct pci_dev *pdev)
+{
+
+	pr_debug("%s: TODO\n", __func__);
+	return (0);
+}
+
+static inline int
+pci_d3cold_disable(struct pci_dev *pdev)
+{
+
+	pr_debug("%s: TODO\n", __func__);
+	return (0);
+}
+
+static inline int
+pci_sriov_get_totalvfs(struct pci_dev *pdev)
+{
+
+	pr_debug("%s: TODO\n", __func__);
+	return (0);
+}
+
+static inline int
+pci_sriov_set_totalvfs(struct pci_dev *pdev, uint16_t numvfs)
+{
+
+	pr_debug("%s: TODO\n", __func__);
+	return (0);
+}
+
+static inline void *
+pci_iov_get_pf_drvdata(struct pci_dev *dev, struct pci_driver *pf_driver)
+{
+	pr_debug("%s: TODO\n", __func__);
+	return ERR_PTR(-EINVAL);
 }
 
 #endif	/* _LINUXKPI_LINUX_PCI_H_ */
