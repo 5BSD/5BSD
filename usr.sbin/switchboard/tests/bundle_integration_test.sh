@@ -428,13 +428,10 @@ dtrace_probes_body() {
 	echo "DTRACE_TEST: both probe records observed"
 	# A non-interactive shell starts background jobs with SIGINT ignored.
 	# DTrace's signal thread handles SIGTERM as well, and it is not ignored.
+	# The consumer is this shell's own job: wait(1) returns when it exits.
+	# If it never does, the case timeout ends the body and the cleanup
+	# records its kernel stacks before killing it.
 	kill -TERM "${DTRACE_PID}" 2>/dev/null || true
-	if ! timeout 15 sh -c '
-	    while kill -0 "$1" 2>/dev/null; do sleep 0.1; done' \
-	    sh "${DTRACE_PID}"; then
-		timeout 5 procstat -kk "${DTRACE_PID}" >&2 || true
-		atf_fail "DTrace did not exit after SIGTERM"
-	fi
 	wait "${DTRACE_PID}" 2>/dev/null || true
 	echo "DTRACE_TEST: consumer exited"
 	DTRACE_PID=
@@ -446,7 +443,7 @@ dtrace_probes_body() {
 	    cat "${WORK}/dtrace.out"
 }
 dtrace_probes_cleanup() {
-	local dtrace_pid i
+	local dtrace_pid
 
 	if [ -r "${WORK}/dtrace.pid" ]; then
 		if [ -s "${WORK}/dtrace.err" ]; then
@@ -461,13 +458,9 @@ dtrace_probes_cleanup() {
 		*)
 			if [ "$(ps -p "$dtrace_pid" -o comm= 2>/dev/null)" = \
 			    "dtrace" ]; then
-				kill -TERM "$dtrace_pid" 2>/dev/null || true
-				i=0
-				while kill -0 "$dtrace_pid" 2>/dev/null &&
-				    [ "$i" -lt 20 ]; do
-					i=$((i + 1))
-					sleep 0.1
-				done
+				# Still running: the body did not see it exit.
+				echo "dtrace $dtrace_pid still running:" >&2
+				procstat -kk "$dtrace_pid" >&2 || true
 				kill -KILL "$dtrace_pid" 2>/dev/null || true
 			fi
 			;;
