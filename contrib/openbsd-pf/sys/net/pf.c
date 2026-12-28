@@ -2542,8 +2542,7 @@ pf_tbladdr_remove(struct pf_addr_wrap *aw)
 	if (aw->type != PF_ADDR_TABLE || aw->p.tbl == NULL)
 		return;
 	pfr_detach_table(aw->p.tbl);
-	/* 5BSD: rule epoch; pf_counters_inc() loads it without PF_LOCK */
-	atomic_store_ptr(&aw->p.tbl, NULL);
+	aw->p.tbl = NULL;
 }
 
 void
@@ -8846,12 +8845,36 @@ pf_setup_pdesc(struct pf_pdesc *pd, sa_family_t af, int dir,
 	return (PF_PASS);
 }
 
+/*
+ * 5BSD: table lock.  pf_counters_inc() runs with no pf lock, where OpenBSD
+ * holds the shared NET_LOCK, which keeps every change of a table away.
+ * Every such change runs under PF_LOCK, so a read hold of pf_lock gives
+ * the same exclusion: the rule's table pointer (cleared by
+ * pf_tbladdr_remove() for a removed rule), the table, its radix trees and
+ * entries stay put while pfr_update_stats() walks and counts.  The hold is
+ * taken at the packet's first table and kept to the end of
+ * pf_counters_inc(), once per packet.  Packets counting on tables hold it
+ * concurrently; one filtering under PF_LOCK waits.  Unlike FreeBSD's
+ * rules rmlock, pf_lock is one global rwlock: each read hold writes its
+ * lock word (cost not measured).
+ */
+static void
+pf_table_stats(struct pf_addr_wrap *aw, struct pf_addr *a,
+    struct pf_pdesc *pd, int op, int notrule, int *held)
+{
+	if (!*held) {
+		rw_enter_read(&pf_lock);
+		*held = 1;
+	}
+	pfr_update_stats(aw->p.tbl, a, pd, op, notrule);
+}
+
 void
 pf_counters_inc(int action, struct pf_pdesc *pd, struct pf_state *st,
     struct pf_rule *r, struct pf_rule *a)
 {
 	int dirndx;
-	/* 5BSD: rule epoch: atomic table pointer loads (pf_tbladdr_remove()) */
+	int tables_held = 0;	/* 5BSD: table lock */
 	pd->kif->pfik_bytes[pd->af == AF_INET6][pd->dir == PF_OUT]
 	    [action != PF_PASS] += pd->tot_len;
 	pd->kif->pfik_packets[pd->af == AF_INET6][pd->dir == PF_OUT]
@@ -8900,32 +8923,34 @@ pf_counters_inc(int action, struct pf_pdesc *pd, struct pf_state *st,
 				ri->r->bytes[dirndx] += pd->tot_len;
 
 				if (ri->r->src.addr.type == PF_ADDR_TABLE)
-					pfr_update_stats(atomic_load_ptr(
-					    &ri->r->src.addr.p.tbl),
+					pf_table_stats(&ri->r->src.addr,
 					    &st->key[(st->direction == PF_IN)]->
 						addr[(st->direction == PF_OUT)],
-					    pd, ri->r->action, ri->r->src.neg);
+					    pd, ri->r->action, ri->r->src.neg,
+					    &tables_held);
 				if (ri->r->dst.addr.type == PF_ADDR_TABLE)
-					pfr_update_stats(atomic_load_ptr(
-					    &ri->r->dst.addr.p.tbl),
+					pf_table_stats(&ri->r->dst.addr,
 					    &st->key[(st->direction == PF_IN)]->
 						addr[(st->direction == PF_IN)],
-					    pd, ri->r->action, ri->r->dst.neg);
+					    pd, ri->r->action, ri->r->dst.neg,
+					    &tables_held);
 			}
 		}
 		if (r->src.addr.type == PF_ADDR_TABLE)
-			pfr_update_stats(atomic_load_ptr(&r->src.addr.p.tbl),
+			pf_table_stats(&r->src.addr,
 			    (st == NULL) ? pd->src :
 			    &st->key[(st->direction == PF_IN)]->
 				addr[(st->direction == PF_OUT)],
-			    pd, r->action, r->src.neg);
+			    pd, r->action, r->src.neg, &tables_held);
 		if (r->dst.addr.type == PF_ADDR_TABLE)
-			pfr_update_stats(atomic_load_ptr(&r->dst.addr.p.tbl),
+			pf_table_stats(&r->dst.addr,
 			    (st == NULL) ? pd->dst :
 			    &st->key[(st->direction == PF_IN)]->
 				addr[(st->direction == PF_IN)],
-			    pd, r->action, r->dst.neg);
+			    pd, r->action, r->dst.neg, &tables_held);
 	}
+	if (tables_held)
+		rw_exit_read(&pf_lock);	/* 5BSD: table lock */
 }
 
 /*

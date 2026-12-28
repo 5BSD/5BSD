@@ -220,8 +220,7 @@ to a re-import.
                  after the net epoch (openbsd_compat.[ch]); what a removed
                  rule holds is released at once, so pfr_update_stats()
                  (pf_table.c) allows the NULL table pointer
-                 pf_tbladdr_remove() leaves in a stale rule (stored and
-                 loaded atomically, pf.c); comment in
+                 pf_tbladdr_remove() leaves in a stale rule; comment in
                  pf_test() (pf.c); pool counts (pfctl -sm) and any pf
                  limit release an item at pool_put_epoch(), so memory may
                  exceed them by the frees pending in one net epoch
@@ -244,9 +243,22 @@ to a re-import.
                  QUEUE_MACRO_DEBUG_TRASH (std.debug), which a walking
                  packet would follow; items never published on a state
                  are still freed at once
+  table lock (marked "5BSD: table lock"): pf_counters_inc() updates table
+                 counters (pfr_update_stats(): a radix walk, the table and
+                 entry counters, an entry's counter block) after
+                 PF_UNLOCK(), where OpenBSD holds the shared NET_LOCK that
+                 excludes every table change; every table change runs under
+                 PF_LOCK, so pf_counters_inc() (pf.c) takes pf_lock for
+                 reading at the packet's first table, once per packet,
+                 and pfr_update_stats() asserts it (pf_table.c); the same
+                 exclusion as FreeBSD's rules lock, not the same cost
+                 (pf_lock is one global rwlock, not an rmlock), and two packets racing to give an entry its
+                 counter block keep one (atomic_cmpset_rel_ptr(); OpenBSD
+                 leaked the other)
   test kernels (marked "5BSD: test kernels"): the packet pause points of
-                 options PF_TEST_HOOKS (GENERIC-TEST only) in pf_test() and
-                 pf_counters_inc() (pf.c) and their names (pfvar_priv.h);
+                 options PF_TEST_HOOKS (GENERIC-TEST only) in pf_test(),
+                 pf_counters_inc() (pf.c) and pfr_update_stats()
+                 (pf_table.c) and their names (pfvar_priv.h);
                  the pause is in
                  sys/netpfil/openbsd-pf/pf_freebsd.c
   pf_norm.c      refragmented packets leave through if_output_obsd()
