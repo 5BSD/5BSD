@@ -127,25 +127,20 @@ sn_rele(struct sn_ent *e)
 }
 
 /*
- * A duplicate of a descriptor this library holds, close-on-fork and
- * close-on-exec, as every descriptor it opens: the caller's children
+ * A duplicate of a directory descriptor this library holds, close-on-fork
+ * and close-on-exec, as every descriptor it opens: the caller's children
  * (dqswap's pdfork child, which enters a jail) must not inherit the held
  * directories (jail_attach(2) and chroot(2) refuse a process with an open
- * directory).  It is close-on-fork from the dup; close-on-exec follows.
+ * directory).  One reopen of the same directory (O_EMPTY_PATH) sets both
+ * flags at once, so no concurrent fork or exec sees the new descriptor
+ * without them.
  */
 static int
 sn_dup(int fd)
 {
-	int nfd;
 
-	nfd = fcntl(fd, F_DUPFD_CLOFORK, 0);
-	if (nfd == -1)
-		return (-1);
-	if (fcntl(nfd, F_SETFD, FD_CLOEXEC | FD_CLOFORK) == -1) {
-		(void)close(nfd);
-		return (-1);
-	}
-	return (nfd);
+	return (openat(fd, "", O_PATH | O_EMPTY_PATH | O_DIRECTORY |
+	    O_CLOEXEC | O_CLOFORK));
 }
 
 /*
@@ -164,7 +159,7 @@ sn_ent_new(const char *base, int pfd, dev_t pdev, ino_t pino, int sdfd,
 	if (e == NULL)
 		return (NULL);
 	atomic_init(&e->e_ref, 1);
-	e->e_pfd = sn_dup(pfd);
+	e->e_pfd = sn_dup(pfd);		/* both are directories */
 	e->e_sdfd = sn_dup(sdfd);
 	e->e_base = strdup(base);
 	e->e_sbase = strdup(sbase);
