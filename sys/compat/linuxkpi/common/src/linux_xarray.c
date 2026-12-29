@@ -30,16 +30,13 @@
 #include <vm/vm_pageout.h>
 
 /*
- * Linux' XArray allows to store a NULL pointer as a value. xa_load() would
- * return NULL for both an unused index and an index set to NULL. But it
- * impacts xa_alloc() which needs to find the next available index.
- *
- * However, our implementation relies on a radix tree (see `linux_radix.c`)
- * which does not accept NULL pointers as values. I'm not sure this is a
- * limitation or a feature, so to work around this, a NULL value is replaced by
- * `NULL_VALUE`, an unlikely address, when we pass it to linux_radix.
+ * A reserved index looks empty to xa_load(), but cannot be allocated.
+ * Use a private, aligned address so xa_mk_value(0) remains a valid entry.
  */
-#define	NULL_VALUE	(void *)0x1
+/* Remember an exact 32-bit cursor wrap until the next successful allocation. */
+#define	LKPI_XA_ALLOC_WRAPPED	(1U << 31)
+static long xa_reserved;
+#define	NULL_VALUE	((void *)&xa_reserved)
 
 /*
  * This function removes the element at the given index and returns
@@ -112,60 +109,38 @@ xa_vm_wait_locked(struct xarray *xa)
 }
 
 /*
- * This function iterates the xarray until it finds a free slot where
- * it can insert the element pointer to by "ptr". It starts at the
- * index pointed to by "pindex" and updates this value at return. The
- * "mask" argument defines the maximum index allowed, inclusivly, and
- * must be a power of two minus one value. The "gfp" argument
- * basically tells if we can wait for more memory to become available
- * or not. This function returns zero upon success or a negative error
- * code on failure. A typical error code is -ENOMEM which means either
- * the xarray is full, or there was not enough internal memory
- * available to complete the radix tree insertion.
+ * Search the inclusive range without wrapping UINT_MAX or changing the
+ * caller's output on failure.  Insertion can drop the lock to wait for RAM.
  */
 int
-__xa_alloc(struct xarray *xa, uint32_t *pindex, void *ptr, struct xa_limit limit, gfp_t gfp)
+__xa_alloc(struct xarray *xa, uint32_t *pindex, void *ptr, struct xa_limit limit,
+    gfp_t gfp)
 {
-	int retval;
+	uint32_t index;
+	int error;
 
 	XA_ASSERT_LOCKED(xa);
-
-	MPASS(limit.max > limit.min);
-
-	*pindex = (xa->xa_flags & XA_FLAGS_ALLOC1) != 0 ? 1 : 0;
-	*pindex = MAX(*pindex, limit.min);
-	if (ptr == NULL)
-		ptr = NULL_VALUE;
-retry:
-	retval = radix_tree_insert(&xa->xa_head, *pindex, ptr);
-
-	switch (retval) {
-	case -EEXIST:
-		if (likely(*pindex < limit.max)) {
-			(*pindex)++;
-			goto retry;
-		}
-		retval = -ENOMEM;
-		break;
-	case -ENOMEM:
-		if (likely(gfp & M_WAITOK)) {
-			xa_vm_wait_locked(xa);
-			goto retry;
-		}
-		break;
-	default:
-		break;
+	index = limit.min;
+	if (index == 0 && (xa->xa_flags & XA_FLAGS_ALLOC1) != 0)
+		index = 1;
+	if (index > limit.max)
+		return (-EBUSY);
+	for (;;) {
+		error = __xa_insert(xa, index, ptr, gfp);
+		if (error == 0)
+			*pindex = index;
+		if (error != -EBUSY)
+			return (error);
+		if (index == limit.max)
+			return (-EBUSY);
+		index++;
 	}
-	return (retval);
 }
 
 int
 xa_alloc(struct xarray *xa, uint32_t *pindex, void *ptr, struct xa_limit limit, gfp_t gfp)
 {
 	int retval;
-
-	if (ptr == NULL)
-		ptr = NULL_VALUE;
 
 	xa_lock(xa);
 	retval = __xa_alloc(xa, pindex, ptr, limit, gfp);
@@ -174,54 +149,36 @@ xa_alloc(struct xarray *xa, uint32_t *pindex, void *ptr, struct xa_limit limit, 
 	return (retval);
 }
 
-/*
- * This function works the same like the "xa_alloc" function, except
- * it wraps the next index value to zero when there are no entries
- * left at the end of the xarray searching for a free slot from the
- * beginning of the array. If the xarray is full -ENOMEM is returned.
- */
+/* Xe uses the next cursor to avoid immediately recycling address-space IDs. */
 int
-__xa_alloc_cyclic(struct xarray *xa, uint32_t *pindex, void *ptr, struct xa_limit limit,
-    uint32_t *pnext_index, gfp_t gfp)
+__xa_alloc_cyclic(struct xarray *xa, uint32_t *pindex, void *ptr,
+    struct xa_limit limit, uint32_t *pnext_index, gfp_t gfp)
 {
-	int retval;
-	int timeout = 1;
+	uint32_t start;
+	int error;
+	bool wrapped;
 
 	XA_ASSERT_LOCKED(xa);
-
-	MPASS(limit.max > limit.min);
-
-	*pnext_index = (xa->xa_flags & XA_FLAGS_ALLOC1) != 0 ? 1 : 0;
-	*pnext_index = MAX(*pnext_index, limit.min);
-	if (ptr == NULL)
-		ptr = NULL_VALUE;
-retry:
-	retval = radix_tree_insert(&xa->xa_head, *pnext_index, ptr);
-
-	switch (retval) {
-	case -EEXIST:
-		if (unlikely(*pnext_index == limit.max) && !timeout--) {
-			retval = -ENOMEM;
-			break;
-		}
-		(*pnext_index)++;
-		if (*pnext_index > limit.max) {
-			*pnext_index = (xa->xa_flags & XA_FLAGS_ALLOC1) != 0 ? 1 : 0;
-			*pnext_index = MAX(*pnext_index, limit.min);
-		}
-		goto retry;
-	case -ENOMEM:
-		if (likely(gfp & M_WAITOK)) {
-			xa_vm_wait_locked(xa);
-			goto retry;
-		}
-		break;
-	default:
-		break;
+	start = MAX(limit.min, *pnext_index);
+	wrapped = start > limit.max;
+	if (wrapped)
+		start = limit.min;
+	error = __xa_alloc(xa, pindex, ptr, XA_LIMIT(start, limit.max), gfp);
+	if (error == -EBUSY && start > limit.min) {
+		wrapped = true;
+		error = __xa_alloc(xa, pindex, ptr,
+		    XA_LIMIT(limit.min, start - 1), gfp);
 	}
-	*pindex = *pnext_index;
-
-	return (retval);
+	if (error != 0)
+		return (error);
+	if ((xa->xa_flags & LKPI_XA_ALLOC_WRAPPED) != 0) {
+		xa->xa_flags &= ~LKPI_XA_ALLOC_WRAPPED;
+		wrapped = true;
+	}
+	*pnext_index = *pindex + 1;
+	if (*pnext_index == 0)
+		xa->xa_flags |= LKPI_XA_ALLOC_WRAPPED;
+	return (wrapped ? 1 : 0);
 }
 
 int
@@ -255,7 +212,7 @@ xa_alloc_cyclic_irq(struct xarray *xa, uint32_t *pindex, void *ptr,
  * "gfp" argument basically decides of this function can sleep or not
  * trying to allocate internal memory for its radix tree.  The
  * function returns an error code upon failure. Typical error codes
- * are element exists (-EEXIST) or out of memory (-ENOMEM).
+ * are element exists (-EBUSY) or out of memory (-ENOMEM).
  */
 int
 __xa_insert(struct xarray *xa, uint32_t index, void *ptr, gfp_t gfp)
@@ -269,6 +226,8 @@ retry:
 	retval = radix_tree_insert(&xa->xa_head, index, ptr);
 
 	switch (retval) {
+	case -EEXIST:
+		return (-EBUSY);
 	case -ENOMEM:
 		if (likely(gfp & M_WAITOK)) {
 			xa_vm_wait_locked(xa);
@@ -307,8 +266,12 @@ __xa_store(struct xarray *xa, uint32_t index, void *ptr, gfp_t gfp)
 	int retval;
 
 	XA_ASSERT_LOCKED(xa);
-	if (ptr == NULL)
+	if (ptr == NULL) {
+		/* Allocating arrays retain the ID until an explicit erase. */
+		if ((xa->xa_flags & (XA_FLAGS_ALLOC | XA_FLAGS_ALLOC1)) == 0)
+			return (__xa_erase(xa, index));
 		ptr = NULL_VALUE;
+	}
 retry:
 	retval = radix_tree_store(&xa->xa_head, index, &ptr);
 
@@ -357,8 +320,7 @@ xa_init_flags(struct xarray *xa, uint32_t flags)
 }
 
 /*
- * This function destroys an xarray structure and all its internal
- * memory and locks.
+ * Free entries while keeping the array available for reuse.
  */
 void
 xa_destroy(struct xarray *xa)
@@ -369,6 +331,7 @@ xa_destroy(struct xarray *xa)
 	xa_lock(xa);
 	radix_tree_for_each_slot(ppslot, &xa->xa_head, &iter, 0)
 		radix_tree_iter_delete(&xa->xa_head, &iter, ppslot);
+	xa->xa_flags &= ~LKPI_XA_ALLOC_WRAPPED;
 	xa_unlock(xa);
 
 	/*
@@ -413,33 +376,45 @@ xa_empty(struct xarray *xa)
  * index given by "pindex". The valued pointed to by "pindex" is
  * updated before return.
  */
+static void *
+xa_find_locked(struct xarray *xa, unsigned long *index, unsigned long max,
+    xa_mark_t filter)
+{
+	struct radix_tree_iter iter = { .index = *index };
+	void **slot;
+	int flags;
+
+	XA_ASSERT_LOCKED(xa);
+	if (filter != XA_PRESENT && filter >= RADIX_TREE_MAX_TAGS)
+		return (NULL);
+	flags = filter == XA_PRESENT ? 0 : RADIX_TREE_ITER_TAGGED | filter;
+	while (iter.index <= max &&
+	    radix_tree_iter_find(&xa->xa_head, &iter, &slot, flags)) {
+		if (iter.index > max)
+			break;
+		if (*slot != NULL_VALUE) {
+			*index = iter.index;
+			return (*slot);
+		}
+		if (iter.index == max)
+			break;
+		iter.index++;
+	}
+	return (NULL);
+}
+
 void *
 __xa_next(struct xarray *xa, unsigned long *pindex, bool not_first)
 {
-	struct radix_tree_iter iter = { .index = *pindex };
-	void **ppslot;
-	void *retval;
-	bool found;
+	unsigned long index = *pindex;
+	void *entry;
 
-	XA_ASSERT_LOCKED(xa);
-
-	if (not_first) {
-		/* advance to next index, if any */
-		iter.index++;
-		if (iter.index == 0)
-			return (NULL);
-	}
-
-	found = radix_tree_iter_find(&xa->xa_head, &iter, &ppslot, 0);
-	if (likely(found)) {
-		retval = *ppslot;
-		if (retval == NULL_VALUE)
-			retval = NULL;
-		*pindex = iter.index;
-	} else {
-		retval = NULL;
-	}
-	return (retval);
+	if (not_first && ++index == 0)
+		return (NULL);
+	entry = xa_find_locked(xa, &index, ULONG_MAX, XA_PRESENT);
+	if (entry != NULL)
+		*pindex = index;
+	return (entry);
 }
 
 void *
@@ -455,67 +430,65 @@ xa_next(struct xarray *xa, unsigned long *pindex, bool not_first)
 }
 
 void *
-xa_find(struct xarray *xa, unsigned long *pindex, unsigned long max, xa_mark_t filter)
+xa_find(struct xarray *xa, unsigned long *index, unsigned long max,
+    xa_mark_t filter)
 {
-	struct radix_tree_iter iter;
-	void **slot;
-	void *temp;
+	void *entry;
 
-	XA_ASSERT_LOCKED(xa);
-
-	if (*pindex > max)
-		return (NULL);
-
-	iter.index = *pindex;
-
-	while (radix_tree_iter_find(&xa->xa_head, &iter, &slot, filter)) {
-		if (iter.index > max)
-			break;
-
-		temp = *slot;
-
-		if (temp == NULL || temp == (void *)-1) {
-			iter.index++;
-			continue;
-		}
-
-		*pindex = iter.index;
-		return (temp);
-	}
-
-	return (NULL);
+	xa_lock(xa);
+	entry = xa_find_locked(xa, index, max, filter);
+	xa_unlock(xa);
+	return (entry);
 }
 
 unsigned int
 xa_extract(struct xarray *xa, void **ptr, unsigned long start,
-	unsigned long end, unsigned int n, xa_mark_t mark)
+    unsigned long end, unsigned int n, xa_mark_t mark)
 {
-	unsigned long index;
-	void *entry;
 	unsigned int copied;
+	void *entry;
 
-	copied = 0;
-
-	xa_for_each(xa, index, entry) {
-		if (index >= start && index <= end && copied < n) {
-			ptr[index - start] = entry;
-			copied++;
-		}
+	xa_lock(xa);
+	for (copied = 0; copied < n; start++) {
+		entry = xa_find_locked(xa, &start, end, mark);
+		if (entry == NULL)
+			break;
+		ptr[copied++] = entry;
+		if (start == end)
+			break;
 	}
-
+	xa_unlock(xa);
 	return (copied);
 }
 
 void *
 xa_cmpxchg(struct xarray *xa, unsigned long index, void *old, void *new,
-	gfp_t gfp_mask)
+    gfp_t gfp)
 {
-    void *cur;
-	xa_lock(xa);
-	cur = __xa_load(xa, index);
-	if (cur == old)
-		cur = __xa_store(xa, index, new, gfp_mask);
-	xa_unlock(xa);
+	void *cur;
 
+	if (index > UINT_MAX)
+		return (XA_ERROR(-E2BIG));
+	xa_lock(xa);
+	for (;;) {
+		/* A reserved ID is hidden from readers but is not vacant. */
+		cur = radix_tree_lookup(&xa->xa_head, index);
+		if (cur == NULL_VALUE) {
+			cur = NULL;
+			break;
+		}
+		if (cur != old)
+			break;
+		if (new == NULL) {
+			cur = __xa_erase(xa, index);
+			break;
+		}
+		/* A memory wait drops the lock. Repeat the comparison too. */
+		cur = __xa_store(xa, index, new, GFP_NOWAIT);
+		if (cur != XA_ERROR(-ENOMEM) || (gfp & M_WAITOK) == 0)
+			break;
+		xa_vm_wait_locked(xa);
+	}
+	xa_unlock(xa);
 	return (cur);
 }

@@ -43,6 +43,8 @@ static MALLOC_DEFINE(M_RADIX, "radix", "Linux radix compat");
 static inline unsigned long
 radix_max(const struct radix_tree_root *root)
 {
+	if (root->height == RADIX_TREE_MAX_HEIGHT)
+		return (~0UL);
 	return ((1UL << (root->height * RADIX_TREE_MAP_SHIFT)) - 1UL);
 }
 
@@ -107,10 +109,8 @@ node_tag_clear(struct radix_tree_root *root, struct radix_tree_node *stack[],
 	struct radix_tree_node *node;
 	int height, pos;
 
-	height = 1;
-	node = stack[height];
-
-	while (node && height <= root->height - 1) {
+	for (height = 0; height < root->height; height++) {
+		node = stack[height];
 		pos = radix_pos(index, height);
 		if (!tag_get(node, tag, pos))
 			return;
@@ -118,9 +118,6 @@ node_tag_clear(struct radix_tree_root *root, struct radix_tree_node *stack[],
 		tag_clear(node, tag, pos);
 		if (any_tag_set(node, tag))
 			return;
-
-		height++;
-		node = stack[height];
 	}
 
 	if (root_tag_get(root, tag))
@@ -220,7 +217,8 @@ radix_tree_iter_find(const struct radix_tree_root *root,
 	int height;
 
 	tag = flags & RADIX_TREE_ITER_TAG_MASK;
-	if ((flags & RADIX_TREE_ITER_TAGGED) && !root_tag_get(root, tag))
+	if ((flags & RADIX_TREE_ITER_TAGGED) &&
+	    (tag >= RADIX_TREE_MAX_TAGS || !root_tag_get(root, tag)))
 		return (false);
 
 restart:
@@ -242,9 +240,11 @@ restart:
 		next = node->slots[pos];
 		if (next == NULL ||
 		    (flags & RADIX_TREE_ITER_TAGGED &&
-		     !tag_get(next, tag, pos))) {
+		     !tag_get(node, tag, pos))) {
 			index += step;
 			index &= -step;
+			if (index == 0)
+				return (false);
 			if ((index & mask) == 0)
 				goto restart;
 		} else {
@@ -280,6 +280,7 @@ radix_tree_delete(struct radix_tree_root *root, unsigned long index)
 	}
 
 	if (node) {
+		stack[0] = node;
 		idx = radix_pos(index, 0);
 		item = node->slots[idx];
 
@@ -366,6 +367,9 @@ radix_tree_insert(struct radix_tree_root *root, unsigned long index, void *item)
 				return (-ENOMEM);
 			}
 			node->slots[0] = root->rnode;
+			for (int tag = 0; tag < RADIX_TREE_MAX_TAGS; tag++)
+				if (root_tag_get(root, tag))
+					tag_set(node, tag, 0);
 			node->count++;
 			root->rnode = node;
 		}
@@ -470,6 +474,9 @@ radix_tree_store(struct radix_tree_root *root, unsigned long index, void **ppite
 				return (-ENOMEM);
 			}
 			node->slots[0] = root->rnode;
+			for (int tag = 0; tag < RADIX_TREE_MAX_TAGS; tag++)
+				if (root_tag_get(root, tag))
+					tag_set(node, tag, 0);
 			node->count++;
 			root->rnode = node;
 		}
@@ -529,30 +536,19 @@ radix_tree_tag_set(struct radix_tree_root *root, unsigned long index,
 	void *item;
 	int height, pos;
 
-	item = NULL;
+	if (tag >= RADIX_TREE_MAX_TAGS)
+		return (NULL);
+	item = radix_tree_lookup(root, index);
+	if (item == NULL)
+		return (NULL);
+
 	node = root->rnode;
-	height = root->height - 1;
-	if (index > radix_max(root))
-		goto out;
-
-	while (height) {
-		KASSERT(
-		    node != NULL,
-		    ("Node at index %lu does not exist in radix tree %p",
-		    index, root));
-
-		pos = radix_pos(index, height--);
+	for (height = root->height - 1; height >= 0; height--) {
+		pos = radix_pos(index, height);
+		tag_set(node, tag, pos);
 		node = node->slots[pos];
-
-		if (!tag_get(node, tag, pos))
-			tag_set(node, tag, pos);
 	}
-
-	item = node->slots[radix_pos(index, 0)];
-
 	root_tag_set(root, tag);
-
-out:
 	return (item);
 }
 
@@ -576,7 +572,8 @@ radix_tree_tag_clear(struct radix_tree_root *root,
 		node = node->slots[radix_pos(index, height--)];
 	}
 
-	if (node) {
+	if (node && tag < RADIX_TREE_MAX_TAGS) {
+		stack[0] = node;
 		item = node->slots[radix_pos(index, 0)];
 
 		node_tag_clear(root, stack, index, tag);
@@ -589,5 +586,5 @@ out:
 int
 radix_tree_tagged(const struct radix_tree_root *root, unsigned int tag)
 {
-	return (root_tag_get(root, tag));
+	return (tag < RADIX_TREE_MAX_TAGS && root_tag_get(root, tag));
 }
