@@ -56,7 +56,9 @@ linux_mempool_init(mempool_t *pool, int min_nr, mempool_alloc_t alloc_fn,
 {
     int i;
 
-    spin_lock_init(&pool->lock);
+    pool->elements = NULL;
+    if (min_nr < 0)
+        return (-EINVAL);
     pool->min_nr = min_nr;
     pool->alloc_fn = alloc_fn;
     pool->free_fn = free_fn;
@@ -80,6 +82,7 @@ linux_mempool_init(mempool_t *pool, int min_nr, mempool_alloc_t alloc_fn,
         }
         pool->cur_nr++;
     }
+    spin_lock_init(&pool->lock);
 
     return (0);
 }
@@ -89,6 +92,9 @@ linux_mempool_exit(mempool_t *pool)
 {
     int i;
 
+    if (pool->elements == NULL)
+        return;
+    spin_lock_destroy(&pool->lock);
     for (i = 0; i < pool->cur_nr; i++)
         pool->free_fn(pool->elements[i], pool->data);
 
