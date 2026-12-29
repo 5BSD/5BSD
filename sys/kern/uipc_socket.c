@@ -3295,6 +3295,17 @@ dontblock:
 	 */
 	moff = 0;
 	offset = 0;
+#ifdef KDTRACE_HOOKS
+	/*
+	 * A datagram's identity is tagged on the first mbuf of its record, the
+	 * only one with a packet header; the mbufs that follow it in a
+	 * datagram longer than one mbuf have none.  Record it once here, not
+	 * for each mbuf copied out below.  m_mbufid() returns NULL for an mbuf
+	 * with no packet header or no tag.
+	 */
+	if (so->so_type == SOCK_DGRAM && m != NULL && m->m_type == MT_DATA)
+		AUDIT_RET_MBUFID(m_mbufid(m));
+#endif
 	while (m != NULL && !(m->m_flags & M_NOTREADY) && uio->uio_resid > 0 &&
 	    error == 0) {
 		/*
@@ -3316,13 +3327,6 @@ dontblock:
 			len = so->so_oobmark - offset;
 		if (len > m->m_len - moff)
 			len = m->m_len - moff;
-
-#ifdef KDTRACE_HOOKS
-		if (so->so_type == SOCK_DGRAM) {
-			M_ASSERTPKTHDR(m);
-			AUDIT_RET_MBUFID(m_mbufid(m));
-		}
-#endif
 
 		/*
 		 * If mp is set, just pass back the mbufs.  Otherwise copy
@@ -3954,10 +3958,8 @@ soreceive_dgram(struct socket *so, struct sockaddr **psa, struct uio *uio,
 	KASSERT(m == NULL || m->m_type == MT_DATA,
 	    ("soreceive_dgram: !data"));
 
-	{
-		M_ASSERTPKTHDR(m);
-		AUDIT_RET_MBUFID(m_mbufid(m));
-	}
+	/* m is NULL for a record with no data; m_mbufid() accepts that. */
+	AUDIT_RET_MBUFID(m_mbufid(m));
 
 	SDT_PROBE1(ddtrace, , pkttag, recv, m_mbufid(m));
 

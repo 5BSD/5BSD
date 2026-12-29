@@ -45,6 +45,7 @@ check_recvmsg(int cs, int ss, struct sockaddr *sa, const size_t sizes[],
     size_t nsizes)
 {
 	char buf[9000];
+	char rbuf[sizeof(buf)];
 
 	memset(buf, 0xFF, sizeof(buf));
 	for (size_t i = 0; i < nsizes; i++) {
@@ -65,6 +66,17 @@ check_recvmsg(int cs, int ss, struct sockaddr *sa, const size_t sizes[],
 		rc = recv(ss, tbuf, sizeof(tbuf), MSG_PEEK | MSG_TRUNC);
 		ATF_REQUIRE_MSG(rc >= 0, "recv failed: %s", strerror(errno));
 		ATF_REQUIRE((size_t)rc == sz);
+
+		/*
+		 * A buffer that holds the whole datagram: the copy goes
+		 * through every mbuf of a datagram longer than one, not only
+		 * the first.
+		 */
+		memset(rbuf, 0, sizeof(rbuf));
+		rc = recv(ss, rbuf, sizeof(rbuf), MSG_PEEK | MSG_TRUNC);
+		ATF_REQUIRE_MSG(rc >= 0, "recv failed: %s", strerror(errno));
+		ATF_REQUIRE((size_t)rc == sz);
+		ATF_REQUIRE(memcmp(rbuf, buf, sz) == 0);
 
 		rc = recv(ss, tbuf, sizeof(tbuf), MSG_TRUNC);
 		ATF_REQUIRE_MSG(rc >= 0, "recv failed: %s", strerror(errno));
