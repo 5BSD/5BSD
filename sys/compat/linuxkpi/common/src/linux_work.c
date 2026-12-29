@@ -437,19 +437,19 @@ linux_cancel_work(struct work_struct *work)
 		[WORK_ST_CANCEL] = WORK_ST_IDLE,	/* can't happen */
 	};
 	struct taskqueue *tq;
+	bool cancelled;
 
+	mtx_pool_lock(linux_work_submit_pool, work);
 	MPASS(atomic_read(&work->state) != WORK_ST_TIMER);
 	MPASS(atomic_read(&work->state) != WORK_ST_CANCEL);
 
-	switch (linux_update_state(&work->state, states)) {
-	case WORK_ST_TASK:
+	cancelled = linux_update_state(&work->state, states) == WORK_ST_TASK;
+	if (cancelled) {
 		tq = work->work_queue->taskqueue;
-		if (taskqueue_cancel(tq, &work->work_task, NULL) == 0)
-			return (true);
-		/* FALLTHROUGH */
-	default:
-		return (false);
+		taskqueue_cancel(tq, &work->work_task, NULL);
 	}
+	mtx_pool_unlock(linux_work_submit_pool, work);
+	return (cancelled);
 }
 
 /*
@@ -469,29 +469,31 @@ linux_cancel_work_sync(struct work_struct *work)
 	};
 	struct taskqueue *tq;
 	bool retval = false;
+	int busy, state;
 
 	SDT_PROBE1(linuxkpi_work, , , cancel__start, work);
 	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, NULL,
 	    "linux_cancel_work_sync() might sleep");
-retry:
-	switch (linux_update_state(&work->state, states)) {
-	case WORK_ST_IDLE:
-	case WORK_ST_TIMER: {
-		SDT_PROBE2(linuxkpi_work, , , cancel__done, work, retval);
-		return (retval);
-	}
-	case WORK_ST_EXEC:
+	for (;;) {
+		/* Wait until both the queue pointer and native task are published. */
+		mtx_pool_lock(linux_work_submit_pool, work);
+		state = linux_update_state(&work->state, states);
+		if (state == WORK_ST_IDLE || state == WORK_ST_TIMER) {
+			mtx_pool_unlock(linux_work_submit_pool, work);
+			break;
+		}
 		tq = work->work_queue->taskqueue;
-		if (taskqueue_cancel(tq, &work->work_task, NULL) != 0)
-			taskqueue_drain(tq, &work->work_task);
-		goto retry;	/* work may have restarted itself */
-	default:
-		tq = work->work_queue->taskqueue;
-		if (taskqueue_cancel(tq, &work->work_task, NULL) != 0)
-			taskqueue_drain(tq, &work->work_task);
-		retval = true;
-		goto retry;
+		busy = taskqueue_cancel(tq, &work->work_task, NULL);
+		mtx_pool_unlock(linux_work_submit_pool, work);
+		if (state != WORK_ST_EXEC)
+			retval = true;
+		if (!busy)
+			break;
+		/* A running callback may queue itself again. */
+		taskqueue_drain(tq, &work->work_task);
 	}
+	SDT_PROBE2(linuxkpi_work, , , cancel__done, work, retval);
+	return (retval);
 }
 
 /*

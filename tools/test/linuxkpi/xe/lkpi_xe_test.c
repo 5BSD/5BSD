@@ -72,6 +72,10 @@ stress(void)
 	if (atomic_read(&started)) {
 		error = 0;
 		for (int i = 0; i != 1000; i++) {
+			if ((i & 1) == 0)
+				cancel_work(&work);
+			else
+				cancel_work_sync(&work);
 			disable_work_sync(&work);
 			disable_delayed_work_sync(&dwork);
 			count = atomic_read(&hits);
