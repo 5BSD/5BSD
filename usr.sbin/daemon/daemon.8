@@ -208,9 +208,13 @@ Environment variables
 and
 .Ev SHELL
 are set accordingly.
+The file creation mask of the caller is kept; the
+.Va umask
+of the user's login class is not applied, as with
+.Xr su 1 .
 Requires adequate superuser privileges.
 .It Fl x , Fl -execute-only
-Do not supervise the child process when using
+++ b/usr.sbin/daemon/tests/daemon_test.sh
 .Fl p .
 This option is useful to run the given program as another user when
 .Xr su 1

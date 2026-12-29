@@ -703,7 +703,13 @@ restrict_process(const char *user)
 		errx(1, "unknown user: %s", user);
 	}
 
-	if (setusercontext(NULL, pw, pw->pw_uid, LOGIN_SETALL) != 0) {
+	/*
+	 * Keep the caller's file creation mask, as su(1) does without -l:
+	 * rc.subr(8) sets ${name}_umask before it runs the command, and the
+	 * login class default must not undo it.
+	 */
+	if (setusercontext(NULL, pw, pw->pw_uid,
+	    LOGIN_SETALL & ~LOGIN_SETUMASK) != 0) {
 		errx(1, "failed to set user environment");
 	}
 

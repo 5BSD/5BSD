@@ -246,6 +246,22 @@ user_cleanup() {
 	[ -f sleep.pid ] && kill `cat sleep.pid`
 }
 
+atf_test_case user_umask
+user_umask_head() {
+	atf_set "descr" "daemon -u should keep the caller's umask"
+	atf_set "require.user" "root"
+}
+user_umask_body() {
+	chmod 777 .
+	(umask 027 && daemon -u nobody sh -c 'umask > mask.new; mv mask.new mask')
+	n=0
+	while [ ! -f mask ] && [ $n -lt 50 ]; do
+		sleep 0.1
+		n=$((n + 1))
+	done
+	atf_check -s exit:0 -o inline:"0027\n" cat mask
+}
+
 
 atf_init_test_cases() {
 	atf_add_test_case both_pidfile
@@ -260,4 +276,5 @@ atf_init_test_cases() {
 	atf_add_test_case supervisor_pidfile_lock
 	atf_add_test_case title
 	atf_add_test_case user
+	atf_add_test_case user_umask
 }
