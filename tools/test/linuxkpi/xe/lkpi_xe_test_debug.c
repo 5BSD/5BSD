@@ -33,8 +33,8 @@
  * Both are single statements (they stand in front of an else), and
  * pr_debug_once() evaluates its arguments and prints at most once per call
  * site; while linuxkpi_debug is 0 neither evaluates or prints anything.
- * Red on 64b07efbc3e, where pr_debug_once() under DEBUG did not compile; ceae55a0961 fixed it
- * without a committed test, so that side passes.
+ * Red on 64b07efbc3e, where pr_debug_once() under DEBUG did not compile;
+ * ceae55a0961 fixed it without a committed test, so that side passes.
  */
 
 #define	DEBUG

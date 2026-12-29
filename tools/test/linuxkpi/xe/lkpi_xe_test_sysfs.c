@@ -237,7 +237,8 @@ test_bin_attrs(char *page)
 	 * sysctl node is read-write whatever the mode says).
 	 */
 	LKPI_CHECK(ts_sysctl("ts_ro", NULL, NULL, "x", 1) == EPERM);
-	LKPI_CHECK(ts_reads == 0 && ts_writes == 0);
+	/* That request read ts_ro (every request does); nothing was written. */
+	LKPI_CHECK(ts_reads == 1 && ts_writes == 0);
 out:
 	for (i = 0; i < nitems(ts_all); i++)
 		sysfs_remove_bin_file(&ts_kobj, ts_all[i]);

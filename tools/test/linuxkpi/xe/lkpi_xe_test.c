@@ -745,10 +745,10 @@ test_percpu(void)
 	 * even and odd offsets and one past the end, for a small object and
 	 * for a large one.
 	 *
-	 * Red on ceae55a0961 for the large object, where the handle carried
-	 * a tag in bit 0: the odd-offset check comes first because there the
-	 * old code only computes a wrong address, where at an even offset
-	 * it reads memory beyond its record.
+	 * Red on ceae55a0961, where bit 0 of a handle was a tag: a page
+	 * fault in lkpi_percpu_large_ptr() at the first check below (an odd
+	 * offset in a small object set the bit; an even offset in a large
+	 * one kept it and read beyond the record).
 	 */
 	small = alloc_percpu(struct pc_small);
 	large = alloc_percpu(struct pc_large);
