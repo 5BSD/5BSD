@@ -1,0 +1,235 @@
+diff --git a/drivers/gpu/drm/drm_sysctl_freebsd.c b/drivers/gpu/drm/drm_sysctl_freebsd.c
+index 06d2ee59c659891a6049733b1a647bbd468d8c4d..56d1b9636834bfcc829c7b50ba69311568982d65 100644
+--- a/drivers/gpu/drm/drm_sysctl_freebsd.c
++++ b/drivers/gpu/drm/drm_sysctl_freebsd.c
+@@ -50,13 +49,0 @@ SYSCTL_DECL(_hw_dri);
+-extern int drm_vblank_offdelay;
+-extern unsigned int drm_timestamp_precision;
+-
+-/*
+- * hw.dri itself is a static node of this module (drm_os_freebsd.c), and so
+- * are these two leaves: they describe drm.ko, not any one device, and must
+- * live exactly as long as drm.ko does.
+- */
+-SYSCTL_INT(_hw_dri, OID_AUTO, vblank_offdelay, CTLFLAG_RWTUN,
+-    &drm_vblank_offdelay, 0, "");
+-SYSCTL_UINT(_hw_dri, OID_AUTO, timestamp_precision, CTLFLAG_RWTUN,
+-    &drm_timestamp_precision, 0, "");
+-
+diff --git a/drivers/gpu/drm/drm_vblank.c b/drivers/gpu/drm/drm_vblank.c
+index f90fb2d13e423df5b627c860295e7da5b624aedb..5c7b7d77c3549528462cbb68b8ea4fe9d3442018 100644
+--- a/drivers/gpu/drm/drm_vblank.c
++++ b/drivers/gpu/drm/drm_vblank.c
+@@ -172,0 +173,8 @@ static int drm_vblank_offdelay = 5000;    /* Default to 5000 msecs. */
++#ifdef __FreeBSD__
++SYSCTL_DECL(_hw_dri);
++SYSCTL_INT(_hw_dri, OID_AUTO, vblank_offdelay, CTLFLAG_RWTUN,
++    &drm_vblank_offdelay, 0, "");
++SYSCTL_UINT(_hw_dri, OID_AUTO, timestamp_precision, CTLFLAG_RWTUN,
++    &drm_timestamp_precision, 0, "");
++#endif
++
+diff --git a/drivers/gpu/drm/xe/xe_debugfs.c b/drivers/gpu/drm/xe/xe_debugfs.c
+index 9bd7edb80add0d18526125f12ee93d15349312dc..43b6b9212db38e1045d1f16ab8672cc5a4feacd0 100644
+--- a/drivers/gpu/drm/xe/xe_debugfs.c
++++ b/drivers/gpu/drm/xe/xe_debugfs.c
+@@ -100,12 +99,0 @@ static void xe_fault_inject_debugfs_register(struct xe_device *xe,
+-#elif defined(__FreeBSD__)
+-bool
+-xe_fault_gt_reset(void)
+-{
+-	return false;
+-}
+-
+-bool
+-xe_fault_csc_hw_error(void)
+-{
+-	return false;
+-}
+diff --git a/drivers/gpu/drm/xe/xe_debugfs.h b/drivers/gpu/drm/xe/xe_debugfs.h
+index 0dcd28fd7dc0110d54b42320adc2d62deef6b452..14b25af41a1c40995d1f65de427e6b3c70da8803 100644
+--- a/drivers/gpu/drm/xe/xe_debugfs.h
++++ b/drivers/gpu/drm/xe/xe_debugfs.h
+@@ -13 +13 @@ struct xe_device;
+-#ifdef CONFIG_DEBUG_FS
++#if defined(CONFIG_DEBUG_FS) && defined(__linux__)
+@@ -17 +16,0 @@ bool xe_fault_wedge_cold_reset(void);
+-void xe_debugfs_register(struct xe_device *xe);
+@@ -21,0 +21,5 @@ static inline bool xe_fault_wedge_cold_reset(void) { return false; }
++#endif
++
++#ifdef CONFIG_DEBUG_FS
++void xe_debugfs_register(struct xe_device *xe);
++#else
+diff --git a/drivers/gpu/drm/xe/xe_gen_wa_oob.c b/drivers/gpu/drm/xe/xe_gen_wa_oob.c
+index e7a50b1348b73c07aabdeaea49b10bd5eb326197..cdb3606cceaaf105035251da7abf15f857a8f7c8 100644
+--- a/drivers/gpu/drm/xe/xe_gen_wa_oob.c
++++ b/drivers/gpu/drm/xe/xe_gen_wa_oob.c
+@@ -167,0 +168,6 @@ int main(int argc, const char *argv[])
++	if (argc != _ARGS_COUNT + 1) {
++		fprintf(stderr, "ERROR: wrong arguments\n");
++		print_usage(stderr, argv[0]);
++		return 1;
++	}
++
+@@ -180,6 +185,0 @@ int main(int argc, const char *argv[])
+-	if (argc < 3) {
+-		fprintf(stderr, "ERROR: wrong arguments\n");
+-		print_usage(stderr, argv[0]);
+-		return 1;
+-	}
+-
+diff --git a/drivers/gpu/drm/xe/xe_module.c b/drivers/gpu/drm/xe/xe_module.c
+index ef9d274bbfe03a56af07305a4952feadff308240..84527a4da28f5ff32a0376dc0e7dbba465962a8f 100644
+--- a/drivers/gpu/drm/xe/xe_module.c
++++ b/drivers/gpu/drm/xe/xe_module.c
+@@ -172,0 +173 @@ static const struct init_funcs init_funcs[] = {
++#ifndef __FreeBSD__
+@@ -176,0 +178 @@ static const struct init_funcs init_funcs[] = {
++#endif
+@@ -237 +239,39 @@ MODULE_LICENSE("GPL and additional rights");
+-LKPI_DRIVER_MODULE(xe, xe_init, xe_exit);
++static bool xe_initialized;
++
++static int
++xe_modevent(module_t mod, int event, void *arg)
++{
++	int error;
++
++	switch (event) {
++	case MOD_LOAD:
++		error = xe_init();
++		if (error)
++			return (-error);
++		/* PCI registration may immediately attach a device. */
++		error = xe_register_pci_driver();
++		if (error) {
++			xe_exit();
++			return (-error);
++		}
++		xe_initialized = true;
++		break;
++	case MOD_UNLOAD:
++		/* FreeBSD also sends MOD_UNLOAD after a failed MOD_LOAD. */
++		if (xe_initialized) {
++			error = xe_unregister_pci_driver_checked();
++			if (error)
++				return (error);
++			xe_exit();
++			xe_initialized = false;
++		}
++		break;
++	}
++	return (0);
++}
++
++static moduledata_t xe_module = {
++	.name = "xe",
++	.evhand = xe_modevent,
++};
++DECLARE_MODULE(xe, xe_module, SI_SUB_DRIVERS, SI_ORDER_ANY);
+diff --git a/drivers/gpu/drm/xe/xe_pci.c b/drivers/gpu/drm/xe/xe_pci.c
+index 116e1889341b9ed67ab844ccc44518e6b4f4ddf4..001a11834cd4d07421eb2105cc3ab6c11b567d6c 100644
+--- a/drivers/gpu/drm/xe/xe_pci.c
++++ b/drivers/gpu/drm/xe/xe_pci.c
+@@ -540,0 +541,5 @@ static const struct pci_device_id pciidlist[] = {
++#ifdef __FreeBSD__
++/* xe_module.c owns the module lifecycle. Publish the PCI matches directly. */
++MODULE_PNP_INFO("U32:vendor;U32:device;V32:subvendor;V32:subdevice",
++    pci, xe, pciidlist, nitems(pciidlist) - 1);
++#else
+@@ -541,0 +547 @@ MODULE_DEVICE_TABLE(pci, pciidlist);
++#endif
+@@ -1188,0 +1195,3 @@ static int xe_pci_probe(struct pci_dev *pdev, const struct pci_device_id *ent)
++#ifdef __FreeBSD__
++	lkpi_pm_runtime_init_active(&pdev->dev);
++#endif
+@@ -1505,0 +1515,6 @@ int xe_register_pci_driver(void)
++#ifdef __FreeBSD__
++int xe_unregister_pci_driver_checked(void)
++{
++	return linux_pci_unregister_driver_checked(&xe_pci_driver);
++}
++#else
+@@ -1509,0 +1525 @@ void xe_unregister_pci_driver(void)
++#endif
+diff --git a/drivers/gpu/drm/xe/xe_pci.h b/drivers/gpu/drm/xe/xe_pci.h
+index 11bcc5fe2c5b9a4e20353fc8884357aa9da388db..60d137ee41e845d57284a10ef5fc7a66031f0476 100644
+--- a/drivers/gpu/drm/xe/xe_pci.h
++++ b/drivers/gpu/drm/xe/xe_pci.h
+@@ -11,0 +12,3 @@ int xe_register_pci_driver(void);
++#ifdef __FreeBSD__
++int xe_unregister_pci_driver_checked(void);
++#else
+@@ -12,0 +16 @@ void xe_unregister_pci_driver(void);
++#endif
+diff --git a/drivers/gpu/drm/xe/xe_pm.c b/drivers/gpu/drm/xe/xe_pm.c
+index c6446f35ba642eb0d1692d29df24eaa181ff177d..945cc8bed5385ad7ec6c955dbeba4270103b09e5 100644
+--- a/drivers/gpu/drm/xe/xe_pm.c
++++ b/drivers/gpu/drm/xe/xe_pm.c
+@@ -841,0 +842,4 @@ int xe_pm_runtime_get_ioctl(struct xe_device *xe)
++#ifdef __FreeBSD__
++	/* A failed conditional guard has no destructor to drop a reference. */
++	return pm_runtime_resume_and_get(xe->drm.dev);
++#else
+@@ -842,0 +847 @@ int xe_pm_runtime_get_ioctl(struct xe_device *xe)
++#endif
+diff --git a/kconfig.mk b/kconfig.mk
+index 79f9bad151423dc4e6f7f8a749f331fc04553289..ed41b0a0164d713a8ba7c9afac7fa2320b84b996 100644
+--- a/kconfig.mk
++++ b/kconfig.mk
+@@ -36 +36 @@ KCONFIG=	DRM_AMDGPU_CIK \
+-		DRM_XE_FORCE_PROBE='"*"'
++		DRM_XE_FORCE_PROBE='""'
+diff --git a/xe/Makefile b/xe/Makefile
+index aff9754b317fbd7e573f7c7fa48a290dc97401d7..129de6fb7b8949872d725af9c2e9fd0a21145414 100644
+--- a/xe/Makefile
++++ b/xe/Makefile
+@@ -9 +8,0 @@ I915_SRCDIR= ${.CURDIR:H}/drivers/gpu/drm/i915
+-	${SRCDIR}/generated \
+@@ -18,2 +17,5 @@ EXPORT_SYMS=	YES
+-all:	xe_wa_oob.c \
+-	xe_device_wa_oob.c
++# Keep generated tables in the object tree and order their consumers on
++# the first parallel build, before compiler-generated dependencies exist.
++xe_gen_wa_oob: ${SRCDIR}/xe_gen_wa_oob.c
++	${HOST_CC:Ucc} -o ${.TARGET} -include stdlib.h \
++	    '-Dprogram_invocation_short_name=getprogname()' ${.ALLSRC}
+@@ -21,17 +23,13 @@ all:	xe_wa_oob.c \
+-xe_gen_wa_oob:	${SRCDIR}/xe_gen_wa_oob.c
+-	cc -o xe_gen_wa_oob \
+-		-include stdlib.h \
+-		-Dprogram_invocation_short_name=getprogname\(\) \
+-		${SRCDIR}/xe_gen_wa_oob.c
+-
+-xe_wa_oob.c:	xe_wa_oob.h
+-
+-xe_wa_oob.h:	xe_wa_oob.rules	xe_gen_wa_oob
+-	mkdir -p ${SRCDIR}/generated
+-	./xe_gen_wa_oob ${SRCDIR}/xe_wa_oob.rules ${SRCDIR}/generated/xe_wa_oob.c ${SRCDIR}/generated/xe_wa_oob.h
+-
+-xe_device_wa_oob.c:	xe_device_wa_oob.h
+-
+-xe_device_wa_oob.h:	xe_device_wa_oob.rules xe_gen_wa_oob
+-	mkdir -p ${SRCDIR}/generated
+-	./xe_gen_wa_oob ${SRCDIR}/xe_device_wa_oob.rules ${SRCDIR}/generated/xe_device_wa_oob.c ${SRCDIR}/generated/xe_device_wa_oob.h
++.for table in xe_wa_oob xe_device_wa_oob
++.for ext in c h
++generated/${table}.${ext}: ${SRCDIR}/${table}.rules xe_gen_wa_oob
++	@mkdir -p ${.TARGET}.tmp
++	./xe_gen_wa_oob ${SRCDIR}/${table}.rules \
++	    ${.TARGET}.tmp/${table}.c ${.TARGET}.tmp/${table}.h
++	mv ${.TARGET}.tmp/${table}.${ext} ${.TARGET}
++	rm -f ${.TARGET}.tmp/${table}.[ch]
++	rmdir ${.TARGET}.tmp
++WA_TABLES+= generated/${table}.${ext}
++.endfor
++.endfor
++CLEANFILES+= xe_gen_wa_oob ${WA_TABLES}
+@@ -244 +241,0 @@ SRCS+=	xe_i2c.c
+-SRCS+=	intel_freebsd.c
+@@ -378,0 +376,4 @@ CLEANFILES+= ${KMOD}.ko.full ${KMOD}.ko.debug
++${OBJS}: ${WA_TABLES}
++beforedepend: ${WA_TABLES}
++CFLAGS+= -I${.OBJDIR}
++
