@@ -140,12 +140,19 @@ linux_delayed_work_enqueue(struct delayed_work *dwork)
 }
 
 /*
+ * Serialize the disable transition with publication to the taskqueue.
+ * A callback can free its work, so the lock must outlive the work.  Never
+ * hold it over cancellation or a drain.  Delayed work uses timer.mtx.
+ */
+static struct mtx_pool *linux_work_submit_pool;
+
+/*
  * This function queues the given work structure on the given
  * workqueue. It returns non-zero if the work was successfully
  * [re-]queued. Else the work is already pending for completion.
  */
-bool
-linux_queue_work_on(int cpu __unused, struct workqueue_struct *wq,
+static bool
+linux_queue_work_locked(struct workqueue_struct *wq,
     struct work_struct *work)
 {
 	static const uint8_t states[WORK_ST_MAX] __aligned(8) = {
@@ -160,7 +167,7 @@ linux_queue_work_on(int cpu __unused, struct workqueue_struct *wq,
 		return (false);
 
 	if (atomic_read(&wq->draining) != 0)
-		return (!work_pending(work));
+		return (false);
 
 	switch (linux_update_state(&work->state, states)) {
 	case WORK_ST_EXEC:
@@ -175,6 +182,18 @@ linux_queue_work_on(int cpu __unused, struct workqueue_struct *wq,
 	default:
 		return (false);		/* already on a queue */
 	}
+}
+
+bool
+linux_queue_work_on(int cpu __unused, struct workqueue_struct *wq,
+    struct work_struct *work)
+{
+	bool queued;
+
+	mtx_pool_lock(linux_work_submit_pool, work);
+	queued = linux_queue_work_locked(wq, work);
+	mtx_pool_unlock(linux_work_submit_pool, work);
+	return (queued);
 }
 
 /*
@@ -243,11 +262,8 @@ linux_queue_delayed_work_on(int cpu, struct workqueue_struct *wq,
 	};
 	bool res;
 
-	if (atomic_read(&dwork->work.disabled) != 0)
-		return (false);
-
 	if (atomic_read(&wq->draining) != 0)
-		return (!work_pending(&dwork->work));
+		return (false);
 
 	/*
 	 * Clamp the delay to a valid ticks value, some consumers pass
@@ -257,11 +273,16 @@ linux_queue_delayed_work_on(int cpu, struct workqueue_struct *wq,
 		delay = INT_MAX;
 
 	mtx_lock(&dwork->timer.mtx);
+	if (atomic_read(&dwork->work.disabled) != 0) {
+		res = false;
+		goto out;
+	}
 	switch (linux_update_state(&dwork->work.state, states)) {
 	case WORK_ST_EXEC:
 	case WORK_ST_CANCEL:
-		if (delay == 0 && linux_work_exec_unblock(&dwork->work)) {
+		if (delay == 0)
 			dwork->timer.expires = jiffies;
+		if (delay == 0 && linux_work_exec_unblock(&dwork->work)) {
 			res = true;
 			goto out;
 		}
@@ -366,6 +387,12 @@ linux_delayed_work_fn(void *context, int pending)
 	 * situations, because the work function might free the work
 	 * structure before returning.
 	 */
+	/*
+	 * Zero-delay submissions may have no callout to drain.  Wait for
+	 * the submitter to release timer.mtx before a callback can free it.
+	 */
+	mtx_lock(&dwork->timer.mtx);
+	mtx_unlock(&dwork->timer.mtx);
 	callout_drain(&dwork->timer.callout);
 
 	linux_work_fn(&dwork->work, pending);
@@ -476,7 +503,9 @@ retry:
 bool
 linux_disable_work(struct work_struct *work)
 {
+	mtx_pool_lock(linux_work_submit_pool, work);
 	atomic_inc(&work->disabled);
+	mtx_pool_unlock(linux_work_submit_pool, work);
 
 	return (linux_cancel_work(work));
 }
@@ -489,7 +518,9 @@ linux_disable_work(struct work_struct *work)
 bool
 linux_disable_work_sync(struct work_struct *work)
 {
+	mtx_pool_lock(linux_work_submit_pool, work);
 	atomic_inc(&work->disabled);
+	mtx_pool_unlock(linux_work_submit_pool, work);
 
 	return (linux_cancel_work_sync(work));
 }
@@ -501,28 +532,14 @@ linux_disable_work_sync(struct work_struct *work)
 bool
 linux_enable_work(struct work_struct *work)
 {
-	return (atomic_dec_return(&work->disabled) == 0);
-}
+	int depth;
 
-/*
- * This function atomically stops the timer and callback. The timer
- * callback will not be called after this function returns. This
- * functions returns true when the timeout was cancelled. Else the
- * timeout was not started or has already been called.
- */
-static inline bool
-linux_cancel_timer(struct delayed_work *dwork, bool drain)
-{
-	bool cancelled;
-
-	mtx_lock(&dwork->timer.mtx);
-	cancelled = (callout_stop(&dwork->timer.callout) == 1);
-	mtx_unlock(&dwork->timer.mtx);
-
-	/* check if we should drain */
-	if (drain)
-		callout_drain(&dwork->timer.callout);
-	return (cancelled);
+	do {
+		depth = atomic_read(&work->disabled);
+		if (depth == 0)
+			return (false);
+	} while (atomic_cmpxchg(&work->disabled, depth, depth - 1) != depth);
+	return (depth == 1);
 }
 
 /*
@@ -660,7 +677,9 @@ linux_cancel_delayed_work_sync(struct delayed_work *dwork)
 bool
 linux_disable_delayed_work(struct delayed_work *dwork)
 {
+	mtx_lock(&dwork->timer.mtx);
 	atomic_inc(&dwork->work.disabled);
+	mtx_unlock(&dwork->timer.mtx);
 
 	return (linux_cancel_delayed_work(dwork));
 }
@@ -673,7 +692,9 @@ linux_disable_delayed_work(struct delayed_work *dwork)
 bool
 linux_disable_delayed_work_sync(struct delayed_work *dwork)
 {
+	mtx_lock(&dwork->timer.mtx);
 	atomic_inc(&dwork->work.disabled);
+	mtx_unlock(&dwork->timer.mtx);
 
 	return (linux_cancel_delayed_work_sync(dwork));
 }
@@ -685,7 +706,7 @@ linux_disable_delayed_work_sync(struct delayed_work *dwork)
 bool
 linux_enable_delayed_work(struct delayed_work *dwork)
 {
-	return (atomic_dec_return(&dwork->work.disabled) == 0);
+	return (linux_enable_work(&dwork->work));
 }
 
 /*
@@ -703,21 +724,18 @@ linux_flush_work(struct work_struct *work)
 	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, NULL,
 	    "linux_flush_work() might sleep");
 
-	switch (atomic_read(&work->state)) {
-	case WORK_ST_IDLE: {
-		SDT_PROBE2(linuxkpi_work, , , flush__done, work, false);
-		return (false);
-	}
-	default:
+	mtx_pool_lock(linux_work_submit_pool, work);
+	tq = NULL;
+	if (atomic_read(&work->state) != WORK_ST_IDLE)
 		tq = work->work_queue->taskqueue;
+	mtx_pool_unlock(linux_work_submit_pool, work);
+	retval = false;
+	if (tq != NULL) {
 		retval = taskqueue_poll_is_busy(tq, &work->work_task);
 		taskqueue_drain(tq, &work->work_task);
-		{
-			SDT_PROBE2(linuxkpi_work, , , flush__done, work,
-			    retval);
-			return (retval);
-		}
 	}
+	SDT_PROBE2(linuxkpi_work, , , flush__done, work, retval);
+	return (retval);
 }
 
 /*
@@ -734,19 +752,21 @@ linux_flush_delayed_work(struct delayed_work *dwork)
 	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, NULL,
 	    "linux_flush_delayed_work() might sleep");
 
+	mtx_lock(&dwork->timer.mtx);
 	switch (atomic_read(&dwork->work.state)) {
 	case WORK_ST_IDLE:
+		mtx_unlock(&dwork->timer.mtx);
 		return (false);
 	case WORK_ST_TIMER:
-		if (linux_cancel_timer(dwork, 1))
+		if (callout_stop(&dwork->timer.callout) == 1)
 			linux_delayed_work_enqueue(dwork);
-		/* FALLTHROUGH */
-	default:
-		tq = dwork->work.work_queue->taskqueue;
-		retval = taskqueue_poll_is_busy(tq, &dwork->work.work_task);
-		taskqueue_drain(tq, &dwork->work.work_task);
-		return (retval);
+		break;
 	}
+	tq = dwork->work.work_queue->taskqueue;
+	retval = taskqueue_poll_is_busy(tq, &dwork->work.work_task);
+	mtx_unlock(&dwork->timer.mtx);
+	taskqueue_drain(tq, &dwork->work.work_task);
+	return (retval);
 }
 
 /*
@@ -839,6 +859,8 @@ linux_work_init(void *arg)
 {
 	int max_wq_cpus = mp_ncpus + 1;
 
+	linux_work_submit_pool = mtx_pool_create("lkpi submit", 128, MTX_DEF);
+
 	/* avoid deadlock when there are too few threads */
 	if (max_wq_cpus < 4)
 		max_wq_cpus = 4;
@@ -871,6 +893,7 @@ linux_work_uninit(void *arg)
 {
 	destroy_workqueue(linux_system_short_wq);
 	destroy_workqueue(linux_system_long_wq);
+	mtx_pool_destroy(&linux_work_submit_pool);
 
 	/* clear workqueue pointers */
 	system_long_wq = NULL;

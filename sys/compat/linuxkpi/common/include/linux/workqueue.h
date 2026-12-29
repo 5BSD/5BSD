@@ -204,6 +204,10 @@ do {									\
 #define	cancel_delayed_work_sync(dwork) \
 	linux_cancel_delayed_work_sync(dwork)
 
+#define	disable_work(work)	linux_disable_work(work)
+#define	enable_work(work)	linux_enable_work(work)
+#define	disable_delayed_work(work) linux_disable_delayed_work(work)
+
 #define	disable_work_sync(work)	\
 	linux_disable_work_sync(work)
 
