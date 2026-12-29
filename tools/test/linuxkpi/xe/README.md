@@ -54,3 +54,12 @@ cc -o render-test render-test.c $(pkg-config --cflags --libs egl glesv2 libdrm g
 ./panel-test /dev/dri/card0
 ./render-test /dev/dri/renderD128
 ```
+
+The optional `./desktop.sh --virtual` check starts an isolated Plasma
+shell on a KWin virtual output. It requires a video-group user, a writable
+test directory, Xe already loaded, Plasma 6 including kactivitymanagerd,
+qdbus6, kscreen-doctor, Xwayland and glxinfo. It never loads Xe or
+starts SDDM. It checks both renderer strings and leaves private logs
+under desktop.*. The tighter startup and cleanup checks added after the
+unexpected reboot have only been checked with Xe absent. Do not repeat
+on a production host while the reboot remains unexplained.
