@@ -29,16 +29,25 @@ struct device {
  void (*bsd_async_put)(struct device *);
 };
 struct module { int unused; };
+/*
+ * The requesting KLD.  The request takes no reference on it, as FreeBSD
+ * main does: its count stays 1 throughout.  THIS_MODULE is the value an
+ * amd64 KLD passes, which R_X86_64_32S truncates so that it names no linker
+ * file.  The linker mocks below serve sources older than
+ * fix/iwlwifi-firmware-load, whose module hold makes this fixture fail at
+ * its first THIS_MODULE request; the current source uses none of them.
+ */
 struct linker_file { int refs; };
 typedef struct linker_file *linker_file_t;
 static struct linker_file module = { .refs = 1 };
-static bool module_present = true;
+static struct module truncated_this_module;
+#define THIS_MODULE (&truncated_this_module)
 static int async_refs, async_error, unbinds;
 static bool unbind_requested;
-static int linker_file_foreach(int (*fn)(linker_file_t, void *), void *arg) {
- return module_present ? fn(&module, arg) : 0;
+static __unused int linker_file_foreach(int (*fn)(linker_file_t, void *), void *arg) {
+ return fn(&module, arg);
 }
-static int linker_release_module(void *name, void *version, linker_file_t file) {
+static __unused int linker_release_module(void *name, void *version, linker_file_t file) {
  (void)name; (void)version; assert(file->refs > 1); file->refs--; return 0;
 }
 static int async_get(struct device *dev) {
@@ -47,7 +56,7 @@ static int async_get(struct device *dev) {
  async_refs++; return 0;
 }
 static void async_put(struct device *dev) {
- (void)dev; assert(async_refs > 0 && module.refs > 1);
+ (void)dev; assert(async_refs > 0 && module.refs == 1);
  if (--async_refs == 0 && unbind_requested) { unbinds++; unbind_requested = false; }
 }
 struct firmware { const void *data; size_t datasize; };
@@ -58,6 +67,7 @@ struct lkpi_fw_task {
 	gfp_t gfp;
 	char *fw_name;
 	struct device *dev;
+	bool dev_held;
 	linker_file_t module;
 	void *drv;
 	void (*cont)(const struct linuxkpi_firmware *, void *);
@@ -76,6 +86,8 @@ static char *dupstr(const char *s) { char *p = alloc(strlen(s) + 1); strcpy(p, s
 #define malloc(n, type, flags) alloc(n)
 #define free(p, type) dealloc(p)
 #define strdup(s, type) dupstr(s)
+#define kstrdup_const(s, gfp) dupstr(s)
+#define kfree_const(p) dealloc(__DECONST(void *, p))
 #define TASK_INIT(t, pri, f, a) do { (t)->fn = (f); (t)->arg = (a); } while (0)
 #define taskqueue_thread NULL
 static int taskqueue_enqueue(void *q, struct task *t) {
@@ -89,6 +101,9 @@ static const struct firmware *firmware_get_flags(const char *name, uint32_t flag
 	(void)flags;
 	return present && strcmp(name, lookup_name != NULL ? lookup_name : expected) == 0 ? &firmware : NULL;
 }
+/* _linuxkpi_request_firmware() releases its wrapper on a failed lookup. */
+#define FIRMWARE_UNLOAD 1
+static void firmware_put(const struct firmware *f, int flags) { (void)f; (void)flags; }
 #include "sdt_test.h"
 #include "power_functions.h"
 static void callback(const struct linuxkpi_firmware *fw, void *arg) {
@@ -98,19 +113,25 @@ static void callback(const struct linuxkpi_firmware *fw, void *arg) {
 	assert(sdt_events[sdt_count - 1].args[0] == (uintptr_t)dev);
 	assert(strcmp((const char *)sdt_events[sdt_count - 1].args[1], expected) == 0);
 	assert(sdt_events[sdt_count - 1].args[2] == (fw != NULL));
-	assert(dev->refs == 2); callbacks++; delivered = fw;
+	/*
+	 * The device is held over the callback only on a bus with deferred
+	 * unbind (SDIO's async hooks); PCI keeps upstream's no reference, or
+	 * its detach fails EBUSY in this window.
+	 */
+	assert(dev->refs == (dev->bsd_async_get != NULL ? 2 : 1));
+	callbacks++; delivered = fw;
 }
 static void failing_callback(const struct linuxkpi_firmware *fw, void *arg) {
- assert(fw == NULL); assert(async_refs == 1 && module.refs == 2);
+ assert(fw == NULL); assert(async_refs == 1 && module.refs == 1);
  unbind_requested = true;
  assert(unbinds == 0);
  callback(fw, arg);
 }
 static void chained_callback(const struct linuxkpi_firmware *fw, void *arg) {
- assert(fw == NULL && async_refs == 1 && module.refs == 2);
- assert(linuxkpi_request_firmware_nowait((struct module *)&module, true,
+ assert(fw == NULL && async_refs == 1 && module.refs == 1);
+ assert(linuxkpi_request_firmware_nowait(THIS_MODULE, true,
      expected, arg, GFP_KERNEL, arg, failing_callback) == 0);
- assert(async_refs == 2 && module.refs == 3);
+ assert(async_refs == 2 && module.refs == 1);
 }
 static void freeing_callback(const struct linuxkpi_firmware *fw, void *arg) {
  callback(fw, arg);
@@ -126,7 +147,7 @@ int main(void) {
 	present = true;
 	assert(linuxkpi_request_firmware_nowait(NULL, true, name, &dev,
 	    GFP_KERNEL, &dev, callback) == 0);
-	assert(dev.refs == 2);
+	assert(dev.refs == 1);
 	memset(name, 'x', strlen(name)); dealloc(name);
 	run_queued();
 	assert(sdt_count == 4);
@@ -157,37 +178,43 @@ int main(void) {
 	/* Retain both code and bus-private state through failure callback return. */
  enqueue_error = 0;
  dev.bsd_async_get = async_get; dev.bsd_async_put = async_put;
- assert(linuxkpi_request_firmware_nowait((struct module *)&module, true,
+ assert(linuxkpi_request_firmware_nowait(THIS_MODULE, true,
      expected, &dev, GFP_KERNEL, &dev, failing_callback) == 0);
- assert(module.refs == 2 && async_refs == 1); /* unload must be busy */
+ /* The bus-private reference (SDIO's unload veto) is held; the KLD is not. */
+ assert(module.refs == 1 && async_refs == 1);
  run_queued();
  assert(module.refs == 1 && async_refs == 0 && unbinds == 1);
  assert(allocations == 0 && dev.refs == 1);
  /* A fallback queued by the callback inherits uninterrupted protection. */
  unbinds = 0;
- assert(linuxkpi_request_firmware_nowait((struct module *)&module, true,
+ assert(linuxkpi_request_firmware_nowait(THIS_MODULE, true,
      expected, &dev, GFP_KERNEL, &dev, chained_callback) == 0);
  run_queued();
- assert(module.refs == 2 && async_refs == 1 && queued != NULL);
+ assert(module.refs == 1 && async_refs == 1 && queued != NULL);
  run_queued();
  assert(module.refs == 1 && async_refs == 0 && unbinds == 1 && allocations == 0);
  /* Submission failures release every acquired reference, exactly once. */
  enqueue_error = EBUSY;
- assert(linuxkpi_request_firmware_nowait((struct module *)&module, true,
+ assert(linuxkpi_request_firmware_nowait(THIS_MODULE, true,
      expected, &dev, GFP_KERNEL, &dev, callback) == -EBUSY);
  assert(module.refs == 1 && async_refs == 0 && allocations == 0);
  async_error = -ENODEV;
- assert(linuxkpi_request_firmware_nowait((struct module *)&module, true,
+ assert(linuxkpi_request_firmware_nowait(THIS_MODULE, true,
      expected, &dev, GFP_KERNEL, &dev, callback) == -ENODEV);
  assert(module.refs == 1 && async_refs == 0 && allocations == 0 && dev.refs == 1);
- module_present = false;
- assert(linuxkpi_request_firmware_nowait((struct module *)&module, true,
-     expected, &dev, GFP_KERNEL, &dev, callback) == -ENODEV);
- assert(module.refs == 1 && allocations == 0 && queued == NULL);
+ /* A request with no callback runs and releases its references (main). */
+ async_error = enqueue_error = 0;
+ unsigned before = callbacks;
+ assert(linuxkpi_request_firmware_nowait(THIS_MODULE, true,
+     expected, &dev, GFP_KERNEL, &dev, NULL) == 0);
+ assert(queued != NULL && dev.refs == 2 && async_refs == 1);
+ run_queued();
+ assert(callbacks == before && module.refs == 1 && async_refs == 0 &&
+     allocations == 0 && dev.refs == 1);
  /* callback__done must not dereference firmware released by the callback. */
- module_present = present = true; enqueue_error = async_error = 0;
+ present = true;
  sdt_count = 0;
- assert(linuxkpi_request_firmware_nowait((struct module *)&module, true,
+ assert(linuxkpi_request_firmware_nowait(THIS_MODULE, true,
      expected, &dev, GFP_KERNEL, &dev, freeing_callback) == 0);
  run_queued();
  assert(sdt_count == 4 && strcmp(sdt_events[3].name, "callback__done") == 0);

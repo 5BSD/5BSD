@@ -258,6 +258,11 @@ ATF_TESTS_C+=	kill_zombie
 # and unloads the empty module kldcap.ko (sys/modules/kldcap_test), global.
 ATF_TESTS_C+=	kld_capmode_test
 TEST_METADATA.kld_capmode_test+=	is_exclusive="true"
+# LinuxKPI request_firmware_nowait(THIS_MODULE, ...) from a KLD, and the
+# firmware(9) /boot/firmware read behind it; loads the test module lkpifw.ko
+# (sys/modules/lkpifw_test) and writes /boot/firmware, global.
+ATF_TESTS_C+=	lkpi_firmware_test
+TEST_METADATA.lkpi_firmware_test+=	is_exclusive="true"
 .if ${MK_OPENSSL} != "no"
 ATF_TESTS_C+=	ktls_test
 ATF_TESTS_C+=	ssl_sendfile
