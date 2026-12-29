@@ -5,6 +5,7 @@
 #include <sys/module.h>
 #include <sys/proc.h>
 #include <sys/sched.h>
+#include <linux/bitmap.h>
 #include <linux/cleanup.h>
 #include <linux/pci.h>
 #include <linux/mempool.h>
@@ -210,7 +211,7 @@ test_event(module_t mod, int event, void *arg)
 	struct device *dev = &testdev;
 	void *outbuf[4] = { NULL, NULL, NULL, &xa };
 	void *zero = xa_mk_value(0), *one = xa_mk_value(1);
-	unsigned long index;
+	unsigned long index, bits[4] = { 1, 2, 4, 8 }, other[2] = { 0, 0 };
 	uint32_t id, cursor;
 	mempool_t pool = { 0 };
 	int error = 0;
@@ -221,6 +222,26 @@ test_event(module_t mod, int event, void *arg)
 	xa_init_flags(&xa, XA_FLAGS_ALLOC1);
 	INIT_WORK(&work, count_work);
 	INIT_DELAYED_WORK(&dwork, count_work);
+	/* A shift beyond the bitmap must not overwrite either sentinel. */
+	bitmap_shift_left(bits + 1, bits + 1, 3 * BITS_PER_LONG, BITS_PER_LONG);
+	CHECK(bits[0] == 1 && bits[1] == 0 && bits[2] == 4 && bits[3] == 8);
+	bits[1] = 2;
+	bitmap_shift_right(bits + 1, bits + 1, 2 * BITS_PER_LONG, BITS_PER_LONG);
+	CHECK(bits[0] == 1 && bits[1] == 0 && bits[2] == 4);
+	bitmap_shift_left(bits, bits, BITS_PER_LONG + 1, 2 * BITS_PER_LONG);
+	CHECK(bits[0] == 0 && bits[1] == 2);
+	bitmap_shift_right(bits, bits, BITS_PER_LONG + 1, 2 * BITS_PER_LONG);
+	CHECK(bits[0] == 1 && bits[1] == 0);
+	bitmap_write(bits, 0xd7, BITS_PER_LONG - 4, 8);
+	CHECK(bitmap_read(bits, BITS_PER_LONG - 4, 8) == 0xd7);
+	CHECK(bitmap_read(bits, BITS_PER_LONG, BITS_PER_LONG) == 0xd);
+	bitmap_set_value8(other, 0x1ff, 0);
+	CHECK(other[0] == 0xff);
+	bitmap_zero(other, 2 * BITS_PER_LONG);
+	other[1] = BIT(BITS_PER_LONG - 2);
+	CHECK(bitmap_weighted_or(bits, other, other, 2 * BITS_PER_LONG - 1) == 1);
+	CHECK(bits[1] == other[1]);
+	printf("LKPI BITMAP TEST PASS\n");
 	CHECK(xa_insert(&xa, 1, zero, GFP_KERNEL) == 0);
 	CHECK(radix_tree_tag_set(&xa.xa_head, 1, 1) == zero);
 	CHECK(xa_insert(&xa, 7, NULL, GFP_KERNEL) == 0);

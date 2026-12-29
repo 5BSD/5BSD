@@ -141,7 +141,7 @@ bitmap_set_value8(unsigned long *map, unsigned long value, unsigned long start)
 {
 	const unsigned int offset = (start % BITS_PER_LONG);
 	const unsigned long mask_to_clear = ~(0xFFUL << offset);
-	const unsigned long value_to_set = (value << offset);
+	const unsigned long value_to_set = (value & 0xffUL) << offset;
 
 	map += BIT_WORD(start);
 	*map &= mask_to_clear;
@@ -415,20 +415,20 @@ bitmap_shift_left(unsigned long *dst, const unsigned long *src,
 	const unsigned int off = BIT_WORD(shift);
 	const unsigned int rem = shift & (BITS_PER_LONG - 1);
 	unsigned long left, right;
-	int i, srcpos;
+	unsigned int i, srcpos;
 
-	for (i = end - 1, srcpos = end - off - 1; srcpos >= 0; i--, srcpos--) {
-		left = src[srcpos];
+	if (shift >= size) {
+		bitmap_zero(dst, size);
+		return;
+	}
+	/* Work backwards so that the source and destination may alias. */
+	for (i = end; i > off; i--) {
+		srcpos = i - off - 1;
+		left = src[srcpos] << rem;
 		right = 0;
-
-		if (rem != 0) {
-            left <<= rem;
-            if (srcpos > 0) {
-                right = src[srcpos-1];
-                right >>= (BITS_PER_LONG - rem);
-            }
-        }
-		dst[i] = left | right;
+		if (rem != 0 && srcpos != 0)
+			right = src[srcpos - 1] >> (BITS_PER_LONG - rem);
+		dst[i - 1] = left | right;
 	}
 	if (off != 0)
 		memset(dst, 0, off * sizeof(unsigned long));
@@ -446,6 +446,10 @@ bitmap_shift_right(unsigned long *dst, const unsigned long *src,
 	unsigned long left, right;
 	unsigned int i, srcpos;
 
+	if (shift >= size) {
+		bitmap_zero(dst, size);
+		return;
+	}
 	for (i = 0, srcpos = off; srcpos < end; i++, srcpos++) {
 		right = src[srcpos];
 		left = 0;
@@ -490,7 +494,7 @@ bitmap_free(const unsigned long *bitmap)
 static inline unsigned long
 bitmap_read(const unsigned long *src, unsigned long start, unsigned long nr)
 {
-    size_t i = BIT_WORD(start);
+	size_t i = BIT_WORD(start);
 	unsigned long off, space, low, high;
 
 	if (nr == 0 || nr > BITS_PER_LONG)
@@ -536,7 +540,8 @@ static inline unsigned int
 bitmap_weighted_or(unsigned long *dst, unsigned long *first,
 	unsigned long *second, unsigned int nr)
 {
-	unsigned int end, i, mask, weight;
+	unsigned long mask;
+	unsigned int end, i, weight;
 
 	end = nr / BITS_PER_LONG;
 	weight = 0;

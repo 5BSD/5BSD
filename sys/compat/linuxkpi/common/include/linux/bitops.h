@@ -43,7 +43,7 @@
 #define	BITS_PER_LONG_LONG	(__SIZEOF_LONG_LONG__ * __CHAR_BIT__)
 
 #define	BITMAP_FIRST_WORD_MASK(start)	(~0UL << ((start) % BITS_PER_LONG))
-#define	BITMAP_LAST_WORD_MASK(n)	(~0UL >> (BITS_PER_LONG - (n)))
+#define	BITMAP_LAST_WORD_MASK(n)	(~0UL >> (-(unsigned long)(n) & (BITS_PER_LONG - 1)))
 #define	BITS_TO_LONGS(n)	howmany((n), BITS_PER_LONG)
 #define	BIT_MASK(nr)		(1UL << ((nr) & (BITS_PER_LONG - 1)))
 #define	BIT_WORD(nr)		((nr) / BITS_PER_LONG)
