@@ -51,7 +51,8 @@ lkpi_u128_div(struct lkpi_u128 *n, uint32_t d)
  * Format the byte count "size" * "blk_size" into "buf" with three
  * significant figures and a unit: powers of 1000 (kB, MB, ...) for
  * STRING_UNITS_10, powers of 1024 (KiB, MiB, ...) for STRING_UNITS_2.
- * A count below the first multiple is printed whole, in bytes.  The
+ * A count below the first multiple is in bytes and follows the same
+ * rule ("1.00 B", "16.0 B", "512 B"), except that zero is "0 B".  The
  * value is rounded to nearest, halves upwards, and a figure that rounds
  * up to a whole next unit is printed in that unit ("1.00 MB", never
  * "1000 kB").  In binary units 1000 to 1023 keep all four digits.
@@ -62,7 +63,8 @@ lkpi_u128_div(struct lkpi_u128 *n, uint32_t d)
  * down.
  *
  * Returns what snprintf() returns: the length of the full text, which
- * is cut to fit "len".
+ * is cut to fit "len".  A negative "len" is refused: nothing is written
+ * and the result is 0.
  */
 int
 linux_string_get_size(uint64_t size, uint64_t blk_size,
@@ -79,6 +81,9 @@ linux_string_get_size(uint64_t size, uint64_t blk_size,
 	u_int decimals, digits, unit;
 
 	CTASSERT(nitems(names_10) == nitems(names_2));
+
+	if (len < 0)
+		return (0);
 
 	if (units == STRING_UNITS_10) {
 		names = names_10;
@@ -97,8 +102,8 @@ linux_string_get_size(uint64_t size, uint64_t blk_size,
 	/* At the largest unit the whole part fits: 2^128 / 10^24 < 2^49. */
 	whole = val.lo;
 
-	if (unit == 0)
-		return (snprintf(buf, len, "%ju B", (uintmax_t)whole));
+	if (whole == 0 && unit == 0)
+		return (snprintf(buf, len, "0 B"));
 
 	for (;;) {
 		for (digits = 1, tmp = whole; tmp >= 10; tmp /= 10)

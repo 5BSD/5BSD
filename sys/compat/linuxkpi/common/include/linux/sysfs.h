@@ -75,13 +75,19 @@ struct attribute_group {
 	mode_t			(*is_visible)(struct kobject *,
 				    struct attribute *, int);
 	struct attribute	**attrs;
-	/* The same version as the const handlers in struct bin_attribute. */
+	/*
+	 * The same version as the const handlers in struct bin_attribute.
+	 * Neither is_visible nor is_bin_visible is consulted: every
+	 * attribute of a group is created with its own mode.
+	 */
 #if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION >= 61700
 	const struct bin_attribute	*const *bin_attrs;
 	mode_t			(*is_bin_visible)(struct kobject *,
 				    const struct bin_attribute *, int);
 #else
 	struct bin_attribute	**bin_attrs;
+	mode_t			(*is_bin_visible)(struct kobject *,
+				    struct bin_attribute *, int);
 #endif
 };
 
@@ -116,36 +122,17 @@ typedef struct bin_attribute **linux_bin_attr_iter_t;
 		NULL,							\
 	}
 
-typedef ssize_t __sysfs_bin_rw_handler_new(struct linux_file *, struct kobject *,
-    const struct bin_attribute *, char *, loff_t, size_t);
-
 /*
- * A handler with the const prototype goes to read_new/write_new.  From
- * 6.17 on read/write have that prototype themselves and take it directly.
+ * The handlers go to read and write, whose prototype follows
+ * LINUXKPI_VERSION (see struct bin_attribute).  A consumer written for
+ * Linux 6.13 to 6.16 that has handlers with the const prototype sets
+ * read_new and write_new itself; these macros do not sort handlers by
+ * type.
  */
-#if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION >= 61700
 #define	__BIN_ATTR(_name, _mode, _read, _write, _size) {		\
 	.attr = { .name = __stringify(_name), .mode = _mode },		\
 	.read = _read, .write  = _write, .size = _size,			\
 }
-#else
-#define	__BIN_ATTR(_name, _mode, _read, _write, _size) {		\
-	.attr = { .name = __stringify(_name), .mode = _mode },		\
-	.read = _Generic(_read,						\
-	    __sysfs_bin_rw_handler_new *: NULL,				\
-	    default: _read),						\
-	.read_new = _Generic(_read,					\
-	    __sysfs_bin_rw_handler_new *: _read,			\
-	    default: NULL),						\
-	.write  = _Generic(_write,					\
-	    __sysfs_bin_rw_handler_new *: NULL,				\
-	    default: _write),						\
-	.write_new = _Generic(_write,					\
-	    __sysfs_bin_rw_handler_new *: _write,			\
-	    default: NULL),						\
-	.size = _size,							\
-}
-#endif
 #define	__BIN_ATTR_RO(_name, _size) {					\
 	.attr = { .name = __stringify(_name), .mode = 0444 },		\
 	.read = _name##_read, .size = _size,				\
@@ -350,6 +337,7 @@ sysctl_handle_bin_attr(SYSCTL_HANDLER_ARGS)
 	struct kobject *kobj;
 	struct bin_attribute *attr;
 	char *buf;
+	size_t newlen;
 	int error;
 	ssize_t len;
 
@@ -364,10 +352,17 @@ sysctl_handle_bin_attr(SYSCTL_HANDLER_ARGS)
 	/*
 	 * As in Linux, a read reaches the driver only when the mode has a
 	 * read bit and a read handler exists, and a write only with a write
-	 * bit and a write handler.  An attribute that cannot be read (a
-	 * write-only one) reads as zeroes, as it always has here, so a
-	 * length query on any attribute is safe; a write that cannot be
-	 * delivered is dropped, also as before.
+	 * bit and a write handler.
+	 *
+	 * An attribute that cannot be read (a write-only one) reads as a
+	 * page of zeroes, as it always has here: sysctl(8) asks for the old
+	 * value with every write, so refusing the read would refuse every
+	 * write to such an attribute.
+	 *
+	 * A write that cannot be delivered is refused: EPERM without a
+	 * write bit, EIO without a handler.  The new value is at most a
+	 * page (E2BIG beyond) and is handed to the driver whole, at offset
+	 * 0 with its own length.
 	 */
 	if ((attr->attr.mode & 0444) != 0 &&
 	    (attr->read_new != NULL || attr->read != NULL)) {
@@ -386,20 +381,34 @@ sysctl_handle_bin_attr(SYSCTL_HANDLER_ARGS)
 		}
 	}
 
-	error = sysctl_handle_opaque(oidp, buf, PAGE_SIZE, req);
-	if (error != 0 || req->newptr == NULL ||
-	    (attr->attr.mode & 0222) == 0 ||
-	    (attr->write_new == NULL && attr->write == NULL))
+	error = SYSCTL_OUT(req, buf, PAGE_SIZE);
+	if (error != 0 || req->newptr == NULL)
+		goto out;
+	if ((attr->attr.mode & 0222) == 0) {
+		error = EPERM;
+		goto out;
+	}
+	if (attr->write_new == NULL && attr->write == NULL) {
+		error = EIO;
+		goto out;
+	}
+	newlen = req->newlen - req->newidx;
+	if (newlen > PAGE_SIZE) {
+		error = E2BIG;
+		goto out;
+	}
+	error = SYSCTL_IN(req, buf, newlen);
+	if (error != 0)
 		goto out;
 
 	if (attr->write_new != NULL)
 		len = attr->write_new(
 		    NULL, /* <-- struct file, unimplemented */
-		    kobj, attr, buf, req->newidx, req->newlen);
+		    kobj, attr, buf, 0, newlen);
 	else
 		len = attr->write(
 		    NULL, /* <-- struct file, unimplemented */
-		    kobj, attr, buf, req->newidx, req->newlen);
+		    kobj, attr, buf, 0, newlen);
 	if (len < 0)
 		error = -len;
 out:
@@ -565,10 +574,17 @@ sysfs_merge_group(struct kobject *kobj, const struct attribute_group *grp)
 	return (sysfs_create_group(kobj, grp));
 }
 
+/*
+ * Bring an existing group in line with its description.  Nothing here
+ * depends on is_visible, so that is: create it afresh.  Creating it a
+ * second time on top of the first would take a second reference on a named
+ * group's node, which one sysfs_remove_group() would then not remove.
+ */
 static inline int
 sysfs_update_group(struct kobject *kobj, const struct attribute_group *grp)
 {
 
+	sysfs_remove_group(kobj, grp);
 	return (sysfs_create_group(kobj, grp));
 }
 

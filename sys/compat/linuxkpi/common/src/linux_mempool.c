@@ -59,6 +59,11 @@ linux_mempool_create(int min_nr, mempool_alloc_t alloc_fn,
 /*
  * On failure the pool is left such that mempool_exit() does nothing: no
  * lock is initialised and elements is NULL.
+ *
+ * The pool's memory need not be zeroed: mempool_create() passes a fresh
+ * kmalloc() block, and callers embed pools in structures and on the stack.
+ * MTX_NEW tells mtx_init() not to look for an earlier lock in whatever the
+ * memory holds, as spin_lock_init() and mutex_init() do.
  */
 int
 linux_mempool_init(mempool_t *pool, int min_nr, mempool_alloc_t alloc_fn,
@@ -96,7 +101,7 @@ linux_mempool_init(mempool_t *pool, int min_nr, mempool_alloc_t alloc_fn,
 		}
 		pool->cur_nr++;
 	}
-	mtx_init(&pool->lock, "lkpi mempool", NULL, MTX_DEF);
+	mtx_init(&pool->lock, "lkpi mempool", NULL, MTX_DEF | MTX_NEW);
 
 	return (0);
 }
@@ -108,7 +113,16 @@ linux_mempool_exit(mempool_t *pool)
 
 	if (pool->elements == NULL)
 		return;
-	MPASS(pool->waiters == 0);
+	/*
+	 * Nobody may be asleep in mempool_alloc() on a pool that is torn
+	 * down (a caller error in Linux as well).  Look under the lock, so
+	 * that a sleeper that is just arriving is seen.
+	 */
+	mtx_lock(&pool->lock);
+	KASSERT(pool->waiters == 0,
+	    ("%s: pool %p has %u sleeping allocations", __func__, pool,
+	    pool->waiters));
+	mtx_unlock(&pool->lock);
 	mtx_destroy(&pool->lock);
 	for (i = 0; i < pool->cur_nr; i++)
 		pool->free_fn(pool->elements[i], pool->data);
@@ -174,6 +188,17 @@ linux_mempool_initialized(mempool_t *pool)
  * the allocator is tried, so a free that completes at any time after the
  * sample is seen under the lock and the sleep is skipped: no wakeup is
  * lost, and nothing is polled.
+ *
+ * Differences from Linux, both deliberate:
+ * - Linux also wakes a sleeping caller every few seconds to try the
+ *   allocator again.  Here nothing wakes it but a mempool_free() on this
+ *   pool.  A caller therefore sleeps for good if the allocator fails while
+ *   no element of this pool is outstanding and none is in reserve (a pool
+ *   with min_nr 0, or an allocator with a budget of its own that other
+ *   users exhaust); Linux would recover once the allocator did.
+ * - The allocator is called with the caller's mask unchanged, so a
+ *   kmalloc pool asked with GFP_KERNEL sleeps in the VM and reaches for
+ *   its reserve only if that fails.
  */
 void *
 linux_mempool_alloc(mempool_t *pool, gfp_t flags)

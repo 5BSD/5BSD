@@ -28,10 +28,14 @@
 #include <linux/find.h>
 #include <linux/hashtable.h>
 #include <linux/hrtimer.h>
+#include <linux/i2c.h>
+#include <linux/int_log.h>
 #include <linux/kfifo.h>
 #include <linux/list.h>
 #include <linux/mutex.h>
+#include <linux/rcupdate.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/string_helpers.h>
 #include <linux/uuid.h>
 
@@ -105,6 +109,115 @@ out:
 		kfifo_free(&pf);
 	return (error);
 }
+
+#ifndef LKPI_XE_TEST_RED
+/*
+ * The bulk calls count elements: bytes for the generic struct kfifo,
+ * whatever the buffer points to, and whole elements for a typed fifo.
+ * Every kfifo macro is expanded here or in th_kfifo(), the spin-locked
+ * ones included.
+ *
+ * Red on ceae55a0961: the bulk calls copied "_n" objects of the buffer's
+ * type one by one, so kfifo_in(&bf, &rec[0], 4) with a uint32_t buffer
+ * stored the low bytes of four words, and the matching kfifo_out() wrote
+ * four words where four bytes were asked for.  The buffers below are
+ * arrays with guard words so that the old code stays inside them and
+ * fails at a check.  A void or structure buffer did not compile there at
+ * all, so those lines are left out of a build against it.
+ */
+struct th_rec {
+	uint32_t	a;
+	uint16_t	b;
+	uint16_t	c;
+};
+
+static int
+th_kfifo_bytes(void)
+{
+	static const uint32_t guard = 0xa5a5a5a5;
+	struct kfifo bf;
+	DECLARE_KFIFO(tf, struct th_rec, 4);
+	struct th_rec recs[5], got[5];
+	uint32_t word[4] = { 0x11223344, guard, guard, guard };
+	uint32_t back[4] = { 0, guard, guard, guard };
+	uint8_t bytes[16];
+	spinlock_t lock;
+	int error = 0, i;
+	bool allocated = false;
+#ifndef LKPI_XE_TEST_RED2
+	const void *cvp;
+	void *vp;
+#endif
+
+	spin_lock_init(&lock);
+	memset(&bf, 0, sizeof(bf));
+	LKPI_CHECK(kfifo_alloc(&bf, 16, GFP_KERNEL) == 0);
+	allocated = true;
+	LKPI_CHECK(kfifo_is_empty(&bf) && !kfifo_is_full(&bf));
+
+	/* One uint32_t is four elements of a byte fifo. */
+	LKPI_CHECK(kfifo_in(&bf, &word[0], sizeof(word[0])) == 4);
+	LKPI_CHECK(kfifo_len(&bf) == 4);
+	LKPI_CHECK(kfifo_out_peek(&bf, &back[0], sizeof(back[0])) == 4);
+	LKPI_CHECK(back[0] == word[0] && back[1] == guard &&
+	    back[2] == guard && back[3] == guard);
+	back[0] = 0;
+	LKPI_CHECK(kfifo_out(&bf, &back[0], sizeof(back[0])) == 4);
+	LKPI_CHECK(back[0] == word[0] && back[1] == guard &&
+	    back[2] == guard && back[3] == guard && kfifo_is_empty(&bf));
+
+	/* A record that wraps: 10 bytes in and out, then 8 across the end. */
+	for (i = 0; i < 16; i++)
+		bytes[i] = 0x80 + i;
+	LKPI_CHECK(kfifo_in(&bf, bytes, 10) == 10);
+	LKPI_CHECK(kfifo_out(&bf, bytes, 10) == 10 && bytes[9] == 0x89);
+	LKPI_CHECK(bf.first == 14 && bf.last == 14);
+#ifndef LKPI_XE_TEST_RED2
+	/* A structure as the buffer did not compile on ceae55a0961. */
+	recs[0] = (struct th_rec){ 0xdeadbeef, 0x1234, 0x5678 };
+	LKPI_CHECK(kfifo_in_spinlocked(&bf, &recs[0], sizeof(recs[0]),
+	    &lock) == sizeof(recs[0]));
+	memset(got, 0, sizeof(got));
+	LKPI_CHECK(kfifo_out_spinlocked(&bf, &got[0], sizeof(got[0]),
+	    &lock) == sizeof(got[0]));
+	LKPI_CHECK(memcmp(&got[0], &recs[0], sizeof(recs[0])) == 0 &&
+	    got[1].a == 0);
+#endif
+	/* More than fits, and more than is there. */
+	LKPI_CHECK(kfifo_in(&bf, bytes, 16) == 16 && kfifo_is_full(&bf));
+	LKPI_CHECK(kfifo_in(&bf, bytes, 1) == 0);
+	LKPI_CHECK(kfifo_out(&bf, bytes, 10) == 10);
+	LKPI_CHECK(kfifo_out(&bf, bytes, 10) == 6 && kfifo_is_empty(&bf));
+#ifndef LKPI_XE_TEST_RED2
+	/* The buffer of a byte fifo may be void. */
+	cvp = &word[0];
+	vp = &back[0];
+	back[0] = 0;
+	LKPI_CHECK(kfifo_in(&bf, cvp, 4) == 4 && kfifo_out(&bf, vp, 4) == 4);
+	LKPI_CHECK(back[0] == word[0] && back[1] == guard);
+#endif
+
+	/* A typed fifo counts records. */
+	INIT_KFIFO(tf);
+	for (i = 0; i < 5; i++)
+		recs[i] = (struct th_rec){ 1000 + i, 10 + i, 20 + i };
+	LKPI_CHECK(kfifo_in(&tf, recs, 3) == 3 && kfifo_len(&tf) == 3);
+	LKPI_CHECK(kfifo_put(&tf, recs[3]) && kfifo_is_full(&tf));
+	LKPI_CHECK(kfifo_get(&tf, &got[0]) && got[0].a == 1000);
+	LKPI_CHECK(kfifo_in_spinlocked(&tf, &recs[3], 2, &lock) == 1);
+	memset(got, 0, sizeof(got));
+	LKPI_CHECK(kfifo_out_peek(&tf, got, 5) == 4);
+	LKPI_CHECK(kfifo_out_spinlocked(&tf, got, 5, &lock) == 4);
+	LKPI_CHECK(got[0].a == 1001 && got[1].a == 1002 && got[2].a == 1003 &&
+	    got[3].a == 1003 && got[3].c == 23 && got[4].a == 0);
+	LKPI_CHECK(kfifo_is_empty(&tf));
+out:
+	if (allocated)
+		kfifo_free(&bf);
+	spin_lock_destroy(&lock);
+	return (error);
+}
+#endif /* !LKPI_XE_TEST_RED */
 
 /*
  * bitmap_read()/bitmap_write().  Not red on 64b07efbc3e (the code there
@@ -352,6 +465,15 @@ th_string_get_size(void)
 		const char	*want;
 	} rows[] = {
 		{ 1, 512, STRING_UNITS_2, "512 B" },
+		/*
+		 * Below 100 bytes: three figures as everywhere else.  Red on
+		 * ceae55a0961, which printed "1 B", "16 B", "99 B".
+		 */
+		{ 1, 1, STRING_UNITS_2, "1.00 B" },
+		{ 1, 1, STRING_UNITS_10, "1.00 B" },
+		{ 16, 1, STRING_UNITS_10, "16.0 B" },
+		{ 99, 1, STRING_UNITS_2, "99.0 B" },
+		{ 100, 1, STRING_UNITS_2, "100 B" },
 		{ 0, 512, STRING_UNITS_2, "0 B" },
 		{ 7, 0, STRING_UNITS_10, "0 B" },
 		{ 1023, 1, STRING_UNITS_2, "1023 B" },
@@ -404,6 +526,12 @@ th_string_get_size(void)
 	memset(buf, 'x', sizeof(buf));
 	len = string_get_size(1536, 1, STRING_UNITS_2, buf, 5);
 	LKPI_CHECK(len == 8 && strcmp(buf, "1.50") == 0 && buf[5] == 'x');
+#ifndef LKPI_XE_TEST_RED
+	/* A negative length is refused and nothing is written. */
+	memset(buf, 'x', sizeof(buf));
+	len = string_get_size(1536, 1, STRING_UNITS_2, buf, -1);
+	LKPI_CHECK(len == 0 && buf[0] == 'x');
+#endif
 out:
 	return (error);
 }
@@ -555,6 +683,30 @@ th_cond_guard(void)
 		LKPI_CHECK(l.held == 0 && l.unlocks == 5);
 		l.busy = false;
 
+		/*
+		 * Leaving the body early.  A break or continue in the body
+		 * ends the guard and nothing else: the lock is released
+		 * once and the enclosing loop goes on.
+		 */
+		ran = failed = 0;
+		for (int pass = 0; pass < 3; pass++) {
+			l.busy = pass == 1;
+			scoped_cond_guard(th_try3, failed++, &l) {
+				ran++;
+				if (l.held != 1)
+					ran += 100;
+				if (pass == 0)
+					break;
+				continue;
+			}
+			if (l.held != 0)
+				ran += 1000;
+			ran += 10;
+		}
+		l.busy = false;
+		LKPI_CHECK(ran == 32 && failed == 1);
+		LKPI_CHECK(l.held == 0 && l.unlocks == 7);
+
 		/* The real classes: a mutex this thread already holds. */
 		mutex_init(&m);
 		mutex_lock(&m);
@@ -678,6 +830,128 @@ out:
 	return (error);
 }
 
+#ifndef LKPI_XE_TEST_RED
+static struct completion th_timer_done;
+
+static enum hrtimer_restart
+th_timer_fired(struct hrtimer *timer __unused)
+{
+	complete(&th_timer_done);
+	return (HRTIMER_NORESTART);
+}
+
+/*
+ * intlog10(): log10 in units of 2^-24, never above the true value and
+ * less than two units below it (linux/int_log.h says why).  The "want"
+ * column is floor(log10(v) * 2^24), computed outside the kernel.  The
+ * function was rewritten for its origin; both sides pass.
+ */
+static int
+th_intlog10(void)
+{
+	static const struct {
+		uint32_t	v;
+		uint32_t	want;
+	} rows[] = {
+		{ 1, 0 }, { 2, 5050445 }, { 3, 8004766 }, { 7, 14178392 },
+		{ 10, 16777216 }, { 99, 33481202 }, { 100, 33554432 },
+		{ 1000, 50331648 }, { 1024, 50504452 }, { 65535, 80807012 },
+		{ 65536, 80807124 }, { 1000000, 100663296 },
+		{ 123456789, 135753094 }, { 1000000000, 150994944 },
+		{ 0x7fffffff, 156563803 }, { 0xffffffff, 161614248 },
+	};
+	uint32_t got, prev;
+	u_int i;
+	int error = 0;
+
+	LKPI_CHECK(intlog10(0) == 0);
+	prev = 0;
+	for (i = 0; i < nitems(rows); i++) {
+		got = intlog10(rows[i].v);
+		if (got > rows[i].want || rows[i].want - got > 2 ||
+		    got < prev) {
+			printf("LKPI FAIL %s: intlog10(%u) = %u, want %u\n",
+			    __func__, rows[i].v, got, rows[i].want);
+			error = EINVAL;
+		}
+		prev = got;
+	}
+out:
+	return (error);
+}
+
+/*
+ * i2c_master_send() and i2c_master_recv(): one message to or from the
+ * client's address through the adapter's transfer function.  The adapter
+ * here is only an algorithm; nothing is registered.  The two functions
+ * were rewritten for their origin and both sides pass, except the last
+ * check: an adapter that reports neither a completed message nor an errno
+ * now gives -EIO (ceae55a0961 returned its 0).
+ */
+static struct i2c_msg th_i2c_seen;
+static uint8_t th_i2c_data[4];
+static int th_i2c_result;
+
+static int
+th_i2c_xfer(struct i2c_adapter *adapter __unused, struct i2c_msg *msgs,
+    int nmsgs)
+{
+	if (nmsgs != 1)
+		return (-E2BIG);
+	th_i2c_seen = msgs[0];
+	if (th_i2c_result == 1 && msgs[0].len <= sizeof(th_i2c_data)) {
+		if ((msgs[0].flags & I2C_M_RD) != 0)
+			memcpy(msgs[0].buf, th_i2c_data, msgs[0].len);
+		else
+			memcpy(th_i2c_data, msgs[0].buf, msgs[0].len);
+	}
+	return (th_i2c_result);
+}
+
+static int
+th_i2c(void)
+{
+	static const struct i2c_algorithm algo = { .master_xfer = th_i2c_xfer };
+	static const char out[3] = { 0x11, 0x22, 0x33 };
+	struct i2c_adapter adapter;
+	struct i2c_client client;
+	char in[3];
+	int error = 0;
+
+	memset(&adapter, 0, sizeof(adapter));
+	adapter.algo = &algo;
+	memset(&client, 0, sizeof(client));
+	client.addr = 0x50;
+	client.adapter = &adapter;
+
+	th_i2c_result = 1;
+	LKPI_CHECK(i2c_master_send(&client, out, 3) == 3);
+	LKPI_CHECK(th_i2c_seen.addr == 0x50 && th_i2c_seen.flags == 0 &&
+	    th_i2c_seen.len == 3 && th_i2c_seen.buf == (const uint8_t *)out);
+	LKPI_CHECK(memcmp(th_i2c_data, out, 3) == 0);
+	memset(in, 0, sizeof(in));
+	LKPI_CHECK(i2c_master_recv(&client, in, 3) == 3);
+	LKPI_CHECK(th_i2c_seen.flags == I2C_M_RD && th_i2c_seen.len == 3 &&
+	    th_i2c_seen.buf == (uint8_t *)in && memcmp(in, out, 3) == 0);
+	/* Ten-bit addressing is the client's, and nothing else of its flags. */
+	client.flags = I2C_M_TEN | I2C_M_RD;
+	LKPI_CHECK(i2c_master_send(&client, out, 1) == 1 &&
+	    th_i2c_seen.flags == I2C_M_TEN);
+	LKPI_CHECK(i2c_master_recv(&client, in, 2) == 2 &&
+	    th_i2c_seen.flags == (I2C_M_TEN | I2C_M_RD));
+	client.flags = 0;
+	/* The adapter's errno comes back as it is. */
+	th_i2c_result = -ENXIO;
+	LKPI_CHECK(i2c_master_send(&client, out, 3) == -ENXIO);
+	LKPI_CHECK(i2c_master_recv(&client, in, 3) == -ENXIO);
+	th_i2c_result = 0;
+	LKPI_CHECK(i2c_master_send(&client, out, 3) == -EIO);
+	LKPI_CHECK(i2c_master_recv(&client, in, 3) == -EIO);
+out:
+	return (error);
+}
+#endif /* !LKPI_XE_TEST_RED */
+
 /*
  * Compile-time and small checks.  None of these compiles or holds on
  * 64b07efbc3e, so they are left out of a red build.
@@ -691,8 +965,12 @@ th_small(void)
 	struct hrtimer timer;
 	guid_t g = GUID_INIT(0x01020304, 0x0506, 0x0708,
 	    9, 10, 11, 12, 13, 14, 15, 16);
+	const sbintime_t step = nstosbt(10 * NSEC_PER_MSEC);
+	sbintime_t before, expiry;
 	u64 moved = 0;
 	bool armed = false;
+	guid_t other, *slots[3] = { &g, &other, NULL };
+	int n;
 
 	/* UEFI 2.10 N.2.1: the CPER severities are firmware values. */
 	CTASSERT(CPER_SEV_RECOVERABLE == 0 && CPER_SEV_FATAL == 1 &&
@@ -700,29 +978,96 @@ th_small(void)
 
 	/*
 	 * hrtimer_forward_now() is one expression: it is a whole statement
-	 * in front of an else, and its value is the number of intervals
-	 * added, which is never 0 (linux_hrtimer.c, fixed with this round).
-	 * The timer is set an hour out and cancelled.
+	 * in front of an else, and its value is the overrun count.
+	 *
+	 * A timer whose expiry is an hour ahead is left alone and the count
+	 * is 0.  Red on ceae55a0961, which re-armed the timer and said 1.
 	 */
-	hrtimer_setup(&timer, NULL, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	hrtimer_setup(&timer, th_timer_fired, CLOCK_MONOTONIC,
+	    HRTIMER_MODE_REL);
 	armed = true;
+	hrtimer_start(&timer, ns_to_ktime(3600 * NSEC_PER_SEC),
+	    HRTIMER_MODE_REL);
+	expiry = timer.callout.c_time;
 	if (moved == 0)
-		hrtimer_forward_now(&timer, ns_to_ktime(3600 * NSEC_PER_SEC));
+		hrtimer_forward_now(&timer, ns_to_ktime(NSEC_PER_SEC));
 	else
 		moved = 99;
 	LKPI_CHECK(moved == 0 && hrtimer_active(&timer));
-	moved = hrtimer_forward_now(&timer, ns_to_ktime(3600 * NSEC_PER_SEC));
-	LKPI_CHECK(moved == 1);
+	moved = hrtimer_forward_now(&timer, ns_to_ktime(NSEC_PER_SEC));
+	LKPI_CHECK(moved == 0 && timer.callout.c_time == expiry);
+	LKPI_CHECK(hrtimer_cancel(&timer) == 1 && !hrtimer_active(&timer));
+
+	/*
+	 * A timer that expired some intervals ago: the count is the number
+	 * of intervals it takes to pass the current time, no more, and the
+	 * new expiry is the old one plus that many.  The timer fires after
+	 * a millisecond (its handler signals), then at least five 10 ms
+	 * intervals are let go by.  Nothing here depends on how late the
+	 * thread runs: the count is checked against the two expiry times
+	 * and the clock, not against a fixed number.  Red on ceae55a0961,
+	 * which said 1.
+	 */
+	init_completion(&th_timer_done);
+	hrtimer_start(&timer, ns_to_ktime(NSEC_PER_MSEC), HRTIMER_MODE_REL);
+	wait_for_completion(&th_timer_done);
+	expiry = timer.callout.c_time;
+	pause_sbt("lkpihr", 5 * step + SBT_1MS, 0, C_HARDCLOCK);
+	before = sbinuptime();
+	moved = hrtimer_forward_now(&timer, ns_to_ktime(10 * NSEC_PER_MSEC));
+	LKPI_CHECK(moved >= 5 && hrtimer_active(&timer));
+	LKPI_CHECK(timer.callout.c_time == expiry + (sbintime_t)moved * step);
+	LKPI_CHECK(timer.callout.c_time > before);
+	LKPI_CHECK(timer.callout.c_time - step <= sbinuptime());
+	(void)hrtimer_cancel(&timer);
+	/* A fired or cancelled timer may be forwarded again at once: 0. */
+	hrtimer_start(&timer, ns_to_ktime(3600 * NSEC_PER_SEC),
+	    HRTIMER_MODE_REL);
+	LKPI_CHECK(hrtimer_forward_now(&timer, ns_to_ktime(1)) == 0);
 	LKPI_CHECK(hrtimer_cancel(&timer) == 1 && !hrtimer_active(&timer));
 
 	/* guid_t is a type of its own again, with upstream's member. */
 	LKPI_CHECK(sizeof(g.x) == UUID_SIZE && g.x[0] == 0x04 && g.x[15] == 16);
 	LKPI_CHECK(!guid_is_null(&g) && guid_is_null(&guid_null));
 
+	/*
+	 * uuid_is_valid(): 8-4-4-4-12 hexadecimal digits, either case.  The
+	 * function was rewritten for its origin; these pass on both sides.
+	 */
 	LKPI_CHECK(uuid_is_valid("01234567-89ab-cdef-0123-456789ABCDEF"));
+	LKPI_CHECK(uuid_is_valid("ffffffff-FFFF-0000-aAaA-000000000000"));
 	LKPI_CHECK(!uuid_is_valid("01234567-89ab-cdef-0123456789ABCDEF-"));
 	LKPI_CHECK(!uuid_is_valid("0123456789ab-cdef-0123-456789ABCDEF--"));
 	LKPI_CHECK(!uuid_is_valid("01234567-89ab-cdef-0123-456789ABCDEG"));
+	LKPI_CHECK(!uuid_is_valid("g1234567-89ab-cdef-0123-456789ABCDEF"));
+	LKPI_CHECK(!uuid_is_valid("01234567_89ab-cdef-0123-456789ABCDEF"));
+	LKPI_CHECK(!uuid_is_valid("01234567-89ab-cdef-0123-456789ABCDE"));
+	/* A short string is not read past its end. */
+	LKPI_CHECK(!uuid_is_valid("") && !uuid_is_valid("0123") &&
+	    !uuid_is_valid("01234567-"));
+	/* Only the UUID itself is looked at. */
+	LKPI_CHECK(uuid_is_valid("01234567-89ab-cdef-0123-456789ABCDEF}tail"));
+
+	/*
+	 * rcu_dereference() and its relatives evaluate their argument
+	 * once.  (64b07efbc3e evaluated it twice; ceae55a0961 restored
+	 * upstream's macros without a test.)
+	 */
+	n = 0;
+	LKPI_CHECK(rcu_dereference(slots[n++]) == &g && n == 1);
+	LKPI_CHECK(rcu_access_pointer(slots[n++]) == &other && n == 2);
+	LKPI_CHECK(rcu_dereference_raw(slots[n++]) == NULL && n == 3);
+	n = 0;
+	LKPI_CHECK(rcu_dereference_protected(slots[n++], true) == &g &&
+	    n == 1);
+
+	/* Without DEBUG, pr_debug_once() is an expression that does nothing. */
+	n = 0;
+	if (n == 0)
+		pr_debug_once("LKPI not printed %d\n", n++);
+	else
+		n = 99;
+	LKPI_CHECK(n == 0);
 out:
 	if (armed) {
 		hrtimer_cancel(&timer);
@@ -737,6 +1082,11 @@ lkpi_xe_test_headers(void)
 {
 	static int (* const cases[])(void) = {
 		th_kfifo,
+#ifndef LKPI_XE_TEST_RED
+		th_kfifo_bytes,
+		th_intlog10,
+		th_i2c,
+#endif
 		th_bitmap_rw,
 		th_list_cut_before,
 		th_bitrange,

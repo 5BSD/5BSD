@@ -150,6 +150,12 @@ lkpi_xe_test_skip(const char *name)
 	return (skip);
 }
 
+int
+lkpi_xe_test_skipped(void)
+{
+	return (skipped);
+}
+
 #define	RUN(name, fn) do {						\
 	if (error == 0 && !lkpi_xe_test_skip(name))			\
 		error = fn();						\
@@ -487,16 +493,25 @@ test_rbtree(void)
 	/*
 	 * Zig-zag insertion: 7 goes to the right of 5, which is the left
 	 * child of 10, and is rotated to the top.  First with the new
-	 * node's value not the largest: the new root must report 200.
+	 * node's value (8) the smallest of the three: the caller's widening
+	 * on the way down changes nothing, and the new root must report 200.
+	 *
+	 * Red on 64b07efbc3e in the max tree: after the rotation that code
+	 * recomputed the old parent 5, found its value unchanged at 9, and
+	 * stopped, so the new root 7 kept its own 8.  (With a parent whose
+	 * value the widening had changed, the old code went on to the root
+	 * and the max tree came out right; this case must not be weakened
+	 * to that.)  The count tree is wrong there as well.
 	 */
 	tnode_set(&t[0], 10, 200);
-	tnode_set(&t[1], 5, 6);
+	tnode_set(&t[1], 5, 9);
 	tnode_set(&t[2], 7, 8);
 	(void)tnode_insert(&t[0], true);
 	(void)tnode_insert(&t[1], true);
 	LKPI_CHECK(tnode_insert(&t[2], true));
-	LKPI_CHECK(troot.rb_node == &t[2].rb && trees_ok(3));
-	LKPI_CHECK(t[2].subtree_last == 200 && t[1].subtree_last == 6);
+	LKPI_CHECK(troot.rb_node == &t[2].rb);
+	LKPI_CHECK(t[2].subtree_last == 200 && t[1].subtree_last == 9);
+	LKPI_CHECK(trees_ok(3));
 	for (i = 0; i < 3; i++)
 		(void)tnode_erase(&t[i]);
 	LKPI_CHECK(trees_ok(0));
@@ -614,6 +629,20 @@ struct pc_big {
 	char	pad[100];
 } __aligned(64);
 
+/* A small object with members, and one that needs the large path. */
+struct pc_small {
+	uint32_t	first;
+	uint8_t		odd[3];
+	uint64_t	last;
+};
+
+struct pc_large {
+	uint64_t	first;
+	char		pad[3 * PAGE_SIZE];
+	uint8_t		odd[3];
+	uint64_t	last;
+};
+
 static uint8_t
 pc_byte(u_int i, int cpu)
 {
@@ -649,7 +678,10 @@ test_percpu(void)
 	void *h[nitems(sizes)] = { NULL };
 	struct pc_big *big = NULL;
 	uint64_t *ctr = NULL, *p;
-	void *paged = NULL;
+	struct pc_small *small = NULL, *sp;
+	struct pc_large *large = NULL, *lp;
+	void *paged = NULL, *mid[10] = { NULL };
+	size_t align;
 	u_int i, round;
 	int cpu, error = 0;
 	bool ok;
@@ -688,6 +720,67 @@ test_percpu(void)
 		    (PAGE_SIZE - 1)) == 0);
 
 	/*
+	 * Alignments between a cache line and a page, where the private
+	 * zones' own item alignment is relied on, each with a small object
+	 * and with one as large as its alignment.  2048 with either size
+	 * does not fit the largest zone and takes the large path.
+	 */
+	for (i = 0, align = 128; align <= 2048; i += 2, align <<= 1) {
+		mid[i] = __alloc_percpu(24, align);
+		mid[i + 1] = __alloc_percpu(align, align);
+		LKPI_CHECK(mid[i] != NULL && mid[i + 1] != NULL);
+		for (cpu = 0; cpu <= mp_maxid; cpu++) {
+			LKPI_CHECK(((uintptr_t)per_cpu_ptr((char *)mid[i],
+			    cpu) & (align - 1)) == 0);
+			LKPI_CHECK(((uintptr_t)per_cpu_ptr((char *)mid[i + 1],
+			    cpu) & (align - 1)) == 0);
+		}
+		LKPI_CHECK(pc_all(mid[i], 24, true, 0));
+		LKPI_CHECK(pc_all(mid[i + 1], align, true, 0));
+	}
+
+	/*
+	 * The address of a member of the handle is a handle for that member:
+	 * per_cpu_ptr(&h->member, cpu) == &per_cpu_ptr(h, cpu)->member, at
+	 * even and odd offsets and one past the end, for a small object and
+	 * for a large one.
+	 *
+	 * Red on ceae55a0961 for the large object, where the handle carried
+	 * a tag in bit 0: the odd-offset check comes first because there the
+	 * old code only computes a wrong address, where at an even offset
+	 * it reads memory beyond its record.
+	 */
+	small = alloc_percpu(struct pc_small);
+	large = alloc_percpu(struct pc_large);
+	LKPI_CHECK(small != NULL && large != NULL);
+	for (cpu = 0; cpu <= mp_maxid; cpu++) {
+		sp = per_cpu_ptr(small, cpu);
+		LKPI_CHECK(per_cpu_ptr(&small->odd[1], cpu) == &sp->odd[1]);
+		LKPI_CHECK(per_cpu_ptr(&small->last, cpu) == &sp->last);
+		LKPI_CHECK(per_cpu_ptr(small + 1, cpu) == sp + 1);
+		lp = per_cpu_ptr(large, cpu);
+		LKPI_CHECK(per_cpu_ptr(&large->odd[1], cpu) == &lp->odd[1]);
+		LKPI_CHECK(per_cpu_ptr(&large->odd[0], cpu) == &lp->odd[0]);
+		LKPI_CHECK(per_cpu_ptr(&large->last, cpu) == &lp->last);
+		LKPI_CHECK(per_cpu_ptr(large + 1, cpu) == lp + 1);
+		LKPI_CHECK(cpu == 0 || (char *)lp >=
+		    (char *)(per_cpu_ptr(large, cpu - 1) + 1));
+		/* Written through the member handle, read through the object. */
+		*per_cpu_ptr(&large->last, cpu) = 0x7000 + cpu;
+		*per_cpu_ptr(&large->odd[2], cpu) = 0x40 + cpu;
+		*per_cpu_ptr(&small->last, cpu) = 0x9000 + cpu;
+	}
+	for (cpu = 0; cpu <= mp_maxid; cpu++) {
+		lp = per_cpu_ptr(large, cpu);
+		LKPI_CHECK(lp->last == 0x7000 + cpu &&
+		    lp->odd[2] == (uint8_t)(0x40 + cpu) && lp->first == 0);
+		LKPI_CHECK(per_cpu_ptr(small, cpu)->last == 0x9000 + cpu);
+	}
+	/* A small handle is still told from a large one once large ones exist. */
+	for (cpu = 0; cpu <= mp_maxid; cpu++)
+		LKPI_CHECK(*per_cpu_ptr(ctr, cpu) == 0x1000 + cpu);
+
+	/*
 	 * All sizes live at once, each copy filled with its own pattern: no
 	 * two copies overlap.  The second round reuses the freed memory,
 	 * which must come back zeroed.
@@ -715,6 +808,10 @@ test_percpu(void)
 out:
 	for (i = 0; i < nitems(sizes); i++)
 		free_percpu(h[i]);
+	for (i = 0; i < nitems(mid); i++)
+		free_percpu(mid[i]);
+	free_percpu(large);
+	free_percpu(small);
 	free_percpu(paged);
 	free_percpu(big);
 	free_percpu(ctr);
@@ -794,12 +891,51 @@ mp_waiter_fn(struct work_struct *w __unused)
 static int
 test_mempool(void)
 {
-	mempool_t pool = { 0 }, *created;
-	void *a, *b, *r;
+	mempool_t pool = { 0 }, *created = NULL, *dirty = NULL;
+	mempool_t *a_pool = NULL, *b_pool = NULL;	/* where a and b go back */
+	void *a = NULL, *b = NULL, *r;
 	int error = 0;
 
 	init_completion(&mp_called);
 	init_completion(&mp_waiter_done);
+	mp_allocs = mp_frees = 0;
+	mp_budget = -1;
+
+	/*
+	 * A pool in memory that is not zeroed.  mempool_create() gets its
+	 * pool from kmalloc(), which on an INVARIANTS kernel hands out
+	 * memory filled with a pattern, and mempool_init() is given a block
+	 * filled with ones.
+	 *
+	 * Red on ceae55a0961 with INVARIANTS: the first mempool_create()
+	 * panics, "lock ... already initialized", because the pool lock was
+	 * initialised without MTX_NEW.  This block comes first so that the
+	 * panic names it.
+	 */
+	created = mempool_create(2, mp_alloc, mp_free, NULL);
+	LKPI_CHECK(created != NULL && mempool_initialized(created));
+	LKPI_CHECK(mp_allocs == 2);
+	r = mempool_alloc(created, GFP_KERNEL);
+	LKPI_CHECK(r != NULL);
+	mempool_free(r, created);
+	mempool_destroy(created);
+	created = NULL;
+	LKPI_CHECK(mp_allocs == mp_frees);
+	created = mempool_create_kmalloc_pool(1, 32);
+	LKPI_CHECK(created != NULL);
+	mempool_destroy(created);
+	created = NULL;
+	dirty = kmalloc(sizeof(*dirty), GFP_KERNEL);
+	LKPI_CHECK(dirty != NULL);
+	memset(dirty, 0xff, sizeof(*dirty));
+	LKPI_CHECK(mempool_init(dirty, 1, mp_alloc, mp_free, NULL) == 0);
+	mempool_exit(dirty);
+	/* And again in the same memory, dirtied once more. */
+	memset(&dirty->lock, 0xff, sizeof(dirty->lock));
+	LKPI_CHECK(mempool_init(dirty, 1, mp_alloc, mp_free, NULL) == 0);
+	mempool_exit(dirty);
+	LKPI_CHECK(mp_allocs == mp_frees);
+	mp_allocs = mp_frees = 0;
 
 	/*
 	 * a4a656a1a8c: a pool that was never initialised, or whose
@@ -836,6 +972,7 @@ test_mempool(void)
 	mp_budget = 0;
 	a = mempool_alloc(&mp_pool, GFP_NOWAIT);
 	b = mempool_alloc(&mp_pool, GFP_NOWAIT);
+	a_pool = b_pool = &mp_pool;
 	LKPI_CHECK(a != NULL && b != NULL && a != b);
 	LKPI_CHECK(mempool_alloc(&mp_pool, GFP_NOWAIT) == NULL);
 	LKPI_CHECK(mempool_alloc_preallocated(&mp_pool) == NULL);
@@ -852,11 +989,16 @@ test_mempool(void)
 	LKPI_CHECK(queue_work(p_wq, &mp_waiter));
 	wait_for_completion(&mp_called);
 	mempool_free(b, &mp_pool);
+	b_pool = NULL;
 	wait_for_completion(&mp_waiter_done);
 	mp_notify = false;
+	/* The waiter holds b now, if it got anything. */
+	if (mp_waiter_res == b)
+		b_pool = &mp_pool;
 	LKPI_CHECK(mp_waiter_res == b);
 	mempool_free(a, &mp_pool);
 	mempool_free(b, &mp_pool);
+	a_pool = b_pool = NULL;
 	LKPI_CHECK(mp_frees == 6);
 	mempool_exit(&mp_pool);
 	LKPI_CHECK(mp_allocs == 8 && mp_frees == 8);
@@ -873,23 +1015,51 @@ test_mempool(void)
 	LKPI_CHECK(mempool_init(&pool, 0, mp_alloc, mp_free, NULL) == 0);
 	LKPI_CHECK(mempool_initialized(&pool));
 	a = mempool_alloc(&pool, GFP_KERNEL);
+	a_pool = &pool;
 	LKPI_CHECK(a != NULL);
 	mp_budget = 0;
 	LKPI_CHECK(mempool_alloc(&pool, GFP_NOWAIT) == NULL);
 	mp_refill_pool = &pool;
 	mp_refill_elem = a;
 	mp_free_refills = true;
+	/* The allocator gives a back from inside this call. */
+	a_pool = NULL;
 	r = mempool_alloc(&pool, GFP_KERNEL);
 	mp_free_refills = false;
+	a = r;
+	a_pool = r != NULL ? &pool : NULL;
 	LKPI_CHECK(r != NULL && mp_refill_elem == NULL);
 	mp_budget = -1;
 	mempool_free(r, &pool);
+	a_pool = NULL;
 	mempool_exit(&pool);
 	LKPI_CHECK(mp_allocs == 10 && mp_frees == 10);
 	printf("LKPI MEMPOOL TEST PASS\n");
 out:
+	/*
+	 * Leave nothing behind on a failure either: give back what is held,
+	 * then take down every pool (mempool_exit() of a pool that is not
+	 * initialised does nothing).
+	 */
 	mp_budget = -1;
 	mp_notify = false;
+	mp_free_refills = false;
+	if (mp_refill_elem != NULL && mp_refill_pool != NULL) {
+		mempool_free(mp_refill_elem, mp_refill_pool);
+		mp_refill_elem = NULL;
+	}
+	if (a != NULL && a_pool != NULL)
+		mempool_free(a, a_pool);
+	if (b != NULL && b_pool != NULL)
+		mempool_free(b, b_pool);
+	mempool_exit(&mp_pool);
+	mempool_exit(&pool);
+	if (dirty != NULL) {
+		if (error != 0)
+			mempool_exit(dirty);
+		kfree(dirty);
+	}
+	mempool_destroy(created);
 	return (error);
 }
 
@@ -1133,8 +1303,16 @@ out:
  * running makes the executor call it again; that second call may free the
  * delayed work.  The first call holds still (handshake) while the main
  * thread queues, so the re-queue takes that path for certain.  The second
- * call destroys the timer mutex, which fails if the queueing thread could
- * still hold it, and frees the work.
+ * call destroys the timer mutex and frees the work.
+ *
+ * This is not a pin for the round-1 change to that path (the submitter let
+ * go of the timer mutex only after the executor could run the second
+ * call): the first callback is released only after the submitter has
+ * returned, so the code before that change passes too, and no module can
+ * hold the submitter inside the window.  What the case does check is that
+ * the re-queue is accepted, that the callback runs exactly twice, and,
+ * on an INVARIANTS kernel, that the mutex is not owned when the second call
+ * destroys it.
  */
 static struct completion rq_in_cb, rq_go, rq_freed;
 static atomic_t rq_runs;
@@ -1191,11 +1369,12 @@ out:
 static int
 test_work(void)
 {
-	int error;
+	int error, before;
 
 	INIT_WORK(&work, count_work);
 	INIT_DELAYED_WORK(&dwork, count_work);
 	error = 0;
+	before = skipped;
 	RUN("work_basic", test_work_basic);
 	RUN("work_first_publication", test_work_first_publication);
 	RUN("work_disable_ordered", test_work_disable_ordered);
@@ -1205,8 +1384,13 @@ test_work(void)
 	cancel_delayed_work_sync(&dwork);
 	flush_workqueue(test_wq);
 	mtx_destroy(&dwork.timer.mtx);
-	if (error == 0)
+	/* PASS only for the whole area; five sub-cases. */
+	if (error == 0 && skipped == before)
 		printf("LKPI WORK TEST PASS\n");
+	else if (error == 0)
+		printf("LKPI WORK TEST %s (%d of 5 sub-cases skipped)\n",
+		    skipped - before == 5 ? "NOT RUN" : "PARTIAL",
+		    skipped - before);
 	return (error);
 }
 
@@ -1232,6 +1416,10 @@ test_event(module_t mod __unused, int event, void *arg __unused)
 	RUN("work", test_work);
 	RUN("kept", test_kept);
 	RUN("headers", lkpi_xe_test_headers);
+#ifndef LKPI_XE_TEST_RED
+	RUN("sysfs", lkpi_xe_test_sysfs);
+	RUN("debug", lkpi_xe_test_debug);
+#endif
 	RUN("pci", lkpi_xe_test_pci);
 
 	destroy_workqueue(d_wq);
@@ -1248,3 +1436,4 @@ test_event(module_t mod __unused, int event, void *arg __unused)
 static moduledata_t testmod = { "lkpi_xe_test", test_event, NULL };
 DECLARE_MODULE(lkpi_xe_test, testmod, SI_SUB_DRIVERS, SI_ORDER_ANY);
 MODULE_DEPEND(lkpi_xe_test, linuxkpi, 1, 1, 1);
+MODULE_DEPEND(lkpi_xe_test, lindebugfs, 1, 1, 1);

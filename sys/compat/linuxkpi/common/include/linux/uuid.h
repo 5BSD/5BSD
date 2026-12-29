@@ -31,6 +31,7 @@
 #ifndef	_LINUXKPI_LINUX_UUID_H
 #define	_LINUXKPI_LINUX_UUID_H
 
+#include <sys/param.h>
 #include <sys/ctype.h>
 
 #include <linux/random.h>
@@ -134,21 +135,26 @@ export_uuid(uint8_t *dst, const linux_uuid_t *src)
 }
 
 /*
- * A UUID string is "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx": hyphens at
- * offsets 8, 13, 18 and 23, hexadecimal digits everywhere else.  Only the
- * first UUID_STRING_LEN characters are looked at.
+ * True when the string starts with a UUID in its canonical text form:
+ * five groups of 8, 4, 4, 4 and 12 hexadecimal digits (either case) with a
+ * hyphen between one group and the next.  Only those UUID_STRING_LEN
+ * characters are looked at; what follows them is the caller's business.
  */
 static inline bool
 uuid_is_valid(const char *uuid)
 {
-	int i;
+	static const uint8_t group_digits[] = { 8, 4, 4, 4, 12 };
+	const char *p;
+	unsigned int digits, group;
 
-	for (i = 0; i < UUID_STRING_LEN; i++) {
-		if (i == 8 || i == 13 || i == 18 || i == 23) {
-			if (uuid[i] != '-')
-				return (false);
-		} else if (!isxdigit(uuid[i]))
+	p = uuid;
+	for (group = 0; group < nitems(group_digits); group++) {
+		if (group != 0 && *p++ != '-')
 			return (false);
+		for (digits = group_digits[group]; digits != 0; digits--) {
+			if (!isxdigit((unsigned char)*p++))
+				return (false);
+		}
 	}
 	return (true);
 }

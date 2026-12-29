@@ -24,18 +24,21 @@
  *
  * Note: "_T" are special as they are exposed into common code for
  * statements.  Extra care should be taken when changing the code.
+ *
+ * The two functions are __maybe_unused: a .c file may define a class only
+ * as the base of a conditional class and never construct it directly.
  */
 #define	LINUXKPI_DEFINE_CLASS(_name, _type, _exit, _init, _init_args...)\
     typedef _type LKPI_CLASS_NAME(_name, _t);				\
 									\
-    static inline _type							\
+    static inline __maybe_unused _type					\
     LKPI_CLASS_NAME(_name, _constructor)(_init_args)			\
     {									\
 	_type v = _init;						\
 	return (v);							\
     }									\
 									\
-    static inline void							\
+    static inline __maybe_unused void					\
     LKPI_CLASS_NAME(_name, _destructor)(_type *p)			\
     {									\
 	_type _T = *p;							\
@@ -263,17 +266,21 @@ _l:									\
  * the statement "_fail" runs in place of the body (it normally leaves the
  * function or the enclosing loop; if it falls through, execution goes on
  * after the body).
+ *
+ * Two loops that each run once, sharing the flag "_once".  The outer one
+ * only declares the flag.  The inner one holds the guard, which is
+ * released when that loop is left by any road: the end of the body or of
+ * "_fail", or a break or continue in either, all of which end both loops.
  */
-#define	_scoped_cond_guard(_name, _fail, _l, ...)			\
-    for (CLASS(_name, _scoped)(__VA_ARGS__); true; ({ goto _l; }))	\
+#define	_scoped_cond_guard(_name, _fail, _once, ...)			\
+    for (bool _once = true; _once; _once = false)			\
+	for (CLASS(_name, _scoped)(__VA_ARGS__); _once; _once = false)	\
 		if (__guard_ptr(_name)(&_scoped) == NULL) {		\
 			_fail;						\
-_l:									\
-			break;						\
 		} else
 
 #define	scoped_cond_guard(_name, _fail, ...)				\
-    _scoped_cond_guard(_name, _fail, __UNIQUE_ID(label), ##__VA_ARGS__)
+    _scoped_cond_guard(_name, _fail, __UNIQUE_ID(once), ##__VA_ARGS__)
 
 /*
  * Take the pointer out of a variable that has a __free() cleanup: the

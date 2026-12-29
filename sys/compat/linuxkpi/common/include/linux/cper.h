@@ -8,7 +8,8 @@
 /*
  * Error Severity field of the Common Platform Error Record header:
  * UEFI Specification 2.10, Appendix N, section N.2.1 "Record Header",
- * byte offset 16 (0 Recoverable, 1 Fatal, 2 Corrected, 3 Informational).
+ * byte offset 12, four bytes (0 Recoverable, 1 Fatal, 2 Corrected,
+ * 3 Informational).
  * These are firmware ABI values.
  */
 enum {

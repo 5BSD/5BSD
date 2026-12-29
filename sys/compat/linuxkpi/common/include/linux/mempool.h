@@ -42,7 +42,12 @@ typedef void (mempool_free_t)(void *element, void *data);
  * A pool keeps min_nr elements in reserve.  mempool_alloc() asks the
  * allocator first and falls back to the reserve; with a gfp mask that
  * allows sleeping it does not fail, but waits for an element to come back
- * through mempool_free().  All members are private to linux_mempool.c.
+ * through mempool_free().  Unlike Linux it waits for that only: it does not
+ * also retry the allocator on a timer, so a sleeping mempool_alloc() on a
+ * pool with nothing outstanding and nothing in reserve does not return
+ * until some element of the pool is freed (see linux_mempool_alloc()).
+ * A pool may live in memory that was not zeroed.  All members are private
+ * to linux_mempool.c.
  */
 struct mempool {
 	struct mtx	lock;

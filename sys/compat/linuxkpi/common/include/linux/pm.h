@@ -59,6 +59,7 @@ struct dev_pm_info {
 	atomic_t usage_count;
 	bool can_wakeup;
 	bool lkpi_track_runtime;
+	bool lkpi_sleep_disabled;	/* runtime PM is off for a system sleep */
 	enum rpm_status runtime_status;
 };
 

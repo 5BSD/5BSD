@@ -32,23 +32,18 @@
 #include <linux/page.h>
 
 /*
- * Flush the CPU caches for "len" bytes at "addr" (a length, not an end
- * address) after a change to an uncached or write-combining memory type.
+ * Change the memory type of "numpages" pages of kernel address space at
+ * "addr" and, where a change to an uncached or write-combining type still
+ * needs it, write the CPU caches back for the range.  A range that already
+ * had the type is not flushed.  Returns 0 or a negative errno.
  */
-void lkpi_set_memory_flush_range(unsigned long addr, vm_size_t len);
+int lkpi_set_memory_attr(unsigned long addr, int numpages, vm_memattr_t ma);
 
-static inline int
-lkpi_set_memory_attr(unsigned long addr, int numpages, vm_memattr_t ma)
-{
-	vm_size_t len;
-	int error;
-
-	len = (vm_size_t)numpages << PAGE_SHIFT;
-	error = pmap_change_attr((void *)addr, len, ma);
-	if (error == 0)
-		lkpi_set_memory_flush_range(addr, len);
-	return (-error);
-}
+/*
+ * amd64: how many set_memory_uc() and set_memory_wc() calls found the type
+ * of their range changed, and how many found it as it was.  For tests.
+ */
+extern unsigned long lkpi_set_memory_changed, lkpi_set_memory_unchanged;
 
 static inline int
 set_memory_uc(unsigned long addr, int numpages)
@@ -70,10 +65,7 @@ set_memory_wc(unsigned long addr, int numpages)
 static inline int
 set_memory_wb(unsigned long addr, int numpages)
 {
-	vm_size_t len;
-
-	len = (vm_size_t)numpages << PAGE_SHIFT;
-	return (-pmap_change_attr((void *)addr, len, VM_MEMATTR_WRITE_BACK));
+	return (lkpi_set_memory_attr(addr, numpages, VM_MEMATTR_WRITE_BACK));
 }
 
 static inline int

@@ -238,6 +238,12 @@ linux_work_disabled(struct work_struct *work)
  * Raise the disable depth.  The caller holds the lock that serializes this
  * work item's submission (see linux_work_submit_pool); linux_enable_work()
  * does not, hence the compare-and-set.
+ *
+ * The depth saturates at LINUX_WORK_DISABLE_DEPTH.  A work item that got
+ * there has lost count of its disables, so it stays disabled for good:
+ * linux_enable_work() does not count down from the saturated value.  That
+ * errs to the safe side (the callback never runs again) where counting
+ * down would enable the item one enable_work() early.
  */
 static void
 linux_work_disable_count(struct work_struct *work)
@@ -658,6 +664,11 @@ linux_enable_work(struct work_struct *work)
 		depth = linux_work_disable_depth(v);
 		if (depth == 0)
 			return (false);
+		if (depth == LINUX_WORK_DISABLE_DEPTH) {
+			WARN_ONCE(1, "linuxkpi: work %p stays disabled after "
+			    "a disable depth overflow", work);
+			return (false);
+		}
 	} while (atomic_cmpxchg(&work->disabled, v, depth == 1 ? 0 :
 	    LINUX_WORK_DISABLE_MARK | (depth - 1)) != v);
 	return (depth == 1);

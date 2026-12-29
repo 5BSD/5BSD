@@ -30,9 +30,12 @@
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/kernel.h>
+#include <sys/lock.h>
 #include <sys/malloc.h>
+#include <sys/mutex.h>
 #include <sys/pcpu.h>
 #include <sys/smp.h>
+#include <sys/tree.h>
 
 #include <vm/uma.h>
 
@@ -57,9 +60,11 @@
  *
  * Large path.  Anything else (more than LKPI_PERCPU_MAX_CLASS including the
  * header, or aligned more strictly than that) is one malloc(9) block with
- * the copies at a fixed stride, described by a small record.  The handle is
- * the record's address with LKPI_PERCPU_LARGE set.  The block is not placed
- * per NUMA domain, unlike the small path.
+ * the copies at a fixed stride.  The handle is the address of CPU 0's copy
+ * in zpcpu form, with no tag bit, so that a handle plus an offset into the
+ * object is still recognised; see "Large objects" below for how
+ * per_cpu_ptr() finds the stride.  The block is not placed per NUMA domain,
+ * unlike the small path.
  *
  * Either way an allocation costs no per-CPU pointer array.
  */
@@ -79,11 +84,6 @@ struct lkpi_percpu_zone {
 	size_t		align;		/* guaranteed item alignment */
 	bool		private;
 	char		name[16];
-};
-
-struct lkpi_percpu_large {
-	void		*mem;
-	size_t		stride;
 };
 
 /* Three system zones and one private zone per class; 32 is ample. */
@@ -160,33 +160,138 @@ lkpi_percpu_find_zone(size_t total, size_t align)
 	return (best);
 }
 
+/*
+ * Large objects.
+ *
+ * One malloc(9) block holds the copies "stride" bytes apart, CPU 0's first.
+ * The stride is larger than the object, so that the address one past the end
+ * of CPU 0's copy still belongs to CPU 0's slot.  The blocks are kept in a
+ * tree ordered by address under a spin mutex: per_cpu_ptr() may be called
+ * with preemption disabled or from an interrupt thread, where nothing else
+ * can be taken, and it finds the block that holds the address it was given.
+ *
+ * lkpi_percpu_large_lo and lkpi_percpu_large_hi bound the first slots of all
+ * blocks that ever existed.  They only ever widen, and each is widened
+ * before the allocation that needs it returns its handle, so a reader that
+ * has a handle sees bounds that include it whichever order it reads the two
+ * in.  An address inside the bounds that is in no block is a small-object
+ * handle and is answered as such.
+ */
+struct lkpi_percpu_large {
+	RB_ENTRY(lkpi_percpu_large) link;
+	uintptr_t	base;		/* CPU 0's copy */
+	size_t		size;		/* of the object */
+	size_t		stride;
+};
+
+static int
+lkpi_percpu_large_cmp(const struct lkpi_percpu_large *a,
+    const struct lkpi_percpu_large *b)
+{
+	return (a->base < b->base ? -1 : a->base > b->base);
+}
+
+RB_HEAD(lkpi_percpu_tree, lkpi_percpu_large);
+RB_GENERATE_STATIC(lkpi_percpu_tree, lkpi_percpu_large, link,
+    lkpi_percpu_large_cmp);
+
+static struct lkpi_percpu_tree lkpi_percpu_larges =
+    RB_INITIALIZER(&lkpi_percpu_larges);
+static struct mtx lkpi_percpu_large_mtx;
+MTX_SYSINIT(lkpi_percpu_large, &lkpi_percpu_large_mtx, "lkpi percpu large",
+    MTX_SPIN);
+
+uintptr_t lkpi_percpu_large_lo __read_mostly;
+uintptr_t lkpi_percpu_large_hi __read_mostly;
+
+/* The block whose first slot holds addr, or NULL.  Needs the mutex. */
+static struct lkpi_percpu_large *
+lkpi_percpu_large_find(uintptr_t addr)
+{
+	struct lkpi_percpu_large *large, *floor;
+
+	floor = NULL;
+	large = RB_ROOT(&lkpi_percpu_larges);
+	while (large != NULL) {
+		if (addr < large->base) {
+			large = RB_LEFT(large, link);
+		} else {
+			floor = large;
+			large = RB_RIGHT(large, link);
+		}
+	}
+	if (floor == NULL)
+		return (NULL);
+	if (addr - floor->base <= floor->size)
+		return (floor);
+	/*
+	 * Inside the block but past CPU 0's copy: the address of some CPU's
+	 * copy, or of the padding, was passed where a handle belongs.  There
+	 * is no right answer to give, and a wrong one corrupts memory.
+	 */
+	if (addr - floor->base < floor->stride * ((size_t)mp_maxid + 1))
+		panic("per_cpu_ptr: %#jx is not a handle (large object at "
+		    "%#jx, size %zu, stride %zu)", (uintmax_t)addr,
+		    (uintmax_t)floor->base, floor->size, floor->stride);
+	return (NULL);
+}
+
 static void *
 lkpi_alloc_percpu_large(size_t size, size_t align)
 {
 	struct lkpi_percpu_large *large;
-	size_t ncpus;
+	size_t ncpus, stride;
+	uintptr_t end;
 
 	align = MAX(align, CACHE_LINE_SIZE);
 	ncpus = (size_t)mp_maxid + 1;
-	if (size > SIZE_MAX - align || roundup2(size, align) > SIZE_MAX / ncpus)
+	if (size > SIZE_MAX - align)
+		return (NULL);
+	stride = roundup2(size + 1, align);
+	if (stride > SIZE_MAX / ncpus)
 		return (NULL);
 	large = malloc(sizeof(*large), M_LKPI_PCPU, M_WAITOK);
-	large->stride = roundup2(size, align);
-	large->mem = malloc_aligned(large->stride * ncpus, align, M_LKPI_PCPU,
-	    M_WAITOK | M_ZERO);
-	MPASS(((uintptr_t)large & LKPI_PERCPU_LARGE) == 0);
-	return ((void *)((uintptr_t)large | LKPI_PERCPU_LARGE));
+	large->size = size;
+	large->stride = stride;
+	large->base = (uintptr_t)malloc_aligned(stride * ncpus, align,
+	    M_LKPI_PCPU, M_WAITOK | M_ZERO);
+	end = large->base + stride;
+
+	mtx_lock_spin(&lkpi_percpu_large_mtx);
+	if (lkpi_percpu_large_lo == lkpi_percpu_large_hi) {
+		/* The first one.  "hi" last: until then nothing matches. */
+		atomic_store_rel_ptr(&lkpi_percpu_large_lo, large->base);
+		atomic_store_rel_ptr(&lkpi_percpu_large_hi, end);
+	} else {
+		if (large->base < lkpi_percpu_large_lo)
+			atomic_store_rel_ptr(&lkpi_percpu_large_lo,
+			    large->base);
+		if (end > lkpi_percpu_large_hi)
+			atomic_store_rel_ptr(&lkpi_percpu_large_hi, end);
+	}
+	RB_INSERT(lkpi_percpu_tree, &lkpi_percpu_larges, large);
+	mtx_unlock_spin(&lkpi_percpu_large_mtx);
+
+	return (zpcpu_base_to_offset((void *)large->base));
 }
 
+/*
+ * per_cpu_ptr() for an address inside the bounds of the large blocks: a
+ * large object's handle (plus an offset into the object), or a small
+ * object's that happens to lie there.
+ */
 void *
-lkpi_percpu_large_ptr(void *handle, int cpu)
+lkpi_percpu_ptr_slow(uintptr_t addr, int cpu)
 {
 	struct lkpi_percpu_large *large;
+	size_t stride;
 
-	MPASS(((uintptr_t)handle & LKPI_PERCPU_LARGE) != 0);
 	MPASS(cpu >= 0 && cpu <= mp_maxid);
-	large = (void *)((uintptr_t)handle & ~LKPI_PERCPU_LARGE);
-	return ((char *)large->mem + large->stride * cpu);
+	mtx_lock_spin(&lkpi_percpu_large_mtx);
+	large = lkpi_percpu_large_find(addr);
+	stride = large != NULL ? large->stride : UMA_PCPU_ALLOC_SIZE;
+	mtx_unlock_spin(&lkpi_percpu_large_mtx);
+	return ((void *)(addr + stride * cpu));
 }
 
 /*
@@ -214,27 +319,39 @@ lkpi_alloc_percpu(size_t size, size_t align)
 
 	item = uma_zalloc_pcpu(lkpi_percpu_zones[idx].zone, M_WAITOK | M_ZERO);
 	handle = (char *)item + off;
-	MPASS(((uintptr_t)handle & LKPI_PERCPU_LARGE) == 0);
 	hdr = zpcpu_get_cpu((uintptr_t *)handle - 1, 0);
 	*hdr = (off << LKPI_PERCPU_HDR_SHIFT) | idx;
 	return (handle);
 }
 
+/* The handle must be the one lkpi_alloc_percpu() returned, with no offset. */
 void
 lkpi_free_percpu(void *handle)
 {
 	struct lkpi_percpu_large *large;
-	uintptr_t *hdr;
+	uintptr_t *hdr, addr;
 	size_t off;
 	u_int idx;
 
 	if (handle == NULL)
 		return;
-	if (((uintptr_t)handle & LKPI_PERCPU_LARGE) != 0) {
-		large = (void *)((uintptr_t)handle & ~LKPI_PERCPU_LARGE);
-		free(large->mem, M_LKPI_PCPU);
-		free(large, M_LKPI_PCPU);
-		return;
+	addr = lkpi_percpu_addr(handle);
+	if (addr >= lkpi_percpu_large_lo && addr < lkpi_percpu_large_hi) {
+		mtx_lock_spin(&lkpi_percpu_large_mtx);
+		large = lkpi_percpu_large_find(addr);
+		if (large != NULL) {
+			KASSERT(large->base == addr,
+			    ("%s: %p is inside a large object, not its handle",
+			    __func__, handle));
+			RB_REMOVE(lkpi_percpu_tree, &lkpi_percpu_larges,
+			    large);
+		}
+		mtx_unlock_spin(&lkpi_percpu_large_mtx);
+		if (large != NULL) {
+			free((void *)large->base, M_LKPI_PCPU);
+			free(large, M_LKPI_PCPU);
+			return;
+		}
 	}
 	hdr = zpcpu_get_cpu((uintptr_t *)handle - 1, 0);
 	off = *hdr >> LKPI_PERCPU_HDR_SHIFT;

@@ -87,7 +87,10 @@ struct hrtimer {
 	linux_hrtimer_start_range_ns(hrtimer, time, prec);	\
 } while (0)
 
-/* An expression: its value is the number of intervals added (u64). */
+/*
+ * An expression: its value is the number of intervals added (u64), which
+ * is 0 when the timer's expiry is still ahead.
+ */
 #define	hrtimer_forward_now(hrtimer, interval)				\
 	linux_hrtimer_forward_now(hrtimer, interval)
 

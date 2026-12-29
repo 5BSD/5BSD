@@ -37,14 +37,29 @@
 #ifndef _LKPI_XE_TEST_H_
 #define	_LKPI_XE_TEST_H_
 
+/*
+ * Red builds.  LKPI_XE_TEST_RED: the module is built against the headers of
+ * 64b07efbc3e (before review round 1).  LKPI_XE_TEST_RED2: against those of
+ * ceae55a0961 (before round 2).  Each leaves out only what does not compile
+ * there; everything else is built and is expected to fail at its check.
+ * The Makefile sets them from LKPI_XE_RED=1 or 2.
+ */
+#if defined(LKPI_XE_TEST_RED) && !defined(LKPI_XE_TEST_RED2)
+#define	LKPI_XE_TEST_RED2
+#endif
+
 int	lkpi_xe_test_headers(void);	/* lkpi_xe_test_headers.c */
 int	lkpi_xe_test_pci(void);		/* lkpi_xe_test_pci.c */
+int	lkpi_xe_test_sysfs(void);	/* lkpi_xe_test_sysfs.c */
+int	lkpi_xe_test_debug(void);	/* lkpi_xe_test_debug.c */
 
 /*
  * True when the kernel environment (debug.lkpi_xe_test.skip, .only) leaves
  * the case out; lkpi_xe_test.c says what a skip does to the result.
  */
 bool	lkpi_xe_test_skip(const char *name);
+/* How many cases were skipped so far in this load. */
+int	lkpi_xe_test_skipped(void);
 
 /* Needs "int error = 0;" and a label "out:" in the calling function. */
 #define	LKPI_CHECK(e) do {						\

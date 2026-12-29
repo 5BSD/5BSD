@@ -83,6 +83,8 @@
 
 #include <linux/backlight.h>
 
+#include <asm/video.h>
+
 #include "backlight_if.h"
 #include "pcib_if.h"
 
@@ -817,6 +819,13 @@ linux_pci_detach_device(struct pci_dev *pdev)
 	 * until we return from here.
 	 */
 
+	/* Detached between a system suspend and its resume: see there. */
+	if (pdev->dev.power.lkpi_track_runtime &&
+	    READ_ONCE(pdev->dev.power.lkpi_sleep_disabled)) {
+		WRITE_ONCE(pdev->dev.power.lkpi_sleep_disabled, false);
+		pm_runtime_put_noidle(&pdev->dev);
+	}
+
 	if (pdev->pdrv != NULL)
 		pdev->pdrv->remove(pdev);
 
@@ -1216,12 +1225,26 @@ lkpi_pcim_iomap_table_release(struct device *dev, void *p)
  *   pm_runtime_get*() calls a driver makes from its own suspend and resume
  *   paths succeed;
  * - Linux leaves the status alone and disables runtime PM while the system
- *   sleeps.  There is no such state here; RPM_SUSPENDED marks the time
- *   between a successful suspend and the next resume, in which
- *   pm_runtime_get_if_active() and friends report the device as not usable;
- * - a failed resume leaves the device RPM_ACTIVE, as Linux does; the driver
- *   reports its own failure.
+ *   sleeps: from before the driver's suspend_late callback until after its
+ *   resume_early callback.  power.lkpi_sleep_disabled is that state, set
+ *   and cleared at the same points (after the whole callback for a driver
+ *   with the legacy pci_driver suspend and resume methods).  What the
+ *   pm_runtime_*() calls answer while it is set is listed in
+ *   <linux/pm_runtime.h>.  FreeBSD does not freeze kernel threads for a
+ *   sleep, so a driver's worker can run in that time and sees those
+ *   answers;
+ * - a failed resume leaves the device RPM_ACTIVE with runtime PM enabled,
+ *   as Linux does; the driver reports its own failure;
+ * - a device detached while it is asleep gets runtime PM back and loses
+ *   the PM core's reference before its remove method runs.
  */
+static void
+lkpi_pci_pm_sleep_disable(struct pci_dev *pdev, bool disable)
+{
+	if (pdev->dev.power.lkpi_track_runtime)
+		WRITE_ONCE(pdev->dev.power.lkpi_sleep_disabled, disable);
+}
+
 static int
 linux_pci_suspend(device_t dev)
 {
@@ -1241,16 +1264,17 @@ linux_pci_suspend(device_t dev)
 		error = -pdev->pdrv->suspend(pdev, pm);
 	else if (pmops != NULL && pmops->suspend != NULL) {
 		error = -pmops->suspend(&pdev->dev);
-		if (error == 0 && pmops->suspend_late != NULL)
-			error = -pmops->suspend_late(&pdev->dev);
+		if (error == 0) {
+			lkpi_pci_pm_sleep_disable(pdev, true);
+			if (pmops->suspend_late != NULL)
+				error = -pmops->suspend_late(&pdev->dev);
+		}
 		if (error == 0 && pmops->suspend_noirq != NULL)
 			error = -pmops->suspend_noirq(&pdev->dev);
 	}
 	if (pdev->dev.power.lkpi_track_runtime) {
-		if (error == 0)
-			WRITE_ONCE(pdev->dev.power.runtime_status,
-			    RPM_SUSPENDED);
-		else
+		lkpi_pci_pm_sleep_disable(pdev, error == 0);
+		if (error != 0)
 			pm_runtime_put_noidle(&pdev->dev);
 	}
 	return (error);
@@ -1271,20 +1295,47 @@ linux_pci_resume(device_t dev)
 
 	/* Only a suspend that succeeded left a reference to drop. */
 	slept = pdev->dev.power.lkpi_track_runtime &&
-	    READ_ONCE(pdev->dev.power.runtime_status) == RPM_SUSPENDED;
-	if (slept)
-		WRITE_ONCE(pdev->dev.power.runtime_status, RPM_ACTIVE);
-	if (pdev->pdrv->resume != NULL)
+	    READ_ONCE(pdev->dev.power.lkpi_sleep_disabled);
+	if (pdev->pdrv->resume != NULL) {
+		lkpi_pci_pm_sleep_disable(pdev, false);
 		error = -pdev->pdrv->resume(pdev);
-	else if (pmops != NULL && pmops->resume != NULL) {
+	} else if (pmops != NULL && pmops->resume != NULL) {
 		if (pmops->resume_early != NULL)
 			error = -pmops->resume_early(&pdev->dev);
+		lkpi_pci_pm_sleep_disable(pdev, false);
 		if (error == 0 && pmops->resume != NULL)
 			error = -pmops->resume(&pdev->dev);
 	}
+	lkpi_pci_pm_sleep_disable(pdev, false);
 	if (slept)
 		pm_runtime_put_noidle(&pdev->dev);
 	return (error);
+}
+
+/*
+ * <asm/video.h>.  The newbus device of a DRM driver's PCI device is the
+ * child of a vgapci device; a driver may also pass a device that is the
+ * vgapci device itself.
+ */
+bool
+lkpi_video_is_primary_device(struct device *dev)
+{
+	devclass_t vgapci;
+	device_t bsddev;
+	int level;
+
+	if (dev == NULL || dev->bsddev == NULL)
+		return (false);
+	vgapci = devclass_find("vgapci");
+	if (vgapci == NULL)
+		return (false);
+	bsddev = dev->bsddev;
+	for (level = 0; level < 2 && bsddev != NULL; level++) {
+		if (device_get_devclass(bsddev) == vgapci)
+			return (vga_pci_is_boot_display(bsddev) != 0);
+		bsddev = device_get_parent(bsddev);
+	}
+	return (false);
 }
 
 static int
@@ -1645,7 +1696,8 @@ linux_pci_unregister_driver(struct pci_driver *pdrv)
 	bus = devclass_find(pdrv->isdrm ? "vgapci" : "pci");
 
 	spin_lock(&pci_lock);
-	list_del(&pdrv->node);
+	/* Unlinked for good: a later checked unregistration sees that. */
+	list_del_init(&pdrv->node);
 	spin_unlock(&pci_lock);
 	bus_topo_lock();
 	if (bus != NULL)
@@ -1661,7 +1713,8 @@ linux_pci_unregister_drm_driver(struct pci_driver *pdrv)
 	bus = devclass_find("vgapci");
 
 	spin_lock(&pci_lock);
-	list_del(&pdrv->node);
+	/* Unlinked for good: a later checked unregistration sees that. */
+	list_del_init(&pdrv->node);
 	spin_unlock(&pci_lock);
 	bus_topo_lock();
 	if (bus != NULL)

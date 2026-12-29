@@ -61,6 +61,9 @@
 #include <linux/pm_runtime.h>
 
 #include <asm/set_memory.h>
+#ifndef LKPI_XE_TEST_RED
+#include <asm/video.h>
+#endif
 
 #include "lkpi_xe_test.h"
 
@@ -77,7 +80,13 @@ static struct device i2c_owner;
 static int probes, removes;
 static bool fail_pm;
 static bool have_iic;
-static int cb_get;
+static int cb_get, cb_late_get;
+static bool fail_late;
+static device_t dummy_bsddev;	/* set by probe while a round is attached */
+static bool sleep_tested;	/* the probe ran test_system_sleep() */
+static bool detach_asleep;	/* remove_dummy() is to record what it sees */
+static int rm_usage, rm_get_sync;
+static bool rm_suspended;
 
 static int
 count_mmio(struct pci_dev *pdev)
@@ -110,8 +119,20 @@ dummy_pm(struct device *dev)
 	return (fail_pm ? -EIO : 0);
 }
 
+/* The late and early callbacks run with runtime PM disabled. */
+static int
+dummy_pm_late(struct device *dev)
+{
+	cb_late_get = pm_runtime_get_if_active(dev);
+	if (cb_late_get == 1)
+		pm_runtime_put(dev);
+	return (fail_late ? -EIO : 0);
+}
+
 static const struct dev_pm_ops dummy_pm_ops = {
 	.suspend = dummy_pm,
+	.suspend_late = dummy_pm_late,
+	.resume_early = dummy_pm_late,
 	.resume = dummy_pm,
 };
 
@@ -127,6 +148,12 @@ static const struct dev_pm_ops dummy_pm_ops = {
  * Red on 64b07efbc3e: the first DEVICE_SUSPEND() returns EBUSY because the
  * probe reference is held; the failed-resume check then also differs (the
  * device stayed RPM_SUSPENDED for good).
+ *
+ * Red on ceae55a0961 at the first check after the suspend: there the
+ * device read RPM_SUSPENDED while asleep, pm_runtime_get_sync() returned
+ * -EAGAIN and pm_runtime_resume_and_get() failed.  As in Linux the device
+ * now stays active with runtime PM disabled from before suspend_late until
+ * after resume_early.
  */
 static int
 test_system_sleep(struct pci_dev *pdev)
@@ -139,22 +166,44 @@ test_system_sleep(struct pci_dev *pdev)
 	LKPI_CHECK(pm_usage(pdev) == 1);
 
 	/* A held reference does not refuse the sleep. */
-	cb_get = -1;
+	cb_get = cb_late_get = -1;
 	LKPI_CHECK(DEVICE_SUSPEND(bsddev) == 0);
 	/* The driver's own get in its suspend callback succeeded. */
 	LKPI_CHECK(cb_get == 1);
-	/* Asleep: the driver's reference and the PM core's one. */
-	LKPI_CHECK(pm_runtime_suspended(dev));
+	/*
+	 * Asleep: the device still reads active, with runtime PM disabled.
+	 * The count holds the driver's reference and the PM core's one.
+	 */
+	LKPI_CHECK(!pm_runtime_suspended(dev));
+	LKPI_CHECK(dev->power.runtime_status == RPM_ACTIVE);
 	LKPI_CHECK(pm_usage(pdev) == 2);
-	LKPI_CHECK(pm_runtime_get_if_active(dev) == 0);
-	LKPI_CHECK(pm_runtime_resume_and_get(dev) == -EAGAIN);
+	/* The conditional gets refuse a device with runtime PM disabled. */
+	LKPI_CHECK(pm_runtime_get_if_active(dev) == -EINVAL);
+	LKPI_CHECK(pm_runtime_get_if_in_use(dev) == -EINVAL);
 	LKPI_CHECK(pm_usage(pdev) == 2);
-	cb_get = -1;
+	/* The unconditional ones find it active and keep their reference. */
+	LKPI_CHECK(pm_runtime_resume(dev) == 1);
+	LKPI_CHECK(pm_runtime_get_sync(dev) == 1 && pm_usage(pdev) == 3);
+	pm_runtime_put(dev);
+	LKPI_CHECK(pm_runtime_resume_and_get(dev) == 0 && pm_usage(pdev) == 3);
+	pm_runtime_put(dev);
+	LKPI_CHECK(pm_usage(pdev) == 2);
+#ifndef LKPI_XE_TEST_RED
+	/* suspend_late ran after runtime PM was disabled. */
+	LKPI_CHECK(cb_late_get == -EINVAL);
+#endif
+	cb_get = cb_late_get = -1;
 	LKPI_CHECK(DEVICE_RESUME(bsddev) == 0);
+	/* resume_early ran before it was enabled again, resume after. */
+#ifndef LKPI_XE_TEST_RED
+	LKPI_CHECK(cb_late_get == -EINVAL);
+#endif
 	LKPI_CHECK(cb_get == 1);
 	LKPI_CHECK(!pm_runtime_suspended(dev));
 	LKPI_CHECK(dev->power.runtime_status == RPM_ACTIVE);
 	LKPI_CHECK(pm_usage(pdev) == 1);
+	LKPI_CHECK(pm_runtime_get_if_active(dev) == 1);
+	pm_runtime_put(dev);
 
 	/* A suspend the driver refuses leaves the device active. */
 	fail_pm = true;
@@ -162,6 +211,13 @@ test_system_sleep(struct pci_dev *pdev)
 	fail_pm = false;
 	LKPI_CHECK(dev->power.runtime_status == RPM_ACTIVE);
 	LKPI_CHECK(pm_usage(pdev) == 1);
+	/* So does one refused in suspend_late, after the disable. */
+	fail_late = true;
+	LKPI_CHECK(DEVICE_SUSPEND(bsddev) == EIO);
+	fail_late = false;
+	LKPI_CHECK(pm_usage(pdev) == 1);
+	LKPI_CHECK(pm_runtime_get_if_active(dev) == 1);
+	pm_runtime_put(dev);
 
 	/* A failed resume does not leave it suspended for good. */
 	LKPI_CHECK(DEVICE_SUSPEND(bsddev) == 0);
@@ -171,6 +227,8 @@ test_system_sleep(struct pci_dev *pdev)
 	LKPI_CHECK(!pm_runtime_suspended(dev));
 	LKPI_CHECK(pm_usage(pdev) == 1);
 	LKPI_CHECK(pm_runtime_resume_and_get(dev) == 0);
+	pm_runtime_put(dev);
+	LKPI_CHECK(pm_runtime_get_if_in_use(dev) == 1);
 	pm_runtime_put(dev);
 	LKPI_CHECK(pm_usage(pdev) == 1);
 
@@ -185,8 +243,9 @@ test_system_sleep(struct pci_dev *pdev)
 	LKPI_CHECK(pm_usage(pdev) == 1);
 	LKPI_CHECK(DEVICE_RESUME(bsddev) == 0);
 	LKPI_CHECK(pm_usage(pdev) == 0);
+	sleep_tested = true;
 out:
-	fail_pm = false;
+	fail_pm = fail_late = false;
 	return (error);
 }
 
@@ -253,7 +312,11 @@ out:
  * BAR bookkeeping.  Every pci_iomap*() is a mapping of its own, as in Linux:
  * two mappings and one unmap leave the BAR mapped and usable.  Both sides
  * pass this function; dev a64902bf707 released the BAR at the first unmap.
- * The part that differs is at the end of probe_dummy().
+ * The part that differs is at the end of probe_dummy(), and that part is a
+ * smoke check: it has no result the module can see (the records are
+ * dropped after the remove method, when the softc is about to go), so
+ * nothing here fails if the release-time cleanup is taken out again.  The
+ * console lines are the evidence.
  */
 static int
 test_bar(struct pci_dev *pdev)
@@ -313,6 +376,38 @@ out:
 	return (error);
 }
 
+#ifndef LKPI_XE_TEST_RED
+/*
+ * dev_is_pci() and video_is_primary_device().
+ *
+ * dev_is_pci() is FreeBSD's text; these pin its answers for a PCI device,
+ * for the root device and for a bus device, and both sides pass.  (It
+ * dereferences a NULL newbus device, as upstream does; not called so.)
+ *
+ * video_is_primary_device() answers for the boot display.  The dummy device
+ * is not a display, so this only shows "no" for it and for NULL.  Red on
+ * ceae55a0961, whose stub said yes for every device.
+ */
+static int
+test_misc(struct pci_dev *pdev)
+{
+	struct device bus;
+	int error = 0;
+
+	LKPI_CHECK(dev_is_pci(&pdev->dev));
+	LKPI_CHECK(!dev_is_pci(&linux_root_device));
+	memset(&bus, 0, sizeof(bus));
+	bus.bsddev = device_get_parent(pdev->dev.bsddev);
+	LKPI_CHECK(bus.bsddev != NULL && !dev_is_pci(&bus));
+
+	LKPI_CHECK(!video_is_primary_device(NULL));
+	LKPI_CHECK(!video_is_primary_device(&linux_root_device));
+	LKPI_CHECK(!video_is_primary_device(&pdev->dev));
+out:
+	return (error);
+}
+#endif
+
 static int
 probe_dummy(struct pci_dev *pdev, const struct pci_device_id *id __unused)
 {
@@ -336,6 +431,10 @@ probe_dummy(struct pci_dev *pdev, const struct pci_device_id *id __unused)
 		error = test_i2c(pdev);
 	if (error == 0 && !lkpi_xe_test_skip("pci_bar"))
 		error = test_bar(pdev);
+#ifndef LKPI_XE_TEST_RED
+	if (error == 0 && !lkpi_xe_test_skip("pci_misc"))
+		error = test_misc(pdev);
+#endif
 	if (error != 0)
 		return (-error);
 
@@ -357,14 +456,23 @@ probe_dummy(struct pci_dev *pdev, const struct pci_device_id *id __unused)
 		    __LINE__);
 		return (-EINVAL);
 	}
+	dummy_bsddev = pdev->dev.bsddev;
 	probes++;
 	return (0);
 }
 
 static void
-remove_dummy(struct pci_dev *pdev __unused)
+remove_dummy(struct pci_dev *pdev)
 {
 	removes++;
+	dummy_bsddev = NULL;
+	if (detach_asleep) {
+		/* What a driver's remove method sees and can do. */
+		rm_suspended = pm_runtime_suspended(&pdev->dev);
+		rm_usage = pm_usage(pdev);
+		rm_get_sync = pm_runtime_get_sync(&pdev->dev);
+		pm_runtime_put(&pdev->dev);
+	}
 }
 
 static struct pci_driver test_driver = {
@@ -398,11 +506,44 @@ test_round(int round)
 		    __LINE__, round);
 		return (ENXIO);
 	}
+	/*
+	 * Detach between a system suspend and its resume.  The device is
+	 * suspended by hand as in test_system_sleep() and then detached by
+	 * the unregistration below.  The remove method must find the device
+	 * active with runtime PM enabled and without the PM core's
+	 * reference.  Red on ceae55a0961: it found RPM_SUSPENDED, the
+	 * reference still counted, and pm_runtime_get_sync() gave -EAGAIN.
+	 */
+	detach_asleep = false;
+	if (sleep_tested && dummy_bsddev != NULL) {
+		bus_topo_lock();
+		error = DEVICE_SUSPEND(dummy_bsddev);
+		bus_topo_unlock();
+		if (error != 0)
+			printf("LKPI FAIL %s:%d: suspend before detach: %d\n",
+			    __FILE__, __LINE__, error);
+		else
+			detach_asleep = true;
+	}
 	/* Only the dummy driver permits an unconditional detach. */
 	pci_unregister_driver(&test_driver);
+	if (error != 0)
+		return (error);
 	LKPI_CHECK(rv == EBUSY);
 	LKPI_CHECK(probes == round && removes == round);
+	if (detach_asleep) {
+		LKPI_CHECK(!rm_suspended);
+		LKPI_CHECK(rm_usage == 0);
+		LKPI_CHECK(rm_get_sync == 1);
+	}
+	/*
+	 * The plain unregistration leaves the driver "not registered" for
+	 * the checked one.  Red on ceae55a0961: ENOENT, for good, so a
+	 * module that mixed the two could not unload.
+	 */
+	LKPI_CHECK(linux_pci_unregister_driver_checked(&test_driver) == 0);
 out:
+	detach_asleep = false;
 	return (error);
 }
 
@@ -416,7 +557,8 @@ out:
  * not show: a real rejection by newbus, which devclass_add_driver() only
  * produces for an invalid pass and cannot be provoked from here.
  *
- * Red on 64b07efbc3e: both calls return ENXIO, on every call.
+ * Red on 64b07efbc3e: both calls return ENXIO, on every call.  The state
+ * a real plain unregistration leaves is checked in test_round().
  */
 static int
 test_unregistered(void)
@@ -437,11 +579,21 @@ out:
 /*
  * set_memory_wc() and set_memory_uc() on two pages of kernel memory.
  *
- * This only pins that the calls succeed, keep the contents and can be
- * undone.  The defect of 64b07efbc3e (the cache flush received an end
- * address where it takes a length, so it covered nothing) has no effect a
- * test can see, and with the fix the flush runs only on CPUs with
- * self-snoop.  Both sides pass.
+ * The calls succeed, keep the contents and can be undone; both sides pass
+ * that part, and it is a smoke check.  The defect of 64b07efbc3e (the
+ * cache flush received an end address where it takes a length, so it
+ * covered nothing) has no effect a test can see.
+ *
+ * The cache flush itself is NOT executed by this test in a guest: it runs
+ * only on a CPU that reports self-snoop and CLFLUSH, the kernel hides
+ * CLFLUSH from itself in a guest unless hw.clflush_disable=0, and AMD CPUs
+ * do not report self-snoop at all.  A pass here says nothing about it.
+ *
+ * What can fail here (amd64) is the decision whether a flush is due:
+ * lkpi_set_memory_attr() counts the calls that changed the type of their
+ * range and those that found it as it was.  A second identical call must
+ * count as unchanged; ceae55a0961 had no such test and flushed again (no
+ * counters there, so that part is left out of a build against it).
  */
 static int
 test_set_memory(void)
@@ -451,19 +603,47 @@ test_set_memory(void)
 	uint32_t *p;
 	size_t i;
 	int error = 0;
+#if defined(__amd64__) && !defined(LKPI_XE_TEST_RED2)
+	unsigned long changed, unchanged;
+
+	changed = lkpi_set_memory_changed;
+	unchanged = lkpi_set_memory_unchanged;
+#define	SM_COUNTS(c, u)							\
+	(lkpi_set_memory_changed == changed + (c) &&			\
+	lkpi_set_memory_unchanged == unchanged + (u))
+#else
+#define	SM_COUNTS(c, u)	true
+#endif
 
 	p = kmem_malloc(npages * PAGE_SIZE, M_WAITOK | M_ZERO);
 	addr = (unsigned long)p;
 	for (i = 0; i < npages * PAGE_SIZE / sizeof(*p); i++)
 		p[i] = 0x5bd00000 + i;
 	LKPI_CHECK(set_memory_wc(addr, npages) == 0);
+	LKPI_CHECK(SM_COUNTS(1, 0));
 	for (i = 0; i < npages * PAGE_SIZE / sizeof(*p); i++)
 		LKPI_CHECK(p[i] == 0x5bd00000 + i);
+	/* The same type again: nothing changed, no flush due. */
+	LKPI_CHECK(set_memory_wc(addr, npages) == 0);
+	LKPI_CHECK(SM_COUNTS(1, 1));
+	/* Back to write-back is never counted (and never flushed). */
 	LKPI_CHECK(set_memory_wb(addr, npages) == 0);
+	LKPI_CHECK(SM_COUNTS(1, 1));
 	LKPI_CHECK(set_memory_uc(addr, npages) == 0);
+	LKPI_CHECK(SM_COUNTS(2, 1));
+	LKPI_CHECK(set_memory_uc(addr, npages) == 0);
+	LKPI_CHECK(SM_COUNTS(2, 2));
+	/* Write-combining to uncached is a change. */
+	LKPI_CHECK(set_memory_wc(addr, npages) == 0);
+	LKPI_CHECK(SM_COUNTS(3, 2));
+	/* A range whose pages differ counts as changed, whatever is asked. */
+	LKPI_CHECK(set_memory_wb(addr, 1) == 0);
+	LKPI_CHECK(set_memory_wc(addr, npages) == 0);
+	LKPI_CHECK(SM_COUNTS(4, 2));
 	for (i = 0; i < npages * PAGE_SIZE / sizeof(*p); i++)
 		LKPI_CHECK(p[i] == 0x5bd00000 + i);
 out:
+#undef SM_COUNTS
 	/* Never hand memory back with a memory type other than write-back. */
 	if (set_memory_wb(addr, npages) != 0) {
 		printf("LKPI FAIL %s:%d: set_memory_wb; leaking %d pages\n",
@@ -535,10 +715,13 @@ int
 lkpi_xe_test_pci(void)
 {
 	devclass_t dc;
-	int error;
+	int error, skipped_before;
 	bool iic_added;
 
 	iic_added = false;
+	skipped_before = lkpi_xe_test_skipped();
+	sleep_tested = false;
+	dummy_bsddev = NULL;
 	probes = removes = 0;
 	have_iic = false;
 	memset(&i2c_owner, 0, sizeof(i2c_owner));
@@ -585,7 +768,10 @@ lkpi_xe_test_pci(void)
 	}
 	lkpi_devres_release_free_list(&i2c_owner);
 	spin_lock_destroy(&i2c_owner.devres_lock);
-	if (error == 0)
+	if (error == 0 && lkpi_xe_test_skipped() == skipped_before)
 		printf("LKPI PCI TEST PASS\n");
+	else if (error == 0)
+		printf("LKPI PCI TEST PARTIAL (%d sub-cases skipped)\n",
+		    lkpi_xe_test_skipped() - skipped_before);
 	return (error);
 }

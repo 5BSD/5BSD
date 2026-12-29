@@ -354,7 +354,7 @@ call_mmap(struct linux_file *file, struct vm_area_struct *vma)
 }
 
 /* Linux v6.17 renamed call_mmap() to vfs_mmap(). */
-#if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION >= 61702
+#if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION >= 61700
 static inline int
 vfs_mmap(struct linux_file *file, struct vm_area_struct *vma)
 {

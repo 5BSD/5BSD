@@ -71,6 +71,8 @@
 #include <linux/io-mapping.h>
 #include <linux/device.h>
 
+#include <asm/set_memory.h>
+
 #ifdef __i386__
 DEFINE_IDR(mtrr_idr);
 static MALLOC_DEFINE(M_LKMTRR, "idr", "Linux MTRR compat");
@@ -871,19 +873,94 @@ linuxkpi__page_frag_cache_drain(struct page *page, size_t count __unused)
 	linux_free_pages(page, 0);
 }
 
+unsigned long lkpi_set_memory_changed, lkpi_set_memory_unchanged;
+
+#ifdef __amd64__
 /*
- * For set_memory_uc() and set_memory_wc(), once pmap_change_attr() has
- * changed "len" bytes at the kernel address "addr".  The range is mapped, so
- * it is flushed through its own mapping, never through the direct map.  See
- * lkpi_cache_flush_wanted() for when the flush is still to be done.
+ * The cache-control bits (PAT, PCD, PWT) of the kernel mapping of "va", in
+ * one form for 4 KB and large pages, or -1 when nothing is mapped there.
+ * Two mappings have the same memory type exactly when these are equal.
  */
-void
-lkpi_set_memory_flush_range(unsigned long addr, vm_size_t len)
+static int
+lkpi_kva_cache_bits(vm_offset_t va)
 {
-#if defined(__amd64__) || defined(__i386__)
+	uint64_t entry[4], leaf;
+	int bits, num;
+
+	pmap_get_mapping(kernel_pmap, va, entry, &num);
+	if (num == 0)
+		return (-1);
+	leaf = entry[num - 1];
+	if ((leaf & X86_PG_V) == 0)
+		return (-1);
+	/* Four entries: a 4 KB page.  Fewer: the walk ended at a large one. */
+	bits = 0;
+	if ((leaf & (num == 4 ? X86_PG_PTE_PAT : X86_PG_PDE_PAT)) != 0)
+		bits |= 4;
+	if ((leaf & X86_PG_NC_PCD) != 0)
+		bits |= 2;
+	if ((leaf & X86_PG_NC_PWT) != 0)
+		bits |= 1;
+	return (bits);
+}
+#endif
+
+/*
+ * set_memory_uc(), set_memory_wc() and set_memory_wb().
+ *
+ * After a change away from write-back the caches are written back for the
+ * range, where that is still to be done (lkpi_cache_flush_wanted()).  The
+ * range is mapped, so it is flushed through its own mapping, never through
+ * the direct map.
+ *
+ * A range that already had the requested type is not flushed again.
+ * pmap_change_attr() does not say whether it changed anything, so on amd64
+ * the mapping's cache-control bits are sampled before and after: the range
+ * counts as unchanged when every page had the same bits before and the
+ * first page has them still.  A range whose pages differed before counts
+ * as changed.  The sampling walks the page tables once per page; these
+ * calls are made when a driver sets up or tears down a buffer, not per
+ * I/O.  i386 has no such sampling here and always flushes.
+ */
+int
+lkpi_set_memory_attr(unsigned long addr, int numpages, vm_memattr_t ma)
+{
+	vm_size_t len;
+	int error;
+#ifdef __amd64__
+	vm_offset_t va;
+	int before;
+	bool changed;
+#endif
+
+	len = (vm_size_t)numpages << PAGE_SHIFT;
+	if (ma == VM_MEMATTR_WRITE_BACK)
+		return (-pmap_change_attr((void *)addr, len, ma));
+
+#ifdef __amd64__
+	before = lkpi_kva_cache_bits(addr);
+	for (va = addr + PAGE_SIZE; before != -1 && va < addr + len;
+	    va += PAGE_SIZE) {
+		if (lkpi_kva_cache_bits(va) != before)
+			before = -1;
+	}
+#endif
+	error = pmap_change_attr((void *)addr, len, ma);
+	if (error != 0)
+		return (-error);
+#ifdef __amd64__
+	changed = before == -1 || lkpi_kva_cache_bits(addr) != before;
+	if (changed)
+		atomic_add_long(&lkpi_set_memory_changed, 1);
+	else
+		atomic_add_long(&lkpi_set_memory_unchanged, 1);
+	if (changed && lkpi_cache_flush_wanted())
+		pmap_force_invalidate_cache_range(addr, addr + len);
+#elif defined(__i386__)
 	if (lkpi_cache_flush_wanted())
 		pmap_force_invalidate_cache_range(addr, addr + len);
 #endif
+	return (0);
 }
 
 static void

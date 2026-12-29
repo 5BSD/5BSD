@@ -152,38 +152,57 @@ struct kfifo {
 })
 
 /*
- * Bulk transfer.  Copy up to _n elements from the array _buf into the
- * fifo (kfifo_in) or out of it (kfifo_out); kfifo_out_peek() copies
- * without consuming.  Each evaluates to the number of elements copied,
- * which is less than _n when the fifo runs out of room or of data.
+ * Bulk transfer.  kfifo_in() copies up to _n elements from the memory at
+ * _buf into the fifo and kfifo_out() copies up to _n elements out of it;
+ * kfifo_out_peek() copies without consuming.  Each evaluates to the number
+ * of elements copied, which is less than _n when the fifo runs out of room
+ * or of data.
+ *
+ * An element is what the fifo was declared with.  For the generic struct
+ * kfifo that is a byte: _n counts bytes and _buf may point to an object of
+ * any type (kfifo_in(&fifo, &rec, sizeof(rec))).  For a typed fifo _n
+ * counts elements and _buf points to an array of them.  The elements are
+ * copied as memory, sizeof(element) bytes each, in at most two pieces.
  */
+static inline size_t
+lkpi_kfifo_copy_in(void *head, size_t esize, size_t total, size_t *lastp,
+    size_t *countp, const void *buf, size_t n)
+{
+	size_t tail;
+
+	n = MIN(n, total - *countp);
+	tail = MIN(n, total - *lastp);
+	memcpy((char *)head + *lastp * esize, buf, tail * esize);
+	memcpy(head, (const char *)buf + tail * esize, (n - tail) * esize);
+	*lastp += n;
+	if (*lastp >= total)
+		*lastp -= total;
+	*countp += n;
+	return (n);
+}
+
+static inline size_t
+lkpi_kfifo_copy_out(const void *head, size_t esize, size_t total, size_t first,
+    size_t count, void *buf, size_t n)
+{
+	size_t tail;
+
+	n = MIN(n, count);
+	tail = MIN(n, total - first);
+	memcpy(buf, (const char *)head + first * esize, tail * esize);
+	memcpy((char *)buf + tail * esize, head, (n - tail) * esize);
+	return (n);
+}
+
 #define	kfifo_in(_kf, _buf, _n)						\
-({									\
-	size_t _i, _cnt;						\
-									\
-	_cnt = MIN((size_t)(_n), (_kf)->total - (_kf)->count);		\
-	for (_i = 0; _i < _cnt; _i++) {					\
-		(_kf)->head[(_kf)->last] = (_buf)[_i];			\
-		if (++(_kf)->last >= (_kf)->total)			\
-			(_kf)->last = 0;				\
-	}								\
-	(_kf)->count += _cnt;						\
-	(unsigned int)_cnt;						\
-})
+	((unsigned int)lkpi_kfifo_copy_in((_kf)->head,			\
+	    sizeof(*(_kf)->head), (_kf)->total, &(_kf)->last,		\
+	    &(_kf)->count, (_buf), (_n)))
 
 #define	kfifo_out_peek(_kf, _buf, _n)					\
-({									\
-	size_t _i, _cnt, _pos;						\
-									\
-	_cnt = MIN((size_t)(_n), (_kf)->count);				\
-	_pos = (_kf)->first;						\
-	for (_i = 0; _i < _cnt; _i++) {					\
-		(_buf)[_i] = (_kf)->head[_pos];				\
-		if (++_pos >= (_kf)->total)				\
-			_pos = 0;					\
-	}								\
-	(unsigned int)_cnt;						\
-})
+	((unsigned int)lkpi_kfifo_copy_out((_kf)->head,			\
+	    sizeof(*(_kf)->head), (_kf)->total, (_kf)->first,		\
+	    (_kf)->count, (_buf), (_n)))
 
 #define	kfifo_out(_kf, _buf, _n)					\
 ({									\

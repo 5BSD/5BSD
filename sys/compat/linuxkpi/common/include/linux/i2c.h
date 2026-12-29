@@ -174,36 +174,48 @@ i2c_transfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, int nmsgs)
 	return (ret);
 }
 
+/*
+ * One message of "count" bytes between "data" and the client's address,
+ * through i2c_transfer() on the client's adapter; "direction" is I2C_M_RD
+ * for a read and 0 for a write.  The client's ten-bit addressing flag is
+ * carried over.  Returns "count" when the adapter completed the message, a
+ * negative errno when it reported one, and -EIO when it reported neither.
+ */
+static inline int
+lkpi_i2c_client_message(const struct i2c_client *client, uint8_t *data,
+    int count, uint16_t direction)
+{
+	struct i2c_msg msg;
+	int done;
+
+	memset(&msg, 0, sizeof(msg));
+	msg.addr = client->addr;
+	msg.flags = direction;
+	if ((client->flags & I2C_M_TEN) != 0)
+		msg.flags |= I2C_M_TEN;
+	msg.buf = data;
+	msg.len = count;
+
+	done = i2c_transfer(client->adapter, &msg, 1);
+	if (done < 0)
+		return (done);
+	return (done == 1 ? count : -EIO);
+}
+
+/* Write "count" bytes to the client.  Returns "count" or a negative errno. */
 static inline int
 i2c_master_send(struct i2c_client *client, const char *buf, int count)
 {
-	int ret;
-	struct i2c_msg msg = {
-		.addr = client->addr,
-		.flags = (client->flags & I2C_M_TEN),
-		.len = count,
-		.buf = __DECONST(uint8_t *, buf),
-	};
-
-	ret = i2c_transfer(client->adapter, &msg, 1);
-
-	return (ret == 1 ? count : ret);
+	return (lkpi_i2c_client_message(client, __DECONST(uint8_t *, buf),
+	    count, 0));
 }
 
+/* Read "count" bytes from the client.  Returns "count" or a negative errno. */
 static inline int
 i2c_master_recv(struct i2c_client *client, char *buf, int count)
 {
-	int ret;
-	struct i2c_msg msg = {
-		.addr = client->addr,
-		.flags = I2C_M_RD | (client->flags & I2C_M_TEN),
-		.len = count,
-		.buf = (uint8_t *)buf,
-	};
-
-	ret = i2c_transfer(client->adapter, &msg, 1);
-
-	return (ret == 1 ? count : ret);
+	return (lkpi_i2c_client_message(client, (uint8_t *)buf, count,
+	    I2C_M_RD));
 }
 
 /* Unlocked version of i2c_transfer */

@@ -38,6 +38,8 @@
  * its children and is applied bottom-up to every node whose subtree changed.
  * Only the "propagate" callback is used for that; "copy" and "rotate" are
  * generated because consumers may name them, but nothing here calls them.
+ * The recomputation after an insertion or a removal always runs up to the
+ * root, one indirect call per level, where Linux often stops earlier.
  */
 
 #ifndef	_LINUXKPI_LINUX_RBTREE_AUGMENTED_H_
@@ -46,91 +48,95 @@
 #include <linux/rbtree.h>
 
 /*
- * propagate(node, stop): recompute the augmented value of node and then of
- *     each ancestor in turn, ending before stop (NULL: through the root).
+ * propagate(node, limit): recompute the augmented value of node and then of
+ *     each ancestor in turn, ending before limit (NULL: through the root).
  *     It may end early at a node whose value did not change.
- * copy(old, new): give new the augmented value of old.
- * rotate(old, new): new takes the place of old as the root of a subtree and
- *     old becomes a child of new: new inherits old's value and old is
- *     recomputed.
+ * copy(from, to): give "to" the augmented value of "from".
+ * rotate(down, up): "up" takes the place of "down" as the root of a subtree
+ *     and "down" becomes a child of "up": "up" inherits the value of "down"
+ *     and "down" is recomputed.
+ *
+ * Only propagate is called by this implementation, and it must do what is
+ * said above and nothing else: a hand-written set of callbacks whose copy
+ * or rotate has effects of its own does not get them.
  */
 struct rb_augment_callbacks {
-	void	(*propagate)(struct rb_node *node, struct rb_node *stop);
-	void	(*copy)(struct rb_node *old, struct rb_node *new);
-	void	(*rotate)(struct rb_node *old, struct rb_node *new);
+	void	(*propagate)(struct rb_node *node, struct rb_node *limit);
+	void	(*copy)(struct rb_node *from, struct rb_node *to);
+	void	(*rotate)(struct rb_node *down, struct rb_node *up);
 };
 
 /*
- * Generate the three callbacks and the callbacks object rbname for nodes of
- * type rbstruct, linked through member rbfield, with the augmented value in
- * member rbaugmented.
+ * Generate the three callbacks and the callbacks object _cbs, with storage
+ * class _storage, for nodes of type _type that are linked through their
+ * member _link and keep the augmented value in their member _value.
  *
- * rbcompute(rbstruct *node, bool exit) recomputes the node's augmented value
- * from the node itself and its children.  When exit is true and the value
- * turns out unchanged it returns true; otherwise it stores the value and
- * returns false.
+ * _recompute(_type *node, bool may_stop) recomputes the node's augmented
+ * value from the node itself and its children.  When may_stop is true and
+ * the value turns out unchanged it returns true; otherwise it stores the
+ * value and returns false.
  */
-#define	RB_DECLARE_CALLBACKS(rbstatic, rbname, rbstruct, rbfield,	\
-	    rbaugmented, rbcompute)					\
+#define	RB_DECLARE_CALLBACKS(_storage, _cbs, _type, _link, _value,	\
+	    _recompute)							\
 static inline void							\
-rbname##_propagate(struct rb_node *rb, struct rb_node *stop)		\
+_cbs##_propagate(struct rb_node *lkpi_node, struct rb_node *lkpi_limit)	\
 {									\
-	for (; rb != stop; rb = rb_parent(rb)) {			\
-		if (rbcompute(rb_entry(rb, rbstruct, rbfield), true))	\
+	for (; lkpi_node != lkpi_limit; lkpi_node = rb_parent(lkpi_node)) { \
+		if (_recompute(rb_entry(lkpi_node, _type, _link), true))	\
 			return;						\
 	}								\
 }									\
 									\
 static inline void							\
-rbname##_copy(struct rb_node *rb_old, struct rb_node *rb_new)		\
+_cbs##_copy(struct rb_node *lkpi_from, struct rb_node *lkpi_to)		\
 {									\
-	rb_entry(rb_new, rbstruct, rbfield)->rbaugmented =		\
-	    rb_entry(rb_old, rbstruct, rbfield)->rbaugmented;		\
+	rb_entry(lkpi_to, _type, _link)->_value =			\
+	    rb_entry(lkpi_from, _type, _link)->_value;			\
 }									\
 									\
 static inline void							\
-rbname##_rotate(struct rb_node *rb_old, struct rb_node *rb_new)		\
+_cbs##_rotate(struct rb_node *lkpi_down, struct rb_node *lkpi_up)	\
 {									\
-	rbname##_copy(rb_old, rb_new);					\
-	(void)rbcompute(rb_entry(rb_old, rbstruct, rbfield), false);	\
+	_cbs##_copy(lkpi_down, lkpi_up);				\
+	(void)_recompute(rb_entry(lkpi_down, _type, _link), false);	\
 }									\
 									\
-rbstatic const struct rb_augment_callbacks rbname = {			\
-	.propagate = rbname##_propagate,				\
-	.copy = rbname##_copy,						\
-	.rotate = rbname##_rotate,					\
+_storage const struct rb_augment_callbacks _cbs = {			\
+	.propagate = _cbs##_propagate,					\
+	.copy = _cbs##_copy,						\
+	.rotate = _cbs##_rotate,					\
 }
 
 /*
- * As above for the common case where the augmented value is the maximum, over
- * the node's subtree, of a scalar of type rbtype that rbcompute(node) yields
- * for one node.
+ * As above for the common case where the augmented value is the maximum,
+ * over the node's subtree, of a scalar of type _scalar that _own(node)
+ * yields for one node.
  */
-#define	RB_DECLARE_CALLBACKS_MAX(rbstatic, rbname, rbstruct, rbfield,	\
-	    rbtype, rbaugmented, rbcompute)				\
+#define	RB_DECLARE_CALLBACKS_MAX(_storage, _cbs, _type, _link, _scalar,	\
+	    _value, _own)						\
 static inline bool							\
-rbname##_compute_max(rbstruct *rb_self, bool exit)			\
+_cbs##_compute_max(_type *lkpi_self, bool lkpi_may_stop)		\
 {									\
-	struct rb_node *rb_kid[2] = {					\
-		rb_self->rbfield.rb_left, rb_self->rbfield.rb_right	\
+	struct rb_node *lkpi_kid[2] = {					\
+		lkpi_self->_link.rb_left, lkpi_self->_link.rb_right	\
 	};								\
-	rbtype rb_best = rbcompute(rb_self);				\
-	int rb_i;							\
+	_scalar lkpi_best = _own(lkpi_self);				\
+	int lkpi_i;							\
 									\
-	for (rb_i = 0; rb_i < 2; rb_i++) {				\
-		if (rb_kid[rb_i] != NULL && rb_best <			\
-		    rb_entry(rb_kid[rb_i], rbstruct, rbfield)->rbaugmented) \
-			rb_best = rb_entry(rb_kid[rb_i], rbstruct,	\
-			    rbfield)->rbaugmented;			\
+	for (lkpi_i = 0; lkpi_i < 2; lkpi_i++) {			\
+		if (lkpi_kid[lkpi_i] != NULL && lkpi_best <		\
+		    rb_entry(lkpi_kid[lkpi_i], _type, _link)->_value)	\
+			lkpi_best = rb_entry(lkpi_kid[lkpi_i], _type,	\
+			    _link)->_value;				\
 	}								\
-	if (exit && rb_self->rbaugmented == rb_best)			\
+	if (lkpi_may_stop && lkpi_self->_value == lkpi_best)		\
 		return (true);						\
-	rb_self->rbaugmented = rb_best;					\
+	lkpi_self->_value = lkpi_best;					\
 	return (false);							\
 }									\
 									\
-RB_DECLARE_CALLBACKS(rbstatic, rbname, rbstruct, rbfield, rbaugmented,	\
-    rbname##_compute_max)
+RB_DECLARE_CALLBACKS(_storage, _cbs, _type, _link, _value,		\
+    _cbs##_compute_max)
 
 void	lkpi_rb_insert_augmented(struct rb_node *node, struct rb_root *root,
 	    const struct rb_augment_callbacks *callbacks);

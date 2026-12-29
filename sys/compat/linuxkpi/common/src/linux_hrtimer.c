@@ -147,15 +147,41 @@ linux_hrtimer_start_range_ns(struct hrtimer *hrtimer, ktime_t time,
 	mtx_unlock(&hrtimer->mtx);
 }
 
-
+/*
+ * Move the timer's expiry forward by whole intervals until it lies after
+ * the current time, arm the timer for the new expiry, and return the number
+ * of intervals added (the overrun count): 1 for the usual call from the
+ * handler, more when the handler ran late by more than one interval.
+ *
+ * A timer whose expiry is still in the future is not touched and the
+ * result is 0.
+ *
+ * The expiry is the time the callout was last set for, which the callout
+ * keeps (c_time, stable under the callout's mutex).  A timer that was
+ * never started has expiry 0, the boot time, as a fresh Linux timer has.
+ * The phase of a periodic timer is kept: the new expiry is the old one
+ * plus a multiple of the interval, not the current time plus one interval.
+ */
 u64
 linux_hrtimer_forward_now(struct hrtimer *hrtimer, ktime_t interval)
 {
+	sbintime_t expiry, now, step;
+	u64 added;
 
+	step = nstosbt(ktime_to_ns(interval));
+	if (step <= 0)
+		return (0);
+
+	added = 0;
 	mtx_lock(&hrtimer->mtx);
-	callout_reset_sbt(&hrtimer->callout, nstosbt(ktime_to_ns(interval)),
-	    nstosbt(hrtimer->precision), hrtimer_call_handler, hrtimer, 0);
+	now = sbinuptime();
+	expiry = hrtimer->callout.c_time;
+	if (expiry <= now) {
+		added = (now - expiry) / step + 1;
+		callout_reset_sbt(&hrtimer->callout, expiry + added * step,
+		    nstosbt(hrtimer->precision), hrtimer_call_handler,
+		    hrtimer, C_ABSOLUTE);
+	}
 	mtx_unlock(&hrtimer->mtx);
-	/* One interval was added: Linux reports the number of periods. */
-	return (1);
+	return (added);
 }
