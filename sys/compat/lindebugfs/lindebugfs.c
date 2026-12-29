@@ -332,6 +332,8 @@ debugfs_create_symlink(const char *name, struct dentry *parent,
 	struct pfs_node *pnode;
 	void *data;
 
+	if (name == NULL || dest == NULL)
+		return (NULL);
 	data = strdup_flags(dest, M_DFSINT, M_NOWAIT);
 	if (data == NULL)
 		return (NULL);
@@ -348,7 +350,7 @@ debugfs_create_symlink(const char *name, struct dentry *parent,
 		pnode = debugfs_root;
 
 	pfs_create_link(pnode, &dnode->d_pfs_node, name, &debugfs_fill_data,
-	    NULL, NULL, NULL, PFS_NOWAIT);
+	    NULL, NULL, debugfs_destroy, PFS_NOWAIT);
 	if (dnode->d_pfs_node == NULL)
 		goto fail;
 	dnode->d_pfs_node->pn_data = dm;
@@ -367,8 +369,11 @@ debugfs_lookup(const char *name, struct dentry *parent)
 	struct dentry *dnode;
 	struct pfs_node *pnode;
 
-	pnode = pfs_find_node(parent->d_pfs_node, name);
-	if (pnode == NULL)
+	if (name == NULL)
+		return (NULL);
+	pnode = pfs_find_node(parent != NULL ? parent->d_pfs_node :
+	    debugfs_root, name);
+	if (pnode == NULL || pnode->pn_data == NULL)
 		return (NULL);
 
 	dm = (struct dentry_meta *)pnode->pn_data;
