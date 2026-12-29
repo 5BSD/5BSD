@@ -41,8 +41,10 @@
 struct device;
 
 enum rpm_status {
-        RPM_RESUMING,
-        RPM_SUSPENDING,
+	RPM_ACTIVE,
+	RPM_RESUMING,
+	RPM_SUSPENDED,
+	RPM_SUSPENDING,
 };
 
 
@@ -56,6 +58,7 @@ struct dev_pm_domain {
 struct dev_pm_info {
 	atomic_t usage_count;
 	bool can_wakeup;
+	bool lkpi_track_runtime;
 	enum rpm_status runtime_status;
 };
 

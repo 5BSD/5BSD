@@ -287,7 +287,6 @@ struct pci_driver {
 	int  (*suspend) (struct pci_dev *dev, pm_message_t state);	/* Device suspended */
 	int  (*resume) (struct pci_dev *dev);		/* Device woken up */
 	void (*shutdown) (struct pci_dev *dev);		/* Device shutdown */
-	int  (*sriov_configure)(struct pci_dev *dev, int num_vfs);
 	driver_t			bsddriver;
 	devclass_t			bsdclass;
 	struct device_driver		driver;
@@ -299,6 +298,7 @@ struct pci_driver {
 	void  (*bsd_iov_uninit)(device_t dev);
 	int  (*bsd_iov_add_vf)(device_t dev, uint16_t vfnum,
 	    const nvlist_t *vf_config);
+	int  (*sriov_configure)(struct pci_dev *dev, int num_vfs);
 };
 
 struct pci_bus {
@@ -347,6 +347,7 @@ struct pci_mmio_region {
 	struct resource			*res;
 	int				rid;
 	int				type;
+	bool				requested;
 };
 
 struct pci_dev {
@@ -793,6 +794,7 @@ pci_clear_and_set_config_dword(const struct pci_dev *pdev, int where,
 
 int	linux_pci_register_driver(struct pci_driver *pdrv);
 int	linux_pci_register_drm_driver(struct pci_driver *pdrv);
+int	linux_pci_unregister_driver_checked(struct pci_driver *pdrv);
 void	linux_pci_unregister_driver(struct pci_driver *pdrv);
 void	linux_pci_unregister_drm_driver(struct pci_driver *pdrv);
 

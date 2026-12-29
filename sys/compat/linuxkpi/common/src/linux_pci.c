@@ -161,7 +161,7 @@ struct linux_dma_priv {
 
 static void
 lkpi_set_pcim_iomap_devres(struct pcim_iomap_devres *dr, int bar,
-    void *res)
+    struct resource *res)
 {
 	dr->mmio_table[bar] = (void *)rman_get_bushandle(res);
 	dr->res_table[bar] = res;
@@ -227,18 +227,13 @@ int
 linux_dma_tag_init(struct device *dev, u64 dma_mask)
 {
 	struct linux_dma_priv *priv;
+	bus_dma_tag_t newtag;
 	int error;
 
 	priv = dev->dma_priv;
 
-	if (priv->dmat) {
-		if (priv->dma_mask == dma_mask)
-			return (0);
-
-		bus_dma_tag_destroy(priv->dmat);
-	}
-
-	priv->dma_mask = dma_mask;
+	if (priv->dmat != NULL && priv->dma_mask == dma_mask)
+		return (0);
 
 	error = bus_dma_tag_create(bus_get_dma_tag(dev->bsddev),
 	    1, 0,			/* alignment, boundary */
@@ -250,26 +245,27 @@ linux_dma_tag_init(struct device *dev, u64 dma_mask)
 	    BUS_SPACE_MAXSIZE,		/* maxsegsz */
 	    0,				/* flags */
 	    NULL, NULL,			/* lockfunc, lockfuncarg */
-	    &priv->dmat);
-	return (-error);
+	    &newtag);
+	if (error != 0)
+		return (-error);
+	if (priv->dmat != NULL)
+		bus_dma_tag_destroy(priv->dmat);
+	priv->dmat = newtag;
+	priv->dma_mask = dma_mask;
+	return (0);
 }
 
 int
 linux_dma_tag_init_coherent(struct device *dev, u64 dma_mask)
 {
 	struct linux_dma_priv *priv;
+	bus_dma_tag_t newtag;
 	int error;
 
 	priv = dev->dma_priv;
 
-	if (priv->dmat_coherent) {
-		if (priv->dma_coherent_mask == dma_mask)
-			return (0);
-
-		bus_dma_tag_destroy(priv->dmat_coherent);
-	}
-
-	priv->dma_coherent_mask = dma_mask;
+	if (priv->dmat_coherent != NULL && priv->dma_coherent_mask == dma_mask)
+		return (0);
 
 	error = bus_dma_tag_create(bus_get_dma_tag(dev->bsddev),
 	    1, 0,			/* alignment, boundary */
@@ -281,8 +277,14 @@ linux_dma_tag_init_coherent(struct device *dev, u64 dma_mask)
 	    BUS_SPACE_MAXSIZE,		/* maxsegsz */
 	    0,				/* flags */
 	    NULL, NULL,			/* lockfunc, lockfuncarg */
-	    &priv->dmat_coherent);
-	return (-error);
+	    &newtag);
+	if (error != 0)
+		return (-error);
+	if (priv->dmat_coherent != NULL)
+		bus_dma_tag_destroy(priv->dmat_coherent);
+	priv->dmat_coherent = newtag;
+	priv->dma_coherent_mask = dma_mask;
+	return (0);
 }
 
 static struct pci_driver *
@@ -378,7 +380,7 @@ lkpi_pci_dev_release(struct device *dev)
 	}
 
 	if (pdev->root != NULL) {
-		lkpinew_pci_dev_release(&pdev->root->dev); /* pci_dev_put(pdev->root); ? */
+		pci_dev_put(pdev->root);
 		pdev->root = NULL;
 	}
 
@@ -494,6 +496,9 @@ lkpinew_pci_dev_release(struct device *dev)
 	int i;
 
 	pdev = to_pci_dev(dev);
+	lkpi_devres_release_free_list(dev);
+	spin_lock_destroy(&dev->devres_lock);
+	spin_lock_destroy(&pdev->pcie_cap_lock);
 	if (pdev->root != NULL)
 		pci_dev_put(pdev->root);
 	if (pdev->bus->self != pdev && pdev->bus->self != NULL)
@@ -723,20 +728,11 @@ linux_pci_attach_device(device_t dev, struct pci_driver *pdrv,
 	spin_unlock(&pci_lock);
 
 	/*
-	 * Create the hierarchy now as we cannot on demand later.
-	 * Take special care of DRM as there is a non-PCI device in the chain.
+	 * Both helpers already start at vgapci for DRM.  Keep the root
+	 * and bridge references on the device that will release them.
 	 */
 	pbus = pdev;
-	if (isdrm) {
-		pbus = lkpinew_pci_dev(parent);
-		if (pbus == NULL) {
-			error = ENXIO;
-			goto out_err;
-		}
-	}
-	pcie_find_root_port(pbus);
-	if (isdrm)
-		pdev->root = pbus->root;
+	pcie_find_root_port(pdev);
 	ppbus = pci_upstream_bridge(pbus);
 	while (ppbus != NULL && ppbus != pbus) {
 		pbus = ppbus;
@@ -1034,10 +1030,14 @@ linuxkpi_pci_iomap_range(struct pci_dev *pdev, int bar,
 	res = _lkpi_pci_iomap(pdev, bar, maxlen);
 	if (res == NULL)
 		return (NULL);
+	if (off >= rman_get_size(res) || (pdev->want_iomap_res && off != 0)) {
+		pci_iounmap(pdev, pdev->want_iomap_res ? (void *)res :
+		    (void *)rman_get_bushandle(res));
+		return (NULL);
+	}
 	/* This is a FreeBSD extension so we can use bus_*(). */
 	if (pdev->want_iomap_res)
 		return (res);
-	MPASS(off < rman_get_size(res));
 	return ((void *)(rman_get_bushandle(res) + off));
 }
 
@@ -1054,7 +1054,7 @@ void *
 linuxkpi_pcim_iomap(struct pci_dev *pdev, int bar, unsigned long maxlen)
 {
 	struct pcim_iomap_devres *dr;
-	void *res;
+	struct resource *res;
 
 	if (!lkpi_pci_bar_id_valid(bar))
 		return (NULL);
@@ -1063,59 +1063,77 @@ linuxkpi_pcim_iomap(struct pci_dev *pdev, int bar, unsigned long maxlen)
 	if (dr == NULL)
 		return (NULL);
 
-	if (dr->res_table[bar] != NULL)
-		return (dr->res_table[bar]);
-
-	res = linuxkpi_pci_iomap(pdev, bar, maxlen);
-	if (res == NULL) {
-		/*
-		 * Do not free the devres in case there were
-		 * other valid mappings before already.
-		 */
-		return (NULL);
+	if (dr->res_table[bar] == NULL) {
+		res = _lkpi_pci_iomap(pdev, bar, maxlen);
+		if (res == NULL)
+			return (NULL);
+		lkpi_set_pcim_iomap_devres(dr, bar, res);
 	}
-	lkpi_set_pcim_iomap_devres(dr, bar, res);
+	return (pdev->want_iomap_res ? dr->res_table[bar] :
+	    dr->mmio_table[bar]);
+}
 
-	return (res);
+/* Each reservation and mapping owns one record, but only one bus resource. */
+static void
+lkpi_pci_drop_mmio(struct pci_dev *pdev, struct pci_mmio_region *mmio)
+{
+	struct pci_mmio_region *p;
+
+	TAILQ_REMOVE(&pdev->mmio, mmio, next);
+	TAILQ_FOREACH(p, &pdev->mmio, next) {
+		if (p->res == mmio->res)
+			break;
+	}
+	if (p == NULL)
+		bus_release_resource(pdev->dev.bsddev, mmio->type, mmio->rid,
+		    mmio->res);
+	free(mmio, M_DEVBUF);
 }
 
 void
 linuxkpi_pci_iounmap(struct pci_dev *pdev, void *res)
 {
-	struct pci_mmio_region *mmio, *p;
+	struct pci_mmio_region *mmio;
 	bus_space_handle_t bh = (bus_space_handle_t)res;
 
-	TAILQ_FOREACH_SAFE(mmio, &pdev->mmio, next, p) {
+	TAILQ_FOREACH(mmio, &pdev->mmio, next) {
+		if (mmio->requested)
+			continue;
 		if (pdev->want_iomap_res) {
 			if (res != mmio->res)
 				continue;
 		} else {
-			if (bh <  rman_get_bushandle(mmio->res) ||
-			    bh >= rman_get_bushandle(mmio->res) +
-				  rman_get_size(mmio->res))
+			if (bh - rman_get_bushandle(mmio->res) >=
+			    rman_get_size(mmio->res))
 				continue;
 		}
-		TAILQ_REMOVE(&pdev->mmio, mmio, next);
-		/* Other mappings of the same BAR keep the resource. */
-		TAILQ_FOREACH(p, &pdev->mmio, next) {
-			if (p->res == mmio->res)
-				break;
-		}
-		if (p == NULL)
-			bus_release_resource(pdev->dev.bsddev,
-			    mmio->type, mmio->rid, mmio->res);
-		free(mmio, M_DEVBUF);
+		lkpi_pci_drop_mmio(pdev, mmio);
 		return;
 	}
+}
+
+static void
+lkpi_pcim_unmap_bar(struct pci_dev *pdev, struct pcim_iomap_devres *dr,
+    int bar)
+{
+	if (dr->res_table[bar] == NULL)
+		return;
+	pci_iounmap(pdev, pdev->want_iomap_res ? dr->res_table[bar] :
+	    dr->mmio_table[bar]);
+	dr->res_table[bar] = NULL;
+	dr->mmio_table[bar] = NULL;
 }
 
 int
 linuxkpi_pcim_iomap_regions(struct pci_dev *pdev, uint32_t mask, const char *name)
 {
 	struct pcim_iomap_devres *dr;
-	void *res;
+	struct resource *res;
 	uint32_t mappings;
 	int bar;
+
+	if ((mask >> (PCIR_MAX_BAR_0 + 1)) != 0)
+		return (-EINVAL);
 
 	dr = lkpi_pcim_iomap_devres_find(pdev);
 	if (dr == NULL)
@@ -1127,7 +1145,7 @@ linuxkpi_pcim_iomap_regions(struct pci_dev *pdev, uint32_t mask, const char *nam
 			continue;
 
 		/* Request double is not allowed. */
-		if (dr->mmio_table[bar] != NULL) {
+		if (dr->res_table[bar] != NULL) {
 			device_printf(pdev->dev.bsddev, "%s: bar %d %p\n",
 			    __func__, bar, dr->mmio_table[bar]);
 			goto err;
@@ -1144,12 +1162,8 @@ linuxkpi_pcim_iomap_regions(struct pci_dev *pdev, uint32_t mask, const char *nam
 	return (0);
 err:
 	for (bar = PCIR_MAX_BAR_0; bar >= 0; bar--) {
-		if ((mappings & (1 << bar)) != 0) {
-			res = dr->mmio_table[bar];
-			if (res == NULL)
-				continue;
-			pci_iounmap(pdev, res);
-		}
+		if ((mappings & (1 << bar)) != 0)
+			lkpi_pcim_unmap_bar(pdev, dr, bar);
 	}
 
 	return (-EINVAL);
@@ -1164,13 +1178,8 @@ lkpi_pcim_iomap_table_release(struct device *dev, void *p)
 
 	dr = p;
 	pdev = to_pci_dev(dev);
-	for (bar = PCIR_MAX_BAR_0; bar >= 0; bar--) {
-
-		if (dr->mmio_table[bar] == NULL)
-			continue;
-
-		pci_iounmap(pdev, dr->mmio_table[bar]);
-	}
+	for (bar = PCIR_MAX_BAR_0; bar >= 0; bar--)
+		lkpi_pcim_unmap_bar(pdev, dr, bar);
 }
 
 static int
@@ -1186,6 +1195,14 @@ linux_pci_suspend(device_t dev)
 	pdev = device_get_softc(dev);
 	pmops = pdev->pdrv->driver.pm;
 
+	if (pdev->dev.power.lkpi_track_runtime) {
+		WRITE_ONCE(pdev->dev.power.runtime_status, RPM_SUSPENDING);
+		atomic_thread_fence_seq_cst();
+		if (atomic_read(&pdev->dev.power.usage_count) != 0) {
+			WRITE_ONCE(pdev->dev.power.runtime_status, RPM_ACTIVE);
+			return (EBUSY);
+		}
+	}
 	if (pdev->pdrv->suspend != NULL)
 		error = -pdev->pdrv->suspend(pdev, pm);
 	else if (pmops != NULL && pmops->suspend != NULL) {
@@ -1195,6 +1212,9 @@ linux_pci_suspend(device_t dev)
 		if (error == 0 && pmops->suspend_noirq != NULL)
 			error = -pmops->suspend_noirq(&pdev->dev);
 	}
+	if (pdev->dev.power.lkpi_track_runtime)
+		WRITE_ONCE(pdev->dev.power.runtime_status,
+		    error == 0 ? RPM_SUSPENDED : RPM_ACTIVE);
 	return (error);
 }
 
@@ -1210,6 +1230,8 @@ linux_pci_resume(device_t dev)
 	pdev = device_get_softc(dev);
 	pmops = pdev->pdrv->driver.pm;
 
+	if (pdev->dev.power.lkpi_track_runtime)
+		WRITE_ONCE(pdev->dev.power.runtime_status, RPM_RESUMING);
 	if (pdev->pdrv->resume != NULL)
 		error = -pdev->pdrv->resume(pdev);
 	else if (pmops != NULL && pmops->resume != NULL) {
@@ -1218,6 +1240,9 @@ linux_pci_resume(device_t dev)
 		if (error == 0 && pmops->resume != NULL)
 			error = -pmops->resume(&pdev->dev);
 	}
+	if (pdev->dev.power.lkpi_track_runtime)
+		WRITE_ONCE(pdev->dev.power.runtime_status,
+		    error == 0 ? RPM_ACTIVE : RPM_SUSPENDED);
 	return (error);
 }
 
@@ -1393,6 +1418,10 @@ lkpi_pci_request_region(struct pci_dev *pdev, int bar, const char *res_name,
 		return (0);
 
 	rid = PCIR_BAR(bar);
+	TAILQ_FOREACH(mmio, &pdev->mmio, next) {
+		if (mmio->type == type && mmio->rid == rid)
+			return (-EBUSY);
+	}
 	res = bus_alloc_resource_any(pdev->dev.bsddev, type, &rid,
 	    RF_ACTIVE|RF_SHAREABLE);
 	if (res == NULL) {
@@ -1414,6 +1443,10 @@ lkpi_pci_request_region(struct pci_dev *pdev, int bar, const char *res_name,
 		dr = lkpi_pci_devres_get_alloc(pdev);
 	else
 		dr = lkpi_pci_devres_find(pdev);
+	if (dr == NULL && (managed || pdev->managed)) {
+		bus_release_resource(pdev->dev.bsddev, type, rid, res);
+		return (-ENOMEM);
+	}
 	if (dr != NULL) {
 		dr->region_mask |= (1 << bar);
 		dr->region_table[bar] = res;
@@ -1424,6 +1457,7 @@ lkpi_pci_request_region(struct pci_dev *pdev, int bar, const char *res_name,
 	mmio->rid = PCIR_BAR(bar);
 	mmio->type = type;
 	mmio->res = res;
+	mmio->requested = true;
 	TAILQ_INSERT_TAIL(&pdev->mmio, mmio, next);
 
 	return (0);
@@ -1435,71 +1469,61 @@ linuxkpi_pci_request_region(struct pci_dev *pdev, int bar, const char *res_name)
 	return (lkpi_pci_request_region(pdev, bar, res_name, false));
 }
 
+static int
+lkpi_pci_request_regions(struct pci_dev *pdev, const char *name, bool managed)
+{
+	uint32_t acquired = 0;
+	int bar, error;
+
+	for (bar = 0; bar <= PCIR_MAX_BAR_0; bar++) {
+		error = lkpi_pci_request_region(pdev, bar, name, managed);
+		/* Preserve the existing treatment of already claimed BARs. */
+		if (error == -EBUSY)
+			continue;
+		if (error != 0) {
+			while (--bar >= 0)
+				if ((acquired & (1U << bar)) != 0)
+					pci_release_region(pdev, bar);
+			return (error);
+		}
+		acquired |= 1U << bar;
+	}
+	return (0);
+}
+
 int
 linuxkpi_pci_request_regions(struct pci_dev *pdev, const char *res_name)
 {
-	int error;
-	int i;
-
-	for (i = 0; i <= PCIR_MAX_BAR_0; i++) {
-		error = pci_request_region(pdev, i, res_name);
-		if (error && error != -EBUSY) {
-			pci_release_regions(pdev);
-			return (error);
-		}
-	}
-	return (0);
+	return (lkpi_pci_request_regions(pdev, res_name, false));
 }
 
 int
 linuxkpi_pcim_request_all_regions(struct pci_dev *pdev, const char *res_name)
 {
-	int bar, error;
-
-	for (bar = 0; bar <= PCIR_MAX_BAR_0; bar++) {
-		error = lkpi_pci_request_region(pdev, bar, res_name, true);
-		if (error != 0 && error != -EBUSY) {
-			device_printf(pdev->dev.bsddev, "%s: bar %d res_name '%s': "
-			    "lkpi_pci_request_region returned %d\n", __func__,
-			    bar, res_name, error);
-			pci_release_regions(pdev);
-			return (error);
-		}
-	}
-	return (0);
+	return (lkpi_pci_request_regions(pdev, res_name, true));
 }
 
 void
 linuxkpi_pci_release_region(struct pci_dev *pdev, int bar)
 {
-	struct resource_list_entry *rle;
 	struct pci_devres *dr;
-	struct pci_mmio_region *mmio, *p;
+	struct pci_mmio_region *mmio;
 
-	if ((rle = lkpi_pci_get_bar(pdev, bar, false)) == NULL)
+	if (!lkpi_pci_bar_id_valid(bar))
 		return;
-
-	/*
-	 * As we implicitly track the requests we also need to clear them on
-	 * release.  Do clear before resource release.
-	 */
-	dr = lkpi_pci_devres_find(pdev);
-	if (dr != NULL) {
-		KASSERT(dr->region_table[bar] == rle->res, ("%s: pdev %p bar %d"
-		    " region_table res %p != rel->res %p\n", __func__, pdev,
-		    bar, dr->region_table[bar], rle->res));
-		dr->region_table[bar] = NULL;
-		dr->region_mask &= ~(1 << bar);
-	}
-
-	TAILQ_FOREACH_SAFE(mmio, &pdev->mmio, next, p) {
-		if (rle->res != (void *)rman_get_bushandle(mmio->res))
+	TAILQ_FOREACH(mmio, &pdev->mmio, next) {
+		if (!mmio->requested || mmio->rid != PCIR_BAR(bar))
 			continue;
-		TAILQ_REMOVE(&pdev->mmio, mmio, next);
-		free(mmio, M_DEVBUF);
+		/* A release callback may already have removed its devres. */
+		dr = lkpi_devres_find(&pdev->dev, lkpi_pci_devres_release,
+		    NULL, NULL);
+		if (dr != NULL && dr->region_table[bar] == mmio->res) {
+			dr->region_table[bar] = NULL;
+			dr->region_mask &= ~(1 << bar);
+		}
+		lkpi_pci_drop_mmio(pdev, mmio);
+		return;
 	}
-
-	bus_release_resource(pdev->dev.bsddev, rle->type, rle->rid, rle->res);
 }
 
 void
@@ -1522,6 +1546,40 @@ linux_pci_register_drm_driver(struct pci_driver *pdrv)
 	pdrv->isdrm = true;
 	pdrv->name = "drmn";
 	return (_linux_pci_register_driver(pdrv, dc));
+}
+
+/*
+ * Opt-in MOD_UNLOAD path.  Refuse before invoking any destructive detach
+ * callback.  Keep the driver discoverable until newbus releases it.
+ * Returns a native (positive) errno.
+ */
+int
+linux_pci_unregister_driver_checked(struct pci_driver *pdrv)
+{
+	devclass_t bus;
+	device_t dev;
+	int error, unit;
+
+	bus_topo_lock();
+	bus = devclass_find(pdrv->isdrm ? "vgapci" : "pci");
+	error = ENXIO;
+	if (bus == NULL || pdrv->bsdclass == NULL)
+		goto out;
+	error = EBUSY;
+	for (unit = 0; unit < devclass_get_maxunit(pdrv->bsdclass); unit++) {
+		dev = devclass_get_device(pdrv->bsdclass, unit);
+		if (dev != NULL && device_get_driver(dev) == &pdrv->bsddriver)
+			goto out;
+	}
+	error = devclass_delete_driver(bus, &pdrv->bsddriver);
+	if (error == 0) {
+		spin_lock(&pci_lock);
+		list_del_init(&pdrv->node);
+		spin_unlock(&pci_lock);
+	}
+out:
+	bus_topo_unlock();
+	return (error);
 }
 
 void
