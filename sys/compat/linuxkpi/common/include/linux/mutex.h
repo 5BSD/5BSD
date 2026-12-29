@@ -175,15 +175,34 @@ linux_mutex_destroy(mutex_t *m)
 extern int linux_mutex_lock_interruptible(mutex_t *m);
 
 struct device;
+int lkpi_devm_add_action(struct device *, void (*)(void *), void *);
 
-static inline int
-devm_mutex_init(struct device *dev __unused, struct mutex *m)
+static inline void
+lkpi_devm_mutex_release(void *arg)
 {
+	mutex_destroy((struct mutex *)arg);
+}
+
+/* The mutex is destroyed when the device's managed resources are released. */
+static inline int
+devm_mutex_init(struct device *dev, struct mutex *m)
+{
+	int error;
+
 	mutex_init(m);
-	return (0);
+	error = lkpi_devm_add_action(dev, lkpi_devm_mutex_release, m);
+	if (error != 0)
+		mutex_destroy(m);
+	return (error);
 }
 
 DEFINE_GUARD(mutex, struct mutex *, mutex_lock(_T), mutex_unlock(_T))
-DEFINE_GUARD(mutex_intr, struct mutex *, mutex_lock(_T), mutex_unlock(_T))
+/*
+ * Conditional classes: mutex_try holds the lock when mutex_trylock()
+ * succeeded, mutex_intr when the interruptible wait was not broken by a
+ * signal.  Use them with scoped_cond_guard() or ACQUIRE()/ACQUIRE_ERR().
+ */
+DEFINE_GUARD_COND(mutex, _try, mutex_trylock(_T))
+DEFINE_GUARD_COND(mutex, _intr, mutex_lock_interruptible(_T), _RET == 0)
 
 #endif					/* _LINUXKPI_LINUX_MUTEX_H_ */

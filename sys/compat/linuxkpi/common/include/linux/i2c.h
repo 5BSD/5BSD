@@ -175,14 +175,14 @@ i2c_transfer(struct i2c_adapter *adapter, struct i2c_msg *msgs, int nmsgs)
 }
 
 static inline int
-i2c_master_send(struct i2c_client *client, const char* buf, int count)
+i2c_master_send(struct i2c_client *client, const char *buf, int count)
 {
 	int ret;
 	struct i2c_msg msg = {
 		.addr = client->addr,
 		.flags = (client->flags & I2C_M_TEN),
 		.len = count,
-		.buf = buf,
+		.buf = __DECONST(uint8_t *, buf),
 	};
 
 	ret = i2c_transfer(client->adapter, &msg, 1);
@@ -191,14 +191,14 @@ i2c_master_send(struct i2c_client *client, const char* buf, int count)
 }
 
 static inline int
-i2c_master_recv(struct i2c_client *client, char* buf, int count)
+i2c_master_recv(struct i2c_client *client, char *buf, int count)
 {
 	int ret;
 	struct i2c_msg msg = {
 		.addr = client->addr,
 		.flags = I2C_M_RD | (client->flags & I2C_M_TEN),
 		.len = count,
-		.buf = buf,
+		.buf = (uint8_t *)buf,
 	};
 
 	ret = i2c_transfer(client->adapter, &msg, 1);
@@ -225,22 +225,27 @@ i2c_get_adapdata(struct i2c_adapter *adapter)
 	return (adapter->data);
 }
 
+/* An adapter without lock operations has no bus lock, as in i2c_transfer(). */
 static inline void
 i2c_lock_bus(struct i2c_adapter *adapter, unsigned int flags)
 {
-	adapter->lock_ops->lock_bus(adapter, flags);
+	if (adapter->lock_ops != NULL)
+		adapter->lock_ops->lock_bus(adapter, flags);
 }
 
 static inline int
 i2c_trylock_bus(struct i2c_adapter *adapter, unsigned int flags)
 {
+	if (adapter->lock_ops == NULL)
+		return (1);
 	return (adapter->lock_ops->trylock_bus(adapter, flags));
 }
 
 static inline void
 i2c_unlock_bus(struct i2c_adapter *adapter, unsigned int flags)
 {
-	adapter->lock_ops->unlock_bus(adapter, flags);
+	if (adapter->lock_ops != NULL)
+		adapter->lock_ops->unlock_bus(adapter, flags);
 }
 
 #endif	/* _LINUX_I2C_H_ */

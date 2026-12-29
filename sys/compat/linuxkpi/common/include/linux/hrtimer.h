@@ -87,8 +87,9 @@ struct hrtimer {
 	linux_hrtimer_start_range_ns(hrtimer, time, prec);	\
 } while (0)
 
-#define	hrtimer_forward_now(hrtimer, interval) \
-	linux_hrtimer_forward_now(hrtimer, interval);
+/* An expression: its value is the number of intervals added (u64). */
+#define	hrtimer_forward_now(hrtimer, interval)				\
+	linux_hrtimer_forward_now(hrtimer, interval)
 
 bool	linux_hrtimer_active(struct hrtimer *);
 int	linux_hrtimer_try_to_cancel(struct hrtimer *);
@@ -104,7 +105,7 @@ void	linuxkpi_hrtimer_setup(struct hrtimer *hrtimer,
 void	linux_hrtimer_set_expires(struct hrtimer *, ktime_t);
 void	linux_hrtimer_start(struct hrtimer *, ktime_t);
 void	linux_hrtimer_start_range_ns(struct hrtimer *, ktime_t, int64_t);
-u64		linux_hrtimer_forward_now(struct hrtimer *, ktime_t);
+u64	linux_hrtimer_forward_now(struct hrtimer *, ktime_t);
 
 enum hrtimer_restart linuxkpi_hrtimer_dummy_timeout(struct hrtimer *unused);
 #define	hrtimer_dummy_timeout(hrtimer) linuxkpi_hrtimer_dummy_timeout(hrtimer)

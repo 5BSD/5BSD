@@ -286,29 +286,30 @@ find_next_zero_bit(const unsigned long *addr, unsigned long size,
 	return (bit);
 }
 
+/*
+ * The first bit at or after "offset" that is set in "left" or in "right",
+ * or "size" when there is none below "size".
+ */
 static inline unsigned long
 find_next_or_bit(const unsigned long *left, const unsigned long *right,
-	unsigned long size, unsigned long offset)
+    unsigned long size, unsigned long offset)
 {
-	unsigned long val;
-	unsigned long mask;
-	int pos;
-	int end;
+	const unsigned long nwords = BITS_TO_LONGS(size);
+	unsigned long bit, pos, val;
 
 	if (offset >= size)
 		return (size);
 
-	mask = BITMAP_FIRST_WORD_MASK(offset);
-	pos = offset / BITS_PER_LONG;
-	end = size / BITS_PER_LONG;
-
-	val = (left[pos] | right[pos]) & mask;
-	while (!val && pos < end) {
-		pos++;
+	pos = BIT_WORD(offset);
+	val = (left[pos] | right[pos]) & BITMAP_FIRST_WORD_MASK(offset);
+	while (val == 0) {
+		if (++pos >= nwords)
+			return (size);
 		val = left[pos] | right[pos];
 	}
-
-	return (val ? pos * BITS_PER_LONG + ffsl(val) - 1 : size);
+	/* The last word may hold bits beyond "size". */
+	bit = pos * BITS_PER_LONG + __ffsl(val);
+	return (bit < size ? bit : size);
 }
 
 #define	__set_bit(i, a)							\

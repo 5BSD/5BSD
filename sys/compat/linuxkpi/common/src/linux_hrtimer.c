@@ -156,5 +156,6 @@ linux_hrtimer_forward_now(struct hrtimer *hrtimer, ktime_t interval)
 	callout_reset_sbt(&hrtimer->callout, nstosbt(ktime_to_ns(interval)),
 	    nstosbt(hrtimer->precision), hrtimer_call_handler, hrtimer, 0);
 	mtx_unlock(&hrtimer->mtx);
-	return (0);
+	/* One interval was added: Linux reports the number of periods. */
+	return (1);
 }

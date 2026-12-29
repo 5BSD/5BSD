@@ -466,20 +466,20 @@ static inline void list_cut_position(struct list_head *list,
 		__list_cut_position(list, head, entry);
 }
 
-static inline void list_cut_before(struct list_head *list,
-		struct list_head *head, struct list_head *entry)
+/*
+ * Move the entries in front of "entry" (the first entry of "head" up to
+ * the one before "entry") to "list", whose previous contents are not
+ * looked at.  "entry" is a member of "head" or "head" itself; in the
+ * latter case everything moves.
+ */
+static inline void
+list_cut_before(struct list_head *list, struct list_head *head,
+    struct list_head *entry)
 {
-	if (head->next == entry) {
-		INIT_LIST_HEAD(list);
-		return;
-	}
 
-	list->next = head->next;
-	list->next->prev = list;
-	list->prev = entry->prev;
-	list->prev->next = list;
-	head->next = entry;
-	entry->prev = head;
+	INIT_LIST_HEAD(list);
+	if (head->next != entry)
+		__list_cut_position(list, head, entry->prev);
 }
 
 static inline int list_is_head(const struct list_head *list,

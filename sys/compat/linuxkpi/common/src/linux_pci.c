@@ -79,6 +79,7 @@
 #define	WANT_NATIVE_PCI_GET_SLOT
 #include <linux/pci.h>
 #include <linux/compat.h>
+#include <linux/pm_runtime.h>
 
 #include <linux/backlight.h>
 
@@ -110,6 +111,17 @@ static int linux_backlight_update_status(device_t dev, struct backlight_props *p
 static int linux_backlight_get_info(device_t dev, struct backlight_info *info);
 static void lkpi_pcim_iomap_table_release(struct device *, void *);
 static void lkpinew_pci_dev_release(struct device *);
+static void lkpi_pci_drop_mmio(struct pci_dev *, struct pci_mmio_region *);
+
+/*
+ * The driver and device lists and their lock are private to LinuxKPI and are
+ * not declared in <linux/pci.h>.  They are defined in linux_compat.c until
+ * FreeBSD e2bef7e30aa ("LinuxKPI: pci: make internal variables file local")
+ * is taken with the rest of the upstream linux_pci.c reorganisation.
+ */
+extern struct list_head pci_drivers;
+extern struct list_head pci_devices;
+extern spinlock_t pci_lock;
 
 static device_method_t pci_methods[] = {
 	DEVMETHOD(device_probe, linux_pci_probe),
@@ -351,6 +363,7 @@ lkpi_pci_get_device(uint32_t vendor, uint32_t device, struct pci_dev *odev)
 static void
 lkpi_pci_dev_release(struct device *dev)
 {
+	struct pci_mmio_region *mmio;
 	struct pci_dev *pdev;
 
 	/*
@@ -406,10 +419,17 @@ lkpi_pci_dev_release(struct device *dev)
 	spin_lock_destroy(&dev->devres_lock);
 	spin_lock_destroy(&pdev->pcie_cap_lock);
 
+	/*
+	 * A driver that maps a BAR more often than it unmaps it, or requests
+	 * a region and never releases it, leaves records here.  Drop them and
+	 * release each BAR with its last record, instead of leaking the
+	 * records and leaving the resource for the PCI bus to reclaim.
+	 */
 	if (!TAILQ_EMPTY(&pdev->mmio)) {
 		dev_warn(&pdev->dev, "%s: driver did not clean up; "
-		    "leaking mmio resources\n", __func__);
-		/* XXX we have two functions to walk and release in here. */
+		    "releasing its mmio resources\n", __func__);
+		while ((mmio = TAILQ_FIRST(&pdev->mmio)) != NULL)
+			lkpi_pci_drop_mmio(pdev, mmio);
 	}
 
 	if (pdev->msi_desc != NULL) {
@@ -1182,6 +1202,26 @@ lkpi_pcim_iomap_table_release(struct device *dev, void *p)
 		lkpi_pcim_unmap_bar(pdev, dr, bar);
 }
 
+/*
+ * System sleep and the opt-in runtime PM accounting (lkpi_track_runtime).
+ *
+ * As in Linux, references held with pm_runtime_get*() never refuse a system
+ * sleep: the usage count only keeps a device from being suspended at run
+ * time, which LinuxKPI never does on its own.  The PM core part of Linux is
+ * mirrored like this:
+ * - a reference is held from before the driver's suspend callbacks until
+ *   after its resume callbacks (Linux: device_prepare() to
+ *   device_complete()), and dropped at once if the suspend fails;
+ * - the status stays RPM_ACTIVE while the driver's callbacks run, so the
+ *   pm_runtime_get*() calls a driver makes from its own suspend and resume
+ *   paths succeed;
+ * - Linux leaves the status alone and disables runtime PM while the system
+ *   sleeps.  There is no such state here; RPM_SUSPENDED marks the time
+ *   between a successful suspend and the next resume, in which
+ *   pm_runtime_get_if_active() and friends report the device as not usable;
+ * - a failed resume leaves the device RPM_ACTIVE, as Linux does; the driver
+ *   reports its own failure.
+ */
 static int
 linux_pci_suspend(device_t dev)
 {
@@ -1195,14 +1235,8 @@ linux_pci_suspend(device_t dev)
 	pdev = device_get_softc(dev);
 	pmops = pdev->pdrv->driver.pm;
 
-	if (pdev->dev.power.lkpi_track_runtime) {
-		WRITE_ONCE(pdev->dev.power.runtime_status, RPM_SUSPENDING);
-		atomic_thread_fence_seq_cst();
-		if (atomic_read(&pdev->dev.power.usage_count) != 0) {
-			WRITE_ONCE(pdev->dev.power.runtime_status, RPM_ACTIVE);
-			return (EBUSY);
-		}
-	}
+	if (pdev->dev.power.lkpi_track_runtime)
+		pm_runtime_get_noresume(&pdev->dev);
 	if (pdev->pdrv->suspend != NULL)
 		error = -pdev->pdrv->suspend(pdev, pm);
 	else if (pmops != NULL && pmops->suspend != NULL) {
@@ -1212,9 +1246,13 @@ linux_pci_suspend(device_t dev)
 		if (error == 0 && pmops->suspend_noirq != NULL)
 			error = -pmops->suspend_noirq(&pdev->dev);
 	}
-	if (pdev->dev.power.lkpi_track_runtime)
-		WRITE_ONCE(pdev->dev.power.runtime_status,
-		    error == 0 ? RPM_SUSPENDED : RPM_ACTIVE);
+	if (pdev->dev.power.lkpi_track_runtime) {
+		if (error == 0)
+			WRITE_ONCE(pdev->dev.power.runtime_status,
+			    RPM_SUSPENDED);
+		else
+			pm_runtime_put_noidle(&pdev->dev);
+	}
 	return (error);
 }
 
@@ -1223,6 +1261,7 @@ linux_pci_resume(device_t dev)
 {
 	const struct dev_pm_ops *pmops;
 	struct pci_dev *pdev;
+	bool slept;
 	int error;
 
 	error = 0;
@@ -1230,8 +1269,11 @@ linux_pci_resume(device_t dev)
 	pdev = device_get_softc(dev);
 	pmops = pdev->pdrv->driver.pm;
 
-	if (pdev->dev.power.lkpi_track_runtime)
-		WRITE_ONCE(pdev->dev.power.runtime_status, RPM_RESUMING);
+	/* Only a suspend that succeeded left a reference to drop. */
+	slept = pdev->dev.power.lkpi_track_runtime &&
+	    READ_ONCE(pdev->dev.power.runtime_status) == RPM_SUSPENDED;
+	if (slept)
+		WRITE_ONCE(pdev->dev.power.runtime_status, RPM_ACTIVE);
 	if (pdev->pdrv->resume != NULL)
 		error = -pdev->pdrv->resume(pdev);
 	else if (pmops != NULL && pmops->resume != NULL) {
@@ -1240,9 +1282,8 @@ linux_pci_resume(device_t dev)
 		if (error == 0 && pmops->resume != NULL)
 			error = -pmops->resume(&pdev->dev);
 	}
-	if (pdev->dev.power.lkpi_track_runtime)
-		WRITE_ONCE(pdev->dev.power.runtime_status,
-		    error == 0 ? RPM_ACTIVE : RPM_SUSPENDED);
+	if (slept)
+		pm_runtime_put_noidle(&pdev->dev);
 	return (error);
 }
 
@@ -1552,6 +1593,12 @@ linux_pci_register_drm_driver(struct pci_driver *pdrv)
  * Opt-in MOD_UNLOAD path.  Refuse before invoking any destructive detach
  * callback.  Keep the driver discoverable until newbus releases it.
  * Returns a native (positive) errno.
+ *
+ * A driver that is not registered has nothing to undo and must not keep its
+ * module from unloading: one whose registration failed (its node was never
+ * linked, or was unlinked again when newbus rejected the driver; bsdclass may
+ * then be unset or left from an earlier registration), or one that this
+ * function already removed.
  */
 int
 linux_pci_unregister_driver_checked(struct pci_driver *pdrv)
@@ -1559,8 +1606,16 @@ linux_pci_unregister_driver_checked(struct pci_driver *pdrv)
 	devclass_t bus;
 	device_t dev;
 	int error, unit;
+	bool registered;
 
 	bus_topo_lock();
+	spin_lock(&pci_lock);
+	registered = pdrv->node.next != NULL && !list_empty(&pdrv->node);
+	spin_unlock(&pci_lock);
+	if (!registered) {
+		bus_topo_unlock();
+		return (0);
+	}
 	bus = devclass_find(pdrv->isdrm ? "vgapci" : "pci");
 	error = ENXIO;
 	if (bus == NULL || pdrv->bsdclass == NULL)

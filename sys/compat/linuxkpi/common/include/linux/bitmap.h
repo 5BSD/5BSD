@@ -491,49 +491,58 @@ bitmap_free(const unsigned long *bitmap)
 	kfree(bitmap);
 }
 
+/*
+ * bitmap_read() returns the "nbits" bits of "map" that start at bit
+ * "start" as a number (bit "start" is bit 0 of the result), and
+ * bitmap_write() stores the low "nbits" bits of "value" there without
+ * touching any other bit.  The field may straddle two words.  A width
+ * of zero or of more than one word reads as 0 and writes nothing.
+ *
+ * Both walk the field one word of the map at a time: "done" bits are
+ * finished, and the next "take" bits sit at "shift" in the current word.
+ */
 static inline unsigned long
-bitmap_read(const unsigned long *src, unsigned long start, unsigned long nr)
+bitmap_read(const unsigned long *map, unsigned long start,
+    unsigned long nbits)
 {
-	size_t i = BIT_WORD(start);
-	unsigned long off, space, low, high;
+	unsigned long field, value;
+	unsigned int done, shift, take;
 
-	if (nr == 0 || nr > BITS_PER_LONG)
-		return 0;
+	if (nbits == 0 || nbits > BITS_PER_LONG)
+		return (0);
 
-	off = start % BITS_PER_LONG;
-	space = BITS_PER_LONG - off;
-
-	if (space >= nr)
-		return (src[i] >> off) & BITMAP_LAST_WORD_MASK(nr);
-
-	low = src[i] & BITMAP_FIRST_WORD_MASK(start);
-	high = src[i + 1] & BITMAP_LAST_WORD_MASK(start + nr);
-	return (low >> off) | (high << space);
+	value = 0;
+	for (done = 0; done < nbits; done += take) {
+		shift = (start + done) % BITS_PER_LONG;
+		take = MIN(nbits - done, BITS_PER_LONG - shift);
+		field = map[BIT_WORD(start + done)] >> shift;
+		if (take < BITS_PER_LONG)
+			field &= (1UL << take) - 1;
+		value |= field << done;
+	}
+	return (value);
 }
 
 static inline void
-bitmap_write(unsigned long *dst, unsigned long src, unsigned long start,
-	unsigned long nr)
+bitmap_write(unsigned long *map, unsigned long value, unsigned long start,
+    unsigned long nbits)
 {
-	size_t i;
-	unsigned long off, space, mask;
+	unsigned long field, *wp;
+	unsigned int done, shift, take;
 
-	if (nr == 0 || nr > BITS_PER_LONG)
+	if (nbits == 0 || nbits > BITS_PER_LONG)
 		return;
 
-	mask = BITMAP_LAST_WORD_MASK(nr);
-	src &= mask;
-	off = start % BITS_PER_LONG;
-	space = BITS_PER_LONG - off;
-	i = BIT_WORD(start);
-
-	dst[i] &= (space >= nr ? (~(mask << off)) : ~BITMAP_FIRST_WORD_MASK(start));
-	dst[i] |= src << off;
-	if (space >= nr)
-		return;
-
-	dst[i + 1] &= BITMAP_FIRST_WORD_MASK(start + nr);
-	dst[i + 1] |= (src >> space);
+	for (done = 0; done < nbits; done += take) {
+		shift = (start + done) % BITS_PER_LONG;
+		take = MIN(nbits - done, BITS_PER_LONG - shift);
+		field = ~0UL;
+		if (take < BITS_PER_LONG)
+			field = (1UL << take) - 1;
+		wp = &map[BIT_WORD(start + done)];
+		*wp = (*wp & ~(field << shift)) |
+		    (((value >> done) & field) << shift);
+	}
 }
 
 static inline unsigned int

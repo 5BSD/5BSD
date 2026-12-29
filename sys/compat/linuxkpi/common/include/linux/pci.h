@@ -86,7 +86,8 @@ struct pci_device_id {
 
 #define pci_WARN(_device, _condition, _format, _args...) \
 	WARN(_condition, "%s %s: " _format, \
-		dev_driver_string(&_device->dev), dev_name(&_device->dev), #_args)
+	    dev_driver_string(&(_device)->dev), dev_name(&(_device)->dev), \
+	    ##_args)
 
 #define	MODULE_DEVICE_TABLE_BUS_pci(_bus, _table)			\
 LINUXKPI_MODULE_DEVICE_TABLE(_bus, _table);			\
@@ -308,10 +309,6 @@ struct pci_bus {
 	int		number;
 };
 
-extern struct list_head pci_drivers;
-extern struct list_head pci_devices;
-extern spinlock_t pci_lock;
-
 #define	__devexit_p(x)	x
 
 #define	module_pci_driver(_drv)						\
@@ -417,18 +414,18 @@ int _lkpi_pci_enable_msi_range(struct pci_dev *pdev, int minvec, int maxvec);
 static inline bool
 dev_is_pci(struct device *dev)
 {
-	device_t parent;
-	devclass_t vgapci;
+	device_t parent = device_get_parent(dev->bsddev);
 
-	if (dev->bsddev == NULL)
+	if (parent == NULL)
 		return (false);
-	if (is_pci_device(dev->bsddev))
+	/*
+	 * drmn driver is attached to PCI bus via intermediate vgapci
+	 * driver. Check for it presence in device tree branch too to
+	 * handle drm-kmod cases.
+	 */
+	if (device_get_devclass(parent) == devclass_find("vgapci"))
 		return (true);
-	/* DRM attaches under the vgapci wrapper for its PCI function. */
-	parent = device_get_parent(dev->bsddev);
-	vgapci = devclass_find("vgapci");
-	return (parent != NULL && vgapci != NULL &&
-	    device_get_devclass(parent) == vgapci && is_pci_device(parent));
+	return (is_pci_device(dev->bsddev));
 }
 
 static inline uint16_t
@@ -1110,7 +1107,7 @@ static inline int
 pcie_capability_read_dword(struct pci_dev *dev, int pos, u32 *dst)
 {
 	*dst = 0;
-	if (pos & 1)
+	if (pos & 3)
 		return -EINVAL;
 
 	if (!pcie_capability_reg_implemented(dev, pos))

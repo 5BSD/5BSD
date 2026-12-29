@@ -4634,8 +4634,8 @@ compat/linuxkpi/common/src/linux_idr.c		optional compat_linuxkpi \
 	compile-with "${LINUXKPI_C}"
 compat/linuxkpi/common/src/linux_radix.c	optional compat_linuxkpi \
 	compile-with "${LINUXKPI_C}"
-compat/linuxkpi/common/src/linux_rbtree.c        optional compat_linuxkpi \
-        compile-with "${LINUXKPI_C}"
+compat/linuxkpi/common/src/linux_rbtree.c	optional compat_linuxkpi \
+	compile-with "${LINUXKPI_C}"
 compat/linuxkpi/common/src/linux_rcu.c		optional compat_linuxkpi \
 	compile-with "${LINUXKPI_C} -I$S/contrib/ck/include"
 compat/linuxkpi/common/src/linux_schedule.c	optional compat_linuxkpi \
@@ -4660,12 +4660,12 @@ compat/linuxkpi/common/src/linux_work.c		optional compat_linuxkpi \
 	compile-with "${LINUXKPI_C}"
 compat/linuxkpi/common/src/linux_xarray.c	optional compat_linuxkpi \
 	compile-with "${LINUXKPI_C}"
-compat/linuxkpi/common/src/linux_mempool.c       optional compat_linuxkpi \
-        compile-with "${LINUXKPI_C}"
-compat/linuxkpi/common/src/linux_percpu.c       optional compat_linuxkpi \
-        compile-with "${LINUXKPI_C}"
-compat/linuxkpi/common/src/linux_string_helpers.c       optional compat_linuxkpi \
-        compile-with "${LINUXKPI_C}"
+compat/linuxkpi/common/src/linux_mempool.c	optional compat_linuxkpi \
+	compile-with "${LINUXKPI_C}"
+compat/linuxkpi/common/src/linux_percpu.c	optional compat_linuxkpi \
+	compile-with "${LINUXKPI_C}"
+compat/linuxkpi/common/src/linux_string_helpers.c	optional compat_linuxkpi \
+	compile-with "${LINUXKPI_C}"
 compat/linuxkpi/common/src/lkpi_iic_if.m	optional compat_linuxkpi
 
 compat/linuxkpi/common/src/linux_seq_file.c	optional compat_linuxkpi | lindebugfs \

@@ -33,13 +33,18 @@
 #include <linux/array_size.h>
 #include <linux/slab.h>
 #include <linux/gfp.h>
+#include <linux/spinlock.h>
 
+/*
+ * The generic byte fifo.  It has the layout of a DECLARE_KFIFO_PTR() of
+ * unsigned char, so every kfifo_*() macro below applies to it.
+ */
 struct kfifo {
-		size_t		total;
-		size_t		count;
-		size_t		first;
-		size_t		last;
-		void*		head;
+	size_t		total;
+	size_t		count;
+	size_t		first;
+	size_t		last;
+	unsigned char	*head;
 };
 
 /*
@@ -55,8 +60,7 @@ struct kfifo {
 	})
 
 #define	DECLARE_KFIFO(_name, _type, _size)				\
-	union kfifo_ ## _name {					\
-		struct kfifo kfifo;					\
+	struct kfifo_ ## _name {					\
 		size_t		total;					\
 		size_t		count;					\
 		size_t		first;					\
@@ -65,8 +69,7 @@ struct kfifo {
 	} _name
 
 #define	DECLARE_KFIFO_PTR(_name, _type)					\
-	union kfifo_ ## _name {					\
-		struct kfifo kfifo;					\
+	struct kfifo_ ## _name {					\
 		size_t		total;					\
 		size_t		count;					\
 		size_t		first;					\
@@ -148,29 +151,72 @@ struct kfifo {
 	(_kf)->total = (_kf)->count = (_kf)->first = (_kf)->last = 0;	\
 })
 
-#define kfifo_in_spinlocked(_kf, _s, _n, _l)	\
-({												\
-	unsigned int _ret;							\
-	spin_lock(_l);								\
-	_ret = 0;									\
-	spin_unlock(_l);							\
-	_ret;										\
+/*
+ * Bulk transfer.  Copy up to _n elements from the array _buf into the
+ * fifo (kfifo_in) or out of it (kfifo_out); kfifo_out_peek() copies
+ * without consuming.  Each evaluates to the number of elements copied,
+ * which is less than _n when the fifo runs out of room or of data.
+ */
+#define	kfifo_in(_kf, _buf, _n)						\
+({									\
+	size_t _i, _cnt;						\
+									\
+	_cnt = MIN((size_t)(_n), (_kf)->total - (_kf)->count);		\
+	for (_i = 0; _i < _cnt; _i++) {					\
+		(_kf)->head[(_kf)->last] = (_buf)[_i];			\
+		if (++(_kf)->last >= (_kf)->total)			\
+			(_kf)->last = 0;				\
+	}								\
+	(_kf)->count += _cnt;						\
+	(unsigned int)_cnt;						\
 })
 
-#define kfifo_out_spinlocked(_kf, _s, _n, _l)	\
-({												\
-	unsigned int _ret;							\
-	spin_lock(_l);								\
-	_ret = 0;									\
-	spin_unlock(_l);							\
-	_ret;										\
+#define	kfifo_out_peek(_kf, _buf, _n)					\
+({									\
+	size_t _i, _cnt, _pos;						\
+									\
+	_cnt = MIN((size_t)(_n), (_kf)->count);				\
+	_pos = (_kf)->first;						\
+	for (_i = 0; _i < _cnt; _i++) {					\
+		(_buf)[_i] = (_kf)->head[_pos];				\
+		if (++_pos >= (_kf)->total)				\
+			_pos = 0;					\
+	}								\
+	(unsigned int)_cnt;						\
 })
 
-#define kfifo_out_peek(_kf, _s, _n)				\
-({												\
-	unsigned int _ret;							\
-	_ret = 0;									\
-	_ret;										\
+#define	kfifo_out(_kf, _buf, _n)					\
+({									\
+	unsigned int _done;						\
+									\
+	_done = kfifo_out_peek(_kf, _buf, _n);				\
+	(_kf)->first += _done;						\
+	if ((_kf)->first >= (_kf)->total)				\
+		(_kf)->first -= (_kf)->total;				\
+	(_kf)->count -= _done;						\
+	_done;								\
+})
+
+#define	kfifo_in_spinlocked(_kf, _buf, _n, _lock)			\
+({									\
+	unsigned long _kflags;						\
+	unsigned int _ret;						\
+									\
+	spin_lock_irqsave(_lock, _kflags);				\
+	_ret = kfifo_in(_kf, _buf, _n);					\
+	spin_unlock_irqrestore(_lock, _kflags);				\
+	_ret;								\
+})
+
+#define	kfifo_out_spinlocked(_kf, _buf, _n, _lock)			\
+({									\
+	unsigned long _kflags;						\
+	unsigned int _ret;						\
+									\
+	spin_lock_irqsave(_lock, _kflags);				\
+	_ret = kfifo_out(_kf, _buf, _n);				\
+	spin_unlock_irqrestore(_lock, _kflags);				\
+	_ret;								\
 })
 
 #endif	/* _LINUXKPI_LINUX_KFIFO_H_*/

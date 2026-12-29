@@ -46,16 +46,23 @@ struct sysfs_ops {
 struct bin_attribute {
 	struct attribute	attr;
 	size_t			size;
-#if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION < 61700
+	/*
+	 * Linux made the attribute argument of the handlers const in two
+	 * steps: v6.13 added the const read_new/write_new pair beside the
+	 * old pair, and v6.17 gave read/write the const prototype.  A
+	 * consumer that does not ask for 6.17 or later keeps the prototype
+	 * it always had.
+	 */
+#if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION >= 61700
+	ssize_t (*read)(struct linux_file *, struct kobject *,
+			const struct bin_attribute *, char *, loff_t, size_t);
+	ssize_t (*write)(struct linux_file *, struct kobject *,
+			 const struct bin_attribute *, char *, loff_t, size_t);
+#else
 	ssize_t (*read)(struct linux_file *, struct kobject *,
 			struct bin_attribute *, char *, loff_t, size_t);
 	ssize_t (*write)(struct linux_file *, struct kobject *,
 			 struct bin_attribute *, char *, loff_t, size_t);
-#else
-        ssize_t (*read)(struct linux_file *, struct kobject *,
-                        const struct bin_attribute *, char *, loff_t, size_t);
-        ssize_t (*write)(struct linux_file *, struct kobject *,
-                         const struct bin_attribute *, char *, loff_t, size_t);
 #endif
 	ssize_t (*read_new)(struct linux_file *, struct kobject *,
 			const struct bin_attribute *, char *, loff_t, size_t);
@@ -68,14 +75,21 @@ struct attribute_group {
 	mode_t			(*is_visible)(struct kobject *,
 				    struct attribute *, int);
 	struct attribute	**attrs;
-#if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION > 61700
+	/* The same version as the const handlers in struct bin_attribute. */
+#if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION >= 61700
 	const struct bin_attribute	*const *bin_attrs;
 	mode_t			(*is_bin_visible)(struct kobject *,
-						  const struct bin_attribute *, int);
+				    const struct bin_attribute *, int);
 #else
 	struct bin_attribute	**bin_attrs;
 #endif
 };
+
+#if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION >= 61700
+typedef const struct bin_attribute *const *linux_bin_attr_iter_t;
+#else
+typedef struct bin_attribute **linux_bin_attr_iter_t;
+#endif
 
 #define	__ATTR(_name, _mode, _show, _store) {				\
 	.attr = { .name = __stringify(_name), .mode = _mode },		\
@@ -103,8 +117,18 @@ struct attribute_group {
 	}
 
 typedef ssize_t __sysfs_bin_rw_handler_new(struct linux_file *, struct kobject *,
-					   const struct bin_attribute *, char *, loff_t, size_t);
+    const struct bin_attribute *, char *, loff_t, size_t);
 
+/*
+ * A handler with the const prototype goes to read_new/write_new.  From
+ * 6.17 on read/write have that prototype themselves and take it directly.
+ */
+#if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION >= 61700
+#define	__BIN_ATTR(_name, _mode, _read, _write, _size) {		\
+	.attr = { .name = __stringify(_name), .mode = _mode },		\
+	.read = _read, .write  = _write, .size = _size,			\
+}
+#else
 #define	__BIN_ATTR(_name, _mode, _read, _write, _size) {		\
 	.attr = { .name = __stringify(_name), .mode = _mode },		\
 	.read = _Generic(_read,						\
@@ -121,6 +145,7 @@ typedef ssize_t __sysfs_bin_rw_handler_new(struct linux_file *, struct kobject *
 	    default: NULL),						\
 	.size = _size,							\
 }
+#endif
 #define	__BIN_ATTR_RO(_name, _size) {					\
 	.attr = { .name = __stringify(_name), .mode = 0444 },		\
 	.read = _name##_read, .size = _size,				\
@@ -175,6 +200,11 @@ sysctl_handle_attr(SYSCTL_HANDLER_ARGS)
 	if (buf == NULL)
 		return (ENOMEM);
 	ops = kobj->ktype->sysfs_ops;
+	if ((oidp->oid_kind & CTLTYPE) == CTLTYPE_OPAQUE &&
+	    (req->newptr != NULL || ops->show == NULL)) {
+		error = req->newptr != NULL ? EPERM : ENODEV;
+		goto out;
+	}
 	if (ops->show) {
 		len = ops->show(kobj, attr, buf);
 		/*
@@ -183,11 +213,22 @@ sysctl_handle_attr(SYSCTL_HANDLER_ARGS)
 		 */
 		if (len < 0) {
 			error = -len;
-			if (error != EIO)
+			if (error != EIO ||
+			    (oidp->oid_kind & CTLTYPE) == CTLTYPE_OPAQUE)
 				goto out;
 			buf[0] = '\0';
+		} else if ((oidp->oid_kind & CTLTYPE) == CTLTYPE_OPAQUE) {
+			/* Preserve embedded NULs and the final byte. */
+			if (req->newptr != NULL)
+				error = EPERM;
+			else if (len > PAGE_SIZE)
+				error = EOVERFLOW;
+			else
+				error = SYSCTL_OUT(req, buf, len);
+			goto out;
 		} else if (len) {
-			len--;
+			if (len <= PAGE_SIZE && buf[len - 1] == '\n')
+				len--;
 			if (len >= PAGE_SIZE)
 				len = PAGE_SIZE - 1;
 			/* Trim trailing newline. */
@@ -210,14 +251,27 @@ out:
 	return (error);
 }
 
+/*
+ * Some Linux drivers use a regular sysfs attribute for a binary ABI.
+ * Classify these by ABI name, never by the bytes in a particular reading.
+ */
+static inline bool
+linux_sysfs_binary_attr(const struct attribute *attr)
+{
+
+	return (strcmp(attr->name, "gpu_metrics") == 0);
+}
+
 static inline int
 sysfs_create_file(struct kobject *kobj, const struct attribute *attr)
 {
 	struct sysctl_oid *oid;
 
 	oid = SYSCTL_ADD_OID(NULL, SYSCTL_CHILDREN(kobj->oidp), OID_AUTO,
-	    attr->name, CTLTYPE_STRING|CTLFLAG_RW|CTLFLAG_MPSAFE, kobj,
-	    (uintptr_t)attr, sysctl_handle_attr, "A", "");
+	    attr->name, (linux_sysfs_binary_attr(attr) ?
+	    CTLTYPE_OPAQUE | CTLFLAG_RD : CTLTYPE_STRING | CTLFLAG_RW) |
+	    CTLFLAG_MPSAFE, kobj, (uintptr_t)attr, sysctl_handle_attr,
+	    linux_sysfs_binary_attr(attr) ? "" : "A", "");
 	if (!oid) {
 		return (-ENOMEM);
 	}
@@ -307,45 +361,45 @@ sysctl_handle_bin_attr(SYSCTL_HANDLER_ARGS)
 	if (buf == NULL)
 		return (ENOMEM);
 
-	if ((attr->attr.mode & 0400) != 0 &&
-	    attr->read == NULL && attr->read_new == NULL) {
-		error = EIO;
-		goto out;
-	}
-	if ((attr->attr.mode & 0600) != 0 &&
-	    attr->write == NULL && attr->write_new == NULL) {
-		error = EIO;
-		goto out;
-	}
-
-	if (attr->read_new) {
-		len = attr->read_new(
-		    NULL, /* <-- struct file, unimplemented */
-		    kobj, attr, buf, req->oldidx, PAGE_SIZE);
-	} else {
-		len = attr->read(
-		    NULL, /* <-- struct file, unimplemented */
-		    kobj, attr, buf, req->oldidx, PAGE_SIZE);
-	}
-	if (len < 0) {
-		error = -len;
-		if (error != EIO)
-			goto out;
+	/*
+	 * As in Linux, a read reaches the driver only when the mode has a
+	 * read bit and a read handler exists, and a write only with a write
+	 * bit and a write handler.  An attribute that cannot be read (a
+	 * write-only one) reads as zeroes, as it always has here, so a
+	 * length query on any attribute is safe; a write that cannot be
+	 * delivered is dropped, also as before.
+	 */
+	if ((attr->attr.mode & 0444) != 0 &&
+	    (attr->read_new != NULL || attr->read != NULL)) {
+		if (attr->read_new != NULL)
+			len = attr->read_new(
+			    NULL, /* <-- struct file, unimplemented */
+			    kobj, attr, buf, req->oldidx, PAGE_SIZE);
+		else
+			len = attr->read(
+			    NULL, /* <-- struct file, unimplemented */
+			    kobj, attr, buf, req->oldidx, PAGE_SIZE);
+		if (len < 0) {
+			error = -len;
+			if (error != EIO)
+				goto out;
+		}
 	}
 
 	error = sysctl_handle_opaque(oidp, buf, PAGE_SIZE, req);
-	if (error != 0 || req->newptr == NULL || attr->write == NULL)
+	if (error != 0 || req->newptr == NULL ||
+	    (attr->attr.mode & 0222) == 0 ||
+	    (attr->write_new == NULL && attr->write == NULL))
 		goto out;
 
-	if (attr->write_new) {
+	if (attr->write_new != NULL)
 		len = attr->write_new(
 		    NULL, /* <-- struct file, unimplemented */
 		    kobj, attr, buf, req->newidx, req->newlen);
-	} else {
+	else
 		len = attr->write(
 		    NULL, /* <-- struct file, unimplemented */
 		    kobj, attr, buf, req->newidx, req->newlen);
-	}
 	if (len < 0)
 		error = -len;
 out:
@@ -427,11 +481,7 @@ static inline int
 sysfs_create_group(struct kobject *kobj, const struct attribute_group *grp)
 {
 	struct attribute **attr;
-#if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION > 61700
-	const struct bin_attribute *const *bin_attr;
-#else
-	struct bin_attribute **bin_attr;
-#endif
+	linux_bin_attr_iter_t bin_attr;
 	struct sysctl_oid *oidp;
 
 	/* Don't create the group node if grp->name is undefined. */
@@ -442,8 +492,10 @@ sysfs_create_group(struct kobject *kobj, const struct attribute_group *grp)
 		oidp = kobj->oidp;
 	for (attr = grp->attrs; attr != NULL && *attr != NULL; attr++) {
 		SYSCTL_ADD_OID(NULL, SYSCTL_CHILDREN(oidp), OID_AUTO,
-		    (*attr)->name, CTLTYPE_STRING|CTLFLAG_RW|CTLFLAG_MPSAFE,
-		    kobj, (uintptr_t)*attr, sysctl_handle_attr, "A", "");
+		    (*attr)->name, (linux_sysfs_binary_attr(*attr) ?
+		    CTLTYPE_OPAQUE | CTLFLAG_RD : CTLTYPE_STRING | CTLFLAG_RW) |
+		    CTLFLAG_MPSAFE, kobj, (uintptr_t)*attr, sysctl_handle_attr,
+		    linux_sysfs_binary_attr(*attr) ? "" : "A", "");
 	}
 	for (bin_attr = grp->bin_attrs;
 	    bin_attr != NULL && *bin_attr != NULL;
@@ -461,11 +513,7 @@ static inline void
 sysfs_remove_group(struct kobject *kobj, const struct attribute_group *grp)
 {
 	struct attribute **attr;
-#if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION > 61700
-	const struct bin_attribute *const *bin_attr;
-#else
-	struct bin_attribute **bin_attr;
-#endif
+	linux_bin_attr_iter_t bin_attr;
 
 	if (kobj->oidp == NULL)
 		return;
@@ -528,11 +576,7 @@ static inline void
 sysfs_unmerge_group(struct kobject *kobj, const struct attribute_group *grp)
 {
 	struct attribute **attr;
-#if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION > 61700
-	const struct bin_attribute *const *bin_attr;
-#else
-	struct bin_attribute **bin_attr;
-#endif
+	linux_bin_attr_iter_t bin_attr;
 	struct sysctl_oid *oidp;
 
 	SYSCTL_FOREACH(oidp, SYSCTL_CHILDREN(kobj->oidp)) {

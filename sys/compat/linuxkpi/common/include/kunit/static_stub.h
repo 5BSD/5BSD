@@ -12,11 +12,14 @@
 
 #define	KUNIT_STATIC_STUB_REDIRECT(_fn, ...)	do { } while(0)
 
-static inline int
+struct kunit;
+
+/* No KUnit here: there is never a current test. */
+static inline struct kunit *
 kunit_get_current_test(void)
 {
 
-	return (0);
+	return (NULL);
 }
 
 #endif /* _LINUXKPI_KUNIT_STATIC_STUB_H */

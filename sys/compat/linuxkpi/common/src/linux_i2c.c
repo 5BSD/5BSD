@@ -312,6 +312,20 @@ lkpi_i2c_transfer(device_t dev, struct iic_msg *msgs, uint32_t nmsgs)
 	return (0);
 }
 
+/*
+ * Register an adapter and give it an lkpi_iic child with an iicbus(4), which
+ * is what makes it reachable from iic(4) and from native iicbus drivers.
+ *
+ * The Linux side of an adapter (i2c_transfer() and the driver's own users)
+ * does not go through that child.  When the child cannot be attached, for
+ * example under a parent that is not a drmn or drm device, the adapter is
+ * therefore still registered and the caller carries on, as it always has;
+ * only the iicbus(4) view is missing.  A child that did not attach is
+ * removed again instead of being left behind unattached.
+ *
+ * Returns a negative errno only for an adapter that cannot be registered at
+ * all: no name, no parent newbus device, or no memory for the child.
+ */
 int
 lkpi_i2c_add_adapter(struct i2c_adapter *adapter)
 {
@@ -328,19 +342,26 @@ lkpi_i2c_add_adapter(struct i2c_adapter *adapter)
 	bus_topo_lock();
 	child = device_add_child(parent, "lkpi_iic", DEVICE_UNIT_ANY);
 	if (child == NULL) {
+		device_printf(parent, "Couldn't add lkpi_iic\n");
+		bus_topo_unlock();
+		sx_xunlock(&lkpi_sx_i2c);
+		return (-ENXIO);
+	}
+	error = device_probe_and_attach(child);
+	if (error == 0 && !device_is_attached(child))
 		error = ENXIO;
-	} else {
-		error = device_probe_and_attach(child);
-		if (error == 0 && !device_is_attached(child))
-			error = ENXIO;
-		if (error == 0)
-			error = LKPI_IIC_ADD_ADAPTER(child, adapter);
-		if (error != 0)
-			device_delete_child(parent, child);
+	if (error == 0)
+		error = LKPI_IIC_ADD_ADAPTER(child, adapter);
+	if (error != 0) {
+		if (bootverbose)
+			device_printf(parent,
+			    "i2c adapter %s has no iicbus device (%d)\n",
+			    adapter->name, error);
+		device_delete_child(parent, child);
 	}
 	bus_topo_unlock();
 	sx_xunlock(&lkpi_sx_i2c);
-	return (-error);
+	return (0);
 }
 
 static int
@@ -388,39 +409,27 @@ lkpi_i2c_del_adapter(struct i2c_adapter *adapter)
 	return (lkpi_i2c_remove_adapter(adapter->dev.parent->bsddev, adapter));
 }
 
-struct lkpi_i2c_devres {
-	device_t parent;
-	struct i2c_adapter *adapter;
-};
-
 static void
-lkpi_devm_i2c_release(struct device *dev __unused, void *data)
+lkpi_devm_i2c_release(void *data)
 {
-	struct lkpi_i2c_devres *res = data;
-
-	/* Only compare the adapter identity during teardown. */
-	(void)lkpi_i2c_remove_adapter(res->parent, res->adapter);
+	/* Nothing to remove if the adapter never had an lkpi_iic child. */
+	(void)lkpi_i2c_del_adapter(data);
 }
 
+/*
+ * As in Linux, a devres action of "dev" removes the adapter, so the removal
+ * runs wherever and whenever the actions of "dev" run, in reverse order with
+ * the driver's other managed resources.  The adapter must outlive that list.
+ */
 int
 lkpi_devm_i2c_add_adapter(struct device *dev, struct i2c_adapter *adapter)
 {
-	struct lkpi_i2c_devres *res;
 	int error;
 
 	if (dev == NULL)
 		return (-EINVAL);
-	res = devres_alloc(lkpi_devm_i2c_release, sizeof(*res), GFP_KERNEL);
-	if (res == NULL)
-		return (-ENOMEM);
-	/* The lkpi_iic method takes the child, never the owner's softc. */
 	error = lkpi_i2c_add_adapter(adapter);
-	if (error != 0) {
-		devres_free(res);
+	if (error != 0)
 		return (error);
-	}
-	res->parent = adapter->dev.parent->bsddev;
-	res->adapter = adapter;
-	devres_add(dev, res);
-	return (0);
+	return (devm_add_action_or_reset(dev, lkpi_devm_i2c_release, adapter));
 }

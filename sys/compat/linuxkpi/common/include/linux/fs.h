@@ -347,15 +347,21 @@ file_inode(const struct linux_file *file)
 }
 
 static inline int
-#if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION < 61702
 call_mmap(struct linux_file *file, struct vm_area_struct *vma)
-#else
-vfs_mmap(struct linux_file *file, struct vm_area_struct *vma)
-#endif
 {
 
 	return (file->f_op->mmap(file, vma));
 }
+
+/* Linux v6.17 renamed call_mmap() to vfs_mmap(). */
+#if defined(LINUXKPI_VERSION) && LINUXKPI_VERSION >= 61702
+static inline int
+vfs_mmap(struct linux_file *file, struct vm_area_struct *vma)
+{
+
+	return (call_mmap(file, vma));
+}
+#endif
 
 static inline void
 i_size_write(struct inode *inode, loff_t i_size)

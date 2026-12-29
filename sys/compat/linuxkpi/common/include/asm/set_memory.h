@@ -31,37 +31,37 @@
 
 #include <linux/page.h>
 
-extern void lkpi_set_memory_flush_pages(struct page **, int);
-extern void lkpi_set_memory_flush_range(unsigned long, vm_size_t);
-extern void lkpi_set_memory_flush_block(struct page *, int);
+/*
+ * Flush the CPU caches for "len" bytes at "addr" (a length, not an end
+ * address) after a change to an uncached or write-combining memory type.
+ */
+void lkpi_set_memory_flush_range(unsigned long addr, vm_size_t len);
 
 static inline int
-set_memory_uc(unsigned long addr, int numpages)
+lkpi_set_memory_attr(unsigned long addr, int numpages, vm_memattr_t ma)
 {
 	vm_size_t len;
 	int error;
 
 	len = (vm_size_t)numpages << PAGE_SHIFT;
-	error = pmap_change_attr((void *)addr, len, VM_MEMATTR_UNCACHEABLE);
-	if (!error)
-		lkpi_set_memory_flush_range(addr, addr + len);
-
+	error = pmap_change_attr((void *)addr, len, ma);
+	if (error == 0)
+		lkpi_set_memory_flush_range(addr, len);
 	return (-error);
+}
+
+static inline int
+set_memory_uc(unsigned long addr, int numpages)
+{
+	return (lkpi_set_memory_attr(addr, numpages, VM_MEMATTR_UNCACHEABLE));
 }
 
 static inline int
 set_memory_wc(unsigned long addr, int numpages)
 {
 #ifdef VM_MEMATTR_WRITE_COMBINING
-	vm_size_t len;
-	int error;
-
-	len = (vm_size_t)numpages << PAGE_SHIFT;
-	error = pmap_change_attr((void *)addr, len, VM_MEMATTR_WRITE_COMBINING);
-	if (!error)
-		lkpi_set_memory_flush_range(addr, addr + len);
-
-	return (-error);
+	return (lkpi_set_memory_attr(addr, numpages,
+	    VM_MEMATTR_WRITE_COMBINING));
 #else
 	return (set_memory_uc(addr, numpages));
 #endif
@@ -79,26 +79,14 @@ set_memory_wb(unsigned long addr, int numpages)
 static inline int
 set_pages_uc(struct page *page, int numpages)
 {
-	int error;
-
-	error = lkpi_set_pages_attr(page, numpages, VM_MEMATTR_UNCACHEABLE);
-	if (!error)
-		lkpi_set_memory_flush_block(page, numpages);
-
-	return (-error);
+	return (lkpi_set_pages_attr(page, numpages, VM_MEMATTR_UNCACHEABLE));
 }
 
 static inline int
 set_pages_wc(struct page *page, int numpages)
 {
 #ifdef VM_MEMATTR_WRITE_COMBINING
-	int error;
-
-	error = lkpi_set_pages_attr(page, numpages, VM_MEMATTR_WRITE_COMBINING);
-	if (!error)
-		lkpi_set_memory_flush_block(page, numpages);
-
-	return (-error);
+	return (lkpi_set_pages_attr(page, numpages, VM_MEMATTR_WRITE_COMBINING));
 #else
 	return (set_pages_uc(page, numpages));
 #endif
@@ -126,14 +114,7 @@ set_pages_array_wc(struct page **pages, int addrinarray)
 	int i;
 
 	for (i = 0; i < addrinarray; i++)
-#ifdef VM_MEMATTR_WRITE_COMBINING
-		pmap_page_set_memattr(pages[i], VM_MEMATTR_WRITE_COMBINING);
-#else
-		pmap_page_set_memattr(pages[i], VM_MEMATTR_UNCACHEABLE);
-#endif
-
-	lkpi_set_memory_flush_pages(pages, addrinarray);
-
+		set_pages_wc(pages[i], 1);
 	return (0);
 }
 
@@ -144,9 +125,6 @@ set_pages_array_uc(struct page **pages, int addrinarray)
 
 	for (i = 0; i < addrinarray; i++)
 		set_pages_uc(pages[i], 1);
-
-	lkpi_set_memory_flush_pages(pages, addrinarray);
-
 	return (0);
 }
 

@@ -203,7 +203,6 @@ typedef struct raw_spinlock {
 /*
  * cleanup.h related pre-defined cases.
  */
-
 DEFINE_LOCK_GUARD_1(spinlock,
     spinlock_t,
     spin_lock(_T->lock),

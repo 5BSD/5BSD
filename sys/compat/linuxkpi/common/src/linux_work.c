@@ -130,6 +130,42 @@ done:
 	return (retval);
 }
 
+/*
+ * As linux_work_exec_unblock(), for a delayed work whose timer.mtx the
+ * caller holds.  When an executor is unblocked it will call the work
+ * function again, and that call may free the delayed work, timer.mtx
+ * included.  The executor cannot see that it was unblocked before it takes
+ * the workqueue's executor lock, so timer.mtx is released here, before that
+ * lock is.  Returns true if an executor was unblocked; timer.mtx is then
+ * unlocked and the delayed work must not be touched again.
+ */
+static bool
+linux_delayed_work_exec_unblock(struct delayed_work *dwork)
+{
+	struct workqueue_struct *wq;
+	struct work_exec *exec;
+	bool retval = false;
+
+	mtx_assert(&dwork->timer.mtx, MA_OWNED);
+
+	wq = dwork->work.work_queue;
+	if (unlikely(wq == NULL))
+		return (false);
+
+	WQ_EXEC_LOCK(wq);
+	TAILQ_FOREACH(exec, &wq->exec_head, entry) {
+		if (exec->target == &dwork->work) {
+			exec->target = NULL;
+			retval = true;
+			break;
+		}
+	}
+	if (retval)
+		mtx_unlock(&dwork->timer.mtx);
+	WQ_EXEC_UNLOCK(wq);
+	return (retval);
+}
+
 static void
 linux_delayed_work_enqueue(struct delayed_work *dwork)
 {
@@ -143,8 +179,82 @@ linux_delayed_work_enqueue(struct delayed_work *dwork)
  * Serialize the disable transition with publication to the taskqueue.
  * A callback can free its work, so the lock must outlive the work.  Never
  * hold it over cancellation or a drain.  Delayed work uses timer.mtx.
+ *
+ * The pool exists from linux_work_init() (SI_SUB_TASKQ) to
+ * linux_work_uninit().  Outside that span there is no workqueue, so no work
+ * item can be queued or running: every one is idle, and
+ * linux_work_submit_lock() answers false without locking.  Work items
+ * declared with DECLARE_WORK() exist from SI_SUB_LOCK, and a flush or cancel
+ * of one of them that early must answer "was idle", as it always did.
  */
 static struct mtx_pool *linux_work_submit_pool;
+
+static inline bool
+linux_work_submit_lock(struct work_struct *work)
+{
+	if (__predict_false(linux_work_submit_pool == NULL))
+		return (false);
+	mtx_pool_lock(linux_work_submit_pool, work);
+	return (true);
+}
+
+static inline void
+linux_work_submit_unlock(struct work_struct *work, bool locked)
+{
+	if (locked)
+		mtx_pool_unlock(linux_work_submit_pool, work);
+}
+
+/*
+ * The disable depth of a work item.
+ *
+ * work_struct.disabled occupies what was padding at the end of the structure
+ * before disable_work() existed.  INIT_WORK() is inline, so a module compiled
+ * against the older header initialises a work item without clearing the
+ * field.  The depth is therefore stored together with a marker in the upper
+ * half of the word: only the marker with a non-zero depth below it means
+ * "disabled".  Zero and every other pattern, which is what stale or
+ * uninitialised memory holds, mean "enabled".  This does not make a stale
+ * work item immune: memory that still holds the exact marker (for instance a
+ * stack slot that earlier held a disabled work item) reads as disabled.
+ */
+#define	LINUX_WORK_DISABLE_MARK		0x5db50000
+#define	LINUX_WORK_DISABLE_DEPTH	0x0000ffff
+
+static inline int
+linux_work_disable_depth(int v)
+{
+	return ((v & ~LINUX_WORK_DISABLE_DEPTH) == LINUX_WORK_DISABLE_MARK ?
+	    (v & LINUX_WORK_DISABLE_DEPTH) : 0);
+}
+
+static inline bool
+linux_work_disabled(struct work_struct *work)
+{
+	return (linux_work_disable_depth(atomic_read(&work->disabled)) != 0);
+}
+
+/*
+ * Raise the disable depth.  The caller holds the lock that serializes this
+ * work item's submission (see linux_work_submit_pool); linux_enable_work()
+ * does not, hence the compare-and-set.
+ */
+static void
+linux_work_disable_count(struct work_struct *work)
+{
+	int depth, v;
+
+	do {
+		v = atomic_read(&work->disabled);
+		depth = linux_work_disable_depth(v);
+		if (depth == LINUX_WORK_DISABLE_DEPTH) {
+			WARN_ONCE(1, "linuxkpi: work %p disable depth overflow",
+			    work);
+			return;
+		}
+	} while (atomic_cmpxchg(&work->disabled, v,
+	    LINUX_WORK_DISABLE_MARK | (depth + 1)) != v);
+}
 
 /*
  * This function queues the given work structure on the given
@@ -163,7 +273,7 @@ linux_queue_work_locked(struct workqueue_struct *wq,
 		[WORK_ST_CANCEL] = WORK_ST_TASK,	/* start queuing task again */
 	};
 
-	if (atomic_read(&work->disabled) != 0)
+	if (linux_work_disabled(work))
 		return (false);
 
 	if (atomic_read(&wq->draining) != 0)
@@ -188,11 +298,11 @@ bool
 linux_queue_work_on(int cpu __unused, struct workqueue_struct *wq,
     struct work_struct *work)
 {
-	bool queued;
+	bool locked, queued;
 
-	mtx_pool_lock(linux_work_submit_pool, work);
+	locked = linux_work_submit_lock(work);
 	queued = linux_queue_work_locked(wq, work);
-	mtx_pool_unlock(linux_work_submit_pool, work);
+	linux_work_submit_unlock(work, locked);
 	return (queued);
 }
 
@@ -273,7 +383,7 @@ linux_queue_delayed_work_on(int cpu, struct workqueue_struct *wq,
 		delay = INT_MAX;
 
 	mtx_lock(&dwork->timer.mtx);
-	if (atomic_read(&dwork->work.disabled) != 0) {
+	if (linux_work_disabled(&dwork->work)) {
 		res = false;
 		goto out;
 	}
@@ -282,9 +392,9 @@ linux_queue_delayed_work_on(int cpu, struct workqueue_struct *wq,
 	case WORK_ST_CANCEL:
 		if (delay == 0)
 			dwork->timer.expires = jiffies;
-		if (delay == 0 && linux_work_exec_unblock(&dwork->work)) {
-			res = true;
-			goto out;
+		if (delay == 0 && linux_delayed_work_exec_unblock(dwork)) {
+			/* timer.mtx is released; dwork may be gone. */
+			return (true);
 		}
 		/* FALLTHROUGH */
 	case WORK_ST_IDLE:
@@ -439,7 +549,8 @@ linux_cancel_work(struct work_struct *work)
 	struct taskqueue *tq;
 	bool cancelled;
 
-	mtx_pool_lock(linux_work_submit_pool, work);
+	if (!linux_work_submit_lock(work))
+		return (false);
 	MPASS(atomic_read(&work->state) != WORK_ST_TIMER);
 	MPASS(atomic_read(&work->state) != WORK_ST_CANCEL);
 
@@ -476,7 +587,8 @@ linux_cancel_work_sync(struct work_struct *work)
 	    "linux_cancel_work_sync() might sleep");
 	for (;;) {
 		/* Wait until both the queue pointer and native task are published. */
-		mtx_pool_lock(linux_work_submit_pool, work);
+		if (!linux_work_submit_lock(work))
+			break;
 		state = linux_update_state(&work->state, states);
 		if (state == WORK_ST_IDLE || state == WORK_ST_TIMER) {
 			mtx_pool_unlock(linux_work_submit_pool, work);
@@ -505,9 +617,11 @@ linux_cancel_work_sync(struct work_struct *work)
 bool
 linux_disable_work(struct work_struct *work)
 {
-	mtx_pool_lock(linux_work_submit_pool, work);
-	atomic_inc(&work->disabled);
-	mtx_pool_unlock(linux_work_submit_pool, work);
+	bool locked;
+
+	locked = linux_work_submit_lock(work);
+	linux_work_disable_count(work);
+	linux_work_submit_unlock(work, locked);
 
 	return (linux_cancel_work(work));
 }
@@ -520,27 +634,32 @@ linux_disable_work(struct work_struct *work)
 bool
 linux_disable_work_sync(struct work_struct *work)
 {
-	mtx_pool_lock(linux_work_submit_pool, work);
-	atomic_inc(&work->disabled);
-	mtx_pool_unlock(linux_work_submit_pool, work);
+	bool locked;
+
+	locked = linux_work_submit_lock(work);
+	linux_work_disable_count(work);
+	linux_work_submit_unlock(work, locked);
 
 	return (linux_cancel_work_sync(work));
 }
 
 /*
- * This function enables the given work structure. It returns true
- * if the work was successfully enabled.
+ * This function undoes one disable of the given work structure.  It
+ * returns true if that was the last one, so that the work can be queued
+ * again, and false if the work is still disabled or was not disabled.
  */
 bool
 linux_enable_work(struct work_struct *work)
 {
-	int depth;
+	int depth, v;
 
 	do {
-		depth = atomic_read(&work->disabled);
+		v = atomic_read(&work->disabled);
+		depth = linux_work_disable_depth(v);
 		if (depth == 0)
 			return (false);
-	} while (atomic_cmpxchg(&work->disabled, depth, depth - 1) != depth);
+	} while (atomic_cmpxchg(&work->disabled, v, depth == 1 ? 0 :
+	    LINUX_WORK_DISABLE_MARK | (depth - 1)) != v);
 	return (depth == 1);
 }
 
@@ -680,7 +799,7 @@ bool
 linux_disable_delayed_work(struct delayed_work *dwork)
 {
 	mtx_lock(&dwork->timer.mtx);
-	atomic_inc(&dwork->work.disabled);
+	linux_work_disable_count(&dwork->work);
 	mtx_unlock(&dwork->timer.mtx);
 
 	return (linux_cancel_delayed_work(dwork));
@@ -695,7 +814,7 @@ bool
 linux_disable_delayed_work_sync(struct delayed_work *dwork)
 {
 	mtx_lock(&dwork->timer.mtx);
-	atomic_inc(&dwork->work.disabled);
+	linux_work_disable_count(&dwork->work);
 	mtx_unlock(&dwork->timer.mtx);
 
 	return (linux_cancel_delayed_work_sync(dwork));
@@ -720,17 +839,17 @@ bool
 linux_flush_work(struct work_struct *work)
 {
 	struct taskqueue *tq;
-	bool retval;
+	bool locked, retval;
 
 	SDT_PROBE1(linuxkpi_work, , , flush__start, work);
 	WITNESS_WARN(WARN_GIANTOK | WARN_SLEEPOK, NULL,
 	    "linux_flush_work() might sleep");
 
-	mtx_pool_lock(linux_work_submit_pool, work);
+	locked = linux_work_submit_lock(work);
 	tq = NULL;
-	if (atomic_read(&work->state) != WORK_ST_IDLE)
+	if (locked && atomic_read(&work->state) != WORK_ST_IDLE)
 		tq = work->work_queue->taskqueue;
-	mtx_pool_unlock(linux_work_submit_pool, work);
+	linux_work_submit_unlock(work, locked);
 	retval = false;
 	if (tq != NULL) {
 		retval = taskqueue_poll_is_busy(tq, &work->work_task);

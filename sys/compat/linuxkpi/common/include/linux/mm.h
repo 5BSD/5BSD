@@ -44,6 +44,7 @@
 #include <linux/shrinker.h>
 #include <linux/page.h>
 #include <linux/page-flags.h>
+#include <linux/fs.h>
 
 #include <asm/pgtable.h>
 
@@ -253,11 +254,21 @@ vmf_insert_pfn_prot(struct vm_area_struct *vma, unsigned long addr,
 	return (ret);
 }
 
+/*
+ * A single insertion with the mapping's own protection.  This takes the
+ * object lock for one page, which is what the guard below is there to
+ * keep out of loops; a caller that inserts a range must take the lock
+ * once and use lkpi_vmf_insert_pfn_prot_locked().
+ */
 static inline vm_fault_t
 vmf_insert_pfn(struct vm_area_struct *vma, unsigned long addr, unsigned long pfn)
 {
 	return (vmf_insert_pfn_prot(vma, addr, pfn, vma->vm_page_prot));
 }
+
+#define	vmf_insert_pfn_prot(...)	\
+	_Static_assert(false,		\
+"This function is always called in a loop. Consider using the locked version")
 
 static inline int
 apply_to_page_range(struct mm_struct *mm, unsigned long address,

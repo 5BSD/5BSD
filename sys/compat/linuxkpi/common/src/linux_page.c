@@ -39,6 +39,10 @@
 #include <sys/memrange.h>
 
 #include <machine/bus.h>
+#if defined(__amd64__) || defined(__i386__)
+#include <machine/md_var.h>
+#include <machine/specialreg.h>
+#endif
 
 #include <vm/vm.h>
 #include <vm/pmap.h>
@@ -535,6 +539,57 @@ vunmap(void *addr)
 	kfree(vmmap);
 }
 
+#if defined(__amd64__) || defined(__i386__)
+/*
+ * pmap_change_attr() writes the CPU caches back when it changes the memory
+ * type of a mapping, except on CPUs with self-snoop, which keep their own
+ * view coherent without it.  Linux flushes in all cases, because the reader
+ * may be a device that does not snoop the CPU caches at all.  Report whether
+ * that flush is still to be done here and CLFLUSH can do it.  Without
+ * CLFLUSH nothing is added: a WBINVD on every CPU is never issued from here.
+ */
+static bool
+lkpi_cache_flush_wanted(void)
+{
+	return ((cpu_feature & CPUID_SS) != 0 &&
+	    ((cpu_feature & CPUID_CLFSH) != 0 ||
+	    (cpu_stdext_feature & CPUID_STDEXT_CLFLUSHOPT) != 0));
+}
+#endif
+
+/*
+ * Set the memory type of a page and, when the page leaves write-back, write
+ * the CPU caches back for that page and no other.  A page whose type does
+ * not change is not flushed again.
+ *
+ * Fictitious pages are device memory.  They have no cache contents to write
+ * back, pmap_page_set_memattr() leaves the direct map alone for them, and
+ * the direct map need not cover them at all (a 64-bit BAR above the end of
+ * RAM), so they must not be flushed through it.
+ */
+static void
+lkpi_page_set_memattr(vm_page_t page, vm_memattr_t ma)
+{
+#ifdef __amd64__
+	vm_offset_t va;
+#endif
+
+	if (pmap_page_get_memattr(page) == ma)
+		return;
+	pmap_page_set_memattr(page, ma);
+#if defined(__amd64__) || defined(__i386__)
+	if (ma == VM_MEMATTR_WRITE_BACK ||
+	    (page->flags & PG_FICTITIOUS) != 0 || !lkpi_cache_flush_wanted())
+		return;
+#ifdef __amd64__
+	va = PHYS_TO_DMAP_ADDR(VM_PAGE_TO_PHYS(page));
+	pmap_force_invalidate_cache_range(va, va + PAGE_SIZE);
+#else
+	pmap_invalidate_cache_pages(&page, 1);
+#endif
+#endif
+}
+
 vm_fault_t
 lkpi_vmf_insert_pfn_prot_locked(struct vm_area_struct *vma, unsigned long addr,
     unsigned long pfn, pgprot_t prot)
@@ -601,16 +656,9 @@ retry:
 	/*
 	 * Memory that becomes uncached or write-combining for a device that
 	 * does not snoop the CPU caches: write back and invalidate them, as
-	 * set_pages_wc() does (asm/set_memory.h); pmap_page_set_memattr()
-	 * does not on CPUs with self-snoop.
+	 * set_pages_wc() does (asm/set_memory.h).  Not for device memory.
 	 */
-	if (pmap_page_get_memattr(page) != pgprot2cachemode(prot)) {
-		pmap_page_set_memattr(page, pgprot2cachemode(prot));
-#if defined(__amd64__) || defined(__i386__)
-		if (pgprot2cachemode(prot) != VM_MEMATTR_WRITE_BACK)
-			pmap_invalidate_cache_pages(&page, 1);
-#endif
-	}
+	lkpi_page_set_memattr(page, pgprot2cachemode(prot));
 	vma->vm_pfn_count++;
 
 	return (VM_FAULT_NOPAGE);
@@ -769,7 +817,7 @@ lkpi_set_pages_attr(struct page *page, int numpages, vm_memattr_t ma)
 		 * pmap_page_set_memattr() sets page->md.pat_mode, which is
 		 * crucial for future userspace mappings.
 		 */
-		pmap_page_set_memattr(page, ma);
+		lkpi_page_set_memattr(page, ma);
 		page++;
 	}
 
@@ -823,32 +871,19 @@ linuxkpi__page_frag_cache_drain(struct page *page, size_t count __unused)
 	linux_free_pages(page, 0);
 }
 
-void
-lkpi_set_memory_flush_pages(struct page **pages, int count)
-{
-#if defined(__amd64__) || defined(__i386__)
-	pmap_invalidate_cache_pages(pages, count);
-#endif
-}
-
+/*
+ * For set_memory_uc() and set_memory_wc(), once pmap_change_attr() has
+ * changed "len" bytes at the kernel address "addr".  The range is mapped, so
+ * it is flushed through its own mapping, never through the direct map.  See
+ * lkpi_cache_flush_wanted() for when the flush is still to be done.
+ */
 void
 lkpi_set_memory_flush_range(unsigned long addr, vm_size_t len)
 {
 #if defined(__amd64__) || defined(__i386__)
-	pmap_force_invalidate_cache_range(addr, addr + len);
+	if (lkpi_cache_flush_wanted())
+		pmap_force_invalidate_cache_range(addr, addr + len);
 #endif
-}
-
-void
-lkpi_set_memory_flush_block(struct page *page, int numpages)
-{
-	struct page *p;
-	int i;
-
-	for (i = 0; i < numpages; i++) {
-		p = page + i;
-		lkpi_set_memory_flush_pages(&p, 1);
-	}
 }
 
 static void

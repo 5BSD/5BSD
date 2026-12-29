@@ -70,7 +70,7 @@ struct work_struct {
 	struct workqueue_struct *work_queue;
 	work_func_t func;
 	atomic_t state;
-	atomic_t disabled;
+	atomic_t disabled;	/* encoded depth; see linux_work.c */
 };
 
 struct rcu_work {

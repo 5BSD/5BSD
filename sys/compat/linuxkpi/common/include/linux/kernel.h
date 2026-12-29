@@ -192,7 +192,7 @@ extern int linuxkpi_debug;
 								\
 		if (!__debug_once) {				\
 			__debug_once = true;			\
-			pr_debug(fmt, ##__VAR_ARGS__)		\
+			pr_debug(fmt, ##__VA_ARGS__);		\
 		}						\
 	} while (0)
 

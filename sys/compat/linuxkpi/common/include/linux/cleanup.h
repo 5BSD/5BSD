@@ -52,53 +52,88 @@
  * statements.  Extra care should be taken when changing the code.
  */
 #define	DEFINE_GUARD(_name, _type, _lock, _unlock)			\
-    LINUXKPI_DEFINE_CLASS(_name, _type, _unlock, ({ _lock; _T; }), _type _T)
+    LINUXKPI_DEFINE_CLASS(_name, _type, _unlock, ({ _lock; _T; }), _type _T) \
+    _DEFINE_CLEANUP_IS_CONDITIONAL(_name, false);			\
+    _DEFINE_GUARD_LOCK_PTR(_name, _T)
 
-#define	DEFINE_GUARD_COND(_n, _suffix, _lock, _cond)			\
-									\
+/*
+ * A conditional guard class "_n##_suffix" on top of the DEFINE_GUARD()
+ * class "_n", whose type is a pointer.  "_lock" is the acquisition; its
+ * value is available to "_cond" as _RET, and the lock is held when
+ * "_cond" is true.  Without "_cond" a non-zero result means success (the
+ * try-lock convention).
+ *
+ * A guard that failed to acquire holds an error pointer and never a
+ * valid or NULL one: the negative errno "_lock" returned, or -EBUSY when
+ * it returned none (a failed try-lock answers 0).  Its destructor does
+ * nothing, its lock pointer reads NULL, and ACQUIRE_ERR() reports the
+ * errno.
+ */
+#define	__DEFINE_GUARD_COND(_n, _suffix, _lock, _cond)			\
     typedef LKPI_CLASS_NAME(_n, _t)					\
-       LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t);			\
+	LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t);			\
 									\
-    static inline void							\
+    _DEFINE_CLEANUP_IS_CONDITIONAL(__CONCAT(_n, _suffix), true);	\
+									\
+    static inline __maybe_unused void					\
     LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _destructor)(		\
-        LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t) *t)			\
+	LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t) *_p)			\
     {									\
-        if (!IS_ERR_OR_NULL(*t))					\
-            LKPI_CLASS_NAME(_n, _destructor)(t);				\
+	if (!IS_ERR_OR_NULL(*_p))					\
+		LKPI_CLASS_NAME(_n, _destructor)(_p);			\
     }									\
 									\
-    static inline void *						\
-    LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _ptr)(			\
-        LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t) *t)			\
+    static inline __maybe_unused void *					\
+    LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _lock_ptr)(			\
+	LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t) *_p)			\
     {									\
-        return (IS_ERR(*t) ? NULL : *t);							\
+	return (IS_ERR_OR_NULL(*_p) ? NULL : (void *)(uintptr_t)*_p);	\
     }									\
 									\
-    static inline LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t)		\
+    static inline __maybe_unused int					\
+    LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _lock_err)(			\
+	LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t) *_p)			\
+    {									\
+	if (IS_ERR(*_p))						\
+		return (PTR_ERR(*_p));					\
+	return (*_p == NULL ? -EBUSY : 0);				\
+    }									\
+									\
+    static inline __maybe_unused					\
+    LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t)				\
     LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _constructor)(		\
-        LKPI_CLASS_NAME(_n, _t) _T)					\
+	LKPI_CLASS_NAME(_n, _t) _T)					\
     {									\
-        int _RET = _lock;						\
+	long _RET = (long)(_lock);					\
 									\
-        if (!(_cond))							\
-            _T = ERR_PTR(_RET);							\
-        return (_T);							\
+	if (!(_cond))							\
+		_T = ERR_PTR(IS_ERR_VALUE(_RET) ? _RET : -EBUSY);	\
+	return (_T);							\
     }
+
+#define	__DEFINE_GUARD_COND_3(_n, _suffix, _lock)			\
+    __DEFINE_GUARD_COND(_n, _suffix, _lock, _RET)
+#define	__DEFINE_GUARD_COND_4(_n, _suffix, _lock, _cond)		\
+    __DEFINE_GUARD_COND(_n, _suffix, _lock, _cond)
+#define	__DEFINE_GUARD_COND_SEL(_1, _2, _3, _4, _macro, ...)	_macro
+#define	DEFINE_GUARD_COND(...)						\
+    __DEFINE_GUARD_COND_SEL(__VA_ARGS__, __DEFINE_GUARD_COND_4,		\
+	__DEFINE_GUARD_COND_3)(__VA_ARGS__)
 
 /* We need to keep these calls unique. */
 #define	guard(_name)							\
     CLASS(_name, __UNIQUE_ID(guard))
 
+/*
+ * ACQUIRE() declares a guard of a conditional class; ACQUIRE_ERR() takes
+ * the address of that guard and answers 0 when the lock is held and a
+ * negative errno when it is not.
+ */
 #define	ACQUIRE(_name, _var)						\
-    LKPI_CLASS_NAME(_name, _t) _var					\
-        __cleanup(LKPI_CLASS_NAME(_name, _destructor)) =     		\
-                  LKPI_CLASS_NAME(_name, _constructor)
+    CLASS(_name, _var)
 
-#define ACQUIRE_ERR(_name, _var)					\
-    ({									\
-        void *__ptr = (void *)(*_var);					\
-        IS_ERR(__ptr) ? PTR_ERR(__ptr) : 0;				\
-    })
+#define	ACQUIRE_ERR(_name, _var)					\
+    LKPI_CLASS_NAME(_name, _lock_err)(_var)
 
 #define	DEFINE_FREE(_name, _type, _f)					\
     static inline void							\
@@ -153,13 +188,13 @@
 #define	__is_cond_ptr(_name)						\
     LKPI_CLASS_NAME(_name, _is_cond)
 #define	__guard_ptr(_name)						\
-    LKPI_CLASS_NAME(_name, _ptr)
+    LKPI_CLASS_NAME(_name, _lock_ptr)
 
 #define	_DEFINE_CLEANUP_IS_CONDITIONAL(_name, _b)			\
     static const bool LKPI_CLASS_NAME(_name, _is_cond) __maybe_unused = _b
 
 #define	_DEFINE_GUARD_LOCK_PTR(_name, _lp)				\
-    static inline void *						\
+    static inline __maybe_unused void *					\
     LKPI_CLASS_NAME(_name, _lock_ptr)(LKPI_CLASS_NAME(_name, _t) *_T)	\
     {									\
 	void *_p;							\
@@ -168,6 +203,15 @@
 	if (IS_ERR(_p))							\
 		_p = NULL;						\
 	return (_p);							\
+    }									\
+									\
+    static inline __maybe_unused int					\
+    LKPI_CLASS_NAME(_name, _lock_err)(LKPI_CLASS_NAME(_name, _t) *_T)	\
+    {									\
+	long _e;							\
+									\
+	_e = (long)(uintptr_t)*(_lp);					\
+	return (IS_ERR_VALUE(_e) ? (int)_e : 0);			\
     }
 
 #define	_DEFINE_UNLOCK_GUARD(_name, _type, _unlock, ...)		\
@@ -197,9 +241,14 @@
     _DEFINE_UNLOCK_GUARD(_name, _type, _unlock, __VA_ARGS__)		\
     _DEFINE_LOCK_GUARD_1(_name, _type, _lock)
 
+/*
+ * The body runs once with the lock held.  For a conditional class
+ * (DEFINE_GUARD_COND()) that failed to acquire, the body is skipped;
+ * a guard of any other class always holds its lock.
+ */
 #define	_scoped_guard(_name, _l, ...)					\
     for (CLASS(_name, _scoped)(__VA_ARGS__);				\
-	1 /*__guard_ptr(_name)(&_scoped) || !__is_cond_ptr(_name) */;	\
+	__guard_ptr(_name)(&_scoped) != NULL || !__is_cond_ptr(_name);	\
 	({ goto _l; }))							\
 		if (0) {						\
 _l:									\
@@ -209,10 +258,34 @@ _l:									\
 #define	scoped_guard(_name, ...)					\
     _scoped_guard(_name, __UNIQUE_ID(label), ##__VA_ARGS__)
 
-#define no_free_ptr(_p)	({		\
-    __typeof(_p) *p = (_p);		\
-    (_p) = NULL;			\
-    p;					\
+/*
+ * As scoped_guard(), for a conditional class: when the acquisition fails
+ * the statement "_fail" runs in place of the body (it normally leaves the
+ * function or the enclosing loop; if it falls through, execution goes on
+ * after the body).
+ */
+#define	_scoped_cond_guard(_name, _fail, _l, ...)			\
+    for (CLASS(_name, _scoped)(__VA_ARGS__); true; ({ goto _l; }))	\
+		if (__guard_ptr(_name)(&_scoped) == NULL) {		\
+			_fail;						\
+_l:									\
+			break;						\
+		} else
+
+#define	scoped_cond_guard(_name, _fail, ...)				\
+    _scoped_cond_guard(_name, _fail, __UNIQUE_ID(label), ##__VA_ARGS__)
+
+/*
+ * Take the pointer out of a variable that has a __free() cleanup: the
+ * value of the expression is the pointer, and the variable is left NULL
+ * so that the cleanup frees nothing.
+ */
+#define	no_free_ptr(_p)							\
+({									\
+	__typeof(_p) __lkpi_nfp = (_p);					\
+									\
+	(_p) = NULL;							\
+	__lkpi_nfp;							\
 })
 
 #endif	/* _LINUXKPI_LINUX_CLEANUP_H */
