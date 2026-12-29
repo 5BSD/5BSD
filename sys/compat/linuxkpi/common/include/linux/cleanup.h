@@ -63,14 +63,15 @@
     LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _destructor)(		\
         LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t) *t)			\
     {									\
-        LKPI_CLASS_NAME(_n, _destructor)(t);				\
+        if (!IS_ERR_OR_NULL(*t))					\
+            LKPI_CLASS_NAME(_n, _destructor)(t);				\
     }									\
 									\
     static inline void *						\
     LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _ptr)(			\
         LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t) *t)			\
     {									\
-        return (*t);							\
+        return (IS_ERR(*t) ? NULL : *t);							\
     }									\
 									\
     static inline LKPI_CLASS_NAME(__CONCAT(_n, _suffix), _t)		\
@@ -80,7 +81,7 @@
         int _RET = _lock;						\
 									\
         if (!(_cond))							\
-           _T = NULL;							\
+            _T = ERR_PTR(_RET);							\
         return (_T);							\
     }
 
