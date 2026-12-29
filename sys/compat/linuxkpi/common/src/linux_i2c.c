@@ -315,43 +315,41 @@ lkpi_i2c_transfer(device_t dev, struct iic_msg *msgs, uint32_t nmsgs)
 int
 lkpi_i2c_add_adapter(struct i2c_adapter *adapter)
 {
-	device_t lkpi_iic;
+	device_t child, parent;
+	int error;
 
-	if (adapter->name[0] == '\0')
-		return (-EINVAL);
-	if (bootverbose)
-		device_printf(adapter->dev.parent->bsddev,
-		    "Adding i2c adapter %s\n", adapter->name);
-	sx_xlock(&lkpi_sx_i2c);
-	lkpi_iic = device_add_child(adapter->dev.parent->bsddev, "lkpi_iic",
-	    DEVICE_UNIT_ANY);
-	if (lkpi_iic == NULL) {
-		device_printf(adapter->dev.parent->bsddev, "Couldn't add lkpi_iic\n");
-		sx_xunlock(&lkpi_sx_i2c);
-		return (ENXIO);
-	}
-
-	bus_topo_lock();
-	bus_attach_children(adapter->dev.parent->bsddev);
-	bus_topo_unlock();
-	LKPI_IIC_ADD_ADAPTER(lkpi_iic, adapter);
-	sx_xunlock(&lkpi_sx_i2c);
-	return (0);
-}
-
-int
-lkpi_i2c_del_adapter(struct i2c_adapter *adapter)
-{
-	device_t parent, *children, child;
-	const char *name;
-	int count, i, rv;
-
-	if (adapter == NULL)
+	if (adapter == NULL || adapter->name[0] == '\0' ||
+	    adapter->dev.parent == NULL || adapter->dev.parent->bsddev == NULL)
 		return (-EINVAL);
 	parent = adapter->dev.parent->bsddev;
 	if (bootverbose)
-		device_printf(parent, "Removing i2c adapter %s\n",
-		    adapter->name);
+		device_printf(parent, "Adding i2c adapter %s\n", adapter->name);
+	sx_xlock(&lkpi_sx_i2c);
+	bus_topo_lock();
+	child = device_add_child(parent, "lkpi_iic", DEVICE_UNIT_ANY);
+	if (child == NULL) {
+		error = ENXIO;
+	} else {
+		error = device_probe_and_attach(child);
+		if (error == 0 && !device_is_attached(child))
+			error = ENXIO;
+		if (error == 0)
+			error = LKPI_IIC_ADD_ADAPTER(child, adapter);
+		if (error != 0)
+			device_delete_child(parent, child);
+	}
+	bus_topo_unlock();
+	sx_xunlock(&lkpi_sx_i2c);
+	return (-error);
+}
+
+static int
+lkpi_i2c_remove_adapter(device_t parent, struct i2c_adapter *adapter)
+{
+	device_t *children, child;
+	const char *name;
+	int count, i, rv;
+
 	sx_xlock(&lkpi_sx_i2c);
 	/*
 	 * Look at every child: the units of the lkpi_iic and lkpi_iicbb
@@ -370,8 +368,7 @@ lkpi_i2c_del_adapter(struct i2c_adapter *adapter)
 			    strcmp(name, "lkpi_iicbb") != 0))
 				continue;
 			if (adapter == LKPI_IIC_GET_ADAPTER(child)) {
-				device_delete_child(parent, child);
-				rv = 0;
+				rv = -device_delete_child(parent, child);
 				break;
 			}
 		}
@@ -383,7 +380,47 @@ lkpi_i2c_del_adapter(struct i2c_adapter *adapter)
 }
 
 int
+lkpi_i2c_del_adapter(struct i2c_adapter *adapter)
+{
+	if (adapter == NULL || adapter->dev.parent == NULL ||
+	    adapter->dev.parent->bsddev == NULL)
+		return (-EINVAL);
+	return (lkpi_i2c_remove_adapter(adapter->dev.parent->bsddev, adapter));
+}
+
+struct lkpi_i2c_devres {
+	device_t parent;
+	struct i2c_adapter *adapter;
+};
+
+static void
+lkpi_devm_i2c_release(struct device *dev __unused, void *data)
+{
+	struct lkpi_i2c_devres *res = data;
+
+	/* Only compare the adapter identity during teardown. */
+	(void)lkpi_i2c_remove_adapter(res->parent, res->adapter);
+}
+
+int
 lkpi_devm_i2c_add_adapter(struct device *dev, struct i2c_adapter *adapter)
 {
-	return (lkpi_iic_add_adapter(dev->bsddev, adapter));
+	struct lkpi_i2c_devres *res;
+	int error;
+
+	if (dev == NULL)
+		return (-EINVAL);
+	res = devres_alloc(lkpi_devm_i2c_release, sizeof(*res), GFP_KERNEL);
+	if (res == NULL)
+		return (-ENOMEM);
+	/* The lkpi_iic method takes the child, never the owner's softc. */
+	error = lkpi_i2c_add_adapter(adapter);
+	if (error != 0) {
+		devres_free(res);
+		return (error);
+	}
+	res->parent = adapter->dev.parent->bsddev;
+	res->adapter = adapter;
+	devres_add(dev, res);
+	return (0);
 }

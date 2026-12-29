@@ -8,6 +8,7 @@
 #include <linux/bitmap.h>
 #include <linux/cleanup.h>
 #include <linux/pci.h>
+#include <linux/i2c.h>
 #include <linux/mempool.h>
 #include <linux/pm_runtime.h>
 #include <linux/workqueue.h>
@@ -105,6 +106,7 @@ stress(void)
 static const struct pci_device_id ids[] = {
 	{ PCI_DEVICE(0x10dd, 0x0001) }, { }
 };
+static struct i2c_adapter test_adapter;
 static int probes, removes;
 static bool fail_pm;
 
@@ -126,6 +128,13 @@ probe_dummy(struct pci_dev *pdev, const struct pci_device_id *id)
 	void **table;
 	int error = 0;
 
+	test_adapter.dev.parent = &pdev->dev;
+	CHECK(devm_i2c_add_adapter(&pdev->dev, &test_adapter) == -EINVAL);
+	/* The dummy PCI device has no lkpi_iic child driver. */
+	strlcpy(test_adapter.name, "lkpi-test", sizeof(test_adapter.name));
+	CHECK(devm_i2c_add_adapter(&pdev->dev, &test_adapter) == -ENXIO);
+	CHECK(device_find_child(pdev->dev.bsddev, "lkpi_iic", -1) == NULL);
+	test_adapter.name[0] = '\0';
 	lkpi_pm_runtime_init_active(&pdev->dev);
 	CHECK(DEVICE_SUSPEND(pdev->dev.bsddev) == EBUSY);
 	pm_runtime_put(&pdev->dev);
