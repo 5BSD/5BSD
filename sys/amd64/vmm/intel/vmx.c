@@ -6683,6 +6683,57 @@ vmx_set_tmr(struct vlapic *vlapic, int vector, bool level)
 	VMCLEAR(vmcs);
 }
 
+#ifdef BHYVE_SNAPSHOT
+/*
+ * A snapshot restore wrote the virtual-APIC page.  The processor takes the
+ * highest pending and in-service vectors from the guest interrupt status
+ * (RVI, SVI) and decides by the EOI-exit bitmap which EOIs exit to vmm, so
+ * that the I/O APIC sees the EOI of a level-triggered interrupt.  None of
+ * them is part of the record: compute them from the page, as
+ * vmx_vcpu_set_apicv() does for an empty one.  Without this the EOI-exit
+ * bitmap stayed empty and the first level-triggered interrupt after a
+ * restore (the ACPI SCI) left its I/O APIC pin with Remote IRR set for good.
+ */
+static void
+vmx_page_restored(struct vlapic *vlapic)
+{
+	struct vlapic_vtx *vlapic_vtx;
+	struct vmx_vcpu *vcpu;
+	struct LAPIC *page;
+	uint32_t *irr, *isr, *tmr;
+	uint64_t bits;
+	int j, rvi, svi;
+
+	KASSERT(!vcpu_is_running(vlapic->vcpu, NULL),
+	    ("vmx_page_restored: vcpu cannot be running"));
+
+	vlapic_vtx = (struct vlapic_vtx *)vlapic;
+	vcpu = vlapic_vtx->vcpu;
+	page = vlapic->apic_page;
+	rvi = svi = 0;
+
+	mtx_lock_spin(&vlapic_vtx->ingress_lock);
+	VMPTRLD(vcpu->vmcs);
+	for (j = 0; j < 4; j++) {
+		irr = &page->irr0 + 8 * j;
+		isr = &page->isr0 + 8 * j;
+		tmr = &page->tmr0 + 8 * j;
+		bits = irr[0] | (uint64_t)irr[4] << 32;
+		if (bits != 0)
+			rvi = j * 64 + flsl(bits) - 1;
+		bits = isr[0] | (uint64_t)isr[4] << 32;
+		if (bits != 0)
+			svi = j * 64 + flsl(bits) - 1;
+		vmcs_write(VMCS_EOI_EXIT(j * 64),
+		    tmr[0] | (uint64_t)tmr[4] << 32);
+	}
+	vmcs_write(VMCS_GUEST_INTR_STATUS, (svi << 8) | rvi);
+	VMCLEAR(vcpu->vmcs);
+	vlapic_vtx->pending_prio = 0;
+	mtx_unlock_spin(&vlapic_vtx->ingress_lock);
+}
+#endif
+
 static void
 vmx_enable_x2apic_mode_ts(struct vlapic *vlapic)
 {
@@ -6841,6 +6892,9 @@ vmx_lapic_configure(struct vlapic_vtx *lapic, bool apicv)
 	vlapic->ops.enable_x2apic_mode = apicv ? vmx_enable_x2apic_mode_vid :
 	    (tpr_shadowing ? vmx_enable_x2apic_mode_ts : NULL);
 	vlapic->ops.post_intr = apicv && posted_interrupts ? vmx_post_intr : NULL;
+#ifdef BHYVE_SNAPSHOT
+	vlapic->ops.page_restored = apicv ? vmx_page_restored : NULL;
+#endif
 }
 
 static void

@@ -140,6 +140,12 @@ struct vlapic_ops {
 	void (*post_intr)(struct vlapic *vlapic, int hostcpu);
 	void (*set_tmr)(struct vlapic *vlapic, int vector, bool level);
 	void (*enable_x2apic_mode)(struct vlapic *vlapic);
+	/*
+	 * Set only where the processor owns the IRR, ISR and TMR (virtual
+	 * interrupt delivery): loads its copies of them from the page after a
+	 * snapshot restore wrote the page.  The vCPU is frozen.
+	 */
+	void (*page_restored)(struct vlapic *vlapic);
 };
 
 struct vlapic {

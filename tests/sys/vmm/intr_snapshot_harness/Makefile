@@ -11,6 +11,7 @@ TESTSDIR=	${TESTSBASE}/sys/vmm/intr_snapshot_harness
 ATF_TESTS_C+=	vatpit_snapshot_test
 ATF_TESTS_C+=	vioapic_snapshot_test
 ATF_TESTS_C+=	vrtc_snapshot_test
+ATF_TESTS_C+=	vlapic_isr_test
 
 CFLAGS.vatpit_snapshot_test+=	-I${.CURDIR}
 # vioapic.c quote-includes "vmm_lapic.h" from sys/amd64/vmm.
@@ -18,6 +19,8 @@ CFLAGS.vioapic_snapshot_test+=	-I${.CURDIR} -I${SRCTOP}/sys/amd64/vmm
 # vrtc.c declares its VM_CTR tracing argument ('vm') only under #ifdef KTR;
 # the shadow vmm_ktr.h still references it, so compile with KTR defined.
 CFLAGS.vrtc_snapshot_test+=	-I${.CURDIR} -DKTR
+# vlapic_isr.h is pure: only struct LAPIC from x86/apicreg.h.
+CFLAGS.vlapic_isr_test+=	-I${.CURDIR}
 
 # The included kernel sources carry prototypes hidden behind _KERNEL,
 # functions unused by a given harness, and kernel-style loop index types.

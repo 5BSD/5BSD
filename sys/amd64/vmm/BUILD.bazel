@@ -77,7 +77,7 @@ bsd_source_headers(name = "vmm_module_context_23", hdrs = ["io/vatpic.h", "io/vh
 bsd_source_headers(name = "vmm_module_context_24", hdrs = ["io/vioapic.h", "io/vlapic.h", "vmm_lapic.h"], includes = [".", "io"],
     visibility = ["//sys/amd64/vmm:__pkg__"])
 
-bsd_source_headers(name = "vmm_module_context_25", hdrs = ["io/vioapic.h", "io/vlapic.h", "io/vlapic_priv.h", "vmm_lapic.h", "vmm_stat.h", "vmm_util.h"], includes = [".", "io"],
+bsd_source_headers(name = "vmm_module_context_25", hdrs = ["io/vioapic.h", "io/vlapic.h", "io/vlapic_isr.h", "io/vlapic_priv.h", "vmm_lapic.h", "vmm_stat.h", "vmm_util.h"], includes = [".", "io"],
     visibility = ["//sys/amd64/vmm:__pkg__"])
 
 bsd_source_headers(name = "vmm_module_context_26", hdrs = ["io/vpmtmr.h"], includes = [".", "io"],

@@ -55,6 +55,7 @@
 
 #include "vlapic.h"
 #include "vlapic_priv.h"
+#include "vlapic_isr.h"
 #include "vioapic.h"
 
 #define	PRIO(x)			((x) >> 4)
@@ -1984,9 +1985,21 @@ vlapic_snapshot_capture_locked(struct vlapic *vlapic,
 	    sizeof(state->apic.apic_page));
 	state->esr_pending = vlapic->esr_pending;
 	state->timer_freq_bt = vlapic->timer_freq_bt;
-	memcpy(state->isrvec_stk, vlapic->isrvec_stk,
-	    sizeof(state->isrvec_stk));
-	state->isrvec_stk_top = vlapic->isrvec_stk_top;
+	if (vlapic->ops.page_restored != NULL) {
+		/*
+		 * The processor keeps the in-service vectors in the page
+		 * (virtual interrupt delivery) and isrvec_stk is not kept:
+		 * record the stack that the ISR implies, as a vlapic without
+		 * it would have it.
+		 */
+		state->isrvec_stk_top = vlapic_isr_stack_build(
+		    &state->apic.lapic, state->isrvec_stk,
+		    sizeof(state->isrvec_stk));
+	} else {
+		memcpy(state->isrvec_stk, vlapic->isrvec_stk,
+		    sizeof(state->isrvec_stk));
+		state->isrvec_stk_top = vlapic->isrvec_stk_top;
+	}
 	/* lvt_last is read by the callout path without the timer lock. */
 	for (i = 0; i <= VLAPIC_MAXLVT_INDEX; i++)
 		state->lvt_last[i] = atomic_load_acq_32(&vlapic->lvt_last[i]);
@@ -2011,35 +2024,9 @@ vlapic_snapshot_lvt_state_valid(const struct vlapic_snapshot_state *state)
 static bool
 vlapic_snapshot_isr_stack_valid(const struct vlapic_snapshot_state *state)
 {
-	const struct LAPIC *lapic;
-	const uint32_t *isrptr;
-	int i, idx, lastprio, vector;
 
-	if (state->isrvec_stk_top < 0 ||
-	    state->isrvec_stk_top >= ISRVEC_STK_SIZE ||
-	    state->isrvec_stk[0] != 0)
-		return (false);
-
-	lastprio = -1;
-	for (i = 1; i <= state->isrvec_stk_top; i++) {
-		if (PRIO(state->isrvec_stk[i]) <= lastprio)
-			return (false);
-		lastprio = PRIO(state->isrvec_stk[i]);
-	}
-
-	lapic = &state->apic.lapic;
-	isrptr = &lapic->isr0;
-	i = 1;
-	for (vector = 0; vector < 256; vector++) {
-		idx = (vector / 32) * 4;
-		if ((isrptr[idx] & (UINT32_C(1) << (vector % 32))) == 0)
-			continue;
-		if (i > state->isrvec_stk_top ||
-		    state->isrvec_stk[i] != vector)
-			return (false);
-		i++;
-	}
-	return (i == state->isrvec_stk_top + 1);
+	return (vlapic_isr_stack_valid(&state->apic.lapic, state->isrvec_stk,
+	    state->isrvec_stk_top, ISRVEC_STK_SIZE));
 }
 
 static bool
@@ -2170,6 +2157,14 @@ vlapic_snapshot(struct vm *vm, struct vm_snapshot_meta *meta)
 			VLAPIC_TIMER_LOCK(vlapic);
 			vlapic_snapshot_restore_locked(vlapic, &states[i]);
 			VLAPIC_TIMER_UNLOCK(vlapic);
+			/*
+			 * With virtual interrupt delivery the processor reads
+			 * the pending and in-service vectors and the EOI-exit
+			 * bitmap (level-triggered vectors) from the VMCS, not
+			 * from the page: load them from the restored page.
+			 */
+			if (vlapic->ops.page_restored != NULL)
+				(*vlapic->ops.page_restored)(vlapic);
 		}
 	}
 
