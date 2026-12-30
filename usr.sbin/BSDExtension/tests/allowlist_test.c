@@ -419,6 +419,11 @@ ATF_TC_BODY(packaged_policy, tc)
 	    "/Capabilities/System/SystemExtension.cap/Units/bsdextension.unit/Config/bsdextension.ucl");
 	sysext_config_defaults(&cfg);
 	ATF_REQUIRE_EQ(0, sysext_config_load(&cfg, path));
+	/* Packaged DRM drivers live outside /boot/kernel's PnP hints. */
+	ATF_CHECK(extension_allowed(&cfg, "xe"));
+	ATF_CHECK(extension_allowed(&cfg, "i915kms"));
+	ATF_CHECK(extension_allowed(&cfg, "amdgpu"));
+	ATF_CHECK(extension_allowed(&cfg, "radeonkms"));
 	for (i = 0; i < cfg.nallow; i++)
 		ATF_CHECK(extension_allowed(&cfg, cfg.allow[i]));
 }

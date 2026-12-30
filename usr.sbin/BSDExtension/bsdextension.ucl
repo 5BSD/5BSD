@@ -54,6 +54,7 @@ allowed_extensions = [
     "linsysfs",    # Linux /sys
     "drm",         # graphics core
     "i915kms",     # Intel graphics
+    "xe",          # Intel Xe graphics from the optional DRM package
     "amdgpu",      # AMD graphics
     "radeonkms",   # older Radeon graphics
     "cpuctl",      # hwstat: Intel/AMD CPU identification and energy MSRs
